@@ -1456,13 +1456,13 @@ macro_rules! kernel_rows {
     };
 }
 
-// The 14 `[kernel]` interfaces with word codec arms. For 5, the arms
+// The 14 `[kernel]` interfaces with word codec arms. For 6, the arms
 // include a generated buffer decoder that `aspis-rt` runs on what the
-// kernel wrote: `address_space`, `job`, `job_memory` and `thread`
-// through `take_buffer`, and `log_ring`'s stream items. A struct's or
-// enum's `Words` decoder also reads a register result, through
-// `from_word`: `boot_framebuffer`'s one arm, `state`, reaches `aspis-rt`
-// only that way. Other arms decode types `aspis-rt` only encodes, such as
+// kernel wrote: `address_space`, `boot_framebuffer`, `job`, `job_memory`
+// and `thread` through `take_buffer`, and `log_ring`'s stream items. A
+// struct's or enum's `Words` decoder also reads a register result,
+// through `from_word`: `boot_framebuffer`'s `state` and `pixel_format`
+// reach `aspis-rt` only that way. Other arms decode types `aspis-rt` only encodes, such as
 // `memory`'s and `device_memory`'s `map_rights`, `device`'s `access` and
 // `untyped`'s `kind`,
 // or reads through its own code, such as `endpoint`'s and

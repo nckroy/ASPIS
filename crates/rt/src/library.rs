@@ -34,9 +34,8 @@ use crate::glue::Once;
 use crate::kernel::Local;
 
 /// The most entries whose versions the runtime records, for
-/// `version_unsupported`'s detail (module docs). The library has 20 today,
-/// one an interface major (the boot framebuffer's 21st has none until
-/// C24); a library with more is installed all the same.
+/// `version_unsupported`'s detail (module docs). The library has 23 today,
+/// one an interface major; a library with more is installed all the same.
 pub const MAX_ENTRIES: usize = 64;
 
 /// Why [`install`] refused a library.

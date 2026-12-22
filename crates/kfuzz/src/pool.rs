@@ -187,6 +187,10 @@ seeds! {
     /// A device no hardware is behind, for its mappings: device control,
     /// which has the same interface, stays the supervisor's.
     Device, "device", DEVICE, ALL;
+    /// The boot framebuffer with the read right only: a claim and a retire
+    /// are for the whole machine, so the supervisor makes them. The machine
+    /// may have none.
+    BootFramebufferRead, "boot-framebuffer-read", BOOT_FRAMEBUFFER, READ;
 }
 
 /// The radix of [`Seed::CnodeFull`] and [`Seed::CnodeEmpty`].

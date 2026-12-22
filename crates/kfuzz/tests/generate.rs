@@ -62,22 +62,22 @@ const GOLDEN_INDEX: u64 = 28;
 const GOLDEN: &str = "\
 2 executors, 2 victims (bad-calls, bad-calls), victim seed 0xf5ce2c810cdfe857
 r0 x2 endpoint/send(on endpoint-fault, msg_info 0x10035b, deadline never) buffer typed 0xc08e936ba849aa10
-r1 supervisor interrupt_control/its_setup(on own-eventcount, memory good) must be refused
-r2 x2 job/list_children(on job-child, cursor 0, children run 4.0) buffer one-wrong 0xaabe7b394b6544a3
-r3 x2 thread/set_watchpoint(on victim-0, number 1, address data+0xc9a0, size 2, access both)
-r4 supervisor job_memory/lend(on good, target job, unit pages, amount 31, destination 0)
-r5 supervisor job/lend_memory(on good, target job-memory, unit pages, amount 54, destination 0)
-r6 x1 eventcount/wait(on eventcount-waited, target 0, deadline past)
-r7 x2 interrupt_handler/ack(on interrupt-spi)
-r8 x2 job/list_children(on run 4.1, cursor 0, children 0) buffer typed 0xf92c292a343becc7
-r9 x1 untyped/make_pager(on untyped, endpoint endpoint-memory, pages 9, fetch_timeout 0x9d72e, flags 0, destination r9.0)
-r10 x1 eventcount/advance(on 65)
-r11 x2 untyped/retype(on untyped-other, type untyped, size_bits 13, root pool, node_index 0, node_depth 0x5fe5612972a73a0, offset r11.0, count 4)
-r12 supervisor job_memory/take_back(on job-memory, unit pages, amount 8)
-r13 x1 cnode/move(on cnode-full, index r13.0, depth 10, source_cnode pool, source_index r11.0, source_depth 10)
-r14 x1 device/map(on device, memory memory, io_address 0x104000, offset 11, pages 3, access 3)
+r1 supervisor boot_framebuffer/claim(on own-eventcount) must be refused
+r2 x2 job/info(on context-blank)
+r3 x2 thread/unset_breakpoint(on victim-0, kind breakpoint, number 4)
+r4 x1 pager_object/clean(on pager, offset 6, pages 5)
+r5 x1 thread/bind_context(on victim-2, context context-2)
+r6 x1 thread/set_endpoint(on thread-spare, role timeout, endpoint endpoint-memory)
+r7 x1 cnode/copy(on pool, index r7.0, depth 10, source_cnode pool, source_index cnode-full, source_depth 10, rights 10)
+r8 x2 thread/resume(on victim-1)
+r9 x1 thread/unset_breakpoint(on victim-1, kind breakpoint, number 5)
+r10 x1 pager_object/read_ahead(on pager, offset 11, pages 6)
+r11 x2 thread/resume(on victim-2)
+r12 x2 thread/configure_space(on thread-spare, cnode r7.0, space victim-space)
+r13 x1 job/take_back(on job-victims, unit pages, amount 4)
+r14 x2 untyped/retype(on untyped-other, type wait_set, size_bits 9, root pool, node_index 0, node_depth 0, offset r14.0, count 3)
 ";
-const GOLDEN_HASH: u64 = 0x9e7d_0519_97d1_f5e1;
+const GOLDEN_HASH: u64 = 0xeae6_a7b6_0ac8_32c3;
 
 /// A golden seed gives a golden program. A finding's report holds a seed
 /// and an index, so a change here means that older reports no longer give

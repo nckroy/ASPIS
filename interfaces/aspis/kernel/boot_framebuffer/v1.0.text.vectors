@@ -6,28 +6,42 @@
 # Each vector is one line: a tag, "@" and the rule, a tab, then the
 # octets, with \t, \\ and \xHH escapes. "errc" vectors match the
 # context-free grammar and break a constraint (ADR 0062, rule 8).
-ok@m-adopt--args	{}
-ok@m-adopt--call	aspis.kernel.boot_framebuffer/1/adopt - {}
-ok@m-adopt--call	aspis.kernel.boot_framebuffer/1/adopt -
-err@m-adopt--args	{ }
-err@m-adopt--call	aspis.kernel.boot_framebuffer/1/adopt - { }
-ok@m-adopt--results	{}
-ok@m-adopt--reply	ok {}
-ok@m-adopt--reply	ok
-ok@m-adopt--reply	failed aspis.kernel.boot_framebuffer/1!invalid_capability
-ok@m-adopt--reply	failed aspis.kernel.boot_framebuffer/1!wrong_kind
-ok@m-adopt--reply	failed aspis.kernel.boot_framebuffer/1!missing_right
-ok@m-adopt--reply	failed aspis.kernel.boot_framebuffer/1!invalid_argument
-ok@m-adopt--reply	refused aspis.rpc/1!malformed
-ok@m-adopt--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-adopt--results	{"@1":"AQI"}
-ok@m-adopt--reply	ok {"@1":"AQI"}
-err@m-adopt--results	{ }
-err@m-adopt--reply	ok { }
-err@m-adopt--reply	OK {}
-err@m-adopt--results	{ "@1":"AQI"}
-err@m-adopt--reply	ok { "@1":"AQI"}
-err@m-adopt--reply	OK {"@1":"AQI"}
+ok@m-claim--args	{}
+ok@m-claim--call	aspis.kernel.boot_framebuffer/1/claim - {}
+ok@m-claim--call	aspis.kernel.boot_framebuffer/1/claim -
+err@m-claim--args	{ }
+err@m-claim--call	aspis.kernel.boot_framebuffer/1/claim - { }
+ok@m-claim--results	{"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+ok@m-claim--reply	ok {"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+ok@m-claim--reply	ok
+ok@m-claim--reply	failed aspis.kernel.boot_framebuffer/1!invalid_capability
+ok@m-claim--reply	failed aspis.kernel.boot_framebuffer/1!wrong_kind
+ok@m-claim--reply	failed aspis.kernel.boot_framebuffer/1!missing_right
+ok@m-claim--reply	failed aspis.kernel.boot_framebuffer/1!invalid_argument
+ok@m-claim--reply	refused aspis.rpc/1!malformed
+ok@m-claim--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-claim--results	{"result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+ok@m-claim--reply	ok {"result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+ok@m-claim--results	{"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false},"@2":"AQI"}
+ok@m-claim--reply	ok {"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false},"@2":"AQI"}
+err@m-claim--results	{ "result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+err@m-claim--results	{"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":FALSE}}
+err@m-claim--results	{"result":{"position":0,"line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+errc@m-claim--results	{"result":{"position":"0","line":99999999999999999999,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+err@m-claim--reply	ok { "result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+err@m-claim--reply	OK {"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+err@m-claim--reply	ok {"result":{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":FALSE}}
+err@m-claim--reply	ok {"result":{"position":0,"line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+errc@m-claim--reply	ok {"result":{"position":"0","line":99999999999999999999,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}}
+err@m-claim--results	{ "result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+err@m-claim--results	{"result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":True}}
+err@m-claim--results	{"result":{"position":1,"line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+errc@m-claim--results	{"result":{"position":"1","line":99999999999999999999,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+err@m-claim--reply	ok { "result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+err@m-claim--reply	OK {"result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+err@m-claim--reply	ok {"result":{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":True}}
+err@m-claim--reply	ok {"result":{"position":1,"line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
+errc@m-claim--reply	ok {"result":{"position":"1","line":99999999999999999999,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}}
 ok@m-retire--args	{}
 ok@m-retire--call	aspis.kernel.boot_framebuffer/1/retire - {}
 ok@m-retire--call	aspis.kernel.boot_framebuffer/1/retire -
@@ -64,8 +78,8 @@ ok@m-state--reply	refused aspis.rpc/1!malformed
 ok@m-state--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-state--results	{"result":"retired"}
 ok@m-state--reply	ok {"result":"retired"}
-ok@m-state--results	{"result":"adopted"}
-ok@m-state--reply	ok {"result":"adopted"}
+ok@m-state--results	{"result":"claimed"}
+ok@m-state--reply	ok {"result":"claimed"}
 ok@m-state--results	{"result":255}
 ok@m-state--reply	ok {"result":255}
 ok@m-state--results	{"result":"kernel","@2":"AQI"}
@@ -78,6 +92,69 @@ err@m-state--reply	OK {"result":"kernel"}
 err@m-state--results	{ "result":"retired"}
 err@m-state--reply	ok { "result":"retired"}
 err@m-state--reply	OK {"result":"retired"}
+ok@m-info--args	{}
+ok@m-info--call	aspis.kernel.boot_framebuffer/1/info - {}
+ok@m-info--call	aspis.kernel.boot_framebuffer/1/info -
+err@m-info--args	{ }
+err@m-info--call	aspis.kernel.boot_framebuffer/1/info - { }
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok
+ok@m-info--reply	failed aspis.kernel.boot_framebuffer/1!invalid_capability
+ok@m-info--reply	failed aspis.kernel.boot_framebuffer/1!wrong_kind
+ok@m-info--reply	failed aspis.kernel.boot_framebuffer/1!missing_right
+ok@m-info--reply	refused aspis.rpc/1!malformed
+ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-info--results	{"width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+ok@m-info--reply	ok {"width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+ok@m-info--results	{"width":4294967295,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":4294967295,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":1,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":1,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":4294967295,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":4294967295,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":1,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":1,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":4294967295,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":4294967295,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":1,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":1,"format":"bgrx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"rgbx8888","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"rgbx8888","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"other","offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"other","offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":255,"offset":"0","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":255,"offset":"0","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"18446744073709551615","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"18446744073709551615","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"1","octets":"0"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"1","octets":"0"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"18446744073709551615"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"18446744073709551615"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"1"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"1"}
+ok@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0","@7":"AQI"}
+ok@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0","@7":"AQI"}
+ok@m-info--results	{"width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1","@7":"AQI"}
+ok@m-info--reply	ok {"width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1","@7":"AQI"}
+err@m-info--results	{ "width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--results	{"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":0,"octets":"0"}
+errc@m-info--results	{"width":99999999999999999999,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--results	{"height":0,"width":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--reply	ok { "width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--reply	OK {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--reply	ok {"width":0,"height":0,"stride":0,"format":"bgrx8888","offset":0,"octets":"0"}
+errc@m-info--reply	ok {"width":99999999999999999999,"height":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--reply	ok {"height":0,"width":0,"stride":0,"format":"bgrx8888","offset":"0","octets":"0"}
+err@m-info--results	{ "width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--results	{"width":1,"height":1,"stride":1,"format":"other","offset":1,"octets":"1"}
+errc@m-info--results	{"width":99999999999999999999,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--results	{"height":1,"width":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--reply	ok { "width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--reply	OK {"width":1,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--reply	ok {"width":1,"height":1,"stride":1,"format":"other","offset":1,"octets":"1"}
+errc@m-info--reply	ok {"width":99999999999999999999,"height":1,"stride":1,"format":"other","offset":"1","octets":"1"}
+err@m-info--reply	ok {"height":1,"width":1,"stride":1,"format":"other","offset":"1","octets":"1"}
 ok@e-invalid-capability	{}
 ok@e-invalid-capability	{"@1":"AQI"}
 err@e-invalid-capability	{ }
@@ -95,6 +172,43 @@ ok@e-invalid-argument	{"@1":"AQI"}
 err@e-invalid-argument	{ }
 err@e-invalid-argument	{ "@1":"AQI"}
 ok@t-state	"kernel"
-ok@t-state	"adopted"
+ok@t-state	"claimed"
 ok@t-state	"retired"
 ok@t-state	255
+ok@t-pixel-format	"bgrx8888"
+ok@t-pixel-format	"rgbx8888"
+ok@t-pixel-format	"other"
+ok@t-pixel-format	255
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}
+ok@t-console	{"position":"18446744073709551615","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"1","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":4294967295,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":1,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":4294967295,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":1,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":4294967295,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":1,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":4294967295,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":1,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":4294967295,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":1,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":4294967295,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":1,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":4294967295,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":1,"cell_height":0,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":4294967295,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":1,"level":0,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":255,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":1,"on_screen":false}
+ok@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":true}
+err@t-console	{ "position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+err@t-console	{"position":"0","line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":FALSE}
+err@t-console	{"position":0,"line":0,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+errc@t-console	{"position":"0","line":99999999999999999999,"columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+err@t-console	{"line":0,"position":"0","columns":0,"rows":0,"first_row":0,"cursor_column":0,"cursor_row":0,"cell_width":0,"cell_height":0,"level":0,"on_screen":false}
+err@t-console	{ "position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}
+err@t-console	{"position":"1","line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":True}
+err@t-console	{"position":1,"line":1,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}
+errc@t-console	{"position":"1","line":99999999999999999999,"columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}
+err@t-console	{"line":1,"position":"1","columns":1,"rows":1,"first_row":1,"cursor_column":1,"cursor_row":1,"cell_width":1,"cell_height":1,"level":1,"on_screen":true}

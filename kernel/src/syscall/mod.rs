@@ -23,7 +23,7 @@
 //! untyped/retype's count. It decodes them as the C13b to C16 decoders do
 //! (`crate::ipc::syscall`, `crate::vm::syscall`, `crate::vm::word`,
 //! `crate::irq::syscall`, `crate::job::syscall`,
-//! `crate::smmu::syscall`), C70's a debugger makes
+//! `crate::smmu::syscall`, `crate::framebuffer`), C70's a debugger makes
 //! (`crate::vm::debug`, and the thread's in [`thread`]), and the CNode
 //! invocations here ([`cnode`]). The status comes back in x0 (`kipc::msg::Status`, with
 //! its delivered bit), the results in x1 onward. The registers each call
@@ -417,6 +417,11 @@ pub fn run(t: Tcb, number: u16, cx: &Cx) -> bool {
         LOG_RING_READ => log::read(t, &x),
         LOG_RING_WAIT => log::wait(t, &x),
         LOG_RING_WRITE => log::write(t, &x),
+        // aspis.kernel.boot_framebuffer (ADR 0042, rule 6; C24).
+        BOOT_FRAMEBUFFER_CLAIM => crate::framebuffer::claim(t, &x),
+        BOOT_FRAMEBUFFER_RETIRE => crate::framebuffer::retire(t, &x),
+        BOOT_FRAMEBUFFER_STATE => crate::framebuffer::read_state(t, &x),
+        BOOT_FRAMEBUFFER_INFO => crate::framebuffer::info(t, &x),
         // aspis.kernel.device (ADR 0075, rules 2 and 3; C20a).
         DEVICE_SETUP => long(t, device::setup(t, x[0], x[1], &mut budget())),
         DEVICE_MAKE_DEVICE => long(

@@ -412,7 +412,16 @@ pub mod call {
     /// write, 1.1: one record, its text in the caller's IPC buffer.
     pub const LOG_RING_WRITE: u16 = 0x1003;
 
-    // Block 0x11, aspis.kernel.boot_framebuffer, has none until C24.
+    // Block 0x11: aspis.kernel.boot_framebuffer (ADR 0042, rule 6; C24).
+    /// claim: the console's state into the caller's IPC buffer.
+    pub const BOOT_FRAMEBUFFER_CLAIM: u16 = 0x1101;
+    /// retire.
+    pub const BOOT_FRAMEBUFFER_RETIRE: u16 = 0x1102;
+    /// state.
+    pub const BOOT_FRAMEBUFFER_STATE: u16 = 0x1103;
+    /// info.
+    pub const BOOT_FRAMEBUFFER_INFO: u16 = 0x1104;
+
     // Block 0x12, aspis.kernel.device_memory, and block 0x13,
     // aspis.kernel.job_memory, have none: their methods are memory's and
     // job's calls. Block 0x14, aspis.kernel.clock, has none: the library
@@ -447,7 +456,7 @@ pub mod call {
     pub const POWER_SYSTEM_RESET: u16 = 0x1602;
 
     /// Every call number, in number order.
-    pub const ALL: [u16; 110] = [
+    pub const ALL: [u16; 114] = [
         ENDPOINT_SEND,
         ENDPOINT_NB_SEND,
         ENDPOINT_CALL,
@@ -547,6 +556,10 @@ pub mod call {
         LOG_RING_READ,
         LOG_RING_WAIT,
         LOG_RING_WRITE,
+        BOOT_FRAMEBUFFER_CLAIM,
+        BOOT_FRAMEBUFFER_RETIRE,
+        BOOT_FRAMEBUFFER_STATE,
+        BOOT_FRAMEBUFFER_INFO,
         DEVICE_SETUP,
         DEVICE_MAKE_DEVICE,
         DEVICE_NARROW,
@@ -572,7 +585,7 @@ pub enum Impl {
     Library,
     /// Nothing yet: the interface's kernel object is the named chunk's,
     /// and the interface has no published minor. The library's entry table
-    /// leaves the interface out until then.
+    /// leaves the interface out until then. No method is today.
     Unbuilt(&'static str),
 }
 
@@ -601,7 +614,7 @@ const fn m(interface: u16, method: u16, name: &'static str, implementation: Impl
     }
 }
 
-use Impl::{Call, Library, Unbuilt};
+use Impl::{Call, Library};
 use call::*;
 use iface::*;
 
@@ -780,9 +793,10 @@ pub const METHODS: &[Method] = &[
     m(LOG_RING, 1, "read", Call(LOG_RING_READ)),
     m(LOG_RING, 2, "wait", Call(LOG_RING_WAIT)),
     m(LOG_RING, 3, "write", Call(LOG_RING_WRITE)),
-    m(BOOT_FRAMEBUFFER, 1, "adopt", Unbuilt("C24")),
-    m(BOOT_FRAMEBUFFER, 2, "retire", Unbuilt("C24")),
-    m(BOOT_FRAMEBUFFER, 3, "state", Unbuilt("C24")),
+    m(BOOT_FRAMEBUFFER, 1, "claim", Call(BOOT_FRAMEBUFFER_CLAIM)),
+    m(BOOT_FRAMEBUFFER, 2, "retire", Call(BOOT_FRAMEBUFFER_RETIRE)),
+    m(BOOT_FRAMEBUFFER, 3, "state", Call(BOOT_FRAMEBUFFER_STATE)),
+    m(BOOT_FRAMEBUFFER, 4, "info", Call(BOOT_FRAMEBUFFER_INFO)),
     m(DEVICE_MEMORY, 1, "map", Call(MEMORY_MAP)),
     m(JOB_MEMORY, 1, "lend", Call(JOB_LEND)),
     m(JOB_MEMORY, 2, "lend_memory", Call(JOB_LEND)),
@@ -956,10 +970,10 @@ pub const NEEDS: &[(u16, &str, u8)] = {
         (LOG_RING, "read", READ),
         (LOG_RING, "wait", READ),
         (LOG_RING, "write", WRITE),
-        // Unbuilt: the rights C24's object is to check.
-        (BOOT_FRAMEBUFFER, "adopt", WRITE),
+        (BOOT_FRAMEBUFFER, "claim", WRITE),
         (BOOT_FRAMEBUFFER, "retire", WRITE),
         (BOOT_FRAMEBUFFER, "state", READ),
+        (BOOT_FRAMEBUFFER, "info", READ),
     ]
 };
 
@@ -975,8 +989,7 @@ pub fn needs(interface: u16, name: &str) -> u8 {
 /// The kind codes: the kernel's capability tags (module docs; kernel
 /// specification K75). Tag 6, a zombie, tag 22, an ITS table, and tag 26, an
 /// SMMU table, are never reported: identify reports a zombie as
-/// [`kind::NULL`], and no lookup reaches the hardware's tables. Tag 19 is
-/// kept for the boot framebuffer's object (C24).
+/// [`kind::NULL`], and no lookup reaches the hardware's tables.
 pub mod kind {
     /// An empty slot, or a zombie.
     pub const NULL: u8 = 0;
@@ -999,6 +1012,7 @@ pub mod kind {
     pub const JOB: u8 = 16;
     pub const JOB_MEMORY: u8 = 17;
     pub const LOG_RING: u8 = 18;
+    pub const BOOT_FRAMEBUFFER: u8 = 19;
     pub const IRQ_CONTROL: u8 = 20;
     pub const IRQ_HANDLER: u8 = 21;
     pub const ITS_DEVICE: u8 = 23;
@@ -1008,7 +1022,7 @@ pub mod kind {
     pub const POWER: u8 = 27;
 
     /// Every code identify may report, in number order.
-    pub const ALL: [u8; 24] = [
+    pub const ALL: [u8; 25] = [
         NULL,
         UNTYPED,
         CNODE,
@@ -1027,6 +1041,7 @@ pub mod kind {
         JOB,
         JOB_MEMORY,
         LOG_RING,
+        BOOT_FRAMEBUFFER,
         IRQ_CONTROL,
         IRQ_HANDLER,
         ITS_DEVICE,

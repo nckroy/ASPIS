@@ -362,6 +362,7 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
     // The framebuffer is normal non-cacheable memory, so scan-out needs no
     // cache maintenance.
     let fb = info.framebuffer();
+    crate::framebuffer::note(fb);
     let fb_va = fb.map(|f| {
         window
             .map(&t, &mut src, (f.base, f.size), MemType::NonCacheable)
@@ -627,6 +628,7 @@ pub fn seal() {
     crate::cap::boot::place_power();
     crate::vm::boot::place(vm);
     crate::log_ring::place(log_ring);
+    crate::framebuffer::place();
     let t = untyped::build(
         alloc.free(),
         &c.device,

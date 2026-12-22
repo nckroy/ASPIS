@@ -162,6 +162,9 @@ crate::kernel_test!(every_right_the_kernel_checks_is_needed, {
             iface::DEVICE_MEMORY => dm,
             iface::JOB => job,
             iface::LOG_RING => cboot::root_slot(cboot::LOG_RING),
+            // A machine with no framebuffer has no such object.
+            iface::BOOT_FRAMEBUFFER if !crate::framebuffer::present() => continue,
+            iface::BOOT_FRAMEBUFFER => cboot::root_slot(cboot::BOOT_FRAMEBUFFER),
             _ => panic!("no object for {interface:#06x}"),
         };
         let target = without(&mut sc, object, needs);

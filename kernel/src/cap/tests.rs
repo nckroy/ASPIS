@@ -303,9 +303,24 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
         mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_LOG_RING)),
         Some(boot::root_slot(boot::LOG_RING))
     );
+    // C24's boot framebuffer, with the same rights: a copy of its original,
+    // on a machine that has one.
+    let (slot, original) = (
+        boot::root_slot(boot::BOOT_FRAMEBUFFER),
+        boot::original(boot::ORIGINAL_BOOT_FRAMEBUFFER),
+    );
+    if crate::framebuffer::present() {
+        let with = |rights| Cap::BootFramebuffer { rights };
+        use kcap::rights::Rights;
+        assert_eq!(cap(original), with(Rights::ALL));
+        assert_eq!(cap(slot), with(Rights::READ.union(Rights::WRITE)));
+        assert_eq!(mdb::first_child(&DirectSlots, original), Some(slot));
+    } else {
+        assert!(cap(original).is_null() && cap(slot).is_null());
+    }
     for i in (8..boot::BOOT_MEMORY)
         .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..boot::LIBRARY)
-        .chain(boot::LOG_RING + 1..FIRST_UNTYPED_CNODE)
+        .chain(boot::BOOT_FRAMEBUFFER + 1..FIRST_UNTYPED_CNODE)
         .chain(FIRST_FREE..SLOTS)
     {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");

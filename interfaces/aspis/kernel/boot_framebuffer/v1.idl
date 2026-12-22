@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MPL-2.0
 edition 2026;
 
-//! The boot framebuffer's kernel object: the state that tells the panic
-//! path whether it may still draw (ADR 0042, rule 6; ADR 0009, rule 4).
+//! The boot framebuffer's kernel object: who draws on the screen that the
+//! firmware set up, and whether the panic path may (ADR 0042, rule 6; ADR
+//! 0080, rule 7; ADR 0009, rule 4).
 //!
-//! Written with C17a and not published: C24 builds the object and its
-//! calls, and publishes this interface then. The states only go forward:
-//! kernel, adopted, retired.
+//! The states only go forward: `kernel`, `claimed`, `retired`. The pixels
+//! are in the framebuffer's memory object, which this capability doesn't
+//! give. A machine without a framebuffer has no such capability.
+//!
+//! C17a wrote the first draft, and C24 built the object and completed the
+//! interface. It isn't published yet: C24 does that once its display driver
+//! has used it.
 
 [id(aspis.kernel.boot_framebuffer), object_id(reserved(0x0111)), version(1.0), kernel]
 interface boot_framebuffer {
@@ -32,23 +37,83 @@ interface boot_framebuffer {
     enum state: u8 {
         /// The kernel draws its console. A panic is drawn on it.
         kernel = 0,
-        /// Display SVG has claimed the display, and the kernel has stopped
-        /// drawing. A panic is still drawn on it.
-        adopted = 1,
+        /// A display driver has claimed the display, and the kernel has
+        /// stopped drawing. A panic is still drawn on it, on the whole
+        /// screen.
+        claimed = 1,
         /// A hardware display driver has changed the scan-out. No panic is
         /// drawn on it again.
         retired = 2,
     }
 
-    /// Moves from kernel to adopted: the kernel stops drawing.
-    [requires(write)]
-    @1 adopt() error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+    /// How a pixel's four octets lie in memory, lowest address first.
+    enum pixel_format: u8 {
+        /// Blue, green, red, and one that isn't shown.
+        bgrx8888 = 1,
+        /// Red, green, blue, and one that isn't shown.
+        rgbx8888 = 2,
+        /// Any other: the machine's bit masks are neither of these.
+        other = 3,
+    }
 
-    /// Moves to retired, before a display driver changes the scan-out.
+    /// The kernel's console at the first claim. With the log ring it lets the
+    /// claimer lay out the same text. Servers' records there, whose tags
+    /// start with `user:`, were never on the screen.
+    [closed]
+    struct console {
+        /// The log ring's position of the first record on the screen.
+        position: u64,
+        /// Which line of that record is on the first text row, from 0. It is
+        /// one past the record's last line when that row holds only the
+        /// empty line after it.
+        line: u32,
+        /// The size of the screen in cells.
+        columns: u32,
+        rows: u32,
+        /// The first text row. The rows above it hold the kernel's title and
+        /// logo, and never scroll.
+        first_row: u32,
+        /// Where the cursor is, in cells from the top left.
+        cursor_column: u32,
+        cursor_row: u32,
+        /// The size of a cell in pixels.
+        cell_width: u32,
+        cell_height: u32,
+        /// The console shows records of this level and of more serious ones
+        /// (`aspis.kernel.log_ring`'s `level`).
+        level: u8,
+        /// Whether the kernel was drawing until this call, so that the
+        /// screen still shows its text. If not, there is nothing to take
+        /// over: an earlier call claimed the display, or the kernel never
+        /// drew.
+        on_screen: bool,
+    }
+
+    /// Claims the display: the kernel stops drawing its console, and writes
+    /// the console's state into the caller's IPC buffer. A caller with no
+    /// IPC buffer gets invalid_argument.
+    ///
+    /// A later claim changes nothing and returns the state of the first, but
+    /// with `on_screen` false: so a driver that starts again claims again.
+    /// After a retire, a claim is invalid_argument.
+    [requires(write)]
+    @1 claim() -> console error(invalid_capability, wrong_kind, missing_right, invalid_argument);
+
+    /// Moves to retired, from any state, before a display driver changes the
+    /// scan-out. No panic is drawn from then on. When the state is retired
+    /// already, it does nothing.
     [requires(write)]
     @2 retire() error(invalid_capability, wrong_kind, missing_right);
 
     /// The state.
     [requires(read), readonly]
     @3 state() -> state error(invalid_capability, wrong_kind, missing_right);
+
+    /// The framebuffer's shape. `width`, `height` and `stride`, from a row
+    /// to the next, are in pixels of four octets. The first pixel lies
+    /// `offset` octets from the start of the framebuffer's memory object,
+    /// since a framebuffer may start inside a page, and all of it lies in
+    /// the object's first `octets` octets.
+    [requires(read), readonly]
+    @4 info() -> (width: u32, height: u32, stride: u32, format: pixel_format, offset: u64, octets: u64) error(invalid_capability, wrong_kind, missing_right);
 }

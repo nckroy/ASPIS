@@ -26,8 +26,9 @@
 //! ([`place_boot_memory`]), from C16 the root job's in slot 20
 //! ([`place_root_job`]), and from C17a the kernel interface library's in
 //! slot 21 ([`place_library`]) and the log ring's in slot 22
-//! ([`place_log_ring`]). Slot 23 is kept for the boot framebuffer's
-//! kernel object (C24). From C17b it holds the root server's objects'
+//! ([`place_log_ring`]). From C24 slot 23 holds the boot framebuffer's
+//! kernel object's, if the machine has one ([`place_boot_framebuffer`]).
+//! From C17b it holds the root server's objects'
 //! originals: its address space's in slot 29, its image object's in slot
 //! 30 and its start area's in slot 31 ([`place_root_server`]); and slot 32
 //! is the scratch slot through which the root job's store takes its boot
@@ -56,7 +57,7 @@
 //! | 8 to 12 | The boot memory objects (C15; `crate::vm::boot`): the initial image, the device tree, the boot information, the framebuffer and the seed's page |
 //! | 13 | The kernel interface library's memory object (C17a; `crate::library`), with the read right only: a copy of its original |
 //! | 14 | The log ring (C17a; `crate::log_ring`), with read and, since C19a, write, and no badge: a copy of its original |
-//! | 15 | Kept for the boot framebuffer's kernel object (C24) |
+//! | 15 | The boot framebuffer's kernel object (C24; `crate::framebuffer`), with read and write: a copy of its original. Empty on a machine with no framebuffer |
 //! | 16 to 31 | Copies of the untyped CNodes' capabilities; each CNode is one page of 128 slots |
 //! | 32 | The root server's image object (C17b), with read and write: a copy of its original |
 //! | 33 | The root server's start area (C17b), with read and write: a copy of its original |
@@ -184,9 +185,9 @@ pub const ORIGINAL_LIBRARY: u64 = 21;
 pub const LOG_RING: u64 = 14;
 /// The log ring's original (C17a), with every right.
 pub const ORIGINAL_LOG_RING: u64 = 22;
-/// Kept for the boot framebuffer's kernel object, its root slot and its
-/// original (C24).
+/// The root slot of the boot framebuffer's kernel object (C24).
 pub const BOOT_FRAMEBUFFER: u64 = 15;
+/// The boot framebuffer's original (C24), with every right.
 pub const ORIGINAL_BOOT_FRAMEBUFFER: u64 = 23;
 
 const _: () = assert!(UNTYPED_CNODES as u64 * SLOTS >= MAX_PIECES as u64);
@@ -497,6 +498,24 @@ pub fn place_log_ring(cap: Cap) {
         ops::MintData::None,
     ) {
         panic!("can't copy the log ring into root slot {LOG_RING}: {e:?}");
+    }
+}
+
+/// Places the boot framebuffer's capability (C24; `crate::framebuffer`),
+/// `cap`, as [`place_log_ring`] places the ring's: its original, with every
+/// right, in originals slot 23, and a copy with the read and write rights
+/// in root slot 15.
+pub fn place_boot_framebuffer(cap: Cap) {
+    let from = original(ORIGINAL_BOOT_FRAMEBUFFER);
+    mdb::insert_root(&mut DirectSlots, from, cap);
+    if let Err(e) = ops::mint(
+        &mut DirectSlots,
+        from,
+        root_slot(BOOT_FRAMEBUFFER),
+        kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE),
+        ops::MintData::None,
+    ) {
+        panic!("can't copy the boot framebuffer into root slot {BOOT_FRAMEBUFFER}: {e:?}");
     }
 }
 

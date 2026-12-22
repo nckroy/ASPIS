@@ -988,6 +988,15 @@ crate::kernel_test!(identify_reports_every_kind, {
         (job_memory(&mut sc), iface::JOB_MEMORY),
         (sc.make(ObjectType::Frame4K), 0),
         (cboot::root_slot(cboot::DEVICE_CONTROL), iface::DEVICE),
+        // A machine with no framebuffer has none: the ring again.
+        if crate::framebuffer::present() {
+            (
+                cboot::root_slot(cboot::BOOT_FRAMEBUFFER),
+                iface::BOOT_FRAMEBUFFER,
+            )
+        } else {
+            (cboot::root_slot(cboot::LOG_RING), iface::LOG_RING)
+        },
     ];
     for (k, &(s, _)) in made.iter().enumerate() {
         cap::copy(s, at.offset(k as u64)).unwrap();

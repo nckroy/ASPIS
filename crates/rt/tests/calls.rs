@@ -9,9 +9,6 @@
 //! outcome, or failed with no retry when the delivered bit says the call
 //! changed something first (`cnode/copy_table`); and `aspis.rpc` errors come back unreachable, or indeterminate
 //! when the delivered bit is set (ADR 0065, rules 5 and 8).
-//!
-//! The boot framebuffer's methods are unbuilt in the library (C24), but
-//! with no library installed the host sends them to the backend too.
 
 mod common;
 
@@ -29,6 +26,7 @@ use aspis_rt::interfaces::{
 use aspis_rt::kernel::*;
 use common::{Answer, TestPage, WORD, recorder, scripted};
 use idl_rt::error::{Disposition, Outcome};
+use idl_rt::kernel::buffer::BUFFER_WORDS;
 use idl_rt::kernel::{Bounded, Bytes, Slot};
 use idl_rt::rpc::v1::errors::Error as RpcError;
 
@@ -746,7 +744,7 @@ fn power_control() {
 
 #[test]
 fn interrupts_log_framebuffer_and_clock() {
-    let _p = TestPage::install();
+    let p = TestPage::install();
     let seen = scripted();
     let ic = InterruptControl::from(Slot(T));
     use interrupt_control::Calls as _;
@@ -800,9 +798,12 @@ fn interrupts_log_framebuffer_and_clock() {
     );
     let f = BootFramebuffer::from(Slot(T));
     use boot_framebuffer::Calls as _;
-    sweep!(seen, boot_framebuffer_v1::adopt, T, [], f.adopt());
+    // claim's result is read from the buffer, which holds the text above.
+    p.page().write(BUFFER_WORDS, &[0; 11 * 8]);
+    sweep!(seen, boot_framebuffer_v1::claim, T, [], f.claim());
     sweep!(seen, boot_framebuffer_v1::retire, T, [], f.retire());
     sweep!(seen, boot_framebuffer_v1::state, T, [], f.state());
+    sweep!(seen, boot_framebuffer_v1::info, T, [], f.info());
     use clock::Calls as _;
     sweep!(seen, clock_v1::now, 0, [], Clock::now());
     sweep!(seen, clock_v1::frequency, 0, [], Clock::frequency());
@@ -892,6 +893,53 @@ fn results_and_detail_words() {
     let used = sched_context::Calls::consumed(&SchedContext::from(Slot(T))).expect("ok");
     assert_eq!(used, 0x1234_5678);
     assert_eq!(<Clock as clock::Calls>::now().expect("ok"), 0x1234_5678);
+}
+
+/// The console's state comes back from the IPC buffer, a word a field in
+/// the interface's order, and the framebuffer's shape from registers. A
+/// value past a field's type doesn't decode.
+#[test]
+fn the_boot_framebuffers_results() {
+    use boot_framebuffer::{Calls as _, plain, types::PixelFormat};
+    let p = TestPage::install();
+    let _seen = recorder(|_| Answer {
+        word: 0,
+        output: vec![1280, 800, 1290, 1, 0x800, 0x40_0000],
+    });
+    let words = [0x1_0000_0008u64, 2, 106, 33, 7, 5, 32, 12, 24, 2, 1];
+    for (i, w) in words.iter().enumerate() {
+        p.page().write_word(BUFFER_WORDS + 8 * i, *w);
+    }
+    let f = BootFramebuffer::from(Slot(T));
+    assert_eq!(
+        f.claim().expect("ok"),
+        plain::Console {
+            position: 0x1_0000_0008,
+            line: 2,
+            columns: 106,
+            rows: 33,
+            first_row: 7,
+            cursor_column: 5,
+            cursor_row: 32,
+            cell_width: 12,
+            cell_height: 24,
+            level: 2,
+            on_screen: true,
+        }
+    );
+    let i = f.info().expect("ok");
+    assert_eq!((i.width, i.height, i.stride), (1280, 800, 1290));
+    assert_eq!(
+        (i.format, i.offset, i.octets),
+        (PixelFormat::BGRX8888, 0x800, 0x40_0000)
+    );
+    for (at, bad) in [(1, 1 << 32), (9, 256), (10, 2)] {
+        p.page().write_word(BUFFER_WORDS + 8 * at, bad);
+        let e = f.claim().expect_err("a word past its field's type");
+        assert!(matches!(e.rpc(), Some(RpcError::Internal(_))), "{at}");
+        p.page().write_word(BUFFER_WORDS + 8 * at, words[at]);
+    }
+    assert!(f.claim().is_ok());
 }
 
 /// A thread with no IPC buffer can't make a call that uses it: `internal`,

@@ -73,6 +73,12 @@ fn the_pool_holds_nothing_global() {
             "{}",
             s.name()
         );
+        // The write right would let a program claim or retire the display.
+        assert!(
+            s.kind() != kind::BOOT_FRAMEBUFFER || s.rights() == kabi::rights::READ,
+            "{}",
+            s.name()
+        );
     }
     let controls = Seed::ALL
         .iter()

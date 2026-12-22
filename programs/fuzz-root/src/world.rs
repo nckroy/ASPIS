@@ -1055,6 +1055,9 @@ impl Pool<'_, '_> {
         self.copy(Seed::JobMemory, s.address);
         self.badge(Seed::LogRing, self.lab.log_ring, badge::LOG);
         self.copy(Seed::LogRingRead, self.lab.log_ring);
+        if let Some(a) = self.lab.boot_framebuffer {
+            self.copy(Seed::BootFramebufferRead, a);
+        }
 
         let pager = self.pager(w);
         let device_ = self.device();

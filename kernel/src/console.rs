@@ -12,13 +12,14 @@
 //!
 //! Where each character goes is `klog::screen`'s, tested on the host (C24).
 //! It also remembers which log record each text row came from, so that
-//! whoever draws after the kernel can lay the same text out again.
+//! whoever draws after the kernel can lay the same text out again. Whether
+//! the kernel draws at all is `crate::framebuffer`'s.
 
 use bootinfo::{Framebuffer, pixel_format};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use glyph_atlas::Atlas;
-use klog::screen::{RowStart, Screen};
+use klog::screen::{OnScreen, RowStart, Screen};
 
 static ATLAS_16: &[u8] = include_bytes!(concat!(env!("ASPIS_ATLAS_DIR"), "/atlas-16.bin"));
 static ATLAS_24: &[u8] = include_bytes!(concat!(env!("ASPIS_ATLAS_DIR"), "/atlas-24.bin"));
@@ -33,46 +34,7 @@ static LOGO_32: &[u8] = include_bytes!(concat!(env!("ASPIS_ATLAS_DIR"), "/logo-3
 /// The logo's ink: white, as drawn.
 pub const LOGO_INK: Rgb = Rgb(0xff, 0xff, 0xff);
 
-/// The boot framebuffer's states (ADR 0042, rule 6). They only go forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum FbState {
-    /// The kernel draws its console.
-    Kernel = 0,
-    /// Display SVG has claimed the display; the kernel no longer draws, but
-    /// the same memory is still scanned out, so a panic may be drawn.
-    Adopted = 1,
-    /// A hardware driver has changed the scan-out. Never drawn on again.
-    Retired = 2,
-}
-
-static STATE: AtomicU8 = AtomicU8::new(FbState::Kernel as u8);
-
-pub fn state() -> FbState {
-    match STATE.load(Ordering::Acquire) {
-        0 => FbState::Kernel,
-        1 => FbState::Adopted,
-        _ => FbState::Retired,
-    }
-}
-
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
-/// Moves the framebuffer forward to `to`. Moving backward is refused.
-/// In M2 this becomes a call on the boot framebuffer's kernel object.
-pub fn advance(to: FbState) -> Result<(), FbState> {
-    let mut cur = STATE.load(Ordering::Acquire);
-    loop {
-        if to as u8 <= cur {
-            return Err(state());
-        }
-        match STATE.compare_exchange(cur, to as u8, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return Ok(()),
-            Err(now) => cur = now,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const BACKGROUND: Rgb = Rgb(0x14, 0x18, 0x1f);
@@ -233,13 +195,10 @@ impl Console {
         fg: Rgb,
         bg: Rgb,
     ) {
-        let mix =
-            |a: u8, b: u8, t: u8| ((a as u32 * (255 - t as u32) + b as u32 * t as u32) / 255) as u8;
         for yy in 0..h {
             for xx in 0..w {
                 let t = coverage.get((yy * w + xx) as usize).copied().unwrap_or(0);
-                let c = Rgb(mix(bg.0, fg.0, t), mix(bg.1, fg.1, t), mix(bg.2, fg.2, t));
-                self.pixel(x + xx, y + yy, self.pack(c));
+                self.pixel(x + xx, y + yy, self.pack(blend(bg, fg, t)));
             }
         }
     }
@@ -287,9 +246,14 @@ impl Console {
         self.screen.reset(cols, rows, top);
     }
 
+    /// The whole screen in one color.
+    pub fn fill(&self, color: Rgb) {
+        self.fill_rect(0, 0, self.fb.width, self.fb.height, color);
+    }
+
     /// Clears the whole screen to the console's background.
     pub fn clear(&self) {
-        self.fill_rect(0, 0, self.fb.width, self.fb.height, BACKGROUND);
+        self.fill(BACKGROUND);
     }
 
     /// A title bar across the top row, which text never scrolls over.
@@ -340,6 +304,12 @@ impl Console {
         self.fill_rect(0, rows.saturating_sub(1) * ch, self.fb.width, ch, self.bg);
     }
 
+    /// What is on the screen, between two records (`klog::screen`). `head` is
+    /// the log ring's.
+    pub fn on_screen(&self, head: u64) -> OnScreen {
+        self.screen.on_screen(head)
+    }
+
     /// The text from here on is that of the log record at ring position
     /// `at`, and ends with a line end (`klog::screen`).
     pub fn record(&mut self, at: u64) {
@@ -360,16 +330,63 @@ impl Console {
         }
     }
 
-    /// Clears the text area to `bg` and moves to its top: used by the panic
-    /// path, which draws on a background of its own. The panic may have
+    /// Clears the screen to `bg` from the first text row down and moves
+    /// there: used by the panic path, which draws on a background of its
+    /// own. With `whole` it takes the title's and the logo's rows too, since
+    /// after a claim they are someone else's pixels. The panic may have
     /// interrupted a draw, so the layout is made again whole, but for the
     /// first text row, which only the boot changes.
-    pub fn clear_text_area(&mut self, bg: Rgb) {
-        self.start_text_at(self.screen.layout.top);
+    pub fn clear_for_panic(&mut self, bg: Rgb, whole: bool) {
+        self.start_text_at(if whole { 0 } else { self.screen.layout.top });
         let y = self.screen.layout.top * self.cell().1;
         self.bg = bg;
         self.fill_rect(0, y, self.fb.width, self.fb.height.saturating_sub(y), bg);
     }
+}
+
+/// What the tests read back from the screen.
+#[cfg(aspis_test_build)]
+impl Console {
+    /// The pixel as it is in the framebuffer, without the bits that aren't
+    /// shown. The point must be on the screen.
+    fn read(&self, x: u32, y: u32) -> u32 {
+        let at = (y as u64 * self.fb.stride as u64 + x as u64) * 4;
+        assert!(x < self.fb.width && y < self.fb.height && at + 4 <= self.fb.size);
+        // SAFETY: inside the framebuffer, as in `pixel`.
+        let v = unsafe { core::ptr::read_volatile((self.fb.base + at) as *const u32) };
+        v & self.pack(Rgb(0xff, 0xff, 0xff))
+    }
+
+    /// A number that changes when a pixel of the screen does (FNV-1a over
+    /// all of them).
+    pub fn picture(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for y in 0..self.fb.height {
+            for x in 0..self.fb.width {
+                h = (h ^ u64::from(self.read(x, y))).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    /// Whether the cell shows `ch` in `fg` on the console's background, pixel
+    /// for pixel.
+    pub fn shows(&self, (col, row): (u32, u32), ch: char, fg: Rgb) -> bool {
+        let (cw, chh) = self.cell();
+        let g = self.atlas.glyph_or_replacement(ch);
+        (0..chh).all(|y| {
+            (0..cw).all(|x| {
+                let t = g.get((y * cw + x) as usize).copied().unwrap_or(0);
+                self.read(col * cw + x, row * chh + y) == self.pack(blend(BACKGROUND, fg, t))
+            })
+        })
+    }
+}
+
+/// `t` parts in 255 of `to`, and the rest of `from`.
+fn blend(from: Rgb, to: Rgb, t: u8) -> Rgb {
+    let mix = |a: u8, b: u8| ((a as u32 * (255 - t as u32) + b as u32 * t as u32) / 255) as u8;
+    Rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
 }
 
 /// A framebuffer's size in characters of `atlas`.

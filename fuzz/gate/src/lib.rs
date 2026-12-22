@@ -770,11 +770,11 @@ const KERNEL_EXTRA_PATHS: &[&str] = &["crates/interfaces", "tools/idlc", "crates
 /// from ([`idl_targets::kernel`]).
 /// A `[kernel]` interface has a row exactly when its generated
 /// `fuzz::WORD_ARMS` isn't empty ([`idl_targets::KERNEL_WORD_ARMS`]),
-/// which isn't the same as carrying a value in the IPC buffer: 5 rows'
+/// which isn't the same as carrying a value in the IPC buffer: 6 rows'
 /// arms include a buffer decoder `aspis-rt` runs on what the kernel wrote
-/// (address_space, job, job_memory, log_ring and thread), and the others
-/// decode register results, as boot_framebuffer's `state` is read through
-/// `from_word`, or types `aspis-rt` only encodes or reads through its own
+/// (address_space, boot_framebuffer, job, job_memory, log_ring and
+/// thread), and the others decode register results, as device's
+/// `fault_reason` is read through `from_word`, or types `aspis-rt` only encodes or reads through its own
 /// code. There is no wire grammar, so `grammar` is None.
 /// Coverage is counted on idl-rt and idl, as for `idl-decode`, and on the
 /// row's own module, which is generated into `aspis-interfaces`' OUT_DIR:

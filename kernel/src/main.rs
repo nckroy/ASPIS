@@ -33,6 +33,10 @@ mod console;
 mod debug;
 mod entry;
 mod exceptions;
+// C24's boot framebuffer object: who draws on the screen.
+mod framebuffer;
+#[cfg(aspis_test_build)]
+mod framebuffer_tests;
 // C14's IPC, which C17a's system calls reach (`syscall`); a few of its
 // helpers only the in-QEMU tests use.
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
@@ -81,7 +85,7 @@ mod uart;
 mod vm;
 
 use bootinfo::{BootInfo, MemoryType, initfs_check, start};
-use console::{Console, FbState};
+use console::Console;
 use core::cell::UnsafeCell;
 use core::fmt::Write as _;
 use core::panic::PanicInfo;
@@ -100,7 +104,7 @@ static CONSOLE: ConsoleSlot = ConsoleSlot(UnsafeCell::new(None));
 /// Runs `f` on the framebuffer console, if there is one and the kernel
 /// still draws on it (ADR 0009, rule 4; ADR 0042, rule 6).
 pub fn with_console(f: impl FnOnce(&mut Console)) {
-    if console::state() != FbState::Kernel {
+    if framebuffer::state() != framebuffer::State::Kernel {
         return;
     }
     // SAFETY: under the kernel lock (see `ConsoleSlot`), and no reentry
@@ -348,6 +352,10 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // boot core holds: so the stop must reach cores that spin for it.
     if s.test_panic {
         #[cfg(aspis_test_build)]
+        if let Some(to) = s.test_panic_screen {
+            framebuffer::before_forced_panic(to);
+        }
+        #[cfg(aspis_test_build)]
         if s.test_panic_fault {
             let _ = forced_fault();
         }
@@ -551,6 +559,8 @@ pub fn panicked() -> bool {
 
 /// The panic path (ADR 0009, rule 5; ADR 0042, rule 7): always the UART,
 /// the framebuffer unless it is retired, and the ring. It takes no lock.
+/// Once a display driver has claimed the framebuffer the report takes the
+/// whole screen, over what the driver drew (`framebuffer`).
 /// After the message come the kernel's build ID and a backtrace, as
 /// offsets named with the panic symbol table (ADR 0061, rule 2; K68;
 /// `debug::backtrace`). Once the report is on the UART, it stops every
@@ -634,10 +644,20 @@ fn panic(p: &PanicInfo<'_>) -> ! {
         log::push(log::Level::Panic, "panic", l);
     });
 
-    if console::state() != FbState::Retired {
+    // Read after the stop: a display driver on another core may have moved
+    // it since the panic began.
+    let screen = framebuffer::state();
+    #[cfg(aspis_test_build)]
+    let mut said = "panic: there is no screen\n";
+    if screen == framebuffer::State::Retired {
+        #[cfg(aspis_test_build)]
+        {
+            said = "panic: the screen is retired\n";
+        }
+    } else {
         // SAFETY: the panic path doesn't return, so this is the only user.
         if let Some(c) = unsafe { (*CONSOLE.0.get()).as_mut() } {
-            c.clear_text_area(console::PANIC_BG);
+            c.clear_for_panic(console::PANIC_BG, screen == framebuffer::State::Claimed);
             c.fg = console::TEXT;
             c.write_str("KERNEL PANIC\n\n");
             c.write_str(line.as_str());
@@ -650,8 +670,15 @@ fn panic(p: &PanicInfo<'_>) -> ! {
                 }
             });
             c.write_str("\nThe node has stopped. The report is also on the serial console.");
+            #[cfg(aspis_test_build)]
+            {
+                said = "panic: on the screen\n";
+            }
         }
     }
+    // For `cargo xtask test`, which then looks at the picture.
+    #[cfg(aspis_test_build)]
+    uart::write(said);
 
     #[cfg(aspis_test_build)]
     if !FORCED_PANIC.load(Ordering::Relaxed) {
@@ -685,8 +712,9 @@ mod tests {
     crate::kernel_test!(framebuffer_states_only_go_forward, {
         // The real state stays Kernel: test the rule on the transitions
         // without disturbing it, by checking that going back is refused.
-        assert_eq!(console::state(), FbState::Kernel);
-        assert!(console::advance(FbState::Kernel).is_err());
+        use framebuffer::State;
+        assert_eq!(framebuffer::state(), State::Kernel);
+        assert_eq!(framebuffer::advance(State::Kernel), Err(State::Kernel));
     });
 
     crate::kernel_test!(arguments_after_an_error_are_ignored, {

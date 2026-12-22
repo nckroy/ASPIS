@@ -79,6 +79,38 @@ pub fn size() -> usize {
     RING.size()
 }
 
+/// The least serious level that the UART and the framebuffer show.
+pub fn threshold() -> u8 {
+    THRESHOLD.load(Ordering::Relaxed)
+}
+
+/// Whether the arguments have the kernel's records shown on the framebuffer
+/// (`console`), while the kernel draws there (`crate::framebuffer`).
+pub fn shows_on_screen() -> bool {
+    TO_FB.load(Ordering::Relaxed)
+}
+
+/// Changes what [`shows_on_screen`] says, for a test, which puts it back.
+#[cfg(aspis_test_build)]
+pub fn set_shows_on_screen(shown: bool) {
+    TO_FB.store(shown, Ordering::Relaxed);
+}
+
+/// What color a record's text is drawn in, on a console whose text is `fg`.
+pub fn color(level: Level, fg: crate::console::Rgb) -> crate::console::Rgb {
+    match level {
+        Level::Warning | Level::Error | Level::Panic => crate::console::WARNING,
+        Level::Debug => crate::console::DIM,
+        _ => fg,
+    }
+}
+
+/// The record at a ring position, for `klog::screen::replay`.
+#[cfg(aspis_test_build)]
+pub fn next(position: u64) -> Option<klog::screen::Item<&'static str, &'static str>> {
+    RING.next(position)
+}
+
 /// Appends a record and returns its sequence number (module docs, ADR
 /// 0042, rule 3; `klog::Ring::push`), with this core's index and the
 /// virtual count.
@@ -99,7 +131,6 @@ pub fn committed() -> u64 {
 
 /// The ring's positions now: the oldest whole record's, and the head's,
 /// where the next record goes. Both only grow.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
 pub fn bounds() -> (u64, u64) {
     RING.bounds()
 }
@@ -235,11 +266,7 @@ fn write(level: Level, tag: &str, text: &str, screen: bool, until: Option<u64>) 
     if screen {
         crate::with_console(|c| {
             let fg = c.fg;
-            c.fg = match level {
-                Level::Warning | Level::Error | Level::Panic => crate::console::WARNING,
-                Level::Debug => crate::console::DIM,
-                _ => fg,
-            };
+            c.fg = color(level, fg);
             c.record(at);
             c.write_str(text);
             c.write_str("\n");

@@ -3,7 +3,7 @@
 
 //! How a program calls a global method: with exactly one thing wrong.
 //!
-//! Thirteen methods change the whole machine, or can't be undone before the
+//! Fifteen methods change the whole machine, or can't be undone before the
 //! next boot ([`Class::Global`](crate::rows::Class)). The supervisor makes
 //! the few legal calls itself. A program's octets can ask for these methods
 //! too, so that their refusals are fuzzed, but the call must be refused, or
@@ -89,7 +89,7 @@ pub enum Break {
 pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
     use Break::*;
     /// Not interrupt, device or power control, untyped memory, device memory,
-    /// a job or an address space.
+    /// a job, an address space or the boot framebuffer.
     const WRONG: Break = Names(Own::Eventcount);
     const FULL: Break = Names(Own::Eventcount);
     match (m.interface, m.name) {
@@ -157,6 +157,7 @@ pub fn breaks(m: &Method) -> &'static [(&'static str, Break)] {
             ("destination", FULL),
         ],
         (INTERRUPT_CONTROL, "its_setup") => &[("target", WRONG), ("memory", WRONG)],
+        (BOOT_FRAMEBUFFER, "claim" | "retire") => &[("target", WRONG)],
         (DEVICE, "setup") => &[
             ("target", WRONG),
             ("memory", WRONG),

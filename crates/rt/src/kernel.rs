@@ -82,8 +82,8 @@ pub type InterruptControl = Object<{ wk::KERNEL_INTERRUPT_CONTROL }>;
 pub type InterruptHandler = Object<{ wk::KERNEL_INTERRUPT_HANDLER }>;
 pub type ItsDevice = Object<{ wk::KERNEL_ITS_DEVICE }>;
 pub type LogRing = Object<{ wk::KERNEL_LOG_RING }>;
-/// Its methods are refused `version_unsupported` until C24 builds the
-/// object.
+/// Who draws on the firmware's framebuffer (ADR 0042, rule 6): a display
+/// driver's.
 pub type BootFramebuffer = Object<{ wk::KERNEL_BOOT_FRAMEBUFFER }>;
 pub type DeviceMemory = Object<{ wk::KERNEL_DEVICE_MEMORY }>;
 pub type JobMemory = Object<{ wk::KERNEL_JOB_MEMORY }>;

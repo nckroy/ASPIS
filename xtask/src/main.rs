@@ -104,6 +104,7 @@ mod image;
 mod ksyms;
 mod library;
 mod lines;
+mod ppm;
 mod programs;
 mod qemu;
 mod symbolize;
@@ -1316,6 +1317,7 @@ fn test(host_only: bool) {
         eprintln!("xtask: {e}");
         failed.push("the forced panic's recent calls".into());
     }
+    failed.extend(taken_over_panics(build_id));
     // An initial image whose root-server entry's digest doesn't match its
     // contents: the stub refuses it before the kernel (K80). A test build
     // waives the whole image's digest, so the entry's own check is the
@@ -1342,6 +1344,79 @@ fn test(host_only: bool) {
     } else {
         fail(format!("failed: {}", failed.join(", ")));
     }
+}
+
+/// The background of a panic report: `kernel/src/console.rs`'s `PANIC_BG`.
+const PANIC_BACKGROUND: [u8; 3] = [0x7a, 0x1c, 0x1c];
+/// What the test kernel fills a screen with that something else has taken
+/// over: `kernel/src/framebuffer.rs`'s `TEST_COLOR`.
+const TEST_COLOR: [u8; 3] = [0x20, 0xd0, 0x60];
+
+/// A panic after a claim takes the whole screen: its first and last rows of
+/// pixels are the report's background, and none of what was there is left.
+fn whole_screen_report(p: &ppm::Ppm) -> Result<(), String> {
+    for (which, y) in [("first", 0), ("last", p.height - 1)] {
+        if let Some(c) = p.row(y).iter().find(|c| **c != PANIC_BACKGROUND) {
+            return Err(format!(
+                "the {which} row of pixels has {c:02x?}, not only the report's background"
+            ));
+        }
+    }
+    if let Some(at) = p.find(|c| c == TEST_COLOR) {
+        return Err(format!("{at}: what was on the screen is still there"));
+    }
+    // And it is a report, not only a background.
+    p.find(|c| c != PANIC_BACKGROUND)
+        .map(|_| ())
+        .ok_or_else(|| "nothing is written on the screen".into())
+}
+
+/// A panic after a retire draws nothing.
+fn untouched_screen(p: &ppm::Ppm) -> Result<(), String> {
+    match p.find(|c| c != TEST_COLOR) {
+        None => Ok(()),
+        Some(at) => Err(format!("{at}: something drew on a retired screen")),
+    }
+}
+
+/// A forced panic after something else has taken the screen over (C24; ADR
+/// 0042, rule 6): after a claim the report is on the whole screen, and after
+/// a retire on none of it. The UART has all of it in both.
+fn taken_over_panics(build_id: &str) -> Vec<String> {
+    type Check = fn(&ppm::Ppm) -> Result<(), String>;
+    let runs: [(&str, &str, Check); 2] = [
+        ("claimed", "panic: on the screen", whole_screen_report),
+        ("retired", "panic: the screen is retired", untouched_screen),
+    ];
+    let mut failed = Vec::new();
+    for (state, line, check) in runs {
+        let file = |ext: &str| build_dir().join(format!("screen-panic-{state}.{ext}"));
+        let opts = qemu::Options {
+            flavor: Flavor::Test,
+            config: "a72-v2".into(),
+            args: format!("test.panic={state}"),
+            // The report's last line.
+            expect: Some(line.into()),
+            require: vec![
+                "KERNEL PANIC: forced by test.panic".into(),
+                format!("kernel build {build_id}"),
+                " kernel_main+0x".into(),
+                "stopped 3 of 3 other cores".into(),
+                "end of the recent system calls".into(),
+            ],
+            screenshot: Some(file("png")),
+            picture: Some(qemu::Picture {
+                path: file("ppm"),
+                check,
+            }),
+            ..qemu::Options::default()
+        };
+        eprintln!("xtask: forced panic on a {state} screen");
+        if qemu::run(&opts) != 0 {
+            failed.push(format!("forced panic on a {state} screen"));
+        }
+    }
+    failed
 }
 
 /// `cargo xtask test --no-iommu`: the in-QEMU tests on a machine without an

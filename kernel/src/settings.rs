@@ -35,6 +35,10 @@ pub struct Settings {
     /// (`crate::power::testing`; test builds).
     #[cfg(aspis_test_build)]
     pub test_power: Option<crate::power::testing::Test>,
+    /// `test.panic=claimed` and `test.panic=retired`: the panic comes after
+    /// the boot framebuffer has been taken over that far (test builds).
+    #[cfg_attr(not(aspis_test_build), allow(dead_code))]
+    pub test_panic_screen: Option<crate::framebuffer::State>,
 }
 
 impl Default for Settings {
@@ -50,6 +54,7 @@ impl Default for Settings {
             test_panic_fault: false,
             #[cfg(aspis_test_build)]
             test_power: None,
+            test_panic_screen: None,
         }
     }
 }
@@ -90,7 +95,13 @@ pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
                 } else if cfg!(aspis_test_build) && a.key.starts_with("test.") {
                     if a.key == "test.panic" {
                         s.test_panic = true;
-                        s.test_panic_fault = a.value.is_some_and(|v| v.raw() == "fault");
+                        let how = a.value.map(|v| v.raw());
+                        s.test_panic_fault = how == Some("fault");
+                        s.test_panic_screen = match how {
+                            Some("claimed") => Some(crate::framebuffer::State::Claimed),
+                            Some("retired") => Some(crate::framebuffer::State::Retired),
+                            _ => None,
+                        };
                     }
                     #[cfg(aspis_test_build)]
                     if a.key == "test.power" {

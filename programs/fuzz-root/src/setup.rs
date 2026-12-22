@@ -16,13 +16,13 @@ use aspis_kfuzz::hostile::Own;
 use aspis_kfuzz::plan::{self, MAX_PLAN};
 use aspis_kfuzz::table::MethodId;
 use aspis_rt::interfaces::{
-    address_space::v1 as address_space, cnode::v1 as cnode, device::v1 as device,
-    interrupt_control::v1 as interrupt_control, job::v1 as job, job_memory::v1 as job_memory,
-    memory::v1 as memory, untyped::v1 as untyped,
+    address_space::v1 as address_space, boot_framebuffer::v1 as boot_framebuffer,
+    cnode::v1 as cnode, device::v1 as device, interrupt_control::v1 as interrupt_control,
+    job::v1 as job, job_memory::v1 as job_memory, memory::v1 as memory, untyped::v1 as untyped,
 };
 use aspis_rt::kernel::{
-    AddressSpace, CNode, Device, Endpoint, InterruptControl, Job, JobMemory, Memory, SchedControl,
-    Thread, Untyped,
+    AddressSpace, BootFramebuffer, CNode, Device, Endpoint, InterruptControl, Job, JobMemory,
+    Memory, SchedControl, Thread, Untyped,
 };
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::start::Start;
@@ -156,6 +156,8 @@ pub struct Lab<'a> {
     /// Where everything comes to (`crate::badge`).
     pub endpoint: Endpoint,
     pub log_ring: u64,
+    /// The boot framebuffer, retired by the setup. A machine may have none.
+    pub boot_framebuffer: Option<u64>,
     pub interrupt_control: u64,
     /// Device control over every requester.
     pub device_control: u64,
@@ -269,6 +271,36 @@ fn boot_cap(start: &Start<'_>, name: &str) -> u64 {
     match start.cap(name) {
         Some(a) => a,
         None => panic!("the startup block names no {name}"),
+    }
+}
+
+/// Claims the boot framebuffer twice and retires it twice, as a display
+/// driver that started again would. No program's call may do either
+/// (`aspis_kfuzz::hostile`), so from here on its state can't change.
+fn retire_screen(tally: &mut Tally, fb: &BootFramebuffer) {
+    use boot_framebuffer::Calls;
+    let first = Calls::claim(fb);
+    note(tally, ("boot_framebuffer", "claim"), &first);
+    let second = Calls::claim(fb);
+    note(tally, ("boot_framebuffer", "claim"), &second);
+    match (first, second) {
+        (Ok(a), Ok(b)) => {
+            let again = boot_framebuffer::plain::Console {
+                on_screen: false,
+                ..a
+            };
+            if b != again {
+                panic!("the second claim's state isn't the first's: {a:?}, then {b:?}");
+            }
+        }
+        (a, b) => panic!("can't claim the boot framebuffer twice: {a:?}, then {b:?}"),
+    }
+    for _ in 0..2 {
+        let r = Calls::retire(fb);
+        note(tally, ("boot_framebuffer", "retire"), &r);
+        if let Err(e) = r {
+            panic!("can't retire the boot framebuffer: {e:?}");
+        }
     }
 }
 
@@ -431,6 +463,10 @@ pub fn lab<'a>(
         smmu = device::Calls::setup(&devices, Slot(tables.slot));
     }
     note(&mut tally, ("device", "setup"), &smmu);
+    let boot_framebuffer = start.cap("boot_framebuffer");
+    if let Some(a) = boot_framebuffer {
+        retire_screen(&mut tally, &BootFramebuffer::from(Slot(a)));
+    }
     // The largest device piece, which the global calls retype from.
     let device_piece = untyped
         .iter()
@@ -574,6 +610,7 @@ pub fn lab<'a>(
         me: Thread::from(Slot(self_.main_thread)),
         endpoint,
         log_ring: boot_cap(start, "log_ring"),
+        boot_framebuffer,
         interrupt_control: boot_cap(start, "irq_control"),
         device_control,
         control,

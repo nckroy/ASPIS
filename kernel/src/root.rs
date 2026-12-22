@@ -272,7 +272,7 @@ fn library() -> (u64, u64, u64) {
 /// included, and names the slot for a CNode operation, such as the spawn
 /// engine's copy of a capability it gives a child. Empty slots are left
 /// out.
-const CAPS: [(&str, u64); 15] = [
+const CAPS: [(&str, u64); 16] = [
     (
         "sched_control",
         cboot::address(cboot::ROOT_BRIDGE, cboot::SCHED_CONTROL),
@@ -312,6 +312,10 @@ const CAPS: [(&str, u64); 15] = [
     (
         "log_ring",
         cboot::address(cboot::ROOT_BRIDGE, cboot::LOG_RING),
+    ),
+    (
+        "boot_framebuffer",
+        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_FRAMEBUFFER),
     ),
     (
         "root_image",

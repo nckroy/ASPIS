@@ -4,7 +4,7 @@
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
 use crate::lines::{self, Script, Send};
-use crate::{Flavor, build_dir, esp, fail, gdb, image};
+use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -28,6 +28,22 @@ const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
 pub const SCRATCH_SERIAL: &str = "ASPIS-SCRATCH-1";
 pub const SCRATCH_ID: &str = "scratch";
 const SCRATCH_SIZE: u64 = 16 << 20;
+
+/// A picture of the screen that a run must give, once it has seen
+/// `expect`, and what must be true of it.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    /// Where the picture is kept, as a PPM.
+    pub path: PathBuf,
+    /// Says what is wrong with it.
+    pub check: fn(&Ppm) -> Result<(), String>,
+}
+
+/// How often a picture is taken, and how far apart, before what is wrong
+/// with it counts: QEMU copies the guest's framebuffer into its own screen
+/// when it is asked for one, but only once the firmware has set it up.
+const PICTURE_TRIES: u32 = 20;
+const PICTURE_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -57,6 +73,9 @@ pub struct Options {
     /// caller changed, such as `cargo xtask test`'s corrupt root server.
     pub images: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    /// A run without this picture, or with a wrong one, fails, and says
+    /// why. A `screenshot` is for people: a run goes on without it.
+    pub picture: Option<Picture>,
     /// Give up after this many seconds; `None` waits as long as QEMU runs,
     /// which a `--gdb` run without `--timeout` does (ADR 0061, rule 1).
     pub timeout: Option<u64>,
@@ -119,6 +138,7 @@ impl Default for Options {
             linger: Duration::from_millis(500),
             images: None,
             screenshot: None,
+            picture: None,
             timeout: Some(120),
             smp: 4,
             memory: "1G".into(),
@@ -618,6 +638,7 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut seen = String::new();
     let mut script = o.script.clone();
     let mut from: Option<Instant> = None;
+    let mut pictured = false;
     let mut status = loop {
         if let Some(code) = q.exited() {
             break code;
@@ -666,13 +687,19 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             }
             thread::sleep(o.linger);
             if let Some(shot) = &o.screenshot {
-                match screendump(&qmp, shot) {
+                match screendump(&qmp, shot, "png") {
                     Ok(()) => eprintln!("xtask: screenshot in {}", shot.display()),
                     Err(err) => eprintln!("xtask: screenshot failed: {err}"),
                 }
             }
+            let picture = o.picture.as_ref().map_or(Ok(()), |p| take(&qmp, p));
             q.kill();
+            if let Err(why) = picture {
+                eprintln!("xtask: saw \"{e}\", but the picture is wrong: {why}");
+                break 1;
+            }
             eprintln!("xtask: saw \"{e}\"");
+            pictured = true;
             break 0;
         }
         if let Some((text, within)) = &o.limit_from
@@ -714,6 +741,13 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     {
         eprintln!("xtask: saw \"{r}\" at the end, which fails the run");
         status = 1;
+    }
+    // QEMU may have ended by itself, whatever it returned.
+    if o.picture.is_some() && !pictured {
+        eprintln!("xtask: the run ended with no picture that is right");
+        if status == 0 {
+            status = 1;
+        }
     }
     if let Some(from) = from {
         let s = from.elapsed().as_secs_f32();
@@ -792,8 +826,32 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Saves the screen as a PNG through QMP.
-fn screendump(sock: &Path, out: &Path) -> Result<(), String> {
+/// Takes the picture `p` until it is right, or [`PICTURE_TRIES`] times. The
+/// error is the last try's.
+fn take(qmp: &Path, p: &Picture) -> Result<(), String> {
+    let once = || {
+        // An old file is no picture of this run.
+        let _ = fs::remove_file(&p.path);
+        screendump(qmp, &p.path, "ppm")?;
+        let file = fs::read(&p.path).map_err(|e| format!("{}: {e}", p.path.display()))?;
+        (p.check)(&Ppm::parse(&file)?)
+    };
+    let mut last = Ok(());
+    for i in 0..PICTURE_TRIES {
+        if i > 0 {
+            thread::sleep(PICTURE_WAIT);
+        }
+        last = once();
+        if last.is_ok() {
+            eprintln!("xtask: the picture in {} is right", p.path.display());
+            break;
+        }
+    }
+    last.map_err(|e| format!("{e} ({PICTURE_TRIES} tries, {})", p.path.display()))
+}
+
+/// Saves the screen through QMP, as `format`: QEMU's `png` or `ppm`.
+fn screendump(sock: &Path, out: &Path, format: &str) -> Result<(), String> {
     if let Some(dir) = out.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -810,14 +868,16 @@ fn screendump(sock: &Path, out: &Path) -> Result<(), String> {
     for msg in [
         "{\"execute\":\"qmp_capabilities\"}".to_string(),
         format!(
-            "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{path}\",\"format\":\"png\"}}}}"
+            "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{path}\",\"format\":\"{format}\"}}}}"
         ),
     ] {
         s.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
         s.write_all(b"\n").map_err(|e| e.to_string())?;
         loop {
             line.clear();
-            r.read_line(&mut line).map_err(|e| e.to_string())?;
+            if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("QMP closed".into());
+            }
             if line.contains("\"return\"") {
                 break;
             }

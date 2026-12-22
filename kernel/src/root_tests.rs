@@ -315,6 +315,12 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
         get("log_ring"),
         Some(cboot::address(cboot::ROOT_BRIDGE, cboot::LOG_RING))
     );
+    // Named exactly when the machine has one (C24).
+    assert_eq!(
+        get("boot_framebuffer"),
+        crate::framebuffer::present()
+            .then(|| cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_FRAMEBUFFER))
+    );
     assert_eq!(
         get("root_image"),
         Some(cboot::address(cboot::ROOT_BRIDGE, cboot::ROOT_IMAGE))

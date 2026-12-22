@@ -153,7 +153,7 @@ pub fn class(m: &Method) -> Class {
     of(m).map_or(Class::Unbuilt, |r| r.class)
 }
 
-use Class::{Any as Free, Global, Pool, Sandbox, Unbuilt, Victim};
+use Class::{Any as Free, Global, Pool, Sandbox, Victim};
 use Role::*;
 
 const PAGE: u64 = 4096;
@@ -695,9 +695,11 @@ pub static ROWS: &[Row] = &[
     // is refused (`crate::fill`). What the badge's limit lets through is
     // the pool's writer's (`Seed::LogRing`).
     row(LOG_RING, "write", Free, 2, &[]),
-    row(BOOT_FRAMEBUFFER, "adopt", Unbuilt, 0, &[]),
-    row(BOOT_FRAMEBUFFER, "retire", Unbuilt, 0, &[]),
-    row(BOOT_FRAMEBUFFER, "state", Unbuilt, 0, &[]),
+    // Its states only go forward, for the whole machine.
+    row(BOOT_FRAMEBUFFER, "claim", Global, 0, &[]),
+    row(BOOT_FRAMEBUFFER, "retire", Global, 0, &[]),
+    row(BOOT_FRAMEBUFFER, "state", Free, 1, &[]),
+    row(BOOT_FRAMEBUFFER, "info", Free, 1, &[]),
     row(
         DEVICE_MEMORY,
         "map",

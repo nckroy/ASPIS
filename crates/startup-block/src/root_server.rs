@@ -71,7 +71,7 @@ pub const fn self_record() -> SelfRecord {
 
 /// CAPS's names and the root slots they name, in CAPS's order. The kernel
 /// leaves out a name whose slot the boot left empty.
-pub const CAPS: [(&str, u64); 15] = [
+pub const CAPS: [(&str, u64); 16] = [
     ("sched_control", 4),
     ("irq_control", 6),
     ("root_job", 7),
@@ -82,6 +82,7 @@ pub const CAPS: [(&str, u64); 15] = [
     ("seed", 12),
     ("library", 13),
     ("log_ring", 14),
+    ("boot_framebuffer", 15),
     ("root_image", 32),
     ("root_start", 33),
     ("root_cnode_bridge", BRIDGE),

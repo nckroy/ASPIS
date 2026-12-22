@@ -42,6 +42,7 @@ pub const fn public(private: u64) -> u16 {
         k::JOB => iface::JOB,
         k::JOB_MEMORY => iface::JOB_MEMORY,
         k::LOG_RING => iface::LOG_RING,
+        k::BOOT_FRAMEBUFFER => iface::BOOT_FRAMEBUFFER,
         k::IRQ_CONTROL => iface::INTERRUPT_CONTROL,
         k::IRQ_HANDLER => iface::INTERRUPT_HANDLER,
         k::ITS_DEVICE => iface::ITS_DEVICE,
@@ -59,7 +60,8 @@ pub const fn public(private: u64) -> u16 {
 /// object types that ASPIS has). Any other value is `None`, which the
 /// library refuses as `invalid_argument` before making the call. Memory
 /// objects, pagers, device memory, jobs, devices and the interrupt objects
-/// come from their own calls, and power control from nowhere but the boot.
+/// come from their own calls, and power control and the boot framebuffer from
+/// the boot alone.
 pub const fn private(public: u16) -> Option<u8> {
     Some(match public {
         iface::UNTYPED => k::UNTYPED,

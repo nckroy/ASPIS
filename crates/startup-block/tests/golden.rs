@@ -123,11 +123,11 @@ fn the_worst_cases_fit_a_page() {
         assert_eq!(address, 16 + 63 - i as u64);
     }
 
-    // The root server: 1.0's 3,120 octets, the same two records and 784
+    // The root server: 1.0's 3,168 octets, the same two records and 784
     // for 48 ranges.
     let root = read_golden("root-server");
-    assert_eq!(root.len(), 3120 + 16 + 16 + 784);
-    assert_eq!(root.len(), 3936);
+    assert_eq!(root.len(), 3168 + 16 + 16 + 784);
+    assert_eq!(root.len(), 3984);
     let b = Block::decode(&root).unwrap();
     assert_eq!(b.self_, root_self());
     let u = b.untyped.unwrap();

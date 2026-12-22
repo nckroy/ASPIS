@@ -816,14 +816,10 @@ fn method_numbers(kernel: &[KernelFile]) -> Vec<String> {
                 by_call.entry(n).or_default().push((object, row.name));
             }
             Impl::Library => {}
-            Impl::Unbuilt(_) => {
-                if object != "boot_framebuffer" {
-                    problems.push(format!(
-                        "kabi::METHODS: {object}/{} is unbuilt; only boot_framebuffer's methods are",
-                        row.name
-                    ));
-                }
-            }
+            Impl::Unbuilt(_) => problems.push(format!(
+                "kabi::METHODS: {object}/{} is unbuilt; every interface's object is built",
+                row.name
+            )),
         }
     }
     for (n, users) in by_call {

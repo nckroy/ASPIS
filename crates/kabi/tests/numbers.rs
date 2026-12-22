@@ -108,7 +108,7 @@ fn methods_are_unique_numbered_from_1_and_in_order() {
 }
 
 #[test]
-fn only_the_library_s_and_c24_s_methods_make_no_call() {
+fn only_the_library_s_methods_make_no_call() {
     for r in METHODS {
         match r.implementation {
             Impl::Call(_) => {}
@@ -117,22 +117,13 @@ fn only_the_library_s_and_c24_s_methods_make_no_call() {
                     || (r.interface, r.name) == (iface::CNODE, "copy_table"),
                 "{r:?}"
             ),
-            Impl::Unbuilt(owner) => {
-                assert_eq!(
-                    (r.interface, owner),
-                    (iface::BOOT_FRAMEBUFFER, "C24"),
-                    "{r:?}"
-                );
-            }
+            Impl::Unbuilt(_) => panic!("{r:?}: every interface's object is built"),
         }
     }
-    // Every clock and boot framebuffer method is the library's or unbuilt.
+    // Every clock method is the library's.
     for r in METHODS {
         if r.interface == iface::CLOCK {
             assert_eq!(r.implementation, Impl::Library);
-        }
-        if r.interface == iface::BOOT_FRAMEBUFFER {
-            assert!(matches!(r.implementation, Impl::Unbuilt(_)));
         }
     }
 }
@@ -181,6 +172,7 @@ fn kind_codes_are_kcap_s_tags() {
         (kind::JOB, Kind::Job),
         (kind::JOB_MEMORY, Kind::JobMemory),
         (kind::LOG_RING, Kind::LogRing),
+        (kind::BOOT_FRAMEBUFFER, Kind::BootFramebuffer),
         (kind::IRQ_CONTROL, Kind::IrqControl),
         (kind::IRQ_HANDLER, Kind::IrqHandler),
         (kind::ITS_DEVICE, Kind::ItsDevice),

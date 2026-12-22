@@ -905,3 +905,30 @@ stub! {
     { x1 = level },
     {},
 }
+
+// aspis.kernel.boot_framebuffer (C24). claim's result is in the IPC
+// buffer.
+stub! {
+    kil_boot_framebuffer_v1_claim, BOOT_FRAMEBUFFER_CLAIM,
+    boot_framebuffer_v1::claim, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_boot_framebuffer_v1_retire, BOOT_FRAMEBUFFER_RETIRE,
+    boot_framebuffer_v1::retire, Plain, mirror(false, false),
+    {},
+    {},
+}
+stub! {
+    kil_boot_framebuffer_v1_state, BOOT_FRAMEBUFFER_STATE,
+    boot_framebuffer_v1::state, Plain, mirror(false, false),
+    {},
+    { result = x1 },
+}
+stub! {
+    kil_boot_framebuffer_v1_info, BOOT_FRAMEBUFFER_INFO,
+    boot_framebuffer_v1::info, Plain, mirror(false, false),
+    {},
+    { width = x1, height = x2, stride = x3, format = x4, offset = x5, octets = x6 },
+}

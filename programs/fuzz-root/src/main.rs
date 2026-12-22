@@ -30,7 +30,8 @@
 //! a shared interrupt and an MSI vector's, and a device from narrowed device
 //! control, for the pool, and in one program in eight device memory given to
 //! a job and mapped. `its_setup`, `device/setup` and each `give_root`, the
-//! root job's and its job memory's, succeed once a boot ([`setup`]).
+//! root job's and its job memory's, succeed once a boot ([`setup`]). The
+//! boot framebuffer is claimed and retired there too.
 //!
 //! **A run ends with what it reached:** every method's calls made, ok and
 //! refused, the refusals that found a capability gone or a job ending, and

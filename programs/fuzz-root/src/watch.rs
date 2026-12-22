@@ -567,6 +567,7 @@ impl Env for Hostile<'_, '_> {
             ("target", kind::JOB) => self.lab.job.address(),
             ("target", kind::JOB_MEMORY) => self.lab.root_memory,
             ("target", kind::INTERRUPT_CONTROL) => self.lab.interrupt_control,
+            ("target", kind::BOOT_FRAMEBUFFER) => self.lab.boot_framebuffer.unwrap_or(0),
             ("target", kind::DEVICE) => self.lab.device_control,
             ("space", _) => self.lab.space.address(),
             ("piece", _) => self.own(Own::Ram),

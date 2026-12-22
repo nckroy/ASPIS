@@ -61,21 +61,6 @@ pub struct Exception {
 /// test checks that each names a method of the table or a fault kind.
 pub const EXCEPTIONS: &[Exception] = &[
     Exception {
-        what: "boot_framebuffer/adopt",
-        never: Never::Made,
-        why: "the library has no call for it until C24",
-    },
-    Exception {
-        what: "boot_framebuffer/retire",
-        never: Never::Made,
-        why: "the library has no call for it until C24",
-    },
-    Exception {
-        what: "boot_framebuffer/state",
-        never: Never::Made,
-        why: "the library has no call for it until C24",
-    },
-    Exception {
         what: "interrupt_control/msi_alloc",
         never: Never::Ok,
         why: "QEMU's SMMU translates for every requester, whose MSIs go through its device",

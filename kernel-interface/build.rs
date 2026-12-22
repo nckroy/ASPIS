@@ -11,7 +11,7 @@
 //! - `table.rs`: the entry table, as `global_asm!` in the `.kil_table`
 //!   section, which the link script puts at offset 0. An interface has an
 //!   entry unless every method of it is unbuilt (`kabi::Impl::Unbuilt`),
-//!   as the boot framebuffer's are until C24. Each function slot holds the
+//!   as no interface's are today. Each function slot holds the
 //!   base-relative offset of `kil_<name>_v<M>_<method>`, or 0 for an
 //!   unbuilt method; slot 0 holds 0.
 //!

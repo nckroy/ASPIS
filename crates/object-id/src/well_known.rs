@@ -73,8 +73,7 @@ pub const KERNEL_INTERRUPT_HANDLER: u16 = 0x010e;
 pub const KERNEL_ITS_DEVICE: u16 = 0x010f;
 /// `aspis.kernel.log_ring`, the kernel log ring's.
 pub const KERNEL_LOG_RING: u16 = 0x0110;
-/// `aspis.kernel.boot_framebuffer`, the boot framebuffer's, which C24
-/// builds and publishes.
+/// `aspis.kernel.boot_framebuffer`, the boot framebuffer's (C24).
 pub const KERNEL_BOOT_FRAMEBUFFER: u16 = 0x0111;
 /// `aspis.kernel.device_memory`, the device memory object's.
 pub const KERNEL_DEVICE_MEMORY: u16 = 0x0112;

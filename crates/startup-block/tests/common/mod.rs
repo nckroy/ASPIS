@@ -210,7 +210,7 @@ fn largest(minor: Option<u16>, after: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     .0
 }
 
-/// The root server's block: the kernel's 15 CAPS names, each through the
+/// The root server's block: the kernel's 16 CAPS names, each through the
 /// bridge, `(34 << 7) | r` (`aspis_startup_block::root_server`); 2048
 /// pieces; first free `37 << 7`; the prefix numbered 0, 48 ranges and the
 /// feature word, still 0 as the kernel first writes it.
@@ -416,7 +416,7 @@ pub const GOLDEN: [Golden; 16] = [
     ),
     (
         "root-server",
-        "The root server's shape: the kernel's 15 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 37 << 7; the prefix numbered 0, 48 ranges and the feature word.",
+        "The root server's shape: the kernel's 16 CAPS names, each through the bridge, (34 << 7) | r; 2048 untyped pieces; radix 7 and guard size 50, first free slot 37 << 7; the prefix numbered 0, 48 ranges and the feature word.",
         root_server,
     ),
     (
