@@ -20,6 +20,7 @@ use common::{
 };
 
 const REALM: &str = "realm.test";
+const DAY: i64 = life::DAY;
 
 fn number() -> EnterpriseNumber {
     EnterpriseNumber::example()
@@ -54,7 +55,25 @@ fn a_relying_party_takes_every_certificate() {
         .unwrap();
     assert_eq!(*signer.key(), key("tree").public());
     assert_eq!(signer.generation(), 1);
-    assert_eq!(made.root.validity().seconds(), life::ROOT);
+    // ADR 0083, rule 8. The library holds only leaves to a fixed ceiling, so
+    // nobody else would notice another life here.
+    assert_eq!(
+        (life::ROOT, life::CA, life::NODE),
+        (7_305 * DAY, 1_096 * DAY, 7 * DAY)
+    );
+    for (what, certificate, seconds) in [
+        ("the root", &made.root, life::ROOT),
+        ("the CA for calls between nodes", &made.rpc_ca, life::CA),
+        ("the CA for HTTPS", &made.https_ca, life::CA),
+        ("the tree's key", &made.tree, life::CA),
+        ("the founding node", &made.node, life::NODE),
+    ] {
+        let certificate = again(certificate);
+        let validity = certificate.validity();
+        assert_eq!(validity.seconds(), seconds, "{what}");
+        let from = validity.not_before().seconds();
+        assert_eq!(from, NOW - life::BACKDATE, "{what}");
+    }
 }
 
 #[test]

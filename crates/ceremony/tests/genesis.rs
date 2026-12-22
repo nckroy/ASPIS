@@ -15,6 +15,7 @@ use aspis_ceremony::genesis::{
     token_ceiling,
 };
 use aspis_crypto::hash::sha3_256;
+use aspis_object_id::{ObjectId, well_known};
 use aspis_tree::{
     Addr, Builder, Change, Found, Hash, Item, Key, Link, Node, Nodes, Path, ReadNodes, RecordRef,
     Was, apply, get, hash,
@@ -207,9 +208,76 @@ fn the_records_are_the_plans() {
         assert_eq!(signed, certificate.tbs_hash());
         let public: Vec<_> = found.key.iter().collect();
         assert_eq!(public, sha3_256(certificate.public_key_octets()));
+        let serial: Vec<_> = found.serial.iter().collect();
+        assert_eq!(serial, certificate.serial().as_octets());
+        let validity = certificate.validity();
+        for (found, want) in [
+            (&found.not_before, validity.not_before()),
+            (&found.not_after, validity.not_after()),
+        ] {
+            assert_eq!((found.seconds, found.nanos), (want.seconds(), 0));
+        }
+        assert!(found.not_before.seconds < found.not_after.seconds);
         let key = Key::IssuerHead(aspis_tree::key::IssuerPart::of(&issuer));
         assert!(matches!(entry(key), Entry::Issuer(_)));
     }
+}
+
+/// Every record of a schema fragment, whole: a decision point validates
+/// policies against these texts, and against nothing else.
+#[test]
+fn the_schema_records_are_the_fragments() {
+    let made = Made::new(REALM);
+    let genesis = build(&made.material()).unwrap();
+    let mut found = BTreeMap::new();
+    for (path, record) in entries(&genesis) {
+        if let Entry::Schema(schema) = record::decode(record).unwrap() {
+            let id = ObjectId::from_octets(schema.interface);
+            assert_eq!(path, Key::schema(&id, schema.major).path());
+            let text = schema.text.to_string();
+            let old = found.insert((id.octets(), schema.major), (schema.minor, text));
+            assert!(old.is_none());
+        }
+    }
+    let want: BTreeMap<_, _> = FRAGMENTS
+        .iter()
+        .map(|f| {
+            let number = well_known::number_of(f.interface).unwrap();
+            let id = well_known::reserved(number).unwrap();
+            assert!(f.text.contains("namespace"), "{}", f.interface);
+            ((id.octets(), f.major), (f.minor, f.text.to_string()))
+        })
+        .collect();
+    assert_eq!(want.len(), FRAGMENTS.len());
+    assert_eq!(found, want);
+}
+
+/// The records but the schema fragments', octet for octet. **These values
+/// were computed apart from the library,** by a Python script that hashes with
+/// the functions of `tools/ci/check-tree-golden.py`, encodes the records from
+/// their declarations in the interface, and reads the certificates with a DER
+/// reader of its own.
+///
+/// The fragments' records are left out, since each new interface adds one.
+/// The test above compares those with their files. Anything else that changes
+/// here changes what a realm is founded with, so compute the values anew, and
+/// don't take them from the failure.
+#[test]
+fn the_other_records_are_what_another_program_computes() {
+    let made = Made::new(REALM);
+    let genesis = build(&made.material()).unwrap();
+    let own: Vec<_> = entries(&genesis)
+        .into_iter()
+        .filter(|(_, r)| !matches!(record::decode(r), Ok(Entry::Schema(_))))
+        .collect();
+    let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
+    let octets = octets.concat();
+    assert_eq!((own.len(), octets.len()), (13, 4_294));
+    let hex = |octets: &[u8]| -> String { octets.iter().map(|o| format!("{o:02x}")).collect() };
+    let records = "c387ba64f258535aa7727dd65b7e9c920dadcecc949d5e7c95f5e8b8b7b014e2";
+    assert_eq!(hex(&sha3_256(&octets)), records);
+    let top = "5ee24b17db9cadc85f50d39ede24f386e92b8c0985062e809fe3c4ed8571d49d";
+    assert_eq!(built(&own).to_string(), top);
 }
 
 #[test]
@@ -329,6 +397,23 @@ fn the_ceiling_is_adr_0085s() {
         });
     let record = plain(&std::fs::read_to_string(record.unwrap()).unwrap());
     assert!(record.contains(&plain(token_ceiling())), "rule 9's text");
+}
+
+/// The policies, word for word. The realm's first signed root grants what the
+/// second says to every administrator, so a change of it must be made here
+/// too, by hand.
+#[test]
+fn the_policies_grant_this_and_nothing_else() {
+    let id = ids().administrators;
+    let ask = format!(
+        "permit ( principal in aspis::group::\"{id}\", \
+         action in [aspis::Action::\"aspis.pdp/1/@decide\", \
+         aspis::Action::\"aspis.pdp/1/@search\"], resource );"
+    );
+    assert_eq!(plain(&administrators_ask(&id)), ask);
+    let ceiling = "forbid (principal, action, resource) unless { context has token && \
+                   context.token.scopes.containsAny(context.action_scopes) };";
+    assert_eq!(plain(token_ceiling()), ceiling);
 }
 
 #[test]

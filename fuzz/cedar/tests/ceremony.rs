@@ -7,12 +7,12 @@
 
 mod common;
 
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use aspis_ceremony::genesis::{FRAGMENTS, administrators_ask, token_ceiling};
 use aspis_object_id::ObjectId;
-use cedar_policy::{Decision, Entities, PolicySet, Schema};
-use common::{decide, join, policies, request, uid, valid, validate};
+use cedar_policy::{ActionConstraint, Decision, Entities, PolicySet, Schema};
+use common::{action, decide, join, policies, request, uid, valid, validate};
 use fuzz_cedar::Text;
 use serde_json::{Value, json};
 
@@ -98,6 +98,78 @@ fn strict_validation_takes_both_policies() {
     // So a name that no fragment declares would be found.
     let wrong = ask_text().replace("@search", "@serch");
     assert!(!validate(&SCHEMA, &policies(&wrong)).0.is_empty());
+}
+
+/// A text's one policy, in Cedar's own form.
+fn parsed(text: &str) -> Value {
+    let set = policies(text);
+    let all: Vec<_> = set.policies().collect();
+    assert_eq!(all.len(), 1, "{text}");
+    all[0].to_json().unwrap()
+}
+
+/// What the policies are about, whole, as Cedar reads them. Most actions are
+/// of interfaces that no object type has yet, so no decision would show a
+/// scope that is too wide. It would begin to permit when one has.
+#[test]
+fn the_policies_have_this_scope_and_no_other() {
+    let action = |name: &str| json!({ "type": "aspis::Action", "id": name });
+    let group = json!({ "type": "aspis::group", "id": group().to_string() });
+    let ask = json!({
+        "effect": "permit",
+        "principal": { "op": "in", "entity": group },
+        "action": { "op": "in", "entities": SCOPES.map(action) },
+        "resource": { "op": "All" },
+        "conditions": [],
+    });
+    assert_eq!(parsed(&ask_text()), ask);
+
+    let context = json!({ "Var": "context" });
+    let of = |left: &Value, attr: &str| json!({ ".": { "left": left, "attr": attr } });
+    let scopes = of(&of(&context, "token"), "scopes");
+    let ceiling = json!({
+        "effect": "forbid",
+        "principal": { "op": "All" },
+        "action": { "op": "All" },
+        "resource": { "op": "All" },
+        "conditions": [{
+            "kind": "unless",
+            "body": { "&&": {
+                "left": { "has": { "left": context, "attr": "token" } },
+                "right": { "containsAny": {
+                    "left": scopes,
+                    "right": of(&context, "action_scopes"),
+                } },
+            } },
+        }],
+    });
+    assert_eq!(parsed(CEILING), ceiling);
+}
+
+/// Of all the actions in the tree's schema, the two groups cover `aspis.pdp`'s
+/// four methods and themselves.
+#[test]
+fn the_group_may_do_these_actions_alone() {
+    let text = ask_text();
+    let set = policies(&text);
+    let ActionConstraint::In(scope) = set.policies().next().unwrap().action_constraint() else {
+        panic!("a list of actions");
+    };
+    let actions = SCHEMA.action_entities().unwrap();
+    let all: Vec<_> = actions.iter().map(|entity| entity.uid()).collect();
+    assert!(all.len() > 60, "{}", all.len());
+    let covered: BTreeSet<_> = all
+        .iter()
+        .filter(|a| {
+            scope
+                .iter()
+                .any(|s| *a == s || actions.is_ancestor_of(s, a))
+        })
+        .map(ToString::to_string)
+        .collect();
+    let names = METHODS.map(|m| format!("aspis.pdp/1/{m}"));
+    let names = names.iter().map(String::as_str).chain(SCOPES);
+    assert_eq!(covered, names.map(|n| action(n).to_string()).collect());
 }
 
 #[test]
