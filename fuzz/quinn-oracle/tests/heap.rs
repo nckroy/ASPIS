@@ -14,7 +14,7 @@ mod common;
 
 use std::sync::Arc;
 
-use aspis_quic::{Fault, Handshake, Identity, MAX_HANDSHAKE_OCTETS};
+use aspis_quic::{Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_HANDSHAKE_OCTETS};
 use common::net::{Peer, lock};
 use common::ours::glue::ALPN;
 use zeroize::Zeroizing;
@@ -66,6 +66,8 @@ impl Meter {
             let before = fuzz_alloc::live();
             let answer = me.answer(&question, them);
             self.live += fuzz_alloc::live() - before;
+            // It shares the chain, which the call is to free.
+            drop(question);
             self.call(|end| end.answer(answer)).expect("a good answer");
         }
     }
@@ -88,28 +90,130 @@ fn seed(end: &str) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(Peer::seed(end, 1))
 }
 
-/// A peer whose chain has two issuers of `more` octets each. Here a leaf is
-/// only a public key.
-fn peer(name: &str, of: &Peer, more: usize) -> Arc<Peer> {
+/// A peer whose chain has `count` issuers of `more` octets each. Here a leaf
+/// is only a public key.
+fn peer(name: &str, of: &Peer, count: usize, more: usize) -> Arc<Peer> {
     let mut chain = of.chain.clone();
     chain.truncate(1);
-    chain.extend([vec![1; more], vec![2; more]]);
+    chain.resize(1 + count, vec![1; more]);
     Arc::new(Peer {
         key: Peer::generate(name),
         chain,
     })
 }
 
+/// A handshake message.
+fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+    let length = (body.len() as u32).to_be_bytes();
+    [&[kind], &length[1..], body].concat()
+}
+
+/// `Certificate` with these certificates and no extensions.
+fn certificates(chain: &[Vec<u8>]) -> Vec<u8> {
+    let mut list = Vec::new();
+    for certificate in chain {
+        list.extend(&(certificate.len() as u32).to_be_bytes()[1..]);
+        list.extend(certificate);
+        list.extend([0, 0]);
+    }
+    let length = (list.len() as u32).to_be_bytes();
+    message(11, &[&[0], &length[1..], &list].concat())
+}
+
+/// A ClientHello that names as many protocols as fit in `octets`, each of
+/// one octet.
+fn hello_of_protocols(octets: usize) -> Vec<u8> {
+    let names = [1, b'x'].repeat(octets.min(0xfff0) / 2);
+    let mut body = [&[3, 3][..], &[7; 32], &[0, 0, 2, 0x13, 3, 1, 0]].concat();
+    let length = names.len() as u16;
+    body.extend((length + 6).to_be_bytes());
+    body.extend([0, 16]);
+    body.extend((length + 2).to_be_bytes());
+    body.extend(length.to_be_bytes());
+    body.extend(names);
+    message(1, &body)
+}
+
+/// A server that has said its part, and waits for the client's certificate.
+fn waiting(peer: &Peer, them: &Peer) -> Meter {
+    let identity = Arc::new(Identity::new(peer.chain.clone(), ALPN).expect("an identity"));
+    let hello = client(them).write().concat();
+    let mut server = Meter::new(|| {
+        Handshake::server(identity.clone(), seed("server"), vec![2; 100]).expect("a server")
+    });
+    server.read(&hello, peer, them);
+    server.write();
+    server
+}
+
+fn client(peer: &Peer) -> Meter {
+    let identity = Arc::new(Identity::new(peer.chain.clone(), ALPN).expect("an identity"));
+    Meter::new(|| Handshake::client(identity, seed("client"), vec![1; 100]).expect("a client"))
+}
+
+/// What a stranger gets with messages of very many small parts, which take
+/// far more room apart than on the wire. Each is refused before it is taken
+/// apart. Without the limits, 61 KiB of certificates took 1.2 MiB.
+fn many_small_parts(a: &Peer, b: &Peer) {
+    let mut ends = Vec::new();
+    for more in [MAX_CERTIFICATES, 1000, 5000, 9200] {
+        let mut chain = a.chain[..1].to_vec();
+        chain.resize(1 + more, vec![1]);
+        let mut server = waiting(b, a);
+        let said = server.sent;
+        let flight = certificates(&chain);
+        let mut pieces = flight.chunks(1100);
+        let result = pieces.try_for_each(|p| server.call(|end| end.read(p)).map(drop));
+        eprintln!(
+            "server, {} small certificates in {} KiB: at most {} KiB",
+            more,
+            flight.len() / KIB,
+            (server.peak - said) / KIB
+        );
+        ends.push((format!("{more} certificates"), result, server.peak - said));
+    }
+    for octets in [4 * KIB, 60 * KIB] {
+        let mut server = Meter::new(|| {
+            let identity = Arc::new(Identity::new(b.chain.clone(), ALPN).expect("an identity"));
+            Handshake::server(identity, seed("server"), vec![2; 100]).expect("a server")
+        });
+        let hello = hello_of_protocols(octets);
+        let mut pieces = hello.chunks(1100);
+        let result = pieces.try_for_each(|p| server.call(|end| end.read(p)).map(drop));
+        eprintln!(
+            "server, a hello of {} KiB of protocols: at most {} KiB",
+            hello.len() / KIB,
+            server.peak / KIB
+        );
+        ends.push((format!("{octets} of protocols"), result, server.peak));
+    }
+    for (name, result, peak) in ends {
+        assert!(
+            matches!(result, Err(Fault::Alert(..))),
+            "{name}: {result:?}"
+        );
+        // What was measured is 176 KiB. All of it is octets as they came.
+        assert!(peak <= 200 * KIB, "{name}: {} KiB", peak / KIB);
+    }
+}
+
 #[test]
 fn a_handshake() {
     let _lock = lock();
     let [a, b] = Peer::pair();
+    many_small_parts(&a, &b);
     // The most that each may take: what was measured in December 2026, and
     // about a tenth. The last chain nearly fills MAX_HANDSHAKE_OCTETS.
-    for (more, most) in [(0, 120), (6 * KIB, 265), (12 * KIB, 385), (28 * KIB, 740)] {
+    for (count, more, most) in [
+        (2, 0, 120),
+        (2, 6 * KIB, 265),
+        (2, 12 * KIB, 385),
+        (2, 28 * KIB, 740),
+        (MAX_CERTIFICATES - 1, 7 * KIB, 740),
+    ] {
         let peers = [
-            peer("first", &a, more.max(1)),
-            peer("second", &b, more.max(1)),
+            peer("first", &a, count, more.max(1)),
+            peer("second", &b, count, more.max(1)),
         ];
         let identity =
             |peer: &Peer| Arc::new(Identity::new(peer.chain.clone(), ALPN).expect("an identity"));
@@ -139,7 +243,7 @@ fn a_handshake() {
         assert!(!client.end.is_handshaking() && !server.end.is_handshaking());
         for (name, end) in [("client", &client), ("server", &server)] {
             eprintln!(
-                "{name}, issuers of {} KiB: at most {} KiB, and {} KiB at the end",
+                "{name}, {count} issuers of {} KiB: at most {} KiB, and {} KiB at the end",
                 more / KIB,
                 end.peak / KIB,
                 (end.live - end.sent) / KIB

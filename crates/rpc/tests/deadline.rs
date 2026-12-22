@@ -15,12 +15,15 @@ fn send(left: u64, round_trip: u64) -> Option<u64> {
 }
 
 #[test]
-fn the_round_trip_takes_at_most_half() {
+fn the_round_trip_is_taken_off() {
     assert_eq!(send(1_000, 0), Some(1_000));
-    assert_eq!(send(1_000, 499), Some(501));
-    assert_eq!(send(1_000, 500), Some(500));
-    assert_eq!(send(1_000, 501), Some(500));
-    assert_eq!(send(1_001, u64::MAX), Some(501));
+    assert_eq!(send(1_000, 501), Some(499));
+    assert_eq!(send(1_000, 999), Some(1));
+    // Nothing is left, so the call isn't sent.
+    assert_eq!(send(1_000, 1_000), None);
+    assert_eq!(send(1_000, 1_001), None);
+    // 10 ms, over a round trip of 50.
+    assert_eq!(send(10_000_000, 50_000_000), None);
     assert_eq!(send(DEFAULT, 20_000_000), Some(29_980_000_000));
 }
 
@@ -28,12 +31,13 @@ fn the_round_trip_takes_at_most_half() {
 fn the_edges() {
     for round_trip in [0, 1, u64::MAX] {
         assert_eq!(send(0, round_trip), None, "the deadline has passed");
-        assert_eq!(send(1, round_trip), Some(1));
     }
+    assert_eq!(send(1, 0), Some(1));
+    assert_eq!(send(1, 1), None);
     assert_eq!(send(2, 1), Some(1));
     assert_eq!(send(u64::MAX, 0), Some(u64::MAX));
     assert_eq!(send(u64::MAX, 1), Some(u64::MAX - 1));
-    assert_eq!(send(u64::MAX, u64::MAX), Some(1 << 63));
+    assert_eq!(send(u64::MAX, u64::MAX), None);
 
     let run = |n| to_run(NonZeroU64::new(n).unwrap());
     assert_eq!(run(1), 1);
@@ -53,10 +57,9 @@ fn whatever_the_numbers() {
         let left = rng.next() >> rng.below(64);
         let round_trip = rng.next() >> rng.below(64);
         match send(left, round_trip) {
-            None => assert_eq!(left, 0),
+            None => assert!(left <= round_trip),
             Some(n) => {
-                assert!(n <= left && n >= left - left / 2);
-                assert!(n == left - left / 2 || n == left - round_trip);
+                assert_eq!(u128::from(n) + u128::from(round_trip), left.into());
             }
         }
     }

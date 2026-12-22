@@ -77,7 +77,10 @@ mod tests;
 mod verify;
 
 pub use ask::{Answer, Ask, Question};
-pub use handshake::{Fault, Handshake, Identity, MAX_HANDSHAKE_OCTETS, MAX_RUNS, Status};
+pub use handshake::{
+    Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_HANDSHAKE_OCTETS, MAX_MESSAGE_OCTETS,
+    MAX_RUNS, Status,
+};
 pub use quinn_proto;
 
 #[cfg(test)]

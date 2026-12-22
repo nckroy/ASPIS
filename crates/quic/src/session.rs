@@ -346,8 +346,11 @@ impl HandshakeTokenKey for EndpointKey {
     }
 }
 
-/// The key of one token. quinn draws 32 octets for each, so no two have the
-/// same key, and the nonce can be constant.
+/// The key of one token. quinn draws 16 octets (a `u128`) for each, and the
+/// key is made from them and the endpoint's key. Two tokens of one
+/// [`EndpointKey`] share a key only after about 2^64 of them, so the nonce
+/// can be constant. **An endpoint key must not seal that many.** Each run of
+/// an endpoint has a new one, which keeps far below it.
 struct TokenKey(aead::ChaCha20Poly1305Key);
 
 const TOKEN_NONCE: [u8; 12] = [0; 12];

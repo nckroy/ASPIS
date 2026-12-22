@@ -114,7 +114,9 @@ pub fn after_loss(written: bool) -> Outcome {
 }
 
 /// What a caller may know about its call when the server's node resets the
-/// stream with `code`, in place of an answer.
+/// stream with `code`, in place of an answer. A node sends
+/// `ASPIS_MALFORMED` and `ASPIS_TOO_LARGE` only for a request, before its
+/// manager has it.
 ///
 /// A code that nobody defined, or that says nothing about the call, counts as
 /// a lost connection: the method may have run.

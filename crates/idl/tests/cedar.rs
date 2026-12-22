@@ -451,12 +451,14 @@ fn the_limit_is_exact() {
     );
     // With its comments the longest text is over the limit, and a shorter
     // one isn't.
+    // REUSE-IgnoreStart
     let spdx = ["SPDX-License-Identifier: MPL-2.0".to_string()];
     let f = schema(&[&exact]).unwrap();
     assert_eq!(file(&f[0], "v1.idl", &spdx), None);
     let f = schema(&[&grown(0)]).unwrap();
     let whole = file(&f[0], "v1.idl", &spdx).unwrap();
     assert!(whole.starts_with("// SPDX-License-Identifier: MPL-2.0\n//\n// org.example.a/1.0: "));
+    // REUSE-IgnoreEnd
     assert!(whole.ends_with(&f[0].text));
     let head = &whole[..whole.len() - f[0].text.len()];
     assert!(head.lines().all(|l| l.is_empty() || l.starts_with("//")));

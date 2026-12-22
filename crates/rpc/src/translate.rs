@@ -28,7 +28,12 @@ use aspis_call::{
     header::{self as ipc, Answer, Body, RequestId, ResponseHead},
     spill::SpillRef,
 };
-use idl_rt::wire::{EncodeError, Writer};
+use idl_rt::{
+    error::{Outcome, RpcError},
+    rpc::v1::errors::detail,
+    view::Unknown,
+    wire::{EncodeError, Writer},
+};
 
 use crate::{
     Error,
@@ -45,6 +50,52 @@ pub struct Outgoing<'a> {
     /// Where its body is: in the message, or in the memory object that was
     /// its last capability. In the frame, it follows the front either way.
     pub body: Body<'a>,
+}
+
+/// Why an answer can't be passed on.
+///
+/// **The method has run,** so its caller must never hear that it was refused:
+/// it would send the call again, and the method would run twice (ADR 0071,
+/// rule 5). [`Error::rpc`] says that, and is for requests only. This has
+/// [`AnswerError::report`] in its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerError {
+    /// On the manager's node: its answer can't leave the node.
+    NotSent(Error),
+    /// On the caller's node: an answer came that no local client can get. An
+    /// error of [`crate::frame`] in an answer's frame is one too.
+    NotTaken(Error),
+}
+
+impl AnswerError {
+    /// What the caller gets in place of the answer. The outcome isn't the
+    /// usual one of `malformed`, so it is given beside the error.
+    ///
+    /// The choice of the two errors is Claude's default. `too_large` can't be
+    /// one of them, since `aspis.rpc` has it as refused only.
+    pub fn report(self) -> (Outcome, RpcError<'static>) {
+        let unknown_ = Unknown::default();
+        match self {
+            // This node saw the method end.
+            AnswerError::NotSent(_) => {
+                let error = RpcError::Internal(detail::Internal { unknown_ });
+                (Outcome::Failed, error)
+            }
+            // As for any answer that a caller can't read.
+            AnswerError::NotTaken(_) => {
+                let error = RpcError::Malformed(detail::Malformed { unknown_ });
+                (Outcome::Indeterminate, error)
+            }
+        }
+    }
+}
+
+impl From<AnswerError> for Error {
+    fn from(e: AnswerError) -> Error {
+        match e {
+            AnswerError::NotSent(e) | AnswerError::NotTaken(e) => e,
+        }
+    }
 }
 
 /// A request that a local client sent, for the session `session` of another
@@ -88,9 +139,10 @@ pub fn answer_out<'a>(
     received: u8,
     caps: Caps,
     limit: u32,
-) -> Result<Outgoing<'a>, Error> {
+) -> Result<Outgoing<'a>, AnswerError> {
     let own = response.own_caps(received);
-    outgoing(Head::Answer(response.head), response.body, own, caps, limit)
+    let head = Head::Answer(response.head);
+    outgoing(head, response.body, own, caps, limit).map_err(AnswerError::NotSent)
 }
 
 fn outgoing<'a>(
@@ -174,9 +226,14 @@ pub fn request_in<'a>(
 }
 
 /// An answer from another node, for a local client.
-pub fn answer_in(head: &ResponseHead, body: usize, caps: u8) -> Result<Incoming<'static>, Error> {
+pub fn answer_in(
+    head: &ResponseHead,
+    body: usize,
+    caps: u8,
+) -> Result<Incoming<'static>, AnswerError> {
+    let place = place(Type::Answer(head.answer), ResponseHead::OCTETS, body, caps);
     Ok(Incoming {
-        place: place(Type::Answer(head.answer), ResponseHead::OCTETS, body, caps)?,
+        place: place.map_err(AnswerError::NotTaken)?,
         head: IpcHead::Answer(*head),
         body,
     })

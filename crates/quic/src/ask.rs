@@ -32,8 +32,9 @@ pub enum Ask {
     },
     /// May this peer be talked to?
     Verdict {
-        /// Its certificates in DER, its own first, as they came.
-        chain: Vec<Vec<u8>>,
+        /// Its certificates in DER, its own first, as they came. Copies of
+        /// the question share them.
+        chain: Arc<[Vec<u8>]>,
     },
 }
 

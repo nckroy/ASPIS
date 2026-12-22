@@ -77,7 +77,7 @@ impl Peer {
                     signature: signature.expect("a signature").to_bytes().to_vec(),
                 }
             }
-            Ask::Verdict { chain } if *chain == them.chain => Answer::Approved {
+            Ask::Verdict { chain } if **chain == *them.chain => Answer::Approved {
                 question: question.id,
                 key: CompositeVerifyingKey::from_bytes(&chain[0]).expect("a public key"),
             },
