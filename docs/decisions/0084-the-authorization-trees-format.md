@@ -4,7 +4,7 @@
 # 0084. The authorization tree's format
 
 - **Status:** Proposed
-- **Date:** 2026-12-21
+- **Date:** 2026-12-21, updated 2026-12-22
 
 ## Context
 
@@ -36,7 +36,7 @@ The options considered:
 
 A related design does the same with other octets. The key-transparency draft of the Internet Engineering Task Force (IETF) keeps a prefix tree whose hashes start with an octet for each kind of node ([draft-ietf-keytrans-protocol-06](https://www.ietf.org/archive/id/draft-ietf-keytrans-protocol-06.txt), 2 November 2026, section 11.9; a draft).
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** The edits it needs of [0016](0016-authorization-sparse-merkle-tree.md) and [0070](0070-the-object-id-format.md) are a change of their own, so that either change can be refused without the other.
+Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** The edits it needs of [0016](0016-authorization-sparse-merkle-tree.md) and [0070](0070-the-object-id-format.md) are a change of their own, so that they can be refused alone. If this record is refused, they go with it, since they cite it.
 
 ## Decision
 
@@ -207,7 +207,9 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again.
 13. **One library, and frozen vectors.**
     - `crates/tree` (`aspis-tree`) is the only implementation in ASPIS. It is `no_std`, takes its hash and signatures from `aspis-crypto`, reads and writes nodes through a trait, and never needs the whole tree in memory.
-    - `crates/tree/tests/data/golden.txt` holds inputs and results for every table above. `tools/ci/check-tree-golden.py` recomputes the results from this record's text, with no code from the library. A change to a committed result is a change of format.
+    - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of three of rule 9's kinds. A change to a committed result is a change of format.
+    - `tools/ci/check-tree-golden.py` recomputes the results from this record's text, and the stored records from the interface's IDL file, with no code from the library. It has no signature algorithm, so the library's tests verify the one signed root in the file, and make it again.
+    - The library's tests hold it to rules 2, 5, 10 and 12 as well. The fuzz targets compare it with a second model, written from this record, of rules 3, 5, 8 and 10 to 12.
     - How a node is stored isn't part of the format. No hash covers it, and C30 may choose another layout.
 
 These values are fixed. A record's octets are in quotation marks, in ASCII:
