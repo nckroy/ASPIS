@@ -419,7 +419,7 @@ fn a_caller_that_leaves_before_the_first_instruction_isnt_forgotten() {
 fn callers_that_leave_at_once_cost_others_nothing() {
     let (_, desk, client) = world();
     let two = [client.cap(&desk, 0), client.cap(&desk, 1)];
-    let n = 3 * u8::try_from(LIMITS.cells_per_badge).unwrap();
+    let n = 3 * LIMITS.cells_per_badge;
     for n in 1..=n {
         let good = client.k.post(two[0], &ask_for(RUN, n));
         let bad = client.k.post(two[1], &ask_for(PEEK, 100 + n));
