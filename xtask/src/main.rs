@@ -1407,8 +1407,6 @@ fn product_tests() {
                 "-p",
                 "aspis-call",
                 "-p",
-                "aspis-rpc",
-                "-p",
                 "aspis-session",
                 "-p",
                 "aspis-manager",
@@ -1487,12 +1485,14 @@ fn services_tests() {
     );
     names_tests();
     crypto_tests();
-    // QUIC and TLS between nodes (C29), on their own as in `lint`.
+    // QUIC and TLS between nodes and the engine over them (C29), on their
+    // own as in `lint`.
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
             .args(["test", "--locked", "--quiet"])
-            .args(["-p", "aspis-quic", "-p", "aspis-quic-std"]),
+            .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["-p", "aspis-rpc"]),
     );
 }
 
@@ -2347,6 +2347,7 @@ fn check_crypto_families() {
 /// masks with libcrux (rule 8); the fuzz workspace is its own build, so
 /// the feature reaches no product crate. `crates/quic` is QUIC itself (C29):
 /// Initial packets are under AES-128-GCM, with keys that anyone can derive.
+/// aspis-rpc uses that crate, so it is built and tested beside it alone.
 const CRYPTO_QUIC_USERS: &[&str] = &["crates/quic/Cargo.toml", "fuzz/gate/Cargo.toml"];
 
 /// Fails if a manifest outside [`CRYPTO_QUIC_USERS`] turns on aspis-crypto's
@@ -2911,8 +2912,6 @@ fn lint() {
         "-p",
         "aspis-call",
         "-p",
-        "aspis-rpc",
-        "-p",
         "aspis-session",
         "-p",
         "aspis-manager",
@@ -3094,20 +3093,22 @@ fn lint() {
             );
         }
     }
-    // aspis-quic and what it takes from std (C29). They are commands of
-    // their own because aspis-quic turns on aspis-crypto's `quic`, which
-    // would bring AES-128 to every crate checked beside it.
+    // aspis-quic, what it takes from std, and aspis-rpc, the frames, the
+    // translation and the engine of the network server, which uses it (C29).
+    // They are commands of their own because aspis-quic turns on
+    // aspis-crypto's `quic`, which would bring AES-128 to every crate
+    // checked beside it.
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--all-targets"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
-            .args(["--", "-D", "warnings"]),
+            .args(["-p", "aspis-rpc", "--", "-D", "warnings"]),
     );
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
-            .args(["-p", "quinn-proto"])
+            .args(["-p", "quinn-proto", "-p", "aspis-rpc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-x509 as a program links it, without its `testing` feature,
@@ -3132,7 +3133,6 @@ fn lint() {
     // aspis-kdebug, the kernel's debugging logic, and aspis-core-dump,
     // the core writer and reader a fault handler runs (C70), and
     // aspis-call, the call protocol every server and client runs (C18),
-    // aspis-rpc, the frames and the translation of the network server (C29),
     // aspis-session, which runs it over kernel IPC (C18),
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server and
     // workers run (C71), aspis-boot, the root server's boot logic (C19),
@@ -3168,7 +3168,6 @@ fn lint() {
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])
             .args(["-p", "aspis-core-dump", "-p", "aspis-call"])
-            .args(["-p", "aspis-rpc"])
             .args(["-p", "aspis-session", "-p", "aspis-manager"])
             .args(["-p", "aspis-names"])
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])

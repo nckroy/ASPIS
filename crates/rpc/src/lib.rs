@@ -26,12 +26,16 @@
 //! [`Error`] says which refusals those are. An accepted frame writes back as
 //! the same octets.
 //!
-//! These are pure functions, for one frame or one message. Which session ID
-//! belongs to whom, which capabilities a node has exported, and what a
-//! repeated request gets, are for the network server's engine (C29, later).
+//! These are pure functions, for one frame or one message, and allocate
+//! nothing. Which session ID belongs to whom, which capabilities a node has
+//! exported, and what a repeated request gets, are for the network server's
+//! engine (C29, later).
 //!
-//! The crate is `no_std`, allocates nothing, has no `unsafe` code and never
-//! panics on its input (ADR 0068, rules 1 and 2).
+//! - [`peers`]: the engine's first part, which does allocate: who the other
+//!   nodes are, and one QUIC connection to each.
+//!
+//! The crate is `no_std`, has no `unsafe` code and never panics on its input
+//! (ADR 0068, rules 1 and 2).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -49,7 +53,10 @@ pub mod deadline;
 pub mod frame;
 pub mod message;
 pub mod peer;
+pub mod peers;
 pub mod translate;
+
+extern crate alloc;
 
 use aspis_call::{MAX_HEADER_WORDS, MAX_MESSAGE, VERSION, header::WORD};
 use idl_rt::{

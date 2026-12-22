@@ -23,6 +23,17 @@ autotests = false
 aspis-call.workspace = true
 # The wire codecs and the system errors.
 idl-rt = { workspace = true, features = ["rpc"] }
+# The connections of `peers`: TLS and QUIC, certificates, where nodes are,
+# and the shared type of the date. aspis-quic turns on aspis-crypto's `quic`,
+# so xtask builds and tests this crate apart from others (CRYPTO_QUIC_USERS).
+aspis-quic = { path = "../quic" }
+aspis-crypto = { workspace = true, features = ["composite"] }
+aspis-net = { path = "../net" }
+aspis-object-id.workspace = true
+aspis-time = { path = "../time" }
+aspis-x509 = { path = "../x509" }
+bytes.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 # The reference matcher, for grammars/call-header.abnf.
@@ -54,3 +65,11 @@ path = "tests/peer.rs"
 [[test]]
 name = "translate"
 path = "tests/translate.rs"
+
+[[test]]
+name = "peers"
+path = "tests/peers.rs"
+
+[[test]]
+name = "peers_random"
+path = "tests/peers_random.rs"

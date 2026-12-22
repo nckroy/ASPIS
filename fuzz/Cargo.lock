@@ -304,7 +304,15 @@ name = "aspis-rpc"
 version = "0.1.0"
 dependencies = [
  "aspis-call",
+ "aspis-crypto",
+ "aspis-net",
+ "aspis-object-id",
+ "aspis-quic",
+ "aspis-time",
+ "aspis-x509",
+ "bytes",
  "idl-rt",
+ "zeroize",
 ]
 
 [[package]]
@@ -1217,6 +1225,7 @@ dependencies = [
  "aspis-rpc",
  "aspis-startup-block",
  "aspis-store",
+ "aspis-time",
  "aspis-tree",
  "aspis-virtio",
  "aspis-x509",
@@ -1244,6 +1253,7 @@ dependencies = [
  "rust-argon2",
  "serde_json",
  "smoltcp",
+ "zeroize",
 ]
 
 [[package]]

@@ -129,8 +129,11 @@ fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
 # The limits of C29's connections, for the count of their heap
-# (`tests/quic_heap.rs`).
+# (`tests/quic_heap.rs`), and what the engine of the network server is given
+# in its tests (`tests/peers.rs`, `tests/peers_heap.rs`).
 aspis-quic = { path = "../../crates/quic" }
+aspis-time = { path = "../../crates/time" }
+zeroize = "1.9.2"
 # The core writer (C70), whose cores `tests/core_dump.rs` parses with
 # `object` above, as a second oracle beside the writer's own reader
 # (ADR 0061, rule 5). It has no dependencies of its own.
@@ -220,3 +223,11 @@ path = "tests/quic_heap.rs"
 [[test]]
 name = "ceremony"
 path = "tests/ceremony.rs"
+
+[[test]]
+name = "peers"
+path = "tests/peers.rs"
+
+[[test]]
+name = "peers_heap"
+path = "tests/peers_heap.rs"

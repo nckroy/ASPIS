@@ -581,7 +581,15 @@ version = "0.1.0"
 dependencies = [
  "abnf",
  "aspis-call",
+ "aspis-crypto",
+ "aspis-net",
+ "aspis-object-id",
+ "aspis-quic",
+ "aspis-time",
+ "aspis-x509",
+ "bytes",
  "idl-rt",
+ "zeroize",
 ]
 
 [[package]]
