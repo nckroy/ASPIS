@@ -5,16 +5,19 @@ edition 2026;
 //! The bind interface (ADR 0072; docs/design/call-language.md, "Binding"):
 //! how a client gets a session from an object's manager.
 //!
-//! C18 writes it, and publishes 1.0 once a real bind has used it. A client
-//! calls `bind` on a bind capability: a badged capability to the manager's
-//! endpoint, whose badge the manager records as one that may bind, never as
-//! a session. Below the bootstrap line that is a bind grant, which the
-//! manager minted through [aspis.bind.grants/1.mint].
+//! 1.0 is published. A client calls `bind` on a bind capability: a badged
+//! capability to the manager's endpoint, whose badge the manager records as
+//! one that may bind, never as a session. Below the bootstrap line that is
+//! a bind grant, which the manager minted through
+//! [aspis.bind.grants/1.mint].
 //!
 //! A bind capability speaks the highest minor of this interface that the
 //! manager serves. No call tells the client which. A bind with a field the
 //! manager doesn't know is refused with `field_too_new`, and nothing ran, so
-//! the client may bind again without that field.
+//! the client may bind again without that field. One case differs: a newer
+//! field may make the request spill, which a 1.0 request never does. A
+//! manager of 1.0 then refuses the message with `malformed`, before it
+//! reads any field. Nothing ran then either.
 //!
 //! No field says that a bind is remote or forwarded: that comes from the
 //! capability the bind arrives on (ADR 0072, rule 6).
@@ -36,7 +39,9 @@ interface bind {
     /// What a client shows to prove who it is. 1.0 has no arm: C39 adds the
     /// token and its proof of possession, in a later minor. A manager
     /// refuses an arm it doesn't know with `token_rejected`, reason
-    /// `other`, and never ignores one.
+    /// `other`, and never ignores one. The exception is an arm too long for
+    /// one message, which a manager of 1.0 never sees: its runtime refuses
+    /// the request with `malformed`.
     union credentials {
     }
 
