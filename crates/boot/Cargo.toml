@@ -33,6 +33,10 @@ kvm.workspace = true
 # The kernel's own check of a core's shares, so the manifest's is the same.
 ksched.workspace = true
 
+[dev-dependencies]
+# The memory server's own least low watermark, to compare.
+aspis-memory.workspace = true
+
 [lints]
 workspace = true
 

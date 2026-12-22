@@ -36,9 +36,12 @@
 //! | 24 | A namespace's prefixes are clean paths, each once, and each has a grant of the entry's |
 //! | 25 | An entry with a `power_key` route has the phase `last`: whoever says that the key was pressed again runs until the power goes |
 //! | 26 | An entry with a `power_key` route calls above every thread of any other with `root_interface`: both routes lead to one endpoint, whose callers wait by priority |
+//! | 27 | The entry that gets the pool is the memory server: its end reboots the node, it serves an endpoint, and no other entry calls a server above the lowest of its endpoints |
+//! | 28 | With such an entry, the low watermark covers what every job may always borrow, and the headroom covers the low watermark |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
-//! for rules 4 and 10.
+//! for rules 4 and 10. So does the pool as number 1, of
+//! `aspis.memory.manage` ([`own_offers`]).
 //!
 //! A manifest's bounds are its types', which the decoder holds. The
 //! function also takes one made in memory, whose sequences no decoder
@@ -59,6 +62,7 @@ use crate::manifest::types::{
 };
 use crate::shutdown::{self, Phase};
 use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
+use aspis_interfaces::aspis::memory::manage::v1 as manage;
 use idl_rt::view::Seq;
 use idl_rt::wire::Id;
 
@@ -120,6 +124,11 @@ pub const BATCH_PAGES: u64 = 64;
 /// less, an entry could be refused every page past its reservation, whatever
 /// its limit says, on a machine whose memory leaves nothing over.
 pub const MIN_HEADROOM_PAGES: u64 = FLOOR_PAGES + BATCH_PAGES;
+/// The least low watermark of the store, with a memory server. Below the
+/// watermark it lends only what some job has as its floor, so the pages that
+/// it keeps back, and 64 for each of 32 jobs, are under it (ADR 0074, rule
+/// 10). `aspis_memory` has the same number, which a test compares.
+pub const MIN_LOW_WATERMARK_PAGES: u32 = 1_024 + 32 * 64;
 /// The pages added to a keep object's and its page index's, for the
 /// kernel's other records in the service job.
 pub const KEEP_OTHER_PAGES: u64 = 7;
@@ -134,6 +143,9 @@ pub const MAX_OFFERS: usize = 3;
 /// The offer that an entry with `lifecycle` makes: its number, its
 /// interface and its major.
 pub const LIFECYCLE_OFFER: (u16, Id, u16) = (0, lifecycle::ID, lifecycle::MAJOR);
+/// The offer that the entry with the pool makes, to the root server itself:
+/// no route names it.
+pub const MANAGE_OFFER: (u16, Id, u16) = (1, manage::ID, manage::MAJOR);
 /// The grants one manager may have: `aspis-call`'s limit for now.
 pub const MAX_MANAGER_GRANTS: usize = 16;
 
@@ -279,7 +291,7 @@ pub enum Reason {
     ServesRootTooLow,
     /// A grant names an endpoint its manager doesn't serve, or a route an
     /// offer of an entry that serves nothing. Or the entry has `lifecycle`
-    /// and serves nothing.
+    /// or the pool, and serves nothing.
     UnknownEndpoint,
     // Rule 5.
     /// The shares of a core pass what the root server leaves of it.
@@ -407,6 +419,14 @@ pub enum Reason {
     /// The entry has a `power_key` route, and another with `root_interface`
     /// may call as high as it does, and so hold its calls up.
     PowerKeyWaits,
+    // Rule 27.
+    /// The entry gets the pool, and isn't of class `reboot`.
+    PoolNotReboot,
+    // Rule 28.
+    /// The low watermark is under [`MIN_LOW_WATERMARK_PAGES`].
+    LowWatermark,
+    /// The store's headroom is under the low watermark.
+    HeadroomUnderWatermark,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -468,6 +488,9 @@ impl fmt::Display for Reason {
             AllowedTwice => "has a grant that allows one interface twice",
             SecondSeed => "is the second to get the seed",
             SecondPool => "is the second to get the pool",
+            PoolNotReboot => "gets the pool, and its end doesn't reboot the node",
+            LowWatermark => "has a low watermark under 3072 pages",
+            HeadroomUnderWatermark => "has a headroom under its low watermark",
             UnknownRole => "has a role that isn't a node service's",
             DuplicateRole => "has another entry's role",
             BadRoute => "has a route whose core or offer doesn't fit its resource",
@@ -606,6 +629,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     once(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
+    memory_server(m)?;
     stops(m, &rows)?;
     phases(m)?;
     let counts = match inputs.cores {
@@ -1038,14 +1062,55 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether the entry gets the pool, and so is the memory server.
+pub fn gets_pool(e: &Entry<'_>) -> bool {
+    e.routes.iter().any(|r| r.resource == Resource::Pool)
+}
+
+/// The offers that an entry makes to the root server itself, whatever the
+/// routes name: of `aspis.lifecycle`, if the manifest says that it has one,
+/// and of `aspis.memory.manage`, if it gets the pool.
+pub fn own_offers(e: &Entry<'_>) -> impl Iterator<Item = (u16, Id, u16)> + use<> {
+    let stop = e.lifecycle.then_some(LIFECYCLE_OFFER);
+    let manage = gets_pool(e).then_some(MANAGE_OFFER);
+    stop.into_iter().chain(manage)
+}
+
+/// Rules 27 and 28. There is one such entry at most ([`once`]).
+fn memory_server(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let mut entries = m.entries.iter().enumerate();
+    let Some((j, server)) = entries.find(|(_, e)| gets_pool(e)) else {
+        return Ok(());
+    };
+    if server.class != Class::Reboot {
+        return Err(at(j, Reason::PoolNotReboot));
+    }
+    let lowest = server.serves.iter().map(|s| s.serves_at).min();
+    let lowest = lowest.ok_or(at(j, Reason::UnknownEndpoint))?;
+    if lowest < BOOT_PRIORITY {
+        return Err(at(j, Reason::ServesRootTooLow));
+    }
+    // Every entry may call it, with no grant and no route.
+    let mut others = m.entries.iter().enumerate().filter(|&(i, _)| i != j);
+    if let Some((i, _)) = others.find(|(_, e)| lowest < e.thread.calls_at) {
+        return Err(at(i, Reason::ServedTooLow));
+    }
+    if m.memory.low_watermark_pages < MIN_LOW_WATERMARK_PAGES {
+        return Err(whole(Reason::LowWatermark));
+    }
+    if m.store_headroom_pages < m.memory.low_watermark_pages {
+        return Err(whole(Reason::HeadroomUnderWatermark));
+    }
+    Ok(())
+}
+
 /// Rule 10 for the sessions the entry `by` offers: how many there are, and
 /// that one number is one interface.
 fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
     let mut seen = [const { None }; MAX_OFFERS];
-    if m.entries.iter().any(|e| e.lifecycle && *e.name == *by)
-        && let Some(first) = seen.first_mut()
-    {
-        *first = Some(LIFECYCLE_OFFER);
+    let own = m.entries.iter().find(|e| *e.name == *by);
+    for (offer, place) in own.iter().flat_map(own_offers).zip(&mut seen) {
+        *place = Some(offer);
     }
     for e in m.entries.iter() {
         for o in e.routes.iter().filter_map(|r| r.offer) {

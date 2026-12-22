@@ -840,13 +840,14 @@ fn rule_11_a_processs_capabilities() {
 
 #[test]
 fn rule_12_one_seed_and_one_pool() {
-    let also = |r| {
-        changed(CLIENT, |e| {
-            e.routes = seq(vec![route("mine", r)]);
-        })
-    };
-    assert_eq!(also(Resource::Seed), at(CLIENT, Reason::SecondSeed));
-    assert_eq!(also(Resource::Pool), at(CLIENT, Reason::SecondPool));
+    let seed = changed(CLIENT, |e| {
+        e.routes = seq(vec![route("mine", Resource::Seed)]);
+    });
+    assert_eq!(seed, at(CLIENT, Reason::SecondSeed));
+    let pool = node("asker", |e| {
+        e.routes = seq(vec![route("mine", Resource::Pool)]);
+    });
+    assert_eq!(refusal(&pool), at(place("asker"), Reason::SecondPool));
 }
 
 #[test]
@@ -1297,6 +1298,78 @@ fn rule_23_only_the_root_server_stops_a_server() {
     g.allows = seq(vec![allowed(3, 1, None), a]);
     e[CLIENT].grants = seq(vec![g]);
     assert_eq!(refusal(&manifest_of(e)), at(CLIENT, Reason::GivesLifecycle));
+}
+
+/// The memory server serves every job, so its end reboots the node, and its
+/// callers wait for no thread below them.
+#[test]
+fn rule_27_the_memory_server() {
+    let is = |f: fn(&mut Entry<'static>), reason| {
+        assert_eq!(refusal(&node("memory", f)), at(place("memory"), reason));
+    };
+    is(|e| e.class = Class::Restart, Reason::PoolNotReboot);
+    is(|e| e.class = Class::Once, Reason::PoolNotReboot);
+    is(|e| e.critical = false, Reason::RebootNotCritical);
+    // Without a session to stop it, so that the pool alone asks for one.
+    let quiet = |serves: Vec<Served<'static>>| {
+        let mut e = servers();
+        e[place("memory")].lifecycle = false;
+        e[place("memory")].serves = seq(serves);
+        e[place("storage")].grants = seq(Vec::new());
+        with_phases(manifest_of(e), PHASES_MS)
+    };
+    passes(&quiet(vec![served("main", 100)]));
+    assert_eq!(
+        refusal(&quiet(vec![])),
+        at(place("memory"), Reason::UnknownEndpoint)
+    );
+    // The lowest of its endpoints counts, for the root server and for the
+    // others: the first in the table is refused.
+    let two = |low| quiet(vec![served("main", 100), served("calls", low)]);
+    assert_eq!(
+        refusal(&two(BOOT_PRIORITY - 1)),
+        at(place("memory"), Reason::ServesRootTooLow)
+    );
+    assert_eq!(
+        refusal(&two(99)),
+        at(place("entropy"), Reason::ServedTooLow)
+    );
+    // Its own threads don't call it.
+    passes(&node("memory", |e| {
+        e.thread.max_priority = 130;
+        e.thread.calls_at = 130;
+    }));
+    let high = node("asker", |e| {
+        e.thread.max_priority = 101;
+        e.thread.calls_at = 101;
+        e.grants = seq(Vec::new());
+    });
+    assert_eq!(refusal(&high), at(place("asker"), Reason::ServedTooLow));
+}
+
+#[test]
+fn rule_28_the_low_watermark() {
+    let with = |low, headroom| {
+        let mut m = node("memory", |_| {});
+        m.memory.low_watermark_pages = low;
+        m.store_headroom_pages = headroom;
+        m
+    };
+    passes(&with(3_072, 3_072));
+    passes(&with(3_072, 4_096));
+    assert_eq!(refusal(&with(3_071, 4_096)), whole(Reason::LowWatermark));
+    assert_eq!(
+        refusal(&with(4_096, 4_095)),
+        whole(Reason::HeadroomUnderWatermark)
+    );
+    // Nothing reads it without a memory server.
+    let mut m = manifest();
+    m.memory.low_watermark_pages = 0;
+    passes(&m);
+    // The server refuses what the manifest's check would let through.
+    use aspis_memory::settings;
+    assert_eq!(MIN_LOW_WATERMARK_PAGES, settings::MIN_LOW_WATERMARK_PAGES);
+    assert_eq!(FLOOR_PAGES, settings::KEPT_PAGES);
 }
 
 #[test]

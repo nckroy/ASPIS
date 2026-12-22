@@ -28,11 +28,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use aspis_boot::badge::grant_number;
 use aspis_boot::check::{
     BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MAX_CORES,
-    MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
+    MANAGE_OFFER, MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
     MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment,
     reserved_pages, share_on,
 };
-use aspis_boot::manifest::types::{Entry, Manifest, Resource, Start, StopPhase, Wait};
+use aspis_boot::manifest::types::{Class, Entry, Manifest, Resource, Start, StopPhase, Wait};
 use aspis_boot::plan::{Interim, Plan};
 use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
 use idl_rt::view::Seq;
@@ -97,6 +97,9 @@ kinds! {
         Reason::AllowedTwice => "allowed-twice",
         Reason::SecondSeed => "second-seed",
         Reason::SecondPool => "second-pool",
+        Reason::PoolNotReboot => "pool-not-reboot",
+        Reason::LowWatermark => "low-watermark",
+        Reason::HeadroomUnderWatermark => "headroom-under-watermark",
         Reason::UnknownRole => "unknown-role",
         Reason::DuplicateRole => "duplicate-role",
         Reason::BadRoute => "bad-route",
@@ -235,6 +238,19 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         if e.lifecycle {
             assert!(!e.serves.is_empty(), "no endpoint for its session");
             let (number, interface, major) = LIFECYCLE_OFFER;
+            mine.insert(number, (interface, major));
+        }
+        if e.routes.iter().any(|r| r.resource == Resource::Pool) {
+            // The memory server: its end is the node's, whoever may call it
+            // may, and it has something to lend.
+            assert!(e.class == Class::Reboot && e.critical, "it could restart");
+            let at = e.serves.iter().map(|s| s.serves_at).min();
+            let at = at.expect("no endpoint for its session");
+            let mut others = entries.iter().filter(|o| o.name != e.name);
+            assert!(at >= BOOT_PRIORITY && others.all(|o| o.thread.calls_at <= at));
+            assert!(m.memory.low_watermark_pages >= 1_024 + 32 * 64);
+            assert!(m.store_headroom_pages >= m.memory.low_watermark_pages);
+            let (number, interface, major) = MANAGE_OFFER;
             mine.insert(number, (interface, major));
         }
     }
@@ -445,7 +461,7 @@ mod common;
 /// the record, one with no entries, and for each reason one that is refused
 /// for it, as in the crate's own tests.
 pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
-    use aspis_boot::manifest::types::{Class, Served};
+    use aspis_boot::manifest::types::Served;
     use common::*;
     use idl_rt::view::Bytes;
 
@@ -544,7 +560,10 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("second-seed", CLIENT, |e| {
             e.routes = seq(vec![route("mine", Resource::Seed)]);
         }),
-        ("second-pool", CLIENT, |e| {
+        ("pool-not-reboot", CLIENT, |e| {
+            e.routes = seq(vec![route("mine", Resource::Pool)]);
+        }),
+        ("pool-serves-nothing", GATE, |e| {
             e.routes = seq(vec![route("mine", Resource::Pool)]);
         }),
         ("unknown-role", DRIVER, |e| {
@@ -690,6 +709,21 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             ..manifest()
         },
     );
+
+    // The memory server's.
+    let node = |e| with_phases(manifest_of(e), PHASES_MS);
+    let mut e = servers();
+    e[place("asker")].routes = seq(vec![route("mine", Resource::Pool)]);
+    add("second-pool", 0, &node(e));
+    let mut e = servers();
+    e[place("memory")].serves = seq(vec![served("main", 99)]);
+    e[place("storage")].grants = Seq::default();
+    add("pool-served-too-low", 0, &node(e));
+    let mut m = node(servers());
+    m.memory.low_watermark_pages = 3_071;
+    add("low-watermark", 0, &m);
+    m.memory.low_watermark_pages = m.store_headroom_pages + 1;
+    add("headroom-under-watermark", 0, &m);
 
     let mut ms = PHASES_MS;
     ms[8] = 120_001;

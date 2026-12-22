@@ -768,6 +768,39 @@ fn the_lifecycle_session_is_an_offer() {
     assert!(one.with(Mark::Offer(0)).gave(expected));
 }
 
+/// The entry with the pool hands over the session by which the root server
+/// registers jobs. Its number leaves 0 for the other.
+#[test]
+fn the_memory_servers_session_is_an_offer() {
+    use aspis_boot::check::{LIFECYCLE_OFFER, MANAGE_OFFER};
+    use aspis_boot::manifest::types::Resource;
+    let (number, id, major) = MANAGE_OFFER;
+    assert_ne!(number, LIFECYCLE_OFFER.0);
+    for lifecycle in [false, true] {
+        let mut e = entries();
+        e[GATE].routes = seq(vec![route("pool", Resource::Pool)]);
+        e[GATE].lifecycle = lifecycle;
+        e[CLIENT].routes = seq(vec![offered("a", "gate", 7, 3)]);
+        let m = manifest_of(e);
+        let place = |by, number, id: &_, major| Offers::of(&m, by).place(number, id, major);
+        let first = u8::from(lifecycle);
+        assert_eq!(place("gate", number, &id, major), Some(first));
+        assert_eq!(place("gate", 7, &interface(3), 1), Some(first + 1));
+        assert_eq!(place("gate", number, &id, major + 1), None);
+        assert_eq!(place("gate", number + 1, &id, major), None);
+        assert_eq!(place("store", number, &id, major), None);
+        let expected = Expected::of(&m, "gate");
+        let all = (0..first + 2).map(Mark::Offer);
+        assert!(
+            all.clone()
+                .fold(Latched::open(1), Latched::with)
+                .gave(expected)
+        );
+        let but = all.filter(|m| *m != Mark::Offer(first));
+        assert!(!but.fold(Latched::open(1), Latched::with).gave(expected));
+    }
+}
+
 #[test]
 fn b_sees_each_wish_once() {
     let row = Row::new();

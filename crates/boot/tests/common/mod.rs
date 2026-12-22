@@ -161,13 +161,10 @@ pub fn entries() -> Vec<Entry<'static>> {
     store.thread.max_priority = 120;
     store.jobs.keep_slots_bits = 5;
     store.jobs.keep_pages = 4;
-    store.routes = seq(vec![
-        route("pool", Resource::Pool),
-        Route {
-            core: Some(3),
-            ..route("control", Resource::SchedControl)
-        },
-    ]);
+    store.routes = seq(vec![Route {
+        core: Some(3),
+        ..route("control", Resource::SchedControl)
+    }]);
 
     let mut driver = entry("driver");
     driver.start = Start::OnRequest;
@@ -236,7 +233,7 @@ pub fn manifest_of(entries: Vec<Entry<'static>>) -> Manifest<'static> {
         conditions: seq(conditions),
         store_headroom_pages: 4_096,
         memory: Memory {
-            low_watermark_pages: 1_024,
+            low_watermark_pages: 4_096,
             reclaim_within_ms: 1_000,
             pressure_wait_ms: 100,
             pager_within_ms: 5_000,

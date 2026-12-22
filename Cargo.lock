@@ -76,6 +76,7 @@ name = "aspis-boot"
 version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
+ "aspis-memory",
  "aspis-object-id",
  "aspis-startup-block",
  "idl-rt",

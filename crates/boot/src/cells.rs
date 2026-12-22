@@ -178,20 +178,20 @@ impl Expected {
     }
 }
 
-/// The offers expected of the entry named `by`, each number once: its
-/// session for `aspis.lifecycle`, if the manifest says that it has one, then
+/// The offers expected of the entry named `by`, each number once: those that
+/// it makes to the root server itself ([`crate::check::own_offers`]), then
 /// those that the manifest's routes name, in the order of the routes.
 fn offers<'m>(m: &'m Manifest<'_>, by: &'m str) -> impl Iterator<Item = (u16, Id, u16)> + 'm {
     let all = move || {
-        let own = m.entries.iter().find(|e| *e.name == *by && e.lifecycle);
-        let own = own.map(|_| crate::check::LIFECYCLE_OFFER);
+        let own = m.entries.iter().find(|e| *e.name == *by);
+        let own = own.map(|e| crate::check::own_offers(&e));
         let routed = m
             .entries
             .iter()
             .flat_map(|e| (0..e.routes.len()).filter_map(move |r| e.routes.iter().nth(r)?.offer))
             .filter(move |o| *o.by == *by)
             .map(|o| (o.number, o.interface, o.major));
-        own.into_iter().chain(routed)
+        own.into_iter().flatten().chain(routed)
     };
     all()
         .enumerate()

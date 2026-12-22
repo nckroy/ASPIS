@@ -1337,6 +1337,11 @@ fn a_manifest_let_by_is_caught() {
         "duplicate-prefix": Reason::DuplicatePrefix,
         "unknown-grant": Reason::UnknownGrant,
         "systype-alone": Reason::SystypeAlone,
+        "pool-not-reboot": Reason::PoolNotReboot,
+        "pool-serves-nothing": Reason::UnknownEndpoint,
+        "pool-served-too-low": Reason::ServedTooLow,
+        "low-watermark": Reason::LowWatermark,
+        "headroom-under-watermark": Reason::HeadroomUnderWatermark,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
