@@ -63,6 +63,14 @@ fn waiting1() -> bool {
     t1().wait() != Wait::None
 }
 
+fn awake1() -> bool {
+    t1().wait() == Wait::None
+}
+
+fn asleep_or_done1() -> bool {
+    waiting1() || done1()
+}
+
 fn suspended1() -> bool {
     !t1().has(flag::RESUMED)
 }
@@ -681,17 +689,38 @@ crate::kernel_test!(budget_exhaustion_sends_timeout_fault_with_badge, {
     testkit::finish(sc);
 });
 
+/// The passes of the exit path that found the watched thread running past its
+/// head refill of 300 us.
+static PAST: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a budget ran out since `N` counted them, or the watched thread ran
+/// on past its head refill. One pass may read its count before the refill's
+/// end and come here after it. The next pass reads a later count, so it stops
+/// the thread, however long the host stalls.
+fn budget_ran_out() -> bool {
+    let c = this_core();
+    if c.current == t1().0 && crate::timer::now() >= c.dispatch + run_counts(300) {
+        PAST.fetch_add(1, Ordering::Relaxed);
+    }
+    c.stats.budget_outs as usize > N.load(Ordering::Relaxed) || PAST.load(Ordering::Relaxed) > 1
+}
+
 crate::kernel_test!(head_refill_end_ends_the_slice, {
     // A sporadic context whose head refill runs out while its next refill
     // is already ready: the time slice ends, as seL4 17.0.0's
     // `endTimeslice(true)`, so a thread with a timeout endpoint gets its
     // fault then, the ready refill unused, and doesn't run on (ADR 0051,
-    // rule 1). The ready refill is large, so an interrupt taken late, as
-    // under a loaded host, can't use it up and hide the difference.
+    // rule 1). a_slice_ends_with_its_head_refill has the same end without an
+    // endpoint.
+    //
+    // As there, an interrupt taken late, as under a loaded host, uses up
+    // part of the ready refill, which is 100 s, so that only a stall as long
+    // fails the test. That the thread wasn't let run on is in the kernel's
+    // own counts: the timer was set for the head refill's end, and the first
+    // pass of the exit path after that end stopped the thread.
     let mut sc = scratch();
     let mut spec = Spec::of(Program::Spin);
-    spec.budget_us = 20_000;
-    spec.period_us = 1_000_000;
+    (spec.budget_us, spec.period_us) = (100_000_000, 1_000_000_000);
     spec.extra_refills = 2;
     let u = spawn(&mut sc, spec);
     let ep = endpoint(&mut sc);
@@ -700,26 +729,41 @@ crate::kernel_test!(head_refill_end_ends_the_slice, {
     let clock = super::run::clock();
     let now = crate::timer::now();
     let head = run_counts(300);
-    let rest = run_counts(20_000) - head;
     c.refills(|r| {
         // Two refills, both ready: a head of 300 µs, and the rest.
-        r.st.head = 0;
-        r.st.count = 2;
-        r.ring[0] = ksched::refill::Refill {
+        (r.st.head, r.st.count) = (0, 2);
+        r.ring[0] = Refill {
             time: now.saturating_sub(clock.counts_ceil(1_000)),
             amount: head,
         };
-        r.ring[1] = ksched::refill::Refill {
+        r.ring[1] = Refill {
             time: now.saturating_sub(clock.counts_ceil(500)),
-            amount: rest,
+            amount: r.st.budget - head,
         };
         assert!(r.check());
     });
-    let to = this_core().stats.timeouts;
+    let (to, used) = (this_core().stats.timeouts, c.header().consumed);
+    N.store(this_core().stats.budget_outs as usize, Ordering::Relaxed);
+    PAST.store(0, Ordering::Relaxed);
     watch(u.tcb, None);
-    assert!(run_until(waiting1, ms(5_000)), "no timeout fault");
-    assert_eq!(u.tcb.wait(), Wait::TimeoutSend);
+    assert!(
+        run_until(budget_ran_out, ms(60_000)),
+        "the head refill didn't run out"
+    );
+    assert!(
+        PAST.load(Ordering::Relaxed) <= 1,
+        "the thread ran on past its head refill"
+    );
+    assert_eq!(u.tcb.wait(), Wait::TimeoutSend, "no timeout fault");
     assert_eq!(this_core().stats.timeouts, to + 1);
+    let used = c.header().consumed - used;
+    assert!(used >= head, "it ended after {used} counts of {head}");
+    // Its stop left the count of its charge as the core's dispatch.
+    assert_eq!(
+        this_core().cval.wrapping_sub(this_core().dispatch - used),
+        head,
+        "the timer wasn't set for the head refill's end"
+    );
     let now = crate::timer::now();
     c.refills(|r| {
         assert!(r.check(), "the refills are malformed");
@@ -728,11 +772,6 @@ crate::kernel_test!(head_refill_end_ends_the_slice, {
             "the fault came only once the ready refill was used too"
         );
     });
-    assert!(
-        c.header().consumed < run_counts(10_000),
-        "the thread ran on past its head refill: {} counts used, of {head}",
-        c.header().consumed
-    );
     // Its handler lends it budget: reconfiguring a context whose thread
     // waits gives the whole new budget from now, as seL4's `refill_new`.
     configure(control(), u.context, 20_000, 1_000_000, 2, 0).unwrap();
@@ -1099,20 +1138,60 @@ crate::kernel_test!(suspend_and_resume_running_and_ready_threads, {
     testkit::finish(sc);
 });
 
+/// A thread of [`Program::SleepReport`] that sleeps, with its scratch space
+/// and its deadline, which is 15 ms ahead when the thread is made.
+///
+/// A host that stops the virtual CPU for as long leaves it no time to sleep:
+/// the deadline has passed at its call, which rightly ends at once (K19).
+/// Only a thread whose deadline has passed is thrown away for that, and the
+/// next one gets twice the time.
+///
+/// The thread still sleeps when this returns, however late that is: the
+/// kernel ends a wait in its exit path, which a test body never enters by
+/// itself.
+fn sleeper() -> (Scratch, testkit::User, u64) {
+    for n in 0..10 {
+        let mut sc = scratch();
+        let deadline = crate::timer::now() + (ms(15) << n);
+        let mut spec = Spec::of(Program::SleepReport);
+        spec.args[0] = deadline;
+        let u = spawn(&mut sc, spec);
+        watch(u.tcb, None);
+        assert!(
+            run_until(asleep_or_done1, ms(60_000)),
+            "it neither slept nor ended"
+        );
+        if waiting1() {
+            assert_eq!(u.tcb.wait(), Wait::TestSleep);
+            return (sc, u, deadline);
+        }
+        assert!(crate::timer::now() >= deadline, "it never slept");
+        assert!(report::values_of(u.tcb.0).eq([Ended::TimedOut as u64]));
+        testkit::finish(sc);
+    }
+    panic!("it never slept, whatever its deadline");
+}
+
+/// Runs threads until the sleep of a suspended [`sleeper`] has ended, and 15
+/// ms more, in which the thread would run if it were queued.
+fn outlast(u: &testkit::User, deadline: u64) {
+    assert!(
+        run_until(awake1, ms(60_000)),
+        "the deadline didn't keep running"
+    );
+    assert!(crate::timer::now() >= deadline, "the sleep ended early");
+    assert!(!u.tcb.has(flag::QUEUED), "a suspended thread is queued");
+    run_ms(15);
+}
+
 crate::kernel_test!(suspend_keeps_a_wait, {
     // ADR 0061, rule 3 and K20: a suspended thread's wait stays, its
     // deadline keeps running, and the result is held in its registers
     // until it resumes.
-    let mut sc = scratch();
-    let mut spec = Spec::of(Program::SleepReport);
-    spec.args[0] = crate::timer::now() + ms(15);
-    let u = spawn(&mut sc, spec);
-    watch(u.tcb, None);
-    assert!(run_until(waiting1, ms(2_000)), "it never slept");
+    let (mut sc, u, deadline) = sleeper();
     thread::suspend(u.thread).unwrap();
     assert_eq!(u.tcb.wait(), Wait::TestSleep, "suspend ended the wait");
-    run_ms(30);
-    assert_eq!(u.tcb.wait(), Wait::None, "the deadline didn't keep running");
+    outlast(&u, deadline);
     assert_eq!(
         thread::read_registers(u.thread).unwrap().x[0],
         Ended::TimedOut as u64
@@ -1145,14 +1224,11 @@ crate::kernel_test!(a_held_result_and_a_register_write_the_later_wins, {
     // K20, settled with C70: a debugger's register write and a result
     // held for a suspended thread are two writes to its saved registers,
     // and the later wins. A write before the sleep's deadline passes is
-    // overwritten by its "timed out"; a write after it replaces it.
-    let mut sc = scratch();
+    // overwritten by its "timed out"; a write after it replaces it. What
+    // counts is when the kernel ends the wait, so the order holds on a host
+    // that stops the virtual CPU past the deadline before the first write.
     for write_first in [true, false] {
-        let mut spec = Spec::of(Program::SleepReport);
-        spec.args[0] = crate::timer::now() + ms(15);
-        let u = spawn(&mut sc, spec);
-        watch(u.tcb, None);
-        assert!(run_until(waiting1, ms(2_000)), "it never slept");
+        let (sc, u, deadline) = sleeper();
         thread::suspend(u.thread).unwrap();
         assert_eq!(u.tcb.wait(), Wait::TestSleep, "suspend ended the wait");
         let write = || {
@@ -1162,9 +1238,9 @@ crate::kernel_test!(a_held_result_and_a_register_write_the_later_wins, {
         };
         if write_first {
             write();
+            assert_eq!(u.tcb.wait(), Wait::TestSleep, "a write ended the wait");
         }
-        run_ms(30);
-        assert_eq!(u.tcb.wait(), Wait::None, "the deadline didn't keep running");
+        outlast(&u, deadline);
         if !write_first {
             write();
         }
@@ -1181,8 +1257,8 @@ crate::kernel_test!(a_held_result_and_a_register_write_the_later_wins, {
             report::values_of(u.tcb.0).eq([want]),
             "write first: {write_first}"
         );
+        testkit::finish(sc);
     }
-    testkit::finish(sc);
 });
 
 crate::kernel_test!(unknown_svc_faults_or_suspends, {
