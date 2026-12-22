@@ -22,6 +22,9 @@ line only adds an item to a tree, so it has no result. Octets are in hex;
   marker PREFIX EPOCH                 the hash of a marker
   derived TREE KIND OCTETS            a derived key
   key-id PUBLIC-KEY                   a key's ID
+  audit-part PART SALT OCTETS         the hash of a part of a log's entry
+  audit-link KIND NUMBER PREVIOUS WHAT WHO
+                                      a link of the audit log
   path WHAT INPUTS                    a path (rule 4)
   item TREE leaf PATH OCTETS          a leaf, with its record's octets
   item TREE marker PREFIX EPOCH       a marker
@@ -126,6 +129,19 @@ def marker_hash(prefix: bytes, epoch: int) -> bytes:
 
 def derived(tree: int, kind: int, octets: bytes) -> bytes:
     return h(0x07, uint(tree, 1), uint(kind, 1), octets)
+
+
+def audit_part(part: int, salt: bytes, octets: bytes) -> bytes:
+    need(part in (1, 2), "a part is 1 or 2")
+    need(len(salt) == 16, "a salt is 16 octets")
+    return h(0x09, uint(part, 1), salt, octets)
+
+
+def audit_link(kind: int, number: int, previous: bytes, what: bytes, who: bytes) -> bytes:
+    need(kind != 0 and number != 0, "a kind or a number of 0")
+    need(len(previous) == len(what) == len(who) == 32, "a hash is 32 octets")
+    need(number != 1 or previous == bytes(32), "nothing is before the first link")
+    return h(0x08, uint(kind, 1), uint(number, 8), previous, what, who)
 
 
 # A tree's contents: the bits of each item's path or prefix, and the item.
@@ -398,6 +414,7 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
     # How many inputs each kind takes; "path" takes what its key does.
     count = {
         "record": 1, "leaf": 2, "branch": 4, "marker": 2, "derived": 3, "key-id": 1,
+        "audit-part": 3, "audit-link": 5,
         "item": 4, "root": 1, "proof": 2, "answer": 2, "body": 8, "body-hash": 1,
         "signed-root": 9,
     }  # fmt: skip
@@ -425,6 +442,11 @@ def result(line: str, trees: dict[str, Contents]) -> str | None:
             return derived(int(args[0]), int(args[1]), octets(args[2])).hex()
         case "key-id":
             return key_id(octets(args[0])).hex()
+        case "audit-part":
+            return audit_part(int(args[0]), octets(args[1]), octets(args[2])).hex()
+        case "audit-link":
+            hashes = [octets(a) for a in args[2:]]
+            return audit_link(int(args[0]), int(args[1]), *hashes).hex()
         case "path":
             return check_path(path_of(args[0], args[1:])).hex()
         case "item":

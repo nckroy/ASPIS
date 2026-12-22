@@ -43,7 +43,8 @@ certificate-serial = 16OCTET
 ; tree-marker-length on.
 tree-hash-input  = %s"aspis.tree/1" ( leaf-input / branch-input
                  / marker-input / empty-input / record-input
-                 / root-body-input / key-id-input / derived-input )
+                 / root-body-input / key-id-input / derived-input
+                 / audit-link-input / audit-part-input )
 leaf-input       = %x00 tree-path tree-hash                    ; the record's
 branch-input     = %x01 tree-branch-bit tree-prefix tree-hash tree-hash
 marker-input     = %x02 tree-marker-length tree-prefix tree-marker-epoch
@@ -52,6 +53,15 @@ record-input     = %x04 *OCTET                                 ; as stored
 root-body-input  = %x05 root-body
 key-id-input     = %x06 root-algorithm 2350OCTET               ; the public key
 derived-input    = %x07 tree-number OCTET *OCTET               ; tree, kind, input
+audit-link-input = %x08 audit-kind audit-numbers tree-hash tree-hash
+                                            ; the hashes of what, then of who
+audit-part-input = %x09 audit-part 16OCTET *OCTET              ; the salt, then as stored
+audit-kind       = %x01-FF                  ; aspis.audit's
+audit-part       = %x01 / %x02              ; what, or who
+audit-numbers    = %x00.00.00.00.00.00.00.01 32%x00            ; the first link
+                 / audit-later-number tree-hash                ; the link before
+audit-later-number = u64
+                   ; constraint: at least 2
 tree-hash        = 32OCTET                  ; SHA3-256
 tree-prefix      = tree-path                ; 0 after the prefix's end
 tree-branch-bit  = u16                      ; also the prefix's length in bits
@@ -96,7 +106,7 @@ root-epochs      = %x00.00.00.00.00.00.00.01 32%x00            ; the first epoch
 root-later-epoch = u64
                    ; constraint: at least 2
 root-tree        = tree-hash
-root-audit       = tree-hash                ; the audit log's (C30)
+root-audit       = tree-hash                ; the audit log's newest link
 root-date        = %x00 / %x01 i64 root-nanos  ; seconds since 1970, UTC
 root-nanos       = u32
                    ; constraint: at most 999999999

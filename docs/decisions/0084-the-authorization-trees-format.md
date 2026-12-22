@@ -74,7 +74,8 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    | `05` | A root's body | `05` ‖ the body (rule 11) |
    | `06` | A key ID | `06` ‖ the algorithm's object identifier (OID) in DER, the Distinguished Encoding Rules (10) ‖ the public key (2,350) |
    | `07` | A derived key | `07` ‖ tree number (1) ‖ kind (1) ‖ the input (rule 4) |
-   | `08` | Kept for the audit log's hash, which C30 defines | |
+   | `08` | A link of the audit log | `08` ‖ the entry's kind (1) ‖ its number (8) ‖ the link before it (32) ‖ the hash of *what* (32) ‖ the hash of *who* (32) |
+   | `09` | A part of an entry of the audit log | `09` ‖ the part (1): 1 for *what*, 2 for *who* ‖ a salt (16) ‖ the part's stored octets |
 
    - **A prefix is always written as 33 octets,** with every bit after its end 0.
    - **The root of a tree** depends only on its contents, never on the order in which they were written:
@@ -84,6 +85,9 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - A branch's bit number is 4 to 263, because the first four bits of every path are 0.
    - Every hash commits to its whole path or prefix, so a part of the tree can't be moved to another place.
    - Each leaf's, branch's and marker's input fits one block of SHA3-256.
+   - **The audit log is a chain of links,** one for each entry. The entries are numbered from 1, and before the first link are 32 zeros. An entry's kind is never 0.
+     - An entry has two parts. *What* says what changed, and replicas get it too. *Who* says who asked and when, and only a reader of the log gets it. Both are structs of the interface `aspis.audit/1`, at the reserved number `0x021d` ([0070](0070-the-object-id-format.md), rule 5), which numbers the kinds.
+     - **Each part has a salt of its own, 16 random octets, which is erased with it.** The links stay when the parts are erased. Without the salt, anyone could try names and dates until one gave the hash that stayed.
 4. **Keys.** The key is what follows the tree's number in a path. A path in no row of this table is refused.
 
    | Tree | What | Key, 32 octets |
@@ -147,14 +151,14 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **Then hashed.** The verifier hashes the end. It cuts a marker's prefix in end `02` from its own path. Then, from the last step to the first, it hashes a branch whose prefix it cuts from its own path, with the sibling on the side that the path's bit doesn't take. The result must be the root.
    - Exactly one proof fits a given tree and path. A proof is at most 8,876 octets.
 9. **Records are IDL structs.**
-   - One stored record is one `entry`, a union of the interface `aspis.tree.record/1`, at the reserved number `0x0224` ([0070](0070-the-object-id-format.md), rule 5). It is at most 65,536 octets, and a text in it at most 49,152. C27 writes the interface, and C30 publishes it when it stores the first record.
+   - One stored record is one `entry`, a union of the interface `aspis.tree.record/1`, at the reserved number `0x0224` ([0070](0070-the-object-id-format.md), rule 5). It is at most 65,536 octets, and a text in it at most 49,152. C27 writes the interface. It stays unpublished until C35 founds the first realm that is kept.
    - **A leaf commits to the stored octets.** So a reader keeps what it doesn't know, and never encodes a record again to check it.
    - **A template never changes.** Its key and every grant's reference are its record's hash, so an edit can't silently change old grants. A new version is a new template. A static policy's key is its name's, so an edit replaces it.
    - Dates are seconds since 1970 in UTC, as a signed 64-bit integer, and nanoseconds below 10^9.
 
    | Record | Holds |
    |---|---|
-   | Realm | The realm's ID and domain |
+   | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries |
    | Object head | The object's full ID and type, its generation, and the highest first level used |
    | Grant | The object's full ID; the principal or group it is for; the template's hash; who issued it, and in which epoch; how many more times it may be passed on; the highest next level used; an optional expiry date |
    | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it |
@@ -174,6 +178,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
    - **A peer finds a leaf's issuer through the CA's record.** A certificate names its issuer by name and key, not by object ID. So a node keeps its root's object ID with its trust anchor, looks up the CA's certificate under it ([0083](0083-the-certificate-profile-and-its-library.md), rule 1), and takes the ID of the leaf's issuer from the record it finds.
 10. **A record must belong at its path.** `check` refuses a record whose meaning is wrong, whatever its encoding:
     - any record of a kind the reader doesn't know, a date with 10^9 nanoseconds or more, or an empty name;
+    - a realm whose bound on a node's copy isn't 120 to 86,400 seconds, or that keeps its audit log for fewer than 7 days;
     - an object head or a grant whose object's 24 octets aren't its key's, and a head with generation 0 or a highest first level above 16,777,215;
     - a grant with epoch 0, for an ID of all zeros, or whose depth and remaining passes together are more than 3;
     - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, a node whose ID isn't of class `node`, another kind of principal whose ID is, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
@@ -200,7 +205,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     | 88 | 8 | Epoch, never 0 |
     | 96 | 32 | The hash of the previous root's body (rule 3, kind `05`) |
     | 128 | 32 | The tree's root |
-    | 160 | 32 | The audit log's hash, which C30 defines |
+    | 160 | 32 | The audit log's newest link (rule 3, kind `08`) |
     | 192 | 1 | `01` if a date follows, or `00` |
     | 193 | 12 | When it was issued, if known: seconds since 1970 in UTC, signed (8), then nanoseconds below 10^9 (4) |
 
@@ -216,7 +221,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - **Two bodies for one epoch are a fork.** So are two epochs in a row of which the later doesn't hold the hash of the earlier one's body: there are then two bodies for the earlier epoch.
     - **A node compares each root it is shown with the last one it took, in both directions.** A root one epoch ahead must name the last one, and the last one must name a root one epoch behind it. So a late root can show a fork too. Roots further apart don't name each other, and show nothing.
     - A fork means a stolen key, two certificates for one generation, or a broken service. A node that sees one takes no more roots of that generation. Its tree goes stale, and new binds fail closed ([0016](0016-authorization-sparse-merkle-tree.md), rule 7). Only a newer generation ends it.
-    - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again.
+    - **The service never signs two bodies for one epoch.** It stores the tree and the body's octets durably, the date included, and signs after that. So after a crash it can only sign the same body again. If that body's key is gone before it was signed, or the disk was restored, a key of a newer generation signs the next epoch, whose body names the one that was never signed.
 13. **One library, and frozen vectors.**
     - `crates/tree` (`aspis-tree`) is the only implementation in ASPIS. It is `no_std`, takes its hash and signatures from `aspis-crypto`, reads and writes nodes through a trait, and never needs the whole tree in memory.
     - `crates/tree/tests/data/golden.txt` holds inputs and results for rules 3, 4, 8 and 11, and stored records of three of rule 9's kinds. A change to a committed result is a change of format.
@@ -247,7 +252,7 @@ These values are fixed. A record's octets are in quotation marks, in ASCII:
 - **A node that never hears of a new key generation** still follows a thief's roots. The staleness bound doesn't catch it, since those roots look fresh. How a revoked tree certificate reaches such a node is for C30's record.
 - **It needs two accepted records edited:** [0016](0016-authorization-sparse-merkle-tree.md), rules 1, 2 and 4, and [0070](0070-the-object-id-format.md), rules 3 and 5.
 - **Still open, each with its owner:**
-  - the audit log and its hash, how roots reach nodes, and collecting old records (C30);
+  - how the audit log is kept and erased, how roots reach nodes, and collecting old records (C30). The log's hashes are rule 3's;
   - how the tree certificate and the root's CRL reach a node, what the node keeps of them, and what an expired CRL means to it (C30). How the root certifies and revokes the key is [0083](0083-the-certificate-profile-and-its-library.md), rule 7's;
   - whom a certificate's record names as the principal when the certificate is the tree-signing key's (C30, C35) or an HTTPS server's (C36, C52), since neither certificate holds an object ID;
   - how a node gets its root's object ID with its trust anchor (C35, C36), and how a realm learns the object ID of a CA that it cross-certifies, which the CA's request doesn't hold (C62);

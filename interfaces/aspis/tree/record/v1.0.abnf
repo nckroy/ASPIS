@@ -14,21 +14,21 @@ t-principal-kind = u8
 t-principal-state = u8
 
 ; realm_record
-t-realm-record = object-id t-realm-record--domain t-realm-record---tail
+t-realm-record = object-id t-realm-record--domain u32 u32 t-realm-record---tail
 t-realm-record--domain = t-realm-record--domain---len *253text-char
     ; constraint: exactly t-realm-record--domain---len octets
 t-realm-record--domain---len = len32
     ; constraint: at most 253
 t-realm-record---unknown = t-realm-record---unknown-tag octets
-t-realm-record---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
-    ; constraint: at least 3
+t-realm-record---unknown-tag = %x00 %x05-FF / %x01-FF OCTET
+    ; constraint: at least 5
 t-realm-record---tail = tail-count *t-realm-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-realm-record---opt elements
 t-realm-record---opt = t-realm-record---unknown
 
 ; realm_record, strict
-r-realm-record = object-id r-realm-record--domain %x00.00.00.00
+r-realm-record = object-id r-realm-record--domain u32 u32 %x00.00.00.00
 r-realm-record--domain = r-realm-record--domain---len *253text-char
     ; constraint: exactly r-realm-record--domain---len octets
 r-realm-record--domain---len = len32

@@ -39,6 +39,7 @@ DOMAIN = b"realm.test"
 ADMINISTRATORS = b"administrators"
 PERSON, SERVICE, NODE = 1, 2, 3
 ACTIVE = 2
+STALENESS_S, KEEP_LOG_DAYS = 600, 365
 
 
 def sha3(octets: bytes) -> bytes:
@@ -120,7 +121,8 @@ def records(m: dict[str, bytes]) -> dict[bytes, bytes]:
         return tree.path_of(what, [octets.hex()])
 
     realm, node, group = m["realm"], m["node"], m["administrators"]
-    put(tree.path_of("realm", []), entry(1, realm + text(DOMAIN) + tail([])))
+    settings = uint(STALENESS_S, 4) + uint(KEEP_LOG_DAYS, 4)
+    put(tree.path_of("realm", []), entry(1, realm + text(DOMAIN) + settings + tail([])))
     of_node = [(6, text(m["genesis_key"])), (7, sha3(m["node.cer"]))]
     put(at("principal", node), principal(node, NODE, [], of_node))
     person, service = m["administrator"], m["service"]

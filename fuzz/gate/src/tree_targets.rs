@@ -1244,6 +1244,8 @@ kinds! {
         RecordError::Date => "date",
         RecordError::Order => "order",
         RecordError::Name => "name",
+        RecordError::Staleness => "staleness",
+        RecordError::KeepLog => "keep-log",
         RecordError::Generation => "generation",
         RecordError::Level => "level",
         RecordError::Epoch => "epoch",
@@ -1417,6 +1419,13 @@ const PRINCIPAL: u16 = 0x0003;
 const GENERAL: u16 = 0x0005;
 const WEEK: i64 = 604_800;
 
+/// A realm's record: its name, its staleness bound in seconds, and how many
+/// days it keeps its log.
+fn realm(name: &[u8], staleness: u32, days: u32, tail: Tail<'_>) -> Vec<u8> {
+    let settings = [staleness.to_be_bytes(), days.to_be_bytes()].concat();
+    entry(1, &[&REALM, &long(name), &settings], tail)
+}
+
 /// A certificate's record.
 fn certificate(from: Vec<u8>, to: Vec<u8>) -> Vec<u8> {
     let hashes = [[5; 32], [6; 32]].concat();
@@ -1452,13 +1461,24 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     let mut out: Vec<(String, [u8; 8], Vec<u8>)> = Vec::new();
     let mut push = |name: &str, record| out.push((name.into(), FIRST_GRANT, record));
 
-    push("realm", entry(1, &[&REALM, &long(b"example.org")], &[]));
-    push("realm-no-name", entry(1, &[&REALM, &long(b"")], &[]));
-    let later: Tail<'_> = &[(3, b""), (9, b"later")];
-    push(
-        "realm-later-fields",
-        entry(1, &[&REALM, &long(b"example.org")], later),
-    );
+    let org = b"example.org";
+    push("realm", realm(org, 600, 365, &[]));
+    push("realm-no-name", realm(b"", 600, 365, &[]));
+    let later: Tail<'_> = &[(5, b""), (9, b"later")];
+    push("realm-later-fields", realm(org, 600, 365, later));
+    // Each end of the settings' ranges, and just past it.
+    for staleness in [0, 119, 120, 86_400, 86_401, u32::MAX] {
+        push(
+            &format!("realm-staleness-{staleness}"),
+            realm(org, staleness, 7, &[]),
+        );
+    }
+    for days in [0, 6, 7, u32::MAX] {
+        push(
+            &format!("realm-keep-log-{days}"),
+            realm(org, 600, days, &[]),
+        );
+    }
     let kind = id(9, 0x10, 5);
     let object_head = |generation: u8, level: u32| {
         entry(
@@ -1617,9 +1637,9 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
         [&[0, 11][..], &long(&filler), &[0x5a]].concat(),
     );
     let fields: Vec<(u16, &[u8])> = (0..most_fields(RECORD_MAX) as u16)
-        .map(|n| (3 + n, &b""[..]))
+        .map(|n| (5 + n, &b""[..]))
         .collect();
-    push("most-fields", entry(1, &[&REALM, &long(b"a")], &fields));
+    push("most-fields", realm(b"a", 600, 365, &fields));
 
     // A grant at each depth, with the passes that are left, and one more.
     let levels = [
@@ -1653,17 +1673,18 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
 
 /// How many empty later fields fit a realm's record of `octets`.
 fn most_fields(octets: usize) -> usize {
-    // The arm and its length, the ID, a name of one octet, and the count.
-    (octets - 6 - 32 - 5 - 4) / 6
+    // The arm and its length, the ID, a name of one octet, the two
+    // settings, and the count.
+    (octets - 6 - 32 - 5 - 8 - 4) / 6
 }
 
 /// `tree-record`'s input for a realm's record with later fields, of about
 /// `octets` octets (`tests/linear.rs`).
 pub fn later_fields(octets: usize) -> Vec<u8> {
     let fields: Vec<(u16, &[u8])> = (0..most_fields(octets) as u16)
-        .map(|n| (3 + n, &b""[..]))
+        .map(|n| (5 + n, &b""[..]))
         .collect();
-    own(FIRST_GRANT, &entry(1, &[&REALM, &long(b"a")], &fields))
+    own(FIRST_GRANT, &realm(b"a", 600, 365, &fields))
 }
 
 /// `tree-record`'s seeds:

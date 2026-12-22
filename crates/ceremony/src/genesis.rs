@@ -406,12 +406,22 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
     Ok(out)
 }
 
+/// For how long a node of a new realm may go on deciding from its copy of the
+/// tree: 10 minutes, as the project owner decided on 2026-12-22 (Q12).
+const STALENESS_S: u32 = 600;
+
+/// How many days a new realm's audit log keeps what its entries say: a year,
+/// as the project owner decided on 2026-12-22 (Q14).
+const KEEP_LOG_DAYS: u32 = 365;
+
 /// The realm's own record. It is written here alone, since it will get more
 /// settings.
 fn realm<'a>(of: &Material<'a>) -> Entry<'a> {
     Entry::Realm(RealmRecord {
         realm: of.ids.realm.octets(),
         domain: Str::Borrowed(of.domain.as_str()),
+        staleness_s: STALENESS_S,
+        keep_log_days: KEEP_LOG_DAYS,
         unknown_: Unknown::default(),
     })
 }

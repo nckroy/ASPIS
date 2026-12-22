@@ -57,9 +57,10 @@ pub enum RootError {
     /// A signature algorithm that this format doesn't have.
     Algorithm,
     /// A key generation of 0. For [`RootBody::next`], one lower than the
-    /// last root's.
+    /// last root's, and for [`RootBody::next_generation`], one that isn't
+    /// higher.
     Generation,
-    /// Epoch 0. For [`RootBody::next`], no epoch is left.
+    /// Epoch 0. For a next root, no epoch is left.
     Epoch,
     /// A first epoch with a previous root.
     Previous,
@@ -139,7 +140,7 @@ impl TreeKey {
 pub struct Contents {
     /// The tree's root.
     pub tree: Hash,
-    /// The audit log's hash, which C30 defines.
+    /// The audit log's newest link ([`hash::audit_link`]).
     pub audit: Hash,
     /// When the root was issued. It is left out while the service has no
     /// authenticated time, so a revocation never waits for a clock.
@@ -188,6 +189,33 @@ impl RootBody {
             key_id: key.id,
             epoch: was.epoch.checked_add(1).ok_or(RootError::Epoch)?,
             previous: last.hash,
+            contents,
+        })
+    }
+
+    /// The root after `last` by a key of a higher generation, when `last`
+    /// may never have been signed: its key is gone, or the disk was
+    /// restored. **Only the service that stored `last` may call this,** for
+    /// the newest body of its own. For any other, use [`Self::next`], which
+    /// asks for a root whose signature is right.
+    ///
+    /// The epoch goes on from `last`, so no epoch ever gets two bodies here.
+    /// A follower takes the root whatever it saw last, since a higher
+    /// generation comes before any epoch (rule 12).
+    pub fn next_generation(
+        last: &Self,
+        key: &TreeKey,
+        contents: Contents,
+    ) -> Result<Self, RootError> {
+        if key.generation <= last.generation {
+            return Err(RootError::Generation);
+        }
+        Ok(Self {
+            realm: last.realm,
+            generation: key.generation,
+            key_id: key.id,
+            epoch: last.epoch.checked_add(1).ok_or(RootError::Epoch)?,
+            previous: last.hash(),
             contents,
         })
     }

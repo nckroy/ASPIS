@@ -178,6 +178,8 @@ fn realm() -> RealmRecord<'static> {
     RealmRecord {
         realm: id(1, 0x1_0000, Class::REALM).octets(),
         domain: "example.org".into(),
+        staleness_s: 600,
+        keep_log_days: 365,
         unknown_: Unknown::default(),
     }
 }
@@ -259,6 +261,25 @@ fn realms_and_heads() {
         ..realm()
     };
     assert_eq!(at(path, Entry::Realm(nameless)), Err(RecordError::Name));
+    // Both ends of each setting's range, and just past them.
+    for (staleness_s, keep_log_days, want) in [
+        (119, 7, Err(RecordError::Staleness)),
+        (120, 7, Ok(())),
+        (86_400, u32::MAX, Ok(())),
+        (86_401, 7, Err(RecordError::Staleness)),
+        (0, 7, Err(RecordError::Staleness)),
+        (u32::MAX, 7, Err(RecordError::Staleness)),
+        (600, 6, Err(RecordError::KeepLog)),
+        (600, 0, Err(RecordError::KeepLog)),
+    ] {
+        let record = RealmRecord {
+            staleness_s,
+            keep_log_days,
+            ..realm()
+        };
+        let got = at(path, Entry::Realm(record));
+        assert_eq!(got, want, "{staleness_s} s, {keep_log_days} days");
+    }
 
     let path = Key::Head(ObjectKey::of(&object())).path();
     let head_with = |f: fn(&mut ObjectHead<'static>)| {

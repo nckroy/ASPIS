@@ -511,6 +511,10 @@ pub fn tree_record() -> Vec<Vec<u8>> {
         999_999_999,
         1_000_000_000,
         2_350,
+        // The realm's two settings.
+        120,
+        86_400,
+        7,
     ] {
         d.push(n.to_be_bytes().to_vec());
     }
