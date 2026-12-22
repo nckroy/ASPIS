@@ -147,6 +147,8 @@ ok@m-replace--results	{}
 ok@m-replace--reply	ok {}
 ok@m-replace--reply	ok
 ok@m-replace--reply	failed aspis.store.genesis/1!incomplete
+ok@m-replace--reply	failed aspis.store.genesis/1!volume_offline
+ok@m-replace--reply	failed aspis.store.genesis/1!media_error
 ok@m-replace--reply	refused aspis.rpc/1!malformed
 ok@m-replace--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-replace--results	{"@1":"AQI"}
@@ -187,6 +189,8 @@ ok@m-renew--reply	failed aspis.store.genesis/1!incomplete
 ok@m-renew--reply	failed aspis.store.genesis/1!has_row
 ok@m-renew--reply	failed aspis.store.genesis/1!full
 ok@m-renew--reply	failed aspis.store.genesis/1!no_authority
+ok@m-renew--reply	failed aspis.store.genesis/1!volume_offline
+ok@m-renew--reply	failed aspis.store.genesis/1!media_error
 ok@m-renew--reply	refused aspis.rpc/1!malformed
 ok@m-renew--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-renew--results	{"@1":"AQI"}
@@ -233,3 +237,11 @@ ok@e-unknown-serial	{}
 ok@e-unknown-serial	{"@1":"AQI"}
 err@e-unknown-serial	{ }
 err@e-unknown-serial	{ "@1":"AQI"}
+ok@e-volume-offline	{}
+ok@e-volume-offline	{"@1":"AQI"}
+err@e-volume-offline	{ }
+err@e-volume-offline	{ "@1":"AQI"}
+ok@e-media-error	{}
+ok@e-media-error	{"@1":"AQI"}
+err@e-media-error	{ }
+err@e-media-error	{ "@1":"AQI"}

@@ -42,7 +42,9 @@ interface manage {
         failed = 5,
     }
 
-    /// Why it is `stopping` or `failed`.
+    /// Why it is `stopping` or `failed`. In `serving` it is `no_key_found` or
+    /// absent: the keys that are there sign, and no more are made in this
+    /// boot.
     enum problem: u8 {
         /// The machine was restored or copied while it ran.
         new_machine = 1,
@@ -92,7 +94,8 @@ interface manage {
     [refused]
     error exists = 3 { key: id };
 
-    /// No key is ready to be used. The eventcount advances when one is.
+    /// No key is ready to be used, or the node has no operational key yet.
+    /// The eventcount advances when there is one.
     [refused, retry(later)]
     error no_spare = 4;
 
@@ -104,11 +107,13 @@ interface manage {
     [refused]
     error no_such_key = 6;
 
-    /// The key can't be opened, so nobody can confirm it.
+    /// The key can't be opened, so nobody can confirm it. It can be
+    /// destroyed.
     [refused]
     error damaged = 7;
 
-    /// The storage server can't write. Keys that are open still sign.
+    /// The storage server can't write, or hasn't given the keys yet. Keys
+    /// that are open still sign.
     [refused, retry(later)]
     error storage_offline = 8;
 
@@ -120,6 +125,17 @@ interface manage {
     [refused]
     error bad_realm = 10;
 
+    /// The storage server didn't say whether it made the change. The service
+    /// reads back what holds before it changes anything else, and
+    /// [aspis.keys.manage/1.list] then shows it. A key that was to be
+    /// destroyed doesn't sign meanwhile.
+    [retry(later)]
+    error unfinished = 11;
+
+    /// No certificate can begin or end around that date.
+    [refused]
+    error bad_date = 12;
+
     /// What the service is doing. It always answers.
     [group(watch), readonly]
     @1 status() -> (
@@ -130,11 +146,13 @@ interface manage {
         spare: bool,
         /// How many keys wait for somebody to confirm them.
         locked: u8,
-        /// How many authorities the volume has had, or 0 before it is known.
+        /// How many authorities the volume has had, or 0 while `node` is
+        /// absent.
         incarnation: u32,
         waits_for: waits_for?,
         problem: problem?,
-        /// The node's authority, once it is stored.
+        /// The node's authority, once it is stored, and unless the service
+        /// is `stopping` or `failed`.
         node: uuid?,
     );
 
@@ -148,10 +166,11 @@ interface manage {
     @3 list() -> (rows: seq<row, max_rows>);
 
     /// Makes the key for a purpose, and returns its ID once it is stored. It
-    /// never waits for one to be found.
+    /// never waits for one to be found. A locked key holds its purpose, and a
+    /// damaged one doesn't.
     [group(make)]
     @4 create(purpose: purpose) -> (key: id)
-        error(not_now, stopped, exists, no_spare, no_room, storage_offline);
+        error(not_now, stopped, exists, no_spare, no_room, storage_offline, unfinished);
 
     /// Ends a key. It never signs again, and the key that its private key is
     /// encrypted under is overwritten in both of the slot's copies on the
@@ -159,12 +178,14 @@ interface manage {
     /// that some drives, such as flash ones, keep after they were written
     /// over.
     [group(make)]
-    @5 destroy(key: id) error(not_now, stopped, no_such_key, storage_offline);
+    @5 destroy(key: id) error(not_now, stopped, no_such_key, storage_offline, unfinished);
 
     /// Unlocks a key of a former identity, which then belongs to this one. A
-    /// live key stays as it is.
+    /// live key stays as it is. A former operational key is `no_such_key`: the
+    /// node has a new one. It is `exists` if another key was made for the
+    /// purpose, while this one couldn't be read.
     [group(confirm)]
-    @6 confirm(key: id) error(not_now, stopped, no_such_key, damaged, storage_offline);
+    @6 confirm(key: id) error(not_now, stopped, exists, no_such_key, damaged, storage_offline, unfinished);
 
     /// A certificate by which the genesis key vouches for the operational
     /// key, for 7 days from a minute before `at` (ADR 0029). The first call
@@ -172,5 +193,5 @@ interface manage {
     /// the answer isn't kept for one.
     [group(certify), idempotent]
     @7 certify_node(realm: string<max_realm>, at: date) -> (certificate: bytes<7168>)
-        error(not_now, stopped, storage_offline, other_realm, bad_realm);
+        error(not_now, stopped, no_spare, storage_offline, other_realm, bad_realm, unfinished, bad_date);
 }

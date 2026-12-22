@@ -1,0 +1,648 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The key service against its model, with a crash at each operation and a
+//! start after it: once for every operation of a fixed life, and in seeded
+//! runs, 1,000 per change, times `KEYS_RUNS_SCALE` if it is set. A failure
+//! prints its seed, and `KEYS_SEED=<seed>` runs that one alone.
+//!
+//! **A client asks for a signature by every stored key between any two steps
+//! of the service.** What it may get is judged by the disk and by what the
+//! test did to the machine, and not by what the service says of itself
+//! ([`Judge`]).
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use aspis_keys::service::{KeyState, ManageError, Phase};
+use aspis_keys::world::{SECOND, STORAGE_LIMIT};
+use aspis_keys::{Page, Purpose, ROWS};
+use aspis_object_id::{ObjectId, Uuid};
+use common::model::*;
+
+/// What a start must do, from the plan's tables. It shares nothing with the
+/// service's own decision.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Expected {
+    /// The slot can't be used.
+    Fail,
+    /// A new machine was noticed in this boot.
+    Stop,
+    /// A new identity.
+    Renew,
+    /// The slot's identity.
+    Keep(Uuid),
+}
+
+fn expected(sim: &Sim) -> Expected {
+    let record = &sim.disk.slot[0];
+    let new_machine = sim.new_machines > 0;
+    if sim.disk.slot_is_damaged {
+        return Expected::Fail;
+    }
+    if record.is_empty() {
+        return if new_machine {
+            Expected::Stop
+        } else {
+            Expected::Renew
+        };
+    }
+    let Some(slot) = sim.disk.slot() else {
+        return Expected::Fail;
+    };
+    let gone_or_other = |stored: Option<&[u8]>, seen: Option<&[u8]>| match stored {
+        Some(stored) => seen != Some(stored),
+        None => false,
+    };
+    if new_machine {
+        Expected::Stop
+    } else if slot.must_renew
+        || gone_or_other(slot.signs.disk_serial.as_deref(), sim.serial.as_deref())
+        || gone_or_other(
+            slot.signs.vm_generation.as_ref().map(|g| &g[..]),
+            sim.generation.as_ref().map(|g| &g[..]),
+        )
+    {
+        Expected::Renew
+    } else {
+        Expected::Keep(slot.authority())
+    }
+}
+
+/// What the test knows, apart from the service.
+struct Judge {
+    world: World,
+    /// What this start must do.
+    expected: Expected,
+    /// The slot as the start found it.
+    found: Vec<u8>,
+    /// Each key that was ever seen, with its public key.
+    keys: BTreeMap<ObjectId, Vec<u8>>,
+    /// Keys whose end was answered for.
+    ended: BTreeSet<ObjectId>,
+    /// Rows that nobody may write to, as they were damaged.
+    damaged: BTreeMap<usize, (ObjectId, Vec<u8>)>,
+    /// The random octets of every signature.
+    used: BTreeSet<Vec<u8>>,
+    signatures: u64,
+}
+
+impl Judge {
+    fn new(world: &World) -> Judge {
+        let mut judge = Judge {
+            world: world.clone(),
+            expected: Expected::Renew,
+            found: Vec::new(),
+            keys: BTreeMap::new(),
+            ended: BTreeSet::new(),
+            damaged: BTreeMap::new(),
+            used: BTreeSet::new(),
+            signatures: 0,
+        };
+        judge.start();
+        judge
+    }
+
+    /// A run of the service starts now.
+    fn start(&mut self) {
+        let sim = self.world.see();
+        self.expected = expected(&sim);
+        self.found = sim.disk.slot[0].clone();
+    }
+
+    /// Whether a key may sign: the node has its identity, and nobody noticed
+    /// a new machine.
+    fn may_act(&self) -> bool {
+        self.has_identity() && self.world.see().new_machines == 0
+    }
+
+    /// Whether the slot's identity is this node's: the start kept it, or it
+    /// was made since.
+    fn has_identity(&self) -> bool {
+        let sim = self.world.see();
+        let Some(slot) = sim.disk.slot() else {
+            return false;
+        };
+        match self.expected {
+            Expected::Fail | Expected::Stop => false,
+            Expected::Keep(node) => slot.authority() == node,
+            Expected::Renew => {
+                sim.disk.slot[0] != self.found
+                    && !slot.must_renew
+                    && sim.disk.counters.contains_key(&slot.authority())
+            }
+        }
+    }
+
+    /// Asks for everything that must not be given.
+    fn check(&mut self, keys: &mut Service) {
+        for (_, row) in self.world.see().disk.keys() {
+            let public = self
+                .keys
+                .entry(row.about().key)
+                .or_insert_with(|| row.public_key().to_vec());
+            assert_eq!(*public, row.public_key(), "an ID has two keys");
+        }
+        let every: Vec<ObjectId> = self.keys.keys().copied().collect();
+        for key in every {
+            let digest: [u8; 64] = [self.signatures as u8; 64];
+            let Ok(signature) = keys.sign(&key, &digest) else {
+                continue;
+            };
+            self.signatures += 1;
+            assert!(self.may_act(), "signed as {:?}", self.expected);
+            assert!(!self.ended.contains(&key), "a destroyed key signed");
+            let live = self.world.see().disk.live();
+            let row = live.iter().find(|(_, row)| row.about().key == key);
+            let (_, row) = row.expect("a key signed that isn't live on the disk");
+            let context = row.about().purpose.context();
+            let random = cheap_verify(&self.keys[&key], context, &digest, &signature)
+                .expect("a wrong signature");
+            assert!(self.world.see().given.contains(&random), "its own octets");
+            assert!(self.used.insert(random.to_vec()), "octets used twice");
+        }
+        let status = keys.status();
+        if let Some(node) = status.node {
+            let sim = self.world.see();
+            assert!(
+                self.has_identity(),
+                "told {node} as {:?}: {:?} {} {:?}",
+                self.expected,
+                sim.disk.slot().map(|s| (s.authority(), s.must_renew)),
+                sim.new_machines,
+                sim.trace
+            );
+            assert_eq!(sim.disk.slot().unwrap().authority(), node);
+            assert!(sim.disk.counters.contains_key(&node));
+        }
+        let sim = self.world.see();
+        if self.expected == Expected::Fail {
+            assert_eq!(sim.disk.slot[0], self.found, "a damaged slot was changed");
+        }
+        if !self.damaged.is_empty()
+            && let Some(table) = sim.disk.table()
+        {
+            for (row, (_, page)) in &self.damaged {
+                assert!(table[*row][..] == page[..], "damaged row {row} was changed");
+            }
+        }
+    }
+
+    fn destroy(&mut self, keys: &mut Service, key: &ObjectId) -> Result<(), ManageError> {
+        let sim = self.world.see();
+        let row = sim
+            .disk
+            .keys()
+            .into_iter()
+            .find(|k| k.1.about().key == *key);
+        let secret = row
+            .as_ref()
+            .and_then(|(n, _)| wrapping_key_in(&sim.disk.slot[0], *n));
+        let page = row
+            .as_ref()
+            .and_then(|(n, _)| sim.disk.table().map(|t| t[*n]));
+        drop(sim);
+        // Whoever asks for its end may have it, at once or later.
+        self.damaged.retain(|_, (id, _)| id != key);
+        keys.destroy(key)?;
+        self.ended.insert(*key);
+        let (Some(secret), Some((n, row)), Some(page)) = (secret, row, page) else {
+            return Ok(());
+        };
+        let sim = self.world.see();
+        for copy in &sim.disk.slot {
+            assert!(
+                !copy.windows(32).any(|w| w == secret),
+                "a copy of the slot has the wrapping key"
+            );
+        }
+        // Whoever puts the old row back can't open it.
+        let slot = sim.disk.slot().unwrap();
+        assert!(slot.wrapping_keys.get(n).is_none());
+        assert_eq!(Page::read(&page, false), Ok(Page::Destroyed));
+        for other in 0..ROWS {
+            if let Some(wrapping_key) = slot.wrapping_keys.get(other) {
+                assert!(row.open(wrapping_key).is_err());
+            }
+        }
+        Ok(())
+    }
+}
+
+const PURPOSES: [Purpose; 4] = Purpose::ALL;
+const REALMS: [&str; 2] = ["realm.test", "other.test"];
+
+// ---- A crash at each operation of a fixed life --------------------------
+
+/// What a run does, a part at a time.
+type Part = fn(&mut Judge, &mut Service);
+
+fn key_for(judge: &Judge, purpose: Purpose) -> Option<ObjectId> {
+    let keys = judge.world.see().disk.keys();
+    keys.iter()
+        .find(|k| k.1.about().purpose == purpose)
+        .map(|k| k.1.about().key)
+}
+
+/// Goes on until it serves with a spare, and checks at each step.
+fn calm(judge: &mut Judge, keys: &mut Service) {
+    let mut bound = Bound::new(500, 20);
+    loop {
+        bound.step();
+        judge.check(keys);
+        let ready = keys.status().spare && keys.bind(Purpose::Operational).is_ok();
+        let over = matches!(keys.phase(), Phase::Stopping | Phase::Failed);
+        if over || (ready && keys.phase() == Phase::Serving) {
+            return;
+        }
+        turn(keys);
+    }
+}
+
+const LIFE: [(&str, Part); 8] = [
+    ("a start", |_, _| {}),
+    ("create", |_, keys| {
+        let _ = keys.create(Purpose::Tree);
+    }),
+    ("certify", |_, keys| {
+        let _ = keys.certify_node(REALMS[0], 1_800_000_000);
+    }),
+    ("create another", |_, keys| {
+        let _ = keys.create(Purpose::RpcCa);
+    }),
+    ("destroy", |judge, keys| {
+        if let Some(key) = key_for(judge, Purpose::RpcCa) {
+            let _ = judge.destroy(keys, &key);
+        }
+    }),
+    ("move the disk", |judge, keys| {
+        judge.world.reboot();
+        judge.world.sim().serial = Some(b"DISK-2".to_vec());
+        *keys = judge.world.start(true);
+        judge.start();
+    }),
+    ("confirm", |judge, keys| {
+        if let Some(key) = key_for(judge, Purpose::Tree) {
+            let _ = keys.confirm(&key);
+        }
+    }),
+    ("become a copy", |judge, keys| {
+        judge.world.sim().become_a_copy();
+        if let Some(key) = key_for(judge, Purpose::Tree) {
+            keys.sign(&key, &DIGEST).unwrap_err();
+        }
+    }),
+];
+
+/// Lives the whole life. The part `n` crashes at its operation `op`. False
+/// if it has fewer.
+fn live_with_a_crash(n: usize, op: usize, when: When, same_boot: bool) -> bool {
+    let world = World::new(77);
+    let mut judge = Judge::new(&world);
+    let mut keys = world.start(true);
+    let mut crashed = false;
+    for (i, (name, part)) in LIFE.iter().enumerate() {
+        if i == n {
+            // The move clears the count of operations, so its part begins
+            // with the start.
+            let before = if i == 5 { 0 } else { world.see().ops };
+            world.sim().crash_at = Some((before + op, when));
+        }
+        let crash = world.see().crash_at;
+        let result = crashes(|| {
+            part(&mut judge, &mut keys);
+            if world.see().crash_at.is_none() {
+                world.sim().crash_at = crash;
+            }
+            calm(&mut judge, &mut keys);
+        });
+        if result.is_err() {
+            assert_eq!(i, n, "{name}");
+            crashed = true;
+            world.sim().crash_at = None;
+            if same_boot {
+                keys = world.start(false);
+            } else {
+                world.reboot();
+                keys = world.start(true);
+            }
+            judge.start();
+            calm(&mut judge, &mut keys);
+        }
+        if i == n && !crashed {
+            return false;
+        }
+    }
+    // It was a copy at last. The next boot has a new identity, unless the
+    // service ended before the mark: then only a sign could tell.
+    world.reboot();
+    let mut keys = world.start(true);
+    judge.start();
+    calm(&mut judge, &mut keys);
+    assert_eq!(keys.phase(), Phase::Serving, "{:?}", keys.status());
+    // The tree's key is still there, unless its row was never written.
+    if n > 1 {
+        let tree = key_for(&judge, Purpose::Tree).expect("the tree's key is lost");
+        keys.confirm(&tree).unwrap();
+        keys.sign(&tree, &DIGEST).unwrap();
+    }
+    assert!(judge.signatures > 20);
+    true
+}
+
+/// Each part, each of its operations, before it, in its middle and after
+/// it, and then a start in the same boot or in the next. That includes the
+/// crash between the advance and the mark in the slot, and those between
+/// the slot and the table in `create` and `destroy`.
+#[test]
+fn a_crash_at_every_operation() {
+    let began = Instant::now();
+    let mut crashes = 0;
+    for part in 0..LIFE.len() {
+        let mut op = 1;
+        loop {
+            assert!(op < 200, "part {part} never ends");
+            assert!(began.elapsed().as_secs() < 120, "too long");
+            let mut any = false;
+            for when in [When::Before, When::Half, When::After] {
+                for same_boot in [false, true] {
+                    any |= live_with_a_crash(part, op, when, same_boot);
+                }
+            }
+            if !any {
+                break;
+            }
+            crashes += 1;
+            op += 1;
+        }
+        assert!(op > 1, "part {part} has no operation");
+    }
+    assert!(crashes > 90, "only {crashes} operations");
+    println!("{crashes} operations, {:?}", began.elapsed());
+}
+
+// ---- Seeded runs ---------------------------------------------------------
+
+/// Runs per change.
+const RUNS: u64 = 1_000;
+
+#[derive(Default, Debug)]
+struct Totals {
+    signatures: u64,
+    crashes: u64,
+    stops: u64,
+    failures: u64,
+    renewals: u64,
+    destroyed: u64,
+    unfinished: u64,
+}
+
+impl Totals {
+    fn count(&mut self, error: Option<ManageError>) {
+        self.unfinished += u64::from(error == Some(ManageError::Unfinished));
+    }
+}
+
+/// One thing that a client or the world does.
+fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut Totals) {
+    let known: Vec<ObjectId> = judge.keys.keys().copied().collect();
+    let any =
+        |rng: &mut Rng| (!known.is_empty()).then(|| known[rng.below(known.len() as u64) as usize]);
+    let world = judge.world.clone();
+    match rng.below(100) {
+        0..12 => {
+            let made = keys.create(PURPOSES[rng.below(4) as usize]);
+            totals.count(made.err());
+        }
+        12..18 => {
+            if let Some(key) = any(rng) {
+                let ended = judge.ended.len();
+                let answer = judge.destroy(keys, &key);
+                totals.count(answer.err());
+                totals.destroyed += (judge.ended.len() - ended) as u64;
+            }
+        }
+        18..28 => {
+            if let Some(key) = any(rng) {
+                totals.count(keys.confirm(&key).err());
+            }
+        }
+        28..34 => {
+            let realm = REALMS[rng.below(2) as usize];
+            if let Ok(certificate) = keys.certify_node(realm, 1_800_000_000) {
+                assert!(judge.may_act());
+                let sim = world.see();
+                let slot = sim.disk.slot().unwrap();
+                assert_eq!(slot.realm.as_ref().unwrap().as_str(), realm);
+                let live = sim.disk.live();
+                let operational = live
+                    .iter()
+                    .find(|k| Ok(k.1.about().key) == keys.bind(Purpose::Operational))
+                    .unwrap();
+                let key = operational.1.public_key();
+                let right = cheap_certificate(slot.public_key(), key, realm);
+                assert!(certificate == right, "another key was certified");
+            }
+        }
+        34..36 => world.sim().resume(),
+        36 => world.sim().become_a_copy(),
+        37 => {
+            world.sim().become_a_copy();
+            world.sim().look();
+        }
+        38..42 => {
+            let physical = world.see().physical;
+            world.sim().physical = !physical;
+        }
+        42..44 => {
+            let answers = world.see().entropy_answers;
+            world.sim().entropy_answers = !answers;
+        }
+        44..46 => world.sim().zeros = 1 + rng.below(4) as u32,
+        46..48 => world.sim().finds_nothing = rng.below(9) as u32,
+        48..58 => {
+            // The storage server has trouble with some of the next calls.
+            let mut odds = rng.clone();
+            let mut calls = 1 + rng.below(12);
+            let changes = rng.percent(60);
+            world.sim().trouble = Some(Box::new(move |op| {
+                if changes && !matches!(op, Op::Replace | Op::Renew(_) | Op::WriteRow(_)) {
+                    return None;
+                }
+                calls = calls.checked_sub(1)?;
+                match odds.below(8) {
+                    0 | 1 => Some(Trouble::Offline),
+                    2 => Some(Trouble::Never { made: false }),
+                    3 => Some(Trouble::Never { made: true }),
+                    4 => Some(Trouble::Media),
+                    5 => Some(Trouble::Restart),
+                    _ => None,
+                }
+            }));
+        }
+        58..60 => {
+            world.sim().latency = match rng.below(3) {
+                0 => STORAGE_LIMIT - SECOND,
+                1 => STORAGE_LIMIT + 1,
+                _ => SECOND / 100,
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What happens to the machine while it is off.
+fn between_boots(rng: &mut Rng, judge: &mut Judge) {
+    let world = judge.world.clone();
+    world.reboot();
+    let mut sim = world.sim();
+    sim.physical = true;
+    sim.entropy_answers = true;
+    sim.finds_nothing = 0;
+    sim.zeros = 0;
+    sim.latency = SECOND / 100;
+    match rng.below(20) {
+        0..3 => sim.serial = Some(vec![b'A' + rng.below(20) as u8]),
+        3 => sim.serial = None,
+        4 => sim.generation = Some([rng.below(3) as u8; 16]),
+        5 => sim.generation = None,
+        6 => {
+            sim.disk.set_slot(Vec::new());
+            judge.damaged.clear();
+        }
+        7 if !sim.disk.slot[0].is_empty() && !sim.disk.slot_is_damaged => {
+            // Damage that never heals.
+            let at = 21 + rng.below(400) as usize;
+            sim.disk.slot[0][at] ^= 1 << rng.below(8);
+            sim.disk.slot_is_damaged = true;
+        }
+        8..11 => {
+            let keys = sim.disk.keys();
+            if !keys.is_empty() {
+                let (row, key) = &keys[rng.below(keys.len() as u64) as usize];
+                let page = &mut sim.disk.table_mut()[*row];
+                // In the encrypted key, so that the row still says which it
+                // is.
+                let len = u32::from_be_bytes(page[..4].try_into().unwrap()) as usize;
+                page[len - rng.below(300) as usize] ^= 1 << rng.below(8);
+                let page = page.to_vec();
+                // A former operational key that nobody needs goes, sound or
+                // not.
+                if key.about().purpose != Purpose::Operational {
+                    judge.damaged.insert(*row, (key.about().key, page));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn run(seed: u64, totals: &mut Totals) {
+    let mut rng = Rng::new(seed);
+    let world = World::new(rng.next());
+    let mut judge = Judge::new(&world);
+    let mut first_run = true;
+    let runs = 3 + rng.below(4);
+    let mut bound = Bound::new(3_000, 60);
+    for _ in 0..runs {
+        let mut keys = world.start(first_run);
+        judge.start();
+        totals.renewals += u64::from(judge.expected == Expected::Renew);
+        if rng.percent(70) {
+            let when = [When::Before, When::Half, When::After][rng.below(3) as usize];
+            let op = world.see().ops + 1 + rng.below(90) as usize;
+            world.sim().crash_at = Some((op, when));
+        }
+        let steps = 10 + rng.below(90);
+        let eventful = rng.percent(80);
+        let crashed = crashes(|| {
+            for _ in 0..steps {
+                bound.step();
+                judge.check(&mut keys);
+                if eventful && rng.percent(40) {
+                    something(&mut rng, &mut judge, &mut keys, totals);
+                    judge.check(&mut keys);
+                }
+                turn(&mut keys);
+            }
+            judge.check(&mut keys);
+        })
+        .is_err();
+        totals.crashes += u64::from(crashed);
+        totals.stops += u64::from(keys.phase() == Phase::Stopping);
+        totals.failures += u64::from(keys.phase() == Phase::Failed);
+        world.sim().crash_at = None;
+        // The same boot goes on, or another begins.
+        first_run = !(crashed && rng.percent(40));
+        if first_run {
+            between_boots(&mut rng, &mut judge);
+        }
+    }
+
+    // In a quiet boot the node always comes to serve, unless its slot is
+    // damaged.
+    world.reboot();
+    let mut sim = world.sim();
+    sim.physical = true;
+    sim.entropy_answers = true;
+    sim.finds_nothing = 0;
+    sim.zeros = 0;
+    sim.latency = SECOND / 100;
+    drop(sim);
+    let mut keys = world.start(true);
+    judge.start();
+    calm(&mut judge, &mut keys);
+    let failed = judge.expected == Expected::Fail;
+    let phase = if failed {
+        Phase::Failed
+    } else {
+        Phase::Serving
+    };
+    assert_eq!(keys.phase(), phase, "{:?}", keys.status());
+    if !failed {
+        turn(&mut keys);
+        turn(&mut keys);
+        for listed in keys.list() {
+            let Some(about) = listed.about else { continue };
+            assert_ne!(listed.state, KeyState::Destroyed);
+            let signs = keys.sign(&about.key, &DIGEST).is_ok();
+            assert_eq!(signs, listed.state == KeyState::Live, "{about:?}");
+        }
+    }
+    totals.signatures += judge.signatures;
+}
+
+#[test]
+fn seeded_runs() {
+    let mut totals = Totals::default();
+    if let Ok(seed) = std::env::var("KEYS_SEED") {
+        run(seed.parse().unwrap(), &mut totals);
+        println!("{totals:?}");
+        return;
+    }
+    let began = Instant::now();
+    let count = runs(RUNS);
+    // Ten minutes for a thousand runs is far more than a slow host needs.
+    let most = 600 * count.div_ceil(RUNS);
+    for seed in 0..count {
+        assert!(began.elapsed().as_secs() < most, "too long");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(seed, &mut totals);
+        }));
+        if let Err(e) = result {
+            eprintln!("KEYS_SEED={seed}");
+            std::panic::resume_unwind(e);
+        }
+    }
+    println!("{count} runs in {:?}: {totals:?}", began.elapsed());
+    // They reached what they are for.
+    assert!(totals.signatures > 20 * count, "{totals:?}");
+    assert!(totals.crashes > count, "{totals:?}");
+    assert!(totals.stops > count / 20, "{totals:?}");
+    assert!(totals.failures > count / 50, "{totals:?}");
+    assert!(totals.renewals > count, "{totals:?}");
+    assert!(totals.destroyed > count / 10, "{totals:?}");
+    assert!(totals.unfinished > count / 20, "{totals:?}");
+}

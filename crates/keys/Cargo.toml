@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-keys"
-description = "The key service's records: the genesis slot, the rows of wrapped keys, and what each key is for (ADR 0021, ADR 0069)"
+description = "The key service's records and logic: the genesis slot, the rows of wrapped keys, and what it does with them (ADR 0021, ADR 0069)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -42,3 +42,19 @@ path = "tests/row.rs"
 [[test]]
 name = "secrets"
 path = "tests/secrets.rs"
+
+[[test]]
+name = "start"
+path = "tests/start.rs"
+
+[[test]]
+name = "machine"
+path = "tests/machine.rs"
+
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
+
+[[test]]
+name = "real"
+path = "tests/real.rs"

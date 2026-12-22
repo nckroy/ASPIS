@@ -60,6 +60,15 @@ interface genesis {
     [retry(later)]
     error unknown_serial = 7;
 
+    /// The volume takes no changes, and this one wasn't made.
+    [refused, retry(later)]
+    error volume_offline = 8;
+
+    /// The disk failed during the change. Which record the slot holds is what
+    /// `read` then says, but one of the disk's copies may be the old one until
+    /// the next change.
+    error media_error = 9;
+
     /// Whether the volume has a counter of any authority, and the disk's
     /// serial if it has one.
     [readonly]
@@ -78,10 +87,10 @@ interface genesis {
 
     /// Makes the staging area's record, of `length` octets, the slot's. Both
     /// copies on the disk are overwritten before it returns.
-    @4 replace(length: u16) error(incomplete);
+    @4 replace(length: u16) error(incomplete, volume_offline, media_error);
 
     /// The same, and begins the counter of `authority` in the same change:
     /// after a crash there are both or neither. It checks everything before
     /// it changes anything.
-    @5 renew(length: u16, authority: uuid) error(incomplete, has_row, full, no_authority);
+    @5 renew(length: u16, authority: uuid) error(incomplete, has_row, full, no_authority, volume_offline, media_error);
 }

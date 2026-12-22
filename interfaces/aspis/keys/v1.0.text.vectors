@@ -115,14 +115,15 @@ err@m-info--reply	ok { "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667
 err@m-info--reply	OK {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
 err@m-info--reply	ok {"purpose":"tree","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
 ok@e-not-now	{"waits_for":"deciding"}
-ok@e-not-now	{"waits_for":"entropy"}
+ok@e-not-now	{"waits_for":"storage"}
 ok@e-not-now	{"waits_for":"renewing"}
 ok@e-not-now	{"waits_for":"reseed"}
+ok@e-not-now	{"waits_for":"entropy"}
 ok@e-not-now	{"waits_for":255}
 ok@e-not-now	{"waits_for":"deciding","@2":"AQI"}
-ok@e-not-now	{"waits_for":"entropy","@2":"AQI"}
+ok@e-not-now	{"waits_for":"storage","@2":"AQI"}
 err@e-not-now	{ "waits_for":"deciding"}
-err@e-not-now	{ "waits_for":"entropy"}
+err@e-not-now	{ "waits_for":"storage"}
 ok@e-locked	{}
 ok@e-locked	{"@1":"AQI"}
 err@e-locked	{ }
@@ -139,6 +140,7 @@ ok@t-waits-for	"deciding"
 ok@t-waits-for	"renewing"
 ok@t-waits-for	"reseed"
 ok@t-waits-for	"entropy"
+ok@t-waits-for	"storage"
 ok@t-waits-for	255
 ok@t-key-state	"live"
 ok@t-key-state	"locked"

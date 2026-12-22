@@ -33,8 +33,11 @@ interface keys {
         /// The entropy service is taking a new seed, after the machine was
         /// resumed or restored.
         reseed = 3,
-        /// The entropy service has no physical entropy.
+        /// The entropy service has no physical entropy, or doesn't answer.
         entropy = 4,
+        /// The storage server doesn't answer. For `sign`: whether a change
+        /// to this key was stored isn't known yet.
+        storage = 5,
     }
 
     /// Whether a key can be used.

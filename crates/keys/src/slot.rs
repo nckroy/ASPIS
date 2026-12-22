@@ -124,10 +124,14 @@ impl Slot {
     /// A slot for a genesis key that was just made: the volume's first
     /// identity, with nothing else in it.
     pub fn new(genesis: &CompositeSigningKey) -> Self {
-        let public_key = genesis.verifying_key().to_bytes();
+        Self::of(PrivateKey::of(genesis), &genesis.verifying_key().to_bytes())
+    }
+
+    /// The same, from the octets of the genesis key's two halves.
+    pub fn of(private_key: PrivateKey, public_key: &[u8; PUBLIC_KEY_LEN]) -> Self {
         Self {
-            private_key: PrivateKey::of(genesis),
-            authority: authority::node(&public_key),
+            private_key,
+            authority: authority::node(public_key),
             public_key: public_key.to_vec(),
             wrapping_keys: WrappingKeys::default(),
             incarnation: NonZeroU32::MIN,
@@ -179,6 +183,24 @@ impl Slot {
         self.private_key
             .open(&self.public_key)
             .ok_or(SlotError::Key)
+    }
+
+    /// The genesis private key's octets.
+    pub(crate) const fn private_key(&self) -> &PrivateKey {
+        &self.private_key
+    }
+
+    /// The same slot again, to be changed and then stored in its place.
+    pub(crate) fn again(&self) -> Self {
+        Self {
+            private_key: self.private_key.again(),
+            public_key: self.public_key.clone(),
+            wrapping_keys: self.wrapping_keys.again(),
+            former: self.former.clone(),
+            signs: self.signs.clone(),
+            realm: self.realm.clone(),
+            ..*self
+        }
     }
 
     /// The node's authority.

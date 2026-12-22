@@ -157,3 +157,19 @@ e-unknown-serial---unknown = %x22 "@" e-unknown-serial---unknown-tag %x22 ":" js
 e-unknown-serial---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-unknown-serial---unknowns = e-unknown-serial---unknown *( "," e-unknown-serial---unknown )
+
+; error "volume_offline": its detail
+e-volume-offline = "{" *1( e-volume-offline---unknowns ) "}"
+    ; constraint: ascending e-volume-offline---unknown-tag
+e-volume-offline---unknown = %x22 "@" e-volume-offline---unknown-tag %x22 ":" json-bytes
+e-volume-offline---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-volume-offline---unknowns = e-volume-offline---unknown *( "," e-volume-offline---unknown )
+
+; error "media_error": its detail
+e-media-error = "{" *1( e-media-error---unknowns ) "}"
+    ; constraint: ascending e-media-error---unknown-tag
+e-media-error---unknown = %x22 "@" e-media-error---unknown-tag %x22 ":" json-bytes
+e-media-error---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-media-error---unknowns = e-media-error---unknown *( "," e-media-error---unknown )
