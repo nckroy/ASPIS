@@ -3,7 +3,7 @@
 
 # Entropy and the first keys
 
-*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md).*
+*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0021](../decisions/0021-entropy-before-keys.md), and for M3 in [0076](../decisions/0076-the-entropy-service.md) and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md). [0086](../decisions/0086-key-records-and-the-key-service.md), proposed, says how the key service makes and keeps its keys.*
 
 1. [The tenet](#1-the-tenet)
 2. [Standards and platform facts](#2-standards-and-platform-facts)
