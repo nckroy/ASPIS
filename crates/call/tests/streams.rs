@@ -127,20 +127,20 @@ fn a_stream_may_end_with_an_error() {
     assert_eq!(r.net().shop.ended, [c]);
 }
 
-/// A batch that starts with a long entry goes in a memory object, and one
-/// that starts with a short entry doesn't wait for a long one.
+/// A batch that starts with a long entry has no other, and goes in a memory
+/// object. One that starts with a short entry doesn't wait for a long one.
 #[test]
 fn a_long_first_entry_spills() {
     let mut r = Raw::new(LIMITS);
     let (_, s) = r.session(1);
     let (id, c) = open(&mut r, s).unwrap();
     let slots = r.desk.port.slots();
-    for (size, one_message, caps) in [
+    for (size, entries, caps) in [
         (8, 4, 0),
         (400, 2, 0),
         (935, 1, 0),
-        (936, 4, 1),
-        (2_000, 4, 1),
+        (936, 1, 1),
+        (2_000, 1, 1),
     ] {
         {
             let mut net = r.net();
@@ -150,7 +150,7 @@ fn a_long_first_entry_spills() {
             }
         }
         let got = pull(&mut r, s, id, 5, 9);
-        assert_eq!(batch(&got).len(), one_message, "{size}");
+        assert_eq!(batch(&got).len(), entries, "{size}");
         assert_eq!(got.caps.len(), 0, "the body's own object isn't a parameter");
         assert_eq!(got.octets.len() == 24, caps == 1, "{size}");
         assert_eq!(r.desk.port.slots(), slots, "nothing of it is kept");

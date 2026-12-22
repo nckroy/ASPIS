@@ -20,6 +20,7 @@ use aspis_call::{
     extension::Extensions,
     header::{Answer, Info, Message, RequestHead, RequestId, ResponseHead},
     limits::Table,
+    protocol::ProtocolMethod,
     spill::SpillRef,
     stream::StreamEntry,
     testing::net,
@@ -165,6 +166,10 @@ fn bodies_of_every_length_go_both_ways() {
         ] {
             let body = octets(len as u32, len);
             for m in [PUT, POUR, VIEW, SHOW] {
+                // `a_long_one_way_request_is_never_sent`.
+                if m == POUR && len > 928 {
+                    continue;
+                }
                 let n = (len as u32).to_be_bytes();
                 let send = if m == SHOW { &n[..] } else { &body };
                 let got = long(&mut s, m, &at(w.node.now() + 60_000), send).unwrap();
@@ -379,11 +384,38 @@ fn a_new_body_takes_the_last_one_back() {
     w.desk.process.space.free(kept);
 
     let kept = keeps(&w);
-    long(&mut s, POUR, &NOW, &body).unwrap();
+    long(&mut s, PUT, &NOW, &body).unwrap();
     assert!(k.holds(kept).is_some());
     drop(s);
     assert!(k.holds(kept).is_none());
     w.desk.process.space.free(kept);
+    w.done();
+}
+
+/// A one-way send returns once the server has the message, and nothing says
+/// when it has the body. So the session doesn't send a long one, which its
+/// next long request, or its end, could take away unread.
+#[test]
+fn a_long_one_way_request_is_never_sent() {
+    let (w, mut s) = World::new();
+    for body in [octets(1, 929), octets(1, 5_000)] {
+        w.client.k.take_ops();
+        let e = long(&mut s, POUR, &NOW, &body).unwrap_err();
+        e.is("too_large", REFUSED);
+        assert_eq!(e.sent, None);
+        let ops = w.client.k.take_ops();
+        assert!(!ops.iter().any(|op| matches!(op, Op::Send(_))), "{ops:?}");
+    }
+    long(&mut s, POUR, &NOW, &octets(1, 928)).unwrap();
+    assert_eq!((w.ran(), w.took()), (1, octets(1, 928)));
+    // The server takes one, from a client that knows when to let go.
+    let cap = *s.cap();
+    let object = bad(&w.client.k, &w.desk.k, cap, Bad::Not);
+    Raw::new(&w, cap).send(POUR, spill(0, 5_000), object);
+    assert_eq!((w.ran(), w.took()), (2, octets(9, 5_000)));
+    clean(&w.client.k);
+    w.works(&mut s);
+    drop(s);
     w.done();
 }
 
@@ -731,6 +763,8 @@ struct Crook {
     k: Thread,
     endpoint: CSlot,
     says: Rc<Cell<Option<Says>>>,
+    /// How many `session_close`s came.
+    closes: Rc<Cell<u32>>,
     client: Client,
 }
 
@@ -744,6 +778,8 @@ impl Crook {
         k.reply_object(reply);
         let says = Rc::<Cell<Option<Says>>>::default();
         let (me, now) = (k.clone(), says.clone());
+        let closes = Rc::<Cell<u32>>::default();
+        let closed = closes.clone();
         node.serve(&k, endpoint, move || {
             let Ok(d) = me.recv(endpoint, reply, &receive) else {
                 return;
@@ -751,6 +787,9 @@ impl Crook {
             let Ok(Message::Request(r)) = Message::decode(d.data.as_slice()) else {
                 return;
             };
+            if r.head.method == ProtocolMethod::SessionClose.number() {
+                closed.set(closed.get() + 1);
+            }
             let head = ResponseHead {
                 answer: Answer::Reply { stream: false },
                 info: Info::NONE,
@@ -787,6 +826,7 @@ impl Crook {
             k,
             endpoint,
             says,
+            closes,
             client,
         };
         (c, s)
@@ -838,8 +878,14 @@ fn an_answer_that_cant_be_copied_is_unusable() {
             // With no object, what is beside it is in its place.
             let maps = maps || (beside && what == Bad::Nothing);
             assert_eq!(ops.iter().any(MAP), maps, "{what:?}, {at:?}");
-            c.nothing_came();
+            // The session beside it is the client's to close, though its
+            // program never learns of it. The next operation does that.
+            let came = u32::from(beside && what != Bad::Nothing);
+            assert_eq!(c.client.k.full().len(), 4 + came as usize);
+            assert_eq!(c.closes.get(), 0);
             assert_eq!(long(&mut s, PUT, &NOW, &[1]).unwrap(), [7]);
+            assert_eq!(c.closes.get(), came, "{what:?}, {at:?}");
+            c.nothing_came();
             clean(&c.k);
             // Another server's memory that is as it should be is fine.
             let object = bad(&c.k, &c.client.k, c.endpoint, fine);
@@ -1322,36 +1368,51 @@ impl World {
     }
 }
 
-/// A batch is as long as a buffer at most, though the memory for the answer
-/// and the client's credit are longer.
+/// A client whose room holds one item reads the whole stream, whatever its
+/// credit is and however many items are ready: each long one comes alone.
 #[test]
-fn a_batch_of_long_items_fits_a_buffer() {
+fn long_items_come_one_at_a_time() {
+    for credit in [1, 2, 30, u32::MAX] {
+        let (w, mut s) = World::new();
+        let mut l = s.set_long(None).unwrap();
+        l.answer = Vec::leak(vec![0; desk::ITEM + 13 + 4]);
+        s.set_long(Some(l));
+        let id = scan(&mut s, &NOW).unwrap();
+        w.push(30);
+        let mut p = Pull::new(&mut s, id, 0, credit);
+        for n in 1..=30 {
+            assert_eq!(items(p.next(Until::Never)), Ok(vec![n]), "{credit}");
+        }
+        // Nothing is ready: an empty batch needs no memory.
+        let from = w.node.now();
+        let e = items(p.next(Until::At(from + 10))).unwrap_err();
+        assert_eq!(e, "deadline_passed");
+        drop(p);
+        drop(s);
+        w.done();
+    }
+}
+
+/// A room that is an octet too short for an item can't have it. The stream
+/// stays, so the item isn't lost: a longer room gets it.
+#[test]
+fn an_item_over_the_clients_room_stays() {
     let (w, mut s) = World::new();
-    let id = scan(&mut s, &NOW).unwrap();
-    w.push(30);
-    let mut p = Pull::new(&mut s, id, 0, 30);
-    let mut got = Vec::new();
-    // The client's room is shorter than the server's buffers.
-    let e = items(p.next(Until::Never)).unwrap_err();
-    assert_eq!((e, w.desk.streams()), ("malformed", 1));
-    drop(p);
     let mut l = s.set_long(None).unwrap();
-    l.answer = Vec::leak(vec![0; SIZE as usize]);
+    l.answer = Vec::leak(vec![0; desk::ITEM + 13 + 3]);
     s.set_long(Some(l));
     let id = scan(&mut s, &NOW).unwrap();
-    w.desk.shop.borrow_mut().push(2);
-    (0..29).for_each(|_| w.desk.shop.borrow_mut().push(2));
+    w.push(2);
     let mut p = Pull::new(&mut s, id, 0, 30);
-    while got.len() < 30 {
-        let next = items(p.next(Until::Never)).unwrap();
-        assert_eq!(next.len(), 12.min(30 - got.len()));
-        got.extend(next);
-    }
-    assert_eq!(got, (1..=30).collect::<Vec<u64>>());
-    // Nothing is ready: an empty batch needs no memory.
-    let from = w.node.now();
-    let e = items(p.next(Until::At(from + 10))).unwrap_err();
-    assert_eq!(e, "deadline_passed");
+    let e = items(p.next(Until::Never)).unwrap_err();
+    assert_eq!((e, w.desk.streams()), ("malformed", 1));
+    // The pull has the session, so another end of the stream goes on.
+    core::mem::forget(p);
+    let mut l = s.set_long(None).unwrap();
+    l.answer = Vec::leak(vec![0; desk::ITEM + 13 + 4]);
+    s.set_long(Some(l));
+    let mut p = Pull::new(&mut s, id, 0, 30);
+    assert_eq!(items(p.next(Until::Never)), Ok(vec![1]));
     drop(p);
     drop(s);
     w.done();
@@ -1399,9 +1460,10 @@ fn a_pull_without_a_buffer_keeps_its_stream() {
             assert_eq!((e, w.desk.streams()), ("overloaded", 1), "{after:?}");
             assert_eq!(w.node.now(), from);
         }
-        assert_eq!(items(p.next(Until::Never)), Ok(vec![1, 2, 3]));
-        assert_eq!(w.node.now(), from + LOAN);
-        assert_eq!(items(p.next(Until::Never)), Ok(vec![4, 5]));
+        for n in 1..=5 {
+            assert_eq!(items(p.next(Until::Never)), Ok(vec![n]));
+            assert_eq!(w.node.now(), from + LOAN);
+        }
         drop(p);
         assert_eq!(w.desk.streams(), 0);
         drop((s, held.take()));

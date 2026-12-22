@@ -494,11 +494,6 @@ impl Model {
     /// None when no wait would help.
     fn choice(&self, account: usize, badge: u64, now: u64) -> Result<Vec<usize>, Option<u64>> {
         let all = || self.rows.iter().copied().enumerate();
-        let mut last =
-            all().filter(|(_, r)| matches!(r, Row::Lent { badge: b, .. } if *b == badge));
-        if let Some((i, _)) = last.next() {
-            return Ok(std::vec![i]);
-        }
         let (floor, max) = (usize::from(self.shares.floor), usize::from(self.shares.max));
         // The first rows are each account's own. Account 0 is the server's.
         let owner = |i: usize| {
@@ -518,6 +513,13 @@ impl Model {
             owner(i).is_none() && mine && busy(r)
         };
         let full = all().filter(|(i, r)| borrows(*i, *r)).count() >= max - floor;
+        // The badge's last one, unless it is a shared one that went back when
+        // its loan ended, and the account has all that it may borrow.
+        let mut last =
+            all().filter(|(_, r)| matches!(r, Row::Lent { badge: b, .. } if *b == badge));
+        if let Some((i, _)) = last.find(|(i, r)| owner(*i).is_some() || busy(*r) || !full) {
+            return Ok(std::vec![i]);
+        }
         let own: Vec<_> = all().filter(|(i, _)| owner(*i) == Some(account)).collect();
         let shared: Vec<_> = all()
             .filter(|(i, r)| owner(*i).is_none() && (!full || borrows(*i, *r)))
@@ -590,6 +592,28 @@ impl Model {
             badge: s.badge,
             until: now + self.timing.lent + copy.div_ceil(1 << 20) as u64,
         };
+        self.shares_hold(account, now)
+    }
+
+    /// However it came to them, an account has no more shared buffers on loan
+    /// than it may borrow.
+    fn shares_hold(&self, account: usize, now: u64) -> Checked {
+        let (floor, max) = (usize::from(self.shares.floor), usize::from(self.shares.max));
+        let own = floor * (self.accounts() - 1);
+        let on_loan = |r: &&Row| match **r {
+            Row::Lent {
+                account: a,
+                badge,
+                until,
+            } => a == account && until > now && self.live(badge),
+            _ => false,
+        };
+        let has = self.rows.iter().skip(own).filter(on_loan).count();
+        ensure!(
+            has <= max - floor,
+            "account {account} has {has} shared buffers, and may have {}",
+            max - floor
+        );
         Ok(())
     }
 
@@ -1047,12 +1071,11 @@ impl Model {
                     self.streams.remove(i);
                     return ended(why);
                 }
-                // How many entries fit in one message, or else in the server's
-                // whole room.
-                let entry = 13 + x.size;
-                let fit = |room: usize| (room - 8 - 4) / entry;
-                let long = !want.is_empty() && fit(960) == 0;
-                want.truncate(credit.min(fit(if long { 8192 } else { 960 }) as u32) as usize);
+                // How many entries fit in one message. One that doesn't goes
+                // alone, in memory.
+                let fit = (960 - 8 - 4) / (13 + x.size);
+                let long = !want.is_empty() && fit == 0;
+                want.truncate(credit.min(fit.max(1) as u32) as usize);
                 if long {
                     match self.takes(account, s.badge, now, readied)? {
                         // The stream stays, and nothing of it is lost.

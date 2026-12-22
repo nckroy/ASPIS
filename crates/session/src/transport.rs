@@ -14,10 +14,12 @@
 //! server's memory within the time that the call had, into the program's
 //! room, and only that copy is read. When it can't be copied, the answer is
 //! unusable. The method has run by then, so the outcome is indeterminate.
-//! Whatever came, the memory object leaves its slot at once.
+//! Whatever came, the memory object leaves its slot at once, and the channel
+//! closes the sessions that came with it.
 //!
 //! Without a `Long`, a body too long for a message is refused with
-//! `too_large`, unsent, and a long answer is unusable.
+//! `too_large`, unsent, and a long answer is unusable. A one-way request is
+//! never sent in memory: the channel refuses one that is too long.
 
 use aspis_call::{
     MAX_INLINE,
@@ -59,7 +61,9 @@ pub struct Caller<'a, K> {
 pub struct Long<'a, K: Kernel> {
     pub copier: K::Copier,
     /// Where a long answer is copied to, so its length is that of the longest
-    /// one that can be read.
+    /// one that can be read. The interface says how long that is: the longest
+    /// reply of the methods to call, and for a stream `entry_max` and 4
+    /// octets, since a long entry comes alone.
     pub answer: &'a mut [u8],
     /// For long requests. With none they are refused `too_large`, unsent.
     pub out: Option<Buffer<'a, K>>,
@@ -222,9 +226,6 @@ impl<K: Kernel> Transport for Wire<'_, K> {
         }
         if copied {
             self.copied = len;
-        } else {
-            // Nobody can use what else came.
-            self.delete_received();
         }
         copied
     }

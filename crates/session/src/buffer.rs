@@ -22,6 +22,12 @@
 //! body's end and the end of the last page that a receiver can map, there are
 //! zeros.
 //!
+//! **The next body ends the last one, read or not.** An answer to a call
+//! comes after the receiver has copied its request. Nothing comes after a
+//! one-way message, and its send returns before that copy. So a body that
+//! was sent one-way may be lost when the buffer is used again or dropped,
+//! and the channel sends none (`aspis_call::client`).
+//!
 //! **A buffer that couldn't be taken back is lost.** Somebody may still read
 //! it, so nothing is ever written to it again.
 

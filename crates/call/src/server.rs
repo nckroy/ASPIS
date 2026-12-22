@@ -1288,8 +1288,10 @@ struct Item<'i, 'l> {
 
 impl Item<'_, '_> {
     /// Asks the server for the entries. A batch goes in one message if its
-    /// first entry does, and otherwise in a buffer, which `take` gives. It is
-    /// asked for only then.
+    /// first entry does. Otherwise that entry goes alone in a buffer, which
+    /// `take` gives, and is asked for only then. A client knows how long one
+    /// entry can be, and has room for that. It doesn't know how long a buffer
+    /// is, so a batch of more could be one that it can never read.
     fn pull<P: Port, V: Source>(
         &mut self,
         svc: &mut V,
@@ -1308,7 +1310,8 @@ impl Item<'_, '_> {
                 Long::Buffer(take(self.lender).map_err(Over::Refused)?)
             };
             let body = buf.get_mut(ResponseHead::OCTETS..room).unwrap_or(&mut []);
-            let mut w = BatchWriter::with_credit(body, self.credit).map_err(failed)?;
+            let credit = if long { 1 } else { self.credit };
+            let mut w = BatchWriter::with_credit(body, credit).map_err(failed)?;
             match svc.pull(self.cookie, self.after, &mut w) {
                 Pulled::Batch => {}
                 Pulled::End(r) => return Err(Over::End(r)),

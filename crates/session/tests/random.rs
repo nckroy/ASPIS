@@ -331,6 +331,7 @@ impl World {
             match got {
                 Ok(got) => {
                     count(&mut self.seen, if len > 952 { "long" } else { "short" });
+                    assert!(m != POUR || len <= 944, "{at}: a long one-way request");
                     assert!(ran >= 1 || m == POUR, "{at}: an answer from nowhere");
                     match m {
                         PUT => assert_eq!(got[4..], sum(&body).to_be_bytes(), "{at}"),
@@ -641,7 +642,7 @@ fn everything(fault: Option<(bool, usize, Fault)>) -> Did {
     good += u32::from(whole(&mut s, PUT, &body(1)));
     good += u32::from(whole(&mut s, VIEW, &body(2)));
     good += u32::from(whole(&mut other, VIEW, &body(3)));
-    good += u32::from(whole(&mut s, POUR, &body(4)));
+    good += u32::from(whole(&mut s, POUR, &body(4)[..900]));
     good += u32::from(whole(&mut s, PUT, &body(5)));
     let mut items = 0;
     if let Ok(id) = scan(&mut s, &CallOptions::default()) {
@@ -676,7 +677,8 @@ fn everything(fault: Option<(bool, usize, Fault)>) -> Did {
     // The bodies that ran are the ones that were sent, whole.
     let took = desk.shop.borrow().bodies.clone();
     for b in took.iter().filter(|b| !b.is_empty()) {
-        assert!((1..=5).any(|n| *b == body(n)), "a torn body ran");
+        let sent = (1..=5).any(|n| *b == body(n)) || *b == body(4)[..900];
+        assert!(sent, "a torn body ran");
     }
     drop((s, other));
     let did = Did {

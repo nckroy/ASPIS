@@ -22,6 +22,13 @@
 //! sent, and doesn't count as a try. The last operation, a
 //! [`session_close`](ClientChannel::session_close) or the channel's drop,
 //! has no next one, so it tries each once.
+//!
+//! **A one-way request goes in its message or not at all.** Its send returns
+//! once the server has the message, which is before the server has copied a
+//! body that is in memory, and nothing says when it has. The client would
+//! take that body back with its next long one, or at its end, and the
+//! request would be lost without a word. So one that is too long for a
+//! message is refused `too_large`, unsent.
 
 use idl_rt::{
     cap::{MAX_CAPS, Rights},
@@ -107,7 +114,8 @@ pub trait Transport {
     fn answer(&self) -> &[u8];
     /// Copies the body of a spilled answer, which is in the capability at
     /// this place, to memory that nobody else can write. False when that
-    /// capability isn't a readable memory object that holds all of it.
+    /// capability isn't a readable memory object that holds all of it. The
+    /// other capabilities stay in their places either way.
     fn map_spilled(&mut self, index: u8, at: &SpillRef) -> bool;
     /// The body copied last.
     fn spilled(&self) -> &[u8];
@@ -143,7 +151,16 @@ enum Got {
         /// The capabilities that its body names.
         caps: u8,
     },
-    Unusable,
+    /// The program can't use it. Its head could be read if there are `caps`
+    /// that came with it, and those are the channel's to close or delete.
+    Unusable {
+        caps: u8,
+    },
+}
+
+impl Got {
+    /// Not even its head can be used, so it says nothing of what came.
+    const UNREADABLE: Got = Got::Unusable { caps: 0 };
 }
 
 /// The capabilities of a call, from its first send on.
@@ -397,7 +414,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 let octets = self.transport.answer();
                 octets.get(ResponseHead::OCTETS..).unwrap_or(&[])
             }
-            Got::Nothing | Got::Unusable => &[],
+            Got::Nothing | Got::Unusable { .. } => &[],
         }
     }
 
@@ -450,9 +467,14 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
     }
 
     /// Takes the badges that the last answer brought and nobody took out of
-    /// the receive slots, to be closed, and deletes what else came.
+    /// the receive slots, to be closed, and deletes what else came. An answer
+    /// whose long body couldn't be read may have brought some too, and nobody
+    /// else knows of them.
     fn empty_answer(&mut self, round: &mut Round<T::Cap>) {
-        let caps = self.caps();
+        let caps = match self.got {
+            Got::Answer { caps, .. } | Got::Unusable { caps } => caps,
+            Got::Nothing => 0,
+        };
         self.got = Got::Nothing;
         for i in 0..caps {
             if CapType::SESSION.check(self.transport.identify(i)).is_ok()
@@ -541,10 +563,11 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         }
     }
 
+    /// The capabilities of an answer that can be used.
     fn caps(&self) -> u8 {
         match self.got {
             Got::Answer { caps, .. } => caps,
-            Got::Nothing | Got::Unusable => 0,
+            Got::Nothing | Got::Unusable { .. } => 0,
         }
     }
 
@@ -599,7 +622,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 ..
             } => Err(owned(self.body()).unwrap_or_else(unusable)),
             Got::Answer { answer, .. } => Ok(answer),
-            Got::Nothing | Got::Unusable => Err(unusable()),
+            Got::Nothing | Got::Unusable { .. } => Err(unusable()),
         }
     }
 
@@ -708,7 +731,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         let r = match Message::decode(self.transport.answer()) {
             // An answer to another method is another call's.
             Ok(Message::Response(r)) if r.head.method == method => r,
-            _ => return Got::Unusable,
+            _ => return Got::UNREADABLE,
         };
         let right = match r.head.answer {
             Answer::Reply { .. } => !pull,
@@ -716,12 +739,15 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             Answer::Error => true,
         };
         let Ok(caps) = r.own_caps(came) else {
-            return Got::Unusable;
+            return Got::UNREADABLE;
         };
         let answer = r.head.answer;
         let spill = r.body.spill().copied();
-        if !right || spill.is_some_and(|s| !self.transport.map_spilled(caps, &s)) {
-            return Got::Unusable;
+        if !right {
+            return Got::UNREADABLE;
+        }
+        if spill.is_some_and(|s| !self.transport.map_spilled(caps, &s)) {
+            return Got::Unusable { caps };
         }
         Got::Answer {
             answer,
@@ -753,18 +779,21 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
     }
 
     /// Writes a call into the buffer, or into a memory object when it is
-    /// too long for a message, and returns the message's length.
+    /// too long for a message, and returns the message's length. A one-way
+    /// request is never in memory (module docs).
     fn write(
         &mut self,
         method: u16,
         sent: &Sent,
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
+        one_way: bool,
     ) -> Result<usize, LocalError> {
+        let most = if one_way { MAX_INLINE } else { BUF };
         let refuse = |e: EncodeError| match e {
             EncodeError::Overflow => local(
                 Outcome::Refused,
                 RpcError::TooLarge(detail::TooLarge {
-                    limit: u32::try_from(BUF).unwrap_or(u32::MAX),
+                    limit: u32::try_from(most).unwrap_or(u32::MAX),
                     unknown_: u(),
                 }),
             ),
@@ -778,6 +807,9 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
             head.encode(&mut w, None).map_err(refuse)?;
             body(&mut w).map_err(refuse)?;
             return Ok(w.len());
+        }
+        if one_way {
+            return Err(refuse(EncodeError::Overflow));
         }
         let Some(held) = &mut self.held else {
             return Err(internal());
@@ -814,6 +846,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         opts: &CallOptions,
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<T::Cap>,
+        one_way: bool,
     ) -> Result<(Request, Slots<T::Cap>), Unanswered> {
         let count = caps.len();
         let kept = match opts.again {
@@ -857,7 +890,7 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
                 }
             },
         };
-        let len = match self.write(method, &sent, body) {
+        let len = match self.write(method, &sent, body, one_way) {
             Ok(len) => len,
             Err(e) => {
                 if opts.again.is_none() {
@@ -1043,7 +1076,7 @@ impl<T: Transport, const BUF: usize> Channel for ClientChannel<T, BUF> {
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<T::Cap>,
     ) -> Result<Sent, Unanswered> {
-        let (mut r, caps) = self.prepare(method, opts, body, caps)?;
+        let (mut r, caps) = self.prepare(method, opts, body, caps, false)?;
         let session = self.session.clone();
         let end = self.exchange(&session, &mut r, &caps);
         self.settle(&end, &r.sent);
@@ -1101,7 +1134,7 @@ impl<T: Transport, const BUF: usize> Channel for ClientChannel<T, BUF> {
         body: &mut dyn FnMut(&mut Writer<'_>) -> Result<(), EncodeError>,
         caps: CapsOut<T::Cap>,
     ) -> Result<(), Unanswered> {
-        let (r, caps) = self.prepare(method, opts, body, caps)?;
+        let (r, caps) = self.prepare(method, opts, body, caps, true)?;
         let sent = r.sent;
         let limit = kernel_deadline(sent.deadline, sent.first_sent, r.again, &self.timing);
         let end = if limit.is_some_and(|l| self.transport.now() >= l) {

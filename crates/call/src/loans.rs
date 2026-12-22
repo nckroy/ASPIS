@@ -42,7 +42,10 @@ pub const MAX_LOANS: usize = u8::MAX as usize;
 /// The first of these that there is:
 ///
 /// 1. the one last lent to this badge, which has finished with it: a client
-///    makes one call at a time on a badge;
+///    makes one call at a time on a badge. A shared one whose loan is over
+///    is no longer the account's, so it must be free to borrow it again, as
+///    in 3. Otherwise an account could gather all the shared ones, one at the
+///    end of each loan, and keep them;
 /// 2. an idle one of the account's own. Idle is free, or lent to a badge
 ///    that has ended, or lent until a count that has come. Of several, a
 ///    free one or one whose badge has ended, else the one whose loan ended
@@ -69,10 +72,6 @@ pub fn pick(
         Loan::Lent { badge, .. } => Some(badge),
         _ => None,
     };
-    if let Some((i, _)) = rows().find(|(_, l)| lent_to(*l) == Some(badge)) {
-        return Ok(i);
-    }
-
     let floor = u32::from(shares.floor);
     let own = payer.client().filter(|c| *c < clients);
     let own = own.map(|c| u32::from(c) * floor..(u32::from(c) + 1) * floor);
@@ -85,6 +84,18 @@ pub fn pick(
         Loan::Lent { until, .. } if until <= now => Some(Some(until)),
         Loan::Lent { .. } | Loan::Lost => None,
     };
+    let borrows = |i: u8, l: Loan| {
+        is_shared(i) && idle(l).is_none() && matches!(l, Loan::Lent { payer: p, .. } if p == payer)
+    };
+    let borrowed = rows().filter(|(i, l)| borrows(*i, *l)).count();
+    let more = borrowed < usize::from(shares.max.saturating_sub(shares.floor));
+    // A shared row that is still on loan to the badge is among `borrowed`.
+    let its =
+        |i: u8, l: Loan| lent_to(l) == Some(badge) && (more || !is_shared(i) || idle(l).is_none());
+    if let Some((i, _)) = rows().find(|(i, l)| its(*i, *l)) {
+        return Ok(i);
+    }
+
     let best = |of: &dyn Fn(u8) -> bool| {
         rows()
             .filter(|(i, _)| of(*i))
@@ -95,11 +106,6 @@ pub fn pick(
     if let Some(i) = best(&is_own) {
         return Ok(i);
     }
-    let borrows = |i: u8, l: Loan| {
-        is_shared(i) && idle(l).is_none() && matches!(l, Loan::Lent { payer: p, .. } if p == payer)
-    };
-    let borrowed = rows().filter(|(i, l)| borrows(*i, *l)).count();
-    let more = borrowed < usize::from(shares.max.saturating_sub(shares.floor));
     if more && let Some(i) = best(&is_shared) {
         return Ok(i);
     }

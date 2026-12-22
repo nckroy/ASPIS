@@ -67,7 +67,9 @@ pub struct Pull<'s, 'a, K: Kernel, const BUF: usize = MAX_INLINE> {
 impl<'s, 'a, K: Kernel, const BUF: usize> Pull<'s, 'a, K, BUF> {
     /// The stream that a method opened on this session, by its ID and its
     /// start, which the opening reply gives. It is pulled `credit` entries at
-    /// a time.
+    /// a time, at most. One that is too long for a message comes alone
+    /// whatever the credit, so the session's [`Long::answer`](crate::Long)
+    /// needs room for one, and for the 4 octets of a batch's count.
     pub fn new(session: &'s mut Session<'a, K, BUF>, stream: u32, start: u64, credit: u32) -> Self {
         let reader = Reader::opened(start, credit, &session.timing());
         Pull {

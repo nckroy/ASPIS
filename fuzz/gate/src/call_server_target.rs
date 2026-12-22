@@ -1476,6 +1476,16 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
             })
         });
     }
+    // An account borrows a shared buffer at the end of each loan, for another
+    // badge each time. Then all its badges ask at once.
+    add("borrowed-in-turn", {
+        let s = (1..5).fold(Script::new(0), |s, i| s.shaped(0, 12, 0, 0, i));
+        let s = (1..4).fold(s, |s, i| {
+            let s = s.shaped(7, 22, 0, 100, 10 + 2 * i);
+            s.shaped(7 + i, 22, 0, 100, 11 + 2 * i).pass(60)
+        });
+        (0..4).fold(s, |s, i| s.shaped(7 + i, 22, 0, 100, 30 + i))
+    });
     add("long-items", {
         let s = Script::new(1).bound().shaped(0, 12, 0, 0, 2);
         let s = s.shaped(7, 23, 0, 0, 5).shaped(7, 17, 0, 0, 6);

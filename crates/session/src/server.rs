@@ -334,8 +334,7 @@ impl<
     ///
     /// `buf` holds the answer. It has room for [`MAX_INLINE`] octets, and for
     /// the longest answer that goes in a buffer, with its header. With less
-    /// it receives nothing ([`Stop::NoRoom`]). A stream's batch may fill what
-    /// is left of it, up to the length of a buffer.
+    /// it receives nothing ([`Stop::NoRoom`]).
     pub fn turn<V: Service<CSlot>>(&mut self, svc: &mut V, buf: &mut [u8]) -> Turn {
         let buf = match self.room(buf) {
             Ok(b) => b,

@@ -124,6 +124,51 @@ fn a_buffer_is_picked_in_this_order() {
             Ok(4),
         ),
         (
+            "a shared one that went back only if it may borrow it again",
+            [lent(a, 2, 99), free, free, free, lent(a, 1, 100), free],
+            a,
+            Ok(4),
+        ),
+        (
+            "and here it may not",
+            [
+                lent(a, 2, 99),
+                free,
+                free,
+                free,
+                lent(a, 1, 100),
+                lent(a, 3, 101),
+            ],
+            a,
+            Ok(1),
+        ),
+        (
+            "so it waits as any other badge",
+            [
+                lent(a, 2, 150),
+                lent(a, 3, 140),
+                free,
+                free,
+                lent(a, 1, 100),
+                lent(a, 4, 110),
+            ],
+            a,
+            Err(Some(10)),
+        ),
+        (
+            "but its own part's is its own",
+            [
+                lent(a, 2, 150),
+                lent(a, 1, 100),
+                free,
+                free,
+                free,
+                lent(a, 4, 110),
+            ],
+            a,
+            Ok(1),
+        ),
+        (
             "a free one before one whose loan is over",
             [lent(a, 2, 3), free, free, free, free, free],
             a,
@@ -352,6 +397,32 @@ fn a_greedy_client_leaves_the_others_their_own() {
         r.pass(turn as u64 % 7);
     }
     assert!((50..200).contains(&refused), "refused {refused} times");
+}
+
+/// An account doesn't gather shared buffers either, one at the end of each
+/// loan and each for another badge.
+#[test]
+fn a_client_never_has_more_than_its_most() {
+    let mut r = server(shares(7, 1, 2));
+    let greedy = sessions(&mut r, 1, 5);
+    let modest = sessions(&mut r, 2, 2);
+    for s in &greedy[1..] {
+        // This one keeps the account's own buffer busy.
+        seen(&mut r, greedy[0]);
+        seen(&mut r, *s);
+        r.pass(LOAN);
+    }
+    for _ in 0..10 {
+        let answered = greedy.iter().filter(|s| view(&mut r, **s).error.is_none());
+        assert_eq!(answered.count(), 2);
+        // Two of the four shared ones are left, and it needs one.
+        let from = r.now();
+        for s in &modest {
+            seen(&mut r, *s);
+        }
+        assert_eq!(r.now(), from);
+        r.pass(LOAN);
+    }
 }
 
 /// A client that is slower than its loan loses the answer to whoever needs
@@ -827,10 +898,12 @@ fn an_item_without_a_buffer_leaves_the_stream_open() {
     assert!(r.net().shop.feeds.contains_key(&cookie));
     r.pass(LOAN);
     let got = pull(&mut r, both[0], stream, 0);
-    assert_eq!(positions(&got), [10, 13]);
-    assert!(got.body.len() > 2 * LONG_ITEM);
+    // It is alone, though the client asked for two.
+    assert_eq!(positions(&got), [10]);
+    assert_eq!(got.body.len(), LONG_ITEM + 13 + 4);
     assert!(r.desk.port.buffer_of(got.object.unwrap()).is_some());
-    // Its own buffer serves the next pull, and the end.
+    // Its own buffer serves the next pulls, and the end.
+    assert_eq!(positions(&pull(&mut r, both[0], stream, 10)), [13]);
     assert_eq!(positions(&pull(&mut r, both[0], stream, 13)), [16]);
     assert!(waits(&mut r, both[1]).is_some());
     let done = aspis_call::streams::Pulled::End(EndReason::COMPLETE);

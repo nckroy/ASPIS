@@ -127,8 +127,10 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
     /// Gives the session what long messages need, and returns what it had.
     ///
     /// Without it, a request too long for a message is refused `too_large`,
-    /// unsent, and a long answer can't be used, though its method ran. A call that is to be sent again needs the buffer
-    /// that it was first sent from.
+    /// unsent, and a long answer can't be used, though its method ran. With
+    /// it, that still holds for a one-way request, since nobody would learn
+    /// when the server has copied it. A call that is to be sent again needs
+    /// the buffer that it was first sent from.
     pub fn set_long(&mut self, long: Option<Long<'a, K>>) -> Option<Long<'a, K>> {
         self.channel.transport().set_long(long)
     }

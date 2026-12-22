@@ -608,6 +608,33 @@ fn a_long_request_spills() {
     assert_eq!(p.desk.port.client_slots(), client);
 }
 
+/// The send of a one-way request returns before the server has copied a body
+/// in memory, so the next one, or the end, could take it away unread. One
+/// that is too long for a message isn't sent.
+#[test]
+fn a_long_one_way_request_is_refused() {
+    let mut p = Pair::new();
+    let client = p.desk.port.client_slots();
+    let send = |p: &mut Pair, n: usize| {
+        let put = &mut |w: &mut Writer<'_>| w.put(&vec![0x44; n]);
+        let (new, none) = (CallOptions::default(), idl_rt::channel::CapsOut::default());
+        p.chan.send(method::NOTE, &new, put, none)
+    };
+    send(&mut p, 928).unwrap();
+    let s = p.shipped();
+    assert_eq!((s[0].octets.len(), s[0].caps.len()), (960, 0));
+    for n in [929, 8_193] {
+        let e = send(&mut p, n).unwrap_err();
+        let RpcError::TooLarge(d) = &e.error.error else {
+            panic!("{e:?}");
+        };
+        assert_eq!((d.limit, e.error.outcome), (960, Outcome::Refused));
+        assert_eq!(e.sent, None);
+        assert_eq!(p.shipped(), []);
+        assert_eq!(p.desk.port.client_slots(), client);
+    }
+}
+
 // ---- Capabilities -----------------------------------------------------------
 
 #[test]

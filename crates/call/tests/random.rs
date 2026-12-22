@@ -138,9 +138,10 @@ struct World {
 }
 
 impl World {
-    /// With `slow`, the server lends its buffers for longer, and has none to
-    /// share, and its clients ask for more long answers.
-    fn new(rng: Rng, slow: bool) -> World {
+    /// With `few` buffers, the server lends them for longer, and its clients
+    /// ask for more long answers.
+    fn new(rng: Rng, few: Option<Table>) -> World {
+        let slow = few.is_some();
         let timing = Timing {
             lent: if slow { 30_000 } else { T.lent },
             ..T
@@ -148,14 +149,9 @@ impl World {
         let mut desk = Desk::timed(LIMITS, timing);
         let port = desk.port.clone();
         let mut model = Model::new(LIMITS, timing, [24, 20, 40]);
-        if slow {
-            let own = Table {
-                total: 3,
-                floor: 1,
-                max: 1,
-            };
-            desk.net.borrow_mut().set_buffers(own);
-            model.set_buffers(own);
+        if let Some(few) = few {
+            desk.net.borrow_mut().set_buffers(few);
+            model.set_buffers(few);
         }
         let mut grants = Vec::new();
         for n in 0..3 {
@@ -696,6 +692,7 @@ impl World {
 
     fn step(&mut self) -> Result<(), String> {
         match self.rng.below(100) {
+            0 | 1 if self.slow => self.crowd()?,
             0..28 => self.new_call(),
             28..34 => self.retry(),
             34..42 => self.lie(),
@@ -741,6 +738,39 @@ impl World {
             _ => self.withdraw(),
         }
         self.balance()
+    }
+
+    /// Many sessions want long answers, for a few loans' time.
+    fn crowd(&mut self) -> Result<(), String> {
+        for _ in 0..4 {
+            for _ in 0..6 {
+                let Some(badge) = self.some_session() else {
+                    return Ok(());
+                };
+                self.ids += 1;
+                let mut id = [0x44; 16];
+                id[8..].copy_from_slice(&self.ids.to_be_bytes());
+                let sent = Sent {
+                    badge,
+                    id,
+                    deadline: 0,
+                    long: false,
+                    what: What::Counter {
+                        method: method::VIEW,
+                        ask: Ask {
+                            how: how::REPLY,
+                            n: 1_000,
+                            caps: 0,
+                        },
+                        arg: None,
+                    },
+                };
+                self.receive(&sent, &octets(&sent))?;
+            }
+            self.saw("crowd");
+            self.desk.port.pass(30_000 + 1);
+        }
+        Ok(())
     }
 
     /// The spawner ends a grant's sessions, with a call to the minter.
@@ -856,7 +886,14 @@ fn octets(s: &Sent) -> Vec<u8> {
 fn a_server_does_what_the_model_says() {
     let mut seen = BTreeMap::new();
     for run in 0..runs(300) {
-        let mut w = World::new(seeded(run), run % 2 == 1);
+        let few = |total, max| Table {
+            total,
+            floor: 1,
+            max,
+        };
+        // None to share, and then more than one account may have.
+        let few = [None, Some(few(3, 1)), None, Some(few(6, 2))][run as usize % 4];
+        let mut w = World::new(seeded(run), few);
         for step in 0..STEPS {
             if let Err(e) = w.step() {
                 panic!("run {run}, step {step}: {e}");
@@ -894,6 +931,7 @@ fn a_server_does_what_the_model_says() {
         "lent",
         "no buffer",
         "a buffer is lost",
+        "crowd",
     ] {
         let n = seen.get(what).copied().unwrap_or(0);
         assert!(n >= 30, "{what}: only {n}: {seen:?}");
