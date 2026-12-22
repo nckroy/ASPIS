@@ -67,10 +67,6 @@ fn suspended1() -> bool {
     !t1().has(flag::RESUMED)
 }
 
-fn reports_n() -> bool {
-    report::count() >= N.load(Ordering::Relaxed)
-}
-
 fn reports_of_1_n() -> bool {
     report::count_of(t1().0) >= N.load(Ordering::Relaxed)
 }
@@ -300,66 +296,145 @@ mod heapless_reports {
     }
 }
 
-crate::kernel_test!(equal_priorities_take_turns, {
-    // With yield: the two threads alternate. Each yield uses up its head
-    // refill, so the other thread, whose refill came first, runs next. That
-    // holds only while every turn ends in a yield: under TCG the virtual
-    // count runs in real time, so a host that stalls can use up a budget
-    // between a report and its yield, and the other thread then reports
-    // twice. A shorter stall can split a budget into two refills that come
-    // due apart; a yield uses up only the first, so from then on that thread
-    // has two turns in each period. So the budget is large beside a turn's
-    // work, and an attempt in which a budget ran out or a thread reported
-    // twice is made again, with fresh contexts, up to three times. A yield
-    // that never passes the turn fails all three.
-    let mut alternated = false;
-    for attempt in 1..=3 {
-        let mut sc = scratch();
-        let mut spec = Spec::of(Program::YieldReport);
-        spec.budget_us = 2_000;
-        spec.period_us = 5_000;
-        spec.args[0] = 1;
-        spawn(&mut sc, spec);
-        spec.args[0] = 2;
-        spawn(&mut sc, spec);
-        let outs = this_core().stats.budget_outs;
-        N.store(20, Ordering::Relaxed);
-        assert!(run_until(reports_n, ms(5_000)), "too few reports");
-        let r = heapless_reports::collect();
-        let ran_out = this_core().stats.budget_outs != outs;
-        testkit::finish(sc);
-        let twice = r[..20].windows(2).any(|w| w[0].thread == w[1].thread);
-        if !ran_out && !twice {
-            alternated = true;
-            break;
+/// Whether a thread that was dispatched since `N` counted the switches has
+/// stopped: it yielded, or its budget ran out. Two reports with no stop
+/// between them end the wait as well, as a yield that does nothing makes them.
+fn dispatched_and_stopped() -> bool {
+    let c = this_core();
+    report::count() > 1 || (c.stats.switches as usize > N.load(Ordering::Relaxed) && c.current == 0)
+}
+
+/// How often the thread that reports changed, in the log.
+fn turns() -> usize {
+    report::all()
+        .zip(report::all().skip(1))
+        .filter(|(a, b)| a.thread != b.thread)
+        .count()
+}
+
+/// Whether two spinners have taken turns, and a budget ran out since `N`.
+fn spinners_took_turns() -> bool {
+    turns() >= 2 && this_core().stats.exhausted as usize > N.load(Ordering::Relaxed)
+}
+
+/// Whether `c`'s head refill and the one after it are both ready.
+fn two_ready(c: Sc) -> bool {
+    let now = crate::timer::now();
+    c.refills(|r| r.count() >= 2 && r.get(1).time <= now)
+}
+
+/// Splits `c`'s whole budget into four refills, all ready: each comes 100 us
+/// after the end of the one before it, so they don't merge.
+fn four_ready(c: Sc) {
+    let gap = super::run::clock().counts_ceil(100);
+    let now = crate::timer::now();
+    c.refills(|r| {
+        assert_eq!(r.st.max, 4);
+        let piece = r.st.budget / 4;
+        let first = now.saturating_sub(4 * (piece + gap));
+        r.st.head = 0;
+        r.st.count = 4;
+        for i in 0..4 {
+            r.ring[i as usize] = Refill {
+                time: first + i * (piece + gap),
+                amount: piece,
+            };
         }
-        crate::klog!(
-            Warning,
-            "test",
-            "equal_priorities_take_turns: {} in attempt {attempt}; trying again",
-            if ran_out {
-                "a budget ran out"
-            } else {
-                "a thread reported twice"
+        r.ring[3].amount = r.st.budget - 3 * piece;
+        assert!(r.check(), "the refills are malformed");
+    });
+    assert!(two_ready(c));
+}
+
+crate::kernel_test!(equal_priorities_take_turns, {
+    // With yield (ADR 0051, rule 2): a thread that yields goes behind the
+    // other, even when it could go on. Reports alone don't show that. A
+    // release that comes due during a turn charges the thread before the
+    // batch and restarts its dispatch after it, so the turn's use comes back
+    // as two refills, a batch apart (kernel specification, "Scheduling
+    // contexts and budgets", Charging). A yield uses up only the first. So
+    // the thread then has two turns in a period, with the other's between
+    // them, or its budget runs out on a first refill as short as a turn:
+    // threads that yield as they should don't always alternate over periods.
+    //
+    // So the test looks at the run queue at each yield. It splits each
+    // context's budget into refills that are all ready, so that both threads
+    // could run at every yield and neither waits for a refill. A host that
+    // stalls for as long as a refill, 20 ms, can end a step otherwise than by
+    // a yield within its budget. Such a step shows nothing, and another is
+    // made. A yield that keeps the turn fails at its first step with no such
+    // stall.
+    let mut sc = scratch();
+    let mut spec = Spec::of(Program::YieldReport);
+    spec.budget_us = 80_000;
+    spec.period_us = 200_000;
+    spec.extra_refills = 2;
+    let users = [(); 2].map(|()| spawn(&mut sc, spec));
+    let context = |u: &testkit::User| Sc(cap::cap(u.context).object().unwrap().0);
+    let (mut yields, mut stalls) = (0, 0);
+    while yields < 24 {
+        for u in &users {
+            if !two_ready(context(u)) {
+                four_ready(context(u));
             }
+            // A step that ended in a stall may have left it waiting.
+            super::run::place(u.tcb);
+            assert!(u.tcb.has(flag::QUEUED), "a thread with budget isn't queued");
+        }
+        let front = this_core().runq.next_to_run().unwrap().1;
+        let i = usize::from(users[1].tcb.0 == front);
+        let (t, other) = (&users[i], &users[1 - i]);
+        assert_eq!(t.tcb.0, front);
+        let (head, second) = context(t).refills(|r| (r.head(), r.get(1)));
+        let used = context(t).header().consumed;
+        report::clear();
+        N.store(this_core().stats.switches as usize, Ordering::Relaxed);
+        let outs = this_core().stats.budget_outs;
+        let stopped = run_until(dispatched_and_stopped, ms(1_000));
+        // A stall after the yield's trap overruns the head, with no budget
+        // end: the yield then charges the next refill too.
+        let overran = context(t).header().consumed - used > head.amount;
+        if !stopped || overran || this_core().stats.budget_outs != outs {
+            stalls += 1;
+            assert!(stalls < 100, "{yields} yields, and {stalls} steps without");
+            continue;
+        }
+        // It reported once, or not at all if its budget ran out between its
+        // last report and that report's yield.
+        assert!(report::count() <= 1, "a yield didn't stop its thread");
+        assert!(
+            report::all().all(|r| r.thread == front),
+            "the first in the queue didn't run"
         );
+        // The rest of its head refill went, and only that.
+        context(t).refills(|r| {
+            assert!(r.check(), "the refills are malformed");
+            assert_eq!(r.head(), second, "a yield didn't use up its head refill");
+        });
+        // It could go on, so it is queued, behind the other.
+        assert!(t.tcb.has(flag::QUEUED), "a yield lost its thread");
+        assert_eq!(
+            this_core().runq.next_to_run().map(|(_, n)| n),
+            Some(other.tcb.0),
+            "a yield didn't pass the turn"
+        );
+        yields += 1;
     }
-    assert!(alternated, "the threads didn't alternate in three attempts");
-    // With budgets that run out: both spinners run, in turns.
+    testkit::finish(sc);
+    // With budgets that run out: both spinners run, in turns. A wait that a
+    // stalled host uses up is made again.
     let mut sc = scratch();
     let mut spec = Spec::of(Program::SpinReport);
     spec.budget_us = 300;
     spec.args = [1, 100_000, 0];
-    let a2 = spawn(&mut sc, spec);
+    spawn(&mut sc, spec);
     spec.args[0] = 2;
-    let b2 = spawn(&mut sc, spec);
-    let exhausted = this_core().stats.exhausted;
-    run_ms(40);
-    let r = heapless_reports::collect();
-    let turns = r.windows(2).filter(|w| w[0].thread != w[1].thread).count();
-    assert!(report::count_of(a2.tcb.0) > 0 && report::count_of(b2.tcb.0) > 0);
-    assert!(turns >= 2, "the spinners didn't take turns");
-    assert!(this_core().stats.exhausted > exhausted);
+    spawn(&mut sc, spec);
+    N.store(this_core().stats.exhausted as usize, Ordering::Relaxed);
+    assert!(
+        (0..10).any(|_| run_until(spinners_took_turns, ms(1_000))),
+        "the spinners didn't take turns"
+    );
     testkit::finish(sc);
 });
 
