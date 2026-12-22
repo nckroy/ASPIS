@@ -9,7 +9,7 @@
 //! thousand runs take seconds. The wrapping of keys and the records are the
 //! real ones.
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
@@ -114,6 +114,40 @@ pub struct CheapKey {
     public: Vec<u8>,
 }
 
+thread_local! {
+    /// How many cheap keys are open now, and the most there were.
+    static OPEN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// How many keys this thread's services have open.
+pub fn open_keys() -> usize {
+    OPEN.get().0
+}
+
+/// The most keys that were open at once since the last call.
+pub fn most_open_keys() -> usize {
+    let (now, most) = OPEN.get();
+    OPEN.set((now, now));
+    most
+}
+
+impl CheapKey {
+    fn new(public: &[u8]) -> Box<Self> {
+        let (now, most) = OPEN.get();
+        OPEN.set((now + 1, most.max(now + 1)));
+        Box::new(CheapKey {
+            public: public.to_vec(),
+        })
+    }
+}
+
+impl Drop for CheapKey {
+    fn drop(&mut self) {
+        let (now, most) = OPEN.get();
+        OPEN.set((now - 1, most));
+    }
+}
+
 /// What [`Cheap`] makes of a seed.
 pub fn cheap_key(seed: &[u8]) -> Found {
     let private: [u8; PRIVATE_KEY_LEN] = expand(&[b"private", seed]);
@@ -160,11 +194,7 @@ impl Scheme for Cheap {
 
     fn open(private: &PrivateKey, public: &[u8]) -> Option<Box<CheapKey>> {
         let expected: [u8; PUBLIC_KEY_LEN] = expand(&[b"public", private.octets()]);
-        (public == expected).then(|| {
-            Box::new(CheapKey {
-                public: public.to_vec(),
-            })
-        })
+        (public == expected).then(|| CheapKey::new(public))
     }
 
     fn sign(

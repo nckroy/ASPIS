@@ -67,6 +67,12 @@ impl PrivateKey {
         &mut self.0.0
     }
 
+    /// Whether it is this key. It looks at every octet, wherever they differ.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        let pairs = self.octets().iter().zip(other.octets());
+        pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    }
+
     /// The key, ready to sign, if it is the one that `public_key` belongs
     /// to. It takes about 160 KiB of heap.
     pub(crate) fn open(&self, public_key: &[u8]) -> Option<Box<CompositeSigningKey>> {
@@ -112,7 +118,29 @@ impl WrappingKey {
     }
 }
 
-/// A slot's octets, which hold every secret of the node.
+/// The key that a realm's root key is saved under. It is in no file, and
+/// whoever has it and the file has the root key.
+pub struct RecoveryKey(WrappingKey);
+
+impl RecoveryKey {
+    /// The key from 32 octets: fresh ones of the entropy service, or those
+    /// that somebody kept. Zeros are refused.
+    pub fn new(octets: &[u8; aead::KEY_LEN]) -> Option<Self> {
+        WrappingKey::new(octets).map(Self)
+    }
+
+    /// The octets, to be shown once.
+    pub fn octets(&self) -> &[u8; aead::KEY_LEN] {
+        self.0.octets()
+    }
+
+    pub(crate) fn cipher(&self) -> aead::ChaCha20Poly1305Key {
+        self.0.cipher()
+    }
+}
+
+/// Octets that clear themselves: a slot's, which hold every secret of the
+/// node, or a saved root key's file.
 pub struct Record(Zeroizing<Vec<u8>>);
 
 impl Record {
@@ -143,4 +171,4 @@ macro_rules! prints_nothing {
         }
     )*};
 }
-prints_nothing!(PrivateKey, WrappingKey, Record);
+prints_nothing!(PrivateKey, WrappingKey, RecoveryKey, Record);

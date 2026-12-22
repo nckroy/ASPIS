@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The key service's target (C25; ADR 0086, rules 2 to 4; ADR 0068, rules 4
-//! and 5), `key-record`, over `aspis-keys`: the genesis slot, and a page of the
-//! key table.
+//! and 5), `key-record`, over `aspis-keys`: the genesis slot, a page of the
+//! key table, and the file of a saved root key (C35).
 //!
-//! Both come from a disk that anybody may have written to. So every input
+//! They come from a disk that anybody may have written to. So every input
 //! ends with an answer or a refusal, never a panic, and it is the right
 //! one:
 //!
@@ -13,7 +13,8 @@
 //!   written from the format's text;
 //! - what was read is written again as the same octets;
 //! - no row opens but one that was sealed, unchanged, under the row's own
-//!   wrapping key, and only if its public key is its private key's.
+//!   wrapping key, and only if its public key is its private key's. The same
+//!   goes for a root key's file and its recovery key.
 //!
 //! Each check takes what the library gave, so `tests/oracles.rs` can hand it
 //! a wrong result and show that it fails.
@@ -24,11 +25,14 @@ use std::sync::LazyLock;
 
 use abnf::{Context, Grammar, Kind, LoadOptions};
 use aspis_crypto::aead::ChaCha20Poly1305Key;
-use aspis_keys::{Page, PrivateKey, RowError, Slot, SlotError, Unknown, WrappingKey};
+use aspis_keys::{
+    Composite, FileError, Page, PrivateKey, RecoveryKey, RootFile, RowError, Scheme, Slot,
+    SlotError, Unknown, WrappingKey,
+};
 
 use crate::{
     ORACLE_LIMITS, idl_repo,
-    key_model::{self as model, PAGE, SLOT_MAX, Verdict},
+    key_model::{self as model, PAGE, SLOT_MAX, SealedFields, Verdict},
     repo, seeds,
 };
 
@@ -74,8 +78,8 @@ struct Pair {
     public: Vec<u8>,
 }
 
-static PAIRS: LazyLock<[Pair; 3]> = LazyLock::new(|| {
-    ["genesis", "node", "tree"].map(|name| Pair {
+static PAIRS: LazyLock<[Pair; 4]> = LazyLock::new(|| {
+    ["genesis", "node", "tree", "root"].map(|name| Pair {
         private: test_key(name, "private"),
         public: test_key(name, "public"),
     })
@@ -90,19 +94,35 @@ fn wrapping_octets(row: u8) -> [u8; 32] {
     std::array::from_fn(|i| 0x40 + 0x10 * row + i as u8)
 }
 
-/// Encrypts the tree's key into a row, over whatever the row says.
-fn reseal(row: &[u8], under: u8) -> Vec<u8> {
-    let fields = model::row_fields(row);
+/// A recovery key: the golden file's is number 0.
+fn recovery_octets(under: u8) -> [u8; 32] {
+    std::array::from_fn(|i| (0xc0 + i as u8) ^ under)
+}
+
+/// Encrypts a private key into a record, over whatever the record says.
+fn seal_over(record: &[u8], fields: SealedFields<'_>, key: &[u8; 32], private: &[u8]) -> Vec<u8> {
     let nonce = fields.nonce.try_into().expect("12 octets");
-    let mut out = row.to_vec();
-    let sealed = ChaCha20Poly1305Key::from_bytes(&wrapping_octets(under)).seal(
+    let mut out = record.to_vec();
+    let sealed = ChaCha20Poly1305Key::from_bytes(key).seal(
         nonce,
         &fields.covered,
-        &PAIRS[2].private,
+        private,
         &mut out[fields.wrapped],
     );
     sealed.expect("432 octets");
     out
+}
+
+/// Encrypts the tree's key into a row.
+fn reseal(row: &[u8], under: u8) -> Vec<u8> {
+    let fields = model::row_fields(row);
+    seal_over(row, fields, &wrapping_octets(under), &PAIRS[2].private)
+}
+
+/// Encrypts the root's key into a file.
+fn reseal_file(file: &[u8], under: u8) -> Vec<u8> {
+    let fields = model::file_fields(file);
+    seal_over(file, fields, &recovery_octets(under), &PAIRS[3].private)
 }
 
 /// The records' interface, as the gate embeds it.
@@ -134,11 +154,13 @@ fn accepts(rule: &str, octets: &[u8]) -> bool {
 
 const SLOT: &str = "r-genesis-record";
 const ROW: &str = "r-row";
+const FILE: &str = "r-root-file";
 
 kinds! {
     /// What `key-record` reaches: a slot, each thing that a page can be, a
-    /// row that opens and one that doesn't, and each refusal.
-    pub const RECORD_KINDS = ["slot", "opens", "stays-shut"];
+    /// root key's file, a row or a file that opens and one that doesn't, and
+    /// each refusal.
+    pub const RECORD_KINDS = ["slot", "file", "opens", "stays-shut"];
     fn page_kind(p: &Page) {
         Page::Empty => "empty",
         Page::Destroyed => "destroyed",
@@ -150,6 +172,7 @@ kinds! {
         Unknown::Algorithm(_) => "unknown-algorithm",
         Unknown::State(_) => "unknown-state",
         Unknown::Purpose(_) => "unknown-purpose",
+        Unknown::Protection(_) => "unknown-protection",
     }
     fn fault(e: Fault) {
         Fault::Length => "length",
@@ -160,7 +183,7 @@ kinds! {
     }
 }
 
-/// The refusals that name nothing unknown, of a slot and of a row.
+/// The refusals that name nothing unknown, of a slot, a row and a file.
 #[derive(Clone, Copy)]
 enum Fault {
     Length,
@@ -186,6 +209,14 @@ pub fn row_error(e: RowError) -> Verdict {
     match e {
         RowError::Unknown(what) => unknown_kind(what),
         RowError::Damaged => fault(Fault::Damaged),
+    }
+}
+
+/// A file's refusal, by name.
+pub fn file_error(e: FileError) -> Verdict {
+    match e {
+        FileError::Unknown(what) => unknown_kind(what),
+        FileError::Damaged => fault(Fault::Damaged),
     }
 }
 
@@ -245,15 +276,45 @@ pub fn check_open(row: &[u8], under: u8, resealed: bool, opens: bool) {
     assert_eq!(opens, want, "whether a row opens");
 }
 
+/// A root key's file is read exactly when it is one, a refusal is the first
+/// that applies, and what was read writes back.
+pub fn check_file(octets: &[u8], got: Result<Vec<u8>, FileError>) {
+    let want = model::root_file(octets, |o| accepts(FILE, o));
+    match got {
+        Ok(again) => {
+            assert_eq!(want, "file", "a file that was read");
+            assert!(again == octets, "a file writes back");
+        }
+        Err(e) => assert_eq!(file_error(e), want, "a file that was refused"),
+    }
+}
+
+/// A file opens exactly when it was sealed as it is, under this recovery key,
+/// with a public key that is its private key's, and gives that private key.
+/// `resealed` is whether [`reseal_file`] made it.
+pub fn check_file_open(file: &[u8], under: u8, resealed: bool, got: Option<&[u8]>) {
+    let root = &PAIRS[3];
+    let want = if resealed {
+        model::file_fields(file).public_key == root.public
+    } else {
+        under == 0 && file == golden("root-file")
+    };
+    assert_eq!(got.is_some(), want, "whether a file opens");
+    assert!(got.is_none_or(|k| k == root.private), "another key");
+}
+
 /// `key-record`'s entry: the mode, a row whose wrapping key is tried, and a
-/// record. The mode, below 5:
+/// record. The mode, below 6:
 ///
 /// - 0 reads a slot;
 /// - 1 reads a row, in a page, that has a wrapping key;
 /// - 2 reads one that has none;
 /// - 3 reads a whole page, with zeros up to its length;
 /// - 4 is 1, for a row that is sealed again after its change, so that a
-///   change gets past the tag.
+///   change gets past the tag;
+/// - 5 reads a root key's file. The second octet's low three bits say which
+///   recovery key is tried, and the next one whether the file is sealed again
+///   first, under that key.
 pub fn record(data: &[u8]) {
     record_run(data);
 }
@@ -264,12 +325,16 @@ pub fn record_kinds(data: &[u8]) -> Vec<&'static str> {
 
 fn record_run(data: &[u8]) -> Vec<&'static str> {
     let (mode, under, octets) = match data {
-        [mode, under, octets @ ..] => (mode % 5, under % 8, octets),
+        [mode, under, octets @ ..] => (mode % 6, *under, octets),
         _ => (0, 0, &[][..]),
     };
     if mode == 0 {
         return slot_run(octets);
     }
+    if mode == 5 {
+        return file_run(octets, under % 8, under & 8 != 0);
+    }
+    let under = under % 8;
     let resealed = mode == 4
         && octets.len() <= PAGE
         && accepts(ROW, octets)
@@ -335,6 +400,38 @@ fn page_run(page: &[u8], has_key: bool, under: u8, resealed: bool) -> Vec<&'stat
     let octets = model::page_row(page).expect("a row that was read");
     check_open(octets, under, resealed, open.is_ok());
     vec!["key", if open.is_ok() { "opens" } else { "stays-shut" }]
+}
+
+fn file_run(octets: &[u8], under: u8, reseal: bool) -> Vec<&'static str> {
+    let resealed =
+        reseal && accepts(FILE, octets) && model::file_fields(octets).wrapped.len() == 432;
+    let file = if resealed {
+        reseal_file(octets, under)
+    } else {
+        octets.to_vec()
+    };
+    let read = RootFile::read(&file);
+    let again = |f: &RootFile| {
+        let record = f.octets().expect("a file that was read");
+        record.octets().to_vec()
+    };
+    check_file(&file, read.as_ref().map(again).map_err(|e| *e));
+    let read = match read {
+        Ok(read) => read,
+        Err(e) => return vec![file_error(e)],
+    };
+    let recovery = RecoveryKey::new(&recovery_octets(under)).expect("not zeros");
+    let private = read.open(&recovery).ok();
+    // What the service does next: it opens the pair.
+    let private = private.filter(|p| Composite::open(p, read.public_key()).is_some());
+    check_file_open(
+        &file,
+        under,
+        resealed,
+        private.as_ref().map(|p| &p.octets()[..]),
+    );
+    let opens = private.is_some();
+    vec!["file", if opens { "opens" } else { "stays-shut" }]
 }
 
 /// One seed's octets: the mode, the wrapping key's row, and the record.
@@ -403,6 +500,8 @@ pub fn record_seeds() -> Seeds {
             ("incarnation", 9, 1),
             ("class", 36, 5),
             ("sequence", 33, 9),
+            // A number below 2^16, which no node mints.
+            ("not-minted", 31, 0),
             ("public", 60, 0),
             ("nonce", 2_396, 0),
             ("wrapped", 2_500, 0),
@@ -425,13 +524,50 @@ pub fn record_seeds() -> Seeds {
     push("page-empty", input(3, 0, &[]));
     push("page-long", input(3, 0, &[0; PAGE + 1]));
 
+    let file = golden("root-file");
+    push("file", input(5, 0, &file));
+    push("file-other-key", input(5, 1, &file));
+    push("file-resealed", input(5, 8 + 2, &file));
+    push("file-cut", input(5, 0, &file[..file.len() - 1]));
+    push("file-longer", input(5, 0, &[&file[..], &[0]].concat()));
+    push("file-head", input(5, 0, &file[..5]));
+    push("file-short", input(5, 0, &file[..4]));
+    let public = put(&file, 45, &PAIRS[1].public);
+    push("file-pair", input(5, 8, &public));
+    for (part, at, with) in [
+        ("format", 1, 2),
+        ("algorithm", 3, 2),
+        ("protection", 4, 2),
+        ("generation", 8, 0),
+        ("generation-other", 8, 2),
+        ("authority", 15, 0),
+        ("version", 33, 0),
+        ("class", 35, 0x0f),
+        ("sequence", 32, 9),
+        ("not-minted", 30, 0),
+        ("public", 60, 0),
+        ("nonce", 2_395, 0),
+        ("wrapped", 2_500, 0),
+        ("last", file.len() - 1, 1),
+    ] {
+        let changed = put(&file, at, &[with]);
+        push(&format!("file-{part}"), input(5, 0, &changed));
+        push(&format!("file-{part}-resealed"), input(5, 8, &changed));
+    }
+    push(
+        "file-nonce-zeros",
+        input(5, 8, &put(&file, 2_395, &[0; 12])),
+    );
+
     for v in seeds::wire_vectors(&interface().wire[0]) {
-        let mode = match v.rule.as_str() {
-            "r-genesis-record" | "t-genesis-record" => 0,
-            "r-row" | "t-row" => 1,
+        let (mode, under) = match v.rule.as_str() {
+            "r-genesis-record" | "t-genesis-record" => (0, 3),
+            "r-row" | "t-row" => (1, 3),
+            "r-root-file" | "t-root-file" => (5, 0),
             _ => continue,
         };
-        out.push((format!("vectors-{}", v.line), input(mode, 3, &v.octets)));
+        let name = format!("vectors-{}", v.line);
+        out.push((name, input(mode, under, &v.octets)));
     }
     out
 }

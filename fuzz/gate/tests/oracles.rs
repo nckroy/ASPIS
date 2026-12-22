@@ -2312,6 +2312,66 @@ fn key_record_checks_catch_a_wrong_reader() {
     });
 }
 
+/// The same for a root key's file (C35): a wrong reader, a writer that loses
+/// something, and a file that opens where it mustn't, or as another key.
+#[test]
+fn key_record_checks_catch_a_wrong_file() {
+    use aspis_keys::{FileError, RootFile, Unknown};
+    use fuzz_gate::key_targets::{check_file, check_file_open, file_error, golden, record_seeds};
+    common::on_big_stack(|| {
+        let mut refusals = std::collections::BTreeSet::new();
+        let mut read_ones = 0;
+        for (name, input) in record_seeds() {
+            let [5, _, octets @ ..] = &input[..] else {
+                continue;
+            };
+            let got = RootFile::read(octets).map(|f| f.octets().unwrap().octets().to_vec());
+            assert!(!panics(|| check_file(octets, got.clone())), "{name}");
+            match got {
+                Ok(mut again) => {
+                    let lost = Err(FileError::Damaged);
+                    assert!(panics(|| check_file(octets, lost)), "{name}");
+                    again[2_700] ^= 1;
+                    assert!(panics(|| check_file(octets, Ok(again))), "{name}");
+                    read_ones += 1;
+                }
+                Err(e) => {
+                    let whole = octets.to_vec();
+                    assert!(panics(|| check_file(octets, Ok(whole))), "{name}");
+                    let other = match e {
+                        FileError::Damaged => FileError::Unknown(Unknown::Format(2)),
+                        _ => FileError::Damaged,
+                    };
+                    assert!(panics(|| check_file(octets, Err(other))), "{name}");
+                    refusals.insert(file_error(e));
+                }
+            }
+        }
+        // The three that a later version may have written, and damage.
+        assert_eq!(refusals.len(), 4, "{refusals:?}");
+        assert!(read_ones > 10, "{read_ones}");
+
+        let file = golden("root-file");
+        let private = aspis_keys::PrivateKey::copied(&[1; 416]).unwrap();
+        let other: &[u8] = private.octets();
+        let recovery: [u8; 32] = std::array::from_fn(|i| 0xc0 + i as u8);
+        let recovery = aspis_keys::RecoveryKey::new(&recovery).unwrap();
+        let own = RootFile::read(&file).unwrap().open(&recovery).unwrap();
+        let own: &[u8] = own.octets();
+        assert!(!panics(|| check_file_open(&file, 0, false, Some(own))));
+        assert!(panics(|| check_file_open(&file, 0, false, None)));
+        assert!(panics(|| check_file_open(&file, 0, false, Some(other))));
+        assert!(!panics(|| check_file_open(&file, 1, false, None)));
+        assert!(panics(|| check_file_open(&file, 1, false, Some(own))));
+        let mut changed = file.clone();
+        changed[8] = 2;
+        assert!(panics(|| check_file_open(&changed, 0, false, Some(own))));
+        assert!(!panics(|| check_file_open(&changed, 0, true, Some(own))));
+        changed[60] ^= 1;
+        assert!(panics(|| check_file_open(&changed, 0, true, Some(own))));
+    });
+}
+
 /// `key-record`'s model takes no code from any ASPIS crate.
 #[test]
 fn the_key_model_stands_alone() {

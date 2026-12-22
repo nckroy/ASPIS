@@ -1,21 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The key service's records' reference model (C25), which
-//! [`crate::key_targets`] holds `aspis-keys` to.
+//! The key service's records' reference model (C25; the root key's file,
+//! C35), which [`crate::key_targets`] holds `aspis-keys` to.
 //!
 //! It is written from `interfaces/aspis/keys/record/v1.idl`'s comments,
-//! which ADR 0086, rules 2 to 4 cite, and ADR 0070, rule 8, slow and plain. It takes nothing from `aspis-keys`,
-//! the generated binding, `aspis-object-id`, `aspis-x509` or
-//! `aspis-crypto`: whether a record has the right form is the generated
-//! grammar's to say, and the hash is libcrux's.
+//! which ADR 0086, rules 2 to 4 cite, and ADR 0070, rules 1, 3, 7 and 8, slow
+//! and plain. It takes nothing from `aspis-keys`, the generated binding,
+//! `aspis-object-id`, `aspis-x509` or `aspis-crypto`: whether a record has the
+//! right form is the generated grammar's to say, and the hash is libcrux's.
 
 /// The longest slot.
 pub const SLOT_MAX: usize = 8_192;
 /// A page of the key table.
 pub const PAGE: usize = 4_096;
 
-/// What a slot or a page is, by the names of `key-record`'s kinds.
+/// What a slot, a page or a file is, by the names of `key-record`'s kinds.
 pub type Verdict = &'static str;
 
 /// Reads fields one after another. The grammar took the octets, so every
@@ -54,6 +54,12 @@ fn bare(value: &[u8]) -> &[u8] {
 /// An authority that a key gives: a version 8 UUID.
 fn is_v8(uuid: &[u8]) -> bool {
     uuid[6] >> 4 == 8 && uuid[8] >> 6 == 2
+}
+
+/// An object ID that a node made, of this class: version 1, by a node's
+/// authority, with a number from 2^16 on (ADR 0070, rules 1, 3 and 7).
+fn is_minted(id: &[u8], class: u8) -> bool {
+    is_v8(id) && id[24] == 1 && id[25..27] == [0, class] && id[16..22].iter().any(|b| *b != 0)
 }
 
 /// ADR 0070, rule 8.
@@ -153,8 +159,9 @@ pub fn slot(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
     }
 }
 
-/// Where a row's fields are, in a row that the grammar takes.
-pub struct RowFields<'a> {
+/// Where the last fields are of a row, or of a root key's file, that the
+/// grammar takes. Both end alike.
+pub struct SealedFields<'a> {
     pub public_key: &'a [u8],
     pub nonce: &'a [u8],
     /// Everything but the encrypted key: what the encryption covers.
@@ -164,17 +171,27 @@ pub struct RowFields<'a> {
 }
 
 /// The fields of a row that the grammar takes.
-pub fn row_fields(row: &[u8]) -> RowFields<'_> {
-    let mut f = Fields(&row[42..]);
+pub fn row_fields(row: &[u8]) -> SealedFields<'_> {
+    sealed_fields(row, 42)
+}
+
+/// The fields of a root key's file that the grammar takes.
+pub fn file_fields(file: &[u8]) -> SealedFields<'_> {
+    sealed_fields(file, 41)
+}
+
+/// `at` is where the public key begins, with its length.
+fn sealed_fields(record: &[u8], at: usize) -> SealedFields<'_> {
+    let mut f = Fields(&record[at..]);
     let public_key = f.long();
     let nonce = f.take(12);
     let len = f.number(4) as usize;
-    let start = row.len() - f.0.len();
+    let start = record.len() - f.0.len();
     let end = start + len;
-    RowFields {
+    SealedFields {
         public_key,
         nonce,
-        covered: [&row[..start - 4], &[0; 4], &row[end..]].concat(),
+        covered: [&record[..start - 4], &[0; 4], &record[end..]].concat(),
         wrapped: start..end,
     }
 }
@@ -228,11 +245,41 @@ fn row_is_sound(row: &[u8]) -> bool {
         .tail()
         .iter()
         .all(|(_, value)| Fields(&value[8..]).number(4) < 1_000_000_000);
-    is_v8(id)
-        && id[24] == 1
-        && id[25..27] == [0, 0x0f]
+    is_minted(id, 0x0f)
         && fields.public_key.len() == 2_350
         && fields.nonce != [0; 12]
         && fields.wrapped.len() == 432
         && dates
+}
+
+/// What a root key's file is. `formed` is whether the grammar takes it.
+pub fn root_file(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
+    if let [f0, f1, a0, a1, protection, ..] = octets {
+        if [*f0, *f1] != [0, 1] {
+            return "unknown-format";
+        }
+        if [*a0, *a1] != [0, 1] {
+            return "unknown-algorithm";
+        }
+        if *protection != 1 {
+            return "unknown-protection";
+        }
+    }
+    if formed(octets) && file_is_sound(octets) {
+        "file"
+    } else {
+        "damaged"
+    }
+}
+
+/// Whether a well-formed file's fields are within their bounds. A realm's
+/// class is 2.
+fn file_is_sound(file: &[u8]) -> bool {
+    let (generation, realm) = (&file[5..9], &file[9..41]);
+    let fields = file_fields(file);
+    generation != [0; 4]
+        && is_minted(realm, 2)
+        && fields.public_key.len() == 2_350
+        && fields.nonce != [0; 12]
+        && fields.wrapped.len() == 432
 }
