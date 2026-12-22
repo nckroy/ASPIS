@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# Calls between nodes: the wire format and its translation (ADR 0064, rules
+# 12 and 13; C29).
+
+[package]
+name = "aspis-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Calls between ASPIS nodes: QUIC frames, capability descriptors, and the translation between kernel IPC and RPC (ADR 0064, ADR 0066)"
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/frame 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The messages of kernel IPC, whose types this crate shares.
+aspis-call.workspace = true
+# The wire codecs and the system errors.
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+# The reference matcher, for grammars/call-header.abnf.
+abnf.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "codes"
+path = "tests/codes.rs"
+
+[[test]]
+name = "deadline"
+path = "tests/deadline.rs"
+
+[[test]]
+name = "frame"
+path = "tests/frame.rs"
+
+[[test]]
+name = "grammar"
+path = "tests/grammar.rs"
+
+[[test]]
+name = "peer"
+path = "tests/peer.rs"
+
+[[test]]
+name = "translate"
+path = "tests/translate.rs"

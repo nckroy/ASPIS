@@ -5,7 +5,7 @@
 //! 0068, rule 5): they agree with every vector of a rule they decode, and
 //! with the grammar on changed vectors. The few messages that a receiver
 //! refuses beyond the grammar are listed. The rules for traffic between
-//! network servers are C29's.
+//! network servers are held to it in crates/rpc/tests/grammar.rs (C29).
 
 mod common;
 

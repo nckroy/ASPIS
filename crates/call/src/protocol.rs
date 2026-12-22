@@ -6,8 +6,9 @@
 //! "Protocol methods").
 //!
 //! They take the numbers from [`FIRST`] up, and no IDL file defines them.
-//! `0xFF05` to `0xFF07` go between network servers only, and are C29's, so
-//! this module doesn't know them; nor the reserved ones above `0xFF08`.
+//! `0xFF05` to `0xFF07` and `0xFF0A` go between network servers only, and
+//! are `aspis_rpc::peer`'s (C29), so this module doesn't know them; nor the
+//! reserved ones.
 //!
 //! A body is small and never needs to spill. It isn't an open struct: a
 //! request has no tail, so octets after its fields are malformed. The two

@@ -99,6 +99,8 @@ export-read-rep = octets one-field-tail    ; its reply
 export-ended  = export-id                  ; method 0xFF07
 session-dup   = ""                         ; method 0xFF08: empty body
 session-dup-rep = cap-ref one-field-tail   ; its reply
+peer-hello    = 16OCTET                    ; method 0xFF0A: the sender's number for
+                                           ; what it holds of the peer
 
 ; The tail of a protocol reply struct with one required field (position 1):
 ; no optional field is known, so every tail tag is 2 or above.
