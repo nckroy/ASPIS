@@ -77,3 +77,7 @@ path = "tests/remote.rs"
 [[test]]
 name = "psci"
 path = "tests/psci.rs"
+
+[[test]]
+name = "stop"
+path = "tests/stop.rs"

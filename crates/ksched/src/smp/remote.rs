@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Remote calls and the panic stop's flag (ADR 0052, rule 4; kernel
+//! Remote calls and the stop flag (ADR 0052, rule 4; kernel
 //! specification, "Cross-core signals and TLB maintenance").
 //!
 //! - **One request at a time.** Only the holder of the kernel lock sends
@@ -12,8 +12,9 @@
 //!   spin from user mode (the interrupt's entry takes the lock), from idle
 //!   (`wfi` wakes) or from the kernel's exit (the interrupt is taken right
 //!   after `eret`). The SGI handler itself only counts.
-//! - **The stop.** The panicking core sets the stop flag, with release,
-//!   before it sends SGI 2. Every spin in the kernel, this one, the lock's
+//! - **The stop.** The panicking core, or the one that takes the machine
+//!   down (C72; [`super::stop`]), sets the stop flag, with release, before it
+//!   sends SGI 2. Every spin in the kernel, this one, the lock's
 //!   and the bring-up wait, and the idle loop poll it and stop, so the stop
 //!   reaches a core that waits for the lock the panicking core holds, and a
 //!   requester whose target has already halted doesn't wait for ever.
@@ -24,6 +25,7 @@
 //! acquire, so the requester sees the target's work.
 
 use super::MAX_CORES;
+use super::stop::{State, Stop};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The shared state of remote calls.
@@ -32,7 +34,7 @@ pub struct Remote {
     arg: AtomicU64,
     pending: [AtomicBool; MAX_CORES],
     done: [AtomicBool; MAX_CORES],
-    stop: AtomicBool,
+    stop: Stop,
 }
 
 /// How a request ended.
@@ -40,7 +42,7 @@ pub struct Remote {
 pub enum Outcome {
     /// Every target served it.
     Served,
-    /// The panic stop came first.
+    /// The stop came first.
     Stopped,
 }
 
@@ -57,7 +59,7 @@ impl Remote {
             arg: AtomicU64::new(0),
             pending: [const { AtomicBool::new(false) }; MAX_CORES],
             done: [const { AtomicBool::new(false) }; MAX_CORES],
-            stop: AtomicBool::new(false),
+            stop: Stop::new(),
         }
     }
 
@@ -114,11 +116,22 @@ impl Remote {
 
     /// The panic path: publishes the stop, before SGI 2 is sent.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.panic();
     }
 
-    /// Whether a panic has asked every core to stop.
+    /// The core that takes the machine down: publishes the stop, before SGI
+    /// 2 is sent. False if the cores stop already.
+    pub fn claim_power(&self) -> bool {
+        self.stop.claim_power()
+    }
+
+    /// Whether every core is to stop, for a panic or a take-down.
     pub fn stopping(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
+        self.stop.state() != State::None
+    }
+
+    /// Why every core is to stop.
+    pub fn stop_state(&self) -> State {
+        self.stop.state()
     }
 }
