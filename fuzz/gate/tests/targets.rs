@@ -9,14 +9,19 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use abnf::{Grammar, Kind, LoadOptions};
 use common::{committed, root, tracked};
 use fuzz_gate::{
-    PROBES, TARGETS, crypto_repo, harness,
+    ORACLE_LIMITS, PROBES, TARGETS, crypto_repo, harness,
     idl_repo::{self, INTERFACES},
     idl_targets::{self, Class},
     repo,
 };
-use idl::{layout::Types, schema::Schema};
+use idl::{
+    conformance::Judged,
+    layout::Types,
+    schema::{Schema, Top},
+};
 use idl_rt::rules::{Module, Op, Verdict};
 
 #[test]
@@ -501,16 +506,32 @@ fn decode_frames_pick_what_c07_picks() {
 }
 
 /// Rules whose worst-case body doesn't fit idl-rt's 16 KiB cap with 1 KiB
-/// to spare, so `idl-decode` can't reach their upper range. No message has
-/// one as its body: they are stored. The boot manifest's (C19;
-/// `idl_targets::STORED`) the root server reads from the initial image,
-/// whose digest covers it, and C19's `boot-manifest` target is to read
-/// longer ones. The authorization tree's (C27) are the records with a
-/// policy's text of up to 48 KiB, and the union of the records, at most
-/// 65,536 octets each, and `tree-record` reads them at their full size.
+/// to spare, so `idl-decode` can't reach their upper range. Two of the
+/// interfaces are stored, and no message has one of their rules as its body:
+///
+/// - The boot manifest's (C19; `idl_targets::STORED`) the root server reads
+///   from the initial image, whose digest covers it, and C19's
+///   `boot-manifest` target is to read longer ones.
+/// - The authorization tree's (C27) are the records with a policy's text of
+///   up to 48 KiB, and the union of the records, at most 65,536 octets each,
+///   and `tree-record` reads them at their full size.
+///
+/// The third's are messages: every request and answer of the policy decision
+/// point's (C31), each one string of at most 65,536 octets. Past 16 KiB only
+/// the string's length differs, and
+/// [`the_longest_texts_of_the_pdp_are_judged`] judges both sides of that
+/// bound.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.boot.manifest 1.0 t-entry",
     "aspis.boot.manifest 1.0 t-manifest",
+    "aspis.pdp 1.0 evaluate request",
+    "aspis.pdp 1.0 evaluate reply",
+    "aspis.pdp 1.0 evaluations request",
+    "aspis.pdp 1.0 evaluations reply",
+    "aspis.pdp 1.0 search_subject request",
+    "aspis.pdp 1.0 search_subject reply",
+    "aspis.pdp 1.0 search_action request",
+    "aspis.pdp 1.0 search_action reply",
     "aspis.tree.record 1.0 t-template",
     "aspis.tree.record 1.0 r-template",
     "aspis.tree.record 1.0 t-static-policy",
@@ -520,6 +541,82 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.tree.record 1.0 t-entry",
     "aspis.tree.record 1.0 r-entry",
 ];
+
+/// `aspis.pdp`'s requests and answers past what `idl-decode` reads: the
+/// binding, the dynamic codec and the wire grammar all take a text of
+/// 65,536 octets, and refuse one an octet longer, one that isn't UTF-8 at
+/// its end, and one cut short. The targets' grammars take 64 KiB of input,
+/// so this one is loaded with the oracles' limits, which are linear in the
+/// input (`fuzz_gate::ORACLE_LIMITS`).
+#[test]
+fn the_longest_texts_of_the_pdp_are_judged() {
+    const MAX: usize = 65_536;
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.pdp")
+        .unwrap();
+    let m = *idl_repo::MODULES
+        .iter()
+        .find(|m| m.name == "aspis.pdp")
+        .unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let grammar = Grammar::load(
+        "v1.0",
+        i.repo.wire[0].abnf,
+        &mut repo::resolve,
+        &LoadOptions {
+            limits: ORACLE_LIMITS,
+            kind: Kind::Strict,
+        },
+    )
+    .unwrap();
+    // A length, the text and an empty tail.
+    let body = |text: &[u8]| {
+        let mut out = (text.len() as u32).to_be_bytes().to_vec();
+        out.extend(text);
+        out.extend([0; 4]);
+        out
+    };
+    let mut not_utf8 = vec![b'a'; MAX];
+    not_utf8[MAX - 1] = 0xc3;
+    let mut two_octets = vec![b'a'; MAX - 2];
+    two_octets.extend("\u{e9}".as_bytes());
+    let mut cut = body(&[b'a'; MAX]);
+    cut.truncate(MAX - 1);
+    let cases = [
+        ("at the bound", body(&[b'a'; MAX]), true, Judged::Accepted),
+        (
+            "two octets last",
+            body(&two_octets),
+            false,
+            Judged::Accepted,
+        ),
+        (
+            "an octet over",
+            body(&[b'a'; MAX + 1]),
+            true,
+            Judged::Refused,
+        ),
+        ("not UTF-8", body(&not_utf8), false, Judged::Refused),
+        ("cut short", cut, false, Judged::Refused),
+    ];
+    let mut judged = 0;
+    for top in s.tops() {
+        if !matches!(top, Top::Request(_) | Top::Reply(_)) {
+            continue;
+        }
+        let rule = s.top_rule(top);
+        for (what, octets, judges, want) in &cases {
+            // The eight bodies have one shape, so the grammar, which is slow
+            // on a text this long, judges one method's at the bound.
+            let g = (rule.starts_with("m-evaluate--") && *judges).then_some(&grammar);
+            let j = idl_targets::differential_of(m, &s, g, &rule, 0, octets);
+            assert_eq!(j, *want, "{rule}: {what}");
+            judged += 1;
+        }
+    }
+    assert_eq!(judged, 8 * cases.len());
+}
 
 #[test]
 fn every_body_fits_the_decode_limit() {
@@ -544,7 +641,7 @@ fn every_body_fits_the_decode_limit() {
             let s = Schema::new(&i.checked, minor);
             let mut types = Types::new(&i.checked.model);
             for t in s.tops() {
-                if let idl::schema::Top::Type(id, _) = t {
+                if let Top::Type(id, _) = t {
                     bodies.push((s.top_rule(t), types.named(id).max));
                 }
             }

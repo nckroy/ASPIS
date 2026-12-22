@@ -33,9 +33,10 @@
 //! (`aspis.collection`; ADR 0079) and directories (`aspis.directory`; ADR
 //! 0078), with `aspis.directory.record`, the types of a stored directory;
 //! `aspis.catalog`, the design note's example, which C51 replaces;
-//! `aspis.tree.record`, the records of the authorization tree (ADR 0084),
-//! which has no methods; the `[local]` interfaces of messages the kernel sends
-//! (`aspis.kernel.fault`, `aspis.kernel.pager` and
+//! `aspis.pdp`, the policy decision point, which C31 writes and C32 serves
+//! (ADR 0085); `aspis.tree.record`, the records of the authorization tree (ADR
+//! 0084), which has no methods; the `[local]` interfaces of messages the
+//! kernel sends (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

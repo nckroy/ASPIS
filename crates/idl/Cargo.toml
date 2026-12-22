@@ -68,3 +68,7 @@ path = "tests/fuzz.rs"
 [[test]]
 name = "kernel_conformance"
 path = "tests/kernel_conformance.rs"
+
+[[test]]
+name = "cedar"
+path = "tests/cedar.rs"

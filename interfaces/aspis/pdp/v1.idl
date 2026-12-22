@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The policy decision point (PDP; ADR 0019; ADR 0085, rule 6): what an
+//! object's manager asks before it lets a principal act.
+//!
+//! C31 writes it, and C32 serves and publishes it. Until then it may change.
+//!
+//! Every request and answer is the JSON of the AuthZEN Authorization API
+//! 1.0, unchanged, as text. ASPIS's profile of it is ADR 0085, rules 6 to 10:
+//! what `context.aspis` holds in each direction, how an object's attributes
+//! are written, and that an answer the reader refuses means no. The same
+//! JSON is the body of the HTTPS binding.
+//!
+//! Both sides are sensitive. A request holds the claims of a token and the
+//! attributes of an object, and an answer holds other people's access, so
+//! neither is ever logged.
+//!
+//! When the node's signed root is too old to decide from, every method
+//! fails with `aspis.rpc`'s `tree_too_stale` (ADR 0085, rule 10).
+//!
+//! A remote caller presents its token once, when it binds. No call here
+//! carries one of its own (ADR 0085, rule 11).
+//!
+//! Resource search has no method yet (ADR 0019, rule 9): C61 adds it.
+//!
+//! Its object ID is `reserved(0x021e)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.pdp), object_id(reserved(0x021e)), version(1.0), groups(decide, search)]
+interface pdp {
+    /// The longest request, in octets. One that doesn't fit is an error of
+    /// its writer's, and is never shortened.
+    const max_request: u32 = 65536;
+    /// The longest answer, in octets.
+    const max_answer: u32 = 65536;
+
+    /// A node's PDP. Asking it is an action like any other, which policy
+    /// allows or not.
+    [type(aspis.pdp), implements(aspis.pdp/1)]
+    object pdp {
+    }
+
+    /// What is wrong with a request.
+    enum fault: u16 {
+        /// It isn't one I-JSON value (RFC 7493), or a name comes twice in
+        /// one object.
+        syntax = 1,
+        /// A member is missing, or isn't of its type, or a value that ASPIS
+        /// names isn't one: an action, a type, an object ID.
+        shape = 2,
+        /// It asks for more than one answer holds, or for more than the PDP
+        /// works out in one call. The PDP never shortens an answer.
+        limit = 3,
+    }
+
+    /// The PDP couldn't read the request, or can't answer it whole. It
+    /// decided nothing, and the caller treats that as no.
+    [refused]
+    error bad_request = 1 { fault: fault };
+
+    /// Asks for one decision: AuthZEN's Access Evaluation.
+    [group(decide), readonly, idempotent]
+    @1 evaluate([sensitive] request: string<max_request>)
+        -> ([sensitive] answer: string<max_answer>)
+        error(bad_request);
+
+    /// Asks for several decisions about one principal at once: AuthZEN's
+    /// Access Evaluations. The answers come in the order of the questions.
+    [group(decide), readonly, idempotent]
+    @2 evaluations([sensitive] request: string<max_request>)
+        -> ([sensitive] answer: string<max_answer>)
+        error(bad_request);
+
+    /// Asks which principals may do something: AuthZEN's Subject Search, a
+    /// page at a time.
+    [group(search), readonly, idempotent]
+    @3 search_subject([sensitive] request: string<max_request>)
+        -> ([sensitive] answer: string<max_answer>)
+        error(bad_request);
+
+    /// Asks what a principal may do to an object: AuthZEN's Action Search, a
+    /// page at a time.
+    [group(search), readonly, idempotent]
+    @4 search_action([sensitive] request: string<max_request>)
+        -> ([sensitive] answer: string<max_answer>)
+        error(bad_request);
+}

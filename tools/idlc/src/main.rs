@@ -8,6 +8,8 @@
 //! idlc check [--write] [options] [FILE...]   check files, their locks and
 //!                                            generated files
 //! idlc build [--write] [options] [FILE...]   the generated files only
+//! idlc schema [--write] [--root DIR]...      the Cedar schema fragments of
+//!                                            every file under the first root
 //! idlc lock [options] FILE                   publish the file's version
 //! idlc canon [options] FILE [MINOR]          print a canonical form
 //! idlc rust [options] [--runtime] FILE       print the Rust binding
@@ -60,9 +62,18 @@
 //!
 //! It holds one minor's generated files at a time, and the wire grammar
 //! of the minor before.
+//!
+//! `idlc schema` reads every IDL file under the first root, each at its
+//! newest minor, and compares `v<M>.cedarschema` beside each with the Cedar
+//! schema fragment it generates (`idl::cedar`; ADR 0085, rule 1), or writes
+//! it with `--write`. It takes the whole root and never one file, because an
+//! action lists every type that implements its interface, whichever file
+//! declares it. The other roots only resolve `use` lines. It fails on a set
+//! that can't be joined, on a fragment that differs or is missing, and on a
+//! `.cedarschema` file that no IDL file gives.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::exit,
@@ -70,7 +81,7 @@ use std::{
 
 use abnf::{Context, Grammar, Kind, LoadOptions, vectors};
 use idl::{
-    Checked, Diagnostic, Limits,
+    Checked, Diagnostic, Limits, cedar,
     generate::{self, Files, Generator, Part},
     lock::{self, Lock},
     schema::{Mode, Schema, Top},
@@ -89,6 +100,7 @@ struct Options {
 fn usage() -> ! {
     eprintln!(
         "usage: idlc check|build [--write] [--root DIR]... [--grammars DIR] [FILE...]\n       \
+         idlc schema [--write] [--root DIR]...\n       \
          idlc lock [--root DIR]... [--grammars DIR] FILE\n       \
          idlc canon [--root DIR]... FILE [MINOR]\n       \
          idlc rust [--root DIR]... [--runtime] FILE\n       \
@@ -147,6 +159,10 @@ fn main() {
             }
             ok
         }
+        "schema" => match rest.as_slice() {
+            [] => schema(&o),
+            _ => usage(),
+        },
         "lock" => match rest.as_slice() {
             [f] => publish(&o, Path::new(f)),
             _ => usage(),
@@ -175,6 +191,12 @@ fn main() {
 
 /// Every `v<M>.idl` under the roots, sorted, skipping iCloud's copies.
 fn walk(roots: &[PathBuf]) -> Vec<PathBuf> {
+    walk_for(roots, is_idl)
+}
+
+/// Every file under the roots whose name `wanted` takes, sorted, skipping
+/// iCloud's copies.
+fn walk_for(roots: &[PathBuf], wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs: Vec<PathBuf> = roots.to_vec();
     while let Some(d) = dirs.pop() {
@@ -189,7 +211,7 @@ fn walk(roots: &[PathBuf]) -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if is_idl(&name) {
+            } else if wanted(&name) {
                 out.push(p);
             }
         }
@@ -199,8 +221,13 @@ fn walk(roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 fn is_idl(name: &str) -> bool {
+    is_major(name, ".idl")
+}
+
+/// `v<M>` and a suffix.
+fn is_major(name: &str, suffix: &str) -> bool {
     name.strip_prefix('v')
-        .and_then(|r| r.strip_suffix(".idl"))
+        .and_then(|r| r.strip_suffix(suffix))
         .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -679,6 +706,105 @@ impl<'o> Evolution<'o> {
         self.prev = Some(gr);
         ok
     }
+}
+
+/// `idlc schema`: the Cedar schema fragments of the first root's files.
+fn schema(o: &Options) -> bool {
+    const SUFFIX: &str = ".cedarschema";
+    let root = &o.roots[..1];
+    // Each file, its SPDX lines and its model, in the order of the walk.
+    let mut files = Vec::new();
+    let mut ok = true;
+    for path in walk(root) {
+        match load(o, &path) {
+            Some((src, c)) => files.push((path, generate::spdx_lines(&src), c)),
+            None => ok = false,
+        }
+    }
+    if files.is_empty() {
+        ok &= fail(&root[0], "no IDL files under this root");
+    }
+    if !ok {
+        return false;
+    }
+    let file_of = |name: &str, major: u16| {
+        files.iter().find(|(_, _, c)| {
+            let unit = c.unit();
+            unit.name == name && unit.major() == major
+        })
+    };
+    let set: Vec<&Checked> = files.iter().map(|(_, _, c)| c).collect();
+    let fragments = match cedar::schema(&set) {
+        Ok(f) => f,
+        Err(problems) => {
+            for p in problems {
+                let at = file_of(&p.interface, p.major).map_or(root[0].as_path(), |(f, ..)| f);
+                fail(at, p.to_string());
+            }
+            return false;
+        }
+    };
+    let mut current = BTreeSet::new();
+    for f in &fragments {
+        // The set gave the fragment, so one of its files has its name.
+        let Some((path, spdx, _)) = file_of(&f.interface, f.major) else {
+            continue;
+        };
+        let source = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let to = path.with_extension(&SUFFIX[1..]);
+        let Some(text) = cedar::file(f, &source, spdx) else {
+            ok &= fail(
+                path,
+                format!(
+                    "its Cedar schema fragment is over {} octets with its comments (ADR 0085, rule 1)",
+                    cedar::MAX_TEXT
+                ),
+            );
+            continue;
+        };
+        match fs::read(&to) {
+            Ok(have) if have == text.as_bytes() => {}
+            _ if o.write => {
+                if let Err(e) = fs::write(&to, &text) {
+                    ok &= fail(&to, format!("{e}"));
+                }
+            }
+            Ok(_) => {
+                ok &= fail(
+                    &to,
+                    "differs from what idlc generates; run cargo xtask idl --write",
+                )
+            }
+            Err(_) => ok &= fail(&to, "missing; run cargo xtask idl --write"),
+        }
+        current.insert(to);
+    }
+    // Fragments that no IDL file gives. Only a file with a generated name
+    // is removed.
+    for p in walk_for(root, |n| n.ends_with(SUFFIX)) {
+        if current.contains(&p) {
+            continue;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        if o.write && is_major(&name, SUFFIX) {
+            if let Err(e) = fs::remove_file(&p) {
+                ok &= fail(&p, format!("{e}"));
+            }
+        } else {
+            ok &= fail(&p, "a Cedar schema fragment of no IDL file; remove it");
+        }
+    }
+    if ok {
+        println!(
+            "ok   {}: {} Cedar schema fragments",
+            root[0].display(),
+            fragments.len()
+        );
+    }
+    ok
 }
 
 /// `idlc lock FILE`: publishes the file's version.

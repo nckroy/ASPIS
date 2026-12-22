@@ -13,9 +13,16 @@
 //! regenerates it. idlc builds idl-rt without that binding, so a stale one
 //! never stops the regeneration.
 //!
-//! The files come from git, tracked or new, so iCloud's conflict copies
-//! never reach idlc. A minor is published with `cargo run -p idlc -- lock
-//! FILE`, which appends its hash to the lock.
+//! After that it runs `idlc schema` once for each interface root, which
+//! checks, or with `--write` writes, the Cedar schema fragment of every
+//! interface major, `v<M>.cedarschema` beside its IDL file (ADR 0085, rule
+//! 1). The two roots are two sets: the compiler's fixtures serve none of
+//! ASPIS's interfaces.
+//!
+//! The files `idlc check` reads come from git, tracked or new, so iCloud's
+//! conflict copies never reach it; `idlc schema` walks a root, and skips
+//! them by their names. A minor is published with `cargo run -p idlc --
+//! lock FILE`, which appends its hash to the lock.
 //!
 //! It also keeps ADR 0070 and its library, `aspis-object-id`, together
 //! (rule 11), on every change, documents included:
@@ -96,6 +103,7 @@ pub fn check(write: bool) {
     }
     cmd.args(["--grammars", "grammars"]).args(&files);
     run_cmd(&mut cmd);
+    cedar_schemas(write);
     rpc_binding(write);
     let mut problems = adr_0070_tables();
     problems.extend(interface_ids(&files));
@@ -107,8 +115,27 @@ pub fn check(write: bool) {
         fail("ADR 0070's tables, its library and the interfaces' IDs disagree");
     }
     eprintln!(
-        "xtask: interfaces, locks, generated grammars, the rpc binding, ADR 0070's tables and the kernel ABI are current"
+        "xtask: interfaces, locks, generated grammars, Cedar schema fragments, the rpc binding, ADR 0070's tables and the kernel ABI are current"
     );
+}
+
+/// `idlc schema` over each interface root, which resolves its `use` lines
+/// in the other too.
+fn cedar_schemas(write: bool) {
+    let roots = grammars::INTERFACE_ROOTS;
+    for first in roots {
+        let mut cmd = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        cmd.current_dir(root())
+            .args(["run", "--locked", "-q", "-p", "idlc", "--", "schema"]);
+        if write {
+            cmd.arg("--write");
+        }
+        cmd.args(["--root", first]);
+        for other in roots.into_iter().filter(|r| *r != first) {
+            cmd.args(["--root", other]);
+        }
+        run_cmd(&mut cmd);
+    }
 }
 
 // ---- ADR 0070's tables against aspis-object-id ---------------------------------
