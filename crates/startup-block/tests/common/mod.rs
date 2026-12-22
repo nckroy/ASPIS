@@ -183,7 +183,7 @@ fn largest(minor: Option<u16>, after: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
 
 /// The root server's block: the kernel's 14 CAPS names, each through the
 /// bridge, `(34 << 7) | r` (`aspis_startup_block::root_server`); 2048
-/// pieces; first free `35 << 7`; the prefix numbered 0, 48 ranges and the
+/// pieces; first free `36 << 7`; the prefix numbered 0, 48 ranges and the
 /// feature word, still 0 as the kernel first writes it.
 pub fn root_server() -> Vec<u8> {
     write(
