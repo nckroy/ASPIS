@@ -1330,6 +1330,10 @@ fn a_manifest_let_by_is_caught() {
         "too-much-to-clear": Reason::TooMuchToClear,
         "routes-lifecycle": Reason::GivesLifecycle,
         "grants-lifecycle": Reason::GivesLifecycle,
+        "bad-prefix": Reason::BadPrefix,
+        "duplicate-prefix": Reason::DuplicatePrefix,
+        "unknown-grant": Reason::UnknownGrant,
+        "systype-alone": Reason::SystypeAlone,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);

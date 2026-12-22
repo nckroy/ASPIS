@@ -79,11 +79,21 @@ t-route = t-name t-resource t-route--core t-route--offer
 t-route--core = %x00 / %x01 u16
 t-route--offer = %x00 / %x01 t-offer
 
+; prefix
+t-prefix = t-prefix--path t-name
+t-prefix--path = t-prefix--path---len *48OCTET
+    ; constraint: exactly t-prefix--path---len octets
+t-prefix--path---len = len32
+    ; constraint: at most 48
+
+; systype
+t-systype = %x01 / %x02
+
 ; restart_bound
 t-restart-bound = u32 u32 u32
 
 ; entry
-t-entry = t-name t-entry--executable t-entry--role t-start t-entry--waits u32 t-on-late t-jobs t-thread t-entry--serves t-entry--grants t-entry--routes t-entry--environment t-class bool t-entry--restart-bound t-entry--liveness-ms t-stop-phase bool u32 bool
+t-entry = t-name t-entry--executable t-entry--role t-start t-entry--waits u32 t-on-late t-jobs t-thread t-entry--serves t-entry--grants t-entry--routes t-entry--namespace t-entry--systype t-entry--environment t-class bool t-entry--restart-bound t-entry--liveness-ms t-stop-phase bool u32 bool
 t-entry--executable = t-entry--executable---len *40text-char
     ; constraint: exactly t-entry--executable---len octets
 t-entry--executable---len = len32
@@ -107,6 +117,11 @@ t-entry--routes = t-entry--routes---count *16t-route
     ; constraint: exactly t-entry--routes---count t-route elements
 t-entry--routes---count = count32
     ; constraint: at most 16
+t-entry--namespace = t-entry--namespace---count *8t-prefix
+    ; constraint: exactly t-entry--namespace---count t-prefix elements
+t-entry--namespace---count = count32
+    ; constraint: at most 8
+t-entry--systype = %x00 / %x01 t-systype
 t-entry--environment = t-entry--environment---len *1024OCTET
     ; constraint: exactly t-entry--environment---len octets
 t-entry--environment---len = len32

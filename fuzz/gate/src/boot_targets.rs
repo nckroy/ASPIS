@@ -60,6 +60,7 @@ kinds! {
         // More than the record's types allow, which only a manifest made in
         // memory has: here the entries alone, with bit 7.
         Reason::TooManyEntries | Reason::TooManyEndpoints | Reason::TooManyCapabilities
+            | Reason::TooManyPrefixes
             => "too-many",
         Reason::BadName => "bad-name",
         Reason::DuplicateName => "duplicate-name",
@@ -113,6 +114,10 @@ kinds! {
         Reason::LastCleared => "last-cleared",
         Reason::TooMuchToClear => "too-much-to-clear",
         Reason::GivesLifecycle => "gives-lifecycle",
+        Reason::BadPrefix => "bad-prefix",
+        Reason::DuplicatePrefix => "duplicate-prefix",
+        Reason::UnknownGrant => "unknown-grant",
+        Reason::SystypeAlone => "systype-alone",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -184,7 +189,11 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
         Err(Refusal { entry, reason }) => {
             assert!(entry.is_none_or(|e| e < m.entries.len()), "no such entry");
             assert!(!reason.to_string().is_empty());
-            let past = [Reason::TooManyEndpoints, Reason::TooManyCapabilities];
+            let past = [
+                Reason::TooManyEndpoints,
+                Reason::TooManyCapabilities,
+                Reason::TooManyPrefixes,
+            ];
             assert!(!past.contains(&reason), "past the record's bounds");
             vec![reason_kind(&reason)]
         }
@@ -262,6 +271,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
             }
         }
         needs.push(mine);
+        namespace(e);
 
         let t = &e.thread;
         assert!(t.priority <= t.max_priority && t.max_priority <= MAX_PRIORITY);
@@ -321,6 +331,25 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     }
 
     assert!(Plan::new(m, 1, Interim).is_some(), "no plan");
+}
+
+/// What the startup block can carry of an entry's namespace (ADR 0078, rule
+/// 10; C23), and that each prefix leads to a grant.
+fn namespace(e: &Entry<'_>) {
+    let mut paths = BTreeSet::new();
+    for p in e.namespace.iter() {
+        let path = p.path.to_vec();
+        assert!(path.len() <= 48 && !path.contains(&0), "no prefix");
+        let below = path.strip_prefix(b"/").expect("a relative prefix");
+        let below = below.strip_prefix(b"/").unwrap_or(below);
+        let mut names = below.split(|&b| b == b'/');
+        let clean = names.all(|n| !matches!(n, b"" | b"." | b".."));
+        assert!(below.is_empty() || clean, "an unclean prefix");
+        assert!(paths.insert(path), "a prefix twice");
+        assert!(e.grants.iter().any(|g| g.name == p.grant), "no such grant");
+    }
+    assert!(paths.len() <= 8, "more prefixes than fit");
+    assert!(e.systype.is_none() || !paths.is_empty(), "no link to read");
 }
 
 /// What an orderly shutdown relies on (ADR 0081, rule 4; C72).
@@ -549,6 +578,16 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
                 ..grant("files", "store", "main")
             }]);
         }),
+        ("bad-prefix", CLIENT, |e| {
+            e.namespace = seq(vec![prefix(b"/a/../b", "files")]);
+        }),
+        ("duplicate-prefix", CLIENT, |e| {
+            e.namespace = seq(vec![prefix(b"/", "files"), prefix(b"/", "files")]);
+        }),
+        ("unknown-grant", CLIENT, |e| {
+            e.namespace = seq(vec![prefix(b"/", "session")]);
+        }),
+        ("systype-alone", CLIENT, |e| e.namespace = Seq::default()),
     ];
     for (name, i, change) in changes {
         let mut e = entries();
@@ -647,6 +686,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             .collect())
     };
     e[CLIENT].grants = grants(16, "a");
+    e[CLIENT].namespace = seq(vec![prefix(b"/", "a0")]);
     let mut other = small("other".into());
     other.grants = grants(1, "b");
     e.push(other);

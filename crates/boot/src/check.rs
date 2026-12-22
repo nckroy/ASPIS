@@ -33,6 +33,7 @@
 //! | 21 | An entry with the phase `secrets` has `never_debug`, so its memory is cleared. One with `last` hasn't: the shutdown would end it while others still use it |
 //! | 22 | What the entries with `never_debug` may hold has a bound, since a shutdown ends their jobs |
 //! | 23 | No route and no grant gives `aspis.lifecycle`: only the root server stops a server |
+//! | 24 | A namespace's prefixes are clean paths, each once, and each has a grant of the entry's |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10.
@@ -375,6 +376,17 @@ pub enum Reason {
     // Rule 23.
     /// A route or a grant of the entry's gives another's `aspis.lifecycle`.
     GivesLifecycle,
+    // Rule 24.
+    /// More prefixes than a startup block carries.
+    TooManyPrefixes,
+    /// A prefix isn't a clean absolute path of 1 to 48 octets.
+    BadPrefix,
+    /// Two prefixes are one path.
+    DuplicatePrefix,
+    /// A prefix names no grant of the entry's.
+    UnknownGrant,
+    /// The entry has a value of `SYSTYPE` and no prefix.
+    SystypeAlone,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -454,6 +466,11 @@ impl fmt::Display for Reason {
             LastCleared => "is marked never_debug, and only the power may end it in a shutdown",
             TooMuchToClear => "passes the 64 MiB that a shutdown clears",
             GivesLifecycle => "gets a session to stop a server, which only the root server may do",
+            TooManyPrefixes => "has more than 8 path prefixes",
+            BadPrefix => "has a path prefix that isn't a clean path of up to 48 octets",
+            DuplicatePrefix => "has one path prefix twice",
+            UnknownGrant => "has a path prefix for a grant that it doesn't have",
+            SystypeAlone => "has a SYSTYPE and no path prefix",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -556,6 +573,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         }
         is(jobs(&e, inputs, &mut sums))?;
         is(gives(&e, &mut given))?;
+        is(namespace(&e))?;
         if e.class == Class::Reboot && !e.critical {
             return Err(at(i, Reason::RebootNotCritical));
         }
@@ -827,6 +845,29 @@ fn gives(e: &Entry<'_>, given: &mut usize) -> Result<(), Reason> {
                 return Err(Reason::GivesLifecycle);
             }
         }
+    }
+    Ok(())
+}
+
+/// Rule 24. The spawn engine puts the prefixes in order, so they may come in
+/// any.
+fn namespace(e: &Entry<'_>) -> Result<(), Reason> {
+    if e.namespace.len() > aspis_startup_block::MAX_PREFIXES {
+        return Err(Reason::TooManyPrefixes);
+    }
+    for (i, p) in e.namespace.iter().enumerate() {
+        if !aspis_startup_block::namespace::is_prefix(&p.path) {
+            return Err(Reason::BadPrefix);
+        }
+        if e.namespace.iter().take(i).any(|o| o.path == p.path) {
+            return Err(Reason::DuplicatePrefix);
+        }
+        if !e.grants.iter().any(|g| g.name == p.grant) {
+            return Err(Reason::UnknownGrant);
+        }
+    }
+    if e.systype.is_some() && e.namespace.is_empty() {
+        return Err(Reason::SystypeAlone);
     }
     Ok(())
 }

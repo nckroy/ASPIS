@@ -47,6 +47,10 @@ interface manifest {
     const max_label: u32 = 64;
     /// The longest environment, in octets.
     const max_environment: u32 = 1024;
+    /// Most prefixes of an entry's namespace, and the longest one, in
+    /// octets: the startup block's bounds (ADR 0078, rule 10).
+    const max_prefixes: u32 = 8;
+    const max_prefix: u32 = 48;
     /// The phases of an orderly shutdown (ADR 0081, rule 4).
     const phases: u32 = 9;
 
@@ -267,6 +271,26 @@ interface manifest {
         offer: offer?,
     }
 
+    /// One prefix of an entry's namespace, and the grant it is bound with
+    /// (ADR 0078, rule 10).
+    [closed]
+    struct prefix {
+        /// An absolute path in its one clean form: `/`, `//`, or one of the
+        /// two and names with one `/` between two.
+        path: bytes<max_prefix>,
+        /// The name of one of the entry's grants, for the directory at the
+        /// prefix.
+        grant: name,
+    }
+
+    /// The value of `SYSTYPE` in variant links: the personality of the
+    /// entry's process (ADR 0078, rule 9).
+    [closed]
+    enum systype: u8 {
+        native = 1,
+        posix = 2,
+    }
+
     /// How often an entry is started again (ADR 0082, rule 1).
     [closed]
     struct restart_bound {
@@ -297,6 +321,12 @@ interface manifest {
         serves: seq<served, max_serves>,
         grants: seq<grant, max_grants>,
         routes: seq<route, max_routes>,
+        /// The path prefixes its process can name objects under, each once.
+        /// Empty for an entry that names no path.
+        namespace: seq<prefix, max_prefixes>,
+        /// Left out, variant links that name `SYSTYPE` lead it nowhere.
+        /// Only an entry with prefixes has one.
+        systype: systype?,
         /// `NAME=value` with a zero octet after each.
         environment: bytes<max_environment>,
         class: class,

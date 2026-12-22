@@ -149,6 +149,15 @@ t-route---a1 = "," t-route--resource t-route---a2
 t-route---a2 = [ "," t-route--core ] t-route---a3
 t-route---a3 = [ "," t-route--offer ]
 
+; prefix
+t-prefix = "{" t-prefix--path "," t-prefix--grant "}"
+t-prefix--path = %x22 %s"path" %x22 ":" t-prefix--path---value
+t-prefix--path---value = %x22 ( *15json-b64-4 [ json-b64-2 / json-b64-3 ] / 16json-b64-4 ) %x22
+t-prefix--grant = %x22 %s"grant" %x22 ":" t-name
+
+; systype
+t-systype = %x22 ( %s"native" / %s"posix" ) %x22
+
 ; restart_bound
 t-restart-bound = "{" t-restart-bound--restarts "," t-restart-bound--window-ms "," t-restart-bound--backoff-ms "}"
 t-restart-bound--restarts = %x22 %s"restarts" %x22 ":" t-restart-bound--restarts---value
@@ -184,6 +193,9 @@ t-entry--grants = %x22 %s"grants" %x22 ":" t-entry--grants---value
 t-entry--grants---value = "[" [ t-grant *15( "," t-grant ) ] "]"
 t-entry--routes = %x22 %s"routes" %x22 ":" t-entry--routes---value
 t-entry--routes---value = "[" [ t-route *15( "," t-route ) ] "]"
+t-entry--namespace = %x22 %s"namespace" %x22 ":" t-entry--namespace---value
+t-entry--namespace---value = "[" [ t-prefix *7( "," t-prefix ) ] "]"
+t-entry--systype = %x22 %s"systype" %x22 ":" t-systype
 t-entry--environment = %x22 %s"environment" %x22 ":" t-entry--environment---value
 t-entry--environment---value = %x22 ( *340json-b64-4 [ json-b64-2 / json-b64-3 ] / 341json-b64-4 [ json-b64-2 ] ) %x22
 t-entry--class = %x22 %s"class" %x22 ":" t-class
@@ -209,11 +221,13 @@ t-entry---a8 = "," t-entry--thread t-entry---a9
 t-entry---a9 = "," t-entry--serves t-entry---a10
 t-entry---a10 = "," t-entry--grants t-entry---a11
 t-entry---a11 = "," t-entry--routes t-entry---a12
-t-entry---a12 = "," t-entry--environment t-entry---a13
-t-entry---a13 = "," t-entry--class t-entry---a14
-t-entry---a14 = "," t-entry--critical t-entry---a15
-t-entry---a15 = [ "," t-entry--restart-bound ] t-entry---a16
-t-entry---a16 = [ "," t-entry--liveness-ms ] "," t-entry--stops "," t-entry--lifecycle "," t-entry--stop-within-ms "," t-entry--never-debug
+t-entry---a12 = "," t-entry--namespace t-entry---a13
+t-entry---a13 = [ "," t-entry--systype ] t-entry---a14
+t-entry---a14 = "," t-entry--environment t-entry---a15
+t-entry---a15 = "," t-entry--class t-entry---a16
+t-entry---a16 = "," t-entry--critical t-entry---a17
+t-entry---a17 = [ "," t-entry--restart-bound ] t-entry---a18
+t-entry---a18 = [ "," t-entry--liveness-ms ] "," t-entry--stops "," t-entry--lifecycle "," t-entry--stop-within-ms "," t-entry--never-debug
 
 ; condition
 t-condition = "{" t-condition--name "," t-condition--entry "," t-condition--detail "," t-condition--within-ms "}"

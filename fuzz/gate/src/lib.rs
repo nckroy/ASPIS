@@ -1303,7 +1303,9 @@ pub const BOOT_MANIFEST: Target = Target {
     chunk: "C19",
     adr: "0073, rules 1 and 8; 0068, rules 1, 4 and 5",
     paths: &["crates/boot"],
+    // What a prefix of a namespace is, is the startup block's (C23).
     extra_paths: &[
+        "crates/startup-block/src/namespace.rs",
         "interfaces/aspis/boot",
         "crates/idl-rt",
         "crates/interfaces",

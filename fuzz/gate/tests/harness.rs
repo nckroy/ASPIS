@@ -615,6 +615,12 @@ fn a_change_selects_its_targets() {
         names(&["crates/startup-block/tests/data/minimum.hex"]),
         ["startup-block"]
     );
+    // Its part that says what a namespace's prefix is, which the boot
+    // manifest's checks ask too (C23).
+    assert_eq!(
+        names(&["crates/startup-block/src/namespace.rs"]),
+        ["startup-block", "boot-manifest"]
+    );
     assert_eq!(names(&["crates/initfs/src/fuzz.rs"]), ["initfs-parse"]);
     // C20b's PCIe driver logic, and its virtio library.
     assert_eq!(names(&["crates/pci/src/scan.rs"]), ["pci-config"]);

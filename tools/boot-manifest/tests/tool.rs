@@ -12,8 +12,8 @@ use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
 use boot_manifest::table::{
-    Allowed, Class, Entry, PHASES_MS, Resource, STORE_HEADROOM_PAGES, StopPhase, Thread, Wait,
-    allows, condition, manifest, ready, role,
+    Allowed, Class, Entry, PHASES_MS, Resource, STORE_HEADROOM_PAGES, StopPhase, Systype, Thread,
+    Wait, allows, condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but};
@@ -60,6 +60,9 @@ fn table() -> Vec<Entry> {
             .waits_for(ready("driver"))
             .waits_for(condition("open"))
             .grant("files", "store", "main", Some(7), vec![allowed(1)])
+            .namespace("/", "files")
+            .namespace("/tmp", "files")
+            .systype(Systype::Posix)
             .offered("session", "store", 0, aspis_boot::manifest::ID, 1)
             .route("seed", Resource::Seed)
             .sched_control("control", 1)
@@ -215,6 +218,16 @@ fn defaults_are_written_out() {
         &*find(&m, "client").grants.iter().next().unwrap().label,
         "client"
     );
+    let client = find(&m, "client");
+    let prefixes: Vec<(Vec<u8>, String)> = client
+        .namespace
+        .iter()
+        .map(|p| (p.path.to_vec(), p.grant.to_string()))
+        .collect();
+    let files = |path: &str| (path.as_bytes().to_vec(), "files".to_owned());
+    assert_eq!(prefixes, [files("/"), files("/tmp")]);
+    assert_eq!(client.systype, Some(Systype::Posix));
+    assert!(gate.namespace.is_empty() && gate.systype.is_none());
 }
 
 /// A refusal names the entry and says why.
@@ -240,6 +253,13 @@ fn refusals_name_the_entry() {
     assert_eq!(
         why(vec![Entry::server("a", "server").pieces(19, 12)], &p),
         "the entry a has an instance piece too small for its spawn"
+    );
+    assert_eq!(
+        why(
+            vec![Entry::server("a", "server").namespace("/", "files")],
+            &p
+        ),
+        "the entry a has a path prefix for a grant that it doesn't have"
     );
 }
 

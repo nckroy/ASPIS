@@ -318,6 +318,12 @@ fn rule_4_a_thread_runs_as_high_as_it_serves() {
     );
 }
 
+/// Takes an entry's namespace away.
+fn unnamed(e: &mut Entry<'static>) {
+    e.namespace = Seq::default();
+    e.systype = None;
+}
+
 #[test]
 fn rule_4_a_manager_serves_as_high_as_its_callers() {
     let raise = |to: u8| {
@@ -340,6 +346,7 @@ fn rule_4_a_manager_serves_as_high_as_its_callers() {
     assert_eq!(
         changed(CLIENT, |e| {
             raise(101)(e);
+            unnamed(e);
             e.grants = Seq::default();
         }),
         low
@@ -786,6 +793,8 @@ fn rule_11_grants() {
                 .map(|i| grant(&format!("{p}{i}"), "store", "main"))
                 .collect())
         };
+        // Its prefixes name the grant that it had.
+        unnamed(&mut e[CLIENT]);
         e[CLIENT].grants = grants(8, "a");
         let mut other = entry("other");
         other.grants = grants(n - 8, "b");
@@ -1023,6 +1032,7 @@ fn rule_17_nobody_stops_after_what_it_uses() {
         changed(CLIENT, |e| {
             device(e);
             e.grants = Seq::default();
+            (e.namespace, e.systype) = (Seq::default(), None);
         }),
         late(CLIENT)
     );
@@ -1190,6 +1200,97 @@ fn rule_22_what_a_shutdown_clears_has_a_bound() {
     passes(&with(DRIVER, |e| e.jobs.limit_pages = 60_000));
 }
 
+// Rule 24.
+
+#[test]
+fn rule_24_a_namespace() {
+    let of = |prefixes: Vec<Prefix<'static>>| {
+        with(CLIENT, |e| {
+            e.namespace = seq(prefixes);
+            e.systype = None;
+        })
+    };
+    let refused = |prefixes, reason| {
+        assert_eq!(refusal(&of(prefixes)), at(CLIENT, reason));
+    };
+    // The roots, and any order; one grant may have several.
+    passes(&of(vec![]));
+    passes(&of(vec![prefix(b"/", "files")]));
+    passes(&of(vec![
+        prefix(b"/tmp", "files"),
+        prefix(b"//", "files"),
+        prefix(b"/", "files"),
+    ]));
+    const LONG: &[u8; 48] = b"/456789012345678901234567890123456789012345678 X";
+    const LONGER: &[u8; 49] = b"/456789012345678901234567890123456789012345678 XY";
+    passes(&of(vec![prefix(LONG, "files")]));
+
+    for path in [
+        &b""[..],
+        b"tmp",
+        b"/tmp/",
+        b"///",
+        b"/a//b",
+        b"/a/./b",
+        b"/a/..",
+        b"/a\0",
+        LONGER,
+    ] {
+        refused(vec![prefix(path, "files")], Reason::BadPrefix);
+        let second = vec![prefix(b"/", "files"), prefix(path, "files")];
+        refused(second, Reason::BadPrefix);
+    }
+    let twice = |a, b| {
+        vec![
+            prefix(a, "files"),
+            prefix(b"/z", "files"),
+            prefix(b, "files"),
+        ]
+    };
+    refused(twice(b"/", b"/"), Reason::DuplicatePrefix);
+    refused(twice(b"/tmp", b"/tmp"), Reason::DuplicatePrefix);
+    passes(&of(twice(b"/tmp", b"/tmpx")));
+    // A grant of the entry's own: no offered session, no other's, no name
+    // that nothing has.
+    for name in ["session", "file", "filesx", ""] {
+        refused(vec![prefix(b"/", name)], Reason::UnknownGrant);
+    }
+    let of_store = at(STORE, Reason::UnknownGrant);
+    let theirs = |e: &mut Entry<'static>| e.namespace = seq(vec![prefix(b"/", "files")]);
+    assert_eq!(changed(STORE, theirs), of_store);
+
+    // As many as a startup block carries.
+    let paths: [&[u8]; 9] = [
+        b"/0", b"/1", b"/2", b"/3", b"/4", b"/5", b"/6", b"/7", b"/8",
+    ];
+    let many = |n: usize| -> Vec<Prefix<'static>> {
+        paths[..n].iter().map(|p| prefix(p, "files")).collect()
+    };
+    passes(&of(many(8)));
+    refused(many(9), Reason::TooManyPrefixes);
+}
+
+#[test]
+fn rule_24_a_systype_needs_a_prefix() {
+    for systype in [Systype::Native, Systype::Posix] {
+        assert_eq!(
+            changed(DRIVER, |e| e.systype = Some(systype)),
+            at(DRIVER, Reason::SystypeAlone)
+        );
+        passes(&with(CLIENT, |e| e.systype = Some(systype)));
+    }
+    passes(&with(CLIENT, |e| e.systype = None));
+}
+
+/// The manifest's bounds are the startup block's, and so are its values of
+/// `SYSTYPE`.
+#[test]
+fn a_namespace_fits_the_startup_block() {
+    use aspis_boot::manifest::consts::{MAX_PREFIX, MAX_PREFIXES};
+    assert_eq!(MAX_PREFIXES as usize, aspis_startup_block::MAX_PREFIXES);
+    assert_eq!(MAX_PREFIX as usize, aspis_startup_block::MAX_PREFIX);
+}
+
 // The marks of later chunks.
 
 #[test]
@@ -1240,6 +1341,11 @@ fn reasons_read_as_sentences() {
         Reason::LastCleared,
         Reason::TooMuchToClear,
         Reason::GivesLifecycle,
+        Reason::TooManyPrefixes,
+        Reason::BadPrefix,
+        Reason::DuplicatePrefix,
+        Reason::UnknownGrant,
+        Reason::SystypeAlone,
     ] {
         let t = r.to_string();
         assert!(

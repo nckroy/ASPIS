@@ -873,8 +873,9 @@ pub fn virtio_device() -> Vec<Vec<u8>> {
     d
 }
 
-/// `boot-manifest`: the names that its seeds' entries have, with their
-/// lengths, sizes that a check compares with, and integers.
+/// `boot-manifest`: the names that its seeds' entries have and the prefixes
+/// of a namespace, with their lengths, parts of a path, sizes that a check
+/// compares with, and integers.
 pub fn boot_manifest() -> Vec<Vec<u8>> {
     let names = [
         "store",
@@ -889,12 +890,15 @@ pub fn boot_manifest() -> Vec<Vec<u8>> {
         "missing",
         "keep",
         "keep_memory",
+        "/",
+        "//",
+        "/tmp",
     ];
     let mut d: Vec<Vec<u8>> = names
         .iter()
         .map(|n| [&(n.len() as u32).to_be_bytes(), n.as_bytes()].concat())
         .collect();
-    d.extend(words(&["ASPIS_RUN=", "a=1\0"]));
+    d.extend(words(&["ASPIS_RUN=", "a=1\0", "/.", "/.."]));
     d.extend(be(&[127, 128, 999, 1_000, 20_000, 100_000, 131_072], 4));
     d.extend(be_integers());
     d

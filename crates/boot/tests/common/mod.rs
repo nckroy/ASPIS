@@ -92,6 +92,14 @@ pub fn offered(name: &str, by: &str, number: u16, n: u8) -> Route<'static> {
     }
 }
 
+/// A prefix of a namespace, for the grant `grant`.
+pub fn prefix(path: &'static [u8], grant: &str) -> Prefix<'static> {
+    Prefix {
+        path: Bytes::Borrowed(path),
+        grant: s(grant),
+    }
+}
+
 /// An entry that needs nobody, on core 1, with 5% of it.
 pub fn entry(name: &str) -> Entry<'static> {
     Entry {
@@ -124,6 +132,8 @@ pub fn entry(name: &str) -> Entry<'static> {
         serves: Seq::default(),
         grants: Seq::default(),
         routes: Seq::default(),
+        namespace: Seq::default(),
+        systype: None,
         environment: Bytes::default(),
         class: Class::Restart,
         critical: false,
@@ -189,6 +199,8 @@ pub fn entries() -> Vec<Entry<'static>> {
         ..grant("files", "store", "main")
     }]);
     client.routes = seq(vec![offered("session", "store", 0, 3)]);
+    client.namespace = seq(vec![prefix(b"/tmp", "files"), prefix(b"/", "files")]);
+    client.systype = Some(Systype::Posix);
     client.environment = Bytes::Borrowed(b"log=debug\0level=2\0");
     client.class = Class::Once;
     client.restart_bound = Some(RestartBound {

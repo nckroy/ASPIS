@@ -16,7 +16,7 @@ use aspis_boot::manifest::{consts, types};
 use idl_rt::view::{Array, Bytes, Seq, Str};
 use idl_rt::wire::Id;
 
-pub use types::{Allowed, Class, Resource, StopPhase, Wait};
+pub use types::{Allowed, Class, Resource, StopPhase, Systype, Wait};
 
 /// The numbers of the node services, an entry's role (ADR 0070, rule 5).
 pub mod role {
@@ -168,6 +168,7 @@ pub struct Entry {
     serves: Vec<types::Served<'static>>,
     grants: Vec<types::Grant<'static>>,
     routes: Vec<types::Route<'static>>,
+    namespace: Vec<types::Prefix<'static>>,
     /// The shares, or none for the main thread's own budget.
     shares: Vec<types::Share>,
     environment: Vec<(String, Vec<u8>)>,
@@ -205,6 +206,8 @@ impl Entry {
                 serves: Seq::default(),
                 grants: Seq::default(),
                 routes: Seq::default(),
+                namespace: Seq::default(),
+                systype: None,
                 environment: Bytes::default(),
                 class: Class::Restart,
                 critical: false,
@@ -221,6 +224,7 @@ impl Entry {
             serves: Vec::new(),
             grants: Vec::new(),
             routes: Vec::new(),
+            namespace: Vec::new(),
             shares: Vec::new(),
             environment: Vec::new(),
             conditions: Vec::new(),
@@ -386,6 +390,22 @@ impl Entry {
         self
     }
 
+    /// Its process names what lies under `path` through the grant `grant`,
+    /// one that [`Entry::grant`] gives it (ADR 0078, rule 10).
+    pub fn namespace(mut self, path: &str, grant: &str) -> Entry {
+        self.namespace.push(types::Prefix {
+            path: Bytes::Owned(path.as_bytes().to_vec()),
+            grant: str(grant),
+        });
+        self
+    }
+
+    /// The value of `SYSTYPE` in variant links. By default, none.
+    pub fn systype(mut self, s: Systype) -> Entry {
+        self.record.systype = Some(s);
+        self
+    }
+
     /// Sets a variable of its environment (`aspis_boot::env`).
     pub fn env(mut self, name: &str, value: impl AsRef<[u8]>) -> Entry {
         self.environment
@@ -469,6 +489,7 @@ impl Entry {
         r.serves = seq(self.serves);
         r.grants = seq(self.grants);
         r.routes = seq(self.routes);
+        r.namespace = seq(self.namespace);
         r.jobs.shares = seq(if self.shares.is_empty() {
             vec![share(thread.core, thread.budget_us, thread.period_us)]
         } else {
