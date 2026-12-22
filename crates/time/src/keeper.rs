@@ -1,0 +1,564 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! How the clock's record is read and written (ADR 0088, rule 5), as two
+//! state machines, one for each thread of the time service.
+//!
+//! **The disk may take a minute, and the clock's callers must not wait for
+//! it.** So the [`Keeper`] has a thread of its own, and makes one call in
+//! each [`Keeper::step`]. The [`Desk`] belongs to the main thread, beside
+//! the [`Clock`]. Two places in memory are between them:
+//!
+//! - **A [`Job`]** goes from the desk to the keeper: a record to write. The
+//!   keeper takes one between two tries ([`Keeper::idle`]), and it replaces
+//!   the one that it has. The desk holds one more, the newest, until the
+//!   place is empty.
+//! - **A [`Report`]** goes back, after each step. It says how things stand
+//!   and not what just happened, so a newer one may replace one that nobody
+//!   has read.
+//!
+//! **"Not yet" isn't "failed", and neither ends the trying.** A node may
+//! have no UUID for minutes, and a disk may come back. The first try has
+//! [`TRY`] at most, and until it is over nobody can confirm a time. After it
+//! they can, whatever it found.
+//!
+//! **Nothing is written before the record was read, or known to be
+//! missing,** since it may hold a higher floor. A person's confirmation
+//! alone may replace a record that can't be read: one that doesn't decode,
+//! or one that the store calls damaged twice, the second time right before
+//! the write.
+//!
+//! **A record that is found drops the job at hand.** The clock takes it in
+//! first ([`Clock::take_in`]), and the desk then makes a new job, or none.
+//! A job that the desk made before it knew of the record is dropped too,
+//! which [`Job::after_read`] shows.
+
+use aspis_interfaces::aspis::time::control::v1::types::StoreState;
+use aspis_object_id::Uuid;
+
+use crate::{
+    Date, SECOND,
+    clock::{Clock, Refused, Taken},
+    record::{BadRecord, RECORD_MAX, Record},
+};
+
+/// The longest that one try may take, with all its calls.
+pub const TRY: u64 = 120 * SECOND;
+/// The longest that one call may take. The storage server's longest turn is
+/// 45 s.
+pub const CALL: u64 = 60 * SECOND;
+/// How long after a failed try the next one begins, the first time. Each
+/// further one takes twice as long, up to [`LAST_DELAY`].
+pub const FIRST_DELAY: u64 = 5 * SECOND;
+/// The longest delay between two tries.
+pub const LAST_DELAY: u64 = 300 * SECOND;
+/// How long the keeper waits for the node's UUID before it asks again, if
+/// nothing says that it changed.
+pub const ASK_AGAIN: u64 = 60 * SECOND;
+/// How often the record is written while there is a date.
+pub const WRITE_EVERY: u64 = 3600 * SECOND;
+
+/// Why a call of the store or of the identity gave nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The store doesn't have the node's object, so there is nothing to
+    /// write to.
+    NoObject,
+    /// What the store holds is damaged, or its device failed
+    /// (`media_error`).
+    Damaged,
+    /// Anything else: no answer in time, no session, a volume that is
+    /// offline.
+    Unavailable,
+}
+
+/// What a read found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A value of this many octets. More than the buffer has: it holds the
+    /// first of them, and they are no record.
+    Octets(usize),
+    /// The store has no such object, or the object no such attribute.
+    Nothing,
+}
+
+/// A store of one record for each node: an attribute of its object `0xf002`.
+/// Each call ends at `until` at the latest, in nanoseconds of the node's
+/// count.
+pub trait Store {
+    fn read(
+        &mut self,
+        node: &Uuid,
+        into: &mut [u8; RECORD_MAX],
+        until: u64,
+    ) -> Result<Found, Failure>;
+    /// Creates the object, of size 0, and closes it. It is no failure if it
+    /// is there.
+    fn create(&mut self, node: &Uuid, until: u64) -> Result<(), Failure>;
+    /// Sets the attribute. Nothing is kept until [`Store::commit`].
+    fn write(&mut self, node: &Uuid, octets: &[u8], until: u64) -> Result<(), Failure>;
+    fn commit(&mut self, node: &Uuid, until: u64) -> Result<(), Failure>;
+}
+
+/// Where the node's UUID comes from.
+pub trait Identity {
+    /// The count of an eventcount that advances when the UUID appears. It
+    /// asks nobody, and takes no time.
+    fn changes(&mut self) -> u64;
+    /// The node's UUID, or None while it has none.
+    fn node(&mut self, until: u64) -> Result<Option<Uuid>, Failure>;
+}
+
+/// A record to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Job {
+    /// Counts the desk's jobs, from 1.
+    pub serial: u64,
+    pub record: Record,
+    /// The last confirmation that is in the record, 0 for none.
+    pub number: u64,
+    /// Whether the desk had taken in the stored record.
+    pub after_read: bool,
+}
+
+/// Why the last try failed: for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The node's UUID couldn't be asked for.
+    Identity(Failure),
+    /// The store refused, or didn't answer.
+    Store(Failure),
+    /// The stored record is none.
+    Unreadable(BadRecord),
+    /// [`TRY`] was over.
+    Late,
+}
+
+/// How things stand with the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub store: StoreState,
+    pub trouble: Option<Trouble>,
+    /// The record that was read, from then on.
+    pub found: Option<Record>,
+    /// The last confirmation whose record is on the disk.
+    pub durable: u64,
+    /// The last job that is over: written, or dropped.
+    done: u64,
+    /// The record is still to be read.
+    looking: bool,
+}
+
+/// When to call [`Keeper::step`] again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// At once.
+    No,
+    /// When there is a job, at `until`, or when [`Identity::changes`] is no
+    /// longer `changes`, whichever comes first.
+    For {
+        until: Option<u64>,
+        changes: Option<u64>,
+    },
+}
+
+/// Where the keeper is in a try. Each but `Idle` and the last two is one
+/// call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Identity,
+    Read,
+    /// Whether this try has created the object.
+    Write {
+        created: bool,
+    },
+    Create,
+    Commit,
+    /// The try failed, and the moment at which it did comes with the next
+    /// step.
+    Failed,
+    /// The node has no UUID: the same, with the count to wait past.
+    NoNode {
+        changes: u64,
+    },
+}
+
+/// What the keeper knows of the stored record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stored {
+    /// Nothing yet. `damaged` says that the store has called it damaged.
+    Unread { damaged: bool },
+    /// It is there, and no record.
+    Unreadable,
+    /// It was read, there was none, or it is this run's.
+    Known,
+}
+
+/// The keeper's thread (module docs).
+#[derive(Clone, Debug)]
+pub struct Keeper {
+    phase: Phase,
+    node: Option<Uuid>,
+    stored: Stored,
+    found: Option<Record>,
+    job: Option<Job>,
+    /// The newest confirmation of any job so far.
+    newest: u64,
+    durable: u64,
+    done: u64,
+    /// When this try has to be over.
+    end: u64,
+    /// When the next may begin, and how long after a failure that is.
+    due: u64,
+    delay: u64,
+    /// The count to wait past, while the node has no UUID.
+    changes: Option<u64>,
+    store: StoreState,
+    trouble: Option<Trouble>,
+}
+
+impl Default for Keeper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Keeper {
+    pub fn new() -> Keeper {
+        Keeper {
+            phase: Phase::Idle,
+            node: None,
+            stored: Stored::Unread { damaged: false },
+            found: None,
+            job: None,
+            newest: 0,
+            durable: 0,
+            done: 0,
+            end: 0,
+            due: 0,
+            delay: FIRST_DELAY,
+            changes: None,
+            store: StoreState::LOADING,
+            trouble: None,
+        }
+    }
+
+    /// Whether it is between two tries. Only then may it be given a job.
+    pub fn idle(&self) -> bool {
+        self.phase == Phase::Idle
+    }
+
+    /// Takes a job in place of the one it has. A new confirmation's begins
+    /// at once. Another waits as long as the last did.
+    pub fn give(&mut self, job: Job, now: u64) {
+        if self.found.is_some() && !job.after_read {
+            self.done = job.serial;
+            return;
+        }
+        if job.number > self.newest {
+            self.newest = job.number;
+            self.due = now;
+            self.delay = FIRST_DELAY;
+        }
+        self.job = Some(job);
+    }
+
+    pub fn report(&self) -> Report {
+        Report {
+            store: self.store,
+            trouble: self.trouble,
+            found: self.found,
+            durable: self.durable,
+            done: self.done,
+            looking: matches!(self.stored, Stored::Unread { .. }),
+        }
+    }
+
+    /// Makes at most one call, and says when to come back.
+    pub fn step(&mut self, now: u64, store: &mut impl Store, identity: &mut impl Identity) -> Wait {
+        match self.phase {
+            Phase::Idle => return self.begin(now, identity),
+            Phase::Failed => {
+                self.due = now.saturating_add(self.delay);
+                self.delay = self.delay.saturating_mul(2).min(LAST_DELAY);
+                self.phase = Phase::Idle;
+            }
+            Phase::NoNode { changes } => {
+                self.due = now.saturating_add(ASK_AGAIN);
+                self.delay = FIRST_DELAY;
+                self.changes = Some(changes);
+                self.phase = Phase::Idle;
+            }
+            _ if now >= self.end => self.fail(Trouble::Late),
+            _ => {
+                let until = self.end.min(now.saturating_add(CALL));
+                self.call(until, store, identity);
+            }
+        }
+        Wait::No
+    }
+
+    /// Whether there is anything to do.
+    fn wanted(&self) -> bool {
+        match self.stored {
+            Stored::Unread { .. } => true,
+            Stored::Unreadable => self.overwrites(),
+            Stored::Known => self.job.is_some(),
+        }
+    }
+
+    /// Whether the job may replace a record that nobody could read.
+    fn overwrites(&self) -> bool {
+        self.job.is_some_and(|job| job.number > self.durable)
+    }
+
+    fn begin(&mut self, now: u64, identity: &mut impl Identity) -> Wait {
+        if !self.wanted() {
+            return Wait::For {
+                until: None,
+                changes: None,
+            };
+        }
+        let changed = self.changes.is_some_and(|c| c != identity.changes());
+        if now < self.due && !changed {
+            return Wait::For {
+                until: Some(self.due),
+                changes: self.changes,
+            };
+        }
+        self.changes = None;
+        self.end = now.saturating_add(TRY);
+        self.phase = if self.node.is_none() {
+            Phase::Identity
+        } else {
+            self.next()
+        };
+        Wait::No
+    }
+
+    /// What a try does once it has the node's UUID.
+    fn next(&self) -> Phase {
+        match self.stored {
+            Stored::Unread { .. } => Phase::Read,
+            _ if self.job.is_some() => Phase::Write { created: false },
+            _ => Phase::Idle,
+        }
+    }
+
+    fn fail(&mut self, trouble: Trouble) {
+        self.store = StoreState::FAILING;
+        self.trouble = Some(trouble);
+        self.phase = Phase::Failed;
+    }
+
+    /// The store answered as it should: the next failure is a first one.
+    fn well(&mut self) {
+        self.store = StoreState::READY;
+        self.trouble = None;
+        self.stored = Stored::Known;
+        self.due = 0;
+        self.delay = FIRST_DELAY;
+    }
+
+    fn drop_job(&mut self) {
+        if let Some(job) = self.job.take() {
+            self.done = job.serial;
+        }
+    }
+
+    /// The phase's one call.
+    fn call(&mut self, until: u64, store: &mut impl Store, identity: &mut impl Identity) {
+        let Some(node) = self.node else {
+            // Read the count first, so that no change is missed.
+            let changes = identity.changes();
+            match identity.node(until) {
+                Ok(Some(node)) => {
+                    self.node = Some(node);
+                    self.phase = self.next();
+                }
+                Ok(None) => {
+                    self.store = StoreState::NO_IDENTITY;
+                    self.trouble = None;
+                    self.phase = Phase::NoNode { changes };
+                }
+                Err(e) => self.fail(Trouble::Identity(e)),
+            }
+            return;
+        };
+        match (self.phase, self.job) {
+            (Phase::Read, _) => self.read(&node, until, store),
+            (Phase::Write { created }, Some(job)) => {
+                let written = match job.record.encode() {
+                    Ok(record) => store.write(&node, record.octets(), until),
+                    Err(_) => Err(Failure::Unavailable),
+                };
+                match written {
+                    Ok(()) => self.phase = Phase::Commit,
+                    Err(Failure::NoObject) if !created => self.phase = Phase::Create,
+                    Err(e) => self.fail(Trouble::Store(e)),
+                }
+            }
+            (Phase::Create, _) => match store.create(&node, until) {
+                Ok(()) => self.phase = Phase::Write { created: true },
+                Err(e) => self.fail(Trouble::Store(e)),
+            },
+            (Phase::Commit, Some(job)) => match store.commit(&node, until) {
+                Ok(()) => {
+                    self.durable = self.durable.max(job.number);
+                    self.drop_job();
+                    self.well();
+                    self.phase = Phase::Idle;
+                }
+                Err(e) => self.fail(Trouble::Store(e)),
+            },
+            // A phase that writes has a job.
+            _ => self.phase = Phase::Idle,
+        }
+    }
+
+    fn read(&mut self, node: &Uuid, until: u64, store: &mut impl Store) {
+        let mut octets = [0; RECORD_MAX];
+        let read = match store.read(node, &mut octets, until) {
+            Ok(Found::Octets(len)) => match octets.get(..len) {
+                Some(octets) => Record::decode(octets).map(Some),
+                None => Err(BadRecord::Malformed),
+            },
+            Ok(Found::Nothing) | Err(Failure::NoObject) => Ok(None),
+            Err(e) => {
+                let again = self.stored == Stored::Unread { damaged: true };
+                if e == Failure::Damaged {
+                    self.stored = Stored::Unread { damaged: true };
+                    if again && self.overwrites() {
+                        self.phase = Phase::Write { created: false };
+                        return;
+                    }
+                }
+                self.fail(Trouble::Store(e));
+                return;
+            }
+        };
+        match read {
+            Ok(found) => {
+                self.found = found;
+                if found.is_some() {
+                    // The clock takes it in before anything is written.
+                    self.drop_job();
+                }
+                self.well();
+            }
+            Err(e) => {
+                self.stored = Stored::Unreadable;
+                self.store = StoreState::FAILING;
+                self.trouble = Some(Trouble::Unreadable(e));
+                self.due = 0;
+                if !self.overwrites() {
+                    // Nothing more to do until somebody confirms a time.
+                    self.phase = Phase::Idle;
+                    return;
+                }
+            }
+        }
+        self.phase = self.next();
+    }
+}
+
+/// The main thread's part (module docs).
+#[derive(Clone, Debug)]
+pub struct Desk {
+    held: Option<Job>,
+    /// The last job made, handed over, and over.
+    made: u64,
+    sent: u64,
+    done: u64,
+    looking: bool,
+    /// Whether the stored record was taken in.
+    taken: bool,
+    /// When the next hourly write is due.
+    hourly: u64,
+}
+
+impl Desk {
+    /// The desk of a run that begins now.
+    pub fn new(now: u64) -> Desk {
+        Desk {
+            held: None,
+            made: 0,
+            sent: 0,
+            done: 0,
+            looking: true,
+            taken: false,
+            hourly: now.saturating_add(WRITE_EVERY),
+        }
+    }
+
+    /// Makes a job of what the clock says to store.
+    fn hold(&mut self, clock: &Clock, now: u64) {
+        self.made = self.made.saturating_add(1);
+        self.hourly = now.saturating_add(WRITE_EVERY);
+        self.held = Some(Job {
+            serial: self.made,
+            record: clock.record(),
+            number: clock.confirmed(),
+            after_read: self.taken,
+        });
+    }
+
+    /// Confirms a time ([`Clock::confirm`]), and has it written.
+    pub fn confirm(
+        &mut self,
+        clock: &mut Clock,
+        time: Date,
+        at: u64,
+        go_back: bool,
+        now: u64,
+    ) -> Result<u64, Refused> {
+        let number = clock.confirm(time, at, go_back, now)?;
+        self.hold(clock, now);
+        Ok(number)
+    }
+
+    /// Has the record written once an hour, if there is a date. It is to be
+    /// called at [`Desk::due`], and harmless at any other time.
+    pub fn look(&mut self, clock: &mut Clock, now: u64) {
+        if now >= self.hourly && clock.raise_floor(now) {
+            self.hold(clock, now);
+        }
+    }
+
+    /// When the next hourly write is due. While there is no date it stays
+    /// in the past, and the write comes with the date.
+    pub fn due(&self) -> u64 {
+        self.hourly
+    }
+
+    /// Takes what the keeper reports. Says what became of the stored record
+    /// when it is the first report that has it.
+    pub fn report(&mut self, clock: &mut Clock, report: &Report, now: u64) -> Option<Taken> {
+        self.done = report.done;
+        self.looking = report.looking;
+        clock.store = report.store;
+        clock.durable = report.durable;
+        let record = report.found.filter(|_| !self.taken)?;
+        self.taken = true;
+        self.held = None;
+        let taken = clock.take_in(&record, now);
+        if taken == Taken::Floor {
+            self.hold(clock, now);
+        }
+        Some(taken)
+    }
+
+    /// The job to hand over. The place for it must be empty.
+    pub fn job(&mut self) -> Option<Job> {
+        let job = self.held.take()?;
+        self.sent = job.serial;
+        Some(job)
+    }
+
+    /// Whether a report is expected. The main thread can't be woken by one,
+    /// so it looks once a second while this holds.
+    pub fn expects(&self) -> bool {
+        self.looking || self.held.is_some() || self.sent > self.done
+    }
+}

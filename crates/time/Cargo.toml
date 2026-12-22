@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-time"
-description = "The node's clock: dates, the PL031's registers, and the client of the time service (ADR 0088)"
+description = "The node's clock: dates, the clock's states and stored record, the PL031's registers, and the client of the time service (ADR 0088)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,8 @@ autotests = false
 aspis-call.workspace = true
 # The time service's interfaces.
 aspis-interfaces.workspace = true
+# The node's UUID, whose object holds the clock's record.
+aspis-object-id.workspace = true
 # The slots that the client's capabilities are in.
 aspis-rt.workspace = true
 # The client's session and its bind.
@@ -44,3 +46,23 @@ path = "tests/pl031.rs"
 [[test]]
 name = "client"
 path = "tests/client.rs"
+
+[[test]]
+name = "record"
+path = "tests/record.rs"
+
+[[test]]
+name = "clock"
+path = "tests/clock.rs"
+
+[[test]]
+name = "world"
+path = "tests/world.rs"
+
+[[test]]
+name = "keeper"
+path = "tests/keeper.rs"
+
+[[test]]
+name = "keeper_random"
+path = "tests/keeper_random.rs"

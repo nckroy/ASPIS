@@ -5,17 +5,27 @@
 //!
 //! - [`date`]: [`Date`], the one check of every date that comes from
 //!   elsewhere.
+//! - [`clock`]: [`Clock`](clock::Clock), what the time service knows: its
+//!   states, the window that a hardware clock can't leave, and the floor
+//!   that no date goes below.
+//! - [`record`]: [`Record`](record::Record), what is stored of it between
+//!   two runs.
+//! - [`keeper`]: how that record is read and written, by a thread of its
+//!   own: [`Keeper`](keeper::Keeper) is that thread's part, and
+//!   [`Desk`](keeper::Desk) the main thread's.
 //! - [`pl031`]: the registers of Arm's PL031 real-time clock, which QEMU
 //!   emulates, and one reading of it.
 //! - [`client`]: [`Time`], through which a program asks the time service
 //!   for the date.
 //!
-//! The clock's states (`clock`), its stored record (`record`) and what
-//! keeps that (`keeper`) are the next step's.
+//! The crate is `no_std`, allocates nothing and has no `unsafe` code. Its
+//! logic makes no system call: the time comes in as an argument, and
+//! devices, the store and the kernel are behind traits.
 //!
-//! The crate is `no_std`, allocates nothing and has no `unsafe` code.
-//! Counts are values of the node's virtual count, and every duration is in
-//! nanoseconds unless it says otherwise.
+//! Every duration is in nanoseconds unless it says otherwise. In `pl031`
+//! and `client`, a count is a value of the node's virtual count. `clock` and
+//! `keeper` take the same moments as nanoseconds of that count, which
+//! `aspis_call`'s `Timing` converts.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -29,8 +39,11 @@
 )]
 
 pub mod client;
+pub mod clock;
 pub mod date;
+pub mod keeper;
 pub mod pl031;
+pub mod record;
 
 pub use client::{Now, Time, leeway};
 pub use date::{Date, NotADate};
