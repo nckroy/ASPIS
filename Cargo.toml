@@ -54,6 +54,7 @@ members = [
     "crates/x509",
     "crates/tree",
     "crates/keys",
+    "crates/ceremony",
     "crates/net",
     "crates/quic-std",
     "crates/quic",
