@@ -13,7 +13,7 @@ use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, authority, well_known};
 
 use crate::ext::{BasicConstraints, Extensions, GeneralName, KeyUsage};
-use crate::path::{MAX_CANDIDATES, PeerName, Purpose, TreeStatus};
+use crate::path::{MAX_CANDIDATES, PeerName, Purpose, TreeStatus, TreeStatuses};
 use crate::time::life;
 use crate::{
     CaName, Certificate, Crl, EnterpriseNumber, KeyId, PathError, ProfileError, RealmDomain, Role,
@@ -63,7 +63,7 @@ const LEAF: u16 = 1 << 15;
 /// | Octets | What they say |
 /// |---|---|
 /// | 0 | the question, modulo 5: a node, a workload, an HTTPS server, the tree-signing key, a genesis certificate |
-/// | 1 | bit 0: which root; bit 1: the peer's realm; bits 2 and 3: what the tree says; bits 4 and 5: the host |
+/// | 1 | bit 0: which root; bit 1: the peer's realm; bits 2 and 3: what the tree says of the leaf; bits 4 and 5: the host; bits 6 and 7: what the tree says of the CA's certificate |
 /// | 2 and 3 | which signatures are good: bit 15 is the leaf's, and bit `i` is candidate `i`'s |
 /// | 4 to 7 | the time, in seconds since 1970 |
 /// | the rest | the leaf and then the candidates, each after its length in 2 octets |
@@ -223,11 +223,17 @@ fn peer(
     let name = check_path(leaf, ca, anchor, realm, purpose, input.now);
 
     let found = answer.lookup();
-    assert_eq!(found.ca.to_name(), *leaf.issuer());
-    assert_eq!(found.ca_key, ca.key_id());
-    assert_eq!(found.ca_serial, ca.serial());
-    assert_eq!(found.serial, leaf.serial());
-    assert_eq!(*found.tbs_hash, leaf.tbs_hash());
+    for (listing, certificate, key, of) in [
+        (found.ca, ca, anchor.key_id(), anchor.name().realm()),
+        (found.leaf, leaf, ca.key_id(), realm),
+    ] {
+        assert_eq!(listing.issuer.to_name(), *certificate.issuer());
+        assert_eq!(listing.issuer_key, key);
+        assert_eq!(listing.serial, certificate.serial());
+        assert_eq!(listing.not_after, certificate.validity().not_after());
+        assert_eq!(*listing.tbs_hash, certificate.tbs_hash());
+        assert_eq!(listing.realm(), of, "another realm's tree");
+    }
     match &name {
         PeerName::Principal(identity) => {
             assert_eq!(found.principal, Some(identity.id()));
@@ -238,13 +244,18 @@ fn peer(
             assert_eq!(found.hosts, hosts);
         }
     }
-    let status = match input.choices >> 2 & 3 {
+    let status = |shift: u8| match input.choices >> shift & 3 {
         1 => TreeStatus::NotListed,
         2 => TreeStatus::Revoked,
         _ => TreeStatus::Listed,
     };
-    let peer = answer.resolve(status)?;
-    assert_eq!(status, TreeStatus::Listed, "the tree doesn't list it");
+    let (ca, leaf_status) = (status(6), status(2));
+    let peer = answer.resolve(TreeStatuses {
+        ca,
+        leaf: leaf_status,
+    })?;
+    let both = [ca, leaf_status];
+    assert_eq!(both, [TreeStatus::Listed; 2], "a tree doesn't list one");
     assert_eq!(*peer.name(), name);
     assert_eq!(peer.key().to_bytes(), *leaf.public_key_octets());
     Ok(())
@@ -586,6 +597,8 @@ path_kinds! {
         CaDates => "ca-dates",
         Policy => "policy",
         KeyReuse => "key-reuse",
+        CaNotListed => "ca-not-listed",
+        CaRevoked => "ca-revoked",
         NotListed => "not-listed",
         Revoked => "revoked",
         Crl => "crl",

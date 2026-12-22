@@ -135,6 +135,8 @@ fn each_certificate_passes_the_scan() {
     };
     refused("a long form", D::Length, &[0x30, 0x81, 3, 2, 1, 1]);
     refused("a primitive SEQUENCE", D::Tag, &tlv(0x10, &[&[2, 1, 1]]));
+    let padded = tlv(0x30, &[&[6, 3, 0x2a, 0x80, 1]]);
+    refused("a padded OID", D::ObjectIdentifier, &padded);
     refused("tag 0 inside", D::Tag, &tlv(0x30, &[&[0, 0]]));
     refused("an indefinite length", D::Length, &[0x30, 0x80, 0, 0]);
     refused(

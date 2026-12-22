@@ -77,6 +77,7 @@ kinds! {
         Truncated => "truncated",
         Length => "length",
         Tag => "tag",
+        ObjectIdentifier => "object-identifier",
         Trailing => "trailing",
         Syntax => "syntax",
         NotCanonical => "not-canonical",

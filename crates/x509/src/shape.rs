@@ -11,7 +11,7 @@
 //!
 //! It also refuses what the comparison of octets after decoding (`strict`)
 //! would miss, because the decoder keeps some values as raw octets: forms
-//! of tags and lengths that DER doesn't allow.
+//! of tags, lengths and OBJECT IDENTIFIERs that DER doesn't allow.
 
 use crate::DecodeError;
 
@@ -120,10 +120,38 @@ fn check_tag(tag: u8) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// The tag of an OBJECT IDENTIFIER, and that of the one implicitly tagged
+/// one here: a `GeneralName`'s `registeredID`, `[8]`. Nothing else in a
+/// certificate, a request or a CRL has a primitive `[8]`.
+const OBJECT_IDENTIFIER: u8 = 6;
+const REGISTERED_ID: u8 = 0x88;
+
+/// Checks the content of an OBJECT IDENTIFIER (X.690, 8.19.2). It is a list
+/// of numbers in base 128, whose octets but the last have their top bit set.
+/// Each has the fewest octets that hold it, so none starts with 0x80.
+///
+/// `const-oid` accepts such padding and keeps it, so two OIDs with the same
+/// numbers would differ.
+fn check_oid(content: &[u8]) -> Result<(), DecodeError> {
+    // Before a number, as after one that has ended.
+    let mut last = 0;
+    for &octet in content {
+        if octet == 0x80 && last < 0x80 {
+            return Err(DecodeError::ObjectIdentifier);
+        }
+        last = octet;
+    }
+    if content.is_empty() || last >= 0x80 {
+        return Err(DecodeError::ObjectIdentifier);
+    }
+    Ok(())
+}
+
 /// Checks that `bytes` are one element, made of elements with DER's tags and
 /// lengths all the way down, within `limits` and [`MAX_DEPTH`].
 ///
-/// It doesn't look inside the values of primitive elements.
+/// Of the values of primitive elements, it looks inside OBJECT IDENTIFIERs
+/// only.
 pub fn scan(bytes: &[u8], limits: &Limits) -> Result<(), DecodeError> {
     if bytes.len() > limits.octets {
         return Err(DecodeError::TooLong);
@@ -159,6 +187,9 @@ pub fn scan(bytes: &[u8], limits: &Limits) -> Result<(), DecodeError> {
         let Some(slot) = ends.get_mut(depth) else {
             return Err(DecodeError::TooDeep);
         };
+        if matches!(e.tag, OBJECT_IDENTIFIER | REGISTERED_ID) {
+            check_oid(bytes.get(e.value..e.end).ok_or(DecodeError::Truncated)?)?;
+        }
         let next = if e.is_constructed() {
             *slot = e.end;
             depth += 1;

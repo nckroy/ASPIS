@@ -41,6 +41,7 @@ fn hostile(octets: usize, items: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("length", vec![0x30, 0x80, 0, 0]),
         ("length.not-the-shortest", vec![0x30, 0x81, 2, 5, 0]),
         ("tag", vec![0x24, 2, 4, 0]),
+        ("object-identifier", vec![6, 0]),
         ("trailing", vec![0x30, 0, 0]),
         ("syntax", vec![0x30, 0]),
         ("too-deep", deep),
@@ -114,6 +115,20 @@ pub fn certificates() -> Seeds {
         (
             "duplicate-extension",
             but(&|p| p.extensions = vec![unknown(1), unknown(2), unknown(1)]),
+        ),
+        // Zeros in front of the last number: the node policy's own form, and
+        // a second keyUsage.
+        ("object-identifier.policy", {
+            let policy = pki::policy();
+            let (last, front) = policy.nodes().as_bytes().split_last().unwrap();
+            with(32, &policies(&[&[front, &[0x80, *last]].concat()]))
+        }),
+        (
+            "object-identifier.extension",
+            but(&|p| {
+                let id = [6, 4, 0x55, 0x1d, 0x80, 15];
+                p.extensions.push(extension(&id, true, &LEAF_USAGE));
+            }),
         ),
         ("empty", with(17, &[0x30, 0])),
         (
@@ -252,6 +267,10 @@ pub fn requests() -> Seeds {
             "not-canonical",
             asks(&[tlv(0x30, &[&id_ce(15), &[1, 1, 0], &tlv(4, &[&CA_USAGE])])]),
         ),
+        (
+            "object-identifier.extension",
+            more(vec![6, 4, 0x55, 0x1d, 0x80, 15], true, &CA_USAGE),
+        ),
         ("algorithm", but(&|p| p.algorithm[11] = 0x2a)),
         ("key", but(&|p| p.key = tlv(3, &[&[0], &[0x11; 2351]]))),
         (
@@ -372,6 +391,13 @@ pub fn crls() -> Seeds {
             but(&|p| p.extensions = vec![issuer_key(false)]),
         ),
         (
+            "object-identifier.extension",
+            but(&|p| {
+                let id = [6, 4, 0x55, 0x1d, 0x80, 20];
+                p.extensions.push(extension(&id, false, &[2, 1, 7]));
+            }),
+        ),
+        (
             "crl-extension.delta",
             but(&|p| p.extensions.push(extension(&id_ce(27), true, &[2, 1, 6]))),
         ),
@@ -431,6 +457,10 @@ pub fn bundles() -> Seeds {
             parts.version = vec![2, 1, 3];
             parts.build()
         }),
+        (
+            "object-identifier",
+            of(&[tlv(0x30, &[&[6, 3, 0x2a, 0x80, 1]])]),
+        ),
         ("order", of(&[opaque(2), opaque(1)])),
         ("empty", of(&[])),
     ])
@@ -505,6 +535,24 @@ pub fn framed() -> Vec<(String, Vec<u8>, Result<(), PathError>)> {
         NOW,
         Err(PathError::Revoked),
         &[&leaf, &ca],
+    );
+    // The same of the CA's certificate, and of a cross-certificate, whose
+    // node the partner's tree lists.
+    for (name, choices, error) in [
+        ("ca-not-listed", 1 << 6, PathError::CaNotListed),
+        ("ca-revoked", 2 << 6, PathError::CaRevoked),
+    ] {
+        add(name, 0, choices, NOW, Err(error), &[&leaf, &ca]);
+    }
+    let partners = paths::partner_node();
+    let (partners, cross) = (partners.leaf.build(), partners.ca.build());
+    add(
+        "cross-revoked",
+        0,
+        2 << 6 | 2,
+        NOW,
+        Err(PathError::CaRevoked),
+        &[&partners, &cross],
     );
     add(
         "no-candidate",
