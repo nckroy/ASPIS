@@ -317,8 +317,101 @@ fn replays_forks_and_recovery() {
     assert_eq!(follower.accept(&root(&later)), Ok(Step::Newer));
 }
 
-/// What rule 12 says of a root, from everything that was offered before
-/// it. Slow and plain: it keeps the whole history.
+/// The epoch just before the last root's is one that the last root names.
+/// So a thief who signs ahead of the service is seen when the service's own
+/// roots come that far.
+#[test]
+fn a_fork_is_seen_from_behind() {
+    let key = &keys()[0];
+    let at = |epoch: u64, previous: [u8; 32], tree: u8| Fields {
+        epoch,
+        previous,
+        tree: [tree; 32],
+        ..Fields::first(key)
+    };
+    let root = |f: &Fields| f.verified(key);
+    let eight = at(8, [8; 32], 8);
+    let nine = at(9, eight.hash(), 9);
+    let ten = at(10, nine.hash(), 10);
+    // In an honest history, late roots are only older.
+    let mut follower = Follower::new(realm());
+    assert_eq!(follower.accept(&root(&eight)), Ok(Step::First));
+    assert_eq!(follower.accept(&root(&ten)), Ok(Step::Newer));
+    for late in [&nine, &eight, &nine] {
+        assert_eq!(follower.accept(&root(late)), Err(Refusal::Older));
+    }
+    assert!(!follower.is_forked());
+
+    // A thief's epoch 10 comes after another epoch 9.
+    let thief = at(10, [0xee; 32], 0xee);
+    let mut follower = Follower::new(realm());
+    assert_eq!(follower.accept(&root(&eight)), Ok(Step::First));
+    assert_eq!(follower.accept(&root(&thief)), Ok(Step::Newer));
+    // Epoch 8 is two before it, so it shows nothing.
+    assert_eq!(follower.accept(&root(&eight)), Err(Refusal::Older));
+    assert!(!follower.is_forked());
+    assert_eq!(follower.accept(&root(&nine)), Err(Refusal::Fork));
+    assert!(follower.is_forked());
+    assert_eq!(follower.last(), Some(&root(&thief)));
+    let more = at(11, thief.hash(), 0xef);
+    assert_eq!(follower.accept(&root(&more)), Err(Refusal::Forked));
+
+    // Further ahead, it takes until the service is one epoch behind.
+    let far = at(12, [0xee; 32], 0xee);
+    let eleven = at(11, ten.hash(), 11);
+    let mut follower = Follower::new(realm());
+    assert_eq!(follower.accept(&root(&far)), Ok(Step::First));
+    assert_eq!(follower.accept(&root(&ten)), Err(Refusal::Older));
+    assert_eq!(follower.accept(&root(&eleven)), Err(Refusal::Fork));
+}
+
+/// `RootBody::next` never signs with a second key of one generation, and a
+/// follower ends a generation that has two.
+#[test]
+fn one_generation_is_one_key() {
+    let keys = keys();
+    let first = Fields::first(&keys[0]);
+    let other = |generation: u32, epoch: u64, previous: [u8; 32]| Fields {
+        generation,
+        epoch,
+        previous,
+        ..Fields::first(&keys[1])
+    };
+    let second = Fields {
+        epoch: 2,
+        previous: first.hash(),
+        ..first.clone()
+    };
+    // The next epoch in its place, the same one, an older one and a later.
+    for root in [
+        other(1, 3, second.hash()),
+        other(1, 2, first.hash()),
+        other(1, 1, [0; 32]),
+        other(1, 9, [9; 32]),
+    ] {
+        let mut follower = Follower::new(realm());
+        assert_eq!(follower.accept(&first.verified(&keys[0])), Ok(Step::First));
+        assert_eq!(follower.accept(&second.verified(&keys[0])), Ok(Step::Newer));
+        let got = follower.accept(&root.verified(&keys[1]));
+        assert_eq!(got, Err(Refusal::Fork), "epoch {}", root.epoch);
+        assert!(follower.is_forked());
+        // Neither key's roots are taken now, but a newer generation's are.
+        let third = Fields {
+            epoch: 3,
+            previous: second.hash(),
+            ..first.clone()
+        };
+        let third = follower.accept(&third.verified(&keys[0]));
+        assert_eq!(third, Err(Refusal::Forked));
+        let new = other(2, 3, second.hash()).verified(&keys[1]);
+        assert_eq!(follower.accept(&new), Ok(Step::Newer));
+        assert!(!follower.is_forked());
+    }
+}
+
+/// What rule 12 says of a root, from the roots that were taken before it.
+/// Slow and plain: it looks at the octets and the hashes, never at an order
+/// that the library gives.
 #[derive(Default)]
 struct History {
     taken: Vec<VerifiedRoot>,
@@ -340,23 +433,27 @@ impl History {
         if self.forked.contains(&generation) {
             return Err(Refusal::Forked);
         }
-        let peers = || {
-            let taken = self.taken.iter().map(VerifiedRoot::body);
-            taken.filter(|b| b.generation() == generation)
-        };
-        if peers().any(|b| b.epoch() > body.epoch()) {
-            return Err(Refusal::Older);
-        }
-        if peers().any(|b| b.octets() == body.octets()) {
-            return Ok(Step::Same);
-        }
-        let fork = peers().any(|b| {
-            let named = body.previous() == Some(&b.hash());
-            b.epoch() == body.epoch() || (b.epoch().get() + 1 == body.epoch().get() && !named)
-        });
-        if fork {
-            self.forked.insert(generation);
-            return Err(Refusal::Fork);
+        // A node keeps one root, so only the last one taken can show a fork.
+        if let Some(last) = self.taken.last().map(VerifiedRoot::body)
+            && last.generation() == generation
+        {
+            if last.octets() == body.octets() {
+                return Ok(Step::Same);
+            }
+            let (now, then) = (body.epoch().get(), last.epoch().get());
+            let forks = [
+                last.key_id() != body.key_id(),
+                now == then,
+                now == then + 1 && body.previous() != Some(&last.hash()),
+                now + 1 == then && last.previous() != Some(&body.hash()),
+            ];
+            if forks.contains(&true) {
+                self.forked.insert(generation);
+                return Err(Refusal::Fork);
+            }
+            if now < then {
+                return Err(Refusal::Older);
+            }
         }
         let first = self.taken.is_empty();
         self.taken.push(*root);
@@ -366,9 +463,10 @@ impl History {
 
 #[test]
 fn a_follower_agrees_with_the_model() {
-    let key = &keys()[0];
+    let keys = keys();
+    let key = &keys[0];
     // Two bodies for each epoch, and in each next epoch one that names
-    // either, in three generations.
+    // either, in three generations. Each has a root by another key too.
     let mut pool = Vec::new();
     for generation in 1..=3 {
         let mut last = vec![[0; 32]];
@@ -391,6 +489,12 @@ fn a_follower_agrees_with_the_model() {
             }
             last = now;
         }
+        let other = Fields {
+            generation,
+            epoch: u64::from(generation),
+            ..Fields::first(&keys[1])
+        };
+        pool.push(other.verified(&keys[1]));
     }
     let mut seen: Vec<(String, u64)> = Vec::new();
     for seed in 0..runs() {

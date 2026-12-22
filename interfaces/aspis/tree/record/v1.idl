@@ -103,6 +103,7 @@ interface record {
 
     /// A principal, other than a group.
     struct principal_record {
+        /// A node's is its node object's ID, which its genesis key gives.
         principal: id,
         kind: principal_kind,
         state: principal_state,
@@ -165,6 +166,8 @@ interface record {
     /// authority keeps the certificate itself.
     struct certificate {
         issuer: id,
+        /// The serial number, as an unsigned big-endian integer with leading
+        /// zeros.
         serial: array<u8, 16>,
         principal: id,
         /// The hash of the public key.

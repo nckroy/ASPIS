@@ -138,7 +138,10 @@ impl Cursor {
     /// To go on later, perhaps in a newer tree, give the last path of the
     /// last item's place ([`Prefix::last`]). Then no item is missed or comes
     /// twice. If a wider branch has been revoked since, its marker comes
-    /// next, though it starts before `after`.
+    /// next, though it starts before `after`, but only if it also covers a
+    /// path after `after`. So going on doesn't always tell of a revocation
+    /// of the items before `after`. A caller that must know whether they
+    /// still stand lists again from the start in the new tree.
     pub fn new(top: Option<Link>, under: Prefix, after: Option<Path>) -> Self {
         Self {
             parts: top.map(Part::top).into_iter().collect(),

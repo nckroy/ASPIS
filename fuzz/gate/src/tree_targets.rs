@@ -611,13 +611,23 @@ fn node_seeds() -> Seeds {
             ));
         }
     }
-    // The reserved authority's, which is never marked.
-    for (tree, len) in [(1, 17), (1, 25), (1, 26), (2, 17), (2, 33)] {
+    // The reserved authority's, which is never marked, nor is an object of
+    // it for good. The last octet of a generation's prefix is its number.
+    for (tree, len, last, name) in [
+        (1, 17, 0xff, ""),
+        (1, 25, 0xff, ""),
+        (1, 26, 0xff, ""),
+        (1, 26, 0xfe, "-254"),
+        (1, 29, 0xff, ""),
+        (2, 17, 0xff, ""),
+        (2, 33, 0xff, ""),
+    ] {
         let mut prefix = [0; 33];
         prefix[..len].fill(0xff);
+        prefix[len - 1] = last;
         prefix[0] = tree;
         out.push((
-            format!("marker-reserved-{tree}-{len}"),
+            format!("marker-reserved-{tree}-{len}{name}"),
             marker(8 * len as u16, &prefix, 7),
         ));
     }
@@ -654,7 +664,8 @@ pub const REALM: [u8; 32] = [
 ];
 
 /// Whose signature a root is verified as: a key's generation, and its
-/// place in [`TEST_KEYS`]. Octet 1 picks one. The last signs nothing here.
+/// place in [`TEST_KEYS`]. Octet 1 picks one. The last is a second key of
+/// generation 1, which no honest realm has.
 const SIGNERS: [(u32, usize); 4] = [(1, 0), (2, 1), (3, 0), (1, 1)];
 
 static TREE_KEYS: LazyLock<Vec<TreeKey>> = LazyLock::new(|| {
@@ -739,6 +750,9 @@ pub fn bodies() -> Vec<(&'static str, usize, model::Body)> {
         ("new-key-next", 1, after(&new_key)),
         ("new-key-fork", 1, after(&later).with_key(2, ids[1], 4)),
         ("other-realm", 0, model::Body { realm, ..first }),
+        // Two epochs after `first`, and after another second root.
+        ("third-fork", 0, after(&after(&fork))),
+        ("second-other-key", 1, after(&first).with_key(1, ids[1], 2)),
     ]
 }
 
@@ -1131,6 +1145,20 @@ pub fn root_seeds() -> Seeds {
             "fork-of-next",
             &["first", "second-fork", "third", "golden", "new-key"],
         ),
+        // The last root's predecessor comes late, and isn't what it names.
+        (
+            "fork-from-behind",
+            &["first", "third-fork", "first", "second", "third", "new-key"],
+        ),
+        (
+            "late",
+            &["first", "third", "second", "first", "third-fork", "second"],
+        ),
+        (
+            "other-key",
+            &["first", "second-other-key", "second", "new-key", "third"],
+        ),
+        ("other-key-late", &["third", "second-other-key", "third"]),
         (
             "fork-of-new",
             &["new-key", "new-key-fork", "new-key-next", "golden"],
@@ -1464,6 +1492,19 @@ fn records() -> Vec<(String, [u8; 8], Vec<u8>)> {
     push("node-no-key", principal(node, 3, &[], &[proof]));
     push("node-other", principal(person, 3, &[], &[key]));
     push("node-short", principal(node, 3, &[], &[(6, &short)]));
+    // A node's ID, which only a node has, and which its key gives whole.
+    push("node-as-person", principal(node, 1, &[], &[]));
+    push("node-as-service", principal(node, 2, &[], &[]));
+    push("node-as-external", principal(node, 4, &[], issued));
+    push("node-as-later-kind", principal(node, 77, &[], &[]));
+    for (name, at) in [("authority", 0), ("number", 23), ("random", 31)] {
+        let mut other = node;
+        other[at] ^= 1;
+        push(
+            &format!("node-other-{name}"),
+            principal(other, 3, &[], &[key]),
+        );
+    }
     push("person-key", principal(person, 1, &[], &[key]));
     push("person-proof", principal(person, 1, &[], &[proof]));
     // A kind that this version doesn't know may have any of them.

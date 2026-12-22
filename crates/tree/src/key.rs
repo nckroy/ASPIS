@@ -47,7 +47,8 @@ const ISSUER: u8 = 0;
 
 /// The part of an object's ID that a key holds: its first 24 octets. Two
 /// IDs can share them, so a reader compares the whole ID with the one in
-/// the object's head record (rule 6).
+/// the object's head record and in the grant (rule 6), with
+/// `record::are_about`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ObjectKey {
     /// The authority that minted the ID.
@@ -194,7 +195,9 @@ pub enum Key {
         issuer: IssuerPart,
         /// The week it expires in ([`expiry_week`]).
         week: NonZeroU32,
-        /// Its serial number.
+        /// Its serial number, as an unsigned big-endian integer with
+        /// leading zeros. One that is negative, or needs more than 16
+        /// octets, has no key.
         serial: [u8; 16],
     },
 }
@@ -305,7 +308,9 @@ pub enum Unit {
     /// An object, for good: its head and all its grants. Never one of the
     /// reserved authority's, whose IDs name lasting roles.
     Object(ObjectKey),
-    /// One generation of an object's grants.
+    /// One generation of an object's grants. Never generation 255 of an
+    /// object of the reserved authority: no generation comes after it, and
+    /// such an object can't get a new ID. Its grants are marked one by one.
     Generation(ObjectKey, NonZeroU8),
     /// A grant, with everything passed on from it.
     Grant(ObjectKey, NonZeroU8, Levels),
@@ -340,7 +345,9 @@ impl Unit {
             (1, 26) => {
                 let object = ObjectKey::take(rest)?;
                 let [generation] = take(rest)?;
-                Some(Self::Generation(object, NonZeroU8::new(generation)?))
+                let last = object.authority == RESERVED_AUTHORITY && generation == u8::MAX;
+                let generation = NonZeroU8::new(generation).filter(|_| !last)?;
+                Some(Self::Generation(object, generation))
             }
             (1, 29 | 31 | 33) => match Key::parse(path)? {
                 // The levels end where the prefix does.
