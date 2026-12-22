@@ -17,7 +17,10 @@ mod common;
 
 use aspis_boot::check::{Cores, Flavor, Inputs, check};
 use aspis_boot::manifest::types::*;
-use aspis_boot::shutdown::{Answers, How, Order, Phase, Step, WORK_MS};
+use aspis_boot::shutdown::{
+    Answers, How, Inside, Kind, Order, PRESS_MS, Phase, Pressed, Reason, Request, Requests, Step,
+    Stops, WORK_MS,
+};
 use common::*;
 use idl_rt::view::{Array, Seq};
 
@@ -57,6 +60,11 @@ fn node() -> Manifest<'static> {
     let m = with_phases(manifest_of(servers()), PHASES_MS);
     passes(&m);
     m
+}
+
+/// The order of a shutdown of `m` that begins at `now`.
+fn begin(m: &Manifest<'_>, within_ms: Option<u32>, scale: u32, now: u64) -> Order {
+    Stops::of(m, scale).begin(within_ms, now)
 }
 
 /// A step, and when it was given.
@@ -104,7 +112,7 @@ fn lines(m: &Manifest<'_>, given: &[Given]) -> Vec<String> {
 #[test]
 fn a_node_stops_in_the_records_order() {
     let m = node();
-    let mut order = Order::new(&m, None, 1, START);
+    let mut order = begin(&m, None, 1, START);
     let given = run(&mut order, |_, _| (0, How::Finished));
     assert_eq!(
         lines(&m, &given),
@@ -120,7 +128,6 @@ fn a_node_stops_in_the_records_order() {
             "ask storage",
             "stop storage",
             "7 devices",
-            "stop power-key",
             "ask disk",
             "stop disk",
             "ask pcie",
@@ -159,7 +166,7 @@ fn a_node_stops_in_the_records_order() {
 fn a_request_with_no_time_still_quiets_devices_and_clears_secrets() {
     let m = node();
     for within in [0, 1, 7_500] {
-        let mut order = Order::new(&m, Some(within), 1, START);
+        let mut order = begin(&m, Some(within), 1, START);
         // Every question runs into its deadline.
         let given = run(&mut order, |step, now| match step {
             Step::Ask { until, .. } => (until - now, How::NoAnswer),
@@ -180,7 +187,7 @@ fn a_request_with_no_time_still_quiets_devices_and_clears_secrets() {
             "within {within}"
         );
         let stops = given.iter().filter(|g| matches!(g.step, Step::Stop { .. }));
-        assert_eq!(stops.count(), 9);
+        assert_eq!(stops.count(), 8);
         assert_eq!(order.longest_ms(), 7_500 + WORK_MS);
         assert_eq!(order.answers().silent, 3);
     }
@@ -192,7 +199,7 @@ fn a_short_request_is_spent_in_order() {
     let m = node();
     // 9 s for phases 1 to 6. The key service takes its 5 s, and storage has
     // what is left.
-    let mut order = Order::new(&m, Some(16_500), 1, START);
+    let mut order = begin(&m, Some(16_500), 1, START);
     let given = run(&mut order, |step, now| match step {
         Step::Ask { until, .. } => (until - now, How::NoAnswer),
         _ => (0, How::Finished),
@@ -211,7 +218,7 @@ fn a_short_request_is_spent_in_order() {
     assert_eq!(order.longest_ms(), 16_500 + WORK_MS);
     // More time than the phases have changes nothing.
     for within in [None, Some(80_000), Some(80_001), Some(u32::MAX)] {
-        let order = Order::new(&m, within, 1, START);
+        let order = begin(&m, within, 1, START);
         assert_eq!(order.longest_ms(), 80_000 + WORK_MS, "{within:?}");
     }
 }
@@ -220,7 +227,7 @@ fn a_short_request_is_spent_in_order() {
 fn every_time_is_scaled() {
     let m = node();
     for (within, ms) in [(None, 80_000), (Some(0), 7_500), (Some(9_000), 9_000)] {
-        let mut order = Order::new(&m, within, 3, START);
+        let mut order = begin(&m, within, 3, START);
         assert_eq!(order.longest_ms(), 3 * (ms + WORK_MS));
         let given = run(&mut order, |_, _| (0, How::Finished));
         for g in &given {
@@ -237,8 +244,8 @@ fn every_time_is_scaled() {
         }
     }
     // A scale of 0 is 1, and no scale overflows.
-    assert_eq!(Order::new(&m, None, 0, 0).longest_ms(), 82_000);
-    let mut order = Order::new(&m, None, u32::MAX, u64::MAX - 5);
+    assert_eq!(begin(&m, None, 0, 0).longest_ms(), 82_000);
+    let mut order = begin(&m, None, u32::MAX, u64::MAX - 5);
     let mut now = u64::MAX - 5;
     for _ in 0..MOST_STEPS {
         if order.next(now) == Step::Power {
@@ -265,7 +272,7 @@ fn without_a_manifest_there_is_only_the_power() {
 fn a_node_with_no_entries_goes_through_the_phases() {
     let m = with_phases(manifest_of(Vec::new()), PHASES_MS);
     passes(&m);
-    let mut order = Order::new(&m, None, 1, START);
+    let mut order = begin(&m, None, 1, START);
     let given = run(&mut order, |_, _| (1, How::Finished));
     assert_eq!(given.len(), 7);
 }
@@ -275,7 +282,7 @@ fn a_node_with_no_entries_goes_through_the_phases() {
 #[test]
 fn an_answer_is_for_the_open_question() {
     let m = node();
-    let mut order = Order::new(&m, None, 1, START);
+    let mut order = begin(&m, None, 1, START);
     let keys = place("keys");
     order.answered(keys, How::Finished);
     while order.next(START)
@@ -302,7 +309,7 @@ fn an_answer_is_for_the_open_question() {
 #[test]
 fn time_never_goes_back() {
     let m = node();
-    let mut order = Order::new(&m, None, 1, START);
+    let mut order = begin(&m, None, 1, START);
     order.next(START + 400);
     let Step::Phase { until, .. } = order.next(0) else {
         panic!("the second phase");
@@ -321,6 +328,133 @@ fn how_a_question_went_reads_well() {
     ];
     for (how, text) in all {
         assert_eq!(how.to_string(), text);
+    }
+}
+
+// Who may begin one.
+
+/// A count that isn't a round number of milliseconds, and a second of it.
+const HZ: u64 = 62_500_001;
+const SECOND: u64 = HZ;
+
+fn request(kind: Kind, reason: Reason, by: Option<usize>) -> Request {
+    Request {
+        kind,
+        reason,
+        within_ms: None,
+        by,
+    }
+}
+
+#[test]
+fn the_first_request_wins() {
+    let mut r = Requests::new(HZ);
+    assert_eq!(r.running(), None);
+    let first = Request {
+        within_ms: Some(0),
+        ..request(Kind::Reset, Reason::UPDATE, Some(3))
+    };
+    assert_eq!(r.ask(first), Ok(()));
+    for later in [first, request(Kind::Off, Reason::OPERATOR, None)] {
+        assert_eq!(r.ask(later), Err(first));
+    }
+    assert_eq!(r.running(), Some(first));
+}
+
+/// The table of what a press comes to, at each border. The driver's times
+/// may come late, twice, in the wrong order, or be made up.
+#[test]
+fn what_a_press_comes_to() {
+    let begins = Pressed::Begins(request(Kind::Off, Reason::POWER_KEY, Some(5)));
+    let running = |r: &Requests| r.running().map(|r| (r.kind, r.reason));
+    let t = 100 * SECOND;
+
+    // It begins a shutdown, and a second one ends it.
+    let mut r = Requests::new(HZ);
+    assert_eq!(r.press(t, t, Some(5)), begins);
+    assert_eq!(running(&r), Some((Kind::Off, Reason::POWER_KEY)));
+    for (at, now) in [
+        // Said again, however late.
+        (t, t),
+        (t, t + 60 * SECOND),
+        // It bounced.
+        (t + 1, t + 1),
+        (t + SECOND - 1, t + SECOND - 1),
+        // An earlier one, that comes later.
+        (t - 1, t + 2 * SECOND),
+        (0, t + 2 * SECOND),
+        // One to come is one of now, which is still the same.
+        (u64::MAX, t + SECOND - 1),
+    ] {
+        assert_eq!(r.press(at, now, Some(5)), Pressed::Same, "{at} at {now}");
+    }
+    // No later press moved the first, so one that is a second after it
+    // counts, though one just before it didn't.
+    assert_eq!(r.press(t + SECOND, t + SECOND, Some(5)), Pressed::Off);
+    assert_eq!(r.press(u64::MAX, t + SECOND, Some(5)), Pressed::Off);
+
+    // While something else's shutdown runs, a reboot too, the first press
+    // is noted, and the second turns the power off.
+    let mut r = Requests::new(HZ);
+    assert_eq!(r.ask(request(Kind::Reset, Reason::OPERATOR, None)), Ok(()));
+    let ago = t - 5 * SECOND;
+    assert_eq!(r.press(ago, t, None), Pressed::Noted);
+    assert_eq!(r.press(ago, t, None), Pressed::Same);
+    assert_eq!(r.press(t, t, None), Pressed::Off);
+    assert_eq!(running(&r), Some((Kind::Reset, Reason::OPERATOR)));
+
+    // The press began it, so another's request comes too late.
+    let mut r = Requests::new(HZ);
+    assert_eq!(r.press(t, t, Some(5)), begins);
+    let late = r.ask(request(Kind::Reset, Reason::FAILURE, None));
+    assert_eq!(late.map_err(|r| r.reason), Err(Reason::POWER_KEY));
+}
+
+/// At the ends of the count nothing overflows, and a count of no frequency
+/// makes every later press a second one.
+#[test]
+fn presses_at_the_ends_of_time() {
+    let mut r = Requests::new(u64::MAX);
+    assert!(matches!(r.press(0, 0, None), Pressed::Begins(_)));
+    assert_eq!(r.press(1, u64::MAX, None), Pressed::Same);
+    let mut r = Requests::new(0);
+    assert!(matches!(r.press(7, 7, None), Pressed::Begins(_)));
+    assert_eq!(r.press(7, 7, None), Pressed::Off);
+    // A frequency under one count a millisecond rounds up.
+    let mut r = Requests::new(1);
+    assert_eq!(PRESS_MS, 1_000);
+    assert!(matches!(r.press(7, 9, None), Pressed::Begins(_)));
+    assert_eq!(r.press(7, 9, None), Pressed::Same);
+    assert_eq!(r.press(8, 9, None), Pressed::Off);
+}
+
+/// Whoever presses every 300 ms gets through after a second.
+#[test]
+fn pressing_again_and_again_gets_through() {
+    let mut r = Requests::new(1_000);
+    let mut said = Vec::new();
+    for at in (0..).step_by(300).take(6) {
+        said.push(r.press(at, at, None));
+        if said.last() == Some(&Pressed::Off) {
+            break;
+        }
+    }
+    let same = Pressed::Same;
+    assert_eq!(said[1..], [same, same, same, Pressed::Off]);
+}
+
+#[test]
+fn a_request_from_inside_stands_until_it_is_taken() {
+    let inside = Inside::new();
+    assert_eq!(inside.take(), None);
+    for kind in [Kind::Off, Kind::Reset] {
+        for reason in 0..=u8::MAX {
+            assert!(inside.ask(kind, Reason(reason)));
+            assert!(!inside.ask(Kind::Off, Reason::TEST), "the first stands");
+            let want = request(kind, Reason(reason), None);
+            assert_eq!(inside.take(), Some(want));
+            assert_eq!(inside.take(), None);
+        }
     }
 }
 
@@ -638,7 +772,7 @@ fn shut_down(rng: &mut Rng, m: &Manifest<'_>, met: &mut Met, show: bool) {
         _ => Some(rng.below(u64::from(whole) * 5 / 4 + 1) as u32),
     };
     let scale = [1, 1, 1, 2, 3, 100][rng.below(6) as usize];
-    let mut order = Order::new(m, within, scale, START);
+    let mut order = begin(m, within, scale, START);
     let mut asked = Answers::default();
     let given = run(&mut order, |step, now| match step {
         Step::Ask { until, .. } => {

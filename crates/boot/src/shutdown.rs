@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The order of an orderly shutdown (ADR 0081, rule 4; C72).
+//! The order of an orderly shutdown (ADR 0081, rule 4; C72), and who may
+//! begin one (rule 3).
 //!
 //! [`Order`] says what to do next, one [`Step`] at a time. It has no clock
 //! and calls nobody: whoever runs the shutdown says what time it is, does
-//! the step, and says how a question went.
+//! the step, and says how a question went. [`Stops`] is the manifest's part
+//! of it, made before anybody asks. [`Requests`] says what a request, or a
+//! press of the power key, comes to.
 //!
 //! | Phase | What happens |
 //! |---|---|
@@ -32,14 +35,17 @@
 //!   The checks refuse one with `never_debug`, whose job would end before.
 //!
 //! A shutdown makes nothing durable that no manager asked for: storage's
-//! phases write nothing back that nobody committed. That is Claude's
-//! default, not a decision of the project owner's (C72, choice 25).
+//! phases write nothing back that nobody committed. The project owner
+//! decided that on 2026-12-22.
 //!
 //! All times are milliseconds, and all of the manifest's and the request's
 //! are multiplied by the deadline scale
 //! ([`crate::env::DEADLINE_SCALE`]).
 
 use core::fmt;
+use core::sync::atomic::{AtomicU32, Ordering::AcqRel, Ordering::Acquire};
+
+pub use aspis_interfaces::aspis::root::v1::types::{Kind, Reason};
 
 use crate::manifest::consts::PHASES;
 use crate::manifest::types::{Manifest, StopPhase};
@@ -247,12 +253,61 @@ enum At {
     Power,
 }
 
-/// A shutdown's order (module docs).
-#[derive(Clone, Debug)]
-pub struct Order {
+/// What a shutdown needs of the manifest: which entry stops when, and the
+/// phases' times.
+#[derive(Clone, Copy, Debug)]
+pub struct Stops {
     rows: PerEntry<Option<Row>>,
     times: Times,
     scale: u64,
+}
+
+impl Stops {
+    /// Those of the node that `m` describes, which must have passed
+    /// [`crate::check::check`]. `scale` is the deadline scale, from 1.
+    pub fn of(m: &Manifest<'_>, scale: u32) -> Stops {
+        let scale = u64::from(scale.max(1));
+        let mut rows = PerEntry([None; ENTRIES]);
+        for (e, row) in m.entries.iter().zip(rows.0.iter_mut()) {
+            let phase = Phase::of(e.stops);
+            let asks = e.lifecycle && phase.is_some_and(Phase::asks);
+            *row = Some(Row {
+                phase,
+                ask_ms: asks.then(|| u64::from(e.stop_within_ms).saturating_mul(scale)),
+                clear: e.never_debug,
+            });
+        }
+        Stops {
+            rows,
+            times: times(m),
+            scale,
+        }
+    }
+
+    /// The order of a shutdown that begins at `now`. `within_ms` is the
+    /// request's.
+    pub fn begin(&self, within_ms: Option<u32>, now: u64) -> Order {
+        let scaled = |ms: u64| ms.saturating_mul(self.scale);
+        let all = self.times.iter().copied().map(u64::from).sum::<u64>();
+        let floor = floor(&self.times);
+        // Asking for more time than the phases have gives them no more.
+        let whole = within_ms.map_or(all, |w| all.min(w.into())).max(floor);
+        Order {
+            stops: *self,
+            limit: now.saturating_add(scaled(whole.saturating_sub(floor))),
+            longest: scaled(whole.saturating_add(WORK_MS)),
+            now,
+            at: At::Before(Phase::Announce),
+            open: None,
+            answers: Answers::default(),
+        }
+    }
+}
+
+/// A shutdown's order (module docs).
+#[derive(Clone, Debug)]
+pub struct Order {
+    stops: Stops,
     /// When phases 1 to 6 must be over.
     limit: u64,
     longest: u64,
@@ -265,49 +320,15 @@ pub struct Order {
 }
 
 impl Order {
-    /// The order of a shutdown that begins at `now`, of the node that `m`
-    /// describes, which must have passed [`crate::check::check`].
-    /// `within_ms` is the request's, and `scale` the deadline scale, from
-    /// 1.
-    pub fn new(m: &Manifest<'_>, within_ms: Option<u32>, scale: u32, now: u64) -> Order {
-        let scale = u64::from(scale.max(1));
-        let scaled = |ms: u64| ms.saturating_mul(scale);
-        let times = times(m);
-        let all = times.iter().copied().map(u64::from).sum::<u64>();
-        // Asking for more time than the phases have gives them no more.
-        let whole = within_ms
-            .map_or(all, |w| all.min(w.into()))
-            .max(floor(&times));
-        let mut rows = PerEntry([None; ENTRIES]);
-        for (e, row) in m.entries.iter().zip(rows.0.iter_mut()) {
-            let phase = Phase::of(e.stops);
-            let asks = e.lifecycle && phase.is_some_and(Phase::asks);
-            *row = Some(Row {
-                phase,
-                ask_ms: asks.then(|| scaled(e.stop_within_ms.into())),
-                clear: e.never_debug,
-            });
-        }
-        Order {
-            rows,
-            times,
-            scale,
-            limit: now.saturating_add(scaled(whole.saturating_sub(floor(&times)))),
-            longest: scaled(whole.saturating_add(WORK_MS)),
-            now,
-            at: At::Before(Phase::Announce),
-            open: None,
-            answers: Answers::default(),
-        }
-    }
-
     /// The order of a shutdown before there is a manifest. No entry has run
     /// then, so all there is to do is [`Step::Power`].
     pub fn without_manifest(scale: u32, now: u64) -> Order {
         Order {
-            rows: PerEntry([None; ENTRIES]),
-            times: [0; PHASES as usize],
-            scale: scale.max(1).into(),
+            stops: Stops {
+                rows: PerEntry([None; ENTRIES]),
+                times: [0; PHASES as usize],
+                scale: scale.max(1).into(),
+            },
             limit: now,
             longest: WORK_MS.saturating_mul(scale.max(1).into()),
             now,
@@ -368,13 +389,13 @@ impl Order {
 
     /// The last entry before the place `left` that `is` holds for.
     fn last(&self, left: usize, is: impl Fn(&Row) -> bool) -> Option<(usize, Row)> {
-        let rows = self.rows.0.iter().enumerate().take(left).rev();
+        let rows = self.stops.rows.0.iter().enumerate().take(left).rev();
         rows.filter_map(|(i, r)| Some((i, (*r)?)))
             .find(|(_, r)| is(r))
     }
 
     fn begin(&mut self, phase: Phase) -> Step {
-        let ms = phase.ms(&self.times).saturating_mul(self.scale);
+        let ms = phase.ms(&self.stops.times).saturating_mul(self.stops.scale);
         let own = self.now.saturating_add(ms);
         let until = if phase.keeps_its_time() {
             own
@@ -432,5 +453,135 @@ impl Order {
                 Step::Power
             }
         }
+    }
+}
+
+/// Two presses of the power key within this time, by the presses' own
+/// times, are one: it bounced, or was reported twice. The deadline scale
+/// doesn't change it, since it is a person's time and not a machine's.
+pub const PRESS_MS: u64 = 1_000;
+
+/// What a shutdown is to do, and who asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub kind: Kind,
+    pub reason: Reason,
+    /// The most time it may take, in milliseconds. None is the manifest's.
+    pub within_ms: Option<u32>,
+    /// The place of the entry that asked. None is the root server itself.
+    pub by: Option<usize>,
+}
+
+/// What a press of the power key comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// It begins this shutdown.
+    Begins(Request),
+    /// It is the press that counted before.
+    Same,
+    /// A shutdown that something else began runs. It is the first press.
+    Noted,
+    /// It is the second one while a shutdown runs: the power goes now.
+    Off,
+}
+
+/// Which request begins the shutdown: the first (ADR 0081, rule 3). It has
+/// no clock and calls nobody.
+#[derive(Clone, Debug)]
+pub struct Requests {
+    running: Option<Request>,
+    /// When the press was that counted first, by the node's count. No later
+    /// one moves it, so whoever keeps pressing gets through.
+    first: Option<u64>,
+    /// [`PRESS_MS`], as a count.
+    apart: u64,
+}
+
+impl Requests {
+    /// None yet. `hz` is the frequency of the node's count.
+    pub fn new(hz: u64) -> Requests {
+        Requests {
+            running: None,
+            first: None,
+            apart: hz.saturating_mul(PRESS_MS).div_ceil(1_000),
+        }
+    }
+
+    /// The shutdown that runs.
+    pub fn running(&self) -> Option<Request> {
+        self.running
+    }
+
+    /// Asks for a shutdown. `Ok` says that this one begins, and an error is
+    /// the one that runs already.
+    pub fn ask(&mut self, r: Request) -> Result<(), Request> {
+        match self.running {
+            Some(first) => Err(first),
+            None => {
+                self.running = Some(r);
+                Ok(())
+            }
+        }
+    }
+
+    /// The entry `by` says at `now` that the power key was pressed at `at`,
+    /// both by the node's count. A time that hasn't come is `now`.
+    pub fn press(&mut self, at: u64, now: u64, by: Option<usize>) -> Pressed {
+        let at = at.min(now);
+        let begins = Request {
+            kind: Kind::Off,
+            reason: Reason::POWER_KEY,
+            within_ms: None,
+            by,
+        };
+        match (self.ask(begins), self.first) {
+            (Ok(()), _) => {
+                self.first = Some(at);
+                Pressed::Begins(begins)
+            }
+            (Err(_), None) => {
+                self.first = Some(at);
+                Pressed::Noted
+            }
+            // A time before the first one's is that press too.
+            (Err(_), Some(first)) if at.saturating_sub(first) < self.apart => Pressed::Same,
+            (Err(_), Some(_)) => Pressed::Off,
+        }
+    }
+}
+
+/// A request of the root server's own, which any of its threads leaves for
+/// the one that keeps [`Requests`]. The first one stays until it is taken.
+#[derive(Debug, Default)]
+pub struct Inside(AtomicU32);
+
+/// The bit that says that there is one.
+const THERE: u32 = 1 << 16;
+
+impl Inside {
+    pub const fn new() -> Inside {
+        Inside(AtomicU32::new(0))
+    }
+
+    /// Asks. False if a request is there already, which then stands.
+    pub fn ask(&self, kind: Kind, reason: Reason) -> bool {
+        let word = THERE | u32::from(kind.value()) << 8 | u32::from(reason.0);
+        self.0.compare_exchange(0, word, AcqRel, Acquire).is_ok()
+    }
+
+    /// Takes the request. It leaves room for another.
+    pub fn take(&self) -> Option<Request> {
+        let word = self.0.swap(0, AcqRel);
+        let [_, _, kind, reason] = word.to_be_bytes();
+        (word & THERE != 0).then_some(Request {
+            kind: if kind == Kind::Reset.value() {
+                Kind::Reset
+            } else {
+                Kind::Off
+            },
+            reason: Reason(reason),
+            within_ms: None,
+            by: None,
+        })
     }
 }

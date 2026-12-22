@@ -143,12 +143,16 @@ interface manifest {
         pool = 8,
         /// The device-control capability.
         device_control = 9,
-        /// A session of the root server's interface for shutdown.
+        /// A session of the root server's interface for shutdown, which may
+        /// ask for one.
         root_interface = 10,
         /// A session of its interface for the device manager.
         device_authority = 11,
         /// A session that another entry offered.
         offered = 12,
+        /// A session of the root server's interface for shutdown, which may
+        /// say that the power key was pressed, and nothing else.
+        power_key = 13,
     }
 
     /// An entry's share of one core (ADR 0058, rule 8), in microseconds.

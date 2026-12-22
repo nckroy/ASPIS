@@ -27,13 +27,14 @@
 //! | 15 | No deadline is 0: nothing could meet it |
 //! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time |
 //! | 17 | In a shutdown, no entry stops after one that it has a grant or an offered session of. One with `last` never stops |
-//! | 18 | At most 4 routes give the root server's interface |
+//! | 18 | At most 4 routes give the root server's interface for shutdown: `root_interface` and `power_key` count together |
 //! | 19 | A shutdown's phases end, and those that no request shortens have some time |
 //! | 20 | The questions of a shutdown's phase fit in its time |
 //! | 21 | An entry with the phase `secrets` has `never_debug`, so its memory is cleared. One with `last` hasn't: the shutdown would end it while others still use it |
 //! | 22 | What the entries with `never_debug` may hold has a bound, since a shutdown ends their jobs |
 //! | 23 | No route and no grant gives `aspis.lifecycle`: only the root server stops a server |
 //! | 24 | A namespace's prefixes are clean paths, each once, and each has a grant of the entry's |
+//! | 25 | An entry with a `power_key` route has the phase `last`: whoever says that the key was pressed again runs until the power goes |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10.
@@ -89,10 +90,17 @@ pub const MONITOR_SHARE: (u32, u32) = (1_000, 50_000);
 /// these periods, and a later run's 36 to 104 ms. The drivers start side by
 /// side meanwhile, so nothing waits for the last request but the last driver.
 pub const DEVICES_SHARE: Option<(u32, u32)> = Some((1_000, 100_000));
-/// What the thread that shuts the node down takes of core 0 (C72): 1%. It
-/// waits until the end. In a shutdown it changes shares with the boot
-/// thread.
+/// What the thread that serves `aspis.root` takes of core 0 (C72): 1%. It
+/// says when a shutdown begins, and keeps its share through one.
 pub const SHUTDOWN_SHARE: Option<(u32, u32)> = Some((1_000, 100_000));
+/// What the thread that runs a shutdown takes of core 0. It has nothing
+/// before one begins. Then the boot thread, which is suspended, gives up
+/// its share: this and [`BOOT_LEFT`] are exactly the first of
+/// [`ROOT_SHARES`]. So nothing else is asked for less, or refused.
+pub const RUNNER_SHARE: (u32, u32) = (2_800, 20_000);
+/// What the suspended boot thread keeps in a shutdown: 1%. A server that it
+/// was in a call to has its context, and goes on with this.
+pub const BOOT_LEFT: (u32, u32) = (1_000, 100_000);
 
 /// The shortest budget, in microseconds: the longest that any platform's
 /// shortest budget may be, so every platform takes it.
@@ -355,7 +363,8 @@ pub enum Reason {
     /// A shutdown stops the entry after one that it uses.
     StopsAfter,
     // Rule 18.
-    /// More than [`MAX_ROOT_HOLDERS`] routes for `root_interface`.
+    /// More than [`MAX_ROOT_HOLDERS`] routes for `root_interface` and
+    /// `power_key`.
     TooManyRootHolders,
     // Rule 19.
     /// A phase passes [`MAX_PHASE_MS`], or all of them [`MAX_PHASES_MS`].
@@ -390,6 +399,9 @@ pub enum Reason {
     UnknownGrant,
     /// The entry has a value of `SYSTYPE` and no prefix.
     SystypeAlone,
+    // Rule 25.
+    /// The entry has a `power_key` route, and a phase stops it.
+    PowerKeyStops,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -474,6 +486,7 @@ impl fmt::Display for Reason {
             DuplicatePrefix => "has one path prefix twice",
             UnknownGrant => "has a path prefix for a grant that it doesn't have",
             SystypeAlone => "has a SYSTYPE and no path prefix",
+            PowerKeyStops => "says that the power key was pressed, and stops before the power goes",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -1043,7 +1056,7 @@ fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 17, 18, 21 and 22: what a shutdown stops, and what it clears.
+/// Rules 17, 18, 21, 22 and 25: what a shutdown stops, and what it clears.
 /// Every name is an entry's by now ([`order`]).
 fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     let (mut holders, mut cleared) = (0, 0);
@@ -1058,8 +1071,12 @@ fn stops(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
                 return Err(at(i, Reason::StopsAfter));
             }
         }
-        let root = |r: &crate::manifest::types::Route<'_>| r.resource == Resource::RootInterface;
-        holders += e.routes.iter().filter(root).count();
+        let of = |r: Resource| e.routes.iter().filter(|x| x.resource == r).count();
+        let keys = of(Resource::PowerKey);
+        if keys > 0 && e.stops != StopPhase::Last {
+            return Err(at(i, Reason::PowerKeyStops));
+        }
+        holders += of(Resource::RootInterface) + keys;
         if holders > MAX_ROOT_HOLDERS {
             return Err(at(i, Reason::TooManyRootHolders));
         }

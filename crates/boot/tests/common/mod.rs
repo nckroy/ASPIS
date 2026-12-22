@@ -303,10 +303,11 @@ pub fn servers() -> Vec<Entry<'static>> {
     keys.never_debug = true;
     keys.grants = uses(&["storage", "entropy"]);
     keys.routes = seq(vec![offered("sequence", "storage", 1, 3)]);
+    // It says a second press as long as the shutdown takes.
     let mut power_key = entry("power-key");
-    power_key.stops = StopPhase::Device;
+    power_key.stops = StopPhase::Last;
     power_key.grants = uses(&["pcie"]);
-    power_key.routes = seq(vec![route("root", Resource::RootInterface)]);
+    power_key.routes = seq(vec![route("root", Resource::PowerKey)]);
     let mut asker = entry("asker");
     asker.stops = StopPhase::Workload;
     asker.grants = uses(&["storage", "names"]);

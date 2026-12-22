@@ -89,7 +89,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         Resource::DeviceAuthority => devices::authority(),
         Resource::Framebuffer => display::framebuffer(&on.boot),
         Resource::BootFramebuffer => display::boot_framebuffer(),
-        Resource::RootInterface => shutdown::root_interface(),
+        Resource::RootInterface | Resource::PowerKey => shutdown::root_interface(),
         Resource::Pool => memory::route(),
         // To write, and not to read what others wrote. The badge says whose
         // the lines are.

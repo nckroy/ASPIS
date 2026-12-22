@@ -13,6 +13,11 @@ fn good_lines() {
         ("entries", Command::Entries),
         ("jobs", Command::Jobs),
         ("reboot", Command::Reboot),
+        ("poweroff", Command::PowerOff),
+        ("press 0", Command::Press(0)),
+        ("press 5000", Command::Press(5_000)),
+        ("press 4294967295", Command::Press(u32::MAX)),
+        ("press 4294967296", Command::Press(u32::MAX)),
         ("log 1", Command::Log(1)),
         ("log 9", Command::Log(9)),
         ("log 007", Command::Log(7)),
@@ -59,6 +64,11 @@ fn bad_lines() {
         ("entries all", Bad::TooMany),
         ("jobs store", Bad::TooMany),
         ("reboot now", Bad::TooMany),
+        ("poweroff now", Bad::TooMany),
+        ("press", Bad::Missing),
+        ("press 1 2", Bad::TooMany),
+        ("press -1", Bad::Number),
+        ("press now", Bad::Number),
         ("log 1 2", Bad::TooMany),
         ("start a b", Bad::TooMany),
         ("log 0", Bad::Number),
@@ -93,7 +103,8 @@ fn bad_lines() {
 fn help_lists_every_command() {
     let mut names = Vec::new();
     for (usage, what) in HELP {
-        let line = usage.replace("<n>", "3").replace("<entry>", "store");
+        let line = usage.replace("<n>", "3");
+        let line = line.replace("<ms>", "0").replace("<entry>", "store");
         assert!(parse(line.as_bytes()).is_ok(), "{usage:?}");
         assert!(!what.is_empty());
         names.push(usage.split(' ').next().unwrap());

@@ -6,16 +6,17 @@ edition 2026;
 //! (ADR 0073, rule 6; ADR 0081, rule 3): it shuts the node down.
 //!
 //! The session is the whole authority until there is a policy decision
-//! point, so only an entry with a route for `root_interface`
-//! ([aspis.boot.manifest/1.resource]) gets one. The session says who asked,
-//! for the log. The caller doesn't.
+//! point, so only an entry with a route for it gets one
+//! ([aspis.boot.manifest/1.resource]): with `root_interface` for the group
+//! `shutdown`, with `power_key` for the group `power_key`, and with both
+//! for both. The session says who asked, for the log. The caller doesn't.
 //!
 //! C72 writes it, and publishes 1.0 once the root server serves it.
 //!
 //! Its object ID is `reserved(0x0205)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
-[id(aspis.root), object_id(reserved(0x0205)), version(1.0), local]
+[id(aspis.root), object_id(reserved(0x0205)), version(1.0), local, groups(shutdown, power_key)]
 interface root {
     /// How the node ends.
     [closed]
@@ -40,15 +41,46 @@ interface root {
         machine_copied = 5,
         /// A test.
         test = 6,
+        /// The power key was pressed a second time while a shutdown ran
+        /// ([pressed]). The root server says it to the kernel, and no
+        /// caller needs to.
+        power_key_again = 7,
     }
+
+    /// What came of a press of the power key.
+    enum press: u8 {
+        /// It has begun a shutdown.
+        begun = 1,
+        /// It is the press that counted before, reported again or bounced.
+        same = 2,
+        /// A shutdown that something else began runs already, and goes on.
+        /// The next press turns the power off at once.
+        noted = 3,
+    }
+
+    /// Another shutdown runs already, and goes on. It is this one.
+    error under_way = 1 { kind: kind, reason: reason };
 
     /// Shuts the node down in order. An answer means that it has begun, and
     /// that nothing takes it back. The first request wins: once one has
-    /// begun, no other is answered.
+    /// begun, every other is refused `under_way`.
     ///
     /// `within_ms` is the most time the shutdown may take, in milliseconds,
     /// multiplied as every deadline of the boot is. Left out, it is the
     /// boot manifest's. Stopping the devices, clearing secrets and turning
     /// the power off always get their own times, some seconds, even at 0.
-    @1 shutdown(kind: kind, reason: reason, within_ms: u32?);
+    [group(shutdown)]
+    @1 shutdown(kind: kind, reason: reason, within_ms: u32?) error(under_way);
+
+    /// The power key was pressed when the node's virtual count was `at`.
+    /// The key's driver says each press, and the root server decides what
+    /// it means.
+    ///
+    /// The first press begins a shutdown that turns the power off, as
+    /// `shutdown` does. A second one while a shutdown runs turns the power
+    /// off at once, and then there is no answer: what no manager committed
+    /// is lost, as at a power cut. A press less than a second after the one
+    /// that counted before it is that one again.
+    [group(power_key)]
+    @2 pressed(at: u64) -> press;
 }

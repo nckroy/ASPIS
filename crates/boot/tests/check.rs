@@ -1066,6 +1066,66 @@ fn rule_18_the_root_servers_holders() {
     };
     passes(&holders(4));
     assert_eq!(refusal(&holders(5)), at(4, Reason::TooManyRootHolders));
+    // The power key's routes count with them, also of one entry with both.
+    let mixed = |others: usize| {
+        let mut e: Vec<_> = (0..=others).map(|i| entry(&format!("e{i}"))).collect();
+        for e in &mut e {
+            e.routes = seq(vec![route("root", Resource::RootInterface)]);
+        }
+        e[0].stops = StopPhase::Last;
+        e[0].routes = seq(vec![
+            route("root", Resource::RootInterface),
+            route("key", Resource::PowerKey),
+        ]);
+        manifest_of(e)
+    };
+    passes(&mixed(2));
+    assert_eq!(refusal(&mixed(3)), at(3, Reason::TooManyRootHolders));
+}
+
+/// Whoever says that the power key was pressed again must run for as long
+/// as a shutdown does.
+#[test]
+fn rule_25_the_power_keys_driver_never_stops() {
+    let key = place("power-key");
+    passes(&node("power-key", |e| assert_eq!(e.stops, StopPhase::Last)));
+    for stops in [
+        StopPhase::Workload,
+        StopPhase::Server,
+        StopPhase::Storage,
+        StopPhase::Device,
+    ] {
+        assert_eq!(
+            refusal(&node("power-key", |e| {
+                e.grants = Seq::default();
+                e.stops = stops;
+            })),
+            at(key, Reason::PowerKeyStops),
+            "{stops:?}"
+        );
+    }
+    // One with the other route may stop when it likes.
+    passes(&node("power-key", |e| {
+        e.stops = StopPhase::Device;
+        e.routes = seq(vec![route("root", Resource::RootInterface)]);
+    }));
+}
+
+/// In a shutdown the boot thread gives its share to the thread that runs
+/// it, by the kernel's own arithmetic, and to nobody else.
+#[test]
+fn a_shutdown_takes_the_boot_threads_share() {
+    use aspis_boot::check::{BOOT_LEFT, ROOT_SHARES, RUNNER_SHARE};
+    use ksched::share::{Share, Used};
+    let (budget, period) = ROOT_SHARES[0];
+    let boot = Share::new(budget.into(), period.into());
+    let used = [BOOT_LEFT, RUNNER_SHARE]
+        .iter()
+        .fold(Used::EMPTY, |u, &(b, p)| {
+            u.admit(boot, b.into(), p.into()).expect("it fits")
+        });
+    // Nothing is left over.
+    assert!(used.admit(boot, 1, 10_000).is_err());
 }
 
 #[test]
@@ -1346,6 +1406,7 @@ fn reasons_read_as_sentences() {
         Reason::DuplicatePrefix,
         Reason::UnknownGrant,
         Reason::SystypeAlone,
+        Reason::PowerKeyStops,
     ] {
         let t = r.to_string();
         assert!(

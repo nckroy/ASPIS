@@ -22,10 +22,36 @@ m-shutdown--rep---tail = tail-count *m-shutdown--rep---opt
     ; constraint: exactly tail-count m-shutdown--rep---opt elements
 m-shutdown--rep---opt = m-shutdown--rep---unknown
 
+; method 2 "pressed": the request, strict
+m-pressed--req = u64 %x00.00.00.00
+
+; method 2 "pressed": the reply
+m-pressed--rep = t-press m-pressed--rep---tail
+m-pressed--rep---unknown = m-pressed--rep---unknown-tag octets
+m-pressed--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-pressed--rep---tail = tail-count *m-pressed--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-pressed--rep---opt elements
+m-pressed--rep---opt = m-pressed--rep---unknown
+
+; error "under_way": its detail
+e-under-way = t-kind t-reason e-under-way---tail
+e-under-way---unknown = e-under-way---unknown-tag octets
+e-under-way---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+e-under-way---tail = tail-count *e-under-way---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-under-way---opt elements
+e-under-way---opt = e-under-way---unknown
+
 ; kind
 t-kind = %x01 / %x02
 
 ; reason
 t-reason = u8
+
+; press
+t-press = u8
 
 ; types the use lines import, read at the minor each names

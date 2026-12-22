@@ -118,6 +118,7 @@ kinds! {
         Reason::DuplicatePrefix => "duplicate-prefix",
         Reason::UnknownGrant => "unknown-grant",
         Reason::SystypeAlone => "systype-alone",
+        Reason::PowerKeyStops => "power-key-stops",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -383,8 +384,15 @@ fn shutdown(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usiz
         }
     }
     let routes = entries.iter().flat_map(|e| e.routes.iter());
-    let holders = routes.filter(|r| r.resource == Resource::RootInterface);
+    let asks = [Resource::RootInterface, Resource::PowerKey];
+    let holders = routes.filter(|r| asks.contains(&r.resource));
     assert!(holders.count() <= 4, "the root server's callers");
+    // Whoever says that the power key was pressed again runs to the end.
+    let key = |e: &&Entry<'_>| e.routes.iter().any(|r| r.resource == Resource::PowerKey);
+    assert!(
+        entries.iter().filter(key).all(|e| phase(e) == 9),
+        "it stops"
+    );
     // A run's limit, and what its service job keeps beside a run.
     let holds =
         |e: &Entry<'_>| u64::from(e.jobs.limit_pages) + reserved_pages(e) - u64::from(e.jobs.pages);
@@ -553,6 +561,25 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("too-many-root-holders", DRIVER, |e| {
             let routes = (0..5).map(|i| route(&format!("r{i}"), Resource::RootInterface));
             e.routes = seq(routes.collect());
+        }),
+        ("four-root-holders", DRIVER, |e| {
+            let mut routes: Vec<_> = (0..4)
+                .map(|i| route(&format!("r{i}"), Resource::RootInterface))
+                .collect();
+            routes[3].resource = Resource::PowerKey;
+            e.routes = seq(routes);
+            e.stops = StopPhase::Last;
+        }),
+        ("power-key-too-many", DRIVER, |e| {
+            let mut routes: Vec<_> = (0..5)
+                .map(|i| route(&format!("r{i}"), Resource::RootInterface))
+                .collect();
+            routes[4].resource = Resource::PowerKey;
+            e.routes = seq(routes);
+            e.stops = StopPhase::Last;
+        }),
+        ("power-key-stops", DRIVER, |e| {
+            e.routes = seq(vec![route("key", Resource::PowerKey)]);
         }),
         ("stops-too-long", GATE, |e| {
             e.serves = seq(vec![served("main", 100)]);

@@ -24,13 +24,50 @@ m-shutdown--results---unknown-tag = json-uint
 m-shutdown--results---unknowns = m-shutdown--results---unknown *( "," m-shutdown--results---unknown )
 m-shutdown--reply = %s"ok" [ SP m-shutdown--results ] / outcome-word SP error-ref
 
+; method 2 "pressed": the request, strict
+m-pressed--args = "{" m-pressed--args--at "}"
+m-pressed--args--at = %x22 %s"at" %x22 ":" m-pressed--args--at---value
+m-pressed--args--at---value = %x22 m-pressed--args--at---value---digits %x22
+m-pressed--args--at---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-pressed--call = %s"aspis.root/1/pressed" SP object-id-text [ SP m-pressed--args ]
+
+; method 2 "pressed": the reply
+m-pressed--results = "{" m-pressed--results--result m-pressed--results---a1 "}"
+m-pressed--results--result = %x22 %s"result" %x22 ":" t-press
+m-pressed--results---unknown = %x22 "@" m-pressed--results---unknown-tag %x22 ":" json-bytes
+m-pressed--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-pressed--results---unknowns = m-pressed--results---unknown *( "," m-pressed--results---unknown )
+m-pressed--results---a1 = *1( "," m-pressed--results---unknowns )
+    ; constraint: ascending m-pressed--results---unknown-tag
+m-pressed--reply = %s"ok" [ SP m-pressed--results ] / outcome-word SP error-ref
+
+; error "under_way": its detail
+e-under-way = "{" e-under-way--kind e-under-way---a1 "}"
+e-under-way--kind = %x22 %s"kind" %x22 ":" t-kind
+e-under-way--reason = %x22 %s"reason" %x22 ":" t-reason
+e-under-way---unknown = %x22 "@" e-under-way---unknown-tag %x22 ":" json-bytes
+e-under-way---unknown-tag = json-uint
+    ; constraint: in 3..65535
+e-under-way---unknowns = e-under-way---unknown *( "," e-under-way---unknown )
+e-under-way---a1 = "," e-under-way--reason e-under-way---a2
+e-under-way---a2 = *1( "," e-under-way---unknowns )
+    ; constraint: ascending e-under-way---unknown-tag
+
 ; kind
 t-kind = %x22 ( %s"off" / %s"reset" ) %x22
 
 ; reason
 t-reason---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-t-reason = %x22 ( %s"operator" / %s"power_key" / %s"update" / %s"failure" / %s"machine_copied" / %s"test" ) %x22 / t-reason---number
+t-reason = %x22 ( %s"operator" / %s"power_key" / %s"update" / %s"failure" / %s"machine_copied" / %s"test" / %s"power_key_again" ) %x22 / t-reason---number
+
+; press
+t-press---number = json-uint
+    ; constraint: not one of 1, 2, 3
+    ; constraint: at most 255
+t-press = %x22 ( %s"begun" / %s"same" / %s"noted" ) %x22 / t-press---number
 
 ; types the use lines import, read at the minor each names

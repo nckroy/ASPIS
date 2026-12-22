@@ -86,7 +86,9 @@ impl Input {
 }
 
 /// Each command as it is typed, and what it does, for `help`.
-pub const HELP: [(&str, &str); 9] = [
+/// Whoever changes it leaves `reboot` last: a test waits for the end of
+/// `help` by it.
+pub const HELP: [(&str, &str); 11] = [
     ("help", "lists the commands"),
     ("entries", "shows each entry's state, run and last report"),
     ("jobs", "shows the pages of each entry's jobs"),
@@ -95,7 +97,9 @@ pub const HELP: [(&str, &str); 9] = [
     ("stop <entry>", "ends an entry's process"),
     ("restart <entry>", "ends it, and starts it again"),
     ("fault <entry>", "makes its main thread fault"),
-    ("reboot", "reboots the node"),
+    ("press <ms>", "says the power key was pressed <ms> ago"),
+    ("poweroff", "turns the node off, in order"),
+    ("reboot", "reboots the node, in order"),
 ];
 
 /// A command.
@@ -110,6 +114,9 @@ pub enum Command<'a> {
     Stop(&'a str),
     Restart(&'a str),
     Fault(&'a str),
+    /// The power key was pressed this many milliseconds ago.
+    Press(u32),
+    PowerOff,
     Reboot,
 }
 
@@ -129,7 +136,7 @@ pub enum Bad {
     TooMany,
     /// The word can't be an entry's name.
     Name,
-    /// The word isn't a number from 1.
+    /// The word isn't a number, or is 0 where the command takes none.
     Number,
 }
 
@@ -142,7 +149,7 @@ impl core::fmt::Display for Bad {
             Bad::Missing => "that command needs a word after it",
             Bad::TooMany => "too many words",
             Bad::Name => "that can't be an entry's name",
-            Bad::Number => "that isn't a number from 1",
+            Bad::Number => "that isn't a number it can be",
         })
     }
 }
@@ -165,6 +172,8 @@ pub fn parse(line: &[u8]) -> Result<Command<'_>, Bad> {
         "stop" => Command::Stop(entry(word()?)?),
         "restart" => Command::Restart(entry(word()?)?),
         "fault" => Command::Fault(entry(word()?)?),
+        "press" => Command::Press(number(word()?)?),
+        "poweroff" => Command::PowerOff,
         "reboot" => Command::Reboot,
         _ => return Err(Bad::Unknown),
     };
@@ -185,12 +194,18 @@ fn entry(word: &str) -> Result<&str, Bad> {
 
 /// A number of records, of any length: a larger one is [`MAX_LOG`].
 fn count(word: &str) -> Result<u8, Bad> {
+    match number(word)? {
+        0 => Err(Bad::Number),
+        n => Ok(u8::try_from(n).unwrap_or(MAX_LOG).min(MAX_LOG)),
+    }
+}
+
+/// A number of any length: one past 32 bits is the largest there is.
+fn number(word: &str) -> Result<u32, Bad> {
     if !word.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Bad::Number);
     }
-    let n = word.bytes().fold(0u8, |n, b| {
-        n.saturating_mul(10).saturating_add(b - b'0').min(MAX_LOG)
-    });
-    // A capped prefix only grows, so the digits after it change nothing.
-    if n == 0 { Err(Bad::Number) } else { Ok(n) }
+    Ok(word.bytes().fold(0, |n: u32, b| {
+        n.saturating_mul(10).saturating_add(u32::from(b - b'0'))
+    }))
 }
