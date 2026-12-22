@@ -253,14 +253,12 @@ fn the_schema_records_are_the_fragments() {
 }
 
 /// The records but the schema fragments', octet for octet. **These values
-/// were computed apart from the library,** by a Python script that hashes with
-/// the functions of `tools/ci/check-tree-golden.py`, encodes the records from
-/// their declarations in the interface, and reads the certificates with a DER
-/// reader of its own.
+/// were computed apart from the library,** by `tests/data/genesis-golden.py`,
+/// which says how to run it.
 ///
-/// The fragments' records are left out, since each new interface adds one.
-/// The test above compares those with their files. Anything else that changes
-/// here changes what a realm is founded with, so compute the values anew, and
+/// The fragments' records are left out, since each new interface adds one,
+/// and the test above compares them with their files. Whatever else changes
+/// here changes what a realm is founded with. So compute the values anew, and
 /// don't take them from the failure.
 #[test]
 fn the_other_records_are_what_another_program_computes() {
@@ -273,11 +271,43 @@ fn the_other_records_are_what_another_program_computes() {
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
     assert_eq!((own.len(), octets.len()), (13, 4_294));
-    let hex = |octets: &[u8]| -> String { octets.iter().map(|o| format!("{o:02x}")).collect() };
     let records = "c387ba64f258535aa7727dd65b7e9c920dadcecc949d5e7c95f5e8b8b7b014e2";
     assert_eq!(hex(&sha3_256(&octets)), records);
     let top = "5ee24b17db9cadc85f50d39ede24f386e92b8c0985062e809fe3c4ed8571d49d";
     assert_eq!(built(&own).to_string(), top);
+}
+
+fn hex(octets: &[u8]) -> String {
+    octets.iter().map(|o| format!("{o:02x}")).collect()
+}
+
+/// What `tests/data/genesis-golden.py` reads. All of it is public.
+#[test]
+#[ignore = "writes the file that MATERIAL names"]
+fn write_the_material() {
+    let (made, ids) = (Made::new(REALM), ids());
+    let of = |id: ObjectId| id.octets().to_vec();
+    let material = [
+        ("realm", of(ids.realm)),
+        ("node", of(ids.node)),
+        ("administrator", of(ids.administrator)),
+        ("administrators", of(ids.administrators)),
+        (
+            "administrators.text",
+            ids.administrators.to_string().into_bytes(),
+        ),
+        ("service", of(ids.service)),
+        ("rpc_ca", of(ids.rpc_ca)),
+        ("https_ca", of(ids.https_ca)),
+        ("genesis_key", made.genesis_key.to_bytes().to_vec()),
+        ("rpc_ca.cer", made.rpc_ca.as_der().to_vec()),
+        ("https_ca.cer", made.https_ca.as_der().to_vec()),
+        ("tree.cer", made.tree.as_der().to_vec()),
+        ("node.cer", made.node.as_der().to_vec()),
+    ];
+    let lines = material.map(|(name, octets)| format!("{name} {}\n", hex(&octets)));
+    let file = std::env::var_os("MATERIAL").expect("MATERIAL names a file");
+    std::fs::write(file, lines.concat()).unwrap();
 }
 
 #[test]
