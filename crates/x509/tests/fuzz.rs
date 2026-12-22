@@ -149,6 +149,7 @@ fn each_decoder_reaches_every_refusal_it_has() {
         "truncated",
         "length",
         "tag",
+        "object-identifier",
         "trailing",
         "syntax",
         "empty",
@@ -226,10 +227,12 @@ fn the_answers_decide() {
         };
         assert_eq!(fuzz::path(&input, &world), expected, "{answers:04x}");
     }
-    for question in 0..=u8::MAX {
-        for choices in 0..64 {
+    for question in 0..10 {
+        // The CA's certificate must be listed too: bits 6 and 7.
+        for choices in 0..=u8::MAX {
             let input = fuzz::frame(question, choices, 0xffff, now, &[leaf, ca]);
-            let is_node = question % 5 == 0 && matches!(choices & 15, 0 | 12);
+            let both = matches!(choices >> 6, 0 | 3) && matches!(choices >> 2 & 3, 0 | 3);
+            let is_node = question % 5 == 0 && choices & 3 == 0 && both;
             assert_eq!(
                 fuzz::path(&input, &world) == "node",
                 is_node,

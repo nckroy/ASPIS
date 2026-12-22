@@ -56,6 +56,9 @@ errors! {
         /// tag 0, a number over 30, a string in parts, or a SEQUENCE or SET
         /// that isn't constructed.
         Tag => "a tag isn't in DER's form",
+        /// An OBJECT IDENTIFIER that is empty, ends inside a number, or has
+        /// a number with zeros in front.
+        ObjectIdentifier => "an object identifier isn't in DER's form",
         /// Octets after the structure.
         Trailing => "octets after the structure",
 
@@ -314,6 +317,12 @@ pub enum PathError {
     Policy,
     /// The certified key is the genesis key that signed the certificate.
     KeyReuse,
+    /// The authorization tree of the root's realm doesn't list the issuer's
+    /// certificate.
+    CaNotListed,
+    /// The issuer's certificate was revoked. When a realm stops trusting
+    /// another, that is the other realm's cross-certificate.
+    CaRevoked,
     /// The authorization tree doesn't list the certificate.
     NotListed,
     /// The certificate was revoked.
@@ -360,6 +369,8 @@ impl fmt::Display for PathError {
             Self::CaDates => "outside the dates of the issuer's certificate",
             Self::Policy => "not the issuer's policy",
             Self::KeyReuse => "the genesis key certifies itself",
+            Self::CaNotListed => "the issuer's certificate: not in the authorization tree",
+            Self::CaRevoked => "the issuer's certificate: revoked",
             Self::NotListed => "not in the authorization tree",
             Self::Revoked => "revoked",
             Self::Crl => "another root's revocation list",

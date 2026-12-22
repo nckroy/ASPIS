@@ -186,6 +186,13 @@ fn the_scan_refuses_what_der_does_not_write() {
         &[0x80, 1, 9],
         &[0x9e, 0],
         &long,
+        // OBJECT IDENTIFIERs: one octet, a number of two, and one of three
+        // with zeros inside it.
+        &[6, 1, 0x2a],
+        &[6, 3, 0x2a, 0x81, 0],
+        &[6, 4, 0x2a, 0x81, 0x80, 0],
+        &[6, 5, 0x2a, 0, 0xff, 0x80, 0x7f],
+        &[0x88, 3, 0x2a, 0x81, 0],
     ];
     for bytes in ok {
         assert_eq!(scan(bytes), Ok(()), "{bytes:02x?}");
@@ -223,6 +230,25 @@ fn the_scan_refuses_what_der_does_not_write() {
         (&[0x11, 0], DecodeError::Tag),
         // Inside another element too.
         (&[0x30, 2, 0x10, 0], DecodeError::Tag),
+        // OBJECT IDENTIFIERs: none, one that ends inside a number, and
+        // zeros in front of the first, a middle and the last number.
+        (&[6, 0], DecodeError::ObjectIdentifier),
+        (&[6, 1, 0x80], DecodeError::ObjectIdentifier),
+        (&[6, 2, 0x2a, 0x81], DecodeError::ObjectIdentifier),
+        (&[6, 2, 0x80, 0x2a], DecodeError::ObjectIdentifier),
+        (&[6, 4, 0x2a, 0x80, 1, 2], DecodeError::ObjectIdentifier),
+        (&[6, 4, 0x2a, 3, 0x80, 1], DecodeError::ObjectIdentifier),
+        (
+            &[6, 5, 0x2a, 0x81, 0, 0x80, 1],
+            DecodeError::ObjectIdentifier,
+        ),
+        (
+            &[0x30, 5, 6, 3, 0x2a, 0x80, 1],
+            DecodeError::ObjectIdentifier,
+        ),
+        // A registeredID, which is one with another tag.
+        (&[0x88, 0], DecodeError::ObjectIdentifier),
+        (&[0x88, 3, 0x2a, 0x80, 1], DecodeError::ObjectIdentifier),
     ];
     for (bytes, error) in cases {
         assert_eq!(scan(bytes), Err(*error), "{bytes:02x?}");
@@ -316,6 +342,43 @@ fn other_encodings_of_the_same_value_are_refused() {
     refused("notAfter in 2049", NotCanonical, |p| {
         p.not_after = tlv(0x18, &[b"20491231235959Z"]);
     });
+}
+
+/// `const-oid` reads these as the numbers they stand for and writes the same
+/// octets back, so the comparison doesn't see them.
+#[test]
+fn an_object_identifier_has_one_encoding() {
+    use DecodeError::ObjectIdentifier;
+    // keyUsage's identifier with zeros in front of the 15, beside the real
+    // one: not another extension, nor the same one twice.
+    let padded = [6, 4, 0x55, 0x1d, 0x80, 15];
+    refused("a second keyUsage", ObjectIdentifier, |p| {
+        p.extensions = vec![
+            extension(&id_ce(15), true, &[3, 2, 7, 0x80]),
+            extension(&padded, true, &[3, 2, 7, 0x80]),
+        ];
+    });
+    refused("a name's attribute", ObjectIdentifier, |p| {
+        let commonname = [6, 4, 0x55, 4, 0x80, 3];
+        p.subject = tlv(0x30, &[&rdn(&commonname, 0x0c, b"a")]);
+    });
+    refused("the algorithm", ObjectIdentifier, |p| {
+        p.algorithm = tlv(0x30, &[&tlv(6, &[&[0x80], &ALGORITHM[4..]])]);
+    });
+    let policy = |oid: &[u8]| tlv(0x30, &[&tlv(0x30, &[&tlv(6, &[oid])])]);
+    let good = Parts::with_extension(&id_ce(32), false, &policy(&[0x2a, 3, 1])).build();
+    assert!(decode(&good).is_ok());
+    for (what, id, value) in [
+        ("a policy", 32, policy(&[0x2a, 3, 0x80, 1])),
+        ("a purpose", 37, tlv(0x30, &[&[6, 3, 0x2a, 0x80, 1]])),
+        (
+            "a registeredID",
+            17,
+            tlv(0x30, &[&[0x88, 3, 0x2a, 0x80, 1]]),
+        ),
+    ] {
+        refused_value(what, ObjectIdentifier, &id_ce(id), &value);
+    }
 }
 
 #[test]

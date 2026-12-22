@@ -16,13 +16,14 @@ use std::slice::from_ref;
 use aspis_object_id::ObjectId;
 use aspis_x509::issue::{NodeSpec, RootSpec, WorkloadSpec};
 use aspis_x509::path::{
-    MAX_CANDIDATES, NeedsTree, PeerName, Purpose, TreeStatus, validate, validate_tree_signer,
+    MAX_CANDIDATES, NeedsTree, Peer, PeerName, Purpose, TreeStatus, TreeStatuses, validate,
+    validate_tree_signer,
 };
 use aspis_x509::testing::{validate_tree_signer_with, validate_with};
 use aspis_x509::time::life;
 use aspis_x509::{
-    CaCertificate, CaName, Certificate, EnterpriseNumber, PathError, ProfileError as E,
-    RealmDomain, Role, TrustAnchor, UnixTime,
+    CaCertificate, CaName, Certificate, DecodeError, EnterpriseNumber, PathError,
+    ProfileError as E, RealmDomain, Role, TrustAnchor, UnixTime,
 };
 use common::columns::*;
 use common::paths::*;
@@ -117,19 +118,30 @@ fn each_change_has_its_error() {
     }
 }
 
-/// With the library's own certificates and real signatures.
-#[test]
-fn each_purpose_accepts_real_signatures() {
+/// A node of the partner's realm, whose CA has a cross-certificate, with
+/// real signatures.
+fn partner_node_signed() -> Certificate {
     let partner = CaCertificate::from_certificate(&PKI.cross, &PKI.anchor).unwrap();
-    let partner_node = NodeSpec {
+    let node = NodeSpec {
         ca: &partner,
         node: pki::node(),
         key: public("node"),
         validity: dates(life::NODE),
     };
-    let unsigned = partner_node.unsigned(serial("partner node")).unwrap();
-    let partner_node = pki::sign(&unsigned, "partner-rpc-ca");
+    let unsigned = node.unsigned(serial("partner node")).unwrap();
+    pki::sign(&unsigned, "partner-rpc-ca")
+}
 
+/// The peer of a valid path, if the trees say `ca` and `leaf` of its two
+/// certificates.
+fn resolve(answer: NeedsTree, ca: TreeStatus, leaf: TreeStatus) -> Result<Peer, PathError> {
+    answer.resolve(TreeStatuses { ca, leaf })
+}
+
+/// With the library's own certificates and real signatures.
+#[test]
+fn each_purpose_accepts_real_signatures() {
+    let partner_node = partner_node_signed();
     let (realm, partner) = (pki::realm(), pki::partner());
     let everything = [
         PKI.cross.as_der(),
@@ -156,11 +168,24 @@ fn each_purpose_accepts_real_signatures() {
     ] {
         let answer = validate(leaf, &everything, &PKI.anchor, realm, purpose, pki::now()).unwrap();
         let lookup = answer.lookup();
-        assert_eq!(lookup.ca.to_name(), *ca.subject());
-        assert_eq!(lookup.ca_key, ca.key_id());
-        assert_eq!(lookup.ca_serial, ca.serial());
-        assert_eq!(lookup.serial, leaf.serial());
-        assert_eq!(*lookup.tbs_hash, leaf.tbs_hash());
+        // Each certificate, in the tree of the realm that issued it.
+        for (listing, certificate, issuer, issuer_key, of) in [
+            (
+                lookup.ca,
+                ca,
+                PKI.root.subject(),
+                PKI.anchor.key_id(),
+                &pki::realm(),
+            ),
+            (lookup.leaf, leaf, ca.subject(), ca.key_id(), realm),
+        ] {
+            assert_eq!(listing.issuer.to_name(), *issuer);
+            assert_eq!(listing.issuer_key, issuer_key);
+            assert_eq!(listing.serial, certificate.serial());
+            assert_eq!(listing.not_after, certificate.validity().not_after());
+            assert_eq!(*listing.tbs_hash, certificate.tbs_hash());
+            assert_eq!(listing.realm(), of);
+        }
         match purpose {
             Purpose::RpcNode => assert_eq!(lookup.principal.unwrap().to_string(), node_id()),
             Purpose::Workload => assert_eq!(lookup.principal, Some(&pki::workload())),
@@ -168,7 +193,7 @@ fn each_purpose_accepts_real_signatures() {
         }
         assert_eq!(lookup.hosts.is_empty(), lookup.principal.is_some());
 
-        let peer = answer.resolve(TreeStatus::Listed).unwrap();
+        let peer = resolve(answer, TreeStatus::Listed, TreeStatus::Listed).unwrap();
         assert_eq!(peer.key(), public(key));
         match peer.name() {
             PeerName::Principal(identity) => assert_eq!(identity.realm(), realm),
@@ -213,18 +238,88 @@ fn a_wrong_real_signature_is_refused() {
     assert_eq!(try_with(&leaf.stubbed("rpc-ca"), &good_ca), Err(of_leaf));
 }
 
-/// The key comes only with the tree's word that the certificate is in
+/// The key comes only with the trees' word that both certificates are in
 /// force. That there is no other way to it is checked in the module's
 /// documentation, by examples that must not compile.
 #[test]
 fn the_tree_decides() {
-    let answer = || node().run().0.unwrap();
-    assert!(answer().resolve(TreeStatus::Listed).is_ok());
-    let refused = |status| answer().resolve(status).map(drop);
-    assert_eq!(refused(TreeStatus::NotListed), Err(PathError::NotListed));
-    assert_eq!(refused(TreeStatus::Revoked), Err(PathError::Revoked));
-    // Nor does printing it give the key.
-    assert!(!format!("{:?}", answer()).contains("Key(2350"));
+    use TreeStatus::{Listed, NotListed, Revoked};
+    for (what, path) in paths() {
+        let answer = || path.run().0.unwrap();
+        for (ca, leaf, expected) in [
+            (Listed, Listed, Ok(())),
+            (Listed, NotListed, Err(PathError::NotListed)),
+            (Listed, Revoked, Err(PathError::Revoked)),
+            (NotListed, Listed, Err(PathError::CaNotListed)),
+            (NotListed, NotListed, Err(PathError::CaNotListed)),
+            (NotListed, Revoked, Err(PathError::CaNotListed)),
+            (Revoked, Listed, Err(PathError::CaRevoked)),
+            (Revoked, NotListed, Err(PathError::CaRevoked)),
+            (Revoked, Revoked, Err(PathError::CaRevoked)),
+        ] {
+            let found = resolve(answer(), ca, leaf).map(drop);
+            assert_eq!(found, expected, "{what}: {ca:?}, {leaf:?}");
+        }
+        // Nor does printing it give the key.
+        assert!(!format!("{:?}", answer()).contains("Key(2350"));
+    }
+}
+
+/// When a realm stops trusting another, it revokes the cross-certificate
+/// (ADR 0020, rule 10). The other realm's tree still lists its node, and
+/// that isn't enough.
+#[test]
+fn a_revoked_cross_certificate_ends_the_trust() {
+    let leaf = partner_node_signed();
+    let answer = || {
+        let candidates = [PKI.cross.as_der()];
+        let realm = pki::partner();
+        let purpose = Purpose::RpcNode;
+        validate(&leaf, &candidates, &PKI.anchor, &realm, purpose, pki::now()).unwrap()
+    };
+    // What each realm says of what it issued. The root's list, which is
+    // generated from its tree, revokes the cross-certificate.
+    let own = PKI.crl.clone().verify(&PKI.anchor).unwrap();
+    let ask = |answer: &NeedsTree| {
+        let ca = answer.lookup().ca;
+        assert_eq!(*ca.realm(), pki::realm(), "the realm that trusted");
+        assert_eq!(*answer.lookup().leaf.realm(), pki::partner());
+        match own.find(ca.serial) {
+            Some(_) => TreeStatus::Revoked,
+            None => TreeStatus::Listed,
+        }
+    };
+    let found = answer();
+    let ca = ask(&found);
+    assert_eq!(ca, TreeStatus::Revoked);
+    let found = resolve(found, ca, TreeStatus::Listed).map(drop);
+    assert_eq!(found, Err(PathError::CaRevoked));
+    // Nothing else is wrong with it.
+    assert!(resolve(answer(), TreeStatus::Listed, TreeStatus::Listed).is_ok());
+}
+
+/// A policy whose last number has zeros in front isn't DER, though it reads
+/// as the same numbers. With it, neither certificate of a path decodes.
+#[test]
+fn a_padded_policy_is_on_no_path() {
+    for (what, path) in paths() {
+        let padded = path.but(|p| {
+            for column in [&mut p.leaf, &mut p.ca] {
+                let own = column.extensions.iter().find(|(id, ..)| *id == id_ce(32));
+                let (_, critical, value) = own.unwrap().clone();
+                // The value ends with the policy, and that with one octet.
+                let mut policy = value[6..].to_vec();
+                let last = policy.pop().unwrap();
+                policy.extend([0x80, last]);
+                set(column, &id_ce(32), Some((critical, policies(&[&policy]))));
+            }
+        });
+        let leaf = Certificate::decode(&padded.leaf_der()).map(drop);
+        assert_eq!(leaf, Err(DecodeError::ObjectIdentifier), "{what}");
+        let (answer, count) = path.run_with(&[padded.ca_der()]);
+        assert_eq!(answer.map(drop), Err(PathError::NoIssuer), "{what}");
+        assert_eq!(count, 0, "{what}");
+    }
 }
 
 // The leaf.
@@ -890,7 +985,10 @@ fn a_ca_of_the_same_name_with_another_key_is_skipped() {
     );
     let (result, count) = path.run_with(&both);
     let answer = result.unwrap();
-    assert_eq!((answer.lookup().ca_key, count), (PKI.rpc.key_id(), 2));
+    assert_eq!(
+        (answer.lookup().leaf.issuer_key, count),
+        (PKI.rpc.key_id(), 2)
+    );
 }
 
 /// The error is the furthest candidate's, in any order, and a bad
@@ -942,7 +1040,7 @@ fn a_renewed_ca_certificate_is_found() {
     });
     for candidates in [[old.ca_der(), path.ca_der()], [path.ca_der(), old.ca_der()]] {
         let answer = path.run_with(&candidates).0.unwrap();
-        assert_eq!(answer.lookup().ca_serial, PKI.rpc_ca.serial());
+        assert_eq!(answer.lookup().ca.serial, PKI.rpc_ca.serial());
     }
 }
 

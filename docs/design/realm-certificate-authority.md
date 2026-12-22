@@ -249,7 +249,7 @@ sequenceDiagram
 1. Realm A's policy accepts realm B for RPC through an ASPIS-native federation ([0017](../decisions/0017-openid-federation-membership.md)).
 2. In a ceremony, A's root issues a cross-certificate for B's RPC CA from the CSR in B's federation metadata. The cross-certificate is limited to B's trust domain, with path length 0. B does the same for A.
 3. When a node in A connects to a node in B, each sends the chain through the cross-certificate that the other's root issued.
-4. Each checks the other's status against the other realm's signed tree roots ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 8).
+4. Each checks the other's status against the other realm's signed tree roots ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 8), and the cross-certificate against its own realm's tree.
 5. When A stops trusting B, A revokes the cross-certificate in its tree and in its root's CRL.
 
 ### 6.4 Another PKI cross-signs the HTTPS CA

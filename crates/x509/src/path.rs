@@ -12,7 +12,9 @@
 //! Neither says "trusted". The answer is a [`NeedsTree`] or a [`NeedsCrl`],
 //! which holds the peer's key back until the caller has asked the
 //! authorization tree, or the root's revocation list, about the certificate
-//! (ADR 0020, rule 7). The answer can't be copied:
+//! (ADR 0020, rule 7). A path has two certificates that can be revoked, the
+//! CA's and the leaf's, so a [`NeedsTree`] takes what the tree says of each.
+//! The answer can't be copied:
 //!
 //! ```compile_fail,E0599
 //! fn twice(answer: aspis_x509::path::NeedsTree) {
@@ -158,11 +160,8 @@ pub(crate) fn validate_with(
         // identifier, and so the same key: the leaf is checked once.
         check(leaf, ca.key()).map_err(PathError::Certificate)?;
         return Ok(NeedsTree {
-            ca: ca.name().clone(),
-            ca_key: ca.key_id(),
-            ca_serial: *certificate.serial(),
-            serial: *leaf.serial(),
-            tbs_hash: leaf.tbs_hash(),
+            ca: Listed::of(certificate, anchor.name(), anchor.key_id()),
+            leaf: Listed::of(leaf, ca.name(), ca.key_id()),
             peer: Peer {
                 name: claim.name,
                 key,
@@ -328,8 +327,8 @@ impl PeerName {
     }
 }
 
-/// What the authorization tree says of a certificate. The tree is that of
-/// the peer's realm (ADR 0020, rule 7).
+/// What an authorization tree says of a certificate. The tree to ask is that
+/// of the realm that issued the certificate: [`Listing::realm`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeStatus {
     /// The tree lists the certificate as in force.
@@ -340,60 +339,121 @@ pub enum TreeStatus {
     Revoked,
 }
 
+/// What the trees say of the two certificates of a path.
+///
+/// If the peer is in another realm, these are the words of two trees. The
+/// CA's certificate is then a cross-certificate, which the anchor's own realm
+/// revokes when it stops trusting the other one (ADR 0020, rule 10). The
+/// other realm's tree can't say so, and may not wish to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeStatuses {
+    /// Of the CA's certificate, from the tree of the anchor's own realm.
+    pub ca: TreeStatus,
+    /// Of the leaf, from the tree of the peer's realm.
+    pub leaf: TreeStatus,
+}
+
 /// What finds a certificate in the authorization tree.
 #[derive(Clone, Copy, Debug)]
-pub struct Lookup<'a> {
-    /// The issuing CA, which the root has certified.
-    pub ca: &'a CaName,
-    /// The identifier of the CA's key.
-    pub ca_key: KeyId,
-    /// The serial number of the CA's own certificate.
-    pub ca_serial: &'a SerialNumber,
-    /// The leaf's serial number.
+pub struct Listing<'a> {
+    /// The issuer.
+    pub issuer: &'a CaName,
+    /// The identifier of the issuer's key.
+    pub issuer_key: KeyId,
+    /// The certificate's serial number.
     pub serial: &'a SerialNumber,
-    /// SHA3-256 of the leaf's signed content.
+    /// The end of the period it is valid for.
+    pub not_after: UnixTime,
+    /// SHA3-256 of its signed content.
     pub tbs_hash: &'a [u8; 32],
-    /// The node or the workload, whose branch may be revoked.
+}
+
+impl Listing<'_> {
+    /// The realm whose tree lists the certificate: its issuer's.
+    pub fn realm(&self) -> &RealmDomain {
+        self.issuer.realm()
+    }
+}
+
+/// What to look for in the trees, for one path.
+#[derive(Clone, Copy, Debug)]
+pub struct Lookup<'a> {
+    /// The CA's certificate, which the root issued.
+    pub ca: Listing<'a>,
+    /// The leaf, which the CA issued.
+    pub leaf: Listing<'a>,
+    /// The node or the workload, whose branch in the leaf's tree may be
+    /// revoked.
     pub principal: Option<&'a ObjectId>,
     /// The hosts of an HTTPS server.
     pub hosts: &'a [String],
 }
 
-/// A valid path, whose leaf the caller must now look up in the
-/// authorization tree: [`Self::resolve`] takes the answer.
-#[must_use = "a valid path isn't a trusted peer: look the certificate up in the tree"]
-pub struct NeedsTree {
-    ca: CaName,
-    ca_key: KeyId,
-    ca_serial: SerialNumber,
+/// What a [`Listing`] borrows.
+struct Listed {
+    issuer: CaName,
+    issuer_key: KeyId,
     serial: SerialNumber,
+    not_after: UnixTime,
     tbs_hash: [u8; 32],
+}
+
+impl Listed {
+    fn of(certificate: &Certificate, issuer: &CaName, issuer_key: KeyId) -> Self {
+        Self {
+            issuer: issuer.clone(),
+            issuer_key,
+            serial: *certificate.serial(),
+            not_after: certificate.validity().not_after(),
+            tbs_hash: certificate.tbs_hash(),
+        }
+    }
+
+    fn listing(&self) -> Listing<'_> {
+        Listing {
+            issuer: &self.issuer,
+            issuer_key: self.issuer_key,
+            serial: &self.serial,
+            not_after: self.not_after,
+            tbs_hash: &self.tbs_hash,
+        }
+    }
+}
+
+/// A valid path, whose two certificates the caller must now look up in the
+/// authorization tree: [`Self::resolve`] takes the answers.
+#[must_use = "a valid path isn't a trusted peer: look its certificates up in the tree"]
+pub struct NeedsTree {
+    ca: Listed,
+    leaf: Listed,
     /// Held back until the tree has been asked.
     peer: Peer,
 }
 
 impl NeedsTree {
-    /// What to look for in the tree. It names the peer and doesn't vouch for
-    /// it.
+    /// What to look for, and in whose tree. It names the peer and doesn't
+    /// vouch for it.
     pub fn lookup(&self) -> Lookup<'_> {
         let (principal, hosts) = match &self.peer.name {
             PeerName::Principal(identity) => (Some(identity.id()), &[][..]),
             PeerName::Server(hosts) => (None, hosts.as_slice()),
         };
         Lookup {
-            ca: &self.ca,
-            ca_key: self.ca_key,
-            ca_serial: &self.ca_serial,
-            serial: &self.serial,
-            tbs_hash: &self.tbs_hash,
+            ca: self.ca.listing(),
+            leaf: self.leaf.listing(),
             principal,
             hosts,
         }
     }
 
-    /// The peer, if the tree lists its certificate as in force.
-    pub fn resolve(self, status: TreeStatus) -> Result<Peer, PathError> {
-        match status {
+    /// The peer, if the trees list both certificates as in force.
+    pub fn resolve(self, statuses: TreeStatuses) -> Result<Peer, PathError> {
+        match statuses.ca {
+            TreeStatus::Listed => {}
+            TreeStatus::NotListed => return Err(PathError::CaNotListed),
+            TreeStatus::Revoked => return Err(PathError::CaRevoked),
+        }
+        match statuses.leaf {
             TreeStatus::Listed => Ok(self.peer),
             TreeStatus::NotListed => Err(PathError::NotListed),
             TreeStatus::Revoked => Err(PathError::Revoked),
