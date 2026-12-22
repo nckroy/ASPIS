@@ -1266,6 +1266,12 @@ crate::kernel_test!(a_stepped_passive_server_keeps_its_callers_call, {
     // call to a passive handler, which donates the context on; the
     // handler's reply gives it back; the caller's call is never canceled,
     // and ends with the server's reply once stepping is off.
+    //
+    // A fault takes 1,000 steps, more than one budget holds, so a step count
+    // also goes on over refills. A slow host delivers the timer's interrupt
+    // tens of milliseconds late for each refill, so the budget is one that
+    // needs few of them, and a wait for a fault is made again, up to ten
+    // times, while steps are made: a wait of 5 s without one fails.
     let mut sc = scratch();
     let h = Handler::new(&mut sc);
     let s = space(&mut sc);
@@ -1284,9 +1290,19 @@ crate::kernel_test!(a_stepped_passive_server_keeps_its_callers_call, {
     hw::configure_single_stepping(srv.thread, 1_000).unwrap();
     let mut spec = Spec::of(Program::CallReport);
     spec.args = [sc.addr_of(sep), 0, 41];
+    (spec.budget_us, spec.period_us) = (5_000, 10_000);
     let cl = spawn_in(&mut sc, s, spec);
     let ctx = cl.tcb.sc().expect("the caller's context");
     for n in 0..3 {
+        let mut left = srv.tcb.debug().steps_left;
+        for _ in 0..10 {
+            if run_until(sending, ms(5_000)) {
+                break;
+            }
+            let now = srv.tcb.debug().steps_left;
+            assert!(now < left, "step {n}: none made, with {now} left");
+            left = now;
+        }
         let f = h.next(srv.tcb);
         assert_eq!(class(&f), ec::SOFTWARE_STEP_LOWER, "step {n}: {f:x?}");
         assert_eq!(cl.tcb.wait(), Wait::Call, "step {n} canceled the call");
