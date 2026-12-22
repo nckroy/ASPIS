@@ -77,6 +77,7 @@ pub struct Spec {
     /// x8: the trap call [`Program::TrapAll`] makes (C15).
     pub call: u64,
     pub priority: u8,
+    /// 0 leaves the context as it was made: not configured.
     pub budget_us: u64,
     pub period_us: u64,
     pub extra_refills: u32,
@@ -156,15 +157,17 @@ pub fn spawn_in(sc: &mut Scratch, s: SlotRef, spec: Spec) -> User {
 pub fn spawn_from(sc: &mut Scratch, ut: SlotRef, s: SlotRef, spec: Spec) -> User {
     let t = sc.make_from(ut, ObjectType::Thread);
     let c = sc.make(ObjectType::SchedContext(8));
-    context::configure(
-        spec.core.map_or_else(control, control_of),
-        c,
-        spec.budget_us,
-        spec.period_us,
-        spec.extra_refills,
-        spec.badge,
-    )
-    .unwrap_or_else(|e| panic!("can't configure {spec:?}: {e:?}"));
+    if spec.budget_us != 0 {
+        context::configure(
+            spec.core.map_or_else(control, control_of),
+            c,
+            spec.budget_us,
+            spec.period_us,
+            spec.extra_refills,
+            spec.badge,
+        )
+        .unwrap_or_else(|e| panic!("can't configure {spec:?}: {e:?}"));
+    }
     thread::configure_space(t, cboot::root_slot(cboot::ROOT_SELF), s).unwrap();
     thread::set_priority(t, first_thread(), spec.priority).unwrap();
     thread::bind_context(t, c).unwrap();

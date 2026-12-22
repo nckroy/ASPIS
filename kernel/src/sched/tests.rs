@@ -1109,6 +1109,54 @@ crate::kernel_test!(configure_rejects_bad_parameters, {
     testkit::finish(sc);
 });
 
+crate::kernel_test!(a_share_starts_a_thread_that_waits_for_it, {
+    // How the root server shuts the node down (C72; ADR 0081, rule 4): a
+    // thread that is bound and resumed with a context nobody configured
+    // takes no share, and doesn't run. Its first share makes it run, once
+    // another thread, which is suspended, has given that share up.
+    let mut sc = scratch();
+    let full = |sc: &mut Scratch| {
+        // The rest of the core, so that nothing fits but what is given up.
+        let c = sc.make(ObjectType::SchedContext(8));
+        configure(control(), c, 7_500, 10_000, 0, 0).unwrap();
+    };
+    let mut spec = Spec::of(Program::SpinReport);
+    spec.args = [1, 100_000, 0];
+    (spec.budget_us, spec.period_us) = (3_000, 20_000);
+    let boot = spawn(&mut sc, spec);
+    full(&mut sc);
+    spec.budget_us = 0;
+    spec.priority = 255;
+    let runner = spawn(&mut sc, spec);
+    let context = Sc(cap::cap(runner.context).object().unwrap().0);
+    assert!(runner.tcb.has(flag::RESUMED) && !context.is_configured());
+    run_ms(10);
+    assert_eq!(report::count_of(runner.tcb.0), 0, "it ran with no share");
+    assert!(report::count_of(boot.tcb.0) > 0);
+
+    // It is refused what the other hasn't given up, and nothing changes.
+    let give = || configure(control(), runner.context, 2_800, 20_000, 0, 0);
+    thread::suspend(boot.thread).unwrap();
+    assert_eq!(give(), Err(Error::Share(Refused::PastShare)));
+    assert!(!context.is_configured() && !runner.tcb.has(flag::QUEUED));
+
+    configure(control(), boot.context, 1_000, 100_000, 0, 0).unwrap();
+    give().unwrap();
+    let before = report::count_of(boot.tcb.0);
+    watch(runner.tcb, None);
+    N.store(3, Ordering::Relaxed);
+    assert!(
+        run_until(reports_of_1_n, ms(5_000)),
+        "its share didn't start it"
+    );
+    assert_eq!(
+        report::count_of(boot.tcb.0),
+        before,
+        "a suspended thread ran"
+    );
+    testkit::finish(sc);
+});
+
 crate::kernel_test!(suspend_and_resume_running_and_ready_threads, {
     let mut sc = scratch();
     let mut spec = Spec::of(Program::SpinReport);
