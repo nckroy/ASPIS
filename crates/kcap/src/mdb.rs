@@ -166,7 +166,8 @@ fn related(a: &Cap, b: &Cap) -> bool {
             } => first <= bf && bl <= last,
             _ => false,
         },
-        Cap::Null | Cap::Zombie { .. } => false,
+        // The power capability doesn't copy, so nothing is its child (C72).
+        Cap::Null | Cap::Zombie { .. } | Cap::Power => false,
         _ => {
             a.same_object(b)
                 && match (a, b) {

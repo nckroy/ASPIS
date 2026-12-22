@@ -38,6 +38,7 @@
 //! | Device control | tag | the first requester ID (0-31) and the last (32-63) |
 //! | Device | tag, size bits (5-10), pointer (13-47, in place) | 0 |
 //! | SMMU table | tag, role (5-6), size bits (7-12), pointer >> 12 (13-48) | 0 |
+//! | Power | tag | 0 |
 //!
 //! **Bindings** (C12). A copy that a thread keeps of an endpoint or a
 //! scheduling context presented to it records its role in its own encoding
@@ -95,6 +96,11 @@
 //! capability becomes a zombie. The SMMUv3's shared tables live as the
 //! ITS's do: in slots of a kernel page that no lookup reaches, never
 //! copied, and stepped past by a revocation ([`Cap::is_hardware_table`]).
+//!
+//! **Power** (C72; ADR 0081, rule 1). The power capability turns the machine
+//! off or resets it. There is one machine, so it names nothing more, as
+//! interrupt control doesn't. It never copies, so the root server, which gets
+//! the only one, can't pass one on, and it has no children.
 //!
 //! C16 adds jobs (ADR 0058). A job capability and a job-memory capability
 //! that name one 2 KiB job record are one object ([`Cap::same_object`]),
@@ -163,7 +169,7 @@ const TAG_LOG_RING: u64 = 18;
 /// (ADR 0042, rule 2), so 11 digits.
 pub const LOG_BADGE_BITS: u32 = 44;
 // Tag 19 is kept for the boot framebuffer's object, which C24 builds
-// (C17a; ADR 0042, rule 5). Tags 27 to 31 are unused.
+// (C17a; ADR 0042, rule 5). Tags 28 to 31 are unused.
 const TAG_IRQ_CONTROL: u64 = 20;
 const TAG_IRQ_HANDLER: u64 = 21;
 const TAG_ITS_TABLE: u64 = 22;
@@ -171,6 +177,7 @@ const TAG_ITS_DEVICE: u64 = 23;
 const TAG_DEVICE_CONTROL: u64 = 24;
 const TAG_DEVICE: u64 = 25;
 const TAG_SMMU_TABLE: u64 = 26;
+const TAG_POWER: u64 = 27;
 
 /// Slots in a memory object's record: slot 0 is the park slot, slot 1 holds
 /// a pager-backed object's copy of its pager's endpoint (C15; kernel
@@ -664,6 +671,8 @@ pub enum Kind {
     // C20a's. An SMMU table names none, as an ITS table.
     DeviceControl,
     Device,
+    // C72's.
+    Power,
 }
 
 impl Kind {
@@ -697,6 +706,7 @@ impl Kind {
             Kind::LogRing => TAG_LOG_RING,
             Kind::DeviceControl => TAG_DEVICE_CONTROL,
             Kind::Device => TAG_DEVICE,
+            Kind::Power => TAG_POWER,
         }) as u8
     }
 }
@@ -931,6 +941,10 @@ pub enum Cap {
     /// that no lookup reaches, can't be derived, and a revocation steps
     /// past it.
     SmmuTable { ptr: u64, bits: u8, role: SmmuRole },
+    /// Power control (C72; ADR 0081, rule 1): it turns the machine off or
+    /// resets it. It names no memory, carries no rights, and doesn't copy;
+    /// it can be moved. Nothing descends from it.
+    Power,
 }
 
 impl Cap {
@@ -1049,6 +1063,7 @@ impl Cap {
                 0,
             ],
             Cap::IrqControl => [TAG_IRQ_CONTROL, 0],
+            Cap::Power => [TAG_POWER, 0],
             Cap::LogRing { rights, badge } => [TAG_LOG_RING | (rights.bits() as u64) << 5, badge],
             Cap::IrqHandler { ptr } => [TAG_IRQ_HANDLER | ((ptr & ADDR_MASK) >> 7) << 5, 0],
             Cap::ItsTable { ptr, bits, role } => [
@@ -1211,6 +1226,7 @@ impl Cap {
                 rights: Rights::from_bits((w0 >> 5) as u8),
             },
             TAG_IRQ_CONTROL => Cap::IrqControl,
+            TAG_POWER => Cap::Power,
             TAG_LOG_RING => Cap::LogRing {
                 rights: Rights::from_bits((w0 >> 5) as u8),
                 badge: w1,
@@ -1346,7 +1362,7 @@ impl Cap {
             Cap::WaitSet { ptr, bits, .. } => {
                 (MIN_WAIT_SET_BITS..=MAX_WAIT_SET_BITS).contains(&bits) && aligned(ptr, bits as u32)
             }
-            Cap::IrqControl => true,
+            Cap::IrqControl | Cap::Power => true,
             Cap::LogRing { badge, .. } => badge >> LOG_BADGE_BITS == 0,
             Cap::IrqHandler { ptr } => aligned(ptr, HANDLER_BITS),
             Cap::ItsTable { ptr, bits, .. } => {
@@ -1454,6 +1470,7 @@ impl Cap {
             Cap::LogRing { .. } => Kind::LogRing,
             Cap::DeviceControl { .. } => Kind::DeviceControl,
             Cap::Device { .. } => Kind::Device,
+            Cap::Power => Kind::Power,
             // No lookup reaches one (module docs).
             Cap::ItsTable { .. } | Cap::SmmuTable { .. } => Kind::Null,
         }
@@ -1463,8 +1480,8 @@ impl Cap {
     /// scheduling-control capabilities carry none, as in seL4, and nor does
     /// a zombie; nor do C13b's interrupt control, handler, ITS table and
     /// ITS device capabilities, C16's job-memory capability, whose kind
-    /// fixes what it allows, and C20a's device control, device and SMMU
-    /// table capabilities.
+    /// fixes what it allows, C20a's device control, device and SMMU table
+    /// capabilities, and C72's power capability.
     pub const fn rights(&self) -> Rights {
         match *self {
             Cap::Frame { rights, .. }
@@ -1909,8 +1926,9 @@ impl Cap {
             Cap::DeviceMemory { base, bits, .. } => Some((base, 1 << bits)),
             // Interrupt control names the interrupt controller, and the log
             // ring's capability the kernel's ring, not memory (C17a).
-            // Device control names requester IDs (C20a).
-            Cap::IrqControl | Cap::LogRing { .. } | Cap::DeviceControl { .. } => None,
+            // Device control names requester IDs (C20a), and power the
+            // machine (C72).
+            Cap::IrqControl | Cap::LogRing { .. } | Cap::DeviceControl { .. } | Cap::Power => None,
             Cap::IrqHandler { ptr } => Some((ptr, 1 << HANDLER_BITS)),
             Cap::ItsTable { ptr, bits, .. }
             | Cap::ItsDevice { ptr, bits }
@@ -1942,7 +1960,8 @@ impl Cap {
     /// Two scheduling-control capabilities are the same object when they
     /// name the same core, and two interrupt control capabilities always
     /// are: there is one interrupt controller. So are two log-ring
-    /// capabilities: there is one log ring (C17a). Two device-control
+    /// capabilities, since there is one log ring (C17a), and two power
+    /// capabilities would be, of which there is only one (C72). Two device-control
     /// capabilities are when their ranges are equal (C20a); one with a
     /// narrower range descends from the other all the same
     /// ([`crate::mdb::derives_from`]). A pager capability and a
@@ -1954,7 +1973,7 @@ impl Cap {
         if let (Cap::SchedControl { core: a }, Cap::SchedControl { core: b }) = (self, other) {
             return a == b;
         }
-        if let (Cap::IrqControl, Cap::IrqControl) = (self, other) {
+        if let (Cap::IrqControl, Cap::IrqControl) | (Cap::Power, Cap::Power) = (self, other) {
             return true;
         }
         if let (Cap::DeviceControl { .. }, Cap::DeviceControl { .. }) = (self, other) {

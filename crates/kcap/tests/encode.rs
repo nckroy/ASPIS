@@ -232,9 +232,9 @@ fn address_space_endpoint_and_zombie_fields_round_trip() {
 #[test]
 fn unknown_tags_and_stray_bits_are_refused() {
     // Tags 13 to 15 are C15's, 16 and 17 C16's, 18 C17a's, 20 to 23
-    // C13b's, 24 to 26 C20a's; 19 is kept for C24's boot framebuffer, and 27
-    // to 31 are unused.
-    for tag in (19..20).chain(27..32) {
+    // C13b's, 24 to 26 C20a's, 27 C72's; 19 is kept for C24's boot
+    // framebuffer, and 28 to 31 are unused.
+    for tag in (19..20).chain(28..32) {
         assert_eq!(Cap::decode([tag, 0]), None, "tag {tag}");
     }
     // Zombie codes 0 to 8 name kinds: 6 is C15's memory object, 7 C13b's
@@ -1882,6 +1882,7 @@ fn kind_codes_are_the_tags() {
         Cap::ItsDevice { ptr: 0, bits: 9 },
         Cap::DeviceControl { first: 0, last: 0 },
         Cap::Device { ptr: 0, bits: 13 },
+        Cap::Power,
     ];
     let mut codes = Vec::new();
     for c in caps {

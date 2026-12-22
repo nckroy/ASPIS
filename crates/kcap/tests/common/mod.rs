@@ -191,6 +191,7 @@ pub fn key(cap: &Cap) -> ObjKey {
             ..
         } => 21,
         Cap::SmmuTable { .. } => 22,
+        Cap::Power => return (23, 0, 0),
         Cap::Null => 0,
     };
     let (base, size) = cap.object().unwrap_or((0, 0));
