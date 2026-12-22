@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_boot::badge::grant_number;
 use aspis_boot::check::{
-    BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MAX_CORES,
-    MANAGE_OFFER, MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
+    BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MANAGE_OFFER,
+    MAX_CORES, MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
     MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment,
     reserved_pages, share_on,
 };

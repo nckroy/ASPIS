@@ -46,6 +46,24 @@ impl<const N: usize> Originals<N> {
         all.filter(|&(_, bits)| bits != 0)
     }
 
+    /// The size of the one at `place`, if nobody has it.
+    pub fn at(&self, place: usize) -> Option<u8> {
+        self.0.get(place).copied().filter(|&bits| bits != 0)
+    }
+
+    /// Whether some of them, each once, have `pages` pages in all. Each size
+    /// divides every larger one, so what the larger ones leave is what the
+    /// smaller ones must make up.
+    pub fn adds_up(&self, pages: u64) -> bool {
+        let left = (0..64).rev().fold(pages, |left, bits| {
+            let of_size = self.iter().filter(|&(_, b)| b == bits).count() as u64;
+            let one = self::pages(bits);
+            let taken = left.checked_div(one).unwrap_or(0).min(of_size);
+            left - taken * one
+        });
+        left == 0
+    }
+
     /// The smallest of at least `bits`, the first such on a tie, and then
     /// nobody else's.
     fn take(&mut self, bits: u8) -> Option<(usize, u8)> {

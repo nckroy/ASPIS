@@ -678,6 +678,32 @@ fn a_request_of_an_old_generation_is_dropped() {
     );
 }
 
+/// Its manager unregisters a job that the server can't ask about any more.
+#[test]
+fn a_job_out_of_reach_leaves_its_row_and_not_its_memory() {
+    let words = Words::default();
+    let mut w = world(&words, 4_000);
+    w.add_original(0, 26, false);
+    w.add_original(1, 26, false);
+    let a = job(&mut w, 0, NO_LIMIT);
+    let piece = Call::Piece {
+        number: 1,
+        bits: 20,
+    };
+    assert!(matches!(w.call(a, piece), Reply::Piece(_)));
+    let whole = w.server.pieces().whole_originals();
+    let n = w.jobs[a].number.unwrap();
+    assert_eq!(w.server.lost(n.0), Ok(()));
+    assert!(w.server.rows().find(n).is_none());
+    let again = Err(aspis_memory::rows::NotEnded::NoSuchJob);
+    assert_eq!(w.server.lost(n.0), again);
+    assert_eq!(w.server.unregister(n.0, true), again);
+    w.server.call(n, piece);
+    assert_eq!(w.round(), Some(Reply::NotRegistered));
+    // The original that the piece is from isn't whole again.
+    assert_eq!(w.server.pieces().whole_originals(), whole);
+}
+
 #[test]
 fn a_job_that_ends_while_it_waits_is_forgotten() {
     let words = Words::default();

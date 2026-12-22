@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The page on which the root server tells the memory server what it has: its
-//! settings, and where the originals in its keep node lie in physical memory,
-//! which nobody else can learn (ADR 0073, rule 5; ADR 0074, rule 2).
+//! settings, the core that it runs on, which no capability of its own tells
+//! it, and where the originals in its keep node lie in physical memory, which
+//! nobody else can learn (ADR 0073, rule 5; ADR 0074, rule 2).
 //!
 //! It is the first page of the memory server's keep memory. The root server
-//! writes it before each start, while nobody else has it mapped. It is of
+//! writes it before the start, while nobody else has it mapped. It is of
 //! 512 words of 64 bits, the low octet first:
 //!
 //! | Word | What |
@@ -14,7 +15,7 @@
 //! | 0 | [`VERSION`], written last |
 //! | 1 to 5 | the settings, in [`Wanted`]'s order |
 //! | 6 | how many originals there are |
-//! | 7 | 0 |
+//! | 7 | the core of the server's share, counted among those online |
 //! | 8 to 263 | an original each: the one at place 0 of the keep node first |
 //! | the rest | not read |
 //!
@@ -38,7 +39,7 @@ pub const VERSION: u64 = 0x6d65_6d6f_0000_0001;
 
 const SETTINGS: u64 = 1;
 const COUNT: u64 = 6;
-const RESERVED: u64 = 7;
+const CORE: u64 = 7;
 const FIRST: u64 = 8;
 const _: () = assert!((FIRST + ORIGINALS as u64) * 8 <= PAGE);
 
@@ -68,7 +69,7 @@ pub enum Bad {
     Version(u64),
     /// This setting is out of its range.
     Setting(BadSetting),
-    /// A setting's word holds more than 32 bits.
+    /// A setting's word holds more than 32 bits, or the core's more than 16.
     Word(u64),
     /// More originals than there are places for.
     Count(u64),
@@ -82,6 +83,9 @@ pub enum Bad {
 #[derive(Clone, Copy, Debug)]
 pub struct Handover {
     pub settings: Settings,
+    /// The core that the server has its share of, counted among those online,
+    /// as `aspis.manager`'s `configure` takes it.
+    pub core: u16,
     originals: [Kept; ORIGINALS],
     count: usize,
 }
@@ -111,9 +115,7 @@ impl Handover {
             lending_batch_pages: setting(4)?,
         };
         let settings = Settings::new(wanted).map_err(Bad::Setting)?;
-        if word(RESERVED)? != 0 {
-            return Err(Bad::Word(RESERVED));
-        }
+        let core = u16::try_from(word(CORE)?).map_err(|_| Bad::Word(CORE))?;
         let n = word(COUNT)?;
         let count = usize::try_from(n).unwrap_or(usize::MAX);
         let mut originals = [Kept::default(); ORIGINALS];
@@ -129,6 +131,7 @@ impl Handover {
         }
         Ok(Handover {
             settings,
+            core,
             originals,
             count,
         })
@@ -172,6 +175,7 @@ pub enum NotWritten {
 /// how many originals there are.
 pub fn write(
     settings: &Wanted,
+    core: u16,
     originals: impl IntoIterator<Item = Kept>,
     mut put: impl FnMut(u64, u64) -> bool,
 ) -> Result<usize, NotWritten> {
@@ -201,7 +205,7 @@ pub fn write(
         count += 1;
     }
     put(COUNT, count as u64)?;
-    put(RESERVED, 0)?;
+    put(CORE, core.into())?;
     put(0, VERSION)?;
     Ok(count)
 }

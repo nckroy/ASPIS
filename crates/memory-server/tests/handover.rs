@@ -36,7 +36,7 @@ fn kept(base: u64, bits: u8, used: bool) -> Kept {
 
 fn page(originals: &[Kept]) -> Page {
     let mut p = OLD;
-    let n = write(&DEFAULTS, originals.iter().copied(), put(&mut p));
+    let n = write(&DEFAULTS, 3, originals.iter().copied(), put(&mut p));
     assert_eq!(n, Ok(originals.len()));
     p
 }
@@ -55,6 +55,7 @@ fn what_is_written_is_read() {
     for some in [&[][..], &three()] {
         let h = read(&page(some)).unwrap();
         assert_eq!(h.originals(), some);
+        assert_eq!(h.core, 3);
         assert_eq!(h.settings.low_watermark(), 4_096);
         assert_eq!(h.settings.reclaim_within_ms(), DEFAULTS.reclaim_within_ms);
         assert_eq!(h.settings.pressure_wait_ms(), DEFAULTS.pressure_wait_ms);
@@ -104,7 +105,9 @@ fn each_word_counts() {
         let word = word | 1 << 32;
         assert_eq!(with(n, word), Err(Bad::Word(n as u64)));
     }
-    assert_eq!(with(7, 1), Err(Bad::Word(7)));
+    // The core.
+    assert_eq!(with(7, 0xffff), Ok(3));
+    assert_eq!(with(7, 0x1_0000), Err(Bad::Word(7)));
     // The count.
     assert_eq!(with(6, 0), Ok(0));
     assert_eq!(with(6, 2), Ok(2));
@@ -175,7 +178,7 @@ fn random_words() {
 fn what_isnt_written_isnt_read() {
     let mut p = page(&three());
     let bad = |p: &mut Page, all: &[Kept], n| {
-        let r = write(&DEFAULTS, all.iter().copied(), put(p));
+        let r = write(&DEFAULTS, 3, all.iter().copied(), put(p));
         assert_eq!(r, Err(NotWritten::Original(n)));
         assert_eq!(read(p).err(), Some(Bad::Version(0)));
     };
@@ -186,14 +189,14 @@ fn what_isnt_written_isnt_read() {
     bad(&mut p, &[a, c, b], 2);
     bad(&mut p, &[a, a], 1);
     let many = (0..=ORIGINALS as u64).map(|n| kept(n << 12, 12, false));
-    let r = write(&DEFAULTS, many, put(&mut p));
+    let r = write(&DEFAULTS, 3, many, put(&mut p));
     assert_eq!(r, Err(NotWritten::TooMany));
     assert_eq!(read(&p).err(), Some(Bad::Version(0)));
     // A write that fails, wherever.
     for fails in 0..12 {
         let (mut p, mut n) = (page(&three()), 0);
         let mut to = put(&mut p);
-        let r = write(&DEFAULTS, three(), |at, word| {
+        let r = write(&DEFAULTS, 3, three(), |at, word| {
             n += 1;
             n - 1 != fails && to(at, word)
         });
@@ -207,7 +210,7 @@ fn what_isnt_written_isnt_read() {
         low_watermark_pages: 1_024,
         ..DEFAULTS
     };
-    assert_eq!(write(&low, three(), put(&mut p)), Ok(3));
+    assert_eq!(write(&low, 3, three(), put(&mut p)), Ok(3));
     let e = Bad::Setting(BadSetting::LowWatermark);
     assert_eq!(read(&p).err(), Some(e));
     // A page that ends early.

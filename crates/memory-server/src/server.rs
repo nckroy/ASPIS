@@ -435,6 +435,15 @@ impl<'w> Server<'w> {
         Ok(())
     }
 
+    /// The capability to a registered job is dead, though the job's manager
+    /// still names it. The registration is over, and nothing that the job
+    /// had is free ([`Action::ReadJob`] finds the same).
+    pub fn lost(&mut self, number: u32) -> Result<(), NotEnded> {
+        let row = self.rows.find(Number(number));
+        self.lose(row.ok_or(NotEnded::NoSuchJob)?);
+        Ok(())
+    }
+
     /// The kernel asks for memory. A request that names a job which isn't
     /// registered any more is dropped: the kernel ends its wait with the
     /// job. Says whether there is such a job.

@@ -11,7 +11,9 @@
 //!
 //! **Below zero** a call is told when to come again, and nothing is done for
 //! it. Every method of `aspis.memory/1` and `aspis.memory.pager/1` declares
-//! `exhausted` for that. The call protocol's own methods, such as closing a
+//! `exhausted` for that. A call that comes when it was told, or later, is
+//! served, though the refusal has cost something too: the job pays for that
+//! with its next wait. The call protocol's own methods, such as closing a
 //! session, have no such error, so C lets the runtime answer them. They are
 //! charged, and count as calls, all the same.
 //!
@@ -57,8 +59,9 @@ struct Account {
     left: i64,
     /// Up to when `left` was filled up.
     at: Ms,
-    /// The job was told to come again now, or later.
-    told: Ms,
+    /// The job was told to come again now, or later, and hasn't been served
+    /// since.
+    told: Option<Ms>,
     /// How many calls in a row came before that.
     early: u8,
     cut: bool,
@@ -68,7 +71,7 @@ const NEW: Account = Account {
     job: None,
     left: CALLS_BURST_US as i64,
     at: 0,
-    told: 0,
+    told: None,
     early: 0,
     cut: false,
 };
@@ -125,23 +128,27 @@ impl Calls {
         if a.cut {
             return Verdict::Gone;
         }
-        if a.left >= 0 {
-            a.early = 0;
+        let waited = a.told.is_some_and(|told| now >= told);
+        if a.left >= 0 || waited {
+            (a.early, a.told) = (0, None);
             return Verdict::Serve;
         }
-        if now < a.told {
-            a.early = a.early.saturating_add(1);
-            if a.early >= EARLY_CALLS {
-                a.cut = true;
-                return Verdict::CutOff;
+        let told = match a.told {
+            // It is early.
+            Some(told) => {
+                a.early = a.early.saturating_add(1);
+                if a.early >= EARLY_CALLS {
+                    a.cut = true;
+                    return Verdict::CutOff;
+                }
+                told
             }
-        } else {
-            // It waited as it was told, and the refusal before cost
-            // something too.
-            a.early = 0;
-            a.told = now.saturating_add(a.left.unsigned_abs().div_ceil(PER_MS));
-        }
-        let wait = a.told.saturating_sub(now).max(1);
+            None => {
+                let back = a.left.unsigned_abs().div_ceil(PER_MS);
+                *a.told.insert(now.saturating_add(back))
+            }
+        };
+        let wait = told.saturating_sub(now).max(1);
         Verdict::Exhausted {
             retry_after_ms: u32::try_from(wait).unwrap_or(u32::MAX),
         }

@@ -9,31 +9,38 @@ use aspis_memory::settings::*;
 
 const JOB: Number = Number(3 | 7 << 8);
 
-/// A job that waits as it is told is never cut off, whatever its calls cost.
+/// A job that waits as it is told is never cut off, whatever its calls cost,
+/// and is never told to wait twice in a row, whatever that costs.
 #[test]
 fn a_patient_job_is_never_cut_off() {
-    for cost in [1, 50, 900, 40_000] {
+    for (cost, refusal) in [(1, 20), (50, 20), (50, 400), (900, 5_000), (40_000, 20)] {
         let (mut calls, mut now, mut served) = (Calls::new(), 5, 0u64);
+        let (mut waited, mut refused) = (false, 0);
         let began = now;
         for _ in 0..20_000 {
             match calls.arrives(JOB, now) {
                 Verdict::Serve => {
                     calls.took(JOB, cost, now);
                     served += 1;
+                    waited = false;
                 }
                 Verdict::Exhausted { retry_after_ms } => {
                     // The refusal costs something too.
-                    calls.took(JOB, 20, now);
+                    calls.took(JOB, refusal, now);
                     assert!(retry_after_ms > 0);
+                    assert!(!waited, "told to wait twice");
+                    waited = true;
+                    refused += refusal;
                     now += Ms::from(retry_after_ms);
                 }
                 other => panic!("{other:?} after {served}"),
             }
         }
         // It got no more than the rate allows, but for the last call.
-        let most = u64::from(CALLS_BURST_US) + (now - began) + cost;
-        assert!(served * cost <= most, "{served} calls of {cost}");
-        assert!(served * cost + 20 * 20_000 >= most - cost);
+        let most = u64::from(CALLS_BURST_US) + (now - began) + cost + refusal;
+        let took = served * cost + refused;
+        assert!(took <= most, "{served} calls of {cost}");
+        assert!(took >= most - 2 * (cost + refusal), "{took} of {most}");
     }
 }
 

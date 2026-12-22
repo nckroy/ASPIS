@@ -65,3 +65,37 @@ fn no_more_than_the_table_holds() {
     assert_eq!(o.iter().count(), 2);
     assert_eq!((pages(12), pages(26)), (1, 16384));
 }
+
+/// Against every choice there is.
+#[test]
+fn what_some_originals_add_up_to() {
+    let all = [
+        (26, false),
+        (14, false),
+        (12, false),
+        (14, false),
+        (15, true),
+        (17, false),
+        (14, false),
+    ];
+    let o = of(&all);
+    let sizes: Vec<u64> = left(&o).iter().map(|&(_, bits)| pages(bits)).collect();
+    let sums: std::collections::BTreeSet<u64> = (0..1u32 << sizes.len())
+        .map(|set| {
+            let mine = sizes.iter().enumerate();
+            mine.filter(|&(n, _)| set >> n & 1 != 0)
+                .map(|(_, p)| p)
+                .sum()
+        })
+        .collect();
+    for n in (0..100).chain(pages(26) - 50..pages(26) + 100) {
+        assert_eq!(o.adds_up(n), sums.contains(&n), "{n}");
+    }
+    assert!(!o.adds_up(u64::MAX));
+    assert!(of(&[]).adds_up(0));
+    assert!(!of(&[]).adds_up(1));
+    assert_eq!(
+        (o.at(0), o.at(4), o.at(5), o.at(99)),
+        (Some(26), None, Some(17), None)
+    );
+}
