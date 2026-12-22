@@ -15,6 +15,12 @@
 //!
 //! All that can be asked is asked at once. Two questions name the realm, so
 //! they wait for its name.
+//!
+//! **A [`Question`] prints itself in plain words,** with its facts, what
+//! can't be undone and what the default is. The program logs that beside the
+//! facts' octets.
+
+mod text;
 
 use alloc::{string::String, vec::Vec};
 
@@ -80,6 +86,9 @@ pub struct Look<'a> {
     /// The SHA3-256 of the sectors for the root key's file
     /// ([`digest`](crate::disk::digest)), or None if they are zeros.
     pub root_file: Option<[u8; 32]>,
+    /// The same of the recovery key's sector. Somebody may have moved the
+    /// file elsewhere, and the key that opens it is still here.
+    pub recovery_key: Option<[u8; 32]>,
 }
 
 /// A question, by its number.
@@ -99,8 +108,8 @@ pub enum Number {
     /// May these leftover keys be destroyed? They may be the keys of a
     /// realm whose tree was lost.
     Leftovers = 6,
-    /// May the root key's file on this disk be replaced? It may be another
-    /// realm's only copy.
+    /// May the root key that is saved on this disk be replaced, its file and
+    /// its recovery key? Either may be another realm's only copy.
     RootFile = 7,
     /// Was there ever a realm on this node's disk? If a wrong no is given,
     /// the old tree stays on the disk for good, unread, with up to 49 MiB of
@@ -199,8 +208,9 @@ pub struct Founding {
     pub number: types::PolicyNumber,
     /// The keys to destroy first, by ascending row.
     pub leftovers: Vec<Row>,
-    /// Whether the root key's file replaces one.
-    pub replaces_file: bool,
+    /// Whether the root key's file or its recovery key replaces one, which a
+    /// person has agreed to.
+    pub replaces_saved: bool,
     /// What the person says of an earlier realm, where the authorization
     /// service doesn't know.
     pub before: Option<Before>,
@@ -294,7 +304,7 @@ impl Asking<'_, '_> {
                 administrator: administrator?,
                 number: number?,
                 leftovers: table.leftovers,
-                replaces_file: file?,
+                replaces_saved: file?,
                 before: before?,
             }))
         })())
@@ -400,13 +410,16 @@ impl Asking<'_, '_> {
         Ok(self.count(Number::Leftovers, facts, given, |a| yes(a.yes)))
     }
 
-    /// Asked only if there is a file. Gives whether there is.
+    /// Asked only if there is a file or a recovery key. Gives whether there
+    /// is.
     fn root_file(&mut self) -> Result<Option<bool>, Stop> {
-        let Some(hash) = &self.look.root_file else {
+        let (file, recovery_key) = (&self.look.root_file, &self.look.recovery_key);
+        if file.is_none() && recovery_key.is_none() {
             return Ok(Some(false));
-        };
+        }
         let facts = types::FileFacts {
-            hash: Array(Seq::Slice(hash)),
+            file: file.as_ref().map(|hash| Array(Seq::Slice(hash))),
+            recovery_key: recovery_key.as_ref().map(|hash| Array(Seq::Slice(hash))),
         };
         let facts = written(|w| facts.encode(w, &EncodeCx::ANY))?;
         let given = self.answers.file.as_ref();

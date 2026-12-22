@@ -125,11 +125,17 @@ t-leftovers-answer--facts---value = %x22 *170json-b64-4 [ json-b64-2 / json-b64-
 t-leftovers-answer--yes = %x22 %s"yes" %x22 ":" json-bool
 
 ; file_facts
-t-file-facts = "{" t-file-facts--hash "}"
-t-file-facts--hash = %x22 %s"hash" %x22 ":" t-file-facts--hash---value
-t-file-facts--hash---value = "[" t-file-facts--hash---value---elem 31( "," t-file-facts--hash---value---elem ) "]"
-t-file-facts--hash---value---elem = json-uint
+t-file-facts = "{" [ t-file-facts---b0 ] "}"
+t-file-facts--file = %x22 %s"file" %x22 ":" t-file-facts--file---value
+t-file-facts--file---value = "[" t-file-facts--file---value---elem 31( "," t-file-facts--file---value---elem ) "]"
+t-file-facts--file---value---elem = json-uint
     ; constraint: at most 255
+t-file-facts--recovery-key = %x22 %s"recovery_key" %x22 ":" t-file-facts--recovery-key---value
+t-file-facts--recovery-key---value = "[" t-file-facts--recovery-key---value---elem 31( "," t-file-facts--recovery-key---value---elem ) "]"
+t-file-facts--recovery-key---value---elem = json-uint
+    ; constraint: at most 255
+t-file-facts---b0 = t-file-facts--file t-file-facts---a1 / t-file-facts--recovery-key
+t-file-facts---a1 = [ "," t-file-facts--recovery-key ]
 
 ; file_answer
 t-file-answer = "{" t-file-answer--facts "," t-file-answer--yes "}"
