@@ -833,6 +833,9 @@ fn kernel_object(name: &'static str, rights: Rights) -> Identity<'static> {
 struct Disk {
     buffer: Option<Cap>,
     dirty: bool,
+    open: bool,
+    /// What the disk says of its serial number. `None`: it doesn't answer.
+    serial: Option<&'static [u8]>,
 }
 
 impl Serve for Disk {
@@ -855,7 +858,7 @@ impl block::Server for Disk {
             sectors: 1 << 40,
             max_sectors: 512,
             read_only: false,
-            serial: Some(Bytes::from(&b"scratch"[..])),
+            open: self.open,
             unknown_: u(),
         })
     }
@@ -865,7 +868,7 @@ impl block::Server for Disk {
         _: &Ctx<'a, Cap>,
         _: block::methods::open::Request<'a>,
     ) -> Result<block::methods::open::Reply<'a, CapArg<'a, Cap>>, BlockFail<'a>> {
-        self.dirty = false;
+        (self.dirty, self.open) = (false, true);
         Ok(block::methods::open::Reply {
             buffer: CapArg::Share(self.buffer.as_ref().unwrap()),
             size: 256 << 10,
@@ -910,6 +913,25 @@ impl block::Server for Disk {
         }
         Ok(block::methods::flush::Reply { unknown_: u() })
     }
+
+    fn serial<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        _: block::methods::serial::Request<'a>,
+    ) -> Result<block::methods::serial::Reply<'a>, BlockFail<'a>> {
+        let serial = self.serial.ok_or_else(|| {
+            Fail::app(block::errors::Error::DeviceFailed(
+                block::errors::detail::DeviceFailed {
+                    all: false,
+                    unknown_: u(),
+                },
+            ))
+        })?;
+        Ok(block::methods::serial::Reply {
+            serial: (!serial.is_empty()).then(|| Bytes::from(serial)),
+            unknown_: u(),
+        })
+    }
 }
 
 #[test]
@@ -924,11 +946,10 @@ fn a_disks_client_gets_a_buffer_and_learns_what_is_in_doubt() {
         .world
         .make(kernel_object("aspis.kernel.memory", more));
     c.channel.server.buffer = Some(buffer);
-    let info = c
-        .info(&OPTS, block::methods::info::Request { unknown_: u() })
-        .unwrap();
-    assert_eq!((info.sectors, info.max_sectors), (1 << 40, 512));
-    assert_eq!(info.serial.unwrap(), Bytes::from(&b"scratch"[..]));
+    let info = || block::methods::info::Request { unknown_: u() };
+    let before = c.info(&OPTS, info()).unwrap();
+    assert_eq!((before.sectors, before.max_sectors), (1 << 40, 512));
+    assert!(!before.open);
 
     let channel::WithCaps { reply, mut caps } = c
         .open(&OPTS, block::methods::open::Request { unknown_: u() })
@@ -936,6 +957,7 @@ fn a_disks_client_gets_a_buffer_and_learns_what_is_in_doubt() {
     assert_eq!(reply.size, 256 << 10);
     let got = caps.take(reply.buffer).unwrap();
     assert_eq!(c.channel.world.ids[&got.0].rights, rw);
+    assert!(c.info(&OPTS, info()).unwrap().open);
 
     let read = |offset| block::methods::read::Request {
         sector: 1,
@@ -962,6 +984,26 @@ fn a_disks_client_gets_a_buffer_and_learns_what_is_in_doubt() {
         k => panic!("{k:?}"),
     }
     c.flush(&OPTS, flush()).unwrap();
+}
+
+/// A serial number that couldn't be read is an error, and never the answer of
+/// a disk that has none (C25 gives a node another identity by it).
+#[test]
+fn an_unread_serial_is_no_absent_one() {
+    let mut c = block::Client {
+        channel: Loop::new(Disk::default(), 0),
+    };
+    let ask = || block::methods::serial::Request { unknown_: u() };
+    let e = c.serial(&OPTS, ask()).unwrap_err();
+    assert!(matches!(
+        e.kind,
+        ErrorKind::App(block::errors::Error::DeviceFailed(_))
+    ));
+    c.channel.server.serial = Some(b"");
+    assert_eq!(c.serial(&OPTS, ask()).unwrap().serial, None);
+    c.channel.server.serial = Some(b"scratch");
+    let serial = c.serial(&OPTS, ask()).unwrap().serial;
+    assert_eq!(serial, Some(Bytes::from(&b"scratch"[..])));
 }
 
 /// The entropy service (C21), as a source sees it.
@@ -1223,7 +1265,10 @@ fn device_interfaces_have_a_reading_group() {
     let group = |m: &InterfaceMeta, g: &str| -> Vec<&str> {
         m.group(g, m.minor).unwrap().map(|x| x.name).collect()
     };
-    assert_eq!(group(&block::META, "read"), ["info", "open", "read"]);
+    assert_eq!(
+        group(&block::META, "read"),
+        ["info", "open", "read", "serial"]
+    );
     assert_eq!(group(&pci::META, "read"), ["info", "read_config"]);
     for m in [
         &block::META,

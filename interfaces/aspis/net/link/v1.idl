@@ -18,9 +18,17 @@ edition 2026;
 //! The driver copies between it and memory of its own, so the device never
 //! touches a slot.
 //!
-//! **No method waits.** `open`'s `events` advances when a frame came or was
-//! sent, and may advance for less. A client reads its count, calls, and then
-//! waits past that count, so it misses nothing.
+//! **No method waits.** `open`'s `events` advances when a frame came into a
+//! slot, when one was sent, and when `info`'s `link_changes` rose. A client
+//! reads its count, calls, and then waits past that count, so it misses
+//! nothing. It may also advance with nothing new to find. But it never
+//! advances for a frame that was dropped, so a flood of frames doesn't wake
+//! a client that has no slot to give.
+//!
+//! **The link may change between two looks.** A cable can be moved to another
+//! network faster than a client asks whether the link is up. So the driver
+//! counts the changes, and a client whose count is old checks its addresses
+//! again.
 //!
 //! **Frames may be lost**, as on any network: when every receive slot is
 //! full, and when the driver has to reset the device. After a reset it gives
@@ -69,8 +77,23 @@ interface link {
 
     /// The link: its Ethernet address, the longest frame in octets, header
     /// included, and whether it is up now.
+    ///
+    /// - `link_changes` counts, in this run of the driver, how often the link
+    ///   went up or down. A reset of the device counts as one, since the
+    ///   driver can't tell what the link did meanwhile. After its largest
+    ///   value it goes on at 0.
+    /// - `open` says whether this session has the link: it opened it, and no
+    ///   later `open` took it over. The slots go with the link, and with the
+    ///   driver's run. So a client touches them only right after an `info`
+    ///   whose `open` is true, or another call that answered ok.
     [group(receive, send), readonly]
-    @1 info() -> (address: array<u8, 6>, max_frame: u16, link_up: bool);
+    @1 info() -> (
+        address: array<u8, 6>,
+        max_frame: u16,
+        link_up: bool,
+        link_changes: u32,
+        open: bool,
+    );
 
     /// Takes the link over: resets the device, ends what an earlier `open`
     /// gave, and gives the slots, all zero, and the eventcount to wait on.

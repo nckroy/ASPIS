@@ -11,43 +11,49 @@ ok@m-info--call	aspis.net.link/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000
 ok@m-info--call	aspis.net.link/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
 err@m-info--args	{ }
 err@m-info--call	aspis.net.link/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
-ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false}
-ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
 ok@m-info--reply	ok
 ok@m-info--reply	refused aspis.rpc/1!malformed
 ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true}
-ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true}
-ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":0,"link_up":false}
-ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":0,"link_up":false}
-ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":65535,"link_up":false}
-ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":65535,"link_up":false}
-ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":1,"link_up":false}
-ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":1,"link_up":false}
-ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":true}
-ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":true}
-ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"@4":"AQI"}
-ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"@4":"AQI"}
-ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"@4":"AQI"}
-ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"@4":"AQI"}
-err@m-info--results	{ "address":[0,0,0,0,0,0],"max_frame":0,"link_up":false}
-err@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":FALSE}
-errc@m-info--results	{"address":[99999999999999999999,0,0,0,0,0],"max_frame":0,"link_up":false}
-err@m-info--results	{"max_frame":0,"address":[0,0,0,0,0,0],"link_up":false}
-err@m-info--reply	ok { "address":[0,0,0,0,0,0],"max_frame":0,"link_up":false}
-err@m-info--reply	OK {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false}
-err@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":FALSE}
-errc@m-info--reply	ok {"address":[99999999999999999999,0,0,0,0,0],"max_frame":0,"link_up":false}
-err@m-info--reply	ok {"max_frame":0,"address":[0,0,0,0,0,0],"link_up":false}
-err@m-info--results	{ "address":[1,1,1,1,1,1],"max_frame":1,"link_up":true}
-err@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":True}
-errc@m-info--results	{"address":[99999999999999999999,1,1,1,1,1],"max_frame":1,"link_up":true}
-err@m-info--results	{"max_frame":1,"address":[1,1,1,1,1,1],"link_up":true}
-err@m-info--reply	ok { "address":[1,1,1,1,1,1],"max_frame":1,"link_up":true}
-err@m-info--reply	OK {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true}
-err@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":True}
-errc@m-info--reply	ok {"address":[99999999999999999999,1,1,1,1,1],"max_frame":1,"link_up":true}
-err@m-info--reply	ok {"max_frame":1,"address":[1,1,1,1,1,1],"link_up":true}
+ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":65535,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":65535,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":1,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":1,"link_up":false,"link_changes":0,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":true,"link_changes":0,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":true,"link_changes":0,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":4294967295,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":4294967295,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":1,"open":false}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":1,"open":false}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":true}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":true}
+ok@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false,"@6":"AQI"}
+ok@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false,"@6":"AQI"}
+ok@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true,"@6":"AQI"}
+ok@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true,"@6":"AQI"}
+err@m-info--results	{ "address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+err@m-info--results	{"address":[0,0,0,0,0,0],"max_frame":0,"link_up":FALSE,"link_changes":0,"open":false}
+errc@m-info--results	{"address":[99999999999999999999,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+err@m-info--results	{"max_frame":0,"address":[0,0,0,0,0,0],"link_up":false,"link_changes":0,"open":false}
+err@m-info--reply	ok { "address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+err@m-info--reply	OK {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+err@m-info--reply	ok {"address":[0,0,0,0,0,0],"max_frame":0,"link_up":FALSE,"link_changes":0,"open":false}
+errc@m-info--reply	ok {"address":[99999999999999999999,0,0,0,0,0],"max_frame":0,"link_up":false,"link_changes":0,"open":false}
+err@m-info--reply	ok {"max_frame":0,"address":[0,0,0,0,0,0],"link_up":false,"link_changes":0,"open":false}
+err@m-info--results	{ "address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+err@m-info--results	{"address":[1,1,1,1,1,1],"max_frame":1,"link_up":True,"link_changes":1,"open":true}
+errc@m-info--results	{"address":[99999999999999999999,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+err@m-info--results	{"max_frame":1,"address":[1,1,1,1,1,1],"link_up":true,"link_changes":1,"open":true}
+err@m-info--reply	ok { "address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+err@m-info--reply	OK {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+err@m-info--reply	ok {"address":[1,1,1,1,1,1],"max_frame":1,"link_up":True,"link_changes":1,"open":true}
+errc@m-info--reply	ok {"address":[99999999999999999999,1,1,1,1,1],"max_frame":1,"link_up":true,"link_changes":1,"open":true}
+err@m-info--reply	ok {"max_frame":1,"address":[1,1,1,1,1,1],"link_up":true,"link_changes":1,"open":true}
 ok@m-open--args	{}
 ok@m-open--call	aspis.net.link/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-open--call	aspis.net.link/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405

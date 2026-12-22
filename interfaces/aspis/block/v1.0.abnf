@@ -8,23 +8,14 @@
 m-info--req = %x00.00.00.00
 
 ; method 1 "info": the reply
-m-info--rep = u64 u32 bool m-info--rep---tail
-m-info--rep--serial = %x00.04 m-info--rep--serial---len m-info--rep--serial---body
-m-info--rep--serial---value = m-info--rep--serial---value---len *20OCTET
-    ; constraint: exactly m-info--rep--serial---value---len octets
-m-info--rep--serial---value---len = len32
-    ; constraint: at most 20
-m-info--rep--serial---len = len32
-    ; constraint: in 4..24
-m-info--rep--serial---body = m-info--rep--serial---value
-    ; constraint: exactly m-info--rep--serial---len octets
+m-info--rep = u64 u32 bool bool m-info--rep---tail
 m-info--rep---unknown = m-info--rep---unknown-tag octets
 m-info--rep---unknown-tag = %x00 %x05-FF / %x01-FF OCTET
     ; constraint: at least 5
 m-info--rep---tail = tail-count *m-info--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-info--rep---opt elements
-m-info--rep---opt = m-info--rep--serial / m-info--rep---unknown
+m-info--rep---opt = m-info--rep---unknown
 
 ; method 2 "open": the request, strict
 m-open--req = %x00.00.00.00
@@ -77,6 +68,28 @@ m-flush--rep---tail = tail-count *m-flush--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-flush--rep---opt elements
 m-flush--rep---opt = m-flush--rep---unknown
+
+; method 6 "serial": the request, strict
+m-serial--req = %x00.00.00.00
+
+; method 6 "serial": the reply
+m-serial--rep = m-serial--rep---tail
+m-serial--rep--serial = %x00.01 m-serial--rep--serial---len m-serial--rep--serial---body
+m-serial--rep--serial---value = m-serial--rep--serial---value---len *20OCTET
+    ; constraint: exactly m-serial--rep--serial---value---len octets
+m-serial--rep--serial---value---len = len32
+    ; constraint: at most 20
+m-serial--rep--serial---len = len32
+    ; constraint: in 4..24
+m-serial--rep--serial---body = m-serial--rep--serial---value
+    ; constraint: exactly m-serial--rep--serial---len octets
+m-serial--rep---unknown = m-serial--rep---unknown-tag octets
+m-serial--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-serial--rep---tail = tail-count *m-serial--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-serial--rep---opt elements
+m-serial--rep---opt = m-serial--rep--serial / m-serial--rep---unknown
 
 ; error "out_of_range": its detail
 e-out-of-range = e-out-of-range---tail

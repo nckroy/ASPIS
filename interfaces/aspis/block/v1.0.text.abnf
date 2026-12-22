@@ -18,15 +18,14 @@ m-info--results--max-sectors = %x22 %s"max_sectors" %x22 ":" m-info--results--ma
 m-info--results--max-sectors---value = json-uint
     ; constraint: at most 4294967295
 m-info--results--read-only = %x22 %s"read_only" %x22 ":" json-bool
-m-info--results--serial = %x22 %s"serial" %x22 ":" m-info--results--serial---value
-m-info--results--serial---value = %x22 *6json-b64-4 [ json-b64-2 / json-b64-3 ] %x22
+m-info--results--open = %x22 %s"open" %x22 ":" json-bool
 m-info--results---unknown = %x22 "@" m-info--results---unknown-tag %x22 ":" json-bytes
 m-info--results---unknown-tag = json-uint
     ; constraint: in 5..65535
 m-info--results---unknowns = m-info--results---unknown *( "," m-info--results---unknown )
 m-info--results---a1 = "," m-info--results--max-sectors m-info--results---a2
 m-info--results---a2 = "," m-info--results--read-only m-info--results---a3
-m-info--results---a3 = [ "," m-info--results--serial ] m-info--results---a4
+m-info--results---a3 = "," m-info--results--open m-info--results---a4
 m-info--results---a4 = *1( "," m-info--results---unknowns )
     ; constraint: ascending m-info--results---unknown-tag
 m-info--reply = %s"ok" [ SP m-info--results ] / outcome-word SP error-ref
@@ -108,6 +107,24 @@ m-flush--results---unknown-tag = json-uint
     ; constraint: in 1..65535
 m-flush--results---unknowns = m-flush--results---unknown *( "," m-flush--results---unknown )
 m-flush--reply = %s"ok" [ SP m-flush--results ] / outcome-word SP error-ref
+
+; method 6 "serial": the request, strict
+m-serial--args = "{" "}"
+m-serial--call = %s"aspis.block/1/serial" SP object-id-text [ SP m-serial--args ]
+
+; method 6 "serial": the reply
+m-serial--results = "{" *1( m-serial--results---b0 ) "}"
+    ; constraint: ascending m-serial--results---unknown-tag
+m-serial--results--serial = %x22 %s"serial" %x22 ":" m-serial--results--serial---value
+m-serial--results--serial---value = %x22 *6json-b64-4 [ json-b64-2 / json-b64-3 ] %x22
+m-serial--results---unknown = %x22 "@" m-serial--results---unknown-tag %x22 ":" json-bytes
+m-serial--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-serial--results---unknowns = m-serial--results---unknown *( "," m-serial--results---unknown )
+m-serial--results---b0 = m-serial--results--serial m-serial--results---a1 / m-serial--results---unknowns
+m-serial--results---a1 = *1( "," m-serial--results---unknowns )
+    ; constraint: ascending m-serial--results---unknown-tag
+m-serial--reply = %s"ok" [ SP m-serial--results ] / outcome-word SP error-ref
 
 ; error "out_of_range": its detail
 e-out-of-range = "{" *1( e-out-of-range---unknowns ) "}"

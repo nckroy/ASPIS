@@ -53,6 +53,10 @@ name = "loopback"
 path = "tests/loopback.rs"
 
 [[test]]
+name = "declared"
+path = "tests/declared.rs"
+
+[[test]]
 name = "conformance"
 path = "tests/conformance.rs"
 

@@ -12,9 +12,12 @@ edition 2026;
 //!
 //! **The buffer** is an object of the driver's current run. The driver
 //! copies between it and memory of its own, so the disk never writes to
-//! memory that a client holds. When the driver's run ends the buffer goes,
-//! and a client that then touches its mapping of it faults. So a client
-//! copies out of the buffer only after a `read` that answered ok.
+//! memory that a client holds. The buffer goes when the driver's run ends,
+//! and when a later `open` takes the disk over. A client that then touches
+//! its mapping of it faults. So a client copies out of the buffer only right
+//! after a `read` that answered ok, and into it only right after an `info`
+//! whose `open` is true, or another call that answered ok. The buffer can
+//! still go during the copy itself.
 //!
 //! **Order.** The driver does one request at a time, in the order they
 //! come. A call returns once the disk has completed it. A write is durable
@@ -31,10 +34,11 @@ edition 2026;
 //!   with `all` false: only what its own sectors hold is unknown. Earlier
 //!   writes still wait for a `flush`, which says nothing about these
 //!   sectors: they are unknown until a write of them succeeds.
-//! - A `read` never reports a write's error. If a read made the driver reset
-//!   the disk while writes were not yet flushed, the next `write` or `flush`
-//!   answers `device_failed` with `all` true, and doesn't reach the disk.
-//!   After a read that fails with no such write, nothing is in doubt.
+//! - A `read` or a `serial` never reports a write's error. If one made the
+//!   driver reset the disk while writes were not yet flushed, the next
+//!   `write` or `flush` answers `device_failed` with `all` true, and doesn't
+//!   reach the disk. After one that fails with no such write, nothing is in
+//!   doubt.
 //! - An answer with `all` true comes once for the writes it is about. Later
 //!   calls start afresh.
 //!
@@ -75,19 +79,18 @@ interface block {
     /// The disk refused the request, or didn't answer in time and was reset.
     /// For a write or a flush, `all` says what is in doubt: every write
     /// since the last `flush` that answered ok, or only this one's sectors.
-    /// For a read it is false.
+    /// For a `read` and a `serial` it is false.
     error device_failed = 4 { all: bool };
 
-    /// The disk.
+    /// The disk, from what the driver knows: it asks the disk nothing.
     ///
     /// - `sectors` is how many it has. That never changes while a session
     ///   lasts.
     /// - `max_sectors` is the most that one request may ask for.
-    /// - `serial` is its serial number, as the disk gives it. It is absent
-    ///   when the disk gives none or an empty one, so that no two disks
-    ///   without one look the same.
+    /// - `open` says whether this session has the disk: it opened it, and no
+    ///   later `open` took it over.
     [group(read), readonly]
-    @1 info() -> (sectors: u64, max_sectors: u32, read_only: bool, serial: bytes<20>?);
+    @1 info() -> (sectors: u64, max_sectors: u32, read_only: bool, open: bool);
 
     /// Takes the disk over: resets it, ends what an earlier `open` gave, and
     /// gives a buffer of `size` octets, all zero.
@@ -111,4 +114,14 @@ interface block {
     /// Makes every earlier write durable.
     [group(write)]
     @5 flush() error(not_open, device_failed);
+
+    /// The disk's serial number, as the disk gives it. It needs no `open`.
+    ///
+    /// `serial` is absent when the disk said that it has none, or gave an
+    /// empty one, so that no two disks without one look the same. When the
+    /// disk couldn't be asked, the answer is `device_failed`, never an absent
+    /// serial. The driver then asks again at the next call. Once the disk has
+    /// answered, the driver gives the same answer for the rest of its run.
+    [group(read), readonly]
+    @6 serial() -> (serial: bytes<20>?) error(device_failed);
 }

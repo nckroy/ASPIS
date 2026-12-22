@@ -59,7 +59,8 @@ interface device_authority {
     error no_such_entry = 1;
 
     /// A region is no device memory, isn't aligned to its size, has a size
-    /// out of bounds, or overlaps another entry's.
+    /// out of bounds, or overlaps another one, of this request or of another
+    /// entry.
     [refused]
     error bad_region = 2;
 

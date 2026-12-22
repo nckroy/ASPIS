@@ -18,13 +18,19 @@ m-info--results--max-frame = %x22 %s"max_frame" %x22 ":" m-info--results--max-fr
 m-info--results--max-frame---value = json-uint
     ; constraint: at most 65535
 m-info--results--link-up = %x22 %s"link_up" %x22 ":" json-bool
+m-info--results--link-changes = %x22 %s"link_changes" %x22 ":" m-info--results--link-changes---value
+m-info--results--link-changes---value = json-uint
+    ; constraint: at most 4294967295
+m-info--results--open = %x22 %s"open" %x22 ":" json-bool
 m-info--results---unknown = %x22 "@" m-info--results---unknown-tag %x22 ":" json-bytes
 m-info--results---unknown-tag = json-uint
-    ; constraint: in 4..65535
+    ; constraint: in 6..65535
 m-info--results---unknowns = m-info--results---unknown *( "," m-info--results---unknown )
 m-info--results---a1 = "," m-info--results--max-frame m-info--results---a2
 m-info--results---a2 = "," m-info--results--link-up m-info--results---a3
-m-info--results---a3 = *1( "," m-info--results---unknowns )
+m-info--results---a3 = "," m-info--results--link-changes m-info--results---a4
+m-info--results---a4 = "," m-info--results--open m-info--results---a5
+m-info--results---a5 = *1( "," m-info--results---unknowns )
     ; constraint: ascending m-info--results---unknown-tag
 m-info--reply = %s"ok" [ SP m-info--results ] / outcome-word SP error-ref
 

@@ -11,55 +11,51 @@ ok@m-info--call	aspis.block/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-00000000
 ok@m-info--call	aspis.block/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
 err@m-info--args	{ }
 err@m-info--call	aspis.block/1/info 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false}
+ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"open":false}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"open":false}
 ok@m-info--reply	ok
 ok@m-info--reply	refused aspis.rpc/1!malformed
 ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-info--results	{"sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B"}
-ok@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B"}
-ok@m-info--results	{"sectors":"18446744073709551615","max_sectors":0,"read_only":false}
-ok@m-info--reply	ok {"sectors":"18446744073709551615","max_sectors":0,"read_only":false}
-ok@m-info--results	{"sectors":"1","max_sectors":0,"read_only":false}
-ok@m-info--reply	ok {"sectors":"1","max_sectors":0,"read_only":false}
-ok@m-info--results	{"sectors":"0","max_sectors":4294967295,"read_only":false}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":4294967295,"read_only":false}
-ok@m-info--results	{"sectors":"0","max_sectors":1,"read_only":false}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":1,"read_only":false}
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":true}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":true}
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"serial":""}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"serial":""}
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"serial":"AP9B"}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"serial":"AP9B"}
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"serial":"paWlpaWlpaWlpaWlpaWlpaWlpaU"}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"serial":"paWlpaWlpaWlpaWlpaWlpaWlpaU"}
-ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"@5":"AQI"}
-ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"@5":"AQI"}
-ok@m-info--results	{"sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B","@5":"AQI"}
-ok@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B","@5":"AQI"}
-err@m-info--results	{ "sectors":"0","max_sectors":0,"read_only":false}
-err@m-info--results	{"sectors":"0","max_sectors":0,"read_only":FALSE}
-err@m-info--results	{"sectors":0,"max_sectors":0,"read_only":false}
-errc@m-info--results	{"sectors":"0","max_sectors":99999999999999999999,"read_only":false}
-err@m-info--results	{"max_sectors":0,"sectors":"0","read_only":false}
-err@m-info--reply	ok { "sectors":"0","max_sectors":0,"read_only":false}
-err@m-info--reply	OK {"sectors":"0","max_sectors":0,"read_only":false}
-err@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":FALSE}
-err@m-info--reply	ok {"sectors":0,"max_sectors":0,"read_only":false}
-errc@m-info--reply	ok {"sectors":"0","max_sectors":99999999999999999999,"read_only":false}
-err@m-info--reply	ok {"max_sectors":0,"sectors":"0","read_only":false}
-err@m-info--results	{ "sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B"}
-err@m-info--results	{"sectors":"1","max_sectors":1,"read_only":True,"serial":"AP9B"}
-err@m-info--results	{"sectors":1,"max_sectors":1,"read_only":true,"serial":"AP9B"}
-errc@m-info--results	{"sectors":"1","max_sectors":99999999999999999999,"read_only":true,"serial":"AP9B"}
-err@m-info--results	{"max_sectors":1,"sectors":"1","read_only":true,"serial":"AP9B"}
-err@m-info--reply	ok { "sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B"}
-err@m-info--reply	OK {"sectors":"1","max_sectors":1,"read_only":true,"serial":"AP9B"}
-err@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":True,"serial":"AP9B"}
-err@m-info--reply	ok {"sectors":1,"max_sectors":1,"read_only":true,"serial":"AP9B"}
-errc@m-info--reply	ok {"sectors":"1","max_sectors":99999999999999999999,"read_only":true,"serial":"AP9B"}
-err@m-info--reply	ok {"max_sectors":1,"sectors":"1","read_only":true,"serial":"AP9B"}
+ok@m-info--results	{"sectors":"1","max_sectors":1,"read_only":true,"open":true}
+ok@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":true,"open":true}
+ok@m-info--results	{"sectors":"18446744073709551615","max_sectors":0,"read_only":false,"open":false}
+ok@m-info--reply	ok {"sectors":"18446744073709551615","max_sectors":0,"read_only":false,"open":false}
+ok@m-info--results	{"sectors":"1","max_sectors":0,"read_only":false,"open":false}
+ok@m-info--reply	ok {"sectors":"1","max_sectors":0,"read_only":false,"open":false}
+ok@m-info--results	{"sectors":"0","max_sectors":4294967295,"read_only":false,"open":false}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":4294967295,"read_only":false,"open":false}
+ok@m-info--results	{"sectors":"0","max_sectors":1,"read_only":false,"open":false}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":1,"read_only":false,"open":false}
+ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":true,"open":false}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":true,"open":false}
+ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"open":true}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"open":true}
+ok@m-info--results	{"sectors":"0","max_sectors":0,"read_only":false,"open":false,"@5":"AQI"}
+ok@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":false,"open":false,"@5":"AQI"}
+ok@m-info--results	{"sectors":"1","max_sectors":1,"read_only":true,"open":true,"@5":"AQI"}
+ok@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":true,"open":true,"@5":"AQI"}
+err@m-info--results	{ "sectors":"0","max_sectors":0,"read_only":false,"open":false}
+err@m-info--results	{"sectors":"0","max_sectors":0,"read_only":FALSE,"open":false}
+err@m-info--results	{"sectors":0,"max_sectors":0,"read_only":false,"open":false}
+errc@m-info--results	{"sectors":"0","max_sectors":99999999999999999999,"read_only":false,"open":false}
+err@m-info--results	{"max_sectors":0,"sectors":"0","read_only":false,"open":false}
+err@m-info--reply	ok { "sectors":"0","max_sectors":0,"read_only":false,"open":false}
+err@m-info--reply	OK {"sectors":"0","max_sectors":0,"read_only":false,"open":false}
+err@m-info--reply	ok {"sectors":"0","max_sectors":0,"read_only":FALSE,"open":false}
+err@m-info--reply	ok {"sectors":0,"max_sectors":0,"read_only":false,"open":false}
+errc@m-info--reply	ok {"sectors":"0","max_sectors":99999999999999999999,"read_only":false,"open":false}
+err@m-info--reply	ok {"max_sectors":0,"sectors":"0","read_only":false,"open":false}
+err@m-info--results	{ "sectors":"1","max_sectors":1,"read_only":true,"open":true}
+err@m-info--results	{"sectors":"1","max_sectors":1,"read_only":True,"open":true}
+err@m-info--results	{"sectors":1,"max_sectors":1,"read_only":true,"open":true}
+errc@m-info--results	{"sectors":"1","max_sectors":99999999999999999999,"read_only":true,"open":true}
+err@m-info--results	{"max_sectors":1,"sectors":"1","read_only":true,"open":true}
+err@m-info--reply	ok { "sectors":"1","max_sectors":1,"read_only":true,"open":true}
+err@m-info--reply	OK {"sectors":"1","max_sectors":1,"read_only":true,"open":true}
+err@m-info--reply	ok {"sectors":"1","max_sectors":1,"read_only":True,"open":true}
+err@m-info--reply	ok {"sectors":1,"max_sectors":1,"read_only":true,"open":true}
+errc@m-info--reply	ok {"sectors":"1","max_sectors":99999999999999999999,"read_only":true,"open":true}
+err@m-info--reply	ok {"max_sectors":1,"sectors":"1","read_only":true,"open":true}
 ok@m-open--args	{}
 ok@m-open--call	aspis.block/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-open--call	aspis.block/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -211,6 +207,33 @@ err@m-flush--reply	OK {}
 err@m-flush--results	{ "@1":"AQI"}
 err@m-flush--reply	ok { "@1":"AQI"}
 err@m-flush--reply	OK {"@1":"AQI"}
+ok@m-serial--args	{}
+ok@m-serial--call	aspis.block/1/serial 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-serial--call	aspis.block/1/serial 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+err@m-serial--args	{ }
+err@m-serial--call	aspis.block/1/serial 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
+ok@m-serial--results	{}
+ok@m-serial--reply	ok {}
+ok@m-serial--reply	ok
+ok@m-serial--reply	failed aspis.block/1!device_failed
+ok@m-serial--reply	refused aspis.rpc/1!malformed
+ok@m-serial--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-serial--results	{"serial":"AP9B"}
+ok@m-serial--reply	ok {"serial":"AP9B"}
+ok@m-serial--results	{"serial":""}
+ok@m-serial--reply	ok {"serial":""}
+ok@m-serial--results	{"serial":"paWlpaWlpaWlpaWlpaWlpaWlpaU"}
+ok@m-serial--reply	ok {"serial":"paWlpaWlpaWlpaWlpaWlpaWlpaU"}
+ok@m-serial--results	{"@2":"AQI"}
+ok@m-serial--reply	ok {"@2":"AQI"}
+ok@m-serial--results	{"serial":"AP9B","@2":"AQI"}
+ok@m-serial--reply	ok {"serial":"AP9B","@2":"AQI"}
+err@m-serial--results	{ }
+err@m-serial--reply	ok { }
+err@m-serial--reply	OK {}
+err@m-serial--results	{ "serial":"AP9B"}
+err@m-serial--reply	ok { "serial":"AP9B"}
+err@m-serial--reply	OK {"serial":"AP9B"}
 ok@e-out-of-range	{}
 ok@e-out-of-range	{"@1":"AQI"}
 err@e-out-of-range	{ }

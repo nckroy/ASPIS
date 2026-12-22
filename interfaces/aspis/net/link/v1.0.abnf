@@ -8,11 +8,11 @@
 m-info--req = %x00.00.00.00
 
 ; method 1 "info": the reply
-m-info--rep = m-info--rep--address u16 bool m-info--rep---tail
+m-info--rep = m-info--rep--address u16 bool u32 bool m-info--rep---tail
 m-info--rep--address = 6u8
 m-info--rep---unknown = m-info--rep---unknown-tag octets
-m-info--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
-    ; constraint: at least 4
+m-info--rep---unknown-tag = %x00 %x06-FF / %x01-FF OCTET
+    ; constraint: at least 6
 m-info--rep---tail = tail-count *m-info--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-info--rep---opt elements

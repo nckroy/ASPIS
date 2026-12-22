@@ -11,6 +11,9 @@ edition 2026;
 //! driver for each role it gave out. If the device manager ends in between,
 //! the driver binds again and repeats the whole report.
 //!
+//! **Functions are reported in rising order of `requester`.** Where two are
+//! of one kind, the order decides which role each gets.
+//!
 //! C20b writes it, and publishes 1.0 once its PCIe driver has used it.
 //!
 //! Its object ID is `reserved(0x0226)`, its number in ADR 0070's
@@ -42,7 +45,8 @@ interface devices {
     }
 
     /// Starts a report, and gives the host bridge it is about. Functions
-    /// reported before are forgotten.
+    /// reported before are forgotten, but each role stays with the function
+    /// that got it.
     ///
     /// - `first_requester` is the requester ID of device 0, function 0 of
     ///   the bus `bus`, whose configuration space the driver holds.
@@ -59,8 +63,13 @@ interface devices {
     ) error(no_bridge);
 
     /// Reports a function, and gives the role its driver's grant has. It is
-    /// absent when no driver is to serve the function. The same function
-    /// always gets the same role.
+    /// absent when no driver is to serve the function.
+    ///
+    /// Each function comes after those with a lower `requester`. One reported
+    /// out of order may get no role. One reported twice gets the same answer.
+    /// While the device manager runs, a role goes to one function only: in a
+    /// later report the same function gets it again, and no other one does,
+    /// also where the first is missing.
     [group(report)]
     @2 function(function: function) -> (role: u32?) error(too_many);
 
