@@ -320,6 +320,16 @@ e-limit-reached---tail = tail-count *e-limit-reached---opt
     ; constraint: exactly tail-count e-limit-reached---opt elements
 e-limit-reached---opt = e-limit-reached---unknown
 
+; error "storage_failed": its detail
+e-storage-failed = e-storage-failed---tail
+e-storage-failed---unknown = e-storage-failed---unknown-tag octets
+e-storage-failed---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-storage-failed---tail = tail-count *e-storage-failed---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-storage-failed---opt elements
+e-storage-failed---opt = e-storage-failed---unknown
+
 ; found
 t-found = u1--t-member-kind bool t-found---tail
 t-found--object = %x00.02 %x00.00.00.20 object-id

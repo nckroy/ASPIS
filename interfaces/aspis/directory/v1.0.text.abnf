@@ -311,6 +311,14 @@ e-limit-reached---unknowns = e-limit-reached---unknown *( "," e-limit-reached---
 e-limit-reached---a1 = *1( "," e-limit-reached---unknowns )
     ; constraint: ascending e-limit-reached---unknown-tag
 
+; error "storage_failed": its detail
+e-storage-failed = "{" *1( e-storage-failed---unknowns ) "}"
+    ; constraint: ascending e-storage-failed---unknown-tag
+e-storage-failed---unknown = %x22 "@" e-storage-failed---unknown-tag %x22 ":" json-bytes
+e-storage-failed---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-storage-failed---unknowns = e-storage-failed---unknown *( "," e-storage-failed---unknown )
+
 ; found
 t-found = "{" t-found--kind t-found---a1 "}"
 t-found--kind = %x22 %s"kind" %x22 ":" u1--t-member-kind

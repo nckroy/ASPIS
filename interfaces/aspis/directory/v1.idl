@@ -160,7 +160,9 @@ interface directory {
     [refused]
     error unknown_variable = 11;
 
-    /// This directory doesn't take this change from anyone.
+    /// This directory doesn't take this change from anyone. So it is for a
+    /// `rename` between a directory that is stored and one that isn't, which
+    /// no single commit could make.
     [refused]
     error not_supported = 12;
 
@@ -168,10 +170,19 @@ interface directory {
     [refused]
     error limit_reached = 13 { maximum: u32 };
 
+    /// The storage of a directory on the path failed. The change may have
+    /// been made, so it isn't refused.
+    ///
+    /// Where the manager doesn't know whether a change was made, each
+    /// directory of that change answers this to everything until the manager
+    /// has started again and read what is stored. Any other directory goes
+    /// on, though it may take no change as long as its storage is stopped.
+    error storage_failed = 14;
+
     /// Says what `path` leads to.
     [group(lookup), readonly, idempotent]
     @1 walk(path: bytes<max_path>) -> (result: walked)
-        error(no_such_entry, not_a_directory, invalid_path, damaged);
+        error(no_such_entry, not_a_directory, invalid_path, damaged, storage_failed);
 
     /// Resolves `path`, and opens a session on the directory it leads to
     /// (ADR 0078, rule 5).
@@ -185,7 +196,7 @@ interface directory {
     [group(lookup)]
     @2 open(path: bytes<max_path>, interface: id, major: u16, min_minor: u16)
         -> (result: opened, session: cap<session>?, minor: u16?)
-        error(no_such_entry, not_a_directory, invalid_path, damaged);
+        error(no_such_entry, not_a_directory, invalid_path, damaged, storage_failed);
 
     /// The same for a session of `aspis.collection/1`, to list the directory
     /// and watch it. It has that interface's group `read`.
@@ -196,37 +207,37 @@ interface directory {
     [group(list)]
     @3 open_collection(path: bytes<max_path>, min_minor: u16)
         -> (result: opened, session: cap<session>?, minor: u16?)
-        error(no_such_entry, not_a_directory, invalid_path, damaged);
+        error(no_such_entry, not_a_directory, invalid_path, damaged, storage_failed);
 
     /// Makes an entry for an object. A directory has one parent (ADR 0078,
     /// rule 7), so an ID of the class `directory` is `is_a_directory`.
     [group(change)]
     @4 link(name: bytes<max_name>, object: id)
-        error(invalid_path, entry_exists, is_a_directory, directory_full, not_storable, damaged, not_supported);
+        error(invalid_path, entry_exists, is_a_directory, directory_full, not_storable, damaged, storage_failed, not_supported);
 
     /// Makes a symbolic link. No manager reads its target, but it isn't
     /// empty.
     [group(change)]
     @5 link_symbolic(name: bytes<max_name>, target: bytes<max_target>)
-        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, not_supported);
+        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, storage_failed, not_supported);
 
     /// Makes a variant link. Its target may name the variables `SYSTYPE`,
     /// `ARCH`, `NODE` and `REALM`, as `$(SYSTYPE)`, and has no other `$`.
     [group(change)]
     @6 link_variant(name: bytes<max_name>, target: bytes<max_target>)
-        error(invalid_path, entry_exists, directory_full, limit_reached, unknown_variable, damaged, not_supported);
+        error(invalid_path, entry_exists, directory_full, limit_reached, unknown_variable, damaged, storage_failed, not_supported);
 
     /// Makes an empty directory.
     [group(change)]
     @7 make_directory(name: bytes<max_name>)
-        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, not_supported);
+        error(invalid_path, entry_exists, directory_full, limit_reached, damaged, storage_failed, not_supported);
 
     /// Removes an entry. With `directory` it has to be a directory, an empty
     /// one. Without, it may not be one. The object that an entry names isn't
     /// touched.
     [group(change)]
     @8 unlink(name: bytes<max_name>, directory: bool)
-        error(invalid_path, no_such_entry, not_a_directory, is_a_directory, not_empty, damaged, not_supported);
+        error(invalid_path, no_such_entry, not_a_directory, is_a_directory, not_empty, damaged, storage_failed, not_supported);
 
     /// Moves an entry, a directory with all that is below it. Both paths
     /// start at the session's directory. A link on the way isn't followed,
@@ -237,11 +248,11 @@ interface directory {
     /// enough.
     [group(change)]
     @9 rename(from: bytes<max_rename_path>, to: bytes<max_rename_path>)
-        error(invalid_path, no_such_entry, not_a_directory, entry_exists, inside_itself, directory_full, damaged, not_supported);
+        error(invalid_path, no_such_entry, not_a_directory, entry_exists, inside_itself, directory_full, damaged, storage_failed, not_supported);
 
     /// Makes a shared mount: an entry for an object that another manager
     /// serves (ADR 0078, rule 12). Refused until C39 builds it.
     [group(mount)]
     @10 mount(name: bytes<max_name>, object: id)
-        error(invalid_path, entry_exists, directory_full, damaged, not_supported);
+        error(invalid_path, entry_exists, directory_full, damaged, storage_failed, not_supported);
 }

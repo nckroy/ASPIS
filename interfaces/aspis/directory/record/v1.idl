@@ -7,9 +7,19 @@ edition 2026;
 //! The interface has types and no methods. One directory is one object of
 //! the store ([aspis.store/1]), of pages of 4 KiB. The first page has a
 //! [aspis.directory.record/1.header]. Every other has 4 slots of 1 KiB, each
-//! for one [aspis.directory.record/1.entry]: its length as a u16, big-endian
-//! as every number here, then its octets in the wire encoding, then zeros. A
-//! free slot is all zeros.
+//! for one [aspis.directory.record/1.entry]. A header or an entry is its
+//! length as a u16, big-endian as every number here, then its octets in the
+//! wire encoding, then zeros to the end of its page or slot. A free slot is
+//! all zeros.
+//!
+//! **What a reader refuses.** It takes a directory whole or not at all. An
+//! object of no page or of too many, a header or an entry that isn't in this
+//! form, a name or an ID that the interface wouldn't take, two entries of one
+//! name or one position, one directory under two names, a position above the
+//! header's highest, or a parent that isn't the directory whose entry leads
+//! here: each makes the directory damaged, and no other. An entry that is
+//! gone, at or below the floor, isn't compared with others: it is a free
+//! slot.
 //!
 //! No entry has a date, since nothing on a node can supply one yet. When a
 //! date comes, it is an optional field of the shared type
@@ -30,6 +40,9 @@ interface record {
     const max_name: u32 = 255;
     /// The longest target of a link, in octets: [aspis.directory/1]'s.
     const max_target: u32 = 400;
+    /// Most slots in one directory, of entries that are there and of those
+    /// that are gone. So its object has at most 65 pages.
+    const max_slots: u32 = 256;
 
     /// A directory without a parent, by what it is and not by its ID, which
     /// follows from the node's authority.
@@ -53,14 +66,17 @@ interface record {
         format: u16,
         parent: parent,
         /// No change of the directory has a higher position. Positions go on
-        /// from here after a restart.
+        /// from here after a restart. It is at least 1, and below 2^63, so
+        /// that no record can leave a manager without positions.
         highest_position: u64,
         /// The feed's floor: the lowest `after` that a watch may resume
-        /// from. An entry that is gone, at or below it, is a free slot.
+        /// from. An entry that is gone, at or below it, is a free slot. It is
+        /// at least 1.
         floor: u64,
     }
 
-    /// What an entry names.
+    /// What an entry names. An entry that is gone keeps the kind, and the ID
+    /// where there is one. A link's target is then empty.
     [closed]
     union target {
         /// An object that isn't a directory of this node.

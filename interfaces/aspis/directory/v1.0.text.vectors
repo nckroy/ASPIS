@@ -22,6 +22,7 @@ ok@m-walk--reply	failed aspis.directory/1!no_such_entry
 ok@m-walk--reply	failed aspis.directory/1!not_a_directory
 ok@m-walk--reply	failed aspis.directory/1!invalid_path
 ok@m-walk--reply	failed aspis.directory/1!damaged
+ok@m-walk--reply	failed aspis.directory/1!storage_failed
 ok@m-walk--reply	refused aspis.rpc/1!malformed
 ok@m-walk--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-walk--results	{"result":{"elsewhere":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","consumed":0}}}
@@ -80,6 +81,7 @@ ok@m-open--reply	failed aspis.directory/1!no_such_entry
 ok@m-open--reply	failed aspis.directory/1!not_a_directory
 ok@m-open--reply	failed aspis.directory/1!invalid_path
 ok@m-open--reply	failed aspis.directory/1!damaged
+ok@m-open--reply	failed aspis.directory/1!storage_failed
 ok@m-open--reply	refused aspis.rpc/1!malformed
 ok@m-open--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-open--results	{"result":{"elsewhere":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","consumed":0}},"session":{"cap":0},"minor":1}
@@ -142,6 +144,7 @@ ok@m-open-collection--reply	failed aspis.directory/1!no_such_entry
 ok@m-open-collection--reply	failed aspis.directory/1!not_a_directory
 ok@m-open-collection--reply	failed aspis.directory/1!invalid_path
 ok@m-open-collection--reply	failed aspis.directory/1!damaged
+ok@m-open-collection--reply	failed aspis.directory/1!storage_failed
 ok@m-open-collection--reply	refused aspis.rpc/1!malformed
 ok@m-open-collection--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-open-collection--results	{"result":{"elsewhere":{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","consumed":0}},"session":{"cap":0},"minor":1}
@@ -200,6 +203,7 @@ ok@m-link--reply	failed aspis.directory/1!is_a_directory
 ok@m-link--reply	failed aspis.directory/1!directory_full
 ok@m-link--reply	failed aspis.directory/1!not_storable
 ok@m-link--reply	failed aspis.directory/1!damaged
+ok@m-link--reply	failed aspis.directory/1!storage_failed
 ok@m-link--reply	failed aspis.directory/1!not_supported
 ok@m-link--reply	refused aspis.rpc/1!malformed
 ok@m-link--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -236,6 +240,7 @@ ok@m-link-symbolic--reply	failed aspis.directory/1!entry_exists
 ok@m-link-symbolic--reply	failed aspis.directory/1!directory_full
 ok@m-link-symbolic--reply	failed aspis.directory/1!limit_reached
 ok@m-link-symbolic--reply	failed aspis.directory/1!damaged
+ok@m-link-symbolic--reply	failed aspis.directory/1!storage_failed
 ok@m-link-symbolic--reply	failed aspis.directory/1!not_supported
 ok@m-link-symbolic--reply	refused aspis.rpc/1!malformed
 ok@m-link-symbolic--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -273,6 +278,7 @@ ok@m-link-variant--reply	failed aspis.directory/1!directory_full
 ok@m-link-variant--reply	failed aspis.directory/1!limit_reached
 ok@m-link-variant--reply	failed aspis.directory/1!unknown_variable
 ok@m-link-variant--reply	failed aspis.directory/1!damaged
+ok@m-link-variant--reply	failed aspis.directory/1!storage_failed
 ok@m-link-variant--reply	failed aspis.directory/1!not_supported
 ok@m-link-variant--reply	refused aspis.rpc/1!malformed
 ok@m-link-variant--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -301,6 +307,7 @@ ok@m-make-directory--reply	failed aspis.directory/1!entry_exists
 ok@m-make-directory--reply	failed aspis.directory/1!directory_full
 ok@m-make-directory--reply	failed aspis.directory/1!limit_reached
 ok@m-make-directory--reply	failed aspis.directory/1!damaged
+ok@m-make-directory--reply	failed aspis.directory/1!storage_failed
 ok@m-make-directory--reply	failed aspis.directory/1!not_supported
 ok@m-make-directory--reply	refused aspis.rpc/1!malformed
 ok@m-make-directory--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -342,6 +349,7 @@ ok@m-unlink--reply	failed aspis.directory/1!not_a_directory
 ok@m-unlink--reply	failed aspis.directory/1!is_a_directory
 ok@m-unlink--reply	failed aspis.directory/1!not_empty
 ok@m-unlink--reply	failed aspis.directory/1!damaged
+ok@m-unlink--reply	failed aspis.directory/1!storage_failed
 ok@m-unlink--reply	failed aspis.directory/1!not_supported
 ok@m-unlink--reply	refused aspis.rpc/1!malformed
 ok@m-unlink--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -380,6 +388,7 @@ ok@m-rename--reply	failed aspis.directory/1!entry_exists
 ok@m-rename--reply	failed aspis.directory/1!inside_itself
 ok@m-rename--reply	failed aspis.directory/1!directory_full
 ok@m-rename--reply	failed aspis.directory/1!damaged
+ok@m-rename--reply	failed aspis.directory/1!storage_failed
 ok@m-rename--reply	failed aspis.directory/1!not_supported
 ok@m-rename--reply	refused aspis.rpc/1!malformed
 ok@m-rename--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -415,6 +424,7 @@ ok@m-mount--reply	failed aspis.directory/1!invalid_path
 ok@m-mount--reply	failed aspis.directory/1!entry_exists
 ok@m-mount--reply	failed aspis.directory/1!directory_full
 ok@m-mount--reply	failed aspis.directory/1!damaged
+ok@m-mount--reply	failed aspis.directory/1!storage_failed
 ok@m-mount--reply	failed aspis.directory/1!not_supported
 ok@m-mount--reply	refused aspis.rpc/1!malformed
 ok@m-mount--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
@@ -504,6 +514,10 @@ ok@e-limit-reached	{"maximum":1,"@2":"AQI"}
 err@e-limit-reached	{ "maximum":0}
 errc@e-limit-reached	{"maximum":99999999999999999999}
 err@e-limit-reached	{ "maximum":1}
+ok@e-storage-failed	{}
+ok@e-storage-failed	{"@1":"AQI"}
+err@e-storage-failed	{ }
+err@e-storage-failed	{ "@1":"AQI"}
 ok@t-found	{"kind":"object","directory":false}
 ok@t-found	{"kind":"variant_link","object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","directory":true}
 ok@t-found	{"kind":"collection","directory":false}
