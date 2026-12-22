@@ -21,10 +21,10 @@ m-info--rep---opt = m-info--rep---unknown
 m-open--req = %x00.00.00.00
 
 ; method 2 "open": the reply
-m-open--rep = bool m-open--rep---tail
+m-open--rep = cap-ref bool m-open--rep---tail
 m-open--rep---unknown = m-open--rep---unknown-tag octets
-m-open--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+m-open--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 m-open--rep---tail = tail-count *m-open--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-open--rep---opt elements

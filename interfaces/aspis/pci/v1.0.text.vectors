@@ -74,29 +74,37 @@ ok@m-open--call	aspis.pci/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000
 ok@m-open--call	aspis.pci/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
 err@m-open--args	{ }
 err@m-open--call	aspis.pci/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
-ok@m-open--results	{"translated":false}
-ok@m-open--reply	ok {"translated":false}
+ok@m-open--results	{"device":{"cap":0},"translated":false}
+ok@m-open--reply	ok {"device":{"cap":0},"translated":false}
 ok@m-open--reply	ok
 ok@m-open--reply	failed aspis.pci/1!no_function
 ok@m-open--reply	failed aspis.pci/1!function_failed
 ok@m-open--reply	refused aspis.rpc/1!malformed
 ok@m-open--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-open--results	{"translated":true}
-ok@m-open--reply	ok {"translated":true}
-ok@m-open--results	{"translated":false,"@2":"AQI"}
-ok@m-open--reply	ok {"translated":false,"@2":"AQI"}
-ok@m-open--results	{"translated":true,"@2":"AQI"}
-ok@m-open--reply	ok {"translated":true,"@2":"AQI"}
-err@m-open--results	{ "translated":false}
-err@m-open--results	{"translated":FALSE}
-err@m-open--reply	ok { "translated":false}
-err@m-open--reply	OK {"translated":false}
-err@m-open--reply	ok {"translated":FALSE}
-err@m-open--results	{ "translated":true}
-err@m-open--results	{"translated":True}
-err@m-open--reply	ok { "translated":true}
-err@m-open--reply	OK {"translated":true}
-err@m-open--reply	ok {"translated":True}
+ok@m-open--results	{"device":{"cap":0},"translated":true}
+ok@m-open--reply	ok {"device":{"cap":0},"translated":true}
+ok@m-open--results	{"device":{"cap":0},"translated":false,"@3":"AQI"}
+ok@m-open--reply	ok {"device":{"cap":0},"translated":false,"@3":"AQI"}
+ok@m-open--results	{"device":{"cap":0},"translated":true,"@3":"AQI"}
+ok@m-open--reply	ok {"device":{"cap":0},"translated":true,"@3":"AQI"}
+err@m-open--results	{ "device":{"cap":0},"translated":false}
+err@m-open--results	{"device":{"cap":0},"translated":FALSE}
+err@m-open--results	{"device":{"cap":99999999999999999999},"translated":false}
+err@m-open--results	{"translated":false,"device":{"cap":0}}
+err@m-open--reply	ok { "device":{"cap":0},"translated":false}
+err@m-open--reply	OK {"device":{"cap":0},"translated":false}
+err@m-open--reply	ok {"device":{"cap":0},"translated":FALSE}
+err@m-open--reply	ok {"device":{"cap":99999999999999999999},"translated":false}
+err@m-open--reply	ok {"translated":false,"device":{"cap":0}}
+err@m-open--results	{ "device":{"cap":0},"translated":true}
+err@m-open--results	{"device":{"cap":0},"translated":True}
+err@m-open--results	{"device":{"cap":99999999999999999999},"translated":true}
+err@m-open--results	{"translated":true,"device":{"cap":0}}
+err@m-open--reply	ok { "device":{"cap":0},"translated":true}
+err@m-open--reply	OK {"device":{"cap":0},"translated":true}
+err@m-open--reply	ok {"device":{"cap":0},"translated":True}
+err@m-open--reply	ok {"device":{"cap":99999999999999999999},"translated":true}
+err@m-open--reply	ok {"translated":true,"device":{"cap":0}}
 ok@m-bar--args	{"index":0}
 ok@m-bar--call	aspis.pci/1/bar 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"index":0}
 ok@m-bar--call	aspis.pci/1/bar 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405

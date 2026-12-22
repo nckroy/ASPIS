@@ -20,12 +20,6 @@ edition 2026;
 //! registers, the interrupts and the memory mappings that an earlier one
 //! had. A driver that then touches a register faults.
 //!
-//! **To be added before it is used:** `open` is to give the function's
-//! device capability as well, its first result:
-//! `device: cap<aspis.kernel.device/1>`. A driver maps memory for its device
-//! through it (ADR 0075, rule 4). ADR 0070 still holds that kernel
-//! interface's number for C20a, so this file can't name it yet.
-//!
 //! C20b writes it, and publishes 1.0 once its drivers have used it.
 //!
 //! Its object ID is `reserved(0x020d)`, its number in ADR 0070's
@@ -83,11 +77,16 @@ interface pci {
 
     /// Takes the function over, reset, with bus mastering off.
     ///
+    /// `device` is its device capability, made anew: the driver maps memory
+    /// for its device through it (ADR 0075, rule 4), and nothing is mapped
+    /// yet.
+    ///
     /// `translated` says whether an IOMMU (input/output memory management
     /// unit) stands between the device and memory. Where none does, a driver
     /// must stop its device before it gives memory back.
     [group(drive)]
-    @2 open() -> (translated: bool) error(no_function, function_failed);
+    @2 open() -> (device: cap<aspis.kernel.device/1>, translated: bool)
+        error(no_function, function_failed);
 
     /// The registers behind a BAR, and the BAR's size in octets. `index` is
     /// 0 to 5. A BAR of 64 bits has the lower of its two numbers.

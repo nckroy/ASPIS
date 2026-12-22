@@ -115,7 +115,7 @@ fn what_each_device_interface_declares() {
                 "error function_failed",
                 "error bad_offset!",
                 "info no_function",
-                "open no_function function_failed",
+                "open no_function function_failed >device:aspis.kernel.device()",
                 "bar not_open no_bar >registers:aspis.kernel.device_memory(read,write)",
                 "vector not_open no_vector >handler:aspis.kernel.interrupt_handler()",
                 "read_config no_function bad_offset",
