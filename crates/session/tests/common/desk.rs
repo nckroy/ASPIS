@@ -325,6 +325,8 @@ pub struct Shop {
     /// The capabilities of each request, and the deadline that the thread
     /// served meanwhile.
     pub came: Vec<(Vec<CapIn<CSlot>>, Option<u64>)>,
+    /// The deadline that the thread served as each stream ended.
+    pub ends: Vec<Option<u64>>,
     pub feeds: BTreeMap<u64, Feed>,
     /// What a pull that has given every item says instead of nothing.
     pub over: Option<Pulled>,
@@ -392,6 +394,10 @@ impl Source for Shop {
 
     fn ended(&mut self, cookie: u64) {
         assert!(self.feeds.remove(&cookie).is_some(), "each ends once");
+        self.ends.push(self.k.served_deadline());
+        if let Some(n) = self.nested {
+            self.nested(n);
+        }
     }
 }
 
@@ -632,6 +638,7 @@ impl Desk {
             runs: BTreeMap::new(),
             total: 0,
             came: Vec::new(),
+            ends: Vec::new(),
             feeds: BTreeMap::new(),
             over: None,
             repeats: false,

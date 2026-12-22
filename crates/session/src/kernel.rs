@@ -46,8 +46,12 @@ pub type Caps = Slots<CSlot>;
 pub enum RecvError {
     /// The thread was canceled.
     Canceled,
-    /// The endpoint was destroyed.
+    /// The endpoint was destroyed while the thread received.
     EndpointGone,
+    /// The capability of the endpoint or of the reply object is gone. The
+    /// kernel looks before it does anything, so [`Kernel::reply_recv`] sent
+    /// no answer.
+    NoCapability,
     /// The reply object still holds a call.
     Busy,
     /// Anything else, which is a mistake of the server's or of the kernel's.
@@ -120,7 +124,9 @@ pub trait Kernel: Clone {
     /// caller's wait ended with this message, and nothing undoes that.
     fn reply(&self, reply: CSlot, message: &[u8], caps: &Caps) -> Result<(), ReplyError>;
     /// Answers, then receives. It doesn't say whether the answer reached
-    /// anybody.
+    /// anybody. [`RecvError::Canceled`] and [`RecvError::EndpointGone`] end
+    /// the receive, so the answer went before. After any other error the
+    /// reply object may still hold the call.
     fn reply_recv(
         &self,
         on: CSlot,
@@ -310,6 +316,7 @@ pub fn recv_result(
         Err(e) => Err(match e.kind {
             ErrorKind::Rpc(RpcError::Canceled(_)) => RecvError::Canceled,
             ErrorKind::App(Error::ObjectDestroyed(_)) => RecvError::EndpointGone,
+            ErrorKind::App(Error::InvalidCapability(_)) => RecvError::NoCapability,
             ErrorKind::App(Error::Busy(_)) => RecvError::Busy,
             _ => RecvError::Other,
         }),

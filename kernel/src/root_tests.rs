@@ -416,9 +416,12 @@ const STEP: u64 = 0x5200;
 const STEPS: u64 = 30;
 const DONE: u64 = 0x52_444f_4e45;
 
-/// The longest the test waits for the test root program: 30 s of the
-/// virtual count, well inside `cargo xtask test`'s QEMU timeout.
-const WAIT_S: u64 = 30;
+/// The longest the test waits for the test root program: 60 s of the
+/// virtual count, well inside `cargo xtask test`'s QEMU timeout of 300 s. The
+/// program takes 5 to 7 s on a fast host. On a slow one its time grows by more
+/// than the host is slower, since its children have a small part of a core
+/// each: 4 times slower, it took 31 s.
+const WAIT_S: u64 = 60;
 
 /// The test root program's message after its panic report, from the
 /// little-endian words that follow `u64::MAX`.

@@ -898,6 +898,17 @@ impl Thread {
         }
     }
 
+    /// What a receive looks at before it does anything: the endpoint's
+    /// capability and the reply object's.
+    fn receives_with(&self, on: CSlot, reply: CSlot) -> Result<(Entry, Entry), RecvError> {
+        let there = |c| self.look(c, Rights::NONE).ok_or(RecvError::NoCapability);
+        let (on, reply) = (there(on)?, there(reply)?);
+        if !on.rights.contains(Rights::READ) {
+            return Err(RecvError::Other);
+        }
+        Ok((on, reply))
+    }
+
     fn receive(
         &self,
         on: CSlot,
@@ -911,10 +922,7 @@ impl Thread {
             Some(Fault::Gone) => return Err(RecvError::EndpointGone),
             Some(_) => return Err(RecvError::Other),
         }
-        let (Some(on), Some(reply)) = (self.look(on, Rights::READ), self.look(reply, Rights::NONE))
-        else {
-            return Err(RecvError::Other);
-        };
+        let (on, reply) = self.receives_with(on, reply)?;
         let mut s = self.node.0.borrow_mut();
         match s.objects[reply.object] {
             Object::Reply(Some(m)) if s.messages[m].end.is_none() => return Err(RecvError::Busy),
@@ -1165,9 +1173,10 @@ impl Kernel for Thread {
             fault,
             None | Some(Fault::CancelBefore | Fault::CancelAfter | Fault::Gone)
         );
-        if !waits || self.look(on, Rights::READ).is_none() {
+        if !waits {
             return Err(RecvError::Other);
         }
+        self.receives_with(on, reply)?;
         match self.answer(reply, message, &[], None) {
             Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, fault),
             Err(ReplyError::Other) => Err(RecvError::Other),

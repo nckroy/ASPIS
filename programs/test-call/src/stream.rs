@@ -26,9 +26,11 @@ use crate::{
 /// How many items [`push`] puts into the stream, one by one.
 const ITEMS: u64 = 25;
 
-/// How much later it is with each, in microseconds, after the reader said
-/// that it goes for the next.
-const LATER: u64 = 25;
+/// How long after the reader says that it goes for the next the last of them
+/// comes, in round trips of a call to the server, which is what a pull is.
+/// The others come at even steps before that. So they span the reader's pull
+/// and all that it does before it waits, on a slow host as on a fast one.
+const TRIPS: u64 = 3;
 
 fn watch<'c>(c: &'c mut Two<'_>) -> Opened<v2::methods::watch::Reply<'c>> {
     let unknown_ = Unknown::default();
@@ -150,16 +152,24 @@ pub fn read(start: &mut Start<'_>, caller: &Calls<'_>) {
 
 /// Puts the items into the stream that [`read`] reads, each a little later
 /// after its cue than the one before. It binds at the first cue, and closes
-/// its session at the one after the last.
+/// its session at the one after the last. It doesn't sleep in between, since
+/// a sleep can take longer than the pull that the item is to come after.
 pub fn push(start: &mut Start<'_>, caller: &Calls<'_>) {
     let got = named(start, "got");
     passes(caller, got, 1);
     let mut c = two(&mut Binder::new(caller, named(start, "grant")));
-    let step = caller.timing.counts(LATER * 1_000);
+    // The shortest of a few, which nothing interrupted.
+    let k = &caller.kernel;
+    let mut trip = u64::MAX;
+    for _ in 0..5 {
+        let from = k.now();
+        free_slots(&mut c);
+        trip = trip.min(k.now() - from);
+    }
     for at in 1..=ITEMS {
         passes(caller, got, at);
-        let then = caller.kernel.now() + at * step;
-        while caller.kernel.now() < then {
+        let then = k.now() + at * TRIPS * trip / ITEMS;
+        while k.now() < then {
             core::hint::spin_loop();
         }
         put(&mut c, at);

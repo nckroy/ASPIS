@@ -42,8 +42,8 @@
 //! | R24 | A server calls another as part of a client's request: the other sees that request's deadline, or the nested call's own when it is detached |
 //! | R25 | The program cancels a client in a call that has been delivered: the client sends the same request again and gets the kept answer, and the method ran once. A call that times out isn't sent again |
 //! | R26 | A server forgets an answer that arrived, and keeps one, with its capability, whose caller was torn down |
-//! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor are 25 at any time |
-//! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, on a session that it doesn't know |
+//! | R27 | A stream on an eventcount, read on another core when there is one: an item between the empty pull and the wait isn't missed, nor, with two cores or more, is any of 25 that come from a pull's start to well after it |
+//! | R28 | A process goes that holds a plain call: the call ends as delivered. A server goes during a call, and the next one on the endpoint gets the same request once, and nothing more but the close, on a session that it doesn't know |
 //! | R29 | A one-way request; an answer to a message that nobody waits for; an answer's capability for a receive slot that is full; a delete from a slot that a revoke emptied |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and

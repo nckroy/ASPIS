@@ -654,6 +654,44 @@ fn a_nested_call_touches_nothing_of_the_request() {
     client.check();
 }
 
+/// A message ends other clients' idle streams before its own request is even
+/// looked at. What the server does about them has nothing to do with that
+/// request's deadline, passed or not.
+#[test]
+fn a_streams_end_isnt_part_of_the_request() {
+    for how in [Loop::Run, Loop::Turn] {
+        for (method, passed) in [(PEEK, true), (0x7777, true), (PEEK, false)] {
+            let (node, desk, other, a, b) = two(how);
+            let mut s = a.session(&desk, 0);
+            let cap = b.cap(&desk, 1);
+            call(&mut s, WATCH, &NOW, ask(0), &[]).unwrap();
+            node.pass(T.stream_idle + 1);
+            // From here on, the server calls the other one as a stream ends.
+            desk.shop.borrow_mut().nested = Some(1);
+            let by = if passed { 1 } else { node.now() + 2_000 };
+            // Each message looks at a few of the streams that there may be.
+            let mut n = 0;
+            while desk.shop.borrow().ends.is_empty() {
+                n += 1;
+                assert!(n <= 5, "the stream doesn't end");
+                let octets = request(method, id(n), by, &body(ask(0), &[]));
+                let got = raw(&b, cap, &octets).unwrap();
+                assert_eq!(is_reply(&got), !passed);
+            }
+            let shop = desk.shop.borrow();
+            assert_eq!(shop.ends, [None], "{method:#x}");
+            // The requests themselves, if they ran, had their own deadline.
+            let ran = if passed { 0 } else { usize::from(n) };
+            assert_eq!(shop.nested_ends.len(), 1 + ran);
+            assert!(shop.nested_ends.iter().all(Result::is_ok));
+            let served: Vec<_> = shop.came.iter().skip(1).map(|c| c.1).collect();
+            assert_eq!(served, vec![Some(by); ran]);
+            assert_eq!(other.shop.borrow().total as usize, 1 + ran);
+            assert_eq!(desk.k.served_deadline(), None);
+        }
+    }
+}
+
 // ---- Advances ---------------------------------------------------------------
 
 /// An advance brings a count where a message has its badge. It is never
@@ -830,6 +868,57 @@ fn a_receive_that_ends_says_why() {
         let got = stops(how, RUN, "last recv", Fault::Refuse);
         assert_eq!(got, (Ok(()), vec![Turn::Stop(Stop::Broken)], false));
     }
+}
+
+/// Whoever gave the server its endpoint takes the capability back while a
+/// method runs. The kernel then refuses to answer and receive in one call,
+/// before it does either. The caller has its answer all the same, and the
+/// server says what happened.
+#[test]
+fn an_endpoint_that_goes_during_a_method_loses_no_answer() {
+    let answers = |o: &Op| matches!(o, Op::Reply { .. } | Op::ReplyRecv { .. });
+    for (how, method, ops) in [
+        (
+            Loop::Run,
+            PEEK,
+            &["recv", "delete", "reply_recv", "reply"][..],
+        ),
+        (Loop::Run, RUN, &["recv", "delete", "reply", "recv"]),
+        (Loop::Turn, PEEK, &["recv", "delete", "reply", "recv"]),
+        (Loop::Turn, RUN, &["recv", "delete", "reply", "recv"]),
+    ] {
+        let (_, desk, client) = world(how);
+        let cap = client.cap(&desk, 0);
+        let (k, on) = (desk.k.clone(), desk.endpoint);
+        desk.did();
+        desk.k.before(answers, move || {
+            assert!(k.delete(on));
+            None
+        });
+        let octets = request(method, id(1), 0, &body(ask(0), &[]));
+        assert!(is_reply(&raw(&client, cap, &octets).unwrap()));
+        assert_eq!(*desk.seen.borrow(), [Turn::Stop(Stop::EndpointGone)]);
+        assert_eq!(desk.did(), ops);
+        assert_eq!(desk.shop.borrow().total, 1);
+        assert!(desk.k.holds(desk.reply).is_some());
+    }
+}
+
+/// Nobody else has the reply object, so one that is gone is a bug. Its
+/// caller learns that the server is.
+#[test]
+fn a_reply_object_that_goes_is_broken() {
+    let (_, desk, client) = world(Loop::Run);
+    let cap = client.cap(&desk, 0);
+    let (k, reply) = (desk.k.clone(), desk.reply);
+    let answers = |o: &Op| matches!(o, Op::ReplyRecv { .. });
+    desk.k.before(answers, move || {
+        assert!(k.delete(reply));
+        None
+    });
+    let octets = request(PEEK, id(1), 0, &body(ask(0), &[]));
+    assert_eq!(raw(&client, cap, &octets), Err(Stopped::ServerExited));
+    assert_eq!(*desk.seen.borrow(), [Turn::Stop(Stop::Broken)]);
 }
 
 /// A reply object that somebody else had bound is a bug, and no message of

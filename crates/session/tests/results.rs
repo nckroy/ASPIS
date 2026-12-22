@@ -144,9 +144,14 @@ fn every_status_of_a_receive() {
         let want = match s {
             1 | 0x101 => RecvError::Canceled,
             3 | 0x103 => RecvError::EndpointGone,
+            4 | 0x104 => RecvError::NoCapability,
             8 | 0x108 => RecvError::Busy,
             _ => RecvError::Other,
         };
+        assert_eq!(recv_result(r), Err(want), "status {s:#x}");
+        WORD.set(word_of(call::ENDPOINT_REPLY_RECV, s));
+        let m = endpoint::plain::Message::default();
+        let r = endpoint::Calls::reply_recv(&on(), Slot(2), &m, &[], None);
         assert_eq!(recv_result(r), Err(want), "status {s:#x}");
     }
 }

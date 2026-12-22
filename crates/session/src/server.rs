@@ -23,6 +23,11 @@
 //! **Time passes only when a message comes.** An idle server ends no idle
 //! stream and drops no old answer.
 //!
+//! **The end of a stream isn't part of a request.** A message may end other
+//! clients' streams, so `Source::ended` runs without the deadline of the
+//! request that came. A call that it makes needs one of its own, or a server
+//! that never answers holds this one up for good.
+//!
 //! **Bodies stay in the message**, until C18 adds long messages. A server
 //! doesn't start with a method that may need more
 //! ([`NotServing::MaySpill`]). It takes no faults either: a message from the
@@ -30,17 +35,20 @@
 
 use aspis_call::{
     MAX_INLINE,
-    authorize::Authorizer,
+    authorize::{Authorizer, Objects},
     header::{Message, ResponseHead},
     limits::{Limits, Served},
     port::ALL_RIGHTS,
-    server::{Action, Config, Core, Incoming, Outgoing, Service},
+    server::{Action, Config, Core, Host, Incoming, Outgoing, Service},
     session::NotStarted,
+    stream::BatchWriter,
+    streams::{Pulled, Source},
 };
 use aspis_rt::{ipc::Delivered, slots::CSlot};
 use idl_rt::{
     cap::Rights,
-    meta::{Identity, Kind, MethodMeta},
+    channel::{Request, Responder},
+    meta::{Identity, InterfaceMeta, Kind, MethodMeta},
 };
 
 use crate::{
@@ -115,7 +123,8 @@ pub enum Turn {
 pub enum Stop {
     /// The thread was canceled. It may go on.
     Canceled,
-    /// The endpoint was destroyed.
+    /// The endpoint was destroyed, or whoever gave the server its capability
+    /// took it back.
     EndpointGone,
     /// A message from the kernel, such as a fault, waits for an answer that
     /// the server doesn't have. The reply object holds it, and nothing can
@@ -292,6 +301,12 @@ impl<
                     // A cancel, or the endpoint's end, finds it receiving:
                     // the answer went before.
                     let r = k.reply_recv(on, self.reply, a.octets, &slots);
+                    // An endpoint capability that went while the method ran
+                    // is found before anything is sent. The caller still
+                    // waits.
+                    if r == Err(RecvError::NoCapability) {
+                        self.answer(a)?;
+                    }
                     self.received(r)?
                 }
                 Action::Answer(a) => {
@@ -322,7 +337,13 @@ impl<
                 self.held = true;
                 Stop::Held
             }
-            RecvError::Busy | RecvError::Other => self.broken(),
+            // Only the endpoint's is anybody else's to take.
+            RecvError::NoCapability
+                if self.port.kernel().identify(self.port.endpoint()).is_none() =>
+            {
+                Stop::EndpointGone
+            }
+            RecvError::NoCapability | RecvError::Busy | RecvError::Other => self.broken(),
         })
     }
 
@@ -346,8 +367,10 @@ impl<
             spilled: None,
             caps: caps.get(..count).unwrap_or(&[]),
         };
-        let serving = self.port.kernel().serve(deadline);
-        let action = self.core.on_message(svc, &self.port, m, buf);
+        let kernel = self.port.kernel();
+        let serving = kernel.serve(deadline);
+        let mut svc = Apart { svc, kernel };
+        let action = self.core.on_message(&mut svc, &self.port, m, buf);
         drop(serving);
         if matches!(action, Action::Hold { .. }) {
             // The next receive finds out whether the reply object holds the
@@ -382,6 +405,55 @@ impl<
         let deleted = self.port.kernel().delete(self.reply);
         debug_assert!(deleted, "the kernel didn't delete the reply object");
         Stop::Broken
+    }
+}
+
+/// A service, as the core has it for one message. A stream that ends then may
+/// be another client's, and its end is told once. So what the service does
+/// about it isn't part of the request, and doesn't have its deadline (ADR
+/// 0071, rule 6).
+struct Apart<'v, 'k, V, K> {
+    svc: &'v mut V,
+    kernel: &'k K,
+}
+
+impl<V: Source, K: Kernel> Source for Apart<'_, '_, V, K> {
+    fn pull(&mut self, cookie: u64, after: u64, out: &mut BatchWriter<'_>) -> Pulled {
+        self.svc.pull(cookie, after, out)
+    }
+
+    fn ended(&mut self, cookie: u64) {
+        let _none = self.kernel.serve(None);
+        self.svc.ended(cookie);
+    }
+}
+
+impl<V: Service<CSlot>, K: Kernel> Service<CSlot> for Apart<'_, '_, V, K> {
+    fn objects(&self) -> &dyn Objects {
+        self.svc.objects()
+    }
+
+    fn dispatch(
+        &mut self,
+        host: &mut dyn Host<CSlot>,
+        served: u8,
+        req: Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        self.svc.dispatch(host, served, req, resp);
+    }
+
+    fn kernel_interface(&self, value: u64) -> Option<&'static InterfaceMeta> {
+        self.svc.kernel_interface(value)
+    }
+
+    fn kernel(
+        &mut self,
+        value: u64,
+        req: Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        self.svc.kernel(value, req, resp);
     }
 }
 

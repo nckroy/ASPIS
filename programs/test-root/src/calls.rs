@@ -877,7 +877,10 @@ fn goes(c: &mut Calls<'_, '_, '_>) {
 }
 
 /// R27: a stream, whose reader is on another core than the server and the
-/// process that has items put in, when there is one.
+/// process that has items put in, when there is one. On one core that process
+/// runs only once the reader waits, so an item then comes between an empty
+/// pull and the wait only in the reader's first part, which does it by hand.
+/// `aspis-session`'s host tests put one there for `Pull` too.
 fn stream(c: &mut Calls<'_, '_, '_>) {
     let got = c.l.make(Obj::Eventcount);
     let (server, mut minter) = c.server();
@@ -938,8 +941,22 @@ fn left(c: &mut Calls<'_, '_, '_>) {
     let reply = c.ends(&[&client, &server]);
     c.end(client, Some(reply));
     c.forget(grant);
-    // The third is the close of the program's own session.
+    // The third is the close of the program's own session. The server
+    // answers a message before it reports it, and hears nothing until the
+    // report is taken. So had there been a third one before, this close would
+    // go unanswered, and a second copy of the session would outlive it.
+    let k = c.caller.kernel;
+    let Some(copy) = c.caller.space.alloc() else {
+        panic!("no free slot");
+    };
+    if let Err(e) = k.copy(*minter.channel.cap(), copy, Rights(15)) {
+        panic!("can't copy the program's session: {e:?}");
+    }
+    assert!(k.identify(copy).is_some());
     drop(minter);
+    let closed = k.identify(copy).is_none();
+    assert!(closed, "more than two messages came on the old session");
+    c.caller.space.free(copy);
     c.reports(&server, &[&server], 3);
     c.end(server, None);
     c.l.remove(endpoint);
