@@ -621,9 +621,11 @@ const DONE: u64 = 0x52_444f_4e45;
 
 /// The longest the test waits for the test root program: 120 s of the
 /// virtual count, well inside `cargo xtask test`'s QEMU timeout of 300 s. The
-/// program takes 5 to 7 s on a fast host. On a slow one its time grows by more
-/// than the host is slower, since its children have a small part of a core
-/// each: 4 times slower, it took 31 s.
+/// program takes about 15 s on a fast host, 2 s or more of them in R42, which
+/// waits for a refill of 1 s in each of its two runs. On a slow host its time
+/// grows, since its children have a small part of a core each: on one with
+/// four times as much to run as it has cores, it took 36 s. The log says how
+/// long it took.
 const WAIT_S: u64 = 120;
 
 /// The test root program's message after its panic report, from the
