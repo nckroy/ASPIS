@@ -39,10 +39,11 @@ C31 builds both ([build plan](../design/build-plan.md)). The policy decision poi
 
 Claude drafted this record from the research for milestone M4 (the first node of a realm). Its choices are Claude's defaults, not the project owner's decisions. Merging it accepts it.
 
-**Two questions to the project owner are open**, and this record doesn't answer them:
+**One question to the project owner is open**, and this record doesn't answer it:
 
 - **Q16: may access grow when an interface grows?** A minor may add a method to an action group. The question is whether everyone who was granted the group then gets the method. Rule 5 is only the working default until the project owner answers. If the answer is no, a grant has to record the minor it was made at, and rules 1 and 5 change.
-- **Q2: may shipped code include three more permissive licenses?** Cedar's newer dependencies are part of that question. Nothing in this record ships them. Rule 12 names the two licenses that a test tool's build needs.
+
+The project owner decided on 2026-12-22 that dependencies may also be under 0BSD, Zlib and Unicode-3.0 ([0008](0008-mpl-2.0-license.md), rule 4). Cedar's newer dependencies use the last two. Nothing in this record ships them. Rule 12 names one more license, which a test tool's build needs.
 
 ## Decision
 
@@ -130,7 +131,7 @@ Claude drafted this record from the research for milestone M4 (the first node of
 12. **Checked against Cedar itself, on the build host.**
     - **The policies that ship** with the realm ceremony's tool are validated there, in Cedar's strict mode. The ceremony fills in names only, so the node needs no validator for it (C35).
     - **Cedar is the oracle, never a dependency of shipped code here.** A test crate in the `fuzz/` workspace, with a lock file of its own, loads every fragment with unmodified `cedar-policy` 4.16.0. It checks that they join, that the table of rule 3 holds value by value, that every name of [0063](0063-names-and-the-canonical-call-text.md) is one to Cedar, that a request the library writes becomes the entity it describes, that the compiler's limits on an object type are the library's, that rule 9's ceiling denies when it should, and that Cedar alone allows in the cases that rule 13 is for. How the engine itself ships is C32's question.
-    - **Two licenses outside [0008](0008-mpl-2.0-license.md), rule 4's list** come with it: `foldhash` 0.1.5, under Zlib alone, and `ar_archive_writer`, under Apache-2.0 with the LLVM exception. Both run only while that test crate is being built, and nothing of them ships. They are named exceptions in `fuzz/deny.toml`, each for one version, as a default until Q2 is answered. Two more pins keep other licenses out of what the tests link: `serde_json` 1.0.153 and `unicode-normalization` 0.1.25.
+    - **One license outside [0008](0008-mpl-2.0-license.md), rule 4's list** comes with it: that of `ar_archive_writer`, Apache-2.0 with the LLVM exception. It runs only while that test crate is being built, and nothing of it ships. It is a named exception in `fuzz/deny.toml`, for one version, as Claude's default: the project owner hasn't been asked about it. `foldhash` 0.1.5, under Zlib alone, comes with it too, and rule 4 allows that. Two pins, `serde_json` 1.0.153 and `unicode-normalization` 0.1.25, date from before it allowed Zlib and Unicode-3.0. They stay until Cedar is next updated.
     - The profile is published in this repository from C31, and offered to the AuthZEN working group once C61 has used it over HTTPS.
 13. **The PDP denies when Cedar couldn't judge every policy as it was meant.** C32 builds this.
     - **Any error that Cedar reports,** from a `permit` or a `forbid`, makes the answer a denial. Cedar skips a policy that errors, and strict validation can't rule errors out. Whoever sets an object's `size` could otherwise make `resource.size + resource.weight > 100` overflow, and so switch a `forbid` off.

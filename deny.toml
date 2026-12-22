@@ -25,17 +25,14 @@ confidence-threshold = 0.9
 include-dev = true
 # The permissive licenses ADR 0008, rule 4 allows.
 # BSD has two forms; arrayref, under the logo tool, has the shorter one.
-allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-2-Clause", "BSD-3-Clause"]
+# Unicode-3.0 is unicode-ident's, for Unicode's tables in what procedural
+# macros are built with. They run only while ASPIS is built, and are never
+# linked into it.
+allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "Unicode-3.0"]
 unused-allowed-license = "allow"
 # ASPIS's own crates are unpublished, and MPL-2.0. So is the vendored
 # quinn-proto unpublished: it is `MIT OR Apache-2.0` (its PATCHES.md).
 private = { ignore = true }
-
-# Unicode's tables, in what procedural macros are built with. They run only
-# while ASPIS is built, and are never linked into it (fuzz/deny.toml).
-[[licenses.exceptions]]
-crate = "unicode-ident"
-allow = ["Unicode-3.0"]
 
 [bans]
 multiple-versions = "warn"

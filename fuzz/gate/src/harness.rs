@@ -80,8 +80,8 @@ pub const ARGON2_ORACLE_CRATES: &[&str] = &["rust-argon2", "blake2b_simd", "cons
 pub const X509_ORACLE_CRATES: &[&str] = &["certval"];
 
 /// `net-frame`'s second codec, smoltcp's, and managed, which it needs. They
-/// are the fuzz workspace's only too: ASPIS ships its own codec, and their
-/// license, 0BSD, is allowed only there (`fuzz/deny.toml`).
+/// are the fuzz workspace's only too: ASPIS ships its own codec (ADR 0089,
+/// rule 2).
 pub const NET_ORACLE_CRATES: &[&str] = &["smoltcp", "managed"];
 
 /// A tool's pinned version from `fuzz/Cargo.toml`'s
