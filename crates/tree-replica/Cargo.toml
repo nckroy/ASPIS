@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-tree-replica"
+description = "A program's own copy of the realm's authorization tree: which root to trust, how old it is, and what it says of a certificate (ADR 0016, ADR 0084)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/roots 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The tree, its records and its signed roots (ADR 0084).
+aspis-tree = { path = "../tree" }
+# SHA3-256, for the hashes of certificates and lists.
+aspis-crypto = { workspace = true, features = ["sha3"] }
+# What the source answers with.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# The certificate of the key that signs the tree, the root's CRL, and the
+# question that a certificate's status answers.
+aspis-x509 = { path = "../x509" }
+aspis-object-id.workspace = true
+
+[dev-dependencies]
+# The service that a replica reads from, for the seeded test.
+aspis-authz = { path = "../authz" }
+# Its model of a machine signs with these.
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-object-id = { workspace = true, features = ["authority"] }
+# The enterprise number for documentation, so that the tests can have a
+# realm. xtask has the list of who may turn it on.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "roots"
+path = "tests/roots.rs"
+
+[[test]]
+name = "replica"
+path = "tests/replica.rs"
+
+[[test]]
+name = "certificates"
+path = "tests/certificates.rs"
+
+[[test]]
+name = "service"
+path = "tests/service.rs"

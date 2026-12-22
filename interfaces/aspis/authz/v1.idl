@@ -72,7 +72,8 @@ interface authz {
         ceremony = 16,
         /// Writes nothing. Reads every tree, and `changes`.
         replica = 32,
-        /// Writes nothing. Reads single paths of trees 2 and 4, by
+        /// Writes nothing. Reads single paths of trees 2 and 4, and the
+        /// realm's own record, which says for how long an answer stands, by
         /// [aspis.tree/1.prove] and [aspis.tree/1.record].
         network = 64,
     }

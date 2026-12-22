@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Whole lives of the service, from seeds. `life.rs` says what they show.
+//! aspis-tree-replica's seeded test makes its lives from the same pieces.
 
 use std::{
     sync::atomic::{AtomicU64, Ordering},
@@ -17,13 +18,13 @@ const STEPS: u64 = 300;
 
 /// How often the machine makes trouble, in 100,000 calls.
 #[derive(Clone, Copy)]
-struct Weather {
-    call: u64,
-    page: u64,
+pub struct Weather {
+    pub call: u64,
+    pub page: u64,
 }
 
 /// The fate of each call, by the weather.
-fn fates(mut rng: Rng, weather: Weather) -> impl FnMut(usize, Op) -> Fate + 'static {
+pub fn fates(mut rng: Rng, weather: Weather) -> impl FnMut(usize, Op) -> Fate + 'static {
     move |_, op| {
         let page = matches!(op, Op::Read(_) | Op::Write(_));
         let usual = if page {
@@ -51,7 +52,7 @@ fn fates(mut rng: Rng, weather: Weather) -> impl FnMut(usize, Op) -> Fate + 'sta
 
 /// What the lives met, so that a run shows that it met all of it.
 #[derive(Default)]
-struct Met {
+pub struct Met {
     epochs: AtomicU64,
     starts: AtomicU64,
     unfinished: AtomicU64,
@@ -126,7 +127,7 @@ fn read<S: Scheme>(life: &mut Life<S>, rng: &mut Rng) {
 }
 
 /// Sends one of the writers' sets, and learns what became of it.
-fn write<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, rng: &mut Rng, met: &Met) {
+pub fn write<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, rng: &mut Rng, met: &Met) {
     let wish = shop.wish(rng, life.next());
     let set = wish.set.clone();
     let done = life.turn(|s| set.submit(s, &wish.caller));
@@ -180,7 +181,7 @@ fn issued<S: Scheme>(life: &Life<S>) -> i64 {
 }
 
 /// The root's work: a new key with one of the writers' sets, or a newer CRL.
-struct Roots {
+pub struct Roots {
     signer: fn(usize) -> Signer,
     key: usize,
     generation: u32,
@@ -191,11 +192,24 @@ struct Roots {
     keep: u32,
     /// The disk has moved, and no new key has come since. Then nothing is
     /// signed.
-    restored: bool,
+    pub restored: bool,
 }
 
 impl Roots {
-    fn new_key<S: Scheme>(
+    /// Those of a realm that was just founded.
+    pub fn new(signer: fn(usize) -> Signer) -> Self {
+        Self {
+            signer,
+            key: TREE,
+            generation: 1,
+            crl: 1,
+            list: EMPTY_CRL,
+            keep: 365,
+            restored: false,
+        }
+    }
+
+    pub fn new_key<S: Scheme>(
         &mut self,
         life: &mut Life<S>,
         shop: &mut Shop,
@@ -248,7 +262,7 @@ impl Roots {
         }
     }
 
-    fn new_crl<S: Scheme>(&mut self, life: &mut Life<S>, met: &Met) {
+    pub fn new_crl<S: Scheme>(&mut self, life: &mut Life<S>, met: &Met) {
         let list = crl_from(self.crl + 1, issued(life), 90, &[]);
         let done = life.turn(|s| set_crl(s, &CEREMONY, list));
         let stored = life.settle(&Asks::default());
@@ -263,7 +277,7 @@ impl Roots {
 }
 
 /// The disk goes into another node, whose key service knows whose it was.
-fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
+pub fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
     {
         let mut sim = life.machine.sim();
         // What the last move left half done has to come first.
@@ -282,7 +296,7 @@ fn moves<S: Scheme>(life: &mut Life<S>, roots: &mut Roots, met: &Met) {
 }
 
 /// All goes well from now on, and a new key comes if one is needed.
-fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, met: &Met) {
+pub fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, met: &Met) {
     life.machine.sim().all_well();
     life.idle();
     shop.collected(&life.collected);
@@ -302,15 +316,7 @@ fn end_well<S: Scheme>(life: &mut Life<S>, shop: &mut Shop, roots: &mut Roots, m
 fn live<S: Scheme>(seed: u64, signer: fn(usize) -> Signer, met: &Met) {
     let mut rng = Rng::new(seed);
     let mut life = Life::<S>::founded(seed, signer(TREE));
-    let mut roots = Roots {
-        signer,
-        key: TREE,
-        generation: 1,
-        crl: 1,
-        list: EMPTY_CRL,
-        keep: 365,
-        restored: false,
-    };
+    let mut roots = Roots::new(signer);
     let mut shop = Shop::default();
     let weather = [
         Weather { call: 0, page: 0 },
