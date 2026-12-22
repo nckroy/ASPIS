@@ -5,6 +5,8 @@
 #![allow(dead_code)] // Each test file uses its own part of it.
 
 pub mod model;
+pub mod store;
+pub mod world;
 
 use std::{fs, path::PathBuf};
 
@@ -15,6 +17,21 @@ use aspis_tree::Path;
 pub struct Rng(pub u64);
 
 impl Rng {
+    /// The generator of one seeded run.
+    pub fn seeded(seed: u64) -> Self {
+        Self((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    }
+
+    pub fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len() as u64) as usize]
+    }
+
+    pub fn shuffle<T>(&mut self, of: &mut [T]) {
+        for i in (1..of.len()).rev() {
+            of.swap(i, self.below(i as u64 + 1) as usize);
+        }
+    }
+
     pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -33,6 +50,15 @@ impl Rng {
     pub fn path(&mut self) -> Path {
         Path::new(self.below(16) as u8, self.octets()).unwrap()
     }
+}
+
+/// The number of seeded runs: 300 per change, times `KSCHED_RUNS_SCALE` if
+/// it is set, as the nightly workflow sets it.
+pub fn runs() -> u64 {
+    let scale = std::env::var("KSCHED_RUNS_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    300 * scale.unwrap_or(1).max(1)
 }
 
 /// Reads a file of the repository.

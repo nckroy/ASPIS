@@ -155,6 +155,12 @@ impl Prefix {
         }
     }
 
+    /// The prefix of no bits, which every path begins with.
+    pub(crate) const NONE: Self = Self {
+        path: Path([0; Path::LEN]),
+        bits: 0,
+    };
+
     /// Its length in bits, 0 to 264.
     pub const fn bits(&self) -> u16 {
         self.bits
@@ -175,9 +181,42 @@ impl Prefix {
         &self.path
     }
 
+    /// The last path that begins with it.
+    pub fn last(&self) -> Path {
+        let mut last = self.path;
+        for (i, octet) in last.0.iter_mut().enumerate() {
+            let left = usize::from(self.bits).saturating_sub(8 * i);
+            if left < 8 {
+                *octet |= 0xff >> left;
+            }
+        }
+        // The first four bits of a path are 0, whatever the prefix's length.
+        last.0[0] &= Path::MAX_TREE;
+        last
+    }
+
     /// Whether `path` begins with it.
     pub fn covers(&self, path: &Path) -> bool {
         self.path.common(path) >= self.bits
+    }
+
+    /// Whether one of the two begins with the other, so that some path
+    /// begins with both.
+    pub fn overlaps(&self, other: &Prefix) -> bool {
+        self.path.common(&other.path) >= self.bits.min(other.bits)
+    }
+
+    /// This prefix and one more bit. A prefix of a whole path has no more,
+    /// and stays as it is.
+    pub(crate) fn and(&self, bit: bool) -> Self {
+        let mut longer = *self;
+        if let Some(octet) = longer.path.0.get_mut(usize::from(self.bits / 8)) {
+            if bit {
+                *octet |= 0x80 >> (self.bits % 8);
+            }
+            longer.bits += 1;
+        }
+        longer
     }
 }
 

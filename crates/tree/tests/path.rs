@@ -104,3 +104,29 @@ fn a_prefix_sorts_before_what_it_covers() {
     let later = Prefix::new(&Path::new(4, [0; 32]).unwrap(), 8).unwrap();
     assert!(prefix(264) < later);
 }
+
+#[test]
+fn a_prefixs_last_path_and_overlaps() {
+    let mut rng = Rng(0x6c61_7374);
+    let text = |p: &Prefix| bits(p.as_octets())[..usize::from(p.bits())].to_string();
+    let (mut overlap, mut apart) = (0, 0);
+    for _ in 0..2_000 {
+        let path = rng.path();
+        let a = Prefix::new(&path, rng.below(265) as u16).unwrap();
+        // A path's first four bits are 0 whatever a prefix leaves open.
+        let last = format!("{:0<4}", text(&a));
+        let last = Path::from_octets(octets(&format!("{last:1<264}"))).unwrap();
+        assert_eq!(a.last(), last);
+        assert!(a.covers(&last) && *a.first() <= path && path <= last);
+        // Another that shares some of the bits.
+        let mut near = path.octets();
+        near[1 + rng.below(32) as usize] ^= 1 << rng.below(8);
+        let near = Path::from_octets(near).unwrap();
+        let b = Prefix::new(&near, rng.below(265) as u16).unwrap();
+        let (ta, tb) = (text(&a), text(&b));
+        let want = ta.starts_with(&tb) || tb.starts_with(&ta);
+        assert_eq!((a.overlaps(&b), b.overlaps(&a)), (want, want));
+        *(if want { &mut overlap } else { &mut apart }) += 1;
+    }
+    assert!(overlap > 200 && apart > 200, "{overlap}, {apart}");
+}

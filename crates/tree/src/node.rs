@@ -114,6 +114,15 @@ impl Node {
     /// The stored form's length in octets.
     pub const STORED_LEN: usize = 128;
 
+    /// Its place in the tree: a branch's or a marker's prefix, or a leaf's
+    /// whole path.
+    pub const fn place(&self) -> Prefix {
+        match self {
+            Self::Branch { prefix, .. } | Self::Marker { prefix, .. } => *prefix,
+            Self::Leaf { path, .. } => Prefix::whole(path),
+        }
+    }
+
     /// Whether the node could be in a tree, whatever is around it.
     pub fn check(&self) -> Result<(), NodeError> {
         match self {
@@ -268,7 +277,7 @@ fn prefix(bits: u16, octets: [u8; Path::LEN]) -> Result<Prefix, NodeError> {
 
 /// A marker's length in octets, or `None` if the prefix can't be a
 /// marker's (rule 2).
-fn marker_length(prefix: &Prefix) -> Option<u8> {
+pub(crate) fn marker_length(prefix: &Prefix) -> Option<u8> {
     let octets = u8::try_from(prefix.bits() / 8).ok()?;
     (prefix.bits().is_multiple_of(8) && octets >= 2).then_some(octets)
 }

@@ -22,6 +22,24 @@ pub enum Item {
     Marker(u64),
 }
 
+/// A change of one place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Op {
+    /// Writes a record with this hash.
+    Put(Digest),
+    Delete,
+    /// Marks the place as revoked in this epoch.
+    Revoke(u64),
+}
+
+/// Why a change can't be made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refused {
+    Revoked,
+    Absent,
+    Conflict,
+}
+
 /// What the tree says about a path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -70,6 +88,54 @@ impl Model {
             assert!(!old.starts_with(&new) && !new.starts_with(old.as_str()));
         }
         self.0.insert(new, item);
+    }
+
+    /// Changes one place, as rule 2 says, and gives the items that a
+    /// revocation took away. `was`, if given, is the record that must be
+    /// there now, or none.
+    pub fn change(
+        &mut self,
+        place: &[u8],
+        op: Op,
+        was: Option<Option<Digest>>,
+    ) -> Result<Vec<(String, Item)>, Refused> {
+        let at = bits(place);
+        let covered = self
+            .0
+            .iter()
+            .any(|(old, item)| matches!(item, Item::Marker(_)) && at.starts_with(old));
+        if let Op::Revoke(epoch) = op {
+            if covered {
+                return Ok(Vec::new());
+            }
+            let gone: Vec<_> = self
+                .0
+                .iter()
+                .filter(|(old, _)| old.starts_with(&at))
+                .map(|(old, item)| (old.clone(), *item))
+                .collect();
+            self.0.retain(|old, _| !old.starts_with(&at));
+            self.0.insert(at, Item::Marker(epoch));
+            return Ok(gone);
+        }
+        if covered {
+            return Err(Refused::Revoked);
+        }
+        let now = match self.0.get(&at) {
+            Some(Item::Leaf(record)) => Some(*record),
+            _ => None,
+        };
+        if op == Op::Delete && now.is_none() {
+            return Err(Refused::Absent);
+        }
+        if was.is_some_and(|was| was != now) {
+            return Err(Refused::Conflict);
+        }
+        match op {
+            Op::Put(record) => self.0.insert(at, Item::Leaf(record)),
+            _ => self.0.remove(&at),
+        };
+        Ok(Vec::new())
     }
 
     pub fn root(&self) -> Digest {
