@@ -11,93 +11,107 @@ ok@m-status--call	aspis.keys.manage/1/status 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c9
 ok@m-status--call	aspis.keys.manage/1/status 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
 err@m-status--args	{ }
 err@m-status--call	aspis.keys.manage/1/status 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
 ok@m-status--reply	ok
 ok@m-status--reply	refused aspis.rpc/1!malformed
 ok@m-status--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-ok@m-status--results	{"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"stopping","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"stopping","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":255,"sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":255,"sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":255,"detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":255,"detects":[],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["disk_serial"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["disk_serial"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["vm_generation"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["vm_generation"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["disk_serial","vm_generation"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["disk_serial","vm_generation"],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[128],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[128],"spare":false,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":true,"locked":0,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":true,"locked":0,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":255,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":255,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":1,"incarnation":0}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":1,"incarnation":0}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":4294967295}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":4294967295}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":1}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":1}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"deciding"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"deciding"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"renewing"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"renewing"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"reseed"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"reseed"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"entropy"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"entropy"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"storage"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":"storage"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":255}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"waits_for":255}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"new_machine"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"new_machine"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"damaged"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"damaged"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"unknown_format"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"unknown_format"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"no_key_found"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"no_key_found"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"authorities_full"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":"authorities_full"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":255}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"problem":255}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"node":"00000000-0000-0000-0000-000000000000"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"node":"00000000-0000-0000-0000-000000000000"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"node":"01122334-4556-6778-899a-abbccddeef00"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"node":"01122334-4556-6778-899a-abbccddeef00"}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"@10":"AQI"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"@10":"AQI"}
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","@10":"AQI"}
-err@m-status--results	{ "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0}
-errc@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0}
-err@m-status--results	{"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--reply	ok { "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--reply	OK {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0}
-errc@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0}
-err@m-status--reply	ok {"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0}
-err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
-err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--results	{"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"stopping","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"stopping","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":255,"sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":255,"sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":255,"detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":255,"detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["disk_serial"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["disk_serial"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["vm_generation"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["vm_generation"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":["disk_serial","vm_generation"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":["disk_serial","vm_generation"],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[128],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[128],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":true,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":true,"locked":0,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":255,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":255,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":1,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":1,"incarnation":0,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":4294967295,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":4294967295,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":1,"boots":"0","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":1,"boots":"0","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"18446744073709551615","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"18446744073709551615","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"1","counted":false}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"1","counted":false}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":true}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":true}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"deciding"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"deciding"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"renewing"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"renewing"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"reseed"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"reseed"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"entropy"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"entropy"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"storage"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":"storage"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":255}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"waits_for":255}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"new_machine"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"new_machine"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"damaged"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"damaged"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"unknown_format"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"unknown_format"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"no_key_found"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"no_key_found"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"authorities_full"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":"authorities_full"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":255}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"problem":255}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"node":"00000000-0000-0000-0000-000000000000"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"node":"00000000-0000-0000-0000-000000000000"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"node":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"node":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"former":"00000000-0000-0000-0000-000000000000"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"former":"00000000-0000-0000-0000-000000000000"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"former":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"former":"01122334-4556-6778-899a-abbccddeef00"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"@13":"AQI"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"@13":"AQI"}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","@13":"AQI"}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","@13":"AQI"}
+err@m-status--results	{ "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":0,"counted":false}
+errc@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0,"boots":"0","counted":false}
+err@m-status--results	{"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--reply	ok { "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--reply	OK {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":0,"counted":false}
+errc@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0,"boots":"0","counted":false}
+err@m-status--reply	ok {"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false}
+err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
+err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"storage","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00"}
 ok@m-wait-points--args	{}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -295,6 +309,37 @@ err@m-certify-node--reply	OK {"certificate":""}
 err@m-certify-node--results	{ "certificate":"AP9B"}
 err@m-certify-node--reply	ok { "certificate":"AP9B"}
 err@m-certify-node--reply	OK {"certificate":"AP9B"}
+ok@m-destroy-row--args	{"row":0}
+ok@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"row":0}
+ok@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-destroy-row--args	{"row":1}
+ok@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"row":1}
+ok@m-destroy-row--args	{"row":255}
+ok@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"row":255}
+err@m-destroy-row--args	{ "row":0}
+errc@m-destroy-row--args	{"row":99999999999999999999}
+err@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "row":0}
+errc@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"row":99999999999999999999}
+err@m-destroy-row--args	{ "row":1}
+err@m-destroy-row--call	aspis.keys.manage/1/destroy_row 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "row":1}
+ok@m-destroy-row--results	{}
+ok@m-destroy-row--reply	ok {}
+ok@m-destroy-row--reply	ok
+ok@m-destroy-row--reply	failed aspis.keys.manage/1!not_now
+ok@m-destroy-row--reply	failed aspis.keys.manage/1!stopped
+ok@m-destroy-row--reply	failed aspis.keys.manage/1!no_such_key
+ok@m-destroy-row--reply	failed aspis.keys.manage/1!storage_offline
+ok@m-destroy-row--reply	failed aspis.keys.manage/1!unfinished
+ok@m-destroy-row--reply	refused aspis.rpc/1!malformed
+ok@m-destroy-row--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-destroy-row--results	{"@1":"AQI"}
+ok@m-destroy-row--reply	ok {"@1":"AQI"}
+err@m-destroy-row--results	{ }
+err@m-destroy-row--reply	ok { }
+err@m-destroy-row--reply	OK {}
+err@m-destroy-row--results	{ "@1":"AQI"}
+err@m-destroy-row--reply	ok { "@1":"AQI"}
+err@m-destroy-row--reply	OK {"@1":"AQI"}
 ok@e-not-now	{"waits_for":"deciding"}
 ok@e-not-now	{"waits_for":"storage"}
 ok@e-not-now	{"waits_for":"renewing"}

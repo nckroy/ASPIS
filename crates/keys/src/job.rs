@@ -122,10 +122,16 @@ impl Job {
 
     // ---- S's side -------------------------------------------------------
 
+    /// Whether nothing is asked for and nothing is there to be taken, so that
+    /// [`Self::ask`] would succeed.
+    pub fn is_idle(&self) -> bool {
+        self.state.load(Acquire) == IDLE
+    }
+
     /// Asks for a key from 80 octets of the entropy service. False if the
     /// last search isn't over, or its outcome isn't taken.
     pub fn ask(&self, seed: &[u8; SEED_LEN]) -> bool {
-        if self.state.load(Acquire) != IDLE {
+        if !self.is_idle() {
             return false;
         }
         put(&self.seed, seed);

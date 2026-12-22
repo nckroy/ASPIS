@@ -84,6 +84,10 @@ struct Judge {
     ended: BTreeSet<ObjectId>,
     /// Rows that nobody may write to, as they were damaged.
     damaged: BTreeMap<usize, (About, Vec<u8>)>,
+    /// The same for rows that can't be read.
+    unreadable: BTreeMap<usize, Vec<u8>>,
+    /// The wrapping key of each row that has a key in it.
+    secrets: BTreeMap<usize, [u8; 32]>,
     /// The random octets of every signature.
     used: BTreeSet<Vec<u8>>,
     signatures: u64,
@@ -98,6 +102,8 @@ impl Judge {
             keys: BTreeMap::new(),
             ended: BTreeSet::new(),
             damaged: BTreeMap::new(),
+            unreadable: BTreeMap::new(),
+            secrets: BTreeMap::new(),
             used: BTreeSet::new(),
             signatures: 0,
         };
@@ -181,25 +187,56 @@ impl Judge {
         if self.expected == Expected::Fail {
             assert_eq!(sim.disk.slot[0], self.found, "a damaged slot was changed");
         }
-        if let (Some(table), Some(slot)) = (sim.disk.table(), sim.disk.slot()) {
-            let stored = sim.disk.keys();
-            let former = |about: &About| {
-                about.purpose == Purpose::Operational && about.incarnation < slot.incarnation
-            };
-            self.damaged.retain(|row, (about, page)| {
-                if table[*row][..] == page[..] {
-                    return true;
-                }
-                // Of the former operational keys only the newest is kept,
-                // sound or not. Nothing else may be written over.
-                let newer = stored.iter().any(|(other, key)| {
-                    let key = key.about();
-                    former(key) && (key.incarnation, *other) > (about.incarnation, *row)
-                });
-                assert!(former(about) && newer, "damaged row {row} was changed");
-                false
-            });
+        if let Some(named) = sim.disk.slot().and_then(|s| s.key_table) {
+            let there = sim.disk.objects.contains_key(&named);
+            assert!(there, "the slot names a table that isn't there");
         }
+        if let Some(table) = sim.disk.table() {
+            // Nobody may write over these, but whoever asked for their end.
+            for (row, (about, page)) in &self.damaged {
+                assert!(table[*row][..] == page[..], "row {row}, {about:?}");
+            }
+            for (row, page) in &self.unreadable {
+                assert!(table[*row][..] == page[..], "row {row}, unreadable");
+            }
+            // Once a row is cleared, neither copy of the slot opens what the
+            // disk may still have of it.
+            for (row, page) in table.iter().enumerate() {
+                if page.iter().any(|b| *b != 0) {
+                    if let Some(secret) = wrapping_key_in(&sim.disk.slot[0], row) {
+                        self.secrets.insert(row, secret);
+                    }
+                } else if let Some(secret) = self.secrets.remove(&row) {
+                    for copy in &sim.disk.slot {
+                        let has = copy.windows(32).any(|w| w == secret);
+                        assert!(!has, "row {row} was cleared, and can be opened");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends the key in a damaged row.
+    fn destroy_row(&mut self, keys: &mut Service, row: usize) -> Result<(), ManageError> {
+        let sim = self.world.see();
+        let secret = wrapping_key_in(&sim.disk.slot[0], row);
+        let held = sim.disk.keys().into_iter().find(|k| k.0 == row);
+        drop(sim);
+        let is_damaged =
+            |l: &aspis_keys::service::Listed| (l.row, l.state) == (row, KeyState::Damaged);
+        if keys.list().iter().any(is_damaged) {
+            self.damaged.remove(&row);
+            self.unreadable.remove(&row);
+        }
+        keys.destroy_row(row as u8)?;
+        self.ended.extend(held.map(|(_, held)| held.about().key));
+        let sim = self.world.see();
+        for copy in &sim.disk.slot {
+            assert_eq!(wrapping_key_in(copy, row), None);
+            let has = secret.is_some_and(|s| copy.windows(32).any(|w| w == s));
+            assert!(!has, "a copy of the slot has the wrapping key");
+        }
+        Ok(())
     }
 
     fn destroy(&mut self, keys: &mut Service, key: &ObjectId) -> Result<(), ManageError> {
@@ -408,6 +445,8 @@ struct Totals {
     failures: u64,
     renewals: u64,
     destroyed: u64,
+    /// Damaged rows that were ended by their number.
+    rows: u64,
     unfinished: u64,
 }
 
@@ -458,7 +497,19 @@ fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut 
                 assert!(certificate == right, "another key was certified");
             }
         }
-        34..36 => world.sim().resume(),
+        34 => world.sim().resume(),
+        35 | 60..63 => {
+            // Any row, or the first damaged one if there is one.
+            let mut row = rng.below(2 * ROWS as u64) as usize;
+            if row >= ROWS {
+                let listed = keys.list();
+                let damaged = listed.iter().find(|l| l.state == KeyState::Damaged);
+                row = damaged.map_or(0, |l| l.row);
+            }
+            let answer = judge.destroy_row(keys, row);
+            totals.rows += u64::from(answer.is_ok());
+            totals.count(answer.err());
+        }
         36 => world.sim().become_a_copy(),
         37 => {
             world.sim().become_a_copy();
@@ -523,6 +574,8 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
         6 => {
             sim.disk.set_slot(Vec::new());
             judge.damaged.clear();
+            judge.unreadable.clear();
+            judge.secrets.clear();
         }
         7 if !sim.disk.slot[0].is_empty() && !sim.disk.slot_is_damaged => {
             // Damage that never heals.
@@ -540,7 +593,22 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
                 let len = u32::from_be_bytes(page[..4].try_into().unwrap()) as usize;
                 page[len - rng.below(300) as usize] ^= 1 << rng.below(8);
                 let page = page.to_vec();
+                if let Some(held) = judge.unreadable.get_mut(row) {
+                    held.clone_from(&page);
+                }
                 judge.damaged.insert(*row, (key.about().clone(), page));
+            }
+        }
+        11..13 => {
+            // Some page can't be read, and others can be read again.
+            judge.unreadable.clear();
+            sim.disk.unreadable.clear();
+            let keys = sim.disk.keys();
+            if !keys.is_empty() {
+                let row = keys[rng.below(keys.len() as u64) as usize].0;
+                let page = sim.disk.table().unwrap()[row].to_vec();
+                sim.disk.unreadable.insert(row);
+                judge.unreadable.insert(row, page);
             }
         }
         _ => {}
@@ -652,5 +720,6 @@ fn seeded_runs() {
     assert!(totals.failures > count / 50, "{totals:?}");
     assert!(totals.renewals > count, "{totals:?}");
     assert!(totals.destroyed > count / 10, "{totals:?}");
+    assert!(totals.rows > count / 200, "{totals:?}");
     assert!(totals.unfinished > count / 20, "{totals:?}");
 }

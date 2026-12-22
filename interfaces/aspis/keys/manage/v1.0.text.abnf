@@ -20,22 +20,31 @@ m-status--results--locked---value = json-uint
 m-status--results--incarnation = %x22 %s"incarnation" %x22 ":" m-status--results--incarnation---value
 m-status--results--incarnation---value = json-uint
     ; constraint: at most 4294967295
+m-status--results--boots = %x22 %s"boots" %x22 ":" m-status--results--boots---value
+m-status--results--boots---value = %x22 m-status--results--boots---value---digits %x22
+m-status--results--boots---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-status--results--counted = %x22 %s"counted" %x22 ":" json-bool
 m-status--results--waits-for = %x22 %s"waits_for" %x22 ":" u1--t-waits-for
 m-status--results--problem = %x22 %s"problem" %x22 ":" t-problem
 m-status--results--node = %x22 %s"node" %x22 ":" json-uuid
+m-status--results--former = %x22 %s"former" %x22 ":" json-uuid
 m-status--results---unknown = %x22 "@" m-status--results---unknown-tag %x22 ":" json-bytes
 m-status--results---unknown-tag = json-uint
-    ; constraint: in 10..65535
+    ; constraint: in 13..65535
 m-status--results---unknowns = m-status--results---unknown *( "," m-status--results---unknown )
 m-status--results---a1 = "," m-status--results--sealing m-status--results---a2
 m-status--results---a2 = "," m-status--results--detects m-status--results---a3
 m-status--results---a3 = "," m-status--results--spare m-status--results---a4
 m-status--results---a4 = "," m-status--results--locked m-status--results---a5
 m-status--results---a5 = "," m-status--results--incarnation m-status--results---a6
-m-status--results---a6 = [ "," m-status--results--waits-for ] m-status--results---a7
-m-status--results---a7 = [ "," m-status--results--problem ] m-status--results---a8
-m-status--results---a8 = [ "," m-status--results--node ] m-status--results---a9
-m-status--results---a9 = *1( "," m-status--results---unknowns )
+m-status--results---a6 = "," m-status--results--boots m-status--results---a7
+m-status--results---a7 = "," m-status--results--counted m-status--results---a8
+m-status--results---a8 = [ "," m-status--results--waits-for ] m-status--results---a9
+m-status--results---a9 = [ "," m-status--results--problem ] m-status--results---a10
+m-status--results---a10 = [ "," m-status--results--node ] m-status--results---a11
+m-status--results---a11 = [ "," m-status--results--former ] m-status--results---a12
+m-status--results---a12 = *1( "," m-status--results---unknowns )
     ; constraint: ascending m-status--results---unknown-tag
 m-status--reply = %s"ok" [ SP m-status--results ] / outcome-word SP error-ref
 
@@ -131,6 +140,22 @@ m-certify-node--results---unknowns = m-certify-node--results---unknown *( "," m-
 m-certify-node--results---a1 = *1( "," m-certify-node--results---unknowns )
     ; constraint: ascending m-certify-node--results---unknown-tag
 m-certify-node--reply = %s"ok" [ SP m-certify-node--results ] / outcome-word SP error-ref
+
+; method 8 "destroy_row": the request, strict
+m-destroy-row--args = "{" m-destroy-row--args--row "}"
+m-destroy-row--args--row = %x22 %s"row" %x22 ":" m-destroy-row--args--row---value
+m-destroy-row--args--row---value = json-uint
+    ; constraint: at most 255
+m-destroy-row--call = %s"aspis.keys.manage/1/destroy_row" SP object-id-text [ SP m-destroy-row--args ]
+
+; method 8 "destroy_row": the reply
+m-destroy-row--results = "{" *1( m-destroy-row--results---unknowns ) "}"
+    ; constraint: ascending m-destroy-row--results---unknown-tag
+m-destroy-row--results---unknown = %x22 "@" m-destroy-row--results---unknown-tag %x22 ":" json-bytes
+m-destroy-row--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-destroy-row--results---unknowns = m-destroy-row--results---unknown *( "," m-destroy-row--results---unknown )
+m-destroy-row--reply = %s"ok" [ SP m-destroy-row--results ] / outcome-word SP error-ref
 
 ; error "not_now": its detail
 e-not-now = "{" e-not-now--waits-for e-not-now---a1 "}"

@@ -5,6 +5,7 @@
 //! table's rows, and changes whose outcome isn't known.
 
 use alloc::boxed::Box;
+use core::cmp::{Ordering, Reverse};
 
 use aspis_crypto::{Zeroizing, aead};
 use aspis_object_id::{Class, Counter, ObjectId, Random, Uuid};
@@ -35,12 +36,25 @@ pub(super) enum Unsettled {
 pub(super) enum Then {
     /// Nothing else depends on it.
     Nothing,
-    /// A key's end. It is certain once the slot was written with an answer,
-    /// since a disk that failed may have the old slot in one of its copies.
-    Destroyed,
-    /// A new identity. `had_row` is whether its authority had a counter
-    /// already, so that only an earlier try can have stored it.
-    Renewed { had_row: bool },
+    /// The end of the key in this row. It is certain once the slot was
+    /// written with an answer, since a disk that failed may have the old slot
+    /// in one of its copies.
+    Destroyed(usize),
+    /// A new identity, and what follows if it isn't there.
+    Renewed(Otherwise),
+}
+
+/// What becomes of a new identity's key that wasn't stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Otherwise {
+    /// It is tried again.
+    Again,
+    /// It is given up: its authority has a counter already, which isn't this
+    /// node's unless an earlier try stored both.
+    HasRow,
+    /// It is given up: the machine was resumed since its seed was drawn, so
+    /// a copy may have the same key.
+    Resumed,
 }
 
 /// How a write of the slot ended.
@@ -106,9 +120,16 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 None => w.replace(octets.len(), until),
             });
             match changed {
-                Ok(()) => return Written::Done,
+                Ok(()) => {
+                    self.slot_written = true;
+                    return Written::Done;
+                }
                 Err(StoreError::Staging) => {}
-                Err(StoreError::Unknown) => return Written::Unknown,
+                Err(StoreError::Unknown) => {
+                    // The disk may have failed between its two copies.
+                    self.slot_written = false;
+                    return Written::Unknown;
+                }
                 Err(e) => return Written::Not(e),
             }
         }
@@ -139,7 +160,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// Stores a new identity, with its counter.
     pub(super) fn renew_slot(&mut self, new: Box<Slot>) -> Result<(), Trouble> {
-        let had_row = match self.write_slot(&new, Some(new.authority())) {
+        let otherwise = match self.write_slot(&new, Some(new.authority())) {
             Written::Done => {
                 self.renewed(new);
                 return Ok(());
@@ -148,16 +169,16 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 self.fail(Problem::AuthoritiesFull);
                 return Err(Trouble::Stopped);
             }
-            Written::Not(StoreError::HasRow) => true,
+            Written::Not(StoreError::HasRow) => Otherwise::HasRow,
             Written::Not(_) => {
                 self.stage = Stage::Renew { next: Some(new) };
                 return Err(Trouble::Offline);
             }
-            Written::Unknown => false,
+            Written::Unknown => Otherwise::Again,
         };
-        let then = Then::Renewed { had_row };
+        let then = Then::Renewed(otherwise);
         self.unsettled = Some(Unsettled::Slot { new, then });
-        if had_row {
+        if otherwise == Otherwise::HasRow {
             Ok(())
         } else {
             Err(Trouble::Unfinished)
@@ -166,6 +187,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// The new identity is stored, with its counter.
     fn renewed(&mut self, new: Box<Slot>) {
+        // Its first start is in it.
+        self.counted_as = Some(new.boots);
         self.adopt(new);
         self.nothing = 0;
         self.stage = Stage::Load {
@@ -174,10 +197,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
         };
     }
 
-    /// The disk has this slot now.
+    /// The disk has this slot now, in the copy that is read. Whether the
+    /// other one is the same is `slot_written`'s.
     fn adopt(&mut self, new: Box<Slot>) {
         self.slot = Some(*new);
-        self.slot_written = true;
         self.refresh();
     }
 
@@ -198,6 +221,17 @@ impl<W: World, S: Scheme> Keys<W, S> {
             {
                 entry.key = open::<S>(&entry.row, wrapping_key);
             }
+        }
+    }
+
+    /// The wrapping key of this row is gone, since somebody asked for that.
+    /// [`Self::refresh`] can't tell that of a row that can't be read: it could
+    /// be one of a later version.
+    pub(super) fn ended(&mut self, row: usize) {
+        if let Some(place) = self.places.get_mut(row)
+            && !matches!(place, Place::Empty)
+        {
+            *place = Place::Destroyed;
         }
     }
 
@@ -234,26 +268,29 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if is(Some(&new)) {
             match then {
                 Then::Nothing => self.adopt(new),
-                Then::Destroyed => match self.write_slot(&new, None) {
-                    Written::Done => self.adopt(new),
+                Then::Destroyed(row) => match self.write_slot(&new, None) {
+                    Written::Done => {
+                        self.adopt(new);
+                        self.ended(row);
+                    }
                     _ => {
                         self.unsettled = Some(Unsettled::Slot { new, then });
                         return Err(Trouble::Offline);
                     }
                 },
-                Then::Renewed { .. } if renewing => self.renewed(new),
-                Then::Renewed { .. } => self.adopt(new),
+                Then::Renewed(_) if renewing => self.renewed(new),
+                Then::Renewed(_) => self.adopt(new),
             }
             return Ok(());
         }
         if is(self.slot.as_ref()) {
             match then {
-                Then::Renewed { had_row: false } if renewing => {
+                Then::Renewed(Otherwise::Again) if renewing => {
                     self.stage = Stage::Renew { next: Some(new) };
                 }
-                // Its authority has a counter that isn't this node's, so the
-                // key is of no use.
-                Then::Renewed { .. } => self.nothing = self.nothing.saturating_add(1),
+                Then::Renewed(Otherwise::HasRow) => {
+                    self.nothing = self.nothing.saturating_add(1);
+                }
                 _ => {}
             }
             self.refresh();
@@ -307,21 +344,30 @@ impl<W: World, S: Scheme> Keys<W, S> {
         };
         let (row, wrapping_key) = row;
         let written = row.about().incarnation;
-        if written < slot.incarnation {
-            return Place::Key(Box::new(Entry { row, key: None }));
-        }
-        let key = if written == slot.incarnation {
-            open::<S>(&row, wrapping_key)
-        } else {
-            None
+        // **Nothing that a row says is believed before its tag was checked,**
+        // also of a key that doesn't sign. The two halves of such a key are
+        // compared when it is confirmed.
+        let key = match written.cmp(&slot.incarnation) {
+            Ordering::Less => row.private_key(wrapping_key).ok().map(|_| None),
+            Ordering::Equal => open::<S>(&row, wrapping_key).map(Some),
+            Ordering::Greater => None,
         };
         match key {
-            Some(key) => Place::Key(Box::new(Entry {
-                row,
-                key: Some(key),
-            })),
+            Some(key) => Place::Key(Box::new(Entry { row, key })),
             None => Place::Damaged(Some(Box::new(row))),
         }
+    }
+
+    /// How new a key is: the smaller, the newer. Sequence numbers can be
+    /// compared within one authority alone. A key that was made under an
+    /// earlier one, and confirmed since, kept its ID, and is older.
+    fn age(&self, key: &ObjectId) -> (usize, Reverse<u64>) {
+        let authorities = self.slot.iter().flat_map(|slot| {
+            // The newest first.
+            core::iter::once(slot.authority()).chain(slot.former.iter().copied())
+        });
+        let at = authorities.zip(0..).find(|(a, _)| *a == key.authority());
+        (at.map_or(usize::MAX, |(_, n)| n), Reverse(key.sequence()))
     }
 
     /// Of two live keys for one purpose, the newer one counts. There can be
@@ -337,15 +383,13 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let Some(at) = self.live(about.purpose) else {
             return place;
         };
+        let other = self.places.get(at).and_then(Place::about);
+        if other.is_some_and(|o| self.age(&o.key) < self.age(&about.key)) {
+            return set_aside(place);
+        }
         let Some(other) = self.places.get_mut(at) else {
             return place;
         };
-        if other
-            .about()
-            .is_some_and(|o| o.key.sequence() > about.key.sequence())
-        {
-            return set_aside(place);
-        }
         let old = core::mem::replace(other, Place::Empty);
         *other = set_aside(old);
         place
@@ -357,8 +401,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
             return Err(Trouble::Offline);
         };
         if !self.slot_written {
-            // An earlier run may have ended the key in one copy of the slot
-            // alone.
+            // An earlier run, or a write that failed in the middle, may have
+            // ended the key in one copy of the slot alone.
             let same = self.slot.as_ref().ok_or(Trouble::Stopped)?.again();
             self.change_slot(Box::new(same), Then::Nothing)?;
         }

@@ -11,7 +11,7 @@ use aspis_object_id::Class;
 
 use super::{
     KeyState, Keys, MARKS, Place, Problem, ROWS, SEARCHES, Stage, Trouble, WAKE, WaitsFor,
-    store::{Made, Then},
+    store::{Made, Otherwise, Then, Unsettled},
 };
 use crate::{
     Purpose, Scheme, Slot, SlotError,
@@ -21,8 +21,11 @@ use crate::{
     world::{ENTROPY_LIMIT, Note, StoreError, Time, World},
 };
 
+/// A new identity's first start.
+const FIRST: u64 = 1;
+
 /// What a step says of the next one.
-enum Next {
+pub(super) enum Next {
     /// It can come at once.
     Now,
     /// There is nothing to do until something happens.
@@ -81,7 +84,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     fn step(&mut self) -> Result<Next, Trouble> {
-        match &mut self.stage {
+        match &self.stage {
             Stage::Ask => self.ask(),
             Stage::Facts => self.facts(),
             Stage::Read => self.decide(),
@@ -89,10 +92,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 let adopt = *adopt;
                 self.count(adopt)
             }
-            Stage::Renew { next } => {
-                let next = next.take();
-                self.renew(next)
-            }
+            Stage::Renew { .. } => self.renew(),
             Stage::Load { row, .. } => {
                 let row = *row;
                 self.load_next(row)
@@ -141,7 +141,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(Next::Now)
     }
 
-    fn decide(&mut self) -> Result<Next, Trouble> {
+    pub(super) fn decide(&mut self) -> Result<Next, Trouble> {
         let record = self.read_slot().map_err(|_| Trouble::Offline)?;
         let slot = match &record {
             None => Err(Problem::Damaged),
@@ -204,6 +204,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             let mut new = Box::new(slot.again());
             if self.first_run {
                 new.boots = new.boots.saturating_add(1);
+                self.counted_as = Some(new.boots);
             }
             // Only a sign that the slot lacks is new: another would have led
             // to a new identity.
@@ -240,7 +241,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     // ---- A new identity --------------------------------------------------
 
-    fn renew(&mut self, next: Option<Box<Slot>>) -> Result<Next, Trouble> {
+    fn renew(&mut self) -> Result<Next, Trouble> {
         if self.unsettled.is_some() {
             self.settle()?;
             return Ok(Next::Now);
@@ -254,31 +255,51 @@ impl<W: World, S: Scheme> Keys<W, S> {
             self.change_slot(marked, Then::Nothing)?;
             return Ok(Next::Now);
         }
-        let Some(next) = next else {
+        if matches!(self.stage, Stage::Renew { next: None }) {
             if self.nothing >= SEARCHES {
                 self.fail(Problem::NoKeyFound);
                 return Ok(Next::Sleep);
             }
             return self.search();
-        };
-        // A copy made during the search has the same key. So the entropy
-        // service looks once more, just before.
-        let mut octets = Zeroizing::new([0; 32]);
-        if let Err(e) = self.fresh(&mut octets[..], false, &[32]) {
-            if let Stage::Renew { next: place } = &mut self.stage {
-                *place = Some(next);
-            }
-            return Err(e);
         }
-        self.renew_slot(next)?;
+        // A copy made during the search has the same key. So the entropy
+        // service looks once more, just before. If the machine was resumed,
+        // the key is dropped there ([`Self::resumed`]).
+        let mut octets = Zeroizing::new([0; 32]);
+        self.fresh(&mut octets[..], false, &[32])?;
+        if let Stage::Renew { next } = &mut self.stage
+            && let Some(next) = next.take()
+        {
+            self.renew_slot(next)?;
+        }
         Ok(Next::Now)
+    }
+
+    /// The machine was resumed. **A copy that was resumed too may have every
+    /// key that isn't stored yet,** and would store the same one. So a new
+    /// identity and a spare are searched for again, from a seed drawn after
+    /// the resume. Stored keys stay.
+    pub(super) fn resumed(&mut self) {
+        if let Stage::Renew { next } = &mut self.stage {
+            *next = None;
+        }
+        if let Some(Unsettled::Slot { then, .. }) = &mut self.unsettled
+            && *then == Then::Renewed(Otherwise::Again)
+        {
+            *then = Then::Renewed(Otherwise::Resumed);
+        }
+        self.spare = None;
+        if self.asked.take().is_some() {
+            self.world.job().cancel();
+            self.due = self.rest;
+        }
     }
 
     /// The slot of the new identity.
     fn successor(&self, found: Found) -> Option<Slot> {
         S::open(&found.private, &found.public[..])?;
         let mut new = Slot::of(found.private, &found.public);
-        new.boots = 1;
+        new.boots = FIRST;
         new.signs = self.seen.signs.clone();
         if let Some(old) = &self.slot {
             // The locked keys must stay readable.
@@ -303,11 +324,15 @@ impl<W: World, S: Scheme> Keys<W, S> {
             self.due = self.world.now().after(WAKE);
             return Ok(Next::Sleep);
         }
-        let mut seed = Zeroizing::new([0; composite::SEED_LEN]);
-        self.fresh(&mut seed[..], true, &[32, composite::SEED_LEN - 32])?;
-        if self.world.job().ask(&seed) {
-            self.asked = Some(self.world.now());
-            self.world.go();
+        // A search that was given up may still run. No seed is drawn for
+        // nothing.
+        if self.world.job().is_idle() {
+            let mut seed = Zeroizing::new([0; composite::SEED_LEN]);
+            self.fresh(&mut seed[..], true, &[32, composite::SEED_LEN - 32])?;
+            if self.world.job().ask(&seed) {
+                self.asked = Some(self.world.now());
+                self.world.go();
+            }
         }
         self.due = self.world.now().after(WAKE);
         Ok(Next::Sleep)
@@ -394,6 +419,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// An operational key of a former identity that nobody needs: only the
     /// newest is kept, for the statement that hands the node's name on (C36).
+    /// A damaged row isn't one, whatever it says.
     fn surplus(&self) -> Option<usize> {
         let former = (0..ROWS).filter_map(|n| {
             let about = self.places.get(n)?.about()?;
@@ -452,7 +478,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(Next::Now)
     }
 
-    fn try_mark(&mut self) -> Result<(), Trouble> {
+    pub(super) fn try_mark(&mut self) -> Result<(), Trouble> {
         self.settle()?;
         match &self.slot {
             Some(slot) if !slot.must_renew => {

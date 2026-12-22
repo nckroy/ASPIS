@@ -10,7 +10,7 @@ mod common;
 use aspis_keys::job::{Job, Outcome};
 use aspis_keys::service::{KeyState, ManageError, Phase, Problem, SignError, WaitsFor};
 use aspis_keys::world::{Note, Piece, SECOND, STORAGE_LIMIT};
-use aspis_keys::{Page, Purpose, ROWS, WrappingKey};
+use aspis_keys::{Page, Purpose, ROWS, Row, WrappingKey};
 use aspis_object_id::ObjectId;
 use common::model::*;
 
@@ -393,6 +393,122 @@ fn a_disk_that_fails_in_the_middle_of_destroy() {
     assert_eq!(keys.destroy(&tree), Err(ManageError::NoSuchKey));
 }
 
+/// The power goes between the slot's two copies while a key is destroyed. No
+/// later run clears the row, or says that there is no such key, until neither
+/// copy has its wrapping key. That includes a run whose own first write of the
+/// slot fails before the second copy.
+#[test]
+fn a_crash_between_the_slots_two_copies() {
+    for (first_run, fails) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+        let (world, mut keys, tree) = with_tree(34);
+        let row = row_of(&world, &tree).unwrap();
+        let has = |world: &World| {
+            let sim = world.see();
+            sim.disk
+                .slot
+                .each_ref()
+                .map(|c| wrapping_key_in(c, row).is_some())
+        };
+        let pieces = world.see().disk.slot[0].len().div_ceil(768);
+        let at = world.see().ops + pieces + 1;
+        world.sim().crash_at = Some((at, When::Half));
+        assert!(crashes(|| keys.destroy(&tree)).is_err());
+        assert_eq!(has(&world), [false, true]);
+        if first_run {
+            world.reboot();
+        } else {
+            world.sim().crash_at = None;
+        }
+        let mut left = fails;
+        world.sim().trouble = Some(Box::new(move |op| {
+            (op == Op::Replace && left > 0).then(|| {
+                left -= 1;
+                Trouble::Media
+            })
+        }));
+        let mut keys = world.start(first_run);
+        let mut bound = Bound::new(200, 20);
+        loop {
+            bound.step();
+            let clear = world.see().disk.table().unwrap()[row] == [0; 4096];
+            let gone = keys.destroy(&tree) == Err(ManageError::NoSuchKey);
+            let told = gone && !keys.list().iter().any(|l| l.row == row);
+            assert!(!(clear || told) || has(&world) == [false, false], "{fails}");
+            if clear && told {
+                break;
+            }
+            turn(&mut keys);
+        }
+    }
+}
+
+/// Nobody answered for a change. The next change is made only once it was read
+/// back what holds, whoever asks for it, and though the service had no turn of
+/// its own in between. Else it would put the old slot back, and with it the
+/// destroyed key's wrapping key.
+#[test]
+fn an_unknown_outcome_is_read_back_before_the_next_change() {
+    type Next = fn(&mut Service, &ObjectId) -> Result<(), ManageError>;
+    let next: [Next; 4] = [
+        |k, _| k.create(Purpose::HttpsCa).map(drop),
+        |k, rpc| k.confirm(rpc),
+        |k, rpc| k.destroy(rpc),
+        |k, _| k.certify_node(REALM, NOW).map(drop),
+    ];
+    let troubles = [
+        Trouble::Media,
+        Trouble::Never { made: true },
+        Trouble::Never { made: false },
+    ];
+    for call in next {
+        for trouble in troubles {
+            for row_write in [false, true] {
+                let (world, mut keys, tree) = with_tree(35);
+                let rpc = keys.create(Purpose::RpcCa).unwrap();
+                let mut keys = moved(&world, keys);
+                let mut armed = true;
+                let hit = move |op| match row_write {
+                    true => matches!(op, Op::WriteRow(_)),
+                    false => op == Op::Replace,
+                };
+                if !row_write {
+                    keys.confirm(&tree).unwrap();
+                }
+                world.sim().trouble = Some(Box::new(move |op| {
+                    (hit(op) && std::mem::take(&mut armed)).then_some(trouble)
+                }));
+                let row = row_of(&world, &tree).unwrap();
+                let secret = wrapping_key_in(&world.see().disk.slot[0], row).unwrap();
+                let changed = match row_write {
+                    true => keys.confirm(&tree),
+                    false => keys.destroy(&tree),
+                };
+                assert_eq!(changed, Err(ManageError::Unfinished));
+
+                world.sim().now += 11 * STORAGE_LIMIT;
+                let from = world.see().trace.len();
+                call(&mut keys, &rpc).unwrap();
+                let trace = world.see().trace[from..].to_vec();
+                let read = match row_write {
+                    true => Op::ReadRow(row),
+                    false => Op::Read(0),
+                };
+                let first = trace
+                    .iter()
+                    .find(|op| !matches!(op, Op::Generate(_) | Op::GeneratePr(_) | Op::Machine));
+                assert_eq!(first, Some(&read), "{trouble:?}");
+                let made = trouble != Trouble::Never { made: false };
+                assert_eq!(keys.sign(&tree, &DIGEST).is_ok(), row_write == made);
+                if !row_write && made {
+                    for copy in &world.see().disk.slot {
+                        assert!(!copy.windows(32).any(|w| w == secret));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The row can't be cleared. The key is gone all the same.
 #[test]
 fn a_row_that_cannot_be_cleared_yet() {
@@ -480,10 +596,225 @@ fn a_damaged_key_harms_no_other() {
     }
 }
 
+/// A page that can't be read, or whose length is broken, shows no key. So its
+/// key can't be ended by its ID, and is ended by the row's number. Until then
+/// it could come back.
+#[test]
+fn a_row_that_shows_no_key_is_ended_by_its_number() {
+    for unreadable in [false, true] {
+        for trouble in [None, Some(true), Some(false)] {
+            let (world, keys, tree) = with_tree(31);
+            let row = row_of(&world, &tree).unwrap();
+            let page = world.see().disk.table().unwrap()[row];
+            let spoil = |sim: &mut Sim| {
+                if unreadable {
+                    sim.disk.unreadable.insert(row);
+                } else {
+                    sim.disk.table_mut()[row][2] ^= 1;
+                }
+            };
+            spoil(&mut world.sim());
+            let keys = next_boot(&world, keys);
+            let shown = |keys: &Service| {
+                let row = keys.list().into_iter().find(|l| l.row == row);
+                row.map(|l| (l.state, l.about))
+            };
+            assert_eq!(shown(&keys), Some((KeyState::Damaged, None)));
+
+            // It passes, and the key signs again.
+            world.sim().disk.unreadable.clear();
+            world.sim().disk.table_mut()[row] = page;
+            let mut keys = next_boot(&world, keys);
+            keys.sign(&tree, &DIGEST).unwrap();
+
+            spoil(&mut world.sim());
+            let mut keys = next_boot(&world, keys);
+            assert_eq!(keys.destroy(&tree), Err(ManageError::NoSuchKey));
+            let has = |world: &World| {
+                let sim = world.see();
+                sim.disk
+                    .slot
+                    .each_ref()
+                    .map(|c| wrapping_key_in(c, row).is_some())
+            };
+            assert_eq!(has(&world), [true, true]);
+            let row = row as u8;
+            if let Some(made) = trouble {
+                let mut armed = true;
+                world.sim().trouble = Some(Box::new(move |op| {
+                    (op == Op::Replace && std::mem::take(&mut armed))
+                        .then_some(Trouble::Never { made })
+                }));
+                assert_eq!(keys.destroy_row(row), Err(ManageError::Unfinished));
+                assert_eq!(shown(&keys), Some((KeyState::Damaged, None)));
+                world.sim().now += 700 * SECOND;
+                turn(&mut keys);
+                assert_eq!(
+                    shown(&keys).is_some_and(|s| s.0 == KeyState::Damaged),
+                    !made
+                );
+                if !made {
+                    keys.destroy_row(row).unwrap();
+                }
+                until(&mut keys, "a clear row", |k| shown(k).is_none());
+            } else {
+                keys.destroy_row(row).unwrap();
+                assert_eq!(shown(&keys), None);
+            }
+            assert_eq!(has(&world), [false, false]);
+            assert_eq!(
+                world.see().disk.table().unwrap()[usize::from(row)],
+                [0; 4096]
+            );
+            assert_eq!(keys.destroy_row(row), Err(ManageError::NoSuchKey));
+            // The page comes back, and the key doesn't.
+            world.sim().disk.unreadable.clear();
+            world.sim().disk.table_mut()[usize::from(row)] = page;
+            let mut keys = next_boot(&world, keys);
+            assert_eq!(keys.sign(&tree, &DIGEST), Err(SignError::NoKey));
+            assert_eq!(shown(&keys), None);
+            keys.create(Purpose::Tree).unwrap();
+        }
+    }
+}
+
+/// Only a damaged row is ended by its number: not a sound key, a row of a
+/// later version, an empty row or one that isn't there.
+#[test]
+fn no_other_row_is_ended_by_its_number() {
+    let (world, mut keys, _) = with_tree(32);
+    keys.create(Purpose::RpcCa).unwrap();
+    let mut keys = moved(&world, keys);
+    // A row of format 2.
+    let later = row_of(&world, &keys.bind(Purpose::RpcCa).unwrap()).unwrap();
+    world.sim().disk.table_mut()[later][5] = 2;
+    keys = next_boot(&world, keys);
+    let states: Vec<_> = keys.list().iter().map(|l| l.state).collect();
+    for state in [
+        KeyState::Live,
+        KeyState::Locked,
+        KeyState::Former,
+        KeyState::Unknown,
+    ] {
+        assert!(states.contains(&state), "{state:?} in {states:?}");
+    }
+    let disk = world.see().disk.clone();
+    for row in 0..=u8::MAX {
+        assert_eq!(keys.destroy_row(row), Err(ManageError::NoSuchKey));
+    }
+    assert!(world.see().disk == disk);
+}
+
+/// Every field of a row is authenticated, and that is checked for a key that
+/// doesn't sign too. One changed bit in a locked or a former key's row makes
+/// it damaged, and no later start gives its public key, takes it for another
+/// kind of key, or clears it.
+#[test]
+fn nothing_in_a_changed_row_is_believed() {
+    let (world, mut keys, _) = with_tree(33);
+    keys.create(Purpose::HttpsCa).unwrap();
+    let keys = moved(&world, keys);
+    let ca = keys.bind(Purpose::HttpsCa).unwrap();
+    let former = keys.list();
+    let former = former.iter().find(|l| l.state == KeyState::Former).unwrap();
+    let former = former.about.clone().unwrap().key;
+    drop(keys);
+    world.reboot();
+    let disk = world.see().disk.clone();
+    let mut seen = Vec::new();
+    for key in [ca, former] {
+        let row = row_of(&world, &key).unwrap();
+        let page = disk.table().unwrap()[row];
+        let find = |what: &[u8]| page.windows(what.len()).position(|w| w == what).unwrap();
+        let public = find(
+            disk.keys()
+                .iter()
+                .find(|k| k.0 == row)
+                .unwrap()
+                .1
+                .public_key(),
+        );
+        let nonce = find(&nonce_in(&page));
+        let end = page.iter().rposition(|b| *b != 0).unwrap();
+        // Every octet before the public key, with all bits of the purpose,
+        // and some of each later field.
+        let mut bits: Vec<_> = (0..public).map(|at| (at, 2)).collect();
+        bits.extend((0..8).map(|bit| (9, 1 << bit)));
+        for at in [
+            public,
+            public + 999,
+            public + 2349,
+            nonce,
+            nonce + 11,
+            end - 1200,
+            end,
+        ] {
+            bits.push((at, 0x10));
+        }
+        for (at, bit) in bits {
+            let world = World::new(at as u64);
+            world.sim().disk = disk.clone();
+            world.sim().serial = Some(b"DISK-2".to_vec());
+            world.sim().disk.table_mut()[row][at] ^= bit;
+            let changed = world.see().disk.table().unwrap()[row];
+            let secret = wrapping_key_in(&disk.slot[0], row);
+            let mut keys = world.start(true);
+            settle(&mut keys);
+            for serial in [b"DISK-2", b"DISK-3", b"DISK-4"] {
+                world.sim().serial = Some(serial.to_vec());
+                keys = next_boot(&world, keys);
+                for _ in 0..4 {
+                    turn(&mut keys);
+                }
+                let listed = keys.list();
+                let state = listed.iter().find(|l| l.row == row).map(|l| l.state);
+                let known = [Some(KeyState::Damaged), Some(KeyState::Unknown)];
+                assert!(known.contains(&state), "{at} {bit}: {state:?}");
+                seen.push(state);
+                assert_eq!(keys.public_key(&key), Err(SignError::NoKey), "{at} {bit}");
+                if key == ca {
+                    assert_eq!(keys.bind(Purpose::HttpsCa), Err(SignError::NoKey));
+                }
+                let sim = world.see();
+                assert!(sim.disk.table().unwrap()[row] == changed, "{at} {bit}");
+                assert_eq!(wrapping_key_in(&sim.disk.slot[0], row), secret);
+            }
+        }
+    }
+    assert!(seen.contains(&Some(KeyState::Unknown)) && seen.contains(&Some(KeyState::Damaged)));
+}
+
 /// A row that couldn't be read for a while is sound again, after another key
 /// was made for its purpose. The newer one counts.
 #[test]
 fn of_two_keys_for_one_purpose_the_newer_counts() {
+    // A confirmed key's number is of an earlier authority, and says nothing
+    // beside one of the present authority. This one's is higher.
+    let (world, mut keys, _) = with_tree(17);
+    keys.destroy(&keys.bind(Purpose::Tree).unwrap()).unwrap();
+    for _ in 0..4 {
+        keys = next_boot(&world, keys);
+        let key = keys.create(Purpose::RpcCa).unwrap();
+        keys.destroy(&key).unwrap();
+    }
+    settle(&mut keys);
+    let old = keys.create(Purpose::Tree).unwrap();
+    let row = row_of(&world, &old).unwrap();
+    let mut keys = moved(&world, keys);
+    keys.confirm(&old).unwrap();
+    let page = world.see().disk.table().unwrap()[row];
+    world.sim().disk.unreadable.insert(row);
+    let mut keys = next_boot(&world, keys);
+    let new = keys.create(Purpose::Tree).unwrap();
+    assert!(old.sequence() > new.sequence());
+    world.sim().disk.unreadable.clear();
+    let mut keys = next_boot(&world, keys);
+    assert_eq!(keys.bind(Purpose::Tree), Ok(new));
+    keys.sign(&new, &DIGEST).unwrap();
+    assert_eq!(keys.sign(&old, &DIGEST), Err(SignError::NoKey));
+    assert_eq!(state(&keys, &old), Some(KeyState::Damaged));
+    assert!(world.see().disk.table().unwrap()[row] == page);
+
     for lock in [false, true] {
         let (world, keys, old) = with_tree(17);
         let row = row_of(&world, &old).unwrap();
@@ -544,7 +875,8 @@ fn confirm_keeps_the_wrapping_key() {
     keys.sign(&tree, &DIGEST).unwrap();
 }
 
-/// A locked key that turns out to be damaged.
+/// A locked key whose row is damaged, which the start finds out, and one whose
+/// two halves aren't a pair, which shows when it is to be confirmed.
 #[test]
 fn a_damaged_key_cannot_be_confirmed() {
     let (world, keys, tree) = with_tree(19);
@@ -557,6 +889,29 @@ fn a_damaged_key_cannot_be_confirmed() {
         settle(&mut keys);
         keys
     };
+    assert_eq!(state(&keys, &tree), Some(KeyState::Damaged));
+    assert_eq!(keys.bind(Purpose::Tree), Err(SignError::NoKey));
+    assert_eq!(keys.confirm(&tree), Err(ManageError::Damaged));
+    keys.create(Purpose::Tree).unwrap();
+
+    // A key of the real scheme is no pair to the stand-in.
+    let (world, keys, tree) = with_tree(19);
+    let mut sim = world.sim();
+    let about = sim
+        .disk
+        .keys()
+        .iter()
+        .find(|k| k.0 == row)
+        .unwrap()
+        .1
+        .about()
+        .clone();
+    let slot = sim.disk.slot().unwrap();
+    let secret = slot.wrapping_keys.get(row).unwrap();
+    let sealed = Row::seal(about, &common::key("tree").open(), secret, &[1; 12]).unwrap();
+    sim.disk.table_mut()[row] = *sealed.page().unwrap();
+    drop(sim);
+    let mut keys = moved(&world, keys);
     assert_eq!(state(&keys, &tree), Some(KeyState::Locked));
     assert_eq!(keys.confirm(&tree), Err(ManageError::Damaged));
     assert_eq!(state(&keys, &tree), Some(KeyState::Damaged));
@@ -896,6 +1251,79 @@ fn clear_forgets_every_key() {
     assert!(world.see().disk == disk);
     let mut keys = next_boot(&world, keys);
     keys.sign(&tree, &DIGEST).unwrap();
+}
+
+/// A shutdown right after the machine turned out to be a copy, before the slot
+/// is marked: the mark is tried once more, since the next start may see no
+/// sign. If it can't be stored, the log says so.
+#[test]
+fn clear_keeps_the_mark_of_a_copy() {
+    for (reading, fails) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (world, mut keys, tree) = with_tree(36);
+        let node = keys.status().node;
+        if reading {
+            // It is noticed before the slot was read.
+            drop(keys);
+            world.reboot();
+            world.sim().new_machines = 1;
+            keys = world.start(true);
+            keys.work();
+            assert_eq!(keys.phase(), Phase::Deciding);
+        } else {
+            world.sim().become_a_copy();
+            assert_eq!(keys.sign(&tree, &DIGEST), Err(SignError::Stopped));
+            assert_eq!(keys.phase(), Phase::Stopping);
+        }
+        assert!(!world.see().disk.slot().unwrap().must_renew);
+        if fails {
+            world.sim().trouble = Some(Box::new(move |op| {
+                let hit = match reading {
+                    true => matches!(op, Op::Read(_)),
+                    false => op == Op::Replace,
+                };
+                hit.then_some(Trouble::Never { made: false })
+            }));
+        }
+        keys.clear();
+        assert_eq!(world.see().disk.slot().unwrap().must_renew, !fails);
+        let notes = world.see().notes.clone();
+        let count = notes.iter().filter(|n| **n == Note::MarkNotStored).count();
+        assert_eq!(count, usize::from(fails), "{notes:?}");
+        assert!(keys.wants_reboot());
+        assert_eq!((keys.status().node, keys.list().len()), (None, 0));
+        // Nothing in the next boot shows that it is a copy, but the mark.
+        let mut keys = next_boot(&world, keys);
+        assert_eq!(keys.status().node == node, fails);
+        assert_eq!(keys.sign(&tree, &DIGEST).is_ok(), fails);
+    }
+}
+
+/// A service that has stopped says so, and not that a key is gone.
+#[test]
+fn a_stopped_service_does_not_say_that_a_key_is_gone() {
+    let (world, mut keys, tree) = with_tree(37);
+    world.sim().become_a_copy();
+    keys.sign(&tree, &DIGEST).unwrap_err();
+    let (cleared_world, mut cleared, cleared_tree) = with_tree(37);
+    cleared.clear();
+    for (world, mut keys, tree) in [(world, keys, tree), (cleared_world, cleared, cleared_tree)] {
+        for _ in 0..4 {
+            assert_eq!(keys.phase(), Phase::Stopping);
+            assert_eq!(keys.public_key(&tree), Err(SignError::Stopped));
+            assert_eq!(keys.info(&tree), Err(SignError::Stopped));
+            assert_eq!(keys.sign(&tree, &DIGEST), Err(SignError::Stopped));
+            assert_eq!(keys.confirm(&tree), Err(ManageError::Stopped));
+            turn(&mut keys);
+        }
+        assert_eq!(world.see().disk.keys().len(), 2);
+    }
+    // And one that has failed.
+    let world = World::new(37);
+    world.sim().disk.set_slot(vec![7; 3]);
+    let mut keys = world.start(true);
+    until(&mut keys, "failure", |k| k.phase() == Phase::Failed);
+    assert_eq!(keys.public_key(&tree), Err(SignError::Stopped));
+    assert_eq!(keys.info(&tree), Err(SignError::Stopped));
 }
 
 /// The eventcount advances when `status` or `list` changes, and only then.

@@ -10,7 +10,7 @@
 //! real ones.
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -202,6 +202,8 @@ pub fn cheap_certificate(genesis: &[u8], key: &[u8], realm: &str) -> Vec<u8> {
 pub struct Disk {
     /// The slot's two copies. A start reads the first.
     pub slot: [Vec<u8>; 2],
+    /// Rows whose page can't be read, until it is written again.
+    pub unreadable: BTreeSet<usize>,
     /// Each authority's last number that is taken.
     pub counters: BTreeMap<Uuid, u64>,
     pub objects: BTreeMap<ObjectId, Vec<[u8; PAGE]>>,
@@ -494,9 +496,12 @@ impl Sim {
         answer
     }
 
+    /// With `half`, the second copy stays as it is, however old it is.
     fn set_slot(&mut self, record: Vec<u8>, half: bool) {
-        let old = std::mem::replace(&mut self.disk.slot[0], record.clone());
-        self.disk.slot[1] = if half { old } else { record };
+        if !half {
+            self.disk.slot[1].clone_from(&record);
+        }
+        self.disk.slot[0] = record;
     }
 
     fn staged(&mut self, len: usize) -> Result<Vec<u8>, StoreError> {
@@ -775,6 +780,9 @@ impl Storage for World {
     ) -> Result<(), StoreError> {
         self.sim().store(Op::ReadRow(row), until, |s, _| {
             let pages = s.disk.objects.get(table).ok_or(StoreError::Gone)?;
+            if s.disk.unreadable.contains(&row) {
+                return Err(StoreError::Unreadable);
+            }
             page.copy_from_slice(&pages[row]);
             Ok(())
         })
@@ -790,6 +798,7 @@ impl Storage for World {
         self.sim().store(Op::WriteRow(row), until, |s, _| {
             let pages = s.disk.objects.get_mut(table).ok_or(StoreError::Gone)?;
             pages[row] = *page;
+            s.disk.unreadable.remove(&row);
             Ok(())
         })
     }

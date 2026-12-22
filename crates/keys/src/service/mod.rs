@@ -194,6 +194,13 @@ pub struct Status {
     pub locked: u8,
     /// How many authorities the volume has had, or 0 if `node` is absent.
     pub incarnation: u32,
+    /// How often this machine has started with this identity, as the slot has
+    /// it, or 0 if `node` is absent.
+    pub boots: u64,
+    /// Whether `boots` is known to include this start. It isn't if the count
+    /// couldn't be stored, nor in a later run in the same boot, which can't
+    /// know what the first one did.
+    pub counted: bool,
     /// What it can't go on without.
     pub waits_for: Option<WaitsFor>,
     /// Why it doesn't go on.
@@ -201,6 +208,9 @@ pub struct Status {
     /// The node's authority. It is stored, with its counter, before it is
     /// here.
     pub node: Option<Uuid>,
+    /// The authority that the node had before, if it had one and `node` is
+    /// there.
+    pub former: Option<Uuid>,
 }
 
 /// A row of `list`'s answer.
@@ -297,8 +307,12 @@ pub struct Keys<W, S: Scheme = Composite> {
     /// The slot as the disk has it, but for a change in `unsettled`.
     slot: Option<Slot>,
     /// Whether this run has written the slot. Until then one of the disk's
-    /// copies may be older than the other.
+    /// copies may be older than the other, and so again after a write that
+    /// nobody answered for.
     slot_written: bool,
+    /// The slot's count of starts once it includes this one, if this run is
+    /// to count it.
+    counted_as: Option<u64>,
     unsettled: Option<Unsettled>,
     /// The key table, once it is there and the slot names it.
     table: Option<ObjectId>,
@@ -329,9 +343,12 @@ const NOBODY: Status = Status {
     spare: false,
     locked: 0,
     incarnation: 0,
+    boots: 0,
+    counted: false,
     waits_for: None,
     problem: None,
     node: None,
+    former: None,
 };
 
 impl<W: World, S: Scheme> Keys<W, S> {
@@ -348,6 +365,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             seen: Seen::default(),
             slot: None,
             slot_written: false,
+            counted_as: None,
             unsettled: None,
             table: None,
             making: None,
@@ -402,9 +420,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
             spare: self.spare.is_some(),
             locked: u8::try_from(locked.count()).unwrap_or(u8::MAX),
             incarnation: slot.map_or(0, |s| s.incarnation.get()),
+            boots: slot.map_or(0, |s| s.boots),
+            counted: slot.is_some_and(|s| self.counted_as == Some(s.boots)),
             waits_for: self.waits_for,
             problem: self.problem,
             node: slot.map(Slot::authority),
+            former: slot.and_then(|s| s.former.first().copied()),
         }
     }
 
@@ -423,9 +444,26 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// Forgets every key at once, for an orderly shutdown (C72). Nothing
-    /// signs after it, and nothing more is stored.
+    /// signs after it.
+    ///
+    /// Nothing more is stored, but for one thing: if this machine was just
+    /// noticed to be a copy, and the slot isn't marked yet, that is tried
+    /// once more. The next start might not notice it.
     pub fn clear(&mut self) {
         self.forget();
+        if self.seen.new_machine && matches!(self.stage, Stage::Read) && self.decide().is_err() {
+            // The slot can't even be read.
+            self.stop();
+            self.world.note(Note::MarkNotStored);
+        }
+        // A slot that turns out to be damaged is noted, and dropped, by
+        // `settle`.
+        if matches!(self.stage, Stage::Mark { .. })
+            && self.try_mark().is_err()
+            && self.slot.is_some()
+        {
+            self.world.note(Note::MarkNotStored);
+        }
         self.slot = None;
         self.unsettled = None;
         self.stage = Stage::Over;
@@ -538,7 +576,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// Looks whether the restore eventcount moved, and handles that. True if
     /// the machine was resumed since the last look, so that octets drawn
-    /// before now may have been drawn by another copy too.
+    /// before now may have been drawn by another copy too. The keys that
+    /// aren't stored yet are dropped then.
     fn watch(&mut self) -> Result<bool, Trouble> {
         let Some(handled) = self.restores else {
             return Ok(false);
@@ -564,6 +603,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             }
             return Err(Trouble::Stopped);
         }
+        self.resumed();
         Ok(true)
     }
 

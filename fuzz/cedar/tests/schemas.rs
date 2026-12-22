@@ -139,9 +139,9 @@ fn paths<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
 fn a_joined_schema_is_what_the_idl_declares() {
     for (set, actions, types) in [
         // Counted by hand from the files, so an empty reading can't pass.
-        (Set::System, 158, 2),
+        (Set::System, 159, 2),
         (Set::Fixtures, 24, 4),
-        (Set::Both, 181, 6),
+        (Set::Both, 182, 6),
     ] {
         let mut want = declared(&set.interfaces());
         // `aspis.catalog/1` declares no such method yet.
