@@ -95,7 +95,7 @@ Claude drafted this record from the options set out for the project owner, who a
      - The virtual count starts again when the node does. No client outlives that.
 5. **Each collection declares who may see its rows** (with the edit of [0028](0028-discovery-and-realm-catalog.md), rule 1).
    - **By a permission on the collection.** Whoever may list the collection sees every row, as Unix read permission on a directory allows. Directories work this way.
-   - **Per row.** The rows of each page are checked in one batch ([0019](0019-authzen-decision-protocol.md)), and rows the caller may not see are left out. Sensitive sets, such as the catalog and process lists, work this way. A watch skips the hidden rows and sends progress bookmarks past them ([0066](0066-capability-parameters-and-server-streams.md), rule 7).
+   - **Per row.** The rows of each page are checked in one batch ([0019](0019-authzen-decision-protocol.md)), or in several when the page has over 64 ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6, proposed), and rows the caller may not see are left out. Sensitive sets, such as the catalog and process lists, work this way. A watch skips the hidden rows and sends progress bookmarks past them ([0066](0066-capability-parameters-and-server-streams.md), rule 7).
      - A tombstone is shown only to those who could have seen its row. So it keeps what the check needs: the member's ID and its parent.
      - A row that the caller stops being able to see gets no message in a watch, and the next listing leaves it out. To say that it went would say that it is there.
    - Before a PDP exists, the manager's bootstrap authorizer makes both checks from the session's grant ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 4).

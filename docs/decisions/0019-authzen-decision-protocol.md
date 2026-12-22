@@ -25,7 +25,7 @@ See the [design note](../design/policy-and-decisions.md).
 
 1. **AuthZEN carries every authorization decision in ASPIS.**
    - Object managers act as policy enforcement points and request decisions from PDPs running Cedar ([0018](0018-cedar-policy-language.md)).
-   - A bind ([0014](0014-versioned-object-apis.md)) that needs several methods is checked with one batch evaluation.
+   - A bind ([0014](0014-versioned-object-apis.md)) that needs several methods is checked with one batch evaluation, or with several when it has more questions than one batch holds ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 3).
 2. **Two bindings, same messages.**
    - **ASPIS RPC binding.** This is a profile, which the spec allows. The AuthZEN JSON messages travel unchanged over ASPIS IPC and RPC. The interface is defined in the IDL with its ABNF, and JSON's own grammar is ABNF (RFC 8259), so the messages fit [0013](0013-abnf-for-protocols-and-calls.md).
    - **HTTPS binding.** This is for enforcement points outside ASPIS, such as services in joined federations ([0017](0017-openid-federation-membership.md)). The realm publishes signed AuthZEN metadata.
@@ -47,13 +47,15 @@ See the [design note](../design/policy-and-decisions.md).
    - Requests over HTTPS use OAuth, as AuthZEN recommends.
 7. **Decision context (ASPIS profile).** A decision's context has one ASPIS member, `aspis`. It carries:
    - `policies`: the policies that determined it, as authorization-tree keys taken from Cedar's diagnostics;
-   - `depends`: the keys of everything else in the tree that it relied on: the principal, its groups, and the grants above a grant that was passed on;
+   - `depends`: the keys of everything else in the tree that it relied on: every record the PDP read for it, such as the principal, its groups, any other principal or group that the object's attributes or the context name, and the grants above a grant that was passed on;
    - `epoch`: the epoch it was evaluated at;
+   - `expires`: on a permit, when the first thing it relied on expires, if anything does;
    - `step_up`: on a denial, step-up hints such as `acr_values`.
 
    An enforcement point rejects a permit whose context it doesn't understand, as the spec allows. Decisions sent across nodes are signed with the node's key.
 8. **Revocation tracking.**
-   - Managers tag each session and capability with `policies` and `depends` from the decision (rule 7), not with grant keys named in tokens. When a new root revokes any of those branches, the session ends. When it changes one of them in another way, or changes any realm-wide policy, the manager asks for a new decision ([0016](0016-authorization-sparse-merkle-tree.md), rule 6).
+   - Managers tag each session and capability with `policies` and `depends` from the decision (rule 7), not with grant keys named in tokens. When a new root revokes any of those branches, the session ends. When it changes one of them in another way, or changes any realm-wide policy, the manager asks for a new decision ([0016](0016-authorization-sparse-merkle-tree.md), rule 6). It also asks when the permit's `expires` comes.
+   - A manager makes no session from a permit older than the newest root it has applied. It asks again ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 8, proposed).
    - Token scopes are an upper bound, enforced by a realm-wide Cedar `forbid` rule: no decision ever exceeds the token's scopes ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 3).
 9. **Search.** Subject and action search come first, because they can be answered from an object's branch. Resource search follows once a per-principal index exists.
 
