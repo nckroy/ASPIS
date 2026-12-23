@@ -140,7 +140,7 @@ fn a_new_record_replaces_the_old_one() {
         text(&Buffer(&mut b), Owner::Kernel),
         Ok((0, vec!["short".into()]))
     );
-    drop(Writer::begin(Buffer(&mut b), Owner::Kernel, 0));
+    let _ = Writer::begin(Buffer(&mut b), Owner::Kernel, 0);
     assert_eq!(text(&Buffer(&mut b), Owner::Kernel), Err(Refused::Checksum));
 }
 
