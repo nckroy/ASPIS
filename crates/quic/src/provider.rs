@@ -4,34 +4,24 @@
 //! What rustls may use, all of it over `aspis-crypto` (ADR 0069, rule 2).
 //!
 //! It has one key exchange group, one signature scheme and one cipher that
-//! can be negotiated. TLS records are refused, since QUIC has none.
+//! can be negotiated. TLS records are refused, since QUIC has none. The
+//! parts that TLS over TCP needs too are in `aspis-tls`.
 
-use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 
-use aspis_crypto::{aead, hash as ahash, hybrid, mac, ml_kem, quic as aquic};
+use aspis_crypto::{aead, quic as aquic};
+pub(crate) use aspis_tls::provider::X25519MlKem768;
+use aspis_tls::provider::{self as shared, Draws, NeverVerifies, NoKeys, NoTickets, Sha256};
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaque, Iv, Nonce, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
     Tls13AeadAlgorithm, UnsupportedOperationError,
 };
-use rustls::crypto::kx::{
-    ActiveKeyExchange, CompletedKeyExchange, NamedGroup, SharedSecret, StartedKeyExchange,
-    SupportedKxGroup,
-};
-use rustls::crypto::tls13::HkdfUsingHmac;
 use rustls::crypto::{
-    CipherSuite, CipherSuiteCommon, CryptoProvider, GetRandomFailed, HashAlgorithm, KeyProvider,
-    SecureRandom, SignatureScheme, SigningKey, TicketProducer, TicketerFactory,
-    WebPkiSupportedAlgorithms, hash, hmac,
-};
-use rustls::error::PeerMisbehaved;
-use rustls::pki_types::{
-    AlgorithmIdentifier, InvalidSignature, PrivateKeyDer, SignatureVerificationAlgorithm, alg_id,
+    CipherSuite, CipherSuiteCommon, CryptoProvider, SignatureScheme, WebPkiSupportedAlgorithms,
 };
 use rustls::server::CipherSuiteSelector;
 use rustls::{ConnectionTrafficSecrets, Error, Tls12CipherSuite, Tls13CipherSuite, quic};
 use zeroize::Zeroizing;
-
-use crate::seed;
 
 /// The TLS number of the composite signature of ML-DSA-65 and RSA-3072.
 ///
@@ -96,14 +86,9 @@ impl CipherSuiteSelector for NeverAes128 {
 
 /// The cipher of every connection.
 pub(crate) static CHACHA20_POLY1305: Tls13CipherSuite = Tls13CipherSuite {
-    common: CipherSuiteCommon {
-        suite: CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
-        hash_provider: &Sha256,
-        // No limit but the packet number's (RFC 9001, section 6.6).
-        confidentiality_limit: u64::MAX,
-    },
+    common: shared::CHACHA20_POLY1305,
     protocol_version: rustls::version::TLS13_VERSION,
-    hkdf_provider: &HkdfUsingHmac(&HmacSha256),
+    hkdf_provider: shared::HKDF_SHA256,
     aead_alg: &NoRecords,
     quic: Some(&ChaCha20Packets),
 };
@@ -117,146 +102,10 @@ pub(crate) static INITIAL_ONLY_AES_128_GCM: Tls13CipherSuite = Tls13CipherSuite 
         confidentiality_limit: 1 << 23,
     },
     protocol_version: rustls::version::TLS13_VERSION,
-    hkdf_provider: &HkdfUsingHmac(&HmacSha256),
+    hkdf_provider: shared::HKDF_SHA256,
     aead_alg: &NoRecords,
     quic: Some(&Aes128Packets),
 };
-
-// ---- Randomness -----------------------------------------------------------
-
-/// The draws of the handshake that runs. Outside one, every draw fails.
-#[derive(Debug)]
-struct Draws;
-
-impl SecureRandom for Draws {
-    fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
-        seed::draw(buf).map_err(|_| GetRandomFailed)
-    }
-}
-
-fn draw<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
-    let mut out = Zeroizing::new([0; N]);
-    seed::draw(&mut *out).map_err(|_| Error::from(GetRandomFailed))?;
-    Ok(out)
-}
-
-// ---- Hash and HMAC --------------------------------------------------------
-
-struct Sha256;
-
-impl hash::Hash for Sha256 {
-    fn start(&self) -> Box<dyn hash::Context> {
-        Box::new(Transcript(ahash::Sha256::new()))
-    }
-    fn hash(&self, data: &[u8]) -> hash::Output {
-        hash::Output::new(&ahash::sha256(data))
-    }
-    fn output_len(&self) -> usize {
-        ahash::Sha256::LEN
-    }
-    fn algorithm(&self) -> HashAlgorithm {
-        HashAlgorithm::SHA256
-    }
-}
-
-struct Transcript(ahash::Sha256);
-
-impl hash::Context for Transcript {
-    fn fork_finish(&self) -> hash::Output {
-        hash::Output::new(&self.0.clone().finalize())
-    }
-    fn fork(&self) -> Box<dyn hash::Context> {
-        Box::new(Self(self.0.clone()))
-    }
-    fn finish(self: Box<Self>) -> hash::Output {
-        hash::Output::new(&self.0.finalize())
-    }
-    fn update(&mut self, data: &[u8]) {
-        self.0.update(data);
-    }
-}
-
-struct HmacSha256;
-struct HmacKey(Zeroizing<Vec<u8>>);
-
-impl hmac::Hmac for HmacSha256 {
-    fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
-        Box::new(HmacKey(Zeroizing::new(key.to_vec())))
-    }
-    fn hash_output_len(&self) -> usize {
-        mac::HmacSha256::LEN
-    }
-}
-
-impl hmac::Key for HmacKey {
-    fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {
-        let mut mac = mac::HmacSha256::new(&self.0);
-        mac.update(first);
-        for part in middle {
-            mac.update(part);
-        }
-        mac.update(last);
-        hmac::Tag::new(&mac.finalize())
-    }
-    fn tag_len(&self) -> usize {
-        mac::HmacSha256::LEN
-    }
-}
-
-// ---- Key exchange: X25519MLKEM768 alone (ADR 0003, rule 1) ------------------
-
-/// An X25519 secret key's length in octets (RFC 7748, section 5).
-const X25519_SEED_LEN: usize = 32;
-
-#[derive(Debug)]
-pub(crate) struct X25519MlKem768;
-
-struct Active {
-    key: hybrid::X25519MlKem768DecapsulationKey,
-    share: [u8; hybrid::CLIENT_SHARE_LEN],
-}
-
-fn bad_share(_: aspis_crypto::Error) -> Error {
-    PeerMisbehaved::InvalidKeyShare.into()
-}
-
-impl SupportedKxGroup for X25519MlKem768 {
-    fn start(&self) -> Result<StartedKeyExchange, Error> {
-        let ml_kem_seed = draw::<{ ml_kem::SEED_LEN }>()?;
-        let x25519_seed = draw::<X25519_SEED_LEN>()?;
-        let key = hybrid::X25519MlKem768DecapsulationKey::from_seed(&ml_kem_seed, &x25519_seed);
-        let share = key.client_share().to_bytes();
-        Ok(StartedKeyExchange::Single(Box::new(Active { key, share })))
-    }
-    fn start_and_complete(&self, peer: &[u8]) -> Result<CompletedKeyExchange, Error> {
-        let share = hybrid::X25519MlKem768ClientShare::from_bytes(peer).map_err(bad_share)?;
-        let m = draw::<{ ml_kem::RANDOMNESS_LEN }>()?;
-        let x25519_seed = draw::<X25519_SEED_LEN>()?;
-        let (ours, secret) = share.encapsulate(&m, &x25519_seed).map_err(bad_share)?;
-        Ok(CompletedKeyExchange {
-            group: self.name(),
-            pub_key: ours.to_bytes().to_vec(),
-            secret: SharedSecret::from(&secret.as_bytes()[..]),
-        })
-    }
-    fn name(&self) -> NamedGroup {
-        NamedGroup::X25519MLKEM768
-    }
-}
-
-impl ActiveKeyExchange for Active {
-    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
-        let share = hybrid::X25519MlKem768ServerShare::from_bytes(peer).map_err(bad_share)?;
-        let secret = self.key.decapsulate(&share).map_err(bad_share)?;
-        Ok(SharedSecret::from(&secret.as_bytes()[..]))
-    }
-    fn pub_key(&self) -> &[u8] {
-        &self.share
-    }
-    fn group(&self) -> NamedGroup {
-        NamedGroup::X25519MLKEM768
-    }
-}
 
 // ---- Packet protection (RFC 9001, section 5) --------------------------------
 
@@ -453,40 +302,6 @@ impl RecordDecrypter for NoRecords {
         _: u64,
     ) -> Result<Record<&'a [u8]>, Error> {
         Err(Error::DecryptError)
-    }
-}
-
-/// Private keys never come here: the key service signs.
-#[derive(Debug)]
-struct NoKeys;
-
-impl KeyProvider for NoKeys {
-    fn load_private_key(&self, _: PrivateKeyDer<'static>) -> Result<Box<dyn SigningKey>, Error> {
-        Err(Error::General("no private key is loaded".into()))
-    }
-}
-
-#[derive(Debug)]
-struct NoTickets;
-
-impl TicketerFactory for NoTickets {
-    fn ticketer(&self) -> Result<Arc<dyn TicketProducer>, Error> {
-        Err(Error::General("no tickets".into()))
-    }
-}
-
-#[derive(Debug)]
-struct NeverVerifies;
-
-impl SignatureVerificationAlgorithm for NeverVerifies {
-    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ED25519
-    }
-    fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ED25519
-    }
-    fn verify_signature(&self, _: &[u8], _: &[u8], _: &[u8]) -> Result<(), InvalidSignature> {
-        Err(InvalidSignature)
     }
 }
 

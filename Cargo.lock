@@ -604,6 +604,7 @@ name = "aspis-quic"
 version = "0.1.0"
 dependencies = [
  "aspis-crypto",
+ "aspis-tls",
  "bytes",
  "quinn-proto",
  "rustls",
@@ -919,6 +920,15 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "idl-rt",
+]
+
+[[package]]
+name = "aspis-tls"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "rustls",
+ "zeroize",
 ]
 
 [[package]]

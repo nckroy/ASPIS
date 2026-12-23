@@ -1544,6 +1544,7 @@ fn services_tests() {
             .current_dir(root())
             .args(["test", "--locked", "--quiet"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["-p", "aspis-tls"])
             .args(["-p", "aspis-rpc"]),
     );
     // Public certificates, the time from public servers, and the tool that
@@ -3311,8 +3312,9 @@ fn lint() {
             );
         }
     }
-    // aspis-quic, what it takes from std, and aspis-rpc, the frames, the
-    // translation and the engine of the network server, which uses it (C29).
+    // aspis-quic, aspis-tls beneath it, what it takes from std, and
+    // aspis-rpc, the frames, the translation and the engine of the network
+    // server, which uses it (C29).
     // They are commands of their own because aspis-quic turns on
     // aspis-crypto's `quic`, which would bring AES-128 to every crate
     // checked beside it.
@@ -3320,12 +3322,14 @@ fn lint() {
         cargo()
             .args(["clippy", "--locked", "--all-targets"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["-p", "aspis-tls"])
             .args(["-p", "aspis-rpc", "--", "-D", "warnings"]),
     );
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
+            .args(["-p", "aspis-tls"])
             .args(["-p", "quinn-proto", "-p", "aspis-rpc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
