@@ -184,6 +184,12 @@ fn disk_key(initfs: &[u8]) -> Result<Option<disk::KeyPage>, Stopped> {
     disk::key()
 }
 
+/// What a stub takes behind the panic records. A test build's takes the place
+/// of a crashed server's encrypted copy too, to test that so much survives a
+/// reset (`kernel/src/testing/keeps.rs`; ADR 0098, rule 9). A production
+/// build has nothing to put there yet.
+const COPY: usize = if cfg!(aspis_test_build) { 8 << 20 } else { 0 };
+
 /// Takes the panic region (ADR 0082, rule 8; K93): pages at a fixed place,
 /// whose memory keeps what the last boot wrote there. So nothing here clears
 /// or reads them. It runs before every other allocation, which the firmware
@@ -201,7 +207,7 @@ fn panic_region() -> Option<PanicRegion> {
     let ram = |t: u32| matches!(t, 1..=7 | 9 | 10);
     let lowest = map.entries().filter(|d| ram(d.ty.0)).map(|d| d.phys_start);
     let address = aspis_panic_record::place(lowest.min()?)?;
-    let size = aspis_panic_record::REGION_BYTES;
+    let size = aspis_panic_record::REGION_BYTES + COPY;
     let taken = boot::allocate_pages(
         AllocateType::Address(address),
         MemoryType::custom(MT_PANIC_REGION),
