@@ -18,6 +18,9 @@
 //! reason, and a seed shows each. What `aspis-net` drops isn't compared: it
 //! drops much that is well formed, such as every ICMPv6 error.
 //!
+//! The gate builds `aspis-net` with `time-flows` (C34c), so TCP segments come
+//! in too. **No program that is shipped has that feature yet.**
+//!
 //! A message of a kind that `aspis-net` also sends is written again, and
 //! must read back the same.
 //!
@@ -57,7 +60,7 @@ use smoltcp::{
         EthernetAddress, EthernetFrame, EthernetProtocol, Icmpv6Packet, Icmpv6Repr, IpProtocol,
         Ipv6ExtHeader, Ipv6OptionRepr, Ipv6OptionRouterAlert, Ipv6OptionsIterator, Ipv6Packet,
         Ipv6Repr, MldRepr, NdiscNeighborFlags, NdiscOption, NdiscOptionRepr, NdiscOptionType,
-        NdiscPrefixInfoFlags, NdiscRepr, NdiscRouterFlags, UdpPacket, UdpRepr,
+        NdiscPrefixInfoFlags, NdiscRepr, NdiscRouterFlags, TcpPacket, TcpRepr, UdpPacket, UdpRepr,
     },
 };
 
@@ -79,8 +82,8 @@ kinds! {
         Message::Router(_) => "announcement",
         Message::Query(_) => "query",
         Message::Echo(_) => "echo",
-        // `again` ends the run at a segment.
-        Message::Datagram(_) | Message::Segment(_) => "datagram",
+        Message::Datagram(_) => "datagram",
+        Message::Segment(_) => "segment",
     }
     fn difference(d: Difference) {
         Difference::PortZero => "differs-port-zero",
@@ -89,6 +92,10 @@ kinds! {
         Difference::OptionLength => "differs-option-length",
         Difference::LinkLength => "differs-link-length",
         Difference::PrefixLength => "differs-prefix-length",
+        Difference::SegmentPortZero => "differs-segment-port-zero",
+        Difference::SegmentHeader => "differs-segment-header",
+        Difference::SegmentFlags => "differs-segment-flags",
+        Difference::SegmentOptions => "differs-segment-options",
     }
 }
 
@@ -113,6 +120,17 @@ enum Difference {
     /// It takes a prefix of more than 128 bits. `aspis-net` skips the
     /// option.
     PrefixLength,
+    /// It refuses a segment from or to port 0. `aspis-net`'s flows do.
+    SegmentPortZero,
+    /// It refuses a segment whose header says that it is shorter than 20
+    /// octets, or longer than the segment. **`aspis-net` reads no more of a
+    /// segment than its ports and its checksum,** and the client that speaks
+    /// TCP the rest. So also with the two below.
+    SegmentHeader,
+    /// It refuses more than one of SYN, FIN and RST.
+    SegmentFlags,
+    /// It refuses an option that is cut or has a wrong length.
+    SegmentOptions,
 }
 
 /// Every kind: what is taken, the differences, and each reason to drop.
@@ -316,7 +334,13 @@ fn again(got: &Received<'_>) {
             data: d.data,
             hop_limit: 64,
         },
-        Message::Segment(_) => panic!("TCP comes in only with `time-flows`"),
+        Message::Segment(s) => Outgoing::Segment {
+            source_port: s.source_port,
+            destination_port: s.destination_port,
+            ecn: s.ecn,
+            octets: s.octets,
+            hop_limit: 64,
+        },
         Message::Router(_) | Message::Query(_) | Message::Echo(_) => return,
     };
     let path = Path {
@@ -331,6 +355,13 @@ fn again(got: &Received<'_>) {
     };
     let mut out = [0; 1514];
     let length = write(&mut out, &path, &message).expect("no longer than what came");
+    if let Message::Segment(s) = got.message
+        && s.octets[16..18] == [0xff; 2]
+    {
+        // Two sums are right if either is, and the writer takes the other.
+        assert_eq!(out[70..72], [0; 2]);
+        out[70..72].fill(0xff);
+    }
     assert_eq!(receive(&out[..length], &LOCAL).as_ref(), Ok(got));
 }
 
@@ -383,6 +414,13 @@ fn oracle(frame: &[u8], got: &Received<'_>) -> Vec<Difference> {
                 .into_iter()
                 .collect()
         }
+        IpProtocol::Tcp => {
+            let Message::Segment(ours) = got.message else {
+                panic!("smoltcp reads TCP: {got:?}")
+            };
+            assert_eq!(packet.traffic_class() & 3, ours.ecn);
+            segment(ours.octets, rest, &ip, &checksums)
+        }
         IpProtocol::Icmpv6 => {
             let icmp = Icmpv6Packet::new_checked(rest);
             if let Message::Query(query) = got.message {
@@ -398,6 +436,72 @@ fn oracle(frame: &[u8], got: &Received<'_>) -> Vec<Difference> {
             messages(got, icmp.msg_code(), rest, read.ok())
         }
         other => panic!("smoltcp reads {other}: {got:?}"),
+    }
+}
+
+/// Compares a TCP segment that `aspis-net` took, `ours`, with what smoltcp
+/// reads in `packet`. It refuses one exactly for the reasons that
+/// [`Difference`] has.
+fn segment(
+    ours: &[u8],
+    packet: &[u8],
+    ip: &Ipv6Repr,
+    checksums: &ChecksumCapabilities,
+) -> Vec<Difference> {
+    assert_eq!(ours, packet, "it comes whole");
+    let header = 4 * usize::from(packet[12] >> 4);
+    let tcp = TcpPacket::new_checked(packet);
+    assert_eq!(tcp.is_err(), header < 20 || header > packet.len());
+    let Ok(tcp) = tcp else {
+        return vec![Difference::SegmentHeader];
+    };
+    let (from, to) = (ip.src_addr.into(), ip.dst_addr.into());
+    assert!(tcp.verify_checksum(&from, &to));
+    let of = [tcp.syn(), tcp.fin(), tcp.rst()];
+    let reasons = [
+        (
+            tcp.src_port() == 0 || tcp.dst_port() == 0,
+            Difference::SegmentPortZero,
+        ),
+        (
+            of.into_iter().filter(|f| *f).count() > 1,
+            Difference::SegmentFlags,
+        ),
+        (bad_options(&packet[20..header]), Difference::SegmentOptions),
+    ];
+    let met: Vec<_> = reasons.into_iter().filter(|r| r.0).map(|r| r.1).collect();
+    let read = TcpRepr::parse(&tcp, &from, &to, checksums);
+    assert_eq!(read.is_err(), !met.is_empty(), "{read:?}");
+    if let Ok(read) = read {
+        assert_eq!(read.payload, &packet[header..]);
+    }
+    met
+}
+
+/// Whether smoltcp can't read these options of a TCP header. This is a walk
+/// of its own.
+fn bad_options(mut octets: &[u8]) -> bool {
+    loop {
+        match octets {
+            [] | [0, ..] => return false,
+            [1, rest @ ..] => octets = rest,
+            [kind, length, ..] => {
+                let length = usize::from(*length);
+                let fits = match kind {
+                    2 => length == 4,
+                    3 => length == 3,
+                    4 => length == 2,
+                    // 1 to 4 pairs of numbers, or more.
+                    5 => length >= 10 && length % 8 == 2,
+                    _ => length >= 2,
+                };
+                if !fits || length > octets.len() {
+                    return true;
+                }
+                octets = &octets[length..];
+            }
+            [_] => return true,
+        }
     }
 }
 
@@ -727,5 +831,84 @@ pub fn frame_seeds() -> Vec<(String, Vec<u8>)> {
     );
     add("longest-frame", datagram_frame(&[0x5a; 1452]).octets());
     add("longest-input", vec![0x5a; FRAME_MAX]);
+    out.extend(segment_seeds());
+    out
+}
+
+/// TCP segments (C34c), from port 4460: good ones, one for each reason to
+/// drop one, and one for each known difference.
+fn segment_seeds() -> Vec<(String, Vec<u8>)> {
+    use testing::{FAR, Frame, GLOBAL, NODES, tcp};
+    let mut out = Vec::new();
+    // `flags`, and options that are padded to whole words.
+    let segment = |flags: u8, options: &[u8], data: &[u8]| {
+        let mut options = options.to_vec();
+        options.resize(options.len().next_multiple_of(4), 0);
+        let mut packet = tcp(4460, 50_000, &[&options, data].concat());
+        packet[12] = ((5 + options.len() / 4) as u8) << 4;
+        packet[13] = flags;
+        packet
+    };
+    let frame = |to: Ipv6Addr, packet: Vec<u8>| {
+        let frame = Frame::new(to, 60, 6, packet).from(FAR);
+        // `repair` knows where TCP has its checksum.
+        let mut octets = frame.with(|f| f.sum = false).octets();
+        testing::repair(&mut octets);
+        octets
+    };
+    let mut add = |name: &str, octets| out.push((format!("segment-{name}"), octets));
+    let mss: &[u8] = &[2, 4, 4, 0xc4];
+    for (name, flags, options, data) in [
+        ("syn-ack", 0x12, mss, &b""[..]),
+        ("data", 0x18, &[], b"a server hello"),
+        ("ack", 0x10, &[], b""),
+        ("fin", 0x11, &[], b""),
+        ("reset", 0x04, &[], b""),
+        ("sack", 0x10, &[1, 1, 5, 10, 0, 0, 0, 1, 0, 0, 0, 9], b""),
+        ("longest", 0x10, &[], &[0x16; 1440]),
+    ] {
+        add(name, frame(GLOBAL, segment(flags, options, data)));
+    }
+    let bare = || segment(0x10, &[], b"");
+    // The sum of this one can be written in two ways.
+    let mut either = bare();
+    let made = frame(GLOBAL, either.clone());
+    let sum = u16::from_be_bytes([made[70], made[71]]);
+    // Its urgent pointer is 0, and takes the rest up.
+    either[18..20].copy_from_slice(&sum.to_be_bytes());
+    let mut either = frame(GLOBAL, either);
+    assert_eq!(either[70..72], [0; 2]);
+    either[70..72].fill(0xff);
+    add("sum-of-ones", either);
+
+    add("bad-19", frame(GLOBAL, bare()[..19].to_vec()));
+    let mut wrong = frame(GLOBAL, bare());
+    wrong[58] ^= 1;
+    add("bad-checksum", wrong);
+    add("bad-group", frame(NODES, bare()));
+
+    let changed = |at: usize, value: u8| {
+        let mut packet = bare();
+        packet[at] = value;
+        frame(GLOBAL, packet)
+    };
+    add("differs-short-header", changed(12, 0x40));
+    add("differs-long-header", changed(12, 0x60));
+    add("differs-flags", changed(13, 0x07));
+    let mut nobody = bare();
+    nobody[..2].fill(0);
+    add("differs-port-zero", frame(GLOBAL, nobody));
+    for (name, options) in [
+        ("cut", &[1, 1, 1, 8][..]),
+        ("short", &[8, 1, 0, 0]),
+        ("mss", &[2, 3, 0, 0]),
+        ("scale", &[3, 4, 0, 0]),
+        ("sack", &[5, 6, 0, 0, 0, 0, 0, 0]),
+    ] {
+        add(
+            &format!("differs-option-{name}"),
+            frame(GLOBAL, segment(0x12, options, b"")),
+        );
+    }
     out
 }

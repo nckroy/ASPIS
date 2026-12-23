@@ -1275,7 +1275,10 @@ pub fn net_frame() -> Vec<Vec<u8>> {
     d.extend([OUR_MAC, PEER_MAC].map(|m| m.0.to_vec()));
     d.push(vec![0x86, 0xdd]);
     // Upper layers and extension headers, then messages.
-    d.extend([0, 17, 43, 44, 58, 60].map(|n| vec![n, 0]));
+    d.extend([0, 6, 17, 43, 44, 58, 60].map(|n| vec![n, 0]));
+    // TCP's port for the time's keys, and starts of its options.
+    d.push(4460u16.to_be_bytes().to_vec());
+    d.extend([[2, 4], [3, 3], [4, 2], [5, 10], [8, 10]].map(|o| o.to_vec()));
     d.extend([128, 130, 133, 134, 135, 136, 137].map(|n| vec![n, 0]));
     // The router alert, and the starts of neighbor discovery's options.
     d.push(vec![5, 2, 0, 0]);

@@ -14,6 +14,9 @@
 //! [`OURS`], [`GLOBAL`] and [`TENTATIVE`] stand for the stack's first three
 //! addresses, with their groups. Nor can it name the number that a DHCPv6
 //! server must repeat, so the step for a server's message fills that in.
+//!
+//! With the feature `time-flows`, a bit of the first octet opens the two
+//! flows for the time's servers (C34c), and spare changes use them.
 
 extern crate alloc;
 
