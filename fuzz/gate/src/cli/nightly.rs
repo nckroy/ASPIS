@@ -24,7 +24,8 @@
 //! five to 55, C27's three to 58, and the shards to eight, C31's one to 59,
 //! C25's one to 60, C75's two to 62, C29's four to 66, and the shards to
 //! nine, C30a's one to 67, C75's `net-dhcp` to 68, C85's `crash-copy` to 69,
-//! C34c's three to 72, 8 targets each.
+//! C34c's three to 72, C29's `rpc-peer` to 73, and the shards to ten, 8 or 7
+//! targets each.
 
 use std::{fs, process::Command};
 

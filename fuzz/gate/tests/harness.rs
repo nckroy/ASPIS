@@ -569,7 +569,8 @@ fn a_change_selects_its_targets() {
     // C29's frames, whose messages are made with idl-rt and aspis-call.
     let rpc = ["rpc-frame", "rpc-translate"];
     idl_rt.extend(rpc);
-    idl_rt.extend(["authz-state", "crash-copy"]);
+    // And the network server's calls, with managers made of the runtime.
+    idl_rt.extend(["authz-state", "crash-copy", "rpc-peer"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -580,6 +581,7 @@ fn a_change_selects_its_targets() {
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
     interfaces.extend(records);
+    interfaces.push("rpc-peer");
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -622,7 +624,7 @@ fn a_change_selects_its_targets() {
     );
     assert_eq!(
         names(&["interfaces/aspis/bind/v1.idl"]),
-        and(&idl3, runtime)
+        and(&and(&idl3, runtime), &["rpc-peer"])
     );
     assert_eq!(
         names(&["interfaces/aspis/kernel/log_ring/v1.idl"]),
@@ -653,9 +655,10 @@ fn a_change_selects_its_targets() {
     // are certificates, whose keys and signatures it reads. The tree-
     // targets hash with it, and verify a composite signature. key-record
     // opens keys, `net-stack`'s identifiers and random numbers are its
-    // hashes, `quic-handshake`'s TLS has all its cryptography from it, and
-    // `authz-state`'s hashes are too, and so is all of `crash-copy`'s.
-    // `net-dhcp`'s names are fixed, so it isn't among them.
+    // hashes, `quic-handshake`'s TLS has all its cryptography from it,
+    // `authz-state`'s hashes are too, so is all of `crash-copy`'s, and
+    // `rpc-peer`'s nodes check each other's certificates with it. `net-dhcp`'s
+    // names are fixed, so it isn't among them.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -685,7 +688,7 @@ fn a_change_selects_its_targets() {
     // C34c's certificates have keys and signatures too, and the servers'
     // times have tags.
     let public = ["public-cert"];
-    let outside = ["public-cert", "nts-wire"];
+    let outside = ["public-cert", "nts-wire", "rpc-peer"];
     let crypto = and(&and(&and(&stored, &x509), &last), &outside);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
@@ -713,7 +716,8 @@ fn a_change_selects_its_targets() {
                 "quic-handshake",
                 "authz-state",
                 "crash-copy",
-                "public-cert"
+                "public-cert",
+                "rpc-peer"
             ]
         )
     );
@@ -722,13 +726,17 @@ fn a_change_selects_its_targets() {
         "third_party/quinn-proto/src/frame.rs",
         "crates/quic-std/src/lib.rs",
     ] {
-        assert_eq!(names(&[file]), ["quic-datagram"], "{file}");
+        assert_eq!(names(&[file]), ["quic-datagram", "rpc-peer"], "{file}");
     }
-    assert_eq!(names(&["crates/quic/src/ask.rs"]), ["quic-handshake"]);
-    // C28's crate, its goldens among it. C34c's builds on it.
-    let x509_public = and(&x509, &public);
-    assert_eq!(names(&["crates/x509/src/path.rs"]), x509_public);
-    assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509_public);
+    assert_eq!(
+        names(&["crates/quic/src/ask.rs"]),
+        ["quic-handshake", "rpc-peer"]
+    );
+    // C28's crate, its goldens among it. C34c's builds on it, and
+    // `rpc-peer`'s nodes have those certificates.
+    let shown = and(&x509, &["public-cert", "rpc-peer"]);
+    assert_eq!(names(&["crates/x509/src/path.rs"]), shown);
+    assert_eq!(names(&["crates/x509/tests/data/node.cer"]), shown);
     assert_eq!(names(&["crates/public-cert/src/verify.rs"]), public);
     assert_eq!(names(&["crates/public-cert/tests/data/server.key"]), public);
     // C34c's client, with the servers' half of its tests, which the seeds
@@ -742,7 +750,7 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["crates/keys/src/slot.rs"]), ["key-record"]);
     for file in ["src/name.rs", "tests/data/keys.json"] {
         let file = format!("crates/x509/{file}");
-        let both = and(&x509, &["key-record", "public-cert"]);
+        let both = and(&x509, &["key-record", "public-cert", "rpc-peer"]);
         assert_eq!(names(&[&file]), both, "{file}");
     }
     // C17b's loader parsers: each crate selects its row, and initfs's
@@ -857,17 +865,25 @@ fn a_change_selects_its_targets() {
     }
     // C75's crate.
     let net = ["net-frame", "net-stack", "net-dhcp"];
-    assert_eq!(names(&["crates/net/src/receive.rs"]), net);
+    assert_eq!(
+        names(&["crates/net/src/receive.rs"]),
+        and(&net, &["rpc-peer"])
+    );
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too, and C29's, which builds on the crate and
     // shares the files.
     let call = and(&call, &["call-reader"]);
     let framed = and(&call, &rpc);
-    assert_eq!(names(&["crates/call/src/header.rs"]), framed);
+    let peer = ["rpc-peer"];
+    assert_eq!(names(&["crates/call/src/header.rs"]), and(&framed, &peer));
     for file in ["grammars/call-header.abnf", "grammars/call-header.vectors"] {
         assert_eq!(names(&[file]), with(&framed), "{file}");
     }
-    assert_eq!(names(&["crates/rpc/src/frame.rs"]), rpc);
+    assert_eq!(names(&["crates/rpc/src/frame.rs"]), and(&rpc, &peer));
+    assert_eq!(
+        names(&["crates/rpc/tests/callers/mod.rs"]),
+        and(&rpc, &peer)
+    );
     // The object ID text form, which names.abnf, json.abnf and idl.abnf
     // use, and its library, which idl-rt and idl use (ADR 0070), select
     // their own target, object-id-text, and the IDL targets.
@@ -888,8 +904,8 @@ fn a_change_selects_its_targets() {
     // And the kernel rows, whose interfaces' numbers are its table's,
     // C18's targets that read a binding's names and numbers, C28's, whose
     // identities hold an ID, the tree- targets, whose keys are made of
-    // them, key-record, whose keys have one each, and authz-state, whose
-    // files do.
+    // them, key-record, whose keys have one each, authz-state, whose files
+    // do, and rpc-peer, whose nodes are called by theirs.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -898,7 +914,7 @@ fn a_change_selects_its_targets() {
     id.extend(store);
     id.extend(x509);
     id.extend(tree);
-    id.extend(["authzen-answer", "key-record", "authz-state"]);
+    id.extend(["authzen-answer", "key-record", "authz-state", "rpc-peer"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -1087,8 +1103,9 @@ fn nightly_shards() {
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
     // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
     // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
-    // each; C34c's three to 72, 8 each. At 73 targets a shard would hold 9
-    // (466 s), and a tenth comes (docs/design/call-language.md, "Seams for
+    // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
+    // shards to 10, 8 or 7 each. At 81 targets a shard would hold 9 (466
+    // s), and an eleventh comes (docs/design/call-language.md, "Seams for
     // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
@@ -1216,7 +1233,7 @@ fn coverage_is_counted_on_the_parsers() {
         ["third_party/quinn-proto/src", "crates/quic-std/src"]
     );
     assert_eq!(dirs("quic-handshake"), ["crates/quic/src"]);
-    for name in ["rpc-frame", "rpc-translate"] {
+    for name in ["rpc-frame", "rpc-translate", "rpc-peer"] {
         assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
     }
     // C17a's kernel rows: their modules are generated into

@@ -17,7 +17,7 @@ pub mod does {
     pub const DROP: u16 = 3;
     /// Gives what it keeps, and keeps it no more: the first 3.
     pub const BACK: u16 = 4;
-    /// Gives so many new sessions of its own.
+    /// Gives so many new sessions of its own, at most 3.
     pub const NEW: u16 = 5;
     /// Refuses, before it does anything.
     pub const REFUSE: u16 = 6;
@@ -128,7 +128,7 @@ impl Hub {
             does::BACK => done.gives = self.gives(),
             does::NEW => {
                 // What a session gives is used from where that is.
-                let new = (0..n).map(|_| Arg::Own(self.open(peer)));
+                let new = (0..n.min(3)).map(|_| Arg::Own(self.open(peer)));
                 done.gives.extend(new);
             }
             does::MIXED => {

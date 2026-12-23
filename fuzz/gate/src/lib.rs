@@ -95,6 +95,7 @@ pub mod public_cert_targets;
 pub mod quic_handshake_target;
 pub mod quic_targets;
 pub mod repo;
+pub mod rpc_peer_target;
 pub mod rpc_targets;
 pub mod seeds;
 pub mod store_targets;
@@ -2038,6 +2039,42 @@ pub const CRASH_COPY: Target = Target {
     dict: dict::crash_copy,
 };
 
+/// What another node does to the calls of a network server, with two
+/// managers behind it (C29; [`rpc_peer_target`]). What it says is made of
+/// frames, whose grammar `rpc-frame` tests, so `grammar` is None.
+pub const RPC_PEER: Target = Target {
+    name: "rpc-peer",
+    chunk: "C29",
+    adr: "0064, rules 12 to 14; 0066, rule 4; 0068, rules 2, 4 and 5",
+    paths: &["crates/rpc"],
+    // Below the calls are the connections. The managers and the client are
+    // made of the runtime, and the peers' names of certificates.
+    extra_paths: &[
+        "crates/call",
+        "crates/idl-rt",
+        "crates/interfaces",
+        "interfaces/aspis/bind",
+        "crates/net",
+        "crates/quic",
+        "crates/quic-std",
+        "third_party/quinn-proto",
+        "crates/x509",
+        "crates/object-id",
+        "crates/crypto",
+        "Cargo.toml",
+    ],
+    max_len: rpc_peer_target::INPUT_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: rpc_peer_target::peer,
+    kinds: rpc_peer_target::PEER_KINDS,
+    kinds_of: rpc_peer_target::peer_kinds,
+    seeds: rpc_peer_target::peer_seeds,
+    dict: rpc_peer_target::peer_dict,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2069,9 +2106,9 @@ pub const CRASH_COPY: Target = Target {
 /// C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
 /// ([`rpc_targets`]), the authorization service's `authz-state` (C30a;
 /// [`authz_targets`]), the crash copies' `crash-copy` (C85;
-/// [`crash_targets`]), and C34c's `public-cert` ([`public_cert_targets`]),
-/// `nts-wire` and `tcp-client` ([`nts_targets`]), which are last. The order
-/// matters: the nightly deals
+/// [`crash_targets`]), C34c's `public-cert` ([`public_cert_targets`]),
+/// `nts-wire` and `tcp-client` ([`nts_targets`]), and C29's `rpc-peer`
+/// ([`rpc_peer_target`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -2149,16 +2186,17 @@ pub const TARGETS: &[Target] = &[
     PUBLIC_CERT,
     NTS_WIRE,
     TCP_CLIENT,
+    RPC_PEER,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, hold 8 of the 72 targets each, so each
-/// gets 525 s inside its shard's 4,200 s budget; a shard past 8 targets fails
-/// `nightly_shards`, and a tenth comes (docs/design/call-language.md, "Seams
-/// for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 9;
+/// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7 of the 73
+/// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
+/// budget; a shard past 8 targets fails `nightly_shards`, and an eleventh
+/// comes (docs/design/call-language.md, "Seams for later", `--shard`).
+pub const NIGHTLY_SHARDS: usize = 10;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.
