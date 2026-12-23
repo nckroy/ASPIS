@@ -25,7 +25,7 @@ use idl_rt::wire::{DecodeCx, Mode, Reader};
 use super::{
     commit,
     cx::Cx,
-    end::{Service, Stop},
+    end::{Awaited, Service, Stop},
     limits::TRIES,
     look::Looked,
     tell::{self, Objects, Papers, Results},
@@ -34,7 +34,7 @@ use crate::{
     disk::{Area, Body, DiskError},
     genesis::{ADMINISTRATORS, File, FileKind, MAX_CERTIFICATE, MAX_CRL},
     types::SessionKind,
-    world::{Newest, Point, ReadError, World},
+    world::{AuthzStatus, Newest, Point, ReadError, World},
 };
 
 /// The most principals and groups that are read.
@@ -70,6 +70,25 @@ impl From<Stop> for Unread {
 /// checked all of them, so it is damaged.
 const fn wrong() -> Unread {
     Unread::Stop(Stop::Damaged)
+}
+
+/// What the service says of the realm, once it can. **While it starts, its
+/// numbers are zeros,** so nothing that a run signs may come from them.
+pub(super) fn status<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<AuthzStatus, Stop> {
+    let until = cx.until(cx.limits.call)?;
+    let status = cx.wait(Point::Authz, until, |cx| {
+        let status = cx.authz_status()?;
+        match (status.phase, status.realm) {
+            (authz::Phase::STARTING, _) => Ok(None),
+            (authz::Phase::SERVING | authz::Phase::UNSIGNED, Some(there)) if there == *realm => {
+                Ok(Some(status))
+            }
+            (authz::Phase::RESTORED, there) => Err(Stop::Restored(there)),
+            (authz::Phase::DAMAGED, _) => Err(Stop::Damaged),
+            (_, there) => Err(Stop::OtherRealm(there)),
+        }
+    })?;
+    status.ok_or(Stop::Late(Awaited::Authz))
 }
 
 /// Reads the realm, whose newest epoch is `epoch`. If something changes
@@ -206,7 +225,7 @@ pub(super) fn results<W: World>(
     cx.log(format_args!(
         "the results are missing or old, and are written again"
     ));
-    let status = cx.authz_status()?;
+    let status = status(cx, realm)?;
     let standing = read(cx, realm, status.epoch)?;
     write(cx, looked, &standing, status.epoch, newest, None)
 }

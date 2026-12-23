@@ -369,7 +369,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
         State::Commit(so_far) => State::Tell(Box::new(commit(cx, so_far)?)),
         State::Tell(stored) => State::Over(tell(cx, &stored)?),
         State::Open(looked, realm, confirmed) => {
-            let epoch = cx.authz_status()?.epoch;
+            let epoch = standing::status(cx, &realm)?.epoch;
             let standing = Box::new(standing::read(cx, &realm, epoch)?);
             crl::open(cx, &standing)?;
             State::Renew(Renewal {
@@ -380,7 +380,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
             })
         }
         State::Renew(so_far) => {
-            let status = cx.authz_status()?;
+            let status = standing::status(cx, &so_far.standing.realm)?;
             // Above the last one, and above the epoch, so that numbers and
             // epochs rise together.
             let number = status.epoch.max(status.crl_number).saturating_add(1);
@@ -405,7 +405,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
             let Some(newest) = commit::signed(cx)? else {
                 return Ok(State::Over(End::Unsigned { realm }));
             };
-            let epoch = cx.authz_status()?.epoch;
+            let epoch = standing::status(cx, &realm)?.epoch;
             let (looked, standing) = (&so_far.looked, &so_far.standing);
             standing::write(cx, looked, standing, epoch, &newest, Some(crl))?;
             State::Over(End::Renewed {
