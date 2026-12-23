@@ -286,6 +286,10 @@ pub struct Bench {
     unreadable: bool,
     damaged: u32,
     last_damaged: bool,
+    /// A write in place of a damaged record was taken, and isn't committed.
+    /// If the commit failed, the next read finds that write's record, and
+    /// not the one that it replaces.
+    replaced: bool,
     /// The newest confirmation in a committed record, and the newest that a
     /// record overruled.
     pub committed: u64,
@@ -339,6 +343,7 @@ impl Bench {
             unreadable: false,
             damaged: 0,
             last_damaged: false,
+            replaced: false,
             committed: 0,
             overruled: 0,
             backs: Vec::new(),
@@ -640,6 +645,7 @@ impl Bench {
                     if self.keeper.report().found.is_some() {
                         assert!(job.after_read, "a job from before the record");
                     }
+                    self.replaced |= op == Op::Write && result.is_ok() && !self.known;
                 }
                 Op::Commit if result.is_ok() => {
                     let job = job.expect("a commit without a job");
@@ -650,8 +656,10 @@ impl Bench {
                         let new = self.committed + 1..=job.number;
                         let back = self.backs.iter().any(|n| new.contains(n));
                         let unread = !self.known && self.last_damaged;
+                        let unread = unread || self.replaced;
                         assert!(back || unread, "a lower floor is written");
                     }
+                    self.replaced = false;
                     self.committed = self.committed.max(job.number);
                     (self.known, self.unreadable) = (true, false);
                 }

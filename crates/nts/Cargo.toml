@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-nts"
+description = "The time from public servers, over Network Time Security: DNS, TCP and NTP for a client, the choice among the servers, and the round that asks them (ADR 0088, rule 11; C34c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/tcp 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# AES-SIV for the NTP packets' tags. xtask's CRYPTO_OUTSIDE_USERS lists this
+# manifest.
+aspis-crypto = { workspace = true, features = ["outside"] }
+# The time service's states.
+aspis-interfaces.workspace = true
+# The list of the servers, and the span in which a server's certificates are
+# valid.
+aspis-public-cert.workspace = true
+# Dates, and the limits that the time service holds an agreement to.
+aspis-time.workspace = true
+
+[dev-dependencies]
+# The node's UUID, for a time service with a disk in memory.
+aspis-object-id.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "tcp"
+path = "tests/tcp.rs"
+
+[[test]]
+name = "choice"
+path = "tests/choice.rs"
+
+[[test]]
+name = "round"
+path = "tests/round.rs"
+
+[[test]]
+name = "world"
+path = "tests/world.rs"
