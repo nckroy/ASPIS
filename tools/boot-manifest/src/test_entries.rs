@@ -50,6 +50,7 @@
 //!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
 //! - [`Table::Pdp`]: the policy decision point, alone, whose test build asks
 //!   itself what it must answer (C26a). It is a program of its own.
+//! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -71,7 +72,7 @@ use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
-use crate::{test_devices, test_display, test_store};
+use crate::{test_devices, test_display, test_net, test_store};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -124,6 +125,7 @@ pub enum Table {
     Unwatched,
     Servers,
     Pdp,
+    Net,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -133,7 +135,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 30] = [
+    pub const ALL: [Table; 31] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -164,6 +166,7 @@ impl Table {
         Table::Unwatched,
         Table::Servers,
         Table::Pdp,
+        Table::Net,
     ];
 
     pub fn name(self) -> &'static str {
@@ -198,6 +201,7 @@ impl Table {
             Table::Unwatched => "unwatched",
             Table::Servers => "servers",
             Table::Pdp => PDP,
+            Table::Net => "net",
         }
     }
 
@@ -236,6 +240,7 @@ impl Table {
             Table::Unwatched => vec![dies()],
             Table::Servers => servers(),
             Table::Pdp => Vec::new(),
+            Table::Net => test_net::clients(),
         }
     }
 
@@ -291,6 +296,7 @@ impl Table {
                 entries::production().into_iter().chain(clients).collect()
             }
             Table::Pdp => vec![pdp()],
+            Table::Net => test_net::table(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -326,7 +332,8 @@ impl Table {
             | Table::Names
             | Table::NamesSlow
             | Table::Servers
-            | Table::Pdp => PHASES_MS,
+            | Table::Pdp
+            | Table::Net => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

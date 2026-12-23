@@ -47,6 +47,8 @@ const PICTURE_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// The machine's network card, if it has one, and what it is plugged into.
+    pub network: Network,
     pub flavor: Flavor,
     pub direct: bool,
     pub config: String,
@@ -146,6 +148,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            network: Network::User,
             flavor: Flavor::Production,
             direct: false,
             config: "a72-v2".into(),
@@ -214,6 +217,14 @@ impl Options {
                 "--memory" => o.memory = value()?,
                 "--virtualization" => o.virtualization = true,
                 "--no-iommu" => o.iommu = false,
+                "--network" => {
+                    let name = value()?;
+                    o.network = match name.as_str() {
+                        "user" => Network::User,
+                        "none" => Network::None,
+                        _ => return Err(format!("bad --network {name}; use user or none")),
+                    };
+                }
                 "--scratch" => o.scratch = true,
                 "--resolution" => {
                     o.resolution = Some(esp::resolution(&value()?)?);
@@ -280,6 +291,30 @@ impl Options {
             }
         }
         Ok(o)
+    }
+}
+
+/// What a machine's network card is plugged into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    /// QEMU's user network. The guest reaches the host's loopback addresses
+    /// through it, by 10.0.2.2 and `fec0::2`, and whatever the host reaches.
+    User,
+    /// The machine has no card.
+    None,
+}
+
+impl Network {
+    fn arguments(self) -> Vec<String> {
+        match self {
+            Network::User => vec![
+                "-netdev".into(),
+                "user,id=net0".into(),
+                "-device".into(),
+                format!("virtio-net-pci,{VIRTIO},netdev=net0,romfile="),
+            ],
+            Network::None => Vec::new(),
+        }
     }
 }
 
@@ -666,9 +701,7 @@ pub fn start(o: &Options) -> Qemu {
     })
     .arg("-device")
     .arg(format!("virtio-rng-pci,{VIRTIO}"))
-    .args(["-netdev", "user,id=net0"])
-    .arg("-device")
-    .arg(format!("virtio-net-pci,{VIRTIO},netdev=net0,romfile="))
+    .args(o.network.arguments())
     .args([
         "-nodefaults",
         "-display",

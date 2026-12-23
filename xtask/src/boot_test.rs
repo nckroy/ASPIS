@@ -16,11 +16,11 @@
 //! [`programs::BOOT_TEST_MEMORY`], for the watchdog's of
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], for the display driver's of
-//! [`programs::DISPLAY_TEST`], or for the policy decision point's of
-//! [`programs::PDP_TEST`], with a manifest of its own. A test
-//! build's stub waives the whole image's digest, so an image can be changed
-//! after the build. Each run has its own directory,
-//! `build/boot-test/run-<name>/`.
+//! [`programs::DISPLAY_TEST`], for the policy decision point's of
+//! [`programs::PDP_TEST`], or for the IP server's of [`programs::NET_TEST`],
+//! with a manifest of its own. A test build's stub waives the whole image's
+//! digest, so an image can be changed after the build. Each run has its own
+//! directory, `build/boot-test/run-<name>/`.
 //!
 //! **A run may keep a disk** ([`Store`]): the storage server's runs boot a
 //! disk image with a store partition, and what the server writes stays there
@@ -40,6 +40,7 @@ use std::{env, fs};
 use aspis_gpt::Guid;
 use aspis_object_id::Uuid;
 
+use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
 use crate::lines::{self, Script};
 use crate::phrase::{self, FIXED, Secrets};
@@ -124,6 +125,8 @@ enum Images {
     Servers,
     /// The policy decision point, which asks itself (C26a).
     Pdp,
+    /// The IP server, what it needs, and its clients (C75).
+    Net,
 }
 
 /// The jobs that CI gives the rows, of a change and of the night alike, to run
@@ -193,6 +196,7 @@ impl Images {
             Images::Unwatched => "unwatched",
             Images::Servers => "servers",
             Images::Pdp => "pdp",
+            Images::Net => "net",
         }
     }
 
@@ -212,6 +216,7 @@ impl Images {
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
             Images::Pdp => programs::PDP_TEST,
+            Images::Net => programs::NET_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -469,6 +474,11 @@ struct Run {
     framebuffer: bool,
     /// What the screen must show at the end.
     picture: Option<Check>,
+    /// The machine's network card.
+    network: qemu::Network,
+    /// Whether the host sends UDP datagrams back ([`Echo`]). Its port is the
+    /// variable `port` of `t-udp`.
+    echo: bool,
     /// The most seconds that the whole run may take.
     limit_s: u64,
     /// The same on a developer's machine, where `CI` isn't set, if that is
@@ -562,6 +572,8 @@ const EMPTY: Run = Run {
     store: None,
     framebuffer: true,
     picture: None,
+    network: qemu::Network::User,
+    echo: false,
     limit_s: LIMIT,
     here_s: u64::MAX,
     off_within_s: 0,
@@ -3263,6 +3275,27 @@ const RUNS: &[Run] = &[
     },
     DISPLAY_RETIRE,
     DISPLAY_BUSY,
+    // The IP server on QEMU's user network, and on a node with no card.
+    Run {
+        name: "net-user-a72-v2",
+        ..NET_USER
+    },
+    Run {
+        name: "net-user-max-v3",
+        config: "max-v3",
+        ..NET_USER
+    },
+    // The IP server asks for a core that isn't there, and takes one that is.
+    Run {
+        name: "net-user-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NET_USER
+    },
+    Run {
+        name: "net-none",
+        ..NET_NONE
+    },
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -3688,6 +3721,82 @@ const PDP: Run = Run {
     ..EMPTY
 };
 
+/// The IP server and its clients on QEMU's user network (C75), whose router
+/// announces `fec0::/64`.
+///
+/// - `t-udp` gets 20 datagrams back from the host, and 5 in each later round.
+///   `t-udp-confined` may send none there.
+/// - The script starts `t-udp` again. Its next run opens the flow again.
+/// - The node is restored: the server draws new random octets, checks its
+///   addresses again, and goes on.
+/// - The IP server is started again, and then the card's driver. `t-udp`
+///   checks that the address stays the same, which the IP server's next run
+///   has from its keep memory.
+const NET_USER: Run = Run {
+    images: Images::Net,
+    require: &[
+        "virtio-net: ready: ",
+        "ip-server: ready",
+        "ip-server run 1 reports waiting, detail 0, for the network",
+        "t-udp: the flow of a session that ended is gone",
+        "t-udp-confined: fec0::2 is refused, and 2001:db8:c75:3::1 isn't",
+        "ip-server: ready, again",
+        "ready t-udp run 2",
+    ],
+    order: &[
+        ("the condition gate holds", "started ip-server run 1"),
+        ("ready virtio-net run 1", "started ip-server run 1"),
+        ("ready ip-server run 1", "ip-server run 1 reports waiting"),
+        (
+            "ip-server: has the address fec0::",
+            "ip-server run 1 reports running",
+        ),
+        (
+            "ip-server: restored: every address is checked again",
+            "t-udp: round 2: 5 echoes",
+        ),
+        ("ready ip-server run 2", "t-udp: round 3: 5 echoes"),
+        ("ready virtio-net run 2", "t-udp: round 4: 5 echoes"),
+    ],
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "ip-server: a copy of another machine",
+    ],
+    script: &[
+        ("t-udp: round 1: 20 echoes", "restart t-udp"),
+        ("t-udp: round 1: 20 echoes", "start t-restore"),
+        ("t-udp: round 2: 5 echoes", "restart ip-server"),
+        ("t-udp: round 3: 5 echoes", "restart virtio-net"),
+    ],
+    echo: true,
+    limit_s: NET_USER_LIMIT,
+    end: End::Line("t-udp: round 4: 5 echoes"),
+    ..EMPTY
+};
+
+/// A node with no network card. The boot goes on without the IP server and
+/// without its clients, and the log says so.
+const NET_NONE: Run = Run {
+    images: Images::Net,
+    network: qemu::Network::None,
+    require: &[
+        "not started ip-server: ",
+        "not started t-udp: ",
+        "not started t-udp-confined: ",
+    ],
+    reject: &[" panicked: ", "started virtio-net", "ready ip-server"],
+    limit_s: NET_LIMIT,
+    end: End::Line(COMPLETE),
+    ..EMPTY
+};
+const NET_LIMIT: u64 = 120;
+/// Three times what a run with the network takes on a developer's machine,
+/// for CI's runners.
+const NET_USER_LIMIT: u64 = 240;
+
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
@@ -3971,9 +4080,9 @@ pub fn pdp_image() -> Vec<u8> {
     image(Images::Pdp)
 }
 
-/// That of a boot with the entropy service.
-pub fn entropy_image() -> Vec<u8> {
-    image(Images::Entropy)
+/// That of a boot with the entropy service and the IP server.
+pub fn net_image() -> Vec<u8> {
+    image(Images::Net)
 }
 
 fn image(images: Images) -> Vec<u8> {
@@ -4037,7 +4146,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Watched
         | Images::Unwatched
         | Images::Servers
-        | Images::Pdp => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Pdp
+        | Images::Net => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -4125,6 +4235,7 @@ fn options(r: &Run) -> qemu::Options {
             path: out().join(format!("run-{}", r.name)).join("screen.ppm"),
             check,
         }),
+        network: r.network,
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
@@ -4238,7 +4349,16 @@ fn boot(r: &Run) -> Result<String, String> {
     if let Some(store) = r.store {
         return boot_store(&r, store);
     }
-    let (status, seen) = qemu::run_capturing(&options(&r));
+    let mut options = options(&r);
+    let echo = r.echo.then(Echo::start).transpose();
+    let echo = echo.map_err(|e| format!("no UDP echo on [::1]: {e}"))?;
+    if let Some(e) = &echo {
+        options.args += &format!(" root.t-udp.port={}", e.port);
+    }
+    let (status, seen) = qemu::run_capturing(&options);
+    if let Some(e) = echo {
+        eprintln!("xtask: {} datagrams went back", e.sent());
+    }
     judge(&r, status, &seen)?;
     if matches!(r.end, End::PanicRebooted | End::PanicReset) {
         // The report that the second boot found is as good as the first's:
