@@ -49,7 +49,7 @@ Chunks C01 to C05, C68 and C69 ([build plan](build-plan.md#m1-first-light)). All
 - **Decide:** how a stub built for `aarch64-unknown-uefi` and a kernel built for `aarch64-unknown-none` become one PE32+ image with major image version 1 or higher; how user-space programs are built before ASPIS has a target of its own upstream; where `aspis.efi`, `initfs.img` and `grub.cfg` sit on the ESP; whether the stub randomizes the kernel's placement.
 - **Why open:** [0006](../decisions/0006-uefi-boot-image.md), rules 1 and 3 fix the image and the GRUB entry, not the build. The linkage also decides whether the stub can randomize the kernel's placement, since the kernel uses no randomness ([0021](../decisions/0021-entropy-before-keys.md), rule 3).
 - **Options:** one UEFI target; a kernel payload that the stub relocates; a custom target specification with `build-std` for user space. The ESP layout should leave room for the two boot entries D146 may need.
-- **Blocks:** C02, C04, C26, C78. **Depends on:** none.
+- **Blocks:** C02, C04, C26a, C26b, C78. **Depends on:** none.
 - **Settled:** [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), accepted 2026-11-25. It leaves three things to later decisions: whether the stub randomizes the kernel's placement is decided with C78 (rule 4; D145); whether and when to port Rust's standard library waits until the POSIX personality or applications need it, but for a small one for the two programs of rule 1's exception (rule 5; D60); how a slot is chosen, and how a failed boot falls back, are D146's (rule 6).
 
 **D03. QEMU configuration, the test framework and the test seed hook**
@@ -690,7 +690,7 @@ D171 was added on 2026-12-22, with C20b, and is numbered out of order.
 
 ## M4. A founding node with an identity
 
-Chunks C25 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-with-an-identity)).
+Chunks C25, C26a, C27 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-with-an-identity)).
 
 D169 was added on 2026-12-22, with C18's calls-only endpoints, and is numbered out of order.
 
@@ -747,9 +747,10 @@ D167 was added on 2026-12-19 and is numbered out of order.
 **D60. The Rust `std` port: its name and its randomness**
 
 - **Decide:** the target's name; where `std` gets randomness, such as `HashMap` seeds; whether any server that starts before the gate may use `std`.
-- **Why open:** `aarch64-unknown-aspis` is only an example ([POSIX note §7](posix-compatibility.md#7-c-library-and-rust)). The entropy service is the only source of randomness ([0021](../decisions/0021-entropy-before-keys.md), rule 1), and its callers wait at the gate (rule 2). [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 5 builds every user-space program `no_std` until there is a std port, and leaves whether and when to port it until the POSIX personality or applications need it. A port needs a custom target, so unstable features, until `build-std` is stable. Rule 1 allows them for the policy decision point and the policy service only, by the project owner's decision of 2026-12-22, and C26a makes a small `std` for those two. Any later `std` port is built on `aspis-rt`, the runtime crate over the kernel interface library ([0059](../decisions/0059-the-kernel-interface-library.md), rule 8), and the IDL's Rust binding serves it through its `alloc` feature ([0067](../decisions/0067-the-aspis-idl.md), rule 10).
+- **Why open:** `aarch64-unknown-aspis` is only an example ([POSIX note §7](posix-compatibility.md#7-c-library-and-rust)). The entropy service is the only source of randomness ([0021](../decisions/0021-entropy-before-keys.md), rule 1), and its callers wait at the gate (rule 2). [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 5 builds every user-space program `no_std` until there is a std port, and leaves whether and when to port it until the POSIX personality or applications need it. A port needs unstable features until `build-std` is stable. Rule 1 allows them for the policy decision point and the policy service only, by the project owner's decision of 2026-12-22, and C26a makes a small `std` for those two. Any later `std` port is built on `aspis-rt`, the runtime crate over the kernel interface library ([0059](../decisions/0059-the-kernel-interface-library.md), rule 8), and the IDL's Rust binding serves it through its `alloc` feature ([0067](../decisions/0067-the-aspis-idl.md), rule 10).
 - **Options:** `std` draws on the process's child DRBG or on the entropy service; every server that starts before the gate is `no_std`. For now every user-space program is `no_std` ([0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 5).
-- **Blocks:** C26. **Depends on:** D02, D47.
+- **Blocks:** C26b. C26a goes on with the defaults. **Depends on:** D02, D47.
+- **Proposed in part in [0090](../decisions/0090-a-small-std-for-the-policy-engine.md),** 2026-12-23, as Claude's defaults, for the policy decision point and the policy service alone. Their `std` is Rust's own with a patch, and the target stays `aarch64-unknown-none`, so no target of ASPIS's own is needed (rule 1). The keys of hash maps come from the process's own generator, which the entropy service seeds, and a hash map made before there is a key ends the process (rule 8). A program with this `std` waits for the gate. C26a's first two steps are built on it. The keys and the check of that wait come with its next two. Still open, for C26b: the public name of the target, and all of it for other programs.
 
 **D61. The authorization tree's key layout**
 
@@ -789,7 +790,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 
 **D65. The TLS and QUIC stack, the composite codepoint and RPC's ALPN identifier**
 
-- **Decide:** one TLS 1.3 and QUIC stack for RPC and HTTPS that supports RFC 10024, RFC 10073 and `draft-ietf-tls-composite-mldsa`; the private-use codepoint for `mldsa65_rsa3072_pss_sha512`, from TLS's private range 0xFE00 to 0xFFFF, the pinned draft revision and the move to IANA's value; RPC's ALPN identifier in ABNF; whether the stack needs `std` or an async runtime, which would make C29 depend on C26.
+- **Decide:** one TLS 1.3 and QUIC stack for RPC and HTTPS that supports RFC 10024, RFC 10073 and `draft-ietf-tls-composite-mldsa`; the private-use codepoint for `mldsa65_rsa3072_pss_sha512`, from TLS's private range 0xFE00 to 0xFFFF, the pinned draft revision and the move to IANA's value; RPC's ALPN identifier in ABNF; whether the stack needs `std` or an async runtime, which would make C29 depend on C26 (C26b now).
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rules 2 and 3 and its Consequences require all of this and name no stack.
 - **Options:** none named.
 - **Blocks:** C29, C52. **Depends on:** D33.
@@ -1061,7 +1062,7 @@ D168 was added on 2026-12-20, with C18, and is numbered out of order.
 
 ## M6. A console you can log in to
 
-Chunks C41 to C48 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)).
+Chunks C26b and C41 to C48 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)).
 
 **D95. `fork`, `exec`, and credentials that must not be inherited**
 
@@ -1624,7 +1625,7 @@ On 2026-11-25 the project owner accepted sixteen records. Each settled or narrow
 - **[0031](../decisions/0031-abnf-is-not-a-command-language.md), ABNF is not a command language.** Settles D102's question whether to accept it. [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rules 2 and 5 keep the command interpreter's language out of ABNF and the canonical text form machine-facing. The native interpreter stays in D102, and dm's command language in D103.
 - **[0033](../decisions/0033-contributions-docs-license-and-notice-years.md), contributions, the documentation license and notice years.** Settles D01: the DCO 1.1, CC BY 4.0 for documents, a REUSE check in CI and years as ranges. [0023](../decisions/0023-copyright-notices.md), rules 1 and 2 give the notices' years and tags to match. It also answers the two licensing questions [0008](../decisions/0008-mpl-2.0-license.md), rule 5 and [0023](../decisions/0023-copyright-notices.md)'s Consequences had left open. [0008](../decisions/0008-mpl-2.0-license.md), rule 5 was edited on 2026-11-25 to name CC BY 4.0.
 - **[0034](../decisions/0034-noto-fonts-under-ofl.md), the fonts.** Settles D06: Noto Sans Mono and Noto Sans, with atlases 16, 24 and 32 pixels high. [0008](../decisions/0008-mpl-2.0-license.md), rule 4 admits OFL-1.1 for fonts only, which closes [the font's license](#conflicts-that-dont-block-the-build) conflict. Gives D100 its fonts.
-- **[0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), the toolchain, image linkage and the ESP layout.** Settles D02: pinned stable Rust 1.100.0, the kernel as a position-independent ELF payload in the stub's `.kernel` section, `no_std` user space, and two ESP slots. [0006](../decisions/0006-uefi-boot-image.md), rule 3 names slot `a`'s paths, such as `/aspis/a/aspis.efi`. Narrows D146 (the slots), D60 (no std port yet), D145 (randomizing the kernel's placement is decided with C78), D14 (the kernel linked in the upper half) and D30 (`no_std` user space).
+- **[0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), the toolchain, image linkage and the ESP layout.** Settles D02: pinned stable Rust 1.100.0, the kernel as a position-independent ELF payload in the stub's `.kernel` section, `no_std` user space, and two ESP slots. [0006](../decisions/0006-uefi-boot-image.md), rule 3 names slot `a`'s paths, such as `/aspis/a/aspis.efi`. Narrows D146 (the slots), D60 (no std port yet, but a small one for two programs), D145 (randomizing the kernel's placement is decided with C78), D14 (the kernel linked in the upper half) and D30 (`no_std` user space).
 - **[0036](../decisions/0036-qemu-configuration-and-test-builds.md), QEMU and test builds.** Settles D03: QEMU 11.1.3, two configurations on every change to code and a nightly matrix, host and in-QEMU tests, and test builds marked by `--cfg aspis_test_build`, which alone carry the seed hook. Narrows D43 (every virtio device on PCIe).
 - **[0037](../decisions/0037-initial-image-format-and-contents.md), the initial image.** Settles D04: an ASPIS format with page-aligned files and a SHA-512 digest for each, and contents that cover everything the root server starts before storage. Narrows D40 (the boot manifest is an entry of the image, its format still D40's; the root server is its `root-server` entry, from C17b), D13 (how the image becomes memory objects), D14 (64 KiB alignment until the page size is fixed), D43 (the drivers the image carries), D11, D30 and D32.
 - **[0038](../decisions/0038-reproducible-builds-and-provenance.md), reproducible builds and provenance.** Settles D05: bit-for-bit reproducible images, CycloneDX 1.7 SBOMs, SLSA 1.2 provenance and Sigstore signing. Settles D128's SBOM format, CycloneDX for app builds too, so D128 narrows to the OCI layout and signatures for outside verifiers. Narrows D144 (a release's hashes are the known-good values).

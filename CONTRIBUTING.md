@@ -22,7 +22,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 
 ### What you need
 
-- **Rust**, through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, stable Rust with no nightly features ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md)), and rustup installs it, with both targets, on first use.
+- **Rust**, through [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, stable Rust with no nightly features but for the `std` of two programs ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md)), and rustup installs it, with both targets, on first use.
 - **QEMU 11.1.3**, with the EDK2 firmware it ships ([0036](docs/decisions/0036-qemu-configuration-and-test-builds.md)).
   - On macOS: `brew install qemu`.
   - On Linux, build it from the signature-checked release tarball, as CI does. First install the build packages; on Debian or Ubuntu: `sudo apt install build-essential ninja-build pkg-config python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev libpng-dev libfdt-dev flex bison bzip2`. Add `libgtk-3-dev` if you want `cargo xtask run --window`, which uses GTK on Linux. Then run `sh tools/ci/build-qemu.sh <prefix>` and put `<prefix>/bin` on your `PATH`.
@@ -43,6 +43,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 | `cargo xtask lint` | `rustfmt` and `clippy` for every crate, each on the target it builds for |
 | `cargo xtask matrix` | The nightly matrix: four CPU and GIC configurations, 1, 4 and 8 cores, 1 and 3 GiB, and a boot with the firmware at EL2, then the nightly rows of the boot test. `--shard i/2` runs what one of CI's two jobs does |
 | `cargo xtask check-production` | Fails if a production image holds test-only code |
+| `cargo xtask std-programs [--test-build]` | Builds the programs that have Rust's `std` and Cedar, today the policy decision point, into `build/production/programs` or `build/test/programs`. The first run also builds that `std`, from the toolchain's own source ([`third_party/rust-std`](third_party/rust-std/PATCHES.md)) |
 | `cargo xtask fuzz <command>` | The fuzz targets: `install`, `build`, `replay`, `run`, `coverage` and more ([fuzz/README.md](fuzz/README.md)). Building them needs a C++ compiler, for libFuzzer |
 | `cargo xtask symbolize [<log>]` | Names the frames of a kernel panic's report, from a saved log or standard input, with functions, files and lines from the `kernel.elf` whose build ID the report prints |
 | `cargo xtask tlc` | Model-checks the TLA+ specs in `specs/` with TLC, and validates the Rust's traces against them, in three shards of up to 10 minutes each; `--shard i/3` runs shard i alone |
@@ -101,7 +102,8 @@ CI runs eight jobs on every pull request, the host tests as three shards in para
 
 ### Code
 
-- **Rust on the pinned stable toolchain**, with no nightly features. Two programs, which aren't built yet, are the only exception ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 1).
+- **Rust on the pinned stable toolchain**, with no nightly features. The only exception is the `std` of two programs, the policy decision point and the policy service ([0035](docs/decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 1). `cargo xtask std-programs` builds it. Never set `RUSTC_BOOTSTRAP` yourself: `xtask` refuses to start with it.
+- **Those two programs have a workspace of their own,** `std-programs/`, with its own `Cargo.lock`. A crate that is in both lock files, or in `fuzz/Cargo.lock`, has one version. A test says which one differs.
 - **Every source file starts with two SPDX tags**, in its comment syntax ([0023](docs/decisions/0023-copyright-notices.md), [0033](docs/decisions/0033-contributions-docs-license-and-notice-years.md)):
 
   ```rust
