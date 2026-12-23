@@ -160,6 +160,28 @@ impl RecvStream<'_> {
         Ok(())
     }
 
+    /// Ask the peer to stop transmitting, and go on reading
+    ///
+    /// Unlike after [`stop`](Self::stop), whatever still comes can be read, up to the end of the
+    /// stream or its reset. So the caller learns which of the two it was.
+    pub fn ask_to_stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
+        let mut entry = match self.state.recv.entry(self.id) {
+            hash_map::Entry::Occupied(s) => s,
+            hash_map::Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
+        };
+        let stream = get_or_insert_recv(self.state.stream_receive_window)(entry.get_mut());
+        if stream.stopped {
+            return Err(ClosedStream { _private: () });
+        }
+        if stream.is_receiving() {
+            self.pending.stop_sending.push(frame::StopSending {
+                id: self.id,
+                error_code,
+            });
+        }
+        Ok(())
+    }
+
     /// Check whether this stream has been reset by the peer, returning the reset error code if so
     ///
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will

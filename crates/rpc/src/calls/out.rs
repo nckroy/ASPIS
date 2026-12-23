@@ -22,19 +22,24 @@ use idl_rt::{
 };
 
 use super::came::live;
+use super::exports::{By, New, is_session};
 use super::limits::*;
-use super::local::{Lent, Local};
+use super::local::{Lent, Local, What};
 use super::say::{self, No};
 use super::stream::{self, Frame, Read, Reading, Rest, Wrote};
-use super::{Arrival, Ask, Calls, Note};
+use super::{Arrival, Ask, Busy, Calls, Given, Note, OTHERS, delete_all};
 use crate::cap::{CapDesc, Caps};
 use crate::codes::{Reset, after_loss, after_reset};
 use crate::frame::{FrameHead, Front};
 use crate::message::{self, Head, MAX_EXTENSIONS, RequestHead};
 use crate::peer::PeerRequest;
+use crate::peers::limits::SECOND;
 use crate::peers::{LinkId, Peers, Tls, Turn};
 use crate::translate::{AnswerError, answer_in};
 use crate::{BODY_LIMIT, Error, deadline};
+
+/// The four rights there are.
+const ALL_RIGHTS: Rights = Rights(0x0F);
 
 /// A badge of the engine's endpoint that a local client has.
 pub(super) struct Proxy<C> {
@@ -76,6 +81,56 @@ pub(super) struct Kept {
     pub(super) waiting: bool,
 }
 
+/// A session that a call passes, before it is sent.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Passed<C> {
+    /// Of a manager of this node's, which is told first.
+    Ours(C),
+    /// Of a third node's: a capability of this node's badge for it.
+    Chain(C, u64),
+    /// Of the same node's: this node's badge for it.
+    Back(u64),
+    /// An earlier sending of this call exported it.
+    Again(u64),
+}
+
+/// One that was sent.
+#[derive(Clone, Copy, Debug)]
+enum Sent {
+    Export(u64),
+    /// This node's badge for a session that went back.
+    Back(u64),
+}
+
+/// An answer that has come, up to when its client has it.
+struct Come<C> {
+    head: ResponseHead,
+    ran: Ran,
+    caps: Caps,
+    /// None: it is in the peer's place.
+    body: Option<Vec<u8>>,
+    len: usize,
+    dups: Dups<C>,
+}
+
+/// Sessions of this node's that came back. Their managers make a new badge
+/// of each, for the client.
+enum Dups<C> {
+    /// They wait for a worker.
+    Wanted(Vec<(u64, Rights)>),
+    /// It has this job.
+    Asked(u64),
+    /// In their order, or why the client gets none.
+    Here(Result<Vec<C>, No>),
+}
+
+/// A session for a client.
+struct Got<C> {
+    cap: C,
+    /// This node's badge for it, if it is another node's.
+    badge: Option<u64>,
+}
+
 /// Where a request's body is before quinn has it.
 enum Source<C> {
     Short(Vec<u8>),
@@ -106,7 +161,7 @@ pub(super) struct Out<L: Local> {
     pub(super) reply: Option<L::Reply>,
     pub(super) grant: u32,
     badge: u64,
-    node: ObjectId,
+    pub(super) node: ObjectId,
     session: u64,
     ask: Ask,
     body: Source<L::Cap>,
@@ -114,11 +169,19 @@ pub(super) struct Out<L: Local> {
     len: usize,
     since: u64,
     deadline: u64,
+    /// What it passes and hasn't sent, and the job that tells its managers.
+    pub(super) passes: Vec<Passed<L::Cap>>,
+    marks: Option<u64>,
+    /// What it has sent.
+    sent: Vec<Sent>,
     road: Option<Road<L::Cap>>,
+    come: Option<Come<L::Cap>>,
     /// It waits for a connection.
     dials: bool,
     /// When a buffer for its answer may be free.
     lend: Option<u64>,
+    /// Nobody waits any more, and the other node wasn't told yet.
+    stops: Option<Stop>,
 }
 
 impl<L: Local> Out<L> {
@@ -131,18 +194,29 @@ impl<L: Local> Out<L> {
         self.road.as_ref().is_some_and(|r| r.frame.whole)
     }
 
-    /// When it is over, whatever comes.
-    fn end(&self) -> u64 {
-        let more = if self.reply.is_some() { 0 } else { LEFT };
-        self.deadline.saturating_add(more)
+    /// Its client has waited for long enough.
+    fn is_late(&self, now: u64) -> bool {
+        self.reply.is_some() && self.deadline <= now
     }
 
-    pub(super) fn wake(&self) -> u64 {
+    pub(super) fn wake(&self) -> Option<u64> {
+        if self.reply.is_none() {
+            return self.stops.map(|_| 0);
+        }
         let dial = self.since.saturating_add(DIAL_WAIT);
         let dial = self.dials.then_some(dial);
         let first = dial.into_iter().chain(self.lend);
-        first.fold(self.end(), u64::min)
+        Some(first.fold(self.deadline, u64::min))
     }
+}
+
+/// What the other node is asked to do for a call that nobody waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Not to begin it.
+    Request,
+    /// Not to go on with it, either.
+    Call,
 }
 
 /// What the engine answers itself, on a proxy.
@@ -158,6 +232,7 @@ pub(super) struct Own<C> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ran {
     No,
+    Yes,
     Perhaps,
 }
 
@@ -165,7 +240,8 @@ impl From<Outcome> for Ran {
     fn from(o: Outcome) -> Ran {
         match o {
             Outcome::Refused | Outcome::Unreachable => Ran::No,
-            Outcome::Failed | Outcome::Indeterminate => Ran::Perhaps,
+            Outcome::Failed => Ran::Yes,
+            Outcome::Indeterminate => Ran::Perhaps,
         }
     }
 }
@@ -193,7 +269,7 @@ impl<L: Local> Calls<L> {
         let (reply, cap) = match method {
             ProtocolMethod::SessionDup => {
                 let unknown = Unknown::default();
-                let cap = self.dup(local, badge)?;
+                let (_, cap) = self.dup(local, badge, ALL_RIGHTS)?;
                 (ProtocolReply::Capability { unknown }, Some(cap))
             }
             // A session that another node's client uses is remote where it
@@ -220,21 +296,67 @@ impl<L: Local> Calls<L> {
         })
     }
 
-    /// Another badge for the same session.
-    fn dup(&mut self, local: &mut L, badge: u64) -> Result<L::Cap, No> {
+    /// Another badge for the same session, with these rights at most.
+    pub(super) fn dup(
+        &mut self,
+        local: &mut L,
+        badge: u64,
+        most: Rights,
+    ) -> Result<(u64, L::Cap), No> {
         let refused = || No::no_memory(Outcome::Refused);
         let p = self.proxies.get(&badge).ok_or_else(refused)?;
-        let (grant, node, session, rights) = (p.grant, p.node, p.session, p.rights);
-        if !self.admits_import(&node) {
+        let (grant, of, rights) = (p.grant, (p.node, p.session), p.rights);
+        if !self.admits_imports(&of.0, 1) {
             return Err(No::limit(LimitKind::BADGES_PER_SESSION, IMPORTS.most));
         }
-        let new = self.proxy(local, grant, node, session);
-        let new = new.ok_or_else(refused)?;
+        let rights = Rights(rights.bits() & most.bits());
+        self.badge_for(local, grant, of, rights).ok_or_else(refused)
+    }
+
+    /// A new badge for an import that there is, and its capability to give
+    /// away. None: there is no room.
+    fn badge_for(
+        &mut self,
+        local: &mut L,
+        grant: u32,
+        (node, session): (ObjectId, u64),
+        rights: Rights,
+    ) -> Option<(u64, L::Cap)> {
+        let new = self.proxy(local, grant, node, session)?;
         let cap = self.give(local, new, rights);
         if cap.is_none() {
             self.close_proxy(new);
         }
-        cap.ok_or_else(refused)
+        cap.map(|cap| (new, cap))
+    }
+
+    /// Counts a session that the other node has sent.
+    fn count_import(&mut self, of: (ObjectId, u64), grant: u32, until: u64) {
+        let import = self.imports.entry(of).or_insert(Import {
+            received: 0,
+            proxies: 0,
+            until,
+            grant,
+        });
+        import.received = import.received.saturating_add(1);
+        import.until = import.until.max(until);
+    }
+
+    /// Takes a session that came with a request, for a manager of this
+    /// node's. None: there is no room, and it is as if it hadn't come.
+    pub(super) fn receive(
+        &mut self,
+        local: &mut L,
+        grant: u32,
+        of: (ObjectId, u64),
+        rights: Rights,
+    ) -> Option<(u64, L::Cap)> {
+        self.count_import(of, grant, 0);
+        let got = self.badge_for(local, grant, of, rights);
+        if let Some(import) = self.imports.get_mut(&of).filter(|_| got.is_none()) {
+            import.received = import.received.saturating_sub(1);
+        }
+        got
     }
 
     /// A copy of a new badge's capability, to give away.
@@ -247,8 +369,8 @@ impl<L: Local> Calls<L> {
         local.copy(p.kept, rights)
     }
 
-    /// Whether there is room for one more session of this node's.
-    fn admits_import(&self, node: &ObjectId) -> bool {
+    /// Whether there is room for so many more sessions of a node's.
+    pub(super) fn admits_imports(&self, node: &ObjectId, more: usize) -> bool {
         // A call on the node itself may bring one, and so has a place.
         let count = |of: &ObjectId| {
             let binds = self.outs.iter().filter(|o| o.session == 0 && o.node == *of);
@@ -264,7 +386,59 @@ impl<L: Local> Calls<L> {
         nodes.extend(self.outs.iter().filter(|o| o.session == 0).map(|o| o.node));
         nodes.sort_unstable();
         nodes.dedup();
-        IMPORTS.admits(count(node), nodes.iter().map(count))
+        let own = count(node);
+        (own..own.saturating_add(more)).all(|own| {
+            let all = nodes.iter().filter(|n| *n != node).map(count);
+            IMPORTS.admits(own, all.chain([own]))
+        })
+    }
+
+    /// A free worker, if one more may work for this node's clients, and for
+    /// the client of this grant.
+    fn worker_for_client(&self, grant: u32) -> Option<usize> {
+        let of = |b: &&Busy<L::Cap>| b.grant.is_some();
+        let busy = self.workers.iter().flatten().filter(of);
+        let own = busy.clone().filter(|b| b.grant == Some(grant)).count();
+        if busy.count() >= WORKERS_OF_CLIENTS || own >= WORKERS_OF_GRANT {
+            return None;
+        }
+        self.workers.iter().position(Option::is_none)
+    }
+
+    /// Looks at what a call passes, and does nothing to it yet.
+    fn passes(
+        &mut self,
+        local: &mut L,
+        node: ObjectId,
+        id: RequestId,
+        caps: &[Given<L::Cap>],
+    ) -> Result<Vec<Passed<L::Cap>>, No> {
+        let mut passes = Vec::new();
+        for (place, cap) in caps.iter().enumerate() {
+            let no = || No::not_remotable(Outcome::Unreachable, place);
+            let again = self.exported(&node, by(id, place));
+            passes.push(match *cap {
+                Given::Own(badge) => {
+                    // A bind capability is for its own client.
+                    let p = self.proxies.get(&badge).filter(|p| p.session != 0);
+                    let p = p.ok_or_else(no)?;
+                    match again {
+                        _ if p.node == node => Passed::Back(badge),
+                        Some(export) => Passed::Again(export),
+                        // The capability is made when the call is taken.
+                        None => Passed::Chain(p.kept, badge),
+                    }
+                }
+                Given::Cap(cap) if !is_session(local.rights(cap)) => return Err(no()),
+                Given::Cap(cap) => again.map_or(Passed::Ours(cap), Passed::Again),
+            });
+        }
+        let new = |p: &&Passed<L::Cap>| matches!(p, Passed::Ours(_) | Passed::Chain(..));
+        let new = passes.iter().filter(new).count();
+        if !self.admits_exports(&node, new) {
+            return Err(No::limit(LimitKind::SESSIONS, EXPORTS.most));
+        }
+        Ok(passes)
     }
 
     /// Takes a call. An error says why not, and then nothing of it is kept.
@@ -290,8 +464,9 @@ impl<L: Local> Calls<L> {
             return Err(No::unreachable(UnreachableCause::NO_ROUTE));
         }
         let own = request.own_caps(received);
-        if own.map_err(|e| No::refused(e.rpc()))? > 0 {
-            return Err(No::not_remotable(Outcome::Unreachable));
+        let own = own.map_err(|e| No::refused(e.rpc()))?;
+        if own > 0 && session == 0 {
+            return Err(No::not_remotable(Outcome::Unreachable, 0));
         }
         if head.extensions.octets().len() > MAX_EXTENSIONS {
             return Err(refused(Error::HeaderFull));
@@ -322,6 +497,8 @@ impl<L: Local> Calls<L> {
         if until <= now {
             return Err(No::deadline_passed(Outcome::Unreachable));
         }
+        let caps = m.caps.get(..own.into()).unwrap_or(&[]);
+        let mut passes = self.passes(local, node, head.id, caps)?;
         let waits = self.outs.iter().filter(|o| o.reply.is_some());
         let of_grant = waits.clone().filter(|o| o.grant == grant).count();
         if waits.count() >= WAITING || of_grant >= WAITING_OF_GRANT {
@@ -335,16 +512,29 @@ impl<L: Local> Calls<L> {
                 return Err(No::overloaded(wait.max(1)));
             }
         }
-        if session == 0 && !self.admits_import(&node) {
+        if session == 0 && !self.admits_imports(&node, 1) {
             // Before anything is sent, since the other node can't take back
             // what it has done.
             return Err(No::limit(LimitKind::IMPORTS_PER_SESSION, IMPORTS.most));
         }
+        let ours = passes.iter().filter_map(|p| match p {
+            Passed::Ours(cap) => Some(*cap),
+            _ => None,
+        });
+        let ours: Vec<L::Cap> = ours.collect();
+        let worker = match ours.is_empty() {
+            true => None,
+            false => {
+                let worker = self.worker_for_client(grant);
+                Some(worker.ok_or_else(|| No::overloaded(RETRY))?)
+            }
+        };
         let body = match request.body.spill() {
             None => Source::Short(request.body.inline().to_vec()),
             Some(at) => {
-                let from = m.caps.last().copied().flatten();
-                let from = from.ok_or_else(|| refused(Error::Capabilities))?;
+                let Some(Given::Cap(from)) = m.caps.last().copied() else {
+                    return Err(refused(Error::Capabilities));
+                };
                 if len > SHORT {
                     Source::Memory(from, at.offset)
                 } else {
@@ -352,12 +542,48 @@ impl<L: Local> Calls<L> {
                     if !local.fetch(from, at.offset, &mut octets) {
                         return Err(No::malformed());
                     }
-                    local.delete(from);
                     Source::Short(octets)
                 }
             }
         };
+        let mut made = Vec::new();
+        for pass in &mut passes {
+            let Passed::Chain(cap, badge) = pass else {
+                continue;
+            };
+            let rights = self.proxies.get(badge).map_or(Rights::NONE, |p| p.rights);
+            let Some(own) = local.copy(*cap, rights) else {
+                made.into_iter().for_each(|c| local.delete(c));
+                return Err(No::no_memory(Outcome::Refused));
+            };
+            made.push(own);
+            *cap = own;
+        }
         // It is taken from here on.
+        for (i, cap) in m.caps.iter().enumerate() {
+            let kept = match passes.get(i) {
+                Some(Passed::Ours(_)) => true,
+                Some(_) => false,
+                None => matches!(body, Source::Memory(..)),
+            };
+            if let Given::Cap(cap) = cap
+                && !kept
+            {
+                local.delete(*cap);
+            }
+        }
+        let marks = worker.map(|worker| {
+            let busy = Busy {
+                grant: Some(grant),
+                ..Busy::default()
+            };
+            let what = What::Mark {
+                caps: ours,
+                peer: *node.as_octets(),
+                deadline: local.count_of(until.min(now.saturating_add(MARK))),
+            };
+            self.assign(worker, busy, what)
+        });
         match known.and_then(|i| self.kept.get_mut(i)) {
             Some(k) => k.waiting = true,
             None => self.kept.push(Kept {
@@ -388,9 +614,14 @@ impl<L: Local> Calls<L> {
             len,
             since: now,
             deadline: until,
+            passes,
+            marks,
+            sent: Vec::new(),
             road: None,
+            come: None,
             dials: false,
             lend: None,
+            stops: None,
         });
         Ok(())
     }
@@ -420,9 +651,9 @@ impl<L: Local> Calls<L> {
         let no = No::canceled(Outcome::Indeterminate);
         let no = say::message(&say::error_to(method), &no.envelope());
         if let Some(before) = before {
-            local.answer(before, &no, None);
+            local.answer(before, &no, &[]);
         }
-        m.caps.iter().flatten().for_each(|c| local.delete(*c));
+        delete_all(local, m.caps);
         Ok(())
     }
 
@@ -436,21 +667,46 @@ impl<L: Local> Calls<L> {
 
     pub(super) fn give_up(&mut self, now: u64, local: &mut L, i: usize) {
         let outcome = after_loss(self.outs.get(i).is_some_and(Out::is_written));
-        self.leave(now, local, i, &No::canceled(outcome));
+        self.leave(now, local, i, &No::canceled(outcome), true);
     }
 
-    /// Answers a client before its call has an answer.
-    fn leave(&mut self, now: u64, local: &mut L, i: usize, no: &No) {
+    /// Answers a client before its call has an answer. That is still read,
+    /// since it may bring sessions, which somebody has to give back.
+    ///
+    /// The request isn't sent again if it was lost. By then the client may
+    /// have asked once more, and the manager may have forgotten the first one.
+    /// If the client has given the call up, its manager is told so, too. When
+    /// the time is over, the other node ends the call itself. A bind isn't
+    /// stopped: its answer always brings a session.
+    fn leave(&mut self, now: u64, local: &mut L, i: usize, no: &No, stops: bool) {
         let Some(out) = self.outs.get_mut(i) else {
             return;
         };
-        if out.session != 0 || !out.is_written() || out.reply.is_none() {
+        if !out.is_written() || out.reply.is_none() {
             return self.tell(now, local, i, no);
+        }
+        let stops = stops && out.session != 0;
+        out.stops = Some(if stops { Stop::Call } else { Stop::Request });
+        // All of the request was copied.
+        if let Source::Memory(cap, _) = out.body {
+            local.delete(cap);
+            out.body = Source::Short(Vec::new());
+        }
+        if let Some(road) = &mut out.road {
+            // Others may have the place.
+            let mut place = self.places.remove(&out.node);
+            if road.reading.skip((road.link, road.stream), &mut place) {
+                // What is still to come of it needn't.
+                out.stops = Some(Stop::Call);
+            }
+            if let Some(place) = place {
+                self.places.insert(out.node, place);
+            }
         }
         let head = say::error_to(out.ask.method);
         let message = say::message(&head, &no.envelope());
         let reply = out.reply.take();
-        let taken = reply.is_some_and(|reply| local.answer(reply, &message, None));
+        let taken = reply.is_some_and(|reply| local.answer(reply, &message, &[]));
         let (grant, id, node) = (out.grant, out.ask.id, out.node);
         self.account(now, grant, id, no.outcome.into(), taken);
         let left = self.outs.iter().enumerate();
@@ -458,7 +714,28 @@ impl<L: Local> Calls<L> {
         if left.clone().count() > LEFT_OF_NODE
             && let Some((oldest, _)) = left.min_by_key(|(_, o)| o.order)
         {
-            self.end(local, oldest);
+            // What it brings isn't given back before the other node ends the
+            // session.
+            let no = No::canceled(Outcome::Indeterminate);
+            self.tell(now, local, oldest, &no);
+        }
+    }
+
+    /// Tells the other nodes of the calls that nobody waits for. Each then
+    /// says that nothing comes any more, or its answer was on the way.
+    pub(super) fn stop_calls<T: Tls>(&mut self, peers: &mut Peers<T>) {
+        for out in &mut self.outs {
+            let Some((stop, road)) = out.stops.take().zip(out.road.as_ref()) else {
+                continue;
+            };
+            let Some(quic) = peers.quic(road.link) else {
+                continue;
+            };
+            // If all of it is there, this does nothing.
+            stream::reset(quic, road.stream, Reset::Canceled);
+            if stop == Stop::Call {
+                stream::ask_to_stop(quic, road.stream, Reset::Canceled);
+            }
         }
     }
 
@@ -466,16 +743,18 @@ impl<L: Local> Calls<L> {
 
     /// Ends a call with an error of this node's.
     fn tell(&mut self, now: u64, local: &mut L, i: usize, no: &No) {
-        let Some(out) = self.end(local, i) else {
+        let Some(mut out) = self.end(local, i) else {
             return;
         };
+        let ran = no.outcome.into();
         let Some(reply) = out.reply else {
-            return;
+            return self.settle(local, &mut out, ran, false);
         };
         let head = say::error_to(out.ask.method);
         let message = say::message(&head, &no.envelope());
-        let taken = local.answer(reply, &message, None);
-        self.account(now, out.grant, out.ask.id, no.outcome.into(), taken);
+        let taken = local.answer(reply, &message, &[]);
+        self.settle(local, &mut out, ran, taken);
+        self.account(now, out.grant, out.ask.id, ran, taken);
     }
 
     /// Takes a call out of the table, and leaves its stream, its place and
@@ -488,6 +767,24 @@ impl<L: Local> Calls<L> {
         if let Source::Memory(cap, _) = out.body {
             local.delete(cap);
         }
+        // What wasn't sent is still its client's.
+        let caps = out.passes.iter().filter_map(|p| match p {
+            Passed::Ours(cap) | Passed::Chain(cap, _) => Some(*cap),
+            _ => None,
+        });
+        let mut busy = self.workers.iter_mut().flatten();
+        match busy.find(|b| Some(b.number) == out.marks) {
+            // A worker has them.
+            Some(busy) => busy.uses.extend(caps),
+            None => caps.for_each(|c| local.delete(c)),
+        }
+        if let Some(Come {
+            dups: Dups::Here(Ok(caps)),
+            ..
+        }) = &out.come
+        {
+            self.closing.extend(caps);
+        }
         if let Some(road) = &out.road {
             if !(road.answered && road.frame.whole) {
                 self.left.push((road.link, road.stream));
@@ -495,6 +792,34 @@ impl<L: Local> Calls<L> {
             self.free_place(&out.node, (road.link, road.stream));
         }
         Some(out)
+    }
+
+    /// Says whose the sessions are that a call passed, once it has ended.
+    fn settle(&mut self, local: &mut L, out: &mut Out<L>, ran: Ran, heard: bool) {
+        // A client that wasn't told that nothing ran leaves them alone.
+        let ran = match ran {
+            Ran::No if !heard => Ran::Perhaps,
+            ran => ran,
+        };
+        let node = out.node;
+        let mut kept = self.kept.iter();
+        let kept = kept.find(|k| k.grant == out.grant && k.id == out.ask.id);
+        // A moment later than a repeat can come.
+        let until = kept.map_or(0, |k| k.until.saturating_add(SECOND));
+        for (place, sent) in out.sent.drain(..).enumerate() {
+            match (sent, ran) {
+                (Sent::Export(export), Ran::No) => self.take_back(local, &node, export),
+                (Sent::Export(export), Ran::Yes) => self.export_stays(&node, export),
+                (Sent::Export(export), Ran::Perhaps) => self.not_taken(&node, export, until),
+                // It is still the client's.
+                (Sent::Back(_), Ran::No) => {}
+                // The other node has made one of its own of it.
+                (Sent::Back(badge), Ran::Yes) => self.close_proxy(badge),
+                (Sent::Back(badge), Ran::Perhaps) => {
+                    self.goes_back(badge, node, by(out.ask.id, place), until);
+                }
+            }
+        }
     }
 
     /// Gives a peer's place back, if this stream has it.
@@ -517,10 +842,10 @@ impl<L: Local> Calls<L> {
         // An answer that the client has spends the ID, unless it says that
         // nothing ran and an earlier one may have.
         let keep = match ran {
-            Ran::Perhaps => !taken,
+            Ran::Yes | Ran::Perhaps => !taken,
             Ran::No => k.unaccounted,
         };
-        k.unaccounted |= ran == Ran::Perhaps;
+        k.unaccounted |= ran != Ran::No;
         if !keep || k.until <= now {
             self.kept.swap_remove(i);
         }
@@ -547,7 +872,7 @@ impl<L: Local> Calls<L> {
         let notes = &mut self.notes;
         self.imports.retain(|(node, export), i| {
             let stays = i.proxies > 0 || (i.until > now && !also(i));
-            if !stays {
+            if !stays && i.received > 0 {
                 notes.push(Note {
                     node: *node,
                     request: PeerRequest::ExportRelease {
@@ -570,6 +895,7 @@ impl<L: Local> Calls<L> {
         let of = |p: &Proxy<L::Cap>| p.node == node && p.session == export;
         let mut badges: Vec<u64> = Vec::new();
         badges.extend(self.proxies.iter().filter(|(_, p)| of(p)).map(|(b, _)| *b));
+        self.chains_are_gone(local, &badges);
         for badge in badges {
             self.close_proxy(badge);
         }
@@ -600,7 +926,7 @@ impl<L: Local> Calls<L> {
         let sent = self
             .outs
             .iter()
-            .filter(|o| o.node == node && o.road.is_some());
+            .filter(|o| o.node == node && o.road.is_some() && o.come.is_none());
         orders.extend(sent.map(|o| o.order));
         for order in orders {
             self.last_look(peers, turn.now, local, order);
@@ -614,7 +940,10 @@ impl<L: Local> Calls<L> {
         local: &mut L,
         open: &dyn Fn(LinkId) -> bool,
     ) {
-        let is_lost = |o: &Out<L>| o.road.as_ref().is_some_and(|r| !open(r.link));
+        // An answer that is here is passed on, whatever becomes of the
+        // connection.
+        let is_lost =
+            |o: &Out<L>| o.come.is_none() && o.road.as_ref().is_some_and(|r| !open(r.link));
         let mut orders: Vec<u64> = Vec::new();
         orders.extend(self.outs.iter().filter(|o| is_lost(o)).map(|o| o.order));
         for order in orders {
@@ -625,22 +954,37 @@ impl<L: Local> Calls<L> {
     /// The connection of a call is over. The answer may have come before.
     fn last_look<T: Tls>(&mut self, peers: &mut Peers<T>, now: u64, local: &mut L, order: u64) {
         let find = |c: &Self| c.outs.iter().position(|o| o.order == order);
+        // A window has no more than this.
+        let mut pieces = usize::MAX;
         if let Some(i) = find(self) {
-            // A window has no more than this.
-            let mut pieces = usize::MAX;
             self.read_answer(peers, now, local, i, &mut pieces);
+        }
+        // A long one may be there and wait for its place. The other node
+        // knows that it has come.
+        if let Some(i) = find(self)
+            && self.outs.get(i).is_some_and(|o| o.reply.is_some())
+        {
+            let no = self.why_lost(i);
+            self.leave(now, local, i, &no, false);
+            if let Some(i) = find(self) {
+                self.read_answer(peers, now, local, i, &mut pieces);
+            }
         }
         if let Some(i) = find(self) {
             self.lost(now, local, i);
         }
     }
 
-    fn lost(&mut self, now: u64, local: &mut L, i: usize) {
-        let no = if self.outs.get(i).is_some_and(Out::is_written) {
+    fn why_lost(&self, i: usize) -> No {
+        if self.outs.get(i).is_some_and(Out::is_written) {
             No::indeterminate(IndeterminateCause::CONNECTION_LOST)
         } else {
             No::unreachable(UnreachableCause::CONNECTION_FAILED)
-        };
+        }
+    }
+
+    fn lost(&mut self, now: u64, local: &mut L, i: usize) {
+        let no = self.why_lost(i);
         self.tell(now, local, i, &no);
     }
 
@@ -669,6 +1013,9 @@ impl<L: Local> Calls<L> {
         i: usize,
         pieces: &mut usize,
     ) {
+        if self.outs.get(i).is_some_and(|o| o.come.is_some()) {
+            return self.pass(now, local, i);
+        }
         let Some(out) = self.outs.get_mut(i) else {
             return;
         };
@@ -682,7 +1029,12 @@ impl<L: Local> Calls<L> {
         };
         let mut place = self.places.remove(&node);
         let of = (road.link, road.stream);
-        let read = road.reading.read(quic, of, now, &mut place, pieces);
+        let mut read = road.reading.read(quic, of, now, &mut place, pieces);
+        if out.reply.is_none() && road.reading.skip(of, &mut place) {
+            // What is still to come of it needn't.
+            stream::ask_to_stop(quic, of.1, Reset::Canceled);
+            read = road.reading.read(quic, of, now, &mut place, pieces);
+        }
         if let Some(place) = place {
             self.places.insert(node, place);
         }
@@ -732,31 +1084,63 @@ impl<L: Local> Calls<L> {
         let Some(out) = self.outs.get(i) else {
             return;
         };
-        let (node, method, is_bind) = (out.node, out.ask.method, out.session == 0);
-        match self.check(method, is_bind, frame, body.as_deref()) {
-            Err(e) => {
-                // What it brought is given back.
-                for cap in frame.caps().iter() {
-                    if let CapDesc::Sender { export, .. } = cap
-                        && !self.imports.contains_key(&(node, export))
-                    {
-                        let request = PeerRequest::ExportRelease { export, delta: 1 };
-                        let on = None;
-                        self.notes.push(Note { node, request, on });
-                    }
+        let (node, grant, is_bind) = (out.node, out.grant, out.session == 0);
+        let checked = self.check(node, out.ask.method, is_bind, frame, body.as_deref());
+        let mut kept = self.kept.iter();
+        let kept = kept.find(|k| k.grant == grant && k.id == out.ask.id);
+        let new = frame.caps().iter();
+        let new = new.filter(|c| matches!(c, CapDesc::Sender { .. })).count();
+        // A bind has the place of one already.
+        let fits = is_bind || self.admits_imports(&node, new);
+        // If the client doesn't get the answer, it may ask once more until
+        // its ID is forgotten, and so the sessions stay. Those of an answer
+        // that nobody can have are given back.
+        let kept = kept.filter(|_| checked.is_ok() && fits);
+        let until = kept.map_or(0, |k| k.until);
+        let mut back = Vec::new();
+        for cap in frame.caps().iter() {
+            match cap {
+                CapDesc::Sender { export, .. } => {
+                    self.count_import((node, export), grant, until);
                 }
-                self.tell(now, local, i, &not_taken(e));
+                CapDesc::Receiver { export, rights } => back.push((export, rights)),
+                CapDesc::Memory { .. } => {}
             }
-            Ok((head, ran)) => match body {
-                Some(body) => self.pass_short(now, local, i, &head, &body, frame.caps(), ran),
-                None => self.pass_long(now, local, i, &head, frame.body_len()),
-            },
         }
+        let (head, ran) = match checked {
+            Ok(ok) => ok,
+            Err(e) => return self.tell(now, local, i, &not_taken(e)),
+        };
+        // Those of third nodes need no manager, and nobody wants those of a
+        // call that was given up.
+        let has_client = self.outs.get(i).is_some_and(|o| o.reply.is_some());
+        back.retain(|(export, _)| {
+            let export = self.session(&(node, *export));
+            has_client && export.is_some_and(|e| e.chain.is_none())
+        });
+        let dups = match (fits, back.is_empty()) {
+            // It ran, and there is no room for what it gave.
+            (false, _) => Dups::Here(Err(No::no_memory(Outcome::Failed))),
+            (_, true) => Dups::Here(Ok(Vec::new())),
+            _ => Dups::Wanted(back),
+        };
+        if let Some(out) = self.outs.get_mut(i) {
+            out.come = Some(Come {
+                head,
+                ran,
+                caps: *frame.caps(),
+                len: frame.body_len(),
+                body,
+                dups,
+            });
+        }
+        self.pass(now, local, i);
     }
 
     /// Whether this is an answer that a local client can get.
     fn check(
         &self,
+        node: ObjectId,
         method: u16,
         is_bind: bool,
         frame: &FrameHead,
@@ -771,7 +1155,7 @@ impl<L: Local> Calls<L> {
         }
         let caps = frame.caps();
         let ran = match answer {
-            Answer::Reply { stream: false } => Ran::Perhaps,
+            Answer::Reply { stream: false } => Ran::Yes,
             // Its first octet says whether the method ran, and all of it
             // goes on as it came.
             Answer::Error => {
@@ -781,14 +1165,19 @@ impl<L: Local> Calls<L> {
             _ => return Err(Error::Type),
         };
         let is_reply = matches!(answer, Answer::Reply { .. });
-        let mut sessions = caps.iter();
-        let fits = match (sessions.next(), sessions.next()) {
-            (None, _) => !(is_reply && is_bind),
-            (Some(CapDesc::Sender { export, .. }), None) => {
-                is_reply && is_bind && export != 0 && body.is_some()
+        let is_one = |cap: &CapDesc| match *cap {
+            CapDesc::Sender { export, rights } => export != 0 && is_session(Some(rights)),
+            // Only what this node has given to that one.
+            CapDesc::Receiver { export, rights } => {
+                !is_bind && is_session(Some(rights)) && self.session(&(node, export)).is_some()
             }
-            _ => false,
+            CapDesc::Memory { .. } => false,
         };
+        let fits = match (is_reply, is_bind) {
+            (true, true) => caps.count() == 1 && body.is_some(),
+            (true, false) => true,
+            (false, _) => caps.is_empty(),
+        } && caps.iter().all(|c| is_one(&c));
         if !fits {
             return Err(Error::Capabilities);
         }
@@ -801,105 +1190,251 @@ impl<L: Local> Calls<L> {
         Ok((head, ran))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn pass_short(
-        &mut self,
-        now: u64,
-        local: &mut L,
-        i: usize,
-        head: &ResponseHead,
-        body: &[u8],
-        caps: &Caps,
-        ran: Ran,
-    ) {
-        let Some(out) = self.end(local, i) else {
+    /// Has workers ask for new badges of the sessions that came back.
+    pub(super) fn start_dups(&mut self, now: u64, local: &mut L) {
+        let mut orders: Vec<u64> = Vec::new();
+        let waits = |o: &&Out<L>| {
+            let come = o.come.as_ref();
+            come.is_some_and(|c| matches!(c.dups, Dups::Wanted(_)))
+        };
+        orders.extend(self.outs.iter().filter(waits).map(|o| o.order));
+        orders.sort_unstable();
+        for order in orders {
+            let Some(i) = self.outs.iter().position(|o| o.order == order) else {
+                continue;
+            };
+            let Some(out) = self.outs.get(i) else {
+                continue;
+            };
+            let Some(Come {
+                dups: Dups::Wanted(wanted),
+                ..
+            }) = &out.come
+            else {
+                continue;
+            };
+            let Some(worker) = self.worker_for_client(out.grant) else {
+                continue;
+            };
+            let node = out.node;
+            let caps = wanted.iter().map(|(export, rights)| {
+                let export = self.session(&(node, *export))?;
+                Some((export.cap, *rights))
+            });
+            let caps: Option<Vec<_>> = caps.collect();
+            let exports = wanted.iter().map(|(e, _)| (node, *e)).collect();
+            let dups = match caps {
+                // It ended in the meantime.
+                None => Dups::Here(Err(No::not_remotable(Outcome::Failed, 0))),
+                Some(caps) => {
+                    let until = out.deadline.min(now.saturating_add(MARK));
+                    let busy = Busy {
+                        grant: Some(out.grant),
+                        exports,
+                        ..Busy::default()
+                    };
+                    let deadline = local.count_of(until);
+                    let number = self.assign(worker, busy, What::Dup { caps, deadline });
+                    Dups::Asked(number)
+                }
+            };
+            self.later |= matches!(dups, Dups::Here(_));
+            if let Some(come) = self.outs.get_mut(i).and_then(|o| o.come.as_mut()) {
+                come.dups = dups;
+            }
+        }
+    }
+
+    /// The new badges are there. An error is the session that has none, or
+    /// none if there was no room.
+    pub(super) fn dupped(&mut self, number: u64, got: Result<Vec<L::Cap>, Option<L::Cap>>) {
+        let of = |o: &&mut Out<L>| {
+            let come = o.come.as_ref();
+            come.is_some_and(|c| matches!(c.dups, Dups::Asked(n) if n == number))
+        };
+        let Some(out) = self.outs.iter_mut().find(of) else {
+            self.closing.extend(got.into_iter().flatten());
             return;
         };
-        let mut given = None;
-        let mut cap = None;
-        let mut message = say::message(head, body);
-        if let Some(CapDesc::Sender { export, rights }) = caps.iter().next() {
-            // The ID is remembered until then, if the client doesn't get
-            // it, and so is the session.
-            let kept = self.kept.iter();
-            let mut kept = kept.filter(|k| k.grant == out.grant && k.id == out.ask.id);
-            let until = kept.next().map_or(0, |k| k.until);
-            let import = self.imports.entry((out.node, export)).or_insert(Import {
-                received: 0,
-                proxies: 0,
-                until,
-                grant: out.grant,
-            });
-            import.received = import.received.saturating_add(1);
-            import.until = until;
-            let badge = out.reply.is_some();
-            let badge = badge.then(|| self.proxy(local, out.grant, out.node, export));
-            let badge = badge.flatten();
-            given = badge.map(|b| (b, (out.node, export), until));
-            cap = badge.and_then(|b| self.give(local, b, rights));
-            if cap.is_none() {
+        let node = out.node;
+        let Some(come) = &mut out.come else { return };
+        let exports = &self.exports;
+        let at = |cap: L::Cap| {
+            let is = |c: CapDesc| {
+                let export = exports.get(&(node, c.export()));
+                matches!(c, CapDesc::Receiver { .. }) && export.is_some_and(|e| e.cap == cap)
+            };
+            come.caps.iter().position(is).unwrap_or(0)
+        };
+        come.dups = Dups::Here(got.map_err(|cap| match cap {
+            Some(cap) => No::not_remotable(Outcome::Failed, at(cap)),
+            None => No::no_memory(Outcome::Failed),
+        }));
+    }
+
+    /// The managers know of the sessions that a call passes. If one can't be
+    /// told, the call isn't sent.
+    pub(super) fn marked(&mut self, now: u64, local: &mut L, number: u64, failed: Option<L::Cap>) {
+        let of = |o: &Out<L>| o.marks == Some(number);
+        let Some(i) = self.outs.iter().position(of) else {
+            return;
+        };
+        let Some(out) = self.outs.get_mut(i) else {
+            return;
+        };
+        out.marks = None;
+        if let Some(failed) = failed {
+            let is = |p: &Passed<L::Cap>| matches!(p, Passed::Ours(cap) if *cap == failed);
+            let place = out.passes.iter().position(is).unwrap_or(0);
+            self.tell(
+                now,
+                local,
+                i,
+                &No::not_remotable(Outcome::Unreachable, place),
+            );
+        }
+    }
+
+    /// Gives a client the answer that has come, once everything is there.
+    fn pass(&mut self, now: u64, local: &mut L, i: usize) {
+        let Some(out) = self.outs.get(i) else {
+            return;
+        };
+        let Some(come) = &out.come else { return };
+        let dups = match &come.dups {
+            Dups::Here(Ok(dups)) => dups.clone(),
+            Dups::Here(Err(no)) => {
+                let no = no.clone();
+                return self.tell(now, local, i, &no);
+            }
+            _ => return,
+        };
+        let (head, ran, caps, len) = (come.head, come.ran, come.caps, come.len);
+        let mut memory = None;
+        let message = match &come.body {
+            Some(body) => say::message(&head, body),
+            None if out.reply.is_none() => Vec::new(),
+            // It goes to one of the buffers for local clients.
+            None => {
+                if out.lend.is_some_and(|t| t > now) {
+                    return;
+                }
+                let place = self.places.get(&out.node);
+                let body = place.and_then(|p| p.octets.get(ResponseHead::OCTETS..));
+                let lent = match body {
+                    Some(body) if body.len() == len => local.lend(body, now),
+                    _ => Lent::Never,
+                };
+                memory = match lent {
+                    Lent::Here(cap) => Some(cap),
+                    Lent::Until(until) => {
+                        // The place stays taken meanwhile, and so do the
+                        // frames behind it.
+                        if let Some(out) = self.outs.get_mut(i) {
+                            out.lend = Some(until.max(now.saturating_add(1)));
+                        }
+                        return;
+                    }
+                    Lent::Never => {
+                        return self.tell(now, local, i, &No::internal(Outcome::Failed));
+                    }
+                };
+                let at = SpillRef {
+                    offset: 0,
+                    length: len as u64,
+                };
+                let mut octets = [0; ResponseHead::OCTETS + SpillRef::LEN];
+                let mut w = Writer::new(&mut octets);
+                // It has room, and a body of this length spills.
+                let _ = head.encode(&mut w, Some(&at));
+                w.written().to_vec()
+            }
+        };
+        if let Some(come) = self.outs.get_mut(i).and_then(|o| o.come.as_mut()) {
+            // They are this function's from here on.
+            come.dups = Dups::Here(Ok(Vec::new()));
+        }
+        let Some(mut out) = self.end(local, i) else {
+            return;
+        };
+        let mut dups = dups.into_iter();
+        let mut got = Vec::new();
+        let mut full = false;
+        for cap in caps.iter() {
+            // One that its client has given up is only counted.
+            if out.reply.is_none() {
+                break;
+            }
+            let of = (out.node, cap.export());
+            let one = match cap {
+                CapDesc::Sender { rights, .. } => self.badge_for(local, out.grant, of, rights),
+                CapDesc::Receiver { rights, .. } => match self.session(&of).and_then(|e| e.chain) {
+                    Some(badge) => self.dup(local, badge, rights).ok(),
+                    None => {
+                        got.extend(dups.next().map(|cap| Got { cap, badge: None }));
+                        continue;
+                    }
+                },
+                CapDesc::Memory { .. } => None,
+            };
+            match one {
+                Some((badge, cap)) => got.push(Got {
+                    cap,
+                    badge: Some(badge),
+                }),
+                None => full = true,
+            }
+        }
+        let all: Vec<L::Cap> = got.iter().map(|g| g.cap).chain(memory).collect();
+        let taken = match out.reply {
+            None => false,
+            Some(reply) if full => {
                 // It ran, and there is no room for what it gave.
                 let no = No::no_memory(Outcome::Failed);
-                message = say::message(&say::error_to(head.method), &no.envelope());
+                let message = say::message(&say::error_to(head.method), &no.envelope());
+                local.answer(reply, &message, &[])
+            }
+            Some(reply) => local.answer(reply, &message, &all),
+        };
+        memory.into_iter().for_each(|cap| local.delete(cap));
+        let has = taken && !full;
+        for one in got {
+            match one.badge {
+                // Its manager made it for this client.
+                None if !has => self.closing.push_back(one.cap),
+                badge => {
+                    local.delete(one.cap);
+                    badge
+                        .filter(|_| !has)
+                        .into_iter()
+                        .for_each(|b| self.close_proxy(b));
+                }
             }
         }
-        let taken = out.reply.is_some_and(|r| local.answer(r, &message, cap));
-        if let Some(cap) = cap {
-            local.delete(cap);
-        }
-        if let Some((badge, of, until)) = given.filter(|_| cap.is_none() || !taken) {
-            self.close_proxy(badge);
-            // Its client may ask once more, with the same ID.
-            if let Some(import) = self.imports.get_mut(&of).filter(|_| cap.is_some()) {
-                import.until = until;
-            }
-        }
+        self.closing.extend(dups);
+        self.settle(local, &mut out, ran, taken);
         if out.reply.is_some() {
+            if full || !taken {
+                self.kept_imports(&out, &caps, !full);
+            }
             self.account(now, out.grant, out.ask.id, ran, taken);
         }
     }
 
-    /// The answer's body is in the peer's place, and goes to one of the
-    /// buffers for local clients.
-    fn pass_long(&mut self, now: u64, local: &mut L, i: usize, head: &ResponseHead, len: usize) {
-        let Some(out) = self.outs.get_mut(i) else {
-            return;
-        };
-        if out.lend.is_some_and(|t| t > now) {
-            return;
-        }
-        let place = self.places.get(&out.node);
-        let body = place.and_then(|p| p.octets.get(ResponseHead::OCTETS..));
-        let lent = match body {
-            Some(body) if body.len() == len => local.lend(body, now),
-            _ => Lent::Never,
-        };
-        let cap = match lent {
-            Lent::Here(cap) => cap,
-            Lent::Until(until) => {
-                // The place stays taken meanwhile, and so do the frames
-                // behind it.
-                out.lend = Some(until.max(now.saturating_add(1)));
-                return;
+    /// Nobody has got the sessions that came with an answer. The client may
+    /// ask once more, with the same ID, if it `may`.
+    fn kept_imports(&mut self, out: &Out<L>, caps: &Caps, may: bool) {
+        let mut kept = self.kept.iter();
+        let kept = kept.find(|k| k.grant == out.grant && k.id == out.ask.id);
+        let until = kept.filter(|_| may).map_or(0, |k| k.until);
+        for cap in caps.iter() {
+            if let Some(import) = self.imports.get_mut(&(out.node, cap.export()))
+                && matches!(cap, CapDesc::Sender { .. })
+                && import.proxies == 0
+            {
+                import.until = until;
             }
-            Lent::Never => return self.tell(now, local, i, &No::internal(Outcome::Failed)),
-        };
-        let Some(out) = self.end(local, i) else {
-            return;
-        };
-        let at = SpillRef {
-            offset: 0,
-            length: len as u64,
-        };
-        let mut octets = [0; ResponseHead::OCTETS + SpillRef::LEN];
-        let mut w = Writer::new(&mut octets);
-        // It has room, and a body of this length spills.
-        let _ = head.encode(&mut w, Some(&at));
-        let taken = out
-            .reply
-            .is_some_and(|r| local.answer(r, w.written(), Some(cap)));
-        local.delete(cap);
-        self.account(now, out.grant, out.ask.id, Ran::Perhaps, taken);
+        }
     }
 
     pub(super) fn requests_in_time<T: Tls>(
@@ -914,11 +1449,12 @@ impl<L: Local> Calls<L> {
             place.is_some_and(|p| !p.there && p.since.saturating_add(LONG_IN) <= now)
         };
         while let Some(i) = self.outs.iter().position(|o| slow(self, o)) {
-            self.tell(now, local, i, &not_taken(Error::Truncated));
+            // Its place is free then.
+            self.leave(now, local, i, &not_taken(Error::Truncated), true);
         }
-        while let Some(i) = self.outs.iter().position(|o| o.end() <= now) {
+        while let Some(i) = self.outs.iter().position(|o| o.is_late(now)) {
             let outcome = after_loss(self.outs.get(i).is_some_and(Out::is_written));
-            self.leave(now, local, i, &No::deadline_passed(outcome));
+            self.leave(now, local, i, &No::deadline_passed(outcome), false);
         }
         self.leave_streams(peers);
     }
@@ -942,7 +1478,8 @@ impl<L: Local> Calls<L> {
         local: &mut L,
     ) {
         let now = turn.now;
-        let waits = self.outs.iter().filter(|o| o.road.is_none());
+        let waits = |o: &&Out<L>| o.road.is_none() && o.marks.is_none();
+        let waits = self.outs.iter().filter(waits);
         let mut orders: Vec<u64> = waits.map(|o| o.order).collect();
         orders.sort_unstable();
         for order in orders {
@@ -978,7 +1515,8 @@ impl<L: Local> Calls<L> {
                 continue;
             };
             if out.is_long() {
-                let sent = |o: &&Out<L>| o.node == node && o.is_long() && o.road.is_some();
+                let waits = |o: &Out<L>| o.road.is_some() && o.reply.is_some();
+                let sent = |o: &&Out<L>| o.node == node && o.is_long() && waits(o);
                 let sent = self.outs.iter().filter(sent).count();
                 if sent >= LONG_UNANSWERED || self.is_busy(link) || self.is_behind(link, order) {
                     continue;
@@ -993,26 +1531,89 @@ impl<L: Local> Calls<L> {
                 self.tell(now, local, i, &No::deadline_passed(Outcome::Unreachable));
                 continue;
             };
+            let caps = out.passes.iter().map(|p| match *p {
+                // It has a number once it is sent.
+                Passed::Ours(_) | Passed::Chain(..) => Some(None),
+                Passed::Back(badge) => {
+                    let p = self.proxies.get(&badge)?;
+                    let (export, rights) = (p.session, p.rights);
+                    Some(Some(CapDesc::Receiver { export, rights }))
+                }
+                Passed::Again(export) => {
+                    self.session(&(node, export))?;
+                    Some(None)
+                }
+            });
+            let caps: Vec<Option<Option<CapDesc>>> = caps.collect();
+            if let Some(place) = caps.iter().position(Option::is_none) {
+                // It has ended while the call waited.
+                self.tell(
+                    now,
+                    local,
+                    i,
+                    &No::not_remotable(Outcome::Unreachable, place),
+                );
+                continue;
+            }
+            let Some(stream) = quic.streams().open(Dir::Bi) else {
+                // The peer lets this node open no more for now.
+                continue;
+            };
+            let (ask, session, len) = (out.ask.clone(), out.session, out.len);
+            let Some(out) = self.outs.get_mut(i) else {
+                continue;
+            };
+            let passes = core::mem::take(&mut out.passes);
+            let mut known = Caps::NONE;
+            let mut sent = Vec::new();
+            for (place, (pass, desc)) in passes.into_iter().zip(caps).enumerate() {
+                let new = |cap, chain| New {
+                    cap,
+                    chain,
+                    by: by(ask.id, place),
+                    until: 0,
+                    manager: OTHERS,
+                };
+                let desc = match pass {
+                    Passed::Ours(cap) => self.export(turn, local, node, new(cap, None)),
+                    Passed::Chain(cap, badge) => {
+                        self.export(turn, local, node, new(cap, Some(badge)))
+                    }
+                    Passed::Again(export) => self.export_again(&node, export, 0),
+                    Passed::Back(_) => desc.flatten(),
+                };
+                sent.push(match pass {
+                    Passed::Back(badge) => Sent::Back(badge),
+                    _ => Sent::Export(desc.map_or(0, |d| d.export())),
+                });
+                // There are 3 at most.
+                let _ = desc.and_then(|d| known.push(d));
+            }
+            let whole = usize::from(known.count()) == sent.len();
             let head = RequestHead {
-                info: out.ask.info,
-                method: out.ask.method,
+                info: ask.info,
+                method: ask.method,
                 remaining,
-                id: out.ask.id,
-                session: out.session,
+                id: ask.id,
+                session,
                 // They were some when the message came.
-                extensions: Extensions::decode(&out.ask.extensions).unwrap_or(Extensions::NONE),
+                extensions: Extensions::decode(&ask.extensions).unwrap_or(Extensions::NONE),
             };
             let front = stream::front(&Front {
-                caps: Caps::NONE,
+                caps: known,
                 head: Head::Request(head),
-                body: out.len,
+                body: len,
             });
+            let front = front.filter(|_| whole);
+            if let Some(out) = self.outs.get_mut(i) {
+                out.sent = sent;
+            }
             let Some(front) = front else {
+                self.left.push((link, stream));
                 self.tell(now, local, i, &No::malformed());
                 continue;
             };
-            let Some(stream) = quic.streams().open(Dir::Bi) else {
-                // The peer lets this node open no more for now.
+            let Some(out) = self.outs.get(i) else {
                 continue;
             };
             let frame = match &out.body {
@@ -1091,6 +1692,15 @@ impl<L: Local> Calls<L> {
         answers
             .filter_map(|c| c.waits_to_write())
             .any(|o| o < order)
+    }
+}
+
+/// What brought a session that a call passes.
+fn by(id: RequestId, place: usize) -> By {
+    By {
+        id,
+        place,
+        reply: false,
     }
 }
 

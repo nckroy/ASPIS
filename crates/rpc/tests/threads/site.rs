@@ -24,7 +24,9 @@ use aspis_object_id::ObjectId;
 use aspis_rpc::calls::limits::WORKERS;
 use aspis_rpc::calls::{End, Held, Job, Served};
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn as EngineTurn};
-use aspis_rpc::threads::{ASKS, Engine, Nodes, Outside, Parts, REPLIES, Rooms, WAKES, Worker};
+use aspis_rpc::threads::{
+    ASKS, Engine, Nodes, Outside, Parts, REPLIES, Rooms, SLOTS, WAKES, Worker,
+};
 use aspis_rt::slots::CSlot;
 use aspis_session::kernel::RecvError;
 use aspis_session::testing::{Node, Thread};
@@ -375,9 +377,10 @@ impl Town {
         let mut part = |n| -> &'static Space {
             Box::leak(Box::new(Space::new(&mut slots.split_off(n).unwrap())))
         };
-        let mine = part(40);
-        let theirs: [_; WORKERS] = std::array::from_fn(|_| part(4));
-        let mains = part(70);
+        // The fake has 128 for a process.
+        let mine = part(26);
+        let theirs: [_; WORKERS] = std::array::from_fn(|_| part(SLOTS));
+        let mains = part(u64::from(LIMITS.slots) + 2);
 
         // The slots below are what the program has from the start.
         let mut last = 0;
@@ -452,7 +455,7 @@ impl Town {
         let threads: Vec<Thread> = (0..WORKERS).map(|_| node.thread(&k)).collect();
         let workers = std::array::from_fn(|i| {
             let caller = desk::caller(&threads[i], theirs[i], desk::PREFIXES[0]);
-            let worker = Worker::new(caller, k.copier(PAGES as u64 + 1));
+            let worker = Worker::new(caller, k.copier(PAGES as u64 + 1), asks);
             RefCell::new((worker, theirs[i], theirs[i].available()))
         });
 

@@ -19,8 +19,8 @@ use std::cell::Cell;
 use aspis_interfaces::aspis::rpc::peers::v1::{errors, methods, types::NodeState};
 use aspis_object_id::{ObjectId, well_known};
 use aspis_rt::slots::CSlot;
-use aspis_session::testing::{Fault, Op};
-use aspis_session::{Binder, Kernel, NotBound, Until, Want};
+use aspis_session::testing::{Fault, Op, Thread};
+use aspis_session::{Binder, Kernel, NotBound, Session, Until, Want};
 use desk::{
     COUNTER, Client, Is, LEND, OPEN, PEEK, RUN, SHOW, TAKE, VIEW, WATCH, ask, call, long, mixed,
 };
@@ -211,12 +211,12 @@ fn a_manager_that_ends_while_it_runs() {
 }
 
 #[test]
-fn capabilities_and_streams_stay_at_their_node() {
+fn the_kernels_objects_and_streams_stay_at_their_node() {
     let (town, client, _, mut far) = bound();
     let manager = &town.managers[B];
     call(&mut far, PEEK, &within(&town, 5_000), ask(0), &[]).unwrap();
     let has = manager.k.full().len();
-    for (method, n) in [(LEND, 1), (OPEN, 0), (WATCH, 0)] {
+    for (method, n) in [(LEND, 1), (WATCH, 0)] {
         let no = call(&mut far, method, &within(&town, 5_000), ask(n), &[]).unwrap_err();
         no.is("capability_not_remotable", Outcome::Failed);
     }
@@ -231,6 +231,63 @@ fn capabilities_and_streams_stay_at_their_node() {
     assert!(manager.k.full().len() <= has);
     drop(far);
     town.rest([1, 0]);
+}
+
+/// A session of each node's goes to the other, and is called from there.
+#[test]
+fn sessions_both_ways() {
+    let (town, client, _, mut far) = bound();
+    let has = |side: usize| town.managers[side].k.full().len();
+    let before = [has(A), has(B)];
+    // One that the client has at its own node.
+    let own = client.cap(&town.managers[A], 0);
+    town.managers[B].shop.borrow_mut().keeps = true;
+    let args = [(Is::Own, CapArg::Move(own))];
+    call(&mut far, TAKE, &within(&town, 5_000), ask(0), &args).unwrap();
+    town.managers[B].shop.borrow_mut().keeps = false;
+    let kept = town.managers[B].shop.borrow_mut().kept.pop().unwrap();
+    let h = [town.sides[A].held(), town.sides[B].held()];
+    assert_eq!((h[A].exports, h[B].imports), (1, 1));
+    // The other node's program calls it, as if it were at home, and opens
+    // another there.
+    let b = &town.managers[B];
+    let caller = desk::caller(&b.k, b.process.space, desk::PREFIXES[1]);
+    let open = |cap| Session::<Thread>::new(&caller, cap, 0);
+    let mut near = open(kept);
+    for n in 1..3 {
+        let got = call(&mut near, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+        assert_eq!(got.run, n);
+    }
+    let got = call(&mut near, OPEN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    let mut more = open(got.caps[0]);
+    call(&mut more, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    drop(more);
+    // It gives a new badge of it back to the client, which gets one of its
+    // own node's manager.
+    b.shop.borrow_mut().elsewhere = Some(near.into_cap());
+    let got = call(&mut far, LEND, &within(&town, 5_000), ask(2), &[]).unwrap();
+    let mut home = client.open(got.caps[0]);
+    let got = call(&mut home, PEEK, &within(&town, 5_000), ask(0), &[]).unwrap();
+    assert_eq!(got.run, town.managers[A].shop.borrow().total);
+    drop(home);
+    drop(open(b.shop.borrow_mut().elsewhere.take().unwrap()));
+    assert_eq!(town.managers[A].shop.borrow().most(), 1);
+    // A session of the other manager's comes to the client.
+    let got = call(&mut far, OPEN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    let mut second = client.open(got.caps[0]);
+    let got = call(&mut second, PEEK, &within(&town, 5_000), ask(0), &[]).unwrap();
+    assert_eq!(got.run, town.managers[B].shop.borrow().total);
+    drop(second);
+    drop(far);
+    // The other node keeps what it gave back for as long as the client may
+    // ask again.
+    town.run_for(5_000);
+    town.rest([1, 0]);
+    let after = [has(A), has(B)];
+    assert!(
+        after[A] <= before[A] && after[B] <= before[B],
+        "{before:?} {after:?}"
+    );
 }
 
 #[test]

@@ -602,7 +602,7 @@ fn a_long_body_that_is_gone() {
 // ---- What doesn't cross -------------------------------------------------------------------------
 
 #[test]
-fn capabilities_and_streams_stay() {
+fn the_kernels_objects_and_streams_stay() {
     let (mut town, shop, node, session) = with_shop(21);
     let call = town.call_with_cap(session, TAKE);
     let refused = ("capability_not_remotable", Outcome::Unreachable);
@@ -612,7 +612,7 @@ fn capabilities_and_streams_stay() {
     // These ran, more often than a session may have streams, and each is
     // closed again.
     let failed = ("capability_not_remotable", Outcome::Failed);
-    for (method, n, times) in [(WATCH, 0, 5), (GIVE, 1, 2), (OPEN, 0, 2)] {
+    for (method, n, times) in [(WATCH, 0, 5), (GIVE, 1, 1), (GIVE, 2, 1)] {
         for i in 0..times {
             let call = town.call(session, method, None, &run_of(n));
             assert_eq!(no(&town.wait(call)), failed, "method {method}, {i}");

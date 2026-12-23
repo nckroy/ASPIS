@@ -13,15 +13,17 @@ use aspis_rt::{ipc::Delivered, slots::CSlot};
 use aspis_session::{Buffer, Kernel, Space, kernel::ReplyError};
 use idl_rt::{cap::Rights, error::LocalError, meta::Kind};
 
-use super::{ASKS, Ask, ask::Told, turn};
+use super::{
+    ASKS, Ask,
+    ask::{Told, Whose},
+    turn,
+};
 use crate::calls::limits::{WAITING, WORKERS};
-use crate::calls::{self, Arrival, Calls, End, FIRST_BADGE, Job, Lent, Local, Served};
+use crate::calls::{self, Arrival, Calls, End, FIRST_BADGE, Given, Job, Lent, Local, Served};
 use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn};
 
 /// A nanosecond's parts of a second.
 const NANOSECONDS: u128 = 1_000_000_000;
-
-const NO_CAPS: [Option<CSlot>; 3] = [None; 3];
 
 /// What [`Peers`] and [`Calls`] get for one step.
 macro_rules! a_turn {
@@ -127,8 +129,9 @@ impl<K: Kernel, R> Hands<'_, K, R> {
     }
 
     /// Answers a call. True: whoever waited has it.
-    fn reply(&mut self, to: CSlot, message: &[u8], cap: Option<CSlot>) -> bool {
-        let r = self.has.kernel.reply(to, message, &[cap, None, None]);
+    fn reply(&mut self, to: CSlot, message: &[u8], caps: &[CSlot]) -> bool {
+        let caps = core::array::from_fn(|i| caps.get(i).copied());
+        let r = self.has.kernel.reply(to, message, &caps);
         if r == Err(ReplyError::Other) {
             // It still holds the call, so nothing is received with it again.
             debug_assert!(false, "the kernel didn't take an answer");
@@ -182,13 +185,13 @@ impl<K: Kernel, R: Rooms> Local for Hands<'_, K, R> {
         (is.kind == Kind::Endpoint).then_some(is.rights)
     }
 
-    fn answer(&mut self, to: CSlot, message: &[u8], cap: Option<CSlot>) -> bool {
-        self.reply(to, message, cap)
+    fn answer(&mut self, to: CSlot, message: &[u8], caps: &[CSlot]) -> bool {
+        self.reply(to, message, caps)
     }
 
     fn forget(&mut self, reply: CSlot) {
         // One who sent this as a call reads an answer that is none.
-        self.reply(reply, &[], None);
+        self.reply(reply, &[], &[]);
     }
 
     fn send(&mut self, on: CSlot, message: &[u8]) {
@@ -366,33 +369,52 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
             return;
         };
         let octets = d.data.as_slice();
+        let count = usize::from(d.transferred).min(has.receive.len());
+        if d.badge < FIRST_BADGE {
+            // None of the process's own messages brings a capability to keep.
+            for slot in has.receive.iter().take(count) {
+                has.kernel.delete(*slot);
+            }
+            if d.badge == ASKS {
+                self.asked(now, d, reply, outside);
+            } else {
+                self.hands.forget(reply);
+            }
+            return;
+        }
         // What came is moved out of the slots, which the next message needs.
-        let mut caps = NO_CAPS;
+        let mut caps = [Given::Own(0); 3];
         let mut there = true;
         let mut slots = has.receive.iter();
-        let count = usize::from(d.transferred).min(caps.len());
-        for (i, cap) in caps.iter_mut().enumerate().take(count) {
+        let badges = d
+            .badges
+            .as_slice()
+            .iter()
+            .copied()
+            .chain(core::iter::repeat(0));
+        for (i, (cap, badge)) in caps.iter_mut().zip(badges).enumerate().take(count) {
             if d.unwrapped & (1 << i) != 0 {
+                *cap = Given::Own(badge);
                 continue;
             }
             // The kernel fills the slots in order.
             let Some(slot) = slots.next() else { break };
-            *cap = has.space.keep(&has.kernel, *slot).ok();
-            if cap.is_none() {
-                has.kernel.delete(*slot);
-                there = false;
+            match has.space.keep(&has.kernel, *slot) {
+                Ok(kept) => *cap = Given::Cap(kept),
+                Err(_) => {
+                    has.kernel.delete(*slot);
+                    there = false;
+                }
             }
         }
-        if d.badge < FIRST_BADGE || !there {
-            caps.iter().flatten().for_each(|c| self.hands.discard(*c));
-            if d.badge >= FIRST_BADGE {
-                let no = calls::no_room_for(octets);
-                self.hands.reply(reply, &no, None);
-            } else if d.badge == ASKS {
-                self.asked(now, octets, reply, outside);
-            } else {
-                self.hands.forget(reply);
+        if !there {
+            for cap in caps {
+                if let Given::Cap(cap) = cap {
+                    self.hands.discard(cap);
+                }
             }
+            let no = calls::no_room_for(octets);
+            self.hands.reply(reply, &no, &[]);
             return;
         }
         let m = Arrival {
@@ -404,11 +426,11 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         self.calls.message(now, &mut self.hands, m);
     }
 
-    /// Answers the main thread.
-    fn asked(&mut self, now: u64, octets: &[u8], reply: CSlot, outside: &mut impl Outside) {
+    /// Answers another thread.
+    fn asked(&mut self, now: u64, d: &Delivered, reply: CSlot, outside: &mut impl Outside) {
         let (peers, hands) = (&self.peers, &mut self.hands);
         let mut given = None;
-        let told = match Ask::decode(octets) {
+        let told = match Ask::decode(d.data.as_slice()) {
             Some(Ask::Node { grant, node }) => match self.calls.node(peers, hands, grant, node) {
                 Ok(cap) => {
                     given = Some(cap);
@@ -425,9 +447,16 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
                 self.calls.end_grant(now, hands, grant);
                 Told::Done
             }
+            Some(Ask::Whose) => {
+                let mut whose = Whose([0; 3]);
+                let badges = whose.0.iter_mut().zip(d.badges.as_slice());
+                badges.for_each(|(to, badge)| *to = *badge);
+                hands.reply(reply, &whose.encode(), &[]);
+                return;
+            }
             None => return hands.forget(reply),
         };
-        hands.reply(reply, &told.encode(), given);
+        hands.reply(reply, &told.encode(), given.as_slice());
         if let Some(cap) = given {
             hands.delete(cap);
         }

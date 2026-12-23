@@ -28,6 +28,23 @@
 //! they go on when another connection takes over, and end when either node
 //! has lost what it held ([`Event::Ended`]).
 //!
+//! # Sessions that go with a message
+//!
+//! A request and a reply may carry up to 3 sessions, which stand in the frame
+//! as descriptors ([`crate::cap`]):
+//!
+//! - **One of this node's** becomes an export. Its manager is told first
+//!   that another node uses it (`session_exported`), by a worker, since that
+//!   may wait.
+//! - **One that the peer gave** goes back as its own export. The peer makes a
+//!   new badge of it for whoever gets it.
+//! - **One of a third node's** becomes an export as well, of this node's own
+//!   badge for it. So calls on it come through here, as a chain.
+//!
+//! A bind capability never goes, and neither does anything of the kernel's.
+//! The other way round, an export of the peer's becomes a badge for whoever
+//! gets it here, as after a bind. `exports` says who closes what.
+//!
 //! # What a client may believe
 //!
 //! **`refused` and `unreachable` mean that this sending of the request ran
@@ -49,6 +66,7 @@
 //! an end, and [`Calls::held`] counts all of it.
 
 mod came;
+mod exports;
 pub mod limits;
 mod local;
 mod out;
@@ -64,13 +82,15 @@ use aspis_object_id::{ObjectId, well_known};
 use aspis_quic::quinn_proto::StreamId;
 use idl_rt::cap::Rights;
 
-pub use local::{Body, End, Job, Lent, Local, What};
+pub use local::{Body, Brought, End, Job, Lent, Local, Pass, What};
 
 use crate::codes::Reset;
 use crate::peer::PeerRequest;
 use crate::peers::limits::PEERS;
 use crate::peers::{Event, LinkId, Peers, Tls, Turn};
-use came::{Came, Export, Seat};
+use came::{Came, Seat};
+pub(crate) use exports::is_session;
+use exports::{Export, Returned};
 use limits::*;
 use out::{Import, Kept, Out, Proxy};
 use say::No;
@@ -79,6 +99,26 @@ use stream::Place;
 /// The first badge of a proxy. Those below are for whoever owns the
 /// endpoint, such as the one that only wakes it.
 pub const FIRST_BADGE: u64 = 16;
+
+/// Whose badges are limited together is said by a number, which the program
+/// gives each client's grant. **Those from here on are the engine's own:**
+/// for what peers have of third nodes, and for this node's managers, which
+/// use other nodes' sessions as any client does.
+pub const FIRST_OWN_GRANT: u32 = 0xFFFE_0000;
+const MANAGERS: u32 = 0xFFFF_0000;
+/// A manager that serves no peer, or a peer without a seat.
+const OTHERS: u32 = u32::MAX;
+
+/// Under which grant the manager at this place in the list of [`Served`] has
+/// what other nodes pass it. When it ends, [`Calls::end_grant`] gives that
+/// back.
+pub fn grant_of_manager(served: usize) -> u32 {
+    u32::try_from(served).map_or(OTHERS, |i| MANAGERS.saturating_add(i))
+}
+
+fn grant_of_peer(seat: usize) -> u32 {
+    u32::try_from(seat).map_or(OTHERS, |i| FIRST_OWN_GRANT.saturating_add(i))
+}
 
 /// An interface that other nodes may bind here, and the grants for that at
 /// its manager. **Each peer has one of its own,** since a manager keeps its
@@ -95,10 +135,28 @@ pub struct Served<C> {
 pub struct Arrival<'a, L: Local> {
     pub badge: u64,
     pub octets: &'a [u8],
-    /// What came with it, which is the engine's now. None stands for a
-    /// capability of the endpoint itself, which the kernel unwraps.
-    pub caps: &'a [Option<L::Cap>],
+    /// What came with it.
+    pub caps: &'a [Given<L::Cap>],
     pub reply: L::Reply,
+}
+
+/// A capability that came with a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Given<C> {
+    /// It is the engine's now.
+    Cap(C),
+    /// It is one of the engine's endpoint, which the kernel unwraps: its
+    /// badge.
+    Own(u64),
+}
+
+/// Deletes what came with a message that isn't taken.
+fn delete_all<L: Local>(local: &mut L, caps: &[Given<L::Cap>]) {
+    for cap in caps {
+        if let Given::Cap(cap) = cap {
+            local.delete(*cap);
+        }
+    }
 }
 
 /// Why there is no bind capability for a node.
@@ -139,11 +197,15 @@ pub enum State {
 pub struct Held {
     /// Calls of local clients that wait, each with its reply object.
     pub waiting: usize,
+    /// Calls that no client waits for, whose answer is still read.
+    pub left: usize,
     /// Badges that local clients have, for sessions and for nodes.
     pub proxies: usize,
     pub binds: usize,
     pub imports: usize,
     pub exports: usize,
+    /// Badges of peers' sessions that managers gave back to them.
+    pub returned: usize,
     /// Calls of other nodes, up to when they have the whole answer.
     pub coming: usize,
     /// Peers' places with a long frame.
@@ -177,13 +239,28 @@ struct Note {
 }
 
 /// A worker's job.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Busy<C> {
     number: u64,
-    /// For whom.
+    /// For whom: a peer, or a local client's grant.
     peer: Option<ObjectId>,
+    grant: Option<u32>,
     /// What is deleted when the job is done.
-    uses: Option<C>,
+    uses: Vec<C>,
+    /// Exports that aren't closed before.
+    exports: Vec<(ObjectId, u64)>,
+}
+
+impl<C> Default for Busy<C> {
+    fn default() -> Busy<C> {
+        Busy {
+            number: 0,
+            peer: None,
+            grant: None,
+            uses: Vec::new(),
+            exports: Vec::new(),
+        }
+    }
 }
 
 /// The engine's calls.
@@ -198,6 +275,7 @@ pub struct Calls<L: Local> {
     kept: Vec<Kept>,
     /// By the node that uses it, and this node's number for it.
     exports: BTreeMap<(ObjectId, u64), Export<L::Cap>>,
+    returned: Vec<Returned>,
     came: Vec<Came<L::Cap>>,
     seats: [Seat; PEERS],
     workers: [Option<Busy<L::Cap>>; WORKERS],
@@ -242,6 +320,7 @@ impl<L: Local> Calls<L> {
             outs: Vec::new(),
             kept: Vec::new(),
             exports: BTreeMap::new(),
+            returned: Vec::new(),
             came: Vec::new(),
             seats: [Seat::default(); PEERS],
             workers: core::array::from_fn(|_| None),
@@ -282,9 +361,9 @@ impl<L: Local> Calls<L> {
             local.answer(
                 m.reply,
                 &say::message(&say::error_to(method), &no.envelope()),
-                None,
+                &[],
             );
-            m.caps.iter().flatten().for_each(|c| local.delete(*c));
+            delete_all(local, m.caps);
         };
         let received = u8::try_from(m.caps.len()).unwrap_or(u8::MAX);
         let method = aspis_call::header::peek(m.octets).map_or(0, |p| p.method);
@@ -292,7 +371,7 @@ impl<L: Local> Calls<L> {
             Ok(Message::Request(request)) => request,
             Ok(Message::Cancel(cancel)) => {
                 local.forget(m.reply);
-                m.caps.iter().flatten().for_each(|c| local.delete(*c));
+                delete_all(local, m.caps);
                 return self.cancel(now, local, m.badge, cancel.id);
             }
             Ok(Message::Response(_)) => return refuse(local, method, &No::malformed()),
@@ -307,8 +386,8 @@ impl<L: Local> Calls<L> {
             let session = proxy.session != 0;
             match self.of_the_protocol(local, m.badge, session, &request, received) {
                 Ok(answer) => {
-                    local.answer(m.reply, &answer.message, answer.cap);
-                    m.caps.iter().flatten().for_each(|c| local.delete(*c));
+                    local.answer(m.reply, &answer.message, answer.cap.as_slice());
+                    delete_all(local, m.caps);
                     if let Some(cap) = answer.cap {
                         local.delete(cap);
                     }
@@ -409,11 +488,13 @@ impl<L: Local> Calls<L> {
     pub fn held(&self) -> Held {
         let binds = self.proxies.values().filter(|p| p.session == 0).count();
         Held {
-            waiting: self.outs.len(),
+            waiting: self.outs.iter().filter(|o| o.reply.is_some()).count(),
+            left: self.outs.iter().filter(|o| o.reply.is_none()).count(),
             proxies: self.proxies.len() - binds,
             binds,
             imports: self.imports.len(),
             exports: self.exports.len(),
+            returned: self.returned.len(),
             coming: self.came.len(),
             places: self.places.len(),
             remembered: self.kept.len(),
@@ -438,6 +519,7 @@ impl<L: Local> Calls<L> {
         let mut pieces = PIECES;
         self.read_requests(peers, turn, local, &mut pieces);
         self.read_answers(peers, turn, local, &mut pieces);
+        self.stop_calls(peers);
         self.time_passes(peers, turn, local);
         self.start_work(turn.now, local);
         self.open_streams(peers, turn, local);
@@ -497,8 +579,8 @@ impl<L: Local> Calls<L> {
         self.requests_in_time(peers, now, local);
         self.answers_in_time(peers, now, local);
         self.kept.retain(|k| k.waiting || k.until > now);
+        self.forget_exports(now, local);
         self.forget_imports(now, |_| false);
-        self.forget_exports(now);
     }
 
     /// Sends what network servers tell each other.
@@ -551,7 +633,7 @@ impl<L: Local> Calls<L> {
         if self.later || !self.events.is_empty() || !self.releases.is_empty() {
             return Some(now);
         }
-        let outs = self.outs.iter().map(Out::wake);
+        let outs = self.outs.iter().filter_map(Out::wake);
         let came = self.came.iter().filter_map(Came::wake);
         let places = self.places.values().filter(|p| !p.there);
         let places = places.map(|p| p.since.saturating_add(LONG_IN));
@@ -560,6 +642,7 @@ impl<L: Local> Calls<L> {
         let exports = self.exports.values().filter(|e| e.is_unsure());
         let all = outs.chain(came).chain(places).chain(kept);
         let all = all.chain(imports.map(|i| i.until));
+        let all = all.chain(self.returned.iter().map(|r| r.until));
         all.chain(exports.map(|e| e.until)).min()
     }
 

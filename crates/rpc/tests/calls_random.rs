@@ -11,8 +11,14 @@
 //! - What was only refused or unreachable never ran.
 //! - What succeeded, or failed, did run.
 //!
+//! Sessions go both ways with all of it: a client passes some of its own node's
+//! and some of the other's, managers keep them, give them back and close them,
+//! and the program that keeps one calls it.
+//!
 //! And in the end nothing is left: no reply object, capability, export,
-//! import, place, badge at a manager, or request ID.
+//! import, place, badge at a manager, or request ID. The one badge that may be
+//! left is that of a client which gave its call up, and so doesn't know that
+//! nothing ran. A call to a manager of its own node leaves the same.
 //!
 //! 2,000 seeds per change, with a stand-in for TLS. `KSCHED_RUNS_SCALE`
 //! multiplies them, as for the other seeded tests. A failure names its seed,
@@ -20,19 +26,24 @@
 
 mod callers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aspis_call::testing::fixtures::{COUNTER, ask, how, method::*};
 use aspis_rpc::peers::limits::SECOND;
+use callers::hub::{HUB, Hub, does};
 use callers::nodes::{MS, Rng};
-use callers::{Call, ECHO, Echo, Manager, On, Shared, Shop, Town, body_of};
+use callers::{Arg, Call, ECHO, Echo, Manager, On, Shared, Shop, Thing, Town, body_of};
 use idl_rt::error::Outcome;
 
 const RUNS: u64 = 2_000;
 /// The clients of each node. The last of them only calls the echo.
 const CLIENTS: u32 = 3;
+/// Whoever calls the sessions that a hub keeps.
+const PROGRAM: u32 = 100;
+/// The hub in each node's list of managers.
+const THE_HUB: usize = 2;
 
 fn runs(n: u64) -> u64 {
     let scale = std::env::var("KSCHED_RUNS_SCALE").ok();
@@ -61,6 +72,13 @@ struct Seen {
     cuts: AtomicU64,
     restarts: AtomicU64,
     ends: AtomicU64,
+    /// Calls that passed sessions, and sessions that came: of the other node,
+    /// and of one's own.
+    passed: AtomicU64,
+    came: AtomicU64,
+    home: AtomicU64,
+    /// Badges that a client lost with its call.
+    lost: AtomicU64,
     most_steps: AtomicU64,
 }
 
@@ -75,9 +93,14 @@ struct Asked {
     method: u16,
     body: Vec<u8>,
     /// Its session's manager, at the other node.
-    echo: bool,
+    of: Of,
     deadline: u64,
+    passes: Vec<Thing>,
     sent: Vec<Call>,
+    /// Those that were given up.
+    left: bool,
+    /// How many of `sent` have an answer whose sessions are taken.
+    taken: BTreeSet<u32>,
     /// Its client's process or the network server went away.
     over: bool,
 }
@@ -89,10 +112,17 @@ impl Asked {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    Shop,
+    Echo,
+    Hub,
+}
+
 struct Session {
     on: On,
     grant: u32,
-    echo: bool,
+    of: Of,
 }
 
 struct Run<'a> {
@@ -100,6 +130,9 @@ struct Run<'a> {
     rng: Rng,
     shops: Vec<Shared<Shop>>,
     echoes: Vec<Shared<Echo>>,
+    hubs: Vec<Shared<Hub>>,
+    /// Sessions of its own node that a client has.
+    own: Vec<(usize, u32, Thing)>,
     asked: BTreeMap<[u8; 16], Asked>,
     binds: BTreeMap<(usize, u32), On>,
     sessions: Vec<Session>,
@@ -118,7 +151,14 @@ impl Run<'_> {
         self.rng.below(n as u64) as usize
     }
 
-    fn send(&mut self, on: On, grant: u32, echo: bool, method: u16, body: Vec<u8>) {
+    fn send(&mut self, on: On, grant: u32, of: Of, method: u16, body: Vec<u8>) {
+        self.pass(on, grant, of, method, body, Vec::new());
+    }
+
+    fn pass(&mut self, on: On, grant: u32, of: Of, method: u16, body: Vec<u8>, passes: Vec<Thing>) {
+        if !passes.is_empty() {
+            count(&self.seen.passed);
+        }
         let time = match self.rng.below(6) {
             0 | 1 => None,
             2 => Some(MS * (1 + self.rng.below(60))),
@@ -132,9 +172,12 @@ impl Run<'_> {
             grant,
             method,
             body,
-            echo,
+            of,
             deadline,
+            passes,
             sent: Vec::new(),
+            left: false,
+            taken: BTreeSet::new(),
             over: false,
         };
         self.asked.insert(id, asked);
@@ -144,11 +187,14 @@ impl Run<'_> {
 
     fn again(&mut self, id: [u8; 16]) {
         let a = self.asked.get_mut(&id).unwrap();
-        let call = self.town.send(a.on, a.method, id, a.deadline, &a.body);
+        let call = self
+            .town
+            .pass(a.on, a.method, id, a.deadline, &a.body, &a.passes);
         a.sent.push(call);
         let (on, method, len, deadline) = (a.on, a.method, a.body.len(), a.deadline / MS);
+        let passes = a.passes.clone();
         self.say(format_args!(
-            "{call:?} on {on:?}, method {method:#x}, {len} octets, until {deadline} ms"
+            "{call:?} on {on:?}, method {method:#x}, {len} octets, {passes:?}, until {deadline} ms"
         ));
     }
 
@@ -158,9 +204,9 @@ impl Run<'_> {
         let grant = 1 + self.rng.below(CLIENTS.into()) as u32;
         let mine = |s: &&Session| s.on.side == side && s.grant == grant;
         let mine = self.sessions.iter().filter(mine);
-        let mine: Vec<(On, bool)> = mine.map(|s| (s.on, s.echo)).collect();
+        let mine: Vec<(On, Of)> = mine.map(|s| (s.on, s.of)).collect();
         let on = (!mine.is_empty()).then(|| mine[self.rng.below(mine.len() as u64) as usize]);
-        let what = self.rng.below(22);
+        let what = self.rng.below(24);
         // Most of them wait for a session before they ask for another.
         let binds = |a: &Asked| {
             let last = a.sent.last().is_some_and(|c| self.town.waits(*c));
@@ -173,17 +219,18 @@ impl Run<'_> {
                 let town = &mut self.town;
                 let node = self.binds.entry((side, grant));
                 let node = *node.or_insert_with(|| town.node(side, grant, 1 - side));
-                let interface = match self.rng.below(12) {
-                    0 => [9; 32],
-                    1..=4 => ECHO,
-                    _ => COUNTER.id,
+                let (interface, of) = match self.rng.below(15) {
+                    0 => ([9; 32], Of::Shop),
+                    1..=4 => (ECHO, Of::Echo),
+                    5..=8 => (HUB, Of::Hub),
+                    _ => (COUNTER.id, Of::Shop),
                 };
                 count(&self.seen.binds);
                 let major = 1 + u16::from(self.rng.percent(5));
                 let body = callers::bind_body(interface, major);
-                self.send(node, grant, interface == ECHO, 1, body);
+                self.send(node, grant, of, 1, body);
             }
-            (2 | 3, Some((on, echo))) => {
+            (2 | 3, Some((on, of))) => {
                 // Closed, or another badge, or something that isn't there.
                 let method = [0xFF04, 0xFF08, 0xFF08, 0xFF08, 0xFF01, 0xFF09];
                 let method = method[self.pick(6)];
@@ -192,7 +239,7 @@ impl Run<'_> {
                     0xFF09 => vec![1; 32],
                     _ => Vec::new(),
                 };
-                self.send(on, grant, echo, method, body);
+                self.send(on, grant, of, method, body);
                 if method == 0xFF04 {
                     self.sessions.retain(|s| s.on != on);
                 }
@@ -208,6 +255,9 @@ impl Run<'_> {
                     let says = self.rng.percent(70);
                     self.say(format_args!("{call:?} is given up, {says}"));
                     self.town.leave(on, call, says);
+                    let of = self.asked.values_mut();
+                    let of = of.filter(|a| a.sent.contains(&call));
+                    of.for_each(|a| a.left = true);
                     count(&self.seen.left);
                 }
             }
@@ -244,7 +294,9 @@ impl Run<'_> {
                 assert!(is_over || got == no, "{got:?}");
             }
             (11, _) if self.rng.percent(20) => self.end(side, grant),
-            (_, Some((on, true))) => {
+            (22 | 23, _) => self.program(side),
+            (_, Some((on, Of::Hub))) => self.hub(side, grant, on),
+            (_, Some((on, Of::Echo))) => {
                 let mut len = || match self.rng.below(5) {
                     0 | 1 => 4 + self.rng.below(100) as usize,
                     2 => 900 + self.rng.below(100) as usize,
@@ -255,10 +307,10 @@ impl Run<'_> {
                 if there.max(back) > 952 {
                     count(&self.seen.long);
                 }
-                self.send(on, grant, true, 1, body_of(there, back));
+                self.send(on, grant, Of::Echo, 1, body_of(there, back));
             }
             (2 | 3 | 10, None) => {}
-            (n, Some((on, false))) => {
+            (n, Some((on, Of::Shop))) => {
                 let (method, end) = match n {
                     12 => (RUN, how::REFUSE),
                     13 => (RUN, how::FAIL),
@@ -270,7 +322,117 @@ impl Run<'_> {
                     _ => (RUN, how::REPLY),
                 };
                 let body = ask(end, self.rng.below(9) as u32).octets();
-                self.send(on, grant, false, method, body);
+                self.send(on, grant, Of::Shop, method, body);
+            }
+        }
+    }
+
+    /// A client calls a hub, and passes what it has.
+    fn hub(&mut self, side: usize, grant: u32, on: On) {
+        let method = match self.rng.below(12) {
+            0..=3 => does::KEEP,
+            4 | 5 => does::BACK,
+            6 => does::DROP,
+            7 => does::NEW,
+            8 => does::REFUSE,
+            9 => does::FAIL,
+            10 => [does::MIXED, does::LOCAL][self.pick(2)],
+            _ => does::LONG,
+        };
+        let mut passes = Vec::new();
+        let most = match method {
+            does::KEEP | does::DROP | does::FAIL | does::REFUSE => 1 + self.rng.below(3),
+            _ => 0,
+        };
+        for _ in 0..most {
+            if self.rng.percent(30) {
+                // One of the other node's, which it doesn't use any more.
+                let mine = |s: &Session| s.on.side == side && s.grant == grant && s.on != on;
+                let Some(i) = self.sessions.iter().position(mine) else {
+                    continue;
+                };
+                passes.push(Thing::Proxy(self.sessions.swap_remove(i).on.badge));
+                continue;
+            }
+            let has = |t: &(usize, u32, Thing)| (t.0, t.1) == (side, grant);
+            let thing = match self.own.iter().position(has) {
+                Some(i) if self.rng.percent(60) => self.own.swap_remove(i).2,
+                _ => Thing::Manager(THE_HUB, self.hubs[side].borrow_mut().open(None)),
+            };
+            passes.push(thing);
+        }
+        let n = 1 + self.rng.below(3) as u8;
+        self.pass(on, grant, Of::Hub, method, vec![n], passes);
+    }
+
+    /// The program of a hub calls a session that it keeps, or closes it.
+    fn program(&mut self, side: usize) {
+        let kept = self.hubs[side].borrow().kept.clone();
+        if kept.is_empty() {
+            return;
+        }
+        let i = self.pick(kept.len());
+        let on = match &kept[i] {
+            Arg::Other(Thing::Proxy(badge)) if self.rng.percent(70) => On {
+                side,
+                badge: *badge,
+            },
+            other => {
+                self.hubs[side].borrow_mut().kept.remove(i);
+                return self.close(side, other);
+            }
+        };
+        let method = [RUN, does::NEW][self.pick(2)];
+        // It may be a session of any manager's of the other node.
+        self.send(on, PROGRAM, Of::Hub, method, vec![1]);
+    }
+
+    fn close(&mut self, side: usize, arg: &Arg) {
+        let thing = match arg {
+            Arg::Own(cap) => Thing::Manager(THE_HUB, *cap),
+            Arg::Other(thing) => thing.clone(),
+        };
+        self.say(format_args!("{side} closes {thing:?}"));
+        self.town.close(side, &thing);
+    }
+
+    /// The clients close what they still have, and so do the hubs. Only what
+    /// a client can't know of may be left.
+    fn close_all(&mut self) {
+        let mut lost = BTreeSet::new();
+        let mut close = std::mem::take(&mut self.own);
+        for a in self.asked.values() {
+            let mut heard = a.sent.iter().map(|c| self.town.answer(*c));
+            let is_no = heard.all(|n| {
+                let e = n.and_then(|n| n.got.error.as_ref());
+                e.is_some_and(|e| matches!(e.outcome, Outcome::Refused | Outcome::Unreachable))
+            });
+            for thing in &a.passes {
+                if a.left || a.over {
+                    lost.insert((a.on.side, format!("{thing:?}")));
+                } else if is_no {
+                    close.push((a.on.side, a.grant, thing.clone()));
+                }
+            }
+        }
+        for (side, _, thing) in close {
+            self.close(side, &Arg::Other(thing));
+        }
+        for side in 0..2 {
+            self.hubs[side].borrow_mut().forget();
+            let kept = std::mem::take(&mut self.hubs[side].borrow_mut().kept);
+            for arg in kept {
+                self.close(side, &arg);
+            }
+            let manager = aspis_rpc::calls::grant_of_manager(THE_HUB);
+            self.town.end_grant(side, manager);
+            // A client's own sessions end with it.
+            let mut hub = self.hubs[side].borrow_mut();
+            for badge in hub.badges.keys().copied().collect::<Vec<_>>() {
+                let thing = Thing::Manager(THE_HUB, aspis_call::testing::port::Cap(badge));
+                if lost.contains(&(side, format!("{thing:?}"))) {
+                    hub.lost.push(badge);
+                }
             }
         }
     }
@@ -293,22 +455,33 @@ impl Run<'_> {
 
     /// Takes the sessions that have come.
     fn take(&mut self) {
-        for a in self.asked.values().filter(|a| !a.over) {
+        let side = |a: &Asked| a.on.side;
+        for a in self.asked.values_mut() {
             for call in &a.sent {
-                let came = self.town.answer(*call).and_then(|n| n.session);
-                let Some(badge) = came else { continue };
-                let on = On {
-                    side: a.on.side,
-                    badge,
+                let Some(answered) = self.town.answer(*call) else {
+                    continue;
                 };
-                if self.town.sides[on.side].desk.has(badge)
-                    && self.sessions.iter().all(|s| s.on != on)
-                {
-                    self.sessions.push(Session {
-                        on,
-                        grant: a.grant,
-                        echo: a.echo,
-                    });
+                if !a.taken.insert(call.reply) {
+                    continue;
+                }
+                for thing in answered.caps.iter().cloned() {
+                    let Thing::Proxy(badge) = thing else {
+                        count(&self.seen.home);
+                        self.own.push((side(a), a.grant, thing));
+                        continue;
+                    };
+                    let on = On {
+                        side: side(a),
+                        badge,
+                    };
+                    count(&self.seen.came);
+                    if !a.over && self.town.sides[on.side].desk.has(badge) {
+                        self.sessions.push(Session {
+                            on,
+                            grant: a.grant,
+                            of: a.of,
+                        });
+                    }
                 }
             }
         }
@@ -318,11 +491,12 @@ impl Run<'_> {
     fn check(&self) {
         for (id, a) in &self.asked {
             let other = 1 - a.on.side;
-            let ran = if a.echo {
-                self.echoes[other].borrow().ran(*id)
-            } else {
-                self.shops[other].borrow().ran(*id)
-            };
+            let ran = [
+                self.echoes[other].borrow().ran(*id),
+                self.shops[other].borrow().ran(*id),
+                self.hubs[other].borrow().ran(*id),
+            ];
+            let ran: u32 = ran.iter().sum();
             // What only reads may run again (ADR 0071, rule 2).
             let most = if a.method == WATCH { a.sent.len() } else { 1 };
             assert!(ran as usize <= most, "{id:?} ran {ran} times");
@@ -377,9 +551,11 @@ fn run(seed: u64, seen: &Seen) {
     town.net.trace = one().is_some();
     let shops = vec![town.shop(0, 1), town.shop(1, 1)];
     let echoes = vec![town.echo(0, 1), town.echo(1, 1)];
+    let hubs = vec![town.hub(0, 1), town.hub(1, 1)];
     for i in 0..2 {
         shops[i].borrow_mut().takes = MS * [0, 1, 100][rng.below(3) as usize];
         echoes[i].borrow_mut().takes = MS * [0, 1, 1500][rng.below(3) as usize];
+        hubs[i].borrow_mut().takes = MS * [0, 1, 100][rng.below(3) as usize];
     }
     // The moment of what goes wrong, in steps of the whole.
     let bad = 100 + rng.below(1200);
@@ -390,6 +566,8 @@ fn run(seed: u64, seen: &Seen) {
         rng,
         shops,
         echoes,
+        hubs,
+        own: Vec::new(),
         asked: BTreeMap::new(),
         binds: BTreeMap::new(),
         sessions: Vec::new(),
@@ -426,6 +604,10 @@ fn run(seed: u64, seen: &Seen) {
                     run.say(format_args!("{side} starts again"));
                     run.forget(|s, _| s == side);
                     run.town.restart(side);
+                    // What a new engine never gave is nobody's.
+                    let mut hub = run.hubs[side].borrow_mut();
+                    hub.kept.retain(|k| matches!(k, Arg::Own(_)));
+                    drop(hub);
                     count(&seen.restarts);
                 }
                 _ => {}
@@ -461,6 +643,7 @@ fn run(seed: u64, seen: &Seen) {
     run.town.run_for(185 * SECOND);
     run.take();
     run.check();
+    run.close_all();
     for side in 0..2 {
         for grant in 1..=CLIENTS {
             run.end(side, grant);
@@ -475,6 +658,12 @@ fn run(seed: u64, seen: &Seen) {
     for i in 0..2 {
         assert_eq!(run.shops[i].borrow().sessions(), 0, "node {i}");
         assert_eq!(run.echoes[i].borrow().sessions(), 0, "node {i}");
+        let mut hub = run.hubs[i].borrow_mut();
+        let lost = std::mem::take(&mut hub.lost);
+        let lost = lost.iter().filter(|b| hub.badges.remove(b).is_some());
+        seen.lost.fetch_add(lost.count() as u64, Ordering::Relaxed);
+        assert_eq!(hub.badges, BTreeMap::new(), "node {i}");
+        drop(hub);
     }
     run.check();
     seen.most_steps
@@ -518,10 +707,13 @@ fn nothing_runs_twice_and_nothing_is_left() {
         (&seen.indeterminate, 1),
         (&seen.long, 1),
         (&seen.repeats, 1),
+        (&seen.passed, 2),
+        (&seen.came, 8),
     ] {
         assert!(n.load(Ordering::Relaxed) > runs * least, "{seen:?}");
     }
     assert!(seen.replayed.load(Ordering::Relaxed) > runs / 20);
+    assert!(seen.home.load(Ordering::Relaxed) > runs / 2);
     assert!(seen.cuts.load(Ordering::Relaxed) > runs / 4);
     assert!(seen.restarts.load(Ordering::Relaxed) > runs / 12);
 }

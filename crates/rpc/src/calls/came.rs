@@ -3,63 +3,36 @@
 
 //! The server's side: other nodes that call managers of this one.
 
+use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use aspis_call::extension::Extensions;
-use aspis_call::header::{Cancel, Info, RequestId, ResponseHead};
+use aspis_call::header::{Answer, Cancel, Info, RequestId, ResponseHead};
 use aspis_call::spill::SpillRef;
 use aspis_interfaces::aspis::rpc::node::v1 as node_v1;
 use aspis_object_id::ObjectId;
 use aspis_quic::quinn_proto::{Connection, Dir, StreamId};
 use idl_rt::{
-    cap::Rights,
     error::Outcome,
     rpc::v1::types::LimitKind,
     wire::{DecodeCx, Mode, Writer, decode_all},
 };
 
+use super::exports::is_session;
 use super::limits::*;
-use super::local::{Body, End, Job, Local, What};
+use super::local::{Body, End, Job, Local, Pass, What};
 use super::say::{self, No};
 use super::stream::{self, Fate, Frame, Read, Reading, Rest, Wrote};
-use super::{Ask, Busy, Calls};
+use super::{Ask, Busy, Calls, grant_of_manager};
 use crate::cap::{CapDesc, Caps};
 use crate::codes::Reset;
 use crate::frame::{FrameHead, Front};
-use crate::message::{Head, RequestHead, Type};
+use crate::message::{self, Head, RequestHead, Type};
 use crate::peer::{PeerMethod, PeerRequest};
-use crate::peers::limits::SECOND;
 use crate::peers::{LinkId, Peers, Tls, Turn};
 use crate::translate::{Place as To, request_in};
 use crate::{Error, deadline};
-
-/// A session of this node's that a peer may call.
-pub(super) struct Export<C> {
-    cap: C,
-    rights: Rights,
-    /// How often it was sent, less what was given back.
-    count: u32,
-    /// How often it was sent beside that, and may not have come.
-    unsure: u32,
-    /// The bind that brought it. A repeat brings the same badge, and mustn't
-    /// make a second export of it.
-    by: RequestId,
-    /// Until when it stays when it may be that nobody has it. The peer may
-    /// ask once more.
-    pub(super) until: u64,
-    /// Workers that call it now.
-    calls: usize,
-    /// It is closed when they are done.
-    ended: bool,
-}
-
-impl<C> Export<C> {
-    /// It goes after a while.
-    pub(super) fn is_unsure(&self) -> bool {
-        self.count == 0 && !self.ended
-    }
-}
 
 /// A peer's own number among the managers' grants.
 #[derive(Clone, Copy, Default)]
@@ -69,13 +42,28 @@ pub(super) struct Seat {
     since: u64,
 }
 
+impl Seat {
+    pub(super) fn is_of(&self, node: &ObjectId) -> bool {
+        self.owner == Some(*node)
+    }
+}
+
 /// Whom a request goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
+pub(super) enum Target {
     /// An export, by its number.
     Session(u64),
     /// The manager of the interface at this place in the list.
     Bind(usize),
+}
+
+/// A badge that a manager gets with a request.
+#[derive(Clone, Copy)]
+enum Badge {
+    /// For a session of the peer's, which it counts.
+    Import(u64),
+    /// For one of a third node's, which came back.
+    Chain(u64),
 }
 
 enum State<C> {
@@ -85,6 +73,7 @@ enum State<C> {
         ask: Ask,
         target: Target,
         body: Vec<u8>,
+        caps: Caps,
         until: u64,
     },
     /// A worker has it.
@@ -93,21 +82,22 @@ enum State<C> {
         id: RequestId,
         method: u16,
         target: Target,
+        passes: Vec<Badge>,
         until: u64,
         /// The peer waits no more, or can't be told.
         left: bool,
     },
     Answer {
         frame: Frame<C>,
-        /// The export that it brings.
-        gives: Option<u64>,
+        /// The exports that it brings.
+        gives: Vec<u64>,
         /// Since when a long one waits for its turn, in the order of all.
         order: u64,
         begun: bool,
     },
     /// The whole answer is with quinn.
     Sent {
-        gives: Option<u64>,
+        gives: Vec<u64>,
     },
 }
 
@@ -117,13 +107,29 @@ pub(super) struct Came<C> {
     /// None once its connection is over.
     link: Option<LinkId>,
     stream: StreamId,
-    node: ObjectId,
+    pub(super) node: ObjectId,
     /// When its first octets were looked at.
     since: u64,
     state: State<C>,
 }
 
 impl<C> Came<C> {
+    /// It is a bind that a worker has.
+    pub(super) fn binds(&self) -> bool {
+        matches!(
+            self.state,
+            State::Running {
+                target: Target::Bind(_),
+                ..
+            }
+        )
+    }
+
+    /// A worker has the request with this ID.
+    pub(super) fn runs(&self, of: RequestId) -> bool {
+        matches!(&self.state, State::Running { id, .. } if *id == of)
+    }
+
     pub(super) fn wake(&self) -> Option<u64> {
         match &self.state {
             State::Queued { until, .. } => Some(*until),
@@ -300,7 +306,9 @@ impl<L: Local> Calls<L> {
         }
         let method = PeerMethod::from_number(head.method).ok_or(Error::Method)?;
         match PeerRequest::decode(method, message.body, 0)? {
-            PeerRequest::ExportRelease { export, delta } => self.released(&(node, export), delta),
+            PeerRequest::ExportRelease { export, delta } => {
+                self.released(local, &(node, export), delta)
+            }
             PeerRequest::ExportEnded { export } => {
                 self.import_ended(now, local, node, export);
                 Ok(())
@@ -308,21 +316,6 @@ impl<L: Local> Calls<L> {
             // A second hello, or a call.
             _ => Err(Error::Method),
         }
-    }
-
-    fn released(&mut self, of: &(ObjectId, u64), delta: u32) -> Result<(), Error> {
-        let Some(export) = self.exports.get_mut(of).filter(|e| !e.ended) else {
-            // It has ended here, and the peer didn't know that yet.
-            return Ok(());
-        };
-        let more = delta.saturating_sub(export.count);
-        export.unsure = export.unsure.checked_sub(more).ok_or(Error::Delta)?;
-        export.count = export.count.saturating_sub(delta);
-        let by = export.by;
-        if export.count == 0 && export.unsure == 0 && !self.asks_again(&of.0, by) {
-            self.close_export(of);
-        }
-        Ok(())
     }
 
     // ---- A request -----------------------------------------------------------------
@@ -357,18 +350,32 @@ impl<L: Local> Calls<L> {
             .split_at_checked(frame.first().header())
             .ok_or_else(|| malformed(Error::Truncated))?;
         let head = RequestHead::decode(header).map_err(malformed)?;
-        for cap in frame.caps().iter() {
-            if let CapDesc::Receiver { export, .. } = cap
-                && self.session(&(node, export)).is_none()
-            {
-                // Nothing is unwrapped that this peer wasn't given.
-                return Err(malformed(Error::Capabilities));
+        let caps = *frame.caps();
+        for (place, cap) in caps.iter().enumerate() {
+            match cap {
+                CapDesc::Receiver { export, rights } => {
+                    // Nothing is unwrapped that this peer wasn't given.
+                    let given = self.session(&(node, export));
+                    given
+                        .filter(|_| is_session(Some(rights)))
+                        .ok_or_else(|| malformed(Error::Capabilities))?;
+                }
+                CapDesc::Sender { export, rights } => {
+                    // Nobody could call it.
+                    if export == 0 || !is_session(Some(rights)) {
+                        return Err(malformed(Error::Capabilities));
+                    }
+                }
+                // C29b's.
+                CapDesc::Memory { .. } => {
+                    return Err(No::not_remotable(Outcome::Refused, place));
+                }
             }
         }
-        if !frame.caps().is_empty() {
-            return Err(No::not_remotable(Outcome::Refused));
-        }
         let target = self.target(node, &head, body)?;
+        if !caps.is_empty() && matches!(target, Target::Bind(_)) {
+            return Err(No::not_remotable(Outcome::Refused, 0));
+        }
         let until = since.saturating_add(deadline::to_run(head.remaining));
         let ask = Ask {
             info: head.info,
@@ -386,7 +393,16 @@ impl<L: Local> Calls<L> {
         if is_long {
             let worker = self.worker_for(&node).filter(|_| queued == 0);
             let worker = worker.ok_or_else(|| No::overloaded(RETRY_LONG))?;
-            return self.start(now, local, order, worker, &ask, target, body, until);
+            return self.start(
+                now,
+                local,
+                order,
+                worker,
+                &ask,
+                target,
+                (body, &caps),
+                until,
+            );
         }
         if queued >= QUEUED {
             return Err(No::overloaded(RETRY));
@@ -398,14 +414,11 @@ impl<L: Local> Calls<L> {
                 ask,
                 target,
                 body: body.to_vec(),
+                caps,
                 until,
             };
         }
         Ok(())
-    }
-
-    fn session(&self, of: &(ObjectId, u64)) -> Option<&Export<L::Cap>> {
-        self.exports.get(of).filter(|e| !e.ended)
     }
 
     fn target(
@@ -433,7 +446,7 @@ impl<L: Local> Calls<L> {
         }
         if method == PeerMethod::ExportRead.number() {
             // Memory of another node's is C29b's.
-            return Err(No::not_remotable(Outcome::Refused));
+            return Err(No::not_remotable(Outcome::Refused, 0));
         }
         if method != node_v1::methods::bind::NUMBER {
             return Err(No::no_such_method(method));
@@ -476,8 +489,13 @@ impl<L: Local> Calls<L> {
             let Some(on) = self.closing.pop_front() else {
                 break;
             };
-            self.assign(worker, None, What::Close { on }, Some(on));
+            let busy = Busy {
+                uses: vec![on],
+                ..Busy::default()
+            };
+            self.assign(worker, busy, What::Close { on: vec![on] });
         }
+        self.start_dups(now, local);
         loop {
             let queued = self.came.iter().filter_map(|c| match &c.state {
                 State::Queued { .. } => Some((c.order, self.worker_for(&c.node)?)),
@@ -487,34 +505,36 @@ impl<L: Local> Calls<L> {
                 return;
             };
             let state = self.at(order).and_then(|i| self.came.get_mut(i));
-            let nothing = State::Sent { gives: None };
+            let nothing = State::Sent { gives: Vec::new() };
             let state = state.map(|c| core::mem::replace(&mut c.state, nothing));
             let Some(State::Queued {
                 ask,
                 target,
                 body,
+                caps,
                 until,
             }) = state
             else {
                 return;
             };
-            if let Err(no) = self.start(now, local, order, worker, &ask, target, &body, until) {
+            let body = (body.as_slice(), &caps);
+            if let Err(no) = self.start(now, local, order, worker, &ask, target, body, until) {
                 self.refuse(order, ask.method, &no);
             }
         }
     }
 
-    fn assign(
-        &mut self,
-        worker: usize,
-        peer: Option<ObjectId>,
-        what: What<L::Cap>,
-        uses: Option<L::Cap>,
-    ) -> u64 {
+    /// Gives a job to a worker: its number.
+    pub(super) fn assign(&mut self, worker: usize, busy: Busy<L::Cap>, what: What<L::Cap>) -> u64 {
         self.number += 1;
         let number = self.number;
+        for of in &busy.exports {
+            if let Some(e) = self.exports.get_mut(of) {
+                e.calls += 1;
+            }
+        }
         if let Some(w) = self.workers.get_mut(worker) {
-            *w = Some(Busy { number, peer, uses });
+            *w = Some(Busy { number, ..busy });
         }
         self.jobs.push_back(Job {
             number,
@@ -522,6 +542,93 @@ impl<L: Local> Calls<L> {
             what,
         });
         number
+    }
+
+    /// Under which grant a peer's manager has what it gets.
+    pub(super) fn grant_of(&self, node: &ObjectId, target: Target) -> u32 {
+        match target {
+            Target::Bind(i) => grant_of_manager(i),
+            Target::Session(export) => {
+                let export = self.exports.get(&(*node, export));
+                export.map_or(super::OTHERS, |e| e.manager)
+            }
+        }
+    }
+
+    /// What a manager gets for what a peer passes. None: there is no room,
+    /// and nothing of it is left.
+    #[allow(clippy::type_complexity)]
+    fn unwrap(
+        &mut self,
+        local: &mut L,
+        node: ObjectId,
+        caps: &Caps,
+        grant: u32,
+    ) -> Option<(Vec<Pass<L::Cap>>, Vec<Badge>, Busy<L::Cap>)> {
+        let mut all = Vec::new();
+        let mut passes = Vec::new();
+        let mut busy = Busy {
+            peer: Some(node),
+            ..Busy::default()
+        };
+        for cap in caps.iter() {
+            let pass = match cap {
+                CapDesc::Sender { export, rights } => {
+                    let got = self.receive(local, grant, (node, export), rights);
+                    got.map(|(badge, cap)| (cap, Some(Badge::Import(badge)), None))
+                }
+                CapDesc::Receiver { export, rights } => {
+                    let of = (node, export);
+                    let export = self.session(&of).map(|e| (e.cap, e.chain));
+                    match export {
+                        // This node's own badge, so no manager is asked.
+                        Some((_, Some(badge))) => {
+                            let got = self.dup(local, badge, rights).ok();
+                            got.map(|(badge, cap)| (cap, Some(Badge::Chain(badge)), None))
+                        }
+                        Some((cap, None)) => {
+                            busy.exports.push(of);
+                            Some((cap, None, Some(rights)))
+                        }
+                        None => None,
+                    }
+                }
+                CapDesc::Memory { .. } => None,
+            };
+            let Some((cap, passed, dup)) = pass else {
+                self.not_run(&passes);
+                busy.uses.iter().for_each(|c| local.delete(*c));
+                return None;
+            };
+            if let Some(passed) = passed {
+                passes.push(passed);
+                busy.uses.push(cap);
+            }
+            all.push(Pass { cap, dup });
+        }
+        Some((all, passes, busy))
+    }
+
+    /// A request ran nothing. What it brought never came, as the peer sees
+    /// it too.
+    fn not_run(&mut self, passes: &[Badge]) {
+        for passed in passes {
+            if let Badge::Import(badge) = passed
+                && let Some(p) = self.proxies.get(badge)
+                && let Some(i) = self.imports.get_mut(&(p.node, p.session))
+            {
+                i.received = i.received.saturating_sub(1);
+            }
+        }
+        self.not_kept(passes);
+    }
+
+    /// No manager has these badges.
+    fn not_kept(&mut self, passes: &[Badge]) {
+        for passed in passes {
+            let (Badge::Import(badge) | Badge::Chain(badge)) = passed;
+            self.close_proxy(*badge);
+        }
     }
 
     /// Gives a request to a worker. An error says that the manager has seen
@@ -535,7 +642,7 @@ impl<L: Local> Calls<L> {
         worker: usize,
         ask: &Ask,
         target: Target,
-        body: &[u8],
+        (body, caps): (&[u8], &Caps),
         until: u64,
     ) -> Result<(), No> {
         let Some(i) = self.at(order) else {
@@ -548,23 +655,29 @@ impl<L: Local> Calls<L> {
             Some(c) => c.node,
             None => return Ok(()),
         };
-        let (on, bind) = match target {
+        let on = match target {
             Target::Session(export) => {
                 let export = self.session(&(node, export));
                 let export = export.ok_or_else(|| No::session_ended(Outcome::Refused))?;
-                (export.cap, None)
+                export.cap
             }
             Target::Bind(interface) => {
-                if !self.admits_export(&node) {
+                if !self.admits_exports(&node, 1) {
                     return Err(No::limit(LimitKind::SESSIONS, EXPORTS.most));
                 }
                 let seat = self.seats.iter().position(|s| s.owner == Some(node));
                 let served = self.served.get(interface);
                 let grant = served.zip(seat).and_then(|(s, seat)| s.grants.get(seat));
-                let grant = grant.copied().flatten().ok_or_else(No::no_such_object)?;
-                (grant, Some(*node.as_octets()))
+                grant.copied().flatten().ok_or_else(No::no_such_object)?
             }
         };
+        let senders = caps
+            .iter()
+            .filter(|c| matches!(c, CapDesc::Sender { .. }))
+            .count();
+        if !self.admits_imports(&node, senders) {
+            return Err(No::limit(LimitKind::IMPORTS_PER_SESSION, IMPORTS.most));
+        }
         let internal = || No::internal(Outcome::Refused);
         let deadline = local.count_of(until);
         let head = RequestHead {
@@ -576,7 +689,7 @@ impl<L: Local> Calls<L> {
             extensions: Extensions::decode(&ask.extensions).unwrap_or(Extensions::NONE),
         };
         let count = NonZeroU64::new(deadline).ok_or_else(internal)?;
-        let incoming = request_in(&head, body.len(), 0, count);
+        let incoming = request_in(&head, body.len(), caps.count(), count);
         let incoming = incoming.map_err(|e| No::refused(e.rpc(crate::BODY_LIMIT)))?;
         let mut octets = [0; aspis_call::MAX_INLINE];
         let mut w = Writer::new(&mut octets);
@@ -595,25 +708,32 @@ impl<L: Local> Calls<L> {
                 Some(local.fill(worker, body).ok_or_else(internal)?)
             }
         };
+        let grant = self.grant_of(&node, target);
+        let Some((caps, passes, mut busy)) = self.unwrap(local, node, caps, grant) else {
+            memory.into_iter().for_each(|m| local.delete(m));
+            return Err(No::no_memory(Outcome::Refused));
+        };
+        busy.uses.extend(memory);
+        if let Target::Session(export) = target {
+            busy.exports.push((node, export));
+        }
         let what = What::Call {
             on,
             message: w.written().to_vec(),
+            caps,
             body: memory,
             deadline,
-            bind,
+            peer: *node.as_octets(),
+            bind: matches!(target, Target::Bind(_)),
         };
-        if let Target::Session(export) = target
-            && let Some(export) = self.exports.get_mut(&(node, export))
-        {
-            export.calls += 1;
-        }
-        let number = self.assign(worker, Some(node), what, memory);
+        let number = self.assign(worker, busy, what);
         if let Some(came) = self.came.get_mut(i) {
             came.state = State::Running {
                 number,
                 id: ask.id,
                 method: ask.method,
                 target,
+                passes,
                 until,
                 left: false,
             };
@@ -625,37 +745,107 @@ impl<L: Local> Calls<L> {
 
     /// Takes what came of a job. One that nobody waits for any more is as
     /// welcome: its worker is free again.
-    pub fn done(&mut self, turn: &mut Turn<'_>, local: &mut L, number: u64, mut end: End<L::Cap>) {
+    pub fn done(&mut self, turn: &mut Turn<'_>, local: &mut L, number: u64, end: End<L::Cap>) {
         let is = |w: &Option<Busy<L::Cap>>| w.as_ref().is_some_and(|b| b.number == number);
         let Some(worker) = self.workers.iter().position(is) else {
             // No job ends twice.
             return;
         };
         let busy = self.workers.get_mut(worker).and_then(Option::as_mut);
-        if let Some(used) = busy.and_then(|b| b.uses.take()) {
-            local.delete(used);
+        let (uses, exports) = busy.map_or_else(Default::default, |b| {
+            (
+                core::mem::take(&mut b.uses),
+                core::mem::take(&mut b.exports),
+            )
+        });
+        uses.into_iter().for_each(|c| local.delete(c));
+        let mut left = Vec::new();
+        let end = match end {
+            End::Answer {
+                head,
+                body,
+                mut sessions,
+            } => {
+                left = self.adopt(local, sessions.iter_mut().map(|s| &mut s.cap));
+                match left.is_empty() {
+                    true => End::Answer {
+                        head,
+                        body,
+                        sessions,
+                    },
+                    false => {
+                        let no = No::no_memory(Outcome::Failed);
+                        End::Error {
+                            outcome: no.outcome,
+                            error: no.error,
+                            ended: false,
+                            replayed: head.info.replayed(),
+                        }
+                    }
+                }
+            }
+            End::Dups(mut caps) => {
+                left = self.adopt(local, caps.iter_mut());
+                match left.first() {
+                    None => End::Dups(caps),
+                    Some(first) => End::NoDup(*first),
+                }
+            }
+            end => end,
+        };
+        match end {
+            End::Marked { failed } => {
+                self.free(worker);
+                self.marked(turn.now, local, number, failed);
+            }
+            End::Dups(caps) => {
+                self.free(worker);
+                self.dupped(number, Ok(caps));
+            }
+            End::NoDup(cap) => {
+                self.free(worker);
+                self.dupped(number, Err(left.is_empty().then_some(cap)));
+            }
+            end => self.came_to(turn, local, number, worker, end),
         }
-        if let End::Answer {
-            session: Some(session),
-            ..
-        } = &mut end
-        {
-            let brought = *session;
-            let Some(ours) = local.adopt(brought) else {
-                let no = No::no_memory(Outcome::Failed);
-                let no = End::Error {
-                    outcome: no.outcome,
-                    error: no.error,
-                    ended: false,
-                };
-                self.came_to(turn, local, number, worker, no);
-                // An error leaves the worker free.
-                self.assign(worker, None, What::Close { on: brought }, None);
-                return;
+        // Not before what the job brought is seen to.
+        exports.iter().for_each(|of| self.used(local, of));
+        if !left.is_empty() {
+            // The worker is free, since what came was an error then.
+            self.assign(worker, Busy::default(), What::Close { on: left });
+        }
+    }
+
+    /// Takes the sessions that a worker has brought. If there is no room for
+    /// one, all are closed: those that are left are the worker's to close.
+    fn adopt<'c>(
+        &mut self,
+        local: &mut L,
+        brought: impl Iterator<Item = &'c mut L::Cap>,
+    ) -> Vec<L::Cap>
+    where
+        L::Cap: 'c,
+    {
+        let (mut ours, mut left) = (Vec::new(), Vec::new());
+        for cap in brought {
+            // After one that there is no room for, the others stay where they
+            // are.
+            let own = match left.is_empty() {
+                true => local.adopt(*cap),
+                false => None,
             };
-            *session = ours;
+            match own {
+                Some(own) => {
+                    *cap = own;
+                    ours.push(own);
+                }
+                None => left.push(*cap),
+            }
         }
-        self.came_to(turn, local, number, worker, end);
+        if !left.is_empty() {
+            self.closing.extend(ours);
+        }
+        left
     }
 
     fn came_to(
@@ -666,36 +856,47 @@ impl<L: Local> Calls<L> {
         worker: usize,
         end: End<L::Cap>,
     ) {
-        let running = |c: &&Came<L::Cap>| matches!(&c.state, State::Running { number: n, .. } if *n == number);
-        let came = self.came.iter().find(running);
-        let found = came.and_then(|c| match c.state {
+        let running = |c: &&mut Came<L::Cap>| matches!(&c.state, State::Running { number: n, .. } if *n == number);
+        let came = self.came.iter_mut().find(running);
+        let found = came.and_then(|c| match &mut c.state {
             State::Running {
                 id,
                 method,
                 target,
+                passes,
                 until,
                 left,
                 ..
-            } => Some((c.order, c.node, id, method, target, until, left)),
+            } => Some((
+                (c.order, c.node, *id, *method),
+                (*target, core::mem::take(passes), *until, *left),
+            )),
             _ => None,
         });
-        let Some((order, node, id, method, target, until, left)) = found else {
+        let Some(((order, node, id, method), (target, passes, until, left))) = found else {
             self.free(worker);
-            return self.drop_session(end);
+            return self.drop_sessions(end);
         };
-        if let Target::Session(export) = target {
-            let of = (node, export);
-            if let Some(e) = self.exports.get_mut(&of) {
-                e.calls = e.calls.saturating_sub(1);
-                if e.ended && e.calls == 0 {
-                    self.close_export(&of);
-                }
-            }
-            if matches!(end, End::Error { ended: true, .. }) {
-                self.export_is_gone(&of);
-            }
+        if let Target::Session(export) = target
+            && matches!(end, End::Error { ended: true, .. })
+        {
+            self.export_is_gone(local, &(node, export));
         }
-        let mut gives = None;
+        // Whose the badges are that came with the request. After a repeat,
+        // the manager has those of the first one.
+        let (outcome, replayed) = match &end {
+            End::Error {
+                outcome, replayed, ..
+            } => (Some(*outcome), *replayed),
+            End::Answer { head, body, .. } => (outcome_of(head, body), head.info.replayed()),
+            _ => (None, false),
+        };
+        if matches!(outcome, Some(Outcome::Refused | Outcome::Unreachable)) {
+            self.not_run(&passes);
+        } else if replayed {
+            self.not_kept(&passes);
+        }
+        let mut caps = Caps::NONE;
         let (head, body, long) = match end {
             End::Error { outcome, error, .. } => {
                 let no = No::new(outcome, error);
@@ -704,51 +905,37 @@ impl<L: Local> Calls<L> {
             End::Answer {
                 head,
                 body,
-                session,
+                sessions,
             } => {
-                let mut long = None;
-                let body = match body {
-                    Body::Short(body) => body,
-                    Body::Long(len) => {
-                        long = Some(len);
-                        Vec::new()
-                    }
-                };
-                if let Some(cap) = session {
-                    // Its manager keeps the answer for a moment longer than
-                    // the call's time.
-                    let until = until.saturating_add(SECOND);
-                    match self.export(turn, local, node, cap, id, until) {
-                        Some(export) => {
-                            gives = Some(export);
-                            (head, body, long)
-                        }
-                        None => {
-                            let no = No::no_memory(Outcome::Failed);
-                            (say::error_to(method), no.envelope(), None)
+                let of = (node, id, until);
+                match self.give_sessions(turn, local, of, target, &sessions) {
+                    Ok(given) => {
+                        caps = given;
+                        match body {
+                            Body::Short(body) => (head, body, None),
+                            Body::Long(len) => (head, Vec::new(), Some(len)),
                         }
                     }
-                } else {
-                    (head, body, long)
+                    Err(no) => (say::error_to(method), no.envelope(), None),
                 }
             }
-            End::Lost | End::Closed => {
+            _ => {
                 self.free(worker);
                 self.abandon(order, Reset::Abandoned);
                 return;
             }
         };
+        let gives = gives(&caps);
         if left {
             self.free(worker);
-            self.not_taken(&node, gives);
+            self.lose(&node, &gives);
             self.abandon(order, Reset::Abandoned);
             return;
         }
-        let answer = self.frame(&node, &head, &body, gives, long.map(|n| (worker, n)));
-        let Some(frame) = answer else {
+        let Some(frame) = frame(&head, &body, caps, long.map(|n| (worker, n))) else {
             // It is one that no frame can hold, though the method ran.
             self.free(worker);
-            self.not_taken(&node, gives);
+            self.lose(&node, &gives);
             return self.refuse(order, method, &No::internal(Outcome::Failed));
         };
         if long.is_none() {
@@ -763,45 +950,21 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    /// A session came for nobody.
-    fn drop_session(&mut self, end: End<L::Cap>) {
-        if let End::Answer {
-            session: Some(cap), ..
-        } = end
-        {
-            self.closing.push_back(cap);
+    /// Sessions came for nobody.
+    fn drop_sessions(&mut self, end: End<L::Cap>) {
+        if let End::Answer { sessions, .. } = end {
+            self.closing.extend(sessions.iter().map(|s| s.cap));
         }
     }
 
-    fn frame(
-        &self,
-        node: &ObjectId,
-        head: &ResponseHead,
-        body: &[u8],
-        gives: Option<u64>,
-        long: Option<(usize, usize)>,
-    ) -> Option<Frame<L::Cap>> {
-        let mut caps = Caps::NONE;
-        if let Some(export) = gives {
-            let rights = self.exports.get(&(*node, export))?.rights;
-            caps.push(CapDesc::Sender { export, rights })?;
+    /// The answer that brought these may not have reached anybody.
+    fn lose(&mut self, node: &ObjectId, gives: &[u64]) {
+        for export in gives {
+            self.not_taken(node, *export, 0);
         }
-        let len = long.map_or(body.len(), |(_, n)| n);
-        if len > crate::BODY_LIMIT as usize {
-            return None;
-        }
-        let front = stream::front(&Front {
-            caps,
-            head: Head::Answer(*head),
-            body: len,
-        })?;
-        Some(match long {
-            None => Frame::new(front, body, Rest::None, 0),
-            Some((worker, n)) => Frame::new(front, &[], Rest::Worker(worker), n),
-        })
     }
 
-    fn answer(&mut self, order: u64, frame: Frame<L::Cap>, gives: Option<u64>) {
+    fn answer(&mut self, order: u64, frame: Frame<L::Cap>, gives: Vec<u64>) {
         let turn = self.next_order();
         if let Some(i) = self.at(order)
             && let Some(came) = self.came.get_mut(i)
@@ -825,7 +988,7 @@ impl<L: Local> Calls<L> {
         });
         if let Some(front) = front {
             let frame = Frame::new(front, &no.envelope(), Rest::None, 0);
-            self.answer(order, frame, None);
+            self.answer(order, frame, Vec::new());
         }
     }
 
@@ -838,140 +1001,18 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    // ---- Exports ------------------------------------------------------------------------
-
-    fn admits_export(&self, node: &ObjectId) -> bool {
-        // A bind that runs may bring one, and so has a place.
-        let count = |of: &ObjectId| {
-            let binds = self.came.iter().filter(|c| {
-                let bind = Target::Bind(0);
-                let same =
-                    |t: &Target| core::mem::discriminant(t) == core::mem::discriminant(&bind);
-                c.node == *of && matches!(&c.state, State::Running { target, .. } if same(target))
-            });
-            binds.count() + self.exports.keys().filter(|(n, _)| n == of).count()
-        };
-        let mut nodes: Vec<ObjectId> = self.exports.keys().map(|(n, _)| *n).collect();
-        nodes.extend(self.came.iter().map(|c| c.node));
-        nodes.sort_unstable();
-        nodes.dedup();
-        EXPORTS.admits(count(node), nodes.iter().map(count))
-    }
-
-    /// Gives a session to a peer: its number there. None: it is no session,
-    /// and has gone.
-    fn export(
-        &mut self,
-        turn: &mut Turn<'_>,
-        local: &mut L,
-        node: ObjectId,
-        cap: L::Cap,
-        by: RequestId,
-        until: u64,
-    ) -> Option<u64> {
-        let mut same = self.exports.iter_mut();
-        let same = same.find(|((n, _), e)| *n == node && e.by == by && !e.ended);
-        if let Some(((_, export), e)) = same {
-            // The manager has answered a repeat with the same badge.
-            e.count = e.count.saturating_add(1);
-            e.until = until;
-            let export = *export;
-            local.delete(cap);
-            return Some(export);
-        }
-        let Some(rights) = local.rights(cap) else {
-            local.delete(cap);
-            return None;
-        };
-        let export = loop {
-            let mut octets = [0; 8];
-            (turn.random)(&mut octets);
-            let export = u64::from_be_bytes(octets);
-            if export != 0 && !self.exports.contains_key(&(node, export)) {
-                break export;
-            }
-        };
-        let export_of = Export {
-            cap,
-            // With read, the peer could receive on it.
-            rights: rights.missing_from(Rights::READ),
-            count: 1,
-            unsure: 0,
-            by,
-            until,
-            calls: 0,
-            ended: false,
-        };
-        self.exports.insert((node, export), export_of);
-        Some(export)
-    }
-
-    /// The answer that brought an export may not have reached anybody.
-    fn not_taken(&mut self, node: &ObjectId, gives: Option<u64>) {
-        let export = gives.and_then(|g| self.exports.get_mut(&(*node, g)));
-        if let Some(export) = export {
-            export.count = export.count.saturating_sub(1);
-            export.unsure = export.unsure.saturating_add(1);
-        }
-    }
-
-    /// Whether a worker has the bind that brought an export once more. Its
-    /// answer brings the same session, which mustn't be closed meanwhile.
-    fn asks_again(&self, node: &ObjectId, by: RequestId) -> bool {
-        self.came.iter().any(|c| {
-            let same = matches!(&c.state, State::Running { id, target: Target::Bind(_), .. }
-                if *id == by);
-            same && c.node == *node
-        })
-    }
-
-    /// Has a session closed, when no worker calls it any more.
-    fn close_export(&mut self, of: &(ObjectId, u64)) {
-        let Some(export) = self.exports.get_mut(of) else {
-            return;
-        };
-        export.ended = true;
-        if export.calls == 0 {
-            self.closing.push_back(export.cap);
-            self.exports.remove(of);
-        }
-    }
-
-    /// Its manager doesn't know it any more. The peer hears of it.
-    fn export_is_gone(&mut self, of: &(ObjectId, u64)) {
-        if self.session(of).is_none() {
-            return;
-        }
-        self.close_export(of);
-        self.notes.push(super::Note {
-            node: of.0,
-            request: PeerRequest::ExportEnded { export: of.1 },
-            on: None,
-        });
-    }
-
-    pub(super) fn forget_exports(&mut self, now: u64) {
-        let old = |e: &Export<L::Cap>| e.is_unsure() && e.until <= now;
-        let old = self.exports.iter().filter(|(_, e)| old(e));
-        for ((node, export), by) in old.map(|(of, e)| (*of, e.by)).collect::<Vec<_>>() {
-            if self.asks_again(&node, by) {
-                if let Some(e) = self.exports.get_mut(&(node, export)) {
-                    e.until = now.saturating_add(SECOND);
-                }
-                continue;
-            }
-            // If the peer has it after all, it hears that it has ended.
-            self.export_is_gone(&(node, export));
-        }
-    }
-
     pub(super) fn end_exports_of(&mut self, local: &mut L, node: ObjectId) {
         // Nothing of it goes on, whatever connection it came on.
         self.lose_where(local, &|c| c.node == node);
         let of = self.exports.keys().filter(|(n, _)| *n == node);
         for of in of.copied().collect::<Vec<_>>() {
-            self.close_export(&of);
+            self.close_export(local, &of);
         }
+        let mut badges = Vec::new();
+        for r in self.returned.extract_if(.., |r| r.is_to(&node)) {
+            badges.push(r.badge());
+        }
+        badges.into_iter().for_each(|b| self.close_proxy(b));
     }
 
     // ---- Seats -----------------------------------------------------------------------------
@@ -1015,16 +1056,16 @@ impl<L: Local> Calls<L> {
             match &came.state {
                 State::Running { .. } => self.call_off(local, order),
                 State::Answer { frame, gives, .. } => {
-                    let (worker, gives) = (worker_of(frame), *gives);
+                    let (worker, gives) = (worker_of(frame), gives.clone());
                     if let Some(worker) = worker {
                         self.free(worker);
                     }
-                    self.not_taken(&node, gives);
+                    self.lose(&node, &gives);
                     self.came.swap_remove(i);
                 }
                 State::Sent { gives } => {
-                    let gives = *gives;
-                    self.not_taken(&node, gives);
+                    let gives = gives.clone();
+                    self.lose(&node, &gives);
                     self.came.swap_remove(i);
                 }
                 State::Reading(_) | State::Queued { .. } => {
@@ -1214,13 +1255,13 @@ impl<L: Local> Calls<L> {
                 return true;
             };
             let node = came.node;
-            if let State::Sent { gives } = &came.state {
+            if let State::Sent { gives } = &mut came.state {
                 return match stream::fate(quic, came.stream) {
                     Fate::Sent => true,
                     Fate::Taken => false,
                     Fate::Refused => {
                         stream::reset(quic, came.stream, Reset::Canceled);
-                        lost.push((node, *gives));
+                        lost.push((node, core::mem::take(gives)));
                         false
                     }
                 };
@@ -1241,12 +1282,14 @@ impl<L: Local> Calls<L> {
                 }
                 stream::reset(quic, came.stream, Reset::Canceled);
                 free.extend(worker_of(frame));
+                lost.push((node, core::mem::take(gives)));
                 return false;
             }
             match frame.write(quic, came.stream, local, pieces) {
                 Wrote::Whole => {
                     free.extend(worker_of(frame));
-                    came.state = State::Sent { gives: *gives };
+                    let gives = core::mem::take(gives);
+                    came.state = State::Sent { gives };
                     true
                 }
                 Wrote::Blocked => true,
@@ -1257,7 +1300,7 @@ impl<L: Local> Calls<L> {
                 Wrote::Stopped | Wrote::Gone | Wrote::Unread => {
                     stream::reset(quic, came.stream, Reset::Abandoned);
                     free.extend(worker_of(frame));
-                    lost.push((node, *gives));
+                    lost.push((node, core::mem::take(gives)));
                     false
                 }
             }
@@ -1268,7 +1311,7 @@ impl<L: Local> Calls<L> {
             self.later = true;
         }
         for (node, gives) in lost {
-            self.not_taken(&node, gives);
+            self.lose(&node, &gives);
         }
     }
 }
@@ -1278,4 +1321,43 @@ fn worker_of<C>(frame: &Frame<C>) -> Option<usize> {
         Rest::Worker(worker) => Some(worker),
         _ => None,
     }
+}
+
+/// The exports that an answer brings.
+fn gives(caps: &Caps) -> Vec<u64> {
+    let gives = caps.iter().filter_map(|c| match c {
+        CapDesc::Sender { export, .. } => Some(export),
+        _ => None,
+    });
+    gives.collect()
+}
+
+/// The outcome of an error that a manager answers with. None: it is a reply,
+/// or its first octet says nothing.
+fn outcome_of(head: &ResponseHead, body: &Body) -> Option<Outcome> {
+    match body {
+        Body::Short(body) if head.answer == Answer::Error => message::error_outcome(body),
+        _ => None,
+    }
+}
+
+fn frame<C: Copy>(
+    head: &ResponseHead,
+    body: &[u8],
+    caps: Caps,
+    long: Option<(usize, usize)>,
+) -> Option<Frame<C>> {
+    let len = long.map_or(body.len(), |(_, n)| n);
+    if len > crate::BODY_LIMIT as usize {
+        return None;
+    }
+    let front = stream::front(&Front {
+        caps,
+        head: Head::Answer(*head),
+        body: len,
+    })?;
+    Some(match long {
+        None => Frame::new(front, body, Rest::None, 0),
+        Some((worker, n)) => Frame::new(front, &[], Rest::Worker(worker), n),
+    })
 }

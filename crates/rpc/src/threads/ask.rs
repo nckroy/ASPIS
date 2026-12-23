@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the main thread asks the engine: a message of one process to
+//! What the other threads ask the engine: a message of one process to
 //! itself, which nobody else ever sees.
 
 use alloc::vec::Vec;
@@ -19,6 +19,28 @@ pub enum Ask {
     State { node: ObjectId },
     /// The client of this grant has ended.
     EndGrant { grant: u32 },
+    /// Which of the capabilities that come with it are the engine's
+    /// endpoint. A worker asks it of what a manager gave: only the kernel
+    /// knows, and it says so to nobody but the endpoint's owner. The answer
+    /// is a [`Whose`].
+    Whose,
+}
+
+/// The badge of each capability that came with an [`Ask::Whose`], or 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Whose(pub(super) [u64; 3]);
+
+impl Whose {
+    pub(super) fn encode(self) -> Vec<u8> {
+        self.0.iter().flat_map(|b| b.to_be_bytes()).collect()
+    }
+
+    pub(super) fn decode(octets: &[u8]) -> Option<Whose> {
+        let (words, rest) = octets.as_chunks::<8>();
+        let words: &[[u8; 8]; 3] = words.try_into().ok()?;
+        rest.is_empty()
+            .then(|| Whose(words.map(u64::from_be_bytes)))
+    }
 }
 
 /// The answer.
@@ -64,6 +86,7 @@ impl Ask {
             Ask::Node { grant, node } => (0, Some(grant), Some(node)),
             Ask::State { node } => (1, None, Some(node)),
             Ask::EndGrant { grant } => (2, Some(grant), None),
+            Ask::Whose => (3, None, None),
         };
         let mut octets = Vec::from([kind]);
         octets.extend(grant.into_iter().flat_map(|g| g.to_be_bytes()));
@@ -85,6 +108,7 @@ impl Ask {
                 let grant = u32::from_be_bytes(rest.try_into().ok()?);
                 Some(Ask::EndGrant { grant })
             }
+            3 if rest.is_empty() => Some(Ask::Whose),
             _ => None,
         }
     }
@@ -103,6 +127,7 @@ mod tests {
             Ask::Node { grant: 7, node },
             Ask::State { node },
             Ask::EndGrant { grant: u32::MAX },
+            Ask::Whose,
         ] {
             let mut octets = ask.encode();
             assert_eq!(Ask::decode(&octets), Some(ask));
@@ -114,5 +139,11 @@ mod tests {
         }
         assert_eq!(Told::decode(&[TOLD.len() as u8]), None);
         assert_eq!(Told::decode(&[]), None);
+        let whose = Whose([0, 16, u64::MAX]);
+        let mut octets = whose.encode();
+        assert_eq!(Whose::decode(&octets), Some(whose));
+        octets.push(0);
+        assert_eq!(Whose::decode(&octets), None);
+        assert_eq!(octets.get(..23).and_then(Whose::decode), None);
     }
 }
