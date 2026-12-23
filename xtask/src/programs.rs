@@ -907,17 +907,19 @@ mod tests {
             fs::read_link(dir.join("product")).unwrap(),
             std::path::Path::new("..")
         );
+        // Every folder with a manifest, a member or not. The link isn't
+        // followed, and what `cargo` alone writes there, in `target`, has none.
         let mut manifests = vec![dir.join("Cargo.toml")];
         for entry in fs::read_dir(&dir).unwrap() {
             let entry = entry.unwrap();
-            // The link isn't followed.
-            if entry.file_type().unwrap().is_dir() {
-                manifests.push(entry.path().join("Cargo.toml"));
+            let manifest = entry.path().join("Cargo.toml");
+            if entry.file_type().unwrap().is_dir() && manifest.exists() {
+                manifests.push(manifest);
             }
         }
         assert!(manifests.len() > 5);
         for m in manifests {
-            let text = fs::read_to_string(&m).unwrap();
+            let text = fs::read_to_string(&m).unwrap_or_else(|e| panic!("{}: {e}", m.display()));
             assert_eq!(outside(&text), Vec::<&str>::new(), "{}", m.display());
         }
         assert_eq!(outside("a = { path = \"../crates/a\" }").len(), 1);
