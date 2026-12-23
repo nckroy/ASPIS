@@ -2894,3 +2894,116 @@ fn the_crash_model_stands_alone() {
         }
     }
 }
+
+/// `nts-wire`'s checks (C34c) pass the crate's own answers, and catch
+/// addresses, cookies and times that aren't in what came, a wrong reason,
+/// and a time that is taken without its tag.
+#[test]
+fn nts_wire_checks_catch_a_wrong_reader() {
+    use aspis_nts::dns::Addresses;
+    use aspis_nts::ke::{Aead, Reader};
+    use aspis_nts::ntp::{NotUsed, Told, Unfit};
+    use fuzz_gate::nts_targets::{hold_dns, hold_keys, hold_time, wire_seeds};
+    let seed = |name: &str| {
+        let mut all = wire_seeds().into_iter();
+        all.find(|(n, _)| n == name).unwrap().1
+    };
+    let dns = &seed("dns-one")[1..];
+    let address = |text: &str| Addresses::one(text.parse().unwrap());
+    assert_eq!(hold_dns(dns, Ok(address("2001:db8::"))), "dns-addresses");
+    assert!(panics(|| {
+        hold_dns(dns, Ok(address("2001:db8::7")));
+    }));
+    assert!(panics(|| {
+        hold_dns(dns, Ok(Addresses::NONE));
+    }));
+
+    let keys = &seed("keys-good")[2..];
+    let good = Reader::new().push(keys).unwrap().unwrap();
+    assert_eq!(hold_keys(keys, Ok(Some(good.clone()))), "keys-answer");
+    let mut other = good.clone();
+    other.cookies[3][5] ^= 1;
+    assert!(panics(|| {
+        hold_keys(keys, Ok(Some(other)));
+    }));
+    let mut none = good;
+    none.cookies.clear();
+    assert!(panics(|| {
+        hold_keys(keys, Ok(Some(none)));
+    }));
+
+    let aead = Aead::Siv256;
+    let (time, bad) = (&seed("time-good-0")[2..], &seed("time-bad-0")[2..]);
+    let told = Told {
+        transmit: u64::from_be_bytes(time[40..48].try_into().unwrap()),
+        // (0x400 / 2 + 0x600) / 65,536 of a second.
+        distance: 31_250_000,
+    };
+    assert_eq!(hold_time(aead, time, Ok(told)), "time-told");
+    for (packet, got) in [
+        (bad, Ok(told)),
+        (time, Err(NotUsed::Unfit(Unfit::Far))),
+        (time, Err(NotUsed::Unfit(Unfit::Certificate))),
+        (
+            time,
+            Ok(Told {
+                distance: 0,
+                ..told
+            }),
+        ),
+        (
+            time,
+            Ok(Told {
+                transmit: 9,
+                ..told
+            }),
+        ),
+    ] {
+        assert!(
+            panics(|| {
+                hold_time(aead, packet, got);
+            }),
+            "{got:?}"
+        );
+    }
+}
+
+/// `tcp-client`'s script catches a client that gives octets on twice or in
+/// the wrong order, that acknowledges what it didn't take, and that sends
+/// what isn't its own.
+#[test]
+fn tcp_client_checks_catch_a_wrong_client() {
+    use aspis_nts::tcp::Tcp;
+    use fuzz_gate::nts_targets::{script, tcp_seeds};
+    let seed = |name: &str| {
+        let mut all = tcp_seeds().into_iter();
+        all.find(|(n, _)| n == name).unwrap().1[1..].to_vec()
+    };
+    let right = |tcp: &mut Tcp, s: &[u8]| tcp.receive(s).to_vec();
+    let octets = seed("octets");
+    let sends = seed("sends");
+    script(&octets, right, Tcp::poll);
+    script(&sends, right, Tcp::poll);
+    let twice = |tcp: &mut Tcp, s: &[u8]| tcp.receive(s).repeat(2);
+    let lost = |tcp: &mut Tcp, s: &[u8]| tcp.receive(s).get(1..).unwrap_or_default().to_vec();
+    let nothing = |tcp: &mut Tcp, s: &[u8]| {
+        tcp.receive(s);
+        Vec::new()
+    };
+    assert!(panics(|| {
+        script(&octets, twice, Tcp::poll);
+    }));
+    assert!(panics(|| {
+        script(&octets, lost, Tcp::poll);
+    }));
+    assert!(panics(|| {
+        script(&octets, nothing, Tcp::poll);
+    }));
+    assert!(panics(|| {
+        script(&sends, right, |tcp, now, out| {
+            let len = tcp.poll(now, out)?;
+            out[len - 1] ^= 1;
+            Some(len)
+        });
+    }));
+}

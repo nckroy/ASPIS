@@ -101,16 +101,16 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # nine shards: `--shard i/9` runs every ninth target from the i-th, 8 or 7
-  # of the 70 in each (C17a's 13 kernel interface rows took the table from 15,
-  # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
-  # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
-  # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
-  # C23's two from 46; C21's is the 49th, and took the shards to 7; C18's
+  # nine shards: `--shard i/9` runs every ninth target from the i-th, 8 of the
+  # 72 in each (C17a's 13 kernel interface rows took the table from 15, and
+  # the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
+  # from 31; C20a's device row is the 40th; C22's three rows from 40, and the
+  # shards to 6; C20b's two from 43; C19's boot manifest is the 46th; C23's
+  # two from 46; C21's is the 49th, and took the shards to 7; C18's
   # `call-reader` is the 50th; C28's five from 50; C27's three from 55, and
   # the shards to 8; C31's one from 58; C25's one from 59; C75's two from 60;
   # C29's four from 62, and the shards to 9; C30a's one from 66; C75's
-  # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's one from 69).
+  # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's three from 69).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -522,6 +522,18 @@ jobs:
         run: cargo test --locked --release -p aspis-keys --test machine
         env:
           KEYS_RUNS_SCALE: "3"
+      # The time from public servers, among servers that lie, and its TCP over
+      # a bad link (C34c). A step of its own, since aspis-nts turns on
+      # aspis-crypto's `outside` for whatever is built beside it. It took 11
+      # seconds on a developer's machine, or 122 seconds of processor time on
+      # up to 16 threads, so about half a minute on four such cores.
+      # Unmeasured on CI.
+      - name: Seeded runs of the time from public servers, 20 times the per-change count
+        if: matrix.shard == 2
+        timeout-minutes: 6
+        run: cargo test --locked --release -p aspis-nts
+        env:
+          KSCHED_RUNS_SCALE: "20"
       # The root key's sessions in the key service (C35). In shard 2, since
       # the key service's step in shard 1 is close to its limit, and that
       # shard has no more minutes. They are short: 10,000 took 5 seconds on

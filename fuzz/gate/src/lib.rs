@@ -19,8 +19,8 @@
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
 //! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc`,
-//! C85's `aspis-crash-copy` and C34c's `aspis-public-cert`, from their
-//! paths. It is `std` and host-only; the parsers it tests stay `no_std` and
+//! C85's `aspis-crash-copy` and C34c's `aspis-public-cert` and `aspis-nts`,
+//! from their paths. It is `std` and host-only; the parsers it tests stay `no_std` and
 //! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
@@ -88,6 +88,7 @@ pub mod late_alarm;
 pub mod loader_targets;
 pub mod names_target;
 pub mod net_targets;
+pub mod nts_targets;
 pub mod object_id_targets;
 pub mod oracle;
 pub mod public_cert_targets;
@@ -1587,6 +1588,47 @@ pub const PUBLIC_CERT: Target = Target {
     dict: dict::public_cert,
 };
 
+/// What answers a client that asks public servers for the time: a name
+/// server, a server's keys, and its time (C34c; [`nts_targets`]). The tags
+/// are `aspis-crypto`'s.
+pub const NTS_WIRE: Target = Target {
+    name: "nts-wire",
+    chunk: "C34c",
+    adr: "0068, rules 4 and 5",
+    paths: &["crates/nts"],
+    extra_paths: &["crates/crypto"],
+    max_len: nts_targets::WIRE_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: nts_targets::nts_wire,
+    kinds: nts_targets::WIRE_KINDS,
+    kinds_of: nts_targets::wire_kinds,
+    seeds: nts_targets::wire_seeds,
+    dict: dict::nts_wire,
+};
+
+/// The TCP client that asks for the keys, against scripts of segments and
+/// against smoltcp's TCP over a bad link (C34c; [`nts_targets`]).
+pub const TCP_CLIENT: Target = Target {
+    name: "tcp-client",
+    chunk: "C34c",
+    adr: "0068, rules 4 and 5",
+    paths: &["crates/nts"],
+    extra_paths: &[],
+    max_len: nts_targets::TCP_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: nts_targets::tcp_client,
+    kinds: nts_targets::TCP_KINDS,
+    kinds_of: nts_targets::tcp_kinds,
+    seeds: nts_targets::tcp_seeds,
+    dict: dict::tcp_client,
+};
+
 /// The authorization tree's format (C27), which each of its targets reads.
 const TREE_PATHS: &[&str] = &[
     "crates/tree",
@@ -2028,7 +2070,8 @@ pub const CRASH_COPY: Target = Target {
 /// ([`rpc_targets`]), the authorization service's `authz-state` (C30a;
 /// [`authz_targets`]), the crash copies' `crash-copy` (C85;
 /// [`crash_targets`]), and C34c's `public-cert` ([`public_cert_targets`]),
-/// which is last. The order matters: the nightly deals
+/// `nts-wire` and `tcp-client` ([`nts_targets`]), which are last. The order
+/// matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -2104,15 +2147,17 @@ pub const TARGETS: &[Target] = &[
     AUTHZ_STATE,
     CRASH_COPY,
     PUBLIC_CERT,
+    NTS_WIRE,
+    TCP_CLIENT,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 70
-/// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
-/// (docs/design/call-language.md, "Seams for later", `--shard`).
+/// files against it). Nine, since C29, hold 8 of the 72 targets each, so each
+/// gets 525 s inside its shard's 4,200 s budget; a shard past 8 targets fails
+/// `nightly_shards`, and a tenth comes (docs/design/call-language.md, "Seams
+/// for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 9;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs

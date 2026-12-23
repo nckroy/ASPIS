@@ -679,9 +679,11 @@ fn a_change_selects_its_targets() {
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
-    // C34c's certificates have keys and signatures too.
+    // C34c's certificates have keys and signatures too, and the servers'
+    // times have tags.
     let public = ["public-cert"];
-    let crypto = and(&and(&and(&stored, &x509), &last), &public);
+    let outside = ["public-cert", "nts-wire"];
+    let crypto = and(&and(&and(&stored, &x509), &last), &outside);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
     assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
@@ -726,6 +728,12 @@ fn a_change_selects_its_targets() {
     assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509_public);
     assert_eq!(names(&["crates/public-cert/src/verify.rs"]), public);
     assert_eq!(names(&["crates/public-cert/tests/data/server.key"]), public);
+    // C34c's client, with the servers' half of its tests, which the seeds
+    // are made with.
+    for file in ["src/tcp.rs", "tests/common/mod.rs"] {
+        let file = format!("crates/nts/{file}");
+        assert_eq!(names(&[&file]), ["nts-wire", "tcp-client"], "{file}");
+    }
     // C25's crate, and what it takes from C28's: a realm's name, and the
     // test keys.
     assert_eq!(names(&["crates/keys/src/slot.rs"]), ["key-record"]);
@@ -1076,9 +1084,9 @@ fn nightly_shards() {
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
     // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
     // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
-    // each; C34c's one to 70, 8 or 7 each. At 73 targets a shard would hold
-    // 9 (466 s), and a tenth comes (docs/design/call-language.md, "Seams
-    // for later", `--shard`).
+    // each; C34c's three to 72, 8 each. At 73 targets a shard would hold 9
+    // (466 s), and a tenth comes (docs/design/call-language.md, "Seams for
+    // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())

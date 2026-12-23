@@ -307,6 +307,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-nts"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-public-cert",
+ "aspis-time",
+]
+
+[[package]]
 name = "aspis-object-id"
 version = "0.1.0"
 dependencies = [
@@ -1293,6 +1303,7 @@ dependencies = [
  "aspis-keys",
  "aspis-names",
  "aspis-net",
+ "aspis-nts",
  "aspis-object-id",
  "aspis-pci",
  "aspis-public-cert",

@@ -560,3 +560,17 @@ path = "fuzz_targets/public-cert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nts-wire"
+path = "fuzz_targets/nts-wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tcp-client"
+path = "fuzz_targets/tcp-client.rs"
+test = false
+doc = false
+bench = false
