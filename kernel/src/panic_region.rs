@@ -3,8 +3,8 @@
 
 //! The panic region: 16 KiB of RAM at a fixed place that survives a reset,
 //! where the panic path leaves its report for the next boot (ADR 0082, rule
-//! 8; kernel specification K93, "The panic region"). Its format, and why a
-//! record is whole or not there, are `aspis_panic_record`'s.
+//! 8; kernel specification, "The persistent panic region"). Its format, and
+//! why a record is whole or not there, are `aspis_panic_record`'s.
 //!
 //! - **The stub** takes the pages before every other allocation, and neither
 //!   clears nor reads them. Boot information record 13 says where they are.
