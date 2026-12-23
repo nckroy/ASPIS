@@ -4,7 +4,7 @@
 # 0093. The secure RPC transport
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22, updated 2026-12-23
 
 ## Context
 
@@ -94,7 +94,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
     - **Each peer has a `remote` grant of its own at each manager that peers may reach,** so the manager's own limits keep one peer from using up what the others need.
     - Exports and imports are counted for each peer, and die with its last connection.
 14. **Deadlines and repeats.** *The arithmetic is built. The rest is planned.* A call takes the time that is left along with it, less the round trip ([0071](0071-the-call-runtime.md), rule 7). A call without a deadline gets 30 seconds. An ID isn't sent again after `indeterminate`.
-15. **The program is `network-server`.** *Planned.* Its restart class is restart, and it isn't critical ([0082](0082-supervision-of-system-servers.md)). It is never dumped or debugged, because it holds every connection's keys. It says that it is ready before it has a certificate, a key, a date or an address.
+15. **The program is `network-server`.** *Planned.* Its restart class is restart, and it isn't critical ([0082](0082-supervision-of-system-servers.md)). It is never debugged, because it holds every connection's keys. If it crashes, its memory is copied, encrypted ([0098](0098-encrypted-copies-of-crashed-servers.md), proposed). It says that it is ready before it has a certificate, a key, a date or an address.
 16. **Left to C29b,** which comes before the first user of each: server streams between nodes, resumption, and page faults across nodes ([0057](0057-memory-objects-and-the-pager-protocol.md), rule 9). Until then a method that opens a stream, or passes a memory object, answers `capability_not_remotable`. *Planned.* Early data, content hashes and passing a session on to a third node have no chunk yet. *Open.*
 17. **Tests.**
     - *Built:* every rule marked built has tests on the host. Two engines meet over a network that loses, delays, repeats and reorders packets, with verdicts that take up to 5 seconds and with restarts: 2,000 seeded runs for each change and 40,000 nightly with a stand-in for TLS, and a few dozen with the real one. In the end both must have the same one connection, and nothing that both had confirmed may be lost without a cause. `aspis-quic` also meets the unmodified quinn-proto. The fuzz targets are `quic-datagram`, `quic-handshake`, `rpc-frame` and `rpc-translate`.
