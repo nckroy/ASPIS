@@ -1139,6 +1139,7 @@ dependencies = [
  "aspis-ip-server",
  "aspis-memory",
  "aspis-names",
+ "aspis-net",
  "aspis-object-id",
  "aspis-spawn",
  "aspis-storage",

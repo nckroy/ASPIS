@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-test-device"
-description = "The clients of the drivers in the boot test's device runs (C20b; test builds only)"
+description = "The clients of the drivers and of the IP server in the boot test (C20b, C75; test builds only)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

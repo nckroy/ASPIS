@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The entries of the boot test's device runs (C20b) that aren't drivers, and
-//! a driver that misbehaves: one program, which the root server starts under
-//! many names. The tables that say how are in
-//! `tools/boot-manifest/src/test_devices.rs`, and the runs in
-//! `xtask/src/boot_test.rs`.
+//! a driver that misbehaves, and the clients of the IP server (C75): one
+//! program, which the root server starts under many names. The tables that say
+//! how are in `tools/boot-manifest/src/test_devices.rs` and `test_net.rs`, and
+//! the runs in `xtask/src/boot_test.rs`.
 //!
 //! **The environment says what the process does:** `BEHAVIOR` names one of
 //! the modules below. A check that fails here panics, which ends the entry
@@ -35,7 +35,11 @@ mod t_load_watchdog;
 mod t_no_role;
 mod t_pages;
 mod t_report;
+mod t_restore;
+mod t_udp;
+mod t_udp_confined;
 mod t_watchdog;
+mod udp;
 mod virtio_rng_1;
 
 use aspis_boot::env;
@@ -57,6 +61,9 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"t-no-role" => with(start, "t-no-role", t_no_role::run),
         b"t-pages" => with(start, "t-pages", t_pages::run),
         b"t-report" => with(start, "t-report", t_report::run),
+        b"t-restore" => with(start, "t-restore", t_restore::run),
+        b"t-udp" => with(start, "t-udp", t_udp::run),
+        b"t-udp-confined" => with(start, "t-udp-confined", t_udp_confined::run),
         b"t-watchdog" => with(start, "t-watchdog", t_watchdog::run),
         b"virtio-rng-1" => with(start, "virtio-rng-1", virtio_rng_1::run),
         _ => panic!("an unknown behavior"),

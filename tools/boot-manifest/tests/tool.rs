@@ -292,6 +292,7 @@ fn each_entry_has_a_behavior() {
         (Table::Display, "test-display"),
         (Table::DisplayHold, "test-display"),
         (Table::DisplayBusy, "test-display"),
+        (Table::Net, "test-device"),
     ];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));

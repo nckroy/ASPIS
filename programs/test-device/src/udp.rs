@@ -1,0 +1,266 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A flow of the IP server, as its client has it (`aspis.net.udp`).
+
+use core::net::Ipv6Addr;
+
+use aspis_driver::{Process, limit, now_ms, opts};
+use aspis_interfaces::aspis::net::udp::v1 as udp;
+use aspis_rt::interfaces::eventcount::v1 as eventcount;
+use aspis_rt::kernel::{Eventcount, Memory};
+use aspis_rt::slots::CSlot;
+use aspis_rt::time::Deadline;
+use aspis_rt::window::{Area, Rw};
+use aspis_session::kernel::{WaitError, wait_result};
+use aspis_session::{Binder, Rt, Session, Want};
+use idl_rt::channel::WithCaps;
+use idl_rt::error::CallError;
+use idl_rt::kernel::Slot;
+use idl_rt::view::{Array, Seq, Unknown};
+
+use udp::errors::Error;
+use udp::methods;
+use udp::types::{AddressState, Datagram, SendResult};
+
+const SLOT: u64 = udp::consts::SLOT_SIZE as u64;
+/// The flow's memory: 32 slots to receive and 32 to send.
+const PAGES: u64 = 64 * SLOT / 4096;
+/// The script changes the network, or starts the server again, within this.
+const LONG_MS: u64 = 90_000;
+
+/// The IP server's run is gone, or this session no longer has its flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gone;
+
+impl Gone {
+    /// Anything else is this test's own mistake.
+    fn from(e: &CallError<'_, Error<'_>>) -> Gone {
+        match e.app() {
+            None | Some(Error::NotOpen(_)) => Gone,
+            Some(other) => panic!("a request that the IP server refused: {other:?}"),
+        }
+    }
+}
+
+/// How the node's network is.
+#[derive(Clone, Copy, Debug)]
+pub struct Network {
+    pub generation: u64,
+    /// The address that isn't link-local, once no address is checked any
+    /// more.
+    pub address: Option<Ipv6Addr>,
+}
+
+struct Opened {
+    data: Rw,
+    events: CSlot,
+    first_to_send: u16,
+    port: u16,
+}
+
+pub struct Udp<'c> {
+    client: udp::Client<Session<'c, Rt>>,
+    opened: Option<Opened>,
+}
+
+impl<'c> Udp<'c> {
+    /// `None` when nobody serves it now.
+    pub fn bind(b: &mut Binder<'c, Rt>) -> Option<Udp<'c>> {
+        let want = Want::all(&udp::META, "test-device");
+        let channel = b.bind(&want, limit()).ok()?;
+        Some(Udp {
+            client: udp::Client { channel },
+            opened: None,
+        })
+    }
+
+    pub fn network(&mut self) -> Result<Network, Gone> {
+        let unknown_ = Unknown::default();
+        let r = self
+            .client
+            .state(&opts(), methods::state::Request { unknown_ });
+        let s = r.map_err(|e| Gone::from(&e))?;
+        let (mut checked, mut address) = (true, None);
+        for a in s.addresses.iter() {
+            let mut ip = [0; 16];
+            for (to, from) in ip.iter_mut().zip(a.address.0.iter()) {
+                *to = from;
+            }
+            let ip = Ipv6Addr::from(ip);
+            checked &= a.state != AddressState::TENTATIVE;
+            if a.state == AddressState::PREFERRED && !ip.is_unicast_link_local() {
+                address = address.or(Some(ip));
+            }
+        }
+        Ok(Network {
+            generation: s.generation,
+            address: address.filter(|_| s.link_up && checked),
+        })
+    }
+
+    /// Opens the flow, whose memory is mapped at `there`.
+    pub fn open(&mut self, there: Area) -> Result<(), Gone> {
+        let unknown_ = Unknown::default();
+        let r = self
+            .client
+            .open(&opts(), methods::open::Request { unknown_ });
+        let WithCaps { reply, mut caps } = r.map_err(|e| Gone::from(&e))?;
+        assert_eq!((reply.receive_slots, reply.send_slots), (32, 32));
+        let (Some(data), Some(events)) = (caps.take(reply.datagrams), caps.take(reply.events))
+        else {
+            panic!("an open that gave nothing");
+        };
+        let data = match Rw::map_in(there, Memory::from(Slot(data.address)), 0) {
+            Ok(w) => w,
+            Err((_, e)) => panic!("can't map the slots: {e:?}"),
+        };
+        self.opened = Some(Opened {
+            data,
+            events,
+            first_to_send: reply.receive_slots,
+            port: reply.port,
+        });
+        Ok(())
+    }
+
+    /// Room for [`Udp::open`].
+    pub fn room(p: &mut Process<'_, '_>) -> Area {
+        p.addresses(PAGES)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.opened().port
+    }
+
+    /// Ends the session, and gives the slot of its eventcount.
+    pub fn end(self) -> Option<CSlot> {
+        self.opened.map(|o| o.events)
+    }
+
+    fn opened(&self) -> &Opened {
+        match &self.opened {
+            Some(o) => o,
+            None => panic!("the flow isn't open"),
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        // If it is gone, the next wait says so too.
+        read(self.opened().events).unwrap_or_default()
+    }
+
+    /// Waits past `count` for at most `ms`.
+    pub fn wait(&self, count: u64, ms: u64) -> Result<(), Gone> {
+        let until = match Deadline::after(ms * 1_000_000) {
+            Ok(d) => d.counts(),
+            Err(e) => panic!("no clock: {e:?}"),
+        };
+        let events = Eventcount::from(Slot(self.opened().events.address));
+        match wait_result(eventcount::Calls::wait(&events, count + 1, Some(until))) {
+            Ok(_) | Err(WaitError::TimedOut) => Ok(()),
+            Err(_) => Err(Gone),
+        }
+    }
+
+    /// Waits until the network says `Some`, and gives that.
+    pub fn until<T>(&mut self, what: &str, f: impl Fn(&Network) -> Option<T>) -> Result<T, Gone> {
+        let start = now_ms();
+        loop {
+            let count = self.count();
+            if let Some(t) = f(&self.network()?) {
+                return Ok(t);
+            }
+            assert!(now_ms() - start < LONG_MS, "waited in vain for {what}");
+            self.wait(count, 1_000)?;
+        }
+    }
+
+    /// Sends a datagram from the first slot, which must be free.
+    pub fn send(&mut self, to: Ipv6Addr, port: u16, data: &[u8]) -> Result<SendResult, Gone> {
+        let o = self.opened();
+        let slot = o.first_to_send;
+        assert!(o.data.write(u64::from(slot) * SLOT, data));
+        let (remote, any) = (to.octets(), Ipv6Addr::UNSPECIFIED.octets());
+        let datagram = [Datagram {
+            slot,
+            length: data.len() as u16,
+            remote: Array(Seq::Slice(&remote)),
+            remote_port: port,
+            local: Array(Seq::Slice(&any)),
+            ecn: 0,
+            unproved: false,
+        }];
+        let request = methods::send::Request {
+            datagrams: Seq::Slice(&datagram),
+            unknown_: Unknown::default(),
+        };
+        let r = self.client.send(&opts(), request);
+        let r = r.map_err(|e| Gone::from(&e))?;
+        assert_eq!(r.taken, 1);
+        match r.results.iter().next() {
+            Some(result) => Ok(result),
+            None => panic!("a send with no result"),
+        }
+    }
+
+    /// Waits until the server is done with the first slot.
+    pub fn sent(&mut self) -> Result<(), Gone> {
+        let start = now_ms();
+        let slot = self.opened().first_to_send;
+        loop {
+            let count = self.count();
+            let unknown_ = Unknown::default();
+            let r = self
+                .client
+                .sent(&opts(), methods::sent::Request { unknown_ });
+            let r = r.map_err(|e| Gone::from(&e))?;
+            if r.free.iter().any(|n| n == slot) {
+                return Ok(());
+            }
+            assert!(now_ms() - start < LONG_MS, "a slot never came back");
+            self.wait(count, 1_000)?;
+        }
+    }
+
+    /// Takes what came, has `f` look at each, with where it is from, and
+    /// gives the slots back.
+    pub fn receive(&mut self, mut f: impl FnMut(Ipv6Addr, u16, &[u8])) -> Result<(), Gone> {
+        const MOST: usize = udp::consts::MAX_BATCH as usize;
+        let (mut back, mut count) = ([0; MOST], 0);
+        // The slots of each call go back with the next.
+        loop {
+            let request = methods::receive::Request {
+                give_back: Seq::Slice(&back[..count]),
+                unknown_: Unknown::default(),
+            };
+            let r = self.client.receive(&opts(), request);
+            let r = r.map_err(|e| Gone::from(&e))?;
+            let Some(o) = &self.opened else {
+                panic!("the flow isn't open");
+            };
+            count = 0;
+            for d in r.datagrams.iter() {
+                assert!(d.slot < o.first_to_send, "{d:?}");
+                let mut octets = [0; SLOT as usize];
+                let octets = &mut octets[..usize::from(d.length)];
+                assert!(o.data.read(u64::from(d.slot) * SLOT, octets));
+                let mut from = [0; 16];
+                for (to, from) in from.iter_mut().zip(d.remote.0.iter()) {
+                    *to = from;
+                }
+                f(Ipv6Addr::from(from), d.remote_port, octets);
+                back[count] = d.slot;
+                count += 1;
+            }
+            if count == 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// The count of an eventcount, unless it is gone.
+pub fn read(events: CSlot) -> Option<u64> {
+    eventcount::Calls::read(&Eventcount::from(Slot(events.address))).ok()
+}

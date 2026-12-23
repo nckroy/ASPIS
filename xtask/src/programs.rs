@@ -241,7 +241,7 @@ pub const KERNEL_FUZZ: &[Program] = &[
 /// The program that the entries of the boot test are.
 const TEST_ENTRY: Program = program("aspis-test-entry", "test-entry");
 
-/// The program that the clients of the drivers are.
+/// The program that the clients of the drivers and of the IP server are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
 
 /// The boot test's programs (C19): the root server itself, with the test
@@ -340,6 +340,19 @@ pub const DISPLAY_TEST: &[Program] = &[
 /// The programs of the boot test's runs with the name service (C23).
 pub const NAMES_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY, NAME_SERVICE];
 
+/// The programs of the boot test's runs with the IP server (C75), and its
+/// clients.
+pub const NET_TEST: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_NET,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    IP_SERVER,
+    TEST_DEVICE,
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -365,6 +378,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(NAMES_TEST)
         .chain(SERVERS_TEST)
         .chain(PDP_TEST)
+        .chain(NET_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -842,6 +856,7 @@ mod tests {
     fn only_a_test_build_has_what_is_for_tests() {
         for (list, has) in [
             (PRODUCTION, &[SEED_HOOK, TEST_FLOWS][..]),
+            (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
