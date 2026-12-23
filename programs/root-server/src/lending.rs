@@ -25,7 +25,9 @@
 //! process gets the session of `aspis.memory.pager` for it, by which it
 //! registers as the pager that the server asks for the job's pages. A process
 //! that ran before the server came can't be given one any more. So an entry
-//! with a cache job comes after the memory server in the manifest.
+//! with a cache job comes after the memory server in the manifest, which the
+//! manifest's check requires. If one runs all the same, its cache job gets no
+//! memory endpoint and stays at what it reserves ([`look`]).
 //!
 //! **A `register` can hold B for [`WITHIN_MS`],** times the scale, and a
 //! start with a cache job makes two. Nobody else is started meanwhile.
@@ -390,7 +392,8 @@ pub fn look(on: &Starts<'_>) {
         let Ok(Some(r)) = register(on, entry) else {
             continue;
         };
-        match r.switch(on, entry) {
+        // Not a cache job's: nobody could be asked for its pages.
+        match r.run.switch(on, entry) {
             Ok(()) => lends += 1,
             Err(n) => {
                 let name = on.entry(entry).name;
@@ -401,7 +404,7 @@ pub fn look(on: &Starts<'_>) {
             let name = on.entry(entry).name;
             log!(
                 ERROR,
-                "{} started before the memory server, which can't ask it for its cache's pages",
+                "{} started before the memory server, so its cache job borrows nothing",
                 &*name
             );
         }
@@ -433,14 +436,20 @@ pub fn unregister(on: &Starts<'_>, entry: usize, of: Of) {
             (_, e) => Some(e.map_or(0, |e| e.code().into())),
         })
     });
-    if let Some(Err(Some(n))) = r {
-        let n: u32 = n;
-        let name = on.entry(entry).name;
-        let said = of.said();
-        log!(
-            ERROR,
-            "{}{said} stays registered as {number}: error {n}",
-            &*name
-        );
+    let name = on.entry(entry).name;
+    let said = of.said();
+    match r {
+        Some(Err(Some(n))) => {
+            let n: u32 = n;
+            log!(
+                ERROR,
+                "{}{said} stays registered as {number}: error {n}",
+                &*name
+            );
+        }
+        Some(Ok(()) | Err(None)) if cfg!(aspis_test_build) => {
+            log!(INFO, "{}{said} is off the memory server's list", &*name);
+        }
+        _ => {}
     }
 }

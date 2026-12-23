@@ -38,7 +38,7 @@
 //! | 26 | An entry with a `power_key` route calls above every thread of any other with `root_interface`: both routes lead to one endpoint, whose callers wait by priority |
 //! | 27 | The entry that gets the pool is the memory server: its end reboots the node, it serves an endpoint, and no other entry calls a server above the lowest of its endpoints |
 //! | 28 | With such an entry, the low watermark covers what every job may always borrow, and the headroom covers the low watermark |
-//! | 29 | A cache job's limit, its piece and the memory server's rows fit |
+//! | 29 | A cache job's limit, its piece and the memory server's rows fit, and its entry comes after the memory server |
 //! | 30 | A passive endpoint is served by another thread than the main one, which is its guardian: the main thread runs above it, and the entry's share has room for the guardian's spare context |
 //! | 31 | `liveness_ms` is at least 4 s, and its entry has `lifecycle`, in whatever phase it stops: the question comes on that session |
 //! | 32 | What a critical entry can't start without is critical: its managers, those that offer it a session, and the makers of the conditions it waits for. So one that stays away reboots the node by its own class |
@@ -491,6 +491,10 @@ pub enum Reason {
     /// There is a memory server, and it has no row for each of the other
     /// entries and the cache jobs.
     TooManyLentJobs,
+    /// The entry has a cache job, and comes before the memory server. A
+    /// process that runs already can't be given [`CACHE_PAGER`], so the server
+    /// would lend to the job and couldn't ask anybody for its pages.
+    CacheBeforeMemoryServer,
     // Rule 30.
     /// The main thread serves a passive endpoint: nobody would be its
     /// guardian.
@@ -624,6 +628,7 @@ impl fmt::Display for Reason {
             CacheLimitUnderPages => "has a cache job with a limit under its reservation",
             BadCachePiece => "has a cache job with a piece that isn't of 2^17 to 2^24 octets",
             TooManyLentJobs => "has a memory server, and more than 31 other entries and cache jobs",
+            CacheBeforeMemoryServer => "has a cache job, and comes before the memory server",
             PassiveByMain => "serves a passive endpoint on its main thread, which must guard it",
             PassiveTooHigh => "serves a passive endpoint no lower than its main thread runs",
             NoSpareShare { cores } => {
@@ -893,16 +898,20 @@ fn budgets(e: &Entry<'_>) -> Result<(), Reason> {
 }
 
 /// Rule 29, for the manifest: the memory server lends to every entry but its
-/// own, and to every cache job.
+/// own, and to every cache job, whose entries come after it.
 fn lent_jobs(m: &Manifest<'_>) -> Result<(), Refusal> {
-    if !m.entries.iter().any(|e| gets_pool(&e)) {
+    let Some(server) = m.entries.iter().position(|e| gets_pool(&e)) else {
         return Ok(());
-    }
-    let caches = m.entries.iter().filter(|e| e.jobs.cache_pages > 0);
+    };
+    let has_cache = |e: &Entry<'_>| e.jobs.cache_pages > 0;
+    let caches = m.entries.iter().filter(has_cache);
     if m.entries.len() - 1 + caches.count() > MAX_LENT_JOBS {
         return Err(whole(Reason::TooManyLentJobs));
     }
-    Ok(())
+    match m.entries.iter().take(server).position(|e| has_cache(&e)) {
+        Some(i) => Err(at(i, Reason::CacheBeforeMemoryServer)),
+        None => Ok(()),
+    }
 }
 
 /// Rule 29, for an entry on its own.

@@ -1076,6 +1076,28 @@ fn rule_29_the_memory_servers_rows() {
     assert_eq!(MAX_LENT_JOBS + 1, aspis_memory::settings::ROWS);
 }
 
+/// An entry with a cache job comes after the memory server, whose session it
+/// needs from its start.
+#[test]
+fn rule_29_a_cache_job_comes_after_the_memory_server() {
+    // The memory server is second, and the entry `cache` has a cache job.
+    let m = |cache: usize, pool: bool| {
+        let mut all: Vec<_> = (0..3).map(|i| entry(&format!("e{i}"))).collect();
+        if pool {
+            all[1].routes = seq(vec![route("pool", Resource::Pool)]);
+            all[1].serves = seq(vec![served("main", 100)]);
+            (all[1].class, all[1].critical) = (Class::Reboot, true);
+        }
+        cached(&mut all[cache]);
+        manifest_of(all)
+    };
+    let before = at(0, Reason::CacheBeforeMemoryServer);
+    assert_eq!(refusal(&m(0, true)), before);
+    passes(&m(2, true));
+    // Without a memory server the job stays at what it reserves.
+    passes(&m(0, false));
+}
+
 // Rule 15.
 
 #[test]

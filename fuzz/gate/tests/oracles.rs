@@ -1340,6 +1340,7 @@ fn a_manifest_let_by_is_caught() {
         "pool-not-reboot": Reason::PoolNotReboot,
         "pool-serves-nothing": Reason::UnknownEndpoint,
         "pool-served-too-low": Reason::ServedTooLow,
+        "cache-before-memory-server": Reason::CacheBeforeMemoryServer,
         "low-watermark": Reason::LowWatermark,
         "headroom-under-watermark": Reason::HeadroomUnderWatermark,
         "pool-watches": Reason::OfferMismatch,

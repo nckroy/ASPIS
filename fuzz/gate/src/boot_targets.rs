@@ -127,6 +127,7 @@ kinds! {
         Reason::CacheLimitUnderPages => "cache-limit-under-pages",
         Reason::BadCachePiece => "bad-cache-piece",
         Reason::TooManyLentJobs => "too-many-lent-jobs",
+        Reason::CacheBeforeMemoryServer => "cache-before-memory-server",
         Reason::ShortLiveness => "short-liveness",
         Reason::LivenessNotAsked => "liveness-not-asked",
         Reason::NeedsUncritical => "needs-uncritical",
@@ -356,6 +357,9 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         !lends || entries.len() + caches <= 32,
         "too many to lend to"
     );
+    // What backs a cache job gets its session with it at its start.
+    let mut early = entries.iter().take_while(|e| lends && !pool(e));
+    assert!(early.all(|e| e.jobs.cache_pages == 0), "nobody to ask");
     assert!(granted.iter().all(|&n| n <= MAX_MANAGER_GRANTS));
     assert!(offers.iter().all(|o| o.len() <= MAX_OFFERS));
     let mut done = vec![false; entries.len()];
@@ -972,6 +976,13 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     e[place("memory")].serves = seq(vec![served("main", 99)]);
     e[place("storage")].grants = Seq::default();
     add("pool-served-too-low", 0, &node(e));
+    let mut e = servers();
+    let mut early = entry("early");
+    (early.jobs.cache_pages, early.jobs.cache_limit_pages) = (1, 1);
+    early.jobs.cache_piece_bits = 17;
+    early.jobs.service_piece_bits = 19;
+    e.insert(0, early);
+    add("cache-before-memory-server", 0, &node(e));
     let mut m = node(servers());
     m.memory.low_watermark_pages = 3_071;
     add("low-watermark", 0, &m);
