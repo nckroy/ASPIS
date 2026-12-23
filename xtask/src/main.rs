@@ -1147,6 +1147,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-store",
                 "-p",
+                "aspis-storage",
+                "-p",
                 "aspis-gpt",
                 "-p",
                 "xtask",
@@ -2162,6 +2164,8 @@ fn lint() {
         "-p",
         "aspis-store",
         "-p",
+        "aspis-storage",
+        "-p",
         "aspis-gpt",
         "-p",
         "xtask",
@@ -2258,8 +2262,9 @@ fn lint() {
     // and aspis-kfuzz, the kernel fuzzer's programs, which its root server
     // and workers run (C71), aspis-boot, the root server's boot logic
     // (C19), aspis-ksmmu, the kernel's SMMUv3 logic (C20a), aspis-store,
-    // the object store the storage server runs, and aspis-gpt, which it
-    // finds its partition with (C22), aspis-devices, aspis-pci and
+    // the object store the storage server runs, aspis-storage, that
+    // server's logic, and aspis-gpt, which it finds its partition with
+    // (C22), aspis-devices, aspis-pci and
     // aspis-virtio, the device manager's, the PCIe driver's and the virtio
     // drivers', and aspis-driver, which all of them share (C20b),
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
@@ -2281,7 +2286,8 @@ fn lint() {
             .args(["-p", "aspis-session", "-p", "aspis-manager"])
             .args(["-p", "aspis-names"])
             .args(["-p", "aspis-kfuzz", "-p", "aspis-boot", "-p", "aspis-ksmmu"])
-            .args(["-p", "aspis-store", "-p", "aspis-gpt"])
+            .args(["-p", "aspis-store", "-p", "aspis-storage"])
+            .args(["-p", "aspis-gpt"])
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
