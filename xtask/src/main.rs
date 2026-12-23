@@ -1932,28 +1932,39 @@ fn check_crypto_quic_users() {
     }
 }
 
-/// The manifests, besides those of tests, that may turn on aspis-store's
-/// `testing` feature. The fuzz workspace is its own build, so the feature
-/// reaches no program.
-const STORE_TESTING_USERS: &[&str] = &["fuzz/gate/Cargo.toml"];
+/// The crates whose `testing` feature has the store's test key, each with
+/// the manifests, besides those of tests, that may turn it on. The fuzz
+/// workspace is its own build, so the feature reaches no program.
+/// aspis-storage's turns on aspis-store's ([`STORE_TESTING_FORWARD`]), so
+/// nobody else may turn that one on either.
+const STORE_TESTING_USERS: &[(&str, &[&str])] = &[
+    ("aspis-store", &["fuzz/gate/Cargo.toml"]),
+    ("aspis-storage", &[]),
+];
 
-/// Fails if a manifest outside [`STORE_TESTING_USERS`] turns on
-/// aspis-store's `testing` feature, but for its tests. The feature has the
-/// test key, and numbers that can be given again, which would open what a
-/// disk has. Cargo merges features across a build, so one program that
-/// named it would bring both to every program beside it.
+/// The one feature that may turn on aspis-store's `testing`: a manifest, and
+/// the line in it. The rest of that manifest is checked as any other.
+const STORE_TESTING_FORWARD: (&str, &str) = (
+    "crates/storage/Cargo.toml",
+    "testing = [\"aspis-store/testing\"]",
+);
+
+/// Fails if a manifest that [`STORE_TESTING_USERS`] doesn't name turns on
+/// aspis-store's `testing` feature or aspis-storage's, but for its tests.
+/// The feature has the test key, and numbers that can be given again, which
+/// would open what a disk has. Cargo merges features across a build, so one
+/// program that named it would bring both to every program beside it.
 fn check_store_testing_users() {
     let manifests = grammars::tracked(&["*Cargo.toml"]);
     for path in manifests
         .iter()
         .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.toml"))
-        .filter(|p| !STORE_TESTING_USERS.contains(&p.as_str()))
     {
         let text =
             fs::read_to_string(root().join(path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
-        if turns_on_store_testing(&text) {
+        if let Some(package) = store_testing_refused(path, &text) {
             fail(format!(
-                "{path} may turn on aspis-store's `testing` feature outside its tests, \
+                "{path} may turn on {package}'s `testing` feature outside its tests, \
                  which has a known key and numbers that repeat; only the manifests in \
                  xtask's STORE_TESTING_USERS may"
             ));
@@ -1961,12 +1972,30 @@ fn check_store_testing_users() {
     }
 }
 
-/// Whether a manifest may turn on aspis-store's `testing` feature for
+/// The package of [`STORE_TESTING_USERS`] whose `testing` feature this
+/// manifest may turn on, and must not.
+fn store_testing_refused(path: &str, manifest: &str) -> Option<&'static str> {
+    let (forwards, forward) = STORE_TESTING_FORWARD;
+    let kept = |line: &&str| path != forwards || line.trim() != forward;
+    let manifest: String = manifest
+        .lines()
+        .filter(kept)
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    let mut packages = STORE_TESTING_USERS.iter();
+    let refused = |(package, users): &&(&str, &[&str])| {
+        !users.contains(&path) && turns_on_testing(&manifest, package)
+    };
+    packages.find(refused).map(|(package, _)| *package)
+}
+
+/// Whether a manifest may turn on this package's `testing` feature for
 /// something else than tests. It reads the manifest as text and errs on the
 /// side of yes, as [`check_crypto_quic_users`] does.
-fn turns_on_store_testing(manifest: &str) -> bool {
+fn turns_on_testing(manifest: &str, package: &str) -> bool {
     let mut for_tests = false;
-    let (mut names_store, mut names_testing) = (false, false);
+    let forwards = ["/testing", "?/testing"].map(|end| format!("{package}{end}"));
+    let (mut names_package, mut names_testing) = (false, false);
     for line in manifest.lines() {
         let line = line.split_once('#').map_or(line, |(code, _)| code);
         if line.trim_start().starts_with('[') {
@@ -1975,13 +2004,13 @@ fn turns_on_store_testing(manifest: &str) -> bool {
         if for_tests {
             continue;
         }
-        if line.contains("aspis-store/testing") || line.contains("aspis-store?/testing") {
+        if forwards.iter().any(|f| line.contains(f)) {
             return true;
         }
-        names_store |= line.contains("aspis-store") && !line.contains("name =");
+        names_package |= line.contains(package) && !line.contains("name =");
         names_testing |= line.contains("\"testing\"");
     }
-    names_store && names_testing
+    names_package && names_testing
 }
 
 /// Whether the manifest `path` may turn on aspis-seal's `testing` feature.
@@ -2569,7 +2598,7 @@ mod tests {
             "[dev-dependencies]\na = \"1\"\n[build-dependencies]\naspis-store = { path = \"s\", features = [\"testing\"] }\n",
         ];
         for manifest in yes {
-            assert!(turns_on_store_testing(manifest), "{manifest}");
+            assert!(turns_on_testing(manifest, "aspis-store"), "{manifest}");
         }
         let no = [
             "[package]\nname = \"aspis-store\"\n[features]\ntesting = []\n[dev-dependencies]\naspis-store = { path = \".\", features = [\"testing\"] }\n",
@@ -2577,7 +2606,57 @@ mod tests {
             "[dependencies]\naspis-call = { workspace = true, features = [\"testing\"] }\n",
         ];
         for manifest in no {
-            assert!(!turns_on_store_testing(manifest), "{manifest}");
+            assert!(!turns_on_testing(manifest, "aspis-store"), "{manifest}");
+        }
+    }
+
+    /// The storage server's `testing` turns on the store's, so nobody else
+    /// may turn it on either. Its manifest may have that one line, and
+    /// nothing else that does it.
+    #[test]
+    fn the_stores_test_key_has_no_way_round() {
+        let (path, line) = STORE_TESTING_FORWARD;
+        let read = |path| fs::read_to_string(root().join(path)).unwrap();
+        let real = read(path);
+        assert!(real.lines().any(|l| l == line), "{path} has no such line");
+        assert_eq!(store_testing_refused(path, &real), None);
+        // The line does it, and only that manifest may have it.
+        let server = "programs/storage-server/Cargo.toml";
+        assert_eq!(store_testing_refused(server, &real), Some("aspis-store"));
+        for (from, to) in [
+            (
+                line,
+                "default = [\"testing\"]\ntesting = [\"aspis-store/testing\"]",
+            ),
+            (line, "testing = []\nmodels = [\"aspis-store/testing\"]"),
+            (
+                "aspis-store.workspace = true\n",
+                "aspis-store = { workspace = true, features = [\"testing\"] }\n",
+            ),
+        ] {
+            assert_eq!(real.matches(from).count(), 1, "{from}");
+            let changed = real.replacen(from, to, 1);
+            let is = store_testing_refused(path, &changed);
+            assert_eq!(is, Some("aspis-store"), "{to}");
+        }
+
+        let product =
+            "[dependencies]\naspis-storage = { workspace = true, features = [\"testing\"] }";
+        let forward = "[features]\ntesting = [\"aspis-storage/testing\"]";
+        let tests = "[dependencies]\naspis-storage.workspace = true\n[dev-dependencies]\n\
+                     aspis-storage = { workspace = true, features = [\"testing\"] }";
+        for path in [server, "crates/boot/Cargo.toml", "fuzz/gate/Cargo.toml"] {
+            for text in [product, forward] {
+                let is = store_testing_refused(path, text);
+                assert_eq!(is, Some("aspis-storage"), "{path}: {text}");
+            }
+            assert_eq!(store_testing_refused(path, tests), None, "{path}");
+        }
+        // The fuzz targets have the store's, and so has nobody in a program.
+        let store = product.replace("aspis-storage", "aspis-store");
+        assert_eq!(store_testing_refused("fuzz/gate/Cargo.toml", &store), None);
+        for path in [server, path] {
+            assert_eq!(store_testing_refused(path, &store), Some("aspis-store"));
         }
     }
 
