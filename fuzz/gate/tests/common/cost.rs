@@ -20,13 +20,17 @@
 //!   allocator (`fuzz_alloc`) raises the ratio by all of its slowdown. The
 //!   ratio is given in seconds of the laptop that the timeouts were set
 //!   on, at its full clock ([`REFERENCE_SECS`]).
+//! - **On Linux, the processor time itself** ([`OWN_TIME`]). The ratio
+//!   carries from one state of a core to another, but not to another kind
+//!   of core, so away from the laptop's kind a run is held to a share of
+//!   the timeout in the time it took there.
 //! - **A fixed number of rounds, and their median.** A clock that changes
 //!   within a round makes its ratio too high or too low, so neither the
 //!   least nor the first below the limit is taken.
 //! - **Each run by itself.** The median drops work done only the first time
 //!   an input runs, or only on some runs, but the timeout is for every run.
-//!   So no single run may cost over [`ONCE`] times the limit, the first
-//!   included.
+//!   So no single run may cost over [`ONCE`] times the limit, nor over the
+//!   whole timeout, the first included ([`one_run`]).
 //! - **Again before it fails.** On a busy machine at background priority
 //!   even a median has come out 1.6 times too high. So an input over its
 //!   limit counts when most of a few fresh processes find it over too
@@ -51,18 +55,101 @@ use fuzz_gate::Target;
 /// `bounds.rs` prints moves by one factor, measure this again.
 const REFERENCE_SECS: f64 = 6.5e-3;
 
-/// The share of its timeout that a seed may take in the fuzz build on the
-/// laptop. CI's runners replay the same seeds 2 to 3 times as slowly, so
-/// a seed at this limit still ends within the timeout there.
-pub const SEED: f64 = 1.0 / 3.0;
+/// Whether a cost is this machine's own processor time, not a figure in
+/// the laptop's. It is on Linux, which CI's runners run, and not on macOS.
+///
+/// CI's first run of these tests (2026-12-23, an `ubuntu-24.04-arm`
+/// runner) showed that the ratio to the reference isn't the same there.
+/// The reference took 8.0 to 8.1 ms, 1.24 times the laptop's 6.5 ms, but
+/// the seeds took more than that:
+///
+/// | Seed | Laptop | Runner, by the ratio | Runner's own time |
+/// |---|---|---|---|
+/// | `idl-front-end`, `dense-minors` | 771 to 1,025 ms | 1,698 to 1,711 ms | 2.1 s |
+/// | `abnf-vectors`, long `kernel-args` lines | 137 to 177 ms | 208 to 210 ms | 0.26 s |
+/// | `abnf-generated`, `every-input-runs-out` | 12.5 ms | 25.6 ms | 0.032 s |
+/// | `idl-names`, `names-run-1350` | 4.5 ms | 8.5 ms | 0.011 s |
+///
+/// It isn't mostly the allocator, which the reference leaves out: the last
+/// two peak at 0.1 MiB. Nor is it mostly the system: Linux in a container
+/// on the laptop gave 954, 151, 14.8 and 4.2 ms. It is the core. So:
+///
+/// - **An allocating reference** wouldn't mend it, and would hide a slower
+///   allocator: with one so slow that `dense-minors` costs 4,222 ms, an
+///   earlier reference that allocated gave 1,521 ms at most.
+/// - **A factor for the runner** differs from seed to seed, 1.5 to 2.2. The
+///   largest, with a quarter to spare, would let the `kernel-args` lines
+///   run past their timeout there. It would need measuring again with each
+///   kind of runner.
+/// - **The runner's own time** is what its timeouts count, and it is steady:
+///   four processes of that job gave each seed the same figure within 1%.
+///
+/// Another job may get another runner. `ubuntu-24.04-arm` has two speeds,
+/// 1.3 to 1.4 times apart: in 54 jobs of CI up to that day one and the same
+/// test took 26.0 or 19.4 s, and the replay of `idl-front-end`'s inputs 154
+/// to 160 or 112 to 116 s. A job gets either one, and 39 of the 54 got the
+/// slower. The figures here are the slower one's, so the limits have the
+/// least to spare there.
+///
+/// The system decides, not the reference's time, which can't tell the two
+/// machines apart: on the laptop it has been 6.5 to 52 ms.
+///
+/// What this doesn't show, on Linux, is a slowdown within the limit. That
+/// is the laptop's part. By the figures above, twice the time would put
+/// both of the costliest seeds over their limits on the slower runner. On
+/// the faster one it would put `dense-minors` over, at about 3.1 of 2.75 s,
+/// and leave the `kernel-args` lines just under, at 0.38 of 0.39 s.
+const OWN_TIME: bool = cfg!(target_os = "linux");
+
+/// What a cost is given in, for the tests' messages.
+pub const TIME: &str = if OWN_TIME {
+    "this machine's processor time"
+} else {
+    "the laptop's time"
+};
+
+/// The share of its timeout that a seed may take in the fuzz build.
+///
+/// - **On the laptop,** a third. CI's runners take 2 to 3 times as long, so
+///   a seed at this limit still ends within the timeout there.
+/// - **On Linux,** in the machine's own time, 0.55, which leaves nearly half
+///   of the timeout free. On the slower of CI's runners ([`OWN_TIME`])
+///   `dense-minors` took 2.09 to 2.13 s of the 2.75 s this gives it, and
+///   the `kernel-args` lines 0.26 of 0.39 s, so the limits are 1.29 and
+///   1.51 times what they took.
+pub const SEED: f64 = if OWN_TIME { 0.55 } else { 1.0 / 3.0 };
 
 /// The same for the longest inputs that `linear.rs` builds, which no
-/// runner replays.
-pub const LONGEST: f64 = 1.0 / 2.0;
+/// runner replays: half of the timeout on the laptop.
+///
+/// On Linux it is the whole timeout, at the factor of [`fuzz_build`], so
+/// half of the timeout in this build for the targets it is used with, and
+/// a single run has no more ([`one_run`]). No runner has measured these
+/// yet. The tightest is a comment of 65 KiB for `abnf-constraint`: 110 to
+/// 137 ms on the laptop and, if it slows as the seeds above did, 0.21 to
+/// 0.37 s on the slower runner, of 0.5 s. This finds a slowdown, but
+/// doesn't show that the input ends in time in the fuzz build there: that
+/// comment took 375 to 382 ms in the fuzz build on the laptop, about 3
+/// times as long as here, not 2, so on the runner it may come up to its 1
+/// s. The corpus holds nothing near that long: its longest entry had 1,276
+/// octets on that day.
+pub const LONGEST: f64 = if OWN_TIME { 1.0 } else { 1.0 / 2.0 };
 
-/// How many times its limit a single run may cost. With [`SEED`] that is
-/// half the timeout in the fuzz build.
-const ONCE: f64 = 1.5;
+/// How many times its limit a single run may cost, up to the timeout
+/// ([`one_run`]). On CI's runner the costliest single run took 1.05 times
+/// its seed's median.
+const ONCE: f64 = if OWN_TIME { 1.2 } else { 1.5 };
+
+/// The share of its timeout that a single run may take in the fuzz build,
+/// where the median may take `share`: [`ONCE`] times that, but never more
+/// than the timeout, which every run has to itself. With [`SEED`] it is
+/// half the timeout on the laptop and two thirds of it on Linux. With
+/// [`LONGEST`] it is three quarters on the laptop and all of it on Linux.
+pub const fn one_run(share: f64) -> f64 {
+    (share * ONCE).min(1.0)
+}
+
+const _: () = assert!(one_run(SEED) < 0.7 && one_run(LONGEST) <= 1.0);
 
 /// How many fresh processes measure an input that is over its limit again.
 const FRESH: usize = 3;
@@ -104,10 +191,15 @@ fn fuzz_build(target: &str) -> f64 {
     }
 }
 
-/// The most an input of the target may cost in this build, for the fuzz
-/// build to take `share` of the timeout ([`SEED`] or [`LONGEST`]).
-pub fn limit(t: &Target, share: f64) -> f64 {
-    f64::from(t.timeout_s) * share / fuzz_build(t.name)
+/// The most an input of the target may cost in this build, in seconds, for
+/// the fuzz build to take `share` of the timeout ([`SEED`] or [`LONGEST`]),
+/// and [`one_run`]'s share in any single run.
+pub fn limit(t: &Target, share: f64) -> Cost {
+    let whole = f64::from(t.timeout_s) / fuzz_build(t.name);
+    Cost {
+        secs: whole * share,
+        once: whole * one_run(share),
+    }
 }
 
 /// The processor time this process has used, in seconds. The standard
@@ -232,23 +324,33 @@ impl Timed {
         Timed { run, before, after }
     }
 
+    /// The cost, given what the reference took: the run in the laptop's
+    /// time, or as it is where that says nothing ([`OWN_TIME`]).
+    fn against(&self, reference: f64) -> f64 {
+        if OWN_TIME {
+            self.run
+        } else {
+            self.run / reference * REFERENCE_SECS
+        }
+    }
+
     /// The cost against the mean of the two references.
     fn mean(&self) -> f64 {
-        self.run / ((self.before + self.after) / 2.0) * REFERENCE_SECS
+        self.against((self.before + self.after) / 2.0)
     }
 
     /// The cost against the faster one: the most it may have been.
     fn most(&self) -> f64 {
-        self.run / self.before.min(self.after) * REFERENCE_SECS
+        self.against(self.before.min(self.after))
     }
 
     /// The cost against the slower one: the least it may have been.
     fn least(&self) -> f64 {
-        self.run / self.before.max(self.after) * REFERENCE_SECS
+        self.against(self.before.max(self.after))
     }
 }
 
-/// What an input costs, in seconds of the laptop.
+/// What an input costs, or may cost ([`limit`]), in seconds of [`TIME`].
 #[derive(Clone, Copy)]
 pub struct Cost {
     /// The median of [`ROUNDS`] rounds.
@@ -362,23 +464,23 @@ pub fn costliest(names: &[&str], limit: f64, mut run: impl FnMut(usize)) -> Cost
     }
 }
 
-/// Whether an input is over its limit: `c.secs` over `limit`, or `c.once`
-/// over [`ONCE`] times it, here and again in most of [`FRESH`] fresh
-/// processes that run the whole test. A core that changes its speed can
-/// make a figure too high once, but not in most of them, and work done once
-/// a process, or on every so many calls, comes back in each. An input right
-/// at its limit can go either way.
-pub fn over(c: Cost, limit: f64, test: &str) -> bool {
-    let over = c.secs >= limit || c.once >= limit * ONCE;
+/// Whether an input is over its limit ([`limit`]), by its median or by a
+/// single run, here and again in most of [`FRESH`] fresh processes that run
+/// the whole test. A core that changes its speed can make a figure too high
+/// once, but not in most of them, and work done once a process, or on every
+/// so many calls, comes back in each. An input right at its limit can go
+/// either way.
+pub fn over(c: Cost, limit: Cost, test: &str) -> bool {
+    let over = c.secs >= limit.secs || c.once >= limit.once;
     if !over || std::env::var_os(FRESH_VAR).is_some() {
         return over;
     }
     eprintln!(
         "    {:.1} of {:.1} ms, and {:.1} of {:.1} ms in one run: again in fresh processes",
         c.secs * 1e3,
-        limit * 1e3,
+        limit.secs * 1e3,
         c.once * 1e3,
-        limit * ONCE * 1e3
+        limit.once * 1e3
     );
     let again = (0..FRESH)
         .filter(|_| {

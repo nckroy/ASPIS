@@ -9,15 +9,19 @@
 //! instrumentation: on `idl-front-end`'s costliest seed the fuzz binary
 //! took about twice as long. The README sets a timeout so the slowest seed
 //! takes under a quarter of it, in the fuzz build, on the laptop that
-//! measures. This test holds each seed to a third
+//! measures. On the laptop this test holds each seed to a third
 //! ([`SEED`](cost::SEED), with each target's measured factor between the
 //! two builds), so a CI runner up to three times as slow still ends within
-//! the timeout, and any single run, the first included, to half. The peak
-//! memory stays under half the bound.
+//! the timeout, and any single run, the first included, to half. On Linux,
+//! as on CI's runner, it holds each seed to 0.55 of the timeout in the
+//! machine's own time, and any single run to 0.66. The peak memory stays
+//! under half the bound.
 //!
-//! Times here are costs: processor time against reference work timed right
-//! beside it, in the laptop's milliseconds ([`cost`]). So the test says
-//! the same on a slow or busy machine as on the laptop. It prints each
+//! Times here are costs. On macOS that is processor time against reference
+//! work timed right beside it, in the laptop's milliseconds, so the test
+//! says the same on a slow or busy laptop as on a quiet one. On Linux it is
+//! the processor time itself, since another kind of core runs the parsers
+//! and the reference at another ratio ([`cost`]). It prints each
 //! target's slowest three seeds by a first, quick figure, the costliest
 //! by the careful one, and the peak ([`costliest`](cost::costliest)).
 //! `fuzz replay` runs the same seeds in the fuzz binary, under the timeout
@@ -63,8 +67,9 @@
 //! steps the allowance doesn't count, so the time is the check that
 //! bounds them: a case that spends the whole allowance took about 21 ms
 //! here and 74 ms in the fuzz binary on a laptop, 3.5 times as long, and
-//! the test holds it to a third of the timeout at that factor. The old
-//! 7.6 M steps took 132 ms here, about 460 ms at that factor, over it.
+//! the test holds it to its share of the timeout at that factor, a third
+//! on the laptop. The old 7.6 M steps took 132 ms here, about 460 ms at
+//! that factor, over it.
 //!
 //! It is its own test binary, with one test, so no other test's
 //! allocations reach the peak it measures.
@@ -123,7 +128,7 @@ fn targets_stay_within_their_bounds() {
             let limit = cost::limit(t, cost::SEED);
             let names: Vec<&str> = seeds.iter().map(|(n, _)| n.as_str()).collect();
             let mut peak = 0usize;
-            let most = cost::costliest(&names, limit, |i| {
+            let most = cost::costliest(&names, limit.secs, |i| {
                 fuzz_alloc::reset_peak();
                 let base = fuzz_alloc::live();
                 (t.run)(&seeds[i].1);
@@ -137,25 +142,29 @@ fn targets_stay_within_their_bounds() {
                 .map(|&(s, i)| format!("{} {:.1} ms", names[i], s * 1e3))
                 .collect();
             eprintln!(
-                "{}: {} seeds; slowest {}; measured {}: {name} costs {:.1} of {:.1} ms; one run at most {:.1} ms; reference {:.1} ms; peak {:.1} MiB",
+                "{}: {} seeds; slowest {}; measured {}: {name} costs {:.1} of {:.1} ms of {}; one run at most {:.1} ms; reference {:.1} ms; peak {:.1} MiB",
                 t.name,
                 seeds.len(),
                 slowest.join(", "),
                 most.careful,
                 most.cost.secs * 1e3,
-                limit * 1e3,
+                limit.secs * 1e3,
+                cost::TIME,
                 most.cost.once * 1e3,
                 most.reference * 1e3,
                 peak as f64 / f64::from(1u32 << 20)
             );
             assert!(
                 !cost::over(most.cost, limit, TEST),
-                "{}: {name} costs {:.0} ms of the laptop's time, and one run of {} {:.0} ms: in the fuzz build, over a third of the {} s timeout, or over half for one run",
+                "{}: {name} costs {:.0} ms of {}, and one run of {} {:.0} ms: in the fuzz build, over {:.2} of the {} s timeout, or over {:.2} for one run",
                 t.name,
                 most.cost.secs * 1e3,
+                cost::TIME,
                 names[most.once],
                 most.cost.once * 1e3,
-                t.timeout_s
+                cost::SEED,
+                t.timeout_s,
+                cost::one_run(cost::SEED)
             );
             assert!(
                 peak < (t.malloc_limit_mb as usize) << 19,

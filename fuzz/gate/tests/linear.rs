@@ -134,10 +134,11 @@ fn idl_file(n: usize) -> Vec<u8> {
 
 /// The agreement oracles' grammars give a verdict on inputs of
 /// [`AGREEMENT_MAX`] octets, accepting and rejecting, within
-/// [`ORACLE_LIMITS`](fuzz_gate::ORACLE_LIMITS) and within half the
-/// targets' memory bound and timeout ([`cost::LONGEST`]), so no input up to
-/// it is skipped (`oracle::grammar_accepts` panics on one the matcher
-/// can't judge).
+/// [`ORACLE_LIMITS`](fuzz_gate::ORACLE_LIMITS), within half the targets'
+/// memory bound and within their share of the timeout ([`cost::LONGEST`]:
+/// half on the laptop, all of it on Linux), so no input up to it is
+/// skipped (`oracle::grammar_accepts` panics on one the matcher can't
+/// judge).
 /// Inputs of 1 MiB, `abnf-constraint`'s longest, are judged here, beside
 /// the fuzzer, since one takes longer than the target's timeout.
 #[test]
@@ -234,8 +235,9 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                 let first = cost::once(|| got = Some(judge()));
                 let peak = fuzz_alloc::peak().saturating_sub(base);
                 eprintln!(
-                    "{what}, {want}: {:.0} ms of the laptop's time, peak {:.1} MiB",
+                    "{what}, {want}: {:.0} ms of {}, peak {:.1} MiB",
                     first * 1e3,
+                    cost::TIME,
                     peak as f64 / f64::from(1u32 << 20)
                 );
                 assert_eq!(got, Some(Ok(want)), "{what}");
@@ -255,12 +257,17 @@ fn the_oracles_judge_their_targets_longest_inputs() {
                     // The fresh processes below have watches of their own.
                     drop(watch);
                     let limit = cost::limit(t, cost::LONGEST);
-                    eprintln!("    costs {:.1} of {:.1} ms", c.secs * 1e3, limit * 1e3);
+                    eprintln!(
+                        "    costs {:.1} of {:.1} ms",
+                        c.secs * 1e3,
+                        limit.secs * 1e3
+                    );
                     let test = "the_oracles_judge_their_targets_longest_inputs";
                     assert!(
                         !cost::over(c, limit, test),
-                        "{what}: {:.0} ms of the laptop's time, and {:.0} ms in one run",
+                        "{what}: {:.0} ms of {}, and {:.0} ms in one run",
                         c.secs * 1e3,
+                        cost::TIME,
                         c.once * 1e3
                     );
                 }
@@ -812,11 +819,11 @@ fn stored_values_are_judged_up_to_their_length() {
 
 /// `idl-decode` judges its longest inputs within the limits its wire
 /// grammars match with ([`WIRE_LIMITS`](fuzz_gate::WIRE_LIMITS)), and
-/// within half its timeout ([`cost::LONGEST`]): for each rule each module
-/// reads, its longest seed padded to the target's longest input, a
-/// message past idl-rt's 16 KiB cap, with `a` (a text octet, which a
-/// string or an open tail takes) and with `0xff`. An input the grammar
-/// can't judge panics.
+/// within its share of the timeout ([`cost::LONGEST`]: half on the laptop,
+/// all of it on Linux): for each rule each module reads, its longest seed
+/// padded to the target's longest input, a message past idl-rt's 16 KiB
+/// cap, with `a` (a text octet, which a string or an open tail takes) and
+/// with `0xff`. An input the grammar can't judge panics.
 #[test]
 fn idl_decode_judges_its_longest_inputs() {
     use fuzz_gate::idl_targets;
@@ -853,7 +860,7 @@ fn idl_decode_judges_its_longest_inputs() {
         // None for a rule the reading minor lacks.
         let mut judged = vec![false; inputs.len()];
         let limit = cost::limit(t, cost::LONGEST);
-        let most = cost::costliest(&names, limit, |i| {
+        let most = cost::costliest(&names, limit.secs, |i| {
             judged[i] = idl_targets::decode_judged(&inputs[i].1).is_some();
         });
         let judged = judged.into_iter().filter(|&j| j).count();
@@ -862,14 +869,15 @@ fn idl_decode_judges_its_longest_inputs() {
             "idl-decode: {} rules padded to {max} octets, {judged} judged; {name} costs {:.1} of {:.1} ms",
             longest.len(),
             most.cost.secs * 1e3,
-            limit * 1e3
+            limit.secs * 1e3
         );
         assert!(judged > 500, "{judged}");
         let test = "idl_decode_judges_its_longest_inputs";
         assert!(
             !cost::over(most.cost, limit, test),
-            "{name}: {:.0} ms of the laptop's time, and {:.0} ms in one run of {}",
+            "{name}: {:.0} ms of {}, and {:.0} ms in one run of {}",
             most.cost.secs * 1e3,
+            cost::TIME,
             most.cost.once * 1e3,
             names[most.once]
         );
