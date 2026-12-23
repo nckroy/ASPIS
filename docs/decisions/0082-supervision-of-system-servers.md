@@ -34,12 +34,16 @@ Claude drafted this record from the project owner's answers to M3's design quest
 
 ## Decision
 
-1. **Each manifest entry has a restart class.** The manifest names it with the entry ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). The root server applies it when the entry's process ends: when it exits, faults, or fails its liveness check (rule 7).
+1. **Each manifest entry has a restart class.** The manifest names it with the entry ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2). The root server applies it when the entry's process ends: when it exits, faults, fails its liveness check (rule 7), or ends in another way that this rule names.
    - **reboot:** any end reboots the node.
    - **restart:** the root server starts the entry again after a backoff, up to a bound. Past the bound, it escalates.
    - **once:** a task that runs to its end, where a clean exit is success. It isn't started again.
    - **The default bound is 3 restarts in 60 seconds**, with a backoff that doubles from 100 milliseconds. Each entry may set its own. OTP's default of 1 in 5 seconds is too tight for servers that take seconds to start on the CI (continuous integration) runner.
-   - **Critical entries.** An entry of class reboot is critical. An entry of class restart may be marked critical, and past its bound it reboots the node. What escalation does to a non-critical entry past its bound is C73's. The research proposed that it stays stopped and the root server reports it.
+   - **Critical entries.** An entry of class reboot is critical. An entry of class restart may be marked critical, and past its bound it reboots the node. One of class once may be too, and reboots the node when it ends in any way but a clean exit. A non-critical entry past its bound stays stopped, and the root server reports it. What a critical entry can't start without is critical too: its managers, and the makers of the conditions it waits for.
+   - **What counts against the bound.** An end that was asked for doesn't count, nor one that follows the end of a manager the entry can't outlive. More failed starts in a row than the bound allows count as past it, however long they took, since a start may take longer than the window. A start that a manager didn't answer counts only as such a failed start.
+   - **A client can restart with its manager.** A grant in the manifest may say so, for a client that can't outlive the manager's run, such as one that maps its objects. When that run ends, the client's ends too, and the client starts again once the manager is up.
+   - **More ways to end.** A run also ends under its class when it reports `failed`, when the memory server cut its job off, and when it isn't ready at 4 times its boot deadline ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 3). A task of class once is spared the last.
+   - **Built (C73, December 2026):** this policy, `aspis_boot::supervise::Supervisor`, and the boot plan's part of it, tested on the host. **Still planned, in C73's next steps:** that the root server uses it. Until then it runs an interim policy, which starts nothing again: after the end of an entry of class reboot, or of a critical one, it starts nothing more, and what runs goes on.
    - **A reboot goes through the orderly path where it can:** the root server starts the orderly reboot of [0081](0081-shutdown-reboot-and-power.md), rule 4, whose phases each have a deadline. When that path can't run, it resets the node through the power object directly ([0081](0081-shutdown-reboot-and-power.md), rule 1).
    - This record covers the manifest's entries. It doesn't cover the instances the process manager starts: the realm's scheduler restarts crashed app instances, with backoff ([0026](0026-realm-as-cloud-provider.md), rule 5), and how it does so is C54's.
 
@@ -53,7 +57,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
        Backoff --> Starting: after the backoff
        Ended --> Reboot: reboot, or critical restart past the bound
        Ended --> Stopped: once
-       Ended --> Undecided: non-critical restart past the bound, C73 decides
+       Ended --> Stopped: non-critical restart past the bound
        Reboot --> [*]
    ```
 
@@ -111,7 +115,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
 - **The panic region survives a reset only, not a power cut.** On QEMU it does survive one. C73 wrote a pattern there, reset the machine from outside, and found it whole when the stub ran again: through GRUB and without it, on 1 GiB and 3 GiB of RAM, with the firmware at EL1 and, through GRUB on 1 GiB, at EL2. A boot test shows it on every change for a reset by the kernel, PSCI's `SYSTEM_RESET`. So QEMU doesn't need the warm reset of [0081](0081-shutdown-reboot-and-power.md), rule 2.
 - **Not known yet:** whether the region survives a reset by the watchdog, which C73 tests when it builds the watchdog's driver, and whether the Pi 4's firmware clears or uses the range during its own boot (MH).
 - **Whether QEMU's `sbsa-gwdt` resets the `virt` machine as expected** is C73's test.
-- **Left to C73:** the restart bound's tuning; the liveness check's form and period; the watchdog's timeout; what escalation does to a non-critical entry; the classes of the device manager, the name service, and the block, network, power-key and watchdog drivers; how a new instance avoids its predecessors' session badges (rule 4); whether a server that misses its boot deadline ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 3) counts as an end under its class; how bootstrap grants are re-issued; and K89.
+- **Left to C73:** the restart bound's tuning; the liveness check's form and period; the watchdog's timeout; the classes of the device manager, the name service, and the block, network, power-key and watchdog drivers; how a new instance avoids its predecessors' session badges (rule 4); how bootstrap grants are re-issued; and K89.
 
 ## References
 
