@@ -118,17 +118,20 @@ pub fn function_driver(name: &str, role: u32, pages: u32) -> Entry {
         .stops(StopPhase::Device)
 }
 
-/// How long a disk's driver has to get ready, and to answer the root server
-/// when that mints a grant at its endpoint.
-const DISK_WITHIN_MS: u32 = 20_000;
+/// How long a driver has to get ready, and to answer the root server when
+/// that mints a grant at its endpoint. A driver's share is small, and it takes
+/// its first pages and calls the PCIe driver on a core that others keep busy:
+/// `virtio-rng`, with 1% of core 0, took more than 5 seconds once here, and a
+/// hosted runner is 2 to 3 times slower.
+const DRIVER_WITHIN_MS: u32 = 20_000;
 /// A call's deadline, where its caller sets none (ADR 0071, rule 7).
 const CALL_MS: u64 = 30_000;
 
 // A flush that takes too long, and the reset after it, are the driver's
 // longest call. It neither makes the driver look late nor outlasts the
 // deadline of a client that waits for it, which so hears what happened.
-const _: () = assert!(blk::LONGEST_MS < DISK_WITHIN_MS as u64);
-const _: () = assert!((DISK_WITHIN_MS as u64) < CALL_MS);
+const _: () = assert!(blk::LONGEST_MS < DRIVER_WITHIN_MS as u64);
+const _: () = assert!((DRIVER_WITHIN_MS as u64) < CALL_MS);
 
 /// The driver of the virtio disk of this role, which serves `aspis.block`.
 /// It gets 5% of core 0.
@@ -143,7 +146,6 @@ pub fn virtio_blk(name: &str, role: u32) -> Entry {
         .executable(VIRTIO_BLK)
         .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
         .serves(BLOCK, DRIVERS_AT)
-        .ready_within_ms(DISK_WITHIN_MS)
         .must_be_ready()
 }
 
@@ -153,7 +155,7 @@ pub fn virtio_blk(name: &str, role: u32) -> Entry {
 ///
 /// A client's entry has a grant on it, with the groups `receive` and `send`.
 /// A node without a network goes on. A client whose driver is late isn't
-/// started, so this one has as long as the disk's.
+/// started.
 pub fn virtio_net(name: &str, role: u32) -> Entry {
     let whole = net::SHARE.whole;
     let main = Thread::on(net::SHARE.core)
@@ -163,12 +165,9 @@ pub fn virtio_net(name: &str, role: u32) -> Entry {
         .executable(VIRTIO_NET)
         .thread(main)
         .serves_on_another_thread(LINK, net::PRIORITY)
-        .ready_within_ms(NET_WITHIN_MS)
 }
 
 const _: () = assert!(net::PRIORITY == DRIVERS_AT);
-/// How long it has to get ready.
-const NET_WITHIN_MS: u32 = 20_000;
 
 /// The driver of the random number generator of this role, a source of the
 /// entropy service: the entry `service`, at its endpoint `endpoint`, which
@@ -203,5 +202,6 @@ fn driver(name: &str) -> Entry {
         .on_request()
         .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 100_000))
         .route("log", Resource::LogWrite)
+        .ready_within_ms(DRIVER_WITHIN_MS)
         .may_be_late()
 }

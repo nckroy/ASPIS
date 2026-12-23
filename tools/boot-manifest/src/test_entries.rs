@@ -13,7 +13,8 @@
 //! - [`Table::Hold`]: a critical entry that is never ready, which holds it.
 //!   Before it, one that asks for memory past its limit again and again.
 //! - [`Table::Devices`]: the device manager, its drivers and their clients,
-//!   which are another program's (`crate::test_devices`).
+//!   which are another program's (`crate::test_devices`);
+//! - [`Table::Faults`]: the same with other clients, which never stop.
 
 use aspis_boot::check::KEEP_ORIGINAL;
 use aspis_object_id::ObjectId;
@@ -47,10 +48,17 @@ pub enum Table {
     Failures,
     Hold,
     Devices,
+    Faults,
 }
 
 impl Table {
-    pub const ALL: [Table; 4] = [Table::Main, Table::Failures, Table::Hold, Table::Devices];
+    pub const ALL: [Table; 5] = [
+        Table::Main,
+        Table::Failures,
+        Table::Hold,
+        Table::Devices,
+        Table::Faults,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -58,6 +66,7 @@ impl Table {
             Table::Failures => "failures",
             Table::Hold => "hold",
             Table::Devices => "devices",
+            Table::Faults => "faults",
         }
     }
 
@@ -69,6 +78,7 @@ impl Table {
             Table::Failures => failures(),
             Table::Hold => hold(),
             Table::Devices => test_devices::clients(),
+            Table::Faults => test_devices::load(),
         }
     }
 
@@ -76,6 +86,7 @@ impl Table {
     pub fn entries(self) -> Vec<Entry> {
         match self {
             Table::Devices => test_devices::table(),
+            Table::Faults => test_devices::faults(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }

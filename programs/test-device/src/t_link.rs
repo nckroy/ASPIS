@@ -22,6 +22,7 @@ use aspis_rt::window::Rw;
 use aspis_session::kernel::{WaitError, wait_result};
 use aspis_session::{Binder, Rt, Session, Want};
 use idl_rt::channel::WithCaps;
+use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 use idl_rt::view::{Seq, Unknown};
 
@@ -58,7 +59,7 @@ struct Opened {
     receive_slots: u16,
 }
 
-struct Link<'c> {
+pub struct Link<'c> {
     client: link::Client<Session<'c, Rt>>,
     address: [u8; 6],
     opened: Option<Opened>,
@@ -73,8 +74,22 @@ enum Woken {
     Gone,
 }
 
+/// The driver's run is gone, or this session no longer has the link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gone;
+
+impl Gone {
+    /// Anything else is this test's own mistake.
+    fn from(e: &CallError<'_, Error<'_>>) -> Gone {
+        match e.app() {
+            None | Some(Error::NotOpen(_)) => Gone,
+            Some(other) => panic!("a request that the driver refused: {other:?}"),
+        }
+    }
+}
+
 impl<'c> Link<'c> {
-    fn bind(b: &mut Binder<'c, Rt>) -> Option<Link<'c>> {
+    pub fn bind(b: &mut Binder<'c, Rt>) -> Option<Link<'c>> {
         let want = Want::all(&link::META, "test-device");
         let channel = b.bind(&want, limit()).ok()?;
         let mut l = Link {
@@ -95,29 +110,23 @@ impl<'c> Link<'c> {
     }
 
     /// Whether the link is up, and how often it changed since the last look.
-    fn state(&mut self) -> (bool, u32) {
+    fn state(&mut self) -> Result<(bool, u32), Gone> {
         let unknown_ = Unknown::default();
         let r = self
             .client
             .info(&opts(), methods::info::Request { unknown_ });
-        let i = match r {
-            Ok(i) => i,
-            Err(e) => panic!("info: {e:?}"),
-        };
+        let i = r.map_err(|e| Gone::from(&e))?;
         let changes = i.link_changes.wrapping_sub(self.changes);
         self.changes = i.link_changes;
-        (i.link_up, changes)
+        Ok((i.link_up, changes))
     }
 
-    fn open(&mut self, p: &mut Process<'_, '_>) {
+    pub fn open(&mut self, p: &mut Process<'_, '_>) -> Result<(), Gone> {
         let unknown_ = Unknown::default();
         let r = self
             .client
             .open(&opts(), methods::open::Request { unknown_ });
-        let WithCaps { reply, mut caps } = match r {
-            Ok(r) => r,
-            Err(e) => panic!("open: {e:?}"),
-        };
+        let WithCaps { reply, mut caps } = r.map_err(|e| Gone::from(&e))?;
         let slots = u64::from(reply.receive_slots) + u64::from(reply.send_slots);
         let receive_slots = reply.receive_slots;
         let (Some(frames), Some(events)) = (caps.take(reply.frames), caps.take(reply.events))
@@ -135,7 +144,14 @@ impl<'c> Link<'c> {
             count: Eventcount::from(Slot(events.address)),
             receive_slots,
         });
-        self.state();
+        self.state().map(drop)
+    }
+
+    /// Gives back the slot of the eventcount, once the driver's run is gone.
+    pub fn close(self, p: &Process<'_, '_>) {
+        if let Some(o) = self.opened {
+            p.caller.space.discard(&p.caller.kernel, o.events);
+        }
     }
 
     fn opened(&self) -> &Opened {
@@ -166,7 +182,7 @@ impl<'c> Link<'c> {
 
     /// Takes the frames that came, has `f` look at each, and gives the slots
     /// back.
-    fn receive(&mut self, mut f: impl FnMut(&[u8])) {
+    fn receive(&mut self, mut f: impl FnMut(&[u8])) -> Result<(), Gone> {
         let mut back = [0; 32];
         let mut count = 0;
         // The slots of the first call go back with the second.
@@ -175,10 +191,8 @@ impl<'c> Link<'c> {
                 give_back: Seq::Slice(&back[..count]),
                 unknown_: Unknown::default(),
             };
-            let reply = match self.client.receive(&opts(), request) {
-                Ok(r) => r,
-                Err(e) => panic!("receive: {e:?}"),
-            };
+            let reply = self.client.receive(&opts(), request);
+            let reply = reply.map_err(|e| Gone::from(&e))?;
             let Some(o) = &self.opened else {
                 panic!("the link isn't open");
             };
@@ -199,14 +213,14 @@ impl<'c> Link<'c> {
             give_back: Seq::Slice(&back[..count]),
             unknown_: Unknown::default(),
         };
-        if count > 0
-            && let Err(e) = self.client.receive(&opts(), request)
-        {
-            panic!("the last slots: {e:?}");
+        if count > 0 {
+            let r = self.client.receive(&opts(), request);
+            r.map_err(|e| Gone::from(&e))?;
         }
+        Ok(())
     }
 
-    fn send(&mut self, octets: &[u8]) {
+    fn send(&mut self, octets: &[u8]) -> Result<(), Gone> {
         let o = self.opened();
         let slot = o.receive_slots;
         assert!(o.frames.write(u64::from(slot) * SLOT, octets));
@@ -218,10 +232,8 @@ impl<'c> Link<'c> {
             frames: Seq::Slice(&frame),
             unknown_: Unknown::default(),
         };
-        match self.client.send(&opts(), request) {
-            Ok(r) => assert_eq!(r.taken, 1),
-            Err(e) => panic!("send: {e:?}"),
-        }
+        let sent = self.client.send(&opts(), request);
+        assert_eq!(sent.map_err(|e| Gone::from(&e))?.taken, 1);
         // The slot comes back once the device is done with it.
         until("a frame to be sent", || {
             let unknown_ = Unknown::default();
@@ -229,15 +241,15 @@ impl<'c> Link<'c> {
                 .client
                 .sent(&opts(), methods::sent::Request { unknown_ });
             match r {
-                Ok(r) => r.free.iter().any(|n| n == slot).then_some(()),
-                Err(e) => panic!("sent: {e:?}"),
+                Ok(r) => r.free.iter().any(|n| n == slot).then_some(Ok(())),
+                Err(e) => Some(Err(Gone::from(&e))),
             }
-        });
+        })
     }
 
     /// Asks who has the gateway's address until it is answered, and gives
     /// the try and the Ethernet address.
-    fn ask(&mut self) -> (u32, [u8; 6]) {
+    pub fn ask(&mut self) -> Result<(u32, [u8; 6]), Gone> {
         let mut packet = [0; SHORTEST];
         let parts: [&[u8]; 9] = [
             &BROADCAST,
@@ -260,7 +272,7 @@ impl<'c> Link<'c> {
         let me = self.address;
         for n in 1..=TRIES {
             let mut count = self.count();
-            self.send(&packet);
+            self.send(&packet)?;
             let start = now_ms();
             while let Some(ms) = TRY_MS.checked_sub(now_ms() - start) {
                 let mut answer = None;
@@ -273,11 +285,13 @@ impl<'c> Link<'c> {
                     if is {
                         answer = f[22..28].try_into().ok();
                     }
-                });
+                })?;
                 if let Some(a) = answer {
-                    return (n, a);
+                    return Ok((n, a));
                 }
-                assert_ne!(self.wait(count, ms), Some(Woken::Gone));
+                if self.wait(count, ms) == Some(Woken::Gone) {
+                    return Err(Gone);
+                }
                 count = self.count();
             }
         }
@@ -285,17 +299,18 @@ impl<'c> Link<'c> {
     }
 
     /// Waits, and only that, until the link is as `up` says.
-    fn moves(&mut self, up: bool) {
+    fn moves(&mut self, up: bool) -> Result<(), Gone> {
         let mut count = self.count();
-        let (mut now, mut changes) = self.state();
+        let (mut now, mut changes) = self.state()?;
         while now != up {
             assert_eq!(self.wait(count, LONG_MS), Some(Woken::Advanced));
             count = self.count();
             let more;
-            (now, more) = self.state();
+            (now, more) = self.state()?;
             changes += more;
         }
         assert!(changes > 0, "the link changed, and no change was counted");
+        Ok(())
     }
 
     /// Only receives, until the driver's run is gone.
@@ -323,6 +338,14 @@ impl<'c> Link<'c> {
     }
 }
 
+/// The driver isn't started again before the client says that it may be.
+fn sure<T>(r: Result<T, Gone>) -> T {
+    match r {
+        Ok(t) => t,
+        Err(Gone) => panic!("the driver is gone"),
+    }
+}
+
 pub fn run(p: &mut Process<'_, '_>) -> u64 {
     p.ready();
     let mut b = Binder::new(p.caller, p.named("link"));
@@ -335,25 +358,25 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         Err(e) if matches!(e.app(), Some(Error::NotOpen(_))) => {}
         r => panic!("a receive without an open: {r:?}"),
     }
-    l.open(p);
-    let (n, a) = l.ask();
+    sure(l.open(p));
+    let (n, a) = sure(l.ask());
     say!(p, "10.0.2.2 is at {a:02x?}, by the try {n}");
     say!(p, "the link may go down");
-    l.moves(false);
+    sure(l.moves(false));
     say!(p, "the link went down");
-    l.moves(true);
+    sure(l.moves(true));
     say!(p, "the link is up again");
-    let (n, _) = l.ask();
+    let (n, _) = sure(l.ask());
     say!(
         p,
         "10.0.2.2 answers again, by the try {n}; now it only receives"
     );
     l.idle();
-    p.caller.space.discard(&p.caller.kernel, l.opened().events);
+    l.close(p);
     let start = now_ms();
     let mut l = until("the next run", || Link::bind(&mut b));
-    l.open(p);
-    let (n, _) = l.ask();
+    sure(l.open(p));
+    let (n, _) = sure(l.ask());
     let took = now_ms() - start;
     say!(
         p,

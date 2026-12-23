@@ -12,9 +12,10 @@
 //!
 //! **The images** go in `build/boot-test/<images>/`: the test build's
 //! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], or for the
-//! devices' of [`programs::DEVICE_TEST`], with a manifest of its own. A test build's stub waives the whole image's
-//! digest, so an image can be changed after the build. Each run has its own
-//! directory, `build/boot-test/run-<name>/`.
+//! devices' of [`programs::DEVICE_TEST`], with a manifest of its own. A test
+//! build's stub waives the whole image's digest, so an image can be changed
+//! after the build. Each run has its own directory,
+//! `build/boot-test/run-<name>/`.
 //!
 //! `cargo xtask test` runs the rows of every change, and `cargo xtask
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
@@ -48,6 +49,8 @@ enum Images {
     /// The table of `tools/boot-manifest/src/test_devices.rs`: the device
     /// manager, its drivers and their clients (C20b).
     Devices,
+    /// The same with clients that never stop, for the fault runs.
+    Faults,
 }
 
 /// The name of the copy in the tool's table.
@@ -64,13 +67,14 @@ impl Images {
             Images::Failures => "failures",
             Images::Hold => "hold",
             Images::Devices => "devices",
+            Images::Faults => "faults",
         }
     }
 
     /// The programs that its initial image holds.
     fn programs(self) -> &'static [programs::Program] {
         match self {
-            Images::Devices => programs::DEVICE_TEST,
+            Images::Devices | Images::Faults => programs::DEVICE_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -100,6 +104,80 @@ enum When {
     Nightly,
 }
 
+/// Entries that a run's script starts again, each once, in an order that a
+/// seed gives, so that each run has another order and a failure has one that
+/// can be had again. The seed also says whether the next one waits until this
+/// one is ready, or only until its last run has ended.
+#[derive(Clone, Copy, Debug)]
+struct Restarts {
+    seed: u64,
+    entries: &'static [&'static str],
+    /// Of those, the drivers whose runs end when `pcie`'s does, and start
+    /// again once it has reported their functions.
+    under_pcie: &'static [&'static str],
+    /// The text that the first waits for, and the script after the last,
+    /// which is ready by then.
+    after: &'static str,
+    then: &'static [(&'static str, &'static str)],
+}
+
+/// What overrides a run's own seed, to try another order by hand.
+const SEED: &str = "ASPIS_BOOT_TEST_SEED";
+
+impl Restarts {
+    /// Which entries to start again, in order, and whether the next one waits
+    /// until it is ready.
+    fn order(&self) -> Vec<(&'static str, bool)> {
+        // SplitMix64, which takes any seed.
+        let mut state = self.seed;
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut order = self.entries.to_vec();
+        for n in (1..order.len()).rev() {
+            order.swap(n, (next() % (n as u64 + 1)) as usize);
+        }
+        let last = order.len().saturating_sub(1);
+        let each = order.into_iter().enumerate();
+        each.map(|(n, e)| (e, next() % 2 == 0 || n == last))
+            .collect()
+    }
+
+    /// The order, for the log.
+    fn said(&self) -> String {
+        let one = |(e, ready): (&str, bool)| match ready {
+            true => format!("{e} until it is ready"),
+            false => format!("{e} until it has ended"),
+        };
+        let order: Vec<String> = self.order().into_iter().map(one).collect();
+        format!("seed {}: starts again {}", self.seed, order.join(", "))
+    }
+
+    fn script(&self) -> Vec<(String, String)> {
+        let mut when = self.after.to_string();
+        let mut steps = Vec::new();
+        let mut pcie = false;
+        for (e, ready) in self.order() {
+            // Until then its first run has ended with `pcie`'s, and a restart
+            // would only be the start that it waits for.
+            if pcie && self.under_pcie.contains(&e) {
+                steps.push((when, String::new()));
+                when = format!("{}ready {e} run 2", lines::EVER);
+            }
+            pcie |= e == "pcie";
+            steps.push((when, format!("restart {e}")));
+            when = format!("{} {e} run ", if ready { "ready" } else { "ended" });
+        }
+        steps.push((when, String::new()));
+        steps.extend(pairs(self.then));
+        steps
+    }
+}
+
 /// One boot.
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -121,6 +199,8 @@ struct Run {
     /// after the other (`lines::Script`). After `qemu:` it is a command for
     /// QEMU.
     script: &'static [(&'static str, &'static str)],
+    /// What comes after `script`, in the fault runs.
+    restarts: Option<Restarts>,
     /// What to send whenever a text appears, whatever step the script is at,
     /// and how often at most.
     whenever: &'static [(&'static str, &'static str, usize)],
@@ -132,6 +212,9 @@ struct Run {
     /// Texts of the monitor's answers to `jobs`. What such a line says must
     /// be the same each time it comes, but for what a run's own job uses.
     steady: &'static [&'static str],
+    /// The beginnings of the monitor's answers to `entries`, whose last must
+    /// say that the entry is running and ready.
+    healthy: &'static [&'static str],
     end: End,
     /// More arguments for QEMU.
     qemu: &'static [&'static str],
@@ -179,10 +262,12 @@ const EMPTY: Run = Run {
     order: &[],
     reject: &[],
     script: &[],
+    restarts: None,
     whenever: &[],
     soon: &[],
     times: &[],
     steady: &[],
+    healthy: &[],
     end: End::Line(BOOTED),
     qemu: &[],
     scratch: false,
@@ -600,6 +685,148 @@ const DEVICES: Run = Run {
     ..EMPTY
 };
 
+/// Every driver, the PCIe driver and the device manager are started again
+/// while their clients work, in an order that the row's seed gives (C20b's
+/// plan, section 7, step 6). Afterwards each client goes on: the scratch disk
+/// has every sector that was flushed, the boot disk is the same, the random
+/// octets are still good, and the network answers.
+///
+/// - The clients are `t-load-*`, in `programs/test-device`. Each says once a
+///   second that a pass of its work was right.
+/// - A new run of the PCIe driver ends the runs of its four functions'
+///   drivers too, some of which then fault or panic, as ADR 0075 has it. No
+///   other program may panic.
+/// - A client that shares memory with a driver faults when the driver's run
+///   ends while it uses that memory. The script starts it again, as C73 will.
+const FAULTS: Run = Run {
+    name: "faults",
+    images: Images::Faults,
+    require: &[
+        "the SMMUv3 has its tables",
+        "pcie: ready: 6 functions, scanned again in ",
+        "watchdog: ready: the watchdog is armed already",
+        // Each has ended once, at least.
+        "ended device-manager run 1: ",
+        "ended pcie run 1: ",
+        "ended watchdog run 1: ",
+        "ended power-key run 1: ",
+        "ended virtio-rng run 1: ",
+        "ended virtio-blk run 1: ",
+        "ended virtio-blk-1 run 1: ",
+        "ended virtio-net run 1: ",
+    ],
+    order: &[],
+    reject: &[
+        "more messages of ",
+        "PANIC",
+        "t-load-disk panicked",
+        "t-load-boot-disk panicked",
+        "t-load-link panicked",
+        "t-load-watchdog panicked",
+        "t-load-entropy panicked",
+        "device-manager panicked",
+        "pcie panicked",
+        "watchdog panicked",
+        "power-key panicked",
+        " isn't started: ",
+        "a device is left out",
+        "not started ",
+        "late ",
+    ],
+    script: &[
+        ("ever:t-load-disk: pass ", ""),
+        ("ever:t-load-boot-disk: pass ", ""),
+        ("ever:t-load-link: pass ", ""),
+        ("ever:t-load-watchdog: pass ", ""),
+        ("ever:t-load-entropy: pass ", ""),
+        ("t-load-disk: pass ", "jobs"),
+    ],
+    restarts: Some(Restarts {
+        seed: 0,
+        entries: &[
+            "device-manager",
+            "pcie",
+            "watchdog",
+            "power-key",
+            "virtio-rng",
+            "virtio-blk",
+            "virtio-blk-1",
+            "virtio-net",
+        ],
+        under_pcie: &["virtio-rng", "virtio-blk", "virtio-blk-1", "virtio-net"],
+        after: "jobs of virtio-rng: ",
+        then: &[
+            ("ever:ready device-manager run 2", ""),
+            ("ever:ready pcie run 2", ""),
+            // The first of each may have begun before the last restart.
+            ("t-load-disk: pass ", ""),
+            ("t-load-boot-disk: pass ", ""),
+            ("t-load-link: pass ", ""),
+            ("t-load-watchdog: pass ", ""),
+            ("t-load-entropy: pass ", ""),
+            ("t-load-disk: pass ", ""),
+            ("t-load-boot-disk: pass ", ""),
+            ("t-load-link: pass ", ""),
+            ("t-load-watchdog: pass ", ""),
+            ("t-load-entropy: pass ", "qemu:system_powerdown"),
+            (PRESSED, "jobs"),
+            ("jobs of virtio-rng: ", "entries"),
+            ("entry virtio-rng: run ", "reboot"),
+        ],
+    }),
+    whenever: &[
+        ("ended t-load-disk run ", "restart t-load-disk", 8),
+        ("ended t-load-boot-disk run ", "restart t-load-boot-disk", 8),
+        ("ended t-load-link run ", "restart t-load-link", 8),
+    ],
+    soon: &[(PRESSED, 10)],
+    times: &[(PRESSED, 1)],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of device-manager: ",
+        "jobs of watchdog: ",
+        "jobs of power-key: ",
+        "jobs of pcie: ",
+        "jobs of virtio-rng: ",
+        "jobs of virtio-blk: ",
+        "jobs of virtio-blk-1: ",
+        "jobs of virtio-net: ",
+    ],
+    healthy: &[
+        "entry device-manager: ",
+        "entry pcie: ",
+        "entry watchdog: ",
+        "entry power-key: ",
+        "entry virtio-rng: ",
+        "entry virtio-blk: ",
+        "entry virtio-blk-1: ",
+        "entry virtio-net: ",
+        "entry t-load-disk: ",
+        "entry t-load-boot-disk: ",
+        "entry t-load-link: ",
+        "entry t-load-watchdog: ",
+        "entry t-load-entropy: ",
+    ],
+    end: End::Line("No reboot until C72's shutdown thread is built"),
+    ..DEVICES
+};
+
+/// A row of the fault runs, with its own order.
+const fn faults(name: &'static str, config: &'static str, smp: u32, when: When, seed: u64) -> Run {
+    let restarts = match FAULTS.restarts {
+        Some(r) => Some(Restarts { seed, ..r }),
+        None => None,
+    };
+    Run {
+        name,
+        config,
+        smp,
+        when,
+        restarts,
+        ..FAULTS
+    }
+}
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -705,6 +932,12 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..DEVICES
     },
+    faults("faults-a72-v2", "a72-v2", 4, When::Change, 1),
+    faults("faults-max-v3", "max-v3", 4, When::Change, 2),
+    faults("faults-1-core-a72-v2", "a72-v2", 1, When::Nightly, 3),
+    faults("faults-1-core-max-v3", "max-v3", 1, When::Nightly, 4),
+    faults("faults-8-cores-a72-v2", "a72-v2", 8, When::Nightly, 5),
+    faults("faults-8-cores-max-v3", "max-v3", 8, When::Nightly, 6),
     // A critical entry that is never ready holds the boot, for good. The
     // entry before it was refused memory some hundred times, and the root
     // server's log has room for the rest.
@@ -857,7 +1090,7 @@ fn make(images: Images, built: &[programs::Built]) {
     let manifest = match images {
         Images::Empty | Images::WrongDigest => read_boot_manifest(Flavor::Test),
         Images::Broken => tool_manifest(&dir, &["--broken"], &built),
-        Images::Main | Images::Failures | Images::Hold | Images::Devices => {
+        Images::Main | Images::Failures | Images::Hold | Images::Devices | Images::Faults => {
             tool_manifest(&dir, &["--table", images.name()], &built)
         }
     };
@@ -967,7 +1200,9 @@ fn options(r: &Run) -> qemu::Options {
 fn script(r: &Run) -> Script {
     let within = |&(text, s): &(&str, u64)| (text.into(), Duration::from_secs(s));
     let rule = |&(when, send, most): &(&str, &str, usize)| (when.into(), send.into(), most);
-    Script::new(pairs(r.script), Duration::from_secs(SCRIPT_STEP))
+    let mut steps = pairs(r.script);
+    steps.extend(r.restarts.iter().flat_map(Restarts::script));
+    Script::new(steps, Duration::from_secs(SCRIPT_STEP))
         .whenever(r.whenever.iter().map(rule).collect())
         .soon(r.soon.iter().map(within).collect())
 }
@@ -978,8 +1213,15 @@ fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Boots one run.
 fn boot(r: &Run) -> Result<(), String> {
-    let (status, seen) = qemu::run_capturing(&options(r));
-    judge(r, status, &seen)
+    let mut r = *r;
+    if let Some(restarts) = &mut r.restarts {
+        if let Ok(seed) = env::var(SEED) {
+            restarts.seed = seed.parse().map_err(|e| format!("{SEED}: {e}"))?;
+        }
+        eprintln!("xtask: {}", restarts.said());
+    }
+    let (status, seen) = qemu::run_capturing(&options(&r));
+    judge(&r, status, &seen)
 }
 
 /// Whether a run that ended with `status` and showed `seen` passed.
@@ -1005,7 +1247,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let missing = lines::missing(seen, &require, &pairs(r.order));
     let counted = || lines::counted(seen, r.times);
     let changed = || lines::changed(seen, r.steady, "; its run's");
-    match missing.or_else(counted).or_else(changed) {
+    let sick = || lines::last(seen, r.healthy, "running and ready");
+    match missing.or_else(counted).or_else(changed).or_else(sick) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -1050,6 +1293,43 @@ mod tests {
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
         }
+    }
+
+    /// Each entry is started again once, in the order that the seed gives,
+    /// and every row has an order of its own.
+    #[test]
+    fn a_seed_gives_an_order() {
+        let mut orders = Vec::new();
+        for r in RUNS.iter().filter_map(|r| r.restarts) {
+            let order = r.order();
+            assert_eq!(order, r.order());
+            assert!(order.last().is_some_and(|(_, ready)| *ready));
+            let mut names: Vec<&str> = order.iter().map(|(e, _)| *e).collect();
+            let steps = r.script();
+            let at = |e: &str| {
+                let sent = format!("restart {e}");
+                let mut found = (0..steps.len()).filter(|&n| steps[n].1 == sent);
+                let n = found.next().expect("a restart of each");
+                assert_eq!(found.next(), None);
+                n
+            };
+            for (n, e) in names.iter().enumerate() {
+                let next = &steps[at(e) + 1].0;
+                assert!(next.ends_with(&format!(" {e} run ")), "{next}");
+                // A driver that ended with `pcie` is started again by itself
+                // first (seed 4 asked before that).
+                let waits = steps[at(e)].0 == format!("ever:ready {e} run 2");
+                let after = names[..n].contains(&"pcie") && r.under_pcie.contains(e);
+                assert_eq!(waits, after, "{e}");
+            }
+            names.sort_unstable();
+            let mut all = r.entries.to_vec();
+            all.sort_unstable();
+            assert_eq!(names, all);
+            orders.push(order);
+        }
+        assert_eq!(orders.len(), 6);
+        assert!((1..6).all(|n| !orders[..n].contains(&orders[n])));
     }
 
     /// What the root server couldn't say may have been that it failed.

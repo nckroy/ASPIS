@@ -25,10 +25,10 @@ const EVERY_MS: u64 = 50;
 const WAIT_MS: u64 = 60_000;
 
 /// The driver, through the grant.
-struct Watchdog<'c>(watchdog::Client<Session<'c, Rt>>);
+pub struct Watchdog<'c>(watchdog::Client<Session<'c, Rt>>);
 
 impl<'c> Watchdog<'c> {
-    fn bind<'b>(b: &'b mut Binder<'c, Rt>) -> Result<Watchdog<'c>, NotBound<'b>> {
+    pub fn bind<'b>(b: &'b mut Binder<'c, Rt>) -> Result<Watchdog<'c>, NotBound<'b>> {
         // Its grant names the groups, so the bind does too.
         let groups = ["read".into(), "control".into()];
         let want = Want {
@@ -39,7 +39,7 @@ impl<'c> Watchdog<'c> {
         Ok(Watchdog(watchdog::Client { channel }))
     }
 
-    fn arm(&mut self, timeout_ms: u32) -> Result<u32, CallError<'_, Error<'_>>> {
+    pub fn arm(&mut self, timeout_ms: u32) -> Result<u32, CallError<'_, Error<'_>>> {
         let unknown_ = Unknown::default();
         let req = arm::Request {
             timeout_ms,
@@ -48,7 +48,7 @@ impl<'c> Watchdog<'c> {
         Ok(self.0.arm(&opts(), req)?.actual_ms)
     }
 
-    fn pet(&mut self) -> Result<(), CallError<'_, Error<'_>>> {
+    pub fn pet(&mut self) -> Result<(), CallError<'_, Error<'_>>> {
         let unknown_ = Unknown::default();
         self.0.pet(&opts(), pet::Request { unknown_ }).map(drop)
     }
@@ -61,7 +61,7 @@ impl<'c> Watchdog<'c> {
     }
 
     /// Whether it is armed, and whether it has warned.
-    fn state(&mut self) -> Result<(bool, bool), CallError<'_, Error<'_>>> {
+    pub fn state(&mut self) -> Result<(bool, bool), CallError<'_, Error<'_>>> {
         let unknown_ = Unknown::default();
         let s = self.0.state(&opts(), state::Request { unknown_ })?;
         Ok((s.armed, s.warned))

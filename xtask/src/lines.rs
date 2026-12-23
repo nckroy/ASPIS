@@ -59,6 +59,18 @@ pub fn counted(seen: &str, times: &[(&str, usize)]) -> Option<String> {
     })
 }
 
+/// Why the last line with one of `of` doesn't go on as `text` says anywhere
+/// after it, if one doesn't: what a thing was at first doesn't matter.
+pub fn last(seen: &str, of: &[&str], text: &str) -> Option<String> {
+    of.iter().find_map(|&of| match seen.rfind(of) {
+        None => Some(format!("no \"{of}\"")),
+        Some(at) => {
+            let line = seen[at..].lines().next().unwrap_or_default();
+            (!line.contains(text)).then(|| format!("\"{line}\" at the end, not \"{text}\""))
+        }
+    })
+}
+
 /// What a step of a script sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
@@ -117,7 +129,8 @@ pub struct Script {
 }
 
 impl Script {
-    /// Each step's text to wait for, and what to send then ([`Send::of`]).
+    /// Each step's text to wait for, and what to send then ([`Send::of`]), or
+    /// nothing, for a step that only waits.
     /// Each text must come `within` that long of the one before, so a run
     /// that waits in vain says for what, and soon. After [`EVER`], a text
     /// counts that came at any time.
@@ -181,6 +194,9 @@ impl Script {
         }
         self.next += 1;
         self.since = at;
+        if send.is_empty() {
+            return self.due(seen, at);
+        }
         Some(Send::of(send))
     }
 
@@ -273,6 +289,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_a_thing_was_last() {
+        let seen = "entry a: run 1, ended\r\nentry a: run 2, ready\r\nentry b: run 1, ready\n\
+                    entry b: run 2, starting\nready\n";
+        assert_eq!(last(seen, &["entry a: "], "ready"), None);
+        assert_eq!(
+            last(seen, &["entry a: ", "entry b: "], "ready"),
+            Some("\"entry b: run 2, starting\" at the end, not \"ready\"".into())
+        );
+        assert!(last(seen, &["entry c: "], "ready").is_some());
+    }
+
     /// The line that a step sends.
     fn line(s: Option<Send>) -> Option<String> {
         s.map(|s| match s {
@@ -360,6 +388,17 @@ mod tests {
             Some("jobs\n")
         );
         assert_eq!((s.due(&seen, Duration::ZERO), s.waits_for()), (None, None));
+    }
+
+    #[test]
+    fn a_step_may_only_wait() {
+        let steps = pairs(&[("one", ""), ("two", ""), ("three", "x")]);
+        let mut s = Script::new(steps, WITHIN);
+        assert_eq!(s.due("one", Duration::from_secs(4)), None);
+        assert_eq!(s.waits_for(), Some("two"));
+        assert_eq!(s.overdue(Duration::from_secs(14)), None);
+        let all = s.due("one two three", Duration::from_secs(5));
+        assert_eq!(line(all).as_deref(), Some("x\n"));
     }
 
     /// A text that came before its step's turn isn't waited for in vain: it

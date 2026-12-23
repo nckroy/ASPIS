@@ -21,6 +21,7 @@ use idl_rt::channel::{Ctx, Fail, Request, Responder};
 use idl_rt::kernel::Slot;
 use idl_rt::view::Unknown;
 
+use crate::passes::Passes;
 use source::errors::{Error, detail};
 use source::methods::{demand, submit};
 
@@ -40,6 +41,8 @@ struct Entropy<'c, 'p, 's> {
     wanted: CSlot,
     asked: u64,
     met: u64,
+    /// Whether it goes on for good, [`WANTED`] octets at a time.
+    load: Option<Passes>,
     /// What came, up to [`WANTED`].
     octets: [u8; WANTED],
     len: usize,
@@ -86,7 +89,6 @@ impl Entropy<'_, '_, '_> {
         let equal = self.octets.iter().all(|&o| o == first);
         assert!(!equal, "all octets are {first:#x}");
         assert!(!twice, "a word came twice");
-        say!(self.p, "{WANTED} octets came, and no word twice");
     }
 }
 
@@ -117,7 +119,15 @@ impl source::Server for Entropy<'_, '_, '_> {
         self.len += n;
         if self.len == WANTED {
             self.look();
-        } else {
+            match &mut self.load {
+                None => say!(self.p, "{WANTED} octets came, and no word twice"),
+                Some(passes) => {
+                    passes.one(self.p, format_args!("{WANTED} octets, and no word twice"));
+                    self.len = 0;
+                }
+            }
+        }
+        if self.len < WANTED {
             self.ask();
         }
         Ok(submit::Reply { unknown_ })
@@ -137,6 +147,10 @@ impl source::Server for Entropy<'_, '_, '_> {
 }
 
 pub fn run(p: &mut Process<'_, '_>) -> u64 {
+    serve(p, None)
+}
+
+pub fn serve(p: &mut Process<'_, '_>, load: Option<Passes>) -> u64 {
     let wanted = p.make(Object::Eventcount);
     let mut server = server::start(p, "entropy", &SERVED);
     let mut entropy = Entropy {
@@ -144,6 +158,7 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
         wanted,
         asked: 0,
         met: 0,
+        load,
         octets: [0; WANTED],
         len: 0,
     };

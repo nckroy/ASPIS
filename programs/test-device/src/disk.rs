@@ -28,6 +28,26 @@ const WAIT_MS: u64 = 90_000;
 
 pub type Failed<'a> = CallError<'a, Error<'a>>;
 
+/// Why a request wasn't done, for a client that goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The driver's run is gone, or the session no longer has the disk.
+    Session,
+    /// The disk failed.
+    Disk,
+}
+
+impl Lost {
+    /// Anything else is this test's own mistake.
+    fn from(e: &Failed<'_>) -> Lost {
+        match e.app() {
+            None | Some(Error::NotOpen(_)) => Lost::Session,
+            Some(Error::DeviceFailed(_)) => Lost::Disk,
+            Some(other) => panic!("a request that the driver refused: {other:?}"),
+        }
+    }
+}
+
 /// How long a call may take that the driver answers at once.
 const ANSWER_MS: u64 = 2_000;
 
@@ -109,14 +129,18 @@ impl<'c> Disk<'c> {
 
     /// Opens the disk, and maps the buffer, which must be all zero.
     pub fn open(&mut self, p: &mut Process<'_, '_>) {
+        if let Err(e) = self.try_open(p) {
+            panic!("open: {e:?}");
+        }
+    }
+
+    /// The same, for a client that goes on when the driver ends.
+    pub fn try_open(&mut self, p: &mut Process<'_, '_>) -> Result<(), Lost> {
         let unknown_ = Unknown::default();
         let r = self
             .client
             .open(&opts(), methods::open::Request { unknown_ });
-        let WithCaps { reply, mut caps } = match r {
-            Ok(r) => r,
-            Err(e) => panic!("open: {e:?}"),
-        };
+        let WithCaps { reply, mut caps } = r.map_err(|e| Lost::from(&e))?;
         assert_eq!(reply.size, BUFFER);
         let Some(slot) = caps.take(reply.buffer) else {
             panic!("an open without a buffer");
@@ -133,6 +157,7 @@ impl<'c> Disk<'c> {
             assert!(piece == [0; SECTOR], "the buffer isn't zero at {at:#x}");
         }
         self.buffer = Some(buffer);
+        Ok(())
     }
 
     fn buffer(&self) -> &Rw {
@@ -178,29 +203,58 @@ impl<'c> Disk<'c> {
     }
 
     pub fn flush(&mut self) {
-        let unknown_ = Unknown::default();
-        let r = self
-            .client
-            .flush(&opts(), methods::flush::Request { unknown_ });
-        if let Err(e) = r {
+        if let Err(e) = self.try_flush() {
             panic!("flush: {e:?}");
         }
     }
 
+    pub fn try_flush(&mut self) -> Result<(), Lost> {
+        let unknown_ = Unknown::default();
+        let request = methods::flush::Request { unknown_ };
+        let r = self.client.flush(&opts(), request);
+        r.map(drop).map_err(|e| Lost::from(&e))
+    }
+
+    /// Fills the buffer at `offset` with the test's data for these sectors,
+    /// and writes it in one request.
+    pub fn try_put(
+        &mut self,
+        sector: u64,
+        sectors: u32,
+        offset: u32,
+        seed: u64,
+    ) -> Result<(), Lost> {
+        // The buffer may be gone since the last call. It can still go while
+        // it is filled, and then this process faults (`aspis.block`).
+        self.info().map(drop).map_err(|e| Lost::from(&e))?;
+        self.fill(sector, sectors, offset, seed);
+        let r = self.write(sector, sectors, offset);
+        r.map_err(|e| Lost::from(&e))
+    }
+
+    pub fn try_read(&mut self, sector: u64, sectors: u32, offset: u32) -> Result<(), Lost> {
+        let r = self.read(sector, sectors, offset);
+        r.map_err(|e| Lost::from(&e))
+    }
+
     /// The serial number, and its length.
     pub fn serial(&mut self) -> Option<([u8; 20], usize)> {
-        let unknown_ = Unknown::default();
-        let r = self
-            .client
-            .serial(&opts(), methods::serial::Request { unknown_ });
-        let r = match r {
-            Ok(r) => r,
+        match self.try_serial() {
+            Ok(s) => s,
             Err(e) => panic!("serial: {e:?}"),
-        };
-        let serial = r.serial?;
-        let mut octets = [0; 20];
-        octets[..serial.len()].copy_from_slice(&serial);
-        Some((octets, serial.len()))
+        }
+    }
+
+    pub fn try_serial(&mut self) -> Result<Option<([u8; 20], usize)>, Lost> {
+        let unknown_ = Unknown::default();
+        let request = methods::serial::Request { unknown_ };
+        let r = self.client.serial(&opts(), request);
+        let r = r.map_err(|e| Lost::from(&e))?;
+        Ok(r.serial.map(|serial| {
+            let mut octets = [0; 20];
+            octets[..serial.len()].copy_from_slice(&serial);
+            (octets, serial.len())
+        }))
     }
 
     /// The octets of one sector of the buffer.
@@ -263,7 +317,7 @@ impl<'c> Disk<'c> {
 }
 
 /// What the tests write in a sector. No word of it is 0.
-fn data(sector: u64, seed: u64) -> [u8; SECTOR] {
+pub fn data(sector: u64, seed: u64) -> [u8; SECTOR] {
     let mut octets = [0; SECTOR];
     let mut word = (seed << 32 ^ sector).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for to in octets.as_chunks_mut::<8>().0 {

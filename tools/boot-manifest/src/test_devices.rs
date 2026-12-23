@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot test's table `devices` (C20b): the device manager and its
-//! drivers, as production has them, and their clients, which are all one
-//! program, `programs/test-device`. The runs that boot it are in
-//! `xtask/src/boot_test.rs`.
+//! The boot test's tables `devices` and `faults` (C20b): the device manager
+//! and its drivers, as production has them, and their clients, which are all
+//! one program, `programs/test-device`. The runs that boot them are in
+//! `xtask/src/boot_test.rs`. In `devices` each client tries one thing after
+//! the other. In `faults` each works for good, while the script starts the
+//! drivers again.
 //!
-//! The whole table must fit on one core beside a test build's root server,
-//! so each client gets 2% or less.
+//! A whole table must fit on one core beside a test build's root server, so
+//! most clients get 2%.
 
 use aspis_devices::entries::{PCIE, WATCHDOG};
 use aspis_devices::roles::role;
@@ -112,13 +114,64 @@ fn disk(groups: Option<&[&str]>) -> Allowed<'static> {
 }
 const READ: Option<&[&str]> = Some(&["read"]);
 
-/// A role that the device manager gives to no function.
-const NO_ROLE: u32 = 99;
+/// The clients of the fault runs. The disks' and the network's share memory
+/// with a driver, which goes when the driver's run ends, so a fault can end
+/// them. The script then starts them again, and what they must know lasts in
+/// their keep memory.
+pub fn load() -> Vec<(&'static str, Entry)> {
+    vec![
+        client("t-load-disk", |e| {
+            e.thread(share(2_000))
+                .keep_pages(1)
+                .waits_for(ready("virtio-blk-1"))
+                .grant(BLOCK, "virtio-blk-1", BLOCK, None, vec![disk(None)])
+        }),
+        client("t-load-boot-disk", |e| {
+            e.thread(share(1_000))
+                .keep_pages(1)
+                .waits_for(ready(VIRTIO_BLK))
+                .grant(BLOCK, VIRTIO_BLK, BLOCK, None, vec![disk(READ)])
+        }),
+        client("t-load-link", |e| {
+            e.thread(share(1_000)).waits_for(ready(VIRTIO_NET)).grant(
+                LINK,
+                VIRTIO_NET,
+                LINK,
+                None,
+                vec![allows(link::ID, link::META.major, None)],
+            )
+        }),
+        client("t-load-watchdog", |e| {
+            e.waits_for(ready(WATCHDOG)).grant(
+                WATCHDOG,
+                WATCHDOG,
+                WATCHDOG,
+                None,
+                vec![allows(
+                    watchdog::ID,
+                    watchdog::META.major,
+                    Some(&["read", "control"]),
+                )],
+            )
+        }),
+        client("t-load-entropy", |e| {
+            e.thread(share(1_000).priority(150))
+                .serves("entropy", 150)
+                .stops(StopPhase::Device)
+        }),
+    ]
+}
 
-/// The whole table.
-pub fn table() -> Vec<Entry> {
-    let clients = clients().into_iter().map(|(_, e)| e);
-    let rng = virtio_rng(VIRTIO_RNG, role::RNG, "t-entropy", "entropy");
+/// The whole table of the fault runs.
+pub fn faults() -> Vec<Entry> {
+    with_drivers(load(), "t-load-entropy")
+}
+
+/// The drivers, these clients of theirs, and `virtio-rng`, whose samples go
+/// to the client `entropy`.
+fn with_drivers(clients: Vec<(&'static str, Entry)>, entropy: &str) -> Vec<Entry> {
+    let clients = clients.into_iter().map(|(_, e)| e);
+    let rng = virtio_rng(VIRTIO_RNG, role::RNG, entropy, "entropy");
     // The production driver, for the second disk: the one disk that a test
     // writes to.
     let scratch = virtio_blk("virtio-blk-1", role::BLK_1);
@@ -126,9 +179,22 @@ pub fn table() -> Vec<Entry> {
     drivers.chain(clients).chain([rng]).collect()
 }
 
+/// A role that the device manager gives to no function.
+const NO_ROLE: u32 = 99;
+
+/// The whole table of the runs `devices`.
+pub fn table() -> Vec<Entry> {
+    with_drivers(clients(), "t-entropy")
+}
+
 /// The thread of a client on which the whole boot test waits.
 fn busy() -> Thread {
-    Thread::on(1).budget_us(1_000, 20_000)
+    share(1_000)
+}
+
+/// So many microseconds in each 20 ms.
+fn share(budget_us: u32) -> Thread {
+    Thread::on(1).budget_us(budget_us, 20_000)
 }
 
 fn client(name: &'static str, with: impl FnOnce(Entry) -> Entry) -> (&'static str, Entry) {

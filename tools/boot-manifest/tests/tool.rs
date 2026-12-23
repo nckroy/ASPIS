@@ -137,15 +137,38 @@ fn the_boot_tests_tables_pass() {
     );
 }
 
+/// A driver has 20 seconds to get ready, wherever its entry is: with the 5 of
+/// an ordinary entry, a boot under load called `virtio-rng` late.
+#[test]
+fn a_driver_has_time_to_get_ready_under_load() {
+    let tables = [
+        entries::production(),
+        Table::Devices.entries(),
+        Table::Faults.entries(),
+    ];
+    let mut seen = 0;
+    for m in tables.map(manifest) {
+        for e in m.entries.iter().filter(|e| e.name.starts_with("virtio-")) {
+            assert_eq!(e.ready_within_ms, 20_000, "{}", &*e.name);
+            seen += 1;
+        }
+        for name in ["watchdog", "power-key"] {
+            assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
+        }
+    }
+    assert!(seen >= 2 + 4 + 4, "{seen}");
+}
+
 /// The program has a module of each behavior's name.
 #[test]
 fn each_entry_has_a_behavior() {
-    let tables = Table::ALL.iter().filter(|t| **t != Table::Devices);
+    let devices = [Table::Devices, Table::Faults];
+    let tables = Table::ALL.iter().filter(|t| !devices.contains(t));
     let entries = tables
         .flat_map(|t| t.whole())
         .map(|(n, _)| (n, "test-entry"));
-    let clients = test_devices::clients();
-    let clients = clients.iter().map(|&(n, _)| (n, "test-device"));
+    let clients = devices.iter().flat_map(|t| t.whole());
+    let clients = clients.map(|(n, _)| (n, "test-device"));
     for (name, program) in entries.chain(clients) {
         let file = format!("{}.rs", name.replace('-', "_"));
         let known = programs_dir().join(program).join("src").join(file).exists();
