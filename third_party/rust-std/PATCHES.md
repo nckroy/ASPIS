@@ -19,7 +19,7 @@ Each change adds the case `target_os = "none"`, which is ASPIS's target. For eve
 | File in `std/` | Change |
 |---|---|
 | `build.rs` | The target is one that `std` knows, so `std` isn't marked as unstable for it |
-| `src/sys/pal/mod.rs` | `aspis/pal.rs`: the nine functions that `aspis-std-glue` defines, `abort` among them |
+| `src/sys/pal/mod.rs` | `aspis/pal.rs`: the nine functions that `aspis-std-glue` defines, `abort` among them. It also has the marker `ASPIS-STD-1`, by which the build finds this `std` in a program |
 | `src/sys/alloc/mod.rs` | `aspis/alloc.rs`: `System` is the program's own heap |
 | `src/sys/sync/futex/mod.rs` | `aspis/futex.rs`: waits and wakes on a word of 32 bits |
 | `src/sys/sync/{mutex,condvar,rwlock,once,thread_parking}/mod.rs` | Rust's own locks over those. The other choice is a lock for one thread, which does nothing |
