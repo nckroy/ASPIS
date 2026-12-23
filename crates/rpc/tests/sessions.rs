@@ -405,6 +405,26 @@ fn a_call_with_a_session_is_lost() {
     }
 }
 
+/// A client that would wait for an hour has a call cut. Its session doesn't
+/// stay for that long, since no repeat is sent after a minute.
+#[test]
+fn a_lost_session_of_a_patient_client() {
+    let mut p = Pair::new(27);
+    p.hubs[B].borrow_mut().takes = 100 * MS;
+    let mine = p.own(A);
+    let (id, until) = (p.town.fresh(), p.town.now() + 3600 * SECOND);
+    let call = p.town.pass(p.far, does::KEEP, id, until, &[0], &[mine]);
+    p.town.run_for(50 * MS);
+    p.town.leave(p.far, call, true);
+    p.town.run_for(55 * SECOND);
+    assert_eq!(p.live(A), 1);
+    p.town.run_for(7 * SECOND);
+    assert_eq!((p.live(A), p.town.held()[A].exports), (0, 0));
+    p.hubs[B].borrow_mut().kept.clear();
+    p.town.run_for(3600 * SECOND);
+    p.end(&[0, 1]);
+}
+
 /// A client that shares its session keeps its own badge as it was.
 #[test]
 fn a_client_that_shares_its_session() {

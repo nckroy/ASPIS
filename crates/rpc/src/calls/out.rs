@@ -874,9 +874,13 @@ impl<L: Local> Calls<L> {
         let node = out.node;
         let mut kept = self.kept.iter();
         let kept = kept.find(|k| k.grant == out.grant && k.id == out.ask.id);
-        // A moment later than a repeat can come. If the client has ended, none
-        // does, but the other node may have it, and use it.
-        let until = kept.map_or(out.deadline, |k| k.until);
+        // A moment later than a repeat can come: none is sent after its ID is
+        // forgotten, or this long after the first. If the client has ended,
+        // none comes at all, but the other node may have it, and use it.
+        let until = kept.as_ref().map_or(out.deadline, |k| k.until);
+        let begun = out.since.saturating_add(DIAL_WAIT);
+        let first = kept.and_then(|k| k.first).unwrap_or(begun);
+        let until = until.min(first.saturating_add(deadline::LONGEST));
         let until = until.saturating_add(SECOND);
         for (place, sent) in out.sent.drain(..).enumerate() {
             match (sent, ran) {
