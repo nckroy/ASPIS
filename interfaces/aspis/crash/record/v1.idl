@@ -85,8 +85,10 @@ interface record {
         /// The format's version: 1.
         format: u16,
         method: method,
-        /// One more than the highest on the disk when the copy was made. 1 or
-        /// more, and below 2^63.
+        /// One more than the highest on the disk when the copy was made, or 1
+        /// if the disk couldn't be read then. 1 or more, and below 2^63. It
+        /// goes into the copy's keys, and doesn't tell which copy is older: the
+        /// page that the head is in has a number for that.
         [nonzero] sequence: u64,
         /// The server's name in the boot manifest.
         server: string<max_name>,

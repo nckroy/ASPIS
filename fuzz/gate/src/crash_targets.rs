@@ -13,8 +13,9 @@
 //!   [`crate::crash_model`]'s to say, with the generated grammar of
 //!   `aspis.crash.record/1` for a head's form;
 //! - a head that was read is written again as the same page;
-//! - the next copy takes the place that the model's own rule gives, and those
-//!   copies are erased, wholly and alone, that are 30 days old;
+//! - the next copy takes the place that the model's own rule gives, with the
+//!   next number in the disk's order, and those copies are erased, wholly and
+//!   alone, that are 30 days old or have a damaged head;
 //! - **nothing comes out of the opener but the core file that was put in,**
 //!   whatever the input did to the copy, and with every hash and tag of the
 //!   head made right again as only the copier could.
@@ -155,6 +156,7 @@ pub fn read(octets: &[u8; PAGE]) -> Result<Option<Read>, PageError> {
     Ok(page::read(octets)?.map(|head| {
         let mut again = [0xee; PAGE];
         page::write(&head, &mut again).expect("a head that was read can be written");
+        page::set_order(&mut again, page::order(octets));
         let mut room = [0xee; PAGE];
         let covered = page::associated_data(&head, &mut room).expect("a page has room");
         Read {
@@ -173,7 +175,10 @@ pub fn check_head(octets: &[u8; PAGE], got: Result<Option<Read>, PageError>) -> 
             assert_eq!(got.head, want, "a head's fields");
             assert!(got.again == *octets, "a head writes back");
             assert!(got.covered == want.covered(), "what the tags cover");
-            assert!(model::page(&want.octets()) == *octets, "the model's page");
+            let page = model::page(&want.octets());
+            assert!(page::digest(octets) == page[PAGE - 32..], "the copy's hash");
+            let page = model::numbered(&page, model::order(octets));
+            assert!(page == *octets, "the model's page");
             "head"
         }
         (Ok(None), Err("empty")) => "empty",
@@ -311,8 +316,9 @@ fn server(n: u8) -> String {
     }
 }
 
-/// A place's record: what it has, a server, a sequence number and a time.
-const RECORD: usize = 18;
+/// A place's record: what it has, a server, a sequence number, a time, and a
+/// number in the disk's order.
+const RECORD: usize = 26;
 
 /// What a record puts in a place.
 fn head_of(record: &[u8]) -> [u8; PAGE] {
@@ -330,10 +336,10 @@ fn head_of(record: &[u8]) -> [u8; PAGE] {
         2 => head.time = None,
         4 => head.format = 2,
         5 => head.method = 2,
-        6 => return fixed(&FIXED[0].place),
+        6 => return model::numbered(&fixed(&FIXED[0].place), number(18)),
         _ => {}
     }
-    let mut page = model::page(&head.octets());
+    let mut page = model::numbered(&model::page(&head.octets()), number(18));
     if broken {
         page[PAGE - 1] ^= 1;
     }
@@ -341,7 +347,7 @@ fn head_of(record: &[u8]) -> [u8; PAGE] {
 }
 
 /// A disk: the number of the server that crashes next, the time in 8 octets,
-/// and a record of 18 for each place. See [`head_of`].
+/// and a record of 26 for each place. See [`head_of`].
 ///
 /// The next copy's place and number are the model's. Then the small copy goes
 /// from a region to the disk, and on the disk as it was before that, what is
@@ -396,8 +402,10 @@ pub fn check_choice(
         .iter()
         .map(|found| match found {
             places::Found::Empty => model::Place::Empty,
+            places::Found::Damaged => model::Place::Damaged,
             places::Found::Unknown => model::Place::Later,
             places::Found::Copy(entry) => model::Place::Copy {
+                order: entry.order,
                 sequence: entry.sequence,
                 server: entry.server.as_str().into(),
                 seconds: entry.made,
@@ -409,20 +417,28 @@ pub fn check_choice(
     assert_eq!(place, at, "the next copy's place, by the rule {rule}");
     let number = model::next_sequence(want);
     assert_eq!(found.next_sequence(), number, "the next number");
+    let order = model::next_order(want);
+    assert_eq!(found.next_order(), order, "the next number on the disk");
     vec![rule]
 }
 
-/// The small copy is on the disk once: where it was already, or in the place
-/// that the model gives, and nothing else has changed.
+/// The small copy is on the disk once: where it was already, whatever its
+/// number there, or in the place that the model gives and with the model's
+/// number. Nothing else has changed.
 pub fn check_stored(want: &[model::Place], before: &Disk, after: &Disk, got: Stored) -> Verdict {
     let copy = &FIXED[0].place;
-    let there = (0..PLACES).find(|at| before.head(*at) == copy[..PAGE]);
+    let there = (0..PLACES).find(|at| {
+        let is_copy = matches!(want.get(*at), Some(model::Place::Copy { .. }));
+        is_copy && model::numbered(&before.head(*at), 0) == copy[..PAGE]
+    });
     let mut disk = before.clone();
     let (stored, kind) = match there {
         Some(at) => (Stored::Already(at), "already"),
         None => {
             let (at, _) = model::choose(want, SERVER.as_bytes());
             disk.put(at as u64 * PLACE_LEN, copy);
+            let page = model::numbered(&fixed(copy), model::next_order(want));
+            disk.put(at as u64 * PLACE_LEN, &page);
             (Stored::At(at), "stored")
         }
     };
@@ -824,14 +840,27 @@ fn input(mode: u8, octets: &[u8]) -> Vec<u8> {
 }
 
 /// A disk's input: who crashes next, when, and for each place what it has, of
-/// which server, with which number, made when.
+/// which server, with which number in the disk's order, made when. The
+/// sequence numbers fall as those rise, as no choice may go by them.
 fn disk(next: u8, now: i64, places: &[(u8, u8, u64, i64)]) -> Vec<u8> {
+    let sequence = |order: u64| 1 + (u64::MAX - order) % (1 << 62);
+    let places: Vec<_> = places
+        .iter()
+        .map(|(what, server, order, seconds)| (*what, *server, sequence(*order), *seconds, *order))
+        .collect();
+    disk_of(next, now, &places)
+}
+
+/// The same with the sequence number before the time, and the number in the
+/// disk's order behind it.
+fn disk_of(next: u8, now: i64, places: &[(u8, u8, u64, i64, u64)]) -> Vec<u8> {
     let mut out = vec![2, next];
     out.extend(now.to_be_bytes());
-    for (what, server, sequence, seconds) in places {
+    for (what, server, sequence, seconds, order) in places {
         out.extend([*what, *server]);
         out.extend(sequence.to_be_bytes());
         out.extend(seconds.to_be_bytes());
+        out.extend(order.to_be_bytes());
     }
     out
 }
@@ -861,10 +890,14 @@ pub fn crash_seeds() -> Seeds {
         out
     };
     push("page-hash", input(0, &put(&page, PAGE - 1, &[0])));
-    let mut behind: [u8; PAGE] = fixed(&put(&page, 4_063, &[1]));
+    let mut behind: [u8; PAGE] = fixed(&put(&page, 4_055, &[1]));
     model::seal_page(&mut behind);
     push("page-behind", input(0, &behind));
-    for (name, length) in [("long", 4_061u32), ("longest", 4_060), ("vast", u32::MAX)] {
+    for (name, order) in [("1", 1), ("most", u64::MAX)] {
+        let page = model::numbered(&fixed(&page), order);
+        push(&format!("page-numbered-{name}"), input(0, &page));
+    }
+    for (name, length) in [("long", 4_053u32), ("longest", 4_052), ("vast", u32::MAX)] {
         let mut page: [u8; PAGE] = fixed(&put(&page, 0, &length.to_be_bytes()));
         model::seal_page(&mut page);
         push(&format!("page-{name}"), input(0, &page));
@@ -949,15 +982,25 @@ pub fn crash_seeds() -> Seeds {
     later[9] = (1, 1, 7, 0);
     push("disk-later-but-one", disk(1, now, &later));
     push("disk-damaged", disk(1, now, &[(1, 1, 9, 0), (3, 1, 8, 0)]));
+    // Both undated, so only the damaged head goes.
+    let undated = [(2, 1, 9, 0), (3, 1, 8, 0)];
+    push("disk-damaged-undated", disk(1, now, &undated));
+    // Around the end of the numbers, all the same, and two gaps of one width.
+    let ends = [
+        (1, 1, 2, 0),
+        (1, 1, u64::MAX, 0),
+        (1, 2, 1, 0),
+        (1, 3, 0, 0),
+    ];
+    push("disk-around", disk(1, now, &ends));
+    push("disk-forged", disk(1, now, &[(1, 4, u64::MAX, 0); PLACES]));
+    let half = 1 << 63;
+    let gaps = [(1, 1, 5, 0), (1, 1, 5 + half, 0), (1, 2, 5 + half, 0)];
+    push("disk-two-gaps", disk(1, now, &gaps));
     push("disk-already", disk(1, now, &[(1, 1, 9, 0), (6, 0, 0, 0)]));
     let most = (1 << 63) - 1;
-    push("disk-numbers", {
-        disk(
-            1,
-            now,
-            &[(1, 1, most, 0), (1, 2, most + 1, 0), (1, 3, 0, 0)],
-        )
-    });
+    let numbers = [(1, 1, most, 0, 1), (1, 2, most + 1, 0, 2), (1, 3, 0, 0, 3)];
+    push("disk-numbers", disk_of(1, now, &numbers));
     for (name, now, made) in [
         ("day-30", 2_592_000, 0),
         ("day-29", 2_591_999, 0),

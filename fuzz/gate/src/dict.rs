@@ -567,7 +567,7 @@ pub fn crash_copy() -> Vec<Vec<u8>> {
     for n in [
         48u32,
         1_120,
-        4_060,
+        4_052,
         65_536,
         65_552,
         127 * 65_536,
@@ -577,7 +577,13 @@ pub fn crash_copy() -> Vec<Vec<u8>> {
     ] {
         d.push(n.to_be_bytes().to_vec());
     }
-    for n in [2_592_000u64, 1_800_000_000, 1 << 63, (1 << 63) - 1] {
+    for n in [
+        2_592_000u64,
+        1_800_000_000,
+        1 << 63,
+        (1 << 63) - 1,
+        u64::MAX,
+    ] {
         d.push(n.to_be_bytes().to_vec());
     }
     d.push(vec![0, 1, 1]);

@@ -3,7 +3,8 @@
 
 //! The 16 places, over 1,000 seeded lives of a node: 200 crashes of 20
 //! servers each, with resets and power cuts at any access to the disk and the
-//! region. `KSCHED_RUNS_SCALE` times as many nightly.
+//! region. In one crash of four the disk can't be read when the copy is made.
+//! `KSCHED_RUNS_SCALE` times as many nightly.
 //!
 //! The copies' heads and bodies are made here, without encryption: nothing in
 //! the places looks inside, and the lives would take minutes.
@@ -207,33 +208,87 @@ impl Medium for Of<'_> {
     }
 }
 
+/// A copy that a life made: what is read of it in the region, its head's page
+/// and body, and in which crash it was made.
+type Copy = (Entry, Vec<u8>, Vec<u8>, usize);
+
 /// The copies that a life made, by the hash in the head's page.
-type Made = HashMap<[u8; 32], (Entry, Vec<u8>, Vec<u8>)>;
+type Made = HashMap<[u8; 32], Copy>;
+
+/// The pages on a disk that were checked, by their hash: the hash that each had
+/// in the region, and its number in the disk's order. To hash every page at
+/// every cut would take most of the time.
+type Checked = HashMap<[u8; 32], ([u8; 32], u64)>;
+
+/// Takes the number in the disk's order out of a head's page, and makes the
+/// hash right: the page as it was in the region.
+fn unnumbered(page: &[u8]) -> (u64, Vec<u8>) {
+    let hash = |page: &[u8]| sha3_256(&page[..PAGE - 32]);
+    assert_eq!(page[PAGE - 32..], hash(page), "the page's hash");
+    let order = u64::from_be_bytes(page[PAGE - 40..PAGE - 32].try_into().unwrap());
+    let mut page = page.to_vec();
+    page[PAGE - 40..PAGE - 32].fill(0);
+    let new = hash(&page);
+    page[PAGE - 32..].copy_from_slice(&new);
+    (order, page)
+}
 
 /// What must be true of a disk at every moment that a start could find: each
 /// head is one that was made, with its whole body behind it, and no server has
-/// a third copy. Gives the copies.
+/// a third copy. The numbers in the disk's order rise with the copies' age.
+/// Gives the copies.
 ///
 /// It compares octets and asks nothing of the crate.
-fn sound(node: &Node, made: &Made, what: &str) -> Vec<Entry> {
+fn sound(node: &Node, made: &Made, checked: &mut Checked, what: &str) -> Vec<Entry> {
     let mut copies: Vec<Entry> = Vec::new();
+    let mut orders = Vec::new();
     for at in 0..PLACES {
         let base = at as u64 * PLACE_LEN;
         let page = node.disk.lasting.octets(base, PAGE);
         if page.iter().all(|octet| *octet == 0) {
             continue;
         }
-        let (entry, head, body) = &made[&page[PAGE - 32..]];
-        assert!(page == *head, "{what}: the head in place {at}");
+        let hash: [u8; 32] = page[PAGE - 32..].try_into().unwrap();
+        let (digest, order) = *checked.entry(hash).or_insert_with(|| {
+            let (order, page) = unnumbered(&page);
+            (page[PAGE - 32..].try_into().unwrap(), order)
+        });
+        let (entry, head, body, crash) = &made[&digest];
+        orders.push((*crash, order));
+        assert!(
+            page[..PAGE - 40] == head[..PAGE - 40]
+                && page[PAGE - 40..PAGE - 32] == order.to_be_bytes(),
+            "{what}: the head in place {at}"
+        );
         let there = node.disk.lasting.octets(base + PAGE as u64, body.len());
         assert!(there == *body, "{what}: the body in place {at}");
         copies.push(*entry);
     }
+    orders.sort();
+    assert!(orders.is_sorted_by(|a, b| a.1 < b.1), "{what}: {orders:?}");
     for entry in &copies {
         let own = copies.iter().filter(|e| e.server == entry.server).count();
         assert!(own <= 2, "{what}: {own} of {:?}", entry.server);
     }
     copies
+}
+
+/// Which copy goes for the next one of `server`, by the crashes that they were
+/// made in: the older of the server's own two, and on a full disk the oldest
+/// of those whose server has two, or else the oldest of all.
+fn victim(before: &[Entry], made: &Made, server: &Name) -> Option<Entry> {
+    let of = |server: &Name| before.iter().filter(|e| e.server == *server).count();
+    let oldest = |which: &dyn Fn(&Entry) -> bool| {
+        let copies = before.iter().filter(|e| which(e));
+        copies.min_by_key(|e| made[&e.head].3).copied()
+    };
+    if of(server) == 2 {
+        oldest(&|e| e.server == *server)
+    } else if before.len() < PLACES {
+        None
+    } else {
+        oldest(&|e| of(&e.server) == 2).or(oldest(&|_| true))
+    }
 }
 
 /// How many cuts there were, how many copies were found on the disk already,
@@ -244,6 +299,7 @@ fn life(seed: u64, room: &mut Room) -> Seen {
     let mut r = Rng::new(seed);
     let [mut cuts, mut already, mut full] = [0; 3];
     let mut made = Made::new();
+    let mut checked = Checked::new();
     let mut before = Vec::new();
     let mut node = Node::default();
     for crash in 0..200 {
@@ -251,19 +307,27 @@ fn life(seed: u64, room: &mut Room) -> Seen {
         // Some servers crash more often than others.
         let server = format!("server-{}", r.below(20).min(r.below(20)));
         let highest = before.iter().map(|e: &Entry| e.sequence).max();
-        let sequence = node.places(room).next_sequence();
-        assert_eq!(sequence, highest.unwrap_or(0) + 1, "{what}");
+        let sequence = if r.below(4) == 0 {
+            // The disk isn't there, or its driver is what crashed.
+            Places::NONE.next_sequence()
+        } else {
+            let sequence = node.places(room).next_sequence();
+            assert_eq!(sequence, highest.unwrap_or(0) + 1, "{what}");
+            sequence
+        };
         let (head, body) = made_up(&mut r, &server, sequence, None);
         node.region.set(PAGE as u64, &body);
         node.region.set(0, &head);
         let digest: [u8; 32] = head[PAGE - 32..].try_into().unwrap();
         let entry = Entry {
             sequence,
+            order: 0,
             server: Name::new(&server).unwrap(),
             made: None,
             head: digest,
         };
-        made.insert(digest, (entry, head, body));
+        let goes = victim(&before, &made, &entry.server);
+        made.insert(digest, (entry, head, body, crash));
 
         // One try in two is cut short somewhere, and there is another until
         // the copy is written.
@@ -283,27 +347,38 @@ fn life(seed: u64, room: &mut Room) -> Seen {
             }
             cuts += 1;
             node.disk.cut(&mut r);
-            let copies = sound(&node, &made, &what);
+            let copies = sound(&node, &made, &mut checked, &what);
             // The copy is on the disk or in the region, whole.
             let on_disk = copies.contains(&entry);
             let there = waiting(&mut Place::first(&mut Of(&mut node, true)), room);
             let in_region = there.unwrap() == Some(entry);
             assert!(on_disk || in_region || lost, "{what}: the copy is lost");
-            // One older copy at most is gone.
-            let gone = before.iter().filter(|e| !copies.contains(e)).count();
-            assert!(gone <= 1, "{what}: {gone} copies lost");
+            // No older copy is gone but the one that was to go.
+            for entry in before.iter().filter(|e| !copies.contains(e)) {
+                assert_eq!(Some(*entry), goes, "{what}: the wrong copy is lost");
+            }
             if r.below(4) == 0 {
                 // The power was gone, and RAM forgets.
                 node.region = Memory::default();
                 lost |= !on_disk;
             }
         };
-        let copies = sound(&node, &made, &what);
+        let copies = sound(&node, &made, &mut checked, &what);
         full += u64::from(copies.len() == PLACES);
         already += u64::from(matches!(stored, Stored::Already(_)));
         // `Nothing` is for a region that a power cut emptied. If the disk had
         // the copy by then, it still has.
         assert_eq!(copies.contains(&entry), !lost, "{what}");
+        let gone: Vec<Entry> = before
+            .iter()
+            .filter(|e| !copies.contains(e))
+            .copied()
+            .collect();
+        // If the new copy was lost, the old one may be gone or not.
+        assert!(
+            gone == Vec::from_iter(goes) || lost && gone.is_empty(),
+            "{what}: {gone:?}"
+        );
         assert_eq!(node.region.page(), [0; PAGE], "{what}");
         before = copies;
     }
@@ -357,6 +432,102 @@ fn two_crashes_in_each_of_twenty_boots() {
     assert_eq!(left, [39, 40]);
 }
 
+/// Makes a copy of `server`, with the sequence number `sequence`, and stores
+/// it. Gives its hash.
+fn crash(node: &mut Node, r: &mut Rng, server: &str, sequence: u64, room: &mut Room) -> [u8; 32] {
+    let (head, body) = made_up(r, server, sequence, None);
+    node.region.set(PAGE as u64, &body);
+    node.region.set(0, &head);
+    assert!(matches!(node.store(room), Ok(Stored::At(_))));
+    head[PAGE - 32..].try_into().unwrap()
+}
+
+/// The server whose crash takes the disk away crashes again and again: each
+/// copy has the sequence number 1, and still the last two are what is left.
+#[test]
+fn copies_that_were_numbered_without_a_disk() {
+    let mut room = room();
+    let mut r = Rng::new(2);
+    let mut node = Node::default();
+    let mut made = Vec::new();
+    for n in 0..10 {
+        let places = if n < 2 {
+            node.places(&mut room)
+        } else {
+            Places::NONE
+        };
+        let sequence = places.next_sequence();
+        made.push(crash(&mut node, &mut r, "driver", sequence, &mut room));
+        let places = node.places(&mut room);
+        let last = &made[made.len().saturating_sub(2)..];
+        assert_eq!(places.copies().count(), last.len());
+        assert!(
+            last.iter().all(|head| places.place_of(head).is_some()),
+            "crash {n}"
+        );
+    }
+}
+
+/// Somebody wrote 16 heads once, with any numbers. The node's copies take
+/// their places one after the other, and none that was just made goes for the
+/// next one.
+#[test]
+fn forged_numbers_do_not_last() {
+    let mut room = room();
+    let mut r = Rng::new(3);
+    let half = 1 << 63;
+    let mut patterns: Vec<(Vec<u64>, bool)> = vec![
+        (vec![u64::MAX; PLACES], true),
+        (vec![u64::MAX - 1; PLACES], true),
+        (vec![0; PLACES], true),
+        ((0..PLACES as u64).map(|n| n << 60).collect(), true),
+        ((0..PLACES as u64).map(|n| u64::MAX - n).collect(), true),
+        // Two numbers with the same gap behind each.
+        ((0..PLACES as u64).map(|n| n % 2 * half).collect(), false),
+        ((0..PLACES as u64).map(|n| n / 15 * half).collect(), false),
+    ];
+    for _ in 0..200 {
+        let near = r.next();
+        let any = |_| match r.below(3) {
+            0 => r.next(),
+            1 => near.wrapping_add(r.below(20)),
+            _ => near.wrapping_add(half),
+        };
+        patterns.push(((0..PLACES).map(any).collect(), false));
+    }
+    for (orders, all_go) in patterns {
+        let mut node = Node::default();
+        for (at, order) in orders.iter().enumerate() {
+            let body = [7; 100];
+            let mut page: [u8; PAGE] = head(&format!("forged-{at}"), MAX_SEQUENCE, None, &body)
+                .try_into()
+                .unwrap();
+            page::set_order(&mut page, *order);
+            put_copy(&mut node.disk.lasting, at, &page, &body);
+        }
+        let mut made: Vec<[u8; 32]> = Vec::new();
+        for n in 0..3 * PLACES {
+            let sequence = node.places(&mut room).next_sequence();
+            made.push(crash(
+                &mut node,
+                &mut r,
+                &format!("server-{n}"),
+                sequence,
+                &mut room,
+            ));
+            let places = node.places(&mut room);
+            // As a rule all of the last 16, and always the last two.
+            let kept = if all_go { PLACES } else { 2 };
+            for head in made.iter().rev().take(kept) {
+                assert!(places.place_of(head).is_some(), "{orders:?}, crash {n}");
+            }
+        }
+        let places = node.places(&mut room);
+        let forged = places.copies().filter(|(_, e)| !made.contains(&e.head));
+        assert_eq!(forged.count(), 0, "{orders:?}");
+    }
+}
+
 fn put_copy(disk: &mut Memory, at: usize, head: &[u8], body: &[u8]) {
     disk.set(at as u64 * PLACE_LEN, head);
     disk.set(at as u64 * PLACE_LEN + PAGE as u64, body);
@@ -385,7 +556,9 @@ fn a_real_copy() {
         .nth(1)
         .unwrap()
         .1;
-    assert_eq!((entry.sequence, entry.head), (7, done.head));
+    // Behind the other copy, which has the number 0.
+    assert_eq!((entry.sequence, entry.order), (7, 1));
+    assert_eq!(entry.head, done.head);
     assert_eq!(entry.made, Some(1_800_000_000));
     let mut place = Memory::default();
     place.set(0, &disk.octets(PLACE_LEN, 200_000));
@@ -463,6 +636,52 @@ fn copies_of_thirty_days_ago_are_erased() {
     assert!(erase(&mut disk, PLACES, &mut room).is_err());
 }
 
+/// A copy whose head is damaged can be put right by hand, so it goes too, at
+/// once. One of a later format stays, and so does a place without a head.
+#[test]
+fn copies_with_a_damaged_head_are_erased() {
+    let mut room = room();
+    let mut disk = Memory::default();
+    let body = [7; 9000];
+    let now = 1_800_000_000;
+    let good = head("a", 1, Some(now), &body);
+    let changed = |at: usize, by, right| {
+        let mut page = good.clone();
+        page[at] ^= by;
+        if right {
+            let hash = sha3_256(&page[..PAGE - 32]);
+            page[PAGE - 32..].copy_from_slice(&hash);
+        }
+        page
+    };
+    let heads = [
+        good.clone(),
+        // One bit of the hash, one of the head, and a sequence number of 2^63
+        // or more behind a right hash.
+        changed(PAGE - 1, 1, false),
+        changed(100, 8, false),
+        changed(7, 0x80, true),
+        // A later format.
+        changed(5, 3, true),
+        vec![0; PAGE],
+    ];
+    for (at, head) in heads.iter().enumerate() {
+        put_copy(&mut disk, at, head, &body);
+    }
+    let places = Places::read(&mut disk, &mut room).unwrap();
+    assert_eq!(places.found()[1..4], [Found::Damaged; 3]);
+    assert_eq!(expire(&mut disk, now, &mut room), Ok(3));
+    for (at, head) in heads.iter().enumerate() {
+        let there = disk.octets(at as u64 * PLACE_LEN, PAGE + body.len());
+        if (1..4).contains(&at) {
+            assert!(there.iter().all(|o| *o == 0), "{at}");
+        } else {
+            assert!(there == [&head[..], &body].concat(), "{at}");
+        }
+    }
+    assert_eq!(expire(&mut disk, now, &mut room), Ok(0));
+}
+
 /// What somebody else wrote: heads of a later version stay for as long as there
 /// is another place, a number of 2^63 is no copy, and the highest number there
 /// is doesn't end the copies.
@@ -496,14 +715,17 @@ fn what_somebody_else_wrote() {
         Found::Empty => 0,
         Found::Unknown => 1,
         Found::Copy(_) => 2,
+        Found::Damaged => 3,
     });
-    assert_eq!(kinds, [1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(kinds, [1, 3, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(places.next_sequence(), MAX_SEQUENCE);
     assert_eq!(places.choose(&Name::new("a").unwrap()), 1);
 
     // Three copies of one server: the next takes the oldest.
-    for (at, sequence) in [(4, 6), (5, 4), (6, 5)] {
-        put_copy(&mut disk, at, &head("b", sequence, None, &body), &body);
+    for (at, order) in [(4, 6), (5, 4), (6, 5)] {
+        let mut page: [u8; PAGE] = head("b", 1, None, &body).try_into().unwrap();
+        page::set_order(&mut page, order);
+        put_copy(&mut disk, at, &page, &body);
     }
     let places = Places::read(&mut disk, &mut room).unwrap();
     assert_eq!(places.choose(&Name::new("b").unwrap()), 5);

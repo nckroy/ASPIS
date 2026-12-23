@@ -187,8 +187,11 @@ impl Head {
     }
 }
 
+/// Where a page has the copy's number in the disk's order.
+const ORDER: std::ops::Range<usize> = 4_056..4_064;
+
 /// A page with these octets as its head: the length before them, zeros
-/// behind, and the hash. At most 4,060 fit.
+/// behind, the number 0 in the disk's order, and the hash. At most 4,052 fit.
 pub fn page(head: &[u8]) -> [u8; PAGE] {
     let mut page = [0; PAGE];
     page[..4].copy_from_slice(&(head.len() as u32).to_be_bytes());
@@ -203,10 +206,23 @@ pub fn seal_page(page: &mut [u8; PAGE]) {
     page[4_064..].copy_from_slice(&hash);
 }
 
+/// A page's number in the disk's order.
+pub fn order(page: &[u8; PAGE]) -> u64 {
+    page[ORDER].iter().fold(0, |n, b| n << 8 | u64::from(*b))
+}
+
+/// The page with another number in the disk's order.
+pub fn numbered(page: &[u8; PAGE], order: u64) -> [u8; PAGE] {
+    let mut page = *page;
+    page[ORDER].copy_from_slice(&order.to_be_bytes());
+    seal_page(&mut page);
+    page
+}
+
 /// Where a page's head lies, if its length can be true.
 pub fn head_at(page: &[u8; PAGE]) -> Option<std::ops::Range<usize>> {
     let length = u32::from_be_bytes([page[0], page[1], page[2], page[3]]) as usize;
-    (length <= 4_060).then_some(4..4 + length)
+    (length <= 4_052).then_some(4..4 + length)
 }
 
 /// What a head's page is: a head, or "empty", "later-format",
@@ -219,7 +235,7 @@ pub fn head(page: &[u8; PAGE], formed: impl Fn(&[u8]) -> bool) -> Result<Head, V
     let whole = libcrux_sha3::sha256(&page[..4_064]) == page[4_064..];
     let at = head_at(page).filter(|at| at.len() >= 3 && whole);
     let at = at.ok_or("damaged")?;
-    if page[at.end..4_064].iter().any(|octet| *octet != 0) {
+    if page[at.end..ORDER.start].iter().any(|octet| *octet != 0) {
         return Err("damaged");
     }
     let octets = &page[at];
@@ -299,9 +315,12 @@ pub fn open(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Empty,
+    /// Neither zeros nor a head.
+    Damaged,
     /// Of a later format or method.
     Later,
     Copy {
+        order: u64,
         sequence: u64,
         server: Vec<u8>,
         seconds: Option<i64>,
@@ -312,13 +331,46 @@ pub enum Place {
 pub fn place(page: &[u8; PAGE], formed: impl Fn(&[u8]) -> bool) -> Place {
     match head(page, formed) {
         Ok(head) => Place::Copy {
+            order: order(page),
             sequence: head.sequence,
             server: head.server,
             seconds: head.time.map(|(seconds, _)| seconds),
         },
         Err("later-format" | "later-method") => Place::Later,
-        Err(_) => Place::Empty,
+        Err("empty") => Place::Empty,
+        Err(_) => Place::Damaged,
     }
+}
+
+/// The numbers in the disk's order that are there, each once, from the oldest
+/// copy's to the newest's. After 2^64 - 1 comes 0, so they lie on a circle, and
+/// it is cut open where the widest gap is. Of two such gaps it is the one
+/// behind the higher number.
+pub fn by_age(places: &[Place]) -> Vec<u64> {
+    let mut numbers: Vec<u64> = places
+        .iter()
+        .filter_map(|place| match place {
+            Place::Copy { order, .. } => Some(*order),
+            _ => None,
+        })
+        .collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let next = |i: usize| match numbers.get(i + 1) {
+        Some(next) => u128::from(*next),
+        None => u128::from(numbers[0]) + (1 << 64),
+    };
+    let gaps = (0..numbers.len()).map(|i| (next(i) - u128::from(numbers[i]), i));
+    if let Some((_, newest)) = gaps.max() {
+        let first = (newest + 1) % numbers.len();
+        numbers.rotate_left(first);
+    }
+    numbers
+}
+
+/// The next copy's number in the disk's order.
+pub fn next_order(places: &[Place]) -> u64 {
+    by_age(places).last().map_or(1, |n| n.wrapping_add(1))
 }
 
 /// The place that the next copy of `server` takes, and by which rule. Every
@@ -329,18 +381,20 @@ pub fn choose(places: &[Place], server: &[u8]) -> (usize, Verdict) {
         let same = |p: &&Place| matches!(p, Place::Copy { server, .. } if server == of);
         places.iter().filter(same).count()
     };
+    let ages = by_age(places);
     let rank = |place: &Place| match place {
-        Place::Empty => (1, 0),
+        Place::Empty | Place::Damaged => (1, 0),
         Place::Later => (4, 0),
         Place::Copy {
-            sequence,
-            server: of,
-            ..
-        } => match copies_of(of) >= 2 {
-            true if of == server => (0, *sequence),
-            true => (2, *sequence),
-            false => (3, *sequence),
-        },
+            order, server: of, ..
+        } => {
+            let age = ages.iter().position(|n| n == order).expect("its number");
+            match copies_of(of) >= 2 {
+                true if of == server => (0, age),
+                true => (2, age),
+                false => (3, age),
+            }
+        }
     };
     let ranks = places.iter().enumerate().map(|(at, p)| (rank(p), at));
     let ((rule, _), at) = ranks.min().expect("16 places");
@@ -348,7 +402,7 @@ pub fn choose(places: &[Place], server: &[u8]) -> (usize, Verdict) {
     (at, rules[rule])
 }
 
-/// The next copy's number.
+/// The next copy's sequence number.
 pub fn next_sequence(places: &[Place]) -> u64 {
     let numbers = places.iter().map(|place| match place {
         Place::Copy { sequence, .. } => *sequence,
@@ -358,18 +412,16 @@ pub fn next_sequence(places: &[Place]) -> u64 {
 }
 
 /// Which places lose their copy when the time is `now`: those with one that
-/// is 30 days old or older. An age of 2^63 seconds or more is no clock's, and
+/// is 30 days old or older, and those with a damaged head. An age of 2^63 seconds or more is no clock's, and
 /// that copy stays, as one from the future does.
 pub fn expired(places: &[Place], now: i64) -> Vec<usize> {
-    let old = |place: &Place| {
-        let Place::Copy {
+    let old = |place: &Place| match place {
+        Place::Copy {
             seconds: Some(made),
             ..
-        } = place
-        else {
-            return false;
-        };
-        (KEPT..1 << 63).contains(&(i128::from(now) - i128::from(*made)))
+        } => (KEPT..1 << 63).contains(&(i128::from(now) - i128::from(*made))),
+        Place::Damaged => true,
+        _ => false,
     };
     let all = places.iter().enumerate();
     all.filter(|(_, p)| old(p)).map(|(at, _)| at).collect()
