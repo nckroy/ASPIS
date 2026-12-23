@@ -148,3 +148,11 @@ pub fn grant_number(client: usize, grant: usize) -> Option<u32> {
     let grant = u32::try_from(grant).ok().filter(|&g| g < MAX_GRANTS)?;
     Some((client << 8 | grant) + 1)
 }
+
+/// The numbers of the root server's own grant of the entropy service: no
+/// entry's grant has one of them. It takes the first. When the answer to its
+/// `mint` is lost, that number is gone, and it takes the next.
+pub fn own_grant_numbers() -> impl Iterator<Item = u32> {
+    let first = (ENTRIES as u32) << 8 | 1;
+    first..first + 3
+}

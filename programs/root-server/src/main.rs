@@ -44,7 +44,7 @@
 //! | [`memory`] | the bank, the store, the pool, lending | |
 //! | [`lending`] | the calls to the memory server | |
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
-//! | [`entropy`] | the seed, the restore eventcount, request-ID prefixes | C21 |
+//! | [`entropy`] | the seed, the restore eventcount, request-ID prefixes and the root server's own grant for them | |
 //! | [`display`] | the framebuffers | C24 |
 //! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
 //! | [`supervise`] | what an end means | C73 |

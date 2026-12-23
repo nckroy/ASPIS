@@ -25,12 +25,14 @@ use aspis_boot::manifest::types::{Allowed, Grant};
 use aspis_boot::plan::Outcome;
 use aspis_call::limits::Timing;
 use aspis_interfaces::aspis::bind::grants::v1::{self as minting, errors::Error, methods};
+use aspis_random::DRAW;
 use aspis_rt::slots::{CSlot, Slots as Free};
 use aspis_rt::{id, time};
 use aspis_session::{Caller, Kernel, Rt, Session, Space, Until};
 use idl_rt::channel::{CallOptions, CapOps};
 use idl_rt::error::{CallError, RpcError};
-use idl_rt::view::Unknown;
+use idl_rt::view::{Seq, Unknown};
+use idl_rt::wire::Id;
 
 use crate::boot::{after_ms, now};
 use crate::entry::Starts;
@@ -269,6 +271,65 @@ pub fn allow(
         Err(e) if matches!(e.app(), Some(Error::AlreadyAllowed(_))) => Outcome::Done,
         Err(e) => failed("allow", number, &e),
     }
+}
+
+/// Why the root server has no grant of its own.
+pub enum Lost {
+    /// The number is taken, or its capability was lost with an answer.
+    Number,
+    /// The server gives none.
+    All,
+}
+
+/// `mint` and `allow` for the root server itself, as a client of the entry
+/// `manager`: a grant that allows the group `draw` of one interface. The slot
+/// of its capability is the caller's.
+pub fn mint_own(
+    on: &Starts<'_>,
+    manager: usize,
+    number: u32,
+    interface: &Id,
+    within_ms: u64,
+) -> Result<CSlot, Lost> {
+    let caller = caller(&on.slots.own, within_ms);
+    let mut minter = on.minter(&caller, manager);
+    let opts = opts(within_ms);
+    let req = methods::mint::Request {
+        number,
+        object: None,
+        role: None,
+        label: "root-server".into(),
+        remote: false,
+        unknown_: Unknown::default(),
+    };
+    let cap = match minter.mint(&opts, req) {
+        Ok(mut got) => got.caps.take(got.reply.grant).ok_or(Lost::Number)?,
+        Err(e) => {
+            let lost = match (e.app(), e.rpc()) {
+                (Some(Error::NumberInUse(_)), _) => Lost::Number,
+                (_, Some(RpcError::DeadlinePassed(_) | RpcError::Indeterminate(_))) => Lost::Number,
+                _ => Lost::All,
+            };
+            failed("mint", number, &e);
+            return Err(lost);
+        }
+    };
+    let req = methods::allow::Request {
+        number,
+        allows: minting::types::Allowed {
+            interface: *interface,
+            major: 1,
+            groups: Some(Seq::Slice(DRAW)),
+            unknown_: Unknown::default(),
+        },
+        unknown_: Unknown::default(),
+    };
+    if let Err(e) = minter.allow(&opts, req) {
+        failed("allow", number, &e);
+        on.slots.own.discard(&kernel(), cap);
+        return Err(Lost::Number);
+    }
+    Ok(cap)
 }
 
 /// `end_sessions`: ends what the client opened with the grant.

@@ -85,11 +85,14 @@
 
 use core::fmt;
 
+use aspis_object_id::well_known;
+
 use crate::badge::{Run, Writer, grant_number};
 use crate::cells::{ASKERS, Expected, Fault, Latched, Table, Want};
 use crate::env::MAX_RUN;
 use crate::manifest::consts::{MAX_CONDITIONS, MAX_GRANTS, MAX_ROUTES, MAX_WAITS};
 use crate::manifest::types::{Class, Manifest, OnLate, Resource, Start, Wait};
+use crate::prefixes::Gate;
 use crate::{ENTRIES, PerEntry};
 
 /// How often a line says that the boot is still waiting.
@@ -956,6 +959,9 @@ pub struct Plan<P = Interim> {
     live: PerEntry<Live>,
     /// Each condition's entry, and how long a wait for it may take.
     conditions: [Option<(usize, u64)>; CONDITIONS],
+    /// The condition of the entropy service, which says that its gate is
+    /// open.
+    gate: Option<usize>,
     count: usize,
     /// The deadline of a call that can be asked again.
     end_call: u64,
@@ -988,6 +994,7 @@ impl<P: Policy> Plan<P> {
             fixed: PerEntry([None; ENTRIES]),
             live: PerEntry([Live::NEW; ENTRIES]),
             conditions: [None; CONDITIONS],
+            gate: None,
             count: m.entries.len(),
             end_call: END_CALL_MS * u64::from(scale.max(1)),
             turn: 0,
@@ -1011,6 +1018,9 @@ impl<P: Policy> Plan<P> {
         for (c, place) in m.conditions.iter().zip(&mut plan.conditions) {
             *place = Some((entry(&c.entry)?, scaled(c.within_ms)));
         }
+        let service = Some(well_known::ENTROPY_SERVICE);
+        let service = m.entries.iter().find(|e| e.role == service);
+        plan.gate = service.and_then(|e| m.conditions.iter().position(|c| c.entry == e.name));
         for (i, e) in m.entries.iter().enumerate() {
             let mut fixed = Fixed {
                 in_order: e.start == Start::InOrder,
@@ -1531,6 +1541,17 @@ impl<P: Policy> Plan<P> {
     /// Whether the run `run` of the entry can still be called.
     fn answers(&self, i: usize, run: u16) -> bool {
         self.live[i].is_running() && self.live[i].run == run
+    }
+
+    /// Whether the entropy service's gate is open: the condition that the
+    /// entry with its role makes holds, as long as its run lasts. Of several,
+    /// the first is the gate.
+    pub fn gate(&self) -> Gate {
+        match self.gate {
+            None => Gate::None,
+            Some(c) if self.is_met(c) => Gate::Open,
+            Some(_) => Gate::Closed,
+        }
     }
 
     /// Whether the condition holds.

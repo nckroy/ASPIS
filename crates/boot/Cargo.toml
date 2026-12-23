@@ -87,3 +87,7 @@ path = "tests/simulation.rs"
 [[test]]
 name = "shutdown"
 path = "tests/shutdown.rs"
+
+[[test]]
+name = "prefixes"
+path = "tests/prefixes.rs"

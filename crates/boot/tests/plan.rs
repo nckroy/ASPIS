@@ -16,6 +16,8 @@ use aspis_boot::cells::{Asker, Fault, Mark, Table, Want};
 use aspis_boot::check::{Cores, Flavor, Inputs, check};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
+use aspis_boot::prefixes::Gate;
+use aspis_object_id::well_known;
 use common::*;
 use idl_rt::view::Seq;
 
@@ -581,6 +583,36 @@ fn a_condition_holds_until_its_run_ends() {
     assert_eq!(b.state("client"), State::Waiting);
     b.meet("gate");
     assert_eq!(b.state("client"), State::Running);
+}
+
+/// The gate is the condition of the entry with the entropy service's role,
+/// as long as its run lasts.
+#[test]
+fn the_gate_is_the_entropy_services_condition() {
+    let mut b = Boot::new(gate_and_client());
+    b.go();
+    b.ready("gate");
+    b.meet("gate");
+    assert_eq!(b.plan.gate(), Gate::None, "no entry has the role");
+    let mut entries = gate_and_client();
+    entries[1].role = Some(well_known::ENTROPY_SERVICE);
+    let b = Boot::new(entries);
+    assert_eq!(b.plan.gate(), Gate::None, "it makes no condition");
+
+    let mut entries = gate_and_client();
+    entries[0].role = Some(well_known::ENTROPY_SERVICE);
+    let mut b = Boot::new(entries);
+    assert_eq!(b.plan.gate(), Gate::Closed);
+    b.go();
+    b.ready("gate");
+    assert_eq!(b.plan.gate(), Gate::Closed);
+    b.meet("gate");
+    assert_eq!(b.plan.gate(), Gate::Open);
+    b.ask("gate", Want::Restart);
+    assert_eq!(b.plan.gate(), Gate::Closed, "the new run hasn't met it");
+    b.ready("gate");
+    b.meet("gate");
+    assert_eq!(b.plan.gate(), Gate::Open);
 }
 
 #[test]

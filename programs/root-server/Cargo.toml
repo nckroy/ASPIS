@@ -51,6 +51,8 @@ kmsg.workspace = true
 aspis-call.workspace = true
 aspis-session.workspace = true
 aspis-interfaces.workspace = true
+aspis-object-id.workspace = true
+aspis-random.workspace = true
 
 [lints]
 workspace = true

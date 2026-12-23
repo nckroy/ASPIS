@@ -365,7 +365,9 @@ pub enum Reason {
     /// by a route and `lifecycle`.
     OfferMismatch,
     // Rule 11.
-    /// The entry has more than [`MAX_MANAGER_GRANTS`] grants of it.
+    /// The entry has more than [`MAX_MANAGER_GRANTS`] grants of it. The
+    /// entropy service has one more than the manifest says, the root
+    /// server's own.
     TooManyGrants,
     /// The entry gets more capabilities than a process can be given.
     TooManyCapabilities,
@@ -1177,7 +1179,10 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
             let mine = e.grants.iter().filter(|g| g.manager == r.name).count();
             core::iter::repeat_n((), mine)
         });
-        if grants.count() > MAX_MANAGER_GRANTS {
+        // The root server is a client of the entropy service itself.
+        let service = Some(well_known::ENTROPY_SERVICE);
+        let own = m.entries.iter().nth(j).is_some_and(|e| e.role == service);
+        if grants.count() + usize::from(own) > MAX_MANAGER_GRANTS {
             return Err(at(j, Reason::TooManyGrants));
         }
         offers(m, &r.name).map_err(|reason| at(j, reason))?;

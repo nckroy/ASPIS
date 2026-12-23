@@ -94,6 +94,8 @@ pub struct Starts<'b> {
     /// The addresses at which B writes the memory server's page, until it
     /// has.
     pub page: Cell<Option<Area>>,
+    /// The request-ID prefixes to come.
+    pub supply: entropy::Supply,
     /// An untyped original for the keep node of the boot test's entry.
     #[cfg(aspis_test_build)]
     pub original: Cell<Option<u64>>,
@@ -339,7 +341,7 @@ impl<'b> Starts<'b> {
     fn start(&mut self, run: Run, spawn: u64) -> Outcome {
         let e = self.entry(run.entry);
         let name = &*e.name;
-        let Some(prefix) = entropy::prefix(spawn) else {
+        let Some(prefix) = entropy::prefix(self, spawn) else {
             log!(ERROR, "{name}: no request-ID prefix for spawn {spawn}");
             return Outcome::Failed(0);
         };

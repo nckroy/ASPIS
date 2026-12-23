@@ -247,6 +247,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         pool_memory,
         rest,
         page: Cell::new(Some(maker.addresses(1))),
+        supply: entropy::Supply::NEW,
         #[cfg(aspis_test_build)]
         original,
     };
@@ -438,6 +439,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
         let seen = cells::seen();
         plan.read(now_ms(), &cells::TABLE);
         lending::look(starts);
+        entropy::look(starts, plan.gate());
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
         monitor::serve(&plan, starts);

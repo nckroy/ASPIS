@@ -461,6 +461,8 @@ dependencies = [
  "aspis-interfaces",
  "aspis-kil-format",
  "aspis-memory",
+ "aspis-object-id",
+ "aspis-random",
  "aspis-rt",
  "aspis-session",
  "aspis-spawn",

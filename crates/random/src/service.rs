@@ -35,6 +35,19 @@ pub trait Page {
     fn unmap(&mut self);
 }
 
+/// For a client that never watches: there is no page.
+impl Page for () {
+    fn map(&mut self, _: CSlot) -> bool {
+        false
+    }
+
+    fn word(&self) -> Option<u64> {
+        None
+    }
+
+    fn unmap(&mut self) {}
+}
+
 type Client<'a, K> = entropy::Client<Session<'a, K>>;
 
 /// The eventcounts to wait on, in the order of [`Waits`].

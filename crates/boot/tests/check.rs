@@ -803,6 +803,15 @@ fn rule_11_grants() {
     };
     passes(&m(16));
     assert_eq!(refusal(&m(17)), at(STORE, Reason::TooManyGrants));
+    // The root server has a grant of the entropy service itself.
+    let entropy = |n: usize| {
+        use aspis_object_id::well_known;
+        let mut e: Vec<_> = m(n).entries.iter().collect();
+        e[STORE].role = Some(well_known::ENTROPY_SERVICE);
+        manifest_of(e)
+    };
+    passes(&entropy(15));
+    assert_eq!(refusal(&entropy(16)), at(STORE, Reason::TooManyGrants));
     let twice = |major| {
         with(CLIENT, |e| {
             let mut g = grant("files", "store", "main");
