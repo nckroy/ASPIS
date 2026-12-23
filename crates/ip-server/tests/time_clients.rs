@@ -312,6 +312,107 @@ fn a_fixed_port_draws_nothing() {
     }
 }
 
+/// Nobody but the time's program has these flows: not the network server, a
+/// test's client, a session with no role, or one with a role that has none.
+#[test]
+fn nobody_else_has_the_flows() {
+    for role in [Some(1), Some(2), Some(3), None, Some(0), Some(6), Some(9)] {
+        let mut w = World::up();
+        let mut c = w.client(role);
+        match role {
+            Some(n @ 1..=3) => {
+                let fixed = [51515, 51516, 51517][n as usize - 1];
+                assert_eq!(c.open(), Ok(fixed), "{role:?}");
+                // It sends datagrams, whatever it says that they are.
+                w.run_for(20);
+                c.write(32, &lies(b"x"));
+                let _ = c.send(&[segment(32, 21, FAR)]);
+                w.run_for(20);
+                assert_eq!(segments(&mut w), [], "{role:?}");
+            }
+            _ => {
+                assert_eq!(c.open(), Err("not_allowed"), "{role:?}");
+                assert_eq!(c.send(&[segment(32, 20, FAR)]), Err("not_open"));
+            }
+        }
+    }
+}
+
+// ---- A restore -----------------------------------------------------------
+
+/// Without new octets after a restore a random port would be one that a copy
+/// of the machine has. So there is none for a while, and the fixed ports of
+/// the others open as ever.
+#[test]
+fn no_random_port_without_random_octets() {
+    let mut w = World::up();
+    let mut clients = [UDP, TCP].map(|role| w.client(Some(role)));
+    {
+        let mut entropy = w.entropy.borrow_mut();
+        entropy.quiet = true;
+        entropy.restore();
+    }
+    for _ in 0..3 {
+        for c in &mut clients {
+            assert_eq!(c.open(), Err("overloaded"));
+            assert_eq!(c.sent(), Err("not_open"));
+        }
+        w.run_for(SECOND);
+    }
+    assert_eq!(w.network_server().open(), Ok(51515));
+    w.entropy.borrow_mut().quiet = false;
+    w.run_for(2 * SECOND);
+    let ports = clients.each_mut().map(|c| c.open().unwrap());
+    // None that the first draw would have given.
+    let mut twin = World::up();
+    let olds = [UDP, TCP].map(|role| twin.client(Some(role)).open().unwrap());
+    assert!(ports.iter().all(|port| !olds.contains(port)));
+}
+
+/// The first draw's octets go to no port either when an `open` is the first
+/// to see the restore.
+#[test]
+fn an_open_is_the_first_to_see_a_restore() {
+    let open = |restored: bool| {
+        let mut w = World::up();
+        let mut c = w.client(Some(TCP));
+        if restored {
+            w.entropy.borrow_mut().restore();
+        }
+        c.open().unwrap()
+    };
+    assert_ne!(open(true), open(false));
+}
+
+/// A copy of the machine has another stack. The operator's name servers are
+/// in it, and the flows of the original's clients aren't.
+#[test]
+fn a_copy_has_the_operators_name_servers() {
+    let mut w = World::up();
+    let servers = [on(0x53), on(0x54)];
+    let set = [Some(servers[0]), Some(servers[1]), None];
+    w.inside.borrow_mut().worker.name_servers(set);
+    let mut clients = [UDP, TCP].map(|role| w.client(Some(role)));
+    let before = clients.each_mut().map(|c| c.open().unwrap());
+    let own = |c: &mut Client| c.state().dns[..2].to_vec();
+    assert_eq!(own(&mut clients[0]), servers);
+    {
+        let mut entropy = w.entropy.borrow_mut();
+        entropy.copied = true;
+        entropy.restore();
+    }
+    w.run_for(5 * SECOND);
+    assert_eq!(own(&mut clients[0]), servers);
+    for (c, before) in clients.iter_mut().zip(before) {
+        assert!(!c.has_memory());
+        assert_ne!(c.open().unwrap(), before);
+    }
+    // A name server on the link may still be asked.
+    let mut c = w.client(Some(UDP));
+    c.open().unwrap();
+    assert_eq!(c.say(servers[0], b"where?"), ACCEPTED);
+}
+
 // ---- Shares --------------------------------------------------------------
 
 /// The client says that each address is one that it knows. The server doesn't
