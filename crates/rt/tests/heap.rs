@@ -510,3 +510,38 @@ fn arenas_that_moved_give_out_nothing() {
     let p = unsafe { moved.alloc(l) };
     assert!(p.is_null() || moved.addresses()[1].contains(&p.addr()));
 }
+
+/// The size of the policy engine's heap (C26a).
+const LARGE: usize = 24 << 20;
+/// Its real one, so in a static: it is too large for a stack.
+static LARGE_HEAP: Heap<LARGE, 0> = Heap::new(Arenas::new());
+
+/// The lists reach past 2 MiB, and an arena of 24 MiB is in one piece: the
+/// largest block it can meet has 23 MiB with its header (`Lists`).
+#[test]
+fn a_large_arena_gives_out_large_blocks() {
+    const LARGEST: usize = LARGE - (1 << 20) - 16;
+    // SAFETY: live blocks, each freed once, by the thread that made them.
+    // The ends of a block are inside it.
+    unsafe {
+        // The parser's stack at 2,000 open brackets, and one of 3 MB, both
+        // at once. Then the largest, twice: what was freed has joined.
+        let [a, b] = [2_637_824, 3_000_000].map(|n| (LARGE_HEAP.alloc(layout(n, 8)), n));
+        for (p, n) in [a, b] {
+            assert!(!p.is_null(), "{n}");
+            p.write(1);
+            p.add(n - 1).write(1);
+        }
+        for (p, n) in [a, b] {
+            LARGE_HEAP.dealloc(p, layout(n, 8));
+        }
+        for _ in 0..2 {
+            let p = LARGE_HEAP.alloc(layout(LARGEST, 8));
+            assert!(!p.is_null());
+            assert_eq!((p.read(), p.add(LARGEST - 1).read()), (0, 0));
+            p.add(LARGEST - 1).write(1);
+            LARGE_HEAP.dealloc(p, layout(LARGEST, 8));
+        }
+        assert!(LARGE_HEAP.alloc(layout(LARGEST + 1, 8)).is_null());
+    }
+}
