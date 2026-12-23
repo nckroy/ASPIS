@@ -145,6 +145,9 @@ pub trait Outside {
 
     /// The node's count now, in nanoseconds.
     fn now(&mut self) -> u64;
+    /// Fills `out` with random octets that nobody else was given. It has no
+    /// error, but `aspis_random::Random::fill` waits or fails after a restore
+    /// until the reseed. What the program does then isn't decided yet.
     fn random(&mut self, out: &mut [u8]);
 
     /// Moves when the node's addresses, routes or name servers change.

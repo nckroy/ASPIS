@@ -22,7 +22,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 
 **This record says of each rule whether it is built, planned or open.** What is built runs on the host: the format, `crates/crash-copy` (`aspis-crash-copy`), and a tool that lists, opens and erases copies. **No node makes a copy yet,** and nothing here has run on ASPIS.
 
-**The store on the disk isn't encrypted yet.** Another chunk plans that, under the same passphrase, with the command `erase-node` that wipes a disk. Where this record speaks of the disk's key or of `erase-node`, it speaks of that plan.
+**The store on the disk is encrypted** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10), under a key that the same passphrase is to open. No node asks for the passphrase yet, and the command `erase-node`, which wipes a disk, isn't built. Where this record speaks of `erase-node`, it speaks of that plan.
 
 **Terms.** A **copy** is what other systems call a core dump. The **copier** is the program that makes copies. A **place** is the room for one copy. The **unlock key** is what Argon2id makes from the node's passphrase and a salt. The **root key's file** and its **recovery key** are what a realm's founder keeps ([0086](0086-key-records-and-the-key-service.md), rule 11, proposed). ELF is the Executable and Linkable Format, the form of programs and core files. GPT is the GUID partition table. A KEM, a key encapsulation mechanism, sends a fresh key to the holder of a private key.
 
@@ -64,7 +64,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - The place's old head is cleared first, then the body is written, and the head comes last. A cut at any moment leaves no head on a body that isn't whole.
    - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. **Kept for longer** are a copy without a time, one with a time in the future, and one of a later format, whose time an older system can't read. They go when another copy takes their place, or when a person erases them.
    - A copy with a damaged head is erased at the same check, whatever its age, which can't be read. The tool can't open it, but somebody could put a wrong bit right by hand, and the key and the body are still there.
-   - *Planned:* `erase-node` must erase this partition too, since an old copy may open what is left of a wiped disk.
+   - *Planned:* `erase-node` refuses a disk whose partition still has copies, and names `cargo xtask crash-copies erase --all`, since an old copy may open what is left of a wiped disk. That is simpler than a second way to erase them.
 8. **Opening a copy.** *Built, but for the emergency way.*
    - It takes another computer with the ASPIS tools, and the disk or an image of it. Nobody can log in on a node before M6. `cargo xtask crash-copies` has `list`, `open` and `erase`.
    - `open` judges the cost that the copy asks for before it sets memory aside, checks every piece, and only then writes the file. It never writes over a file, and only the file's owner may read it. On a Mac that also holds in a folder whose access control list gives new files to others.

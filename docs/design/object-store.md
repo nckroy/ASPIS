@@ -767,7 +767,7 @@ So in the build that ships, encryption takes less than a third of the checksum's
 | When are checkpoints taken? | Every 5 seconds, or sooner when the log or free space is short | A constant in the server |
 | How large is a sequence block? | As asked, up to 65,536 | None while the interface is unpublished |
 | What happens to counters at a mount? | Each mark goes up by 2^24, in both root records | A constant |
-| How large is the genesis slot? | 8,192 octets, for the larger records M4 may need. C25 confirms it | A format change, once volumes exist |
+| How large is the genesis slot? | 8,192 octets. C25's record takes no more ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 2, proposed) | A format change, once volumes exist |
 | Who may open an object? | The manager that created it | A header field |
 | How does an object grow in a memory object of fixed size? | Up to the `maximum` it was opened with. A fault past the object's size Fails with `past_end` | None while the interface is unpublished |
 | Does the format have ABNF? | No. [0013](../decisions/0013-abnf-for-protocols-and-calls.md) covers calls and text formats. The tables and golden images are normative | Writing a grammar |
@@ -815,5 +815,5 @@ So in the build that ships, encryption takes less than a third of the checksum's
 - **An older state at the first mount after a start** ([section 4](#what-encryption-protects-and-what-it-doesnt)). The boot stub reads a root record for the lock, before any driver of ASPIS runs. But nothing is planned that compares what it saw with what the driver shows the storage server later. The stub could write it into the witness. A volume whose newest tree is damaged would then need a rule of its own, since a mount with a witness never goes back.
 - **A new key for a volume** that keeps its data ([D173](design-backlog.md#mh-hardware-and-hardening)), **and a repair tool** ([D174](design-backlog.md#mh-hardware-and-hardening)), which the build plan proposes as C84.
 - **Time on the Raspberry Pi 4,** of a page's encryption and of a mount, is unmeasured (C63).
-- **The genesis record's interface,** and whether 8,192 octets are enough (C25).
+- **The storage server's half of `aspis.store.genesis`,** the genesis record's interface. The interface is written, and unpublished. 8,192 octets are enough for C25's record ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 2, proposed).
 - **Later tools and features:** growing a volume to fill its card (C76), a space map on the disk, snapshots, several volumes, compression and replication.
