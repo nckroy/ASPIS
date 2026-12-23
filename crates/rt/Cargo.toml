@@ -157,6 +157,10 @@ name = "copier"
 path = "tests/copier.rs"
 
 [[test]]
+name = "theirs"
+path = "tests/theirs.rs"
+
+[[test]]
 name = "argon2_stack"
 path = "tests/argon2_stack.rs"
 

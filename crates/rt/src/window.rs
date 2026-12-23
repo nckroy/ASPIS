@@ -49,13 +49,14 @@
 //! [`crate::start::Start::area`]. [`Ro::map`] and [`Rw::map`] make the area and the
 //! window in one step.
 //!
-//! **Copies.** A [`Copier`] reads octets out of an object that somebody
-//! else controls, such as the body of a long message (ADR 0064, rule 11).
+//! **Somebody else's memory.** [`Theirs`] maps pages of an object that
+//! somebody else controls, such as a client's picture (ADR 0080, rule 2).
 //! Its owner may write the pages, drop them or take the object back at any
-//! time, and an access through a mapping would then fault. So a copier only
-//! maps the pages, and has the kernel read them
-//! (`address_space/read_memory`), which answers with an error instead. It
-//! never reads its own mapping, and unmaps it after each copy.
+//! time, and an access through a mapping would then fault. So nothing here
+//! reads the mapping: the kernel does (`address_space/read_memory`), which
+//! answers with an error instead. A [`Copier`] is made of the same, for
+//! octets that are read once, such as the body of a long message (ADR 0064,
+//! rule 11): it maps what it needs for each copy, and unmaps it after.
 //!
 //! **A pager's own window.** The access to a page that isn't resident waits
 //! for the object's pager. A pager that waits so waits for itself, and all
@@ -656,7 +657,8 @@ impl Paged {
 /// The most octets that one `address_space/read_memory` reads.
 const PIECE: usize = 512;
 
-/// Why a [`Copier`] copied nothing.
+/// Why octets of somebody else's memory didn't come ([`Theirs`],
+/// [`Copier`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyError {
     /// The object can't be read there, which is the doing of whoever sent
@@ -664,17 +666,126 @@ pub enum CopyError {
     /// that isn't resident, or went away.
     Theirs,
     /// This process's own trouble: no memory for the mapping, an area that
-    /// is lost, or more octets than the copier takes.
+    /// is lost, or more octets than were mapped or than the copier takes.
     Ours,
     /// The caller said to stop.
     Stopped,
 }
 
-/// Copies octets out of memory objects that somebody else controls (module
-/// docs, "Copies"). It holds an [`Area`] to map them in, one at a time.
+/// Pages of a memory object that somebody else controls, mapped read-only for
+/// as long as this lives, and read by the kernel alone (module docs,
+/// "Somebody else's memory").
 ///
 /// The area's address space capability needs the read right, for
 /// `read_memory`, besides the write right that every window's needs.
+#[derive(Debug)]
+pub struct Theirs {
+    /// Where the pages are.
+    part: Area,
+    /// What the area has beyond them.
+    rest: Option<Area>,
+}
+
+impl Theirs {
+    /// Maps `pages` pages of `memory`, from page `offset`, at the start of
+    /// `area`, which may be longer. Whether the object has them, and may be
+    /// read, is the kernel's to say.
+    ///
+    /// On an error the area comes back, but not when the kernel's answer
+    /// leaves open whether it mapped something: nothing may map there again.
+    pub fn map_in(
+        area: Area,
+        memory: Memory,
+        offset: u64,
+        pages: u64,
+    ) -> Result<Theirs, (Option<Area>, CopyError)> {
+        let (part, rest) = area
+            .split(pages)
+            .map_err(|area| (Some(area), CopyError::Ours))?;
+        let e = match part.map(
+            memory,
+            offset,
+            memory::types::MapRights::READ,
+            NO_PAGER_TIMEOUT,
+        ) {
+            Ok(()) => return Ok(Theirs { part, rest }),
+            Err(WindowError::Map(e)) => e,
+            // A map has no other error.
+            Err(_) => return Err((None, CopyError::Ours)),
+        };
+        // Of a status that the library doesn't know, nothing says that it
+        // mapped nothing.
+        let area = (e.outcome == Outcome::Refused).then(|| whole(part, rest));
+        Err((area, unmapped(&e)))
+    }
+
+    /// The mapping's length in octets.
+    pub fn octets(&self) -> u64 {
+        self.part.pages * PAGE
+    }
+
+    /// Fills `out` with the octets from octet `offset` of the mapping, at
+    /// most 512 a call. It never faults, and never waits for a page.
+    ///
+    /// The octets are a private copy, and nothing says when each was read:
+    /// the object's owner may have written them meanwhile. After an error,
+    /// `out` may hold some of them.
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), CopyError> {
+        self.read_while(offset, out, || true)
+    }
+
+    /// The same, which asks `go_on` before each call, and ends once that says
+    /// no.
+    pub fn read_while(
+        &self,
+        offset: u64,
+        out: &mut [u8],
+        mut go_on: impl FnMut() -> bool,
+    ) -> Result<(), CopyError> {
+        let end = offset.checked_add(out.len() as u64);
+        if end.is_none_or(|end| end > self.octets()) {
+            return Err(CopyError::Ours);
+        }
+        let mut address = self.part.base + offset;
+        for piece in out.chunks_mut(PIECE) {
+            if !go_on() {
+                return Err(CopyError::Stopped);
+            }
+            let n = piece.len();
+            let got = space::Calls::read_memory(&self.part.space, address, n as u16)
+                .map_err(|e| unread(&e))?;
+            let data = got.data.as_slice();
+            if data.len() != n {
+                return Err(CopyError::Theirs);
+            }
+            piece.copy_from_slice(data);
+            address += n as u64;
+        }
+        Ok(())
+    }
+
+    /// Unmaps the pages, and gives the whole area back. On an error the area
+    /// is lost, as with a window's.
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        Ok(whole(self.part.unmap()?, self.rest))
+    }
+}
+
+/// An area again, from its two parts.
+fn whole(part: Area, rest: Option<Area>) -> Area {
+    match rest {
+        None => part,
+        Some(rest) => match part.join(rest) {
+            Ok(area) => area,
+            // They were one, so they join. If not, the first is still good.
+            Err((part, _)) => part,
+        },
+    }
+}
+
+/// Copies octets out of memory objects that somebody else controls (module
+/// docs, "Somebody else's memory"). It holds an [`Area`] to map them in, one
+/// at a time, which needs what [`Theirs`]'s does.
 #[derive(Debug)]
 pub struct Copier {
     /// None once an unmap has failed: what it left there may still be
@@ -739,69 +850,22 @@ impl Copier {
 
         // The area is out of its place while anything may be mapped in it.
         let area = self.area.take().ok_or(CopyError::Ours)?;
-        let (part, rest) = match area.split(pages) {
-            Ok(parts) => parts,
-            Err(area) => {
-                self.area = Some(area);
-                return Err(CopyError::Ours);
+        let there = match Theirs::map_in(area, memory, offset / PAGE, pages) {
+            Ok(there) => there,
+            Err((area, e)) => {
+                self.area = area;
+                return Err(e);
             }
         };
-        if let Err(e) = part.map(
-            memory,
-            offset / PAGE,
-            memory::types::MapRights::READ,
-            NO_PAGER_TIMEOUT,
-        ) {
-            let WindowError::Map(e) = e else {
-                return Err(CopyError::Ours);
-            };
-            // Of a status that the library doesn't know, nothing says that
-            // it mapped nothing.
-            if e.outcome == Outcome::Refused {
-                self.area = whole(part, rest);
-            }
-            return Err(unmapped(&e));
-        }
-        let r = read(part.space, part.base + within, out, go_on);
+        let r = there.read_while(within, out, go_on);
         // Where the unmap fails, the rest of the area goes too.
-        self.area = part.unmap().ok().and_then(|part| whole(part, rest));
+        self.area = there.unmap().ok();
         r
     }
 }
 
-/// An area again, from its two parts.
-fn whole(part: Area, rest: Option<Area>) -> Option<Area> {
-    match rest {
-        None => Some(part),
-        Some(rest) => part.join(rest).ok(),
-    }
-}
-
-/// Fills `out` from `address` of `space`, through the kernel.
-fn read(
-    space: AddressSpace,
-    mut address: u64,
-    out: &mut [u8],
-    mut go_on: impl FnMut() -> bool,
-) -> Result<(), CopyError> {
-    for piece in out.chunks_mut(PIECE) {
-        if !go_on() {
-            return Err(CopyError::Stopped);
-        }
-        let n = piece.len();
-        let got = space::Calls::read_memory(&space, address, n as u16).map_err(|e| unread(&e))?;
-        let data = got.data.as_slice();
-        if data.len() != n {
-            return Err(CopyError::Theirs);
-        }
-        piece.copy_from_slice(data);
-        address += n as u64;
-    }
-    Ok(())
-}
-
 /// Whose doing a failed map is. `busy` can only be the object's: nothing but
-/// the copier maps in its area, and it gives up one that it couldn't unmap.
+/// the area's holder maps there, and one that couldn't be unmapped is lost.
 fn unmapped(e: &MemoryError) -> CopyError {
     use memory::errors::Error;
     match e.kind {
