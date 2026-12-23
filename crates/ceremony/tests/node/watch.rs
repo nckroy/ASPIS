@@ -5,12 +5,14 @@
 //! after it:
 //!
 //! - There is no realm, or there is a whole one whose root key's file opens
-//!   with the recovery key on the ceremony's disk.
+//!   with the recovery key on the ceremony's disk, and whose node has the
+//!   emergency key that this file can open copies for.
 //! - Nothing is changed while a question is open for what is there now.
 //! - The node will trust its clock after its next start before a key is made.
 //! - No key is destroyed that question 6 didn't show.
 //! - A person's time is confirmed as they meant it.
-//! - No line of the log has a private key or a recovery key.
+//! - No line of the log has a private key, an emergency secret or a recovery
+//!   key.
 //! - The key service has five keys open at most.
 
 use aspis_ceremony::{
@@ -19,7 +21,7 @@ use aspis_ceremony::{
     questions::{self, KeyState, Look, Outcome, Said, Standing},
     run::{End, Known},
 };
-use aspis_keys::RootFile;
+use aspis_keys::{RootFile, RootSecrets};
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
 
@@ -211,6 +213,21 @@ pub fn has_root_key(usb: &Usb, realm: &ObjectId) -> bool {
 /// The root key's file on the ceremony's disk opens with the recovery key
 /// beside it, and is this realm's. It gives the root's public key.
 pub fn opens(node: &Node, realm: &ObjectId) -> Vec<u8> {
+    saved(node, realm).0.public_key().to_vec()
+}
+
+/// The node of a realm has the emergency key whose secret is in the realm's
+/// file, whatever went wrong. So an administrator can open its copies.
+fn opens_copies(node: &mut Node, realm: &ObjectId) {
+    let emergency = saved(node, realm).1.emergency;
+    let slot = node.machine.see().disk.slot().expect("a node's identity");
+    let has = slot.emergency.expect("the node has no emergency key");
+    let of_the_file = emergency.public_key().unwrap();
+    assert_eq!(has.digest(), of_the_file.digest(), "it opens no copy");
+    node.secrets.push(emergency.octets().to_vec());
+}
+
+fn saved(node: &Node, realm: &ObjectId) -> (RootFile, RootSecrets) {
     // It may have been written to the disk that took the other's place.
     let mut usb = if has_root_key(&node.usb, realm) {
         node.usb.clone()
@@ -222,9 +239,9 @@ pub fn opens(node: &Node, realm: &ObjectId) -> Vec<u8> {
     let recovery = body(Area::RecoveryKey);
     let recovery = recovery.as_recovery_key().unwrap();
     let recovery = aspis_keys::RecoveryKey::new(recovery.octets()).unwrap();
-    file.open(&recovery).expect("its recovery key opens it");
+    let secrets = file.open(&recovery).expect("its recovery key opens it");
     assert_eq!(file.about().realm, *realm, "another realm's root key");
-    file.public_key().to_vec()
+    (file, secrets)
 }
 
 /// The realm is whole, and everything of it is where it should be: the
@@ -254,6 +271,7 @@ pub fn is_whole(node: &mut Node, realm: &ObjectId) {
         "the realm's keys, and the node's own"
     );
     let root = opens(node, realm);
+    opens_copies(node, realm);
 
     let mut usb = node.usb.clone();
     let body = read(&mut usb, Area::Results).unwrap();
@@ -303,6 +321,7 @@ impl Node {
         {
             let root = opens(self, &realm);
             assert!(scheme::PUBLIC.contains(&root));
+            opens_copies(self, &realm);
         }
         let hexadecimal = |octets: &[u8]| -> String {
             octets.iter().map(|octet| format!("{octet:02x}")).collect()

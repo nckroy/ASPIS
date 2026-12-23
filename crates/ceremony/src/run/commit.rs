@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     genesis::Genesis,
-    world::{AuthzStatus, Newest, Point, SetError, Time, World},
+    world::{AuthzStatus, KeyStatus, Newest, Point, SetError, Time, World},
 };
 
 /// Something that a run stopped at, with what it knows of the realm.
@@ -37,26 +37,35 @@ fn not_made(why: Stop) -> Halt {
 }
 
 /// What must hold just before the first `found`: the clock is as it was
-/// confirmed, the node is the same one, and its key table is as this run
-/// left it.
+/// confirmed, the node is the same one, it has the emergency key whose secret
+/// was saved, and its key table is as this run left it.
 pub(super) fn ready<W: World>(
     cx: &mut Cx<'_, W>,
     looked: &Looked,
     confirmed: &Confirmed,
     stored: &Stored,
+    erased: &Erased,
 ) -> Result<(), Stop> {
     confirmed.check(cx)?;
-    is_same_node(cx, looked)?;
+    // With another one, or none, nobody could open the copies that this node
+    // makes for the realm's administrators, and nobody would know.
+    if is_same_node(cx, looked)?.emergency != Some(*erased.emergency()) {
+        return Err(Stop::OtherEmergency);
+    }
     stored.check(cx)
 }
 
-pub(super) fn is_same_node<W: World>(cx: &mut Cx<'_, W>, looked: &Looked) -> Result<(), Stop> {
+/// What the key service says, if it serves the node that the answers were for.
+pub(super) fn is_same_node<W: World>(
+    cx: &mut Cx<'_, W>,
+    looked: &Looked,
+) -> Result<KeyStatus, Stop> {
     let status = cx.key_status()?;
     if status.phase != aspis_interfaces::aspis::keys::manage::v1::types::Phase::SERVING {
         return Err(Stop::KeysStopped(status.problem));
     }
     if status.node == Some(looked.node) {
-        Ok(())
+        Ok(status)
     } else {
         Err(Stop::OtherNode)
     }

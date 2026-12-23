@@ -14,8 +14,9 @@
 //! 4. Clear up what a person agreed to.
 //! 5. Make the IDs and four keys.
 //! 6. Sign the certificates and the first revocation list (CRL).
-//! 7. Save the root key, read it back, compare and erase it.
-//! 8. Certify the node.
+//! 7. Save the root key, read it back, compare and erase it. The emergency
+//!    secret goes with it (ADR 0098, rule 3).
+//! 8. Certify the node. The same write gives it the emergency public key.
 //! 9. Hand the realm in. **Before that there is no realm, and after it there
 //!    is a whole one.**
 //! 10. Check what was signed, and write the results.
@@ -367,7 +368,8 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
             })
         }
         State::Save(so_far) => {
-            let erased = save::save(cx, &so_far.looked)?;
+            let emergency = so_far.made.0.emergency;
+            let erased = save::save(cx, &so_far.looked, emergency)?;
             State::Node(so_far.with(|(made, signed)| Ready {
                 made,
                 signed,
@@ -445,7 +447,13 @@ fn commit<W: World>(
         https_request: &signed.https_request,
     })
     .map_err(Stop::Tree)?;
-    commit::ready(cx, &so_far.looked, &so_far.confirmed, &ready.made.stored)?;
+    commit::ready(
+        cx,
+        &so_far.looked,
+        &so_far.confirmed,
+        &ready.made.stored,
+        &ready.erased,
+    )?;
     let actor = &ids.administrator;
     commit::found(cx, &ids.realm, &genesis, actor, &ready.erased)?;
     cx.log(format_args!("the realm {} exists", ids.realm));

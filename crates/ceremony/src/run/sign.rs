@@ -158,23 +158,26 @@ fn finish<T: Signable>(
 
 /// Step 8. **It binds the node's identity to the realm's name for good,** so
 /// it comes after everything that can go wrong before the commit. The key
-/// service refuses it beside a root key, whose end `_` proves.
+/// service refuses it beside a root key, whose end `erased` proves. **The same
+/// write gives the node the root key's emergency key,** which `erased` names.
+/// If the key service has lost it, the node is bound to nothing.
 pub(super) fn node<W: World>(
     cx: &mut Cx<'_, W>,
     signed: &Signed,
     domain: &RealmDomain,
-    _: &Erased,
+    erased: &Erased,
 ) -> Result<Certificate, Stop> {
     let until = cx.until(cx.limits.call)?;
     let made = cx.wait(Point::Keys, until, |cx| {
         let date = cx.date()?;
         let certificate = cx.call_before(Service::Keys, until, |w, until| {
-            w.certify_node(domain, date, until)
+            w.certify_node(domain, date, Some(erased.emergency()), until)
         })?;
         match certificate {
             Ok(certificate) => Ok(Some(certificate)),
             // The next call says what became of an unfinished one.
             Err(KeyError::NotNow(_) | KeyError::NoSpare | KeyError::Unfinished) => Ok(None),
+            Err(KeyError::NoEmergency) => Err(Stop::NoEmergency),
             Err(error) => Err(Stop::Keys(error)),
         }
     })?;

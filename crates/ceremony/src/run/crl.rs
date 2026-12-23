@@ -3,7 +3,8 @@
 
 //! A session that renews the realm's revocation list (CRL): the saved root
 //! key is opened, signs a new list with the revocations of the old one, and
-//! is erased. It makes no key and changes no record.
+//! is erased. It makes no key and changes no record. The node keeps the
+//! emergency key that it has.
 
 use aspis_x509::{
     Crl, Validity,
@@ -39,7 +40,7 @@ pub(super) fn open<W: World>(cx: &mut Cx<'_, W>, standing: &Standing) -> Result<
             Err(stop) => return Err(stop),
         };
         match opened {
-            Ok(public) => Ok(Some(public)),
+            Ok(public) => Ok(Some(public.public_key)),
             Err(RootError::Busy) => {
                 let status = cx.key_status()?;
                 goes_on(cx, &status, &mut told)?;
