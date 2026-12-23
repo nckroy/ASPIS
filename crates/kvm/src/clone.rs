@@ -522,7 +522,8 @@ pub fn own_page<S: VmStore, P: Pending>(
         _ => return Ok(Err(NotOwned::NotResident)),
     };
     let Some(frame) = job::take_frame(s, rec.job) else {
-        return Ok(Err(NotOwned::Memory(Short::one(Need::Frame, rec.job))));
+        let short = Short::page(s, Need::Frame, rec.job, &rec.index, p, 0);
+        return Ok(Err(NotOwned::Memory(short)));
     };
     s.copy_page(frame, old);
     let mut root = rec.index;
@@ -534,7 +535,8 @@ pub fn own_page<S: VmStore, P: Pending>(
     };
     if index::set(s, rec.job, &mut root, p, own).is_err() {
         job::give_frame(s, rec.job, frame);
-        return Ok(Err(NotOwned::Memory(Short::one(Need::Record, rec.job))));
+        let short = Short::page(s, Need::Record, rec.job, &rec.index, p, 0);
+        return Ok(Err(NotOwned::Memory(short)));
     }
     object::set_index_root(s, o, &root);
     object::add_resident(s, o, true);

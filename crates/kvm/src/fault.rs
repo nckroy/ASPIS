@@ -87,11 +87,11 @@ use kcap::preempt::{Budget, Pending};
 use kcap::preempt::{Never, Preempted};
 
 use crate::index::{self, Entry};
-use crate::job::Use;
+use crate::job::{Class, Use};
 use crate::mapping::{self, MapRec, Target};
 use crate::object::{self, Held, Kind, PageError};
-use crate::store::VmStore;
-use crate::{Map, Obj, PAGE_SIZE, PhysWords, Share, pager, range, share, space};
+use crate::store::{Records, VmStore};
+use crate::{Map, Obj, PAGE_SIZE, PhysWords, Share, pager, range, share, slab, space};
 
 /// The access that faulted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +116,9 @@ pub enum Need {
 }
 
 /// What a fault that found no free page asks for (K51, K54): the paying
-/// job, what for, and how many pages, 1 to 3.
+/// job, what for, and how many pages the fault needs in all, 1 to 4: what it
+/// takes and then gives back, because one more is missing, counts too. A
+/// memory server lends only to a job that has fewer free pages than that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Short {
     pub need: Need,
@@ -132,6 +134,22 @@ impl Short {
             job,
             pages: 1,
         }
+    }
+
+    /// What a fault needs that makes page `page` of an object, with the index
+    /// `root`, its own: a frame, the index nodes that are missing, and `more`
+    /// slab pages for other records.
+    pub(crate) fn page<S: Records>(
+        s: &S,
+        need: Need,
+        job: crate::Job,
+        root: &index::Root,
+        page: u64,
+        more: u64,
+    ) -> Short {
+        let nodes = index::nodes_for(s, root, page) as u64;
+        let pages = 1 + slab::pages_for(s, job, Class::C512, nodes) + more;
+        Short { need, job, pages }
     }
 }
 
@@ -363,11 +381,16 @@ fn anonymous<S: VmStore>(
         Held::Own(Entry::Pending(_) | Entry::Absent) => Page::Out(Outcome::Unmapped),
         Held::Absent => match object::anonymous_page(s, o, rec.job, p) {
             Ok(frame) => Page::At(frame, Placed::Full(UserMem::Normal)),
-            Err(PageError::NoFrame) => Page::Out(Outcome::Memory(Short::one(Need::Frame, rec.job))),
-            Err(PageError::NoNodes) => {
-                Page::Out(Outcome::Memory(Short::one(Need::Record, rec.job)))
-            }
             Err(PageError::NotOwned) => Page::Out(Outcome::Unmapped),
+            Err(e @ (PageError::NoFrame | PageError::NoNodes)) => {
+                let need = if e == PageError::NoFrame {
+                    Need::Frame
+                } else {
+                    Need::Record
+                };
+                let short = Short::page(s, need, rec.job, &rec.index, p, 0);
+                Page::Out(Outcome::Memory(short))
+            }
         },
         // K46: checked before anything of the root's is mapped.
         Held::RootDestroyed => Page::Out(Outcome::OriginalDestroyed),

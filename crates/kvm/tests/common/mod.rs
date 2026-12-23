@@ -2079,3 +2079,35 @@ pub fn register_buffer(
     kvm::buffer::attach(&mut sys.clone(), t, &reg)?;
     Ok(reg)
 }
+
+/// A fault of `job`'s that finds too few free pages says how many it needs in
+/// all, and with that many it finds enough: it is tried with no free page,
+/// with one, and so on. Returns the number. Else a memory server is told
+/// "one" by a job that has one, and lends it nothing, for good (C83).
+pub fn needs(sys: &Sys, job: Job, fault: impl Fn() -> Option<kvm::fault::Short>) -> u64 {
+    let mut said = None;
+    for has in 0..8 {
+        let taken = sys.host(|h| {
+            let st = h.jobs.get_mut(&job).expect("the job");
+            let taken = st.free.split_off(has.min(st.free.len()));
+            st.size -= taken.len() as u64;
+            taken
+        });
+        let free = sys.free(job);
+        assert_eq!(free, has as u64, "the test's job is too small");
+        let short = fault();
+        sys.host(|h| {
+            let st = h.jobs.get_mut(&job).expect("the job");
+            st.size += taken.len() as u64;
+            st.free.extend(taken);
+        });
+        let Some(short) = short else {
+            assert_eq!(said.unwrap_or(0), free, "it needs {free}");
+            return free;
+        };
+        assert_eq!(short.job, job);
+        assert!(short.pages > free, "{short:?}, with {free} free pages");
+        assert_eq!(*said.get_or_insert(short.pages), short.pages, "{has}");
+    }
+    panic!("no number of pages is enough");
+}

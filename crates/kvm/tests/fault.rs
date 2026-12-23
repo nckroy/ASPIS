@@ -88,9 +88,15 @@ fn no_free_frame_is_a_memory_fault_that_takes_nothing_from_another_job() {
     let (mo, o) = sys.anonymous(1, J2);
     map(&sys, mo, sp, VA, 0, 1, RW).expect("map");
     let free1 = sys.free(J1);
+    // It is the first page of its object, so an index node is missing too.
+    let short = |need| Short {
+        need,
+        job: J2,
+        pages: 2,
+    };
     assert_eq!(
         touch(&sys, base, VA, Access::Read),
-        Outcome::Memory(Short::one(Need::Frame, J2))
+        Outcome::Memory(short(Need::Frame))
     );
     assert_eq!(sys.free(J1), free1, "another job paid");
     assert_eq!(sys.charged(J2).total(), 0);
@@ -104,10 +110,44 @@ fn no_free_frame_is_a_memory_fault_that_takes_nothing_from_another_job() {
     map(&sys, mo, sp, VA, 0, 1, RW).expect("map");
     assert_eq!(
         touch(&sys, base, VA, Access::Read),
-        Outcome::Memory(Short::one(Need::Record, J2))
+        Outcome::Memory(short(Need::Record))
     );
     assert_eq!(sys.charged(J2).total(), 0, "the frame was kept");
     sys.check(&[base], &[o]);
+}
+
+#[test]
+fn a_first_touch_says_how_many_pages_it_needs() {
+    // An index grows by a node now and then, and now and then that takes
+    // a slab page. The pages are apart, so that both come often, and then
+    // far apart, so that several nodes are missing at once.
+    let sys = Sys::new(4_096, 4_096);
+    let (sp, base) = sys.space(J1);
+    let (mo, o) = sys.anonymous(1 << 30, J2);
+    let mut seen = [0; 5];
+    for i in 0..200 {
+        let page = i * 37 + if i % 5 == 0 { i << 22 } else { 0 };
+        let va = VA + i * PAGE_SIZE;
+        map(&sys, mo, sp, va, page, 1, RW).expect("map");
+        // The tables first, which aren't J2's.
+        let n = needs(&sys, J2, || match touch(&sys, base, va, Access::Write) {
+            Outcome::Memory(s) => Some(s),
+            Outcome::Mapped => None,
+            other => panic!("page {page}: {other:?}"),
+        });
+        seen[n as usize] += 1;
+    }
+    assert!(seen[1] > 0 && seen[2] > 0, "{seen:?}");
+    // With no page of the index left, and a path of its own.
+    let (mo, o2) = sys.anonymous(1 << 36, J2);
+    let va = VA + 200 * PAGE_SIZE;
+    map(&sys, mo, sp, va, (1 << 36) - 1, 1, RW).expect("map");
+    let n = needs(&sys, J2, || match touch(&sys, base, va, Access::Write) {
+        Outcome::Memory(s) => Some(s),
+        _ => None,
+    });
+    assert!(n >= 2, "{n}");
+    sys.check(&[base], &[o, o2]);
 }
 
 #[test]

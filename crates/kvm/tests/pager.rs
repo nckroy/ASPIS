@@ -10,7 +10,7 @@
 mod common;
 
 use common::world::{BADGE, SRC, TIMEOUT, VA, World};
-use common::{J1, PageWait, every};
+use common::{FAULT_ID, J1, PageWait, every, needs};
 use kcap::preempt::{Budget, Never};
 use kvm::fault::{Access, Fault, Need};
 use kvm::index::Entry;
@@ -183,6 +183,33 @@ fn a_frame_without_kernel_memory_is_a_memory_fault_and_takes_nothing() {
     give_back(&w, J1, taken);
     assert_eq!(w.touch(0, 0, Access::Read), Fault::Wait);
     w.check();
+}
+
+#[test]
+fn a_page_request_says_how_many_pages_it_needs() {
+    // The frame, the record, and the index's nodes.
+    let w = World::new(1, 300, None);
+    let mut seen = [0; 5];
+    let site = pager::Site {
+        esr: 0,
+        far: VA,
+        access: Access::Read,
+        length: 1,
+    };
+    for i in 0..100 {
+        let t = w.sys.thread(J1);
+        let n = needs(&w.sys, J1, || {
+            let mut s = w.sys.clone();
+            let page = i * 3;
+            match pager::request(&mut s, t, w.o, page, &site, u64::MAX, &FAULT_ID) {
+                pager::Requested::Memory(s) => Some(s),
+                pager::Requested::Wait => None,
+                other => panic!("page {page}: {other:?}"),
+            }
+        });
+        seen[n as usize] += 1;
+    }
+    assert!(seen[1] > 0 && seen[2] > 0, "{seen:?}");
 }
 
 #[test]

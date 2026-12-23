@@ -130,6 +130,20 @@ fn unlink_partial<S: Records>(s: &mut S, h: &mut Header) {
     h.prev = 0;
 }
 
+/// How many new slab pages `n` more records of `class` would take from the
+/// job's free memory. It reads at most `n` headers, since each partial page
+/// has room for one record at least.
+pub fn pages_for<S: Records>(s: &S, job: Job, class: Class, n: u64) -> u64 {
+    let mut left = n;
+    let mut page = s.partial(job, class);
+    while left != 0 && page != 0 {
+        let Some(h) = header(s, page) else { break };
+        left = left.saturating_sub(capacity(class) - h.used);
+        page = h.next;
+    }
+    left.div_ceil(capacity(class))
+}
+
 /// A zeroed record of `class`, charged to `job`: from its first partial
 /// slab page, or from a new slab page taken from its free memory. `None`
 /// if it has no free memory: a memory fault on the fault path, "no

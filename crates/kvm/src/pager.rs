@@ -630,19 +630,25 @@ pub fn request<S: VmStore>(
                 set_key(s, t, &key_words(&k));
                 return Requested::Unavailable;
             };
+            // All that it needs, if anything is missing.
+            let short = |s: &S, need| {
+                let record = slab::pages_for(s, rec.job, Class::C128, 1);
+                let short = Short::page(s, need, rec.job, &rec.index, page, record);
+                Requested::Memory(short)
+            };
             // The frame first, then the record, from the object's job.
             let Some(frame) = job::take_frame(s, rec.job) else {
-                return Requested::Memory(Short::one(Need::Frame, rec.job));
+                return short(s, Need::Frame);
             };
             let Some(pa) = slab::take(s, rec.job, Class::C128) else {
                 job::give_frame(s, rec.job, frame);
-                return Requested::Memory(Short::one(Need::Record, rec.job));
+                return short(s, Need::Record);
             };
             let p = Pend(pa);
             if index::set(s, rec.job, &mut root, page, Entry::Pending(pa)).is_err() {
                 slab::give(s, pa);
                 job::give_frame(s, rec.job, frame);
-                return Requested::Memory(Short::one(Need::Record, rec.job));
+                return short(s, Need::Record);
             }
             object::set_index_root(s, o, &root);
             let badge = badge_of(&ep);

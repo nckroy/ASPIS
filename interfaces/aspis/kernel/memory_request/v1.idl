@@ -42,10 +42,11 @@ interface memory_request {
 
     /// The paying job needs memory: `seq`, the request's sequence number,
     /// which the answer names, so a late answer never resolves a later
-    /// request; `pages`, the most pages any one of its faults needs (1 to
-    /// 3), as the request stood when the memory server received it, so a
-    /// fault that joins later isn't counted, and a fault still short after
-    /// the answer faults again; `use`, what the first fault needs them
+    /// request; `pages`, the most pages any one of its faults needs in all
+    /// (1 to 4), so a job with fewer free pages than that is short, as the
+    /// request stood when the memory server received it, so a fault that
+    /// joins later isn't counted, and a fault still short after the answer
+    /// faults again; `use`, what the first fault needs them
     /// for; and the job whose limit binds, if one does: `limit_badge`, the
     /// badge of that job's copy of its memory endpoint, 0 when it has
     /// none, and `limit_up`, its generations up from the paying job, 0 for

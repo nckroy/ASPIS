@@ -675,6 +675,49 @@ fn cow_without_memory_is_a_memory_fault_and_changes_nothing() {
 }
 
 #[test]
+fn a_copy_says_how_many_pages_it_needs() {
+    let sys = Sys::new(512, 512);
+    let (mo, a, ab) = filled(&sys, 100, J1, 0);
+    let (cs, c) = sys.clone_of(mo, J2, 0, 100).expect("clone");
+    let cb = mapped(&sys, cs, 100, J2);
+    for page in 0..100 {
+        assert_eq!(sys.read_word(cb, VB + page * PAGE_SIZE), page + 1);
+        let n = needs(&sys, J2, || {
+            match touch(&sys, cb, VB + page * PAGE_SIZE, Access::Write) {
+                Outcome::Memory(s) => Some(s),
+                Outcome::Mapped => None,
+                other => panic!("page {page}: {other:?}"),
+            }
+        });
+        assert_eq!(n, 1, "a clone has its index");
+    }
+    sys.check_all(&[ab, cb], &[a, c]);
+}
+
+#[test]
+fn a_clone_that_reads_through_says_how_many_pages_a_copy_needs() {
+    let sys = Sys::new(512, 512);
+    let (mo, o) = backed(&sys, 100);
+    let (cs, c) = sys.clone_of(mo, J2, 0, 100).expect("clone");
+    let cb = mapped(&sys, cs, 100, J2);
+    let mut seen = [0; 4];
+    for page in 0..100 {
+        // Its tables first.
+        assert_eq!(sys.read_word(cb, VB + page * PAGE_SIZE), page + 1);
+        let n = needs(&sys, J2, || {
+            match touch(&sys, cb, VB + page * PAGE_SIZE, Access::Write) {
+                Outcome::Memory(s) => Some(s),
+                Outcome::Mapped => None,
+                other => panic!("page {page}: {other:?}"),
+            }
+        });
+        seen[n as usize] += 1;
+    }
+    assert_eq!(seen, [0, 99, 1, 0], "the first node takes a page");
+    sys.check_all(&[cb], &[o, c]);
+}
+
+#[test]
 fn clones_under_random_preemption_end_as_without() {
     for seed in 0..runs(8) {
         let mut rng = Lcg(0xc10e + seed);
