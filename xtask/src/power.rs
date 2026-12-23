@@ -34,6 +34,7 @@
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aspis_gpt::{Partition, SECTOR_SIZE};
 use aspis_kfuzz::rng::Rng;
@@ -297,16 +298,22 @@ impl BlockDevice for Disk {
     }
 }
 
-/// The numbers that a mount here seals with, the same each time. What it
-/// writes goes nowhere: a disk that boots again is the one from before it.
+/// The numbers that one mount here seals with, under a prefix that no other
+/// has. What it writes goes nowhere, since a disk that boots again is the one
+/// from before it. But no number may be given twice, and in a test build the
+/// store watches for that.
 struct OnePrefix;
 
 impl Source for OnePrefix {
     fn ask(&mut self, sealed: Option<u32>) -> Answer {
-        match sealed {
-            Some(_) => Answer::Keep,
-            None => Answer::New([0xa5; PREFIX_LEN]),
+        static MOUNTS: AtomicU64 = AtomicU64::new(0);
+        if sealed.is_some() {
+            return Answer::Keep;
         }
+        let mut prefix = [0xa5; PREFIX_LEN];
+        let mount = MOUNTS.fetch_add(1, Ordering::Relaxed);
+        prefix[PREFIX_LEN - 8..].copy_from_slice(&mount.to_be_bytes());
+        Answer::New(prefix)
     }
 }
 
