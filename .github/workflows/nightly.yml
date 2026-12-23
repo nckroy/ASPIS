@@ -380,17 +380,19 @@ jobs:
       # reference model (C18) 8 seconds at 20 times there,
       # aspis-session's clients and server over a fake kernel (C18) about 15
       # seconds since its long messages, and
-      # aspis-boot's simulated boots (C19) 11 seconds at 20 times there, its
+      # aspis-boot's simulated boots (C19) 24 seconds at 20 times there, its
       # seeded shutdowns (C72) 6 at 20 times, and 3 more for the model of
       # its cells, which doesn't scale, and klog's console layout (C24) 12
       # seconds; so the
       # step has its own timeout, within the 20 minutes the job keeps beside
       # TLC's. On CI the step took 161 and 210 seconds in December 2026,
       # before kvm's DMA runs and those of call, session and boot. With them
-      # it is estimated at about 5 minutes, so the runs below are in shard 3.
+      # the whole step takes 231 seconds on a developer's machine, with the
+      # build. Unmeasured on CI, whose runners are 2 to 3 times slower: 8 to
+      # 12 minutes. So the runs below are in the other shards.
       - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session and boot runs, 20 times the per-change count
         if: matrix.shard == 1
-        timeout-minutes: 8
+        timeout-minutes: 14
         run: cargo test --locked --release -p ksched -p kipc -p kvm -p kjob -p kinterface -p klog -p aspis-spawn -p aspis-ksyms -p aspis-core-dump -p aspis-call -p aspis-session -p aspis-boot
         env:
           KSCHED_RUNS_SCALE: "20"
@@ -419,7 +421,7 @@ jobs:
         env:
           KSCHED_RUNS_SCALE: "20"
       # In shard 2 only, outside its TLC budget, since shard 1's step above
-      # is estimated to be near its timeout already: aspis-memory's simulated memory
+      # has no room for them: aspis-memory's simulated memory
       # server, its allocator and its lending rule (C83) take 85 seconds at
       # 20 times on a developer's machine, aspis-pager's sweeps 5,
       # aspis-entropy's sequences against its model (C21) 11, and
