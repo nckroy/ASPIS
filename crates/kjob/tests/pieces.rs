@@ -688,6 +688,40 @@ fn a_dead_piece_record_is_reused_for_every_role() {
 }
 
 #[test]
+fn a_reused_piece_record_leaves_its_neighbors_alone() {
+    // A slab page holds many records, and the next page may be anybody's. So
+    // a record that is used again is cleared alone.
+    let w = World::new();
+    let a = w.root_child(1000);
+    kjob::accounts::lend_pages(&mut w.clone(), ROOT, a, 4).expect("lend");
+    for _ in 0..8 {
+        w.piece(a, Source::Lend, 12).expect("an inline piece");
+    }
+    let mut nodes = Vec::new();
+    for _ in 0..3 {
+        let ut = w.piece(a, Source::Lend, 12).expect("a piece");
+        let base = base_of(&w, ut);
+        nodes.push((piece::containing(&w, a, base).expect("bound"), base));
+    }
+    let (node, base) = nodes[1];
+    assert_ne!(node.0 % 4096, 0, "a record inside a page");
+    let (last, _) = nodes[2];
+    let after = SlotRef((node.0 & !0xfff) + 4096);
+    let words = [1, 2, 3, 4];
+    w.clone().write(after, words);
+    let kept = w.read(last);
+
+    w.run(a, Want::TakeBack(base), 100).expect("take back");
+    let ut = w.piece(a, Source::Lend, 12).expect("a piece");
+    let again = piece::containing(&w, a, base_of(&w, ut)).expect("bound");
+    assert_eq!(again, node, "the record is used again");
+    assert_eq!(w.read(last), kept, "the next record");
+    assert_eq!(w.read(after), words, "the next page");
+    w.clone().write(after, [0; 4]);
+    w.check();
+}
+
+#[test]
 fn a_used_and_emptied_piece_is_taken_back_with_no_reset() {
     // K06: a piece is empty once nothing made from it is left, whatever
     // the watermark of the process's copy; no system call resets a piece,

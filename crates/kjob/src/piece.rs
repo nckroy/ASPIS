@@ -224,7 +224,11 @@ fn binding_slot<S: JobStore>(s: &mut S, job: Job) -> Option<SlotRef> {
     if let Some(r) = dead_record(s, job) {
         let next = s.read_word(r + 32);
         object::set(s, job, DEAD, next);
-        s.clear(r, 128);
+        // Its four slots' words, and no more: `Mem::clear` is for whole pages
+        // of untyped memory, and other records lie around this one.
+        for i in 0..4 {
+            s.write(SlotRef(r).offset(i), [0; 4]);
+        }
         return Some(SlotRef(r));
     }
     s.record(job).map(SlotRef)

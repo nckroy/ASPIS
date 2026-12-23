@@ -127,6 +127,9 @@ impl Mem for World {
     }
 
     fn clear(&mut self, pa: u64, len: u64) {
+        // As the kernel's: from a page's start, and whole pages.
+        assert_eq!(pa % 4096, 0, "a clear from {pa:#x}, inside a page");
+        let len = len.next_multiple_of(4096);
         let mut b = self.0.borrow_mut();
         let gone: Vec<u64> = b.words.range(pa..pa + len).map(|(&a, _)| a).collect();
         for a in gone {
@@ -283,7 +286,9 @@ impl JobStore for World {
     }
 
     fn free_record(&mut self, job: Job, pa: u64) {
-        self.clear(pa, 128);
+        for i in 0..4 {
+            self.write(SlotRef(pa).offset(i), [0; 4]);
+        }
         let empty_page = {
             let mut b = self.0.borrow_mut();
             let pages = b.slabs.get_mut(&job).expect("the job's slab");

@@ -162,6 +162,12 @@ impl Mem for DirectSlots {
         // perhaps partway through a page. Everything above the watermark is
         // free, so already zero, and the piece ends on a page, so the
         // clear rounds up to whole pages, which `DC ZVA` clears fastest.
+        // That needs a start on a page: from inside one, it would clear what
+        // follows the piece.
+        assert!(
+            pa.is_multiple_of(PAGE_SIZE),
+            "a clear from {pa:#x}, inside a page"
+        );
         let len = align_up(len, PAGE_SIZE).unwrap_or(len);
         let va = DirectMem.va(pa);
         // SAFETY: RAM of an untyped piece below its watermark, or free above
