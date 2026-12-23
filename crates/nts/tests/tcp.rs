@@ -13,8 +13,8 @@ mod peer;
 mod time;
 
 use aspis_nts::tcp::{
-    CannotSend, End, GIVE_UP, HEADER, MAX_DATA, MAX_RECEIVED, MAX_SEGMENT, MAX_SENT, Segment,
-    State, Tcp, WINDOW, flag,
+    CannotSend, End, FLIGHT, GIVE_UP, HEADER, LEAST_DATA, MAX_DATA, MAX_RECEIVED, MAX_SEGMENT,
+    MAX_SENT, Segment, State, Tcp, WINDOW, flag,
 };
 use common::pattern;
 use peer::Peer;
@@ -274,8 +274,11 @@ fn what_is_sent() {
 fn a_servers_segment_size() {
     for (mss, want) in [
         (None, MAX_DATA),
-        (Some(0), 536),
-        (Some(535), 536),
+        (Some(0), LEAST_DATA),
+        (Some(63), LEAST_DATA),
+        (Some(64), 64),
+        (Some(400), 400),
+        (Some(535), 535),
         (Some(1_000), 1_000),
         (Some(1_212), 1_212),
         (Some(9_000), 1_212),
@@ -283,7 +286,7 @@ fn a_servers_segment_size() {
         let mut tcp = Tcp::open(FIRST);
         next(&mut tcp, 0).unwrap();
         let segment = Segment {
-            seq: 5,
+            seq: THEIRS,
             ack: FIRST.wrapping_add(1),
             flags: flag::SYN | ACK,
             window: 5_000,
@@ -295,6 +298,17 @@ fn a_servers_segment_size() {
         tcp.receive(&out[..len]);
         tcp.write(&[1; 3_000]).unwrap();
         assert_eq!(sent(&mut tcp, 0).unwrap().3.len(), want, "{mss:?}");
+        // No more than ten wait for an acknowledgment.
+        let mut octets = want;
+        while let Some(segment) = sent(&mut tcp, 0) {
+            octets += segment.3.len();
+        }
+        assert_eq!(octets, 3_000.min(FLIGHT * want), "{mss:?}");
+        // One of them makes room for one more.
+        let first = 1 + want as u32;
+        tcp.receive(&window(1, first, ACK, &[], 5_000));
+        let next = sent(&mut tcp, 0).map_or(0, |s| s.3.len());
+        assert_eq!(next, want.min(3_000 - octets), "{mss:?}");
     }
 }
 
@@ -459,7 +473,7 @@ fn run(seed: u64, seen: &mut Seen) {
     let mut now = rng.below(S);
     let mut tcp = Tcp::open(rng.next() as u32);
     let mut server = Peer::new(rng.next() as u32);
-    server.takes = rng.pick(&[0, 536, 1_220, 9_000]);
+    server.takes = rng.pick(&[0, 64, 400, 1_220, 9_000]);
     let ours = pattern(rng.below(MAX_SENT as u64 + 1) as usize, 1);
     let theirs = pattern(rng.below(MAX_RECEIVED as u64 + 1) as usize, 2);
     // In 60 pieces at most, each a segment of its own.
@@ -506,7 +520,10 @@ fn run(seed: u64, seen: &mut Seen) {
                     seen.whole += 1;
                 }
                 End::TimedOut => {
-                    assert!(link.loses >= 20, "given up on a good link");
+                    // With 64 octets each there are so many segments that one
+                    // of them is lost four times in a row now and then.
+                    let least = if server.takes == 64 { 5 } else { 20 };
+                    assert!(link.loses >= least, "given up on a good link");
                     seen.timed_out += 1;
                 }
                 other => panic!("{other:?}"),

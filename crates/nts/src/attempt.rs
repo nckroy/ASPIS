@@ -17,7 +17,7 @@ use crate::choice::Answer;
 use crate::dns::{self, Addresses, NoAddress};
 use crate::ke::{self, Host, Way, context};
 use crate::name::Name;
-use crate::ntp::{self, Fresh, Keys, NotUsed, Unfit};
+use crate::ntp::{self, Fresh, Keys, Kiss, NotUsed, Unfit};
 use crate::round::{
     ADDRESSES, ASK_EVERY, Broken, LOOKUP_EVERY, LOOKUPS, MAX_TRIP, NAME_SERVERS, NoWay, Outside,
     QUESTIONS, TURN, Tls, Why,
@@ -37,22 +37,15 @@ pub enum Step<T> {
     Done(T),
 }
 
-/// Why the work is over without a result.
-pub enum Stop {
-    Failed(Why),
-    /// The network is gone, which isn't the server's fault.
-    NoWay,
-}
-
-impl From<NoWay> for Stop {
-    fn from(_: NoWay) -> Stop {
-        Stop::NoWay
+impl From<NoWay> for Why {
+    fn from(_: NoWay) -> Why {
+        Why::NoWay
     }
 }
 
-impl From<Broken> for Stop {
-    fn from(broken: Broken) -> Stop {
-        Stop::Failed(Why::Tls(broken))
+impl From<Broken> for Why {
+    fn from(broken: Broken) -> Why {
+        Why::Tls(broken)
     }
 }
 
@@ -65,6 +58,10 @@ pub struct Attempt<T> {
     last: Why,
     link: Option<Link<T>>,
     stage: Stage,
+    /// How many questions for the time it may ask.
+    questions: usize,
+    reached: bool,
+    kiss: Option<Kiss>,
 }
 
 enum Stage {
@@ -88,8 +85,9 @@ struct Granted {
 }
 
 impl<T: Tls> Attempt<T> {
-    /// None if the server's name is none.
-    pub fn new(place: usize, server: &Server<'_>) -> Option<Attempt<T>> {
+    /// With this many questions for the time at most. None if the server's
+    /// name is none.
+    pub fn new(place: usize, server: &Server<'_>, questions: usize) -> Option<Attempt<T>> {
         let name = Name::new(server.name.as_bytes())?;
         Some(Attempt {
             server: place,
@@ -98,11 +96,26 @@ impl<T: Tls> Attempt<T> {
             last: Why::NoAddress(NoAddress::None),
             link: None,
             stage: Stage::Lookup(Box::new(Lookup::new(name))),
+            questions,
+            reached: false,
+            kiss: None,
         })
     }
 
     pub fn server(&self) -> usize {
         self.server
+    }
+
+    /// Whether the server's certificates were good. Whatever came before
+    /// that, anybody on the path can have sent.
+    pub fn reached(&self) -> bool {
+        self.reached
+    }
+
+    /// Whether the server asked for fewer questions. It may have answered
+    /// one before.
+    pub fn kiss(&self) -> Option<Kiss> {
+        self.kiss
     }
 
     /// Goes on as far as it can without waiting.
@@ -111,7 +124,7 @@ impl<T: Tls> Attempt<T> {
         server: &Server<'_>,
         build: Date,
         out: &mut O,
-    ) -> Result<Step<Answer>, Stop> {
+    ) -> Result<Step<Answer>, Why> {
         loop {
             // Each turn but the last one goes to a later stage, of four.
             if let Some(step) = self.stage(server, build, out)? {
@@ -133,7 +146,7 @@ impl<T: Tls> Attempt<T> {
         server: &Server<'_>,
         build: Date,
         out: &mut O,
-    ) -> Result<Option<Step<Answer>>, Stop> {
+    ) -> Result<Option<Step<Answer>>, Why> {
         let (stage, step) = match core::mem::replace(&mut self.stage, Stage::Keys) {
             Stage::Lookup(mut lookup) => match lookup.step(out)? {
                 Step::Waits(t) => (Stage::Lookup(lookup), Some(Step::Waits(t))),
@@ -149,30 +162,41 @@ impl<T: Tls> Attempt<T> {
                         let lookup = Box::new(Lookup::new(name));
                         (Stage::Elsewhere(lookup, granted), None)
                     }
-                    Some(Host::Address(address)) => (Asking::stage(granted, address, out)?, None),
-                    None => (Asking::stage(granted, from, out)?, None),
+                    Some(Host::Address(address)) => (self.ask(granted, address, out)?, None),
+                    None => (self.ask(granted, from, out)?, None),
                 },
             },
             Stage::Elsewhere(mut lookup, granted) => {
-                self.finish(out)?;
+                self.finish(out);
                 match lookup.step(out)? {
                     Step::Waits(t) => (Stage::Elsewhere(lookup, granted), Some(Step::Waits(t))),
                     Step::Done(addresses) => {
                         let first = addresses.as_slice().first();
-                        let none = Stop::Failed(Why::NoAddress(NoAddress::None));
-                        let address = *first.ok_or(none)?;
-                        (Asking::stage(granted, address, out)?, None)
+                        let address = *first.ok_or(Why::NoAddress(NoAddress::None))?;
+                        (self.ask(granted, address, out)?, None)
                     }
                 }
             }
             Stage::Time(mut asking) => {
-                self.finish(out)?;
-                let step = asking.step(self.server, build, out)?;
-                (Stage::Time(asking), Some(step))
+                self.finish(out);
+                let step = asking.step(self.server, build, out);
+                self.kiss = asking.kiss;
+                (Stage::Time(asking), Some(step?))
             }
         };
         self.stage = stage;
         Ok(step)
+    }
+
+    /// Begins to ask this address for the time.
+    fn ask(
+        &self,
+        granted: Box<Granted>,
+        address: Ipv6Addr,
+        out: &mut impl Outside,
+    ) -> Result<Stage, NoWay> {
+        let asking = Asking::new(granted, address, self.questions, out)?;
+        Ok(Stage::Time(Box::new(asking)))
     }
 
     /// Gets the keys, from the first address that lets it. It also says
@@ -181,7 +205,7 @@ impl<T: Tls> Attempt<T> {
         &mut self,
         server: &Server<'_>,
         out: &mut O,
-    ) -> Result<Step<(Box<Granted>, Ipv6Addr)>, Stop> {
+    ) -> Result<Step<(Box<Granted>, Ipv6Addr)>, Why> {
         loop {
             // Each turn but the last tries another address.
             let mut link = match self.link.take() {
@@ -189,10 +213,13 @@ impl<T: Tls> Attempt<T> {
                 None => {
                     let mut addresses = self.addresses.as_slice().iter().take(ADDRESSES);
                     let Some(address) = addresses.nth(self.tried).copied() else {
-                        return Err(Stop::Failed(self.last));
+                        return Err(self.last);
                     };
                     self.tried = self.tried.saturating_add(1);
-                    out.open_segments(address)?;
+                    if out.open_segments(address).is_err() {
+                        self.last = Why::NoWay;
+                        continue;
+                    }
                     let mut first = [0; 4];
                     out.random(&mut first);
                     Link {
@@ -205,11 +232,10 @@ impl<T: Tls> Attempt<T> {
                 }
             };
             let step = link.step(out);
-            // Before the certificates were good, it wasn't the server's.
-            let reached = link.tls.span().is_some();
+            self.reached |= link.tls.span().is_some();
             let address = link.address;
             match step {
-                Err(Stop::Failed(why @ Why::Tcp(_))) if !reached => {
+                Err(why @ (Why::Tcp(_) | Why::NoWay)) if !self.reached => {
                     link.stop(out);
                     self.last = why;
                 }
@@ -225,14 +251,12 @@ impl<T: Tls> Attempt<T> {
     }
 
     /// Ends the connection for the keys in passing, while the time is asked.
-    fn finish<O: Outside<Tls = T>>(&mut self, out: &mut O) -> Result<(), NoWay> {
-        match &mut self.link {
-            Some(link) => {
-                // It still counts what comes, and nobody reads it.
-                link.take(out, |_, _| Ok(())).ok();
-                link.send(out)
-            }
-            None => Ok(()),
+    fn finish<O: Outside<Tls = T>>(&mut self, out: &mut O) {
+        if let Some(link) = &mut self.link {
+            // It still counts what comes, and nobody reads it. The keys are
+            // here, so nothing hangs on how it ends.
+            let _ = link.take(out, |_, _| Ok(()));
+            let _ = link.send(out);
         }
     }
 
@@ -251,7 +275,9 @@ struct Lookup {
     /// The question that waits for an answer: its number, whom it went to,
     /// and until when it waits.
     open: Option<(u16, Ipv6Addr, u64)>,
-    last: NoAddress,
+    /// Why the last answer that was no good wasn't. Before one is asked at
+    /// all, that there is no way to them.
+    last: Why,
 }
 
 impl Lookup {
@@ -260,11 +286,11 @@ impl Lookup {
             name,
             asked: 0,
             open: None,
-            last: NoAddress::None,
+            last: Why::NoWay,
         }
     }
 
-    fn step(&mut self, out: &mut impl Outside) -> Result<Step<Addresses>, Stop> {
+    fn step(&mut self, out: &mut impl Outside) -> Result<Step<Addresses>, Why> {
         let mut packet = [0; dns::MAX_ANSWER];
         for _ in 0..TURN {
             let Some((from, port, len)) = out.receive_datagram(&mut packet) else {
@@ -281,7 +307,7 @@ impl Lookup {
             match dns::answer(id, &self.name, packet) {
                 Ok(addresses) => return Ok(Step::Done(addresses)),
                 Err(NoAddress::NotOurs) => {}
-                Err(e) => (self.last, self.open) = (e, None),
+                Err(e) => (self.last, self.open) = (Why::NoAddress(e), None),
             }
         }
         let now = out.now();
@@ -290,30 +316,34 @@ impl Lookup {
         {
             return Ok(Step::Waits(until));
         }
-        // The next one. It is told apart by its number and its port.
-        let known = || 0..NAME_SERVERS;
-        let count = known().filter(|n| out.name_server(*n).is_some()).count();
-        if count == 0 {
-            return Err(Stop::NoWay);
+        // The next one that there is a way to.
+        loop {
+            let known = || (0..NAME_SERVERS).filter_map(|n| out.name_server(n));
+            let count = known().count();
+            if self.asked >= count.saturating_mul(LOOKUPS) {
+                return Err(self.last);
+            }
+            let place = self.asked.checked_rem(count).unwrap_or(0);
+            let server = known().nth(place).ok_or(Why::NoWay)?;
+            self.asked = self.asked.saturating_add(1);
+            // An answer is told apart by its number and its port.
+            let mut id = [0; 2];
+            out.random(&mut id);
+            let id = u16::from_be_bytes(id);
+            let mut question = [0; dns::MAX_QUESTION];
+            let len = dns::question(id, &self.name, &mut question);
+            let question = question.get(..len).unwrap_or_default();
+            let sent = out.open_datagrams();
+            if sent.and_then(|()| out.send_datagram(server, dns::PORT, question)) == Err(NoWay) {
+                continue;
+            }
+            if self.last == Why::NoWay {
+                self.last = Why::NoAddress(NoAddress::None);
+            }
+            let until = now.saturating_add(LOOKUP_EVERY);
+            self.open = Some((id, server, until));
+            return Ok(Step::Waits(until));
         }
-        if self.asked >= count.saturating_mul(LOOKUPS) {
-            return Err(Stop::Failed(Why::NoAddress(self.last)));
-        }
-        let mut servers = known().filter_map(|n| out.name_server(n));
-        let place = self.asked.checked_rem(count).unwrap_or(0);
-        let server = servers.nth(place).ok_or(Stop::NoWay)?;
-        self.asked = self.asked.saturating_add(1);
-        let mut id = [0; 2];
-        out.random(&mut id);
-        let id = u16::from_be_bytes(id);
-        let mut question = [0; dns::MAX_QUESTION];
-        let len = dns::question(id, &self.name, &mut question);
-        let question = question.get(..len).unwrap_or_default();
-        out.open_datagrams()?;
-        out.send_datagram(server, dns::PORT, question)?;
-        let until = now.saturating_add(LOOKUP_EVERY);
-        self.open = Some((id, server, until));
-        Ok(Step::Waits(until))
     }
 }
 
@@ -372,7 +402,7 @@ impl<T: Tls> Link<T> {
         }
     }
 
-    fn step(&mut self, out: &mut impl Outside) -> Result<Step<Box<Granted>>, Stop> {
+    fn step(&mut self, out: &mut impl Outside) -> Result<Step<Box<Granted>>, Why> {
         self.take(out, |tls, new| tls.receive(new))?;
         let answer = self.answer()?;
         let granted = match answer {
@@ -392,15 +422,15 @@ impl<T: Tls> Link<T> {
             return Ok(Step::Done(Box::new(granted)));
         }
         match self.tcp.state() {
-            State::Done(end) => Err(Stop::Failed(Why::Tcp(end))),
-            _ if self.tcp.ended() => Err(Stop::Failed(Why::Tcp(tcp::End::Closed))),
+            State::Done(end) => Err(Why::Tcp(end)),
+            _ if self.tcp.ended() => Err(Why::Tcp(tcp::End::Closed)),
             _ => Ok(Step::Waits(self.tcp.due(out.now()).unwrap_or(u64::MAX))),
         }
     }
 
     /// Asks for the keys once the server's certificates are good, and reads
     /// the answer as far as it is there.
-    fn answer(&mut self) -> Result<Option<ke::Answer>, Stop> {
+    fn answer(&mut self) -> Result<Option<ke::Answer>, Why> {
         if self.tls.span().is_none() {
             return Ok(None);
         }
@@ -417,7 +447,7 @@ impl<T: Tls> Link<T> {
                 break;
             }
             let answer = self.reader.push(octets);
-            if let Some(answer) = answer.map_err(|e| Stop::Failed(Why::Keys(e)))? {
+            if let Some(answer) = answer.map_err(Why::Keys)? {
                 return Ok(Some(answer));
             }
         }
@@ -425,7 +455,7 @@ impl<T: Tls> Link<T> {
     }
 
     /// Draws the keys that the answer names.
-    fn grant(&mut self, answer: ke::Answer) -> Result<Granted, Stop> {
+    fn grant(&mut self, answer: ke::Answer) -> Result<Granted, Why> {
         // They authenticate the public time, and protect no secret.
         let mut keys = [[0; 64]; 2];
         for (key, way) in keys.iter_mut().zip([Way::Out, Way::Back]) {
@@ -467,16 +497,23 @@ struct Asking {
     best: Option<(u64, Answer)>,
     /// Why the last answer that was no good wasn't.
     unfit: Option<Unfit>,
+    /// How many questions there are at most.
+    questions: usize,
+    /// The server wants no more of them.
+    kiss: Option<Kiss>,
 }
 
 impl Asking {
-    fn stage(
+    fn new(
         granted: Box<Granted>,
         address: Ipv6Addr,
+        questions: usize,
         out: &mut impl Outside,
-    ) -> Result<Stage, NoWay> {
+    ) -> Result<Asking, NoWay> {
         out.open_datagrams()?;
-        Ok(Stage::Time(Box::new(Asking {
+        Ok(Asking {
+            // Each has a cookie of its own.
+            questions: granted.cookies.len().min(questions).min(QUESTIONS),
             granted,
             address,
             began: out.now(),
@@ -484,12 +521,8 @@ impl Asking {
             asked: 0,
             best: None,
             unfit: None,
-        })))
-    }
-
-    /// How many questions there are cookies for.
-    fn questions(&self) -> usize {
-        self.granted.cookies.len().min(QUESTIONS)
+            kiss: None,
+        })
     }
 
     /// When the next question goes out.
@@ -503,7 +536,7 @@ impl Asking {
         server: usize,
         build: Date,
         out: &mut impl Outside,
-    ) -> Result<Step<Answer>, Stop> {
+    ) -> Result<Step<Answer>, Why> {
         let mut packet = [0; ntp::MAX_ANSWER];
         for _ in 0..TURN {
             let Some((from, port, len)) = out.receive_datagram(&mut packet) else {
@@ -516,20 +549,31 @@ impl Asking {
                 self.take(server, build, packet.get(..len).unwrap_or_default(), now)?;
             }
         }
-        if self.asked < self.questions() && out.now() >= self.next() {
+        if self.kiss.is_some() {
+            // Nothing more is sent. An answer from before is still good.
+            return self.over();
+        }
+        if self.asked < self.questions && out.now() >= self.next() {
             self.ask(out)?;
         }
         let now = out.now();
-        if self.asked < self.questions() {
+        if self.asked < self.questions {
             return Ok(Step::Waits(self.next()));
         }
         // An answer that takes longer is of no use.
         let last = self.open.iter().flatten().map(|o| o.at).max();
         let until = last.map(|at| at.saturating_add(MAX_TRIP));
-        match (until.filter(|t| now <= *t), self.best) {
-            (Some(until), _) => Ok(Step::Waits(until.saturating_add(1))),
-            (None, Some((_, answer))) => Ok(Step::Done(answer)),
-            (None, None) => Err(Stop::Failed(self.unfit.map_or(Why::NoTime, Why::Unfit))),
+        match until.filter(|t| now <= *t) {
+            Some(until) => Ok(Step::Waits(until.saturating_add(1))),
+            None => self.over(),
+        }
+    }
+
+    /// What came of all the questions.
+    fn over(&self) -> Result<Step<Answer>, Why> {
+        match self.best {
+            Some((_, answer)) => Ok(Step::Done(answer)),
+            None => Err(self.unfit.map_or(Why::NoTime, Why::Unfit)),
         }
     }
 
@@ -554,7 +598,7 @@ impl Asking {
     }
 
     /// Looks whether a packet answers one of the questions.
-    fn take(&mut self, server: usize, build: Date, packet: &[u8], now: u64) -> Result<(), Stop> {
+    fn take(&mut self, server: usize, build: Date, packet: &[u8], now: u64) -> Result<(), Why> {
         for open in &mut self.open {
             let Some(asked) = open else { continue };
             let told = match ntp::answer(&self.granted.keys, &asked.fresh, packet) {
@@ -570,6 +614,9 @@ impl Asking {
                 Ok(told) => told,
                 Err(unfit) => {
                     self.unfit = Some(unfit);
+                    if let Unfit::Kiss(kiss) = unfit {
+                        self.kiss = Some(kiss);
+                    }
                     return Ok(());
                 }
             };
@@ -585,7 +632,7 @@ impl Asking {
                 at: now,
             };
             if !inside(&self.granted.span, &answer) {
-                return Err(Stop::Failed(Why::Unfit(Unfit::Certificate)));
+                return Err(Why::Unfit(Unfit::Certificate));
             }
             if self.best.is_none_or(|(shortest, _)| trip < shortest) {
                 self.best = Some((trip, answer));

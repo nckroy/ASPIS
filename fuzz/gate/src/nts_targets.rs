@@ -37,7 +37,7 @@ use aspis_crypto::outside::siv::{AesSivCmac256Key, AesSivCmac512Key};
 use aspis_nts::dns::{self, Addresses, MAX_ADDRESSES, NoAddress};
 use aspis_nts::ke::{self, Aead, BadAnswer, Host, MAX_COOKIE, MAX_COOKIES, Reader, record};
 use aspis_nts::name::{Name, reaches};
-use aspis_nts::ntp::{self, FRESH, Fresh, Keys, MAX_DISTANCE, NotUsed, Told, Unfit, field};
+use aspis_nts::ntp::{self, FRESH, Fresh, Keys, Kiss, MAX_DISTANCE, NotUsed, Told, Unfit, field};
 use aspis_nts::tcp::{
     End, GIVE_UP, HEADER, MAX_RECEIVED, MAX_SEGMENT, MAX_SENT, Segment, State, Tcp, flag,
 };
@@ -87,6 +87,7 @@ pub const WIRE_KINDS: &[&str] = &[
     "time-sealed",
     "time-told",
     "time-not-ours",
+    "time-kiss",
     "time-not-set",
     "time-stratum",
     "time-far",
@@ -216,7 +217,14 @@ fn verdict(packet: &[u8], fresh: &Fresh) -> Result<(), NotUsed> {
     }
     let word = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four"));
     let distance = (u128::from(word(4)) + 2 * u128::from(word(8))) * 1_000_000_000;
-    if header[0] & 0xc0 == 0xc0 || word(40) == 0 && word(44) == 0 {
+    let kiss = match &header[12..16] {
+        b"DENY" | b"RSTR" => Some(Kiss::Deny),
+        b"RATE" => Some(Kiss::Rate),
+        _ => None,
+    };
+    if let Some(kiss) = kiss.filter(|_| header[1] == 0) {
+        Err(NotUsed::Unfit(Unfit::Kiss(kiss)))
+    } else if header[0] & 0xc0 == 0xc0 || word(40) == 0 && word(44) == 0 {
         Err(NotUsed::Unfit(Unfit::NotSet))
     } else if header[1] == 0 || header[1] > 15 {
         Err(NotUsed::Unfit(Unfit::Stratum(header[1])))
@@ -273,6 +281,7 @@ pub fn hold_time(aead: Aead, packet: &[u8], got: Result<Told, NotUsed>) -> &'sta
             }
             return "time-not-ours";
         }
+        Err(NotUsed::Unfit(Unfit::Kiss(_))) => "time-kiss",
         Err(NotUsed::Unfit(Unfit::NotSet)) => "time-not-set",
         Err(NotUsed::Unfit(Unfit::Stratum(_))) => "time-stratum",
         Err(NotUsed::Unfit(Unfit::Far)) => "time-far",
@@ -428,6 +437,7 @@ pub fn wire_seeds() -> Vec<(String, Vec<u8>)> {
             stratum: 2,
             delay: 0x400,
             dispersion: 0x600,
+            source: *b"GPS\0",
             origin: fresh.transmit,
             transmit: common::ntp_time(1_800_000_000_000_000_000),
         };
@@ -452,6 +462,11 @@ pub fn wire_seeds() -> Vec<(String, Vec<u8>)> {
         };
         sealed("not-set", with(|h| h.first = 0xe4), one);
         sealed("kiss", with(|h| h.stratum = 0), one);
+        let deny = |h: &mut common::Header| (h.stratum, h.source) = (0, *b"DENY");
+        let rate = |h: &mut common::Header| (h.stratum, h.source) = (0, *b"RATE");
+        sealed("deny", with(deny), one);
+        sealed("rate", with(rate), one);
+        sealed("rstr", with(|h| h.source = *b"RSTR"), one);
         sealed("far", with(|h| h.delay = 0x8001), one);
         sealed("origin", with(|h| h.origin[0] ^= 1), one);
         sealed("twice", good, &[unique.clone(), unique.clone()]);
@@ -477,6 +492,9 @@ pub(crate) fn wire_pieces() -> Vec<Vec<u8>> {
         common::ntp_field(field::UNIQUE, &fresh.unique),
         field::COOKIE.to_be_bytes().to_vec(),
         field::TAG.to_be_bytes().to_vec(),
+        b"DENY".to_vec(),
+        b"RSTR".to_vec(),
+        b"RATE".to_vec(),
         b"2001:db8::1".to_vec(),
         b"ntp.example.test".to_vec(),
     ];

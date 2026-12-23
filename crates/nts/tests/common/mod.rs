@@ -128,6 +128,8 @@ pub struct Header {
     /// Both with 16 bits after the point.
     pub delay: u32,
     pub dispersion: u32,
+    /// Its source, or a kiss of death.
+    pub source: [u8; 4],
     pub origin: [u8; 8],
     pub transmit: u64,
 }
@@ -137,7 +139,7 @@ impl Header {
         let mut out = vec![self.first, self.stratum, 6, 0xec];
         out.extend(self.delay.to_be_bytes());
         out.extend(self.dispersion.to_be_bytes());
-        out.extend(*b"GPS\0");
+        out.extend(self.source);
         out.extend(self.transmit.wrapping_sub(5 << 32).to_be_bytes());
         out.extend(self.origin);
         out.extend(self.transmit.wrapping_sub(1 << 10).to_be_bytes());

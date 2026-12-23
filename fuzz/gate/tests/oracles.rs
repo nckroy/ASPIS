@@ -2902,7 +2902,7 @@ fn the_crash_model_stands_alone() {
 fn nts_wire_checks_catch_a_wrong_reader() {
     use aspis_nts::dns::Addresses;
     use aspis_nts::ke::{Aead, Reader};
-    use aspis_nts::ntp::{NotUsed, Told, Unfit};
+    use aspis_nts::ntp::{Kiss, NotUsed, Told, Unfit};
     use fuzz_gate::nts_targets::{hold_dns, hold_keys, hold_time, wire_seeds};
     let seed = |name: &str| {
         let mut all = wire_seeds().into_iter();
@@ -2944,6 +2944,7 @@ fn nts_wire_checks_catch_a_wrong_reader() {
         (bad, Ok(told)),
         (time, Err(NotUsed::Unfit(Unfit::Far))),
         (time, Err(NotUsed::Unfit(Unfit::Certificate))),
+        (time, Err(NotUsed::Unfit(Unfit::Kiss(Kiss::Deny)))),
         (
             time,
             Ok(Told {

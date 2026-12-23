@@ -13,7 +13,8 @@
 //! - **With at most two liars, or with liars under one root alone, no false
 //!   date is agreed on,** but for 1.7 s.
 //! - **After a round that ended with a time, `now` refuses, or it is right**
-//!   to within its uncertainty and 62 s, unless a person has insisted.
+//!   to within its uncertainty and 62 s, unless a person has insisted: that
+//!   is, confirmed something else than the servers said in a dispute.
 //! - The floor never falls but by a person's `go_back`.
 //! - Every record can be read again.
 //! - No server is asked again before its time, and no round takes longer
@@ -32,7 +33,8 @@ use std::rc::Rc;
 
 use aspis_interfaces::aspis::time::control::v1::types::Problem;
 use aspis_nts::ke::Aead;
-use aspis_nts::round::{Asker, NotTaken, Note};
+use aspis_nts::ntp::Unfit;
+use aspis_nts::round::{Asker, NotTaken, Note, Why};
 use aspis_time::clock::{NotAgreed, PERSON};
 use aspis_time::keeper::Failure;
 use aspis_time::record::{Record, Trust};
@@ -64,6 +66,10 @@ struct Seen {
     wrong: u64,
     /// More liars than anything helps against, and they won.
     fooled: u64,
+    /// Servers that wanted fewer questions, and people who sided with the
+    /// servers in a dispute.
+    kissed: u64,
+    sided: u64,
     events: u64,
     most: u64,
     /// The longest round, in seconds, and the most often that a server was
@@ -89,6 +95,8 @@ impl Seen {
         self.blocked += one.blocked;
         self.wrong += one.wrong;
         self.fooled += one.fooled;
+        self.kissed += one.kissed;
+        self.sided += one.sided;
         self.events += one.events;
         self.most = self.most.max(one.most);
         self.longest = self.longest.max(one.longest);
@@ -103,8 +111,14 @@ struct Run {
     rng: Rng,
     floor: i128,
     insisted: bool,
+    /// How far the servers' time was wrong when it differed last from what a
+    /// person said, and when it was handed in. None if they said something
+    /// else since.
+    said: Option<(i128, u64)>,
     /// Whether the liars can't set the date.
     safe: bool,
+    /// Disputes that a person ended by saying what the servers did.
+    sided: u64,
 }
 
 impl Run {
@@ -115,7 +129,21 @@ impl Run {
         let dispute = s.bench.clock.clock(now).problem == Some(Problem::NETWORK_DIFFERS);
         if s.bench.confirm(date(time), now, go_back).is_ok() {
             s.bench.vouched = wrong;
-            self.insisted |= dispute;
+            if dispute || self.insisted {
+                // Whoever says what the servers did hasn't insisted. By now
+                // that is behind by every pause since.
+                let slept = |at: u64| -> i128 {
+                    let since = s.pauses.iter().filter(|p| p.0 >= at);
+                    since.map(|p| i128::from(p.1)).sum()
+                };
+                let near = |(said, at): (i128, u64)| {
+                    let apart = said - slept(at) - wrong;
+                    apart.unsigned_abs() < 50 * u128::from(S)
+                };
+                let sides = self.said.is_some_and(near);
+                self.sided += u64::from(sides);
+                self.insisted = !sides;
+            }
             if go_back {
                 self.floor = 0;
             }
@@ -138,12 +166,22 @@ impl Run {
                 self.s.borrow_mut().pause(time);
             }
             18 => self.confirm(0, false),
-            19..=20 => {
+            19 | 31..=36 => {
+                // Somebody sees the dispute, and puts it right.
+                let differs = {
+                    let s = self.s.borrow();
+                    s.bench.clock.clock(s.now()).problem == Some(Problem::NETWORK_DIFFERS)
+                };
+                if differs {
+                    self.confirm(0, true);
+                }
+            }
+            20..=21 => {
                 let wrong = self.rng.around(1_000 * DAY);
                 let back = self.rng.one_in(2);
                 self.confirm(wrong, back);
             }
-            21..=24 => {
+            22..=24 => {
                 self.s.borrow_mut().bench.driver = self.rng.one_in(2).then_some(30 * S);
             }
             25..=30 => {
@@ -172,6 +210,7 @@ impl Run {
             let small = wrong.unsigned_abs() <= FALSE;
             if disturbed {
                 // The machine stood still in the round.
+                self.said = None;
                 continue;
             }
             assert!(small || !self.safe, "{wrong} ns wrong, {got:?}");
@@ -193,6 +232,11 @@ impl Run {
                         other => panic!("{other:?}"),
                     };
                     *n += 1;
+                    match e {
+                        NotAgreed::PersonDiffers => self.said = Some((wrong, now)),
+                        NotAgreed::BeforeFloor(_) | NotAgreed::FarAhead(_) => self.said = None,
+                        _ => {}
+                    }
                     !matches!(e, NotAgreed::Loading | NotAgreed::ClockMoved)
                 }
                 Err(NotTaken::Gone) => unreachable!(),
@@ -212,6 +256,11 @@ impl Run {
                 Note::NoAnswer => seen.none += 1,
                 Note::Disagree => seen.disagree += 1,
                 Note::OneRoot => seen.one_root += 1,
+                Note::Kissed { .. }
+                | Note::Failed {
+                    why: Why::Unfit(Unfit::Kiss(_)),
+                    ..
+                } => seen.kissed += 1,
                 Note::Wrong { server } => {
                     seen.wrong += 1;
                     let honest = !self.net.models[server].lies();
@@ -273,6 +322,8 @@ fn no_false_date() {
         seen.blocked,
         seen.wrong,
         seen.fooled,
+        seen.kissed,
+        seen.sided,
     ] {
         assert!(n >= 20, "{seen:?}");
     }
@@ -299,6 +350,7 @@ fn servers(rng: &mut Rng) -> Vec<Model> {
     }
     for model in &mut models {
         model.elsewhere = rng.below(4) as u8;
+        model.detour = rng.one_in(4);
         model.late = rng.pick(&[20 * MS, 100 * MS, 300 * MS, 900 * MS]);
         model.aead = rng.pick(&[Aead::Siv256, Aead::Siv512]);
         if rng.one_in(8) {
@@ -387,7 +439,9 @@ fn run(seed: u64, seen: &mut Seen) {
         rng,
         floor: 0,
         insisted: false,
+        said: None,
         safe: safe(&models),
+        sided: 0,
     };
     if start == 1 || start == 2 {
         // As soon as somebody may.
@@ -428,6 +482,7 @@ fn run(seed: u64, seen: &mut Seen) {
             meddles = next + run.rng.time(S, 5 * HOUR);
         }
     }
+    seen.sided += run.sided;
     let s = run.s.borrow();
     seen.events += events;
     seen.most = seen.most.max(events);

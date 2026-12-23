@@ -13,7 +13,7 @@ use aspis_nts::ke::{
     self, Aead, BadAnswer, Host, MAX_COOKIE, MAX_COOKIES, REQUEST, Reader, Way, record,
 };
 use aspis_nts::name::{Name, reaches};
-use aspis_nts::ntp::{self, Fresh, Keys, NotUsed, Unfit, since_1970};
+use aspis_nts::ntp::{self, Fresh, Keys, Kiss, NotUsed, Unfit, since_1970};
 use aspis_time::Date;
 use common::*;
 
@@ -362,6 +362,7 @@ impl Case {
                 stratum: 1,
                 delay: 0x100,
                 dispersion: 0x200,
+                source: *b"GPS\0",
                 origin: fresh.transmit,
                 transmit: ntp_time(1_800_000_000_500_000_000),
             },
@@ -428,6 +429,45 @@ fn an_answer_with_the_time() {
         packet.extend(tag);
         assert_eq!(case.read(&packet), Ok(told));
     }
+}
+
+/// Kisses of death: the two that end the asking, the one that slows it, and
+/// others that mean nothing more than a clock that isn't set.
+#[test]
+fn a_kiss_of_death() {
+    let told = |first, stratum, source, transmit| {
+        let mut case = Case::new(Aead::Siv512);
+        (case.header.first, case.header.stratum) = (first, stratum);
+        (case.header.source, case.header.transmit) = (source, transmit);
+        case.told()
+    };
+    // Servers set neither the leap indicator nor the time in one alike.
+    for (first, transmit) in [(0x24, 5 << 32), (0xe4, 0), (0xe4, 5 << 32), (0x24, 0)] {
+        for (source, kiss) in [
+            (*b"DENY", Kiss::Deny),
+            (*b"RSTR", Kiss::Deny),
+            (*b"RATE", Kiss::Rate),
+        ] {
+            let want = Err(NotUsed::Unfit(Unfit::Kiss(kiss)));
+            assert_eq!(told(first, 0, source, transmit), want);
+            // With a stratum it is a source's name.
+            assert_ne!(told(first, 1, source, transmit), want);
+        }
+    }
+    let stratum = Err(NotUsed::Unfit(Unfit::Stratum(0)));
+    for source in [*b"STEP", *b"XRAT", *b"deny", *b"NTSN", [0; 4]] {
+        assert_eq!(told(0x24, 0, source, 5 << 32), stratum);
+        let not_set = Err(NotUsed::Unfit(Unfit::NotSet));
+        assert_eq!(told(0xe4, 0, source, 5 << 32), not_set);
+    }
+    // Without the server's tag it is nobody's.
+    let mut case = Case::new(Aead::Siv256);
+    (case.header.stratum, case.header.source) = (0, *b"DENY");
+    let mut packet = case.answer();
+    *packet.last_mut().unwrap() ^= 1;
+    assert_eq!(case.read(&packet), Err(NotUsed::NotOurs));
+    case.back[0] ^= 1;
+    assert_eq!(case.told(), Err(NotUsed::NotOurs));
 }
 
 #[test]

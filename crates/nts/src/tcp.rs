@@ -11,9 +11,10 @@
 //!
 //! **What it leaves out:** listening, a second connection, options but the
 //! segment size, a window that changes, urgent data, congestion control
-//! (all that it ever sends is [`MAX_SENT`], less than what RFC 6928 lets a
-//! sender begin with), and waiting out old segments at the end, since each
-//! connection has a random port and a random first sequence number.
+//! (what waits for an acknowledgment is never more than what RFC 6928 lets a
+//! sender begin with: [`FLIGHT`] segments, and [`MAX_SENT`] octets), and
+//! waiting out old segments at the end, since each connection has a random
+//! port and a random first sequence number.
 //!
 //! # Limits
 //!
@@ -50,9 +51,14 @@ pub const MAX_DATA: usize = 1_212;
 pub const HEADER: usize = 20;
 /// The longest segment that is sent.
 pub const MAX_SEGMENT: usize = HEADER + MAX_DATA;
-/// The least that a server's segment size counts as. RFC 9293 has it as the
-/// size that everybody can take.
-pub const LEAST_DATA: usize = 536;
+/// The least that a server's segment size counts as. RFC 9293 has the client
+/// keep to whatever the server names (section 3.7.1), and IPv6 carries
+/// 1,220 octets everywhere. So this only keeps a server that names next to
+/// nothing from getting a segment for each octet.
+pub const LEAST_DATA: usize = 64;
+/// How many full segments may wait for an acknowledgment. It counts only for
+/// a server with small ones.
+pub const FLIGHT: usize = 10;
 /// The most octets that a connection sends.
 pub const MAX_SENT: usize = 4_096;
 /// The most octets that it takes.
@@ -393,7 +399,8 @@ impl Tcp {
             State::SynSent => self.again.into(),
             State::Open | State::Closing => {
                 let left = self.last().saturating_sub(self.next);
-                let end = self.acked.saturating_add(self.window);
+                let flight = self.mss.saturating_mul(FLIGHT);
+                let end = self.acked.saturating_add(self.window.min(flight));
                 let room = end.saturating_sub(self.next);
                 let probe = usize::from(self.again && self.next == self.acked);
                 left.min(room.max(probe))
@@ -503,6 +510,7 @@ impl Tcp {
             self.wanted = segment.seq.wrapping_add(1);
             self.window = segment.window.into();
             self.said = (segment.seq, segment.ack);
+            // Without a word from the server it is 1,220 over IPv6.
             let mss = segment.mss.map_or(MAX_DATA, usize::from);
             self.mss = mss.clamp(LEAST_DATA, MAX_DATA);
             // Data that came with it comes again.

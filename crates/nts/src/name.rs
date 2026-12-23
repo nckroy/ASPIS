@@ -48,8 +48,13 @@ impl core::fmt::Debug for Name {
 }
 
 /// Whether an address may be asked: a global one (`2000::/3`), or one that a
-/// network translates to IPv4 (`64:ff9b::/96`, RFC 6052). So a name server
-/// that lies can't turn the node against its own link.
+/// network translates to IPv4 (`64:ff9b::/96`, RFC 6052). That keeps out
+/// link-local, unique local, multicast and mapped addresses.
+///
+/// **It doesn't keep a name server that lies from naming a neighbor.** Hosts
+/// on the node's own links have global addresses as a rule, and nothing here
+/// knows which those are. What such a name server gains is a connection to
+/// one port of that machine, and nothing that it can read.
 pub fn reaches(address: &Ipv6Addr) -> bool {
     let [a, b, c, d, e, f, ..] = address.segments();
     a & 0xe000 == 0x2000 || [a, b, c, d, e, f] == [0x64, 0xff9b, 0, 0, 0, 0]
