@@ -8,7 +8,7 @@
 //! 1. the memory for its own objects, and B's own share of the boot core,
 //!    which nobody else can have until B is cut down to it;
 //! 2. the log;
-//! 3. the slots, and the threads S, K, P and W;
+//! 3. the slots, and the threads S, K, D, P and W;
 //! 4. the kernel arguments;
 //! 5. the initial image and the boot manifest, with its digest and its
 //!    checks;
