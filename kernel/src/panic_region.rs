@@ -38,6 +38,12 @@ use kmem::memmap::Classified;
 
 /// What the kernel takes of the region.
 pub const BYTES: u64 = record::REGION_BYTES as u64;
+/// What it maps of it: in a test build also the 8 MiB behind, which nobody
+/// else gets (`crate::testing::keeps`).
+#[cfg(not(aspis_test_build))]
+pub const MAPPED: u64 = BYTES;
+#[cfg(aspis_test_build)]
+pub const MAPPED: u64 = BYTES + crate::testing::keeps::BYTES;
 
 /// Where the region is mapped, or 0. The panic path reads nothing else of
 /// the kernel's memory management.
@@ -53,7 +59,7 @@ pub fn given(info: &BootInfo<'_>, c: &Classified) -> Result<Option<u64>, &'stati
     if !r.address.is_multiple_of(PAGE_SIZE) {
         return Err("it isn't aligned to a page");
     }
-    if r.size < BYTES {
+    if r.size < MAPPED {
         return Err("it is too small");
     }
     // All of it, not only what the kernel takes.
@@ -203,6 +209,12 @@ pub mod testing {
         let panics = record::read(&region, Owner::Kernel).is_err();
         RESETS.store(panics, Ordering::Relaxed);
         panics
+    }
+
+    /// Where the pages behind the kernel's are mapped, up to [`MAPPED`]
+    /// (`crate::testing::keeps`).
+    pub fn behind() -> Option<u64> {
+        Region::get().map(|r| r.0 + BYTES)
     }
 
     /// The panic path's last step. It calls the firmware itself: the power

@@ -27,6 +27,7 @@ pub mod catch;
 pub mod driver;
 pub mod dtb;
 pub mod fuzz;
+pub mod keeps;
 pub mod plant;
 pub mod post;
 pub mod report;
