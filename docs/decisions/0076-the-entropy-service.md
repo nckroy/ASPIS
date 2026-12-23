@@ -4,7 +4,7 @@
 # 0076. The entropy service
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -117,6 +117,7 @@ Claude drafted this record from the project owner's decisions of 2026-12-14.
    - ASPIS doesn't claim RBG2(P): its sources aren't validated, and its tests aren't SP 800-90B's.
    - The gate's 384-bit instantiation counts every credited source, as Method 2 does.
    - A composite key takes 80 octets: 32 for its ML-DSA-65 half, and 48 that seed the search for its RSA-3072 half's primes ([0069](0069-cryptography-libraries.md), rule 3). For a long-lived key, all of them come from the root under this rule. The search can fail, and the caller then asks again, under this rule again ([0021](0021-entropy-before-keys.md), rule 5).
+   - The storage server asks under this rule too, once, for the key of a volume that it formats ([0077](0077-the-object-store-and-the-storage-servers.md), rule 9). It also watches rule 8's generation word and rule 9's restore eventcount, through the read-only copies of rule 5, to know when the numbers of its blocks need a new prefix. After a restore it waits for the reseed (rule 10).
 8. **Each process's child generator lives in the process, in memory `fork` never copies.**
    - The runtime keeps the child DRBG's state in a memory object of its own. `fork` gives the child process a zeroed object in its place, never a copy.
    - Before each output the runtime compares the root's generation word, from the read-only page that `watch_points` returns, with the word its state was instantiated under. If its state is zero or the word has changed, it calls `instantiate_child` again.
