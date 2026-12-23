@@ -416,12 +416,18 @@ jobs:
       # is estimated to be near its timeout already: aspis-memory's simulated memory
       # server, its allocator and its lending rule (C83) take 85 seconds at
       # 20 times on a developer's machine, aspis-pager's sweeps 5, and
-      # aspis-entropy's sequences against its model (C21) 11. Not measured on
-      # CI.
-      - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count
+      # aspis-entropy's sequences against its model (C21) 11.
+      # aspis-storage's clients of the storage server, with crashes and
+      # faults, its disk and its model of the kernel's memory objects beside
+      # kvm (C22) take 64 seconds at 5 times there, and shard 3's step, which
+      # has aspis-store, has no room for them. Not measured on CI, and
+      # estimated at 5.5 to 8 minutes.
+      - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 8
-        run: cargo test --locked --release -p aspis-memory -p aspis-pager -p aspis-entropy
+        run: |
+          cargo test --locked --release -p aspis-memory -p aspis-pager -p aspis-entropy
+          KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-storage
         env:
           KSCHED_RUNS_SCALE: "20"
       - name: TLC, the shard's models
