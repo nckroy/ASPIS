@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, check};
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
 use aspis_boot::{decode, env};
-use aspis_elf::writer::Writer;
+use aspis_elf::writer::{Writer, layout};
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::devices;
 use boot_manifest::table::{
@@ -746,6 +746,100 @@ fn a_manifest_with_no_entries_passes() {
     assert!(back.entries.is_empty() && back.conditions.is_empty());
     assert_eq!(sums.bank, 0);
     assert_eq!(sums.pages, u64::from(Memory::default().headroom_pages));
+}
+
+/// An entry whose program has Rust's `std` waits for the entropy service's
+/// gate. A trial with the key that everybody knows needn't, in a test build's
+/// manifest without the service (ADR 0090, rule 3).
+#[test]
+fn a_program_with_std_waits_for_the_gate() {
+    use boot_manifest::entries::entropy::{ENTROPY_SERVICE, GATE, entropy};
+    use boot_manifest::{FIXED_KEY_MARKER, STD_MARKER};
+
+    let with = |markers: &[&[u8]]| {
+        let mut w = Writer::program();
+        for (n, marker) in markers.iter().enumerate() {
+            w.patch(layout::RELRO + 0x40 * (n as u64 + 1), marker);
+        }
+        w.build()
+    };
+    let mut p = programs(["other", ENTROPY_SERVICE]);
+    for (name, markers) in [
+        ("std", &[STD_MARKER][..]),
+        ("trial", &[STD_MARKER, FIXED_KEY_MARKER]),
+        ("key-alone", &[FIXED_KEY_MARKER]),
+    ] {
+        p.add(name, &with(markers)).expect("a program");
+    }
+    let entry = |program: &str| Entry::server("asks", program).thread(Thread::on(1));
+    let waiting = |program: &str| entry(program).waits_for(condition(GATE));
+    let refusal = "the entry asks has Rust's std, and doesn't wait for the condition gate of the \
+                   entropy service";
+    let judge = |entries: Vec<Entry>, flavor| record(&manifest(entries), flavor, &p).map(drop);
+    let (test, production) = (Flavor::Test, Flavor::Production);
+    let is = |entries: &dyn Fn() -> Vec<Entry>, in_test: bool, in_production: bool| {
+        for (flavor, passes) in [(test, in_test), (production, in_production)] {
+            let want = if passes {
+                Ok(())
+            } else {
+                Err(refusal.to_owned())
+            };
+            assert_eq!(judge(entries(), flavor), want, "{flavor:?}");
+        }
+    };
+
+    for program in ["std", "trial"] {
+        // With the service: it waits, or is refused, the trial too. The wait
+        // for the service to be ready isn't enough: it is ready before its
+        // gate opens.
+        is(&|| vec![entropy(), waiting(program)], true, true);
+        is(&|| vec![entropy(), entry(program)], false, false);
+        is(
+            &|| vec![entropy(), waiting(program).on_request()],
+            true,
+            true,
+        );
+        is(
+            &|| vec![entropy(), entry(program).on_request()],
+            false,
+            false,
+        );
+        // A condition of another entry's that is called the same.
+        let other = || Entry::server("other", "other").condition(GATE, 1);
+        is(
+            &|| vec![other(), waiting(program)],
+            program == "trial",
+            false,
+        );
+    }
+    // Without the service only the trial starts, and in a test build alone.
+    is(&|| vec![entry("std")], false, false);
+    is(&|| vec![entry("trial")], true, false);
+    // A program without `std` waits for nothing.
+    for program in ["other", "key-alone"] {
+        is(&|| vec![entropy(), entry(program)], true, true);
+        is(&|| vec![entry(program)], true, true);
+    }
+}
+
+/// The two markers are those that the programs have.
+#[test]
+fn the_markers_are_the_programs_own() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (marker, file) in [
+        (
+            boot_manifest::STD_MARKER,
+            "third_party/rust-std/aspis/pal.rs",
+        ),
+        (
+            boot_manifest::FIXED_KEY_MARKER,
+            "std-programs/pdp/src/main.rs",
+        ),
+    ] {
+        let text = std::fs::read_to_string(root.join(file)).expect("read");
+        let marker = std::str::from_utf8(marker).expect("text");
+        assert!(text.contains(&format!("*b\"{marker}\"")), "{file}");
+    }
 }
 
 /// The record states what the table leaves out: the wait for the in-order
