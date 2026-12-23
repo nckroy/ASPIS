@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The other nodes of the realm, for the programs of this one: how to reach
+//! one, and whether it can be reached (C29).
+//!
+//! C29 writes it, and the network server serves it. It stays unpublished
+//! until C36 has used it. It is `[local]`: which nodes this one reaches is
+//! nobody else's business.
+//!
+//! **A bind grant may name one node** as its object. Its sessions then ask
+//! about that node alone, and any other is `no_such_object`. A grant that
+//! names none is for all of them. This node's own ID, and one that isn't a
+//! node's, are `no_such_object` too.
+//!
+//! Its object ID is `reserved(0x022c)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.rpc.peers), object_id(reserved(0x022c)), version(1.0), local]
+interface peers {
+    /// How this node stands with another.
+    enum node_state: u8 {
+        /// There is a connection, and calls go on it.
+        connected = 1,
+        /// There is none. This node tries to have one, or waits to try
+        /// again.
+        trying = 2,
+        /// There is none, and nobody has asked for one lately. The next
+        /// call begins one.
+        idle = 3,
+        /// Nobody knows where the node is. A call fails at once, with
+        /// `unreachable` and the cause `location_unknown`.
+        no_address = 4,
+    }
+
+    /// Gives a bind capability for a node. The client calls
+    /// [aspis.bind/1.bind] on it, for an interface that the other node lets
+    /// this one bind.
+    ///
+    /// It answers at once and connects to nobody: the first call does. The
+    /// capability doesn't leave this node. It goes on when the connection
+    /// to the other node ends, unlike the sessions that were bound on it.
+    @1 node(node: id) -> (bind: cap<aspis.bind/1>);
+
+    /// How this node stands with another, now.
+    [readonly]
+    @2 state(node: id) -> (state: node_state);
+
+    /// The eventcount that is advanced each time that `state` may answer
+    /// something else about any node. A client reads the count before it
+    /// asks, and waits past it.
+    [readonly]
+    @3 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+}

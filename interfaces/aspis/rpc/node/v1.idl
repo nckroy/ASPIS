@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! Session 0 between two nodes (ADR 0072, rule 6;
+//! docs/design/call-language.md, "The RPC request"): what the network server
+//! of one node asks that of another before it has a session there.
+//!
+//! C29 writes and serves it. It stays unpublished until C36 has used it.
+//!
+//! No program calls it. A program that wants a session on another node gets
+//! a bind capability for that node ([aspis.rpc.peers/1.node]) and binds on it
+//! with [aspis.bind/1.bind]. Its own network server passes that request on as
+//! it is, on session 0, and the other node's reads it here. **So the
+//! request and the reply are those of [aspis.bind/1.bind], octet for
+//! octet.** A minor of the one that changes them needs a minor of the other.
+//!
+//! The network server that gets it binds at the manager that serves the
+//! interface, through a grant that is for this peer alone and marks every
+//! session as used from another node. It answers `no_such_object` for an
+//! interface that peers may not bind, whoever asks. The manager judges the
+//! rest, and refuses an interface that is `[local]` or `[kernel]` with
+//! `local_only`.
+//!
+//! The protocol's methods between network servers, such as `export_release`,
+//! go on session 0 too. They are the call header's and not this interface's.
+//!
+//! Its object ID is `reserved(0x0004)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+use aspis.bind/1.0.{credentials};
+
+[id(aspis.rpc.node), object_id(reserved(0x0004)), version(1.0)]
+interface node {
+    /// [aspis.bind/1]'s limits.
+    const max_groups: u32 = 8;
+    const max_label: u32 = 64;
+
+    /// Opens a session on this node for a client on the caller's. The fields
+    /// are those of [aspis.bind/1.bind].
+    @1 bind(
+        object: id?,
+        interface: id,
+        major: u16,
+        minimum_minor: u16,
+        groups: seq<string<63>, max_groups>?,
+        [sensitive] credentials: credentials?,
+        label: string<max_label>,
+    ) -> (session: cap<session>, minor: u16);
+}

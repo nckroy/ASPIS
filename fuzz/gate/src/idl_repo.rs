@@ -347,6 +347,10 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.root", "interfaces/aspis/root", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.
     repo_interface!("aspis.rpc", "interfaces/aspis/rpc", 1, [0]),
+    // What one node's network server asks of another's, and a program of
+    // its own network server (C29).
+    repo_interface!("aspis.rpc.node", "interfaces/aspis/rpc/node", 1, [0]),
+    repo_interface!("aspis.rpc.peers", "interfaces/aspis/rpc/peers", 1, [0]),
     // The storage server's `[local]` interfaces: sequence blocks, and the
     // object store (C22).
     repo_interface!("aspis.sequence", "interfaces/aspis/sequence", 1, [0]),
