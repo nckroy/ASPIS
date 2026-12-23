@@ -95,6 +95,10 @@ pub struct Options {
     /// Boot a whole disk image, with a partition table and an empty store
     /// partition of so many MiB (the `image` module), not the ESP alone.
     pub gpt: Option<u64>,
+    /// Boot this disk image, which exists, with these arguments: the images
+    /// are those in its ESP, and `images` only has the kernel for a
+    /// debugger. What the guest writes to it stays (C22).
+    pub disk: Option<PathBuf>,
     /// Start QEMU stopped, with its gdbstub listening on this port of
     /// 127.0.0.1, and write the debuggers' attach files (ADR 0061, rule 1;
     /// the `gdb` module).
@@ -150,6 +154,7 @@ impl Default for Options {
             resolution: None,
             window: false,
             gpt: None,
+            disk: None,
             gdb: None,
             log: None,
             work: None,
@@ -200,6 +205,7 @@ impl Options {
                     o.gpt.get_or_insert(image::DEFAULT_STORE_MIB);
                 }
                 "--store-size" => o.gpt = Some(image::store_size(&value()?)?),
+                "--disk" => o.disk = Some(PathBuf::from(value()?)),
                 "--timeout" => {
                     o.timeout = Some(value()?.parse().map_err(|_| "bad --timeout")?);
                     timeout_given = true;
@@ -218,6 +224,19 @@ impl Options {
                     );
                 }
                 other => return Err(format!("unknown option {other}")),
+            }
+        }
+        if o.disk.is_some() {
+            for (given, name) in [
+                (o.gpt.is_some(), "--gpt or --store-size"),
+                (o.direct, "--direct"),
+                (o.images.is_some(), "--images"),
+            ] {
+                if given {
+                    return Err(format!(
+                        "--disk boots what is on the disk, so it can't take {name}"
+                    ));
+                }
             }
         }
         if o.gdb.is_some() {
@@ -443,8 +462,13 @@ pub fn start(o: &Options) -> Qemu {
         args: o.args.clone(),
         resolution: o.resolution.clone(),
     };
-    // The disk: the ESP alone, or a whole image with its partition table.
-    let disk = if let Some(store) = o.gpt {
+    // The disk: the ESP alone, or a whole image with its partition table, a
+    // new one or one that is there.
+    let disk = if let Some(disk) = &o.disk {
+        image::rewrite_esp(disk, &boot).unwrap_or_else(|e| fail(e));
+        // QEMU runs in another directory.
+        std::path::absolute(disk).unwrap_or_else(|_| disk.clone())
+    } else if let Some(store) = o.gpt {
         let disk = work.join("disk.img");
         image::write(&disk, &images, &boot, store);
         disk
@@ -901,4 +925,37 @@ fn screendump(sock: &Path, out: &Path, format: &str) -> Result<(), String> {
         .and_then(|mut f| f.read_exact(&mut check))
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A disk that exists boots what is on it, so nothing that makes a new
+    /// one, or says what to put there, goes with it.
+    #[test]
+    fn a_disk_that_exists_is_booted_as_it_is() {
+        let parse = |s: &str| {
+            let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+            Options::try_parse(&args)
+        };
+        let o = parse("--disk a.img --args x=1 --test-build").unwrap();
+        assert_eq!(o.disk.as_deref(), Some(Path::new("a.img")));
+        assert_eq!((o.args.as_str(), o.gpt), ("x=1", None));
+        for more in [
+            "--gpt",
+            "--store-size 8",
+            "--direct",
+            "--images build/other",
+        ] {
+            for args in [
+                format!("--disk a.img {more}"),
+                format!("{more} --disk a.img"),
+            ] {
+                let e = parse(&args).unwrap_err();
+                assert!(e.contains("--disk boots what is on the disk"), "{e}");
+            }
+        }
+        assert!(parse("--disk").is_err());
+    }
 }

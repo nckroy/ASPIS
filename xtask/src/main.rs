@@ -84,6 +84,10 @@
 //!                         partition, not the ESP alone
 //! --store-size <MiB>      the store partition's size (default 64); implies
 //!                         --gpt
+//! --disk <file>           boot this disk image, which `cargo xtask image`
+//!                         or an earlier run wrote, with other --args. The
+//!                         images on it are booted, so --test-build must
+//!                         say what they are; what it writes stays
 //! --gdb                   start stopped, with QEMU's gdbstub on
 //!                         127.0.0.1:1234, write attach.lldb and attach.gdb
 //!                         into the run directory and print how to attach

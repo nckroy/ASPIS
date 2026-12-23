@@ -70,16 +70,22 @@ pub struct Fixed {
 /// field.
 const SERIAL: &str = "3c643cf3";
 
-/// An ESP being made.
+/// An ESP being made, or one on a disk.
 struct Esp<'a> {
     img: &'a Path,
+    /// Where it begins in that file, in octets.
+    at: u64,
     fixed: Option<&'a Fixed>,
 }
 
 impl Esp<'_> {
     fn mtools(&self, tool: &str) -> Command {
         let mut c = Command::new(tool);
-        c.env("MTOOLS_SKIP_CHECK", "1").arg("-i").arg(self.img);
+        let mut img = self.img.as_os_str().to_owned();
+        if self.at > 0 {
+            img.push(format!("@@{}", self.at));
+        }
+        c.env("MTOOLS_SKIP_CHECK", "1").arg("-i").arg(img);
         if let Some(f) = self.fixed {
             // mtools takes this for the time now, and writes local time.
             c.env("SOURCE_DATE_EPOCH", &f.epoch).env("TZ", "UTC0");
@@ -93,8 +99,14 @@ impl Esp<'_> {
         }
     }
 
+    /// Copies a file, in place of one that is there.
     fn copy(&self, from: &Path, to: &str) {
-        run_cmd(self.mtools("mcopy").arg(from).arg(format!("::{to}")));
+        run_cmd(
+            self.mtools("mcopy")
+                .arg("-o")
+                .arg(from)
+                .arg(format!("::{to}")),
+        );
     }
 
     fn blank(&self) {
@@ -114,7 +126,7 @@ impl Esp<'_> {
 /// Writes the ESP that boots the images in `images`.
 pub fn write(img: &Path, images: &Path, boot: &Boot, fixed: Option<&Fixed>) {
     boot.check().unwrap_or_else(|e| fail(e));
-    let esp = Esp { img, fixed };
+    let esp = Esp { img, at: 0, fixed };
     if boot.direct {
         direct(&esp, images);
     } else {
@@ -122,29 +134,46 @@ pub fn write(img: &Path, images: &Path, boot: &Boot, fixed: Option<&Fixed>) {
     }
 }
 
-/// The ESP with GRUB and slot `a`, booting with `boot`'s arguments. With a
-/// resolution, GRUB sets that video mode through gfxterm before it boots,
-/// and the stub keeps it (ADR 0009: the resolution is whatever was set
-/// before the kernel).
-fn grub(esp: &Esp<'_>, images: &Path, grub: &Path, boot: &Boot) {
-    esp.blank();
-    esp.mkdirs(&["/EFI", "/EFI/BOOT", "/aspis", "/aspis/a", "/aspis/b"]);
-    esp.copy(grub, "/EFI/BOOT/BOOTAA64.EFI");
-    let cfg = images.join("grub.cfg");
+/// Gives the ESP that begins at octet `at` of `disk` another menu, which
+/// boots what is there with `boot`'s arguments. It writes nothing outside the
+/// ESP.
+pub fn rewrite_menu(disk: &Path, at: u64, boot: &Boot) {
+    let cfg = disk.with_extension("grub.cfg");
+    fs::write(&cfg, menu(boot)).unwrap_or_else(|e| fail(format!("{}: {e}", cfg.display())));
+    let esp = Esp {
+        img: disk,
+        at,
+        fixed: None,
+    };
+    esp.copy(&cfg, MENU);
+}
+
+/// Where GRUB finds its menu.
+const MENU: &str = "/aspis/grub.cfg";
+
+/// The menu that boots slot `a` with `boot`'s arguments. With a resolution,
+/// GRUB sets that video mode through gfxterm before it boots, and the stub
+/// keeps it (ADR 0009: the resolution is whatever was set before the kernel).
+fn menu(boot: &Boot) -> String {
     // gfxterm stays the terminal through the boot, or GRUB would put the
     // firmware's mode back. Its own lines then show only on the screen.
     let video = boot.resolution.as_ref().map_or(String::new(), |r| {
         format!("set gfxmode={r}\nset gfxpayload=keep\nterminal_output gfxterm\n")
     });
     let args = &boot.args;
-    fs::write(
-        &cfg,
-        format!(
-            "set timeout=0\nset default=0\n{video}\nmenuentry \"ASPIS\" {{\n    linux  /aspis/a/aspis.efi {args}\n    initrd /aspis/a/initfs.img\n}}\n"
-        ),
+    format!(
+        "set timeout=0\nset default=0\n{video}\nmenuentry \"ASPIS\" {{\n    linux  /aspis/a/aspis.efi {args}\n    initrd /aspis/a/initfs.img\n}}\n"
     )
-    .unwrap();
-    esp.copy(&cfg, "/aspis/grub.cfg");
+}
+
+/// The ESP with GRUB and slot `a`, booting with `boot`'s arguments.
+fn grub(esp: &Esp<'_>, images: &Path, grub: &Path, boot: &Boot) {
+    esp.blank();
+    esp.mkdirs(&["/EFI", "/EFI/BOOT", "/aspis", "/aspis/a", "/aspis/b"]);
+    esp.copy(grub, "/EFI/BOOT/BOOTAA64.EFI");
+    let cfg = images.join("grub.cfg");
+    fs::write(&cfg, menu(boot)).unwrap();
+    esp.copy(&cfg, MENU);
     esp.copy(&images.join("aspis.efi"), "/aspis/a/aspis.efi");
     esp.copy(&images.join("initfs.img"), "/aspis/a/initfs.img");
 }
@@ -155,4 +184,33 @@ fn direct(esp: &Esp<'_>, images: &Path) {
     esp.mkdirs(&["/EFI", "/EFI/BOOT"]);
     esp.copy(&images.join("aspis.efi"), "/EFI/BOOT/BOOTAA64.EFI");
     esp.copy(&images.join("initfs.img"), "/EFI/BOOT/initfs.img");
+}
+
+/// An ESP with its menu and nothing else, for tests that boot nothing.
+#[cfg(test)]
+pub fn only_menu(img: &Path, boot: &Boot, fixed: &Fixed) {
+    let esp = Esp {
+        img,
+        at: 0,
+        fixed: Some(fixed),
+    };
+    esp.blank();
+    esp.mkdirs(&["/aspis"]);
+    let cfg = img.with_extension("cfg");
+    fs::write(&cfg, menu(boot)).unwrap();
+    esp.copy(&cfg, MENU);
+}
+
+/// The menu of the ESP at octet `at` of `disk`.
+#[cfg(test)]
+pub fn read_menu(disk: &Path, at: u64) -> String {
+    let esp = Esp {
+        img: disk,
+        at,
+        fixed: None,
+    };
+    let out = esp.mtools("mtype").arg(format!("::{MENU}")).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "mtype: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
 }

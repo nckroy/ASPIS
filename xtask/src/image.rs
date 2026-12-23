@@ -20,11 +20,16 @@
 //! has the same. The storage server gives each volume a UUID of its own
 //! when it formats the partition (ADR 0077, rule 9).
 //!
-//! `cargo xtask run --gpt` boots such an image. `cargo xtask test` still
-//! boots the ESP alone, without a partition table.
+//! `cargo xtask run --gpt` boots such an image, a new one for each run, and
+//! `run --disk` one that is there already ([`rewrite_esp`]). `cargo xtask
+//! test` boots the ESP alone, without a partition table, but for the runs of
+//! the storage server (`boot_test`).
 
 use crate::{Flavor, build, esp, fail, source_date_epoch};
-use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, SECTOR_SIZE};
+use aspis_gpt::{
+    BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, Partition, ReadError, SECTOR_SIZE, Scratch,
+    Sector, SectorReader,
+};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -100,6 +105,45 @@ pub fn write(out: &Path, images: &Path, boot: &esp::Boot, store: u64) {
     assemble(out, &esp, store).unwrap_or_else(|e| fail(format!("{}: {e}", out.display())));
 }
 
+/// Has the disk image `disk` boot what is in its ESP with `boot`'s arguments
+/// from now on. They are in GRUB's menu there. Nothing outside the ESP is
+/// written, so a volume on the disk stays as it is.
+pub fn rewrite_esp(disk: &Path, boot: &esp::Boot) -> Result<(), String> {
+    if boot.direct {
+        return Err("a disk that exists boots through GRUB, so it can't take --direct".into());
+    }
+    let esp = partition(disk, Guid::EFI_SYSTEM)?;
+    esp::rewrite_menu(disk, esp.first * SECTOR_SIZE as u64, boot);
+    Ok(())
+}
+
+/// The one partition of type `kind` on the disk image `disk`.
+pub fn partition(disk: &Path, kind: Guid) -> Result<Partition, String> {
+    let of = |e: &dyn std::fmt::Display| format!("{}: {e}", disk.display());
+    let file = File::open(disk).map_err(|e| of(&e))?;
+    let sectors = file.metadata().map_err(|e| of(&e))?.len() / SECTOR_SIZE as u64;
+    let mut reader = OnFile { file, sectors };
+    let found = aspis_gpt::find(&mut reader, &mut Scratch::new(), kind).map_err(|e| of(&e))?;
+    Ok(found.partition)
+}
+
+/// A disk image, read a sector at a time.
+struct OnFile {
+    file: File,
+    sectors: u64,
+}
+
+impl SectorReader for OnFile {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read(&mut self, lba: u64, into: &mut Sector) -> Result<(), ReadError> {
+        let at = lba * SECTOR_SIZE as u64;
+        self.file.read_exact_at(into, at).map_err(|_| ReadError)
+    }
+}
+
 /// Puts the table, the ESP and the empty store partition together. What is
 /// zero is left a hole.
 fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
@@ -159,7 +203,6 @@ fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aspis_gpt::{ReadError, Scratch, Sector, SectorReader};
 
     struct Disk(Vec<u8>);
 
@@ -209,6 +252,55 @@ mod tests {
         let store = part(Guid::ASPIS_STORE);
         assert_eq!(store.len() as u64, 8 * MIB);
         assert!(store.iter().all(|o| *o == 0));
+    }
+
+    /// Other arguments change the ESP and nothing else, whatever the store's
+    /// partition holds.
+    #[test]
+    fn other_arguments_change_the_esp_alone() {
+        let dir = std::env::temp_dir().join(format!("aspis-rewrite-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (esp, disk) = (dir.join("esp.img"), dir.join("aspis.img"));
+        let with = |args: &str| esp::Boot {
+            args: args.into(),
+            ..esp::Boot::default()
+        };
+        let fixed = esp::Fixed {
+            epoch: "0".into(),
+            first: ALIGN,
+        };
+        esp::only_menu(&esp, &with("one=1"), &fixed);
+        assemble(&disk, &esp, 8).unwrap();
+        let at = |kind| {
+            let p = partition(&disk, kind).unwrap();
+            let octets = |sector: u64| sector as usize * SECTOR_SIZE;
+            octets(p.first)..octets(p.last + 1)
+        };
+        let (boots, store) = (at(Guid::EFI_SYSTEM), at(Guid::ASPIS_STORE));
+        let mut before = fs::read(&disk).unwrap();
+        before[store].fill(0xa5);
+        fs::write(&disk, &before).unwrap();
+        let menu = || esp::read_menu(&disk, boots.start as u64);
+        assert!(menu().contains("/aspis/a/aspis.efi one=1\n"));
+
+        rewrite_esp(&disk, &with("two=2 three=3")).unwrap();
+        assert!(menu().contains("/aspis/a/aspis.efi two=2 three=3\n"));
+        assert!(!menu().contains("one"));
+        let after = fs::read(&disk).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert!(after[boots.clone()] != before[boots.clone()]);
+        assert!(after[..boots.start] == before[..boots.start]);
+        assert!(after[boots.end..] == before[boots.end..]);
+
+        // An ESP alone has no table that says where it is.
+        assert!(rewrite_esp(&esp, &with("x")).is_err());
+        let direct = esp::Boot {
+            direct: true,
+            ..esp::Boot::default()
+        };
+        assert!(rewrite_esp(&disk, &direct).is_err());
+        assert!(fs::read(&disk).unwrap() == after);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
