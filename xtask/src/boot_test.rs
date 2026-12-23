@@ -389,6 +389,9 @@ const NEVER: &[&str] = &[
     "a slot can't be emptied",
     "a slot can't be revoked",
     "can't keep ",
+    // One of its threads that goes to a server's priority for a call, and back.
+    "can't go to priority",
+    "the boot thread was left at the priority",
     // One of its threads that B still waits for after 5 s.
     " hasn't done ",
     // What an orderly shutdown does itself, and no entry can hold up (C72).
@@ -1165,7 +1168,6 @@ const SUPERVISE: Run = Run {
         "started hollow run 3",
         "no answer from busy",
         "nobody ended it",
-        "was left at the priority",
         "late ",
     ],
     script: &[

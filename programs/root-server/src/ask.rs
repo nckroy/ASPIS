@@ -126,7 +126,7 @@ fn go_to(me: &Thread, priority: u8) {
         Ok(_) => AT.store(priority, Relaxed),
         #[cfg(not(aspis_test_build))]
         Ok(_) => {}
-        Err(e) => log!(ERROR, "no priority {priority}: {e:?}"),
+        Err(e) => log!(ERROR, "can't go to priority {priority}: {e:?}"),
     }
 }
 
@@ -135,7 +135,8 @@ fn go_to(me: &Thread, priority: u8) {
 static AT: AtomicU8 = AtomicU8::new(BOOT_PRIORITY);
 
 /// B, before each of its steps: it is at its own priority. The kernel tells
-/// nobody a thread's priority, so this goes by what was set last.
+/// nobody a thread's priority, so this goes by what was set last. No boot of
+/// the boot test may show its line.
 #[cfg(aspis_test_build)]
 pub fn check_own() {
     let at = AT.swap(BOOT_PRIORITY, Relaxed);
