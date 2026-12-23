@@ -141,9 +141,9 @@ jobs:
   # check, the in-QEMU tests on the two per-change configurations, a boot
   # through GRUB on each, a forced panic, symbolized, an LLDB attach, a boot
   # whose root-server entry's digest doesn't match, and the root server's
-  # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23): 52 boots of the
+  # boot test (C19, C72, C20b, C83, C21, C73, C22, C24, C23): 56 boots of the
   # production root server's code on test manifests, or of the kernel alone,
-  # 19 to 22 min on the development Mac. Most of that is the drivers' and the
+  # 22 to 25 min on the development Mac. Most of that is the drivers' and the
   # memory server's: four boots for the device runs, of 40 to 55 s, and two
   # fault runs of 30 to 75 s, each with a limit of 180 s, and four boots of
   # 50 to 85 s with the memory server, each with a limit of 300 s. The
@@ -152,9 +152,10 @@ jobs:
   # power, 45 to 82 s. The display driver's three take 11 to 27 s each:
   # one without a framebuffer, one that ends in a panic while the driver
   # copies, and one that starts the driver and its client again. The two that
-  # show restarts (C73) take about 30 s each, and the name service's two, on 4
-  # cores and on 1, 18 to 27 s each (ADR 0036, rules 3, 5 and 8; ADR 0061, rules
-  # 1 and 2; ADR 0073).
+  # show restarts (C73) take about 30 s each, the three with a node that resets
+  # itself 30 to 40 s, the one over production's own table about 40 s, and the
+  # name service's two, on 4 cores and on 1, 18 to 27 s each (ADR 0036, rules 3,
+  # 5 and 8; ADR 0061, rules 1 and 2; ADR 0073).
   #
   # Estimated at 41 min here: about 10 for the setup, the builds and all but
   # the boot test, and 31 for that. Both follow from pull request 62's run of
