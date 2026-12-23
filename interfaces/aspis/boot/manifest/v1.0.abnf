@@ -34,7 +34,7 @@ t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A
 t-share = u16 u32 u32
 
 ; jobs
-t-jobs = u8 u8 u32 u32 u8 u32 u32 u8 t-jobs--shares
+t-jobs = u8 u8 u32 u32 u8 u32 u32 u32 u8 u8 t-jobs--shares
 t-jobs--shares = t-jobs--shares---count *8t-share
     ; constraint: exactly t-jobs--shares---count t-share elements
 t-jobs--shares---count = count32

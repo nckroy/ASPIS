@@ -185,6 +185,13 @@ interface manifest {
         /// The cache job's reservation, for a storage server (ADR 0077,
         /// rule 7): 0 for no cache job.
         cache_pages: u32,
+        /// The most pages the cache job may hold, reserved and borrowed. Its
+        /// piece isn't counted in them. 0 without a cache job.
+        cache_limit_pages: u32,
+        /// The size of the cache job's piece, as a power of two in octets.
+        /// The records of the objects that the storage server backs are made
+        /// from it. 0 without a cache job.
+        cache_piece_bits: u8,
         /// The slots of the capability table of the entry's process, as a
         /// power of two. The spawn engine makes a table of 8, half of it
         /// free, and nothing honors another size yet: the network server

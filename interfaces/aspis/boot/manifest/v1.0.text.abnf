@@ -40,7 +40,7 @@ t-share--period-us---value = json-uint
     ; constraint: at most 4294967295
 
 ; jobs
-t-jobs = "{" t-jobs--service-piece-bits "," t-jobs--instance-piece-bits "," t-jobs--pages "," t-jobs--limit-pages "," t-jobs--keep-slots-bits "," t-jobs--keep-pages "," t-jobs--cache-pages "," t-jobs--table-bits "," t-jobs--shares "}"
+t-jobs = "{" t-jobs--service-piece-bits "," t-jobs--instance-piece-bits "," t-jobs--pages "," t-jobs--limit-pages "," t-jobs--keep-slots-bits "," t-jobs--keep-pages "," t-jobs--cache-pages "," t-jobs--cache-limit-pages "," t-jobs--cache-piece-bits "," t-jobs--table-bits "," t-jobs--shares "}"
 t-jobs--service-piece-bits = %x22 %s"service_piece_bits" %x22 ":" t-jobs--service-piece-bits---value
 t-jobs--service-piece-bits---value = json-uint
     ; constraint: at most 255
@@ -62,6 +62,12 @@ t-jobs--keep-pages---value = json-uint
 t-jobs--cache-pages = %x22 %s"cache_pages" %x22 ":" t-jobs--cache-pages---value
 t-jobs--cache-pages---value = json-uint
     ; constraint: at most 4294967295
+t-jobs--cache-limit-pages = %x22 %s"cache_limit_pages" %x22 ":" t-jobs--cache-limit-pages---value
+t-jobs--cache-limit-pages---value = json-uint
+    ; constraint: at most 4294967295
+t-jobs--cache-piece-bits = %x22 %s"cache_piece_bits" %x22 ":" t-jobs--cache-piece-bits---value
+t-jobs--cache-piece-bits---value = json-uint
+    ; constraint: at most 255
 t-jobs--table-bits = %x22 %s"table_bits" %x22 ":" t-jobs--table-bits---value
 t-jobs--table-bits---value = json-uint
     ; constraint: at most 255

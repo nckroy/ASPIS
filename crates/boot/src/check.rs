@@ -38,6 +38,7 @@
 //! | 26 | An entry with a `power_key` route calls above every thread of any other with `root_interface`: both routes lead to one endpoint, whose callers wait by priority |
 //! | 27 | The entry that gets the pool is the memory server: its end reboots the node, it serves an endpoint, and no other entry calls a server above the lowest of its endpoints |
 //! | 28 | With such an entry, the low watermark covers what every job may always borrow, and the headroom covers the low watermark |
+//! | 29 | A cache job's limit, its piece and the memory server's rows fit |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So does the pool as number 1, of
@@ -57,7 +58,7 @@ use ksched::time::{MAX_PERIOD_US, MAX_SHORTEST_US};
 use crate::ENTRIES;
 use crate::env;
 use crate::manifest::types::{
-    Class, Condition, Entry, Manifest, Name, Resource, Served, Share as EntryShare, Start,
+    Class, Condition, Entry, Jobs, Manifest, Name, Resource, Served, Share as EntryShare, Start,
     StopPhase, Wait,
 };
 use crate::shutdown::{self, Phase};
@@ -160,6 +161,19 @@ pub const MIN_KEPT_PHASE_MS: u32 = 500;
 /// The most pages that the entries with `never_debug` may hold together,
 /// their pieces aside: 64 MiB. A shutdown ends their jobs, with no deadline.
 pub const MAX_CLEARED_PAGES: u64 = (64 << 20) / kmem::PAGE_SIZE;
+
+/// The objects that a storage server may have open, each of which needs
+/// [`CACHE_ROW_BITS`] of the cache job's piece for its records
+/// (`aspis-storage`'s table).
+pub const CACHE_ROWS: u64 = 32;
+/// What an open object's records take, as a power of two in octets.
+pub const CACHE_ROW_BITS: u8 = MIN_BITS;
+/// The least piece of a cache job, as a power of two in octets.
+pub const MIN_CACHE_PIECE_BITS: u8 = CACHE_ROW_BITS + CACHE_ROWS.ilog2() as u8;
+/// The jobs that a memory server lends to at most, besides its own: it has
+/// 32 rows, and one is left for a job that ends while its entry's next run
+/// starts (`aspis-memory`'s table; C83).
+pub const MAX_LENT_JOBS: usize = 31;
 
 /// The capability table's sizes, as a power of two in slots: from what the
 /// spawn engine makes to what the network server may need.
@@ -371,7 +385,7 @@ pub enum Reason {
     // Rule 13.
     RebootNotCritical,
     // Rule 14.
-    /// `cache_pages` isn't 0.
+    /// The entry asks for a cache job, which would pass rule 29.
     CacheNotBuilt,
     /// An endpoint is passive.
     PassiveNotBuilt,
@@ -437,6 +451,17 @@ pub enum Reason {
     LowWatermark,
     /// The store's headroom is under the low watermark.
     HeadroomUnderWatermark,
+    // Rule 29.
+    /// The entry has no cache job, and gives it a limit or a piece.
+    CacheWithoutPages,
+    /// `cache_limit_pages` is under `cache_pages`.
+    CacheLimitUnderPages,
+    /// The cache job's piece isn't of a size there can be, or doesn't hold
+    /// [`CACHE_ROWS`] objects' records.
+    BadCachePiece,
+    /// There is a memory server, and it has no row for each of the other
+    /// entries and the cache jobs.
+    TooManyLentJobs,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -529,6 +554,10 @@ impl fmt::Display for Reason {
                 "says that the power key was pressed, no higher than one that may ask for a \
                  shutdown can call"
             }
+            CacheWithoutPages => "sizes a cache job that it doesn't have",
+            CacheLimitUnderPages => "has a cache job with a limit under its reservation",
+            BadCachePiece => "has a cache job with a piece that isn't of 2^17 to 2^24 octets",
+            TooManyLentJobs => "has a memory server, and more than 31 other entries and cache jobs",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -607,6 +636,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         return Err(whole(Reason::NoTime));
     }
     conditions(m, &rows)?;
+    lent_jobs(m)?;
     let mut sums = Sums {
         bank: 0,
         pages: u64::from(m.store_headroom_pages),
@@ -765,13 +795,41 @@ fn budgets(e: &Entry<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 7, 8 and 9, and rule 14's cache. Adds what the entry takes to
-/// `sums`.
+/// Rule 29, for the manifest: the memory server lends to every entry but its
+/// own, and to every cache job.
+fn lent_jobs(m: &Manifest<'_>) -> Result<(), Refusal> {
+    if !m.entries.iter().any(|e| gets_pool(&e)) {
+        return Ok(());
+    }
+    let caches = m.entries.iter().filter(|e| e.jobs.cache_pages > 0);
+    if m.entries.len() - 1 + caches.count() > MAX_LENT_JOBS {
+        return Err(whole(Reason::TooManyLentJobs));
+    }
+    Ok(())
+}
+
+/// Rule 29, for an entry on its own.
+fn cache(j: &Jobs<'_>) -> Result<(), Reason> {
+    if j.cache_pages == 0 {
+        return match (j.cache_limit_pages, j.cache_piece_bits) {
+            (0, 0) => Ok(()),
+            _ => Err(Reason::CacheWithoutPages),
+        };
+    }
+    if j.cache_limit_pages < j.cache_pages {
+        return Err(Reason::CacheLimitUnderPages);
+    }
+    if !(MIN_CACHE_PIECE_BITS..=BANK_BITS).contains(&j.cache_piece_bits) {
+        return Err(Reason::BadCachePiece);
+    }
+    Ok(())
+}
+
+/// Rules 7, 8, 9 and 29, and then rule 14's cache. Adds what the entry takes
+/// to `sums`.
 fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reason> {
     let j = &e.jobs;
-    if j.cache_pages != 0 {
-        return Err(Reason::CacheNotBuilt);
-    }
+    cache(j)?;
     if !TABLE_BITS.contains(&j.table_bits) {
         return Err(Reason::BadTable);
     }
@@ -812,18 +870,27 @@ fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reaso
             return Err(Reason::InstancePieceTooSmall);
         }
     }
+    // The last, so that a cache job is held to everything else first. C22's
+    // step 4 builds the job, and takes this away.
+    if j.cache_pages != 0 {
+        return Err(Reason::CacheNotBuilt);
+    }
     Ok(())
 }
 
-/// The pages an entry's service job reserves: a run's, and the keep
-/// object's with those of its page index ([`index_pages`]) and
+/// The pages an entry's service job reserves: a run's, the cache job's, and
+/// the keep object's with those of its page index ([`index_pages`]) and
 /// [`KEEP_OTHER_PAGES`] more.
 pub fn reserved_pages(e: &Entry<'_>) -> u64 {
-    let keep = match u64::from(e.jobs.keep_pages) {
+    u64::from(e.jobs.pages) + keep_pages(e) + u64::from(e.jobs.cache_pages)
+}
+
+/// What an entry's keep object takes, its page index and the rest included.
+fn keep_pages(e: &Entry<'_>) -> u64 {
+    match u64::from(e.jobs.keep_pages) {
         0 => 0,
         n => n + index_pages(n) + KEEP_OTHER_PAGES,
-    };
-    u64::from(e.jobs.pages) + keep + u64::from(e.jobs.cache_pages)
+    }
 }
 
 /// The pages of a piece of 2^`bits` octets, which count against the limit of
@@ -839,12 +906,13 @@ pub fn instance_limit(e: &Entry<'_>) -> u64 {
 }
 
 /// The limit of an entry's service job, in pages: what a run may hold, what
-/// is reserved beside it ([`reserved_pages`]), and the service job's piece,
-/// which has the run's in it. So a run may borrow up to the manifest's limit,
-/// and nothing else in the service job makes that less.
+/// its cache job may, what is reserved beside the two, and the service job's
+/// piece, which has theirs in it. So each may borrow up to the manifest's
+/// limit, and nothing else in the service job makes that less.
 pub fn service_limit(e: &Entry<'_>) -> u64 {
-    let beside = reserved_pages(e).saturating_sub(e.jobs.pages.into());
-    u64::from(e.jobs.limit_pages) + beside + piece_pages(e.jobs.service_piece_bits)
+    let j = &e.jobs;
+    let jobs = u64::from(j.limit_pages) + u64::from(j.cache_limit_pages);
+    jobs + keep_pages(e) + piece_pages(j.service_piece_bits)
 }
 
 /// The slab pages that the kernel's index of a memory object takes, when
@@ -861,18 +929,22 @@ pub fn index_pages(pages: u64) -> u64 {
 }
 
 /// The octets an entry's service piece holds: the instance's piece, the
-/// untyped memory for the instance job's record, the keep node, the keep
-/// object's record and the endpoints. Each is a power of two, so made
-/// largest first, none is padded.
-fn service_parts(e: &Entry<'_>) -> u64 {
+/// untyped memory for the instance job's record, the same two for the cache
+/// job, the keep node, the keep object's record and the endpoints. Each is a
+/// power of two, so made largest first, none is padded.
+pub fn service_parts(e: &Entry<'_>) -> u64 {
     let j = &e.jobs;
+    let cache = match j.cache_pages {
+        0 => 0,
+        _ => (1 << j.cache_piece_bits) + (1 << MIN_BITS),
+    };
     let keep_node = match j.keep_slots_bits {
         0 => 0,
         bits => 1 << (bits + SLOT_BITS),
     };
     let keep_record = u64::from(j.keep_pages > 0) << MEMORY_OBJECT_BITS;
     let endpoints = (e.serves.len() as u64) << ENDPOINT_BITS;
-    (1 << j.instance_piece_bits) + (1 << MIN_BITS) + keep_node + keep_record + endpoints
+    (1 << j.instance_piece_bits) + (1 << MIN_BITS) + cache + keep_node + keep_record + endpoints
 }
 
 /// Rule 10's sum of what the root server gives, rule 11's allowed

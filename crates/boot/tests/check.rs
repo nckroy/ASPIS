@@ -906,10 +906,8 @@ fn rule_13_a_reboot_entry_is_critical() {
 
 #[test]
 fn rule_14_what_is_not_built_yet() {
-    assert_eq!(
-        changed(DRIVER, |e| e.jobs.cache_pages = 1),
-        at(DRIVER, Reason::CacheNotBuilt)
-    );
+    // After every other check of a cache job (rule 29).
+    assert_eq!(changed(STORE, cached), at(STORE, Reason::CacheNotBuilt));
     assert_eq!(
         changed(STORE, |e| {
             e.serves = seq(vec![Served {
@@ -919,6 +917,119 @@ fn rule_14_what_is_not_built_yet() {
         }),
         at(STORE, Reason::PassiveNotBuilt)
     );
+}
+
+// Rule 29.
+
+/// Gives an entry a cache job, as a storage server's is, and room for it in
+/// its service piece.
+fn cached(e: &mut Entry<'static>) {
+    e.jobs.cache_pages = 256;
+    e.jobs.cache_limit_pages = 1_024;
+    e.jobs.cache_piece_bits = MIN_CACHE_PIECE_BITS;
+    e.jobs.service_piece_bits = 19;
+}
+
+/// The refusal of the manifest whose store has a cache job, changed by `f`.
+/// One that is sound is refused for being asked for at all.
+fn cache(f: impl FnOnce(&mut Jobs<'static>)) -> Reason {
+    let refused = changed(STORE, |e| {
+        cached(e);
+        f(&mut e.jobs);
+    });
+    assert_eq!(refused.entry, Some(STORE));
+    refused.reason
+}
+
+#[test]
+fn rule_29_no_cache_job_has_no_sizes() {
+    let none = at(DRIVER, Reason::CacheWithoutPages);
+    assert_eq!(changed(DRIVER, |e| e.jobs.cache_limit_pages = 1), none);
+    assert_eq!(changed(DRIVER, |e| e.jobs.cache_piece_bits = 17), none);
+    assert_eq!(cache(|j| j.cache_pages = 0), Reason::CacheWithoutPages);
+}
+
+#[test]
+fn rule_29_a_cache_jobs_limit_and_piece() {
+    let under = Reason::CacheLimitUnderPages;
+    assert_eq!(cache(|j| j.cache_limit_pages = 255), under);
+    assert_eq!(cache(|j| j.cache_limit_pages = 0), under);
+    let sound = Reason::CacheNotBuilt;
+    assert_eq!(cache(|j| j.cache_limit_pages = 256), sound);
+
+    // 32 rows of 4 KiB are 128 KiB.
+    assert_eq!(MIN_CACHE_PIECE_BITS, 17);
+    for bits in [0, 12, 16, 25, 64, 255] {
+        let refused = cache(|j| j.cache_piece_bits = bits);
+        assert_eq!(refused, Reason::BadCachePiece, "2^{bits}");
+    }
+    assert_eq!(cache(|_| {}), sound);
+    let large = |j: &mut Jobs<'_>| {
+        j.cache_piece_bits = 22;
+        j.service_piece_bits = 23;
+    };
+    assert_eq!(cache(large), sound);
+}
+
+/// The cache job's pages and its piece are in every sum.
+#[test]
+fn rule_29_the_sums_have_the_cache_job() {
+    let mut e = entry("e");
+    let (parts, reserved, limit) = (service_parts(&e), reserved_pages(&e), service_limit(&e));
+    cached(&mut e);
+    // The piece, and the untyped memory for the job's record.
+    assert_eq!(service_parts(&e), parts + (1 << 17) + (1 << 12));
+    assert_eq!(reserved_pages(&e), reserved + 256);
+    // Its limit, and the larger piece of the service job: 2^19 for 2^18.
+    assert_eq!(service_limit(&e), limit + 1_024 + 64);
+    e.jobs.keep_pages = 4;
+    assert_eq!(service_limit(&e), limit + 1_024 + 64 + 12);
+
+    // The store's keep node and object, and its two endpoints, are in the
+    // piece already: half of 2^18 is the run's.
+    let small = Reason::ServicePieceTooSmall;
+    assert_eq!(cache(|j| j.service_piece_bits = 18), small);
+    // The reserved pages count against what the machine has.
+    let much = |j: &mut Jobs<'_>| {
+        j.cache_pages = MAX_PAGES as u32;
+        j.cache_limit_pages = u32::MAX;
+    };
+    assert_eq!(cache(much), Reason::TooManyPages);
+}
+
+/// A memory server has 32 rows, none of them its own, and keeps one free.
+#[test]
+fn rule_29_the_memory_servers_rows() {
+    let m = |entries: usize, caches: usize, pool: bool| {
+        let mut all: Vec<_> = (0..entries)
+            .map(|i| {
+                let mut e = entry(&format!("e{i}"));
+                e.jobs.shares = seq(vec![share(1, 1_000, 200_000)]);
+                e.thread.period_us = 200_000;
+                e
+            })
+            .collect();
+        if pool {
+            all[0].routes = seq(vec![route("pool", Resource::Pool)]);
+            all[0].serves = seq(vec![served("main", 100)]);
+            (all[0].class, all[0].critical) = (Class::Reboot, true);
+        }
+        all.iter_mut().rev().take(caches).for_each(cached);
+        let mut m = manifest_of(all);
+        m.trusted_core = None;
+        m
+    };
+    let many = whole(Reason::TooManyLentJobs);
+    // The memory server, and 31 others.
+    passes(&m(32, 0, true));
+    assert_eq!(refusal(&m(32, 1, true)), many);
+    assert_eq!(refusal(&m(31, 2, true)), many);
+    let sound = |place| at(place, Reason::CacheNotBuilt);
+    assert_eq!(refusal(&m(31, 1, true)), sound(30));
+    assert_eq!(refusal(&m(30, 2, true)), sound(28));
+    // Without one there are no rows to run out.
+    assert_eq!(refusal(&m(32, 1, false)), sound(31));
+    assert_eq!(MAX_LENT_JOBS + 1, aspis_memory::settings::ROWS);
 }
 
 // Rule 15.

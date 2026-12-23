@@ -123,6 +123,10 @@ kinds! {
         Reason::SystypeAlone => "systype-alone",
         Reason::PowerKeyStops => "power-key-stops",
         Reason::PowerKeyWaits => "power-key-waits",
+        Reason::CacheWithoutPages => "cache-without-pages",
+        Reason::CacheLimitUnderPages => "cache-limit-under-pages",
+        Reason::BadCachePiece => "bad-cache-piece",
+        Reason::TooManyLentJobs => "too-many-lent-jobs",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
     }
@@ -290,6 +294,9 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
         needs.push(mine);
         namespace(e);
+        // The root server makes no cache job yet (C22).
+        let cache = (e.jobs.cache_limit_pages, e.jobs.cache_piece_bits);
+        assert!(e.jobs.cache_pages == 0 && cache == (0, 0), "a cache job");
 
         let t = &e.thread;
         assert!(t.priority <= t.max_priority && t.max_priority <= MAX_PRIORITY);
@@ -576,7 +583,19 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.routes = seq(vec![route("a", Resource::SchedControl)]);
         }),
         ("reboot-not-critical", GATE, |e| e.critical = false),
-        ("cache-not-built", DRIVER, |e| e.jobs.cache_pages = 1),
+        ("cache-not-built", STORE, |e| {
+            (e.jobs.cache_pages, e.jobs.cache_limit_pages) = (256, 1_024);
+            e.jobs.cache_piece_bits = 17;
+            e.jobs.service_piece_bits = 19;
+        }),
+        ("cache-without-pages", DRIVER, |e| {
+            e.jobs.cache_piece_bits = 17;
+        }),
+        ("cache-limit-under-pages", DRIVER, |e| e.jobs.cache_pages = 1),
+        ("bad-cache-piece", DRIVER, |e| {
+            (e.jobs.cache_pages, e.jobs.cache_limit_pages) = (1, 1);
+            e.jobs.cache_piece_bits = 16;
+        }),
         ("passive-not-built", STORE, |e| {
             e.serves = seq(vec![Served {
                 passive: true,
@@ -744,7 +763,12 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ..manifest_of(entries)
     };
     let all = (0..ENTRIES).map(|i| small(format!("e{i}")));
-    add("most-entries", TEST, &without(all.collect()));
+    let mut all: Vec<_> = all.collect();
+    add("most-entries", TEST, &without(all.clone()));
+    all[0].routes = seq(vec![route("pool", Resource::Pool)]);
+    (all[1].jobs.cache_pages, all[1].jobs.cache_limit_pages) = (1, 1);
+    all[1].jobs.cache_piece_bits = 17;
+    add("too-many-lent-jobs", 0, &without(all));
     let large = (0..16).map(|i| {
         let mut e = small(format!("e{i}"));
         e.jobs.service_piece_bits = 20;

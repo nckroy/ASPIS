@@ -118,6 +118,8 @@ pub fn entry(name: &str) -> Entry<'static> {
             keep_slots_bits: 0,
             keep_pages: 0,
             cache_pages: 0,
+            cache_limit_pages: 0,
+            cache_piece_bits: 0,
             table_bits: 8,
             shares: seq(vec![share(1, 1_000, 20_000)]),
         },

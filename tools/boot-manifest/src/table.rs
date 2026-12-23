@@ -229,6 +229,8 @@ impl Entry {
                     keep_slots_bits: 0,
                     keep_pages: 0,
                     cache_pages: 0,
+                    cache_limit_pages: 0,
+                    cache_piece_bits: 0,
                     table_bits: *aspis_boot::check::TABLE_BITS.start(),
                     shares: Seq::default(),
                 },
