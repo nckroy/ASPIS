@@ -173,6 +173,11 @@ const STD_FILE_MOST: usize = 6 << 20;
 /// The most relocations of such a program, which each start of it applies.
 const STD_RELOCATIONS_MOST: u64 = 65_536;
 
+/// The IP server (C75). The crate with its logic has the shorter name.
+const IP_SERVER: Program = program("aspis-ip-server-program", "ip-server");
+/// The flows of its tests' clients, which a test build alone has.
+const TEST_FLOWS: &str = "aspis-ip-server-program/test-flows";
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -188,6 +193,7 @@ const PRODUCTION: &[Program] = &[
     ENTROPY_SERVICE,
     BOOTFB,
     NAME_SERVICE,
+    IP_SERVER,
 ];
 
 /// The test image's programs: the test root program, as the root server;
@@ -234,7 +240,8 @@ pub const KERNEL_FUZZ: &[Program] = &[
 
 /// The program that the entries of the boot test are.
 const TEST_ENTRY: Program = program("aspis-test-entry", "test-entry");
-/// The one that its drivers' clients are (C20b).
+
+/// The program that the clients of the drivers are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
 
 /// The boot test's programs (C19): the root server itself, with the test
@@ -295,6 +302,7 @@ pub const SERVERS_TEST: &[Program] = &[
     ENTROPY_SERVICE,
     BOOTFB,
     NAME_SERVICE,
+    IP_SERVER,
     TEST_DEVICE,
     TEST_ENTRY,
 ];
@@ -359,20 +367,26 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(PDP_TEST)
 }
 
-/// The Cargo features that a build of `list` for `flavor` turns on. There are
-/// two, and no production image may have either: the entropy service's seed
-/// hook, with which all "randomness" comes from the kernel's command line (ADR
-/// 0036, rule 7), and the policy decision point's fixed hash key.
+/// The Cargo features that a build of `list` for `flavor` turns on. No
+/// production image may have one of them:
 ///
-/// A list has programs with `std` or without it, never both ([`build`]).
-pub fn features(flavor: Flavor, list: &[Program]) -> Option<&'static str> {
-    let has = |program: Program| list.iter().any(|p| p.package == program.package);
-    match flavor {
-        Flavor::Production => None,
-        Flavor::Test if has(ENTROPY_SERVICE) => Some(SEED_HOOK),
-        Flavor::Test if has(PDP) => Some(FIXED_KEY),
-        Flavor::Test => None,
-    }
+/// - the entropy service's seed hook, with which all "randomness" comes from
+///   the kernel's command line (ADR 0036, rule 7);
+/// - the flows of the IP server's test clients (ADR 0089, rule 13);
+/// - the policy decision point's fixed hash key.
+///
+/// The list's programs are all with `std` or all without it ([`build`]).
+pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
+    let has = |p: Program| list.iter().any(|q| q.package == p.package);
+    [
+        (ENTROPY_SERVICE, SEED_HOOK),
+        (IP_SERVER, TEST_FLOWS),
+        (PDP, FIXED_KEY),
+    ]
+    .into_iter()
+    .filter(|&(p, _)| flavor == Flavor::Test && has(p))
+    .map(|(_, feature)| feature)
+    .collect()
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,
@@ -490,7 +504,7 @@ fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &'c m
     for p in list {
         cmd.args(["-p", p.package]);
     }
-    if let Some(f) = features(flavor, list) {
+    for f in features(flavor, list) {
         cmd.args(["--features", f]);
     }
     cmd
@@ -822,16 +836,20 @@ fn link_block(build_rs: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// The seed hook is in the entropy service of a test build, and in no
-    /// production program.
+    /// The seed hook is in the entropy service of a test build, and the test
+    /// flows in its IP server. No production program has either.
     #[test]
-    fn only_a_test_build_has_the_seed_hook() {
-        for list in [PRODUCTION, ENTROPY_TEST] {
-            assert_eq!(features(Flavor::Production, list), None);
-            assert_eq!(features(Flavor::Test, list), Some(SEED_HOOK));
-        }
-        for list in [TEST, KERNEL_FUZZ, BOOT_TEST, DEVICE_TEST] {
-            assert_eq!(features(Flavor::Test, list), None);
+    fn only_a_test_build_has_what_is_for_tests() {
+        for (list, has) in [
+            (PRODUCTION, &[SEED_HOOK, TEST_FLOWS][..]),
+            (ENTROPY_TEST, &[SEED_HOOK]),
+            (TEST, &[]),
+            (KERNEL_FUZZ, &[]),
+            (BOOT_TEST, &[]),
+            (DEVICE_TEST, &[]),
+        ] {
+            assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
+            assert_eq!(features(Flavor::Test, list), has);
         }
     }
 
@@ -868,8 +886,8 @@ mod tests {
             assert!(PDP_TEST.iter().any(|q| q.package == p.package));
         }
         for list in [STD_PROGRAMS, PDP_TEST] {
-            assert_eq!(features(Flavor::Production, list), None);
-            assert_eq!(features(Flavor::Test, list), Some(FIXED_KEY));
+            assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
+            assert_eq!(features(Flavor::Test, list), [FIXED_KEY]);
         }
     }
 

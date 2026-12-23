@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, check};
-use aspis_boot::manifest::types::{self, Manifest};
+use aspis_boot::manifest::types::{self, Manifest, OnLate};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
 use aspis_storage::calls::LONGEST_TURN_MS;
@@ -188,7 +188,7 @@ fn m3_fits_one_core() {
         check(&m, &one).map(drop).map_err(|r| r.reason)
     };
     assert_eq!(fits(0), Ok(()));
-    // What is left, in tenths of a percent. It is told, not held to: 81.0%
+    // What is left, in tenths of a percent. It is told, not held to: 84.5%
     // is taken when all goes by the plans.
     let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
     let left = left.last().unwrap_or(0);
@@ -218,6 +218,7 @@ fn the_boot_tests_tables_pass() {
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
         PDP,
+        "ip-server",
         entries::names::PROGRAM,
     ];
     // An image has the storage server's program exactly when its table has
@@ -397,14 +398,18 @@ fn the_memory_servers_row() {
 }
 
 /// The name service looks for its endpoint by the row's name, and has no
-/// other capability of its own. In production it comes last, once the entropy
-/// gate is open.
+/// other capability of its own. In production only the IP server comes after
+/// it, and it starts once the entropy gate is open.
 #[test]
 fn the_name_services_row() {
     let program = entries::names::PROGRAM;
     let production = manifest(entries::production());
-    let last = production.entries.iter().last().expect("some");
-    assert_eq!(&*last.name, entries::names::NAMES);
+    let order: Vec<_> = production.entries.iter().map(|e| e.name).collect();
+    let [.., before, after] = &order[..] else {
+        panic!("{order:?}");
+    };
+    assert_eq!([&**before, &**after], [entries::names::NAMES, "ip-server"]);
+    let last = find(&production, entries::names::NAMES);
     let gate = condition(entries::entropy::GATE);
     assert!(last.waits.iter().any(|w| w == gate));
 
@@ -691,6 +696,31 @@ fn the_display_clients_second_threads_have_a_share() {
         assert_eq!(text.contains(&asks), left > 0, "{name}: {asks}");
         assert_eq!(text.contains("thread::start("), left > 0, "{name}");
     }
+}
+
+/// The IP server looks for what its row gives by the row's names, never
+/// borrows, and runs above its clients and below the driver that it calls.
+#[test]
+fn the_ip_servers_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "ip-server");
+    let source = programs_dir().join("ip-server/src");
+    let read = |file: &str| std::fs::read_to_string(source.join(file)).expect("read");
+    let text = read("main.rs") + &read("random.rs");
+    let grants: Vec<String> = e.grants.iter().map(|g| g.name.to_string()).collect();
+    assert_eq!(grants, ["net", "entropy"]);
+    for name in grants {
+        assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+    }
+    assert_eq!(e.jobs.pages, e.jobs.limit_pages);
+    assert_eq!(e.jobs.keep_pages, 1);
+    let at = |name: &str| find(&m, name).thread.priority;
+    assert!(at("ip-server") > 127 && at("ip-server") < at("virtio-net"));
+    // It is the last, and doesn't hold the boot or the node.
+    let last = m.entries.iter().last().expect("one");
+    assert_eq!(&*last.name, "ip-server");
+    assert_eq!(e.on_late, OnLate::GoOn);
+    assert!(!e.critical);
 }
 
 fn test_entry() -> PathBuf {
