@@ -14,7 +14,8 @@ edition 2026;
 //!
 //! **One session at a time has a flow.** The session that opened it last
 //! has it. A later `open` takes it over, and the session before it then
-//! gets `not_open`.
+//! gets `not_open`. A session's end ends its flow. Whoever loses a flow
+//! loses its memory and `events` too.
 //!
 //! **Slots.** Slot n is the `slot_size` octets at n times `slot_size` of the
 //! memory that `open` gives. The first `receive_slots` hold datagrams that
@@ -28,7 +29,9 @@ edition 2026;
 //! datagram came, when a send slot came free, and when `state`'s
 //! `generation` changed, and may advance for less. A client reads its count,
 //! calls, and then waits past that count, so it misses nothing. But an
-//! answer may take a few seconds when the card's driver hangs or is slow.
+//! answer may take a few seconds when the card's driver hangs, is slow or
+//! breaks the rules, and as long again for each other request that waits
+//! before it (ADR 0089, rule 18).
 //!
 //! **Datagrams may be lost**, sent twice or put in another order, as on any
 //! network. When every receive slot is full, those that come are dropped.
