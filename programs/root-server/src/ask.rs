@@ -110,8 +110,8 @@ pub fn call<R>(
         timing: Timing::at(hz),
     };
     let mut channel: Session<'_, Rt> = Session::borrowed(&caller, session, minor);
-    // None of these methods gives anything. A capability that comes all the same is
-    // the server's choice, and must cost no time.
+    // None of these methods gives anything. A capability that comes all the
+    // same is the server's choice, and must cost no time.
     channel.take_nothing();
     let opts = CallOptions::new(Until::At(deadline).deadline());
     called_at(by.me, at, by.own, || f(channel, &opts))
