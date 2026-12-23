@@ -436,27 +436,25 @@ jobs:
       # In shard 1 only, outside its TLC budget: about a minute on CI for
       # ksched and kipc; kvm's share (C15) is unmeasured, kjob's (C16) and
       # kinterface's capability-table copy (C17a, 4,000 seeds) take a few
-      # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15
-      # seconds on a developer's machine, under a minute here, and
-      # aspis-spawn's seeded skeleton and spawn runs (C17b) 20 seconds at
-      # 20 times on a developer's machine, and aspis-ksyms's damaged tables
-      # and aspis-core-dump's generated snapshots (C70) well under a second
-      # each per change, and aspis-call's server and client against its
-      # reference model (C18) 50 seconds at 20 times there, since C29 gave
-      # them sessions of other nodes and three times the runs,
-      # aspis-session's clients and server over a fake kernel (C18) about 15
-      # seconds since its long messages, and
-      # aspis-boot's simulated boots (C19) 24 seconds at 20 times there, its
-      # seeded shutdowns (C72) 6 at 20 times, and 3 more for the model of
-      # its cells, which doesn't scale, and klog's console layout (C24) 12
-      # seconds; so the step has its own timeout, within the 55
-      # minutes the job keeps beside
-      # TLC's. On CI the step took 161 and 210 seconds in December 2026,
-      # before kvm's DMA runs and those of call, session and boot. With them
-      # the whole step takes 282 seconds on a developer's machine, 46 of them
-      # for the build, nearly all on one thread. Unmeasured on CI, whose
-      # runners are 2 to 4 times slower: 10 to 19 minutes. So the runs below
-      # are in the other shards.
+      # seconds each, and klog's log ring model (C17a, 6,000 seeds) 15 seconds
+      # on a developer's machine, under a minute here, and aspis-spawn's
+      # seeded skeleton and spawn runs (C17b) 20 seconds at 20 times on a
+      # developer's machine, and aspis-ksyms's damaged tables and
+      # aspis-core-dump's generated snapshots (C70) well under a second each
+      # per change, and aspis-call's server and client against its reference
+      # model (C18) 50 seconds at 20 times there, since C29 gave them sessions
+      # of other nodes and three times the runs, aspis-session's clients and
+      # server over a fake kernel (C18) about 15 seconds since its long
+      # messages, and aspis-boot's simulated boots (C19) 24 seconds at 20
+      # times there, its seeded shutdowns (C72) 6 at 20 times, and 3 more for
+      # the model of its cells, which doesn't scale, and klog's console layout
+      # (C24) 12 seconds; so the step has its own timeout, within the 55
+      # minutes the job keeps beside TLC's. On CI the step took 161 and 210
+      # seconds in December 2026, before kvm's DMA runs and those of call,
+      # session and boot. With them the whole step takes 282 seconds on a
+      # developer's machine, 46 of them for the build, nearly all on one
+      # thread. Unmeasured on CI, whose runners are 2 to 4 times slower: 10 to
+      # 19 minutes. So the runs below are in the other shards.
       - name: Seeded scheduler, IPC, memory, job, table-copy, log-ring, spawn, symbol-table, core-dump, call-protocol, session and boot runs, 20 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 20

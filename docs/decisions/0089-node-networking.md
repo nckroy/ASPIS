@@ -34,7 +34,7 @@ The other options were to wrap `smoltcp` and patch its core, or to take another 
 
 **What is built, and what isn't.** Rule 1's table and rules 2 to 5, 7, 8 and 12 to 16 are built, in the library `crates/net` (`aspis-net`), in the interface and in the settings' grammar. They are tested on the host. **The DHCPv6 client of rule 3 is one of them:** it has never talked to a real server. Conversations recorded with two real servers, a server in rule 11's link peer and the boots with it are still to come.
 
-**The logic of rule 1's server is built too, and tested on the host only:** `crates/ip-server` (`aspis-ip-server`), with the driver's side and the worker's loop (rule 18) and the clients' side (rule 15). No program holds it yet. The rest waits for C20b's network driver and for the running system:
+**The logic of rule 1's server is built too, and tested on the host only:** `crates/ip-server` (`aspis-ip-server`), with the driver's side and the worker's loop (rule 18) and the clients' side (rule 15). No program holds it yet. C20b's network driver is built and runs on a node. What is left:
 
 - **the program,** which maps the memory, reads the settings and writes the log, with its entry in the boot manifest, its restart class (rule 9) and the page that keeps rule 4's secret;
 - **the link peer and the boots** of rule 11. Nothing here has run on ASPIS or met a real network;
