@@ -505,6 +505,7 @@ dependencies = [
  "kipc",
  "kjob",
  "kmem",
+ "kmsg",
  "kvm",
  "zeroize",
 ]

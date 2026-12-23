@@ -47,6 +47,8 @@ kcap.workspace = true
 kipc = { workspace = true, features = ["host"] }
 kjob.workspace = true
 kmem.workspace = true
+# What the kernel sends for a page that isn't there.
+kmsg.workspace = true
 # How many rows of open objects a boot manifest makes room for.
 aspis-boot.workspace = true
 # Itself, with its models.
@@ -86,3 +88,7 @@ path = "tests/pager.rs"
 [[test]]
 name = "kernel"
 path = "tests/kernel.rs"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"

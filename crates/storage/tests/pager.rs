@@ -5,22 +5,29 @@
 //! power cut follows, the bounds of a turn, what a hostile client can try,
 //! and a volume that stops. `tests/objects.rs` has the seeded clients.
 
+use std::cell::RefCell;
+
+use aspis_gpt::{Guid, Partition};
 use aspis_interfaces::aspis::page_error::v1 as page_error;
-use aspis_object_id::ObjectId;
+use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::clock::{Phase, Wanted};
 use aspis_storage::{
     clock::{CHECKPOINT_SECONDS, FLOOD, Piece},
-    open::{MOST_EACH, ROWS},
-    pager::{GROUP, WRITE_BACK_MS},
-    serve::{LARGEST, Refused, Step},
+    disk::{Disk, Line, Volume},
+    open::{MOST_EACH, ROWS, Table},
+    pager::{GROUP, Machine, Pager, Storage, WRITE_BACK_MS},
+    serve::{LARGEST, Refused, Server, Step},
     start::Process,
     testing::{
-        Point, Whole,
-        cache::{Call, Memory, Not},
+        Cache, Driver, Outside, Point, Session, Whole,
+        cache::{Call, Memory, Not, slots_from},
         whole::Around,
     },
 };
-use aspis_store::testing::{Room, audit, objects::engine, rig::forget_frames, samples};
+use aspis_store::{
+    Block,
+    testing::{Room, Seeded, audit, objects::engine, rig::forget_frames, samples},
+};
 
 const PAGE: u64 = 4096;
 /// The volume's blocks: enough for an object as large as the cache.
@@ -73,6 +80,7 @@ fn code<R: std::fmt::Debug>(r: Result<R, Option<[u8; 36]>>) -> u16 {
 
 const MEDIA_ERROR: u16 = 1;
 const CHECKSUM_MISMATCH: u16 = 2;
+const VOLUME_OFFLINE: u16 = 4;
 const PAST_END: u16 = 6;
 
 #[test]
@@ -127,9 +135,7 @@ fn what_an_object_gains_is_zeros() {
                         // In the last page, past the first size.
                         let at = (from - 1) % PAGE;
                         let rest = vec![0xbb; (PAGE - at - 1) as usize];
-                        let page = |c: &aspis_storage::testing::Cache| {
-                            c.write(m, last, at as usize + 1, &rest)
-                        };
+                        let page = |c: &Cache| c.write(m, last, at as usize + 1, &rest);
                         w.access(m, last, page).unwrap();
                     }
                     Past::Pinned => {
@@ -347,7 +353,7 @@ fn the_answer_to_a_commit_is_true_when_it_is_given() {
             w.turn(|s| {
                 s.commit(&[id(1), id(2)], A).unwrap();
                 Around::after_a_cut(&disk, &mut room, |s| {
-                    let mut page = Box::new(aspis_store::Block::ZERO);
+                    let mut page = Box::new(Block::ZERO);
                     for o in [1, 2] {
                         s.read_page(id(o), u64::from(n % 3), &mut page).unwrap();
                         assert!(page.0 == [n; PAGE as usize], "commit {n} of {o}");
@@ -454,14 +460,14 @@ fn a_slow_disk() {
             }
             // Nothing is committed of what was written.
             Around::after_a_cut(&w.disk.clone(), &mut room, |s| {
-                let mut page = Box::new(aspis_store::Block::ZERO);
+                let mut page = Box::new(Block::ZERO);
                 s.read_page(id(1), 1, &mut page).unwrap();
                 assert!(page.is_zero());
             });
         }
         assert!(tries >= 2, "it was in time at once");
         Around::after_a_cut(&w.disk.clone(), &mut room, |s| {
-            let mut page = Box::new(aspis_store::Block::ZERO);
+            let mut page = Box::new(Block::ZERO);
             for p in [1, LIMIT as u64 - 1] {
                 s.read_page(id(1), p, &mut page).unwrap();
                 assert!(page.0 == [p as u8; PAGE as usize]);
@@ -882,6 +888,85 @@ fn a_page_that_cant_be_read() {
         make(w, 2, PAGE, 0);
         commit(w, 2).unwrap();
     });
+}
+
+/// The server over a session with the driver.
+struct Driven;
+
+impl Machine for Driven {
+    type Device = Volume<'static, Session>;
+    type Source = Seeded;
+    type Memory = Cache;
+    type Process = Outside;
+}
+
+/// The driver doesn't answer: a page can't be had for that, which isn't what
+/// a bad sector says. Nothing that was lost is lost by a read, so the volume
+/// goes on when the driver does. A write that it doesn't answer stops it.
+#[test]
+fn a_driver_that_is_gone() {
+    const FIRST: u64 = 2_048;
+    let sectors = BLOCKS * 8;
+    let session = Session::new(Driver::new(FIRST + sectors, 1));
+    let line: &'static Line = Box::leak(Box::new(Line::new()));
+    let part = Partition {
+        unique: Guid::new(7),
+        first: FIRST,
+        last: FIRST + sectors - 1,
+        attributes: 0,
+    };
+    let disk = Disk::open(session.clone(), line).unwrap();
+    let mut volume = disk.volume(&part).unwrap();
+    let mut room = Room::new(BLOCKS, 48);
+    let uuid = Uuid::from_octets([1; 16]);
+    aspis_store::testing::format(&mut volume, room.work(), uuid).unwrap();
+    let (mounted, _) = aspis_store::testing::mount(volume, room.memory()).unwrap();
+    let mut page = Block::ZERO;
+    let (cache, outside) = (Cache::new(8), Outside::new(1));
+    let table = Table::new(1, slots_from(1_000)).unwrap();
+    let mut s = Storage::<Driven>::new(
+        mounted,
+        line,
+        &mut page,
+        table,
+        cache.clone(),
+        outside.clone(),
+    );
+    s.create(id(1), A, 2 * PAGE, 0).unwrap();
+    s.commit(&[id(1)], A).unwrap();
+    let s = RefCell::new(s);
+    let server = Server::new(&s, 1_000).unwrap();
+    let slots = slots_from(1_000)[0];
+    let m = cache.of(&slots).unwrap();
+    let ask = |page| {
+        assert_eq!(cache.read(m, page), Err(Not::Waits));
+        let asks = cache.request().unwrap();
+        server.fault(asks.badge, asks.offset);
+        cache.failed(m, page)
+    };
+    // Its first write, so that the page has a block.
+    assert_eq!(ask(0), None);
+    cache.write(m, 0, 0, &[7; PAGE as usize]).unwrap();
+    let commit = || server.turn().unwrap().commit(&[id(1)], A);
+    commit().unwrap();
+    assert!(cache.clone().evict(&slots, 0, 1));
+    session.world().refuses = true;
+    session.world().restart();
+    for _ in 0..2 {
+        assert_eq!(code(Err::<(), _>(ask(0))), VOLUME_OFFLINE);
+    }
+    assert!(server.storage().unwrap().takes_changes());
+    session.world().refuses = false;
+    assert_eq!(ask(0), None);
+    assert_eq!(cache.read(m, 0).unwrap()[0], 7);
+
+    cache.write(m, 0, 0, &[8; PAGE as usize]).unwrap();
+    session.world().silent = true;
+    assert_eq!(commit(), Err(Refused::Failed));
+    assert!(server.storage().unwrap().is_stopped());
+    session.world().silent = false;
+    assert_eq!(commit(), Err(Refused::Offline));
+    assert_eq!(cache.read(m, 0).unwrap()[0], 8);
 }
 
 // ---- The loop -------------------------------------------------------------------

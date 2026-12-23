@@ -4,7 +4,7 @@
 //! A server of the call runtime's on the fake kernel, which can restart and
 //! gives grants, and the storage server's process beside it.
 
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports, unused_macros)]
 
 use std::cell::{Cell, RefCell};
 
@@ -52,8 +52,6 @@ const LIMITS: Limits = Limits {
     spare_replies: 0,
     expiry_per_message: 4,
 };
-
-type Small = Server<'static, Thread, Bootstrap, 1, 5, 40, 1, 24, 20>;
 
 /// The server is one object, itself.
 pub struct Itself;
@@ -112,6 +110,26 @@ impl Site {
     /// Starts a run, which knows no session of an earlier one, and mints the
     /// grant again, which works from then on. `service` gets its thread.
     pub fn start<V: Service<CSlot> + 'static>(&self, service: impl FnOnce(&Thread) -> V) {
+        self.start_as::<1, 5, 40, 1, 24, 20, V>(LIMITS, &[None], service, |_| {});
+    }
+
+    /// The same with other limits and tables, and with a grant for each
+    /// role. `after` runs after each message, as the rest of the loop does.
+    pub fn start_as<
+        const G: usize,
+        const A: usize,
+        const N: usize,
+        const S: usize,
+        const CELLS: usize,
+        const MARKS: usize,
+        V: Service<CSlot> + 'static,
+    >(
+        &self,
+        limits: Limits,
+        roles: &[Option<u32>],
+        service: impl FnOnce(&Thread) -> V,
+        mut after: impl FnMut(&mut V) + 'static,
+    ) {
         let k = self.node.process();
         let space: &'static Space = Box::leak(Box::new(Space::new(&mut k.slots())));
         let (endpoint, reply) = (k.slot(1), k.slot(2));
@@ -133,31 +151,34 @@ impl Site {
         let parts = Parts {
             endpoint,
             reply,
-            limits: LIMITS,
+            limits,
             epoch: self.epoch.get(),
             served: self.served,
             long: None,
         };
-        let mut server = Small::start(parts, &caller, Bootstrap).unwrap();
+        let mut server = Server::<'static, Thread, Bootstrap, G, A, N, S, CELLS, MARKS>::start(
+            parts, &caller, Bootstrap,
+        )
+        .unwrap();
         let (core, port) = server.split();
         let minter = core.issue_minter(port).unwrap().cap;
         let mut buf = vec![0; 2_048];
         self.node.serve(&k, endpoint, move || {
             loop {
                 match server.turn(&mut service, &mut buf) {
-                    Turn::Message => {}
+                    Turn::Message => after(&mut service),
                     Turn::Stop(Stop::Canceled) => return,
                     t => panic!("{t:?}"),
                 }
             }
         });
-        self.mint((&k, minter));
+        self.mint((&k, minter), roles);
         space.discard(&k, minter);
         *self.run.borrow_mut() = Some(k);
     }
 
-    /// The root server mints the grant, and keeps the first one.
-    fn mint(&self, minter: (&Thread, CSlot)) {
+    /// The root server mints the grants, and keeps the first ones.
+    fn mint(&self, minter: (&Thread, CSlot), roles: &[Option<u32>]) {
         let (root, space) = (&self.root, self.space);
         let at = space.alloc().unwrap();
         self.node.give(minter, (root, at), Rights(15), 0);
@@ -172,35 +193,38 @@ impl Site {
         };
         let unknown_ = Unknown::default;
         let now = CallOptions::new(Until::Never.deadline());
-        let req = minting::mint::Request {
-            number: 1,
-            object: None,
-            role: None,
-            label: "storage".into(),
-            remote: false,
-            unknown_: unknown_(),
-        };
-        let mut got = to.mint(&now, req).unwrap();
-        let cap = got.caps.take(got.reply.grant).unwrap();
-        for s in self.served {
-            let req = minting::allow::Request {
-                number: 1,
-                allows: grants::types::Allowed {
-                    interface: s.meta.id,
-                    major: s.meta.major,
-                    groups: None,
-                    unknown_: unknown_(),
-                },
+        for (i, role) in roles.iter().enumerate() {
+            let number = i as u32 + 1;
+            let req = minting::mint::Request {
+                number,
+                object: None,
+                role: *role,
+                label: "storage".into(),
+                remote: false,
                 unknown_: unknown_(),
             };
-            to.allow(&now, req).unwrap();
-        }
-        let kept = root.slot(2);
-        if root.holds(kept).is_none() {
-            root.move_to(cap, kept).unwrap();
-            space.free(cap);
-        } else {
-            space.discard(root, cap);
+            let mut got = to.mint(&now, req).unwrap();
+            let cap = got.caps.take(got.reply.grant).unwrap();
+            for s in self.served {
+                let req = minting::allow::Request {
+                    number,
+                    allows: grants::types::Allowed {
+                        interface: s.meta.id,
+                        major: s.meta.major,
+                        groups: None,
+                        unknown_: unknown_(),
+                    },
+                    unknown_: unknown_(),
+                };
+                to.allow(&now, req).unwrap();
+            }
+            let kept = root.slot(2 + i as u64);
+            if root.holds(kept).is_none() {
+                root.move_to(cap, kept).unwrap();
+                space.free(cap);
+            } else {
+                space.discard(root, cap);
+            }
         }
     }
 
@@ -218,10 +242,22 @@ impl Site {
         }
     }
 
-    /// Gives the grant to a process.
+    /// Gives the first grant to a process.
     pub fn grant(&self, to: (&Thread, CSlot)) {
-        self.node
-            .give((&self.root, self.root.slot(2)), to, Rights(15), 0);
+        self.grant_of(0, to);
+    }
+
+    /// Gives the grant of the role at this place to a process.
+    pub fn grant_of(&self, role: u64, to: (&Thread, CSlot)) {
+        let from = (&self.root, self.root.slot(2 + role));
+        self.node.give(from, to, Rights(15), 0);
+    }
+
+    /// Gives a process a capability to the server's endpoint with this
+    /// badge, as the server itself does.
+    pub fn send_right(&self, badge: u64, to: (&Thread, CSlot)) {
+        let from = (&self.root, self.root.slot(1));
+        self.node.give(from, to, Rights(14), badge);
     }
 }
 
