@@ -127,6 +127,9 @@ pub const QEMU: &str = "qemu:";
 /// while the script was at another.
 pub const EVER: &str = "ever:";
 
+/// What parts the texts after [`EVER`] when any of them will do.
+pub const OR: char = '|';
+
 /// "Whenever this appears, send that", so many times at most, whatever step
 /// the script is at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,7 +163,8 @@ impl Script {
     /// nothing, for a step that only waits.
     /// Each text must come `within` that long of the one before, so a run
     /// that waits in vain says for what, and soon. After [`EVER`], a text
-    /// counts that came at any time.
+    /// counts that came at any time, or any of several with [`OR`] between
+    /// them.
     pub fn new(steps: Vec<(String, String)>, within: Duration) -> Script {
         Script {
             steps,
@@ -213,7 +217,7 @@ impl Script {
         }
         let (when, send) = self.steps.get(self.next)?;
         match when.strip_prefix(EVER) {
-            Some(when) => _ = seen.find(when)?,
+            Some(any) => _ = any.split(OR).find_map(|when| seen.find(when))?,
             None => {
                 let found = seen.get(self.from..)?.find(when.as_str())?;
                 self.from += found + when.len();
@@ -385,6 +389,18 @@ mod tests {
             s.due(seen, Duration::ZERO),
             Some(Send::Line("jobs\n".into()))
         );
+    }
+
+    #[test]
+    fn any_of_several_texts_that_ever_came_will_do() {
+        for seen in ["b\nx\n", "x\na\n"] {
+            let mut s = Script::new(pairs(&[("x", "one"), ("ever:a|b", "two")]), WITHIN);
+            assert_eq!(s.due("c\n", Duration::ZERO), None);
+            assert_eq!(s.due(seen, Duration::ZERO), Some(Send::of("one")));
+            assert_eq!(s.due(seen, Duration::ZERO), Some(Send::of("two")));
+        }
+        let mut s = Script::new(pairs(&[("ever:a|b", "one")]), WITHIN);
+        assert_eq!(s.due("c\n", Duration::ZERO), None);
     }
 
     /// A rule answers at any step, as often as it may, and a step may be met

@@ -141,7 +141,15 @@ const SEED: &str = "ASPIS_BOOT_TEST_SEED";
 /// started again. A function's driver may then fault, or panic, since its
 /// device goes away. A start of one that is under way is given up, and the
 /// new PCIe driver has it start again.
-const BUS_GOES: (&str, &str) = ("asking for restart pcie", "ready pcie run 2");
+const BUS_GOES: (&str, &str) = ("asking for restart pcie", "ready pcie run ");
+
+/// From the first of these texts to the second the device manager is being
+/// started again, and a start of the PCIe driver that is under way is given
+/// up: it needs the device manager (`Plan::lost_need` in `crates/boot`). The
+/// new device manager asks for the PCIe driver again, as each of its runs
+/// does, and that starts it. The start that was given up may have used up a
+/// run's number, so the PCIe driver's next run is its second or its third.
+const MANAGER_GOES: (&str, &str) = ("asking for restart device-manager", "ready pcie run ");
 
 impl Restarts {
     /// Which entries to start again, in order, and whether the next one waits
@@ -806,6 +814,9 @@ const DEVICES_PCI: Run = Run {
 ///   drivers too, some of which then fault or panic, as ADR 0075 has it. They
 ///   may do that at no other time ([`BUS_GOES`]), and no other program may
 ///   panic at all.
+/// - A new run of the device manager may come while the PCIe driver is being
+///   started. That start is given up, and there is another one
+///   ([`MANAGER_GOES`]).
 /// - A client that shares memory with a driver faults when the driver's run
 ///   ends while it uses that memory. The script starts it again, as C73 will.
 const FAULTS: Run = Run {
@@ -840,9 +851,8 @@ const FAULTS: Run = Run {
         "power-key panicked",
         " isn't started: ",
         "a device is left out",
-        // Of the functions' drivers, `lines::fell` says when.
+        // Of `pcie` and the functions' drivers, `lines::fell` says when.
         "not started device-manager",
-        "not started pcie",
         "not started watchdog",
         "not started power-key",
         "not started t-load",
@@ -880,7 +890,8 @@ const FAULTS: Run = Run {
         after: "jobs of virtio-rng: ",
         then: &[
             ("ever:ready device-manager run 2", ""),
-            ("ever:ready pcie run 2", ""),
+            // Its third if a start was given up ([`MANAGER_GOES`]).
+            ("ever:ready pcie run 2|ready pcie run 3", ""),
             // The first of each may have begun before the last restart.
             ("t-load-disk: pass ", ""),
             ("t-load-boot-disk: pass ", ""),
@@ -1688,7 +1699,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let sick = || lines::last(seen, r.healthy, "running and ready");
     let fell = || {
         let drivers = r.restarts?.under_pcie;
-        let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)?;
+        let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)
+            .or_else(|| lines::fell(seen, &["pcie"], MANAGER_GOES.0, MANAGER_GOES.1))?;
         Some(format!("a driver ended by itself: \"{}\"", line.trim_end()))
     };
     // A crash first: the rest may only follow from it.
@@ -1869,16 +1881,56 @@ mod tests {
             let why = judge(&r, 0, &seen).unwrap_err();
             assert!(why.contains("not started virtio-rng"), "{why}");
         }
-        // The rows leave it to this rule for those drivers alone.
+        // The rows leave it to this rule for those drivers and `pcie` alone.
         let named = |e: &str| FAULTS.reject.contains(&format!("not started {e}").as_str());
         let drivers = FAULTS.restarts.unwrap();
         for e in drivers.entries {
-            assert_ne!(named(e), drivers.under_pcie.contains(e), "{e}");
+            let judged = drivers.under_pcie.contains(e) || *e == "pcie";
+            assert_ne!(named(e), judged, "{e}");
         }
         // The rows' own texts are what the monitor and the plan say.
         assert!(FAULTS.require.contains(&"ended pcie run 1: "));
         let pcie = FAULTS.restarts.unwrap().script();
         assert!(pcie.iter().any(|(_, send)| send == "restart pcie"));
+    }
+
+    /// A start of the PCIe driver under way when the device manager goes
+    /// (recorded; seed 48).
+    #[test]
+    fn a_pcie_driver_may_lose_a_start_with_the_device_manager_alone() {
+        let r = Run {
+            restarts: FAULTS.restarts,
+            ..EMPTY
+        };
+        let end = "boot complete: 0 entries\n";
+        let bus = "user:2: asking for restart pcie\r\nuser:1: ended pcie run 1: stopped\r\n";
+        let goes = "user:2: asking for restart device-manager\r\n\
+                    user:1: ended device-manager run 1: stopped\r\n";
+        let lost = "user:1: not started pcie: it needs device-manager, which isn't ready\r\n";
+        let back = "user:1: ready device-manager run 2\r\n\
+                    user:1: the device manager asks for pcie: 2 regions, 0 interrupts\r\n\
+                    user:1: ready pcie run 3\r\n";
+        let seen = [bus, goes, lost, back, end].concat();
+        assert_eq!(judge(&r, 0, &seen), Ok(()));
+        for seen in [
+            [bus, lost, goes, back, end].concat(),
+            [bus, goes, back, lost, end].concat(),
+        ] {
+            let why = judge(&r, 0, &seen).unwrap_err();
+            assert!(why.contains("not started pcie"), "{why}");
+        }
+        // One that never came back is not well at the end, and the script
+        // waits for it.
+        assert!(FAULTS.healthy.contains(&"entry pcie: "));
+        let (up, _) = *FAULTS.restarts.unwrap().then.get(1).unwrap();
+        let up = up.strip_prefix(lines::EVER).unwrap();
+        assert!(up.split(lines::OR).all(|t| t.starts_with(MANAGER_GOES.1)));
+        assert!(up.split(lines::OR).any(|t| seen.contains(t)));
+        assert!(!up.split(lines::OR).any(|t| "ready pcie run 1".contains(t)));
+        // `judge` looks for a row's own texts as they are.
+        for (when, _) in RUNS.iter().flat_map(|r| r.script) {
+            assert!(!when.contains(lines::OR), "{when}");
+        }
     }
 
     /// What `kernel-off` and `kernel-returns` showed last, with the lines

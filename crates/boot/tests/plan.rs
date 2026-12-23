@@ -1055,6 +1055,43 @@ fn a_client_on_request_outlasts_a_late_managers_restart() {
     assert_eq!(b.state("client"), State::Running);
 }
 
+/// A start that loses its manager on the way is given up. The manager's next
+/// run asks for the client again, as the device manager does for `pcie`, and
+/// that starts it.
+#[test]
+fn a_client_whose_start_lost_its_manager_starts_when_it_is_asked_for_again() {
+    let mut b = Boot::new(late_manager_and_driver(after("last", &[])));
+    b.ask("store", Want::Start);
+    b.go();
+    b.ready("store");
+    b.ask("client", Want::Start);
+    b.ready("client");
+    // The manager is asked to start again while the client's second start is
+    // under way.
+    let table = b.table.clone();
+    b.answer = Box::new(move |s| {
+        if matches!(s, Step::MakeJob { run, .. } if run.entry == 1) {
+            let store = table.row(0).unwrap();
+            store.ask(Asker::Monitor, Want::Restart);
+        }
+        well(s)
+    });
+    b.lines();
+    b.ask("client", Want::Restart);
+    b.answer = Box::new(well);
+    let line = "not started client: it needs store, which isn't ready";
+    let lines = b.lines();
+    assert!(lines.contains(&line.into()), "{lines:?}");
+    let why = State::Stopped(How::NotStarted(Why::Manager(0)));
+    b.ready("store");
+    b.pass(60_000);
+    assert_eq!(b.state("client"), why, "nobody asked for it again");
+    assert_eq!(b.run_of("client"), 2);
+    b.ask("client", Want::Start);
+    assert_eq!(b.state("client"), State::Running);
+    assert_eq!(b.run_of("client"), 3);
+}
+
 #[test]
 fn a_manager_that_starts_again_gets_its_grants_again() {
     let mut e = manager_and_client();
