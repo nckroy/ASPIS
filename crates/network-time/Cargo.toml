@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-network-time"
+description = "The library of network-time, the program that asks public servers for the time: its TLS over rustls and aspis-crypto (ADR 0088, rule 11; C34c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/openssl 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# X25519 alone and RSA verification, for servers outside the realm. xtask's
+# CRYPTO_OUTSIDE_USERS lists this manifest.
+aspis-crypto = { workspace = true, features = ["outside"] }
+# TLS 1.3's hash, hybrid group and records, and the seed.
+aspis-tls.workspace = true
+# The check of a server's certificates.
+aspis-public-cert.workspace = true
+# What the client says over TLS, and over what.
+aspis-nts.workspace = true
+rustls.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "openssl"
+path = "tests/openssl.rs"
