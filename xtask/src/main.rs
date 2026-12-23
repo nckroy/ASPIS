@@ -1143,6 +1143,8 @@ fn test(host_only: bool) {
                 "-p",
                 "aspis-entropy",
                 "-p",
+                "aspis-random",
+                "-p",
                 "aspis-display",
                 "-p",
                 "initfs",
@@ -2309,6 +2311,8 @@ fn lint() {
         "-p",
         "aspis-entropy",
         "-p",
+        "aspis-random",
+        "-p",
         "aspis-display",
         "-p",
         "initfs",
@@ -2483,9 +2487,10 @@ fn lint() {
     // aspis-memory, the memory server's policy, and aspis-pager, the pagers'
     // sweep (C83), aspis-manager, what object managers share,
     // aspis-names, the name service's logic (C23), aspis-entropy, the
-    // entropy service's logic, with the seed hook that test builds turn on
-    // (C21), aspis-display, a display driver's (C24), and aspis-seal, how a
-    // node's keys are sealed, without its `testing` feature (C25).
+    // entropy service's logic, with the seed hook that test builds turn on,
+    // aspis-random, its clients' (C21), aspis-display, a display driver's
+    // (C24), and aspis-seal, how a node's keys are sealed, without its
+    // `testing` feature (C25).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2505,8 +2510,8 @@ fn lint() {
             .args(["-p", "aspis-devices", "-p", "aspis-pci"])
             .args(["-p", "aspis-virtio", "-p", "aspis-driver"])
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
-            .args(["-p", "aspis-entropy", "-p", "aspis-display"])
-            .args(["-p", "aspis-seal"])
+            .args(["-p", "aspis-entropy", "-p", "aspis-random"])
+            .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",

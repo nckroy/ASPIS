@@ -439,6 +439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-random"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-root-server"
 version = "0.1.0"
 dependencies = [

@@ -38,6 +38,7 @@ members = [
     "crates/memory-server",
     "crates/pager",
     "crates/entropy",
+    "crates/random",
     "crates/display",
     "crates/initfs",
     "crates/glyph-atlas",
@@ -166,6 +167,7 @@ aspis-pager = { path = "crates/pager" }
 aspis-crypto = { path = "crates/crypto", default-features = false }
 # The entropy service's logic (ADR 0076; C21).
 aspis-entropy = { path = "crates/entropy" }
+aspis-random = { path = "crates/random" }
 # The object ID library (ADR 0070, rule 11), without its default
 # `authority` feature: a user that only parses and prints IDs, such as
 # idl-rt, takes no cryptography. One that derives authorities adds it.
