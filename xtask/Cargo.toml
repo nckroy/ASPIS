@@ -60,6 +60,12 @@ rustc-demangle = "=0.1.28"
 # reads the sections `object` gives it and brings in no other `object`.
 addr2line = { version = "=0.27.1", default-features = false, features = ["std", "rustc-demangle"] }
 
+# The link peer's socket holds more than macOS gives it, which the standard
+# library has no call for (C75; `link_peer.rs`).
+nix = { version = "=0.32.0", default-features = false, features = ["socket"] }
+
 [dev-dependencies]
+# The stack that the link peer is for reads what the peer writes.
+aspis-net.workspace = true
 # The user-program check's tests build ELF files with its writer.
 aspis-elf = { workspace = true, features = ["writer"] }

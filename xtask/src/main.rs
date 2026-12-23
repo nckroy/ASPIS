@@ -96,7 +96,8 @@
 //! --memory <size>         memory (default 1G)
 //! --virtualization        the firmware runs at EL2
 //! --no-iommu              a machine without the SMMUv3
-//! --network user|none     QEMU's user network, or no network card
+//! --network user|none|peer  QEMU's user network, no network card, or the
+//!                         link peer's routers and nodes
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window, with a USB keyboard:
 //!                         the firmware reads it, for the disk's passphrase,
@@ -139,6 +140,7 @@ mod image;
 mod ksyms;
 mod library;
 mod lines;
+mod link_peer;
 mod phrase;
 mod power;
 mod ppm;
