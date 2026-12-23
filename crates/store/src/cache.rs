@@ -4,8 +4,9 @@
 //! The frames that hold tree nodes (ADR 0077, rule 7).
 //!
 //! A frame is free, clean or dirty. A clean one holds a node that the disk
-//! has too, opened and checked when it was read, and can be reused. A dirty one holds
-//! the only copy of a node, and stays until the tree has written it.
+//! has too, opened and checked when it was read, and can be reused. A dirty
+//! one holds the only copy of a node, and stays until the tree has written
+//! it.
 //!
 //! One operation of the tree calls [`Cache::begin`], and every frame it
 //! uses from then on stays where it is until the next `begin`. Among the

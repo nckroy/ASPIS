@@ -5,11 +5,11 @@
 //! 10).
 //!
 //! **Mount** takes the newest root record that opens with the volume's key
-//! and whose whole tree opens, and the older one if it doesn't. It reads every node of
-//! the tree, which also rebuilds the space map, and the record's log with
-//! every page that the log names. Then it brings the volume to its last
-//! commit, as `recover` says. It ends with a checkpoint, over the root
-//! record it didn't take.
+//! and whose whole tree opens, and the older one if it doesn't. It reads
+//! every node of the tree, which also rebuilds the space map, and the
+//! record's log with every page that the log names. Then it brings the
+//! volume to its last commit, as `recover` says. It ends with a checkpoint,
+//! over the root record it didn't take.
 //!
 //! Going back to the older record loses what the newer one had, so mount
 //! does it only for blocks that are wrong. A block that can't be read, or a
@@ -63,7 +63,8 @@ pub enum Probe {
     Foreign,
 }
 
-/// Says what is on a device, without a key. `Invalid` if it is too small for a volume.
+/// Says what is on a device, without a key. `Invalid` if it is too small for
+/// a volume.
 pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, Error> {
     if device.blocks() < MIN_BLOCKS {
         return Err(Error::Invalid);

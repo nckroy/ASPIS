@@ -25,9 +25,10 @@ pub enum Error {
     NoSpace,
     /// The device failed to read a block.
     Media,
-    /// A block isn't the one its pointer names (ADR 0077, rule 5).
+    /// A block doesn't open: it isn't the one its pointer names, or somebody
+    /// changed it (ADR 0077, rule 5).
     Checksum,
-    /// A block's checksum is right and its contents aren't.
+    /// A block opens, and its contents aren't right.
     Corrupt,
     /// The volume is of a version, or has a feature, that this code
     /// doesn't know (ADR 0077, rule 10).

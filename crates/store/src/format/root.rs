@@ -439,7 +439,7 @@ impl Root {
     }
 
     /// Changes the record's fields. The record then needs a
-    /// [`seal`](Self::seal).
+    /// `seal`.
     pub fn set_fields(&mut self, fields: &Fields) -> Result<(), EditError> {
         let checked = fields.check_public().and_then(|()| fields.check_private());
         checked.map_err(|_| EditError::Misuse)?;
