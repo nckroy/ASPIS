@@ -200,6 +200,15 @@ fn assemble(out: &Path, esp: &Path, store: u64) -> io::Result<()> {
     }
 }
 
+/// Writes a disk image whose ESP holds only `esp`, for a test. It boots
+/// nothing.
+#[cfg(test)]
+pub fn for_test(out: &Path, esp: &[u8], store: u64) {
+    let from = out.with_extension("esp.img");
+    fs::write(&from, esp).unwrap();
+    assemble(out, &from, store).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,10 @@
 //! cargo xtask image [options]               build, and write the disk image,
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
+//! cargo xtask erase-node <disk> [--whole]   erase what a node stored on a
+//!                                           disk image: asks first, and
+//!                                           nobody can undo it
+//!                                           (`erase_node`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
 //! cargo xtask test [--host | --qemu [--shard i/2] | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
@@ -101,6 +105,7 @@
 //! ```
 
 mod boot_test;
+mod erase_node;
 mod esp;
 mod fuzz;
 mod fuzz_dict;
@@ -184,7 +189,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
+            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
         );
         exit(2)
     };
@@ -199,6 +204,7 @@ fn main() {
             build(flavor);
         }
         "image" => image::run(rest),
+        "erase-node" => erase_node::run(rest),
         "run" => {
             let opts = qemu::Options::parse(rest);
             build(opts.flavor);
