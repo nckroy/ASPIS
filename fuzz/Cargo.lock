@@ -259,6 +259,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-ip-server"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-net",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-keys"
 version = "0.1.0"
 dependencies = [
@@ -311,9 +324,15 @@ name = "aspis-network-time"
 version = "0.1.0"
 dependencies = [
  "aspis-crypto",
+ "aspis-interfaces",
  "aspis-nts",
  "aspis-public-cert",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
  "aspis-tls",
+ "idl-rt",
  "rustls",
  "zeroize",
 ]
@@ -374,6 +393,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-random"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-rpc"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +445,7 @@ dependencies = [
  "aspis-call",
  "aspis-interfaces",
  "aspis-rt",
+ "aspis-startup-block",
  "idl-rt",
 ]
 
@@ -2337,15 +2369,25 @@ dependencies = [
 name = "nts-peer"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-ip-server",
+ "aspis-net",
  "aspis-network-time",
  "aspis-nts",
+ "aspis-object-id",
  "aspis-public-cert",
+ "aspis-random",
  "aspis-rt",
+ "aspis-session",
+ "aspis-time",
  "aspis-tls",
  "fuzz-alloc",
+ "idl-rt",
  "rsa",
  "rustls",
+ "smoltcp",
  "zeroize",
 ]
 

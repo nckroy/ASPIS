@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-# A time server for the tests of aspis-network-time (C34c). So far it has the
-# TLS alone.
+# A time server for the tests of aspis-network-time (C34c), and those tests.
 #
 # Its TLS is the server's half of rustls 0.24.0-dev.4, unchanged. The
 # cryptography under it is ASPIS's own, as at the client's end: rustls's own
@@ -35,20 +34,34 @@ doctest = false
 
 [dependencies]
 aspis-crypto = { path = "../../crates/crypto", features = ["outside"] }
+aspis-nts = { path = "../../crates/nts" }
 aspis-tls = { path = "../../crates/tls" }
 rustls = { version = "=0.24.0-dev.4", default-features = false }
 # It signs as a time server does. aspis-crypto can only check an RSA signature
 # that stands alone.
 rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "pkcs1v15"] }
+# The server's TCP, which isn't ours. fuzz/gate says why exactly this one.
+smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ip", "proto-ipv6", "socket-tcp"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
 aspis-network-time = { path = "../../crates/network-time" }
-aspis-nts = { path = "../../crates/nts" }
 aspis-public-cert = { path = "../../crates/public-cert" }
 # What a block takes in a program's own allocator.
 aspis-rt = { path = "../../crates/rt", features = ["heap"] }
 fuzz-alloc = { path = "../alloc" }
+# The rest of a node, for `joined`: the network server with the time's two
+# flows, a kernel for tests, and what the tests of these crates name, whose
+# rigs it has by path.
+aspis-call = { path = "../../crates/call" }
+aspis-interfaces = { path = "../../crates/interfaces" }
+aspis-ip-server = { path = "../../crates/ip-server", features = ["testing", "test-flows", "time-flows"] }
+aspis-net = { path = "../../crates/net" }
+aspis-object-id = { path = "../../crates/object-id" }
+aspis-random = { path = "../../crates/random" }
+aspis-session = { path = "../../crates/session", features = ["testing"] }
+aspis-time = { path = "../../crates/time" }
+idl-rt = { path = "../../crates/idl-rt", features = ["rpc"] }
 
 [[test]]
 name = "handshake"
