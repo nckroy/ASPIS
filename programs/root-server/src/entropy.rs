@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The boot's seed and the processes' request-ID prefixes (ADR 0021; ADR
-//! 0071, rule 1).
+//! The boot's seed, the restore eventcount and the processes' request-ID
+//! prefixes (ADR 0021; ADR 0071, rule 1; ADR 0076).
 //!
 //! C21 owns this file.
 
 use aspis_rt::interfaces::cnode::v1::types::Rights;
+use aspis_rt::slots::{CSlot, Slots};
+use aspis_rt::untyped::{Object, Pool};
 
 use crate::routes::{Answer, Boot};
 use crate::slots::delete;
@@ -41,4 +43,24 @@ pub fn given(boot: &Boot) {
         delete(&slot);
         log!(INFO, "the seed is given, and nobody else has it");
     }
+}
+
+/// Makes the restore eventcount from the root server's own memory, once. So
+/// it outlives every run of every entry: whoever restored the machine may
+/// tell while the entropy service starts.
+pub fn make_restore<const N: usize>(slots: &mut Slots, memory: &mut Pool<N>) -> CSlot {
+    let Some(s) = slots.alloc() else {
+        panic!("no slot for the restore eventcount");
+    };
+    if let Err(e) = memory.retype(Object::Eventcount, 1, &s) {
+        panic!("can't make the restore eventcount: {e:?}");
+    }
+    s
+}
+
+/// The route of the restore eventcount, to read and to advance. The checks
+/// let the entropy service have it, and one other entry.
+pub fn restore(boot: &Boot) -> Answer {
+    let rights = Rights(Rights::READ.0 | Rights::WRITE.0);
+    Answer::of(Some(boot.restore), rights)
 }

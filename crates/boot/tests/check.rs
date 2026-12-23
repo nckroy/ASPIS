@@ -850,6 +850,41 @@ fn rule_12_one_seed_and_one_pool() {
     assert_eq!(refusal(&pool), at(place("asker"), Reason::SecondPool));
 }
 
+/// The restore eventcount goes to the entropy service and one other entry,
+/// each once.
+#[test]
+fn rule_12_the_restore_eventcount() {
+    use aspis_object_id::well_known;
+    let m = |service: bool, routes: [usize; 4]| {
+        let mut e = entries();
+        if service {
+            e[DRIVER].role = Some(well_known::ENTROPY_SERVICE);
+        }
+        for (e, n) in e.iter_mut().zip(routes) {
+            let more = (0..n).map(|n| route(&format!("restore{n}"), Resource::RestoreSignal));
+            e.routes = seq(e.routes.iter().chain(more).collect());
+        }
+        manifest_of(e)
+    };
+    // In the places' order: the store, the service, the gate, the client.
+    for passed in [
+        [0; 4],
+        [0, 1, 0, 0],
+        [0, 1, 0, 1],
+        [1, 1, 0, 0],
+        [0, 0, 1, 0],
+    ] {
+        passes(&m(true, passed));
+    }
+    let second = |i| at(i, Reason::SecondRestore);
+    assert_eq!(refusal(&m(true, [0, 1, 1, 1])), second(CLIENT));
+    assert_eq!(refusal(&m(true, [1, 1, 1, 0])), second(GATE));
+    assert_eq!(refusal(&m(true, [0, 2, 0, 0])), second(DRIVER));
+    assert_eq!(refusal(&m(true, [0, 0, 0, 2])), second(CLIENT));
+    let none = at(CLIENT, Reason::RestoreWithoutService);
+    assert_eq!(refusal(&m(false, [0, 0, 0, 1])), none);
+}
+
 #[test]
 fn rule_12_roles() {
     use aspis_object_id::well_known;
@@ -908,15 +943,6 @@ fn rule_13_a_reboot_entry_is_critical() {
 fn rule_14_what_is_not_built_yet() {
     // After every other check of a cache job (rule 29).
     assert_eq!(changed(STORE, cached), at(STORE, Reason::CacheNotBuilt));
-    assert_eq!(
-        changed(STORE, |e| {
-            e.serves = seq(vec![Served {
-                passive: true,
-                ..served("main", 100)
-            }]);
-        }),
-        at(STORE, Reason::PassiveNotBuilt)
-    );
 }
 
 // Rule 29.
@@ -1291,6 +1317,47 @@ fn rule_26_nobody_holds_the_power_key_up() {
 
 /// In a shutdown the boot thread gives its share to the thread that runs
 /// it, by the kernel's own arithmetic, and to nobody else.
+/// The entry `gate` of [`entries`], which serves passively at `serves_at`
+/// with a main thread at 100 that has 1 ms in 100 ms, and a share of `budget`
+/// in 100 ms.
+fn passive(serves_at: u8, by_main: bool, budget: u32) -> Manifest<'static> {
+    with(GATE, |e| {
+        e.serves = seq(vec![Served {
+            passive: true,
+            by_main,
+            ..served("main", serves_at)
+        }]);
+        e.thread.period_us = 100_000;
+        e.jobs.shares = seq(vec![share(1, budget, 100_000)]);
+    })
+}
+
+#[test]
+fn rule_30_a_passive_server_has_a_guardian() {
+    passes(&passive(99, false, 2_000));
+    let by_main = at(GATE, Reason::PassiveByMain);
+    assert_eq!(refusal(&passive(99, true, 2_000)), by_main);
+    let high = at(GATE, Reason::PassiveTooHigh);
+    assert_eq!(refusal(&passive(100, false, 2_000)), high);
+}
+
+/// The room is on the main thread's core, and of a whole shortest budget.
+#[test]
+fn rule_30_the_spare_context_has_room() {
+    let short = |cores| at(GATE, Reason::NoSpareShare { cores });
+    assert_eq!(refusal(&passive(99, false, 1_999)), short(1));
+    // Room on another core does nothing where there are two.
+    let mut e = entries();
+    let one = passive(99, false, 1_000);
+    e[GATE] = one.entries.iter().nth(GATE).expect("it");
+    e[GATE].jobs.shares = seq(vec![share(1, 1_000, 100_000), share(2, 1_000, 100_000)]);
+    let m = manifest_of(e);
+    assert_eq!(refusal(&m), short(2));
+    on(&m, Cores::Online(1), Flavor::Test).expect("room");
+    // Without a passive endpoint, nothing is wanted.
+    passes(&with(GATE, |e| e.thread.budget_us = 1_000));
+}
+
 #[test]
 fn a_shutdown_takes_the_boot_threads_share() {
     use aspis_boot::check::{BOOT_LEFT, ROOT_SHARES, RUNNER_SHARE};
@@ -1658,6 +1725,11 @@ fn reasons_read_as_sentences() {
         Reason::SystypeAlone,
         Reason::PowerKeyStops,
         Reason::PowerKeyWaits,
+        Reason::RestoreWithoutService,
+        Reason::SecondRestore,
+        Reason::PassiveByMain,
+        Reason::PassiveTooHigh,
+        Reason::NoSpareShare { cores: 2 },
     ] {
         let t = r.to_string();
         assert!(

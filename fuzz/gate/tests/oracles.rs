@@ -1342,13 +1342,19 @@ fn a_manifest_let_by_is_caught() {
         "pool-served-too-low": Reason::ServedTooLow,
         "low-watermark": Reason::LowWatermark,
         "headroom-under-watermark": Reason::HeadroomUnderWatermark,
+        "restore-without-service": Reason::RestoreWithoutService,
+        "second-restore": Reason::SecondRestore,
+        "passive-by-main": Reason::PassiveByMain,
+        "passive-too-high": Reason::PassiveTooHigh,
+        "no-spare-share": Reason::NoSpareShare { .. },
+        "no-spare-share-on-two": Reason::NoSpareShare { .. },
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
         assert_ne!(run(&seed, check), ["passes"], "{name}");
         assert!(panics(|| drop(run(&seed, *broken))), "{name}");
     }
-    for name in ["four-root-holders", "power-key-first"] {
+    for name in ["four-root-holders", "power-key-first", "passive"] {
         let holders = call_seed(boot_manifest_seeds(), name);
         assert_eq!(run(&holders, check), ["passes"], "{name}");
     }

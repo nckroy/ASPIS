@@ -359,20 +359,27 @@ impl Entry {
 
     /// Serves `name` on its main thread, at priority `at`.
     pub fn serves(self, name: &str, at: u8) -> Entry {
-        self.served(name, at, true)
+        self.served(name, at, true, false)
     }
 
     /// Serves `name` on another thread, at priority `at`.
     pub fn serves_on_another_thread(self, name: &str, at: u8) -> Entry {
-        self.served(name, at, false)
+        self.served(name, at, false, false)
     }
 
-    fn served(mut self, name: &str, serves_at: u8, by_main: bool) -> Entry {
+    /// Serves `name` on a passive thread at priority `at`, on its callers'
+    /// time (C18). The main thread is its guardian, so it runs higher, and
+    /// the entry's share has room for the guardian's spare context.
+    pub fn serves_passively(self, name: &str, at: u8) -> Entry {
+        self.served(name, at, false, true)
+    }
+
+    fn served(mut self, name: &str, serves_at: u8, by_main: bool, passive: bool) -> Entry {
         self.serves.push(types::Served {
             name: str(name),
             serves_at,
             by_main,
-            passive: false,
+            passive,
         });
         self
     }

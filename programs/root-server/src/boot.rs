@@ -12,7 +12,7 @@
 //! 4. the kernel arguments;
 //! 5. the initial image and the boot manifest, with its digest and its
 //!    checks;
-//! 6. the store's pages, the hardware's tables;
+//! 6. the store's pages, the hardware's tables, the restore eventcount;
 //! 7. every entry's service job;
 //! 8. the plan (`aspis_boot::plan`).
 //!
@@ -51,7 +51,7 @@ use crate::routes::Boot;
 use crate::slots::Slots;
 use crate::threads::{self, Maker};
 use crate::watch::Watch;
-use crate::{cells, devices, jobs, log, manager, shutdown, supervise, watch};
+use crate::{cells, devices, entropy, jobs, log, manager, shutdown, supervise, watch};
 
 const PAGE: u64 = 4096;
 
@@ -175,6 +175,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
         panic!("the slots of the device memory are gone");
     };
     let devices = Devices::take(start, control, halves);
+    let restore = slots
+        .own
+        .with(|own| entropy::make_restore(own, &mut memory.own));
 
     // 7.
     jobs::make_service_jobs(&m, &root, &mut memory, &slots.rows, &cores);
@@ -231,7 +234,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         me: Thread::from(Slot(self_.main_thread)),
         cores: &cores,
         slots,
-        boot: Boot::of(start),
+        boot: Boot::of(start, restore),
         spawner,
         kernel,
         log_ring: given(start, "log_ring").0,

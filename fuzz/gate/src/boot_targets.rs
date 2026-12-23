@@ -105,7 +105,6 @@ kinds! {
         Reason::BadRoute => "bad-route",
         Reason::RebootNotCritical => "reboot-not-critical",
         Reason::CacheNotBuilt => "cache-not-built",
-        Reason::PassiveNotBuilt => "passive-not-built",
         Reason::NoTime => "no-time",
         Reason::ConditionOfOnce => "condition-of-once",
         Reason::StopsAfter => "stops-after",
@@ -129,6 +128,11 @@ kinds! {
         Reason::TooManyLentJobs => "too-many-lent-jobs",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
+        Reason::RestoreWithoutService => "restore-without-service",
+        Reason::SecondRestore => "second-restore",
+        Reason::PassiveByMain => "passive-by-main",
+        Reason::PassiveTooHigh => "passive-too-high",
+        Reason::NoSpareShare { .. } => "no-spare-share",
     }
 }
 
@@ -186,7 +190,10 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
         (Ok(all), one) => assert_eq!(one, Ok(all), "{online} cores"),
         // Refused for the shares of another number of cores alone.
         (Err(why), Ok(_)) => {
-            let (Reason::CoreFull { cores, .. } | Reason::PastShare { cores }) = why.reason else {
+            let (Reason::CoreFull { cores, .. }
+            | Reason::PastShare { cores }
+            | Reason::NoSpareShare { cores }) = why.reason
+            else {
                 panic!("{why:?}, but not for {online} cores");
             };
             assert_ne!(cores, online);
@@ -326,6 +333,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
     }
     assert!(done.iter().all(|&d| d), "an entry that never starts");
+    restore(&entries);
     shutdown(m, &entries, find);
 
     // The memory.
@@ -352,10 +360,46 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
                 all += root.map(|(b, p)| part((b.into(), p.into()))).sum::<f64>();
             }
             assert!(all < 1.0 + 1e-6, "{all} of core {core} of {cores}");
+            entries.iter().for_each(|e| guarded(e, core, cores));
         }
     }
 
     assert!(Plan::new(m, 1, Interim).is_some(), "no plan");
+}
+
+/// Who gets the restore eventcount (ADR 0076; C21): the entropy service, and
+/// one other at most, and nobody where there is no such service.
+fn restore(entries: &[Entry<'_>]) {
+    let service = |e: &Entry<'_>| e.role == Some(aspis_object_id::well_known::ENTROPY_SERVICE);
+    let of = |e: &Entry<'_>| {
+        let mine =
+            |r: &aspis_boot::manifest::types::Route<'_>| r.resource == Resource::RestoreSignal;
+        e.routes.iter().filter(mine).count()
+    };
+    let (own, others): (Vec<_>, Vec<_>) = entries.iter().partition(|e| service(e));
+    let sum = |of_: Vec<&Entry<'_>>| of_.into_iter().map(of).sum::<usize>();
+    let (there, own, others) = (!own.is_empty(), sum(own), sum(others));
+    assert!(own <= 1 && others <= 1, "a restore that anybody may tell");
+    assert!(there || own + others == 0, "a restore that nobody hears of");
+}
+
+/// What a passive server's guardian needs (C18): a thread of its own that
+/// gets ahead of the server's, and 1 ms for the spare context beside its own.
+fn guarded(e: &Entry<'_>, core: usize, cores: usize) {
+    if !e.serves.iter().any(|s| s.passive) || usize::from(e.thread.core) % cores != core {
+        return;
+    }
+    for s in e.serves.iter().filter(|s| s.passive) {
+        assert!(!s.by_main && s.serves_at < e.thread.priority, "no guardian");
+    }
+    let (budget, period) = share_on(&e.jobs.shares, core, cores).expect("a share");
+    // In microseconds of both periods together, with nothing rounded.
+    let (own, its) = (
+        u128::from(e.thread.budget_us),
+        u128::from(e.thread.period_us),
+    );
+    let (budget, period) = (u128::from(budget), u128::from(period));
+    assert!((budget - 1_000) * its >= own * period, "no spare context");
 }
 
 /// What the startup block can carry of an entry's namespace (ADR 0078, rule
@@ -492,6 +536,17 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         &with_phases(manifest_of(servers()), PHASES_MS),
     );
 
+    /// A passive server, with room for its guardian's spare context.
+    fn passive(e: &mut Entry<'static>) {
+        e.serves = seq(vec![Served {
+            passive: true,
+            by_main: false,
+            ..served("main", 99)
+        }]);
+        e.thread.period_us = 100_000;
+        e.jobs.shares = seq(vec![share(1, 2_000, 100_000)]);
+    }
+
     // One entry changed.
     type Change = fn(&mut Entry<'static>);
     let changes: &[(&str, usize, Change)] = &[
@@ -598,12 +653,6 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             (e.jobs.cache_pages, e.jobs.cache_limit_pages) = (1, 1);
             e.jobs.cache_piece_bits = 16;
         }),
-        ("passive-not-built", STORE, |e| {
-            e.serves = seq(vec![Served {
-                passive: true,
-                ..served("main", 100)
-            }]);
-        }),
         ("no-time", DRIVER, |e| e.ready_within_ms = 0),
         ("condition-of-once", GATE, |e| e.class = Class::Once),
         ("bad-table", DRIVER, |e| e.jobs.table_bits = 13),
@@ -665,18 +714,55 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.namespace = seq(vec![prefix(b"/", "session")]);
         }),
         ("systype-alone", CLIENT, |e| e.namespace = Seq::default()),
+        ("restore-without-service", CLIENT, |e| {
+            e.routes = seq(vec![route("restore", Resource::RestoreSignal)]);
+        }),
+        ("second-restore", CLIENT, |e| {
+            e.role = Some(aspis_object_id::well_known::ENTROPY_SERVICE);
+            let twice = ["a", "b"].map(|n| route(n, Resource::RestoreSignal));
+            e.routes = seq(twice.into());
+        }),
+        ("passive-by-main", GATE, |e| {
+            passive(e);
+            e.serves = seq(vec![Served {
+                passive: true,
+                ..served("main", 99)
+            }]);
+        }),
+        ("passive-too-high", GATE, |e| {
+            passive(e);
+            e.thread.priority = 99;
+        }),
+        ("no-spare-share", GATE, |e| {
+            passive(e);
+            e.jobs.shares = seq(vec![share(1, 1_999, 100_000)]);
+        }),
+        ("no-spare-share-on-two", GATE, |e| {
+            passive(e);
+            let one = |core| share(core, 1_000, 100_000);
+            e.jobs.shares = seq(vec![one(1), one(2)]);
+        }),
+        ("passive", GATE, |e| {
+            passive(e);
+            e.role = Some(aspis_object_id::well_known::ENTROPY_SERVICE);
+            e.routes = seq(vec![route("restore", Resource::RestoreSignal)]);
+        }),
     ];
     for (name, i, change) in changes {
         let mut e = entries();
         change(&mut e[*i]);
         add(name, TEST, &manifest_of(e));
     }
-    // The same two on a number of cores that suits them.
-    for name in ["core-full-on-one", "past-share-on-two"] {
+    // The same three on a number of cores that suits them.
+    for name in [
+        "core-full-on-one",
+        "past-share-on-two",
+        "no-spare-share-on-two",
+    ] {
         let (_, i, change) = changes.iter().find(|c| c.0 == name).expect("one above");
         let mut e = entries();
         change(&mut e[*i]);
-        let cores = if name == "past-share-on-two" { 1 } else { 3 };
+        let cores = if name.ends_with("-on-two") { 1 } else { 3 };
         add(&format!("{name}-of-{cores}"), cores, &manifest_of(e));
     }
     let mut e = entries();

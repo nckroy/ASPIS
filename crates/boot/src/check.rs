@@ -21,7 +21,7 @@
 //! | 9 | The service pieces fit in their half of the bank, and each piece holds its parts |
 //! | 10 | The root server's slots hold the grants, endpoints and offers |
 //! | 11 | A manager's and a client's tables hold the grants |
-//! | 12 | The seed and the pool go to one entry, and a role is a node service's |
+//! | 12 | The seed and the pool go to one entry. The restore eventcount goes to the entropy service, by its role, and to at most one other. A role is a node service's |
 //! | 13 | An entry whose end reboots the node is critical |
 //! | 14 | Nothing is asked for that isn't built yet |
 //! | 15 | No deadline is 0: nothing could meet it |
@@ -39,6 +39,7 @@
 //! | 27 | The entry that gets the pool is the memory server: its end reboots the node, it serves an endpoint, and no other entry calls a server above the lowest of its endpoints |
 //! | 28 | With such an entry, the low watermark covers what every job may always borrow, and the headroom covers the low watermark |
 //! | 29 | A cache job's limit, its piece and the memory server's rows fit |
+//! | 30 | A passive endpoint is served by another thread than the main one, which is its guardian: the main thread runs above it, and the entry's share has room for the guardian's spare context |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So does the pool as number 1, of
@@ -375,6 +376,12 @@ pub enum Reason {
     SecondSeed,
     /// Another entry gets the pool already.
     SecondPool,
+    /// The restore eventcount goes to an entry, and none is the entropy
+    /// service.
+    RestoreWithoutService,
+    /// The entropy service, or another entry, gets the restore eventcount
+    /// already.
+    SecondRestore,
     /// The role isn't a node service's number (ADR 0070, rule 5).
     UnknownRole,
     /// Another entry has the role already.
@@ -387,8 +394,6 @@ pub enum Reason {
     // Rule 14.
     /// The entry asks for a cache job, which would pass rule 29.
     CacheNotBuilt,
-    /// An endpoint is passive.
-    PassiveNotBuilt,
     // Rule 15.
     /// `ready_within_ms`, `stop_within_ms`, `liveness_ms`, a condition's
     /// `within_ms` or the watchdog's time is 0.
@@ -462,6 +467,19 @@ pub enum Reason {
     /// There is a memory server, and it has no row for each of the other
     /// entries and the cache jobs.
     TooManyLentJobs,
+    // Rule 30.
+    /// The main thread serves a passive endpoint: nobody would be its
+    /// guardian.
+    PassiveByMain,
+    /// A passive endpoint is served as high as the main thread runs, or
+    /// higher, so its guardian couldn't get ahead of it.
+    PassiveTooHigh,
+    /// The entry's share of its main thread's core, less that thread's own
+    /// budget, is under [`MIN_BUDGET_US`]: there is no room for the spare
+    /// context.
+    NoSpareShare {
+        cores: usize,
+    },
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -526,12 +544,15 @@ impl fmt::Display for Reason {
             PoolNotReboot => "gets the pool, and its end doesn't reboot the node",
             LowWatermark => "has a low watermark under 3072 pages",
             HeadroomUnderWatermark => "has a headroom under its low watermark",
+            RestoreWithoutService => {
+                "gets the restore eventcount, and no entry is the entropy service"
+            }
+            SecondRestore => "is one too many to get the restore eventcount",
             UnknownRole => "has a role that isn't a node service's",
             DuplicateRole => "has another entry's role",
             BadRoute => "has a route whose core or offer doesn't fit its resource",
             RebootNotCritical => "reboots the node when it ends, and isn't critical",
             CacheNotBuilt => "asks for a cache job, which isn't built yet",
-            PassiveNotBuilt => "asks for a passive endpoint, which isn't built yet",
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
             NoTime => "has a deadline of 0 ms, which nothing can meet",
             ConditionOfOnce => "makes a condition, and is a task that ends",
@@ -558,6 +579,14 @@ impl fmt::Display for Reason {
             CacheLimitUnderPages => "has a cache job with a limit under its reservation",
             BadCachePiece => "has a cache job with a piece that isn't of 2^17 to 2^24 octets",
             TooManyLentJobs => "has a memory server, and more than 31 other entries and cache jobs",
+            PassiveByMain => "serves a passive endpoint on its main thread, which must guard it",
+            PassiveTooHigh => "serves a passive endpoint no lower than its main thread runs",
+            NoSpareShare { cores } => {
+                return write!(
+                    f,
+                    "has no share left for a passive server's spare context, with {cores} cores"
+                );
+            }
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -752,7 +781,7 @@ fn names(i: usize, e: &Entry<'_>, rows: &Rows<'_>) -> Result<(), Reason> {
     env::check_manifest(&e.environment).map_err(Reason::BadEnvironment)
 }
 
-/// Rule 4, for an entry on its own; and rules 10 and 14, for what it
+/// Rule 4, for an entry on its own; and rules 10 and 30, for what it
 /// serves.
 fn priorities(e: &Entry<'_>) -> Result<(), Reason> {
     let t = &e.thread;
@@ -771,8 +800,11 @@ fn priorities(e: &Entry<'_>) -> Result<(), Reason> {
         if runs_at < s.serves_at {
             return Err(Reason::ServesTooHigh);
         }
-        if s.passive {
-            return Err(Reason::PassiveNotBuilt);
+        if s.passive && s.by_main {
+            return Err(Reason::PassiveByMain);
+        }
+        if s.passive && s.serves_at >= t.priority {
+            return Err(Reason::PassiveTooHigh);
         }
     }
     Ok(())
@@ -1005,12 +1037,21 @@ fn namespace(e: &Entry<'_>) -> Result<(), Reason> {
 
 /// Rule 12.
 fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
-    let (mut seeds, mut pools) = (0, 0);
+    let (mut seeds, mut pools, mut others, mut services) = (0, 0, 0, 0);
+    let service = Some(well_known::ENTROPY_SERVICE);
+    let is_there = m.entries.iter().any(|e| e.role == service);
     for (i, e) in m.entries.iter().enumerate() {
         for r in e.routes.iter() {
             let (count, reason) = match r.resource {
                 Resource::Seed => (&mut seeds, Reason::SecondSeed),
                 Resource::Pool => (&mut pools, Reason::SecondPool),
+                Resource::RestoreSignal if !is_there => {
+                    return Err(at(i, Reason::RestoreWithoutService));
+                }
+                Resource::RestoreSignal if e.role == service => {
+                    (&mut services, Reason::SecondRestore)
+                }
+                Resource::RestoreSignal => (&mut others, Reason::SecondRestore),
                 _ => continue,
             };
             *count += 1;
@@ -1311,8 +1352,8 @@ pub fn share_on<'a>(shares: &Seq<'a, EntryShare>, core: usize, cores: usize) -> 
     Some((budget, period))
 }
 
-/// Rule 5, for `cores` cores online, by the kernel's own arithmetic
-/// (`ksched::share`).
+/// Rule 5, and rule 30's room for a spare context, for `cores` cores online,
+/// by the kernel's own arithmetic (`ksched::share`).
 fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal> {
     for core in 0..cores {
         let mut used = Used::EMPTY;
@@ -1335,9 +1376,13 @@ fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal>
                 let past = at(i, Reason::PastShare { cores });
                 let (b, p) = share.ok_or(past)?;
                 let (budget, period) = (e.thread.budget_us, e.thread.period_us);
-                Used::EMPTY
+                let main = Used::EMPTY
                     .admit(Share::new(b, p), budget.into(), period.into())
                     .map_err(|_| past)?;
+                if e.serves.iter().any(|s| s.passive) {
+                    main.admit(Share::new(b, p), MIN_BUDGET_US.into(), p)
+                        .map_err(|_| at(i, Reason::NoSpareShare { cores }))?;
+                }
             }
         }
     }

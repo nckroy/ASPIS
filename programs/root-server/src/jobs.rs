@@ -30,8 +30,10 @@ use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::Outcome;
 use aspis_boot::{ENTRIES, originals};
 use aspis_rt::interfaces::cnode::v1::types::Rights;
+use aspis_rt::interfaces::endpoint::v1 as endpoint;
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
-use aspis_rt::kernel::Job;
+use aspis_rt::kernel::{Endpoint, Job};
+use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::{AllocError, Object, Pool, size};
 use aspis_spawn::JobError;
 use idl_rt::kernel::Slot;
@@ -158,10 +160,21 @@ fn failed(name: &str, what: &str, error: u32) -> Outcome {
     Outcome::Failed(error)
 }
 
+/// Marks an endpoint calls-only, for a passive server.
+fn mark(endpoint: &CSlot) -> Result<(), u32> {
+    let endpoint = Endpoint::from(Slot(endpoint.address));
+    endpoint::Calls::set_calls_only(&endpoint).map_err(|e| e.app().map_or(0, |a| a.code().into()))
+}
+
 /// Makes what lasts for all the runs of the entry at `place` from its
 /// service job's piece: the memory of the runs' jobs, the endpoints it
 /// serves on, and the keep node and the keep memory. The largest is made
 /// first, so none is padded.
+///
+/// **A passive endpoint is marked calls-only as soon as it is made** (ADR
+/// 0051, rule 3): the kernel marks one only while it has no other capability
+/// and nobody waits at it. Without the mark its server doesn't start, so a
+/// failure is the entry's.
 fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
     let j = &e.jobs;
     let mut parts = [None; 4 + MAX_SERVES as usize];
@@ -189,6 +202,7 @@ fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
     }
     parts.sort_unstable_by_key(|p| core::cmp::Reverse(p.map_or(0, bits)));
 
+    let passive = |n| e.serves.iter().nth(n).is_some_and(|s| s.passive);
     let mut from = Pool::<1>::new();
     from.add(
         rows.slot(place, Place::ServicePiece).address,
@@ -216,12 +230,17 @@ fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
             }
             Part::Endpoint(n) => from.retype(Object::Endpoint, 1, &rows.endpoint(place, n)),
         };
-        if let Err(e) = made {
+        let made = made.map_err(|e| match e {
+            AllocError::NoMemory => 0,
+            AllocError::Retype(e) => e.app().map_or(0, |a| a.code().into()),
+        });
+        let marked = made.and_then(|_| match p {
+            Part::Endpoint(n) if passive(n) => mark(&rows.endpoint(place, n)),
+            _ => Ok(()),
+        });
+        if let Err(e) = marked {
             revoke(&rows.slot(place, Place::ServicePiece));
-            return Err(match e {
-                AllocError::NoMemory => 0,
-                AllocError::Retype(e) => e.app().map_or(0, |a| a.code().into()),
-            });
+            return Err(e);
         }
     }
     Ok(())

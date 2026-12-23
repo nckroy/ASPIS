@@ -153,6 +153,11 @@ interface manifest {
         /// A session of the root server's interface for shutdown, which may
         /// say that the power key was pressed, and nothing else.
         power_key = 13,
+        /// The restore eventcount, which the entropy service advances when
+        /// the machine is a new one, and which says that it resumed when
+        /// another entry advances it (ADR 0076). The service gets it, and at
+        /// most one other entry.
+        restore_signal = 14,
     }
 
     /// An entry's share of one core (ADR 0058, rule 8), in microseconds.

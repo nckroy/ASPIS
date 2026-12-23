@@ -25,12 +25,14 @@ pub struct Boot {
     pub device_tree: Option<CSlot>,
     pub information: Option<CSlot>,
     pub framebuffer: Option<CSlot>,
+    /// B's own ([`entropy::make_restore`]).
+    pub restore: CSlot,
 }
 
 impl Boot {
     /// What the boot gave. It names every object, and leaves the slot of one
     /// that it hasn't empty.
-    pub fn of(start: &Start<'_>) -> Boot {
+    pub fn of(start: &Start<'_>, restore: CSlot) -> Boot {
         let root = CNode::from(Slot(start.block.self_.root_cnode));
         let there = |name| {
             let slot = start.slot(start.cap(name)?)?;
@@ -43,6 +45,7 @@ impl Boot {
             device_tree: there("device_tree"),
             information: there("boot_info"),
             framebuffer: there("framebuffer"),
+            restore,
         }
     }
 }
@@ -84,6 +87,7 @@ impl Answer {
 pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
     match route.resource {
         Resource::Seed => entropy::seed(&on.boot),
+        Resource::RestoreSignal => entropy::restore(&on.boot),
         Resource::DeviceTree => devices::device_tree(&on.boot),
         Resource::DeviceControl => devices::control(on, run),
         Resource::DeviceAuthority => devices::authority(),

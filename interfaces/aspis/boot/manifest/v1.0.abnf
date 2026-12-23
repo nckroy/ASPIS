@@ -28,7 +28,7 @@ t-class = %x01 / %x02 / %x03
 t-stop-phase = %x02 / %x03 / %x04 / %x07 / %x08 / %x09
 
 ; resource
-t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A / %x0B / %x0C / %x0D
+t-resource = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08 / %x09 / %x0A / %x0B / %x0C / %x0D / %x0E
 
 ; share
 t-share = u16 u32 u32
