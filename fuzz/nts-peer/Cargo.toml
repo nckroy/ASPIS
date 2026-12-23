@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# A time server for the tests of aspis-network-time (C34c). So far it has the
+# TLS alone.
+#
+# Its TLS is the server's half of rustls 0.24.0-dev.4, unchanged. The
+# cryptography under it is ASPIS's own, as at the client's end: rustls's own
+# providers and the check of certificates that they bring have ISC code, which
+# ADR 0008, rule 4 and `deny.toml` don't allow. **So it can't find an error
+# that both ends make.** crates/network-time's own tests ask OpenSSL.
+#
+# It is a package of its own, which `cargo xtask test` runs in a command of
+# its own, as quinn-oracle is: no other test then builds with its features.
+[package]
+name = "nts-peer"
+description = "A time server with the server's half of rustls, for the tests of aspis-network-time (C34c)"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+authors = ["Nicole Roy"]
+publish = false
+rust-version = "1.100"
+# Declare each new file in tests/ here: iCloud's conflict copies would
+# otherwise be built as tests.
+autotests = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[dependencies]
+aspis-crypto = { path = "../../crates/crypto", features = ["outside"] }
+aspis-tls = { path = "../../crates/tls" }
+rustls = { version = "=0.24.0-dev.4", default-features = false }
+# It signs as a time server does. aspis-crypto can only check an RSA signature
+# that stands alone.
+rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "pkcs1v15"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+aspis-network-time = { path = "../../crates/network-time" }
+aspis-nts = { path = "../../crates/nts" }
+aspis-public-cert = { path = "../../crates/public-cert" }
+# What a block takes in a program's own allocator.
+aspis-rt = { path = "../../crates/rt", features = ["heap"] }
+fuzz-alloc = { path = "../alloc" }
+
+[[test]]
+name = "handshake"
+path = "tests/handshake.rs"
+
+[[test]]
+name = "heap"
+path = "tests/heap.rs"
