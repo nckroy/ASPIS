@@ -9,8 +9,10 @@
 //! test trap: `svc #0x7e57` with the trap's call number in `x8`, REPORT
 //! (2) with the value in `x0`, and END (0). The kernel-call fuzzer's
 //! supervisor also raises interrupts with it, SPI_PEND (68) and MSI_WRITE
-//! (70), and the test root program asks where memory lies, PHYSICAL (73), and its REPORTs carry an argument in `x1` ([`tell`]). The module
-//! exists only in test builds (`cfg(aspis_test_build)`), for the target.
+//! (70), and its REPORTs carry an argument in `x1` ([`tell`]). The test root
+//! program asks where memory lies, PHYSICAL (73), and a client of the display
+//! driver makes the kernel panic, PANIC (74). The module exists only in test
+//! builds (`cfg(aspis_test_build)`), for the target.
 //!
 //! The root server also reads the serial line with an `svc` of its own,
 //! `svc #0x1f01` ([`uart_read`]; K92).
@@ -39,6 +41,7 @@ const REPORT: u64 = 2;
 const SPI_PEND: u64 = 68;
 const MSI_WRITE: u64 = 70;
 const PHYSICAL: u64 = 73;
+const PANIC: u64 = 74;
 
 /// Reads one octet of the marker, so the marker stays in the program.
 fn touch() {
@@ -170,6 +173,14 @@ pub fn physical(capability: u64, page: u64) -> Option<u64> {
         (0, at) => Some(at),
         _ => None,
     }
+}
+
+/// Has the kernel panic, with `forced by the test trap`, whatever else runs
+/// (C24). A test build then ends QEMU, unless the kernel's argument
+/// `test.on-panic=halt` says otherwise. It returns only from a kernel that
+/// doesn't know the call.
+pub fn panic_kernel() {
+    trap(PANIC, 0, 0);
 }
 
 /// Ends the test program: the thread suspends itself. It never returns:

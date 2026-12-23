@@ -64,12 +64,13 @@
 //! | 71 | `0x0d03` | ITS_SETUP | x0 interrupt control, x1 the untyped capability the ITS's tables are made from | x0 status; x1 the size in bits the tables need, on "invalid argument" for a piece too small (K38) |
 //! | 72 | trap only | ITS_TEST (tests only) | x0 the operation: 0 make the next wait for the ITS fail, 1 restore a failed ITS, 2 read the queue's positions when the last device object was freed, 3 make the next IRQ_GET's trigger readback differ (the next one that decodes takes it, refused or not) | x0 status; for 2, x1 `GITS_CREADR`, x2 `GITS_CWRITER`, x3 the offset after the teardown's last `SYNC` |
 //! | 73 | trap only | PHYSICAL (tests only; C20a): where memory lies, which no call tells a program | x0 an untyped or memory object capability, x1 a page of it | x0 status, "invalid argument" for a page past its end or not resident; x1 the page's physical address |
+//! | 74 | trap only | PANIC (tests only; C24): the kernel panics, with `forced by the test trap`, while the program's other threads and other programs run | — | — |
 //!
 //! In fuzz mode (`crate::testing::fuzz`), REPORT takes a second argument,
 //! in x1, and the trap is closed to every thread but the first, except for
 //! an executor's two REPORTs: `svc #0x7e57` is an unknown system call.
 //!
-//! Trap numbers 23 to 31, 74 to 79 and 99 are unused, and no call's number
+//! Trap numbers 23 to 31, 75 to 79 and 99 are unused, and no call's number
 //! is added after C16: a later call has a real number only (`kabi::call`),
 //! which tests reach through the kernel interface library. C15 took 32 to
 //! 63 and C16 80 to 98, below. C13b's calls, 64 to 72, are decoded in
@@ -214,8 +215,8 @@ pub const WORD_WAIT: u64 = 49;
 pub const WORD_WAKE: u64 = 50;
 pub const MO_INFO: u64 = 51;
 
-// C13b's (64 to 72), and C20a's (73; 74 to 79 are kept for later chunks,
-// and C15 takes 32 to 63).
+// C13b's (64 to 72), C20a's (73) and C24's (74; 75 to 79 are kept for later
+// chunks, and C15 takes 32 to 63).
 pub const IRQ_GET: u64 = 64;
 pub const IRQ_ACK: u64 = 65;
 pub const IRQ_SET_EC: u64 = 66;
@@ -226,6 +227,7 @@ pub const MSI_WRITE: u64 = 70;
 pub const ITS_SETUP: u64 = 71;
 pub const ITS_TEST: u64 = 72;
 pub const PHYSICAL: u64 = 73;
+pub const PANIC: u64 = 74;
 
 // C16's (80 to 98; 99 is kept for later chunks).
 pub const JOB_CHILD: u64 = 80;
@@ -504,6 +506,7 @@ pub fn handle(t: Tcb, cx: &syscall::Cx) {
         MSI_WRITE => irq::msi_write(t, x0),
         ITS_TEST => irq::its_test(t, x0),
         PHYSICAL => vm::physical(t, x0, t.with(|b| b.ctx.x[1])),
+        PANIC => panic!("forced by the test trap"),
         // The adapted aliases: the reply object in x6.
         REPLY => {
             super::status::dispatched(t, real::REPLY_REPLY);
