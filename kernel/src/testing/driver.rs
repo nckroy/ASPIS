@@ -206,6 +206,19 @@ pub fn check(now: u64) {
     unsafe { aspis_driver_leave(SAVED.get()) }
 }
 
+/// After [`run_until`] ended in a panic that the test caught
+/// (`super::catch`): stops the running thread, as [`check`] would have, and
+/// lets the next [`run_until`] begin. The panic must have come from an entry
+/// from EL0 on this core.
+pub fn abandoned() {
+    assert!(mine(), "no run_until was cut off");
+    CAUGHT.store(0, Ordering::Release);
+    super::timing::driver_stops();
+    run::stop_current(Stop::Preempted);
+    ACTIVE.store(false, Ordering::Relaxed);
+    crate::timer::disarm();
+}
+
 /// Called by the exit path as it returns to `t`, under the kernel lock: on
 /// a core other than the driver's, while [`run_until_running`] waits for
 /// `t`, if the condition holds here, this core takes the lock next only
