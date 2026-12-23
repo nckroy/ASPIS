@@ -184,6 +184,8 @@ struct End {
 }
 
 fn run(script: Script, deadline: Option<u64>) -> End {
+    // Another disk each time, whose numbers begin again.
+    aspis_store::testing::restart(0);
     // A request costs one count before it and one in the driver.
     let w = World::new(3, 1);
     let line = Line::new();

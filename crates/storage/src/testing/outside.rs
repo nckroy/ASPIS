@@ -145,12 +145,14 @@ struct Inside {
 }
 
 impl Outside {
-    /// One whose octets follow from this seed.
+    /// One whose octets follow from this seed. They aren't those of the
+    /// store's own test numbers with that seed, which a test may use beside
+    /// it.
     pub fn new(seed: u64) -> Self {
         Self(Rc::new(Inside {
             now: Cell::new(1_000),
             lines: RefCell::default(),
-            rng: RefCell::new(Rng::new(seed)),
+            rng: RefCell::new(Rng::new(seed ^ 0x656E_7472_6F70_7921)),
             asked: RefCell::default(),
             good: Cell::new(usize::MAX),
             bad: Cell::new((0, Unanswered::Gone)),

@@ -41,8 +41,11 @@ use aspis_storage::{
     wire::{LIMITS, SERVED},
 };
 use aspis_store::{
-    Block, BlockDevice, IoError,
-    testing::{self as testing_store, Room, Seeded, samples},
+    Block, BlockDevice, IoError, format,
+    testing::{
+        self as testing_store, Room, Seeded, samples,
+        scan::{self, Kind},
+    },
 };
 use idl_rt::{
     cap::Rights,
@@ -55,6 +58,11 @@ use site::{Process, Site};
 
 const PAGE: u64 = 4096;
 const BLOCKS: u64 = 2048;
+/// The volume, as [`Around`] makes it.
+const VOLUME: format::Volume = format::Volume {
+    uuid: Uuid::from_octets([1; 16]),
+    blocks: BLOCKS,
+};
 /// The managers' roles, by the places of their grants. The third has none.
 const ROLES: [Option<u32>; 3] = [Some(7), Some(8), None];
 const FIRST: u64 = 0;
@@ -704,11 +712,16 @@ fn a_fault_handler_asks_why_a_page_isnt_there() {
     w.faults();
     cache.write(memory, 1, 0, &[9; PAGE as usize]).unwrap();
     c.commit(&[1]).unwrap();
-    w.around.disk.fault(|d| {
-        let nines = |b: &u64| d.image().block(*b).iter().all(|&o| o == 9);
-        let at = d.image().written().find(nines).unwrap();
-        d.break_block(at);
+    // The page's block, by the write that made it: the only one of a page
+    // so far.
+    let at = w.around.disk.sim(|d| {
+        let written = scan::writes(d, &testing_store::KEY, &VOLUME);
+        let mut pages = written.iter().filter(|(kind, _)| *kind == Kind::Page);
+        let (_, page) = pages.next().unwrap();
+        assert!(pages.next().is_none(), "more than one page");
+        page.address
     });
+    w.around.disk.fault(|d| d.break_block(at));
     assert_eq!(one.why(5000), Err(Said::failed("media_error")));
     w.around.disk.mend();
     assert!(one.why(5000).is_ok());

@@ -23,7 +23,9 @@ use aspis_store::{
     cache::Tag,
     format::{MIN_BLOCKS, root::SLOTS},
     mount::{self, Probe, probe},
-    testing::{Image, KEY, Loss, Rng, SimDisk, format as store_format, numbers, runs, samples},
+    testing::{
+        Image, KEY, Loss, Rng, SimDisk, format as store_format, numbers, restart, runs, samples,
+    },
 };
 
 /// Memory for one volume.
@@ -88,6 +90,7 @@ fn found(image: &Image) -> Probe {
 }
 
 /// The seed in each root record: that of a volume whose other one is gone.
+/// It mounts copies, with the store's own test numbers.
 fn seeds(image: &Image, key: &[u8; KEY_LEN]) -> [Option<[u8; 64]>; 2] {
     [0, 1].map(|slot: usize| {
         let mut image = image.clone();
@@ -113,7 +116,8 @@ fn same(a: &Image, b: &Image) -> bool {
 }
 
 /// A volume that one start made, with its page as the next start of the
-/// computer finds it.
+/// computer finds it. Its entropy service is no other's in the test, so the
+/// store's guard sees every number of the volume and its copies.
 fn made() -> (Image, Page, Up) {
     let mut disk = SimDisk::new(MIN_BLOCKS);
     let mut page = Page::new(None, true);
@@ -222,7 +226,7 @@ fn each_page_with_each_partition() {
                 cases += 1;
                 let case = format!("{name}, key: {has_key}, next: {has_next}");
                 let mut page = Page::new(has_key.then_some(key), has_next);
-                let out = Outside::new(2);
+                let out = Outside::new(200 + cases);
                 let mut disk = SimDisk::from_image(image.clone());
                 let r = start(&mut disk, &mut page, &out);
                 let want = match (name, has_key, has_next) {
@@ -259,6 +263,7 @@ fn a_crash_at_every_write_of_a_first_start() {
     let up = start(&mut disk, &mut first, &Outside::new(3)).unwrap();
     let key = first.key().unwrap();
     let (mut empty, mut volume) = (0, 0);
+    let mut crashes = 0;
     for point in 0..=disk.events() {
         let losses = [Loss::All, Loss::None, Loss::AllButLast];
         for loss in losses.into_iter().chain((0..6).map(Loss::Random)) {
@@ -268,7 +273,10 @@ fn a_crash_at_every_write_of_a_first_start() {
             let there = found(&image);
             page.reboot(there);
             let mut next = SimDisk::from_image(image);
-            let out = Outside::new(1_000 + point as u64);
+            // Each has numbers of its own, and the first start's are still
+            // the volume's.
+            crashes += 1;
+            let out = Outside::new(1_000 + crashes);
             let again = start(&mut next, &mut page, &out).expect(&case);
             assert_eq!(again.seed, Ok(Seed::New), "{case}");
             let now = page.key().unwrap();
@@ -306,6 +314,9 @@ fn a_restart_at_every_write_of_a_first_start() {
     for flush in [false, true] {
         for at in 0..if flush { whole.2 } else { whole.1 } {
             let case = format!("{at}, flush: {flush}");
+            // Another disk each time, whose numbers begin again. Both starts
+            // below are of one, so nothing comes between them.
+            restart(0);
             let mut disk = SimDisk::new(MIN_BLOCKS);
             if flush {
                 disk.fail_flush(at, true);
@@ -405,10 +416,12 @@ fn entropy_that_comes_late() {
     let (volume, page, _) = made();
     let key = page.key();
     let empty = Image::new(MIN_BLOCKS);
+    let mut cases = 0;
     for (image, key, next, draws) in [(&volume, key, false, 1), (&empty, None, true, 4)] {
         for good in 0..draws {
             for bad in [1, 2, 28, 29, 30, 31] {
-                let out = Outside::new(6);
+                cases += 1;
+                let out = Outside::new(600 + cases);
                 out.fail(good, bad, Unanswered::NotYet(Waits::Gate));
                 let from = out.now();
                 let mut disk = SimDisk::from_image(image.clone());
@@ -434,10 +447,12 @@ fn an_entropy_service_that_ends_at_each_call() {
     let (volume, page, before) = made();
     let key = page.key();
     let empty = Image::new(MIN_BLOCKS);
+    let mut cases = 0;
     for (image, key, next, calls) in [(&volume, key, false, 1), (&empty, None, true, 4)] {
         for n in 0..=calls + 2 {
             for why in REASONS {
-                let out = Outside::new(7);
+                cases += 1;
+                let out = Outside::new(700 + cases);
                 out.fail(n, usize::MAX, why);
                 let mut page = Page::new(key, next);
                 let mut disk = SimDisk::from_image(image.clone());
@@ -491,7 +506,7 @@ fn a_seed_that_cant_be_written_stops_the_volume() {
     for at in 0..writes {
         let mut disk = SimDisk::from_image(volume.clone());
         disk.fail_write(at, true);
-        let out = Outside::new(8);
+        let out = Outside::new(800 + 2 * at);
         let r = start(&mut disk, &mut Page::new(Some(key), false), &out);
         let lines = out.lines();
         match r {
@@ -507,7 +522,7 @@ fn a_seed_that_cant_be_written_stops_the_volume() {
             Asked::Draw(o) if o.len() == 64 => Some(o),
             _ => None,
         });
-        let next = Outside::new(9);
+        let next = Outside::new(801 + 2 * at);
         start(&mut disk, &mut Page::new(Some(key), false), &next).unwrap();
         let Some(Asked::Submit(seed)) = next.asked().into_iter().nth(1) else {
             panic!("no seed");
@@ -606,8 +621,7 @@ fn a_volume_that_doesnt_fit() {
     assert_eq!(r, Err(End::Probe(Error::Media)));
 }
 
-/// What the store's other answers mean. It gives the first two once it
-/// encrypts.
+/// What the store's other answers mean, and what the log says of each.
 #[test]
 fn what_a_failed_mount_means() {
     for (e, end, line) in [

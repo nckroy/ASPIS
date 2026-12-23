@@ -25,13 +25,21 @@ use aspis_storage::{
     },
 };
 use aspis_store::{
-    Block,
-    testing::{Room, Seeded, audit, objects::engine, rig::forget_frames, samples},
+    Block, format,
+    testing::{
+        KEY, Room, Seeded, SimDisk, audit,
+        objects::engine,
+        rig::forget_frames,
+        samples,
+        scan::{self, Kind},
+    },
 };
 
 const PAGE: u64 = 4096;
 /// The volume's blocks: enough for an object as large as the cache.
 const BLOCKS: u64 = 4096;
+/// The volume's UUID, which [`Around`] gives it.
+const UUID: Uuid = Uuid::from_octets([1; 16]);
 /// The two managers.
 const A: u32 = 1;
 const B: u32 = 2;
@@ -43,6 +51,19 @@ fn id(n: u64) -> ObjectId {
 fn around(frames: usize) -> Around {
     aspis_store::testing::restart(0);
     Around::new(1, BLOCKS, frames)
+}
+
+/// The blocks that a page was written to since the format, in order. The
+/// disk alone doesn't show which they are: a sealed page looks like any
+/// other block.
+fn pages(disk: &SimDisk) -> Vec<u64> {
+    let volume = format::Volume {
+        uuid: UUID,
+        blocks: BLOCKS,
+    };
+    let written = scan::writes(disk, &KEY, &volume).into_iter();
+    let pages = written.filter(|(kind, _)| *kind == Kind::Page);
+    pages.map(|(_, entry)| entry.address).collect()
 }
 
 /// Makes an object of A's and opens it to grow to `most`.
@@ -1012,6 +1033,9 @@ fn a_page_that_cant_be_read() {
         commit(w, 1).unwrap();
         w.idle();
     });
+    // The pages' blocks, by the writes that made them.
+    let blocks = a.disk.sim(|d| pages(d));
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
     a.run(|w| {
         w.turn(|s| s.open(id(1), A, 0)).unwrap();
         let m = w.memory(id(1)).unwrap();
@@ -1021,19 +1045,12 @@ fn a_page_that_cant_be_read() {
         assert!(w.server.storage().unwrap().takes_changes());
         // Trying again helps, here.
         holds(w, m, PAGE..2 * PAGE, 1);
-        // The page's block, which is the last that a read asked for.
-        let block = w.disk.sim(|d| {
-            let of_ones = |b: &u64| d.image().block(*b).iter().all(|&o| o == 1);
-            let all: Vec<_> = d.image().written().filter(of_ones).collect();
-            assert_eq!(all.len(), 4, "the store encrypts: find them elsewise");
-            all
-        });
         w.disk.fault(|d| {
             let mut image = d.image().clone();
-            for b in block {
+            for &b in &blocks {
                 image.flip(b, 7, 1);
             }
-            *d = aspis_store::testing::SimDisk::from_image(image);
+            *d = SimDisk::from_image(image);
         });
         assert_eq!(code(w.read(m, 3)), CHECKSUM_MISMATCH);
         holds(w, m, 0..2 * PAGE, 1);
@@ -1207,18 +1224,20 @@ fn a_flood_of_messages() {
 
 // ---- What is on the disk ------------------------------------------------------------
 
-/// No block of the disk ever has what a client wrote. That is so once the
-/// store encrypts, and not before.
+/// No block of the disk ever has what a client wrote: not the whole disk as
+/// it is after each step, and no write that a later one covered.
 #[test]
-#[ignore = "needs the store that encrypts (../diskseal/plan.md, branch store-encrypts)"]
 fn nothing_readable() {
     const MARKER: &[u8; 32] = b"what a client keeps from others!";
     let has = |octets: &[u8]| octets.windows(16).any(|w| w == &MARKER[..16]);
     let mut a = around(4);
     let look = |w: &Whole<'_, '_>| {
         w.disk.sim(|d| {
-            for block in d.image().written() {
+            for block in 0..d.image().blocks() {
                 assert!(!has(d.image().block(block)), "block {block}");
+            }
+            for (block, octets) in d.written() {
+                assert!(!has(octets), "a write of block {block}");
             }
         });
     };
@@ -1226,12 +1245,15 @@ fn nothing_readable() {
         let m = make(w, 1, 8 * PAGE, 0);
         for page in 0..8 {
             w.write(m, page * PAGE + 100, MARKER).unwrap();
+            // The search does find it where it is in the open.
+            assert!(has(&w.read(m, page).unwrap()[..]));
             look(w);
         }
         w.turn(|s| s.set_attribute(id(1), A, 0x100, MARKER))
             .unwrap();
         commit(w, 1).unwrap();
         look(w);
+        assert_eq!(w.disk.sim(|d| pages(d)).len(), 8);
         for _ in 0..3 {
             w.outside.sleep_ms(CHECKPOINT_SECONDS * 1_000);
             w.idle();
