@@ -18,6 +18,11 @@
 //! The state is a secret: it clears itself on drop, and isn't `Clone`,
 //! since two copies would give the same output (ADR 0069, rule 5). It
 //! needs no heap.
+//!
+//! **A generator may live outside of the instance,** in memory that its
+//! owner chose: a process's child generator does, so that `fork` can leave
+//! it out (ADR 0076, rule 8). [`HmacDrbg::export`] uses the instance up, and
+//! [`HmacDrbg::import`] makes it again.
 
 use zeroize::Zeroize;
 
@@ -50,6 +55,9 @@ impl HmacDrbg {
     pub const MAX_REQUEST: usize = 1 << 16;
     /// The most requests between two seedings (Table 2).
     pub const RESEED_INTERVAL: u64 = 1 << 48;
+    /// The octets of a state outside of an instance: K, V, and the count of
+    /// requests since the last seeding, plus one, u64 big-endian.
+    pub const STATE_LEN: usize = 2 * OUT_LEN + 8;
 
     /// An instance seeded with `entropy` and `nonce`, under the
     /// personalization string `personalization`, which may be empty
@@ -108,6 +116,34 @@ impl HmacDrbg {
         self.mix(&[additional]);
         self.reseed_counter += 1;
         Ok(())
+    }
+
+    /// Writes the state to `to`, and uses the instance up, so that there is
+    /// one state still. What `to` holds is as secret as the instance was: the
+    /// caller clears it once [`Self::import`] has read it, and never imports
+    /// it twice, since both would give the same output.
+    pub fn export(self, to: &mut [u8; Self::STATE_LEN]) {
+        let (key, rest) = to.split_at_mut(OUT_LEN);
+        let (value, count) = rest.split_at_mut(OUT_LEN);
+        key.copy_from_slice(self.key.as_bytes());
+        value.copy_from_slice(self.value.as_bytes());
+        count.copy_from_slice(&self.reseed_counter.to_be_bytes());
+    }
+
+    /// The instance whose state [`Self::export`] wrote to `from`, which the
+    /// caller then clears. None if the count is one that no instance has: 0,
+    /// which memory of zeros has, or one past the limit.
+    pub fn import(from: &[u8; Self::STATE_LEN]) -> Option<Self> {
+        let (key, rest) = from.split_first_chunk()?;
+        let (value, count) = rest.split_first_chunk()?;
+        let reseed_counter = u64::from_be_bytes(*count.first_chunk()?);
+        (1..=Self::RESEED_INTERVAL + 1)
+            .contains(&reseed_counter)
+            .then(|| Self {
+                key: Secret::new(key),
+                value: Secret::new(value),
+                reseed_counter,
+            })
     }
 
     /// HMAC_DRBG_Update (section 10.1.2.2), with the provided data in

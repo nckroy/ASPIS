@@ -132,3 +132,44 @@ fn output(drbg: &mut HmacDrbg) -> [u8; 40] {
     drbg.generate(&mut out, b"").unwrap();
     out
 }
+
+/// A generator that is exported and imported before each request gives what
+/// one gives that never left, after a reseeding too.
+#[test]
+fn an_exported_state_goes_on() {
+    let new = || HmacDrbg::new(&[1; 32], &[2; 16], b"a").unwrap();
+    let (mut stays, mut leaves) = (new(), new());
+    for n in 0..20u8 {
+        let mut state = [0; HmacDrbg::STATE_LEN];
+        leaves.export(&mut state);
+        // The requests since the last seeding, plus one.
+        let served = if n < 10 { n } else { n - 10 };
+        assert_eq!(state[128..], (u64::from(served) + 1).to_be_bytes());
+        leaves = HmacDrbg::import(&state).unwrap();
+        assert_eq!(output(&mut leaves), output(&mut stays), "request {n}");
+        if n == 9 {
+            for g in [&mut stays, &mut leaves] {
+                g.reseed(&[4; 32], b"").unwrap();
+            }
+        }
+    }
+}
+
+/// Memory of zeros is no generator, and neither is a count that none has.
+/// The last count that one has is refused by the next request, not here.
+#[test]
+fn an_impossible_state_is_refused() {
+    let zeros = [0; HmacDrbg::STATE_LEN];
+    assert!(HmacDrbg::import(&zeros).is_none());
+    let mut state = [7; HmacDrbg::STATE_LEN];
+    assert!(HmacDrbg::import(&state).is_none());
+    let mut with = |count: u64| {
+        state[128..].copy_from_slice(&count.to_be_bytes());
+        HmacDrbg::import(&state)
+    };
+    assert!(with(0).is_none());
+    assert!(with(HmacDrbg::RESEED_INTERVAL + 2).is_none());
+    assert!(with(1).is_some());
+    let mut last = with(HmacDrbg::RESEED_INTERVAL + 1).unwrap();
+    assert_eq!(last.generate(&mut [0; 8], b""), Err(Error::ReseedRequired));
+}
