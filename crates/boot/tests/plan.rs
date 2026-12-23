@@ -1466,6 +1466,8 @@ fn a_plan_fits_the_boot_threads_stack() {
     // Of 256 KiB (`aspis_startup_block::layout::DEFAULT_STACK`).
     let size = size_of::<Plan>();
     println!("{size} octets");
+    // C73's step 5 gave it the watchdog's state, and the time since when each
+    // entry's run is to end.
     assert!(size <= 31 << 10, "{size}");
 }
 

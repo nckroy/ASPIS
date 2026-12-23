@@ -77,8 +77,9 @@
 //! manager's end does it in any case.
 //!
 //! After a [`Verdict::Reboot`] nothing starts, and a start that is under way
-//! is undone. Nothing carries the reboot out yet: C73's step 5 does, and what
-//! runs goes on until then.
+//! is undone. [`Line::Halted`] says so. The root server then has the node
+//! reset, unless the boot is one that may not do that ([`crate::reboots`]).
+//! What runs goes on.
 //!
 //! # What the plan ends and starts by itself
 //!
@@ -151,6 +152,12 @@
 //! - An ask that fails at once, as on a closed session, is one that went
 //!   unanswered. The next one comes no sooner than after [`ASK_MS`].
 //!
+//! **The watchdog is petted before every other step** ([`Step::Pet`];
+//! [`crate::watchdog`]), if the manifest names its driver and the boot may
+//! restart the node ([`Plan::may_arm`]). It isn't petted any more once a
+//! reboot was decided, or while a critical entry is stuck ([`Plan::stuck`]):
+//! then the hardware does what the root server can't.
+//!
 //! **A run that said that it failed has failed.** If it then exits with status
 //! 0, its end is [`How::Failed`] all the same, whichever of the two the boot
 //! thread sees first.
@@ -160,7 +167,7 @@
 //! kernel reports the fault as any other, and the run ends by it.
 
 use core::fmt;
-use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
+use core::num::{NonZeroU8, NonZeroU64};
 
 use aspis_object_id::well_known;
 
@@ -170,7 +177,9 @@ use crate::env::MAX_RUN;
 use crate::manifest::consts::{MAX_CONDITIONS, MAX_GRANTS, MAX_ROUTES, MAX_WAITS};
 use crate::manifest::types::{Class, Manifest, OnLate, Resource, Start, Wait};
 use crate::prefixes::Gate;
+use crate::silence::{Call, Unanswered};
 use crate::supervise::Supervisor;
+use crate::watchdog::{News, Next, SILENT_MS, Watch};
 use crate::{ENTRIES, PerEntry};
 use aspis_interfaces::aspis::manager::v1::types::Status;
 
@@ -203,6 +212,17 @@ pub const ASKS: u32 = 3;
 /// times its `liveness_ms`, however often the boot thread was held up between
 /// them.
 pub const SILENT_TIMES: u64 = 4;
+
+/// How long the end of a critical entry's run may take, before the deadline
+/// scale. After that the entry is stuck ([`Plan::stuck`]).
+pub const STUCK_END_MS: u64 = 60_000;
+/// How long the ask of a critical entry may be due without being given, before
+/// the deadline scale, if [`SILENT_TIMES`] times its `liveness_ms` isn't more.
+/// A slow boot that is well keeps the boot thread busy for some minutes.
+pub const STUCK_ASK_MS: u64 = 5 * 60_000;
+/// How long after the boot is complete a watchdog's driver that nobody has
+/// asked for is one that never comes: the machine has no watchdog.
+pub const NO_WATCHDOG_MS: u64 = 10_000;
 
 const WAITS: usize = MAX_WAITS as usize;
 const GRANTS: usize = MAX_GRANTS as usize;
@@ -315,6 +335,25 @@ pub enum Step {
     },
     /// Make its main thread fault ([`Want::Fault`]).
     Fault(Run),
+
+    // Of the watchdog's driver, once the root server's own threads have all
+    // answered.
+    /// Arm the watchdog, or arm it anew.
+    Arm {
+        run: Run,
+        timeout_ms: u32,
+        within_ms: u32,
+    },
+    /// Say that the node is well.
+    Pet {
+        run: Run,
+        within_ms: u64,
+    },
+    /// Stop it, in a boot that may not restart the node.
+    Disarm {
+        run: Run,
+        within_ms: u64,
+    },
 }
 
 /// How a step went.
@@ -327,6 +366,9 @@ pub enum Outcome {
     NoAnswer,
     /// It was refused, or failed, with this error's number.
     Failed(u32),
+    /// Of the watchdog's steps: its driver answered, with this error of its
+    /// own.
+    Refused(u32),
 }
 
 /// What to do next.
@@ -438,9 +480,27 @@ pub enum Verdict {
     GoOn,
     /// The entry starts again after this long.
     Restart { after_ms: u64 },
-    /// The node is to reboot. Until C73's step 5 carries it out, nothing
-    /// starts any more, and what runs goes on.
+    /// The node is to reboot. Nothing starts any more, and what runs goes on
+    /// until then.
     Reboot,
+}
+
+/// Why the plan wants a reboot ([`Plan::cause`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The entry is past the bound of its restarts.
+    Past(Past),
+    /// This run of the entry ended so, and it isn't one that starts again.
+    Ended(u16, How),
+}
+
+/// How a critical entry is stuck ([`Plan::stuck`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stuck {
+    /// Its run was to end, and is still there.
+    Ending,
+    /// The boot thread never came to ask it whether it still answers.
+    Unasked,
 }
 
 /// What an entry's end means. [`crate::supervise::Supervisor`] is the root
@@ -544,8 +604,24 @@ pub enum Line {
     },
     /// A step that nothing depends on didn't go well.
     Trouble { step: Step, error: Option<u32> },
-    /// The end of this entry stopped the boot.
+    /// This entry is why the node is to reboot. Nothing starts any more.
     Halted { entry: usize },
+    /// This critical entry is stuck, so the watchdog gets no more pets.
+    Stuck { entry: usize, how: Stuck },
+    /// The watchdog is armed for this long, by this run of its driver.
+    Armed { run: Run, timeout_ms: u64 },
+    /// This run of its driver has disarmed the watchdog.
+    Disarmed { run: Run },
+    /// The watchdog's driver refused to arm it, with this error of its own.
+    CantArm {
+        run: Run,
+        timeout_ms: u64,
+        error: u32,
+    },
+    /// The watchdog wasn't armed when it was petted.
+    WasOff { run: Run },
+    /// Nobody asked for the watchdog's driver.
+    NoWatchdog,
     /// What was asked for isn't done.
     Refused {
         entry: usize,
@@ -563,8 +639,10 @@ impl Line {
     /// How much it matters.
     pub fn level(&self) -> Level {
         match *self {
-            Line::Halted { .. } | Line::GivenUp { .. } => Level::Error,
+            Line::Halted { .. } | Line::GivenUp { .. } | Line::Stuck { .. } => Level::Error,
             Line::Late { .. }
+            | Line::CantArm { .. }
+            | Line::WasOff { .. }
             | Line::Holding { .. }
             | Line::Waiting { .. }
             | Line::Without { .. }
@@ -582,6 +660,9 @@ impl Line {
             | Line::Ready { .. }
             | Line::Answered { .. }
             | Line::Ended { .. }
+            | Line::Armed { .. }
+            | Line::Disarmed { .. }
+            | Line::NoWatchdog
             | Line::Complete { .. } => Level::Info,
         }
     }
@@ -589,6 +670,26 @@ impl Line {
     /// Its text, with the names that `m` gives.
     pub fn text<'m>(self, m: &'m Manifest<'m>) -> Text<'m> {
         Text { line: self, m }
+    }
+}
+
+/// The text of a [`Cause`].
+#[derive(Clone, Copy, Debug)]
+pub struct Reason<'m> {
+    text: Text<'m>,
+    entry: usize,
+    cause: Cause,
+}
+
+impl fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.cause {
+            Cause::Past(past) => self.text.past(f, self.entry, past),
+            Cause::Ended(run, how) => {
+                let entry = self.entry;
+                self.text.ended(f, Run { entry, run }, how)
+            }
+        }
     }
 }
 
@@ -649,6 +750,9 @@ impl<'m> Text<'m> {
             Step::EndJob(_) => "ending its job",
             Step::Fault(_) => "making it fault",
             Step::Alive { .. } => "asking whether it still answers",
+            Step::Arm { .. } => "arming the watchdog",
+            Step::Pet { .. } => "petting the watchdog",
+            Step::Disarm { .. } => "disarming the watchdog",
             Step::Mint {
                 client,
                 grant,
@@ -710,6 +814,51 @@ impl<'m> Text<'m> {
             Why::NoMoreStarts => f.write_str("nothing starts any more"),
         }
     }
+
+    /// How a run ended.
+    fn ended(&self, f: &mut fmt::Formatter<'_>, run: Run, how: How) -> fmt::Result {
+        let name = self.entry(run.entry);
+        if let How::NotStarted(why) = how {
+            write!(f, "not started {name}: ")?;
+            return self.why(f, why);
+        }
+        write!(f, "ended {name} run {}: ", run.run)?;
+        match how {
+            How::Exit(status) => write!(f, "exit status {status}"),
+            How::Fault(Fault { kind, pc, esr }) => {
+                write!(f, "fault {kind} at {pc:#x}, syndrome {esr:#x}")
+            }
+            How::Unanswering => f.write_str("it didn't answer in time"),
+            How::Failed(detail) => {
+                write!(f, "it reported that it failed, detail {detail}")
+            }
+            How::CutOff => f.write_str("the memory server cut it off"),
+            How::Ungranted(m) => {
+                write!(f, "{} never gave it its grants again", self.entry(m))
+            }
+            How::Stopped | How::NotStarted(_) => f.write_str("stopped"),
+        }
+    }
+
+    /// How the entry `i` is past its bound.
+    fn past(&self, f: &mut fmt::Formatter<'_>, i: usize, past: Past) -> fmt::Result {
+        let name = self.entry(i);
+        match past {
+            Past::NotStarted { times } => {
+                write!(f, "{name} failed to start {times} times in a row")
+            }
+            Past::NotGranted { times } => write!(
+                f,
+                "{name} was left without its grants {times} times in a row"
+            ),
+            Past::Ended { times, within_ms } if within_ms % 1_000 == 0 => {
+                write!(f, "{name} ended {times} times in {} s", within_ms / 1_000)
+            }
+            Past::Ended { times, within_ms } => {
+                write!(f, "{name} ended {times} times in {within_ms} ms")
+            }
+        }
+    }
 }
 
 impl Step {
@@ -720,6 +869,9 @@ impl Step {
             Step::MakeJob { run, .. }
             | Step::Spawn { run, .. }
             | Step::Alive { run, .. }
+            | Step::Arm { run, .. }
+            | Step::Pet { run, .. }
+            | Step::Disarm { run, .. }
             | Step::Adopt(run)
             | Step::Lend(run)
             | Step::Issue(run)
@@ -799,29 +951,7 @@ impl fmt::Display for Text<'_> {
                 let (name, needs) = (self.entry(entry), self.entry(needs));
                 write!(f, "starting {name} without {needs}, which isn't ready")
             }
-            Line::Ended { run, how } => {
-                let name = self.entry(run.entry);
-                if let How::NotStarted(why) = how {
-                    write!(f, "not started {name}: ")?;
-                    return self.why(f, why);
-                }
-                write!(f, "ended {name} run {}: ", run.run)?;
-                match how {
-                    How::Exit(status) => write!(f, "exit status {status}"),
-                    How::Fault(Fault { kind, pc, esr }) => {
-                        write!(f, "fault {kind} at {pc:#x}, syndrome {esr:#x}")
-                    }
-                    How::Unanswering => f.write_str("it didn't answer in time"),
-                    How::Failed(detail) => {
-                        write!(f, "it reported that it failed, detail {detail}")
-                    }
-                    How::CutOff => f.write_str("the memory server cut it off"),
-                    How::Ungranted(m) => {
-                        write!(f, "{} never gave it its grants again", self.entry(m))
-                    }
-                    How::Stopped | How::NotStarted(_) => f.write_str("stopped"),
-                }
-            }
+            Line::Ended { run, how } => self.ended(f, run, how),
             Line::Unanswering { run } => {
                 let name = self.entry(run.entry);
                 write!(
@@ -866,24 +996,7 @@ impl fmt::Display for Text<'_> {
                 past,
                 critical,
             } => {
-                let name = self.entry(entry);
-                match past {
-                    Past::NotStarted { times } => {
-                        write!(f, "{name} failed to start {times} times in a row")?;
-                    }
-                    Past::NotGranted { times } => {
-                        write!(
-                            f,
-                            "{name} was left without its grants {times} times in a row"
-                        )?;
-                    }
-                    Past::Ended { times, within_ms } if within_ms % 1_000 == 0 => {
-                        write!(f, "{name} ended {times} times in {} s", within_ms / 1_000)?;
-                    }
-                    Past::Ended { times, within_ms } => {
-                        write!(f, "{name} ended {times} times in {within_ms} ms")?;
-                    }
-                }
+                self.past(f, entry, past)?;
                 f.write_str(if critical {
                     ", and is critical"
                 } else {
@@ -905,6 +1018,56 @@ impl fmt::Display for Text<'_> {
                     "boot stopped: {name} is critical, and nothing more starts"
                 )
             }
+            Line::Stuck { entry, how } => {
+                let name = self.entry(entry);
+                f.write_str(match how {
+                    Stuck::Ending => "the end of ",
+                    Stuck::Unasked => "the question whether ",
+                })?;
+                write!(f, "{name}")?;
+                f.write_str(match how {
+                    Stuck::Ending => " takes too long",
+                    Stuck::Unasked => " still answers waits too long",
+                })?;
+                f.write_str(", so the watchdog gets no more pets")
+            }
+            Line::Armed { run, timeout_ms } => {
+                let name = self.entry(run.entry);
+                write!(
+                    f,
+                    "the watchdog is armed for {timeout_ms} ms, by {name} run {}",
+                    run.run
+                )
+            }
+            Line::Disarmed { run } => {
+                let name = self.entry(run.entry);
+                write!(f, "the watchdog is off, by {name} run {}", run.run)
+            }
+            Line::CantArm {
+                run,
+                timeout_ms,
+                error,
+            } => {
+                let name = self.entry(run.entry);
+                write!(
+                    f,
+                    "the watchdog can't be armed: {name} run {} refuses {timeout_ms} ms \
+                     with error {error}, so the node goes on without it",
+                    run.run
+                )
+            }
+            Line::WasOff { run } => {
+                let name = self.entry(run.entry);
+                write!(
+                    f,
+                    "the watchdog wasn't armed any more, says {name} run {}: arming it again",
+                    run.run
+                )
+            }
+            Line::NoWatchdog => f.write_str(
+                "this machine has no watchdog that its driver knows, so nothing resets it \
+                 when it hangs",
+            ),
             Line::Refused { entry, want, why } => {
                 let want = match want {
                     Want::Start => "start",
@@ -1044,18 +1207,6 @@ enum Stop {
     Ungranted(usize),
 }
 
-/// The asks that a server left unanswered since its last answer.
-#[derive(Clone, Copy, Debug)]
-struct Unanswered {
-    /// When the first of the row was given: of those since the boot thread was
-    /// last held up.
-    since: u64,
-    /// How many the row has.
-    failed: NonZeroU32,
-    /// How many they are in all.
-    in_all: NonZeroU32,
-}
-
 /// What an entry that wasn't started waits for, to get its turn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lack {
@@ -1115,6 +1266,8 @@ struct Live {
     unanswered: Option<Unanswered>,
     /// The longest that the run took to answer.
     longest: u32,
+    /// Since when B knows that its run is to end, or has ended.
+    to_end_since: Option<NonZeroU64>,
     checked: bool,
     /// Its lasting objects are made.
     lasting: bool,
@@ -1166,6 +1319,7 @@ impl Live {
         ask_at: 0,
         unanswered: None,
         longest: 0,
+        to_end_since: None,
         checked: false,
         lasting: false,
         made: Made {
@@ -1293,6 +1447,17 @@ pub struct Plan<P = Supervisor> {
     end_call: u64,
     /// The deadline of an ask whether a server still answers.
     ask: u64,
+    /// The deadline scale.
+    scale: u64,
+    /// The watchdog, if the manifest names its driver.
+    watchdog: Option<Watch>,
+    /// The critical entry that is stuck, once a line has said so.
+    stuck: Option<usize>,
+    /// The entry that is why the node is to reboot, and how.
+    cause: Option<(usize, Cause)>,
+    /// When the boot was complete, until it is known whether the machine has
+    /// a watchdog.
+    watch_from: Option<u64>,
     /// The entry whose turn it is, or an earlier one.
     turn: usize,
     starting: Option<usize>,
@@ -1319,6 +1484,7 @@ impl<P: Policy> Plan<P> {
     #[inline(never)]
     pub fn new(m: &Manifest<'_>, scale: u32, policy: P) -> Option<Plan<P>> {
         let scaled = |ms: u32| u64::from(ms) * u64::from(scale.max(1));
+        let times = u64::from(scale.max(1));
         let entry = |name: &str| m.entries.iter().position(|e| *e.name == *name);
         let small = |name: &str| u8::try_from(entry(name)?).ok();
         let mut plan = Plan {
@@ -1328,8 +1494,13 @@ impl<P: Policy> Plan<P> {
             conditions: [None; CONDITIONS],
             gate: None,
             count: m.entries.len(),
-            end_call: END_CALL_MS * u64::from(scale.max(1)),
-            ask: ASK_MS * u64::from(scale.max(1)),
+            end_call: END_CALL_MS * times,
+            ask: ASK_MS * times,
+            scale: times,
+            watchdog: None,
+            stuck: None,
+            cause: None,
+            watch_from: None,
             turn: 0,
             starting: None,
             ending: None,
@@ -1399,6 +1570,15 @@ impl<P: Policy> Plan<P> {
             }
             plan.fixed[i] = Some(fixed);
         }
+        if let Some(w) = &m.watchdog {
+            let silent = SILENT_MS * times;
+            plan.watchdog = Some(Watch::new(
+                entry(&w.by)?,
+                scaled(w.timeout_ms),
+                plan.ask,
+                silent,
+            ));
+        }
         Some(plan)
     }
 
@@ -1438,7 +1618,58 @@ impl<P: Policy> Plan<P> {
             for want in wants.into_iter().flatten() {
                 self.want(now, i, want);
             }
+            let live = &mut self.live[i];
+            let ends = live.stop.is_some() || live.ended.is_some() || live.state == State::Ending;
+            let since = live.to_end_since.or(NonZeroU64::new(now.max(1)));
+            live.to_end_since = since.filter(|_| live.made.job && ends);
         }
+    }
+
+    /// Why the node is to reboot, once [`Line::Halted`] says that it is, in
+    /// words that go after "rebooting: ".
+    pub fn cause<'m>(&self, m: &'m Manifest<'m>) -> Option<Reason<'m>> {
+        let (entry, cause) = self.cause?;
+        let line = Line::Halted { entry };
+        Some(Reason {
+            text: line.text(m),
+            entry,
+            cause,
+        })
+    }
+
+    /// Says `now` whether this boot may restart the node by itself
+    /// ([`crate::reboots`]). It may not before this says so. While it may not,
+    /// each run of the watchdog's driver disarms the watchdog.
+    pub fn may_arm(&mut self, may: bool, now: u64) {
+        if let Some(w) = &mut self.watchdog {
+            w.may_arm(may, now);
+        }
+    }
+
+    /// The critical entry that nothing gets out of its trouble any more, if
+    /// there is one, `now`:
+    ///
+    /// - Its run was to end, for whatever reason, and is still there
+    ///   [`STUCK_END_MS`] later.
+    /// - It is due to be asked whether it still answers, for [`STUCK_ASK_MS`]
+    ///   and [`SILENT_TIMES`] times its `liveness_ms`, and the boot thread,
+    ///   which asks when there is nothing else to do, never came to it.
+    ///
+    /// **A server that hangs isn't stuck while it is only asked.** Its
+    /// unanswered asks end it.
+    pub fn stuck(&self, now: u64) -> Option<(usize, Stuck)> {
+        let of = |i: usize| {
+            let fixed = self.fixed(i).filter(|f| f.critical)?;
+            let for_ms = |since: u64| now.saturating_sub(since);
+            let ends = self.live[i].to_end_since.map(|at| for_ms(at.get()));
+            if ends.is_some_and(|ms| ms >= STUCK_END_MS * self.scale) {
+                return Some((i, Stuck::Ending));
+            }
+            let waits = self.next_ask(i).map(for_ms)?;
+            let asked = fixed.liveness?.get().saturating_mul(SILENT_TIMES);
+            (waits > asked.max(STUCK_ASK_MS * self.scale)).then_some((i, Stuck::Unasked))
+        };
+        (0..self.count).find_map(of)
     }
 
     /// What to do next. Until a step has its outcome ([`Plan::done`]), it
@@ -1588,6 +1819,9 @@ impl<P: Policy> Plan<P> {
             Step::Fault(_) if outcome == Outcome::Done => {}
             Step::Fault(_) => self.trouble(step, outcome),
             Step::Alive { run, .. } => self.was_asked(now, run.entry, outcome),
+            Step::Arm { run, .. } | Step::Pet { run, .. } | Step::Disarm { run, .. } => {
+                self.watchdog_said(now, run, outcome);
+            }
         }
     }
 
@@ -1699,11 +1933,13 @@ impl<P: Policy> Plan<P> {
         let run = self.run(i);
         let live = &mut self.live[i];
         // The next ask of a row is due as soon as the last one is over.
-        let held = asked_at.saturating_sub(live.ask_at);
+        let call = Call {
+            at: asked_at,
+            held: asked_at.saturating_sub(live.ask_at),
+            within: ask,
+        };
         let before = live.unanswered;
-        let row = before.filter(|_| held <= ask / (ASK_MS / HELD_MS));
-        let since = row.map_or(asked_at, |u| u.since);
-        let for_ms = now.saturating_sub(since);
+        let for_ms = now.saturating_sub(Unanswered::since(before, call));
         if outcome == Outcome::Done {
             live.unanswered = None;
             live.ask_at = asked_at.saturating_add(liveness / 4);
@@ -1720,22 +1956,37 @@ impl<P: Policy> Plan<P> {
             }
             return;
         }
-        let one_more = |n: Option<NonZeroU32>| n.map_or(NonZeroU32::MIN, |n| n.saturating_add(1));
-        let failed = one_more(row.map(|u| u.failed));
-        let in_all = one_more(before.map(|u| u.in_all));
-        live.unanswered = Some(Unanswered {
-            since,
-            failed,
-            in_all,
-        });
+        let silence = Unanswered::and(before, call);
+        live.unanswered = Some(silence);
         // At once, unless it failed at once.
         live.ask_at = asked_at.saturating_add(ask);
-        // One that failed at once stands for the time until the next.
-        let asked_ms = u64::from(in_all.get()).saturating_mul(ask);
-        let silent = asked_ms >= liveness.saturating_mul(SILENT_TIMES);
-        if silent || for_ms >= liveness && failed.get() >= ASKS {
+        if silence.has_failed(now, liveness, ask) {
             self.unanswering(i);
         }
+    }
+
+    /// What the watchdog's driver answered. The call was given at
+    /// [`Plan::given_at`].
+    fn watchdog_said(&mut self, now: u64, run: Run, outcome: Outcome) {
+        let given = self.given_at;
+        let Some(watch) = &mut self.watchdog else {
+            return;
+        };
+        let timeout_ms = watch.timeout;
+        let Some(news) = watch.went(now, given, outcome) else {
+            return;
+        };
+        self.lines.push(match news {
+            News::Armed => Line::Armed { run, timeout_ms },
+            News::Disarmed => Line::Disarmed { run },
+            News::WasOff => Line::WasOff { run },
+            News::Refused(error) => Line::CantArm {
+                run,
+                timeout_ms,
+                error,
+            },
+            News::Unanswering => return self.unanswering(run.entry),
+        });
     }
 
     /// `session_close` or `end_sessions`, at an end, or owed from the last.
@@ -1894,6 +2145,15 @@ impl<P: Policy> Plan<P> {
     /// old by the time it is.
     fn act(&mut self, now: u64) -> Option<Step> {
         while self.lines.is_empty() {
+            if self.knows_watchdog(now) {
+                continue;
+            }
+            if let Some(step) = self.watchdog_step(now) {
+                return Some(step);
+            }
+            if !self.lines.is_empty() {
+                break;
+            }
             // A process that runs has its start finished first.
             if let Some(i) = self.starting
                 && self.live[i].made.spawned
@@ -1941,7 +2201,7 @@ impl<P: Policy> Plan<P> {
             if self.pick_start(now) {
                 continue;
             }
-            self.finish_boot();
+            self.finish_boot(now);
             if self.lines.is_empty()
                 && let Some(step) = self.owed_again(now)
             {
@@ -1953,6 +2213,77 @@ impl<P: Policy> Plan<P> {
             break;
         }
         None
+    }
+
+    /// A new run of the watchdog's driver is up: from here on the watchdog's
+    /// steps go to it. False if there is none.
+    fn knows_watchdog(&mut self, now: u64) -> bool {
+        let Some((i, run)) = self.watchdog_run() else {
+            return false;
+        };
+        if !self.watchdog.as_ref().is_some_and(|w| w.is_new(run)) {
+            return false;
+        }
+        // It says first that the run is ready.
+        self.watch(now);
+        self.watch_from = None;
+        if let Some(w) = &mut self.watchdog {
+            w.begins(self.live[i].run, now);
+        }
+        true
+    }
+
+    /// The watchdog's driver, and its run, if that is up.
+    fn watchdog_run(&self) -> Option<(usize, u16)> {
+        let i = self.watchdog.as_ref()?.entry;
+        self.is_up(i).then(|| (i, self.live[i].run))
+    }
+
+    /// When the watchdog's next step is due. None if there is none: also in a
+    /// node that is to reboot, or that is stuck, which nobody says is well.
+    fn watchdog_due(&self, now: u64) -> Option<(Next, u64)> {
+        let (_, run) = self.watchdog_run()?;
+        let watch = self.watchdog.as_ref().filter(|w| !w.is_new(run))?;
+        let (next, at) = watch.next()?;
+        let well = || !self.no_more && self.stuck(now).is_none();
+        (next == Next::Disarm || well()).then_some((next, at))
+    }
+
+    /// The watchdog's step that is due. Says once that a stuck entry keeps it
+    /// from being petted.
+    fn watchdog_step(&mut self, now: u64) -> Option<Step> {
+        let watch = self.watchdog.as_ref()?;
+        let (timeout_ms, within_ms) = (watch.timeout, self.ask);
+        let Some((next, at)) = self.watchdog_due(now) else {
+            let armed = watch.next().is_some_and(|(next, _)| next == Next::Pet);
+            let stuck = self.stuck(now).filter(|_| armed && !self.no_more);
+            if let Some((entry, how)) = stuck
+                && self.stuck != Some(entry)
+            {
+                self.lines.push(Line::Stuck { entry, how });
+            }
+            self.stuck = stuck.map(|(entry, _)| entry);
+            return None;
+        };
+        self.stuck = None;
+        if now < at {
+            return None;
+        }
+        let run = self.run(watch.entry);
+        Some(match next {
+            Next::Arm => {
+                // No larger a step than the others: a plan keeps many.
+                let ms = |n| u32::try_from(n).unwrap_or(u32::MAX);
+                Step::Arm {
+                    run,
+                    timeout_ms: ms(timeout_ms),
+                    within_ms: ms(within_ms),
+                }
+            }
+            Next::Pet => Step::Pet { run, within_ms },
+            Next::Disarm => Step::Disarm { run, within_ms },
+            Next::Nothing => return None,
+        })
     }
 
     /// The next ask that is due, whether a server still answers: that of a
@@ -2229,6 +2560,7 @@ impl<P: Policy> Plan<P> {
             return;
         }
         let past = self.policy.past();
+        let cause = past.map_or(Cause::Ended(run.run, how), Cause::Past);
         if let Some(past) = past.filter(|_| !again || verdict == Verdict::Reboot) {
             self.lines.push(Line::GivenUp {
                 entry: i,
@@ -2238,6 +2570,7 @@ impl<P: Policy> Plan<P> {
         }
         match verdict {
             Verdict::Reboot => {
+                self.cause = Some((i, cause));
                 self.lines.push(Line::Halted { entry: i });
                 self.no_more_starts();
             }
@@ -2727,7 +3060,8 @@ impl<P: Policy> Plan<P> {
     }
 
     /// Says that the boot is complete, once.
-    fn finish_boot(&mut self) {
+    fn finish_boot(&mut self, now: u64) {
+        self.miss_watchdog(now);
         if self.complete || self.no_more || self.turn < self.count {
             return;
         }
@@ -2747,12 +3081,33 @@ impl<P: Policy> Plan<P> {
             }
         }
         self.complete = true;
+        self.watch_from = Some(now).filter(|_| self.watchdog.is_some());
         self.lines.push(Line::Complete { entries });
+    }
+
+    /// When it is clear that the machine has no watchdog, unless somebody asks
+    /// for its driver before.
+    fn no_watchdog_at(&self) -> Option<u64> {
+        let after = NO_WATCHDOG_MS.saturating_mul(self.scale);
+        Some(self.watch_from?.saturating_add(after))
+    }
+
+    /// Says once that the machine has no watchdog.
+    fn miss_watchdog(&mut self, now: u64) {
+        if self.no_watchdog_at().is_none_or(|at| now < at) {
+            return;
+        }
+        self.watch_from = None;
+        let entry = self.watchdog.as_ref().map(|w| w.entry);
+        if entry.is_some_and(|i| self.live[i].state == State::Idle) {
+            self.lines.push(Line::NoWatchdog);
+        }
     }
 
     /// When there is something to do without news.
     fn wake(&self, now: u64) -> Option<u64> {
-        let mut at = None;
+        let pet = self.watchdog_due(now).map(|(_, at)| at);
+        let mut at = earliest(self.no_watchdog_at(), pet);
         for i in 0..self.count {
             let Some(fixed) = self.fixed(i) else { continue };
             let live = &self.live[i];

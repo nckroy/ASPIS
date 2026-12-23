@@ -50,6 +50,8 @@ use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
 use aspis_boot::cells::Work;
 use aspis_boot::check::{BOOT_LEFT, MAX_ROOT_HOLDERS, RUNNER_SHARE, SHUTDOWN_SHARE};
+#[cfg(aspis_test_build)]
+use aspis_boot::command::Part;
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::shutdown::{
     How, Inside, Kind, Order, Pressed, Question, Reason, Request as Asked, Requests, Step, Stops,
@@ -86,6 +88,8 @@ use idl_rt::view::Unknown;
 use crate::ask::{self, Ask, Asker};
 use crate::boot::{after_ms, now, now_ms};
 use crate::entry::{Names, names};
+#[cfg(aspis_test_build)]
+use crate::monitor;
 use crate::routes::Answer;
 use crate::serve::{self, Desked, Tables};
 use crate::slots::{Place, Rows, SHUTDOWN_SLOTS, delete};
@@ -186,9 +190,8 @@ pub fn know(m: &Manifest<'static>, scale: u32) {
 static INSIDE: Inside = Inside::new();
 
 /// Asks for a shutdown, from any thread of the root server. It waits for
-/// nobody: P starts the shutdown, and the first request wins. The policy of
-/// C73 asks this way when it gives a node up.
-#[cfg_attr(not(aspis_test_build), allow(dead_code))]
+/// nobody: P starts the shutdown, and the first request wins. B asks this way
+/// when it gives the node up.
 pub fn request(kind: Kind, reason: Reason) {
     INSIDE.ask(kind, reason);
     cells::SHUTDOWN.ring();
@@ -208,8 +211,9 @@ pub fn press(ms: u32) {
 }
 
 /// The kernel's call. It returns only if the kernel refuses it, which it
-/// has no reason to. Then nothing is left to do but to stop the node.
-fn go(power: &Power, kind: Kind, reason: Reason) -> ! {
+/// has no reason to. Then nothing is left to do but to stop the node. P's and
+/// W's, and B's when P doesn't answer it.
+pub fn go(power: &Power, kind: Kind, reason: Reason) -> ! {
     let reason = reason.0.into();
     let refused = match kind {
         Kind::Off => power::Calls::system_off(power, reason),
@@ -548,6 +552,8 @@ impl Desked for Root {
             }
         }
         #[cfg(aspis_test_build)]
+        monitor::hang_here(Part::Shutdown);
+        #[cfg(aspis_test_build)]
         match PRESSED.swap(0, Acquire) {
             0 => {}
             at => {
@@ -695,7 +701,13 @@ extern "C" fn run(_: u64) -> ! {
         None => Order::without_manifest(1, now_ms()),
     };
     let longest = order.longest_ms();
-    supervise::began(asked.kind, asked.reason, longest);
+    let space = Space::new(&mut slots);
+    let asker = Asker {
+        me: &me,
+        space: &space,
+        own: HIGH,
+    };
+    supervise::began(&asker, &rows, asked.reason, longest);
     let by = match (asked.by, &known) {
         (Some(n), Some(k)) => k.names.get(n).copied().unwrap_or("?"),
         _ => "the root server",
@@ -713,7 +725,7 @@ extern "C" fn run(_: u64) -> ! {
             let mut shutdown = Shutdown {
                 me,
                 rows,
-                space: Space::new(&mut slots),
+                space,
                 known,
                 asking_ms: 0,
                 stopped: 0,
@@ -837,8 +849,10 @@ impl Shutdown {
             space: &self.space,
             own: HIGH,
         };
-        ask::call(&by, session, at, deadline, |server, opts| {
+        let session = (session, lifecycle::MINOR);
+        ask::call(&by, session, at, deadline, |channel, opts| {
             let unknown_ = Unknown::default();
+            let mut server = lifecycle::Client { channel };
             match server.stop(opts, lifecycle::methods::stop::Request { unknown_ }) {
                 Ok(_) => How::Finished,
                 Err(e) => how(&e),

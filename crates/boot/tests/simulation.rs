@@ -423,6 +423,38 @@ struct Record {
     ungranted_most: u32,
 }
 
+/// What the root server is to ask of the watchdog's driver next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    Arm,
+    Pet,
+    Disarm,
+    Nothing,
+}
+
+/// The watchdog, and what its driver was asked.
+#[derive(Clone, Copy, Debug)]
+struct Dog {
+    entry: usize,
+    timeout: u64,
+    /// Whether this boot may arm it, and when that changes, if it does.
+    may: bool,
+    may_from: Option<u64>,
+    /// The hardware: when it was last armed or petted, if it is armed.
+    fed: Option<u64>,
+    /// The driver takes no more calls from this time on, until so many of its
+    /// runs were ended for it.
+    hangs: Option<(u64, u32)>,
+    /// It refuses to arm it.
+    refuses: bool,
+    /// The run that the rest is about.
+    run: u16,
+    asks: Asks,
+    due: u64,
+    /// How many calls in a row this run left unanswered.
+    unanswered: u32,
+}
+
 /// When the policy starts each entry again.
 type Restarts = Rc<RefCell<HashMap<usize, u64>>>;
 /// The policy's last verdict, with what it was on, until the model takes it.
@@ -535,6 +567,8 @@ struct World {
     /// The entry that stops answering whether it still does, and from when on,
     /// if there is one like that.
     mute: Option<(usize, u64)>,
+    /// The watchdog, in some runs.
+    dog: Option<Dog>,
     /// How long something holds B up, and how long after that the next time,
     /// if anything does.
     holds: Option<(u64, u64)>,
@@ -590,6 +624,7 @@ impl World {
             complete: false,
             hangs: None,
             mute: None,
+            dog: None,
             holds: None,
             held_next: 0,
             busy: 0,
@@ -946,6 +981,11 @@ impl World {
     /// Does what the plan asks for.
     fn step(&mut self, step: Step) -> Outcome {
         self.note(format_args!("step {step:?}"));
+        if let Step::Arm { run, .. } | Step::Pet { run, .. } | Step::Disarm { run, .. } = step {
+            let outcome = self.ask_dog(step, run);
+            self.note(format_args!("  -> {outcome:?}"));
+            return outcome;
+        }
         self.check_step(step);
         if let Step::Alive { run, .. } = step {
             let outcome = self.alive(run.entry);
@@ -985,6 +1025,135 @@ impl World {
             self.pass(before + took);
         }
         self.note(format_args!("  -> {outcome:?}"));
+        outcome
+    }
+
+    /// Whether B may arm the watchdog, if that has just changed.
+    fn may_arm(&mut self) -> Option<bool> {
+        let now = self.now;
+        let dog = self.dog.as_mut()?;
+        dog.may_from.take_if(|at| now >= *at)?;
+        dog.may = !dog.may;
+        dog.asks = if dog.may { Asks::Arm } else { Asks::Disarm };
+        dog.due = now;
+        Some(dog.may)
+    }
+
+    /// B has looked at the cells: a new run of the driver that is up is to be
+    /// armed, or disarmed. **While the driver answers, no pet comes late:** by
+    /// no more than one step takes, and one thing that holds B up.
+    fn look_at_dog<P: Policy>(&mut self, plan: &Plan<P>) {
+        let now = self.now;
+        let Some(mut dog) = self.dog else { return };
+        let run = self.e[dog.entry].run;
+        if !self.is_up(dog.entry) {
+            return;
+        }
+        if dog.run != run {
+            dog.run = run;
+            // Somebody may have kept it away for long. `tests/watchdog.rs` has
+            // what goes on by itself.
+            dog.fed = dog.fed.map(|_| now);
+            dog.asks = if dog.may { Asks::Arm } else { Asks::Disarm };
+            (dog.due, dog.unanswered) = (now, 0);
+        }
+        self.dog = Some(dog);
+        let stuck = plan.stuck(now).is_some();
+        if stuck {
+            *self.kinds.entry("stuck").or_default() += 1;
+        }
+        let gives = match dog.asks {
+            Asks::Arm | Asks::Pet => !self.halted && !stuck,
+            Asks::Disarm => true,
+            Asks::Nothing => false,
+        };
+        // The longest step, and the longest hold.
+        let late = 4_000 + 3_300;
+        assert!(
+            !gives || now <= dog.due + late,
+            "no {:?} since {}",
+            dog.asks,
+            dog.due
+        );
+        let starves = dog.fed.is_some_and(|at| now >= at + 2 * dog.timeout);
+        assert!(
+            !starves || !gives || dog.unanswered > 0,
+            "a healthy node is reset"
+        );
+    }
+
+    /// The watchdog's driver is asked for something. Most answer at once.
+    fn ask_dog(&mut self, step: Step, run: Run) -> Outcome {
+        let from = self.now;
+        let within = 1_000;
+        let mut dog = self.dog.expect("there is no watchdog");
+        let i = dog.entry;
+        assert!(
+            self.is_up(i)
+                && run
+                    == Run {
+                        entry: i,
+                        run: self.e[i].run
+                    }
+        );
+        assert!(from >= dog.due, "{step:?} before {}", dog.due);
+        let asks = match step {
+            Step::Arm { timeout_ms, .. } => {
+                assert_eq!(u64::from(timeout_ms), dog.timeout);
+                Asks::Arm
+            }
+            Step::Pet { .. } => Asks::Pet,
+            _ => Asks::Disarm,
+        };
+        assert_eq!(asks, dog.asks);
+        assert!(
+            !self.halted || asks == Asks::Disarm,
+            "a pet in a node that is to reboot"
+        );
+        // A row goes on for 15 s, or 60 s with what holds B up in between.
+        let most = if self.holds.is_some() { 60 } else { 18 };
+        assert!(dog.unanswered < most, "e{i} never answers, and isn't ended");
+        let hangs = dog.hangs.is_some_and(|(at, _)| from >= at) && !self.quiet;
+        let (mut answers, took) = match self.rng.below(40) {
+            _ if self.quiet => (true, 0),
+            _ if hangs => (false, within),
+            0 => (false, within),
+            1..=6 => (true, self.rng.below(within)),
+            _ => (true, 0),
+        };
+        // One that nobody answered may have been done all the same.
+        let done = answers || self.rng.percent(30);
+        self.pass(from + took);
+        if self.instance(i).stopped {
+            answers = false;
+            self.pass(from + within);
+        }
+        let mut outcome = Outcome::Done;
+        match asks {
+            Asks::Arm if dog.refuses => outcome = Outcome::Refused(1),
+            Asks::Pet if dog.fed.is_none() => outcome = Outcome::Refused(2),
+            Asks::Arm | Asks::Pet if done => dog.fed = Some(self.now),
+            Asks::Disarm if done => dog.fed = None,
+            _ => {}
+        }
+        if answers {
+            dog.unanswered = 0;
+            (dog.asks, dog.due) = match (asks, outcome) {
+                (Asks::Disarm, _) => (Asks::Nothing, 0),
+                (Asks::Arm, Outcome::Refused(_)) => (Asks::Disarm, self.now),
+                (_, Outcome::Refused(_)) => (Asks::Arm, self.now),
+                _ => (Asks::Pet, from + dog.timeout / 4),
+            };
+            // Something else turned it off.
+            if self.rng.percent(2) {
+                dog.fed = None;
+            }
+        } else {
+            dog.unanswered += 1;
+            dog.due = from + within;
+            outcome = [Outcome::NoAnswer, Outcome::Failed(5)][usize::from(took == 0)];
+        }
+        self.dog = Some(dog);
         outcome
     }
 
@@ -1275,6 +1444,9 @@ impl World {
         let fails = !self.quiet && self.rng.percent(2);
         let failed = Outcome::Failed(self.rng.below(50) as u32);
         match step {
+            Step::Arm { .. } | Step::Pet { .. } | Step::Disarm { .. } => {
+                unreachable!("ask_dog has them")
+            }
             Step::Check { .. } => {
                 assert!(!self.e[i].checked, "checked twice");
                 if fails {
@@ -1602,8 +1774,12 @@ impl World {
                 self.instance(run.entry).ask_due = liveness.map(|ms| now + ms / 4);
             }
             Line::Unanswering { run } => {
+                let dog = self
+                    .dog
+                    .filter(|d| d.entry == run.entry && d.run == run.run);
+                let silent = dog.is_some_and(|d| d.unanswered >= 3);
                 let p = self.instance(run.entry);
-                assert!(p.failed, "it answered, or has more time");
+                assert!(p.failed || silent, "it answered, or has more time");
                 if p.silent.is_some_and(|(_, n, _)| n >= 3) {
                     *self.kinds.entry("mute, and ended").or_default() += 1;
                 }
@@ -1613,7 +1789,16 @@ impl World {
                 assert!(after_ms > p.longest, "it took longer before");
                 p.longest = after_ms;
             }
+            Line::NoWatchdog => {
+                let dog = self.dog.expect("the manifest names one");
+                assert!(self.complete && !self.e[dog.entry].had_turn);
+            }
+            Line::Stuck { entry, .. } => assert!(self.entry(entry).critical),
             Line::Started { .. }
+            | Line::Armed { .. }
+            | Line::Disarmed { .. }
+            | Line::CantArm { .. }
+            | Line::WasOff { .. }
             | Line::Without { .. }
             | Line::Trouble { .. }
             | Line::Refused { .. } => {}
@@ -1638,6 +1823,18 @@ impl World {
             self.starting = None;
         }
         self.ending = None;
+        // A driver that hangs does so in some runs, or in all of them.
+        if let Some(dog) = self
+            .dog
+            .as_mut()
+            .filter(|d| d.entry == i && d.run == run.run)
+            && how == How::Unanswering
+            && dog.unanswered >= 3
+        {
+            *self.kinds.entry("its driver hung").or_default() += 1;
+            let runs = dog.hangs.map_or(0, |(_, n)| n);
+            dog.hangs = dog.hangs.filter(|_| runs > 1).map(|(at, n)| (at, n - 1));
+        }
         let r = &mut self.e[i];
         r.had_turn = true;
         r.waits_since = None;
@@ -1743,6 +1940,11 @@ impl World {
         assert!(until.is_none_or(|u| u > self.now), "a wait that is over");
         self.check_policy(until);
         self.check_silence();
+        if let Some(dog) = self.dog.filter(|d| self.is_up(d.entry) && !self.halted) {
+            let wakes = until.is_some_and(|u| u <= dog.due);
+            let calm = dog.asks == Asks::Nothing || plan.stuck(self.now).is_some();
+            assert!(wakes || calm, "a pet is due at {}, not {until:?}", dog.due);
+        }
         // What an ended client owes a server that still runs is asked again,
         // whether the client starts again or not.
         for (i, r) in self.e.iter().enumerate().filter(|(_, r)| r.now.is_none()) {
@@ -1947,7 +2149,14 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 42] = [
+const KINDS: [&str; 49] = [
+    "armed",
+    "armed by a second run",
+    "disarmed",
+    "can't be armed",
+    "wasn't armed",
+    "no watchdog",
+    "its driver hung",
     "silent between the holds",
     "answered",
     "mute, and ended",
@@ -2037,6 +2246,13 @@ fn kind(line: Line) -> &'static str {
         },
         Line::Trouble { .. } => "trouble",
         Line::Halted { .. } => "halted",
+        Line::Stuck { .. } => "stuck, says a line",
+        Line::Armed { run, .. } if run.run > 1 => "armed by a second run",
+        Line::Armed { .. } => "armed",
+        Line::Disarmed { .. } => "disarmed",
+        Line::CantArm { .. } => "can't be armed",
+        Line::WasOff { .. } => "wasn't armed",
+        Line::NoWatchdog => "no watchdog",
         Line::Refused { .. } => "refused",
         Line::Complete { .. } => "complete",
         Line::Lost { .. } => "lost",
@@ -2111,6 +2327,60 @@ fn mute_one(w: &mut World, seed: u64) {
     w.note(format_args!("e{mute} answers no more, from {from} on"));
 }
 
+/// In one run of five, one of the entries drives the node's watchdog. In half
+/// of those it stops answering at some time, in its first runs or in all. Some
+/// boots may not arm it, for good or for a while.
+fn watch_one(w: &mut World, seed: u64) {
+    let mut rng = Rng::new(seed ^ 0xd06);
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    let routes = entries.iter().flat_map(|e| e.routes.iter());
+    let taken = routes.filter_map(|r| r.offer).filter(|o| o.number == 1);
+    let taken: HashSet<usize> = taken.map(|o| w.place(&o.by)).collect();
+    // What it needs would have to be critical too.
+    let alone = |e: &Entry<'_>| e.grants.is_empty() && e.routes.iter().all(|r| r.offer.is_none());
+    let can = |i: usize| {
+        let e = &entries[i];
+        let waits = e.waits.iter().all(|w| matches!(w, Wait::Ready(_)));
+        !taken.contains(&i) && alone(e) && waits && e.class != Class::Once
+    };
+    let free: Vec<usize> = (0..entries.len()).filter(|&i| can(i)).collect();
+    if free.is_empty() || !rng.percent(20) {
+        return;
+    }
+    let i = free[rng.below(free.len() as u64) as usize];
+    entries[i].critical = true;
+    let timeout_ms = 8_000 + rng.below(60_000) as u32;
+    w.m.entries = seq(entries);
+    w.m.watchdog = Some(Watchdog {
+        by: s(&format!("e{i}")),
+        timeout_ms,
+    });
+    assert!(passes(&w.m), "the manifest passes the checks");
+    let expected = w.m.entries.iter().map(|e| Expected::of(&w.m, &e.name));
+    w.expected = expected.collect();
+    let hangs = rng.percent(50);
+    w.dog = Some(Dog {
+        entry: i,
+        timeout: timeout_ms.into(),
+        may: false,
+        // At once, later, or never.
+        may_from: match rng.below(10) {
+            0 => None,
+            1 => Some(rng.below(100_000)),
+            _ => Some(0),
+        },
+        fed: rng.percent(20).then_some(0),
+        hangs: hangs.then(|| (rng.below(200_000), 1 + rng.below(6) as u32)),
+        refuses: rng.percent(5),
+        run: 0,
+        asks: Asks::Nothing,
+        due: 0,
+        unanswered: 0,
+    });
+    let dog = w.dog;
+    w.note(format_args!("e{i} drives the watchdog: {dog:?}"));
+}
+
 /// One run of the simulation. Returns the world as it ended.
 fn simulate(seed: u64, m: Manifest<'static>) -> World {
     assert!(passes(&m), "the manifest passes the checks");
@@ -2118,6 +2388,7 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     let w = &mut w.0;
     hang_for_one(w);
     mute_one(w, seed);
+    watch_one(w, seed);
     let m = w.m.clone();
     let policy = Watched::new(&m, w);
     run(w, Plan::new(&m, 1, policy).expect("every name is one"))
@@ -2134,6 +2405,10 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
         w.look();
         w.count_grants(false);
         plan.read(w.now, &w.table);
+        if let Some(may) = w.may_arm() {
+            plan.may_arm(may, w.now);
+        }
+        w.look_at_dog(&plan);
         w.follow(&plan);
         let action = plan.next(w.now);
         w.follow_turns(&plan);
@@ -2145,7 +2420,8 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                 w.busy += w.now - before;
                 w.check_silence();
                 plan.done(w.now, outcome);
-                if !matches!(step, Step::Alive { .. }) {
+                let asks = matches!(step, Step::Alive { .. } | Step::Pet { .. });
+                if !asks {
                     w.stepped = w.now;
                 }
                 waits_in_a_row = 0;

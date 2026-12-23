@@ -10,6 +10,9 @@
 //! **A new run leaves the watchdog as it is.** One that is armed stays so
 //! while its driver is started again: whoever armed it pets it afterwards,
 //! or the machine is reset, as it should be when the driver never comes back.
+//!
+//! **If the manifest says that it watches the node** ([`WATCHES`]), it offers
+//! the root server a session, which arms the watchdog and pets it.
 
 #![no_std]
 #![no_main]
@@ -38,6 +41,12 @@ static SERVED: [Served; 1] = [Served {
     meta: &watchdog::META,
     highest_minor: watchdog::MINOR,
 }];
+
+/// The variable with "1" that the boot manifest's table gives the entry that
+/// drives the node's watchdog (`tools/boot-manifest/src/table.rs`).
+const WATCHES: &str = "WATCHES";
+/// The number of the offer (`aspis_boot::check::WATCHDOG_OFFER`).
+const OFFER: u16 = aspis_boot::check::WATCHDOG_OFFER.0;
 
 struct Watchdog {
     device: Gwdt<Mmio, Mmio>,
@@ -124,7 +133,8 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
     // It counts at the rate of the system's counter.
     let device = Gwdt::adopt(control, refresh, p.caller.timing.hz);
     let armed = device.state().armed;
-    let mut server = server::start(p, "watchdog", &SERVED);
+    let offer = (p.text(WATCHES) == "1").then_some(OFFER);
+    let mut server = server::offering::start(p, "watchdog", &SERVED, offer);
     say!(
         p,
         "ready: the watchdog is {}",

@@ -6,8 +6,9 @@
 
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::{Bootstrap, Objects};
+use aspis_call::grants::Groups;
 use aspis_call::limits::{Bound, Limits, Served, Table};
-use aspis_call::server::Service;
+use aspis_call::server::{Issue, Service};
 use aspis_call::session::Object;
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object as Kind;
@@ -153,6 +154,66 @@ pub mod giving {
         served: &'static [Served],
     ) -> Tables<'s> {
         announced(p, endpoint, served, LIMITS)
+    }
+}
+
+/// For a server of one interface that may also offer the root server a session
+/// of it. The root server has an account of its own, in place of a fourth
+/// client's: with one more, the tables no longer fit on the main stack four
+/// times.
+pub mod offering {
+    use super::*;
+
+    /// Clients, each with a grant of its own.
+    pub const GRANTS: usize = super::GRANTS - 1;
+
+    /// The server's limits.
+    pub const LIMITS: Limits = Limits {
+        grants: GRANTS as u8,
+        issued: 1,
+        ..super::LIMITS
+    };
+
+    /// The tables that [`LIMITS`] needs.
+    pub type Tables<'s> =
+        Server<'s, Rt, Bootstrap, GRANTS, ACCOUNTS, { ACCOUNTS * BADGES }, 0, CELLS, MARKS>;
+
+    /// Starts serving, as [`start`](super::start) does. If there is a number,
+    /// the root server gets a session as its offer of that number, before it
+    /// hears that the process is ready.
+    pub fn start<'s>(
+        p: &mut Process<'s, '_>,
+        endpoint: &str,
+        served: &'static [Served; 1],
+        number: Option<u16>,
+    ) -> Tables<'s> {
+        let mut server: Tables<'s> = announced(p, endpoint, served, LIMITS);
+        if let Some(number) = number {
+            offer(p, &mut server, served, number);
+        }
+        p.ready();
+        server
+    }
+
+    fn offer(p: &Process<'_, '_>, server: &mut Tables<'_>, [of]: &[Served; 1], number: u16) {
+        let (core, port) = server.split();
+        let Some(payer) = core.open_account() else {
+            panic!("no account for the root server's session");
+        };
+        let issue = Issue {
+            served: 0,
+            groups: Groups::All,
+            object: Object::Unnamed,
+            label: "root server",
+        };
+        let session: CSlot = match core.issue(payer, issue, port) {
+            Ok(s) => s.cap,
+            Err(e) => panic!("no session for the root server: {e:?}"),
+        };
+        let mut manager = p.manager();
+        if let Err(e) = manager.offer(number, of.meta, CapArg::Move(session), limit()) {
+            panic!("offer {number}: {e:?}");
+        }
     }
 }
 

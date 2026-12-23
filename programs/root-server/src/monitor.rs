@@ -19,12 +19,13 @@
 //! lines comes to that. So M tries again, for [`PATIENCE_MS`] at most.
 
 use core::fmt;
+use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Writer;
 use aspis_boot::cells::{Asker, NODE, Pages, Survey, Want};
 use aspis_boot::check::MONITOR_SHARE;
-use aspis_boot::command::{self, Bad, Command, Got, HELP, Input, MAX_LOG};
+use aspis_boot::command::{self, Bad, Command, Got, HELP, Input, MAX_LOG, Part};
 use aspis_boot::manifest::consts::MAX_CONDITIONS;
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::Plan;
@@ -40,7 +41,7 @@ use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 
 use crate::boot::{after_ms, now};
-use crate::cells::{TABLE, news};
+use crate::cells::{KERNEL, SHUTDOWN, TABLE, news};
 use crate::entry::{Names, Starts, names, text};
 use crate::threads::{Maker, Spec};
 use crate::{jobs, log, shutdown, slots};
@@ -50,6 +51,32 @@ use crate::{jobs, log, shutdown, slots};
 /// line begins with it.
 #[used]
 static MARKER: [u8; 18] = *b"ASPIS-BOOT-MONITOR";
+
+/// The marks of a root server that can be made to panic and to hang, for the
+/// same check. The lines that say so begin with them.
+#[used]
+static PANIC_MARKER: [u8; 19] = *b"ASPIS-MONITOR-PANIC";
+#[used]
+static HANG_MARKER: [u8; 18] = *b"ASPIS-MONITOR-HANG";
+
+/// The part of the root server that is to hang, by its number, or 0.
+static HANGS: AtomicU8 = AtomicU8::new(0);
+
+/// B, K and P, once in each turn: hangs for good, if the monitor was told so.
+/// A thread that waits, and one that spins at its priority, are the same for
+/// those that wait for it.
+pub fn hang_here(part: Part) {
+    if HANGS.load(Relaxed) == part as u8 {
+        log!(NOTICE, "{}: {part} hangs", mark(&HANG_MARKER));
+        loop {
+            let _ = time::sleep(1_000_000_000);
+        }
+    }
+}
+
+fn mark(marker: &'static [u8]) -> &'static str {
+    core::str::from_utf8(marker).unwrap_or("?")
+}
 
 /// How often M looks for input. The UART keeps 32 octets, so nobody may type
 /// more in that time.
@@ -138,7 +165,7 @@ extern "C" fn entry(_: u64) -> ! {
         known: None,
         latest: Latest::default(),
     };
-    let marker = core::str::from_utf8(&MARKER).unwrap_or("?");
+    let marker = mark(&MARKER);
     m.say(format_args!("{marker}: the boot monitor listens; try help"));
     let mut input = Input::new();
     loop {
@@ -219,6 +246,19 @@ impl Monitor {
             Command::Press(ms) => {
                 self.say(format_args!("the power key was pressed {ms} ms ago"));
                 shutdown::press(ms);
+            }
+            Command::Panic => {
+                self.say(format_args!("{}: this thread panics", mark(&PANIC_MARKER)));
+                panic!("the boot monitor was told to");
+            }
+            Command::Hang(part) => {
+                self.say(format_args!("asking {part} to hang"));
+                HANGS.store(part as u8, Relaxed);
+                match part {
+                    Part::Boot => news(),
+                    Part::Kernel => KERNEL.ring(),
+                    Part::Shutdown => SHUTDOWN.ring(),
+                }
             }
             Command::PowerOff => self.power(Kind::Off, "poweroff"),
             Command::Reboot => self.power(Kind::Reset, "reboot"),

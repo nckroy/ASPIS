@@ -15,6 +15,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
 
+use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
 use aspis_boot::cells::{Mailbox, Table, Work};
 use aspis_boot::devices::routed;
@@ -242,4 +243,20 @@ pub fn end_sessions(e: Option<&Entry<'_>>, run: Run) -> bool {
         all &= desk.ask(Work::End, run);
     }
     all
+}
+
+/// B: waits until S, D, P and K have each done a piece of work, on a run of no
+/// entry, which changes nothing. So they don't hang.
+///
+/// B waits without a limit, as for all work ([`Desk::ask`]). The watchdog is
+/// what ends that.
+pub fn all_answer() {
+    let nobody = Run {
+        entry: ENTRIES,
+        run: 0,
+    };
+    for (desk, _) in SERVING.iter().filter(|(desk, _)| desk.bell.hangs()) {
+        let _ = desk.ask(Work::End, nobody);
+    }
+    let _ = KERNEL.ask(Work::Drop, nobody);
 }

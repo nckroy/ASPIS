@@ -41,12 +41,13 @@ use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
 use idl_rt::view::{Bytes, Str};
 
+use crate::ask::{self, Order};
 use crate::cores::Cores;
 use crate::lending::{self, Lender, Lent};
 use crate::memory::{Rest, used_pages};
 use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
-use crate::{ask, cells, devices, entropy, grants, jobs, manager, watch};
+use crate::{cells, devices, entropy, grants, jobs, manager, watch};
 
 /// What a step gets that a later chunk builds. The plan logs the number as
 /// an error's.
@@ -279,6 +280,13 @@ impl<'b> Starts<'b> {
                 ended
             }
             Step::Alive { run, within_ms } => ask::alive(self, run, within_ms),
+            Step::Arm {
+                run,
+                timeout_ms,
+                within_ms,
+            } => ask::watchdog(self, run, Order::Arm(timeout_ms), within_ms.into()),
+            Step::Pet { run, within_ms } => ask::watchdog(self, run, Order::Pet, within_ms),
+            Step::Disarm { run, within_ms } => ask::watchdog(self, run, Order::Disarm, within_ms),
             #[cfg(aspis_test_build)]
             Step::Fault(run) => self.make_fault(run),
             // Only the monitor asks for one.

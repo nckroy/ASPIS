@@ -26,6 +26,7 @@ test = false
 bench = false
 
 [dependencies]
+aspis-boot.workspace = true
 # The process, its server and its devices' register logic.
 aspis-driver.workspace = true
 # What it serves.

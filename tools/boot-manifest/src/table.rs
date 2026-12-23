@@ -536,10 +536,11 @@ impl Entry {
     }
 
     /// It drives the node's watchdog, which warns after `timeout_ms` without a
-    /// pet, and offers a session of `aspis.watchdog` as its offer number 1.
+    /// pet, and offers a session of `aspis.watchdog` as its offer number 1. The
+    /// variable `WATCHES` tells the driver.
     pub fn watches(mut self, timeout_ms: u32) -> Entry {
         self.watches = Some(timeout_ms);
-        self
+        self.env("WATCHES", "1")
     }
 
     pub fn stop_within_ms(mut self, ms: u32) -> Entry {

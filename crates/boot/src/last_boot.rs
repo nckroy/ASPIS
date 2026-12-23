@@ -2,21 +2,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the root server does at its start with what the last boot left in the
-//! panic region (ADR 0082, rule 8; C73): it says it in the log, takes it
-//! away, and counts this boot as one that hasn't settled.
+//! panic region (ADR 0082, rule 8; C73): it says it in the log, and takes it
+//! away.
 //!
 //! **A report is taken away only once the ring has all of it.** So a report
 //! that the ring never took is there for the next boot, and one that it took
 //! is said once.
 //!
-//! **The count goes up by one before the first entry starts,** whatever came of
-//! the rest. It is 0 again when the boot settles ([`crate::settled`]), or when
-//! somebody has the node shut down. So it is how many boots in a row went
-//! wrong, this one included until then.
+//! **This boot is counted before any of that** ([`crate::reboots`]), so that
+//! one that ends while it says the report is one of the row too.
 
 use core::fmt;
 
-use aspis_panic_record::{Memory, Owner, clear, count, read, set_count};
+use aspis_panic_record::{Memory, Owner, clear, read};
 
 /// Where the lines go.
 pub trait Ring {
@@ -30,8 +28,6 @@ pub trait Ring {
 /// What became of the last boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// How many boots in a row before this one didn't settle.
-    pub failed: u32,
     /// The kernel's panic report.
     pub report: Text,
     /// The root server's own words on why it had the node reboot.
@@ -72,19 +68,14 @@ fn text(mem: &mut impl Memory, ring: &mut impl Ring, owner: Owner) -> Text {
     Text::Said
 }
 
-/// Does all of it (module docs).
-pub fn tell(mem: &mut impl Memory, ring: &mut impl Ring) -> Told {
+/// Does all of it (module docs). `counted` says that a count of the boots
+/// before this one isn't 0: then the last one didn't end in order.
+pub fn tell(mem: &mut impl Memory, ring: &mut impl Ring, counted: bool) -> Told {
     let report = text(mem, ring, Owner::Kernel);
     let why = text(mem, ring, Owner::RootServer);
-    let failed = count(mem).unwrap_or(0);
-    if failed > 0 && (report, why) == (Text::None, Text::None) {
+    if counted && (report, why) == (Text::None, Text::None) {
         // A reset that nobody announced: the watchdog's, or a person's.
         say(ring, format_args!("last boot: ended without a word"));
     }
-    set_count(mem, failed.saturating_add(1));
-    Told {
-        failed,
-        report,
-        why,
-    }
+    Told { report, why }
 }

@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the root server says and counts of the boot before.
+//! What the root server says of the boot before. `tests/reboots.rs` has the
+//! counts.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
 use aspis_boot::last_boot::*;
-use aspis_panic_record::{Buffer, Memory, Owner, REGION_BYTES, Writer, count, read, set_count};
+use aspis_boot::reboots::Reboots;
+use aspis_panic_record::{
+    Buffer, Counts, Memory, Owner, REGION_BYTES, Writer, counts, read, set_counts,
+};
 
 /// What happened, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,8 +75,9 @@ fn leave(ram: &mut [u8], owner: Owner, lines: &[&str]) {
     w.commit();
 }
 
-/// One boot's part: what became of it, what it said, and all it did.
-fn boot(ram: &mut [u8], every: u32, waits: u32) -> (Told, Vec<String>, Vec<Did>) {
+/// One boot's part, as the root server does it: what became of the report,
+/// how many boots before didn't settle, what it said, and all it did.
+fn boot(ram: &mut [u8], every: u32, waits: u32) -> (Told, u16, Vec<String>, Vec<Did>) {
     let order = Order::default();
     let mut ring = Slow {
         every,
@@ -80,17 +85,28 @@ fn boot(ram: &mut [u8], every: u32, waits: u32) -> (Told, Vec<String>, Vec<Did>)
         waits,
         order: order.clone(),
     };
-    let told = tell(&mut Region(Buffer(ram), order.clone()), &mut ring);
+    let mut region = Region(Buffer(ram), order.clone());
+    let found = Reboots::begin(Some(&mut region), 0).found();
+    let told = tell(&mut region, &mut ring, found != Counts::default());
     let did = order.borrow().clone();
     let said = |d: &Did| match d {
         Did::Said(l) => Some(l.clone()),
         Did::Stored(_) => None,
     };
-    (told, did.iter().filter_map(said).collect(), did)
+    let said = did.iter().filter_map(said).collect();
+    (told, found.failed, said, did)
 }
 
 fn all(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|l| format!("last boot: {l}")).collect()
+}
+
+/// So many boots in a row, of either kind.
+fn both(n: u16) -> Counts {
+    Counts {
+        failed: n,
+        short: n,
+    }
 }
 
 #[test]
@@ -98,36 +114,37 @@ fn a_boot_after_a_power_cut_says_nothing_and_counts_itself() {
     // Whatever the RAM holds.
     for octet in [0, 0xa5, 0xff] {
         let mut ram = vec![octet; REGION_BYTES];
-        let (told, said, _) = boot(&mut ram, 1, 9);
+        let (told, failed, said, _) = boot(&mut ram, 1, 9);
         let nothing = Told {
-            failed: 0,
             report: Text::None,
             why: Text::None,
         };
-        assert_eq!((told, said.len()), (nothing, 0));
-        assert_eq!(count(&Buffer(&mut ram)), Some(1));
+        assert_eq!((told, failed, said.len()), (nothing, 0, 0));
+        assert_eq!(counts(&Buffer(&mut ram)), Some(both(1)));
     }
 }
 
 /// The report is in the log exactly once, in order, however often the ring
-/// refuses a line, and it is taken away after its last line, not before.
+/// refuses a line, and it is taken away after its last line, not before. The
+/// boot is counted before its first.
 #[test]
 fn a_report_is_said_once_and_then_taken_away() {
     for every in [1, 2, 7] {
         let mut ram = vec![0; REGION_BYTES];
         leave(&mut ram, Owner::Kernel, &REPORT);
-        let (told, said, did) = boot(&mut ram, every, 100);
+        let (told, _, said, did) = boot(&mut ram, every, 100);
         assert_eq!((told.report, told.why), (Text::Said, Text::None));
         assert_eq!(said, all(&REPORT));
-        let first = did.iter().position(|d| matches!(d, Did::Stored(_)));
-        let last = did.iter().rposition(|d| matches!(d, Did::Said(_)));
+        assert_eq!(did[0], Did::Stored(24));
+        let first = did[1..].iter().position(|d| matches!(d, Did::Stored(_)));
+        let last = did[1..].iter().rposition(|d| matches!(d, Did::Said(_)));
         assert!(first > last, "taken away before it was said: {did:?}");
         assert!(read(&Buffer(&mut ram), Owner::Kernel).is_err());
 
         // The next boot has nothing of it to say. Only that this one, which
         // nobody ended in order, is gone.
-        let (told, said, _) = boot(&mut ram, every, 100);
-        assert_eq!((told.report, told.failed), (Text::None, 1));
+        let (told, failed, said, _) = boot(&mut ram, every, 100);
+        assert_eq!((told.report, failed), (Text::None, 1));
         assert_eq!(said, ["last boot: ended without a word"]);
     }
 }
@@ -140,16 +157,16 @@ fn a_report_that_the_ring_refuses_is_kept() {
     leave(&mut ram, Owner::Kernel, &REPORT);
     // A ring that takes nothing, and one that takes the first two lines.
     for (every, waits, lines) in [(u32::MAX, 5, 0), (3, 5, 2)] {
-        let (told, said, did) = boot(&mut ram, every, waits);
+        let (told, _, said, did) = boot(&mut ram, every, waits);
         assert_eq!(told.report, Text::Kept);
         assert_eq!(said, all(&REPORT[..lines]));
-        // The count is the only thing that changed.
+        // The counts are the only thing that changed.
         let stored: Vec<_> = did.iter().filter(|d| matches!(d, Did::Stored(_))).collect();
         assert_eq!(stored, [&Did::Stored(24)]);
         assert!(read(&Buffer(&mut ram), Owner::Kernel).is_ok());
     }
-    let (told, said, _) = boot(&mut ram, 1, 9);
-    assert_eq!((told.report, told.failed), (Text::Said, 2));
+    let (told, failed, said, _) = boot(&mut ram, 1, 9);
+    assert_eq!((told.report, failed), (Text::Said, 2));
     assert_eq!(said, all(&REPORT));
 }
 
@@ -158,39 +175,40 @@ fn the_root_servers_own_words_are_said_too() {
     let why = ["rebooted, storage ended 4 times in 60 s"];
     let mut ram = vec![0; REGION_BYTES];
     leave(&mut ram, Owner::RootServer, &why);
-    set_count(&mut Buffer(&mut ram), 2);
-    let (told, said, _) = boot(&mut ram, 1, 9);
+    set_counts(&mut Buffer(&mut ram), both(2));
+    let (told, failed, said, _) = boot(&mut ram, 1, 9);
     let expected = Told {
-        failed: 2,
         report: Text::None,
         why: Text::Said,
     };
-    assert_eq!((told, said), (expected, all(&why)));
-    assert_eq!(count(&Buffer(&mut ram)), Some(3));
+    assert_eq!((told, failed, said), (expected, 2, all(&why)));
+    assert_eq!(counts(&Buffer(&mut ram)), Some(both(3)));
     assert!(read(&Buffer(&mut ram), Owner::RootServer).is_err());
 
     // Both, the kernel's first.
     leave(&mut ram, Owner::RootServer, &why);
     leave(&mut ram, Owner::Kernel, &REPORT[..1]);
-    let (_, said, _) = boot(&mut ram, 1, 9);
+    let (_, _, said, _) = boot(&mut ram, 1, 9);
     assert_eq!(said, all(&[REPORT[0], why[0]]));
 }
 
+/// Any boot before that didn't end in order is one that ended without a word.
 #[test]
-fn boots_in_a_row_are_counted() {
+fn a_boot_that_left_no_word_is_said_to_have_left_none() {
     let mut ram = vec![0; REGION_BYTES];
-    for failed in 0..5 {
-        let (told, said, _) = boot(&mut ram, 1, 9);
-        assert_eq!(told.failed, failed);
-        assert_eq!(said.len(), usize::from(failed > 0));
+    for n in 0..5 {
+        let (_, failed, said, _) = boot(&mut ram, 1, 9);
+        assert_eq!((failed, said.len()), (n, usize::from(n > 0)));
     }
-    // One that settled, or that somebody shut down.
-    set_count(&mut Buffer(&mut ram), 0);
-    let (told, said, _) = boot(&mut ram, 1, 9);
-    assert_eq!((told.failed, said.len()), (0, 0));
-    set_count(&mut Buffer(&mut ram), u32::MAX);
-    boot(&mut ram, 1, 9);
-    assert_eq!(count(&Buffer(&mut ram)), Some(u32::MAX));
+    // One that settled and was reset within a day, and one in order.
+    let settled = Counts {
+        failed: 0,
+        short: 1,
+    };
+    for (before, said) in [(settled, 1), (both(0), 0)] {
+        set_counts(&mut Buffer(&mut ram), before);
+        assert_eq!(boot(&mut ram, 1, 9).2.len(), said);
+    }
 }
 
 /// The longest report there can be takes no more tries than its lines and the
@@ -199,9 +217,9 @@ fn boots_in_a_row_are_counted() {
 fn the_time_bounds_the_longest_report() {
     let mut ram = vec![0; REGION_BYTES];
     leave(&mut ram, Owner::Kernel, &["x"; 6_000]);
-    let (told, said, _) = boot(&mut ram, 2, 50);
+    let (told, _, said, _) = boot(&mut ram, 2, 50);
     assert_eq!((told.report, said.len()), (Text::Kept, 49));
-    let (told, said, _) = boot(&mut ram, 2, u32::MAX);
+    let (told, _, said, _) = boot(&mut ram, 2, u32::MAX);
     assert_eq!(told.report, Text::Said);
     assert!(said.len() > 6_000 - 50, "{}", said.len());
 }

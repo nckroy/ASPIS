@@ -25,10 +25,14 @@ use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
 use aspis_boot::cells::Work;
 use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, check};
+#[cfg(aspis_test_build)]
+use aspis_boot::command::Part;
 use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::{Action, Level, Line, Plan};
+use aspis_boot::reboots::{self, Due, Reboots};
 use aspis_boot::settled::Settling;
+use aspis_boot::shutdown::{Kind, Reason};
 use aspis_boot::supervise::Supervisor;
 use aspis_rt::interfaces::memory::v1 as memory_object;
 use aspis_rt::kernel::{
@@ -54,11 +58,9 @@ use crate::memory::{self, Memory, root_and_lent};
 use crate::monitor;
 use crate::routes::Boot;
 use crate::slots::Slots;
-#[cfg(aspis_test_build)]
-use crate::supervise;
 use crate::threads::{self, Maker};
 use crate::watch::Watch;
-use crate::{cells, devices, entropy, jobs, log, manager, shutdown, watch};
+use crate::{cells, devices, entropy, jobs, log, manager, shutdown, supervise, watch};
 
 const PAGE: u64 = 4096;
 
@@ -160,7 +162,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
     });
     // From here on this boot is one that failed, until it settles or somebody
     // has the node shut down.
-    let mut region = last_boot::look(start, &mut maker, &slots.own, scale);
+    let last = last_boot::look(start, &mut maker, &slots.own, scale);
     #[cfg(aspis_test_build)]
     supervise::arguments(arguments);
 
@@ -210,6 +212,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
     devices::know(&m);
     watch::know(&m);
     shutdown::know(&m, scale);
+    supervise::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);
     let lender = Lender::of(&m, scale);
@@ -273,7 +276,14 @@ pub fn run(start: &mut Start<'_>) -> ! {
             None
         }
     };
-    boot(&mut starts, scale, &mut region)
+    let supervision = Supervision {
+        reboots: last.0,
+        region: last.1,
+        limited: false,
+        power: Power::from(Slot(given(start, "power").0)),
+        scale,
+    };
+    boot(&mut starts, supervision)
 }
 
 /// The root job's job memory, for the memory server's route.
@@ -441,9 +451,95 @@ fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>,
     }
 }
 
+/// Whether this boot may restart the node, and what B needs for that.
+struct Supervision {
+    reboots: Reboots,
+    region: Option<Region>,
+    /// The log and the plan know that it may not.
+    limited: bool,
+    /// The one capability, which P and W name too.
+    power: Power,
+    scale: u32,
+}
+
+/// What a node says that stays as it is.
+const STAYS: &str = "the node stays as it is and waits for a person: restart it with the power \
+                     key or the console once the cause is gone";
+
+impl Supervision {
+    /// Tells the plan and the log whether the boot is limited, if that has
+    /// changed.
+    fn look(&mut self, plan: &mut Plan) {
+        let limit = self.reboots.limit();
+        if core::mem::replace(&mut self.limited, limit.is_some()) == limit.is_some() {
+            return;
+        }
+        plan.may_arm(limit.is_none(), now_ms());
+        match limit {
+            Some(why) => log!(
+                ERROR,
+                "{why}, so this node won't restart by itself, and its watchdog stays off"
+            ),
+            None => log!(INFO, "this node may restart by itself again"),
+        }
+    }
+
+    /// The boot goes well.
+    fn settled(&mut self) {
+        log!(INFO, "the boot has settled");
+        self.reboots.settled(self.region.as_mut());
+    }
+
+    /// Does what is due.
+    fn turn(&mut self, plan: &Plan, m: &Manifest<'_>) {
+        while let Some(due) = self.reboots.due(now_ms(), self.region.as_mut()) {
+            match due {
+                Due::Day => log!(INFO, "the node has been up for a day"),
+                Due::Waits => self.waits(plan, m),
+            }
+        }
+    }
+
+    fn waits(&self, plan: &Plan, m: &Manifest<'_>) {
+        if let Some(why) = plan.cause(m) {
+            log!(ERROR, "this node would reboot: {why}");
+        }
+        log!(ERROR, "{STAYS}");
+    }
+
+    /// The plan wants a reboot. It returns if this boot may not do that.
+    #[inline(never)]
+    fn reboot(&mut self, plan: &Plan, m: &Manifest<'_>) {
+        if self.reboots.reboot(now_ms()).is_some() {
+            return self.waits(plan, m);
+        }
+        let Some(why) = plan.cause(m) else {
+            panic!("a reboot without a cause");
+        };
+        if let Some(r) = &mut self.region {
+            reboots::why(r, format_args!("rebooting: {why}"));
+        }
+        log!(ERROR, "rebooting: {why}");
+        log!(ERROR, "{}", self.reboots.row());
+        shutdown::request(Kind::Reset, Reason::FAILURE);
+        // The power's thread suspends this one before the shutdown begins.
+        let ms = ANSWER_MS.saturating_mul(self.scale.into());
+        let _ = time::sleep(ms.saturating_mul(1_000_000));
+        log!(
+            ERROR,
+            "the power's thread hasn't begun the shutdown for {ms} ms: resetting the node at once"
+        );
+        shutdown::go(&self.power, Kind::Reset, Reason::FAILURE)
+    }
+}
+
+/// How long the power's thread has to begin the shutdown that B asks for,
+/// before the deadline scale.
+const ANSWER_MS: u64 = 5_000;
+
 /// Runs the plan: starts the entries, and deals with their ends, for good.
-fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
-    let m = starts.m;
+fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
+    let (m, scale) = (starts.m, supervision.scale);
     // It stays where it was made, since a second copy would be a tenth of the
     // stack more.
     let mut made = Plan::new(m, scale, Supervisor::new(m, scale));
@@ -451,10 +547,14 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
         panic!("the boot manifest names what isn't there");
     };
     let mut settling = Settling::new(m, scale, now_ms());
+    if supervision.reboots.limit().is_none() {
+        plan.may_arm(true, now_ms());
+    }
     loop {
         // The count first, then the cells: see `cells::seen`. The cells are
         // read before every step, so an end cuts a start short.
         let seen = cells::seen();
+        supervision.look(plan);
         plan.read(now_ms(), &cells::TABLE);
         lending::look(starts);
         let refill = entropy::look(starts, plan.gate());
@@ -462,7 +562,10 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
         ask::check_own();
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
-        monitor::serve(plan, starts);
+        {
+            monitor::serve(plan, starts);
+            monitor::hang_here(Part::Boot);
+        }
         match action {
             Action::Step(step) => {
                 let outcome = starts.step(step);
@@ -481,16 +584,25 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
                     Level::Error => log::Level::ERROR,
                 };
                 log::line(level, format_args!("{}", line.text(m)));
+                if let Line::Halted { .. } = line {
+                    supervision.reboot(plan, m);
+                }
             }
             Action::Wait { until } => {
                 settling.tries(plan.tries_since());
                 if settling.settles(now_ms()) {
-                    last_boot::settled(region);
+                    supervision.settled();
                 }
-                // The stock of prefixes may be tried again before that, and
-                // the boot may settle.
-                let until = until.into_iter().chain(refill).chain(settling.at());
-                let until = until.min();
+                supervision.turn(plan, m);
+                // That may have changed what the plan does next.
+                if supervision.reboots.limit().is_some() != supervision.limited {
+                    continue;
+                }
+                // The stock of prefixes may be tried again before that, the
+                // boot may settle, and a node that waits for a person says so.
+                let others = refill.into_iter().chain(settling.at());
+                let others = others.chain(supervision.reboots.at());
+                let until = until.into_iter().chain(others).min();
                 let until = until.map(|ms| after_ms(ms.saturating_sub(now_ms())));
                 cells::wait(seen, until);
             }

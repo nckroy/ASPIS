@@ -20,6 +20,15 @@ const REPORT: [&str; 4] = [
     "  #1  +0x0004011c kernel_main+0x1ec",
 ];
 
+/// The two counts that this number holds: the low half is `failed`. A region
+/// that an earlier root server wrote has one count of 32 bits there.
+fn both(n: u32) -> Counts {
+    Counts {
+        failed: n as u16,
+        short: (n >> 16) as u16,
+    }
+}
+
 fn region(fill: u8) -> Vec<u8> {
     vec![fill; REGION_BYTES]
 }
@@ -89,7 +98,7 @@ fn the_format_is_as_written_down() {
     let mut w = Writer::begin(Buffer(&mut b), Owner::RootServer);
     assert!(w.line(&["ab", "c"]));
     w.commit();
-    set_count(&mut Buffer(&mut b), 3);
+    set_counts(&mut Buffer(&mut b), both(3));
     assert_eq!(b[..8], *b"ASPISRB1");
     assert_eq!(b[8..20], [1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0]);
     let number = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
@@ -100,7 +109,7 @@ fn the_format_is_as_written_down() {
     assert_eq!(b[32..36], *b"abc\n");
     // Nothing past the word that the text ends in.
     assert!(b[40..].iter().all(|&o| o == 0xff));
-    // The kernel's has no count.
+    // The kernel's has no counts.
     write_report(Buffer(&mut b), Owner::Kernel);
     let at = Owner::Kernel.offset();
     assert_eq!(b[at..at + 16], *b"ASPISPN1\x01\0\0\0\0\0\0\0");
@@ -127,23 +136,66 @@ fn what_is_written_is_read() {
     }
 }
 
-/// The root server's count needs no record, and no record changes it.
+/// The root server's counts need no record, and no record changes them.
 #[test]
-fn the_count_stands_alone() {
+fn the_counts_stand_alone() {
     for fill in [0, 0x5a, 0xff] {
         let mut b = region(fill);
-        assert_eq!(count(&Buffer(&mut b)), None);
-        for n in [0, 1, 3, u32::MAX] {
-            set_count(&mut Buffer(&mut b), n);
-            assert_eq!(count(&Buffer(&mut b)), Some(n));
+        assert_eq!(counts(&Buffer(&mut b)), None);
+        for n in [0, 1, 3, 0x2_0001, 0xffff, u32::MAX] {
+            let n = both(n);
+            set_counts(&mut Buffer(&mut b), n);
+            assert_eq!(counts(&Buffer(&mut b)), Some(n));
             for owner in OWNERS {
                 write_report(Buffer(&mut b), owner);
                 assert_eq!(text(&Buffer(&mut b), owner), Ok(report()));
-                assert_eq!(count(&Buffer(&mut b)), Some(n));
+                assert_eq!(counts(&Buffer(&mut b)), Some(n));
                 clear(&mut Buffer(&mut b), owner);
-                assert_eq!(count(&Buffer(&mut b)), Some(n));
+                assert_eq!(counts(&Buffer(&mut b)), Some(n));
             }
         }
+    }
+}
+
+/// One more boot is one more of each count, up to the most there is.
+#[test]
+fn the_counts_never_wrap() {
+    let mut c = Counts::default();
+    for n in 1..=u32::from(u16::MAX) + 2 {
+        c = c.one_more();
+        let n = n.min(u16::MAX.into()) as u16;
+        assert_eq!(
+            c,
+            Counts {
+                failed: n,
+                short: n
+            }
+        );
+    }
+    let c = Counts {
+        failed: 2,
+        short: u16::MAX,
+    };
+    assert_eq!(c.one_more(), Counts { failed: 3, ..c });
+}
+
+/// A line that is put together is as one that is given in parts, and is cut at
+/// the same place.
+#[test]
+fn a_line_can_be_put_together() {
+    let owner = Owner::RootServer;
+    let most = owner.capacity();
+    for len in [0, 5, most - 7, most - 6, most - 5, most + 9] {
+        let long = "x".repeat(len);
+        let (mut a, mut b) = (region(1), region(1));
+        let mut w = Writer::begin(Buffer(&mut a), owner);
+        let fits = w.text(format_args!("run {}: {long}", 3));
+        w.commit();
+        let mut w = Writer::begin(Buffer(&mut b), owner);
+        assert_eq!(w.line(&["run ", "3", ": ", &long]), fits);
+        w.commit();
+        assert_eq!(fits, len + 8 <= most, "{len}");
+        assert!(a == b, "{len}");
     }
 }
 
@@ -202,13 +254,13 @@ fn a_line_is_printable_and_bounded() {
 }
 
 /// Any octet of a whole record that changes makes it no record. One past the
-/// text changes nothing, and one of the count only the count.
+/// text changes nothing, and one of the counts only the counts.
 #[test]
 fn every_changed_octet_is_refused_or_harmless() {
     for owner in OWNERS {
         let mut b = region(0);
         write_report(Buffer(&mut b), owner);
-        set_count(&mut Buffer(&mut b), 1);
+        set_counts(&mut Buffer(&mut b), both(0x7_0001));
         let end = HEADER + read(&Buffer(&mut b), owner).unwrap().len();
         for at in 0..end + 64 {
             for flip in [1, 0x20, 0x80, 0xff] {
@@ -218,8 +270,8 @@ fn every_changed_octet_is_refused_or_harmless() {
                     Err(_) => assert!(at < end && !of_count, "{at}"),
                     Ok(t) => assert!((at >= end || of_count) && t == report(), "{at}"),
                 }
-                let count = count(&Buffer(&mut b));
-                assert_eq!(count, (!of_count).then_some(1), "{at}");
+                let counts = counts(&Buffer(&mut b));
+                assert_eq!(counts, (!of_count).then_some(both(0x7_0001)), "{at}");
                 b[owner.offset() + at] ^= flip;
             }
         }
@@ -398,19 +450,19 @@ fn a_write_that_is_cut_off_gives_the_message_or_nothing() {
     }
 }
 
-/// The count changes in one step, whatever else is written around it, and the
+/// Both counts change in one step, whatever else is written around it, and the
 /// record beside it stays whole.
 #[test]
-fn a_reset_leaves_the_old_count_or_the_new_one() {
+fn a_reset_leaves_the_old_counts_or_the_new_ones() {
     let owner = Owner::RootServer;
-    for old in [None, Some(0), Some(2), Some(u32::MAX)] {
+    for old in [None, Some(0), Some(2), Some(u32::MAX)].map(|o| o.map(both)) {
         let mut start = region(0x5a);
         write_report(Buffer(&mut start), owner);
         if let Some(old) = old {
-            set_count(&mut Buffer(&mut start), old);
+            set_counts(&mut Buffer(&mut start), old);
         }
-        for new in [0, 1, 3, 0x5a5a_5a5a] {
-            let events = recorded(&start, |mut mem| set_count(&mut mem, new));
+        for new in [0, 1, 0x3_0003, 0x5a5a_5a5a].map(both) {
+            let events = recorded(&start, |mut mem| set_counts(&mut mem, new));
             stops(
                 &start,
                 &events,
@@ -422,12 +474,12 @@ fn a_reset_leaves_the_old_count_or_the_new_one() {
                     } else {
                         Some(new)
                     };
-                    assert_eq!(count(&Buffer(b)), want);
+                    assert_eq!(counts(&Buffer(b)), want);
                     assert_eq!(text(&Buffer(b), owner), Ok(report()));
                 },
             );
         }
-        // The reason for a reboot: a new record beside the count.
+        // The reason for a reboot: a new record beside the counts.
         let events = recorded(&start, |mem| {
             write_report(mem, owner);
         });
@@ -436,7 +488,7 @@ fn a_reset_leaves_the_old_count_or_the_new_one() {
             &events,
             |at| at >= HEADER,
             |b, _, _| {
-                assert_eq!(count(&Buffer(&mut b.to_vec())), old);
+                assert_eq!(counts(&Buffer(&mut b.to_vec())), old);
             },
         );
     }

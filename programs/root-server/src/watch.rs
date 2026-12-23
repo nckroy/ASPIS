@@ -34,6 +34,8 @@ use aspis_boot::ENTRIES;
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::{Fault, Handling, Keeper, Work};
 use aspis_boot::check::ROOT_SHARES;
+#[cfg(aspis_test_build)]
+use aspis_boot::command::Part;
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::Outcome;
 use aspis_rt::handoff::Handoff;
@@ -51,6 +53,8 @@ use crate::boot::after_ms;
 use crate::entry::{Names, Starts, names};
 use crate::log::{Few, Level};
 use crate::memory::{NotLent, STARTING_FLOOR_PAGES, code, floor, lend};
+#[cfg(aspis_test_build)]
+use crate::monitor;
 use crate::slots::{Place, Rows, copy, delete};
 use crate::threads::{HIGH, Seat, Spec};
 use crate::{cells, jobs, shutdown};
@@ -185,6 +189,8 @@ impl K {
                 Err(e) => panic!("the kernel's messages can't be received: {e:?}"),
             }
             self.asked = self.asked.filter(|&run| !shutdown::ended(run));
+            #[cfg(aspis_test_build)]
+            monitor::hang_here(Part::Kernel);
         }
     }
 

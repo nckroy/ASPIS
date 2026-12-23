@@ -14,7 +14,10 @@
 //! - [`supervise`]: what an entry's end means: a restart, a reboot, or
 //!   nothing;
 //! - [`settled`]: when a boot has gone well for long enough;
-//! - [`last_boot`]: what is said and counted of the boot before;
+//! - [`last_boot`]: what is said of the boot before;
+//! - [`reboots`]: the counts of the boots that went wrong, and whether this
+//!   one may restart the node by itself;
+//! - [`watchdog`]: when the watchdog is armed and petted;
 //! - [`cells`]: how the root server's threads tell each other things;
 //! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
@@ -46,10 +49,13 @@ pub mod last_boot;
 pub mod originals;
 pub mod plan;
 pub mod prefixes;
+pub mod reboots;
 pub mod settled;
 pub mod shown;
 pub mod shutdown;
+mod silence;
 pub mod supervise;
+pub mod watchdog;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 

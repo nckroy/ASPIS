@@ -3,7 +3,7 @@
 
 //! The boot monitor's input, and its commands: tables of good and bad lines.
 
-use aspis_boot::command::{Bad, Command, Got, HELP, Input, MAX_LINE, MAX_LOG, parse};
+use aspis_boot::command::{Bad, Command, Got, HELP, Input, MAX_LINE, MAX_LOG, Part, parse};
 use aspis_boot::manifest::consts::MAX_NAME;
 
 #[test]
@@ -14,6 +14,10 @@ fn good_lines() {
         ("jobs", Command::Jobs),
         ("reboot", Command::Reboot),
         ("poweroff", Command::PowerOff),
+        ("panic", Command::Panic),
+        ("hang boot", Command::Hang(Part::Boot)),
+        ("hang kernel", Command::Hang(Part::Kernel)),
+        ("hang shutdown", Command::Hang(Part::Shutdown)),
         ("press 0", Command::Press(0)),
         ("press 5000", Command::Press(5_000)),
         ("press 4294967295", Command::Press(u32::MAX)),
@@ -65,6 +69,10 @@ fn bad_lines() {
         ("jobs store", Bad::TooMany),
         ("reboot now", Bad::TooMany),
         ("poweroff now", Bad::TooMany),
+        ("panic now", Bad::TooMany),
+        ("hang", Bad::Missing),
+        ("hang store", Bad::Part),
+        ("hang boot now", Bad::TooMany),
         ("press", Bad::Missing),
         ("press 1 2", Bad::TooMany),
         ("press -1", Bad::Number),
@@ -104,7 +112,10 @@ fn help_lists_every_command() {
     let mut names = Vec::new();
     for (usage, what) in HELP {
         let line = usage.replace("<n>", "3");
-        let line = line.replace("<ms>", "0").replace("<entry>", "store");
+        let line = line
+            .replace("<part>", "boot")
+            .replace("<ms>", "0")
+            .replace("<entry>", "store");
         assert!(parse(line.as_bytes()).is_ok(), "{usage:?}");
         assert!(!what.is_empty());
         names.push(usage.split(' ').next().unwrap());

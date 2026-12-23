@@ -2,24 +2,27 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The panic region, as the root server has it (ADR 0082, rule 8; C73): what
-//! the last boot left there, and the count of the boots in a row that didn't
-//! settle. What is said and counted, and in which order, is
-//! [`aspis_boot::last_boot`]'s, with its tests.
+//! the last boot left there, the counts of the boots in a row that went wrong,
+//! and why this one reboots. What is said, and in which order, is
+//! [`aspis_boot::last_boot`]'s, and what is counted
+//! [`aspis_boot::reboots`]'s, with their tests.
 //!
 //! B maps the region twice, and gives the second mapping to W, which sets the
-//! count to 0 in a shutdown that somebody wants. They never write at once,
+//! counts to 0 in a shutdown that somebody wants. They never write at once,
 //! since W suspends B first. The kernel writes its report there in a panic,
 //! after which no thread runs.
 //!
 //! A machine whose stub found no place for a region has none. Its boot goes on
-//! without all of this, as the kernel has said.
+//! without all of this, as the kernel has said, and never restarts the node by
+//! itself.
 
 use core::fmt;
 
 use aspis_boot::badge::Writer;
 use aspis_boot::last_boot::{Ring, Text, tell};
+use aspis_boot::reboots::{self, Reboots};
 use aspis_boot::shutdown::Reason;
-use aspis_panic_record::{Memory, REGION_BYTES, set_count};
+use aspis_panic_record::{Counts, Memory, REGION_BYTES};
 #[cfg(aspis_test_build)]
 use aspis_panic_record::{Owner, read};
 use aspis_rt::handoff::Handoff;
@@ -31,7 +34,7 @@ use aspis_rt::window::Rw;
 use aspis_session::Space;
 use idl_rt::kernel::Slot;
 
-use crate::boot::{after_ms, now};
+use crate::boot::{after_ms, now, now_ms};
 use crate::log::{self, Level};
 use crate::slots;
 use crate::threads::Maker;
@@ -82,10 +85,33 @@ impl Ring for Log {
     }
 }
 
-/// B, before anything can go wrong with the entries: says what the last boot
-/// left, and counts this one. It returns the region, for [`settled`]. None if
-/// there is none, or if it can't be used, which is logged.
-pub fn look(start: &Start<'_>, maker: &mut Maker, own: &Space, scale: u32) -> Option<Region> {
+/// B, before anything can go wrong with the entries: counts this boot, and
+/// says what the last one left. It returns the region too, for what B writes
+/// there later: None if there is none, or if it can't be used, which is logged.
+pub fn look(
+    start: &Start<'_>,
+    maker: &mut Maker,
+    own: &Space,
+    scale: u32,
+) -> (Reboots, Option<Region>) {
+    let mut region = map(start, maker);
+    let reboots = Reboots::begin(region.as_mut(), now_ms());
+    let found = reboots.found();
+    if let Some(r) = &mut region {
+        say(start, own, scale, r, found != Counts::default());
+    }
+    if found.failed > 0 {
+        log!(
+            WARNING,
+            "{} boots in a row before this one didn't settle",
+            found.failed
+        );
+    }
+    (reboots, region)
+}
+
+/// Maps the region for B and for W.
+fn map(start: &Start<'_>, maker: &mut Maker) -> Option<Region> {
     let slot = start.slot(start.cap("panic_region")?)?;
     let root = CNode::from(Slot(start.block.self_.root_cnode));
     // The boot leaves the slot empty if there is no region.
@@ -100,25 +126,33 @@ pub fn look(start: &Start<'_>, maker: &mut Maker, own: &Space, scale: u32) -> Op
             }
         }
     };
-    let (mut region, for_w) = (map()?, map()?);
-    // First, so that a shutdown that comes meanwhile finds it.
+    let (region, for_w) = (map()?, map()?);
+    // Before anything else, so that a shutdown that comes meanwhile finds it.
     if AT_THE_END.put(for_w).is_err() {
         panic!("the last boot was looked at twice");
     }
+    Some(region)
+}
 
-    let to = own.alloc()?;
-    let from = start.cap("log_ring")?;
-    let badge = Writer::LastBoot.badge()?;
+/// Says what the last boot left. `counted` is whether the counts say that
+/// boots before this one went wrong.
+fn say(start: &Start<'_>, own: &Space, scale: u32, region: &mut Region, counted: bool) {
+    let (Some(to), Some(from), Some(badge)) =
+        (own.alloc(), start.cap("log_ring"), Writer::LastBoot.badge())
+    else {
+        log!(ERROR, "no log for the last boot's report");
+        return;
+    };
     if let Err(e) = slots::copy(from, &to, Rights::WRITE, badge) {
         log!(ERROR, "no log for the last boot's report: error {e}");
         own.free(to);
-        return None;
+        return;
     }
     let mut log = Log {
         ring: LogRing::from(Slot(to.address)),
         until: after_ms(LONGEST_MS.saturating_mul(scale.into())),
     };
-    let told = tell(&mut region, &mut log);
+    let told = tell(region, &mut log, counted);
     slots::delete(&to);
     own.free(to);
 
@@ -129,33 +163,14 @@ pub fn look(start: &Start<'_>, maker: &mut Maker, own: &Space, scale: u32) -> Op
         );
     }
     #[cfg(aspis_test_build)]
-    if told.report == Text::Said && read(&region, Owner::Kernel).is_err() {
+    if told.report == Text::Said && read(region, Owner::Kernel).is_err() {
         log!(INFO, "last boot: its report is cleared");
     }
-    if told.failed > 0 {
-        log!(
-            WARNING,
-            "{} boots in a row before this one didn't settle",
-            told.failed
-        );
-    }
-    Some(region)
 }
 
-/// B: this boot goes well.
-pub fn settled(region: &mut Option<Region>) {
-    if let Some(r) = region {
-        set_count(r, 0);
-    }
-    log!(INFO, "the boot has settled");
-}
-
-/// W: the node shuts down for `reason`. That is no failed boot, unless a
-/// failure is why.
+/// W: the node shuts down for `reason`.
 pub fn ends(reason: Reason) {
-    if reason != Reason::FAILURE
-        && let Some(mut r) = AT_THE_END.take()
-    {
-        set_count(&mut r, 0);
+    if let Some(mut r) = AT_THE_END.take() {
+        reboots::ends(&mut r, reason);
     }
 }

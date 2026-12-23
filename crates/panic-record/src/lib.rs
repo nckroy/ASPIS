@@ -13,8 +13,8 @@
 //! - **Two records** ([`Owner`]): the first page is the root server's, and the
 //!   three after it the kernel's. Each owner alone writes its record. The root
 //!   server also takes the kernel's away once it has logged it ([`clear`]).
-//! - **One count** ([`count`]), in the root server's header, that needs no
-//!   record around it.
+//! - **Two counts** of boots ([`Counts`]), in the root server's header, that
+//!   need no record around them.
 //! - **The text** of the kernel's record is its panic report, line by line as
 //!   on the UART, so that `cargo xtask symbolize` reads it from the next
 //!   boot's log.
@@ -28,8 +28,9 @@
 //! | 12 to 15 | 0 |
 //! | 16 to 19 | The text's length in octets |
 //! | 20 to 23 | The CRC-32 of octets 0 to 19 and of the text |
-//! | 24 to 27 | In the root server's page, how many boots in a row didn't settle. 0 in the kernel's |
-//! | 28 to 31 | In the root server's page, the CRC-32 of its magic number, the version and that count. 0 in the kernel's |
+//! | 24, 25 | In the root server's page, how many boots in a row didn't settle. 0 in the kernel's |
+//! | 26, 27 | In the root server's page, how many boots in a row weren't up for a day. 0 in the kernel's |
+//! | 28 to 31 | In the root server's page, the CRC-32 of its magic number, the version and octets 24 to 27. 0 in the kernel's |
 //! | 32 on | The text: lines that each end in a newline |
 //!
 //! **A record is whole or it isn't there.** The machine may stop between any
@@ -44,9 +45,9 @@
 //!   RAM. Until the length is there, the record is what the last commit had,
 //!   and the text behind it is nobody's.
 //!
-//! **The count is the old one or the new one, never none:** [`set_count`] is
-//! one store of eight octets, which carry their own checksum. No writing of a
-//! record touches them.
+//! **The counts are the old ones or the new ones, never none and never one of
+//! each:** [`set_counts`] is one store of eight octets, which carry their own
+//! checksum. No writing of a record touches them.
 //!
 //! **A clearing that comes too late** loses no report. The kernel may panic on
 //! one core while the root server takes the last report away on another. The
@@ -63,6 +64,8 @@
 
 #![no_std]
 
+use core::fmt;
+
 /// A page, in octets.
 pub const PAGE: usize = 4096;
 /// The two records' pages. The region that the boot information gives may be
@@ -76,8 +79,8 @@ pub const RAM_ALIGN: u64 = 1 << 30;
 
 /// The header's length in octets, where the text begins.
 pub const HEADER: usize = 32;
-/// Where the root server's header has the count.
-const COUNT: usize = 24;
+/// Where the root server's header has the counts.
+const COUNTS: usize = 24;
 /// The format's version.
 pub const VERSION: u32 = 1;
 /// The most octets of a line that a reader gives. The rest is left out.
@@ -138,6 +141,20 @@ pub trait Memory {
     fn store(&mut self, at: usize, word: u64);
     /// Everything stored so far reaches the RAM before anything stored later.
     fn order(&mut self);
+}
+
+impl<M: Memory> Memory for &mut M {
+    fn load(&self, at: usize) -> u64 {
+        (**self).load(at)
+    }
+
+    fn store(&mut self, at: usize, word: u64) {
+        (**self).store(at, word);
+    }
+
+    fn order(&mut self) {
+        (**self).order();
+    }
 }
 
 /// A region in ordinary memory, for tests and host tools. What lies past its
@@ -237,23 +254,49 @@ fn checksum(mem: &impl Memory, owner: Owner, len: usize) -> u32 {
     crc.value()
 }
 
-/// How many boots in a row didn't settle, or `None` if nobody has said, as
-/// after a power cut.
-pub fn count(mem: &impl Memory) -> Option<u32> {
-    let (count, sum) = pair(mem, Owner::RootServer, COUNT);
-    (sum == count_sum(count)).then_some(count)
+/// How the boots before went (ADR 0082, rule 8). Neither count wraps: one that
+/// is as large as it can be stays so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// How many boots in a row didn't settle.
+    pub failed: u16,
+    /// How many boots in a row weren't up for a day.
+    pub short: u16,
 }
 
-/// Says how many boots in a row didn't settle. A reset leaves the old count
-/// or this one.
-pub fn set_count(mem: &mut impl Memory, count: u32) {
-    let at = Owner::RootServer.offset() + COUNT;
-    mem.store(at, word(count, count_sum(count)));
+impl Counts {
+    /// The same with one more boot of each kind.
+    pub const fn one_more(self) -> Counts {
+        Counts {
+            failed: self.failed.saturating_add(1),
+            short: self.short.saturating_add(1),
+        }
+    }
+
+    const fn word(self) -> u32 {
+        self.failed as u32 | (self.short as u32) << 16
+    }
+}
+
+/// The two counts, or `None` if nobody has written any, as after a power cut.
+pub fn counts(mem: &impl Memory) -> Option<Counts> {
+    let (both, sum) = pair(mem, Owner::RootServer, COUNTS);
+    (sum == counts_sum(both)).then_some(Counts {
+        failed: both as u16,
+        short: (both >> 16) as u16,
+    })
+}
+
+/// Writes both counts. A reset leaves the old two or these.
+pub fn set_counts(mem: &mut impl Memory, counts: Counts) {
+    let at = Owner::RootServer.offset() + COUNTS;
+    let both = counts.word();
+    mem.store(at, word(both, counts_sum(both)));
     mem.order();
 }
 
-fn count_sum(count: u32) -> u32 {
-    Crc::header(Owner::RootServer, &[VERSION, count]).value()
+fn counts_sum(both: u32) -> u32 {
+    Crc::header(Owner::RootServer, &[VERSION, both]).value()
 }
 
 /// Writes one record, a line at a time. Nothing of it is there for a reader
@@ -276,7 +319,7 @@ impl<M: Memory> Writer<M> {
         let at = owner.offset();
         mem.store(at + 8, word(VERSION, 0));
         if owner == Owner::Kernel {
-            mem.store(at + COUNT, 0);
+            mem.store(at + COUNTS, 0);
         }
         Self {
             mem,
@@ -301,23 +344,45 @@ impl<M: Memory> Writer<M> {
         self.mem.store(self.owner.offset() + HEADER + at, word);
     }
 
+    /// The most text before the last newline: there is always room for one
+    /// after a line that is cut.
+    fn most(&self) -> usize {
+        self.owner.capacity() - 1
+    }
+
+    /// Adds a part of a line, as much of it as fits.
+    fn part(&mut self, part: &str) {
+        for octet in part.bytes() {
+            if self.len >= self.most() {
+                self.full = true;
+                return;
+            }
+            self.put(octet);
+        }
+    }
+
     /// Adds one line, made of `parts`, and its newline. One that doesn't fit
     /// is cut, and what comes after it is left out. Returns whether all of
     /// it fitted.
     pub fn line(&mut self, parts: &[&str]) -> bool {
-        // There is always room for a newline after a line that is cut.
-        let most = self.owner.capacity() - 1;
-        if self.full || self.len >= most {
+        self.one_line(|w| parts.iter().for_each(|p| w.part(p)))
+    }
+
+    /// The same for a line that is still to be put together.
+    pub fn text(&mut self, line: fmt::Arguments<'_>) -> bool {
+        self.one_line(|w| {
+            // It takes every part, so an error is one of the caller's own
+            // types, whose line ends there.
+            let _ = fmt::write(&mut Parts(w), line);
+        })
+    }
+
+    fn one_line(&mut self, write: impl FnOnce(&mut Self)) -> bool {
+        if self.full || self.len >= self.most() {
             self.full = true;
             return false;
         }
-        for octet in parts.iter().flat_map(|p| p.bytes()) {
-            if self.len == most {
-                self.full = true;
-                break;
-            }
-            self.put(octet);
-        }
+        write(self);
         self.put(b'\n');
         !self.full
     }
@@ -338,6 +403,16 @@ impl<M: Memory> Writer<M> {
         self.mem.order();
         self.mem.store(at, u64::from_le_bytes(self.owner.magic()));
         self.mem.order();
+    }
+}
+
+/// A line that is being put together.
+struct Parts<'w, M>(&'w mut Writer<M>);
+
+impl<M: Memory> fmt::Write for Parts<'_, M> {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        self.0.part(part);
+        Ok(())
     }
 }
 
@@ -385,7 +460,7 @@ pub fn read(mem: &impl Memory, owner: Owner) -> Result<Record, Refused> {
     if len > owner.capacity() {
         return Err(Refused::TooLong(length));
     }
-    if zero != 0 || owner == Owner::Kernel && mem.load(at + COUNT) != 0 {
+    if zero != 0 || owner == Owner::Kernel && mem.load(at + COUNTS) != 0 {
         return Err(Refused::Reserved);
     }
     if checksum(mem, owner, len) != sum {

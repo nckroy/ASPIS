@@ -645,6 +645,11 @@ const RT_TEST_MARKER: &[u8] = b"ASPIS-RT-TESTING";
 /// server's test build carries in a loaded segment.
 const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 
+/// The marks of a root server whose monitor can make it panic and hang (C73;
+/// `programs/root-server/src/monitor.rs`).
+const PANIC_MARKER: &[u8] = b"ASPIS-MONITOR-PANIC";
+const HANG_MARKER: &[u8] = b"ASPIS-MONITOR-HANG";
+
 /// The mark of a root server that can be told to shut down before any entry
 /// starts (C72; `programs/root-server/src/supervise.rs`).
 const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
@@ -669,9 +674,11 @@ const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 7] = [
+const PROGRAM_MARKERS: [&[u8]; 9] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
+    PANIC_MARKER,
+    HANG_MARKER,
     EARLY_OFF_MARKER,
     LEAVE_CUT_OFF_MARKER,
     DISK_KEY_MARKER,
@@ -682,13 +689,14 @@ const PROGRAM_MARKERS: [&[u8]; 7] = [
 /// The test build's marker, the test trap's (C12), the EL0 test
 /// programs' (C12), fuzz mode's (C71), the kernel arguments `test.power`'s
 /// (C72) and `test.panic=reset`'s (C73), `aspis-rt`'s test trap module's
-/// ([`RT_TEST_MARKER`]), the boot monitor's ([`MONITOR_MARKER`]), the early
+/// ([`RT_TEST_MARKER`]), the boot monitor's ([`MONITOR_MARKER`]), those of its
+/// `panic` and `hang` ([`PANIC_MARKER`], [`HANG_MARKER`]), the early
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]) and the
 /// test authority's ([`AUTHORITY_MARKER`]): production images hold none of
 /// them.
-const TEST_MARKERS: [&[u8]; 13] = [
+const TEST_MARKERS: [&[u8]; 15] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -697,6 +705,8 @@ const TEST_MARKERS: [&[u8]; 13] = [
     b"ASPIS-TEST-RESET",
     RT_TEST_MARKER,
     MONITOR_MARKER,
+    PANIC_MARKER,
+    HANG_MARKER,
     EARLY_OFF_MARKER,
     LEAVE_CUT_OFF_MARKER,
     DISK_KEY_MARKER,

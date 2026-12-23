@@ -87,6 +87,10 @@ name = "supervise"
 path = "tests/supervise.rs"
 
 [[test]]
+name = "watchdog"
+path = "tests/watchdog.rs"
+
+[[test]]
 name = "recovery"
 path = "tests/recovery.rs"
 
@@ -101,6 +105,10 @@ path = "tests/settled.rs"
 [[test]]
 name = "last_boot"
 path = "tests/last_boot.rs"
+
+[[test]]
+name = "reboots"
+path = "tests/reboots.rs"
 
 [[test]]
 name = "simulation"

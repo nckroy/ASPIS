@@ -88,7 +88,7 @@ impl Input {
 /// Each command as it is typed, and what it does, for `help`.
 /// Whoever changes it leaves `reboot` last: a test waits for the end of
 /// `help` by it.
-pub const HELP: [(&str, &str); 11] = [
+pub const HELP: [(&str, &str); 13] = [
     ("help", "lists the commands"),
     ("entries", "shows each entry's state, run and last report"),
     ("jobs", "shows the pages of each entry's jobs"),
@@ -98,6 +98,11 @@ pub const HELP: [(&str, &str); 11] = [
     ("restart <entry>", "ends it, and starts it again"),
     ("fault <entry>", "makes its main thread fault"),
     ("press <ms>", "says the power key was pressed <ms> ago"),
+    ("panic", "panics, as after a bug"),
+    (
+        "hang <part>",
+        "hangs the thread boot, kernel or shutdown for good",
+    ),
     ("poweroff", "turns the node off, in order"),
     ("reboot", "reboots the node, in order"),
 ];
@@ -116,8 +121,32 @@ pub enum Command<'a> {
     Fault(&'a str),
     /// The power key was pressed this many milliseconds ago.
     Press(u32),
+    Panic,
+    Hang(Part),
     PowerOff,
     Reboot,
+}
+
+/// A thread of the root server that `hang` hangs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Part {
+    /// B, which runs the plan.
+    Boot = 1,
+    /// K, which gets the kernel's messages.
+    Kernel = 2,
+    /// P, which begins a shutdown.
+    Shutdown = 3,
+}
+
+impl core::fmt::Display for Part {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Part::Boot => "the boot thread",
+            Part::Kernel => "the kernel's messages thread",
+            Part::Shutdown => "the power's thread",
+        })
+    }
 }
 
 /// Why a line isn't a command. Its [`core::fmt::Display`] is the monitor's
@@ -136,6 +165,8 @@ pub enum Bad {
     TooMany,
     /// The word can't be an entry's name.
     Name,
+    /// The word is no part that hangs.
+    Part,
     /// The word isn't a number, or is 0 where the command takes none.
     Number,
 }
@@ -149,6 +180,7 @@ impl core::fmt::Display for Bad {
             Bad::Missing => "that command needs a word after it",
             Bad::TooMany => "too many words",
             Bad::Name => "that can't be an entry's name",
+            Bad::Part => "that isn't boot, kernel or shutdown",
             Bad::Number => "that isn't a number it can be",
         })
     }
@@ -173,6 +205,13 @@ pub fn parse(line: &[u8]) -> Result<Command<'_>, Bad> {
         "restart" => Command::Restart(entry(word()?)?),
         "fault" => Command::Fault(entry(word()?)?),
         "press" => Command::Press(number(word()?)?),
+        "panic" => Command::Panic,
+        "hang" => Command::Hang(match word()? {
+            "boot" => Part::Boot,
+            "kernel" => Part::Kernel,
+            "shutdown" => Part::Shutdown,
+            _ => return Err(Bad::Part),
+        }),
         "poweroff" => Command::PowerOff,
         "reboot" => Command::Reboot,
         _ => return Err(Bad::Unknown),
