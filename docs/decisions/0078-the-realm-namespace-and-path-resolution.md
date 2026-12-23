@@ -4,7 +4,7 @@
 # 0078. The realm namespace and path resolution
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -114,6 +114,7 @@ Claude drafted this record from the options set out for the project owner, who a
     - A spawner with a larger namespace passes it as a memory object named in CAPS.
     - The record also carries the value of rule 9's `SYSTYPE`: `native`, `posix` or none. `ARCH` is `aarch64` on every node. `NODE` and `REALM` have no value until the node belongs to a realm, and nothing carries them yet. A variant link that names a variable without a value is an error, not an empty name.
     - **A process reaches `//` only if its spawner gives it**, as a prefix in this table ([0012](0012-posix-compatibility-layer.md), rule 5). The default POSIX instance's root includes it. An app's processes get only the four things of [0025](0025-twelve-factor-app-contract.md), rule 3, and reach realm objects through their bindings.
+    - **Until a PDP decides binds, the grant says which root it leads to.** A bind that names no object gets `/`. It gets `//` where the boot manifest gives its grant the role 1 ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5). A grant with another role leads to neither.
 11. **In M3 the name service serves volatile entries and reserved IDs.**
     - A volatile entry lives only in the name service's memory, and is lost when the node stops.
     - Persistent entries, which name objects with node-authority IDs, are built in C23 and tested on the host with synthetic IDs, on the store's simulated disk. A chunk of its own, C23b, connects them to the storage server, and tests them in QEMU (Quick Emulator), once C25 mints the genesis key. M3 adds no test authority now. If C22 or C23 needs end-to-end QEMU tests of stored, named objects, one shared test authority may be added then ([0077](0077-the-object-store-and-the-storage-servers.md), Consequences).
