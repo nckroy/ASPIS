@@ -11,7 +11,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_store::{
-    BLOCK_SIZE, Block, Error, Numbers,
+    BLOCK_SIZE, Block, Error, KEY_LEN, LOCK_LEN, Numbers,
     format::Volume,
     memory::MIN_FRAMES,
     mount::{Probe, format, mount, probe},
@@ -167,4 +167,34 @@ fn another_key() {
     assert_eq!(mounted, Err(Error::WrongKey));
     assert_eq!(disk.calls().1, writes);
     assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Formatted));
+}
+
+/// A key or a lock of zeros is a mistake of the caller. With such a key
+/// anybody could read the volume, and with such a lock nobody could open it
+/// again. Nothing is written, and a mount doesn't even read.
+#[test]
+fn a_key_or_a_lock_of_zeros() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::new(BLOCKS);
+    let mut numbers = Numbers::new(Seeded::new(1)).unwrap();
+    let (no_key, no_lock) = ([0; KEY_LEN], [0; LOCK_LEN]);
+    for (key, lock) in [(&no_key, &LOCK), (&KEY, &no_lock)] {
+        let work = room.work();
+        let formatted = format(&mut disk, work, common::UUID, key, lock, &mut numbers);
+        assert_eq!(formatted, Err(Error::Invalid));
+        assert_eq!((disk.calls().1, disk.calls().2), (0, 0));
+        assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Empty));
+    }
+    let work = room.work();
+    format(&mut disk, work, common::UUID, &KEY, &LOCK, &mut numbers).unwrap();
+    let calls = disk.calls();
+    let mounted = mount(&mut disk, room.memory(), &no_key, numbers).map(|_| ());
+    assert_eq!(mounted, Err(Error::Invalid));
+    assert_eq!(disk.calls(), calls);
+    // One octet that isn't zero makes a key, if a wrong one.
+    let mut other = no_key;
+    other[KEY_LEN - 1] = 1;
+    let numbers = Numbers::new(Seeded::new(2)).unwrap();
+    let mounted = mount(&mut disk, room.memory(), &other, numbers).map(|_| ());
+    assert_eq!(mounted, Err(Error::WrongKey));
 }

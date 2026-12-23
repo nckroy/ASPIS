@@ -93,8 +93,8 @@ pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, E
 
 /// Makes an empty volume, with this UUID, on a device that is
 /// [`Probe::Empty`]. `Exists` if there is a volume, and `Invalid` if there
-/// is something else, if the UUID is Nil or Max, or if the lock is all
-/// zeros: nobody could open that volume again.
+/// is something else, if the UUID is Nil or Max, or if the key or the lock
+/// is all zeros: anybody could open that volume, or nobody again.
 ///
 /// `key` is the volume key: 32 octets that were drawn for this volume, and
 /// `lock` is that key wrapped. `numbers` gives each block that is sealed its
@@ -114,7 +114,7 @@ pub fn format<D: BlockDevice, S: Source>(
         Probe::Formatted => return Err(Error::Exists),
         Probe::Foreign => return Err(Error::Invalid),
     }
-    if !is_authority(&uuid) || *lock == [0; LOCK_LEN] {
+    if !is_authority(&uuid) || is_no_key(key) || *lock == [0; LOCK_LEN] {
         return Err(Error::Invalid);
     }
     let volume = Volume {
@@ -146,6 +146,12 @@ pub fn format<D: BlockDevice, S: Source>(
         device.flush()?;
     }
     Ok(())
+}
+
+/// Whether a key is 32 zeros, as the memory is that nobody put a key in. It
+/// looks at every octet, so its time says nothing about a real key.
+fn is_no_key(key: &[u8; KEY_LEN]) -> bool {
+    key.iter().fold(0, |all, octet| all | octet) == 0
 }
 
 /// What a mount found.
@@ -187,8 +193,8 @@ pub struct MountReport {
 /// `memory` isn't zeros, an earlier mount in this run of the computer left
 /// it, and only the state that it names will do, or a later one.
 ///
-/// - `Invalid`: `memory` is too small for the volume, or what it has as the
-///   witness is none.
+/// - `Invalid`: `key` is all zeros, and nothing was read. Or `memory` is too
+///   small for the volume, or what it has as the witness is none.
 /// - `Media`: a block couldn't be read, or the checkpoint at the end
 ///   failed.
 /// - `Unsupported`: a root record is of a version, or has a feature, that
@@ -237,6 +243,9 @@ pub(crate) fn open<'m, D: BlockDevice, S: Source>(
     key: &'m [u8; KEY_LEN],
     numbers: Numbers<S>,
 ) -> Result<(Engine<'m, D, S>, MountReport, Reservation), Error> {
+    if is_no_key(key) {
+        return Err(Error::Invalid);
+    }
     memory.check()?;
     let Memory {
         frames,
