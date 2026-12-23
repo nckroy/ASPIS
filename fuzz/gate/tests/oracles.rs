@@ -2642,8 +2642,9 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         assert_eq!(copy.head.pieces, 3);
 
         // A choice: another place, and other finds.
-        let one = |sequence, seconds| Place::Copy {
-            sequence,
+        let one = |order, seconds| Place::Copy {
+            order,
+            sequence: 9 - order,
             server: b"a".to_vec(),
             seconds,
         };
@@ -2661,9 +2662,28 @@ fn crash_copy_checks_catch_a_wrong_reader() {
         assert_eq!(model::choose(&places, b"a"), (4, "own"));
         assert_eq!(model::choose(&places, b"b"), (0, "free"));
         assert_eq!(model::next_sequence(&places), 6);
+        assert_eq!(model::by_age(&places), [4, 5]);
+        assert_eq!(model::next_order(&places), 6);
+        assert_eq!(model::next_order(&[one(0, None)]), 1);
+        let ordered = |order: u64| Place::Copy {
+            order,
+            sequence: 1,
+            server: b"a".to_vec(),
+            seconds: None,
+        };
+        // Around the end, and with two gaps of one width.
+        let ends = [0, u64::MAX, 1, u64::MAX].map(ordered);
+        assert_eq!(model::by_age(&ends), [u64::MAX, 0, 1]);
+        assert_eq!(model::choose(&ends, b"a"), (1, "own"));
+        let half = 1 << 63;
+        assert_eq!(model::by_age(&[half, 0].map(ordered)), [0, half]);
         let day = 86_400;
         assert!(model::expired(&places, 9 + 30 * day - 1).is_empty());
         assert_eq!(model::expired(&places, 9 + 30 * day), [4]);
+        places[7] = Place::Damaged;
+        assert_eq!(model::expired(&places, 0), [7]);
+        places[0] = Place::Damaged;
+        assert_eq!(model::choose(&places, b"b"), (0, "free"));
 
         // The disk afterwards: a copy that isn't where the answer says, or
         // not wholly there, and one that is only half erased.
@@ -2674,9 +2694,17 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             disk.write(0, octets).unwrap();
             disk
         };
-        let small = &FIXED[0].place;
+        let copy: [u8; 4_096] = FIXED[0].place[..4_096].try_into().unwrap();
+        let with = |order| {
+            let page = model::numbered(&copy, order);
+            [&page[..], &FIXED[0].place[4_096..]].concat()
+        };
+        // Each on an empty disk, whose first number is 1.
+        let small = &with(1);
         let stored = |after: &Disk, got| fails(|| check_stored(&empty, &disk, after, got));
         assert!(!stored(&after(small), Stored::At(0)));
+        assert!(stored(&after(&with(0)), Stored::At(0)));
+        assert!(stored(&after(&with(2)), Stored::At(0)));
         assert!(stored(&after(small), Stored::At(1)));
         assert!(stored(&after(small), Stored::Nothing));
         assert!(stored(&after(small), Stored::Already(0)));
@@ -2720,6 +2748,9 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             ("disk-own-same-number", "own"),
             ("disk-empty", "free"),
             ("disk-damaged", "free"),
+            ("disk-damaged-undated", "expired"),
+            ("disk-around", "own"),
+            ("disk-two-gaps", "own"),
             ("disk-full", "oldest"),
             ("disk-full-doubled", "doubled"),
             ("disk-later", "all-later"),
@@ -2730,6 +2761,9 @@ fn crash_copy_checks_catch_a_wrong_reader() {
             ("disk-both-ends-turned", "kept"),
             ("disk-already", "already"),
             ("page-behind", "damaged"),
+            ("page-numbered-1", "head"),
+            ("page-numbered-most", "head"),
+            ("page-longest", "damaged"),
             ("head-later", "later-format"),
             ("head-lengths-longest", "head"),
             ("head-lengths-a-piece-short", "damaged"),

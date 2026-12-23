@@ -30,10 +30,11 @@
 //! |---|---|
 //! | 0 to 3 | The head's length in octets |
 //! | from 4 | The head: a `crash_head` of `aspis.crash.record/1`, in its one encoding |
-//! | up to 4,063 | Zeros |
+//! | up to 4,055 | Zeros |
+//! | 4,056 to 4,063 | On a disk, the copy's number in the disk's order ([`places`]). In the region, zeros |
 //! | 4,064 to 4,095 | SHA3-256 of the 4,064 octets before |
 //!
-//! The longest head has 2,565 octets, and there is room for 4,060. A page of
+//! The longest head has 2,565 octets, and there is room for 4,052. A page of
 //! zeros is an empty place. The first three octets of the head are the format,
 //! 1, and the method, 1. A reader looks at them once the page's hash is right,
 //! and before anything else. So a later format keeps the page and these three
@@ -78,7 +79,8 @@
 //! of each `wrapped` covers every other field: the lengths, the other key
 //! pair's ciphertext and the body's hash too. **It doesn't cover the other key
 //! pair's `wrapped`.** Whoever changes that one takes the copy away from the
-//! other key alone, and this one opens it as before.
+//! other key alone, and this one opens it as before. Nor does it cover the
+//! number in the disk's order, which the head's page has beside the head.
 //!
 //! - **X-Wing** (`aspis_crypto::xwing`) is ML-KEM-768 with X25519, the pair of
 //!   ADR 0003, rule 1. It follows an Internet-Draft, not a standard.

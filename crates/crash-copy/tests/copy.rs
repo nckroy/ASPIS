@@ -17,7 +17,7 @@ use aspis_crash_copy::{
 };
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::hash::sha3_256;
-use aspis_crypto::xwing::XWingSecretKey;
+use aspis_crypto::xwing::{XWingPublicKey, XWingSecretKey};
 use aspis_seal::{Salt, SealCost, UnlockKey, crash};
 use common::cores::{Fixture, generated, minimal, two_threads};
 use common::{
@@ -158,15 +158,19 @@ fn reads_that_fail_from_any_page_on() {
     }
 }
 
-/// Each medium access fails once. There is never a head, and the random octets
-/// and the buffers are gone all the same.
+/// The medium fails at each access in turn, for good or at that one alone. The
+/// random octets and the buffers are gone all the same. If the medium works
+/// again, there is no head: the place was cleared.
 #[test]
 fn a_medium_that_fails() {
-    let mut most = 0;
-    for works in 0.. {
-        assert!(works < 1_000_000);
+    // The head's clearing, three pieces, a flush after each, the hash's reads
+    // and the head.
+    const ACCESSES: usize = 2 + 3 + 1 + 3 + 2;
+    for (works, once) in (0..=ACCESSES).flat_map(|n| [(n, false), (n, true)]) {
+        let what = format!("{works} accesses work, once: {once}");
         let mut memory = Memory {
             left: Some(works),
+            once,
             ..Memory::default()
         };
         // An older copy's head, or the like.
@@ -181,25 +185,56 @@ fn a_medium_that_fails() {
             &mut spare,
             &mut room,
         );
-        assert!(spare.is_clear() && room.is_clear(), "{works}");
-        let Err(e) = done else {
-            most = works;
-            break;
-        };
-        assert_eq!(e, CopyError::Medium, "{works}");
-        // The last write is the head's. If only the flush behind it failed,
-        // the head was written, and then the clearing failed too.
+        assert!(spare.is_clear() && room.is_clear(), "{what}");
         let head = memory.page();
-        if memory.log.len() < 5 {
-            assert!(head == [0; PAGE] || head == [0xAB; PAGE], "{works}");
+        if works == ACCESSES {
+            assert!(done.is_ok() && page::read(&head).unwrap().is_some());
+            continue;
+        }
+        assert_eq!(done, Err(CopyError::Medium), "{what}");
+        if once {
+            assert!(head == [0; PAGE], "{what}");
+        } else if memory.log.len() < 5 {
+            assert!(head == [0; PAGE] || head == [0xAB; PAGE], "{what}");
         } else {
-            assert!(page::read(&head).unwrap().is_some(), "{works}");
+            // The last write is the head's. Only the flush behind it failed,
+            // and then the clearing.
+            assert!(page::read(&head).unwrap().is_some(), "{what}");
             assert_eq!(memory.flushes.len(), 2);
         }
     }
-    // The head's clearing, three pieces, a flush after each, the hash's reads
-    // and the head.
-    assert_eq!(most, 2 + 3 + 1 + 3 + 2);
+}
+
+/// If nothing can be encrypted to one of two public keys, there is no copy:
+/// one that opens in one way only would say nothing of the other's loss.
+#[test]
+fn a_public_key_that_cannot_be_used() {
+    for bad in BOTH {
+        let mut octets = secret(bad).public_key().to_bytes();
+        // The X25519 half: with zeros every shared secret is zeros.
+        octets[1184..].fill(0);
+        let key = Some(XWingPublicKey::from_bytes(&octets).unwrap());
+        let mut to = recipients(&BOTH);
+        match bad {
+            ADMINISTRATOR => to.administrator = key,
+            EMERGENCY => to.emergency = key,
+        }
+        let mut memory = Memory::default();
+        memory.set(0, &[0xAB; PAGE]);
+        let (mut spare, mut room) = (spare(), room());
+        let done = copy(
+            &mut two_threads(),
+            &mut Place::first(&mut memory),
+            &about("one"),
+            &to,
+            (1, 1),
+            &mut spare,
+            &mut room,
+        );
+        assert_eq!(done, Err(CopyError::BadKey(bad)));
+        assert_eq!(memory.page(), [0; PAGE], "{bad:?}");
+        assert!(spare.is_clear() && room.is_clear());
+    }
 }
 
 /// What is wrong from the start leaves the place as it was.
@@ -248,9 +283,10 @@ fn hashed(mut page: [u8; PAGE]) -> [u8; PAGE] {
 }
 
 /// Every octet of the head's page, changed: refused. And so it is if whoever
-/// changed it also put the page's hash right. Only the 48 octets that hold the
-/// copy's key for the *other* key pair can be changed then: they are nothing
-/// to this one.
+/// changed it also put the page's hash right. Only two things can be changed
+/// then: the 48 octets that hold the copy's key for the *other* key pair, which
+/// are nothing to this one, and the number in the disk's order, which is the
+/// disk's and not the copy's.
 #[test]
 fn every_octet_of_the_head_changed() {
     let (mut memory, _) = copied(&mut two_threads(), &BOTH);
@@ -274,7 +310,7 @@ fn every_octet_of_the_head_changed() {
         memory.set(0, &bad);
         for ((kind, secret), other) in keys.iter().zip(wrapped.iter().rev()) {
             let (out, done) = try_open(&mut memory, *kind, secret);
-            if other.contains(&at) {
+            if other.contains(&at) || (PAGE - 40..PAGE - 32).contains(&at) {
                 assert_eq!(done, Ok(36_864), "{at}");
                 continue;
             }
@@ -517,8 +553,8 @@ fn heads_that_are_not_ones() {
     // A sequence number of 2^63, and none.
     assert_eq!(with(changed(7, &[0x80])), head(PageError::Damaged));
     assert_eq!(with(changed(7, &[0; 8])), head(PageError::Damaged));
-    // A length past the page, and of nothing.
-    for length in [0u32, 2, 4061, u32::MAX] {
+    // A length past the page's room, and of nothing.
+    for length in [0u32, 2, 4053, 4061, u32::MAX] {
         let page = changed(0, &length.to_be_bytes());
         assert_eq!(with(page), head(PageError::Damaged), "{length}");
     }

@@ -132,7 +132,7 @@ fn a_second_encoder_makes_the_same_octets() {
     }
 }
 
-/// The longest head has 2,565 octets, and what a page has room for is 4,060.
+/// The longest head has 2,565 octets, and what a page has room for is 4,052.
 #[test]
 fn the_longest_head_fits_its_page() {
     let core_length = u32::try_from(CORE_LIMIT).unwrap();
@@ -168,10 +168,32 @@ fn the_longest_head_fits_its_page() {
     };
     let mut writer = Writer::measure();
     head.encode(&mut writer, &EncodeCx::ANY).unwrap();
-    assert_eq!((writer.len(), page::MAX_HEAD), (2565, 4060));
+    assert_eq!((writer.len(), page::MAX_HEAD), (2565, 4052));
     let mut octets = [0; PAGE];
     page::write(&head, &mut octets).unwrap();
     assert_eq!(page::read(&octets), Ok(Some(head)));
+}
+
+/// The number in the disk's order lies in the 8 octets before the page's hash.
+/// It changes neither the head nor what tells the copy from others.
+#[test]
+fn a_page_with_a_number_in_the_disks_order() {
+    let mut octets: [u8; PAGE] = golden("both", "page").try_into().unwrap();
+    let before = octets;
+    let digest = page::digest(&before);
+    assert_eq!(
+        (page::order(&before), &digest[..]),
+        (0, &before[PAGE - 32..])
+    );
+    page::set_order(&mut octets, 0x0102_0304_0506_0708);
+    assert_eq!(octets[..PAGE - 40], before[..PAGE - 40]);
+    assert_eq!(octets[PAGE - 40..PAGE - 32], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(octets[PAGE - 32..], sha3_256(&octets[..PAGE - 32]));
+    assert_eq!(page::order(&octets), 0x0102_0304_0506_0708);
+    assert_eq!(page::digest(&octets), digest);
+    assert_eq!(page::read(&octets), page::read(&before));
+    page::set_order(&mut octets, 0);
+    assert!(octets == before);
 }
 
 /// The medium is what the traits' documentation says of it.

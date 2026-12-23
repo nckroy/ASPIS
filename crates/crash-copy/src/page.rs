@@ -3,7 +3,7 @@
 
 //! The head's page: 4,096 octets in front of a body.
 
-use aspis_crypto::hash::sha3_256;
+use aspis_crypto::hash::{Sha3_256, sha3_256};
 use aspis_interfaces::aspis::crash::record::v1::MINOR;
 use idl_rt::view::{Array, Bytes, Seq};
 use idl_rt::wire::{DecodeCx, EncodeCx, Mode, Writer, decode_all};
@@ -17,8 +17,10 @@ pub const FORMAT: u16 = 1;
 const LENGTH: usize = 4;
 /// The octets that the page's hash covers.
 const HASHED: usize = PAGE - 32;
+/// Where the copy's number in the disk's order lies, in 8 octets.
+const ORDER_AT: usize = HASHED - 8;
 /// The most octets that a head may have: what is left of the page.
-pub const MAX_HEAD: usize = HASHED - LENGTH;
+pub const MAX_HEAD: usize = ORDER_AT - LENGTH;
 
 /// Why a page gives no head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,37 +65,60 @@ pub fn read(page: &[u8; PAGE]) -> Result<Option<CrashHead<'_>>, PageError> {
     }
 }
 
-/// The head's octets, if the page holds a length, as many octets, zeros, and
-/// the hash of all that.
+/// The head's octets, if the page holds a length, as many octets, zeros, any
+/// number in the disk's order, and the hash of all that.
 fn framed(page: &[u8; PAGE]) -> Option<&[u8]> {
     let (hashed, hash) = page.split_at_checked(HASHED)?;
     if sha3_256(hashed) != *hash {
         return None;
     }
-    let (length, rest) = hashed.split_first_chunk::<LENGTH>()?;
+    let (front, _) = hashed.split_at_checked(ORDER_AT)?;
+    let (length, rest) = front.split_first_chunk::<LENGTH>()?;
     let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
     let (head, zeros) = rest.split_at_checked(length)?;
     zeros.iter().all(|o| *o == 0).then_some(head)
 }
 
-/// Writes a head's page.
+/// Writes a head's page, as it is in the region: without a number in the
+/// disk's order.
 pub fn write(head: &CrashHead<'_>, page: &mut [u8; PAGE]) -> Result<(), Unsound> {
     if !is_sound(head) {
         return Err(Unsound);
     }
     page.fill(0);
     let (hashed, hash) = page.split_at_mut_checked(HASHED).ok_or(Unsound)?;
-    let (length, rest) = hashed.split_first_chunk_mut::<LENGTH>().ok_or(Unsound)?;
+    let (front, _) = hashed.split_at_mut_checked(ORDER_AT).ok_or(Unsound)?;
+    let (length, rest) = front.split_first_chunk_mut::<LENGTH>().ok_or(Unsound)?;
     let n = encode(head, rest).ok_or(Unsound)?.len();
     *length = u32::try_from(n).map_err(|_| Unsound)?.to_be_bytes();
     hash.copy_from_slice(&sha3_256(hashed));
     Ok(())
 }
 
-/// The hash in a page's last 32 octets. Two copies are the same one exactly
-/// when these are.
+/// The hash that the page had when the copy was made, whatever its number in
+/// the disk's order is now. Two copies are the same one exactly when these
+/// are.
 pub fn digest(page: &[u8; PAGE]) -> [u8; 32] {
-    page.last_chunk().copied().unwrap_or_default()
+    let mut hash = Sha3_256::new();
+    hash.update(page.get(..ORDER_AT).unwrap_or_default());
+    hash.update(&[0; HASHED - ORDER_AT]);
+    hash.finalize()
+}
+
+/// The copy's number in the disk's order: 0 in the region.
+pub fn order(page: &[u8; PAGE]) -> u64 {
+    let octets = page.get(ORDER_AT..).and_then(<[u8]>::first_chunk);
+    octets.copied().map_or(0, u64::from_be_bytes)
+}
+
+/// Gives a page its number in the disk's order, and makes its hash right.
+pub fn set_order(page: &mut [u8; PAGE], order: u64) {
+    if let Some((hashed, hash)) = page.split_at_mut_checked(HASHED) {
+        if let Some(to) = hashed.last_chunk_mut() {
+            *to = order.to_be_bytes();
+        }
+        hash.copy_from_slice(&sha3_256(hashed));
+    }
 }
 
 /// What the tag of each `wrapped` covers: the head's octets with every

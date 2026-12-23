@@ -118,8 +118,10 @@ pub struct Memory {
     pub log: Vec<(u64, Vec<u8>)>,
     /// Where in `log` a flush came.
     pub flushes: Vec<usize>,
-    /// How many more reads, writes and flushes work.
+    /// How many more reads, writes and flushes work before one fails.
     pub left: Option<usize>,
+    /// Whether only that one fails, and those behind it work.
+    pub once: bool,
 }
 
 impl Memory {
@@ -159,7 +161,13 @@ impl Memory {
 
     fn spend(&mut self) -> Result<(), Failed> {
         if let Some(left) = &mut self.left {
-            *left = left.checked_sub(1).ok_or(Failed)?;
+            let Some(less) = left.checked_sub(1) else {
+                if self.once {
+                    self.left = None;
+                }
+                return Err(Failed);
+            };
+            *left = less;
         }
         Ok(())
     }
