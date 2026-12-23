@@ -94,6 +94,25 @@ fn a_request_that_comes_again_gets_the_same_octets() {
     assert_eq!(request(&mut b, 3, 0), want[0]);
 }
 
+/// A manifest may have 16 grants on the service. The two sources inside the
+/// service have none, and their requests take none of the 16 places.
+#[test]
+fn sixteen_clients_and_the_services_own_sources() {
+    let mut b = hooked(&[0x42; 32]);
+    let own = [Kind::Rndrrs, Kind::Jitter];
+    for round in 0..3 {
+        for kind in own {
+            b.service.begin(kind as u32, [round; 16]);
+            let _ = b.fresh(kind, 512);
+        }
+        // Grants' numbers are above 256.
+        for client in 257..257 + 16 {
+            b.service.begin(client, [round; 16]);
+            request(&mut b, client, 0);
+        }
+    }
+}
+
 /// The gate is open at once. Sources that earn credit aren't wanted, and the
 /// others get their usual answers. What they give is dropped.
 #[test]

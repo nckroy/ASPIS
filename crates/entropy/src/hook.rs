@@ -43,8 +43,8 @@ struct Client {
     number: u32,
     /// Its draws so far.
     draws: u64,
-    /// The last request that said which it is, and how many draws there were
-    /// before it.
+    /// The last request that said which it is and drew, and how many draws
+    /// there were before it.
     last: Option<([u8; 16], u64)>,
 }
 
@@ -52,6 +52,8 @@ pub(crate) struct Hook {
     /// SHA-512 of the seed.
     seed: Zeroizing<[u8; 64]>,
     clients: [Option<Client>; CLIENTS],
+    /// The request that is being served, and whose it is.
+    served: Option<(u32, [u8; 16])>,
     restores: u64,
 }
 
@@ -67,16 +69,17 @@ impl Hook {
         Some(Self {
             seed: Zeroizing::new(hash.finalize()),
             clients: [const { None }; CLIENTS],
+            served: None,
             restores: 0,
         })
     }
 
-    /// The client, from its first request on.
+    /// The client, from its first draw on.
     ///
     /// # Panics
     ///
-    /// On more than [`CLIENTS`] clients, which no manifest has. Only a test
-    /// build gets here.
+    /// On more than [`CLIENTS`] clients that draw, which no manifest has:
+    /// each has a grant. Only a test build gets here.
     fn client(&mut self, number: u32) -> &mut Client {
         let at = self
             .clients
@@ -90,21 +93,28 @@ impl Hook {
         })
     }
 
-    /// The client's next draw is for the request `id`. If that is the one it
-    /// made last, it draws the same again.
+    /// What the client draws next is for the request `id`. If that is the one
+    /// it drew for last, it draws the same again.
+    ///
+    /// This takes no place in the table. The service says it of every
+    /// request, and its own sampler makes some, which draws nothing and has
+    /// no grant.
     pub(crate) fn begin(&mut self, client: u32, id: [u8; 16]) {
-        let c = self.client(client);
-        match c.last {
-            Some((last, before)) if last == id => c.draws = before,
-            _ => c.last = Some((id, c.draws)),
-        }
+        self.served = Some((client, id));
     }
 
     /// Fills `octets`. `physical` is whether the request wants physical
     /// entropy.
     pub(crate) fn generate(&mut self, client: u32, octets: &mut [u8], physical: bool) {
         let restores = self.restores;
+        let served = self.served.take().filter(|s| s.0 == client);
         let c = self.client(client);
+        if let Some((_, id)) = served {
+            match c.last {
+                Some((last, before)) if last == id => c.draws = before,
+                _ => c.last = Some((id, c.draws)),
+            }
+        }
         let draw = c.draws;
         c.draws += 1;
         let mut hash = Sha512::new();
