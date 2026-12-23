@@ -24,10 +24,11 @@ edition 2026;
 //! that has it writes it. The memory is an object of the server's current
 //! run.
 //!
-//! **No method waits.** `open`'s `events` advances when a datagram came,
-//! when a send slot came free, and when `state`'s `generation` changed, and
-//! may advance for less. A client reads its count, calls, and then waits
-//! past that count, so it misses nothing.
+//! **No method waits for the network.** `open`'s `events` advances when a
+//! datagram came, when a send slot came free, and when `state`'s
+//! `generation` changed, and may advance for less. A client reads its count,
+//! calls, and then waits past that count, so it misses nothing. But an
+//! answer may take a few seconds when the card's driver hangs or is slow.
 //!
 //! **Datagrams may be lost**, sent twice or put in another order, as on any
 //! network. When every receive slot is full, those that come are dropped.

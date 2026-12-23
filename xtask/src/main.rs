@@ -3123,8 +3123,8 @@ fn lint() {
     // (C25), aspis-ceremony, how a node founds a realm (C35), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), and aspis-net, a node's IPv6 and UDP, without its
-    // `testing` feature (C75), and aspis-ip-server, the network server's logic
-    // (C75), without its `testing` feature too.
+    // `testing` feature (C75), and aspis-ip-server, the IP server's logic
+    // (C75), without its own.
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
