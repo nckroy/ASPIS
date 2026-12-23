@@ -69,7 +69,8 @@ fn used(map: &Map) -> usize {
 /// A random entry, whose value fits its key, for a node of generation 7.
 fn entry(rng: &mut Rng, leaf: bool) -> (Key, Held) {
     let mut p = pointer(128 + rng.below(1000), 1 + rng.below(7), 0);
-    rng.fill(&mut p.checksum);
+    rng.fill(&mut p.seal.number);
+    rng.fill(&mut p.seal.tag);
     let object = if rng.one_in(2) { a() } else { b() };
     let working = rng.one_in(3);
     let part = if rng.one_in(2) {
@@ -122,7 +123,7 @@ fn fill(rng: &mut Rng, block: &mut Octets, map: &mut Map) -> (Key, Held) {
 
 fn node(level: u8, address: u64) -> Octets {
     let mut block = blank();
-    NodeMut::init(&mut block, &UUID, level, address, 7);
+    NodeMut::init(&mut block, level, address, 7);
     block
 }
 
@@ -340,7 +341,7 @@ fn misuse_changes_nothing() {
     // Neighbors that aren't: another level, another generation, or keys
     // that aren't past this node's.
     let mut leaf_of_8 = blank();
-    NodeMut::init(&mut leaf_of_8, &UUID, 0, 300, 8);
+    NodeMut::init(&mut leaf_of_8, 0, 300, 8);
     let mut again = l.clone();
     for other in [&mut i, &mut leaf_of_8, &mut again] {
         let was = other.clone();

@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The first start of a node and the starts after it, as the storage server
+//! makes them: format, mount with the same numbers, exchange the seed, end,
+//! and start again. Every number that a block was sealed with is recorded
+//! twice: where it is given, and on the disk.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aspis_store::{
+    BLOCK_SIZE, Block, Error, Numbers,
+    format::Volume,
+    memory::MIN_FRAMES,
+    mount::{Probe, format, mount, probe},
+    testing::{
+        KEY, LOCK, Room, Seeded, SimDisk,
+        ledger::{self, Entry},
+        scan::{self, Kind},
+    },
+};
+
+const BLOCKS: u64 = 2048;
+const VOLUME: Volume = Volume {
+    uuid: common::UUID,
+    blocks: BLOCKS,
+};
+
+/// Checks that the ledger and the disk have the same numbers in the same
+/// order, and that none is there twice. Gives how many blocks of each kind
+/// were written.
+fn agree(sealed: &[Entry], disk: &SimDisk) -> BTreeMap<Kind, u64> {
+    let written = scan::writes(disk, &KEY, &VOLUME);
+    let mut kinds = BTreeMap::new();
+    for (i, (kind, entry)) in written.iter().enumerate() {
+        assert_eq!(sealed.get(i), Some(entry), "write {i}, {kind:?}");
+        *kinds.entry(*kind).or_insert(0) += 1;
+    }
+    assert_eq!(sealed.len(), written.len());
+    let numbers: BTreeSet<_> = sealed.iter().map(|e| e.number).collect();
+    assert_eq!(numbers.len(), sealed.len(), "a number was given twice");
+    kinds
+}
+
+/// How many blocks each prefix sealed, in the order of the first. Each
+/// prefix counts from 0 without a gap.
+fn prefixes(sealed: &[Entry]) -> Vec<u32> {
+    let mut found: Vec<([u8; 12], u32)> = Vec::new();
+    for entry in sealed {
+        let (prefix, count) = entry.number.split_at(12);
+        let count = u32::from_be_bytes(count.try_into().unwrap());
+        match found.last_mut() {
+            Some((last, next)) if last == prefix => {
+                assert_eq!(count, *next);
+                *next += 1;
+            }
+            _ => {
+                assert_eq!(count, 0);
+                found.push((prefix.try_into().unwrap(), 1));
+            }
+        }
+    }
+    found.into_iter().map(|p| p.1).collect()
+}
+
+#[test]
+fn the_first_start_and_the_ones_after_it() {
+    ledger::record();
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::new(BLOCKS);
+    assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Empty));
+
+    // The first start: what formats the disk mounts it.
+    let mut numbers = Numbers::new(Seeded::new(1)).unwrap();
+    let work = room.work();
+    format(&mut disk, work, common::UUID, &KEY, &LOCK, &mut numbers).unwrap();
+    let (mut store, report) = mount(&mut disk, room.memory(), &KEY, numbers).unwrap();
+    assert_eq!((report.generation, report.passed_over), (2, None));
+    assert_eq!(store.seed(), None);
+    store.replace_seed(&[1; 64]).unwrap();
+
+    // The storage server starts again, with the witness that it left.
+    let numbers = Numbers::new(Seeded::new(2)).unwrap();
+    let (mut store, report) = mount(&mut disk, room.memory_again(), &KEY, numbers).unwrap();
+    assert_eq!((report.fell_back, report.passed_over), (None, None));
+    assert_eq!(store.seed(), Some(&[1; 64]));
+    store.replace_seed(&[2; 64]).unwrap();
+
+    // The computer starts again, without one.
+    let numbers = Numbers::new(Seeded::new(3)).unwrap();
+    let (mut store, _) = mount(&mut disk, room.memory(), &KEY, numbers).unwrap();
+    assert_eq!(store.seed(), Some(&[2; 64]));
+    store.replace_seed(&[3; 64]).unwrap();
+
+    let sealed = ledger::take();
+    let kinds = agree(&sealed, &disk);
+    // Format's leaf and two records. Each mount clears its log's head, and
+    // makes one record. Each seed is in two.
+    let want = [(Kind::Root, 2 + 3 * 3), (Kind::Node, 1), (Kind::Wiped, 3)];
+    assert_eq!(kinds, BTreeMap::from(want));
+    // The first mount goes on where format stopped.
+    assert_eq!(prefixes(&sealed), [3 + 4, 4, 4]);
+    // Nothing on the disk is in the open.
+    let kinds = scan::image(disk.image(), &KEY, &VOLUME);
+    assert_eq!(kinds.get(&Kind::Unknown), None, "{kinds:?}");
+}
+
+/// The same with objects, so that there is a block of every kind.
+#[test]
+fn starts_with_objects() {
+    ledger::record();
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::new(BLOCKS);
+    let mut numbers = Numbers::new(Seeded::new(1)).unwrap();
+    let work = room.work();
+    format(&mut disk, work, common::UUID, &KEY, &LOCK, &mut numbers).unwrap();
+    let (mut store, _) = mount(&mut disk, room.memory(), &KEY, numbers).unwrap();
+    store.add_authority(&common::AUTHORITY).unwrap();
+    let mut page = Box::new(Block::ZERO);
+    for n in 0..40_u64 {
+        let id = common::object(0x10000 + n, [n as u8; 5]);
+        store.create(id, 9, 2 * BLOCK_SIZE as u64).unwrap();
+        page.0.fill(n as u8);
+        store.write_page(id, n % 2, &page).unwrap();
+        store.commit(&[id]).unwrap();
+        store.reserve_block(&common::AUTHORITY, 10).unwrap();
+    }
+    for start in 2..5 {
+        let numbers = Numbers::new(Seeded::new(start)).unwrap();
+        let memory = if start == 3 {
+            room.memory()
+        } else {
+            room.memory_again()
+        };
+        let (mut store, report) = mount(&mut disk, memory, &KEY, numbers).unwrap();
+        assert_eq!((report.fell_back, report.cut), (None, None));
+        for n in 0..40_u64 {
+            let id = common::object(0x10000 + n, [n as u8; 5]);
+            store.read_page(id, n % 2, &mut page).unwrap();
+            assert!(page.0.iter().all(|&o| o == n as u8));
+            store.write_page(id, n % 2, &page).unwrap();
+            store.commit(&[id]).unwrap();
+        }
+    }
+    let sealed = ledger::take();
+    let kinds = agree(&sealed, &disk);
+    for kind in [Kind::Root, Kind::Node, Kind::Log, Kind::Wiped, Kind::Page] {
+        assert!(kinds.contains_key(&kind), "no {kind:?} in {kinds:?}");
+    }
+    assert_eq!(kinds.get(&Kind::Unknown), None, "{kinds:?}");
+    assert_eq!(prefixes(&sealed).len(), 4);
+}
+
+/// A key that isn't the volume's opens nothing, and nothing is written.
+#[test]
+fn another_key() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = SimDisk::new(BLOCKS);
+    let mut numbers = Numbers::new(Seeded::new(1)).unwrap();
+    let work = room.work();
+    format(&mut disk, work, common::UUID, &KEY, &LOCK, &mut numbers).unwrap();
+    let writes = disk.calls().1;
+    let other = [7; 32];
+    let mounted = mount(&mut disk, room.memory(), &other, numbers).map(|_| ());
+    assert_eq!(mounted, Err(Error::WrongKey));
+    assert_eq!(disk.calls().1, writes);
+    assert_eq!(probe(&mut disk, room.work()), Ok(Probe::Formatted));
+}

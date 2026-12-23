@@ -21,11 +21,14 @@ autotests = false
 testing = []
 
 [dependencies]
-# SHA3-256, the checksum of every block (ADR 0077, rule 5).
-aspis-crypto = { workspace = true, features = ["sha3"] }
+# ChaCha20-Poly1305, which encrypts every block, and SHA3-256, which gives
+# each block its key (ADR 0077, rules 5 and 10).
+aspis-crypto = { workspace = true, features = ["aead", "sha3"] }
 # The object IDs the tree is keyed by, and the authorities of the counter
 # table. Without `authority`: the store derives none.
 aspis-object-id.workspace = true
+# Clears each block's key once it was used.
+zeroize.workspace = true
 
 [dev-dependencies]
 # Itself, with what its tests share.
@@ -33,6 +36,10 @@ aspis-store = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "start"
+path = "tests/start.rs"
 
 [[test]]
 name = "golden"

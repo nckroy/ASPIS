@@ -6,20 +6,22 @@
 //! 5; ADR 0077, rules 2, 3, 5 and 10).
 //!
 //! The formats have no grammar: they are binary, and `docs/design/` gives
-//! them as tables. A checksum stops the fuzzer at the door, and no
-//! attacker, who can make one too. So both targets make the checksums
-//! right again when their input asks for it.
+//! them as tables. A tag stops the fuzzer at the door. It doesn't stop
+//! somebody who has the key, nor a store with a bug. So both targets also
+//! take what is inside a block, which they seal with the test key, when
+//! their input asks for it.
 //!
 //! - **`store-format`** reads one block, or a few blocks of a log. Octet 0
 //!   picks the codec ([`Codec`]), and says whether to pad the input with
-//!   zeros to a whole block and whether to make its checksum right. A
-//!   block that is accepted must encode again, from what was decoded, to
-//!   the same octets ([`aspis_store::testing::roundtrip`]). A node that is
+//!   zeros to a whole block and whether the block is open. A block that is
+//!   accepted must encode again, from what was decoded, to the same octets,
+//!   and open to them once it is sealed
+//!   ([`aspis_store::testing::roundtrip`]). A node that is
 //!   accepted in its place must also have only keys and pointers that
 //!   belong there.
 //! - **`store-mount`** changes a small volume that an honest store wrote,
-//!   makes the checksums right or doesn't, mounts it, and makes calls on
-//!   it, some while the device fails, and some after a crash. The input is
+//!   inside its blocks or as they are on the disk, mounts it, and makes
+//!   calls on it, some while the device fails, and some after a crash. The input is
 //!   a script of fixed records ([`Script`]). It checks that:
 //!   - mount takes the volume, or says why not, and reads each block at
 //!     most a few times; if there is no volume to take, the store doesn't
@@ -27,7 +29,7 @@
 //!   - a volume that was taken is whole by the audit of the crate's own
 //!     tests, before the calls and after them;
 //!   - every object can then be read, changed and committed, and a page
-//!     that can't be read is one whose checksum is wrong;
+//!     that can't be read is one that doesn't open;
 //!   - each later mount, after a crash too, takes the volume, and its
 //!     newest root record;
 //!   - the last mount gives what was committed before it, object by object.
@@ -41,15 +43,16 @@ use aspis_store::{
         Refusal, Volume,
         key::{Key, Part},
         log::{LogRef, Position, Transaction},
-        node::{Content, HEADER_LEN, NodeRef, Place, verify},
-        pointer::{Pointer, node_checksum},
+        node::{self, Content, HEADER_LEN, NodeRef, Place, belongs},
+        pointer::Pointer,
         record::{COMMITTED, ObjectHeader, Value},
         root::{ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
     mount::{MountReport, Probe, probe},
+    seal::Seal,
     testing::{
-        Image, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload, format, mount,
+        Image, KEY, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload, format, mount,
         objects::{check_volume, device, fill, unfinished},
         plant, restart, roundtrip, samples,
     },
@@ -71,8 +74,9 @@ enum Codec {
     Placed,
 }
 
-/// Octet 0's bits: make the checksum right, and pad with zeros.
-const RESEAL: u8 = 0x80;
+/// Octet 0's bits: the blocks are open, and not as they are on the disk; and
+/// pad with zeros. A tree node by itself is always open.
+const OPEN: u8 = 0x80;
 const PAD: u8 = 0x40;
 
 /// A log position's octets: the base, the address, the index and the
@@ -100,7 +104,6 @@ kinds! {
         Refusal::Unsupported => "unsupported",
         Refusal::Checksum => "checksum",
         Refusal::Reserved => "reserved",
-        Refusal::Volume => "volume",
         Refusal::Address => "address",
         Refusal::Generation => "generation",
         Refusal::Owner => "owner",
@@ -162,20 +165,20 @@ fn run_format(data: &[u8]) -> Vec<&'static str> {
                 // What a node that nobody checked gives doesn't matter.
                 let node = NodeRef::new(block);
                 let _ = (node.entries().count(), node.search(&Key::MIN));
+                let _ = node::scan(&mut block.clone(), &KEY, &samples::UUID, 200);
             }
             (vec!["node"], roundtrip::node(&octets))
         }
         Codec::Root(slot) => {
-            let mut octets = padded(rest, ROOT_LEN, first);
-            if first & RESEAL != 0
-                && let Ok(whole) = octets.as_mut_slice().try_into()
-            {
-                samples::reseal_root(whole);
-            }
-            (vec!["root"], roundtrip::root(&octets, slot))
+            let octets = padded(rest, ROOT_LEN, first);
+            let result = match first & OPEN {
+                0 => roundtrip::disk_root(&octets, slot),
+                _ => roundtrip::root(&octets, slot),
+            };
+            (vec!["root"], result)
         }
         Codec::Log => log(first, rest),
-        Codec::Placed => (vec!["placed"], placed(first, rest, verify)),
+        Codec::Placed => (vec!["placed"], placed(first, rest, belongs)),
     };
     match result {
         Ok(()) => kinds,
@@ -207,10 +210,12 @@ fn log(first: u8, rest: &[u8]) -> (Vec<&'static str>, Result<(), Refusal>) {
     for block in blocks {
         let mut octets = padded(block, BLOCK_SIZE, first);
         if let Ok(whole) = <&mut [u8; BLOCK_SIZE]>::try_from(octets.as_mut_slice()) {
-            if first & RESEAL != 0 {
-                samples::reseal_log(whole, &at);
+            let _ = LogRef::claims(whole, &KEY, &at);
+            if first & OPEN == 0
+                && let Err(why) = LogRef::open(whole, &KEY, &samples::VOLUME, &at)
+            {
+                return (kinds, Err(why));
             }
-            let _ = LogRef::claims(whole, &samples::VOLUME, &at);
         }
         if let Err(why) = roundtrip::log(&octets, &samples::VOLUME, &at) {
             return (kinds, Err(why));
@@ -230,7 +235,7 @@ fn log(first: u8, rest: &[u8]) -> (Vec<&'static str>, Result<(), Refusal>) {
     (kinds, Ok(()))
 }
 
-/// What checks a node in its place: [`verify`], or a broken one
+/// What checks an open node in its place: [`belongs`], or a broken one
 /// (`tests/oracles.rs`).
 pub type Verify = for<'a> fn(&'a [u8], &Volume, &Place) -> Result<NodeRef<'a>, Refusal>;
 
@@ -245,17 +250,13 @@ pub fn check_placed(data: &[u8], verify: Verify) -> Result<(), Refusal> {
 /// belong there.
 fn placed(first: u8, rest: &[u8], verify: Verify) -> Result<(), Refusal> {
     let octets = padded(rest.get(PLACE..).unwrap_or(&[]), BLOCK_SIZE, first);
-    let checksum = match octets.as_slice().try_into() {
-        Ok(block) if first & RESEAL != 0 => node_checksum(block),
-        _ => [0; 32],
-    };
     let flags = array::<1>(rest, 1)[0];
     let upper = Key::from_octets(&array(rest, 26 + Key::LEN));
     let place = Place {
         pointer: Pointer {
             address: u64_at(rest, 2),
             birth: u64_at(rest, 10),
-            checksum,
+            seal: Seal::NONE,
         },
         level: array::<1>(rest, 0)[0],
         lower: Key::from_octets(&array(rest, 26)),
@@ -266,9 +267,13 @@ fn placed(first: u8, rest: &[u8], verify: Verify) -> Result<(), Refusal> {
         uuid: samples::UUID,
         blocks: u64_at(rest, 18),
     };
+    if first & OPEN == 0 {
+        // Nobody sealed it with this number and tag.
+        let mut block = octets.try_into().map_err(|_| Refusal::Length)?;
+        return node::open(&mut block, &KEY, &volume, &place).map(|_| ());
+    }
     let node = verify(&octets, &volume, &place)?;
     roundtrip::node(&octets).expect("a node that belongs somewhere");
-    assert_eq!(node.uuid(), volume.uuid);
     assert_eq!(node.address(), place.pointer.address);
     assert_eq!(node.generation(), place.pointer.birth);
     assert_eq!(node.level(), place.level);
@@ -281,6 +286,23 @@ fn placed(first: u8, rest: &[u8], verify: Verify) -> Result<(), Refusal> {
         assert!((128..volume.blocks).contains(&pointer.address));
         assert!(pointer.birth <= place.pointer.birth);
     }
+    // It belongs there once it is sealed, and in no other volume.
+    let open = octets.as_slice().try_into().expect("a block");
+    let (sealed, pointer) = samples::seal_node(open, place.pointer.address, 1);
+    let place = Place {
+        pointer: Pointer {
+            seal: pointer.seal,
+            ..place.pointer
+        },
+        ..place
+    };
+    let opens = |volume| node::open(&mut sealed.clone(), &KEY, &volume, &place).map(|_| ());
+    assert_eq!(opens(volume), Ok(()));
+    let other = Volume {
+        uuid: samples::AUTHORITY,
+        ..volume
+    };
+    assert_eq!(opens(other), Err(Refusal::Checksum));
     Ok(())
 }
 
@@ -326,19 +348,21 @@ fn trimmed(octets: &[u8]) -> &[u8] {
 /// refusal it gives. The offsets are `crates/store/tests/refuse.rs`'s.
 pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
     let (leaf, inner) = (samples::leaf(), samples::interior());
-    let (root, kept) = (samples::root(), samples::root_kept());
+    let (mut root, mut kept) = (samples::root(), samples::root_kept());
+    // The same numbers as the samples have, so the same octets.
+    let (disk, disk_kept) = (
+        samples::seal_root(&mut root, 3),
+        samples::seal_root(&mut kept, 4),
+    );
     let logs = samples::logs();
-    let sealed = RESEAL | PAD;
+    let open = OPEN | PAD;
     let mut out: Vec<(String, Vec<u8>)> = vec![
         ("empty".into(), Vec::new()),
         ("leaf-whole".into(), [&[0], &leaf[..]].concat()),
         ("interior-whole".into(), [&[0], &inner[..]].concat()),
-        ("root-whole".into(), [&[2], &root.octets()[..]].concat()),
-        ("root-kept".into(), [&[2], &kept.octets()[..]].concat()),
-        (
-            "root-long".into(),
-            [&[2], &root.octets()[..], &[0]].concat(),
-        ),
+        ("root-whole".into(), [&[2], &disk[..]].concat()),
+        ("root-kept".into(), [&[2], &disk_kept[..]].concat()),
+        ("root-long".into(), [&[2], &disk[..], &[0]].concat()),
         ("node-short".into(), vec![0, b'A']),
         (
             "log-short".into(),
@@ -346,13 +370,13 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
         ),
     ];
     let mut whole = [&[3], &position(&logs[0].1)[..]].concat();
-    for (block, _) in &logs {
-        whole.extend_from_slice(&block[..]);
+    for ((block, at), n) in logs.iter().zip(5..) {
+        whole.extend_from_slice(&samples::seal_log(block, at, n).0[..]);
     }
     out.push(("log-whole".into(), whole));
     let last = &logs[2];
     let full: Vec<u8> = (0..LOG_BLOCKS).flat_map(|_| *last.0).collect();
-    let full = [&[3 | RESEAL], &position(&last.1)[..], &full].concat();
+    let full = [&[3 | OPEN], &position(&last.1)[..], &full].concat();
     assert_eq!(full.len(), FORMAT_MAX);
     out.push(("max-len".into(), full));
 
@@ -368,13 +392,13 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
 
     let nodes: &[(&str, &[Change])] = &[
         ("leaf", &[]),
-        ("leaf-magic", &[(0, b"X")]),
-        ("leaf-kind", &[(4, &[3])]),
-        ("leaf-level", &[(5, &[1])]),
-        ("leaf-count", &[(6, &[0, 9])]),
-        ("leaf-used", &[(8, &[0xff, 0xff])]),
-        ("leaf-reserved", &[(10, &[1])]),
-        ("leaf-address", &[(39, &[127])]),
+        ("leaf-seal", &[(0, b"X")]),
+        ("leaf-kind", &[(32, &[3])]),
+        ("leaf-level", &[(33, &[1])]),
+        ("leaf-count", &[(34, &[0, 9])]),
+        ("leaf-used", &[(36, &[0xff, 0xff])]),
+        ("leaf-reserved", &[(38, &[1])]),
+        ("leaf-address", &[(63, &[127])]),
         ("leaf-generation", &[(40, &[0; 8])]),
         ("leaf-owner", &[(55, &[2])]),
         ("leaf-tail", &[(4095, &[1])]),
@@ -392,8 +416,8 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
     }
     let nodes: &[(&str, &[Change])] = &[
         ("interior", &[]),
-        ("interior-level", &[(5, &[12])]),
-        ("interior-count", &[(6, &[0, 2])]),
+        ("interior-level", &[(33, &[12])]),
+        ("interior-count", &[(34, &[0, 2])]),
         ("interior-key", &[(64 + 92, &[0; 44])]),
         ("interior-order", &[(64 + 92, &[0x11])]),
         ("interior-pointer", &[(64 + 44 + 7, &[127])]),
@@ -403,15 +427,15 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
         add(name, PAD, &[], &*inner, changes);
     }
 
-    add("root-unsealed", PAD | 2, &[], root.octets(), &[(300, &[1])]);
-    add("root-other-slot", sealed | 1, &[], root.octets(), &[]);
+    add("root-unsealed", PAD | 2, &[], &disk[..], &[(300, &[1])]);
+    add("root-other-slot", open | 1, &[], root.octets(), &[]);
     let roots: &[(&str, &[Change])] = &[
         ("root", &[]),
         ("root-magic", &[(0, b"X")]),
         ("root-major", &[(8, &[0, 2])]),
         ("root-minor", &[(11, &[7])]),
         ("root-feature", &[(23, &[1])]),
-        ("root-reserved", &[(80, &[1])]),
+        ("root-reserved", &[(10296, &[1])]),
         ("root-generation", &[(56, &[0; 8])]),
         ("root-size", &[(64, &[0xff; 8])]),
         ("root-tree", &[(112, &[0xff; 8])]),
@@ -424,41 +448,41 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
         ("root-genesis", &[(1840, &[0x20, 1])]),
     ];
     for (name, changes) in roots {
-        add(name, sealed | 2, &[], root.octets(), changes);
+        add(name, open | 2, &[], root.octets(), changes);
     }
 
     let [(first, at_first), _, (counter, at_counter)] = &logs;
     let (head, blocks) = (position(at_first), &**first);
-    add("log-unsealed", PAD | 3, &head, blocks, &[(4063, &[1])]);
+    let on_disk = samples::seal_log(first, at_first, 5).0;
+    let changed: &[Change] = &[(4063, &[0]), (4062, &[0])];
+    add("log-unsealed", PAD | 3, &head, &*on_disk, changed);
     let of_first: &[(&str, &[Change])] = &[
         ("log", &[]),
-        ("log-magic", &[(0, b"X")]),
-        ("log-flags", &[(4, &[4])]),
-        ("log-reserved", &[(5, &[1])]),
-        ("log-count", &[(6, &[0xff, 0xff])]),
-        ("log-volume", &[(16, &[1])]),
-        ("log-address", &[(39, &[0])]),
-        ("log-generation", &[(47, &[8])]),
-        ("log-index", &[(55, &[1])]),
-        ("log-next", &[(56, &[0; 8])]),
+        ("log-flags", &[(16, &[4])]),
+        ("log-reserved", &[(17, &[1])]),
+        ("log-count", &[(18, &[0xff, 0xff])]),
+        ("log-address", &[(47, &[0])]),
+        ("log-generation", &[(31, &[8])]),
+        ("log-index", &[(39, &[1])]),
+        ("log-next", &[(48, &[0; 8])]),
         ("log-item-kind", &[(64, &[4])]),
         ("log-item-length", &[(67, &[31])]),
         ("log-object", &[(68 + 24, &[2])]),
         ("log-page", &[(196, &[0xff; 8])]),
         // The transaction's first block starts none.
-        ("log-not-first", &[(4, &[0])]),
+        ("log-not-first", &[(16, &[0])]),
     ];
     for (name, changes) in of_first {
-        add(name, sealed | 3, &head, blocks, changes);
+        add(name, open | 3, &head, blocks, changes);
     }
     let head = position(at_counter);
     let of_counter: &[(&str, &[Change])] = &[
         ("log-counter", &[]),
-        ("log-counter-flags", &[(4, &[1])]),
+        ("log-counter-flags", &[(16, &[1])]),
         ("log-counter-authority", &[(68, &[0xff; 16])]),
     ];
     for (name, changes) in of_counter {
-        add(name, sealed | 3, &head, &**counter, changes);
+        add(name, open | 3, &head, &**counter, changes);
     }
 
     let (l, i) = (NodeRef::new(&leaf), NodeRef::new(&inner));
@@ -478,8 +502,7 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
             &*inner,
             &[],
         ),
-        ("placed-volume", right.clone(), &*leaf, &[(16, &[1])]),
-        ("placed-address", right.clone(), &*leaf, &[(39, &[201])]),
+        ("placed-address", right.clone(), &*leaf, &[(63, &[201])]),
         ("placed-birth", right.clone(), &*leaf, &[(47, &[8])]),
         (
             "placed-level",
@@ -508,11 +531,11 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
         ),
     ];
     for (name, head, block, changes) in places {
-        add(name, sealed | 4, head, block, changes);
+        add(name, open | 4, head, block, changes);
     }
     let mut below = right;
     below[1] = 0;
-    add("placed-fill", sealed | 4, &below, &*leaf, &[]);
+    add("placed-fill", open | 4, &below, &*leaf, &[]);
     add("placed-unsealed", PAD | 4, &below, &*leaf, &[]);
     out
 }
@@ -533,9 +556,10 @@ const RECORDS: usize = 96;
 /// The longest input.
 pub const MOUNT_MAX: usize = HEAD + RECORD * RECORDS;
 
-/// The flags of octet 1: make every checksum right again; lose the root
+/// The flags of octet 1: the changes are inside the blocks, which are sealed
+/// again after, and not to what is on the disk; lose the root
 /// record of the newer or the older generation; and give too few frames.
-const MOUNT_RESEAL: u8 = 1;
+const INSIDE: u8 = 1;
 const LOSE_NEWER: u8 = 2;
 const LOSE_OLDER: u8 = 4;
 const FEW_FRAMES: u8 = 8;
@@ -557,8 +581,8 @@ const MOST_READS: u64 = 2 * BLOCKS;
 /// volume was to a probe, and every error, of the mount, of a root record or
 /// a log that it gave up, or of a call.
 ///
-/// `wrong-key`, `older` and `no-number` aren't here yet: nothing gives them
-/// before the store encrypts.
+/// `older` and `no-number` aren't here: no mount of this target has a
+/// witness, and its numbers have no end.
 pub const MOUNT_KINDS: &[&str] = &[
     "mounted",
     "refused",
@@ -586,6 +610,7 @@ pub const MOUNT_KINDS: &[&str] = &[
     "no-authority",
     "exhausted",
     "full",
+    "wrong-key",
 ];
 
 /// An error's name, which is the crate's ([`Error::name`]).
@@ -596,6 +621,8 @@ pub fn store_kind(e: &Error) -> &'static str {
 /// A volume that an honest store wrote.
 struct Base {
     image: Image,
+    /// The same with its root records, its nodes and its logs open.
+    inside: Image,
     /// The slot of the newer root record.
     newer: usize,
     /// The blocks that records change: the root records', the live tree's,
@@ -691,6 +718,7 @@ fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Bas
     let newer = (store.info().generation & 1) as usize;
 
     let image = disk.image().clone();
+    let inside = plant::inside(&image);
     let logs = [0, 1].map(|slot| {
         let log = plant::log(&image, slot);
         log.iter().map(|p| p.address).collect::<Vec<u64>>()
@@ -701,7 +729,7 @@ fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Bas
         let tree = plant::read(&image, slot).fields().tree.address;
         let of_tree = plant::blocks(&image, tree).into_iter().map(|b| b.0);
         let of_log = logs[slot].iter().flat_map(|b| {
-            let log = plant::pages(&LogRef::new(image.block(*b)));
+            let log = plant::pages(&LogRef::new(inside.block(*b)));
             [*b].into_iter().chain(log)
         });
         for block in of_tree.chain(of_log) {
@@ -713,6 +741,7 @@ fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Bas
     assert!(places.len() <= 256, "{} places", places.len());
     Base {
         image,
+        inside,
         newer,
         places,
         logs,
@@ -777,8 +806,31 @@ fn fail(disk: &mut SimDisk, r: &Record) {
 fn changed(script: &Script<'_>) -> SimDisk {
     let base = script.base;
     let mut image = base.image.clone();
-    let mut faults = Vec::new();
-    for r in script.records(false) {
+    if script.flags & INSIDE != 0 {
+        plant::change(&mut image, |inside| damage(script, inside));
+    } else {
+        damage(script, &mut image);
+    }
+    let lose = [(LOSE_NEWER, base.newer), (LOSE_OLDER, 1 - base.newer)];
+    for (_, slot) in lose.iter().filter(|(f, _)| script.flags & f != 0) {
+        for block in SLOTS[*slot]..SLOTS[*slot] + 4 {
+            image.set_block(block, &[0; BLOCK_SIZE]);
+        }
+    }
+    let mut disk = SimDisk::from_image(image);
+    for r in script.records(false).filter(|r| r.what % 8 == FAULT) {
+        fail(&mut disk, &r);
+    }
+    disk
+}
+
+/// A change's kind that makes the disk fail, and changes no octet.
+const FAULT: u8 = 7;
+
+/// Makes the changes that a script says.
+fn damage(script: &Script<'_>, image: &mut Image) {
+    let base = script.base;
+    for r in script.records(false).filter(|r| r.what % 8 != FAULT) {
         let at = r.at % BLOCK_SIZE;
         let address = base.places[r.which % base.places.len()];
         let mut block = Box::new(*image.block(address));
@@ -798,40 +850,16 @@ fn changed(script: &Script<'_>) -> SimDisk {
                 block[at..].copy_from_slice(&image.block(base.places[other])[at..]);
             }
             5 => block.fill(0),
-            6 => {
+            _ => {
                 // As many octets as a record may have, from elsewhere.
                 let from = (r.number >> 16) as usize % BLOCK_SIZE;
                 let len = r.number as usize % 600;
                 let len = len.min(BLOCK_SIZE - at.max(from));
                 block.copy_within(from..from + len, at);
             }
-            _ => {
-                faults.push(r);
-                continue;
-            }
         }
         image.set_block(address, &block);
     }
-    let lose = [(LOSE_NEWER, base.newer), (LOSE_OLDER, 1 - base.newer)];
-    for (_, slot) in lose.iter().filter(|(f, _)| script.flags & f != 0) {
-        for block in SLOTS[*slot]..SLOTS[*slot] + 4 {
-            image.set_block(block, &[0; BLOCK_SIZE]);
-        }
-    }
-    if script.flags & MOUNT_RESEAL != 0 {
-        for (slot, log) in base.logs.iter().enumerate() {
-            // A record that is lost stays so.
-            if *image.block(SLOTS[slot]) != [0; BLOCK_SIZE] {
-                plant::reseal(&mut image, slot);
-                plant::reseal_log(&mut image, slot, log);
-            }
-        }
-    }
-    let mut disk = SimDisk::from_image(image);
-    for r in &faults {
-        fail(&mut disk, r);
-    }
-    disk
 }
 
 /// The kinds that a mount's report has.
@@ -1122,20 +1150,20 @@ fn script(volume: u8, flags: u8, records: &[Line]) -> Vec<u8> {
 
 /// The node that a block of a volume is, if it is one.
 fn node_at(b: &Base, block: u64) -> Result<NodeRef<'_>, Refusal> {
-    NodeRef::check(b.image.block(block))
+    NodeRef::check(b.inside.block(block))
 }
 
-/// `store-mount`'s generated seeds: each volume as it is; damage with the
-/// checksums left wrong, and made right; and calls for each error.
+/// `store-mount`'s generated seeds: each volume as it is; damage to what is
+/// on the disk, and to what is inside; and calls for each error.
 pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |name: &str, volume, flags, records: &[Line]| {
         out.push((name.into(), script(volume, flags, records)));
     };
-    let reseal = MOUNT_RESEAL;
+    let inside = INSIDE;
     for volume in 0..bases().len() as u8 {
         add(&format!("volume-{volume}"), volume, 0, &[]);
-        add(&format!("volume-{volume}-resealed"), volume, reseal, &[]);
+        add(&format!("volume-{volume}-inside"), volume, inside, &[]);
         add(&format!("volume-{volume}-older"), volume, LOSE_NEWER, &[]);
         add(&format!("volume-{volume}-newer"), volume, LOSE_OLDER, &[]);
     }
@@ -1153,7 +1181,7 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     // A page of the tree, and one that only the log names.
     let named = |b: &Base, block: u64| {
         let logs = b.logs[b.newer].iter();
-        logs.flat_map(|l| plant::pages(&LogRef::new(b.image.block(*l))))
+        logs.flat_map(|l| plant::pages(&LogRef::new(b.inside.block(*l))))
             .any(|p| p == block)
     };
     let page = |b: &Base, block: u64| {
@@ -1165,7 +1193,7 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     let (inner3, log1) = (of(3, &inner), of(1, &logged));
     let (page1, page3) = (of(1, &named), of(3, &page));
     let (octet, flip, wide) = (0, 1, 2);
-    let (blank, fault) = (5, 7);
+    let (blank, fault) = (5, FAULT);
     let newer = |volume: usize| 4 * bases()[volume].newer as u8;
 
     add("no-roots", 1, LOSE_NEWER | LOSE_OLDER, &[]);
@@ -1174,7 +1202,13 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     // Something that isn't a volume, though it has two root slots.
     add("foreign", 1, 0, &[(flip, 0, 0, 1), (flip, 4, 0, 1)]);
     add("few-frames", 1, FEW_FRAMES, &[]);
-    add("version", 1, reseal, &[(octet, newer(1), 9, 2)]);
+    add("version", 1, inside, &[(octet, newer(1), 9, 2)]);
+    add(
+        "another-key",
+        1,
+        inside | LOSE_OLDER,
+        &[(flip, newer(1), 80, 1)],
+    );
     add(
         "root-torn",
         1,
@@ -1188,29 +1222,29 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
         LOSE_OLDER,
         &[(flip, leaf1, 100, 1)],
     );
-    add("leaf-key", 3, reseal, &[(octet, leaf3, 64 + 24, 2)]);
+    add("leaf-key", 3, inside, &[(octet, leaf3, 64 + 24, 2)]);
     add(
         "leaf-of-another",
         3,
-        reseal,
+        inside,
         &[(4, leaf3, 0, u64::from(inner3))],
     );
     add(
         "leaf-moved-record",
         3,
-        reseal,
+        inside,
         &[(6, leaf3, 300, (112 << 16) | 200)],
     );
     add(
         "inner-pointer",
         3,
-        reseal,
+        inside,
         &[(wide, inner3, 64 + 44, u64::MAX)],
     );
     add(
         "inner-itself",
         3,
-        reseal | LOSE_OLDER,
+        inside | LOSE_OLDER,
         &[(wide, inner3, 64 + 44, bases()[3].places[inner3 as usize])],
     );
     // A committed shrink without a floor: the header of a version that is to
@@ -1236,12 +1270,12 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     add(
         "shrink-without-a-floor",
         2,
-        reseal,
+        inside,
         &[(wide, promoting as u8, at as u16, 0)],
     );
     add("log-cut", 1, 0, &[(flip, log1, 100, 1)]);
-    add("log-item", 1, reseal, &[(octet, log1, 64, 4)]);
-    add("log-next", 1, reseal, &[(wide, log1, 56, 128)]);
+    add("log-item", 1, inside, &[(octet, log1, 64, 4)]);
+    add("log-next", 1, inside, &[(wide, log1, 48, 128)]);
     add("page-of-the-log", 1, 0, &[(flip, page1, 9, 1)]);
     add("page-damaged", 3, 0, &[(flip, page3, 9, 1)]);
     add("media-mount", 1, 0, &[(fault, 0, 1, 0)]);
@@ -1332,7 +1366,7 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     add(
         "calls-exhausted",
         1,
-        reseal | LOSE_OLDER,
+        inside | LOSE_OLDER,
         &[(wide, newer(1), 248, u64::MAX), (reserve, 1, 0, 1)],
     );
     for (name, which) in [("read", 0), ("write", 1), ("flush", 2)] {

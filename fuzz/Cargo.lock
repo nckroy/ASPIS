@@ -211,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",
+ "zeroize",
 ]
 
 [[package]]

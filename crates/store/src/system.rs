@@ -15,9 +15,11 @@
 //! - A new row, and a mount's raise, are in both root records before
 //!   anything is issued.
 //!
-//! **The seed and the genesis record** are never in the log. Each change
-//! goes to both root records before it returns, so that no slot keeps the
-//! old one. No `Debug` prints either.
+//! **The seed, the genesis record and the lock** are never in the log. Each
+//! change goes to both root records before it returns, so that no slot keeps
+//! the old one. A new lock always comes with a genesis record, in one write:
+//! whoever opens one with a passphrase opens the other with it too. No
+//! `Debug` prints any.
 
 use aspis_object_id::{Counter, SequenceError, Uuid};
 
@@ -116,22 +118,28 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     }
 
     /// Replaces the genesis record. When this returns, neither root record
-    /// has the old one. `Invalid` if it is longer than 8,192 octets.
+    /// has the old one.
     ///
-    /// With `relock`, the volume gets this lock in the same write. **So far
-    /// it is ignored.**
+    /// With `relock`, the volume gets this lock in the same write: after a
+    /// crash, each root record has the old record and the old lock, or the
+    /// new ones. The volume's key stays as it is.
+    ///
+    /// `Invalid` if the record is longer than 8,192 octets, or the lock is
+    /// all zeros.
     pub fn set_genesis(
         &mut self,
         record: &[u8],
         relock: Option<&[u8; LOCK_LEN]>,
     ) -> Result<(), Error> {
-        let _ = relock;
         self.engine.tree.check_online()?;
-        if record.len() > MAX_GENESIS {
+        if record.len() > MAX_GENESIS || relock == Some(&[0; LOCK_LEN]) {
             return Err(Error::Invalid);
         }
-        let set = self.engine.work.root.set_genesis(record);
-        set.map_err(|_| Error::Invalid)?;
+        let root = &mut self.engine.work.root;
+        root.set_genesis(record).map_err(|_| Error::Invalid)?;
+        if let Some(lock) = relock {
+            root.set_lock(lock);
+        }
         self.engine.tree.news = true;
         self.checkpoint_twice()
     }

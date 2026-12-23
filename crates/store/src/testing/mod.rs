@@ -7,21 +7,26 @@
 //! - [`disk`]: a simulated disk that loses, tears and reorders writes that
 //!   were not flushed.
 //! - [`keys`]: the test volumes' key, their lock, and seeded prefixes.
+//! - [`ledger`]: every number that a block was sealed with.
+//! - [`scan`]: the same numbers, and every block's kind, from the disk.
 //! - [`roundtrip`]: that an accepted block encodes again to its octets.
 //! - [`rig`]: memory for a volume, a reference model of a tree with seeded
 //!   changes to both, and an audit of a mounted volume.
 //! - [`objects`]: a reference model of a volume's objects, seeded calls on
 //!   both, and a check of a mounted volume.
 //! - [`samples`]: a sound block of every kind.
-//! - [`plant`]: volumes that no honest writer makes, with right checksums.
+//! - [`plant`]: volumes that no honest writer makes, sealed with the test
+//!   key.
 
 pub mod disk;
 pub mod keys;
+pub mod ledger;
 pub mod objects;
 pub mod plant;
 pub mod rig;
 pub mod roundtrip;
 pub mod samples;
+pub mod scan;
 
 pub use disk::{Image, Loss, SimDisk};
 pub use keys::{KEY, LOCK, Seeded, format, mount, numbers, restart};

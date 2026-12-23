@@ -17,12 +17,13 @@ use aspis_store::{
         DATA_START,
         log::{LogRef, MAX_LOG_BLOCKS, MAX_SET, MAX_TRANSACTION_BLOCKS},
         node::NodeRef,
-        root::{ROOT_BLOCKS, SLOTS},
+        root::{ROOT_BLOCKS, Root, SLOTS},
     },
     memory::MIN_FRAMES,
     mount::{Probe, probe},
     testing::{
-        Committed, Forced, Loss, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload, mount,
+        Committed, Forced, KEY, Loss, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload,
+        mount,
         objects::{check_volume, device, engine, limit_log},
         plant,
         rig::{forget_frames, mount_forced, open},
@@ -554,6 +555,8 @@ fn a_log_without_its_data_ends_before_it() {
                 .iter()
                 .map(|c| c.objects.clone())
                 .collect();
+            let whole = run.disk.without(point, &[]);
+            let logs = [0, 1].map(|slot| plant::log(&whole, slot)).concat();
             let mut found = Vec::new();
             for event in start..point {
                 if run.disk.written_by(event).is_none_or(|b| b < DATA_START) {
@@ -561,7 +564,7 @@ fn a_log_without_its_data_ends_before_it() {
                 }
                 let block = run.disk.written_by(event).unwrap();
                 let image = run.disk.without(point, &[event]);
-                let is_log = run.disk.image().block(block).starts_with(b"ASLG");
+                let is_log = logs.iter().any(|at| at.address == block);
                 let mut disk = SimDisk::from_image(image);
                 let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
                 let took = check(&mut store, &report, &states);
@@ -590,8 +593,11 @@ fn a_log_without_its_data_ends_before_it() {
 
 // Case 6: a log at the same address, of the same generation.
 
-/// Two mounts of the same volume write the same root record, and the disk
-/// lost the first. The log that followed that one isn't the second's.
+/// Two mounts of the same volume write root records that say the same, and
+/// the disk lost the first. The log that followed that one isn't the
+/// second's, whose number is another. And since the second mount clears its
+/// log's head, the block that was there isn't taken for a commit of its own
+/// that a crash cut off.
 #[test]
 fn a_stale_log_of_another_attempt_is_never_replayed() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
@@ -620,16 +626,23 @@ fn a_stale_log_of_another_attempt_is_never_replayed() {
     let lost = root_writes(&disk).pop().unwrap();
     let image = disk.without(disk.events(), &lost);
     // The log is there, and its root record isn't.
-    assert!(image.block(head.address).starts_with(b"ASLG"));
+    assert!(LogRef::claims(image.block(head.address), &KEY, &head));
 
     let mut disk = SimDisk::from_image(image);
     let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
     check(&mut store, &report, std::slice::from_ref(&start));
     let second = plant::read(disk.image(), slot);
-    assert!(
-        first.octets() == second.octets(),
-        "the test needs them equal"
-    );
+    let says = |root: &Root| {
+        let fields = root.fields();
+        (fields.generation, fields.tree.address, fields.log)
+    };
+    assert_eq!(says(&first), says(&second), "the test needs them equal");
+    assert_ne!(first.checksum(), second.checksum());
+    assert!(!LogRef::claims(
+        disk.image().block(head.address),
+        &KEY,
+        &head
+    ));
     // Nothing was committed since, so nothing may appear.
     for point in 0..=disk.events() {
         for loss in [Loss::All, Loss::None, Loss::AllButLast, Loss::Random(1)] {
@@ -660,10 +673,7 @@ fn a_log_of_another_root_record_doesnt_follow_this_one() {
     // Another record of the same generation, with the same log head.
     let mut root = plant::read(&image, slot);
     root.set_genesis(b"another").unwrap();
-    root.seal();
-    for (i, part) in root.octets().as_chunks().0.iter().enumerate() {
-        image.set_block(SLOTS[slot] + i as u64, part);
-    }
+    plant::write(&mut image, slot, &mut root);
     let (_, report) = mount(SimDisk::from_image(image), room.memory()).unwrap();
     // It looks like a log that a crash cut off, and nothing of it is taken.
     assert_eq!((report.replayed, report.cut), (0, Some(Error::Checksum)));
@@ -1224,19 +1234,16 @@ fn damage_to_any_kind_of_block_is_detected() {
         let tree = engine.tree().root();
         let tree = plant::blocks(&image, tree.pointer.address);
         for (block, is_node) in tree {
-            let kind = match is_node {
-                false => Kind::Page,
-                true if NodeRef::new(image.block(block)).is_leaf() => Kind::Leaf,
-                true => Kind::Interior,
+            let kind = match plant::open_node(&image, block) {
+                _ if !is_node => Kind::Page,
+                Some(node) if NodeRef::new(&node).is_leaf() => Kind::Leaf,
+                _ => Kind::Interior,
             };
             needed.insert(block, kind);
         }
-        for position in plant::log(&image, slot) {
+        for (position, block) in plant::log_blocks(&image, slot) {
             needed.insert(position.address, Kind::Log);
-            let volume = plant::read(&image, slot).fields().volume;
-            let block = image.block(position.address);
-            let log = LogRef::check(block, &volume, &position).unwrap();
-            for page in plant::pages(&log) {
+            for page in plant::pages(&LogRef::new(&block)) {
                 needed.insert(page, Kind::Page);
             }
         }

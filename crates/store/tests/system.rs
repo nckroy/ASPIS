@@ -108,10 +108,7 @@ fn a_counter_ends() {
         let mut image = whole.clone();
         let mut root = plant::read(&image, slot);
         root.set_mark(&AUTHORITY, mark).unwrap();
-        root.seal();
-        for (i, part) in root.octets().as_chunks().0.iter().enumerate() {
-            image.set_block(SLOTS[slot] + i as u64, part);
-        }
+        plant::write(&mut image, slot, &mut root);
         SimDisk::from_image(image)
     };
     // Three numbers are left once the mount has raised the mark.
@@ -136,7 +133,8 @@ fn blocks_with(image: &Image, octets: &[u8]) -> Vec<u64> {
 }
 
 /// The seed and the genesis record are in the two root records and nowhere
-/// else. Once a call that replaces one returns, the old one is in neither.
+/// else, and the seed isn't to be seen there without the key. Once a call
+/// that replaces one returns, the old one is in neither.
 #[test]
 fn a_replaced_seed_is_gone_from_the_disk() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
@@ -158,11 +156,13 @@ fn a_replaced_seed_is_gone_from_the_disk() {
         store.delete(common::a()).unwrap();
         store.commit(&[common::a()]).unwrap();
         let image = device(&mut store).image();
-        assert_eq!(blocks_with(image, seed), [SLOTS[0], SLOTS[1]]);
+        assert!(blocks_with(image, &seed[..8]).is_empty());
+        let inside = plant::inside(image);
+        assert_eq!(blocks_with(&inside, seed), [SLOTS[0], SLOTS[1]]);
         assert!(!blocks_with(image, &record[..40]).is_empty());
         for old in 0..n {
-            assert!(blocks_with(image, &seeds[old][..16]).is_empty());
-            assert!(blocks_with(image, &records[old][..16]).is_empty());
+            assert!(blocks_with(&inside, &seeds[old][..16]).is_empty());
+            assert!(blocks_with(&inside, &records[old][..16]).is_empty());
         }
     }
     let long = vec![1; MAX_GENESIS + 1];

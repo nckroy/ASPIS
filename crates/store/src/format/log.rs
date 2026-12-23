@@ -6,23 +6,33 @@
 //!
 //! | Octets | Field |
 //! |---|---|
-//! | 0–3 | `ASLG` |
-//! | 4 | flags, u8: 1 the first block of a transaction, 2 the last |
-//! | 5 | zero |
-//! | 6–7 | the number of items, u16 |
-//! | 8–9 | the octets of items, u16 |
-//! | 10–15 | zero |
-//! | 16–31 | the volume's UUID |
-//! | 32–39 | the block's own address, u64 |
-//! | 40–47 | the base generation, u64: the root record's that the log starts from |
-//! | 48–55 | the block's index in the log, u64, from 0 |
-//! | 56–63 | the next block's address, u64 |
+//! | 0–15 | the claim: SHA3-256 of `aspis-store-clm1`, the volume's key, the address, the base and the index (u64 each), its first 16 octets |
+//! | 16 | flags, u8: 1 the first block of a transaction, 2 the last |
+//! | 17 | zero |
+//! | 18–19 | the number of items, u16 |
+//! | 20–21 | the octets of items, u16 |
+//! | 22–23 | zero |
+//! | 24–31 | the base generation, u64: the root record's that the log starts from |
+//! | 32–39 | the block's index in the log, u64, from 0 |
+//! | 40–47 | the block's own address, u64 |
+//! | 48–55 | the next block's address, u64 |
+//! | 56–63 | zero |
 //! | 64–4063 | the items, packed, then zeros |
-//! | 4064–4095 | SHA3-256 of the chain's last value, 32 octets, and octets 0 to 4,063 |
+//! | 4064–4079 | the block's number, masked ([`seal`](mod@crate::seal)) |
+//! | 4080–4095 | its tag |
 //!
-//! A block's checksum is the chain's next value. The chain starts from the
-//! checksum of the root record, so a log that another record left at the
-//! same addresses, even one of the same generation, never follows this one.
+//! **Octets 16 to 4,063 are encrypted.** What is bound to them is
+//! `aspis-store-log1`, the volume's UUID, the chain's last value (32
+//! octets), the address, the base and the index, 88 octets.
+//!
+//! **The chain.** A block's last 32 octets, as they are on the disk, are
+//! the chain's next value. The chain starts from the checksum of the root
+//! record, so a log that another record left at the same addresses, even
+//! one of the same generation, never follows this one.
+//!
+//! **The claim** says, to somebody with the key, that a block which doesn't
+//! open was meant for this place in this log. So a mount can tell a log
+//! that a crash cut off from what was at the address before.
 //!
 //! An item:
 //!
@@ -45,17 +55,18 @@
 //!   strictly ascend.
 //! - one counter, in a block of its own.
 
-use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{ObjectId, Uuid};
 
 use super::{
     EditError, Refusal, Volume, is_data_address,
     key::{Key, Part, is_authority},
     octets::{array, is_zero, part, put, u8_at, u16_at, u32_at, u64_at},
-    pointer::Pointer,
     record::{COMMITTED, Value},
 };
-use crate::BLOCK_SIZE;
+use crate::{
+    BLOCK_SIZE, Error, KEY_LEN,
+    seal::{self, Seal, Sealer, numbers::Source},
+};
 
 /// The most blocks a log has.
 pub const MAX_LOG_BLOCKS: u64 = 64;
@@ -64,7 +75,7 @@ pub const MAX_TRANSACTION_BLOCKS: usize = 16;
 /// The most objects one commit names.
 pub const MAX_SET: usize = 16;
 /// The octets of items a log block has room for.
-pub const PAYLOAD: usize = AT_CHECKSUM - HEADER_LEN;
+pub const PAYLOAD: usize = AT_SEAL - HEADER_LEN;
 /// The octets an object item takes.
 pub const OBJECT_LEN: usize = ITEM_HEADER_LEN + ObjectId::LEN;
 /// What a record item takes besides its value, in octets.
@@ -74,22 +85,28 @@ pub const COUNTER_LEN: usize = ITEM_HEADER_LEN + Uuid::LEN + 8;
 
 const HEADER_LEN: usize = 64;
 const ITEM_HEADER_LEN: usize = 4;
-const MAGIC: &[u8; 4] = b"ASLG";
+/// What begins a log block's associated data.
+const LOG_DOMAIN: &[u8; 16] = b"aspis-store-log1";
+/// What begins that of the zeros at a new log's head.
+const WIPE_DOMAIN: &[u8; 16] = b"aspis-store-wipe";
 const FIRST: u8 = 1;
 const LAST: u8 = 2;
 const ITEM_OBJECT: u8 = 1;
 const ITEM_RECORD: u8 = 2;
 const ITEM_COUNTER: u8 = 3;
 
-const AT_FLAGS: usize = 4;
-const AT_COUNT: usize = 6;
-const AT_USED: usize = 8;
-const AT_UUID: usize = 16;
-const AT_ADDRESS: usize = 32;
-const AT_BASE: usize = 40;
-const AT_INDEX: usize = 48;
-const AT_NEXT: usize = 56;
-const AT_CHECKSUM: usize = BLOCK_SIZE - Pointer::CHECKSUM_LEN;
+/// Where the encrypted octets start, after the claim. They end at
+/// [`AT_SEAL`].
+const AT_FLAGS: usize = 16;
+const AT_COUNT: usize = 18;
+const AT_USED: usize = 20;
+const AT_ZERO: usize = 22;
+const AT_BASE: usize = 24;
+const AT_INDEX: usize = 32;
+const AT_ADDRESS: usize = 40;
+const AT_NEXT: usize = 48;
+const AT_ZEROS: usize = 56;
+const AT_SEAL: usize = BLOCK_SIZE - Seal::LEN;
 
 /// Where the next block of a log goes, and what it follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,7 +118,7 @@ pub struct Position {
     /// The block's index.
     pub index: u64,
     /// The chain's value before it.
-    pub chain: [u8; Pointer::CHECKSUM_LEN],
+    pub chain: [u8; Seal::LEN],
 }
 
 /// What a log block says.
@@ -126,41 +143,55 @@ enum Raw<'a> {
 pub struct LogRef<'a>(&'a [u8; BLOCK_SIZE]);
 
 impl<'a> LogRef<'a> {
-    /// The log block in `block`, which was checked before.
+    /// The log block in `block`, which was opened and checked before.
     pub const fn new(block: &'a [u8; BLOCK_SIZE]) -> Self {
         Self(block)
     }
 
-    /// Whether a block that was refused says of itself that it belongs at
-    /// `position`. Then it is one that a crash tore, or one that was
-    /// damaged since, and not what was there before the log.
-    pub fn claims(block: &[u8; BLOCK_SIZE], volume: &Volume, position: &Position) -> bool {
-        let log = LogRef(block);
-        part(block, 0, 4) == MAGIC
-            && array(block, AT_UUID) == volume.uuid.octets()
-            && (log.base(), log.index()) == (position.base, position.index)
+    /// Whether a block claims that it belongs at `position`. If it doesn't
+    /// open, it is then one that a crash tore, or one that was damaged
+    /// since, and not what was there before the log.
+    pub fn claims(block: &[u8; BLOCK_SIZE], key: &[u8; KEY_LEN], position: &Position) -> bool {
+        array(block, 0) == claim(key, position)
     }
 
-    /// Checks that `octets` is the log block that belongs at `position` in
-    /// `volume`, and every octet of it. How it follows the block before it
-    /// is [`Transaction`]'s to check.
+    /// Opens `block` in place, if it is the log block that belongs at
+    /// `position` in `volume`, and checks every octet of it.
+    ///
+    /// `Checksum` if it isn't, and then nothing in it is open.
+    pub fn open(
+        block: &'a mut [u8; BLOCK_SIZE],
+        key: &[u8; KEY_LEN],
+        volume: &Volume,
+        position: &Position,
+    ) -> Result<Self, Refusal> {
+        if !Self::claims(block, key, position) {
+            return Err(Refusal::Checksum);
+        }
+        let seal = Seal::unmasked(key, position.address, &array(block, AT_SEAL));
+        let bound = bound(&volume.uuid, position);
+        let sealed = block.get_mut(AT_FLAGS..AT_SEAL).unwrap_or(&mut []);
+        seal::open(key, &seal, position.address, &bound, sealed)?;
+        Self::check(block, volume, position)
+    }
+
+    /// Checks that `octets`, which are open, are the log block that belongs
+    /// at `position` in `volume`: all of [`open`](Self::open) but the claim
+    /// and the seal. How it follows the block before it is
+    /// [`Transaction`]'s to check.
     pub fn check(octets: &'a [u8], volume: &Volume, position: &Position) -> Result<Self, Refusal> {
         let block: &[u8; BLOCK_SIZE] = octets.try_into().map_err(|_| Refusal::Length)?;
         let log = Self(block);
-        if part(block, 0, 4) != MAGIC {
-            return Err(Refusal::Magic);
-        }
-        if log.chain() != compute(block, &position.chain) {
-            return Err(Refusal::Checksum);
-        }
         if u8_at(block, AT_FLAGS) & !(FIRST | LAST) != 0 {
             return Err(Refusal::Flags);
         }
-        if !is_zero(block, 5, AT_COUNT) || !is_zero(block, 10, AT_UUID) {
+        let zeros = [
+            (AT_FLAGS + 1, AT_COUNT),
+            (AT_ZERO, AT_BASE),
+            (AT_ZEROS, HEADER_LEN),
+        ];
+        if !zeros.iter().all(|&(from, to)| is_zero(block, from, to)) {
             return Err(Refusal::Reserved);
-        }
-        if array(block, AT_UUID) != volume.uuid.octets() {
-            return Err(Refusal::Volume);
         }
         if u64_at(block, AT_ADDRESS) != position.address {
             return Err(Refusal::Address);
@@ -236,7 +267,7 @@ impl<'a> LogRef<'a> {
         if object != before.map(|k| k.object) {
             return Err(Refusal::Order);
         }
-        if !is_zero(self.0, HEADER_LEN + used, AT_CHECKSUM) {
+        if !is_zero(self.0, HEADER_LEN + used, AT_SEAL) {
             return Err(Refusal::Reserved);
         }
         Ok(())
@@ -325,8 +356,8 @@ impl<'a> LogRef<'a> {
         u64_at(self.0, AT_NEXT)
     }
 
-    fn chain(&self) -> [u8; Pointer::CHECKSUM_LEN] {
-        array(self.0, AT_CHECKSUM)
+    fn chain(&self) -> [u8; Seal::LEN] {
+        array(self.0, AT_SEAL)
     }
 
     /// Where the log goes on after this block.
@@ -371,14 +402,66 @@ impl<'a> LogRef<'a> {
     }
 }
 
-fn compute(
-    block: &[u8; BLOCK_SIZE],
-    chain: &[u8; Pointer::CHECKSUM_LEN],
-) -> [u8; Pointer::CHECKSUM_LEN] {
-    let mut h = Sha3_256::new();
-    h.update(chain);
-    h.update(part(block, 0, AT_CHECKSUM));
-    h.finalize()
+fn claim(key: &[u8; KEY_LEN], position: &Position) -> [u8; 16] {
+    seal::claim(key, position.address, position.base, position.index)
+}
+
+/// What is bound to the block at `position`.
+fn bound(volume: &Uuid, position: &Position) -> [u8; 88] {
+    let place = [position.address, position.base, position.index].map(u64::to_be_bytes);
+    let parts = [&volume.octets()[..], &position.chain, place.as_flattened()];
+    seal::bound(LOG_DOMAIN, &parts)
+}
+
+/// Seals the block that a [`LogWriter`] finished for `position`, in place,
+/// and gives the position of the next one.
+pub(crate) fn seal<S: Source>(
+    sealer: &mut Sealer<'_, S>,
+    volume: &Uuid,
+    position: &Position,
+    block: &mut [u8; BLOCK_SIZE],
+) -> Result<Position, Error> {
+    put(block, 0, &claim(sealer.key, position));
+    let next = LogRef(block).next();
+    let bound = bound(volume, position);
+    let open = block.get_mut(AT_FLAGS..AT_SEAL).unwrap_or(&mut []);
+    let seal = sealer.seal(position.address, &bound, open)?;
+    let chain = seal.masked(sealer.key, position.address);
+    put(block, AT_SEAL, &chain);
+    Ok(Position { chain, ..next })
+}
+
+/// Fills a block with what the head of a new log gets where a block of an
+/// earlier log may be: zeros, encrypted, which no claim fits and nobody
+/// opens. So the disk doesn't show that they are zeros.
+pub(crate) fn seal_wiped<S: Source>(
+    sealer: &mut Sealer<'_, S>,
+    volume: &Uuid,
+    address: u64,
+    block: &mut [u8; BLOCK_SIZE],
+) -> Result<(), Error> {
+    block.fill(0);
+    let parts = [&volume.octets()[..], &address.to_be_bytes()];
+    let bound: [u8; 40] = seal::bound(WIPE_DOMAIN, &parts);
+    let open = block.get_mut(..AT_SEAL).unwrap_or(&mut []);
+    let seal = sealer.seal(address, &bound, open)?;
+    put(block, AT_SEAL, &seal.masked(sealer.key, address));
+    Ok(())
+}
+
+/// Opens what [`seal_wiped`] made.
+#[cfg(feature = "testing")]
+pub fn open_wiped(
+    block: &mut [u8; BLOCK_SIZE],
+    key: &[u8; KEY_LEN],
+    volume: &Uuid,
+    address: u64,
+) -> Result<(), Refusal> {
+    let seal = Seal::unmasked(key, address, &array(block, AT_SEAL));
+    let parts = [&volume.octets()[..], &address.to_be_bytes()];
+    let bound: [u8; 40] = seal::bound(WIPE_DOMAIN, &parts);
+    let sealed = block.get_mut(..AT_SEAL).unwrap_or(&mut []);
+    seal::open(key, &seal, address, &bound, sealed)
 }
 
 /// Checks that the blocks of a log, one after another, make a transaction.
@@ -503,15 +586,8 @@ pub struct LogWriter<'a> {
 impl<'a> LogWriter<'a> {
     /// Starts the block that goes at `position`. `first` says whether a
     /// transaction starts with it.
-    pub fn new(
-        block: &'a mut [u8; BLOCK_SIZE],
-        volume: &Uuid,
-        position: &Position,
-        first: bool,
-    ) -> Self {
+    pub fn new(block: &'a mut [u8; BLOCK_SIZE], position: &Position, first: bool) -> Self {
         block.fill(0);
-        put(block, 0, MAGIC);
-        put(block, AT_UUID, volume.as_octets());
         put(block, AT_ADDRESS, &position.address.to_be_bytes());
         put(block, AT_BASE, &position.base.to_be_bytes());
         put(block, AT_INDEX, &position.index.to_be_bytes());
@@ -583,9 +659,9 @@ impl<'a> LogWriter<'a> {
         Ok(())
     }
 
-    /// Ends the block, and gives the position of the next one, at `next`.
-    /// `last` says whether the transaction ends with it.
-    pub fn finish(self, next: u64, last: bool) -> Result<Position, EditError> {
+    /// Ends the block, which then has to be sealed. The next one goes to
+    /// `next`, and `last` says whether the transaction ends with this one.
+    pub fn finish(self, next: u64, last: bool) -> Result<(), EditError> {
         if self.count == 0
             || (self.counter && !last)
             || self.position.index >= MAX_LOG_BLOCKS
@@ -600,8 +676,6 @@ impl<'a> LogWriter<'a> {
         put(self.block, AT_COUNT, &(self.count as u16).to_be_bytes());
         put(self.block, AT_USED, &(self.used as u16).to_be_bytes());
         put(self.block, AT_NEXT, &next.to_be_bytes());
-        let chain = compute(self.block, &self.position.chain);
-        put(self.block, AT_CHECKSUM, &chain);
-        Ok(LogRef(self.block).next())
+        Ok(())
     }
 }

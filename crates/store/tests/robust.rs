@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The decoders on what nobody wrote (ADR 0068, rules 2 and 5): random
-//! octets, and sound blocks with random changes and their checksums made
-//! right again. None panics, and what is accepted encodes again to the
+//! octets, and sound blocks with random changes that were sealed again after
+//! them. None panics, and what is accepted encodes again to the
 //! same octets, which [`roundtrip`] checks.
 //!
 //! `KSCHED_RUNS_SCALE` multiplies the runs, as for the other seeded tests.
@@ -86,7 +86,6 @@ fn roots() {
     for run in 0..runs(5_000) {
         let mut octets = *samples[(run % 2) as usize].octets();
         mutate(&mut rng, &mut octets, 280);
-        reseal_root(&mut octets);
         match roundtrip::root(&octets, 1) {
             Ok(()) => accepted += 1,
             Err(_) => refused += 1,
@@ -109,7 +108,6 @@ fn log_blocks() {
         let (block, position) = &samples[(run % 3) as usize];
         let mut block = block.clone();
         mutate(&mut rng, &mut *block, 280);
-        reseal_log(&mut block, position);
         match roundtrip::log(&*block, &VOLUME, position) {
             Ok(()) => {
                 accepted += 1;
@@ -130,18 +128,20 @@ fn noise() {
     let mut octets = vec![0; ROOT_LEN + 1];
     for run in 0..runs(500) {
         rng.fill(&mut octets);
-        for (magic, len) in [
-            (&b"ASND"[..], 4096),
-            (b"ASLG", 4096),
-            (b"ASPISTOR", ROOT_LEN),
+        // What a node, a log block and a root record begin with.
+        for (at, start, len) in [
+            (0, &[0; 32][..], 4096),
+            (16, &[1, 0], 4096),
+            (0, b"ASPISTOR", ROOT_LEN),
         ] {
             if run % 4 != 0 {
-                octets[..magic.len()].copy_from_slice(magic);
+                octets[at..at + start.len()].copy_from_slice(start);
             }
             for len in [0, rng.below(len as u64) as usize, len - 1, len, len + 1] {
                 let input = &octets[..len];
                 assert!(roundtrip::node(input).is_err());
                 assert!(roundtrip::root(input, 0).is_err());
+                assert!(roundtrip::disk_root(input, 0).is_err());
                 assert!(roundtrip::log(input, &VOLUME, &position).is_err());
             }
         }

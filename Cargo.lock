@@ -493,6 +493,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-object-id",
  "aspis-store",
+ "zeroize",
 ]
 
 [[package]]

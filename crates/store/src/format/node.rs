@@ -5,18 +5,26 @@
 //!
 //! | Octets | Field |
 //! |---|---|
-//! | 0–3 | `ASND` |
-//! | 4 | kind, u8: 1 interior, 2 leaf |
-//! | 5 | level, u8: 0 in a leaf, at most 11 |
-//! | 6–7 | the number of entries, u16 |
-//! | 8–9 | the octets of entries, u16 |
-//! | 10–15 | zero |
-//! | 16–31 | the volume's UUID |
-//! | 32–39 | the node's own address, u64 |
+//! | 0–15 | the node's number, masked ([`seal`](mod@crate::seal)) |
+//! | 16–31 | its tag |
+//! | 32 | kind, u8: 1 interior, 2 leaf |
+//! | 33 | level, u8: 0 in a leaf, at most 11 |
+//! | 34–35 | the number of entries, u16 |
+//! | 36–37 | the octets of entries, u16 |
+//! | 38–39 | zero |
 //! | 40–47 | its generation, u64: its pointer's birth |
 //! | 48–55 | its owner, u64: 1, the object tree |
-//! | 56–63 | zero |
+//! | 56–63 | the node's own address, u64 |
 //! | 64–4095 | the entries, packed, in strictly ascending order of their keys, then zeros |
+//!
+//! **Everything from octet 32 on is encrypted.** What is bound to it is
+//! `aspis-store-node`, the volume's UUID and the node's address, 40 octets.
+//! So a node looks like any other block, and only somebody with the key can
+//! tell what it is. With the key, [`scan`] can: a tag that fits says that the
+//! block is a node of this volume at this address, without its parent.
+//!
+//! **A node in memory is open,** and its first 32 octets, which then mean
+//! nothing, are zero.
 //!
 //! An interior node's entry, 92 octets, is a child's lower bound, a
 //! [`Key`], and the child's [`Pointer`]. A leaf's is a record:
@@ -29,7 +37,7 @@
 //! | 46–47 | the value's length, u16 |
 //! | 48– | the value |
 //!
-//! Between nodes ([`verify`] checks a child against its parent):
+//! Between nodes ([`belongs`] checks a child against its parent):
 //!
 //! - Every key of a child is at least the child's lower bound, and less
 //!   than the next child's.
@@ -50,10 +58,13 @@ use super::{
     EditError, Refusal, Volume, is_data_address,
     key::Key,
     octets::{array, clear, is_zero, part, put, shift, u8_at, u16_at, u64_at},
-    pointer::{Pointer, node_checksum},
+    pointer::Pointer,
     record::Value,
 };
-use crate::BLOCK_SIZE;
+use crate::{
+    BLOCK_SIZE, Error, KEY_LEN,
+    seal::{self, Seal, Sealer, numbers::Source},
+};
 
 /// A node's header, in octets.
 pub const HEADER_LEN: usize = 64;
@@ -68,19 +79,20 @@ pub const RECORD_HEADER_LEN: usize = Key::LEN + 4;
 /// The root's level at most: the tree is at most 12 nodes deep.
 pub const MAX_LEVEL: u8 = 11;
 
-const MAGIC: &[u8; 4] = b"ASND";
+/// What begins a node's associated data.
+const NODE_DOMAIN: &[u8; 16] = b"aspis-store-node";
 const KIND_INTERIOR: u8 = 1;
 const KIND_LEAF: u8 = 2;
 const OWNER_TREE: u64 = 1;
 
-const AT_KIND: usize = 4;
-const AT_LEVEL: usize = 5;
-const AT_COUNT: usize = 6;
-const AT_USED: usize = 8;
-const AT_UUID: usize = 16;
-const AT_ADDRESS: usize = 32;
+const AT_KIND: usize = Seal::LEN;
+const AT_LEVEL: usize = 33;
+const AT_COUNT: usize = 34;
+const AT_USED: usize = 36;
+const AT_ZERO: usize = 38;
 const AT_GENERATION: usize = 40;
 const AT_OWNER: usize = 48;
+const AT_ADDRESS: usize = 56;
 
 /// Where a node belongs: what its parent, or the root record, says of it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,31 +109,84 @@ pub struct Place {
     pub root: bool,
 }
 
-/// Checks that `octets` is the node that belongs at `place` in `volume`,
-/// in full.
-pub fn verify<'a>(
-    octets: &'a [u8],
+/// Opens `block` in place, if it is the node that belongs at `place` in
+/// `volume`, and checks it in full.
+///
+/// `Checksum` if it isn't the one that the place's pointer names. Then it has
+/// nothing open in it.
+pub fn open<'a>(
+    block: &'a mut [u8; BLOCK_SIZE],
+    key: &[u8; KEY_LEN],
     volume: &Volume,
     place: &Place,
 ) -> Result<NodeRef<'a>, Refusal> {
-    let block = octets.try_into().map_err(|_| Refusal::Length)?;
-    if node_checksum(block) != place.pointer.checksum {
+    let Pointer { address, seal, .. } = place.pointer;
+    if array(block, 0) != seal.masked(key, address) {
         return Err(Refusal::Checksum);
     }
-    belongs(octets, volume, place)
+    open_with(block, key, &volume.uuid, address, &seal)?;
+    belongs(block, volume, place)
 }
 
-/// All of [`verify`] but the checksum, which a node that was changed since
-/// it was written doesn't have yet.
+/// Opens `block` in place, if it is a node of this volume at `address`,
+/// whatever names it, and gives what it was sealed with. That is how a tool
+/// finds the nodes of a volume whose tree is damaged. It checks nothing
+/// else.
+pub fn scan(
+    block: &mut [u8; BLOCK_SIZE],
+    key: &[u8; KEY_LEN],
+    volume: &Uuid,
+    address: u64,
+) -> Result<Seal, Refusal> {
+    let seal = Seal::unmasked(key, address, &array(block, 0));
+    open_with(block, key, volume, address, &seal)?;
+    Ok(seal)
+}
+
+fn open_with(
+    block: &mut [u8; BLOCK_SIZE],
+    key: &[u8; KEY_LEN],
+    volume: &Uuid,
+    address: u64,
+    seal: &Seal,
+) -> Result<(), Refusal> {
+    let (head, rest) = block.split_at_mut(Seal::LEN);
+    seal::open(key, seal, address, &bound(volume, address), rest)?;
+    head.fill(0);
+    Ok(())
+}
+
+/// Seals an open node in place, for `address`, and gives what names it.
+pub(crate) fn seal<S: Source>(
+    sealer: &mut Sealer<'_, S>,
+    volume: &Uuid,
+    address: u64,
+    block: &mut [u8; BLOCK_SIZE],
+) -> Result<Pointer, Error> {
+    let birth = NodeRef(block).generation();
+    let (head, rest) = block.split_at_mut(Seal::LEN);
+    let seal = sealer.seal(address, &bound(volume, address), rest)?;
+    put(head, 0, &seal.masked(sealer.key, address));
+    Ok(Pointer {
+        address,
+        birth,
+        seal,
+    })
+}
+
+/// What is bound to a node.
+fn bound(volume: &Uuid, address: u64) -> [u8; 40] {
+    seal::bound(NODE_DOMAIN, &[volume.as_octets(), &address.to_be_bytes()])
+}
+
+/// Checks that `octets`, which are open, are the node that belongs at `place`
+/// in `volume`: all of [`open`] but the seal.
 pub fn belongs<'a>(
     octets: &'a [u8],
     volume: &Volume,
     place: &Place,
 ) -> Result<NodeRef<'a>, Refusal> {
     let node = NodeRef::check(octets)?;
-    if node.uuid() != volume.uuid {
-        return Err(Refusal::Volume);
-    }
     if node.address() != place.pointer.address {
         return Err(Refusal::Address);
     }
@@ -226,20 +291,17 @@ impl<'a> NodeRef<'a> {
         Self(block)
     }
 
-    /// Checks everything about a node that it says of itself: every octet
-    /// of it, but not whether it belongs where it is ([`verify`]).
+    /// Checks everything about an open node that it says of itself: every
+    /// octet of it, but not whether it belongs where it is ([`belongs`]).
     pub fn check(octets: &'a [u8]) -> Result<Self, Refusal> {
         let block: &[u8; BLOCK_SIZE] = octets.try_into().map_err(|_| Refusal::Length)?;
         let node = Self(block);
-        if part(block, 0, 4) != MAGIC {
-            return Err(Refusal::Magic);
-        }
         match (u8_at(block, AT_KIND), node.level()) {
             (KIND_LEAF, 0) | (KIND_INTERIOR, 1..=MAX_LEVEL) => {}
             (KIND_LEAF | KIND_INTERIOR, _) => return Err(Refusal::Level),
             _ => return Err(Refusal::Kind),
         }
-        if !is_zero(block, 10, 16) || !is_zero(block, 56, HEADER_LEN) {
+        if !is_zero(block, 0, Seal::LEN) || !is_zero(block, AT_ZERO, AT_GENERATION) {
             return Err(Refusal::Reserved);
         }
         if u64_at(block, AT_OWNER) != OWNER_TREE {
@@ -320,11 +382,6 @@ impl<'a> NodeRef<'a> {
     /// root may.
     pub fn is_underfull(&self) -> bool {
         self.used() < MIN_FILL
-    }
-
-    /// The volume's UUID.
-    pub fn uuid(&self) -> Uuid {
-        Uuid::from_octets(array(self.0, AT_UUID))
     }
 
     /// The node's own address.
@@ -454,18 +511,10 @@ impl<'a> NodeMut<'a> {
     /// Makes `block` a node with no entries. An interior node needs one
     /// before it is written, and every node an address in the volume and a
     /// generation of at least 1.
-    pub fn init(
-        block: &'a mut [u8; BLOCK_SIZE],
-        volume: &Uuid,
-        level: u8,
-        address: u64,
-        generation: u64,
-    ) -> Self {
+    pub fn init(block: &'a mut [u8; BLOCK_SIZE], level: u8, address: u64, generation: u64) -> Self {
         block.fill(0);
         let kind = if level == 0 { KIND_LEAF } else { KIND_INTERIOR };
-        put(block, 0, MAGIC);
         put(block, AT_KIND, &[kind, level]);
-        put(block, AT_UUID, volume.as_octets());
         put(block, AT_OWNER, &OWNER_TREE.to_be_bytes());
         let mut node = Self(block);
         node.relocate(address, generation);

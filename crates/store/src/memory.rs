@@ -32,7 +32,8 @@ pub struct Memory<'m> {
     /// Where the store leaves a witness of the volume's newest state, for
     /// the next mount in the same run of the computer. The caller makes it
     /// zeros when the computer starts, and never changes it after. It is in
-    /// memory that outlives a restart of the storage server.
+    /// memory that outlives a restart of the storage server. What it says is
+    /// no secret.
     pub witness: &'m mut [u8; WITNESS_LEN],
 }
 
@@ -53,13 +54,22 @@ impl Memory<'_> {
     }
 }
 
-/// Buffers that are too large for a stack. A `Work` is 40 KiB, so
+/// Buffers that are too large for a stack. A `Work` is 44 KiB, so
 /// make it in a static: `static WORK: Work = Work::NEW`, or in memory that
 /// was mapped for it.
 ///
 /// It holds the root record, with the persisted seed and the genesis
 /// record, and its `Debug` prints neither (ADR 0077, rule 4).
 pub struct Work {
+    /// The buffers that mount and the mounted volume read and write with.
+    pub(crate) open: Buffers,
+    /// What a node or a page is sealed in, since the frame that has the node
+    /// and the caller that has the page keep theirs open.
+    pub(crate) sealed: Block,
+}
+
+/// All of a [`Work`] but the block that the tree seals in.
+pub(crate) struct Buffers {
     /// What one block is read into or written from. It is cleared after a
     /// root record was in it.
     pub(crate) io: Block,
@@ -75,18 +85,21 @@ pub struct Work {
 impl Work {
     /// Buffers of zeros.
     pub const NEW: Self = Self {
-        io: Block::ZERO,
-        log: Block::ZERO,
-        root: Root::ZERO,
-        other: Root::ZERO,
+        open: Buffers {
+            io: Block::ZERO,
+            log: Block::ZERO,
+            root: Root::ZERO,
+            other: Root::ZERO,
+        },
+        sealed: Block::ZERO,
     };
 }
 
 impl fmt::Debug for Work {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Work")
-            .field("root", &self.root)
-            .field("other", &self.other)
+            .field("root", &self.open.root)
+            .field("other", &self.open.other)
             .finish_non_exhaustive()
     }
 }

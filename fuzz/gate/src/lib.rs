@@ -1184,7 +1184,7 @@ pub const IDL_BIND: Target = Target {
 };
 
 /// What selects the object store's targets, besides its crate: the
-/// checksum's and the object IDs' libraries, which have targets of their
+/// encryption's and the object IDs' libraries, which have targets of their
 /// own.
 const STORE_EXTRA_PATHS: &[&str] = &["crates/crypto", "crates/object-id"];
 

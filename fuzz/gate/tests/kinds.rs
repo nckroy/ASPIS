@@ -152,8 +152,8 @@ fn store_and_gpt_kinds_are_the_crates() {
             r => (refusal_kind(r), r.name()),
         }),
     );
-    // The last three come once the store encrypts: nothing gives them yet.
-    let errors = aspis_store::Error::ALL[..13].iter();
+    // Not the last two, which nothing here gives.
+    let errors = aspis_store::Error::ALL[..14].iter();
     table(MOUNT_KINDS, 13, errors.map(|e| (store_kind(e), e.name())));
     let errors = aspis_gpt::Error::ALL.iter();
     table(GPT_KINDS, 2, errors.map(|e| (gpt_kind(e), e.name())));

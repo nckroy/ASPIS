@@ -18,7 +18,7 @@ use crate::{
     BLOCK_SIZE, Block, BlockDevice, Error, Source,
     format::{
         key::{FIRST_ATTRIBUTE, Key, LAST_ATTRIBUTE, MAX_SIZE, Part, is_object},
-        pointer::{Pointer, page_checksum},
+        pointer::Pointer,
         record::{COMMITTED, DELETED, MAX_ATTRIBUTE, NO_FLOOR, ObjectHeader, Value},
     },
     reserve::Reservation,
@@ -290,9 +290,9 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
 
     /// Writes a page, uncommitted. It never fails for lack of space.
     ///
-    /// The page is written and checksummed from `from`, which nobody else
-    /// may change meanwhile. So the server gives a copy of its own, not a
-    /// page that a client has mapped to write.
+    /// The page is copied from `from`, and sealed and written from the copy.
+    /// Nobody else may change `from` meanwhile, so the server gives a copy of
+    /// its own, not a page that a client has mapped to write.
     ///
     /// `PastEnd` if the object has no such page.
     pub fn write_page(&mut self, id: ObjectId, page: u64, from: &Block) -> Result<(), Error> {
@@ -435,15 +435,9 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
             }
         };
         let address = tree.space.allocate().ok_or(Error::NoSpace)?;
-        let birth = tree.working();
-        if let Err(e) = tree.device.write(address, from) {
-            return Err(self.abandon(e.into()));
-        }
-        let uuid = tree.volume().uuid;
-        let pointer = Pointer {
-            address,
-            birth,
-            checksum: page_checksum(&uuid, &id, key.offset, birth, &from.0),
+        let pointer = match tree.write_page(&id, key.offset, address, from) {
+            Ok(pointer) => pointer,
+            Err(e) => return Err(self.abandon(e)),
         };
         if let Err(e) = tree.insert_or_replace(&key, &Value::Page(pointer)) {
             // The page is where it was, and the new block is nobody's.
@@ -466,7 +460,7 @@ pub(crate) const fn past(id: ObjectId) -> Key {
     }
 }
 
-/// Reads the page that `pointer` names, and checks it.
+/// Reads the page that `pointer` names, and opens it.
 fn load<D: BlockDevice, S: Source>(
     tree: &mut Tree<'_, D, S>,
     id: ObjectId,
@@ -474,8 +468,5 @@ fn load<D: BlockDevice, S: Source>(
     pointer: &Pointer,
     into: &mut Block,
 ) -> Result<(), Error> {
-    tree.device.read(pointer.address, into)?;
-    let offset = page * BLOCK_SIZE as u64;
-    pointer.check_page(&tree.volume().uuid, &id, offset, &into.0)?;
-    Ok(())
+    tree.read_page(&id, page * BLOCK_SIZE as u64, pointer, into)
 }

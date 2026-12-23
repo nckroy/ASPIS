@@ -116,9 +116,7 @@ impl<S: Source> Numbers<S> {
     /// `NoNumber` if the source says to stop, if it gives a prefix that
     /// can't be used, or if the prefix in use has given its 2^32 − 1
     /// numbers.
-    // The function that seals calls it, which the next commits bring.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn next(&mut self) -> Result<[u8; NUMBER_LEN], Error> {
+    pub(super) fn next(&mut self) -> Result<[u8; NUMBER_LEN], Error> {
         let count = self.renew()?;
         let after = count.checked_add(1).ok_or(Error::NoNumber)?;
         self.count = Some(after);
@@ -128,6 +126,40 @@ impl<S: Source> Numbers<S> {
             *to = from;
         }
         Ok(number)
+    }
+}
+
+/// For tests alone: what no program may do.
+#[cfg(feature = "testing")]
+impl<S: Source> Numbers<S> {
+    /// Numbers that start with this one, whatever gave it before.
+    pub fn at(source: S, number: &[u8; NUMBER_LEN]) -> Self {
+        let prefix = super::array(number, 0);
+        crate::testing::ledger::allow(&prefix);
+        Self {
+            source,
+            prefix,
+            count: Some(u32::from_be_bytes(super::array(number, PREFIX_LEN))),
+        }
+    }
+
+    /// The same numbers once more, as a computer that was copied while it
+    /// ran has them.
+    pub fn twin(&self) -> Self
+    where
+        S: Clone,
+    {
+        crate::testing::ledger::allow(&self.prefix);
+        Self {
+            source: self.source.clone(),
+            prefix: self.prefix,
+            count: self.count,
+        }
+    }
+
+    /// Where the numbers come from.
+    pub fn source(&mut self) -> &mut S {
+        &mut self.source
     }
 }
 

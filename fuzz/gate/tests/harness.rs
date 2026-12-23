@@ -590,7 +590,7 @@ fn a_change_selects_its_targets() {
         "crypto-aead",
         "crypto-differential",
     ];
-    // The object store's checksums are aspis-crypto's too (C22).
+    // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let with_store = and(&crypto, &store);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), with_store);

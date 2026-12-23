@@ -3,8 +3,8 @@
 
 //! The frames that hold tree nodes (ADR 0077, rule 7).
 //!
-//! A frame is free, clean or dirty. A clean one holds a node as the disk
-//! has it, checked when it was read, and can be reused. A dirty one holds
+//! A frame is free, clean or dirty. A clean one holds a node that the disk
+//! has too, opened and checked when it was read, and can be reused. A dirty one holds
 //! the only copy of a node, and stays until the tree has written it.
 //!
 //! One operation of the tree calls [`Cache::begin`], and every frame it
@@ -12,10 +12,10 @@
 //! others, the one used longest ago is reused first.
 
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error,
+    BLOCK_SIZE, Block, BlockDevice, Error, KEY_LEN,
     format::{
         EditError, Volume,
-        node::{NodeMut, NodeRef, Place, verify},
+        node::{self, NodeMut, NodeRef, Place},
     },
 };
 
@@ -157,12 +157,12 @@ impl<'m> Cache<'m> {
         }
     }
 
-    /// The frame of the node that belongs at `place`, read and checked if
-    /// no frame has it.
+    /// The frame of the node that belongs at `place`, read, opened and
+    /// checked if no frame has it.
     pub fn load<D: BlockDevice>(
         &mut self,
         device: &mut D,
-        volume: &Volume,
+        (key, volume): (&[u8; KEY_LEN], &Volume),
         place: &Place,
     ) -> Result<usize, Error> {
         if let Some(frame) = self.find(place.pointer.address) {
@@ -174,7 +174,7 @@ impl<'m> Cache<'m> {
         let read = device
             .read(place.pointer.address, block)
             .map_err(Error::from)
-            .and_then(|()| Ok(verify(&block.0, volume, place).map(|_| ())?));
+            .and_then(|()| Ok(node::open(&mut block.0, key, volume, place).map(|_| ())?));
         if let Err(e) = read {
             self.forget(frame);
             return Err(e);

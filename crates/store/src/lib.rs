@@ -5,7 +5,8 @@
 //!
 //! A volume is a copy-on-write B+-tree of records, keyed by object ID,
 //! attribute and offset, with two alternating root records and an intent
-//! log (rules 2 and 3). Every block is checked from its parent (rule 5).
+//! log (rules 2 and 3). Every block is encrypted by the volume's key, and
+//! checked from its parent (rules 5 and 10). There is no unencrypted form.
 //!
 //! - [`format`](mod@format): the codecs of every block on the disk.
 //! - [`device`]: the block device the store runs on, as a trait. The
@@ -17,8 +18,10 @@
 //!   `intent`, and its replay in `recover`.
 //! - [`tree`]: the tree's records: reading, changing and writing them.
 //! - [`walk`]: a walk over a whole tree, and what mount checks on it.
-//! - [`numbers`]: the numbers that name each encryption of a block, and
-//!   where they come from.
+//! - [`seal`]: how a block is encrypted, and [`numbers`]: the numbers that
+//!   name each encryption, and where they come from.
+//! - `witness`: what the store leaves for its next run, so that nobody can
+//!   show that an older state of the volume.
 //! - [`cache`], [`space`] and [`memory`]: the frames that hold tree nodes,
 //!   the map of free blocks, and the memory they and the rest take, all of
 //!   it the caller's.
@@ -51,10 +54,10 @@ pub mod format;
 mod intent;
 pub mod memory;
 pub mod mount;
-pub mod numbers;
 mod object;
 mod recover;
 pub mod reserve;
+pub mod seal;
 pub mod space;
 mod store;
 mod system;
@@ -68,14 +71,15 @@ mod system;
 pub mod testing;
 pub mod tree;
 pub mod walk;
+mod witness;
 
 use core::fmt;
 
 pub use device::{BlockDevice, IoError};
 pub use error::Error;
 pub use memory::{Memory, WITNESS_LEN, Work};
-pub use numbers::{Answer, Numbers, Source};
 pub use object::Stat;
+pub use seal::numbers::{self, Answer, Numbers, Source};
 pub use store::{Info, MAX_PROMOTING, Store};
 pub use system::MAX_SEQUENCE_BLOCK;
 

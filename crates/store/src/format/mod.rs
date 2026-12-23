@@ -14,7 +14,7 @@
 //! | 128–N | tree nodes ([`node`]), objects' pages and log blocks ([`log`]) |
 //!
 //! - [`key`]: what a record is of: object, attribute and offset.
-//! - [`mod@pointer`]: a block's address, birth and checksum.
+//! - [`mod@pointer`]: a block's address and birth, and what it was sealed with.
 //! - [`record`]: the values the tree's leaves and the log hold.
 //!
 //! **What a decoder accepts.** Each takes whole blocks, reads every octet
@@ -24,14 +24,18 @@
 //! gives a meaning to an octet that is zero today needs an incompatible or
 //! a read-only-compatible bit.
 //!
-//! A checksum says that a block is the one its parent names. It doesn't
-//! say that an honest writer made it, so the decoders trust nothing else
-//! because the checksum was right.
+//! **Everything is encrypted** but the open octets of a root record, which
+//! say what the volume is ([`seal`](mod@crate::seal) says how). No block
+//! shows what kind it is, or what volume it is of. A block is opened first,
+//! and then every octet of it is checked all the same: a tag says that
+//! somebody with the key wrote the block for this place. It doesn't say
+//! that he was honest, so the decoders trust nothing because a tag was
+//! right.
 
 pub mod key;
 pub mod log;
 pub mod node;
-mod octets;
+pub(crate) mod octets;
 pub mod pointer;
 pub mod record;
 pub mod root;
@@ -61,17 +65,16 @@ pub struct Volume {
 pub enum Refusal {
     /// The input isn't as long as the block or the value it should be.
     Length,
-    /// The block doesn't start with the magic of its kind.
+    /// The block isn't a root record.
     Magic,
-    /// Another major version, block size or checksum algorithm, or a
+    /// Another major version, block size or algorithm, a second lock, or a
     /// feature that this code doesn't know.
     Unsupported,
-    /// The checksum doesn't match.
+    /// The tag, or a root record's checksum, doesn't match. So this isn't the
+    /// block that belongs here, or it was changed.
     Checksum,
     /// An octet that must be zero isn't.
     Reserved,
-    /// The block is another volume's.
-    Volume,
     /// The block isn't the one that belongs at its address or in its slot.
     Address,
     /// The block's generation isn't the one its pointer or its place gives,
@@ -114,13 +117,12 @@ pub enum Refusal {
 
 impl Refusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::Length,
         Self::Magic,
         Self::Unsupported,
         Self::Checksum,
         Self::Reserved,
-        Self::Volume,
         Self::Address,
         Self::Generation,
         Self::Owner,
@@ -148,7 +150,6 @@ impl Refusal {
             Self::Unsupported => "unsupported",
             Self::Checksum => "checksum",
             Self::Reserved => "reserved",
-            Self::Volume => "volume",
             Self::Address => "address",
             Self::Generation => "generation",
             Self::Owner => "owner",

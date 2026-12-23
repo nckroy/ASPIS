@@ -18,17 +18,19 @@
 //! changes until it is mounted again. Reads go on.
 
 use crate::{
-    BlockDevice, Error, KEY_LEN, Numbers, Source,
+    Block, BlockDevice, Error, KEY_LEN, Numbers, Source,
     cache::Cache,
     format::{
         EditError, Volume,
         key::Key,
-        node::{CAPACITY, CHILD_LEN, MAX_LEVEL, MIN_FILL, NodeMut, NodeRef, Place},
-        pointer::{Pointer, node_checksum},
+        node::{self, CAPACITY, CHILD_LEN, MAX_LEVEL, MIN_FILL, NodeMut, NodeRef, Place},
+        pointer::{Pointer, seal_page},
         record::Value,
     },
+    seal::Sealer,
     space::Space,
 };
+use aspis_object_id::ObjectId;
 
 /// The levels a tree has at most.
 const LEVELS: usize = MAX_LEVEL as usize + 1;
@@ -107,11 +109,10 @@ pub struct Tree<'m, D, S: Source> {
     /// that the last root record hasn't: a node, a block of the log, or a
     /// record of the root record's own.
     pub(crate) news: bool,
-    /// What the function that seals will use. Nothing is encrypted yet.
-    #[expect(dead_code)]
-    key: &'m [u8; KEY_LEN],
-    #[expect(dead_code)]
+    pub(crate) key: &'m [u8; KEY_LEN],
     numbers: Numbers<S>,
+    /// What a node or a page is sealed in.
+    sealed: &'m mut Block,
 }
 
 impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
@@ -124,7 +125,7 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         volume: Volume,
         (root, nodes): (&Place, u64),
         working: u64,
-        (key, numbers): (&'m [u8; KEY_LEN], Numbers<S>),
+        (key, numbers, sealed): (&'m [u8; KEY_LEN], Numbers<S>, &'m mut Block),
     ) -> Self {
         Self {
             device,
@@ -139,6 +140,7 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
             news: false,
             key,
             numbers,
+            sealed,
         }
     }
 
@@ -175,7 +177,7 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         self.space.rotate();
     }
 
-    /// Where the root is. Its checksum is right after a
+    /// Where the root is. What it was sealed with is right after a
     /// [`flush_tree`](Self::flush_tree).
     pub fn root(&self) -> Place {
         Place {
@@ -185,6 +187,51 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
             upper: None,
             root: true,
         }
+    }
+
+    /// What seals the volume's blocks.
+    pub(crate) fn sealer(&mut self) -> Sealer<'_, S> {
+        Sealer {
+            key: self.key,
+            numbers: &mut self.numbers,
+        }
+    }
+
+    /// Seals a page of the object at `offset`, which stays as it is, and
+    /// writes it to `address`. Gives the pointer to it.
+    pub(crate) fn write_page(
+        &mut self,
+        id: &ObjectId,
+        offset: u64,
+        address: u64,
+        page: &Block,
+    ) -> Result<Pointer, Error> {
+        self.sealed.0 = page.0;
+        let mut sealer = Sealer {
+            key: self.key,
+            numbers: &mut self.numbers,
+        };
+        let uuid = &self.volume.uuid;
+        let place = (address, self.working);
+        let pointer = seal_page(&mut sealer, uuid, (id, offset), place, &mut self.sealed.0);
+        // It is as it was if there was no number for it, so it is open.
+        let pointer = pointer.inspect_err(|_| self.sealed.clear())?;
+        self.device.write(address, self.sealed)?;
+        Ok(pointer)
+    }
+
+    /// Reads the page that `pointer` names into `into`, and opens it, if it
+    /// is the object's page at `offset`.
+    pub(crate) fn read_page(
+        &mut self,
+        id: &ObjectId,
+        offset: u64,
+        pointer: &Pointer,
+        into: &mut Block,
+    ) -> Result<(), Error> {
+        self.device.read(pointer.address, into)?;
+        pointer.open_page(self.key, &self.volume.uuid, id, offset, &mut into.0)?;
+        Ok(())
     }
 
     /// The device, to use beside the tree.
@@ -237,7 +284,9 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         let mut path = Path::new();
         let mut place = self.root();
         loop {
-            let frame = self.cache.load(&mut self.device, &self.volume, &place)?;
+            let frame = self
+                .cache
+                .load(&mut self.device, (self.key, &self.volume), &place)?;
             let node = self.cache.node(frame);
             let upper = place.upper;
             let Some(below) = place.level.checked_sub(1) else {
@@ -393,7 +442,9 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
             let index = step.child.checked_sub(1).unwrap_or(1);
             let place = child_place(&parent, index, level, step.upper).ok_or(Error::Corrupt)?;
             let left_over = parent.used() - CHILD_LEN;
-            let frame = self.cache.load(&mut self.device, &self.volume, &place)?;
+            let frame = self
+                .cache
+                .load(&mut self.device, (self.key, &self.volume), &place)?;
             let merge = used + self.cache.node(frame).used() <= CAPACITY;
             if let Some(join) = joins.get_mut(usize::from(level)) {
                 *join = Some(Join {
@@ -485,7 +536,7 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         let address = self.space.allocate().ok_or(EditError::NoRoom)?;
         let frame = self.cache.take(address).ok_or(EditError::NoRoom)?;
         let octets = self.cache.octets_mut(frame)?;
-        NodeMut::init(octets, &self.volume.uuid, level, address, self.working);
+        NodeMut::init(octets, level, address, self.working);
         self.cache.set_dirty(frame, true);
         self.nodes += 1;
         Ok(frame)
@@ -599,8 +650,8 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         Ok(())
     }
 
-    /// Writes every dirty node, children first, so that each parent has its
-    /// children's checksums. This makes nothing durable, and isn't a
+    /// Seals and writes every dirty node, children first, so that each parent
+    /// has what its children were sealed with. This makes nothing durable, and isn't a
     /// checkpoint: a crash still leaves the last one.
     pub fn flush_tree(&mut self) -> Result<(), Error> {
         self.check_online()?;
@@ -619,19 +670,22 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
                 }
                 let block = self.cache.block(frame).ok_or(Error::Corrupt)?;
                 let node = self.cache.node(frame);
-                let pointer = Pointer {
-                    address: node.address(),
-                    birth: node.generation(),
-                    checksum: node_checksum(&block.0),
+                let (address, first) = (node.address(), node.key(0));
+                self.sealed.0 = block.0;
+                let mut sealer = Sealer {
+                    key: self.key,
+                    numbers: &mut self.numbers,
                 };
-                let first = node.key(0);
-                self.device.write(pointer.address, block)?;
+                let uuid = &self.volume.uuid;
+                let pointer = node::seal(&mut sealer, uuid, address, &mut self.sealed.0);
+                let pointer = pointer.inspect_err(|_| self.sealed.clear())?;
+                self.device.write(address, self.sealed)?;
                 self.news = true;
                 if level == self.level {
                     self.root = pointer;
                 } else {
                     let first = first.ok_or(Error::Corrupt)?;
-                    self.set_checksum(&first, level + 1, &pointer)
+                    self.set_seal(&first, level + 1, &pointer)
                         .map_err(|_| Error::Corrupt)?;
                 }
                 self.cache.set_dirty(frame, false);
@@ -640,10 +694,10 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
         Ok(())
     }
 
-    /// Gives the node at `level` that is `key`'s the checksum of the child
-    /// that `pointer` names. Every node on the way is dirty, so it is in a
+    /// Gives the node at `level` that is `key`'s the pointer to the child
+    /// that was just sealed. Every node on the way is dirty, so it is in a
     /// frame.
-    fn set_checksum(&mut self, key: &Key, level: u8, pointer: &Pointer) -> Result<(), EditError> {
+    fn set_seal(&mut self, key: &Key, level: u8, pointer: &Pointer) -> Result<(), EditError> {
         let mut address = self.root.address;
         for at in (level..=self.level).rev() {
             let frame = self.cache.find(address).ok_or(EditError::Misuse)?;

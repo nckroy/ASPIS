@@ -26,7 +26,7 @@ use crate::{
         DATA_START, Refusal,
         key::{Key, Part},
         node::{Content, NodeRef, Place, belongs},
-        pointer::{Pointer, page_checksum},
+        pointer::Pointer,
         record::{MAX_ATTRIBUTE, NO_FLOOR, ObjectHeader, Value},
     },
     mount::MountReport,
@@ -214,7 +214,7 @@ pub fn audit<D: BlockDevice, S: Source>(engine: &mut Engine<'_, D, S>) -> Result
     walk(
         &mut tree.device,
         &mut tree.cache,
-        &volume,
+        (tree.key, &volume),
         &root,
         true,
         &mut auditor,
@@ -376,17 +376,12 @@ impl TreeModel {
         let mut page = Box::new(Block::ZERO);
         self.rng.fill(&mut page.0);
         let address = tree.space.allocate().ok_or(Error::NoSpace)?;
-        let (uuid, birth) = (tree.volume().uuid, tree.working());
-        if let Err(e) = tree.device.write(address, &page) {
+        let written = tree.write_page(&key.object, key.offset, address, &page);
+        if written.is_err() {
             tree.space.release(address, true);
             tree.take_offline();
-            return Err(e.into());
         }
-        Ok(Pointer {
-            address,
-            birth,
-            checksum: page_checksum(&uuid, &key.object, key.offset, birth, &page.0),
-        })
+        written
     }
 
     fn put<D: BlockDevice, S: Source>(
@@ -494,12 +489,10 @@ pub fn check_pages<D: BlockDevice, S: Source>(
     records: &Records,
 ) -> Result<(), Error> {
     let tree = engine.tree();
-    let uuid = tree.volume().uuid;
     let mut page = Box::new(Block::ZERO);
     for (key, held) in records {
         if let Held::Page(p) = held {
-            tree.device.read(p.address, &mut page)?;
-            p.check_page(&uuid, &key.object, key.offset, &page.0)?;
+            tree.read_page(&key.object, key.offset, p, &mut page)?;
         }
     }
     Ok(())

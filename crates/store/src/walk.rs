@@ -14,7 +14,7 @@
 use aspis_object_id::ObjectId;
 
 use crate::{
-    BLOCK_SIZE, BlockDevice, Error,
+    BLOCK_SIZE, BlockDevice, Error, KEY_LEN,
     cache::Cache,
     format::{
         Refusal, Volume,
@@ -44,12 +44,12 @@ struct Stage {
     next: usize,
 }
 
-/// Walks the tree at `root`. With `keep`, its nodes stay in their frames
+/// Walks the tree at `root` of a volume with this key. With `keep`, its nodes stay in their frames
 /// until others need them.
 pub fn walk<D: BlockDevice>(
     device: &mut D,
     cache: &mut Cache<'_>,
-    volume: &Volume,
+    volume: (&[u8; KEY_LEN], &Volume),
     root: &Place,
     keep: bool,
     visitor: &mut impl Visitor,

@@ -7,31 +7,33 @@
 //! |---|---|
 //! | 0–7 | the block's address, u64 |
 //! | 8–15 | its birth: the generation it was written in, u64, at least 1 |
-//! | 16–47 | its checksum, SHA3-256 |
+//! | 16–31 | the number that it was sealed with ([`seal`](mod@crate::seal)) |
+//! | 32–47 | its tag |
 //!
-//! A tree node's checksum is over its 4,096 octets, which say what volume,
-//! address, generation and level they are of. A page has no room to say
-//! so, and its checksum is over all of this:
+//! A tree node says inside what address, generation and level it is of. A
+//! page has no room to say so: all of its 4,096 octets are the object's. So
+//! this is bound to it, its associated data:
 //!
 //! | Octets | What |
 //! |---|---|
-//! | 16 | `aspis-store-data` |
-//! | 16 | the volume's UUID |
-//! | 32 | the object's ID |
-//! | 8 | the page's offset, u64 |
-//! | 8 | the birth, u64 |
-//! | 4,096 | the page |
+//! | 0–15 | `aspis-store-data` |
+//! | 16–31 | the volume's UUID |
+//! | 32–63 | the object's ID |
+//! | 64–71 | the page's offset, u64 |
+//! | 72–79 | the birth, u64 |
 
-use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{ObjectId, Uuid};
 
 use super::{
     Refusal, Volume, is_data_address,
     octets::{array, put, u64_at},
 };
-use crate::BLOCK_SIZE;
+use crate::{
+    BLOCK_SIZE, Error, KEY_LEN,
+    seal::{self, Seal, Sealer, numbers::Source},
+};
 
-/// What starts the input of a page's checksum.
+/// What begins a page's associated data.
 const DATA_DOMAIN: &[u8; 16] = b"aspis-store-data";
 
 /// A pointer to a block.
@@ -41,22 +43,20 @@ pub struct Pointer {
     pub address: u64,
     /// The generation it was written in.
     pub birth: u64,
-    /// Its checksum.
-    pub checksum: [u8; Self::CHECKSUM_LEN],
+    /// What it was sealed with.
+    pub seal: Seal,
 }
 
 impl Pointer {
     /// A pointer's length in octets.
     pub const LEN: usize = 48;
-    /// A checksum's length in octets.
-    pub const CHECKSUM_LEN: usize = 32;
 
-    /// The pointer to a block whose checksum isn't known yet.
+    /// The pointer to a block that isn't sealed yet.
     pub const fn unwritten(address: u64, birth: u64) -> Self {
         Self {
             address,
             birth,
-            checksum: [0; Self::CHECKSUM_LEN],
+            seal: Seal::NONE,
         }
     }
 
@@ -65,7 +65,7 @@ impl Pointer {
         let mut out = [0; Self::LEN];
         put(&mut out, 0, &self.address.to_be_bytes());
         put(&mut out, 8, &self.birth.to_be_bytes());
-        put(&mut out, 16, &self.checksum);
+        put(&mut out, 16, &self.seal.octets());
         out
     }
 
@@ -74,7 +74,7 @@ impl Pointer {
         Self {
             address: u64_at(octets, 0),
             birth: u64_at(octets, 8),
-            checksum: array(octets, 16),
+            seal: Seal::from_octets(&array(octets, 16)),
         }
     }
 
@@ -98,44 +98,42 @@ impl Pointer {
         Ok(())
     }
 
-    /// Checks that `page` is the page this points to: the one of `owner`
-    /// at `offset`.
-    pub fn check_page(
+    /// Opens `page`, which was read from the pointer's address, in place, if
+    /// it is the page of `owner` at `offset`. If it isn't, it is zeros after.
+    pub fn open_page(
         &self,
+        key: &[u8; KEY_LEN],
         volume: &Uuid,
         owner: &ObjectId,
         offset: u64,
-        page: &[u8; BLOCK_SIZE],
+        page: &mut [u8; BLOCK_SIZE],
     ) -> Result<(), Refusal> {
-        if page_checksum(volume, owner, offset, self.birth, page) != self.checksum {
-            return Err(Refusal::Checksum);
-        }
-        Ok(())
+        let bound = bound(volume, owner, offset, self.birth);
+        seal::open(key, &self.seal, self.address, &bound, page)
     }
 }
 
-/// The checksum of a tree node.
-pub fn node_checksum(node: &[u8; BLOCK_SIZE]) -> [u8; Pointer::CHECKSUM_LEN] {
-    let mut h = Sha3_256::new();
-    h.update(node);
-    h.finalize()
+/// Seals the page of `owner` at `offset`, written in generation `birth` to
+/// `address`, in place, and gives the pointer to it.
+pub(crate) fn seal_page<S: Source>(
+    sealer: &mut Sealer<'_, S>,
+    volume: &Uuid,
+    (owner, offset): (&ObjectId, u64),
+    (address, birth): (u64, u64),
+    page: &mut [u8; BLOCK_SIZE],
+) -> Result<Pointer, Error> {
+    let bound = bound(volume, owner, offset, birth);
+    let seal = sealer.seal(address, &bound, page)?;
+    Ok(Pointer {
+        address,
+        birth,
+        seal,
+    })
 }
 
-/// The checksum of the page of `owner` at `offset`, written in generation
-/// `birth`.
-pub fn page_checksum(
-    volume: &Uuid,
-    owner: &ObjectId,
-    offset: u64,
-    birth: u64,
-    page: &[u8; BLOCK_SIZE],
-) -> [u8; Pointer::CHECKSUM_LEN] {
-    let mut h = Sha3_256::new();
-    h.update(DATA_DOMAIN);
-    h.update(volume.as_octets());
-    h.update(owner.as_octets());
-    h.update(&offset.to_be_bytes());
-    h.update(&birth.to_be_bytes());
-    h.update(page);
-    h.finalize()
+/// What is bound to a page.
+fn bound(volume: &Uuid, owner: &ObjectId, offset: u64, birth: u64) -> [u8; 80] {
+    let (offset, birth) = (offset.to_be_bytes(), birth.to_be_bytes());
+    let parts = [&volume.octets()[..], owner.as_octets(), &offset, &birth];
+    seal::bound(DATA_DOMAIN, &parts)
 }

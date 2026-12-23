@@ -13,7 +13,7 @@ use std::cell::Cell;
 
 use aspis_object_id::Uuid;
 
-use super::Rng;
+use super::{Rng, ledger};
 use crate::{
     BlockDevice, Error, KEY_LEN, LOCK_LEN, Memory, Store, Work,
     mount::{self, MountReport},
@@ -76,6 +76,7 @@ std::thread_local! {
 /// not depend on what ran before it on the same thread.
 pub fn restart(count: u64) {
     STARTS.set(count);
+    ledger::clear();
 }
 
 /// Numbers with a prefix that no other call on this thread gives.

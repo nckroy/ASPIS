@@ -13,7 +13,7 @@
 //! | 8–9 | major version, u16: 1 |
 //! | 10–11 | minor version, u16: 0 |
 //! | 12 | block size, u8: 12, for 2^12 octets |
-//! | 13 | checksum algorithm, u8: 1, SHA3-256 |
+//! | 13 | algorithm, u8: 2, ChaCha20-Poly1305 with a key for each block ([`seal`](mod@crate::seal)) |
 //! | 14–15 | zero |
 //! | 16–23 | incompatible features, u64: none |
 //! | 24–31 | read-only-compatible features, u64: none |
@@ -22,14 +22,14 @@
 //! | 56–63 | the generation, u64, at least 1 |
 //! | 64–71 | the volume's blocks, u64 |
 //! | 72–79 | the first data block, u64: 128 |
-//! | 80–111 | the key ID: zero until volumes are encrypted |
+//! | 80–111 | the key ID: SHA3-256 of `aspis-store-kid1` and the volume's key |
 //! | 112–159 | the pointer to the tree's root |
 //! | 160 | the root's level, u8 |
 //! | 161–167 | zero |
 //! | 168–175 | the log's base generation, u64 |
 //! | 176–183 | the next log block's address, u64 |
 //! | 184–191 | its index, u64 |
-//! | 192–223 | the log's chain; zero for this record's own checksum |
+//! | 192–223 | the log's chain; zero for this record's own checksum, at 16352 |
 //! | 224–225 | the number of counters, u16, at most 64 |
 //! | 226–231 | zero |
 //! | 232–1767 | the counters, 24 octets each: an authority's UUID and its mark, u64, 0 for none |
@@ -39,11 +39,29 @@
 //! | 1840–1841 | the genesis record's length in octets, u16; 0 for none |
 //! | 1842–1847 | zero |
 //! | 1848–10039 | the genesis record |
-//! | 10040–16351 | zero |
-//! | 16352–16383 | SHA3-256 of octets 0 to 16,351 |
+//! | 10040–10167 | the lock: the volume's key, wrapped |
+//! | 10168–10295 | the place of a second lock: zero |
+//! | 10296–16319 | zero |
+//! | 16320–16335 | the record's number, masked, with the slot's first block as its address |
+//! | 16336–16351 | its tag |
+//! | 16352–16383 | SHA3-256 of octets 0 to 16,351, as they are on the disk |
 //!
-//! **Versions.** Another major, block size, algorithm, or an unknown
-//! incompatible feature is refused as unsupported. So is an unknown
+//! **Octets 112 to 1,839 are encrypted:** what the tree and the log are,
+//! the counters and the seed. All of them are in the record's first block.
+//! What is bound to them is `aspis-store-root` and SHA3-256 of the open
+//! octets, 0 to 111 and then 1,840 to 16,319. The genesis record is open
+//! here, since its owner encrypts it, and so is the lock, which this code
+//! carries and never reads.
+//!
+//! **So a record is checked twice.** The outer check ([`Root::check`])
+//! needs no key. By the hash it tells a whole record from a torn one, and
+//! it says what a loader may read. It is no protection from anybody who
+//! changes the disk. The inner check ([`Root::open`]) opens the record with
+//! the key, and only then is it known that nobody did. The hash is over the
+//! encrypted octets, so the outer check comes first, and once.
+//!
+//! **Versions.** Another major, block size, algorithm, a second lock, or an
+//! unknown incompatible feature is refused as unsupported. So is an unknown
 //! read-only-compatible feature, since the store has no read-only mode. An
 //! unknown minor and unknown compatible features are kept.
 //!
@@ -65,7 +83,10 @@ use super::{
     octets::{array, clear, is_zero, part, put, u8_at, u16_at, u64_at},
     pointer::Pointer,
 };
-use crate::BLOCK_SIZE;
+use crate::{
+    BLOCK_SIZE, Error, KEY_LEN, LOCK_LEN,
+    seal::{self, Seal, Sealer, numbers::Source},
+};
 
 /// A root record's length in octets.
 pub const ROOT_LEN: usize = ROOT_BLOCKS as usize * BLOCK_SIZE;
@@ -86,7 +107,9 @@ pub const MAX_GENESIS: usize = 8192;
 
 const MAGIC: &[u8; 8] = b"ASPISTOR";
 const BLOCK_SHIFT: u8 = 12;
-const SHA3_256: u8 = 1;
+const ALGORITHM: u8 = 2;
+/// What begins the associated data.
+const ROOT_DOMAIN: &[u8; 16] = b"aspis-store-root";
 const COUNTER_LEN: usize = 24;
 
 const AT_MAJOR: usize = 8;
@@ -113,8 +136,14 @@ const AT_SEED_PRESENT: usize = 1768;
 const AT_SEED: usize = 1776;
 const AT_GENESIS_LEN: usize = 1840;
 const AT_GENESIS: usize = 1848;
-const AT_UNUSED: usize = AT_GENESIS + MAX_GENESIS;
-const AT_CHECKSUM: usize = ROOT_LEN - Pointer::CHECKSUM_LEN;
+const AT_LOCK: usize = AT_GENESIS + MAX_GENESIS;
+const AT_SECOND_LOCK: usize = AT_LOCK + LOCK_LEN;
+const AT_UNUSED: usize = AT_SECOND_LOCK + LOCK_LEN;
+const AT_SEAL: usize = AT_CHECKSUM - Seal::LEN;
+const AT_CHECKSUM: usize = ROOT_LEN - CHECKSUM_LEN;
+const CHECKSUM_LEN: usize = 32;
+/// The encrypted octets.
+const PRIVATE: core::ops::Range<usize> = AT_TREE..AT_GENESIS_LEN;
 
 /// The slot that the record of `generation` goes to.
 pub const fn slot_of(generation: u64) -> usize {
@@ -151,7 +180,7 @@ pub enum LogStart {
     Kept(Position),
 }
 
-/// A root record's image. Its `Debug` says whether there is a seed and how
+/// A root record's image, with its private octets open in memory. Its `Debug` says whether there is a seed and how
 /// long the genesis record is, and prints neither.
 pub struct Root([u8; ROOT_LEN]);
 
@@ -165,28 +194,32 @@ impl Root {
     }
 
     /// The image's octets, to read a record into. [`check`](Self::check)
-    /// it before anything else.
+    /// it before anything else, and then [`open`](Self::open) it.
     pub const fn octets_mut(&mut self) -> &mut [u8; ROOT_LEN] {
         &mut self.0
     }
 
-    /// Makes this an empty record: no counters, no seed, no genesis
-    /// record. It needs [`set_fields`](Self::set_fields).
-    pub fn init(&mut self) {
+    /// Makes this an empty record of a volume with this key and this lock:
+    /// no counters, no seed, no genesis record. It needs
+    /// [`set_fields`](Self::set_fields).
+    pub fn init(&mut self, key: &[u8; KEY_LEN], lock: &[u8; LOCK_LEN]) {
         self.0.fill(0);
         put(&mut self.0, 0, MAGIC);
         put(&mut self.0, AT_MAJOR, &MAJOR.to_be_bytes());
-        put(&mut self.0, AT_BLOCK_SHIFT, &[BLOCK_SHIFT, SHA3_256]);
+        put(&mut self.0, AT_BLOCK_SHIFT, &[BLOCK_SHIFT, ALGORITHM]);
         put(&mut self.0, AT_DATA_START, &DATA_START.to_be_bytes());
+        put(&mut self.0, AT_KEY_ID, &seal::key_id(key));
+        self.set_lock(lock);
     }
 
-    /// Checks every octet of the record read from `slot`.
+    /// The outer check of the record read from `slot`: every octet that isn't
+    /// encrypted. It needs no key, and says nothing of who wrote the record.
     pub fn check(&self, slot: usize) -> Result<(), Refusal> {
         let o = &self.0;
         if part(o, 0, 8) != MAGIC {
             return Err(Refusal::Magic);
         }
-        // The checksum's algorithm and place are the major version's.
+        // The checksum's place is the major version's.
         if !self.is_ours() {
             return Err(if self.was_ours() {
                 Refusal::Checksum
@@ -194,46 +227,113 @@ impl Root {
                 Refusal::Unsupported
             });
         }
-        if array(o, AT_CHECKSUM) != self.compute() {
+        if self.checksum() != self.compute(part(o, 0, BLOCK_SIZE)) {
             return Err(Refusal::Checksum);
         }
-        if u64_at(o, AT_INCOMPATIBLE) != 0 || u64_at(o, AT_READ_ONLY) != 0 {
+        self.check_public(slot)
+    }
+
+    /// The outer check but the checksum.
+    pub(crate) fn check_public(&self, slot: usize) -> Result<(), Refusal> {
+        let o = &self.0;
+        if u64_at(o, AT_INCOMPATIBLE) != 0
+            || u64_at(o, AT_READ_ONLY) != 0
+            || !is_zero(o, AT_SECOND_LOCK, AT_UNUSED)
+        {
             return Err(Refusal::Unsupported);
         }
         let zeros = [
             (14, 16),
-            (AT_KEY_ID, AT_TREE),
-            (161, AT_LOG_BASE),
-            (226, AT_COUNTER_TABLE),
-            (AT_SEED_PRESENT + 1, AT_SEED),
             (AT_GENESIS_LEN + 2, AT_GENESIS),
-            (AT_UNUSED, AT_CHECKSUM),
+            (AT_UNUSED, AT_SEAL),
         ];
         if !zeros.iter().all(|&(start, end)| is_zero(o, start, end)) {
             return Err(Refusal::Reserved);
         }
         let fields = self.fields();
-        fields.check()?;
+        fields.check_public()?;
         if u64_at(o, AT_DATA_START) != DATA_START {
             return Err(Refusal::Size);
         }
         if slot_of(fields.generation) != slot {
             return Err(Refusal::Address);
         }
-        self.check_counters()?;
-        match u8_at(o, AT_SEED_PRESENT) {
-            0 if !is_zero(o, AT_SEED, AT_SEED + SEED_LEN) => return Err(Refusal::Reserved),
-            0 | 1 => {}
-            _ => return Err(Refusal::Flags),
-        }
         let genesis = usize::from(u16_at(o, AT_GENESIS_LEN));
         if genesis > MAX_GENESIS {
             return Err(Refusal::Value);
         }
-        if !is_zero(o, AT_GENESIS + genesis, AT_UNUSED) {
+        if !is_zero(o, AT_GENESIS + genesis, AT_LOCK) {
             return Err(Refusal::Reserved);
         }
         Ok(())
+    }
+
+    /// Whether the record is of a volume with this key.
+    pub fn is_of(&self, key: &[u8; KEY_LEN]) -> bool {
+        array(&self.0, AT_KEY_ID) == seal::key_id(key)
+    }
+
+    /// The inner check of a record that passed the outer one: opens its
+    /// private octets in place, and checks every one.
+    ///
+    /// `Checksum` if the record was changed by somebody without the key, or
+    /// is of another. Then its private octets are zeros. After this, the
+    /// outer check would fail.
+    pub fn open(&mut self, key: &[u8; KEY_LEN]) -> Result<(), Refusal> {
+        let address = self.address();
+        let bound = self.bound();
+        let seal = Seal::unmasked(key, address, &array(&self.0, AT_SEAL));
+        let private = self.0.get_mut(PRIVATE).unwrap_or(&mut []);
+        seal::open(key, &seal, address, &bound, private)?;
+        self.check_private()
+    }
+
+    /// The inner check of private octets that are open.
+    pub(crate) fn check_private(&self) -> Result<(), Refusal> {
+        let o = &self.0;
+        let zeros = [
+            (161, AT_LOG_BASE),
+            (226, AT_COUNTER_TABLE),
+            (AT_SEED_PRESENT + 1, AT_SEED),
+        ];
+        if !zeros.iter().all(|&(start, end)| is_zero(o, start, end)) {
+            return Err(Refusal::Reserved);
+        }
+        self.fields().check_private()?;
+        self.check_counters()?;
+        match u8_at(o, AT_SEED_PRESENT) {
+            0 if !is_zero(o, AT_SEED, AT_SEED + SEED_LEN) => Err(Refusal::Reserved),
+            0 | 1 => Ok(()),
+            _ => Err(Refusal::Flags),
+        }
+    }
+
+    /// The address that the record's number counts with: its slot's first
+    /// block.
+    fn address(&self) -> u64 {
+        let slot = slot_of(u64_at(&self.0, AT_GENERATION));
+        SLOTS.get(slot).copied().unwrap_or(0)
+    }
+
+    /// What is bound to the private octets: the open ones.
+    fn bound(&self) -> [u8; 48] {
+        let mut h = Sha3_256::new();
+        h.update(part(&self.0, 0, PRIVATE.start));
+        h.update(part(&self.0, PRIVATE.end, AT_SEAL));
+        seal::bound(ROOT_DOMAIN, &[&h.finalize()])
+    }
+
+    /// Both checks, but the checksum, of a record that is open.
+    #[cfg(feature = "testing")]
+    pub fn check_opened(&self, slot: usize) -> Result<(), Refusal> {
+        if part(&self.0, 0, 8) != MAGIC {
+            return Err(Refusal::Magic);
+        }
+        if !self.is_ours() {
+            return Err(Refusal::Unsupported);
+        }
+        self.check_public(slot)?;
+        self.check_private()
     }
 
     /// Whether the record says that it is of this version of the format.
@@ -241,7 +341,7 @@ impl Root {
         let o = &self.0;
         u16_at(o, AT_MAJOR) == MAJOR
             && u8_at(o, AT_BLOCK_SHIFT) == BLOCK_SHIFT
-            && u8_at(o, AT_ALGORITHM) == SHA3_256
+            && u8_at(o, AT_ALGORITHM) == ALGORITHM
     }
 
     /// Whether the record was of this version, and only the octets that say
@@ -254,7 +354,7 @@ impl Root {
         h.update(part(&self.0, 0, AT_MAJOR));
         h.update(&MAJOR.to_be_bytes());
         h.update(part(&self.0, AT_MAJOR + 2, shift));
-        h.update(&[BLOCK_SHIFT, SHA3_256]);
+        h.update(&[BLOCK_SHIFT, ALGORITHM]);
         h.update(part(&self.0, shift + 2, AT_CHECKSUM));
         h.finalize() == self.checksum()
     }
@@ -276,20 +376,36 @@ impl Root {
         Ok(())
     }
 
-    fn compute(&self) -> [u8; Pointer::CHECKSUM_LEN] {
+    /// The checksum of the record whose first block is this on the disk. The
+    /// other three have nothing that is encrypted.
+    fn compute(&self, first: &[u8]) -> [u8; CHECKSUM_LEN] {
         let mut h = Sha3_256::new();
-        h.update(part(&self.0, 0, AT_CHECKSUM));
+        h.update(first);
+        h.update(part(&self.0, BLOCK_SIZE, AT_CHECKSUM));
         h.finalize()
     }
 
-    /// Writes the checksum, after the last change.
-    pub fn seal(&mut self) {
-        let checksum = self.compute();
+    /// Seals the record, after the last change. `first` is then its first
+    /// block as the disk gets it. The other three are the image's, which
+    /// has the number, the tag and the checksum too, and stays open.
+    pub(crate) fn seal<S: Source>(
+        &mut self,
+        sealer: &mut Sealer<'_, S>,
+        first: &mut [u8; BLOCK_SIZE],
+    ) -> Result<(), Error> {
+        let address = self.address();
+        let bound = self.bound();
+        put(first, 0, part(&self.0, 0, BLOCK_SIZE));
+        let private = first.get_mut(PRIVATE).unwrap_or(&mut []);
+        let seal = sealer.seal(address, &bound, private)?;
+        put(&mut self.0, AT_SEAL, &seal.masked(sealer.key, address));
+        let checksum = self.compute(first);
         put(&mut self.0, AT_CHECKSUM, &checksum);
+        Ok(())
     }
 
-    /// The checksum the record carries.
-    pub fn checksum(&self) -> [u8; Pointer::CHECKSUM_LEN] {
+    /// The checksum that the record carries.
+    pub fn checksum(&self) -> [u8; CHECKSUM_LEN] {
         array(&self.0, AT_CHECKSUM)
     }
 
@@ -325,7 +441,8 @@ impl Root {
     /// Changes the record's fields. The record then needs a
     /// [`seal`](Self::seal).
     pub fn set_fields(&mut self, fields: &Fields) -> Result<(), EditError> {
-        fields.check().map_err(|_| EditError::Misuse)?;
+        let checked = fields.check_public().and_then(|()| fields.check_private());
+        checked.map_err(|_| EditError::Misuse)?;
         let log = match fields.log {
             LogStart::Here(address) => Position {
                 base: fields.generation,
@@ -431,17 +548,29 @@ impl Root {
         if record.len() > MAX_GENESIS {
             return Err(EditError::NoRoom);
         }
-        clear(&mut self.0, AT_GENESIS, AT_UNUSED);
+        clear(&mut self.0, AT_GENESIS, AT_LOCK);
         put(&mut self.0, AT_GENESIS, record);
         // At most MAX_GENESIS.
         let len = record.len() as u16;
         put(&mut self.0, AT_GENESIS_LEN, &len.to_be_bytes());
         Ok(())
     }
+
+    /// The lock: the volume's key, wrapped. What it says is for whoever
+    /// opens it.
+    pub fn lock(&self) -> [u8; LOCK_LEN] {
+        array(&self.0, AT_LOCK)
+    }
+
+    /// Replaces the lock.
+    pub fn set_lock(&mut self, lock: &[u8; LOCK_LEN]) {
+        put(&mut self.0, AT_LOCK, lock);
+    }
 }
 
 impl Fields {
-    fn check(&self) -> Result<(), Refusal> {
+    /// Checks the ones that are open on the disk.
+    fn check_public(&self) -> Result<(), Refusal> {
         let blocks = self.volume.blocks;
         if !(MIN_BLOCKS..=MAX_BLOCKS).contains(&blocks) {
             return Err(Refusal::Size);
@@ -449,6 +578,11 @@ impl Fields {
         if self.generation == 0 {
             return Err(Refusal::Generation);
         }
+        Ok(())
+    }
+
+    /// Checks the others, once those are right.
+    fn check_private(&self) -> Result<(), Refusal> {
         self.tree.check(self.generation)?;
         self.tree.check_volume(&self.volume)?;
         if self.tree_level > MAX_LEVEL {
@@ -469,7 +603,7 @@ impl Fields {
                 log.address
             }
         };
-        if !(DATA_START..blocks).contains(&address) || address == self.tree.address {
+        if !(DATA_START..self.volume.blocks).contains(&address) || address == self.tree.address {
             return Err(Refusal::Pointer);
         }
         Ok(())

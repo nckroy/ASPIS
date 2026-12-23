@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Volumes whose checksums are right and whose contents aren't. Mount
-//! refuses them without a panic, and reads no block of a tree twice.
+//! Volumes that open with their key and whose contents aren't what a store
+//! writes. Mount refuses them without a panic, and reads no block of a tree
+//! twice.
 
 mod common;
 
@@ -12,9 +13,9 @@ use aspis_store::{
     format::{
         Volume,
         key::{Key, MAX_SIZE, Part},
-        log::{LogWriter, MAX_LOG_BLOCKS, Position},
+        log::{MAX_LOG_BLOCKS, Position},
         node::{CHILD_LEN, HEADER_LEN, NodeMut, NodeRef},
-        pointer::{Pointer, page_checksum},
+        pointer::Pointer,
         record::{COMMITTED, DELETED, NO_FLOOR, Value},
         root::{ROOT_LEN, SLOTS},
     },
@@ -246,10 +247,7 @@ fn addresses_and_sizes_near_the_end_of_u64() {
 fn patch_root(image: &mut Image, slot: usize, patch: impl FnOnce(&mut [u8; ROOT_LEN])) {
     let mut root = plant::read(image, slot);
     patch(root.octets_mut());
-    root.seal();
-    for (i, part) in root.octets().as_chunks().0.iter().enumerate() {
-        image.set_block(slot as u64 * 64 + i as u64, part);
-    }
+    plant::write(image, slot, &mut root);
 }
 
 #[test]
@@ -292,7 +290,7 @@ fn wrong_orders_ranges_and_counts() {
         (p, 0)
     }));
     // A count and a length that the entries don't have.
-    for (at, value) in [(6, 10_u16), (6, 12), (6, 0xffff), (8, 1), (8, 4033)] {
+    for (at, value) in [(34, 10_u16), (34, 12), (34, 0xffff), (36, 1), (36, 4033)] {
         refused(planted(|image| {
             let p = leaf_with(image, 200, 0, 10, 100, |o| {
                 o[at..at + 2].copy_from_slice(&value.to_be_bytes());
@@ -342,8 +340,8 @@ fn nodes_that_are_too_empty() {
 
 #[test]
 fn nodes_of_elsewhere() {
-    // Another address, another generation, and another volume.
-    for at in [39, 47, 31] {
+    // Another address and another generation.
+    for at in [63, 47] {
         refused(planted(|image| {
             let children = [
                 (Key::MIN, leaf(image, 200, 0, 10, 100)),
@@ -352,6 +350,12 @@ fn nodes_of_elsewhere() {
             (interior(image, 1, 202, &children, |_| {}), 1)
         }));
     }
+    // Another volume, which no octet of the node says.
+    refused(planted(|image| {
+        let fill = |node: &mut NodeMut<'_>| put_header(node, 0);
+        let other = Uuid::from_octets([9; 16]);
+        (plant::node(image, &other, (0, 200, 5), fill, |_| {}), 0)
+    }));
     // A node younger than its parent, and one younger than the root record.
     for birth in [6_u64, 9, 10, u64::MAX] {
         refused(spoiled_root(|o| {
@@ -588,11 +592,11 @@ fn every_object_works(store: &mut Store<'_, &mut SimDisk, Seeded>, rng: &mut Rng
     wrong
 }
 
-/// Any damage to a real volume of objects, some with working versions, with
-/// every checksum made right again: whatever a mount takes, every object
+/// Any damage to what is inside a real volume of objects, some with working
+/// versions, which is sealed again after: whatever a mount takes, every object
 /// can be read, changed, committed and deleted, or says why not.
 #[test]
-fn any_damage_to_objects_with_right_checksums() {
+fn any_damage_inside_objects() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
@@ -624,7 +628,10 @@ fn any_damage_to_objects_with_right_checksums() {
         .blocks
         .iter()
         .copied()
-        .filter(|&b| NodeRef::check(whole.block(b)).is_ok_and(|n| n.is_leaf() && n.count() > 0))
+        .filter(|&b| {
+            let node = plant::open_node(&whole, b);
+            node.is_some_and(|n| NodeRef::new(&n).is_leaf() && NodeRef::new(&n).count() > 0)
+        })
         .collect();
 
     let (mut taken, mut refused, mut wrong) = (0, 0, 0);
@@ -633,7 +640,7 @@ fn any_damage_to_objects_with_right_checksums() {
         let mut image = whole.clone();
         image.set_block((1 - slot as u64) * 64, &[0; BLOCK_SIZE]);
         let leaf = leaves[rng.below(leaves.len() as u64) as usize];
-        let mut block = *image.block(leaf);
+        let mut block = *plant::open_node(&image, leaf).unwrap();
         let records: Vec<(usize, usize)> = {
             // Where each record's value is.
             let mut at = HEADER_LEN;
@@ -652,8 +659,7 @@ fn any_damage_to_objects_with_right_checksums() {
             let new = [rng.draw() as u8, rng.below(4) as u8, block[at] ^ 1];
             block[at.min(BLOCK_SIZE - 1)] = new[rng.below(3) as usize];
         }
-        image.set_block(leaf, &block);
-        plant::reseal(&mut image, slot);
+        plant::change(&mut image, |inside| inside.set_block(leaf, &block));
         let mut disk = SimDisk::from_image(image);
         let Ok((store, _)) = mount(&mut disk, room.memory()) else {
             refused += 1;
@@ -710,17 +716,14 @@ fn transaction(
     next: u64,
     records: &[(Key, Value<'_>)],
 ) -> Position {
-    let mut block = common::blank();
-    let mut writer = LogWriter::new(&mut block, &common::UUID, at, true);
-    for (key, value) in records {
-        writer.record(key, value).unwrap();
-    }
-    let position = writer.finish(next, true).unwrap();
-    image.set_block(at.address, &block);
-    position
+    plant::log_block(image, &common::UUID, at, next, |writer| {
+        for (key, value) in records {
+            writer.record(key, value).unwrap();
+        }
+    })
 }
 
-/// Logs that no honest writer makes, with right checksums. A transaction
+/// Logs that no honest writer makes, sealed as they should be. A transaction
 /// that takes a block which something else has isn't taken, and one that
 /// can't be true ends the mount.
 #[test]
@@ -732,24 +735,34 @@ fn logs_that_no_commit_wrote() {
         let header = common::header(size, NO_FLOOR, 1, flags);
         (key, Value::Header(header))
     };
-    let page = |image: &Image, n: u64, address: u64, birth: u64, working| {
+    // Writes a page of zeros, and names it.
+    let page = |image: &mut Image, n: u64, address: u64, birth: u64, working| {
         let key = Key::new(id, Part::Page(n), working);
-        let octets = image.block(address);
-        let checksum = page_checksum(&common::UUID, &id, key.offset, birth, octets);
-        let pointer = Pointer {
-            address,
-            birth,
-            checksum,
-        };
+        let zeros = [0; BLOCK_SIZE];
+        let pointer = plant::page(image, &common::UUID, &key, (address, birth), &zeros);
         (key, Value::Page(pointer))
     };
-    let zeros = Image::new(BLOCKS);
-    let tree = [header(2, 0), page(&zeros, 0, 300, 5, false)];
+    // Names a block without a change to it.
+    let named = |n: u64, address: u64| {
+        let key = Key::new(id, Part::Page(n), true);
+        (key, Value::Page(common::pointer(address, 5, 1)))
+    };
+    // The one page that every volume here has.
+    let mut written = Image::new(BLOCKS);
+    let (_, first) = page(&mut written, 0, 300, 5, true);
+    let first = |working| (Key::new(id, Part::Page(0), working), first);
+    let tree = [header(2, 0), first(false)];
+    let logged = |tree: &[(Key, Value<'_>)], write: &dyn Fn(&mut Image, Position)| {
+        logged(tree, |image, head| {
+            image.set_block(300, written.block(300));
+            write(image, head);
+        })
+    };
     let commit = header(2, COMMITTED);
     let of = |report: Result<MountReport, Error>| report.map(|r| (r.replayed, r.cut));
 
     // An honest one.
-    let honest = logged(&tree, |image, head| {
+    let honest = logged(&tree, &|image, head| {
         let page = page(image, 0, 301, 10, true);
         transaction(image, &head, 1001, &[commit, page]);
     });
@@ -757,7 +770,7 @@ fn logs_that_no_commit_wrote() {
 
     // The second's next block is the first, and then a node of the tree.
     for next in [LOG, 200] {
-        let bad = logged(&tree, |image, head| {
+        let bad = logged(&tree, &|image, head| {
             let second = transaction(image, &head, 1001, &[commit]);
             transaction(image, &second, next, &[commit]);
         });
@@ -765,32 +778,28 @@ fn logs_that_no_commit_wrote() {
     }
     // A page that is a node, one that the object has, and the log's head.
     for taken in [200, 300, 1000] {
-        let bad = logged(&tree, |image, head| {
-            let page = page(image, 0, taken, 5, true);
+        let bad = logged(&tree, &|image, head| {
+            let page = named(0, taken);
             transaction(image, &head, 1001, &[commit, page]);
         });
         assert_eq!(of(bad), Ok((0, Some(Error::Corrupt))), "{taken}");
     }
     // Two pages in one block, and one that a transaction before it has.
-    let twice = logged(&tree, |image, head| {
-        let pages = [page(image, 0, 301, 10, true), page(image, 1, 301, 10, true)];
+    let twice = logged(&tree, &|image, head| {
+        let pages = [page(image, 0, 301, 10, true), named(1, 301)];
         transaction(image, &head, 1001, &[commit, pages[0], pages[1]]);
     });
     assert_eq!(of(twice), Ok((0, Some(Error::Corrupt))));
-    let again = logged(&tree, |image, head| {
+    let again = logged(&tree, &|image, head| {
         let page = page(image, 0, 301, 10, true);
         let second = transaction(image, &head, 1001, &[commit, page]);
         transaction(image, &second, 1002, &[commit, page]);
     });
     assert_eq!(of(again), Ok((1, Some(Error::Corrupt))));
     // The same through the tree's working version, which is promoted first.
-    let promoting = [
-        header(2, 0),
-        header(2, COMMITTED),
-        page(&zeros, 0, 300, 5, true),
-    ];
-    let again = logged(&promoting, |image, head| {
-        let page = page(image, 0, 300, 5, true);
+    let promoting = [header(2, 0), header(2, COMMITTED), first(true)];
+    let again = logged(&promoting, &|image, head| {
+        let page = first(true);
         transaction(image, &head, 1001, &[commit, page]);
     });
     assert_eq!(of(again), Err(Error::Corrupt));
@@ -801,10 +810,10 @@ fn logs_that_no_commit_wrote() {
             commit.0,
             Value::Header(common::header(8192, NO_FLOOR, 1, 0)),
         ),
-        page(&zeros, 0, 300, 5, true),
+        first(true),
     ];
-    let honest = logged(&changed, |image, head| {
-        let page = page(image, 0, 300, 5, true);
+    let honest = logged(&changed, &|image, head| {
+        let page = first(true);
         transaction(image, &head, 1001, &[commit, page]);
     });
     assert_eq!(of(honest), Ok((1, None)));
@@ -813,29 +822,27 @@ fn logs_that_no_commit_wrote() {
     // pages that it would leave are there or not.
     for floor in [NO_FLOOR, 2] {
         let short = common::header(BLOCK_SIZE as u64, floor, 1, COMMITTED);
-        let bad = logged(&tree, |image, head| {
+        let bad = logged(&tree, &|image, head| {
             transaction(image, &head, 1001, &[(commit.0, Value::Header(short))]);
         });
         assert_eq!(of(bad), Err(Error::Corrupt), "{floor}");
     }
     let short = common::header(BLOCK_SIZE as u64, 1, 1, COMMITTED);
-    let honest = logged(&tree, |image, head| {
+    let honest = logged(&tree, &|image, head| {
         transaction(image, &head, 1001, &[(commit.0, Value::Header(short))]);
     });
     assert_eq!(of(honest), Ok((1, None)));
 
     // An object larger than the volume.
-    let large = logged(&tree, |image, head| {
+    let large = logged(&tree, &|image, head| {
         transaction(image, &head, 1001, &[header(1 << 30, COMMITTED)]);
     });
     assert_eq!(of(large), Err(Error::Corrupt));
     // A mark for nobody.
-    let nobody = logged(&tree, |image, head| {
-        let mut block = common::blank();
-        let mut writer = LogWriter::new(&mut block, &common::UUID, &head, true);
-        writer.counter(&common::AUTHORITY, 5).unwrap();
-        writer.finish(1001, true).unwrap();
-        image.set_block(head.address, &block);
+    let nobody = logged(&tree, &|image, head| {
+        plant::log_block(image, &common::UUID, &head, 1001, |writer| {
+            writer.counter(&common::AUTHORITY, 5).unwrap();
+        });
     });
     assert_eq!(of(nobody), Err(Error::Corrupt));
     // A mark that is lower than the one before it doesn't bring numbers
@@ -843,15 +850,10 @@ fn logs_that_no_commit_wrote() {
     let mut image = planted(|image| (leaf(image, 200, 0, 0, 0), 0));
     let mut root = plant::read(&image, 1);
     root.set_mark(&common::AUTHORITY, 1 << 40).unwrap();
-    root.seal();
-    for (i, part) in root.octets().as_chunks().0.iter().enumerate() {
-        image.set_block(SLOTS[1] + i as u64, part);
-    }
-    let mut block = common::blank();
-    let mut writer = LogWriter::new(&mut block, &common::UUID, &root.log(), true);
-    writer.counter(&common::AUTHORITY, 70_000).unwrap();
-    writer.finish(1001, true).unwrap();
-    image.set_block(root.log().address, &block);
+    plant::write(&mut image, 1, &mut root);
+    plant::log_block(&mut image, &common::UUID, &root.log(), 1001, |writer| {
+        writer.counter(&common::AUTHORITY, 70_000).unwrap();
+    });
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::from_image(image);
     let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
@@ -860,7 +862,7 @@ fn logs_that_no_commit_wrote() {
     assert!(first > 1 << 40, "{first}");
 
     // As many blocks as a log has, and then nothing more is read.
-    let full = logged(&tree, |image, head| {
+    let full = logged(&tree, &|image, head| {
         let mut at = head;
         for n in 1..=MAX_LOG_BLOCKS {
             at = transaction(image, &at, LOG + n, &[commit]);
@@ -869,10 +871,10 @@ fn logs_that_no_commit_wrote() {
     assert_eq!(of(full), Ok((MAX_LOG_BLOCKS, None)));
 }
 
-/// Any damage to a real log, with every checksum made right again: whatever
+/// Any damage to what is inside a real log, which is sealed again after: whatever
 /// a mount takes, every object works, or says why not.
 #[test]
-fn any_damage_to_a_log_with_right_checksums() {
+fn any_damage_inside_a_log() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
@@ -896,6 +898,7 @@ fn any_damage_to_a_log_with_right_checksums() {
     }
     let slot = (store.info().generation & 1) as usize;
     let whole = disk.image().clone();
+    let whole_inside = plant::inside(&whole);
     let log: Vec<u64> = plant::log(&whole, slot).iter().map(|p| p.address).collect();
     assert!(log.len() > 10, "{} blocks", log.len());
 
@@ -906,24 +909,25 @@ fn any_damage_to_a_log_with_right_checksums() {
         for block in SLOTS[1 - slot]..SLOTS[1 - slot] + 4 {
             image.set_block(block, &[0; BLOCK_SIZE]);
         }
-        for _ in 0..1 + rng.below(2) {
-            let address = log[rng.below(log.len() as u64) as usize];
-            let mut block = *image.block(address);
-            // The length before any damage, which may already be another.
-            let length = &whole.block(address)[8..10];
-            let used = usize::from(u16::from_be_bytes([length[0], length[1]]));
-            let at = match rng.below(8) {
-                // The flags, the counts, and the next block's address.
-                0 => 4 + rng.below(6) as usize,
-                1 => 56 + rng.below(8) as usize,
-                _ => 64 + rng.below(used as u64) as usize,
-            };
-            let near = log[rng.below(log.len() as u64) as usize] as u8;
-            let new = [rng.draw() as u8, rng.below(4) as u8, block[at] ^ 1, near];
-            block[at] = new[rng.below(4) as usize];
-            image.set_block(address, &block);
-        }
-        plant::reseal_log(&mut image, slot, &log);
+        plant::change(&mut image, |inside| {
+            for _ in 0..1 + rng.below(2) {
+                let address = log[rng.below(log.len() as u64) as usize];
+                let mut block = *inside.block(address);
+                // The length before any damage, which may already be another.
+                let length = &whole_inside.block(address)[20..22];
+                let used = usize::from(u16::from_be_bytes([length[0], length[1]]));
+                let at = match rng.below(8) {
+                    // The flags, the counts, and the next block's address.
+                    0 => 16 + rng.below(6) as usize,
+                    1 => 48 + rng.below(8) as usize,
+                    _ => 64 + rng.below(used as u64) as usize,
+                };
+                let near = log[rng.below(log.len() as u64) as usize] as u8;
+                let new = [rng.draw() as u8, rng.below(4) as u8, block[at] ^ 1, near];
+                block[at] = new[rng.below(4) as usize];
+                inside.set_block(address, &block);
+            }
+        });
         let mut disk = SimDisk::from_image(image);
         let Ok((store, report)) = mount(&mut disk, room.memory()) else {
             refused += 1;
@@ -943,10 +947,10 @@ fn any_damage_to_a_log_with_right_checksums() {
     assert_eq!(wrong, 0);
 }
 
-/// Any damage to a real volume, with every checksum made right again: a
-/// mount that takes it leaves a volume that works.
+/// Any damage to what is inside the nodes of a real volume, which are sealed
+/// again after: a mount that takes it leaves a volume that works.
 #[test]
-fn any_damage_with_right_checksums() {
+fn any_damage_inside_nodes() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let mut disk = SimDisk::new(BLOCKS);
     format(&mut disk, room.work(), common::UUID).unwrap();
@@ -961,7 +965,7 @@ fn any_damage_with_right_checksums() {
     let whole = disk.image().clone();
     let nodes: Vec<u64> = whole
         .written()
-        .filter(|&b| b >= 128 && NodeRef::check(whole.block(b)).is_ok())
+        .filter(|&b| b >= 128 && plant::open_node(&whole, b).is_some())
         .collect();
     assert!(nodes.len() > 20);
 
@@ -971,34 +975,35 @@ fn any_damage_with_right_checksums() {
         let mut image = whole.clone();
         // Without the other root record, there is nothing to go back to.
         image.set_block((1 - slot as u64) * 64, &[0; BLOCK_SIZE]);
-        for _ in 0..1 + rng.below(3) {
-            let node = nodes[rng.below(nodes.len() as u64) as usize];
-            let mut block = *image.block(node);
-            let start = if rng.one_in(3) { 64 } else { BLOCK_SIZE as u64 };
-            let at = rng.below(start) as usize;
-            match rng.below(4) {
-                0 => block[at] = rng.draw() as u8,
-                1 => block[at] ^= 1 << rng.below(8),
-                2 => {
-                    // An integer that is one in this volume, or near the end.
-                    let n = [rng.below(BLOCKS), rng.draw(), u64::MAX, 1 << 40];
-                    let n = n[rng.below(4) as usize].to_be_bytes();
-                    let at = at.min(BLOCK_SIZE - 8);
-                    block[at..at + 8].copy_from_slice(&n);
+        plant::change(&mut image, |inside| {
+            for _ in 0..1 + rng.below(3) {
+                let node = nodes[rng.below(nodes.len() as u64) as usize];
+                let mut block = *inside.block(node);
+                let start = if rng.one_in(3) { 64 } else { BLOCK_SIZE as u64 };
+                let at = rng.below(start) as usize;
+                match rng.below(4) {
+                    0 => block[at] = rng.draw() as u8,
+                    1 => block[at] ^= 1 << rng.below(8),
+                    2 => {
+                        // An integer that is one in this volume, or near the end.
+                        let n = [rng.below(BLOCKS), rng.draw(), u64::MAX, 1 << 40];
+                        let n = n[rng.below(4) as usize].to_be_bytes();
+                        let at = at.min(BLOCK_SIZE - 8);
+                        block[at..at + 8].copy_from_slice(&n);
+                    }
+                    _ => {
+                        let from = *inside.block(nodes[rng.below(nodes.len() as u64) as usize]);
+                        block[at..].copy_from_slice(&from[at..]);
+                    }
                 }
-                _ => {
-                    let from = *image.block(nodes[rng.below(nodes.len() as u64) as usize]);
-                    block[at..].copy_from_slice(&from[at..]);
-                }
+                inside.set_block(node, &block);
             }
-            image.set_block(node, &block);
-        }
+        });
         if rng.one_in(8) {
             let at = rng.below(200) as usize;
             let octet = rng.draw() as u8;
             patch_root(&mut image, slot, |o| o[at] = octet);
         }
-        plant::reseal(&mut image, slot);
         let mut disk = SimDisk::from_image(image);
         let mut ok = false;
         if let Ok((mut engine, _)) = mount_tree(&mut disk, room.memory()) {
@@ -1029,7 +1034,7 @@ fn a_fallback_checks_every_node_again() {
     let image = |birth: u64| {
         let mut image = Image::new(BLOCKS);
         let [first, (bound, mut second)] = two_leaves(&mut image);
-        second.checksum[0] ^= 1;
+        second.seal.tag[0] ^= 1;
         let newer = interior(&mut image, 1, 202, &[first, (bound, second)], |_| {});
         plant::root(&mut image, VOLUME, 9, (newer, 1), LOG, |_| {});
         let older = Pointer { birth, ..first.1 };

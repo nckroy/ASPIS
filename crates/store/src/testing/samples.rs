@@ -3,24 +3,30 @@
 
 //! Sound blocks of every kind, for the format's tests and the fuzz gate's
 //! seeds. The golden octets in `tests/golden.rs` are these blocks'.
+//!
+//! The blocks are open, as they are in memory. The `seal_` functions give
+//! them as they are on the disk, with the test key and a number of their
+//! own, so the same block is always the same octets.
 
 use std::boxed::Box;
 
-use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
 use crate::{
-    BLOCK_SIZE,
+    BLOCK_SIZE, Block, Numbers,
     format::{
         Volume,
         key::{Key, Part},
-        log::{LogWriter, Position},
-        node::NodeMut,
-        pointer::Pointer,
+        log::{self, LogRef, LogWriter, Position},
+        node::{self, NodeMut},
+        pointer::{self, Pointer},
         record::{COMMITTED, DELETED, NO_FLOOR, ObjectHeader, Value},
         root::{Fields, LogStart, ROOT_LEN, Root, SEED_LEN},
     },
+    seal::{Seal, Sealer, numbers::NUMBER_LEN},
 };
+
+use super::{KEY, LOCK, Seeded};
 
 /// A block's octets.
 pub type Octets = Box<[u8; BLOCK_SIZE]>;
@@ -60,12 +66,12 @@ pub fn b() -> ObjectId {
     object(0x10001, [0xb1, 0xb2, 0xb3, 0xb4, 0xb5])
 }
 
-/// A pointer, with this octet all over its checksum.
-pub fn pointer(address: u64, birth: u64, checksum: u8) -> Pointer {
+/// A pointer, with this octet all over its number and its tag.
+pub fn pointer(address: u64, birth: u64, seal: u8) -> Pointer {
     Pointer {
         address,
         birth,
-        checksum: [checksum; 32],
+        seal: Seal::from_octets(&[seal; 32]),
     }
 }
 
@@ -128,7 +134,7 @@ pub fn leaf() -> Octets {
         ),
     ];
     let mut block = blank();
-    let mut node = NodeMut::init(&mut block, &UUID, 0, 200, 7);
+    let mut node = NodeMut::init(&mut block, 0, 200, 7);
     for (i, (object, part, working, value)) in records.iter().enumerate() {
         let key = Key::new(*object, *part, *working);
         assert_eq!(node.put_record(&key, value), Ok(i));
@@ -139,7 +145,7 @@ pub fn leaf() -> Octets {
 /// An interior node at the tree's left edge.
 pub fn interior() -> Octets {
     let mut block = blank();
-    let mut node = NodeMut::init(&mut block, &UUID, 1, 201, 8);
+    let mut node = NodeMut::init(&mut block, 1, 201, 8);
     let children = [
         (Key::MIN, pointer(200, 7, 0x41)),
         (Key::new(a(), Part::Page(1), false), pointer(202, 8, 0x42)),
@@ -172,20 +178,20 @@ pub fn seed() -> [u8; SEED_LEN] {
 /// A root record with everything in it, of slot 1.
 pub fn root() -> Box<Root> {
     let mut root = Box::new(Root::ZERO);
-    root.init();
+    root.init(&KEY, &LOCK);
     root.set_fields(&fields(LogStart::Here(400))).unwrap();
     root.set_mark(&AUTHORITY, 0x1ffff).unwrap();
     root.set_mark(&UUID, 0).unwrap();
     root.set_seed(Some(&seed()));
     root.set_genesis(b"opaqu").unwrap();
-    root.seal();
+    seal_root(&mut root, 3);
     root
 }
 
 /// A root record of recovery's, which keeps an earlier record's log.
 pub fn root_kept() -> Box<Root> {
     let mut root = Box::new(Root::ZERO);
-    root.init();
+    root.init(&KEY, &LOCK);
     let log = Position {
         base: 8,
         address: 400,
@@ -193,16 +199,17 @@ pub fn root_kept() -> Box<Root> {
         chain: [0x61; 32],
     };
     root.set_fields(&fields(LogStart::Kept(log))).unwrap();
-    root.seal();
+    seal_root(&mut root, 4);
     root
 }
 
 /// A log of a transaction in two blocks and a counter's, after
-/// [`root`], each with its position.
+/// [`root`], each with its position. They are as they are once they were
+/// opened: with their claims and their seals.
 pub fn logs() -> [(Octets, Position); 3] {
     let mut out = [blank(), blank(), blank()];
     let first = root().log();
-    let mut w = LogWriter::new(&mut out[0], &UUID, &first, true);
+    let mut w = LogWriter::new(&mut out[0], &first, true);
     let key = |object, part| Key::new(object, part, true);
     w.record(
         &key(a(), Part::Header),
@@ -216,8 +223,9 @@ pub fn logs() -> [(Octets, Position); 3] {
     .unwrap();
     w.record(&key(a(), Part::Attribute(0x100)), &Value::Tombstone)
         .unwrap();
-    let second = w.finish(401, false).unwrap();
-    let mut w = LogWriter::new(&mut out[1], &UUID, &second, false);
+    w.finish(401, false).unwrap();
+    let second = settle_log(&mut out[0], &first, 5);
+    let mut w = LogWriter::new(&mut out[1], &second, false);
     w.record(&key(a(), Part::Attribute(0x101)), &Value::Attribute(b"v"))
         .unwrap();
     w.record(
@@ -225,24 +233,77 @@ pub fn logs() -> [(Octets, Position); 3] {
         &Value::Header(header(0, NO_FLOOR, 1, COMMITTED | DELETED)),
     )
     .unwrap();
-    let third = w.finish(402, true).unwrap();
-    let mut w = LogWriter::new(&mut out[2], &UUID, &third, true);
+    w.finish(402, true).unwrap();
+    let third = settle_log(&mut out[1], &second, 6);
+    let mut w = LogWriter::new(&mut out[2], &third, true);
     w.counter(&AUTHORITY, 0x2ffff).unwrap();
     w.finish(403, true).unwrap();
+    settle_log(&mut out[2], &third, 7);
     let [x, y, z] = out;
     [(x, first), (y, second), (z, third)]
 }
 
-/// Makes a root record's checksum right again.
-pub fn reseal_root(octets: &mut [u8; ROOT_LEN]) {
-    let sum = aspis_crypto::hash::sha3_256(&octets[..16352]);
-    octets[16352..].copy_from_slice(&sum);
+/// The number that a sample is sealed with: a leaf with 1, an interior node
+/// with 2, [`root`] with 3, [`root_kept`] with 4, and [`logs`] with 5 to 7.
+pub fn number(n: u32) -> [u8; NUMBER_LEN] {
+    let mut number = *b"sampleprefix\0\0\0\0";
+    number[12..].copy_from_slice(&n.to_be_bytes());
+    number
 }
 
-/// Makes a log block's checksum right again.
-pub fn reseal_log(octets: &mut [u8; BLOCK_SIZE], position: &Position) {
-    let mut h = Sha3_256::new();
-    h.update(&position.chain);
-    h.update(&octets[..4064]);
-    octets[4064..].copy_from_slice(&h.finalize());
+/// Calls `seal` with a sealer whose next number is this one.
+pub(crate) fn sealing<T>(n: u32, seal: impl FnOnce(&mut Sealer<'_, Seeded>) -> T) -> T {
+    let mut numbers = Numbers::at(Seeded::new(0), &number(n));
+    seal(&mut Sealer {
+        key: &KEY,
+        numbers: &mut numbers,
+    })
+}
+
+/// An open node as it is on the disk, and the pointer to it.
+pub fn seal_node(open: &[u8; BLOCK_SIZE], address: u64, n: u32) -> (Octets, Pointer) {
+    let mut block = Box::new(*open);
+    let sealed = sealing(n, |s| node::seal(s, &UUID, address, &mut block));
+    (block, sealed.expect("a number"))
+}
+
+/// A page of [`a`] as it is on the disk, and the pointer to it.
+pub fn seal_page(page: &Block, offset: u64, place: (u64, u64), n: u32) -> (Octets, Pointer) {
+    let mut block = Box::new(page.0);
+    let of = (&a(), offset);
+    let sealed = sealing(n, |s| pointer::seal_page(s, &UUID, of, place, &mut block));
+    (block, sealed.expect("a number"))
+}
+
+/// Seals a root record, whatever it says, and gives it as it is on the disk.
+/// The record has its seal and its checksum then.
+pub fn seal_root(root: &mut Root, n: u32) -> Box<[u8; ROOT_LEN]> {
+    let mut first = blank();
+    sealing(n, |s| root.seal(s, &mut first)).expect("a number");
+    let mut out = Box::new(*root.octets());
+    out[..BLOCK_SIZE].copy_from_slice(&*first);
+    out
+}
+
+/// An open log block as it is on the disk at `position`, and the position
+/// after it. The block's own claim and seal don't matter.
+pub fn seal_log(open: &[u8; BLOCK_SIZE], position: &Position, n: u32) -> (Octets, Position) {
+    let mut block = Box::new(*open);
+    let next = sealing(n, |s| log::seal(s, &UUID, position, &mut block));
+    (block, next.expect("a number"))
+}
+
+/// Gives an open log block the claim and the seal that it has at `position`.
+fn settle_log(open: &mut Octets, position: &Position, n: u32) -> Position {
+    let (mut sealed, next) = seal_log(open, position, n);
+    LogRef::open(&mut sealed, &KEY, &VOLUME, position).expect("a sound block");
+    *open = sealed;
+    next
+}
+
+/// What the head of a new log is after a mount, on the disk.
+pub fn wiped(address: u64, n: u32) -> Octets {
+    let mut block = blank();
+    sealing(n, |s| log::seal_wiped(s, &UUID, address, &mut block)).expect("a number");
+    block
 }

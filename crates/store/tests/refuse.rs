@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Every refusal of every decoder, each reached by one change to a block
-//! that is accepted, with its checksum made right again: a checksum isn't
-//! what holds a hostile block back.
+//! that is accepted, which is then sealed again: a tag isn't what holds a
+//! hostile block back. And every octet of a block that was changed after it
+//! was sealed.
 
 mod common;
 
@@ -14,11 +15,11 @@ use aspis_store::format::{
     Refusal, Volume,
     key::{Key, Part},
     log::{LogRef, LogWriter, MAX_SET, Position, Transaction},
-    node::{HEADER_LEN, MIN_FILL, NodeMut, NodeRef, Place, verify},
-    pointer::{Pointer, node_checksum},
+    node::{self, HEADER_LEN, MIN_FILL, NodeMut, NodeRef, Place, belongs},
     record::{NO_FLOOR, Value},
     root::{Fields, LogStart, MAX_GENESIS, ROOT_BLOCKS, ROOT_LEN, Root},
 };
+use aspis_store::testing::{KEY, LOCK, roundtrip};
 use common::*;
 
 /// A change to a block: octets to write at an offset.
@@ -48,26 +49,26 @@ fn seen(cases: impl IntoIterator<Item = Refusal>) -> BTreeSet<&'static str> {
 fn nodes() -> BTreeSet<&'static str> {
     use Refusal::*;
     let leaves: &[(&[Change], Refusal)] = &[
-        (&[(0, b"X")], Magic),
-        (&[(4, &[0])], Kind),
-        (&[(4, &[3])], Kind),
-        (&[(4, &[1])], Level),
-        (&[(5, &[1])], Level),
-        (&[(6, &[0, 7])], Count),
-        (&[(6, &[0, 9])], Count),
-        (&[(6, &[0xff, 0xff])], Count),
-        (&[(8, &[2, 0xd3])], Count),
-        (&[(8, &[2, 0xd5])], Count),
-        (&[(8, &[0xff, 0xff])], Count),
-        (&[(10, ONE)], Reserved),
-        (&[(15, ONE)], Reserved),
-        // The first reserved block's address, and one past any volume.
-        (&[(39, &[127])], Address),
-        (&[(32, HIGH)], Address),
+        // Where the number and the tag are on the disk.
+        (&[(0, ONE)], Reserved),
+        (&[(31, ONE)], Reserved),
+        (&[(32, &[0])], Kind),
+        (&[(32, &[3])], Kind),
+        (&[(32, &[1])], Level),
+        (&[(33, &[1])], Level),
+        (&[(34, &[0, 7])], Count),
+        (&[(34, &[0, 9])], Count),
+        (&[(34, &[0xff, 0xff])], Count),
+        (&[(36, &[2, 0xd3])], Count),
+        (&[(36, &[2, 0xd5])], Count),
+        (&[(36, &[0xff, 0xff])], Count),
+        (&[(38, ONE)], Reserved),
+        (&[(39, ONE)], Reserved),
         (&[(40, &[0; 8])], Generation),
         (&[(55, &[2])], Owner),
-        (&[(56, ONE)], Reserved),
-        (&[(63, ONE)], Reserved),
+        // The first reserved block's address, and one past any volume.
+        (&[(63, &[127])], Address),
+        (&[(56, HIGH)], Address),
         (&[(788, ONE)], Reserved),
         (&[(4095, ONE)], Reserved),
         // The object's ID: its version, and an authority that is Nil or
@@ -113,12 +114,12 @@ fn nodes() -> BTreeSet<&'static str> {
         (&[(176 + 63, &[8])], Generation),
     ];
     let interiors: &[(&[Change], Refusal)] = &[
-        (&[(4, &[2])], Level),
-        (&[(5, &[0])], Level),
-        (&[(5, &[12])], Level),
-        (&[(6, &[0, 0]), (8, &[0, 0])], Count),
-        (&[(6, &[0, 2])], Count),
-        (&[(9, &[0x15])], Count),
+        (&[(32, &[2])], Level),
+        (&[(33, &[0])], Level),
+        (&[(33, &[12])], Level),
+        (&[(34, &[0, 0]), (36, &[0, 0])], Count),
+        (&[(34, &[0, 2])], Count),
+        (&[(37, &[0x15])], Count),
         (&[(64, ONE)], Key),
         (&[(64 + 92, &[0; 44])], Key),
         (&[(64 + 92 + 35, &[2])], Key),
@@ -142,10 +143,10 @@ fn nodes() -> BTreeSet<&'static str> {
     }
     // An attribute a little too long.
     let mut long = blank();
-    let mut node = NodeMut::init(&mut long, &UUID, 0, 200, 7);
+    let mut node = NodeMut::init(&mut long, 0, 200, 7);
     let key = common_key(Part::Attribute(0x100), false);
     node.put_record(&key, &LONGEST).unwrap();
-    let longer = changed(&long, &[(8, &[2, 0x31]), (64 + 46, &[2, 1]), (624, ONE)]);
+    let longer = changed(&long, &[(36, &[2, 0x31]), (64 + 46, &[2, 1]), (624, ONE)]);
     assert_eq!(NodeRef::check(&*longer).err(), Some(Value));
     seen(met)
 }
@@ -154,17 +155,13 @@ fn common_key(part: Part, working: bool) -> Key {
     Key::new(a(), part, working)
 }
 
-/// The refusals of [`verify`]: a sound node that isn't the one its parent
-/// names.
+/// The refusals of [`belongs`] and of [`node::open`]: a sound node that
+/// isn't the one its parent names.
 fn places() -> BTreeSet<&'static str> {
     let place = |block: &Octets, level, root| {
         let node = NodeRef::new(block);
         Place {
-            pointer: Pointer {
-                address: node.address(),
-                birth: node.generation(),
-                checksum: node_checksum(block),
-            },
+            pointer: seal_node(block, node.address(), 1).1,
             level,
             lower: Key::MIN,
             upper: None,
@@ -177,9 +174,16 @@ fn places() -> BTreeSet<&'static str> {
     let last = Key::new(b(), Part::Header, false);
     let mut met = Vec::new();
     let mut case = |block: &Octets, volume: Volume, place: Place, want: Option<Refusal>| {
-        let got = verify(&**block, &volume, &place).err();
+        let got = belongs(&**block, &volume, &place).err();
         assert_eq!(got, want, "{place:?}");
-        met.extend(want);
+        met.extend(got);
+        let (mut sealed, pointer) = seal_node(block, NodeRef::new(block).address(), 1);
+        let got = node::open(&mut sealed, &KEY, &volume, &place).err();
+        // Another address has another key, so the block doesn't open there.
+        let moved = pointer.address != place.pointer.address;
+        let want = if moved { Some(Refusal::Checksum) } else { want };
+        assert_eq!(got, want, "{place:?}");
+        met.extend(got);
     };
     case(&leaf, VOLUME, l, None);
     case(&inner, VOLUME, i, None);
@@ -187,10 +191,23 @@ fn places() -> BTreeSet<&'static str> {
         uuid: AUTHORITY,
         ..VOLUME
     };
-    case(&leaf, other, l, Some(Refusal::Volume));
-    let mut p = l;
-    p.pointer.checksum[31] ^= 1;
-    case(&leaf, VOLUME, p, Some(Refusal::Checksum));
+    // Whose volume a node is of is bound to it, and no octet of it says so.
+    let open = |volume: Volume, place: Place| {
+        let mut sealed = seal_node(&leaf, 200, 1).0;
+        let was = sealed.clone();
+        let got = node::open(&mut sealed, &KEY, &volume, &place).err();
+        // Nothing in it is open then.
+        assert!(sealed[..32] == was[..32] && NodeRef::check(&*sealed).is_err());
+        got
+    };
+    assert_eq!(open(other, l), Some(Refusal::Checksum));
+    for at in [0, 15, 16, 31] {
+        let mut p = l;
+        let mut octets = p.pointer.seal.octets();
+        octets[at] ^= 1;
+        p.pointer.seal = aspis_store::seal::Seal::from_octets(&octets);
+        assert_eq!(open(VOLUME, p), Some(Refusal::Checksum));
+    }
     let mut p = l;
     p.pointer.address += 1;
     case(&leaf, VOLUME, p, Some(Refusal::Address));
@@ -230,7 +247,7 @@ fn places() -> BTreeSet<&'static str> {
 
     // An empty leaf is a tree's root and nothing else.
     let mut empty = blank();
-    NodeMut::init(&mut empty, &UUID, 0, 200, 7);
+    NodeMut::init(&mut empty, 0, 200, 7);
     let p = place(&empty, 0, true);
     case(&empty, VOLUME, p, None);
     case(&empty, VOLUME, up(first, p), None);
@@ -251,7 +268,9 @@ fn roots() -> BTreeSet<&'static str> {
         (&[(8, &[0, 2])], Unsupported),
         (&[(8, &[0, 0])], Unsupported),
         (&[(12, &[13])], Unsupported),
-        (&[(13, &[2])], Unsupported),
+        // The algorithm before anything was encrypted, and a later one.
+        (&[(13, &[1])], Unsupported),
+        (&[(13, &[3])], Unsupported),
         (&[(14, ONE)], Reserved),
         (&[(23, ONE)], Unsupported),
         (&[(16, &[0x80])], Unsupported),
@@ -264,8 +283,6 @@ fn roots() -> BTreeSet<&'static str> {
         (&[(64, &[0, 0, 1, 0, 0, 0, 0, 1])], Size),
         (&[(64, HIGH)], Size),
         (&[(79, &[129])], Size),
-        (&[(80, ONE)], Reserved),
-        (&[(111, ONE)], Reserved),
         // The tree's pointer and level.
         (&[(112, HIGH)], Pointer),
         (&[(112, &[0, 0, 0, 0, 0, 0, 0x10, 0])], Pointer),
@@ -303,41 +320,46 @@ fn roots() -> BTreeSet<&'static str> {
         (&[(1842, ONE)], Reserved),
         (&[(1853, ONE)], Reserved),
         (&[(10039, ONE)], Reserved),
-        (&[(10040, ONE)], Reserved),
-        (&[(16351, ONE)], Reserved),
+        // A second lock, and what is after it.
+        (&[(10168, ONE)], Unsupported),
+        (&[(10295, ONE)], Unsupported),
+        (&[(10296, ONE)], Reserved),
+        (&[(16319, ONE)], Reserved),
     ];
     let mut met = Vec::new();
     let good = root();
+    // What both checks say of a record with these open octets, once it is
+    // sealed.
     let check = |octets: &[u8; ROOT_LEN], slot| {
         let mut root = Box::new(Root::ZERO);
         *root.octets_mut() = *octets;
-        root.check(slot)
+        let disk = seal_root(&mut root, 1);
+        let opened = roundtrip::disk_root(&*disk, slot);
+        *root.octets_mut() = *octets;
+        assert_eq!(root.check_opened(slot), opened);
+        opened
     };
     for (changes, want) in cases {
-        let mut octets = changed(good.octets(), changes);
-        let unsealed = check(&octets, 1);
-        assert!(
-            [Err(Checksum), Err(Magic), Err(Unsupported)].contains(&unsealed),
-            "{changes:?}: {unsealed:?}"
-        );
-        reseal_root(&mut octets);
+        let octets = changed(good.octets(), changes);
         assert_eq!(check(&octets, 1), Err(*want), "{changes:?}");
         met.push(*want);
     }
     // The second counter's authority the same as the first's.
     let mut twice = *good.octets();
     twice.copy_within(232..248, 256);
-    reseal_root(&mut twice);
     assert_eq!(check(&twice, 1), Err(Counter));
     assert_eq!(check(good.octets(), 0), Err(Address));
     // A kept log can't be past the last block.
     let kept = root_kept();
-    let mut octets = changed(kept.octets(), &[(191, &[64])]);
-    reseal_root(&mut octets);
+    let octets = changed(kept.octets(), &[(191, &[64])]);
     assert_eq!(check(&octets, 1), Ok(()));
-    let mut octets = changed(kept.octets(), &[(191, &[65])]);
-    reseal_root(&mut octets);
+    let octets = changed(kept.octets(), &[(191, &[65])]);
     assert_eq!(check(&octets, 1), Err(Log));
+    // Another key's.
+    let octets = changed(good.octets(), &[(80, ONE)]);
+    let mut other = Box::new(Root::ZERO);
+    *other.octets_mut() = *octets;
+    assert!(good.is_of(&KEY) && !good.is_of(&[7; 32]) && !other.is_of(&KEY));
     seen(met)
 }
 
@@ -352,29 +374,29 @@ fn log_blocks() -> BTreeSet<&'static str> {
         (counter, at_counter),
     ] = logs();
     let of_first: &[(&[Change], Refusal)] = &[
-        (&[(0, b"X")], Magic),
-        (&[(4, &[4])], Flags),
-        (&[(5, ONE)], Reserved),
-        (&[(6, &[0, 0])], Count),
-        (&[(6, &[0, 0]), (8, &[0, 0])], Count),
-        (&[(6, &[0, 3])], Count),
-        (&[(6, &[0, 5])], Count),
-        (&[(6, &[0xff, 0xff])], Count),
-        (&[(8, &[0, 195])], Count),
-        (&[(8, &[0, 197])], Count),
-        (&[(8, &[0xff, 0xff])], Count),
-        (&[(10, ONE)], Reserved),
-        (&[(15, ONE)], Reserved),
-        (&[(16, ONE)], Volume),
-        (&[(39, &[0])], Address),
-        (&[(47, &[8])], Generation),
-        (&[(55, &[1])], Log),
+        (&[(16, &[4])], Flags),
+        (&[(17, ONE)], Reserved),
+        (&[(18, &[0, 0])], Count),
+        (&[(18, &[0, 0]), (20, &[0, 0])], Count),
+        (&[(18, &[0, 3])], Count),
+        (&[(18, &[0, 5])], Count),
+        (&[(18, &[0xff, 0xff])], Count),
+        (&[(20, &[0, 195])], Count),
+        (&[(20, &[0, 197])], Count),
+        (&[(20, &[0xff, 0xff])], Count),
+        (&[(22, ONE)], Reserved),
+        (&[(23, ONE)], Reserved),
+        (&[(31, &[8])], Generation),
+        (&[(39, &[1])], Log),
+        (&[(47, &[0])], Address),
         // The next block's address: reserved, past the volume, and this
         // one's own.
-        (&[(56, &[0; 8])], Pointer),
-        (&[(56, HIGH)], Pointer),
-        (&[(62, &[0x10, 0])], Pointer),
-        (&[(63, &[0x90])], Pointer),
+        (&[(48, &[0; 8])], Pointer),
+        (&[(48, HIGH)], Pointer),
+        (&[(54, &[0x10, 0])], Pointer),
+        (&[(55, &[0x90])], Pointer),
+        (&[(56, ONE)], Reserved),
+        (&[(63, ONE)], Reserved),
         // Items: of no type, with a detail or a length they don't have,
         // and records of no object.
         (&[(64, &[0])], Kind),
@@ -406,18 +428,18 @@ fn log_blocks() -> BTreeSet<&'static str> {
     let of_second: &[(&[Change], Refusal)] = &[
         (&[(117 + 4, &[0])], Order),
         (&[(117 + 4 + 21, &[0])], Order),
-        (&[(6, &[0, 3]), (8, &[0, 89])], Order),
-        (&[(6, &[0, 1]), (8, &[0, 36])], Order),
+        (&[(18, &[0, 3]), (20, &[0, 89])], Order),
+        (&[(18, &[0, 1]), (20, &[0, 36])], Order),
     ];
     let of_counter: &[(&[Change], Refusal)] = &[
-        (&[(4, &[1])], Transaction),
-        (&[(4, &[2])], Transaction),
+        (&[(16, &[1])], Transaction),
+        (&[(16, &[2])], Transaction),
         (&[(65, ONE)], Reserved),
         (&[(67, &[23])], Value),
         (&[(68, &[0xff; 16])], Counter),
         (&[(68, &[0; 16])], Counter),
         (&[(64, &[2, 1, 0, 12])], Transaction),
-        (&[(6, &[0, 2])], Transaction),
+        (&[(18, &[0, 2])], Transaction),
     ];
     let mut met = Vec::new();
     for (block, position, cases) in [
@@ -426,12 +448,11 @@ fn log_blocks() -> BTreeSet<&'static str> {
         (&counter, at_counter, of_counter),
     ] {
         for (changes, want) in cases {
-            let mut octets = changed(block, changes);
+            let octets = changed(block, changes);
             let got = LogRef::check(&*octets, &VOLUME, &position).err();
-            let unsealed = if *want == Magic { Magic } else { Checksum };
-            assert_eq!(got, Some(unsealed), "{changes:?}");
-            reseal_log(&mut octets, &position);
-            let got = LogRef::check(&*octets, &VOLUME, &position).err();
+            assert_eq!(got, Some(*want), "{changes:?}");
+            let mut sealed = seal_log(&octets, &position, 1).0;
+            let got = LogRef::open(&mut sealed, &KEY, &VOLUME, &position).err();
             assert_eq!(got, Some(*want), "{changes:?}");
             met.push(*want);
         }
@@ -442,8 +463,7 @@ fn log_blocks() -> BTreeSet<&'static str> {
     twice.copy_within(180..244, 244);
     let mut short = [0u8; 4096];
     short[..308].copy_from_slice(&twice[..308]);
-    short[9] = 244;
-    reseal_log(&mut short, &at_first);
+    short[21] = 244;
     assert_eq!(LogRef::check(&short, &VOLUME, &at_first).err(), Some(Order));
     // A block that follows another log: of the same generation, address
     // and index, after another root record.
@@ -451,10 +471,14 @@ fn log_blocks() -> BTreeSet<&'static str> {
         chain: [9; 32],
         ..at_first
     };
+    let mut sealed = seal_log(&first, &at_first, 1).0;
     assert_eq!(
-        LogRef::check(&*first, &VOLUME, &stale).err(),
+        LogRef::open(&mut sealed, &KEY, &VOLUME, &stale).err(),
         Some(Checksum)
     );
+    met.push(Checksum);
+    // Nothing in it is open then.
+    assert!(sealed[16..4064].iter().all(|&o| o == 0));
     assert_eq!(
         LogRef::check(&first[..4095], &VOLUME, &at_first).err(),
         Some(Length)
@@ -464,8 +488,7 @@ fn log_blocks() -> BTreeSet<&'static str> {
         index: 64,
         ..at_first
     };
-    let mut octets = changed(&first, &[(55, &[64])]);
-    reseal_log(&mut octets, &far);
+    let octets = changed(&first, &[(39, &[64])]);
     assert_eq!(LogRef::check(&*octets, &VOLUME, &far).err(), Some(Log));
     seen(met)
 }
@@ -491,7 +514,7 @@ fn transactions() -> BTreeSet<&'static str> {
         let mut result = Ok(false);
         for (first, last, records) in blocks {
             let mut block = blank();
-            let mut w = LogWriter::new(&mut block, &UUID, &end, *first);
+            let mut w = LogWriter::new(&mut block, &end, *first);
             for (key, value) in *records {
                 w.record(key, value).unwrap();
             }
@@ -609,7 +632,7 @@ fn every_refusal() {
 fn a_torn_root_record() {
     let record = |generation, genesis| {
         let mut root = Box::new(Root::ZERO);
-        root.init();
+        root.init(&KEY, &LOCK);
         let fields = Fields {
             generation,
             ..fields(LogStart::Here(400))
@@ -617,8 +640,9 @@ fn a_torn_root_record() {
         root.set_fields(&fields).unwrap();
         // Long enough that every block of the two differs.
         root.set_genesis(&[genesis; MAX_GENESIS]).unwrap();
-        root.seal();
-        root
+        let mut sealed = Box::new(Root::ZERO);
+        *sealed.octets_mut() = *seal_root(&mut root, generation as u32);
+        sealed
     };
     let (old, new) = (record(9, 1), record(11, 2));
     let blocks = ROOT_BLOCKS as usize;
@@ -640,29 +664,45 @@ fn a_torn_root_record() {
     }
 }
 
-/// A bit flipped in any octet of any block is found out: by its checksum,
-/// or by what is checked before it.
+/// A bit flipped in any octet of a sealed block is found out. What a
+/// refused block had inside is zeros after, or was never opened.
 #[test]
 fn every_bit() {
-    let block = interior();
-    let sum = node_checksum(&block);
-    let root = root();
-    let [(log, position), ..] = logs();
     let step = 7;
-    let mut changed = block.clone();
+    let (sealed, pointer) = seal_node(&interior(), 201, 2);
+    let place = Place {
+        pointer,
+        level: 1,
+        lower: Key::MIN,
+        upper: None,
+        root: true,
+    };
+    let page = aspis_store::Block([0x5a; 4096]);
+    let (sealed_page, page_pointer) = seal_page(&page, 0, (300, 7), 8);
+    let [(log, position), ..] = logs();
+    let (sealed_log, _) = seal_log(&log, &position, 5);
     for bit in (0..4096 * 8).step_by(step) {
-        changed[bit / 8] ^= 1 << (bit % 8);
-        assert_ne!(node_checksum(&changed), sum);
-        changed[bit / 8] ^= 1 << (bit % 8);
+        let flipped = |block: &Octets| {
+            let mut block = block.clone();
+            block[bit / 8] ^= 1 << (bit % 8);
+            block
+        };
+        let mut block = flipped(&sealed);
+        assert!(node::open(&mut block, &KEY, &VOLUME, &place).is_err());
+        let mut block = flipped(&sealed);
+        assert!(node::scan(&mut block, &KEY, &UUID, 201).is_err());
+        assert!(block[32..].iter().all(|&o| o == 0));
+        let mut block = flipped(&sealed_page);
+        let opened = page_pointer.open_page(&KEY, &UUID, &a(), 0, &mut block);
+        assert_eq!(opened, Err(Refusal::Checksum));
+        assert!(block.iter().all(|&o| o == 0));
+        let mut block = flipped(&sealed_log);
+        let got = LogRef::open(&mut block, &KEY, &VOLUME, &position).err();
+        assert_eq!(got, Some(Refusal::Checksum));
     }
-    let mut changed = log.clone();
-    for bit in (0..4096 * 8).step_by(step) {
-        changed[bit / 8] ^= 1 << (bit % 8);
-        assert!(LogRef::check(&*changed, &VOLUME, &position).is_err());
-        changed[bit / 8] ^= 1 << (bit % 8);
-    }
+    let disk = seal_root(&mut root(), 3);
     let mut changed = Box::new(Root::ZERO);
-    *changed.octets_mut() = *root.octets();
+    *changed.octets_mut() = *disk;
     // Damage to what says the version isn't taken for another version.
     let head = 0..32 * 8;
     for bit in head.chain((32 * 8..ROOT_LEN * 8).step_by(step)) {
@@ -673,4 +713,41 @@ fn every_bit() {
         changed.octets_mut()[bit / 8] ^= 1 << (bit % 8);
     }
     assert_eq!(changed.check(1), Ok(()));
+}
+
+/// Somebody without the key who changes a root record can make its checksum
+/// right again. Its tag tells: of every field, open or not.
+#[test]
+fn a_root_record_changed_without_the_key() {
+    let disk = seal_root(&mut root(), 3);
+    let read = |octets: &[u8; ROOT_LEN]| {
+        let mut root = Box::new(Root::ZERO);
+        *root.octets_mut() = *octets;
+        root
+    };
+    let fields = [
+        10, 32, 39, 40, 55, 62, 63, 66, 71, 80, 111, 112, 160, 168, 176, 184, 192, 224, 232, 1768,
+        1776, 1839, 1841, 1848, 1852, 10040, 10041, 10167, 16320, 16335, 16336, 16351,
+    ];
+    let mut outer = 0;
+    for at in fields.into_iter().chain((0..16352).step_by(16)) {
+        let mut octets = disk.clone();
+        octets[at] ^= 1;
+        let sum = aspis_crypto::hash::sha3_256(&octets[..16352]);
+        octets[16352..].copy_from_slice(&sum);
+        let mut root = read(&octets);
+        // Some changes are no record of this version at all.
+        if root.check(1).is_err() {
+            assert!(!(112..1840).contains(&at), "{at}");
+            outer += 1;
+            continue;
+        }
+        assert_eq!(root.open(&KEY), Err(Refusal::Checksum), "octet {at}");
+        // The private octets are zeros then.
+        assert!(root.octets()[112..1840].iter().all(|&o| o == 0));
+    }
+    assert!(outer > 100, "{outer}");
+    // With the same checksum again, the record itself is whole.
+    let mut root = read(&disk);
+    assert_eq!((root.check(1), root.open(&KEY)), (Ok(()), Ok(())));
 }

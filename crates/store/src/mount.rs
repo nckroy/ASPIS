@@ -4,8 +4,8 @@
 //! Probing, formatting and mounting a volume (ADR 0077, rules 2, 5, 9 and
 //! 10).
 //!
-//! **Mount** takes the newest root record that verifies and whose whole
-//! tree verifies, and the older one if it doesn't. It reads every node of
+//! **Mount** takes the newest root record that opens with the volume's key
+//! and whose whole tree opens, and the older one if it doesn't. It reads every node of
 //! the tree, which also rebuilds the space map, and the record's log with
 //! every page that the log names. Then it brings the volume to its last
 //! commit, as `recover` says. It ends with a checkpoint, over the root
@@ -16,6 +16,10 @@
 //! record that this code is too old for, stops the mount, and nothing is
 //! written: another try, or newer code, may do better.
 //!
+//! **If the witness names a state** (`witness`), mount takes that one or a
+//! later one, and never goes back. Whoever controls the disk's driver could
+//! show an older state to the storage server that he just made restart.
+//!
 //! **Format** writes a volume only where there is nothing. A crash within
 //! it leaves a disk that is still empty to [`probe`], or a volume.
 
@@ -24,20 +28,21 @@ use aspis_object_id::Uuid;
 use crate::{
     BlockDevice, Error, KEY_LEN, LOCK_LEN, Memory, Numbers, Source, Work,
     cache::Cache,
-    engine::{Engine, read_root, slot_blocks, write_root},
+    engine::{Engine, read_root, seal_root, slot_blocks},
     format::{
         DATA_START, MAX_BLOCKS, MIN_BLOCKS, Refusal, Volume,
         key::{Key, is_authority},
-        node::{NodeMut, Place},
-        pointer::{Pointer, node_checksum},
+        node::{self, NodeMut, Place},
         root::{Fields, LogStart, Root},
     },
     intent::hold_log,
     reserve::Reservation,
+    seal::Sealer,
     space::Space,
     store::Store,
     tree::Tree,
     walk::{Census, Older, Totals, walk},
+    witness::{Seen, Witness},
 };
 
 /// The first generation that no volume reaches. A checkpoint a millisecond
@@ -58,11 +63,12 @@ pub enum Probe {
     Foreign,
 }
 
-/// Says what is on a device. `Invalid` if it is too small for a volume.
+/// Says what is on a device, without a key. `Invalid` if it is too small for a volume.
 pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, Error> {
     if device.blocks() < MIN_BLOCKS {
         return Err(Error::Invalid);
     }
+    let work = &mut work.open;
     for slot in [0, 1] {
         let read = read_root(device, &mut work.io, slot, &mut work.other);
         let check = work.other.check(slot);
@@ -91,8 +97,7 @@ pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, E
 ///
 /// `key` is the volume key: 32 octets that were drawn for this volume, and
 /// `lock` is that key wrapped. `numbers` gives each block that is sealed its
-/// number. **The [`mount`] after this takes the same one.** So far nothing
-/// is encrypted, and only whether the lock is zeros matters.
+/// number. **The [`mount`] after this takes the same one.**
 ///
 /// After an error the device is still empty, or has the volume.
 pub fn format<D: BlockDevice, S: Source>(
@@ -103,7 +108,6 @@ pub fn format<D: BlockDevice, S: Source>(
     lock: &[u8; LOCK_LEN],
     numbers: &mut Numbers<S>,
 ) -> Result<(), Error> {
-    let _ = (key, numbers);
     match probe(device, work)? {
         Probe::Empty => {}
         Probe::Formatted => return Err(Error::Exists),
@@ -116,18 +120,16 @@ pub fn format<D: BlockDevice, S: Source>(
         uuid,
         blocks: device.blocks().min(MAX_BLOCKS),
     };
+    let work = &mut work.open;
+    let mut sealer = Sealer { key, numbers };
     let leaf = DATA_START;
-    NodeMut::init(&mut work.io.0, &uuid, 0, leaf, 1);
-    let tree = Pointer {
-        address: leaf,
-        birth: 1,
-        checksum: node_checksum(&work.io.0),
-    };
+    NodeMut::init(&mut work.io.0, 0, leaf, 1);
+    let tree = node::seal(&mut sealer, &uuid, leaf, &mut work.io.0)?;
     device.write(leaf, &work.io)?;
     device.flush()?;
 
     // Each record has a log of its own, both empty.
-    work.root.init();
+    work.root.init(key, lock);
     for generation in [1, 2] {
         let fields = Fields {
             minor: crate::format::root::MINOR,
@@ -139,8 +141,7 @@ pub fn format<D: BlockDevice, S: Source>(
             log: LogStart::Here(leaf + generation),
         };
         work.root.set_fields(&fields).map_err(|_| Error::Corrupt)?;
-        work.root.seal();
-        write_root(device, &mut work.io, &work.root)?;
+        seal_root(device, &mut sealer, &mut work.io, &mut work.root)?;
         device.flush()?;
     }
     Ok(())
@@ -173,9 +174,7 @@ pub struct MountReport {
     ///
     /// - `WrongKey`: it is of another key.
     /// - `Checksum`: its tag is wrong. Somebody changed it.
-    /// - `Corrupt`: this code would never have written it.
-    ///
-    /// So far it is always `None`.
+    /// - `Corrupt`: it opens, and this code would never have written it.
     pub passed_over: Option<Error>,
 }
 
@@ -183,24 +182,25 @@ pub struct MountReport {
 ///
 /// `key` is the volume key, and `numbers` gives each block that is sealed
 /// its number: a new one for each start of the store, or the one that
-/// [`format`] had. A mount that fails uses it up. So far neither has a use,
-/// and nor does the witness in `memory`.
+/// [`format`] had. A mount that fails uses it up. If the witness in
+/// `memory` isn't zeros, an earlier mount in this run of the computer left
+/// it, and only the state that it names will do, or a later one.
 ///
-/// - `Invalid`: `memory` is too small for the volume.
+/// - `Invalid`: `memory` is too small for the volume, or what it has as the
+///   witness is none.
 /// - `Media`: a block couldn't be read, or the checkpoint at the end
 ///   failed.
 /// - `Unsupported`: a root record is of a version, or has a feature, that
 ///   this code doesn't know.
-/// - `Corrupt`: no root record verifies with its tree, or there is no
-///   volume ([`probe`] says which), or the objects reserve more than the
-///   volume has, or the log says what no commit does.
+/// - `Corrupt`: no root record opens with its tree, or there is no volume
+///   ([`probe`] says which), or the objects reserve more than the volume
+///   has, or the log says what no commit does. With a witness, it is the
+///   record that the witness names: the other one doesn't count.
 /// - `WrongKey`: no root record is of this key, and one is of another.
 ///   Nothing was written, and nothing is to be: this isn't an empty device.
 /// - `Older`: the witness is of a newer state than the device has. Nothing
 ///   was written.
 /// - `NoNumber`: `numbers` has none to give.
-///
-/// So far the last three never happen.
 pub fn mount<'m, D: BlockDevice, S: Source>(
     device: D,
     memory: Memory<'m>,
@@ -241,39 +241,74 @@ pub(crate) fn open<'m, D: BlockDevice, S: Source>(
         frames,
         tags,
         bitmaps,
-        work,
-        witness: _,
+        work: Work { open: work, sealed },
+        witness,
     } = memory;
     let mut cache = Cache::new(frames, tags);
     let mut space = Space::new(bitmaps);
+    let witness = Witness::new(witness);
+    let witnessed = witness.read()?;
 
     read_root(&mut device, &mut work.io, 0, &mut work.root)?;
     read_root(&mut device, &mut work.io, 1, &mut work.other)?;
     let checks = [work.root.check(0), work.other.check(1)];
-    if checks.contains(&Err(Refusal::Unsupported)) {
+    // The record that a witness names, and what it says of its log.
+    let (named, seen) = match &witnessed {
+        None => (None, None),
+        Some((begun, counts)) => {
+            let roots = [(&work.root, 0), (&work.other, 1)];
+            let find = |seen: Seen| {
+                let mut slots = roots.iter().zip(&checks);
+                let slot = slots.find(|((root, _), check)| check.is_ok() && seen.is_of(root));
+                slot.map(|((_, slot), _)| (*slot, seen))
+            };
+            let found = begun.and_then(find).or_else(|| find(*counts));
+            let (slot, seen) = found.ok_or(Error::Older)?;
+            (Some(slot), Some(seen))
+        }
+    };
+    if named.is_none() && checks.contains(&Err(Refusal::Unsupported)) {
         return Err(Error::Unsupported);
     }
+
+    let opened = [
+        open_root(&mut work.root, checks[0], key),
+        open_root(&mut work.other, checks[1], key),
+    ];
     let of = |root: &Root| root.fields().generation;
-    let mut both = false;
-    match checks {
-        [Ok(()), Ok(())] => {
-            both = true;
-            if of(&work.other) > of(&work.root) {
-                core::mem::swap(&mut work.root, &mut work.other);
-            }
-        }
-        [Ok(()), Err(_)] => {}
-        [Err(_), Ok(())] => core::mem::swap(&mut work.root, &mut work.other),
-        [Err(_), Err(_)] => return Err(Error::Corrupt),
+    let mut both = opened == [Ok(()), Ok(())];
+    let second = match (named, opened) {
+        (Some(slot), _) => slot == 1,
+        (None, [Ok(()), Ok(())]) => of(&work.other) > of(&work.root),
+        (None, [Err(_), Ok(())]) => true,
+        (None, _) => false,
+    };
+    let (taken, passed) = if second {
+        core::mem::swap(&mut work.root, &mut work.other);
+        (opened[1], opened[0])
+    } else {
+        (opened[0], opened[1])
+    };
+    if let Err(why) = taken {
+        // The other one didn't open either, or the witness doesn't let it
+        // count.
+        let wrong = [why, passed.err().flatten()].contains(&Some(Error::WrongKey));
+        return Err(if wrong {
+            Error::WrongKey
+        } else {
+            Error::Corrupt
+        });
     }
+    // A newer record than the witness's is none of this run's.
+    both &= named.is_none() || of(&work.other) < of(&work.root);
 
     let mut fell_back = None;
     let (totals, reserved) = loop {
-        match survey(&mut device, &mut cache, &mut space, &work.root) {
+        match survey(&mut device, &mut cache, &mut space, key, &work.root) {
             Ok(found) => break found,
             // Neither says that the tree is wrong.
             Err(e @ (Error::Media | Error::Invalid)) => return Err(e),
-            Err(e) if both && fell_back.is_none() => {
+            Err(e) if both && fell_back.is_none() && named.is_none() => {
                 fell_back = Some(e);
                 core::mem::swap(&mut work.root, &mut work.other);
             }
@@ -291,10 +326,12 @@ pub(crate) fn open<'m, D: BlockDevice, S: Source>(
         fields.volume,
         root,
         working,
-        (key, numbers),
+        (key, numbers, sealed),
     );
-    let mut engine = Engine::new(tree, work);
-    let cut = engine.find_log()?;
+    let mut engine = Engine::new(tree, work, witness);
+    let cut = engine.find_log(seen.as_ref())?;
+    // What was found counts from now on, before anything is written.
+    engine.witness_log();
     if both && fell_back.is_none() && engine.work.other.fields().volume == fields.volume {
         hold_older(&mut engine);
     }
@@ -308,9 +345,23 @@ pub(crate) fn open<'m, D: BlockDevice, S: Source>(
         dropped: 0,
         replayed: 0,
         cut,
-        passed_over: None,
+        passed_over: passed.err().flatten(),
     };
     Ok((engine, report, reserved))
+}
+
+/// Opens a root record that passed the outer check. The error is why a
+/// record that is whole doesn't open, or `None` if it isn't whole.
+fn open_root(
+    root: &mut Root,
+    check: Result<(), Refusal>,
+    key: &[u8; KEY_LEN],
+) -> Result<(), Option<Error>> {
+    check.map_err(|_| None)?;
+    if !root.is_of(key) {
+        return Err(Some(Error::WrongKey));
+    }
+    root.open(key).map_err(|why| Some(why.into()))
 }
 
 fn root_place(fields: &Fields) -> Place {
@@ -329,6 +380,7 @@ fn survey<D: BlockDevice>(
     device: &mut D,
     cache: &mut Cache<'_>,
     space: &mut Space<'_>,
+    key: &[u8; KEY_LEN],
     root: &Root,
 ) -> Result<(Totals, Reservation), Error> {
     let fields = root.fields();
@@ -346,7 +398,7 @@ fn survey<D: BlockDevice>(
     }
     let mut census = Census::new(space);
     let place = root_place(&fields);
-    walk(device, cache, &volume, &place, true, &mut census)?;
+    walk(device, cache, (key, &volume), &place, true, &mut census)?;
     Ok(census.finish()?)
 }
 
@@ -359,7 +411,8 @@ fn hold_older<D: BlockDevice, S: Source>(engine: &mut Engine<'_, D, S>) {
     let place = root_place(&older);
     let mut visitor = Older(&mut tree.space);
     let (device, cache) = (&mut tree.device, &mut tree.cache);
-    if walk(device, cache, &older.volume, &place, false, &mut visitor).is_err() {
+    let volume = (tree.key, &older.volume);
+    if walk(device, cache, volume, &place, false, &mut visitor).is_err() {
         // The walk's last nodes are still in their frames.
         cache.clear();
     }

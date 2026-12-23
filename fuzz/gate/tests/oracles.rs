@@ -1533,7 +1533,6 @@ fn a_nodes_place_catches_a_check_of_the_node_alone() {
         Ok(())
     );
     for name in [
-        "placed-volume",
         "placed-address",
         "placed-birth",
         "placed-level",

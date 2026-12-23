@@ -20,18 +20,20 @@
 use aspis_object_id::{ObjectId, Uuid};
 
 use crate::{
-    BlockDevice, Error, Source, Work,
+    BlockDevice, Error, Source,
     engine::Engine,
     format::{
         key::{Key, Part},
         log::{
-            Item, LogRef, LogSize, LogWriter, MAX_LOG_BLOCKS, MAX_SET, MAX_TRANSACTION_BLOCKS,
-            Position, Transaction,
+            self, Item, LogRef, LogSize, LogWriter, MAX_LOG_BLOCKS, MAX_SET,
+            MAX_TRANSACTION_BLOCKS, Position, Transaction,
         },
         record::Value,
     },
+    memory::Buffers,
     store::Record,
     tree::Tree,
+    witness::Seen,
 };
 
 /// The blocks of the log since the last checkpoint: those written, and the
@@ -183,7 +185,7 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
         let mut records = Records::new(objects);
         for n in 1..=blocks {
             let block = &mut work.io.0;
-            let mut writer = LogWriter::new(block, &uuid, &self.position, n == 1);
+            let mut writer = LogWriter::new(block, &self.position, n == 1);
             let mut left = records.peek(tree)?;
             while let Some((key, _)) = left {
                 let value = tree.get(&key)?.ok_or(Error::Corrupt)?;
@@ -199,32 +201,47 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
                 return Err(Error::Corrupt);
             }
             let next = tree.space.allocate().ok_or(Error::NoSpace)?;
-            let position = writer.finish(next, n == blocks);
-            let position = position.map_err(|_| Error::Corrupt)?;
+            let done = writer.finish(next, n == blocks);
+            done.map_err(|_| Error::Corrupt)?;
+            let (at, block) = (&self.position, &mut work.io.0);
+            let position = log::seal(&mut tree.sealer(), &uuid, at, block)?;
             tree.device.write(self.position.address, &work.io)?;
             tree.news = true;
             self.log.push(next)?;
             self.position = position;
         }
-        tree.device.flush()?;
+        self.end_append()
+    }
+
+    /// Makes what was appended durable.
+    fn end_append(&mut self) -> Result<(), Error> {
+        self.tree.device.flush()?;
+        self.witness_log();
         Ok(())
+    }
+
+    /// Writes down how far the log of the last root record is durable.
+    pub(crate) fn witness_log(&mut self) {
+        let seen = Seen::new(&self.work.root, &self.position);
+        self.witness.note(&seen);
     }
 
     /// Appends an authority's new mark, and makes it durable.
     pub(crate) fn append_counter(&mut self, authority: &Uuid, mark: u64) -> Result<(), Error> {
         let Self { tree, work, .. } = self;
         let uuid = tree.volume().uuid;
-        let mut writer = LogWriter::new(&mut work.io.0, &uuid, &self.position, true);
+        let mut writer = LogWriter::new(&mut work.io.0, &self.position, true);
         let put = writer.counter(authority, mark);
         put.map_err(|_| Error::Corrupt)?;
         let next = tree.space.allocate().ok_or(Error::NoSpace)?;
-        let position = writer.finish(next, true).map_err(|_| Error::Corrupt)?;
+        writer.finish(next, true).map_err(|_| Error::Corrupt)?;
+        let (at, block) = (&self.position, &mut work.io.0);
+        let position = log::seal(&mut tree.sealer(), &uuid, at, block)?;
         tree.device.write(self.position.address, &work.io)?;
         tree.news = true;
         self.log.push(next)?;
         self.position = position;
-        tree.device.flush()?;
-        Ok(())
+        self.end_append()
     }
 
     /// Finds the transactions of the log, and marks their blocks and the
@@ -233,9 +250,14 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
     /// Returns why the log ended, if it ended in something that says it is
     /// a part of it: a commit that a crash cut off, which never returned,
     /// or damage. What it named is held until the next checkpoint.
-    pub(crate) fn find_log(&mut self) -> Result<Option<Error>, Error> {
+    ///
+    /// `Older` if the log doesn't get as far as `seen`, which a witness says
+    /// it was.
+    pub(crate) fn find_log(&mut self, seen: Option<&Seen>) -> Result<Option<Error>, Error> {
         let first = self.position;
+        let mut reached = seen.is_none();
         let cut = loop {
+            reached |= seen.is_some_and(|seen| seen.is_at(&self.position));
             let count = self.log.count;
             match self.check_transaction()? {
                 Ok(next) => self.position = next,
@@ -245,6 +267,9 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
                 }
             }
         };
+        if !reached {
+            return Err(Error::Older);
+        }
         if self.position.index > first.index {
             self.rest = Some(Rest {
                 position: first,
@@ -269,11 +294,12 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
                 return Ok(Err(begun.then_some(Error::Corrupt)));
             }
             tree.device.read(at.address, &mut work.log)?;
-            let block = &work.log.0;
-            let log = match LogRef::check(block, &volume, &at) {
+            let block = &mut work.log.0;
+            // Opening a block that isn't right clears it.
+            let ours = begun || LogRef::claims(block, tree.key, &at);
+            let log = match LogRef::open(block, tree.key, &volume, &at) {
                 Ok(log) => log,
                 Err(why) => {
-                    let ours = begun || LogRef::claims(block, &volume, &at);
                     return Ok(Err(ours.then(|| why.into())));
                 }
             };
@@ -296,10 +322,10 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
                 {
                     return Ok(Err(Some(Error::Corrupt)));
                 }
-                tree.device.read(page.address, &mut work.io)?;
-                let there = page.check_page(&volume.uuid, &key.object, key.offset, &work.io.0);
-                if let Err(why) = there {
-                    return Ok(Err(Some(why.into())));
+                match tree.read_page(&key.object, key.offset, &page, &mut work.io) {
+                    Ok(()) => {}
+                    Err(e @ Error::Media) => return Err(e),
+                    Err(why) => return Ok(Err(Some(why))),
                 }
             }
             self.log.push(log.next_address())?;
@@ -324,7 +350,7 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
         let mut at = rest.position;
         while at.index < rest.end {
             tree.device.read(at.address, &mut work.io)?;
-            let log = LogRef::check(&work.io.0, &volume, &at)?;
+            let log = LogRef::open(&mut work.io.0, tree.key, &volume, &at)?;
             for item in log.items() {
                 if let Item::Record(_, Value::Page(page)) = item {
                     tree.space.keep(page.address);
@@ -340,7 +366,7 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
     pub(crate) fn read_log(&mut self, at: &Position) -> Result<(Position, bool), Error> {
         let Self { tree, work, .. } = self;
         tree.device.read(at.address, &mut work.log)?;
-        let log = LogRef::check(&work.log.0, tree.volume(), at)?;
+        let log = LogRef::open(&mut work.log.0, tree.key, tree.volume(), at)?;
         Ok((log.next(), log.is_last()))
     }
 
@@ -364,12 +390,12 @@ impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
 
 /// Holds the log of the older root record, and the pages it names, as far
 /// as it can be read.
-pub(crate) fn hold_log<D: BlockDevice, S: Source>(tree: &mut Tree<'_, D, S>, work: &mut Work) {
+pub(crate) fn hold_log<D: BlockDevice, S: Source>(tree: &mut Tree<'_, D, S>, work: &mut Buffers) {
     let mut at = work.other.log();
     let volume = *tree.volume();
     tree.space.mark_older(at.address);
     while at.index < MAX_LOG_BLOCKS && tree.device.read(at.address, &mut work.log).is_ok() {
-        let Ok(log) = LogRef::check(&work.log.0, &volume, &at) else {
+        let Ok(log) = LogRef::open(&mut work.log.0, tree.key, &volume, &at) else {
             break;
         };
         for item in log.items() {

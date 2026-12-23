@@ -16,11 +16,11 @@ use aspis_store::{
             Position, Transaction,
         },
         node::NodeRef,
-        pointer::{Pointer, node_checksum, page_checksum},
+        pointer::Pointer,
         record::{COMMITTED, MAX_ATTRIBUTE, NO_FLOOR, Value},
         root::{LogStart, MAX_COUNTERS, MAX_GENESIS, ROOT_LEN, Root, slot_of},
     },
-    testing::{Rng, roundtrip},
+    testing::{KEY, LOCK, Rng, roundtrip},
 };
 use common::*;
 
@@ -78,10 +78,7 @@ fn nodes() {
     let node = NodeRef::new(&block);
     assert_eq!(node.record(1), None);
     assert_eq!(node.child(3), None);
-    assert_eq!(
-        (node.uuid(), node.address(), node.generation()),
-        (UUID, 201, 8)
-    );
+    assert_eq!((node.address(), node.generation()), (201, 8));
 }
 
 #[test]
@@ -89,7 +86,12 @@ fn roots() {
     for root in [root(), root_kept()] {
         assert_eq!(roundtrip::root(root.octets(), 1), Ok(()));
     }
+    for mut root in [root(), root_kept()] {
+        let disk = seal_root(&mut root, 1);
+        assert_eq!(roundtrip::disk_root(&*disk, 1), Ok(()));
+    }
     let r = root();
+    assert_eq!(r.lock(), LOCK);
     assert_eq!(r.seed(), Some(&seed()));
     assert_eq!(r.genesis(), b"opaqu");
     assert_eq!(
@@ -121,18 +123,17 @@ fn full_roots() {
     assert_eq!(r.counters().nth(1), Some((UUID, 5)));
     r.set_genesis(&[0xee; MAX_GENESIS]).unwrap();
     assert_eq!(r.set_genesis(&[0; MAX_GENESIS + 1]), Err(EditError::NoRoom));
-    r.seal();
     assert_eq!(roundtrip::root(r.octets(), 1), Ok(()));
     assert_eq!(r.genesis(), [0xee; MAX_GENESIS]);
 
     // Nothing of the longer record or the old seed stays.
     r.set_genesis(b"x").unwrap();
     r.set_seed(None);
-    r.seal();
+    r.set_lock(&[0xdd; 128]);
     assert_eq!(roundtrip::root(r.octets(), 1), Ok(()));
     assert_eq!((r.genesis(), r.seed()), (&b"x"[..], None));
+    assert_eq!(r.lock(), [0xdd; 128]);
     r.set_genesis(b"").unwrap();
-    r.seal();
     assert_eq!(roundtrip::root(r.octets(), 1), Ok(()));
 
     // What nobody may set.
@@ -151,7 +152,6 @@ fn later_minors() {
     let mut f = r.fields();
     (f.minor, f.compatible) = (7, 1 << 63 | 1);
     r.set_fields(&f).unwrap();
-    r.seal();
     assert_eq!(roundtrip::root(r.octets(), 1), Ok(()));
     assert_eq!(r.fields(), f);
 }
@@ -189,7 +189,7 @@ fn log_blocks() {
 fn full_log_blocks() {
     let position = root().log();
     let mut block = blank();
-    let mut w = LogWriter::new(&mut block, &UUID, &position, true);
+    let mut w = LogWriter::new(&mut block, &position, true);
     let head = Value::Header(header(0, NO_FLOOR, 0, COMMITTED));
     w.record(&Key::new(a(), Part::Header, true), &head).unwrap();
     let mut n = 0;
@@ -231,7 +231,7 @@ fn log_sizes() {
         assert_eq!(size.blocks(), 0);
         let (mut block, mut blocks) = (blank(), 1);
         let mut position = root().log();
-        let mut w = LogWriter::new(&mut block, &UUID, &position, true);
+        let mut w = LogWriter::new(&mut block, &position, true);
         let largest = [1, 40, 513][rng.below(3) as usize];
         for n in 0..1 + rng.below(16) {
             let object = object(0x10000 + n, [1; 5]);
@@ -248,11 +248,11 @@ fn log_sizes() {
                 size.add(object, value.octets_len());
                 if w.record(&key, &value) == Err(EditError::NoRoom) {
                     let next = position.address + 1;
-                    position = w.finish(next, false).unwrap();
+                    w.finish(next, false).unwrap();
                     // The index is no part of the size.
-                    position.index = 0;
+                    position.address = next;
                     blocks += 1;
-                    w = LogWriter::new(&mut block, &UUID, &position, false);
+                    w = LogWriter::new(&mut block, &position, false);
                     w.record(&key, &value).unwrap();
                 }
                 assert_eq!(size.blocks(), blocks);
@@ -267,15 +267,38 @@ fn log_sizes() {
 #[test]
 fn log_claims() {
     let (block, position) = &logs()[1];
-    let says = |block: &[u8; 4096], at: &Position| LogRef::claims(block, &VOLUME, at);
+    let says = |block: &[u8; 4096], at: &Position| LogRef::claims(block, &KEY, at);
     let mut torn = block.clone();
     torn[512..].fill(0);
     assert!(says(block, position) && says(&torn, position));
-    for at in [0, 16, 47, 55] {
+    for at in 0..16 {
         let mut other = block.clone();
         other[at] ^= 1;
         assert!(!says(&other, position), "{at}");
     }
+    // Another place in the log, another log, another address, another key.
+    for other in [
+        Position {
+            index: position.index + 1,
+            ..*position
+        },
+        Position {
+            base: position.base + 1,
+            ..*position
+        },
+        Position {
+            address: position.address + 1,
+            ..*position
+        },
+    ] {
+        assert!(!says(block, &other), "{other:?}");
+    }
+    assert!(!LogRef::claims(block, &[7; 32], position));
+    // What went before is no part of it: a log that a crash cut off is one
+    // whatever its root record is.
+    let chain = [9; 32];
+    assert!(says(block, &Position { chain, ..*position }));
+    assert!(!says(&wiped(position.address, 1), position));
     assert!(!says(&blank(), position));
 }
 
@@ -286,7 +309,7 @@ fn log_misuse() {
     let head = Value::Header(header(0, NO_FLOOR, 0, COMMITTED));
     let key = Key::new(a(), Part::Header, true);
     let mut block = blank();
-    let mut w = LogWriter::new(&mut block, &UUID, &position, true);
+    let mut w = LogWriter::new(&mut block, &position, true);
     let committed = key.with_working(false);
     let plain = Value::Header(header(0, NO_FLOOR, 0, 0));
     assert_eq!(w.record(&committed, &plain), Err(EditError::Misuse));
@@ -296,9 +319,9 @@ fn log_misuse() {
     assert_eq!(w.counter(&AUTHORITY, 1), Err(EditError::Misuse));
     assert_eq!(w.finish(position.address, true), Err(EditError::Misuse));
 
-    let w = LogWriter::new(&mut block, &UUID, &position, true);
+    let w = LogWriter::new(&mut block, &position, true);
     assert_eq!(w.finish(401, true), Err(EditError::Misuse), "empty");
-    let mut w = LogWriter::new(&mut block, &UUID, &position, true);
+    let mut w = LogWriter::new(&mut block, &position, true);
     w.counter(&AUTHORITY, 1).unwrap();
     assert_eq!(w.record(&key, &head), Err(EditError::Misuse));
     assert_eq!(w.finish(401, false), Err(EditError::Misuse));
@@ -306,34 +329,41 @@ fn log_misuse() {
         index: MAX_LOG_BLOCKS,
         ..position
     };
-    let mut w = LogWriter::new(&mut block, &UUID, &full, true);
+    let mut w = LogWriter::new(&mut block, &full, true);
     w.counter(&AUTHORITY, 1).unwrap();
     assert_eq!(w.finish(401, true), Err(EditError::Misuse));
 }
 
-/// A page's checksum covers whose it is, where in it and when it was
-/// written, so that a page in another's place is found out.
+/// Whose a page is, where in it, when it was written and where it lies are
+/// bound to it, so that a page in another's place is found out. A page that
+/// doesn't open is zeros after.
 #[test]
-fn page_checksums() {
-    let page = Box::new([0x5a; 4096]);
-    let sum = page_checksum(&UUID, &a(), 4096, 7, &page);
-    let p = Pointer {
-        address: 300,
-        birth: 7,
-        checksum: sum,
-    };
+fn sealed_pages() {
+    let page = Block([0x5a; 4096]);
+    let (sealed, p) = seal_page(&page, 4096, (300, 7), 1);
+    assert_eq!((p.address, p.birth), (300, 7));
     assert_eq!(Pointer::from_octets(&p.octets()), p);
-    assert_eq!(p.check_page(&UUID, &a(), 4096, &page), Ok(()));
+    let open = |p: &Pointer, uuid, id, offset, sealed: &Octets| {
+        let mut block = sealed.clone();
+        let opened = p.open_page(&KEY, &uuid, &id, offset, &mut block);
+        let want = if opened.is_ok() { page.0 } else { [0; 4096] };
+        assert!(*block == want);
+        opened
+    };
+    assert_eq!(open(&p, UUID, a(), 4096, &sealed), Ok(()));
     let no = Err(Refusal::Checksum);
-    assert_eq!(p.check_page(&AUTHORITY, &a(), 4096, &page), no);
-    assert_eq!(p.check_page(&UUID, &b(), 4096, &page), no);
-    assert_eq!(p.check_page(&UUID, &a(), 0, &page), no);
-    let older = Pointer { birth: 6, ..p };
-    assert_eq!(older.check_page(&UUID, &a(), 4096, &page), no);
-    let mut torn = page.clone();
+    assert_eq!(open(&p, AUTHORITY, a(), 4096, &sealed), no);
+    assert_eq!(open(&p, UUID, b(), 4096, &sealed), no);
+    assert_eq!(open(&p, UUID, a(), 0, &sealed), no);
+    assert_eq!(
+        open(&Pointer { birth: 6, ..p }, UUID, a(), 4096, &sealed),
+        no
+    );
+    let elsewhere = Pointer { address: 301, ..p };
+    assert_eq!(open(&elsewhere, UUID, a(), 4096, &sealed), no);
+    let mut torn = sealed.clone();
     torn[4095] ^= 1;
-    assert_eq!(p.check_page(&UUID, &a(), 4096, &torn), no);
-    assert_ne!(node_checksum(&page), sum);
+    assert_eq!(open(&p, UUID, a(), 4096, &torn), no);
 }
 
 /// `Debug` prints neither the seed nor the genesis record, whatever holds
@@ -343,7 +373,6 @@ fn debug_prints_no_secrets() {
     let mut r = root();
     r.set_seed(Some(&[0xc7; 64]));
     r.set_genesis(&[0xd9; 100]).unwrap();
-    r.seal();
     let mut block = Block::ZERO;
     block.0.copy_from_slice(&r.octets()[..4096]);
     for text in [

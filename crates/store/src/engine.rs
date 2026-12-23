@@ -10,7 +10,8 @@
 //!    head of the next log, which starts empty;
 //! 2. flushes, so that all the new root record will name is durable;
 //! 3. writes the root record of g to slot g mod 2, over that of g − 2, and
-//!    flushes;
+//!    flushes. The witness has the record as begun before, and as the one
+//!    that counts after (`witness`);
 //! 4. frees what was held for the record of g − 2.
 //!
 //! A crash before the end of step 3 leaves the record of g − 1, and a
@@ -24,13 +25,16 @@
 //! nothing that the rest needs is freed.
 
 use crate::{
-    Block, BlockDevice, Error, IoError, Source, Work,
+    Block, BlockDevice, Error, IoError, Source,
     format::{
-        log::{MAX_SET, Position},
+        log::{self, MAX_SET, Position},
         root::{Fields, LogStart, ROOT_BLOCKS, Root, SLOTS, slot_of},
     },
     intent::{Limits, LogBlocks, Rest},
+    memory::Buffers,
+    seal::Sealer,
     tree::Tree,
+    witness::{Seen, Witness},
 };
 
 /// The free blocks that [`Engine::ensure`] leaves beside those it is asked
@@ -40,17 +44,19 @@ pub const MARGIN: u64 = 64;
 /// A mounted volume below its objects: the tree and its checkpoints.
 pub struct Engine<'m, D, S: Source> {
     pub(crate) tree: Tree<'m, D, S>,
-    pub(crate) work: &'m mut Work,
+    pub(crate) work: &'m mut Buffers,
+    pub(crate) witness: Witness<'m>,
     pub(crate) log: LogBlocks,
     /// Where the log goes on.
     pub(crate) position: Position,
     /// What a mount has still to replay.
     pub(crate) rest: Option<Rest>,
     pub(crate) limits: Limits,
-    /// Whether a checkpoint clears the head of its log. The root record of
-    /// a mount may be the same, to the last octet, as one that an earlier
-    /// mount of the same volume wrote and the disk lost. What that one's
-    /// log had must not follow this one.
+    /// Whether a checkpoint clears the head of its log. An earlier mount
+    /// of the same volume may have had a log at the same address, with the
+    /// same base, whose root record the disk lost. Its first block can't
+    /// follow this mount's record, but it claims that it does, and the next
+    /// mount would report a commit that was cut off.
     pub(crate) clears_head: bool,
     /// Whether the older root record lacks something that the newer one has.
     pub(crate) second: bool,
@@ -61,11 +67,12 @@ pub struct Engine<'m, D, S: Source> {
 
 impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
     /// The volume whose root record is `work`'s.
-    pub(crate) fn new(tree: Tree<'m, D, S>, work: &'m mut Work) -> Self {
+    pub(crate) fn new(tree: Tree<'m, D, S>, work: &'m mut Buffers, witness: Witness<'m>) -> Self {
         let position = work.root.log();
         Self {
             tree,
             work,
+            witness,
             log: LogBlocks::new(position.address),
             position,
             rest: None,
@@ -119,7 +126,8 @@ impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
             None => {
                 let head = tree.space.allocate().ok_or(Error::NoSpace)?;
                 if self.clears_head {
-                    self.work.io.clear();
+                    let uuid = tree.volume().uuid;
+                    log::seal_wiped(&mut tree.sealer(), &uuid, head, &mut self.work.io.0)?;
                     tree.device.write(head, &self.work.io)?;
                 }
                 LogStart::Here(head)
@@ -139,9 +147,18 @@ impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
             .root
             .set_fields(&fields)
             .map_err(|_| Error::Corrupt)?;
-        self.work.root.seal();
-        write_root(&mut tree.device, &mut self.work.io, &self.work.root)?;
+        let work = &mut *self.work;
+        work.root.seal(&mut tree.sealer(), &mut work.io.0)?;
+        // A log that is kept is durable to its end, however much of it this
+        // record says is replayed.
+        let end = match log {
+            LogStart::Here(_) => work.root.log(),
+            LogStart::Kept(_) => self.position,
+        };
+        self.witness.begin(&Seen::new(&work.root, &end));
+        write_root(&mut tree.device, &mut work.io, &work.root)?;
         tree.device.flush()?;
+        self.witness.settle();
 
         if let LogStart::Here(head) = log {
             for address in self.log.all() {
@@ -150,7 +167,7 @@ impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
                 }
             }
             self.log = LogBlocks::new(head);
-            self.position = self.work.root.log();
+            self.position = end;
         }
         tree.advance();
         self.second = core::mem::take(&mut tree.news);
@@ -214,17 +231,30 @@ impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
     }
 }
 
-/// Writes a sealed root record to its slot. `io` is cleared after: the
-/// record may hold the seed and the genesis record.
-pub(crate) fn write_root<D: BlockDevice>(
+/// Seals a root record, whose changes are all made, and writes it to its
+/// slot.
+pub(crate) fn seal_root<D: BlockDevice, S: Source>(
     device: &mut D,
+    sealer: &mut Sealer<'_, S>,
     io: &mut Block,
-    root: &Root,
-) -> Result<(), IoError> {
+    root: &mut Root,
+) -> Result<(), Error> {
+    root.seal(sealer, &mut io.0)?;
+    Ok(write_root(device, io, root)?)
+}
+
+/// Writes a root record that was sealed to its slot. `io` has its first
+/// block, sealed.
+fn write_root<D: BlockDevice>(device: &mut D, io: &mut Block, root: &Root) -> Result<(), IoError> {
     let slot = slot_of(root.fields().generation);
     let mut done = Ok(());
-    for (address, part) in slot_blocks(slot).zip(root.octets().as_chunks().0) {
-        io.0 = *part;
+    for (i, (address, part)) in slot_blocks(slot)
+        .zip(root.octets().as_chunks().0)
+        .enumerate()
+    {
+        if i > 0 {
+            io.0 = *part;
+        }
         done = done.and_then(|()| device.write(address, io));
     }
     io.clear();

@@ -230,6 +230,14 @@ impl SimDisk {
         }
     }
 
+    /// Every write of the journal that didn't fail, in order.
+    pub fn written(&self) -> impl Iterator<Item = (u64, &[u8; BLOCK_SIZE])> + '_ {
+        self.journal.iter().filter_map(|event| match event {
+            Event::Write(w) if !w.failed => Some((w.block, &*w.octets)),
+            _ => None,
+        })
+    }
+
     /// Forgets the journal: what the device shows is durable.
     pub fn settle(&mut self) {
         self.base = self.now.clone();

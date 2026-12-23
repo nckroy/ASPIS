@@ -4173,12 +4173,13 @@ fn a_fault_handler_asks_why_a_page_isnt_there() {
     v.create(id, OWNER, 3 * 4096 - 5).unwrap();
     let mut page = aspis_store::Block::ZERO;
     page.0[9] = 9;
+    let before = aspis_store::testing::objects::device(v).events();
     v.write_page(id, 1, &page).unwrap();
-    v.commit(&[id]).unwrap();
-    // The write of the page itself, the only block that starts so.
+    // The write of the page itself, which is all that the call wrote.
     let disk = aspis_store::testing::objects::device(v);
-    let starts = |b: &u64| disk.image().block(*b)[..12] == page.0[..12];
-    let at = disk.image().written().find(starts).unwrap();
+    assert_eq!(disk.events(), before + 1);
+    let at = disk.written_by(before).unwrap();
+    v.commit(&[id]).unwrap();
 
     let mut l = Loop::new(storage, 0);
     l.badge = PAGE_ERROR;
