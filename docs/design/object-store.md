@@ -621,7 +621,7 @@ These are from before step 5. A commit costs about 15 to 20 ms a page here, at a
 
 | What | Measured |
 |---|---|
-| A commit of 900 pages in which memory is asked for | 14.4 to 18.3 s in one turn, in four runs. In three slower ones 24.6 to 30.0 s in two turns, and the first run of all took 32.3 s |
+| A commit of 900 pages in which memory is asked for | 14.4 to 18.3 s in one turn, in four runs. In three slower ones 24.6 to 30.0 s in two turns, and the first run of all took 32.3 s. Since then such a commit also does what it leaves over before it answers: 19.1 s on 4 cores and 19.9 s on 1, one run each |
 | From such a request to its first free page | 97 to 382 ms, in 8 runs. 32 to 64 pages went back during each commit |
 | The store's own commit of 900 pages | 0.6 to 1.0 s, and 1.5 s with a checkpoint in it, for 1,000 pages of an object of 5,000 |
 | The longest time without a look for the memory server | In a commit 1.0 to 1.7 s, in three runs. Between calls 1.0 to 2.2 s, and once 3.1 s: a step of an eviction with a checkpoint in it |
