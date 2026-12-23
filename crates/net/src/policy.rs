@@ -149,6 +149,14 @@ pub const PRODUCTION: [Row; 1] = [NETWORK_SERVER];
 #[cfg(feature = "time-flows")]
 pub const PRODUCTION: [Row; 3] = [NETWORK_SERVER, TIME_DATAGRAMS, TIME_SEGMENTS];
 
+/// What a program with the tests' rows holds, and says at its start. `cargo
+/// xtask check-production` looks for it, and no production image has it.
+#[cfg(feature = "test-flows")]
+pub const TEST_FLOWS: Option<&str> = Some("ASPIS-TEST-FLOWS");
+/// None: this build has no row for tests.
+#[cfg(not(feature = "test-flows"))]
+pub const TEST_FLOWS: Option<&str> = None;
+
 /// Every row of this build. Only a test build has more than
 /// [`PRODUCTION`]'s.
 #[cfg(not(feature = "test-flows"))]

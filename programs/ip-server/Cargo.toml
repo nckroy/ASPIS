@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+# The crate with its logic is `aspis-ip-server`, so the program has this name.
+# Its entry in the initial image is `ip-server`.
+name = "aspis-ip-server-program"
+description = "The server that owns a node's network card and serves aspis.net.udp (ADR 0089; C75)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-ip-server` and `aspis-net`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-ip-server-program"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# The flows of the tests' clients (`aspis_net::policy`). xtask turns it on
+# for the test flavor alone, and the program refuses it without
+# `cfg(aspis_test_build)`.
+test-flows = ["aspis-ip-server/test-flows"]
+# The two flows of network-time (C34c). xtask turns it on once an image has
+# that program, and none has it yet.
+time-flows = ["aspis-ip-server/time-flows"]
+
+[dependencies]
+# The server's logic, and the settings, the record and the lines of the
+# stack.
+aspis-ip-server.workspace = true
+aspis-net.workspace = true
+# The process, its worker, and the memory that its clients have for a while.
+aspis-driver.workspace = true
+# The environment, and the name of the keep memory.
+aspis-boot.workspace = true
+# The random octets.
+aspis-random.workspace = true
+# The turns of its loop.
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+# The entry point, the slots, the windows and the thread's eventcount.
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[lints]
+workspace = true

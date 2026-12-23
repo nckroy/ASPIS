@@ -82,6 +82,7 @@ members = [
     "programs/pcie",
     "programs/virtio-blk",
     "programs/virtio-net",
+    "programs/ip-server",
     "programs/virtio-rng",
     "programs/bootfb",
     "programs/entropy-service",
@@ -205,6 +206,9 @@ aspis-crypto = { path = "crates/crypto", default-features = false }
 # The entropy service's logic (ADR 0076; C21).
 aspis-entropy = { path = "crates/entropy" }
 aspis-random = { path = "crates/random" }
+# The IP server, for its program and the boot manifest (ADR 0089; C75).
+aspis-net = { path = "crates/net" }
+aspis-ip-server = { path = "crates/ip-server" }
 # The object ID library (ADR 0070, rule 11), without its default
 # `authority` feature: a user that only parses and prints IDs, such as
 # idl-rt, takes no cryptography. One that derives authorities adds it.
