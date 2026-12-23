@@ -379,6 +379,36 @@ fn a_device_that_needs_a_reset_doesnt_start() {
     assert!(!driver.transport.needs_reset());
 }
 
+/// A device may say that its configuration goes on to the end of the BAR. The
+/// driver believes it, and reads up to there and no further. What it gets is
+/// the device's to say.
+#[test]
+fn a_configuration_as_long_as_the_device_says() {
+    let start = 0x2000;
+    let length = BAR_SIZE as u32 - start;
+    let device = device(|d| d.space[0x6c / 4] = length);
+    let mut driver = Driver::new(&device);
+    driver.start().unwrap();
+    let t = &mut driver.transport;
+    assert_eq!(t.configuration(|c| c.read8(0xff)), Ok(0x9f));
+    assert_eq!(t.configuration(|c| c.read16(0xfe)), Ok(0x9f9e));
+    assert_eq!(
+        t.configuration(|c| c.read64(0xfc)),
+        Ok(0xa3a2_a1a0_9f9e_9d9c)
+    );
+    for at in 0..=length {
+        let result = t.configuration(|c| c.read8(at));
+        assert_eq!(result.is_ok(), at < length, "{at:#x}");
+    }
+    for at in [length - 7, length - 4, u32::MAX - 7, u32::MAX - 3] {
+        let result = t.configuration(|c| c.read64(at));
+        assert_eq!(result, Err(Fault::Configuration), "{at:#x}");
+    }
+    // One that goes on past the BAR isn't used at all.
+    let long = [(0x6c, length + 1)];
+    assert_eq!(found(&long), Err(Fault::Region(Part::Device)));
+}
+
 #[test]
 fn a_configuration_is_read_in_one_generation() {
     let device = RefCell::new(Device::new());

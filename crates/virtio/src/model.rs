@@ -56,7 +56,8 @@ pub const COMMON: u64 = 0;
 pub const INTERRUPT: u64 = 0x1000;
 pub const CONFIGURATION: u64 = 0x2000;
 pub const NOTIFY: u64 = 0x3000;
-/// The octets of the device's configuration: octet `n` reads as `0xa0 + n`.
+/// The octets of the device's configuration: octet `n` reads as `0xa0 + n`,
+/// modulo 256.
 pub const CONFIGURATION_LENGTH: u32 = 0x3c;
 /// How many vectors it has.
 pub const VECTORS: u16 = 3;
@@ -530,7 +531,8 @@ impl<'a> Device<'a> {
                 let i = (at - CONFIGURATION) as u32;
                 let end = i + size as u32;
                 assert!(end <= CONFIGURATION_LENGTH || !self.usual());
-                let octets = core::array::from_fn(|n| 0xa0u8.wrapping_add(i as u8 + n as u8));
+                // A device that lies about its length is read far out.
+                let octets = core::array::from_fn(|n| (0xa0 + i as usize + n) as u8);
                 u32::from_le_bytes(octets) & mask
             }
             _ => 0,
