@@ -47,6 +47,11 @@ pub trait Clock {
 pub struct NoEntropy;
 
 /// The entropy service (`aspis.entropy`).
+///
+/// **An answer may be older than a restore** that came while it was on its
+/// way, and a copy of this machine then has the same octets (ADR 0076, rule
+/// 8). Nothing here looks for that. A program that fills `out` with
+/// `aspis_random::Random::fill` gives none from before a restore.
 pub trait Entropy {
     /// Fills `out`, at most 512 octets.
     fn generate(&mut self, out: &mut [u8], until: Time) -> Result<(), NoEntropy>;

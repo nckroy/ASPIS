@@ -39,7 +39,9 @@ macro_rules! a_turn {
 /// What the engine reaches beside its endpoint. **None of it waits.**
 /// Whoever leaves something there for the engine wakes it.
 pub trait Outside {
-    /// Octets of the entropy service's ([`Turn::random`]).
+    /// Octets of the entropy service's ([`Turn::random`]). It has no error,
+    /// but `aspis_random::Random::fill` waits or fails after a restore until
+    /// the reseed. What the program does then isn't decided yet.
     fn random(&mut self, out: &mut [u8]);
     /// The next datagram that came, in the place of what `buffer` holds, and
     /// where it is from.

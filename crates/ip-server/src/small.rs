@@ -67,6 +67,10 @@ impl<T: Copy + Default, const N: usize> List<T, N> {
 /// up. So each 32 octets are SHA3-256 of a state, and another hash gives the
 /// next state. Who learns some of them learns neither the others nor the
 /// state.
+///
+/// **It doesn't look for a restore yet.** Two copies of one machine go on with
+/// the same chain, until their programs start again. ADR 0076, rule 8 asks
+/// more of a process's own generator.
 pub(crate) struct Chain([u8; 32]);
 
 impl Chain {

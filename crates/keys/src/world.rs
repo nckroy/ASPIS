@@ -50,7 +50,8 @@ pub trait Clock {
 /// `not_yet`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shortage {
-    /// It has no physical entropy, or not enough yet.
+    /// It has no physical entropy, or not enough yet. Its first seed, which
+    /// `aspis.entropy` calls `gate`, counts as this too.
     Physical,
     /// It takes a new seed, after the machine was resumed or restored.
     Reseed,
@@ -72,7 +73,8 @@ pub struct Machine {
     /// copy, or one that was put back to an earlier state.
     pub new_machines: u64,
     /// Which generation of a virtual machine this is, if the hypervisor
-    /// says.
+    /// says. `status` of `aspis.entropy` says only whether this platform can
+    /// tell a new machine, so a program has nothing to put here yet.
     pub vm_generation: Option<[u8; 16]>,
 }
 
@@ -80,6 +82,10 @@ pub struct Machine {
 ///
 /// **It looks for a new machine when it handles a request.** So the service
 /// makes a request first and reads the restore eventcount after it.
+///
+/// **An answer may be older than a restore** that came while it was on its
+/// way (ADR 0076, rule 8). The service compares the eventcount with what it
+/// was before the request, and drops the octets if it moved.
 pub trait Entropy {
     /// The restore eventcount. It is read from the kernel, so it never waits.
     fn restores(&mut self) -> u64;
