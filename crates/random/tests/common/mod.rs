@@ -526,7 +526,12 @@ fn serve(p: &Process, endpoint: CSlot) -> (Rc<Control>, Loop) {
 
 impl World {
     pub fn new() -> World {
-        let node = Node::new();
+        World::on(&Node::new())
+    }
+
+    /// The same on a node that has other servers too.
+    pub fn on(node: &Node) -> World {
+        let node = node.clone();
         let service = Process::new(&node);
         let endpoint = service.k.slot(1);
         service.k.endpoint(endpoint);
@@ -562,6 +567,19 @@ impl World {
     /// It receives nothing from now on.
     pub fn stops(&self) {
         self.node.stop(&self.service.k, self.endpoint);
+    }
+
+    /// The service starts again: its sessions and its eventcounts are gone,
+    /// and it has counted no draw. Its grant is as good as before.
+    pub fn starts_again(&self) {
+        self.ends_sessions();
+        let k = &self.service.k;
+        for p in &self.c.points[..PAGE] {
+            assert!(k.revoke(*p) && k.delete(*p));
+            k.eventcount(*p);
+        }
+        self.c.noticed.set(0);
+        self.c.drawn.set(0);
     }
 
     /// Every session is over, as when the client's grant is minted anew.
@@ -629,11 +647,7 @@ impl World {
     }
 
     pub fn view(&self) -> View {
-        View {
-            k: self.client.k.clone(),
-            window: None,
-            refuses: Rc::default(),
-        }
+        View::of(&self.client.k)
     }
 
     /// The client gave back all that it had.
@@ -661,6 +675,17 @@ pub struct View {
     window: Option<Window>,
     /// The next maps fail.
     pub refuses: Rc<Cell<bool>>,
+}
+
+impl View {
+    /// In the process of this thread.
+    pub fn of(k: &Thread) -> View {
+        View {
+            k: k.clone(),
+            window: None,
+            refuses: Rc::default(),
+        }
+    }
 }
 
 impl Page for View {
