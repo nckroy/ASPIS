@@ -17,13 +17,10 @@
 //! A flood of messages would put the pieces off for ever, so after
 //! [`FLOOD`] messages in a row one piece is done anyway.
 //!
-//! **Many pieces must not make the server deaf.** The memory server's
-//! requests to evict go only to a server that waits in a receive at that
-//! moment, and a receive whose deadline is past doesn't wait. A large commit
-//! leaves seconds of work, in which no request would arrive, and the memory
-//! server gives a pager 5 s. So before a piece that isn't a step of an
-//! eviction, the receive waits for [`LISTEN_MS`] if none has for
-//! [`DEAF_MS`].
+//! **No piece makes the server deaf to the memory server**, whose requests
+//! to evict another thread receives ([`crate::ear`]). The server looks for
+//! one before each round, so one that comes in a piece waits for that piece
+//! and for nothing else.
 
 /// The messages in a row after which one piece is done.
 pub const FLOOD: u32 = 32;
@@ -33,14 +30,6 @@ pub const FLOOD: u32 = 32;
 pub const CHECKPOINT_SECONDS: u64 = 5;
 /// The budget of one piece of [`Piece::Work`], in the store's units.
 pub const WORK: u64 = 8;
-
-/// The longest that pieces follow each other with no receive that waits, but
-/// for the last one's own time. The memory server gives a job that is short
-/// 1 s to get memory from other jobs.
-pub const DEAF_MS: u64 = 250;
-/// How long a receive waits then. The memory server looks every 10 ms, and
-/// has some time to run in every 20 ms.
-pub const LISTEN_MS: u64 = 50;
 
 /// A piece of background work, in the order they go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,8 +65,7 @@ pub enum Next {
     /// for as long as it takes.
     Receive {
         /// The count, which may be past: then only a message that waits
-        /// already is taken, and none that is sent only to a server that
-        /// waits.
+        /// already is taken.
         until: Option<u64>,
     },
     /// Does this piece.
@@ -100,13 +88,6 @@ pub struct Clock {
     messages: u32,
     /// Whether the last receive ended with nothing.
     idle: bool,
-    /// Counts in [`DEAF_MS`] and in [`LISTEN_MS`].
-    deaf: u64,
-    listen: u64,
-    /// When the last receive ended that waited that long, and in vain.
-    heard: u64,
-    /// The deadline of the receive that is next, if it waits that long.
-    waits: Option<u64>,
 }
 
 impl Clock {
@@ -120,10 +101,6 @@ impl Clock {
             rest: [None; 2],
             messages: 0,
             idle: false,
-            deaf: hz.saturating_mul(DEAF_MS) / 1_000,
-            listen: hz.saturating_mul(LISTEN_MS) / 1_000,
-            heard: now,
-            waits: None,
         }
     }
 
@@ -143,16 +120,12 @@ impl Clock {
     pub fn message(&mut self) {
         self.messages = self.messages.saturating_add(1);
         self.idle = false;
-        self.waits = None;
     }
 
     /// A receive ended with no message.
     pub fn nothing(&mut self) {
         self.messages = 0;
         self.idle = true;
-        if let Some(until) = self.waits.take() {
-            self.heard = until;
-        }
     }
 
     /// The piece was done. After a [`Piece::Checkpoint`] the caller says
@@ -177,7 +150,7 @@ impl Clock {
     }
 
     /// What to do now.
-    pub fn next(&mut self, now: u64, wants: &Wants) -> Next {
+    pub fn next(&self, now: u64, wants: &Wants) -> Next {
         // When each piece is due. A time that has come is as good as now.
         let evict = wants.evict.then_some(now);
         let checkpoint = self.checkpoint(now, wants).filter(|_| !wants.offline);
@@ -197,13 +170,6 @@ impl Clock {
             return Next::Do(piece);
         }
         let until = all.into_iter().filter_map(|(_, at)| at).min();
-        let is_deaf = !wants.evict && now.saturating_sub(self.heard) >= self.deaf;
-        let listened = now.saturating_add(self.listen);
-        let until = until.map(|at| match is_deaf && at <= now {
-            true => listened,
-            false => at,
-        });
-        self.waits = until.filter(|&at| at >= listened);
         Next::Receive { until }
     }
 

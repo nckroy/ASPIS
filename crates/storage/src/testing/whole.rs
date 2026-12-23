@@ -7,8 +7,9 @@
 //! [`Whole::turn`] is one message. It checks what has to be true of every
 //! turn:
 //!
-//! - it copies at most as many pages as the cache has frames, and evicts at
-//!   most [`GROUP`], but for the pages past an object's end;
+//! - it copies at most as many pages as the cache has frames, but for those
+//!   that a client makes dirty again meanwhile;
+//! - a piece of background work evicts at most [`GROUP`];
 //! - a page request reads one page, and no more nodes of the tree than are
 //!   on the ways to the object's header and to the page ([`READS`]);
 //! - no page of an open object is resident past where the server would look
@@ -24,10 +25,7 @@ use std::{
 };
 
 use aspis_object_id::{ObjectId, Uuid};
-use aspis_pager::{
-    clock::{Phase, Wanted},
-    registry::Done,
-};
+use aspis_pager::{clock::Phase, registry::Done};
 use aspis_store::{
     BLOCK_SIZE, Block, BlockDevice, IoError, Store,
     testing::{
@@ -37,12 +35,12 @@ use aspis_store::{
 };
 
 use super::{
-    Outside,
+    Asks, Outside,
     cache::{Cache, Memory, Not, Octets, slots_from},
 };
 use crate::{
     calls::LONGEST_TURN_MS,
-    clock::{LISTEN_MS, Piece},
+    clock::Piece,
     disk::Line,
     open::{Open, ROWS, Table},
     pager::{GROUP, Machine, Storage},
@@ -200,14 +198,19 @@ impl Around {
             outside.clone(),
             outside,
         );
-        let storage = RefCell::new(storage);
+        let asks = Asks::new(self.outside.clone());
+        let (storage, mut lender) = (RefCell::new(storage), asks.clone());
+        let mut server = Server::new(&storage).unwrap();
+        asks.about(server.key());
+        server.lends(&mut lender);
         f(&mut Whole {
-            server: Server::new(&storage, 1_000).unwrap(),
+            server,
             disk: self.disk.clone(),
             cache: self.cache.clone(),
             outside: self.outside.clone(),
             frames: self.frames,
-            asks: 0,
+            asks,
+            again: 0,
             reports: 0,
         })
     }
@@ -236,17 +239,21 @@ pub struct Whole<'c, 'm> {
     /// Its clock and its log.
     pub outside: Outside,
     frames: usize,
-    asks: u64,
+    /// The memory server.
+    pub asks: Asks,
+    /// How many pages clients may make dirty again while a turn lasts.
+    pub again: u64,
     /// How often it reported that it had failed.
     pub reports: u32,
 }
 
-impl<'m> Whole<'_, 'm> {
+impl<'c, 'm> Whole<'c, 'm> {
     /// Handles a message, and checks the turn (module docs).
-    pub fn turn<R>(&mut self, f: impl FnOnce(&mut Storage<'m, Plain>) -> R) -> R {
+    pub fn turn<R>(&mut self, f: impl FnOnce(&mut Server<'c, 'm, Plain>) -> R) -> R {
         self.cache.turn();
         let from = self.outside.now();
-        let r = f(&mut self.server.turn().unwrap());
+        self.server.turn().unwrap();
+        let r = f(&mut self.server);
         self.server.message();
         self.check(from, u64::MAX);
         r
@@ -256,7 +263,7 @@ impl<'m> Whole<'_, 'm> {
         let took = self.outside.now() - from;
         assert!(took <= LONGEST_TURN_MS, "a turn of {took} ms");
         let turn = self.cache.turn();
-        assert!(turn.copied <= self.frames as u64, "{turn:?}");
+        assert!(turn.copied <= self.frames as u64 + self.again, "{turn:?}");
         assert!(turn.evicted <= most_evicted, "{turn:?}");
         self.reaches();
         for left in self.cache.left() {
@@ -323,16 +330,14 @@ impl<'m> Whole<'_, 'm> {
     }
 
     /// Does what the server's loop does while no message comes, until it
-    /// would wait for longer than to listen between two pieces. Gives the
-    /// answers for the memory server.
+    /// would wait. Gives the last answer for the memory server.
     pub fn idle(&mut self) -> Option<Done> {
         let mut answer = None;
         for _ in 0..100_000 {
             match self.server.step() {
                 Step::Report => self.reports += 1,
                 Step::Receive { until } => match until {
-                    Some(at) if at <= self.outside.now() + LISTEN_MS => {
-                        self.outside.pass(at.saturating_sub(self.outside.now()));
+                    Some(at) if at <= self.outside.now() => {
                         self.server.nothing();
                     }
                     _ => return answer,
@@ -352,17 +357,10 @@ impl<'m> Whole<'_, 'm> {
 
     /// Asks for pages as the memory server does, and waits for the answer.
     pub fn reclaim(&mut self, pages: u32, phase: Phase, within_ms: u64) -> u32 {
-        self.asks += 1;
-        let wanted = Wanted {
-            pages,
-            phase,
-            until: self.outside.now() + within_ms,
-        };
-        let key = self.server.key();
-        self.server.evict(key, self.asks, wanted);
-        self.server.message();
+        let ask = self.asks.ask(pages, phase, within_ms);
+        self.server.rung();
         let done = self.idle().expect("an answer to a request to evict");
-        assert_eq!(done.ask, self.asks);
+        assert_eq!(done.ask, ask);
         done.evicted
     }
 

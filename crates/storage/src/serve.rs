@@ -19,8 +19,25 @@
 //! 1. [`Server::step`] says what to do: receive and until when, report that
 //!    the volume has stopped, or do a piece of background work.
 //! 2. After a message, [`Server::message`]. After none, [`Server::nothing`].
-//! 3. A piece is done by [`Server::work`], which may give an answer for the
-//!    memory server.
+//!    After the bell, [`Server::rung`].
+//! 3. A piece is done by [`Server::work`].
+//!
+//! **The memory server is heard all the time** ([`Lender`],
+//! [`crate::ear`]). It gives a pager 5 s, and a commit of all that the cache
+//! holds takes several times as long. So a commit is cut into parts, and
+//! between two of them the server looks whether pages are asked for, and
+//! evicts some ([`HEAR_MS`]). The same goes for a close, and before and after
+//! every other change. Whoever asked gets the answer at once, and the pages
+//! are free before that. What isn't cut is the store's own commit, one
+//! object's shrink, and a step of an eviction.
+//!
+//! **What a commit promises is as if it were one piece.** The answer is
+//! given after the store's own commit has returned, which is after its
+//! flush, and nothing is committed before. A page that an eviction writes
+//! in between is a write beside the commit: of an object of the set it is in
+//! it, as the page would have been, and of any other object nothing is
+//! committed. If such a write fails, the volume has stopped, and the commit
+//! says that it failed.
 //!
 //! **Its end** ([`Storage::finish`]) makes nothing durable that no manager
 //! committed (ADR 0077, rule 3). A server that is ended without it loses
@@ -28,6 +45,7 @@
 //! start used.
 
 use core::cell::{RefCell, RefMut};
+use core::fmt;
 
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::{
@@ -38,6 +56,7 @@ use aspis_store::{BLOCK_SIZE, Error, format::log::MAX_SET, format::record::MAX_A
 
 use crate::{
     clock::{Clock, Next, Piece, WORK, Wants},
+    ear::Asked,
     open::{Open, ROWS},
     pager::{Cached, Machine, PAGE, Pager, Storage, Undone},
     start::{Process, Seed, rewrite_seed},
@@ -47,6 +66,11 @@ use crate::{
 /// The most octets of an object, and of its memory. It bounds the search for
 /// dirty pages.
 pub const LARGEST: u64 = 1 << 30;
+
+/// How long the server evicts between two parts of its work, at the most, but
+/// for the step under way. A step that writes pages back is the last one
+/// too. So a commit goes on whatever the memory server asks.
+pub const HEAR_MS: Ms = 250;
 
 /// Why a client's call isn't done, or not in full. Each but
 /// [`Refused::System`] is an error of `aspis.store/1`.
@@ -104,6 +128,16 @@ pub enum Unfinished {
     Failed,
 }
 
+/// The memory server, if it lends to the cache job.
+pub trait Lender {
+    /// What it asked last, if the server hasn't seen that yet. This waits for
+    /// nothing.
+    fn asked(&mut self) -> Option<Asked>;
+
+    /// Tells it that a request is done.
+    fn done(&mut self, done: Done);
+}
+
 /// An object that is open now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Opened {
@@ -158,7 +192,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Makes an object of zeros and opens it, to grow to `maximum` octets.
-    pub fn create(
+    pub(crate) fn create(
         &mut self,
         id: ObjectId,
         manager: u32,
@@ -185,7 +219,7 @@ impl<M: Machine> Storage<'_, M> {
 
     /// Opens an object to write it, and to grow to `maximum` octets. A
     /// volume that has stopped would keep none of it, so it refuses.
-    pub fn open(&mut self, id: ObjectId, manager: u32, maximum: u64) -> Result<Opened, Refused> {
+    pub(crate) fn open(&mut self, id: ObjectId, manager: u32, maximum: u64) -> Result<Opened, Refused> {
         if maximum > LARGEST {
             return Err(Refused::TooLarge);
         }
@@ -196,7 +230,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Opens an object only to read it.
-    pub fn open_read_only(&mut self, id: ObjectId, manager: u32) -> Result<Opened, Refused> {
+    pub(crate) fn open_read_only(&mut self, id: ObjectId, manager: u32) -> Result<Opened, Refused> {
         let size = self.size_of(id, manager)?;
         let row = self.opened(id, manager, size, 0)?;
         let (open, slots) = self.table.get(row).ok_or(Refused::System)?;
@@ -235,7 +269,12 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Makes an object so many octets long.
-    pub fn resize(&mut self, id: ObjectId, manager: u32, size: u64) -> Result<(), Refused> {
+    pub(crate) fn resize(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        size: u64,
+    ) -> Result<(), Refused> {
         let old = self.size_of(id, manager)?;
         if size > LARGEST {
             return Err(Refused::TooLarge);
@@ -271,8 +310,8 @@ impl<M: Machine> Storage<'_, M> {
         owns.then_some(()).ok_or(Refused::NoSuchObject)
     }
 
-    /// Makes every change of these objects durable, or none.
-    pub fn commit(&mut self, ids: &[ObjectId], manager: u32) -> Result<(), Refused> {
+    /// Whether the manager can commit these objects now.
+    fn can_commit(&mut self, ids: &[ObjectId], manager: u32) -> Result<(), Refused> {
         let twice = |(i, id): (usize, &ObjectId)| ids.iter().skip(i + 1).any(|other| other == id);
         if ids.is_empty() || ids.len() > MAX_SET || ids.iter().enumerate().any(twice) {
             return Err(Refused::InvalidSet);
@@ -280,19 +319,28 @@ impl<M: Machine> Storage<'_, M> {
         for &id in ids {
             self.owns(id, manager)?;
         }
-        self.online()?;
-        for id in ids {
-            if let Some(row) = self.table.find(id) {
-                self.write_back(row)?;
-            }
-        }
+        self.online()
+    }
+
+    /// Makes the changes of these objects durable whose pages are written
+    /// back.
+    fn commit(&mut self, ids: &[ObjectId]) -> Result<(), Refused> {
+        self.kept()?;
         // The answer is true from here on, and not before.
         let committed = self.changing().commit(ids);
         committed.map_err(|e| self.refused(e))
     }
 
+    /// Whether every change of a page is safe that was to be written back
+    /// since the call began. An eviction in between may have lost one, of any
+    /// object, and then the volume has stopped.
+    fn kept(&self) -> Result<(), Refused> {
+        let online = self.takes_changes();
+        online.then_some(()).ok_or(Refused::Failed)
+    }
+
     /// Deletes an object, and closes it.
-    pub fn delete(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+    pub(crate) fn delete(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
         self.size_of(id, manager)?;
         self.online()?;
         let deleted = self.changing().delete(id);
@@ -301,20 +349,25 @@ impl<M: Machine> Storage<'_, M> {
         Ok(())
     }
 
-    /// Closes an object, with its changes kept in the store.
-    pub fn close(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+    /// Whether the manager can close this object now. False: it isn't open.
+    fn can_close(&mut self, id: ObjectId, manager: u32) -> Result<bool, Refused> {
         self.size_of(id, manager)?;
-        let Some(row) = self.table.find(&id) else {
-            return Ok(());
-        };
+        if self.table.find(&id).is_none() {
+            return Ok(false);
+        }
         self.online()?;
-        self.write_back(row)?;
-        self.destroy(row);
+        Ok(true)
+    }
+
+    /// Closes an object whose pages are written back.
+    fn close(&mut self, id: ObjectId) -> Result<(), Refused> {
+        self.kept()?;
+        self.end(&id);
         Ok(())
     }
 
     /// Drops every change of an object since its last commit, and closes it.
-    pub fn revert(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+    pub(crate) fn revert(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
         self.owns(id, manager)?;
         self.online()?;
         let reverted = self.changing().revert(id);
@@ -338,7 +391,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// The value of an attribute.
-    pub fn attribute<'b>(
+    pub(crate) fn attribute<'b>(
         &mut self,
         id: ObjectId,
         manager: u32,
@@ -352,7 +405,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Gives an object an attribute.
-    pub fn set_attribute(
+    pub(crate) fn set_attribute(
         &mut self,
         id: ObjectId,
         manager: u32,
@@ -366,7 +419,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Takes an attribute from an object.
-    pub fn remove_attribute(
+    pub(crate) fn remove_attribute(
         &mut self,
         id: ObjectId,
         manager: u32,
@@ -381,7 +434,7 @@ impl<M: Machine> Storage<'_, M> {
 
     /// Takes the next numbers of an authority. They are on the disk as taken
     /// once it returns. A volume that has stopped gives none.
-    pub fn reserve(&mut self, authority: &Uuid, count: u32) -> Result<(u64, u64), Error> {
+    pub(crate) fn reserve(&mut self, authority: &Uuid, count: u32) -> Result<(u64, u64), Error> {
         if !self.takes_changes() {
             return Err(Error::Offline);
         }
@@ -451,16 +504,30 @@ pub struct Server<'c, 'm, M: Machine> {
     reported: bool,
     /// How long the longest turn took, in milliseconds.
     longest: Ms,
-    /// Counts of the node's virtual timer in a second.
-    hz: u64,
+    lender: Option<&'c mut (dyn Lender + 'c)>,
+    /// When the memory server asked last.
+    came: Ms,
+    /// When the server looked last whether it had.
+    looked: Ms,
+    /// The longest time between two looks, but for the time that it waited
+    /// for messages.
+    deaf: Ms,
+    /// What went back since the commit under way began.
+    back: Option<Back>,
+}
+
+/// The pages that the memory server got back during a commit.
+#[derive(Clone, Copy, Debug, Default)]
+struct Back {
+    pages: u32,
+    /// How long it waited for the first of them.
+    first: Ms,
 }
 
 impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
-    /// Over a volume that was mounted now. `hz` is the frequency of the
-    /// node's virtual timer. `Process::now_ms` must be its count, in
-    /// milliseconds, since a request to evict says its deadline as a count.
-    /// None: `storage` is borrowed.
-    pub fn new(storage: &'c RefCell<Storage<'m, M>>, hz: u64) -> Option<Self> {
+    /// Over a volume that was mounted now, with no memory server
+    /// ([`Server::lends`]). None: `storage` is borrowed.
+    pub fn new(storage: &'c RefCell<Storage<'m, M>>) -> Option<Self> {
         let mut registry = Registry::new();
         let key = registry.reserve()?;
         for row in 0..ROWS {
@@ -468,8 +535,9 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             registry.objects(key)?.add(cached).ok()?;
         }
         let mut s = storage.try_borrow_mut().ok()?;
+        let now = s.process.now_ms();
         Some(Self {
-            clock: Clock::new(s.process.now_ms(), 1_000),
+            clock: Clock::new(now, 1_000),
             generation: s.store.info().generation,
             storage,
             managers: Managers::default(),
@@ -477,8 +545,17 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             key,
             reported: false,
             longest: 0,
-            hz,
+            lender: None,
+            came: 0,
+            looked: now,
+            deaf: 0,
+            back: None,
         })
+    }
+
+    /// This lends to the cache job, and may ask for pages from now on.
+    pub fn lends(&mut self, lender: &'c mut (dyn Lender + 'c)) {
+        self.lender = Some(lender);
     }
 
     /// The place of the cache job's registration with the memory server. Its
@@ -501,36 +578,231 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     }
 
     /// The same, for a message that is handled now: its turn begins.
-    pub fn turn(&self) -> Option<RefMut<'c, Storage<'m, M>>> {
+    pub fn turn(&mut self) -> Option<RefMut<'c, Storage<'m, M>>> {
         let mut storage = self.storage()?;
         storage.begin();
+        self.looked = storage.process.now_ms();
         Some(storage)
+    }
+
+    /// Does this with the storage, in the turn under way.
+    pub(crate) fn with<R>(
+        &self,
+        f: impl FnOnce(&mut Storage<'m, M>) -> Result<R, Refused>,
+    ) -> Result<R, Refused> {
+        f(&mut *self.storage().ok_or(Refused::System)?)
+    }
+
+    fn now(&self) -> Ms {
+        let storage = self.storage();
+        storage.map_or(self.looked, |mut s| s.process.now_ms())
     }
 
     /// The kernel asks for the page at this offset of an object, with this
     /// value on the badge.
-    pub fn fault(&self, badge: u64, offset: u64) {
+    pub fn fault(&mut self, badge: u64, offset: u64) {
         if let Some(mut storage) = self.turn() {
             storage.supply(badge, offset);
         }
     }
 
-    /// The memory server asks for pages, with this key on the badge. The
-    /// request only begins here, and the pieces of background work do it. A
-    /// registration that is over waits for no answer, so its request is
-    /// dropped.
+    /// The memory server asks for pages of the registration with this key.
+    /// The request only begins here, and the pieces of background work do it,
+    /// or the parts of a call. A registration that is over waits for no
+    /// answer, so its request is dropped.
     pub fn evict(&mut self, key: Key, ask: u64, wanted: Wanted) {
         self.registry.begin(key, ask, wanted);
     }
 
-    /// A count of the node's virtual timer as the process's milliseconds.
-    pub(crate) fn ms(&self, count: u64) -> Ms {
-        let ms = u128::from(count) * 1_000 / u128::from(self.hz.max(1));
-        Ms::try_from(ms).unwrap_or(Ms::MAX)
+    /// Looks whether the memory server has asked since the last look.
+    fn listen(&mut self, now: Ms) {
+        self.looked = now;
+        let Some(a) = self.lender.as_mut().and_then(|l| l.asked()) else {
+            return;
+        };
+        self.evict(a.key, a.ask, a.wanted);
+        self.came = a.came;
+        if let Some(mut s) = self.storage() {
+            s.let_go = None;
+        }
+    }
+
+    /// One step of an open eviction. If it is over, whoever asked gets the
+    /// answer here, and nowhere else.
+    fn sweep(&mut self) -> Option<Done> {
+        let before = self.registry.evicted(self.key).unwrap_or(0);
+        let storage = self.storage;
+        let now = || {
+            let s = storage.try_borrow_mut();
+            s.map_or(Ms::MAX, |mut s| s.process.now_ms())
+        };
+        let done = self.registry.step(now).map(|(_, done)| done);
+        let after = done.map(|d| d.evicted);
+        let after = after.or_else(|| self.registry.evicted(self.key));
+        if let Some(back) = &mut self.back {
+            let went = after.unwrap_or(before).saturating_sub(before);
+            if back.pages == 0 && went > 0 {
+                let first = storage.try_borrow().ok().and_then(|s| s.let_go);
+                back.first = first.unwrap_or(self.came).saturating_sub(self.came);
+            }
+            back.pages = back.pages.saturating_add(went);
+        }
+        if let (Some(done), Some(lender)) = (done, &mut self.lender) {
+            lender.done(done);
+        }
+        done
+    }
+
+    /// Between two parts of a call: does what the memory server asks for, for
+    /// at most [`HEAR_MS`]. Nothing is borrowed, and nothing half done.
+    fn hear(&mut self) {
+        let from = self.now();
+        self.deaf = self.deaf.max(from.saturating_sub(self.looked));
+        self.listen(from);
+        let writes = |s: &Self| s.storage().map_or(0, |s| s.writes);
+        let before = writes(self);
+        while self.registry.has_work() {
+            self.sweep();
+            if writes(self) != before || self.now().saturating_sub(from) >= HEAR_MS {
+                return;
+            }
+        }
+    }
+
+    /// Does this with the storage, and hears the memory server before and
+    /// after it.
+    fn around<R>(
+        &mut self,
+        f: impl FnOnce(&mut Storage<'m, M>) -> Result<R, Refused>,
+    ) -> Result<R, Refused> {
+        self.hear();
+        let r = self.with(f);
+        self.hear();
+        r
+    }
+
+    /// Writes back every dirty page of an object, if it is open, in parts,
+    /// and hears the memory server after each.
+    fn write_back(&mut self, id: &ObjectId) -> Result<(), Refused> {
+        let back = self.with(|s| match s.table.find(id) {
+            Some(row) => Ok(s.write_back(row)?),
+            None => Ok(None),
+        })?;
+        let Some(mut back) = back else {
+            return Ok(());
+        };
+        loop {
+            let last = self.with(|s| Ok(s.write_part(&mut back)?))?;
+            self.hear();
+            if last {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Makes an object of zeros and opens it, to grow to `maximum` octets.
+    pub fn create(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        size: u64,
+        maximum: u64,
+    ) -> Result<Opened, Refused> {
+        self.with(|s| s.create(id, manager, size, maximum))
+    }
+
+    /// Opens an object, to grow to `maximum` octets.
+    pub fn open(&mut self, id: ObjectId, manager: u32, maximum: u64) -> Result<Opened, Refused> {
+        self.with(|s| s.open(id, manager, maximum))
+    }
+
+    /// Opens an object for a client that only reads.
+    pub fn open_read_only(&mut self, id: ObjectId, manager: u32) -> Result<Opened, Refused> {
+        self.with(|s| s.open_read_only(id, manager))
+    }
+
+    /// The value of an attribute.
+    pub fn attribute<'b>(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        attribute: u32,
+        buffer: &'b mut [u8; MAX_ATTRIBUTE],
+    ) -> Result<&'b [u8], Refused> {
+        self.with(|s| s.attribute(id, manager, attribute, buffer))
+    }
+
+    /// Takes the next numbers of an authority. They are on the disk as taken
+    /// once it returns. A volume that has stopped gives none.
+    pub fn reserve(&mut self, authority: &Uuid, count: u32) -> Result<(u64, u64), Error> {
+        let mut storage = self.storage().ok_or(Error::Offline)?;
+        storage.reserve(authority, count)
+    }
+
+    /// Makes every change of these objects durable, or none (module docs).
+    pub fn commit(&mut self, ids: &[ObjectId], manager: u32) -> Result<(), Refused> {
+        self.with(|s| s.can_commit(ids, manager))?;
+        self.back = Some(Back::default());
+        self.hear();
+        let written = ids.iter().try_for_each(|id| self.write_back(id));
+        if let Some(back) = self.back.take().filter(|b| b.pages > 0)
+            && let Some(mut s) = self.storage()
+        {
+            s.process.log(format_args!("{back}"));
+        }
+        written?;
+        self.with(|s| s.commit(ids))
+    }
+
+    /// Closes an object, with its changes kept in the store.
+    pub fn close(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+        if !self.with(|s| s.can_close(id, manager))? {
+            return Ok(());
+        }
+        self.hear();
+        self.write_back(&id)?;
+        self.with(|s| s.close(id))
+    }
+
+    /// Makes an object so many octets long.
+    pub fn resize(&mut self, id: ObjectId, manager: u32, size: u64) -> Result<(), Refused> {
+        self.around(|s| s.resize(id, manager, size))
+    }
+
+    /// Deletes an object, and closes it.
+    pub fn delete(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+        self.around(|s| s.delete(id, manager))
+    }
+
+    /// Drops every change of an object since its last commit, and closes it.
+    pub fn revert(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
+        self.around(|s| s.revert(id, manager))
+    }
+
+    /// Gives an object an attribute.
+    pub fn set_attribute(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        attribute: u32,
+        value: &[u8],
+    ) -> Result<(), Refused> {
+        self.around(|s| s.set_attribute(id, manager, attribute, value))
+    }
+
+    /// Takes an attribute from an object.
+    pub fn remove_attribute(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        attribute: u32,
+    ) -> Result<(), Refused> {
+        self.around(|s| s.remove_attribute(id, manager, attribute))
     }
 
     /// What to do now.
     pub fn step(&mut self) -> Step {
+        self.listen(self.now());
         let Some(mut s) = self.storage() else {
             return Step::Receive { until: None };
         };
@@ -564,22 +836,23 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         self.clock.nothing();
     }
 
-    /// Does a piece of background work. If it was the last of what the
-    /// memory server asked for, this gives the answer for it.
+    /// A receive ended with the bell: the memory server has asked, and the
+    /// next step looks for what, or a call that ran meanwhile has already.
+    pub fn rung(&mut self) {
+        self.clock.message();
+    }
+
+    /// Does a piece of background work. Gives the answer that the memory
+    /// server got, if this was the last of what it asked for.
     pub fn work(&mut self, piece: Piece) -> Option<Done> {
         let mut s = self.turn()?;
         let done = match piece {
             Piece::Evict => {
                 drop(s);
-                let storage = self.storage;
-                let now = || {
-                    let s = storage.try_borrow_mut();
-                    s.map_or(Ms::MAX, |mut s| s.process.now_ms())
-                };
-                let done = self.registry.step(now);
+                let done = self.sweep();
                 self.clock.did();
                 self.settle();
-                return done.map(|(_, done)| done);
+                return done;
             }
             // Once it is made there is nothing to write until the next
             // change, so it is none itself.
@@ -602,13 +875,23 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         self.longest
     }
 
+    /// The longest time so far in which the server didn't look whether the
+    /// memory server asks for pages, in milliseconds. The time in which it
+    /// waits for messages isn't one, since the bell ends that.
+    pub fn deaf(&self) -> Ms {
+        self.deaf
+    }
+
     /// Tells the clock what the turn did to the volume.
     fn settle(&mut self) {
         let Some(mut s) = self.storage() else {
             return;
         };
         let now = s.process.now_ms();
-        self.longest = self.longest.max(s.took(now));
+        if let Some(took) = s.took(now) {
+            self.longest = self.longest.max(took);
+            self.deaf = self.deaf.max(now.saturating_sub(self.looked));
+        }
         let generation = s.store.info().generation;
         if generation != self.generation {
             self.generation = generation;
@@ -619,6 +902,16 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         if core::mem::take(&mut s.changed) {
             self.clock.changed(now);
         }
+    }
+}
+
+impl fmt::Display for Back {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { pages, first } = self;
+        write!(
+            f,
+            "{pages} pages went back during a commit, the first after {first} ms"
+        )
     }
 }
 

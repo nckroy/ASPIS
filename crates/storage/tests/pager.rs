@@ -12,7 +12,7 @@ use aspis_interfaces::aspis::page_error::v1 as page_error;
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::clock::{Phase, Wanted};
 use aspis_storage::{
-    clock::{CHECKPOINT_SECONDS, DEAF_MS, FLOOD, LISTEN_MS, Piece},
+    clock::{CHECKPOINT_SECONDS, FLOOD, Piece, WORK},
     disk::{Disk, Line, Volume},
     open::{MOST_EACH, ROWS, Table},
     pager::{GROUP, Machine, Pager, Storage, WRITE_BACK_MS},
@@ -360,9 +360,24 @@ fn a_set_that_isnt_one() {
 /// flush covered leaves it on the disk.
 #[test]
 fn the_answer_to_a_commit_is_true_when_it_is_given() {
+    for asks in [None, Some(Phase::Clean), Some(Phase::Dirty)] {
+        true_when_it_is_given(asks);
+    }
+}
+
+/// With a request of the memory server's whenever it can ask, or none.
+fn true_when_it_is_given(asks: Option<Phase>) {
     let mut room = Room::new(BLOCKS, 48);
     around(64).run(|w| {
         let pair = [make(w, 1, 3 * PAGE, 0), make(w, 2, 3 * PAGE, 0)];
+        if let Some(phase) = asks {
+            w.asks.at_looks(move |a| {
+                if !a.waits() {
+                    a.ask(2, phase, 5_000);
+                }
+            });
+        }
+        let mut evicted = 0;
         for n in 1..=60u8 {
             for m in pair {
                 let at = u64::from(n % 3) * PAGE;
@@ -384,7 +399,10 @@ fn the_answer_to_a_commit_is_true_when_it_is_given() {
                     assert_eq!(value, Some(&[n][..]));
                 });
             });
+            let told = w.asks.told();
+            evicted += told.iter().map(|(done, _)| done.evicted).sum::<u32>();
         }
+        assert_eq!(evicted > 60, asks.is_some(), "{evicted} pages");
     });
 }
 
@@ -437,7 +455,7 @@ fn a_commit_writes_the_cache_once() {
         let writes = |w: &Whole<'_, '_>| w.disk.sim(|d| d.calls().1);
         w.cache.turn();
         let before = writes(w);
-        w.server.turn().unwrap().commit(&[id(1)], A).unwrap();
+        w.server.commit(&[id(1)], A).unwrap();
         let turn = w.cache.turn();
         assert_eq!(turn.copied, LIMIT as u64);
         // Each page once, and the tree's nodes and the log besides.
@@ -445,7 +463,7 @@ fn a_commit_writes_the_cache_once() {
         assert!(more < 100, "{more} blocks besides");
         assert!((0..LIMIT as u64).all(|p| w.cache.state(m, p) == Some(false)));
         // Nothing is dirty now, so nothing is written.
-        w.server.turn().unwrap().commit(&[id(1)], A).unwrap();
+        w.server.commit(&[id(1)], A).unwrap();
         assert_eq!(w.cache.turn().copied, 0);
     });
 }
@@ -713,7 +731,8 @@ fn more_octets_than_there_are() {
             }
             let is = s.create(id(1), A, free + PAGE, 0).map(|_| ());
             assert_eq!(is, Err(Refused::NoSpace(free)));
-            assert_eq!(s.table().find(&id(1)), None, "no row was taken");
+            let row = s.storage().unwrap().table().find(&id(1));
+            assert_eq!(row, None, "no row was taken");
             // Memory costs nothing until it is used.
             s.create(id(1), A, 0, LARGEST).unwrap();
             assert_eq!(s.resize(id(1), A, LARGEST + 1), Err(Refused::TooLarge));
@@ -727,7 +746,7 @@ fn more_octets_than_there_are() {
         let m = w.memory(id(1)).unwrap();
         w.write(m, 5, &[1]).unwrap();
         w.cache.turn();
-        w.server.turn().unwrap().commit(&[id(1)], A).unwrap();
+        w.server.commit(&[id(1)], A).unwrap();
         let calls = w.cache.turn().calls;
         assert!(calls < 50, "{calls} calls");
     });
@@ -1095,7 +1114,7 @@ fn a_driver_that_is_gone() {
     let mut page = Block::ZERO;
     let (cache, outside) = (Cache::new(8), Outside::new(1));
     let table = Table::new(1, slots_from(1_000)).unwrap();
-    let mut s = Storage::<Driven>::new(
+    let s = Storage::<Driven>::new(
         mounted,
         line,
         &mut page,
@@ -1104,22 +1123,28 @@ fn a_driver_that_is_gone() {
         outside.clone(),
         outside.clone(),
     );
-    s.create(id(1), A, 2 * PAGE, 0).unwrap();
-    s.commit(&[id(1)], A).unwrap();
     let s = RefCell::new(s);
-    let server = Server::new(&s, 1_000).unwrap();
+    let mut server = Server::new(&s).unwrap();
+    server.create(id(1), A, 2 * PAGE, 0).unwrap();
+    server.commit(&[id(1)], A).unwrap();
+    let server = RefCell::new(server);
+    let takes = || s.borrow().takes_changes();
     let slots = slots_from(1_000)[0];
     let m = cache.of(&slots).unwrap();
     let ask = |page| {
         assert_eq!(cache.read(m, page), Err(Not::Waits));
         let asks = cache.request().unwrap();
-        server.fault(asks.badge, asks.offset);
+        server.borrow_mut().fault(asks.badge, asks.offset);
         cache.failed(m, page)
     };
     // Its first write, so that the page has a block.
     assert_eq!(ask(0), None);
     cache.write(m, 0, 0, &[7; PAGE as usize]).unwrap();
-    let commit = || server.turn().unwrap().commit(&[id(1)], A);
+    let commit = || {
+        let mut server = server.borrow_mut();
+        server.turn().unwrap();
+        server.commit(&[id(1)], A)
+    };
     commit().unwrap();
     assert!(cache.clone().evict(&slots, 0, 1));
     session.world().refuses = true;
@@ -1127,7 +1152,7 @@ fn a_driver_that_is_gone() {
     for _ in 0..2 {
         assert_eq!(code(Err::<(), _>(ask(0))), VOLUME_OFFLINE);
     }
-    assert!(server.storage().unwrap().takes_changes());
+    assert!(takes());
     session.world().refuses = false;
     assert_eq!(ask(0), None);
     assert_eq!(cache.read(m, 0).unwrap()[0], 7);
@@ -1144,14 +1169,14 @@ fn a_driver_that_is_gone() {
     session.world().silent = false;
     assert_eq!(ask(0), None);
     assert_eq!(cache.read(m, 0).unwrap()[0], 7);
-    assert!(server.storage().unwrap().takes_changes());
+    assert!(takes());
     cache.write(m, 0, 0, &[6; PAGE as usize]).unwrap();
     commit().unwrap();
 
     cache.write(m, 0, 0, &[8; PAGE as usize]).unwrap();
     session.world().silent = true;
     assert_eq!(commit(), Err(Refused::Failed));
-    assert!(server.storage().unwrap().is_stopped());
+    assert!(s.borrow().is_stopped());
     session.world().silent = false;
     assert_eq!(commit(), Err(Refused::Offline));
     assert_eq!(cache.read(m, 0).unwrap()[0], 8);
@@ -1186,42 +1211,60 @@ fn an_idle_server_waits_without_a_deadline() {
     });
 }
 
-/// The memory server's requests arrive only while the server waits. The work
-/// that a large commit leaves over, on a slow machine, doesn't keep them out.
+/// The work that a large commit leaves over, on a slow machine, keeps no
+/// request of the memory server waiting, whenever it comes.
 #[test]
 fn a_request_to_evict_arrives_while_a_commit_leaves_work() {
     const PAGES: u64 = 128;
     const SLOW_MS: u64 = 60;
-    around(PAGES as usize + 16).run(|w| {
-        w.idle();
-        let m = make(w, 1, PAGES * PAGE, 0);
-        w.write(m, 0, &[1; (PAGES * PAGE) as usize]).unwrap();
-        commit(w, 1).unwrap();
-        let from = w.outside.now();
-        let mut pieces = 0;
-        loop {
-            match w.server.step() {
-                // It waits here, so the request is taken.
-                Step::Receive { until: Some(at) } if at > w.outside.now() => break,
-                Step::Receive { until } => {
-                    assert!(until.is_some(), "no work is left after {pieces} pieces");
-                    w.server.nothing();
+    let mut asks_after = 0;
+    loop {
+        assert!(asks_after < 1_000, "the work has no end");
+        let some_is_left = around(PAGES as usize + 16).run(|w| {
+            w.idle();
+            let m = make(w, 1, PAGES * PAGE, 0);
+            w.write(m, 0, &[1; (PAGES * PAGE) as usize]).unwrap();
+            commit(w, 1).unwrap();
+            let (mut from, mut pieces) = (None, 0);
+            for _ in 0..10_000 {
+                match w.server.step() {
+                    Step::Receive { until } => {
+                        // It never waits while there is something to do.
+                        if until.is_none_or(|at| at > w.outside.now()) {
+                            assert!(from.is_none(), "it waits, and was asked");
+                            return false;
+                        }
+                        w.server.nothing();
+                    }
+                    Step::Do(piece) => {
+                        // The request comes as the piece begins.
+                        if pieces == asks_after {
+                            from = Some(w.outside.now());
+                            w.asks.ask(8, Phase::Clean, 5_000);
+                        }
+                        pieces += 1;
+                        w.server.work(piece);
+                        w.outside.pass(SLOW_MS);
+                    }
+                    Step::Report => panic!("the volume has stopped"),
                 }
-                Step::Do(piece) => {
-                    w.server.work(piece);
-                    w.outside.pass(SLOW_MS);
-                    pieces += 1;
+                if let [(done, _)] = w.asks.told()[..] {
+                    assert_eq!(done.evicted, 8);
+                    // The piece under way, and two turns of the hand, of two
+                    // steps each.
+                    let took = w.outside.now() - from.expect("a request");
+                    assert!(took <= 5 * SLOW_MS, "{took} ms after {asks_after}");
+                    return true;
                 }
-                Step::Report => panic!("the volume has stopped"),
             }
+            panic!("the server never rests");
+        });
+        if !some_is_left {
+            break;
         }
-        let took = w.outside.now() - from;
-        assert!(took <= DEAF_MS + SLOW_MS, "deaf for {took} ms");
-        let left = |w: &Whole<'_, '_>| w.server.storage().unwrap().store().info().promoting;
-        assert!(left(w) > 0, "nothing is left after {pieces} pieces");
-        assert_eq!(w.reclaim(8, Phase::Clean, 5_000), 8);
-        assert!(w.outside.now() - from < DEAF_MS + SLOW_MS + LISTEN_MS + 1_000);
-    });
+        asks_after += 1;
+    }
+    assert!(asks_after >= PAGES / WORK as u64, "{asks_after} pieces");
 }
 
 /// Messages that never end can't put off an eviction, a checkpoint or the
@@ -1245,7 +1288,7 @@ fn a_flood_of_messages() {
                 Step::Receive { .. } => {
                     messages += 1;
                     w.outside.sleep_ms(50);
-                    w.turn(|s| s.store().info());
+                    w.turn(|s| s.storage().unwrap().store().info());
                 }
                 Step::Do(piece) => {
                     w.server.work(piece);

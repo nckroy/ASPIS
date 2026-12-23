@@ -3,8 +3,9 @@
 
 //! Seeded clients of a whole server: they create, map, write, read, commit,
 //! resize, close, delete and revert objects, with evictions and background
-//! work in between, writes that race with the server, disks that fail, and
-//! power cuts. A reference holds what each object should be.
+//! work in between, requests of the memory server in the middle of their
+//! calls, writes that race with the server, disks that fail, and power cuts.
+//! A reference holds what each object should be.
 //!
 //! What has to be true after each step is in `testing::whole` and
 //! `testing::reference`: what a client reads is the reference's, no page
@@ -17,9 +18,9 @@ use aspis_object_id::ObjectId;
 use aspis_pager::clock::Phase;
 use aspis_storage::{
     open::MOST_EACH,
-    serve::{LARGEST, Refused},
+    serve::{LARGEST, Refused, Server},
     testing::{
-        Point, Reference, Whole,
+        Plain, Point, Reference, Whole,
         cache::{Call, Memory},
         reference::{ATTRIBUTES, Object, Version},
         whole::Around,
@@ -51,6 +52,10 @@ struct Done {
     deletions: u64,
     grown: u64,
     shrunk: u64,
+    /// Calls in which pages left the memory, and those in front of which the
+    /// memory server's request stopped the volume.
+    beside: u64,
+    before: u64,
 }
 
 struct Clients<'r, 'w, 'c, 'm> {
@@ -63,6 +68,8 @@ struct Clients<'r, 'w, 'c, 'm> {
     stopped: bool,
     /// Whether anything can fail in this run.
     faults: bool,
+    /// Whether the memory server asks in the middle of calls.
+    asks: bool,
     pinned: Vec<(Memory, u64)>,
     /// The objects of the call in which the volume stopped. What it says of
     /// them until it is mounted again, nobody knows.
@@ -81,7 +88,7 @@ struct Raced {
     landed: Rc<Cell<bool>>,
 }
 
-impl Clients<'_, '_, '_, '_> {
+impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
     fn pick(&mut self) -> (ObjectId, u32) {
         let id = id(1 + self.rng.below(OBJECTS));
         let other = self.rng.one_in(20);
@@ -173,6 +180,27 @@ impl Clients<'_, '_, '_, '_> {
         true
     }
 
+    /// A call that hears the memory server, which asks at some of the looks
+    /// in the runs that have that.
+    fn call<R>(&mut self, f: impl FnOnce(&mut Server<'c, 'm, Plain>) -> R) -> R {
+        if self.asks {
+            let mut rng = Rng::new(self.rng.draw());
+            self.w.asks.at_looks(move |a| {
+                if rng.one_in(3) {
+                    let phase = [Phase::Clean, Phase::Dirty][rng.below(2) as usize];
+                    let within = [1, 100, 5_000][rng.below(3) as usize];
+                    a.ask(1 + rng.below(80) as u32, phase, within);
+                }
+            });
+        }
+        let used = self.w.cache.used();
+        let r = self.w.turn(f);
+        self.w.asks.no_looks();
+        let went = used.saturating_sub(self.w.cache.used());
+        self.done.beside += u64::from(self.asks && went > 0);
+        r
+    }
+
     /// Whether the volume stopped, by what the server says of it. An answer
     /// of [`Refused::Failed`] needs a fault.
     fn failed(&mut self, what: &str) {
@@ -209,6 +237,14 @@ impl Clients<'_, '_, '_, '_> {
                     // It may have been made in part. Nobody can use it.
                     self.all.objects.entry(id).or_default().current = None;
                 }
+                false
+            }
+            // An eviction before the call's own work stopped the volume, and
+            // nothing of the call ran.
+            Err(Refused::Offline) if self.asks && !self.stopped => {
+                self.failed(what);
+                assert!(self.stopped, "{what} of {id}: offline");
+                self.done.before += 1;
                 false
             }
             Err(Refused::NoSpace(_)) if should.is_ok() => {
@@ -392,7 +428,7 @@ impl Clients<'_, '_, '_, '_> {
             },
         };
         let race = self.race();
-        let is = self.w.turn(|s| s.resize(id, manager, size));
+        let is = self.call(|s| s.resize(id, manager, size));
         let raced = self.raced(&race);
         if self.answer("resize", is, should, id) {
             let v = self.all.current(id, manager).unwrap();
@@ -433,7 +469,7 @@ impl Clients<'_, '_, '_, '_> {
         };
         let race = self.race();
         let before = self.all.clone();
-        let is = self.w.turn(|s| s.commit(&set, manager));
+        let is = self.call(|s| s.commit(&set, manager));
         if is == Err(Refused::Failed) {
             self.raced(&race);
             self.failed("commit");
@@ -476,7 +512,7 @@ impl Clients<'_, '_, '_, '_> {
         let was_open = self.w.memory(id);
         let race = self.race();
         let before = self.all.clone();
-        let is = self.w.turn(|s| s.close(id, manager));
+        let is = self.call(|s| s.close(id, manager));
         let raced = self.raced(&race);
         match is {
             Ok(()) if was_open.is_none() => assert_eq!(should, Ok(())),
@@ -510,7 +546,7 @@ impl Clients<'_, '_, '_, '_> {
             Some(_) => Ok(()),
             None => Err(Refused::NoSuchObject),
         };
-        let is = self.w.turn(|s| s.delete(id, manager));
+        let is = self.call(|s| s.delete(id, manager));
         if self.answer("delete", is, should, id) {
             self.all.delete(id);
             assert_eq!(self.w.memory(id), None);
@@ -524,7 +560,7 @@ impl Clients<'_, '_, '_, '_> {
             true => Ok(()),
             false => Err(Refused::NoSuchObject),
         };
-        let is = self.w.turn(|s| s.revert(id, manager));
+        let is = self.call(|s| s.revert(id, manager));
         if self.answer("revert", is, should, id) {
             self.all.revert(id);
             assert_eq!(self.w.memory(id), None);
@@ -546,9 +582,7 @@ impl Clients<'_, '_, '_, '_> {
         match self.rng.below(3) {
             0 => {
                 let value = self.octets(512);
-                let is = self
-                    .w
-                    .turn(|s| s.set_attribute(id, manager, attribute, &value));
+                let is = self.call(|s| s.set_attribute(id, manager, attribute, &value));
                 if self.answer("set_attribute", is, should, id) {
                     let v = self.all.current(id, manager).unwrap();
                     v.attributes.insert(attribute, value);
@@ -561,7 +595,7 @@ impl Clients<'_, '_, '_, '_> {
                 } else {
                     Err(Refused::NoSuchAttribute)
                 });
-                let is = self.w.turn(|s| s.remove_attribute(id, manager, attribute));
+                let is = self.call(|s| s.remove_attribute(id, manager, attribute));
                 if self.answer("remove_attribute", is, should, id) {
                     let v = self.all.current(id, manager).unwrap();
                     v.attributes.remove(&attribute);
@@ -695,6 +729,8 @@ fn seed(seed: u64, done: &mut Done) {
             w.turn(|s| s.commit(&[filler], 3)).unwrap();
         });
     }
+    // 200 of the 500 seeds.
+    let asks = seed % 5 < 2;
     let mut steps = 0;
     while steps < STEPS {
         around.run(|w| {
@@ -707,6 +743,7 @@ fn seed(seed: u64, done: &mut Done) {
                 spare: &mut spare,
                 stopped: false,
                 faults: faulty,
+                asks,
                 pinned: Vec::new(),
                 unknown: Vec::new(),
             };
@@ -757,7 +794,9 @@ fn every_object_is_what_its_clients_made_it() {
         ("deletions", done.deletions),
         ("grown", done.grown),
         ("shrunk", done.shrunk),
+        ("beside", done.beside),
     ] {
         assert!(n > 100, "only {n} {what}");
     }
+    assert!(done.before > 0, "no request stopped a volume before a call");
 }

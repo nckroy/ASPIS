@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What clients, the kernel and the memory server call: `aspis.store/1`,
-//! `aspis.sequence/1`, `aspis.page_error/1`, `aspis.kernel.pager/1` and
-//! `aspis.memory.reclaim/1`, over [`Server`]. And what the root server calls
-//! before it ends the process, and to see whether it hangs:
-//! `aspis.lifecycle/1`, on a session that the program offers it.
+//! What clients and the kernel call: `aspis.store/1`, `aspis.sequence/1`,
+//! `aspis.page_error/1` and `aspis.kernel.pager/1`, over [`Server`]. And what
+//! the root server calls before it ends the process, and to see whether it
+//! hangs: `aspis.lifecycle/1`, on a session that the program offers it. The
+//! memory server has an endpoint and a thread of its own ([`crate::ear`]).
 //!
 //! **A session of the store is a manager.** Its role is the number that the
 //! store keeps with each of its objects. A session without a role has no
@@ -17,10 +17,8 @@
 //! answers only for an object of the manager that it was made for
 //! ([`Managers`]).
 //!
-//! The kernel and the memory server send on the same endpoint, each with
-//! kernel badges. [`Key::MARK`] tells the two apart.
-
-use core::cell::RefMut;
+//! **Nothing of the storage stays borrowed** while a method runs, since the
+//! server hears the memory server in the middle of one, and evicts pages.
 
 use aspis_call::{
     accounts::Payer,
@@ -35,7 +33,6 @@ use aspis_call::{
 use aspis_interfaces::aspis::{
     kernel::pager::v1 as pager,
     lifecycle::v1 as lifecycle,
-    memory::reclaim::v1::{self as reclaim, types::Phase as Which},
     page_error::v1 as page_error,
     sequence::v1 as sequence,
     store::v1::{
@@ -45,10 +42,6 @@ use aspis_interfaces::aspis::{
     },
 };
 use aspis_object_id::{ObjectId, Uuid};
-use aspis_pager::{
-    clock::{Phase, Wanted},
-    registry::Key,
-};
 use aspis_rt::slots::CSlot;
 use aspis_session::Rt;
 use aspis_store::{format::log::MAX_SET, format::record::MAX_ATTRIBUTE};
@@ -62,7 +55,7 @@ use idl_rt::{
 };
 
 use crate::{
-    pager::{Machine, PAGE, Storage},
+    pager::{Machine, PAGE},
     serve::{LARGEST, Opened, Refused, Server, Unfinished},
 };
 
@@ -208,13 +201,14 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        let Some(storage) = self.turn() else {
+        // Its turn begins.
+        if self.turn().is_none() {
             return;
-        };
+        }
         let mut on = On {
-            storage,
-            managers: &mut self.managers,
+            server: self,
             host,
+            shared: None,
             value: [0; MAX_ATTRIBUTE],
         };
         match served {
@@ -227,12 +221,9 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
 
     /// Every value has an interface, since the runtime would take one that
     /// has none for a mistake of the server's. A request that comes late is
-    /// dropped by [`kernel`](Service::kernel).
-    fn kernel_interface(&self, value: u64) -> Option<&'static InterfaceMeta> {
-        Some(match Key::from_value(value) {
-            Some(_) => &reclaim::META,
-            None => &pager::META,
-        })
+    /// dropped by [`Server::fault`].
+    fn kernel_interface(&self, _: u64) -> Option<&'static InterfaceMeta> {
+        Some(&pager::META)
     }
 
     fn kernel(
@@ -241,23 +232,14 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        match Key::from_value(value) {
-            Some(key) => reclaim::dispatch(&mut Reclaim { server: self, key }, req, resp),
-            None => pager::dispatch(
-                &mut Fault {
-                    server: self,
-                    value,
-                },
-                req,
-                resp,
-            ),
-        }
+        let server = self;
+        pager::dispatch(&mut Fault { server, value }, req, resp);
     }
 }
 
 /// A request for a page.
 struct Fault<'v, 'c, 'm, M: Machine> {
-    server: &'v Server<'c, 'm, M>,
+    server: &'v mut Server<'c, 'm, M>,
     value: u64,
 }
 
@@ -270,28 +252,6 @@ impl<M: Machine> pager::Server for Fault<'_, '_, '_, M> {
         req: pager::methods::page_request::Request<'a>,
     ) {
         self.server.fault(self.value, req.offset);
-    }
-}
-
-/// A request to evict pages.
-struct Reclaim<'v, 'c, 'm, M: Machine> {
-    server: &'v mut Server<'c, 'm, M>,
-    key: Key,
-}
-
-impl<M: Machine> reclaim::Server for Reclaim<'_, '_, '_, M> {
-    type Cap = CSlot;
-
-    fn evict<'a>(&'a mut self, cx: &Ctx<'a, CSlot>, req: reclaim::methods::evict::Request<'a>) {
-        let wanted = Wanted {
-            pages: req.pages,
-            phase: match req.phase {
-                Which::DIRTY => Phase::Dirty,
-                _ => Phase::Clean,
-            },
-            until: cx.deadline.map_or(u64::MAX, |at| self.server.ms(at)),
-        };
-        self.server.evict(self.key, req.ask, wanted);
     }
 }
 
@@ -318,9 +278,10 @@ impl Managers {
 
 /// One request on a session.
 struct On<'v, 'c, 'm, M: Machine> {
-    storage: RefMut<'c, Storage<'m, M>>,
-    managers: &'v mut Managers,
+    server: &'v mut Server<'c, 'm, M>,
     host: &'v mut dyn Host<CSlot>,
+    /// The capability that the answer shares.
+    shared: Option<CSlot>,
     /// An attribute's value, while it is sent.
     value: [u8; MAX_ATTRIBUTE],
 }
@@ -335,7 +296,7 @@ impl<M: Machine> On<'_, '_, '_, M> {
     /// A session of an object's page errors. One that no reply gives ends
     /// with the call, so it is made before anything is changed.
     fn errors<'a>(&mut self, object: [u8; 32], manager: u32) -> Answer<'a, CSlot> {
-        let noted = self.managers.note(self.host.session().payer, manager);
+        let noted = self.server.managers.note(self.host.session().payer, manager);
         noted.ok_or_else(|| Fail::rpc(internal()))?;
         let label = self.host.session().label;
         let session = self.host.issue(Issue {
@@ -354,16 +315,15 @@ impl<M: Machine> On<'_, '_, '_, M> {
     }
 
     /// The memory of an open object, for a reply to copy.
-    fn memory<'a>(&self, o: Opened, read_only: bool) -> Answer<'a, CapArg<'_, CSlot>> {
-        let (_, slots) = self
-            .storage
-            .table()
-            .get(o.row)
-            .ok_or(fail(Refused::System))?;
-        Ok(CapArg::Share(match read_only {
-            true => &slots.read_only,
-            false => &slots.memory,
-        }))
+    fn memory<'a>(&mut self, o: Opened, read_only: bool) -> Answer<'a, CapArg<'_, CSlot>> {
+        let slot = self.server.with(|s| {
+            let (_, slots) = s.table().get(o.row).ok_or(Refused::System)?;
+            Ok(match read_only {
+                true => slots.read_only,
+                false => slots.memory,
+            })
+        });
+        Ok(CapArg::Share(self.shared.insert(slot.map_err(fail)?)))
     }
 }
 
@@ -380,7 +340,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         let manager = role.ok_or_else(|| Fail::rpc(not_granted()))?;
         let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
-        let made = self.storage.create(id, manager, req.size, req.maximum);
+        let made = self.server.create(id, manager, req.size, req.maximum);
         Ok(m::create::Reply {
             memory: self.memory(made.map_err(fail)?, false)?,
             errors: CapArg::Move(errors),
@@ -396,7 +356,8 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         let manager = self.manager()?;
         let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
-        let open = self.storage.open(id, manager, req.maximum).map_err(fail)?;
+        let open = self.server.open(id, manager, req.maximum);
+        let open = open.map_err(fail)?;
         Ok(m::open::Reply {
             memory: self.memory(open, false)?,
             errors: CapArg::Move(errors),
@@ -413,7 +374,8 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         let manager = self.manager()?;
         let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
-        let open = self.storage.open_read_only(id, manager).map_err(fail)?;
+        let open = self.server.open_read_only(id, manager);
+        let open = open.map_err(fail)?;
         Ok(m::open_read_only::Reply {
             memory: self.memory(open, true)?,
             errors: CapArg::Move(errors),
@@ -429,7 +391,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::resize::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        let resized = self.storage.resize(id, manager, req.size);
+        let resized = self.server.resize(id, manager, req.size);
         resized.map_err(fail)?;
         Ok(m::resize::Reply { unknown_: u() })
     }
@@ -448,7 +410,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         }
         // The interface's bound is the store's, so none was left out.
         let set = ids.get(..count).unwrap_or(&[]);
-        self.storage.commit(set, manager).map_err(fail)?;
+        self.server.commit(set, manager).map_err(fail)?;
         Ok(m::commit::Reply { unknown_: u() })
     }
 
@@ -459,7 +421,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::delete::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        self.storage.delete(id, manager).map_err(fail)?;
+        self.server.delete(id, manager).map_err(fail)?;
         Ok(m::delete::Reply { unknown_: u() })
     }
 
@@ -470,8 +432,8 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::attribute::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        let (storage, buffer) = (&mut *self.storage, &mut self.value);
-        let value = storage.attribute(id, manager, req.attribute, buffer);
+        let (server, buffer) = (&mut *self.server, &mut self.value);
+        let value = server.attribute(id, manager, req.attribute, buffer);
         Ok(m::attribute::Reply {
             value: Bytes::Borrowed(value.map_err(fail)?),
             unknown_: u(),
@@ -486,7 +448,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
         let set = self
-            .storage
+            .server
             .set_attribute(id, manager, req.attribute, &req.value);
         set.map_err(fail)?;
         Ok(m::set_attribute::Reply { unknown_: u() })
@@ -499,7 +461,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::remove_attribute::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        let removed = self.storage.remove_attribute(id, manager, req.attribute);
+        let removed = self.server.remove_attribute(id, manager, req.attribute);
         removed.map_err(fail)?;
         Ok(m::remove_attribute::Reply { unknown_: u() })
     }
@@ -511,7 +473,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::close::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        self.storage.close(id, manager).map_err(fail)?;
+        self.server.close(id, manager).map_err(fail)?;
         Ok(m::close::Reply { unknown_: u() })
     }
 
@@ -522,7 +484,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::revert::Reply<'a>> {
         let manager = self.manager()?;
         let id = ObjectId::from_octets(req.object);
-        self.storage.revert(id, manager).map_err(fail)?;
+        self.server.revert(id, manager).map_err(fail)?;
         Ok(m::revert::Reply { unknown_: u() })
     }
 
@@ -533,7 +495,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
     ) -> Answer<'a, m::info::Reply<'a>> {
         let role = self.host.session().role;
         role.ok_or_else(|| Fail::rpc(not_granted()))?;
-        let info = self.storage.store().info();
+        let info = self.server.with(|s| Ok(s.store().info())).map_err(fail)?;
         Ok(m::info::Reply {
             block_size: PAGE as u32,
             blocks: info.blocks,
@@ -554,7 +516,8 @@ impl<M: Machine> sequence::Server for On<'_, '_, '_, M> {
         use aspis_store::Error as E;
         use sequence::errors::{Error, detail};
         let authority = Uuid::from_octets(req.authority);
-        let (first, last) = self.storage.reserve(&authority, req.count).map_err(|e| {
+        let reserved = self.server.reserve(&authority, req.count);
+        let (first, last) = reserved.map_err(|e| {
             Fail::app(match e {
                 E::NoAuthority => Error::NoSuchAuthority(detail::NoSuchAuthority { unknown_: u() }),
                 E::Invalid => Error::InvalidCount(detail::InvalidCount { unknown_: u() }),
@@ -584,11 +547,13 @@ impl<M: Machine> page_error::Server for On<'_, '_, '_, M> {
             // One that was bound, and not made for an object.
             return Err(Fail::rpc(no_such_object()));
         };
-        let manager = self.managers.of(self.host.session().payer);
+        let manager = self.server.managers.of(self.host.session().payer);
         let manager = manager.ok_or_else(|| Fail::rpc(internal()))?;
         let page = req.offset / PAGE;
         let id = ObjectId::from_octets(object);
-        let checked = self.storage.check(id, manager, page);
+        let storage = self.server.storage();
+        let checked = storage.map(|mut s| s.check(id, manager, page));
+        let checked = checked.ok_or_else(|| Fail::rpc(internal()))?;
         checked.map_err(Fail::app)?;
         Ok(page_error::methods::page_error::Reply {
             offset: page * PAGE,
@@ -610,7 +575,8 @@ impl<M: Machine> lifecycle::Server for On<'_, '_, '_, M> {
         _: lifecycle::methods::stop::Request<'a>,
     ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
         use lifecycle::errors::{Error, detail};
-        match self.storage.finish() {
+        let storage = self.server.storage();
+        match storage.map_or(Err(Unfinished::Failed), |mut s| s.finish()) {
             Ok(()) => Ok(lifecycle::methods::stop::Reply { unknown_: u() }),
             Err(why) => Err(Fail::app(Error::Unfinished(detail::Unfinished {
                 detail: match why {
@@ -623,8 +589,8 @@ impl<M: Machine> lifecycle::Server for On<'_, '_, '_, M> {
         }
     }
 
-    /// The server's one thread answers between two turns, so an answer says
-    /// that clients are served too, whatever the volume's state.
+    /// The thread that serves the clients answers, between two turns. So an
+    /// answer says that they are served too, whatever the volume's state.
     fn alive<'a>(
         &'a mut self,
         _: &Ctx<'a, CSlot>,

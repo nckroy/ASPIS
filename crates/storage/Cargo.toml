@@ -100,6 +100,14 @@ name = "kernel"
 path = "tests/kernel.rs"
 
 [[test]]
+name = "ear"
+path = "tests/ear.rs"
+
+[[test]]
+name = "asks"
+path = "tests/asks.rs"
+
+[[test]]
 name = "wire"
 path = "tests/wire.rs"
 

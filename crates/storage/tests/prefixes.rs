@@ -565,22 +565,21 @@ fn what_a_client_sees_of_a_restore() {
             out.clone(),
         );
         let storage = RefCell::new(storage);
-        let mut server = Server::new(&storage, 1_000).unwrap();
+        let mut server = Server::new(&storage).unwrap();
         let id = samples::object(50, [1; 5]);
-        let commit = |server: &Server<'_, '_, Real>, size| {
-            let mut s = server.turn().unwrap();
+        let commit = |s: &mut Server<'_, '_, Real>, size| {
+            s.turn().unwrap();
             s.resize(id, A, size).and_then(|()| s.commit(&[id], A))
         };
-        let mut s = server.turn().unwrap();
-        s.create(id, A, 0, 1 << 20).unwrap();
-        s.commit(&[id], A).unwrap();
-        drop(s);
+        server.turn().unwrap();
+        server.create(id, A, 0, 1 << 20).unwrap();
+        server.commit(&[id], A).unwrap();
         out.lines();
 
         out.reseeds_after(reseeds);
         out.restore();
         let from = out.now();
-        let result = commit(&server, 4_096);
+        let result = commit(&mut server, 4_096);
         let took = out.now() - from;
         assert!(took <= HOLD_MS, "{took} ms");
         let mut reports = 0;
@@ -596,11 +595,11 @@ fn what_a_client_sees_of_a_restore() {
         match reseeds {
             Some(_) => {
                 assert_eq!((result, reports), (Ok(()), 0));
-                assert_eq!(commit(&server, 8_192), Ok(()));
+                assert_eq!(commit(&mut server, 8_192), Ok(()));
             }
             None => {
                 assert_eq!((result, reports), (Err(Refused::Failed), 1));
-                assert_eq!(commit(&server, 8_192), Err(Refused::Offline));
+                assert_eq!(commit(&mut server, 8_192), Err(Refused::Offline));
                 assert!(!server.storage().unwrap().takes_changes());
                 assert!(out.now() - from <= HOLD_MS, "it waited again");
             }

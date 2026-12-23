@@ -186,6 +186,13 @@ impl<O: Object, const R: usize, const N: usize> Registry<O, R, N> {
         self.places.iter().any(|p| p.open.is_some())
     }
 
+    /// How many pages an open request of this registration has evicted so
+    /// far. None if none is open.
+    pub fn evicted(&mut self, key: Key) -> Option<u32> {
+        let (_, sweep) = self.find(key)?.open.as_ref()?;
+        Some(sweep.evicted())
+    }
+
     /// Goes one step on with one of the open requests, each in its turn.
     /// Returns the registration and the answer of one that is over now.
     pub fn step(&mut self, now: impl FnMut() -> Ms) -> Option<(Key, Done)> {

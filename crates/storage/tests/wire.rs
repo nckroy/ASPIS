@@ -14,6 +14,7 @@ use std::{
     rc::Rc,
 };
 
+use aspis_call::authorize::Bootstrap;
 use aspis_interfaces::aspis::{
     lifecycle::v1 as lifecycle,
     memory::reclaim::v1::{self as reclaim, types::Phase},
@@ -25,16 +26,16 @@ use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::registry::{Done, Key};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Binder, Session, Until, Want,
+    Binder, Caller, Parts, Session, Stop, Turn, Until, Want,
     testing::{Fault, MEMORY, Thread},
 };
 use aspis_storage::{
     calls::LONGEST_TURN_MS,
-    clock::LISTEN_MS,
     disk::Line,
+    ear::{self, Listener},
     open::{MOST_EACH, ROWS, Slots, Table},
     pager::{Machine, Pager, Storage, Window},
-    serve::{LARGEST, Server, Step},
+    serve::{LARGEST, Lender, Server, Step},
     start,
     testing::{
         Cache, Outside,
@@ -105,6 +106,19 @@ struct Slow {
     disk: Disk,
     node: aspis_session::testing::Node,
     takes: Rc<Cell<u64>>,
+    at: AtDisk,
+}
+
+type AtDisk = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+impl Slow {
+    fn call(&mut self) {
+        self.node.pass(self.takes.get());
+        let at = self.at.take();
+        if let Some(at) = at {
+            at();
+        }
+    }
 }
 
 impl BlockDevice for Slow {
@@ -113,17 +127,17 @@ impl BlockDevice for Slow {
     }
 
     fn read(&mut self, block: u64, into: &mut Block) -> Result<(), IoError> {
-        self.node.pass(self.takes.get());
+        self.call();
         self.disk.read(block, into)
     }
 
     fn write(&mut self, block: u64, from: &Block) -> Result<(), IoError> {
-        self.node.pass(self.takes.get());
+        self.call();
         self.disk.write(block, from)
     }
 
     fn flush(&mut self) -> Result<(), IoError> {
-        self.node.pass(self.takes.get());
+        self.call();
         self.disk.flush()
     }
 }
@@ -208,6 +222,23 @@ impl Window for Slotted {
     }
 }
 
+/// The server's side of the ear.
+struct Hears {
+    ear: Rc<ear::Ear>,
+    seen: ear::Seen,
+    done: Rc<RefCell<Vec<Done>>>,
+}
+
+impl Lender for Hears {
+    fn asked(&mut self) -> Option<ear::Asked> {
+        self.ear.take(&mut self.seen)
+    }
+
+    fn done(&mut self, done: Done) {
+        self.done.borrow_mut().push(done);
+    }
+}
+
 /// The node's clock, of which a count is a millisecond.
 struct Ticks {
     node: aspis_session::testing::Node,
@@ -258,6 +289,10 @@ struct World {
     /// The server's longest turn.
     longest: Rc<Cell<u64>>,
     run: Cell<Option<(&'static Volume, Key)>>,
+    /// The thread that is the server's ear, and its endpoint.
+    ear: RefCell<Option<(Thread, CSlot)>>,
+    /// What happens at the next call of the disk's.
+    at_disk: AtDisk,
     runs: Cell<u16>,
 }
 
@@ -276,6 +311,8 @@ impl World {
             longest: Rc::default(),
             run: Cell::new(None),
             runs: Cell::new(0),
+            ear: RefCell::new(None),
+            at_disk: Rc::default(),
         };
         w.start();
         w
@@ -290,6 +327,7 @@ impl World {
             disk,
             node: node.clone(),
             takes: self.takes.clone(),
+            at: self.at_disk.clone(),
         };
         let room = leak(Room::new(BLOCKS, 64));
         let (mounted, _) = testing_store::mount(device, room.memory()).unwrap();
@@ -298,7 +336,14 @@ impl World {
             node,
             lines: self.lines.clone(),
         };
-        let (done, server_now) = (self.done.clone(), self.node.clone());
+        let ear = Rc::new(ear::Ear::new());
+        self.start_ear(ear.clone());
+        let lender = leak(Hears {
+            ear,
+            seen: ear::Seen::default(),
+            done: self.done.clone(),
+        });
+        let server_now = self.node.clone();
         let (random, reports) = (self.around.outside.clone(), self.reports.clone());
         let longest = self.longest.clone();
         let run = &self.run;
@@ -314,12 +359,12 @@ impl World {
                 let (line, page) = (leak(Line::new()), leak(Block::ZERO));
                 let storage = Storage::new(mounted, line, page, table, memory, process, random);
                 let storage: &'static Volume = leak(RefCell::new(storage));
-                let server = Server::new(storage, 1_000).unwrap();
+                let mut server = Server::new(storage).unwrap();
+                server.lends(lender);
                 run.set(Some((storage, server.key())));
                 server
             },
-            // The rest of the program's loop, until it would wait for longer
-            // than to listen between two pieces.
+            // The rest of the program's loop, until it would wait.
             move |server: &mut Server<'static, 'static, Real>| {
                 let now = || server_now.now();
                 server.message();
@@ -327,13 +372,12 @@ impl World {
                     longest.set(server.longest());
                     match server.step() {
                         // Something is due, and no message was there.
-                        Step::Receive { until: Some(at) } if at <= now() + LISTEN_MS => {
-                            server_now.pass(at.saturating_sub(now()));
-                            server.nothing();
-                        }
+                        Step::Receive { until: Some(at) } if at <= now() => server.nothing(),
                         Step::Receive { .. } => return,
                         Step::Report => reports.set(reports.get() + 1),
-                        Step::Do(piece) => done.borrow_mut().extend(server.work(piece)),
+                        Step::Do(piece) => {
+                            server.work(piece);
+                        }
                     }
                 }
                 panic!("the server never rests");
@@ -341,8 +385,85 @@ impl World {
         );
     }
 
+    /// Starts the ear's thread. It is in a process of its own here, and its
+    /// bell is a message that says nothing.
+    fn start_ear(&self, ear: Rc<ear::Ear>) {
+        use aspis_session::Kernel;
+        let bell = self.node.process();
+        let on = bell.slot(1);
+        let nobody = aspis_call::badge::Badge::kernel(0).unwrap().0;
+        self.site.send_right(nobody, (&bell, on));
+        let request = kmsg::PageRequest {
+            offset: 0,
+            length: 1,
+            access: kmsg::Access::Read,
+        };
+        let mut said = [0; kmsg::MAX_LEN];
+        let len = kmsg::page_request(&request, &mut said);
+        // It says nothing while the server works.
+        let ring = move || bell.nb_send(on, &said[..len]);
+
+        let Process { k, space, .. } = Process::new(&self.node);
+        let (endpoint, reply) = (k.slot(1), k.slot(2));
+        k.endpoint(endpoint);
+        k.reply_object(reply);
+        let parts = Parts {
+            endpoint,
+            reply,
+            limits: ear::LIMITS,
+            epoch: 1,
+            served: &[],
+            long: None,
+        };
+        let caller = Caller {
+            kernel: k.clone(),
+            space,
+            prefix: || Some(*b"storage2"),
+            timing: site::T,
+        };
+        let mut sessions = ear::Sessions::<Thread>::start(parts, &caller, Bootstrap).unwrap();
+        let (ear, node) = (leak(ear), self.node.clone());
+        let mut listener = Listener::new(ear, 1_000, move || node.now(), ring);
+        let mut buf = vec![0; 2_048];
+        self.node.serve(&k, endpoint, move || {
+            loop {
+                match sessions.turn(&mut listener, &mut buf) {
+                    Turn::Message => {}
+                    Turn::Stop(Stop::Canceled) => return,
+                    t => panic!("{t:?}"),
+                }
+            }
+        });
+        *self.ear.borrow_mut() = Some((k, endpoint));
+    }
+
+    /// The memory server, as a client of the ear's endpoint, or of the
+    /// clients' one.
+    fn asker(&self, on_the_ear: bool) -> Asker {
+        let process = Process::new(&self.node);
+        let on = process.k.slot(1);
+        let key = self.run.get().unwrap().1;
+        let badge = aspis_call::badge::Badge::kernel(key.value()).unwrap().0;
+        match &*self.ear.borrow() {
+            Some((k, endpoint)) if on_the_ear => {
+                let to = (&process.k, on);
+                self.node.give((k, *endpoint), to, Rights(14), badge);
+            }
+            _ => self.site.send_right(badge, (&process.k, on)),
+        }
+        Asker {
+            node: self.node.clone(),
+            to: reclaim::Client {
+                channel: Session::<_>::borrowed(&process.caller(), on, 0),
+            },
+        }
+    }
+
     fn restart(&self) {
         self.site.stop();
+        if let Some((k, endpoint)) = self.ear.take() {
+            self.node.stop(&k, endpoint);
+        }
         self.start();
     }
 
@@ -381,6 +502,27 @@ impl World {
             kernel.send(on, &out[..len], &[None; 3], None).unwrap();
             kernel.delete(on);
         }
+    }
+}
+
+/// The memory server's side of its requests.
+struct Asker {
+    node: aspis_session::testing::Node,
+    to: reclaim::Client<Session<'static, Thread>>,
+}
+
+impl Asker {
+    fn evict(&mut self, ask: u64, pages: u32, phase: Phase, within: u64) {
+        let req = reclaim::methods::evict::Request {
+            job: 1,
+            ask,
+            pages,
+            phase,
+            unknown_: u(),
+        };
+        let until = Until::At(self.node.now() + within);
+        let by = CallOptions::new(until.deadline());
+        self.to.evict(&by, req).unwrap();
     }
 }
 
@@ -966,25 +1108,14 @@ fn what_the_kernel_and_the_memory_server_send() {
     for page in 0..8 {
         cache.write(memory, page, 0, &[1]).unwrap();
     }
-    // The memory server asks on a capability with the registry's key.
-    let server = Process::new(&w.node);
-    let on = server.k.slot(1);
-    let key = w.run.get().unwrap().1;
-    let badge = aspis_call::badge::Badge::kernel(key.value()).unwrap().0;
-    w.site.send_right(badge, (&server.k, on));
-    let mut to = reclaim::Client {
-        channel: Session::<_>::borrowed(&server.caller(), on, 0),
-    };
+    // On the clients' endpoint nobody listens to the memory server.
+    w.asker(false).evict(4, 3, Phase::DIRTY, 1_000);
+    assert_eq!(w.done.take(), []);
+    assert_eq!(cache.resident_pages(memory).len(), 8);
+    // It asks on a capability with the registry's key.
+    let mut memory_server = w.asker(true);
     let mut evict = |ask, pages, phase, within| {
-        let req = reclaim::methods::evict::Request {
-            job: 1,
-            ask,
-            pages,
-            phase,
-            unknown_: u(),
-        };
-        let until = Until::At(w.node.now() + within);
-        to.evict(&CallOptions::new(until.deadline()), req).unwrap();
+        memory_server.evict(ask, pages, phase, within);
         w.done.take()
     };
     let of = |ask, evicted| Done { ask, evicted };
@@ -1027,6 +1158,42 @@ fn what_the_kernel_and_the_memory_server_send() {
         kernel.send(on, &out[..len], &[None; 3], None).unwrap();
     }
     c.create(1, 0, 0).unwrap();
+}
+
+/// The memory server asks in the middle of a commit. The server hears it
+/// before the commit is over, and the commit succeeds.
+#[test]
+fn an_ask_in_the_middle_of_a_commit() {
+    let w = World::new();
+    let mut c = Client::new(&w, FIRST);
+    c.create(1, 48 * PAGE, 0).unwrap();
+    let (memory, cache) = (w.memory(1), w.around.cache.clone());
+    for page in 0..48 {
+        assert!(cache.write(memory, page, 0, &[1]).is_err());
+        w.faults();
+        cache.write(memory, page, 0, &[7]).unwrap();
+    }
+    w.takes.set(50);
+    let mut memory_server = w.asker(true);
+    let ask = move || memory_server.evict(9, 8, Phase::DIRTY, 5_000);
+    *w.at_disk.borrow_mut() = Some(Box::new(ask));
+    c.commit(&[1]).unwrap();
+    let done = [Done {
+        ask: 9,
+        evicted: 8,
+    }];
+    assert_eq!(w.done.take(), done);
+    let line = "8 pages went back during a commit, the first after ";
+    let lines = w.lines.take();
+    let is = |l: &String| l.starts_with(line);
+    assert_eq!(lines.iter().filter(|l| is(l)).count(), 1, "{lines:?}");
+    w.takes.set(0);
+    for page in 0..48 {
+        if cache.read(memory, page).is_err() {
+            w.faults();
+        }
+        assert_eq!(cache.read(memory, page).unwrap()[0], 7, "page {page}");
+    }
 }
 
 /// A client that sends the kernel's own message, on its session and on the

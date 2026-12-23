@@ -13,12 +13,15 @@
 //!   volume.
 //! - [`cache`]: the kernel's memory objects that a pager backs, and the
 //!   clients that use them.
+//! - [`asks`]: the memory server, which asks for pages while the server
+//!   works.
 //! - [`whole`]: a server over a simulated disk and that cache, and what has
 //!   to be true of each of its turns.
 //! - [`reference`](mod@reference): what every object holds, committed and now.
 //!
 //! [`BlockSession`]: crate::disk::BlockSession
 
+pub mod asks;
 pub mod cache;
 pub mod driver;
 pub mod outside;
@@ -26,6 +29,7 @@ pub mod reference;
 pub mod session;
 pub mod whole;
 
+pub use asks::Asks;
 pub use cache::{Cache, Memory, Not, Point};
 pub use driver::{Driver, Said, Trouble};
 pub use outside::{Asked, Outside, Page, Rooms};

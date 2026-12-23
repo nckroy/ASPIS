@@ -15,6 +15,7 @@
 //! - [`prefixes`]: where the numbers of the blocks come from while the store
 //!   runs, and what a restored computer changes.
 //! - [`clock`]: what is due when.
+//! - [`ear`]: how the memory server is heard while the server works.
 //! - [`open`]: the table of open objects.
 //! - [`pager`]: their pages: requests, write-back and eviction.
 //! - [`serve`]: what clients can do with objects, and the server's loop.
@@ -43,6 +44,7 @@ extern crate std;
 pub mod calls;
 pub mod clock;
 pub mod disk;
+pub mod ear;
 pub mod handed;
 pub mod open;
 pub mod pager;

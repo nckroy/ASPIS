@@ -4,7 +4,7 @@
 //! The sweep over simulated objects, whose pages the kernel would keep, and
 //! the registrations.
 
-use aspis_pager::clock::{CHUNK, Clock, Object, Pages, Phase, Wanted};
+use aspis_pager::clock::{CHUNK, Clock, Object, Pages, Phase, RUN, Wanted};
 use aspis_pager::registry::{Done, Key, Registry};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,7 +35,11 @@ struct Fake {
     looked: u64,
     calls: u64,
     evicted: Vec<u64>,
+    /// When each of those went.
+    went: Vec<u64>,
     written: Vec<u64>,
+    /// The write-back of this page fails, once.
+    fails_at: Option<u64>,
 }
 
 impl Fake {
@@ -50,7 +54,9 @@ impl Fake {
             looked: 0,
             calls: 0,
             evicted: Vec::new(),
+            went: Vec::new(),
             written: Vec::new(),
+            fails_at: None,
         }
     }
 
@@ -92,16 +98,20 @@ impl Object for Fake {
     fn write_back(&mut self, first: u64, count: u32) -> bool {
         self.now
             .set(self.now.get() + self.write_ms * u64::from(count));
-        for at in self.range(first, count) {
+        let range = self.range(first, count);
+        let fails = self.fails_at.is_some_and(|at| range.contains(&(at as usize)));
+        let broken = self.broken || fails;
+        self.fails_at = self.fails_at.filter(|_| !fails);
+        for at in range {
             let p = &mut self.pages[at];
             assert!(p.resident && (p.dirty || !p.saved), "nothing to write");
             p.dirty = false;
-            if !self.broken {
+            if !broken {
                 p.saved = true;
                 self.written.push(at as u64);
             }
         }
-        !self.broken
+        !broken
     }
 
     fn evict(&mut self, first: u64, count: u32) {
@@ -112,6 +122,7 @@ impl Object for Fake {
                 assert!(!p.accessed, "page {at} was in use");
                 *p = Page::default();
                 self.evicted.push(at as u64);
+                self.went.push(self.now.get());
             }
         }
     }
@@ -276,6 +287,43 @@ fn the_deadline_stops_it() {
     let o = c.get(0).unwrap();
     // Two were written, and what was clean goes all the same.
     assert_eq!((n, o.written.len()), (34, 2));
+}
+
+/// On a disk where a page takes 40 ms, a step of 64 pages takes 2.6 s. Those
+/// that needn't be written are free at once, and the others after each run.
+/// The pages of a run that failed stay, and no others.
+#[test]
+fn what_is_safe_goes_at_once() {
+    let wanted = Wanted {
+        pages: CHUNK,
+        phase: Phase::Dirty,
+        until: 1_000_000,
+    };
+    let (mut c, now) = one(64, DIRTY);
+    let o = c.get(0).unwrap();
+    o.write_ms = 40;
+    // The clean ones are the last in the chunk.
+    o.pages[56..].fill(CLEAN);
+    o.fails_at = Some(20);
+    let mut sweep = c.begin(wanted);
+    c.step(&mut sweep, || now.get());
+    assert_eq!(sweep.evicted(), 48);
+    let o = c.get(0).unwrap();
+    let run = u64::from(RUN);
+    for (page, went) in o.evicted.iter().zip(&o.went) {
+        let after = match page {
+            56.. => 0,
+            page => (page / run + 1) * run * 40,
+        };
+        // The last run is a short one.
+        assert_eq!(*went, after.min(56 * 40), "page {page}");
+    }
+    assert_eq!(o.evicted.len(), 48);
+    let stay = (run..2 * run).all(|page| o.pages[page as usize].resident);
+    assert!(stay, "a page that isn't safe went");
+    // They are still the only copies, and go once they are written.
+    assert_eq!(c.sweep(&wanted, || now.get()), RUN);
+    assert_eq!(c.get(0).unwrap().resident(), 0);
 }
 
 #[test]
@@ -522,6 +570,8 @@ fn open_requests_take_turns() {
     assert!(r.has_work());
     let done = |ask, evicted| Done { ask, evicted };
     assert_eq!(r.step(|| 0), None);
+    let so_far = [0, 1, 2].map(|at| r.evicted(keys[at]));
+    assert_eq!(so_far, [Some(64), None, Some(0)]);
     assert_eq!(r.step(|| 0), Some((keys[2], done(2, 64))));
     // A second request means that the memory server gave up the first.
     assert!(r.begin(keys[0], 3, wanted(64)));

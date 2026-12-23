@@ -8,11 +8,13 @@
 //! **A request brings one page,** the one that faulted. The kernel suggests
 //! more, but only that one is pending, and Supply leaves out every other.
 //!
-//! **Writing back** goes in groups of at most [`GROUP`] pages, each in this
-//! order: ask which are dirty, make those clean, map the group, and copy and
+//! **Writing back** goes in parts of at most [`PART`] dirty pages, each in
+//! this order: ask which are dirty, make those clean, map them, and copy and
 //! write one page after another. A page that a client writes after the
 //! clean is dirty again, so nothing is lost. The store gets a copy that
-//! nobody changes, never the page itself.
+//! nobody changes, never the page itself. Between two parts nothing is
+//! borrowed and nothing is half done, so pages may leave the memory there
+//! ([`Server::commit`](crate::serve::Server::commit)).
 //!
 //! **After a clean, only the write knows of the change.** The kernel takes
 //! the page for clean from then on. If the write fails, an eviction would
@@ -40,11 +42,16 @@ use crate::{
     start::{Process, Random},
 };
 
-/// The most pages that are written back, or looked at, in one go.
+/// The most pages that are looked at in one go, and that one step of an
+/// eviction writes back.
 pub const GROUP: u32 = 64;
-/// How long after a turn began it still begins to write a group back.
+/// The most dirty pages of one part of a write-back. The server listens for
+/// the memory server only between two parts: 0.3 s on a developer's machine.
+pub const PART: u32 = 16;
+/// How long after a turn began it still begins to write a part back.
 pub const WRITE_BACK_MS: u64 = 20_000;
-/// What a turn has besides: the group under way, and the store's own part.
+/// What a turn has besides: the part under way, a step of an eviction after
+/// it, and the store's own part.
 const REST_MS: u64 = 5_000;
 
 const _: () = assert!(WRITE_BACK_MS + OPERATION_MS + REST_MS <= LONGEST_TURN_MS);
@@ -155,6 +162,22 @@ pub struct Storage<'m, M: Machine> {
     pub(crate) finished: bool,
     /// Whether the store may have changed in this turn.
     pub(crate) changed: bool,
+    /// How often dirty pages were written back.
+    pub(crate) writes: u64,
+    /// When pages were let go first since the memory server asked last.
+    pub(crate) let_go: Option<u64>,
+}
+
+/// How far the write-back of an object has come.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Back {
+    row: usize,
+    /// The next page, and where to end.
+    first: u64,
+    end: u64,
+    /// How many of the pages from there on are resident, at the most. An
+    /// object may be long, and have few pages in memory.
+    left: u64,
 }
 
 impl<'m, M: Machine> Storage<'m, M> {
@@ -183,6 +206,8 @@ impl<'m, M: Machine> Storage<'m, M> {
             finishing: false,
             finished: false,
             changed: false,
+            writes: 0,
+            let_go: None,
         }
     }
 
@@ -232,13 +257,11 @@ impl<'m, M: Machine> Storage<'m, M> {
         self.timed = true;
     }
 
-    /// How long the turn took that ends at `now`. 0 if none began since the
-    /// last question.
-    pub(crate) fn took(&mut self, now: u64) -> u64 {
-        match core::mem::take(&mut self.timed) {
-            true => now.saturating_sub(self.began),
-            false => 0,
-        }
+    /// How long the turn took that ends at `now`. None if none began since
+    /// the last question.
+    pub(crate) fn took(&mut self, now: u64) -> Option<u64> {
+        let timed = core::mem::take(&mut self.timed);
+        timed.then(|| now.saturating_sub(self.began))
     }
 
     fn is_late(&mut self) -> bool {
@@ -331,62 +354,105 @@ impl<'m, M: Machine> Storage<'m, M> {
         Ok(self.store.stat(id, owner)?.size)
     }
 
-    /// Writes back every dirty page of a row's object, up to its size.
-    pub(crate) fn write_back(&mut self, row: usize) -> Result<(), Undone> {
+    /// Begins to write back every dirty page of a row's object, up to its
+    /// size. [`Storage::write_part`] goes on. None: it isn't open.
+    pub(crate) fn write_back(&mut self, row: usize) -> Result<Option<Back>, Undone> {
         let Some((open, slots)) = self.table.get(row) else {
-            return Ok(());
+            return Ok(None);
         };
         let (id, reach) = (open.id, open.reach);
-        let resident = self.memory.resident(slots).ok_or(Undone::Failed)?;
+        let left = self.memory.resident(slots).ok_or(Undone::Failed)?;
         let size = self.size(id).map_err(|_| Undone::Failed)?;
-        let end = size.div_ceil(PAGE).min(reach);
-        let (mut first, mut seen) = (0, 0);
-        // An object may be long, and have few pages in memory.
-        while first < end && seen < resident {
+        Ok(Some(Back {
+            row,
+            first: 0,
+            end: size.div_ceil(PAGE).min(reach),
+            left,
+        }))
+    }
+
+    /// Does the next part of a write-back, and says whether it was the last.
+    /// A part is at most [`PART`] pages, or a piece of what the object's last
+    /// commit left over, which has to be done before.
+    ///
+    /// Between two parts, pages may leave the memory, and none may come. One
+    /// that left was written back, if it was dirty.
+    pub(crate) fn write_part(&mut self, back: &mut Back) -> Result<bool, Undone> {
+        if back.first >= back.end || back.left == 0 {
+            return Ok(true);
+        }
+        if self.is_late() {
+            return Err(Undone::Unfinished);
+        }
+        let first = back.first;
+        let count = (back.end - first).min(GROUP.into()) as u32;
+        let (_, slots) = self.table.get(back.row).ok_or(Undone::Failed)?;
+        let is = self.memory.query(slots, first, count, false);
+        let is = is.ok_or(Undone::Failed)?;
+        let dirty = is.dirty & is.resident;
+        let part = bits(dirty).take(PART as usize);
+        let part = part.map(|at| 1 << at).sum::<u64>();
+        // Up to the last page of the part, if more are dirty after it.
+        let count = match dirty == part {
+            true => count,
+            false => u64::BITS - part.leading_zeros(),
+        };
+        if part != 0 && self.write_pages(back.row, (first, count), part)? {
+            return Ok(false);
+        }
+        back.first += u64::from(count);
+        let here = is.resident & lowest(count.into());
+        back.left = back.left.saturating_sub(here.count_ones().into());
+        Ok(back.first >= back.end || back.left == 0)
+    }
+
+    /// Writes back those of at most [`GROUP`] pages that are dirty, in one
+    /// go, for an eviction.
+    fn write_group(&mut self, row: usize, first: u64, count: u32) -> Result<(), Undone> {
+        let (_, slots) = self.table.get(row).ok_or(Undone::Failed)?;
+        let is = self.memory.query(slots, first, count, false);
+        let is = is.ok_or(Undone::Failed)?;
+        let dirty = is.dirty & is.resident;
+        while dirty != 0 && self.write_pages(row, (first, count), dirty)? {
             if self.is_late() {
                 return Err(Undone::Unfinished);
             }
-            let count = (end - first).min(GROUP.into()) as u32;
-            seen += u64::from(self.write_group(row, first, count)?);
-            first += u64::from(count);
         }
         Ok(())
     }
 
-    /// Writes back those of at most [`GROUP`] pages that are dirty (module
-    /// docs). A page past the object's end only becomes clean: nobody can
-    /// use it, and its octets aren't kept. Says how many are resident.
-    fn write_group(&mut self, row: usize, first: u64, count: u32) -> Result<u32, Undone> {
+    /// Writes the pages in `dirty` back (module docs), of these at most
+    /// [`GROUP`]. One past the object's end only becomes clean: nobody can
+    /// use it, and its octets aren't kept.
+    ///
+    /// True: nothing was written yet. A change finishes what the last commit
+    /// left over, which takes as long as that one was large. So a piece of
+    /// that was done, before any page is made clean.
+    fn write_pages(
+        &mut self,
+        row: usize,
+        (first, count): (u64, u32),
+        dirty: u64,
+    ) -> Result<bool, Undone> {
         let Some((&Open { id, .. }, &slots)) = self.table.get(row) else {
             return Err(Undone::Failed);
         };
-        let is = self.memory.query(&slots, first, count, false);
-        let is = is.ok_or(Undone::Failed)?;
-        let dirty = is.dirty & is.resident;
-        if dirty == 0 {
-            return Ok(is.resident.count_ones());
-        }
         if !self.takes_changes() {
             return Err(Undone::Failed);
         }
         let size = self.size(id).map_err(|_| Undone::Failed)?;
-        // A change finishes what the last commit left over, which takes as
-        // long as that one was large. So that is done before the clean.
-        loop {
-            match self.changing().work_on(id, WORK) {
-                Ok(false) => break,
-                Ok(true) if self.is_late() => return Err(Undone::Unfinished),
-                Ok(true) => {}
-                Err(_) => return Err(Undone::Failed),
-            }
+        let more = self.changing().work_on(id, WORK);
+        if more.map_err(|_| Undone::Failed)? {
+            return Ok(true);
         }
+        self.writes += 1;
         let written = dirty & lowest(size.div_ceil(PAGE).saturating_sub(first));
         let done = self.clean_and_write(id, &slots, (first, count), dirty, written);
         if done.is_none() {
             self.stopped = true;
             return Err(Undone::Failed);
         }
-        Ok(is.resident.count_ones())
+        Ok(false)
     }
 
     /// Makes the pages in `dirty` clean and writes those in `written`. None:
@@ -587,6 +653,8 @@ impl<M: Machine> Object for Cached<'_, '_, M> {
         {
             // What isn't evicted is counted by the query that follows.
             let _ = s.memory.evict(slots, first, count.into());
+            let now = s.process.now_ms();
+            s.let_go.get_or_insert(now);
         }
     }
 }

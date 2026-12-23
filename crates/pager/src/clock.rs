@@ -25,9 +25,18 @@
 //!
 //! **Clean pages first.** In the clean phase dirty pages stay. In the dirty
 //! phase a dirty page is written back before it is evicted.
+//!
+//! **What is safe goes at once.** The memory server sees by the job's
+//! accounts which pages are free, and needs no answer for that. So a step
+//! evicts what is clean before it writes anything, and then each [`RUN`] of
+//! dirty pages as soon as that is written. On a slow disk a whole chunk can
+//! take most of the time that a pager has.
 
 /// The most pages of one Query.
 pub const CHUNK: u32 = 64;
+
+/// The most dirty pages that are written back in one go, and then evicted.
+pub const RUN: u32 = 16;
 
 /// The most turns for one request.
 pub const TURNS: u64 = 2;
@@ -92,6 +101,13 @@ pub struct Sweep {
     evicted: u32,
     /// How many objects in a row had nothing to look at.
     nothing: usize,
+}
+
+impl Sweep {
+    /// How many pages it has evicted so far.
+    pub fn evicted(&self) -> u32 {
+        self.evicted
+    }
 }
 
 /// One job's objects, at most `N`, and the hand (module docs).
@@ -229,17 +245,19 @@ fn chunk<O: Object>(
         out &= !is.dirty;
     }
     out = lowest(out, want);
-    for (at, run) in runs(out & is.dirty) {
-        let safe = now() < wanted.until && object.write_back(first + u64::from(at), run);
-        if !safe {
+    for (at, run) in runs(out & !is.dirty, CHUNK) {
+        object.evict(first + u64::from(at), run);
+    }
+    for (at, run) in runs(out & is.dirty, RUN) {
+        let page = first + u64::from(at);
+        if now() < wanted.until && object.write_back(page, run) {
+            object.evict(page, run);
+        } else {
             out &= !mask(at, run);
         }
     }
     if out == 0 {
         return Some(0);
-    }
-    for (at, run) in runs(out) {
-        object.evict(first + u64::from(at), run);
     }
     // The kernel leaves pinned pages, and those written meanwhile.
     let stay = object.query(first, count, false).map_or(0, |p| p.resident);
@@ -262,14 +280,15 @@ fn mask(at: u32, run: u32) -> u64 {
     ones.and_then(|o| o.checked_shl(at)).unwrap_or(0)
 }
 
-/// Where each run of set bits begins, and how long it is.
-fn runs(mut of: u64) -> impl Iterator<Item = (u32, u32)> {
+/// Where each run of set bits begins, and how long it is. A longer one than
+/// `most` comes in parts.
+fn runs(mut of: u64, most: u32) -> impl Iterator<Item = (u32, u32)> {
     core::iter::from_fn(move || {
         if of == 0 {
             return None;
         }
         let at = of.trailing_zeros();
-        let run = (of >> at).trailing_ones();
+        let run = (of >> at).trailing_ones().min(most);
         of &= !mask(at, run);
         Some((at, run))
     })
