@@ -45,8 +45,11 @@ pub struct Did {
     pub no_maps: Cell<bool>,
     /// What happens in the middle of a turn, once the `n`th flow ever is
     /// mapped. The next packet goes into that flow.
-    pub at_map: RefCell<Option<(u32, Box<dyn FnOnce()>)>>,
+    pub at_map: RefCell<Option<(u32, Act)>>,
 }
+
+/// What a test does in the middle of a turn.
+type Act = Box<dyn FnOnce()>;
 
 pub struct Own {
     k: Thread,
