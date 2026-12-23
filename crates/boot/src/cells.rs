@@ -543,6 +543,11 @@ impl Row {
         Some(Latched(self.latched.load(Acquire))).filter(|l| l.run() == run && run != 0)
     }
 
+    /// The run that S opened last, or 0.
+    pub fn run(&self) -> u16 {
+        run_of(self.last.load(Acquire))
+    }
+
     /// The last report of `run`.
     pub fn last(&self, run: u16) -> Option<Report> {
         let word = self.last.load(Acquire);

@@ -794,6 +794,28 @@ fn a_job_that_was_cut_off_is_found_by_its_number() {
     assert!(!row(last).is_cut_off(3));
     assert_eq!(report(10), run(last, 3));
     assert!(row(last).is_cut_off(3) && !row(last).is_cut_off(2));
+
+    // One that was taken off the list has none, and 0 stays nobody's. A new
+    // memory server may give the number again.
+    row(last).register(3, 0);
+    assert_eq!((report(10), report(0)), (None, None));
+    row(5).register(1, 10);
+    assert_eq!(report(10), run(5, 1));
+}
+
+#[test]
+fn a_row_knows_the_run_that_was_opened_last() {
+    let table = Table::new();
+    let row = table.row(ENTRY).unwrap();
+    assert_eq!(row.run(), 0);
+    for run in [1, 2, 4_095] {
+        row.open(run);
+        assert_eq!(row.run(), run);
+        row.report(run, Report::new(Status::DEGRADED, u32::MAX));
+        assert_eq!(row.run(), run);
+        row.report(run - 1, Report::new(Status::RUNNING, 0));
+        assert_eq!(row.run(), run);
+    }
 }
 
 /// S looks the number up and writes the run, while B goes on to the next run:

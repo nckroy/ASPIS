@@ -82,7 +82,7 @@ fn a_badge_that_no_message_has_is_refused() {
 #[test]
 fn no_two_writers_share_a_bucket() {
     let mut buckets = HashSet::new();
-    for writer in [Writer::RootServer, Writer::Monitor] {
+    for writer in [Writer::RootServer, Writer::Monitor, Writer::LastBoot] {
         let badge = writer.badge().expect("a badge");
         assert_eq!(Writer::of(badge), Some(writer));
         assert!(buckets.insert(badge % LOG_BUCKETS));
@@ -96,7 +96,7 @@ fn no_two_writers_share_a_bucket() {
         // A new run doesn't give a noisy entry a new allowance.
         assert!((1..=MAX_RUN).all(|run| bucket(run) == bucket(1)));
     }
-    assert_eq!(buckets.len(), ENTRIES + 2);
+    assert_eq!(buckets.len(), ENTRIES + 3);
 }
 
 #[test]
@@ -110,15 +110,15 @@ fn every_writer_round_trips() {
         // What the kernel takes for a copy of the log ring's capability.
         assert!(badge < 1 << 44);
     }
-    assert_eq!(Writer::Entry(Run { entry: 0, run: 1 }).badge(), Some(0x83));
+    assert_eq!(Writer::Entry(Run { entry: 0, run: 1 }).badge(), Some(0x84));
 }
 
 #[test]
 fn a_badge_that_no_writer_has_is_refused() {
-    // None, an entry with run 0, the root server and the monitor with a
-    // run, an entry past the last, and a run past the last.
-    let past = LOG_BUCKETS + ENTRIES as u64 + 3;
-    for badge in [0, 3, 0x81, 0x82, past, 0xff, 4096 << 7 | 3, u64::MAX] {
+    // None, an entry with run 0, the three that have no runs with one, an
+    // entry past the last, and a run past the last.
+    let past = LOG_BUCKETS + ENTRIES as u64 + 4;
+    for badge in [0, 4, 0x81, 0x82, 0x83, past, 0xff, 4096 << 7 | 4, u64::MAX] {
         assert_eq!(Writer::of(badge), None, "{badge:#x}");
     }
 }

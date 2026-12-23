@@ -39,6 +39,8 @@ aspis-memory.workspace = true
 # initial image.
 bootinfo.workspace = true
 kargs.workspace = true
+# The format of what the last boot left in the panic region.
+aspis-panic-record.workspace = true
 initfs.workspace = true
 # How it starts an entry: the spawn engine, the count of the pages that a
 # spawn writes, and the library's header, which gives the engine its sizes.

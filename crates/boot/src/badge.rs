@@ -17,7 +17,9 @@
 //!   `run << 7 | writer`. The kernel's rate limit has one of 128 buckets
 //!   for each badge, `badge % 128`, so the low 7 bits tell writers apart:
 //!   an entry's runs share a bucket, and no two writers do. The root
-//!   server and its boot monitor have no runs, and so run 0.
+//!   server has two, one of them for the last boot's report alone, which is
+//!   longer than a bucket holds. They and the boot monitor have no runs, and
+//!   so run 0.
 //!
 //! An entry is its place in the manifest, and a run is from 1 to
 //! [`MAX_RUN`]. Every function returns None outside those, and a decoder
@@ -40,7 +42,7 @@ pub const LOG_BUCKETS: u64 = 128;
 /// Where a log badge's run starts, above the writer.
 const LOG_RUN_SHIFT: u32 = LOG_BUCKETS.trailing_zeros();
 /// The writer an entry of index 0 is.
-const FIRST_ENTRY: u64 = 3;
+const FIRST_ENTRY: u64 = 4;
 
 // Every entry's writer number is below the buckets' count.
 const _: () = assert!(ENTRIES as u64 + FIRST_ENTRY <= LOG_BUCKETS);
@@ -111,6 +113,9 @@ pub enum Writer {
     RootServer,
     /// The test build's boot monitor.
     Monitor,
+    /// The root server, for what the last boot left in the panic region
+    /// ([`crate::last_boot`]).
+    LastBoot,
     Entry(Run),
 }
 
@@ -120,6 +125,7 @@ impl Writer {
         match self {
             Writer::RootServer => Some(1),
             Writer::Monitor => Some(2),
+            Writer::LastBoot => Some(3),
             Writer::Entry(run) => run
                 .exists()
                 .then(|| u64::from(run.run) << LOG_RUN_SHIFT | (run.entry as u64 + FIRST_ENTRY)),
@@ -131,6 +137,7 @@ impl Writer {
         match badge {
             1 => Some(Writer::RootServer),
             2 => Some(Writer::Monitor),
+            3 => Some(Writer::LastBoot),
             _ => {
                 let entry = (badge % LOG_BUCKETS).checked_sub(FIRST_ENTRY)?;
                 Run::read(badge, LOG_RUN_SHIFT, entry).map(Writer::Entry)

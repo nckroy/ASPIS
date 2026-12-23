@@ -1419,7 +1419,8 @@ const ATTACK: Run = Run {
 
 /// The panic region survives a reset (C73; ADR 0082, rule 8): the first boot
 /// panics and resets by PSCI, and the second, in the same QEMU, finds the
-/// whole report, and then boots to its end.
+/// whole report. Its root server logs it once and clears it, and then boots
+/// to its end.
 const REGION: Run = Run {
     name: "region",
     args: "test.panic=reset",
@@ -1900,6 +1901,8 @@ const RUNS: &[Run] = &[
         name: "power-rebooted",
         when: When::Nightly,
         order: &[("asking for a reboot", "shutdown: reset, reason 1 ")],
+        // A shutdown that somebody asks for is no failed boot.
+        reject: &["last boot: "],
         script: &[(COMPLETE, "reboot")],
         end: End::Rebooted(OPERATOR),
         off_within_s: 90,
@@ -1925,6 +1928,16 @@ const RUNS: &[Run] = &[
         smp: 8,
         when: When::Nightly,
         ..REGION
+    },
+    // A reset that nobody announced, as a watchdog's is. The count of the
+    // boots that didn't settle is all that the next one finds.
+    Run {
+        name: "region-reset",
+        when: When::Nightly,
+        order: &[(COMPLETE, SILENT)],
+        script: &[(COMPLETE, "qemu:system_reset")],
+        end: End::Line(SILENT),
+        ..EMPTY
     },
     POWER_OFF,
     POWER_RESET,
@@ -2389,9 +2402,13 @@ const DISPLAY_BUSY: Run = Run {
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
 const HALTING: &str = "panic: halting, as test.on-panic=halt asks";
-/// What a boot after `test.panic=reset`'s puts before each line of the report
-/// that it found.
-const LAST_BOOT: &str = "last boot: ";
+/// What the root server puts before each line of the report that the last boot
+/// left, on the UART: the badge says that it is no other writer's line.
+const LAST_BOOT: &str = "user:3: last boot: ";
+/// What it says when the last boot didn't settle and left no report.
+const SILENT: &str = "user:3: last boot: ended without a word";
+/// Its line once it has read the region again and the report is gone.
+const CLEARED: &str = "user:1: last boot: its report is cleared";
 /// The most seconds from that reset to the end of the second boot.
 const SECOND_BOOT: u64 = 90;
 
@@ -2889,9 +2906,10 @@ fn found(seen: &str) -> Vec<&str> {
     lines.filter_map(|l| l.strip_prefix(LAST_BOOT)).collect()
 }
 
-/// Whether the second boot found the first one's report, all of it: the same
-/// lines, from the message to the backtrace's last frame. The kernel says in
-/// its log that the first boot found none, and the second one.
+/// Whether the second boot's log has the first one's report, all of it and
+/// once: the same lines, from the message to the backtrace's last frame. The
+/// kernel says in its log that the first boot found none, and the second one.
+/// The report is cleared after its last line, and not before.
 fn survived(seen: &str) -> Result<(), String> {
     one_panic(seen)?;
     let (first, second) = seen
@@ -2921,7 +2939,13 @@ fn survived(seen: &str) -> Result<(), String> {
             found.join("\n")
         ));
     }
-    Ok(())
+    match second.split_once(CLEARED) {
+        None => Err("the second boot doesn't clear the report".into()),
+        Some((_, after)) if after.contains(LAST_BOOT) => {
+            Err("the second boot clears the report before it has logged it".into())
+        }
+        Some(_) => Ok(()),
+    }
 }
 
 /// Whether the kernel took the machine down as it should: its last line is
@@ -3353,11 +3377,12 @@ mod tests {
         panic: on the screen\n\
         panic: resetting, as test.panic=reset asks\n\
         aspis stub 0.1 at EL1\n\
-        last boot: KERNEL PANIC: forced by test.panic, to show the panic path (main.rs:3)\n\
-        last boot: kernel build 0011\n\
-        last boot: backtrace, as offsets from the kernel's start:\n\
-        last boot:   #0  +0x0001a2c4 aspis_kernel::kernel_main+0x44\n\
         panic region at 0x48000000: an earlier boot's panic report, whole, 166 bytes\n\
+        user:3: last boot: KERNEL PANIC: forced by test.panic, to show the panic path (main.rs:3)\n\
+        user:3: last boot: kernel build 0011\n\
+        user:3: last boot: backtrace, as offsets from the kernel's start:\n\
+        user:3: last boot:   #0  +0x0001a2c4 aspis_kernel::kernel_main+0x44\n\
+        user:1: last boot: its report is cleared\n\
         boot complete: 0 entries\n";
 
     #[test]
@@ -3391,6 +3416,17 @@ mod tests {
             assert!(judge(r, 0, &other.join("\n")).is_err(), "{n}");
         }
         assert!(judge(r, 0, &format!("{SURVIVED}{LAST_BOOT}more\n")).is_err());
+        // Twice, and lines that another writer made up.
+        let report = &lines[lines.iter().position(|l| l.starts_with(LAST_BOOT)).unwrap()..];
+        let twice = format!("{SURVIVED}{}\n", report.join("\n"));
+        assert!(judge(r, 0, &twice).is_err());
+        assert!(judge(r, 0, &SURVIVED.replace(LAST_BOOT, "user:4: last boot: ")).is_err());
+        // Never cleared, and cleared before its last line was in the log.
+        assert!(judge(r, 0, &SURVIVED.replace(CLEARED, "")).is_err());
+        let at = lines.iter().position(|l| *l == CLEARED).unwrap();
+        let mut early = lines.clone();
+        early.swap(at, at - 1);
+        assert!(judge(r, 0, &early.join("\n")).is_err());
         // A report that came through without its backtrace isn't one.
         let text = SURVIVED.replace("#0", "0");
         assert!(judge(r, 0, &text).is_err());

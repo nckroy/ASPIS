@@ -48,6 +48,7 @@
 //! | [`display`] | the framebuffers | C24 |
 //! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
 //! | [`supervise`] | what an end means | C73 |
+//! | [`last_boot`] | the panic region: the last boot's report, and the count of failed boots | C73: the reason for a reboot |
 //! | `monitor` | the boot monitor, in test builds | |
 //!
 //! A route that a later chunk builds answers "not built yet"
@@ -75,6 +76,7 @@ mod entropy;
 mod entry;
 mod grants;
 mod jobs;
+mod last_boot;
 mod lending;
 mod manager;
 mod memory;

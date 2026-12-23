@@ -13,6 +13,8 @@
 
 use aspis_boot::shutdown::{Kind, Reason};
 
+use crate::last_boot;
+
 /// The policy that B gives to `Plan::new`.
 #[cfg(not(aspis_test_build))]
 pub type Rules = aspis_boot::plan::Interim;
@@ -27,15 +29,16 @@ pub fn policy() -> Rules {
 }
 
 /// W calls this first in a shutdown, with what was asked and the longest
-/// that it can take. C73 arms the watchdog for that long here, and writes
-/// the boot record of a planned end. For now it does nothing. Whatever it
+/// that it can take. The boot is none that failed, unless a failure is the
+/// reason. C73's step 5 arms the watchdog for that long here. Whatever this
 /// does, it may wait for no server, and none of it is in the time that the
 /// shutdown promises.
 ///
 /// **It isn't called when the power key is pressed once more,** which turns
 /// the power off without any of this.
 pub fn began(kind: Kind, reason: Reason, longest_ms: u64) {
-    let _ = (kind, reason, longest_ms);
+    let _ = (kind, longest_ms);
+    last_boot::ends(reason);
 }
 
 #[cfg(aspis_test_build)]

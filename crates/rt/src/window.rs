@@ -499,6 +499,22 @@ impl Rw {
         self.read(offset, &mut w).then(|| u64::from_le_bytes(w))
     }
 
+    /// Every write into the window so far is done before any that comes
+    /// later. On pages that are mapped non-cacheable, such as the panic
+    /// region's (ADR 0082, rule 8), it is then in the RAM, and a reset
+    /// after it finds it there.
+    pub fn order(&self) {
+        #[cfg(target_os = "none")]
+        // SAFETY: a barrier: it changes no memory and no register. It isn't
+        // `nomem`, so the compiler keeps the writes on their sides of it.
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+        // A host has no such pages: only the compiler's order counts.
+        #[cfg(not(target_os = "none"))]
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    }
+
     /// Writes the little-endian word `v` at `offset`. Whether it lay
     /// inside.
     pub fn write_word(&self, offset: u64, v: u64) -> bool {

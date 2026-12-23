@@ -72,6 +72,12 @@ pub fn waits_ms(b: &RestartBound) -> u64 {
     (1..=record.restarts).map(|n| record.wait(n)).sum()
 }
 
+/// The last and longest of them.
+pub fn longest_wait_ms(b: &RestartBound) -> u64 {
+    let record = Record::new(b, 1);
+    record.wait(record.restarts)
+}
+
 /// What is remembered of an entry.
 #[derive(Clone, Copy, Debug)]
 struct Record {

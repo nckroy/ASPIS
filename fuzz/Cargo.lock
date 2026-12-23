@@ -82,6 +82,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-panic-record",
  "aspis-startup-block",
  "idl-rt",
  "kargs",
@@ -192,6 +193,10 @@ dependencies = [
 
 [[package]]
 name = "aspis-object-id"
+version = "0.1.0"
+
+[[package]]
+name = "aspis-panic-record"
 version = "0.1.0"
 
 [[package]]

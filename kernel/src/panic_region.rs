@@ -19,9 +19,10 @@
 //!   ([`Written::once_more`]), in case the root server was just clearing the
 //!   last report.
 //! - **At boot** the kernel says whether there is a whole report ([`log`]).
-//!   It doesn't clear it: that is the root server's, once it has logged the
-//!   text (C73's step 3). Until then every boot finds the same report, up to
-//!   a power cut or the next panic.
+//!   It doesn't clear it: that is the root server's, once the log has all of
+//!   the text (`aspis_boot::last_boot`). So one boot says it. A report that
+//!   the log didn't take, or that came before the root server looked, is
+//!   there for the next boot, up to a power cut or the next panic.
 //! - **The root server** gets the region as a boot memory object
 //!   (`crate::vm::boot`), readable and writable, since the first page is its
 //!   own record's.
@@ -192,24 +193,16 @@ pub mod testing {
 
     static RESETS: AtomicBool = AtomicBool::new(false);
 
-    /// Whether this boot is to panic: not if an earlier one left its report.
-    /// Then the report goes on the UART, each line after `last boot: `. With
-    /// no region the panic comes and no reset, so the machine never does it
-    /// for ever.
+    /// Whether this boot is to panic: not if an earlier one left its report,
+    /// which the root server then logs and clears. With no region the panic
+    /// comes and no reset, so the machine never does it for ever.
     pub fn asked() -> bool {
         let Some(region) = Region::get() else {
             return true;
         };
-        let Ok(report) = record::read(&region, Owner::Kernel) else {
-            RESETS.store(true, Ordering::Relaxed);
-            return true;
-        };
-        for line in report.lines(&region) {
-            crate::uart::write("last boot: ");
-            crate::uart::write(line.as_str());
-            crate::uart::write("\n");
-        }
-        false
+        let panics = record::read(&region, Owner::Kernel).is_err();
+        RESETS.store(panics, Ordering::Relaxed);
+        panics
     }
 
     /// The panic path's last step. It calls the firmware itself: the power

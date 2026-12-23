@@ -26,6 +26,8 @@ aspis-object-id.workspace = true
 aspis-startup-block.workspace = true
 # The kernel arguments' keys and values.
 kargs.workspace = true
+# The format of what the last boot left in the panic region.
+aspis-panic-record.workspace = true
 # The sizes of the kernel's objects, as retype makes them.
 kmem.workspace = true
 # The size of a memory object's page index, for the keep memory.
@@ -87,6 +89,14 @@ path = "tests/supervise.rs"
 [[test]]
 name = "recovery"
 path = "tests/recovery.rs"
+
+[[test]]
+name = "settled"
+path = "tests/settled.rs"
+
+[[test]]
+name = "last_boot"
+path = "tests/last_boot.rs"
 
 [[test]]
 name = "simulation"

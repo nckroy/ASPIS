@@ -9,7 +9,7 @@
 //!    which nobody else can have until B is cut down to it;
 //! 2. the log;
 //! 3. the slots, and the threads S, K, D, P and W;
-//! 4. the kernel arguments;
+//! 4. the kernel arguments, and what the last boot left in the panic region;
 //! 5. the initial image and the boot manifest, with its digest and its
 //!    checks;
 //! 6. the store's pages, the hardware's tables, the restore eventcount;
@@ -28,6 +28,7 @@ use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, chec
 use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::{Action, Level, Plan};
+use aspis_boot::settled::Settling;
 use aspis_rt::interfaces::memory::v1 as memory_object;
 use aspis_rt::kernel::{
     Endpoint, Job, Memory as Object, Power, SchedContext, SchedControl, Thread,
@@ -43,15 +44,18 @@ use idl_rt::kernel::Slot;
 use crate::cores::{Controls, Cores};
 use crate::devices::Devices;
 use crate::entry::{PROCESSES, Starts};
+use crate::last_boot::{self, Region};
 use crate::lending::{self, Lender};
 use crate::memory::{self, Memory, root_and_lent};
 #[cfg(aspis_test_build)]
 use crate::monitor;
 use crate::routes::Boot;
 use crate::slots::Slots;
+#[cfg(aspis_test_build)]
+use crate::supervise;
 use crate::threads::{self, Maker};
 use crate::watch::Watch;
-use crate::{cells, devices, entropy, jobs, log, manager, shutdown, supervise, watch};
+use crate::{cells, devices, entropy, jobs, log, manager, shutdown, watch};
 
 const PAGE: u64 = 4096;
 
@@ -151,6 +155,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
         );
         1
     });
+    // From here on this boot is one that failed, until it settles or somebody
+    // has the node shut down.
+    let mut region = last_boot::look(start, &mut maker, &slots.own, scale);
     #[cfg(aspis_test_build)]
     supervise::arguments(arguments);
 
@@ -263,7 +270,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
             None
         }
     };
-    boot(&mut starts, scale)
+    boot(&mut starts, scale, &mut region)
 }
 
 /// The root job's job memory, for the memory server's route.
@@ -432,11 +439,12 @@ fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>,
 }
 
 /// Runs the plan: starts the entries, and deals with their ends, for good.
-fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
+fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
     let m = starts.m;
     let Some(mut plan) = Plan::new(m, scale, supervise::policy()) else {
         panic!("the boot manifest names what isn't there");
     };
+    let mut settling = Settling::new(m, scale, now_ms());
     loop {
         // The count first, then the cells: see `cells::seen`. The cells are
         // read before every step, so an end cuts a start short.
@@ -453,6 +461,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
                 plan.done(now_ms(), outcome);
             }
             Action::Log(line) => {
+                settling.line(now_ms(), &line);
                 let level = match line.level() {
                     Level::Info => log::Level::INFO,
                     Level::Warning => log::Level::WARNING,
@@ -461,8 +470,13 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
                 log::line(level, format_args!("{}", line.text(m)));
             }
             Action::Wait { until } => {
-                // The stock of prefixes may be tried again before that.
-                let until = until.into_iter().chain(refill).min();
+                if settling.settles(now_ms()) {
+                    last_boot::settled(region);
+                }
+                // The stock of prefixes may be tried again before that, and
+                // the boot may settle.
+                let until = until.into_iter().chain(refill).chain(settling.at());
+                let until = until.min();
                 let until = until.map(|ms| after_ms(ms.saturating_sub(now_ms())));
                 cells::wait(seen, until);
             }

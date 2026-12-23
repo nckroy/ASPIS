@@ -13,6 +13,8 @@
 //! - [`plan`]: the boot's state machine, which says what to do next;
 //! - [`supervise`]: what an entry's end means: a restart, a reboot, or
 //!   nothing;
+//! - [`settled`]: when a boot has gone well for long enough;
+//! - [`last_boot`]: what is said and counted of the boot before;
 //! - [`cells`]: how the root server's threads tell each other things;
 //! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
@@ -40,9 +42,11 @@ pub mod check;
 pub mod command;
 pub mod devices;
 pub mod env;
+pub mod last_boot;
 pub mod originals;
 pub mod plan;
 pub mod prefixes;
+pub mod settled;
 pub mod shown;
 pub mod shutdown;
 pub mod supervise;

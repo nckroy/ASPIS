@@ -64,15 +64,15 @@ fn entries_start_in_order_each_when_the_last_is_ready() {
     b.pass(100);
     assert_eq!(
         b.lines(),
-        ["started a run 1 spawn 1, which logs as user:83"]
+        ["started a run 1 spawn 1, which logs as user:84"]
     );
     b.ready("a");
     assert_eq!(
         b.lines(),
         [
             "ready a run 1",
-            "started b run 1 spawn 2, which logs as user:84",
-            "started c run 1 spawn 3, which logs as user:85",
+            "started b run 1 spawn 2, which logs as user:85",
+            "started c run 1 spawn 3, which logs as user:86",
         ]
     );
     b.ready("c");
@@ -82,7 +82,7 @@ fn entries_start_in_order_each_when_the_last_is_ready() {
         b.lines(),
         [
             "ready b run 1",
-            "started d run 1 spawn 4, which logs as user:86",
+            "started d run 1 spawn 4, which logs as user:87",
         ]
     );
     b.ready("d");
@@ -327,7 +327,7 @@ fn the_boot_goes_on_without_an_entry_that_may_be_late() {
         [
             "late a run 1: not ready in time, going on",
             "starting b without a, which isn't ready",
-            "started b run 1 spawn 2, which logs as user:84",
+            "started b run 1 spawn 2, which logs as user:85",
         ]
     );
     b.ready("b");
@@ -455,7 +455,7 @@ fn no_entry_starts_before_its_condition_even_where_the_boot_goes_on() {
         [
             "not started client: the condition open doesn't hold",
             "starting last without client, which isn't ready",
-            "started last run 1 spawn 2, which logs as user:85",
+            "started last run 1 spawn 2, which logs as user:86",
         ]
     );
 }
@@ -629,7 +629,7 @@ fn the_boot_goes_on_past_an_entry_that_ends() {
         [
             "ended crash run 1: fault 2 at 0x1000, syndrome 0x92",
             "starting last without crash, which isn't ready",
-            "started last run 1 spawn 2, which logs as user:84",
+            "started last run 1 spawn 2, which logs as user:85",
         ]
     );
 }
