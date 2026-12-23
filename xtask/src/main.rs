@@ -1595,7 +1595,7 @@ fn host_tests() {
             .arg(fuzz::host_target_dir()),
     );
     // aspis-network-time's TLS against rustls's own server half, and its
-    // heap, and the whole client with the network server and the clock, over
+    // heap, and the whole client with the IP server's logic and the clock, over
     // a modeled link to five servers (C34c). It is a command of its own for
     // the same reason: it brings aspis-crypto's `outside` and aspis-net's
     // `time-flows`.
