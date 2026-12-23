@@ -296,6 +296,69 @@ pub struct Node {
     /// What no log may have.
     pub secrets: Vec<Vec<u8>>,
     pub watch: watch::Watch,
+    /// Who counts what a run allocates, if anybody does.
+    pub meter: Option<Rc<dyn Meter>>,
+}
+
+/// Tells what a run allocates from what the node does
+/// (`fuzz/gate/tests/ceremony.rs`).
+pub trait Meter {
+    /// A run begins.
+    fn begins(&self);
+    /// A run calls the node.
+    fn leaves(&self);
+    /// The node is done, and has given the run this many octets of the heap.
+    fn is_back(&self, given: usize);
+}
+
+/// The heap that an answer takes, which is the run's from then on.
+trait Given {
+    fn heap(&self) -> usize {
+        0
+    }
+}
+
+impl Given for () {}
+impl Given for u64 {}
+impl Given for (u64, u64) {}
+impl Given for ObjectId {}
+impl Given for Date {}
+impl Given for Shown {}
+impl Given for AuthzStatus {}
+impl Given for RecoveryKey {
+    fn heap(&self) -> usize {
+        self.octets().len()
+    }
+}
+impl<const N: usize> Given for Box<[u8; N]> {
+    fn heap(&self) -> usize {
+        N
+    }
+}
+impl<T> Given for Vec<T> {
+    fn heap(&self) -> usize {
+        self.capacity() * size_of::<T>()
+    }
+}
+impl Given for (Vec<u8>, bool) {
+    fn heap(&self) -> usize {
+        self.0.heap()
+    }
+}
+impl Given for Part {
+    fn heap(&self) -> usize {
+        self.part.heap()
+    }
+}
+impl Given for Newest {
+    fn heap(&self) -> usize {
+        self.root.as_ref().map_or(0, Given::heap)
+    }
+}
+impl Given for KeyStatus {
+    fn heap(&self) -> usize {
+        self.realm.as_ref().map_or(0, |realm| realm.as_str().len())
+    }
 }
 
 impl Node {
@@ -336,6 +399,7 @@ impl Node {
             all_logs: Vec::new(),
             secrets: Vec::new(),
             watch: watch::Watch::default(),
+            meter: None,
         };
         node.boot();
         node
@@ -616,10 +680,17 @@ impl Node {
         self.watch.begin();
         let settings = self.settings;
         let began = self.now();
+        let meter = self.meter.clone();
+        if let Some(meter) = &meter {
+            meter.begins();
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let mut run = Run::new(Session(self), settings);
             for _ in 0..20 {
                 if let Next::Over(end) = run.step() {
+                    if let Some(meter) = &meter {
+                        meter.leaves();
+                    }
                     // It says the same again, and does nothing.
                     assert_eq!(run.step(), Next::Over(end.clone()));
                     return end;
@@ -701,8 +772,35 @@ fn services(
 pub struct Session<'a>(pub &'a mut Node);
 
 impl Session<'_> {
+    /// Something that the node does, and not the run.
+    fn outside<T>(&mut self, act: impl FnOnce(&mut Self) -> T, heap: fn(&T) -> usize) -> T {
+        let meter = self.0.meter.clone();
+        if let Some(meter) = &meter {
+            meter.leaves();
+        }
+        let answer = act(self);
+        if let Some(meter) = &meter {
+            meter.is_back(heap(&answer));
+        }
+        answer
+    }
+
     /// One call, which may take `limit` at most.
-    fn call<T, E: Copy>(
+    fn call<T: Given, E: Copy>(
+        &mut self,
+        call: Call,
+        until: Time,
+        lost: E,
+        errors: &[E],
+        act: impl FnOnce(&mut Node) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.outside(
+            |session| session.answer(call, until, lost, errors, act),
+            |answer| answer.as_ref().map_or(0, Given::heap),
+        )
+    }
+
+    fn answer<T, E: Copy>(
         &mut self,
         call: Call,
         until: Time,
@@ -782,7 +880,8 @@ impl Points for Session<'_> {
     fn wait(&mut self, point: Point, seen: u64, until: Time) {
         let wake = self.0.settings.limits.wake;
         assert!(until.0 <= self.0.now() + wake, "a wait without a look");
-        self.0.idle(until.0, |node| node.count(point) > seen);
+        let idle = |session: &mut Self| session.0.idle(until.0, |node| node.count(point) > seen);
+        self.outside(idle, |()| 0);
     }
 }
 
@@ -799,7 +898,7 @@ impl Node {
 impl Log for Session<'_> {
     fn line(&mut self, line: &str) {
         assert!(!line.contains(['\n', '\r']), "one line only");
-        self.0.log.push(line.to_owned());
+        self.outside(|session| session.0.log.push(line.to_owned()), |()| 0);
     }
 }
 
@@ -1092,7 +1191,7 @@ impl RootKey for Session<'_> {
         recovery: &RecoveryKey,
         until: Time,
     ) -> Result<Box<PublicKey>, RootError> {
-        self.0.keeps_secret(recovery);
+        self.outside(|session| session.0.keeps_secret(recovery), |()| 0);
         self.call(
             Call::Open,
             until,
@@ -1187,8 +1286,11 @@ impl RootKey for Session<'_> {
     }
 
     fn leave(&mut self) {
-        self.0.keys.borrow_mut().root_client_left(ACCOUNT);
-        self.0.root_key = None;
+        let left = |session: &mut Self| {
+            session.0.keys.borrow_mut().root_client_left(ACCOUNT);
+            session.0.root_key = None;
+        };
+        self.outside(left, |()| 0);
     }
 }
 

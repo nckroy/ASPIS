@@ -38,6 +38,8 @@ pub struct Watch {
     pub is_time_wrong: bool,
     /// The last tree that was handed in: each path with its record.
     pub tree: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The octets of its call.
+    pub message: usize,
 }
 
 impl Watch {
@@ -142,6 +144,7 @@ pub fn before_found(node: &mut Node, realm: &ObjectId, genesis: &Genesis) {
         (put.path.octets().to_vec(), record.to_vec())
     });
     node.watch.tree = tree.collect();
+    node.watch.message = 33 * genesis.changes.len() + genesis.records.len() + genesis.octets.len();
 }
 
 /// The root key's file on the ceremony's disk opens with the recovery key

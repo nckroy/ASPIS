@@ -53,6 +53,7 @@ pub use end::{Awaited, End, Known, Service, Step, Stop};
 pub use limits::Limits;
 
 use crate::{
+    certificates::Keys,
     genesis::{self, Genesis, Material},
     questions::{self, Founding, Outcome, Plan, Vouched},
     types,
@@ -132,7 +133,7 @@ impl<T> Founded<T> {
 
 /// What the realm is made of, once its root key is erased.
 struct Ready {
-    keys: Made,
+    made: Made,
     signed: Signed,
     erased: Erased,
 }
@@ -159,7 +160,7 @@ enum State {
     Clock(Box<Looked>, Plan),
     Clear(Founded<()>),
     Keys(Founded<()>),
-    Sign(Founded<Made>),
+    Sign(Founded<(Made, Keys)>),
     Save(Founded<(Made, Signed)>),
     Node(Founded<Ready>),
     Commit(Founded<(Ready, Certificate)>),
@@ -350,13 +351,25 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
             // The one answer to question 5 is the number of this run's
             // settings.
             let types::PolicyNumber::Documentation = so_far.founding.number;
-            let signed = sign::sign(cx, &so_far.founding.domain, cx.number, &so_far.made)?;
-            State::Save(so_far.with(|made| (made, signed)))
+            let Founded {
+                looked,
+                founding,
+                confirmed,
+                made,
+            } = so_far;
+            let (made, keys) = *made;
+            let signed = sign::sign(cx, &founding.domain, cx.number, &made, keys)?;
+            State::Save(Founded {
+                looked,
+                founding,
+                confirmed,
+                made: Box::new((made, signed)),
+            })
         }
         State::Save(so_far) => {
             let erased = save::save(cx)?;
-            State::Node(so_far.with(|(keys, signed)| Ready {
-                keys,
+            State::Node(so_far.with(|(made, signed)| Ready {
+                made,
                 signed,
                 erased,
             }))
@@ -423,11 +436,11 @@ fn commit<W: World>(
     so_far: Founded<(Ready, Certificate)>,
 ) -> Result<Stored, Halted> {
     let (ready, node) = *so_far.made;
-    let (ids, signed) = (&ready.keys.ids, ready.signed);
+    let (ids, signed) = (&ready.made.ids, ready.signed);
     let genesis = genesis::build(&Material {
         domain: &so_far.founding.domain,
         ids,
-        genesis_key: ready.keys.keys.genesis(),
+        genesis_key: signed.realm.keys().genesis(),
         root: &signed.root,
         rpc_ca: &signed.rpc_ca,
         https_ca: &signed.https_ca,
@@ -438,7 +451,7 @@ fn commit<W: World>(
         https_request: &signed.https_request,
     })
     .map_err(Stop::Tree)?;
-    commit::ready(cx, &so_far.looked, &so_far.confirmed, &ready.keys.stored)?;
+    commit::ready(cx, &so_far.looked, &so_far.confirmed, &ready.made.stored)?;
     let actor = &ids.administrator;
     commit::found(cx, &ids.realm, &genesis, actor, &ready.erased)?;
     cx.log(format_args!("the realm {} exists", ids.realm));

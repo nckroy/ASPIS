@@ -20,7 +20,7 @@ use super::{
     save::Erased,
 };
 use crate::{
-    certificates::{Error, Realm},
+    certificates::{Error, Keys, Realm},
     questions::Purpose,
     world::{Digest, KeyError, KeyService, Point, RootError, RootKey, SignError, Signature, World},
 };
@@ -48,9 +48,10 @@ pub(super) fn sign<W: World>(
     domain: &RealmDomain,
     number: EnterpriseNumber,
     made: &Made,
+    keys: Keys,
 ) -> Result<Signed, Stop> {
-    let realm = Realm::new(domain.clone(), &made.ids.realm, number, made.keys.clone())
-        .map_err(Stop::Certificate)?;
+    let realm =
+        Realm::new(domain.clone(), &made.ids.realm, number, keys).map_err(Stop::Certificate)?;
     let mut serials = [const { None }; 4];
     for (serial, random) in serials.iter_mut().zip(draw::<W, { Serial::LEN }, 4>(cx)?) {
         *serial = Some(Serial::from_random(&random).map_err(bad)?);

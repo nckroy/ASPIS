@@ -23,10 +23,9 @@ use crate::{
     world::{EntropyError, KeyError, Point, PublicKey, RootError, SequenceError, World},
 };
 
-/// The realm's keys, each made by this run.
+/// The realm's IDs and the ones of its keys, each made by this run.
 pub(super) struct Made {
     pub ids: Ids,
-    pub keys: Keys,
     pub stored: Stored,
 }
 
@@ -74,8 +73,9 @@ impl Stored {
     }
 }
 
-/// Step 5.
-pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<Made, Stop> {
+/// Step 5. The public keys come beside the rest. The next step takes them,
+/// since the six of them, decoded, are 260 KB.
+pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<(Made, Keys), Stop> {
     let operational = operational(cx)?;
     let ids = ids(cx, node)?;
     let root = root(cx, &ids.realm)?;
@@ -101,7 +101,7 @@ pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<Made, Sto
         genesis: decoded(&genesis)?,
     })
     .map_err(Stop::Certificate)?;
-    Ok(Made { ids, keys, stored })
+    Ok((Made { ids, stored }, keys))
 }
 
 pub(super) fn decoded(key: &PublicKey) -> Result<CompositeVerifyingKey, Stop> {
