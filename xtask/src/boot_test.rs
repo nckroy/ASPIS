@@ -2331,12 +2331,26 @@ const RUNS: &[Run] = &[
         name: "names-a72-v2",
         ..NAMES
     },
-    // With one core and 1% of it, as the production image of a machine with
-    // one core has it.
+    // With one core and 1% of it, and with the loop that ships, as the
+    // production image of a machine with one core has it.
     Run {
         name: "names-1-core",
         images: Images::NamesSlow,
         smp: 1,
+        args: "",
+        ..NAMES
+    },
+    Run {
+        name: "names-max-v3",
+        config: "max-v3",
+        when: When::Nightly,
+        ..NAMES
+    },
+    Run {
+        name: "names-8-cores",
+        smp: 8,
+        args: "",
+        when: When::Nightly,
         ..NAMES
     },
 ];
@@ -2403,18 +2417,39 @@ const ENTROPY_SEED: Run = Run {
     ..ENTROPY
 };
 
-/// The name service, and a client that reaches it through the namespace in
-/// its startup block (C23). `meter=1` has the service say what its turns take
+/// The name service and its clients (C23;
+/// `programs/test-entry/src/names/mod.rs`). `names-a` gets its grants while
+/// `names-crowd` keeps the service's queue full, and makes the name that ends
+/// that. `names-b` watches while `names-a` goes on.
+///
+/// **What no run may show:** that the service didn't answer the root server in
+/// time, that a program panicked, or a second run of the service, whose names
+/// would all be gone.
+///
+/// `meter=1` has the service say what its turns take
 /// (`programs/name-service/src/meter.rs`), and the monitor's `jobs` what
-/// pages it has.
+/// pages it has. A run without it has the loop that ships.
 const NAMES: Run = Run {
     images: Images::Names,
     args: "root.names.meter=1",
     require: &[
         "names: the start took ",
         "ready names run 1",
+        "ready names-crowd run 1",
+        "names-crowd: found the name after ",
         "names-a: the name service answered as it should",
         "ready names-a run 1",
+        "names-b: saw the other client's changes",
+        "names-b: the name service gave it no more than its grants say",
+        "ready names-b run 1",
+    ],
+    order: &[
+        ("ready names-crowd run 1", "started names-a run 1"),
+        (
+            "started names-a run 1",
+            "names-crowd: found the name after ",
+        ),
+        ("ready names-a run 1", "started names-b run 1"),
     ],
     reject: &[
         "it didn't answer in time",
@@ -2422,8 +2457,8 @@ const NAMES: Run = Run {
         "started names run 2",
         "late ",
     ],
-    script: &[("boot complete: 2 entries", "jobs")],
-    end: End::Line("jobs of names-a: "),
+    script: &[("boot complete: 4 entries", "jobs")],
+    end: End::Line("jobs of names-b: "),
     ..EMPTY
 };
 

@@ -48,7 +48,7 @@
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
-use aspis_interfaces::aspis::collection::v1 as collection;
+use aspis_interfaces::aspis::base::v1 as base;
 use aspis_interfaces::aspis::directory::v1 as directory;
 use aspis_interfaces::aspis::entropy::{
     source::v1 as source,
@@ -196,8 +196,8 @@ impl Table {
             Table::DisplayHold => test_display::hold(),
             Table::DisplayBusy => test_display::busy(),
             Table::Supervise => supervise(),
-            Table::Names => names_clients(100),
-            Table::NamesSlow => names_clients(SLOW_CALLS),
+            Table::Names => names_clients(REPEATS),
+            Table::NamesSlow => names_clients(FEW),
         }
     }
 
@@ -708,31 +708,91 @@ fn name_service(of: Table) -> Entry {
     )
 }
 
-/// How often a client of [`Table::NamesSlow`] makes each of its calls.
-const SLOW_CALLS: u32 = 40;
-
-/// The clients of the name service (C23). Each finds it at the prefix `/` of
-/// its namespace.
-fn names_clients(calls: u32) -> Vec<(&'static str, Entry)> {
-    let all = || {
-        vec![
-            allows(
-                directory::ID,
-                directory::META.major,
-                Some(&["lookup", "list", "change"]),
-            ),
-            allows(collection::ID, collection::META.major, Some(&["read"])),
-        ]
-    };
-    vec![behaves("names-a", "names/a", 1).with(|e| {
-        e.grant("tree", names::NAMES, names::ENDPOINT, None, all())
-            .namespace("/", "tree")
-            .systype(Systype::Native)
-            .ready_within_ms(60_000)
-            .env("NAME", "names-a")
-            .env("calls", calls.to_string())
-    })]
+/// How often the clients of the name service make the calls that they repeat
+/// (C23).
+struct Repeats {
+    /// Each of `names-a`'s three measured calls.
+    calls: u32,
+    /// The streams that `names-b` opens and closes.
+    watches: u32,
 }
+
+/// More streams than the service's table has slots left, so a slot or an
+/// eventcount that stays behind for each of them ends it.
+const REPEATS: Repeats = Repeats {
+    calls: 100,
+    watches: 250,
+};
+/// With 1% of a core the service has some 5 turns in 100 ms.
+const FEW: Repeats = Repeats {
+    calls: 20,
+    watches: 4,
+};
+
+/// The clients of the name service (C23), in the order that
+/// `programs/test-entry/src/names/mod.rs` tells of. Each finds it at the
+/// prefix `/` of its namespace, but for `names-crowd`, which has none.
+///
+/// **One client's start costs at most 6 calls of the root server's on the
+/// service:** a `mint` for each grant, and an `allow` for each interface in
+/// it. They have the service's 10 s together ([`names::server`]). `names-b`
+/// has 6.
+fn names_clients(repeat: Repeats) -> Vec<(&'static str, Entry)> {
+    let client = |name, behavior, core| {
+        behaves(name, behavior, core).with(|e| e.ready_within_ms(60_000).env("NAME", name))
+    };
+    let tree = |e: Entry, groups: &[&str]| {
+        let allowed = allows(directory::ID, directory::META.major, Some(groups));
+        e.grant("tree", names::NAMES, names::ENDPOINT, None, vec![allowed])
+    };
+    vec![
+        client("names-crowd", "names/crowd", 1).with(|e| {
+            // Two of its threads are on core 1, and one is on core 3, with
+            // 1 ms in 20 ms each.
+            tree(e, &["lookup"])
+                .share(1, 5_000, 40_000)
+                .share(3, 2_000, 40_000)
+                .sched_control("control_1", 1)
+                .sched_control("control_3", 3)
+                .env("calls", "10000")
+        }),
+        client("names-a", "names/a", 1).with(|e| {
+            tree(e, &["lookup", "list", "change"])
+                .namespace("/", "tree")
+                .namespace("/self", "tree")
+                .systype(Systype::Native)
+                .env("calls", repeat.calls.to_string())
+                // A minute of them, four in a second.
+                .env("ticks", "240")
+        }),
+        client("names-b", "names/b", 3).with(|e| {
+            let list = || Some(&["lookup", "list"][..]);
+            let network = allows(directory::ID, directory::META.major, list());
+            let describes = allows(base::ID, base::META.major, None);
+            tree(e, &["lookup", "list"])
+                .grant(
+                    "network",
+                    names::NAMES,
+                    names::ENDPOINT,
+                    Some(NETWORK_ROLE),
+                    vec![network],
+                )
+                .grant(
+                    "service",
+                    names::NAMES,
+                    names::ENDPOINT,
+                    None,
+                    vec![describes],
+                )
+                .namespace("/", "tree")
+                .namespace("//", "network")
+                .env("watches", repeat.watches.to_string())
+        }),
+    ]
+}
+
+/// The role of a grant for `//` (`aspis_names::server::NETWORK_ROLE`).
+const NETWORK_ROLE: u32 = 1;
 
 /// The most that `due`'s `slow` may take.
 const SLOW_MS: u32 = 15_000;

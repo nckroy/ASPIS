@@ -2770,7 +2770,8 @@ fn lint() {
                 .chain(programs::DEVICE_TEST)
                 .chain(programs::ENTROPY_TEST)
                 .chain(programs::STORE_TEST)
-                .chain(programs::DISPLAY_TEST);
+                .chain(programs::DISPLAY_TEST)
+                .chain(programs::NAMES_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
