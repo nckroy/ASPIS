@@ -68,6 +68,8 @@ pub mod method {
     pub const VIEW: u16 = 14;
     /// Opens a stream, each of whose items is longer than a message.
     pub const SCAN: u16 = 15;
+    /// Changes something, and is never called from another node.
+    pub const HERE: u16 = 16;
 }
 use method::*;
 
@@ -125,7 +127,7 @@ pub static COUNTER: InterfaceMeta = InterfaceMeta {
     id: [0xC0; 32],
     major: 1,
     minor: 1,
-    local: true,
+    local: false,
     kernel: false,
     kernel_called: false,
     session_rights: Rights(14),
@@ -198,6 +200,10 @@ pub static COUNTER: InterfaceMeta = InterfaceMeta {
             }),
             ..meta(SCAN, "scan")
         },
+        MethodMeta {
+            local: true,
+            ..meta(HERE, "here")
+        },
     ],
 };
 
@@ -222,7 +228,7 @@ pub const FAULT: u16 = 1;
 pub const EVENT: u16 = 2;
 
 /// The counter at its last minor, and at its first under another major, so
-/// that two rows differ.
+/// that two rows differ. No other node reaches the second.
 pub static SERVED: [Served; 2] = [
     Served {
         meta: &COUNTER,
@@ -235,6 +241,7 @@ pub static SERVED: [Served; 2] = [
 ];
 pub static OLDER: InterfaceMeta = InterfaceMeta {
     major: 2,
+    local: true,
     ..COUNTER
 };
 

@@ -349,8 +349,9 @@ pub fn header_seeds() -> Vec<(String, Vec<u8>)> {
 // ---- call-protocol -----------------------------------------------------
 
 /// The bodies `call-protocol`'s octet 0 picks from, modulo their number:
-/// each method's request, then each method's reply.
-pub const BODIES: [(ProtocolMethod, bool); 10] = {
+/// each method's request, then each method's reply, and last those of the
+/// method that came later, so that an older input is what it was.
+pub const BODIES: [(ProtocolMethod, bool); 12] = {
     let m = ProtocolMethod::ALL;
     [
         (m[0], false),
@@ -363,6 +364,8 @@ pub const BODIES: [(ProtocolMethod, bool); 10] = {
         (m[2], true),
         (m[3], true),
         (m[4], true),
+        (m[5], false),
+        (m[5], true),
     ]
 };
 
@@ -385,10 +388,12 @@ pub const PROTOCOL_ACCEPTED: &[&str] = &[
     "stream-ready",
     "session-close",
     "session-dup",
+    "session-exported",
     "stream-close-reply",
     "stream-ready-reply",
     "session-close-reply",
     "session-dup-reply",
+    "session-exported-reply",
     "later-field",
 ];
 
@@ -400,10 +405,12 @@ pub const PROTOCOL_KINDS: &[&str] = &[
     "stream-ready",
     "session-close",
     "session-dup",
+    "session-exported",
     "stream-close-reply",
     "stream-ready-reply",
     "session-close-reply",
     "session-dup-reply",
+    "session-exported-reply",
     "later-field",
     "truncated",
     "trailing",
@@ -427,7 +434,10 @@ pub fn protocol_input(method: ProtocolMethod, reply: bool, caps: u8, body: &[u8]
 /// Method numbers: the ones this crate knows, and their names.
 fn check_numbers(n: u16) {
     let known = ProtocolMethod::from_number(n);
-    assert_eq!(known.is_some(), matches!(n, 0xFF01..=0xFF04 | 0xFF08));
+    assert_eq!(
+        known.is_some(),
+        matches!(n, 0xFF01..=0xFF04 | 0xFF08..=0xFF09)
+    );
     assert_eq!(protocol::is_protocol(n), n >= 0xFF00);
     if let Some(m) = known {
         assert_eq!(m.number(), n);
@@ -497,6 +507,7 @@ fn run_protocol(data: &[u8]) -> Vec<&'static str> {
             ProtocolMethod::StreamReady => "stream-ready-reply",
             ProtocolMethod::SessionClose => "session-close-reply",
             ProtocolMethod::SessionDup => "session-dup-reply",
+            ProtocolMethod::SessionExported => "session-exported-reply",
             ProtocolMethod::StreamNext => unreachable!("stream_next has no reply"),
         }];
         if let ProtocolReply::Capability { unknown } = &r {
@@ -525,6 +536,7 @@ fn run_protocol(data: &[u8]) -> Vec<&'static str> {
                     ProtocolMethod::StreamReady => "stream-ready",
                     ProtocolMethod::SessionClose => "session-close",
                     ProtocolMethod::SessionDup => "session-dup",
+                    ProtocolMethod::SessionExported => "session-exported",
                 }]
             }
             Err(e) => vec![refusal(e, &PROTOCOL_ERRORS)],
@@ -556,6 +568,8 @@ pub fn protocol_seeds() -> Vec<(String, Vec<u8>)> {
             "stream-ready" => (M::StreamReady, false),
             "session-close" => (M::SessionClose, false),
             "session-dup" => (M::SessionDup, false),
+            "session-exported" => (M::SessionExported, false),
+            "session-exported-rep" => (M::SessionExported, true),
             "stream-close-rep" => (M::StreamClose, true),
             "session-close-rep" => (M::SessionClose, true),
             "stream-ready-rep" => (M::StreamReady, true),

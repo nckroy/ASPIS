@@ -44,15 +44,19 @@ pub enum ProtocolMethod {
     SessionClose = 0xFF04,
     /// Asks for another badge of the same session.
     SessionDup = 0xFF08,
+    /// Says that the badge it is sent on is used from another node from now
+    /// on. A network server sends it before the badge leaves the node.
+    SessionExported = 0xFF09,
 }
 
 impl ProtocolMethod {
-    pub const ALL: [ProtocolMethod; 5] = [
+    pub const ALL: [ProtocolMethod; 6] = [
         ProtocolMethod::StreamNext,
         ProtocolMethod::StreamClose,
         ProtocolMethod::StreamReady,
         ProtocolMethod::SessionClose,
         ProtocolMethod::SessionDup,
+        ProtocolMethod::SessionExported,
     ];
 
     /// The method with this number, if this module knows it.
@@ -74,6 +78,7 @@ impl ProtocolMethod {
             ProtocolMethod::StreamReady => "stream_ready",
             ProtocolMethod::SessionClose => "session_close",
             ProtocolMethod::SessionDup => "session_dup",
+            ProtocolMethod::SessionExported => "session_exported",
         }
     }
 }
@@ -97,6 +102,10 @@ pub enum ProtocolRequest {
     },
     SessionClose,
     SessionDup,
+    SessionExported {
+        /// The object ID of the node that uses the badge.
+        peer: [u8; 32],
+    },
 }
 
 impl ProtocolRequest {
@@ -107,6 +116,7 @@ impl ProtocolRequest {
             ProtocolRequest::StreamReady { .. } => ProtocolMethod::StreamReady,
             ProtocolRequest::SessionClose => ProtocolMethod::SessionClose,
             ProtocolRequest::SessionDup => ProtocolMethod::SessionDup,
+            ProtocolRequest::SessionExported { .. } => ProtocolMethod::SessionExported,
         }
     }
 
@@ -128,6 +138,9 @@ impl ProtocolRequest {
             },
             ProtocolMethod::SessionClose => ProtocolRequest::SessionClose,
             ProtocolMethod::SessionDup => ProtocolRequest::SessionDup,
+            ProtocolMethod::SessionExported => ProtocolRequest::SessionExported {
+                peer: field(r.id())?,
+            },
         };
         end(&r)?;
         no_caps(caps)?;
@@ -151,6 +164,7 @@ impl ProtocolRequest {
                 w.u32(nonzero_enc(stream)?)
             }
             ProtocolRequest::SessionClose | ProtocolRequest::SessionDup => Ok(()),
+            ProtocolRequest::SessionExported { peer } => w.put(&peer),
         }
     }
 }
@@ -161,8 +175,8 @@ impl ProtocolRequest {
 /// answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolReply<'a> {
-    /// No octets: the answer to `stream_close` and `session_close`, which
-    /// are always calls.
+    /// No octets: the answer to `stream_close`, `session_close` and
+    /// `session_exported`, which are always calls.
     Empty,
     /// One capability: `stream_ready`'s eventcount, with read, or
     /// `session_dup`'s new badge. The caller checks its kind and rights.
@@ -179,7 +193,9 @@ impl<'a> ProtocolReply<'a> {
         let mut r = Reader::new(body);
         match method {
             ProtocolMethod::StreamNext => Err(Error::Type),
-            ProtocolMethod::StreamClose | ProtocolMethod::SessionClose => {
+            ProtocolMethod::StreamClose
+            | ProtocolMethod::SessionClose
+            | ProtocolMethod::SessionExported => {
                 end(&r)?;
                 no_caps(caps)?;
                 Ok(ProtocolReply::Empty)

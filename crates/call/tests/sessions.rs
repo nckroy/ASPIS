@@ -1387,8 +1387,9 @@ fn the_minter_refuses_in_the_loopbacks_order() {
     assert_eq!(first.groups, Groups::Some(1));
 }
 
-/// No server takes sessions that are used from another node before C29. The
-/// refusal makes nothing, and the number stays free.
+/// A server that doesn't say that it takes sessions that are used from
+/// another node has none. The refusal makes nothing, and the number stays
+/// free.
 #[test]
 fn a_remote_grant_is_refused() {
     let mut w = World::new(0);
@@ -1401,6 +1402,11 @@ fn a_remote_grant_is_refused() {
     assert_eq!(w.port.slots(), slots);
     assert_eq!(w.reg.grant_of(2), None);
     w.mint(2, Some(OBJECT)).unwrap();
+    // One that says so has them, and its other grants are as they were.
+    w.reg.take_remote();
+    w.mint_for(3, Some(OBJECT), true).unwrap();
+    let remote = |n| w.reg.grant(w.reg.grant_of(n).unwrap()).unwrap().remote;
+    assert_eq!([1, 2, 3].map(remote), [false, false, true]);
 }
 
 #[test]

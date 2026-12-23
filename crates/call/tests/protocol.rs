@@ -32,6 +32,7 @@ fn numbers() {
             (0xFF03, "stream_ready"),
             (0xFF04, "session_close"),
             (0xFF08, "session_dup"),
+            (0xFF09, "session_exported"),
         ]
     );
     assert!(!is_protocol(0xFEFF));
@@ -50,6 +51,7 @@ fn requests() {
         (Q::StreamReady { stream: 7 }, vec![0, 0, 0, 7]),
         (Q::SessionClose, vec![]),
         (Q::SessionDup, vec![]),
+        (Q::SessionExported { peer: [0x5A; 32] }, vec![0x5A; 32]),
     ] {
         let m = q.method();
         assert_eq!(encoded(|w| q.encode(w)).unwrap(), want);

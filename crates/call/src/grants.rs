@@ -96,6 +96,9 @@ pub struct Grant<C> {
     /// What the client is to the server, in the server's own numbers.
     pub role: Option<u32>,
     pub label: Label,
+    /// The client is a network server, and every session that it binds is
+    /// used from another node.
+    pub remote: bool,
     pub(crate) allows: [Option<Allowed>; ALLOWS],
     /// The server's copy of the bind capability, with all four rights.
     pub(crate) kept: C,
@@ -195,9 +198,7 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
         if self.registry.grant_of(req.number).is_some() {
             return refuse!(NumberInUse);
         }
-        // C29 adds what a session used from another node needs. Until then
-        // no server of this runtime takes one.
-        if req.remote {
+        if req.remote && !self.registry.takes_remote() {
             return refuse!(RemoteUnsupported);
         }
         let Some(id) = self.registry.free_grant() else {
@@ -222,6 +223,7 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
                 object: req.object,
                 role: req.role,
                 label: Label::new(&req.label),
+                remote: req.remote,
                 allows: [None; ALLOWS],
                 kept,
             });

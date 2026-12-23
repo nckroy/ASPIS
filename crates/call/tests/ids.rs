@@ -225,8 +225,11 @@ fn no_automatic_retry_of_a_dup_or_a_close() {
             ProtocolMethod::SessionDup
             | ProtocolMethod::SessionClose
             | ProtocolMethod::StreamClose => Retry::No,
-            // A pull names its position, and an eventcount is the same one.
-            ProtocolMethod::StreamNext | ProtocolMethod::StreamReady => Retry::Now,
+            // A pull names its position, an eventcount is the same one, and a
+            // badge that was exported stays so.
+            ProtocolMethod::StreamNext
+            | ProtocolMethod::StreamReady
+            | ProtocolMethod::SessionExported => Retry::Now,
         };
         let got = auto_retry(m.number(), 0, &LastSend::ServerExited, 10, LIMIT);
         assert_eq!(got, want, "{}", m.name());

@@ -827,22 +827,28 @@ fn protocol_rule(method: ProtocolMethod, reply: bool) -> Option<&'static str> {
         (M::StreamReady, false) => "stream-ready",
         (M::SessionClose, false) => "session-close",
         (M::SessionDup, false) => "session-dup",
+        (M::SessionExported, false) => "session-exported",
         (M::StreamReady, true) => "stream-ready-rep",
         (M::SessionDup, true) => "session-dup-rep",
         (M::StreamClose, true) => "stream-close-rep",
         (M::SessionClose, true) => "session-close-rep",
+        (M::SessionExported, true) => "session-exported-rep",
         (M::StreamNext, true) => return None,
     })
 }
 
-/// Whether a reply's rule is a close's, whose body is empty.
+/// Whether a reply's rule is that of a body that is empty: a close's, and
+/// `session_exported`'s.
 fn body_is_empty(rule: &str) -> bool {
-    matches!(rule, "stream-close-rep" | "session-close-rep")
+    matches!(
+        rule,
+        "stream-close-rep" | "session-close-rep" | "session-exported-rep"
+    )
 }
 
 /// `call-protocol`'s agreement: a method's body, sent with `caps`
 /// capabilities, is `got` exactly as its rule in the grammar says. The
-/// rules of requests, and of the closes' replies, have no capabilities, so
+/// rules of requests, and of the empty replies, have no capabilities, so
 /// a body of theirs that came with any is [`CallError::Capabilities`], as
 /// is another reply whose count or index alone is wrong. `stream_next` has no reply.
 pub fn check_protocol_agreement(

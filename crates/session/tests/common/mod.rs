@@ -284,6 +284,7 @@ impl Server {
                 let cap = ProtocolReply::Capability { unknown: u() };
                 cap.encode(&mut w).unwrap();
             }
+            Some(ProtocolMethod::SessionExported) => {}
             Some(ProtocolMethod::StreamNext) => panic!("no streams here"),
             None if self.answers.contains_key(&(badge, r.head.id.0)) => {
                 let octets = &self.answers[&(badge, r.head.id.0)];

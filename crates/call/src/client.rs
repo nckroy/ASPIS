@@ -431,6 +431,27 @@ impl<T: Transport, const BUF: usize> ClientChannel<T, BUF> {
         self.close_all(true)
     }
 
+    /// Tells the session's server that this badge is used from another node
+    /// from now on, before it goes there: the network server's part. After an
+    /// error it may be so all the same.
+    pub fn session_exported(
+        &mut self,
+        peer: [u8; 32],
+        deadline: Deadline,
+    ) -> Result<(), LocalError> {
+        self.before_call(0);
+        let session = self.session.clone();
+        let r = ProtocolRequest::SessionExported { peer };
+        let end = self.protocol(&session, r, deadline).and_then(|_| {
+            ProtocolReply::decode(r.method(), self.body(), self.caps())
+                .map(drop)
+                .map_err(|_| unusable())
+        });
+        self.got = Got::Nothing;
+        self.transport.delete_received();
+        end
+    }
+
     /// The last answer's body, wherever it came: empty when there is none,
     /// or when it can't be used. A stream's pull leaves the item or the end
     /// here that it gave.
@@ -1040,7 +1061,7 @@ fn into_cap<C>(o: Outgoing<C>) -> C {
     }
 }
 
-/// A protocol method's error, of those that a protocol method answers with.
+/// A protocol method's error, of those that one answers with.
 /// Any other reads as `internal`, with the envelope's outcome. None when
 /// the octets are no envelope.
 fn owned(octets: &[u8]) -> Option<LocalError> {
@@ -1074,6 +1095,7 @@ fn owned(octets: &[u8]) -> Option<LocalError> {
         }
         RpcError::NoSuchStream(_) => RpcError::NoSuchStream(detail::NoSuchStream { unknown_: u() }),
         RpcError::Overloaded(_) => RpcError::Overloaded(detail::Overloaded { unknown_: u() }),
+        RpcError::LocalOnly(_) => RpcError::LocalOnly(detail::LocalOnly { unknown_: u() }),
         RpcError::NoMemory(_) => RpcError::NoMemory(detail::NoMemory { unknown_: u() }),
         RpcError::Malformed(_) => unusable().error,
         _ => internal().error,

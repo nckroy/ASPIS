@@ -201,19 +201,27 @@ impl<P: Port, U: Authorizer, const G: usize, const A: usize, const N: usize> Ser
         let Some(grant) = self.registry.grant(self.grant) else {
             return Err(refusal(no_such_object(), &mut self.versions, served, &req));
         };
-        let role = grant.role;
+        let (role, remote) = (grant.role, grant.remote);
         let d = match self.authorizer.authorize(grant, &req, served, self.objects) {
             Ok(d) => d,
             Err(e) => return Err(refusal(e, &mut self.versions, served, &req)),
         };
+        // No authorizer can let another node in here (ADR 0066, rule 4).
+        let local = served.get(usize::from(d.served)).map(|s| s.meta.local);
+        if remote && local != Some(false) {
+            return Err(Fail::rpc(RpcError::LocalOnly(detail::LocalOnly {
+                unknown_: Unknown::default(),
+            })));
+        }
         let o = Opening {
             of: Of::Served(d.served),
             minor: d.minor,
             granted: d.granted,
             object: d.object,
-            // Every grant is this node's own. How a bind capability marks
-            // its sessions remote is C29's (ADR 0072, rule 6).
-            remote: false,
+            // From the capability it came on, never from a field (ADR 0072,
+            // rule 6).
+            remote,
+            bound_for_peer: remote,
             role,
             label: Label::new(&req.label),
         };

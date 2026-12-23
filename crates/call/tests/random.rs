@@ -140,7 +140,8 @@ struct World {
 impl World {
     /// With `few` buffers, the server lends them for longer, and its clients
     /// ask for more long answers.
-    fn new(rng: Rng, few: Option<Table>) -> World {
+    /// Every grant in `far` is a network server's.
+    fn new(rng: Rng, few: Option<Table>, far: u8) -> World {
         let slow = few.is_some();
         let timing = Timing {
             lent: if slow { 30_000 } else { T.lent },
@@ -158,8 +159,16 @@ impl World {
             // The last allows only a part.
             let part = [Str::from("rare")];
             let rare = (n == 2).then_some(&part[..]);
-            let g = desk.grant(n, rare);
+            let remote = far >> n & 1 != 0;
+            let g = if remote {
+                desk.remote_grant(n, rare)
+            } else {
+                desk.grant(n, rare)
+            };
             let b = desk.badge(g).0;
+            if remote {
+                model.remote_grant(b);
+            }
             let allows = rare.map(|_| Named {
                 all: false,
                 rare: true,
@@ -213,7 +222,9 @@ impl World {
     }
 
     fn some_ask(&mut self) -> (u16, Ask) {
-        const METHODS: [u16; 21] = [
+        const METHODS: [u16; 23] = [
+            method::HERE,
+            method::TAKE,
             method::RARE,
             method::RUN,
             method::RUN,
@@ -275,7 +286,11 @@ impl World {
         } else {
             let badge = self.some_session().unwrap();
             let stream = pick(&mut self.rng, &self.streams);
-            match (self.rng.below(20), stream) {
+            match (self.rng.below(21), stream) {
+                (20, _) => {
+                    let peer = [1 + self.rng.below(3) as u8; 32];
+                    (badge, What::Exported { peer })
+                }
                 (0, _) => (badge, What::Dup),
                 (1, _) => (badge, What::Close),
                 (2..7, Some(s)) => {
@@ -601,6 +616,12 @@ impl World {
         if got.replayed {
             self.saw("replayed");
         }
+        if let (What::Exported { .. }, None) = (&sent.what, &got.error) {
+            self.saw("exported");
+            if self.model.away(sent.badge).is_some_and(|a| a.1.is_some()) {
+                self.saw("a peer is believed");
+            }
+        }
         for c in &got.caps {
             if let Some(b) = self.desk.port.badge(*c)
                 && !self.sessions.contains(&b.0)
@@ -847,6 +868,14 @@ impl World {
                 }
             }
         }
+        // Whose badge is another node's, and which one's.
+        for b in &self.sessions {
+            let has = reg.session_on(Badge(*b)).map(|(_, s)| (s.remote, s.peer));
+            let want = self.model.away(*b);
+            if has != want {
+                return Err(format!("badge {b:x} is {has:?}, not {want:?}"));
+            }
+        }
         let (least, most) = self.model.slots(now);
         let slots = self.desk.port.slots() - self.start;
         if !(least..=most).contains(&slots) {
@@ -894,6 +923,7 @@ fn octets(s: &Sent) -> Vec<u8> {
         What::Bind { groups } => request(1, RequestId(s.id), s.deadline, &bind_body(groups)),
         What::Dup => of(ProtocolRequest::SessionDup),
         What::Close => of(ProtocolRequest::SessionClose),
+        What::Exported { peer } => of(ProtocolRequest::SessionExported { peer }),
         What::StreamClose { stream } => of(ProtocolRequest::StreamClose { stream }),
         What::StreamReady { stream } => of(ProtocolRequest::StreamReady { stream }),
         What::Next {
@@ -912,7 +942,7 @@ fn octets(s: &Sent) -> Vec<u8> {
 #[test]
 fn a_server_does_what_the_model_says() {
     let mut seen = BTreeMap::new();
-    for run in 0..runs(400) {
+    for run in 0..runs(1_200) {
         let few = |total, max| Table {
             total,
             floor: 1,
@@ -920,7 +950,9 @@ fn a_server_does_what_the_model_says() {
         };
         // None to share, and then more than one account may have.
         let few = [None, Some(few(3, 1)), None, Some(few(6, 2))][run as usize % 4];
-        let mut w = World::new(seeded(run), few);
+        // Half of the servers have no network server among their clients.
+        let far = [0, 0b001, 0, 0b110][run as usize / 4 % 4];
+        let mut w = World::new(seeded(run), few, far);
         for step in 0..STEPS {
             if let Err(e) = w.step() {
                 panic!("run {run}, step {step}: {e}");
@@ -962,6 +994,9 @@ fn a_server_does_what_the_model_says() {
         "no buffer",
         "a buffer is lost",
         "crowd",
+        "local_only",
+        "exported",
+        "a peer is believed",
     ] {
         let n = seen.get(what).copied().unwrap_or(0);
         assert!(n >= 30, "{what}: only {n}: {seen:?}");

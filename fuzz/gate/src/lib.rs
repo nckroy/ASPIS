@@ -1012,7 +1012,7 @@ pub const CALL_HEADER: Target = Target {
 
 /// The bodies of the protocol methods that ride any session, and of their
 /// replies (C18). Its `grammar` is the longest body; the oracle holds the
-/// decoders to seven of the grammar's rules ([`call_targets`]).
+/// decoders to eleven of the grammar's rules ([`call_targets`]).
 pub const CALL_PROTOCOL: Target = Target {
     name: "call-protocol",
     chunk: "C18",

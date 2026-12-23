@@ -163,8 +163,17 @@ pub struct Session {
     pub minor: u16,
     pub granted: MethodSet,
     pub object: Object,
-    /// It was made through a network server.
+    /// It is used from another node: its bind came through a network server,
+    /// a session that is remote gave it, or the badge that the message came
+    /// on was exported ([`Registry::session_on`]).
     pub remote: bool,
+    /// The node that uses the badge the message came on, as the network
+    /// server says that bound the session for it. None on a session of this
+    /// node's, and on one that anybody else bound: any holder of a badge can
+    /// send `session_exported`, and name whom it likes.
+    pub peer: Option<[u8; 32]>,
+    /// Whether [`peer`](Session::peer) may be told: a network server bound it.
+    pub(crate) bound_for_peer: bool,
     /// Whose account pays for it.
     pub payer: Payer,
     /// Its live badges: at least one.
@@ -194,6 +203,9 @@ pub struct Opening {
     pub granted: MethodSet,
     pub object: Object,
     pub remote: bool,
+    /// It is bound on a grant of a network server's, which says for which
+    /// node, with `session_exported`.
+    pub bound_for_peer: bool,
     pub role: Option<u32>,
     pub label: Label,
 }
@@ -240,6 +252,16 @@ pub enum NotMade {
     NotServed,
     /// The method has made as many sessions as a reply can give.
     TooMany,
+}
+
+/// Why a badge can't be used from another node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotExported {
+    /// The badge is no live session's.
+    NotLive,
+    /// Its interface is `[local]` or `[kernel]`, so no other node ever
+    /// reaches it (ADR 0066, rule 4). The grant minter's is.
+    Local,
 }
 
 /// Whose message a badge brings.
@@ -295,6 +317,11 @@ struct BadgeRow<C> {
     /// `session_dup` or in a replayed reply, has these, and never the kept
     /// copy's, which include read.
     rights: Rights,
+    /// Another node uses it, so an answer on it may be lost after the
+    /// network server has it.
+    exported: bool,
+    /// Which node, if whoever said so is believed.
+    peer: Option<[u8; 32]>,
     kept: C,
 }
 
@@ -306,6 +333,8 @@ pub struct Registry<C, const G: usize, const A: usize, const N: usize> {
     pub(crate) grants: [Option<Grant<C>>; G],
     grant_rows: u8,
     badges_per_session: u8,
+    /// The server takes sessions that are used from other nodes.
+    takes_remote: bool,
     /// Whose room is whose. The reply cache and the streams charge it too.
     pub accounts: Accounts<A>,
     sessions: [Option<Session>; N],
@@ -353,6 +382,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             grants: core::array::from_fn(|_| None),
             grant_rows: limits.grants,
             badges_per_session: limits.badges_per_session,
+            takes_remote: false,
             accounts: Accounts::new(limits, shared),
             sessions: [None; N],
             opened: 0,
@@ -402,6 +432,50 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.get(usize::from(id.0))?.as_ref()
+    }
+
+    /// A badge's session, as it is for a message on that badge: remote if
+    /// the badge is used from another node, whatever its other badges are.
+    pub fn session_on(&self, badge: Badge) -> Option<(SessionId, Session)> {
+        let (_, r) = self.row(badge)?;
+        let s = self.session(r.session)?;
+        let on = Session {
+            remote: s.remote || r.exported,
+            peer: r.peer,
+            ..*s
+        };
+        Some((r.session, on))
+    }
+
+    /// Lets the server's spawner mint grants for network servers. A server
+    /// that never says so refuses them, with `remote_unsupported`.
+    pub fn take_remote(&mut self) {
+        self.takes_remote = true;
+    }
+
+    pub(crate) fn takes_remote(&self) -> bool {
+        self.takes_remote
+    }
+
+    /// `session_exported`: another node uses this badge from now on, for
+    /// good. It only takes from what the badge can do, so whoever has the
+    /// badge may say it. The peer is believed only on a session that a
+    /// network server bound for one, and the first that is named stays: a
+    /// badge that was passed on acts for the node it was bound for.
+    pub fn export(&mut self, badge: Badge, peer: [u8; 32]) -> Result<(), NotExported> {
+        let (index, r) = self.row(badge).ok_or(NotExported::NotLive)?;
+        let s = self.session(r.session).ok_or(NotExported::NotLive)?;
+        let believed = s.bound_for_peer;
+        if self.meta(s.of).is_none_or(|m| m.local) {
+            return Err(NotExported::Local);
+        }
+        if let Some(Some(r)) = self.badges.get_mut(index) {
+            r.exported = true;
+            if believed {
+                r.peer.get_or_insert(peer);
+            }
+        }
+        Ok(())
     }
 
     pub fn grant(&self, id: GrantId) -> Option<&Grant<C>> {
@@ -503,6 +577,8 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
                 granted: o.granted,
                 object: o.object,
                 remote: o.remote,
+                peer: None,
+                bound_for_peer: o.bound_for_peer,
                 payer,
                 badges: 1,
                 role: o.role,
@@ -544,6 +620,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             granted,
             object,
             remote,
+            bound_for_peer: false,
             role: None,
             label: Label::new(label),
         };
@@ -560,6 +637,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             granted: MethodSet::of(&minter::META, minter::MINOR, Groups::All),
             object: Object::Unnamed,
             remote: false,
+            bound_for_peer: false,
             role: None,
             label: Label::new("grant minter"),
         };
@@ -567,10 +645,12 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
     }
 
     /// `session_dup`: another badge of the same session, with the rights of
-    /// the one it was asked on.
+    /// the one it was asked on. It is as remote as that one, since whoever
+    /// asked for it is where that one is used.
     pub fn dup<P: Port<Cap = C>>(&mut self, badge: Badge, port: &P) -> Result<Opened<C>, NotMade> {
         let (_, r) = self.row(badge).ok_or(NotMade::NotLive)?;
         let (session, rights) = (r.session, r.rights);
+        let (exported, peer) = (r.exported, r.peer);
         let s = self.session(session).ok_or(NotMade::NotLive)?;
         let payer = s.payer;
         if s.badges >= self.badges_per_session {
@@ -589,6 +669,12 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         )?;
         if let Some(Some(s)) = self.sessions.get_mut(usize::from(session.0)) {
             s.badges += 1;
+        }
+        if let State::Live(i) = self.indexes.state(opened.badge)
+            && let Some(Some(r)) = self.badges.get_mut(usize::from(i))
+        {
+            r.exported = exported;
+            r.peer = peer;
         }
         Ok(opened)
     }
@@ -676,6 +762,8 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             *r = Some(BadgeRow {
                 session,
                 rights,
+                exported: false,
+                peer: None,
                 kept,
             });
         }
