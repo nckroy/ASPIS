@@ -42,6 +42,18 @@ name = "start"
 path = "tests/start.rs"
 
 [[test]]
+name = "numbers"
+path = "tests/numbers.rs"
+
+[[test]]
+name = "witness"
+path = "tests/witness.rs"
+
+[[test]]
+name = "sealed"
+path = "tests/sealed.rs"
+
+[[test]]
 name = "golden"
 path = "tests/golden.rs"
 

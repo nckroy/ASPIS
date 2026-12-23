@@ -218,6 +218,42 @@ mod tests {
         assert!(octets[1..8].iter().all(|&o| o == 0));
     }
 
+    /// A run may end between any two octets of a change. Then the place that
+    /// counted before still counts, or the new one does.
+    #[test]
+    fn a_run_that_ends_within_a_change() {
+        let mut before = [0; WITNESS_LEN];
+        let mut w = Witness::new(&mut before);
+        w.note(&seen(1));
+        for n in 2..9 {
+            // The last one may have been begun and never settled.
+            for begun in [false, true] {
+                let mut w = Witness::new(&mut before);
+                if begun {
+                    w.begin(&seen(99));
+                }
+                let counts = w.read().unwrap().unwrap().1;
+                let mut after = before;
+                Witness::new(&mut after).begin(&seen(n));
+                // The first octet to change is the state's, if another
+                // place was begun. Then the place changes, and then the
+                // state again.
+                let mut torn = before;
+                torn[0] &= !BEGUN;
+                for at in 1..WITNESS_LEN {
+                    torn[at] = after[at];
+                    let read = Witness::new(&mut torn).read();
+                    assert_eq!(read, Ok(Some((None, counts))));
+                }
+                torn[0] = after[0];
+                assert_eq!(torn, after);
+                let read = Witness::new(&mut after).read();
+                assert_eq!(read, Ok(Some((Some(seen(n)), counts))));
+            }
+            Witness::new(&mut before).note(&seen(n));
+        }
+    }
+
     /// What an unknown state says is nobody's guess.
     #[test]
     fn an_unknown_state_is_refused() {

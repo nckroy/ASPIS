@@ -74,6 +74,24 @@ impl Room {
         }
     }
 
+    /// The witness that the last mount left, to keep, compare or put back.
+    pub fn witness(&mut self) -> &mut [u8; WITNESS_LEN] {
+        &mut self.witness
+    }
+
+    /// Whether these octets are anywhere in the memory.
+    pub fn has(&self, octets: &[u8]) -> bool {
+        let work = &self.work;
+        let open = &work.open;
+        let blocks = [&open.io, &open.log, &work.sealed];
+        let roots = [open.root.octets(), open.other.octets()];
+        let blocks = self.frames.iter().chain(blocks).map(|b| &b.0[..]);
+        blocks
+            .chain(roots.map(|root| &root[..]))
+            .chain([&self.witness[..]])
+            .any(|part| part.windows(octets.len()).any(|w| w == octets))
+    }
+
     /// The buffers alone, for a probe or a format.
     pub fn work(&mut self) -> &mut Work {
         &mut self.work
