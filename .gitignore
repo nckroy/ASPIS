@@ -19,6 +19,10 @@ docs/research/*.pdf
 /fuzz/artifacts/
 /fuzz/coverage/
 
+# Where a plain `cargo` or an editor writes in the workspace of the programs
+# with `std`. `cargo xtask` keeps its builds under build/.
+/std-programs/target/
+
 # This working copy lives in iCloud-synced ~/Documents. iCloud's conflict
 # copies are named "file 2.ext", "file 3" and so on: never track them.
 * [0-9]

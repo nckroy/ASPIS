@@ -6,9 +6,13 @@
 //! wins. For a system that it doesn't know, the last arm is often a part that
 //! does nothing, or something unsafe with one thread.
 //!
+//! In other places it chooses with `#[cfg(...)]` on an item, with
+//! `#[cfg_attr(...)]`, or with `cfg!(...)`.
+//!
 //! So [`of`] lists the choice of every `cfg_select!` in a file of `std` that
-//! is compiled, and `third_party/rust-std/choices.txt` holds the list that
-//! somebody looked at. A newer compiler with a new choice doesn't build
+//! is compiled, and each of the others whose condition asks for the system
+//! ([`SYSTEM`]), with whether it holds. `third_party/rust-std/choices.txt`
+//! has the list that somebody looked at. A newer compiler with a new choice doesn't build
 //! before somebody has looked at that too ([`std_lib`](super::std_lib)).
 
 use std::collections::BTreeSet;
@@ -18,13 +22,32 @@ use std::path::Path;
 const HEAD: &str = "\
 # What Rust's `std` picks for aarch64-unknown-none, with std.patch (C26a):
 # for each `cfg_select!` of a compiled file, the condition that holds and the
-# start of what it picks. Then every compiled file of std/src/sys/.
+# start of what it picks. For each `#[cfg]`, `#[cfg_attr]` and `cfg!` that asks
+# for the system, whether it holds, the condition, and the start of the item.
+# Then every compiled file of std/src/sys/.
 #
 # cargo xtask std-programs --write makes this file. Look at each change.
 ";
 
+/// The names with which a condition asks what system it is for. Those that
+/// ask for the processor, its registers or a test aren't here.
+const SYSTEM: [&str; 9] = [
+    "target_os",
+    "target_family",
+    "target_vendor",
+    "target_env",
+    "target_abi",
+    "target_thread_local",
+    "unix",
+    "windows",
+    "panic",
+];
+
 /// Most characters of a part that is picked.
 const SHOWN: usize = 200;
+
+/// Words of an item behind an attribute.
+const ITEM: usize = 8;
 
 /// The list, for the files `compiled` below `source`, with the conditions
 /// `cfgs`, each as the compiler prints it: `target_os="none"`.
@@ -35,8 +58,12 @@ pub fn of(source: &Path, compiled: &[String], cfgs: &[String]) -> Result<String,
         let path = source.join(file);
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         for (condition, part) in choices(&text, &cfgs).map_err(|e| format!("{file}: {e}"))? {
-            let part = if part.is_empty() { "nothing" } else { &part };
-            list += &format!("\n{file}: {condition}\n    {part}\n");
+            let part = match part.as_str() {
+                "" if condition.contains("cfg !") => "",
+                "" => "    nothing\n",
+                part => &format!("    {part}\n"),
+            };
+            list += &format!("\n{file}: {condition}\n{part}");
         }
     }
     list += "\n# Compiled:\n";
@@ -63,6 +90,7 @@ fn look(
     let mut at = 0;
     while at < words.len() {
         if !matches!(words[at..], ["cfg_select", "!", "{" | "(", ..]) {
+            found.extend(alone(&words[at..], cfgs)?);
             at += 1;
             continue;
         }
@@ -94,6 +122,34 @@ fn look(
         at = end + 1;
     }
     Ok(())
+}
+
+/// The choice that `words` begin with, if it is an attribute or a `cfg!` and
+/// asks for the system.
+fn alone(words: &[&str], cfgs: &BTreeSet<&str>) -> Result<Option<(String, String)>, String> {
+    let (open, attribute) = match words {
+        ["#", "[", "cfg" | "cfg_attr", "(", ..] => (3, true),
+        ["#", "!", "[", "cfg" | "cfg_attr", "(", ..] => (4, true),
+        ["cfg", "!", "(" | "[" | "{", ..] => (2, false),
+        _ => return Ok(None),
+    };
+    let end = closing(words, open)?;
+    let inside = &words[open + 1..end];
+    let condition = &inside[..comma(inside)?];
+    if !condition.iter().any(|w| SYSTEM.contains(w)) {
+        return Ok(None);
+    }
+    let is = if holds(condition, cfgs)?.is_some() {
+        "holds"
+    } else {
+        "doesn't hold"
+    };
+    // Behind the attribute's own bracket.
+    let item = if attribute { &words[end + 2..] } else { &[] };
+    // An item ends somewhere in there, and its start is enough.
+    let item = &item[..item.len().min(ITEM)];
+    let what = shown(&words[..=end + usize::from(attribute)]);
+    Ok(Some((format!("{is}: {what}"), shown(item))))
 }
 
 /// The words of `part` in one line, and not all of a long one.
@@ -144,7 +200,7 @@ fn holds(condition: &[&str], cfgs: &BTreeSet<&str>) -> Result<Option<String>, St
 }
 
 /// Where the bracket at `open` closes.
-fn closing(words: &[&str], open: usize) -> Result<usize, String> {
+pub(super) fn closing(words: &[&str], open: usize) -> Result<usize, String> {
     let mut depth = 0usize;
     for (at, w) in words.iter().enumerate().skip(open) {
         match *w {
@@ -182,7 +238,7 @@ fn arrow(words: &[&str]) -> Result<usize, String> {
 
 /// The words and signs of a Rust text, without its comments and white space.
 /// A string is one word.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let c: Vec<char> = text.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut found = Vec::new();
@@ -326,6 +382,47 @@ mod tests {
         }
     }
 
+    /// A choice without `cfg_select!`: what holds, and what doesn't.
+    #[test]
+    fn attributes_and_cfg() {
+        let text = r#"
+            #![cfg_attr(target_os = "none", no_core)]
+            #[cfg(not(any(unix, target_os = "wasi")))]
+            fn fallback() -> usize { if cfg!(target_family = "unix") { 1 } else { 2 } }
+            #[cfg(all(target_thread_local, not(test)))] mod fast;
+            #[cfg(test)] mod tests;
+            #[cfg(feature = "backtrace")] mod b;
+            #[cfg(target_arch = "aarch64")] mod a;
+            #[cfg_attr(target_arch = "x86", doc = "unix")] struct S;
+            cfg_select! {
+                unix => { #[cfg(windows)] mod never; }
+                _ => { #[cfg(windows)] mod w; }
+            }
+        "#;
+        let all = picks(text).unwrap();
+        let all: Vec<_> = all.iter().map(|(c, p)| (c.as_str(), p.as_str())).collect();
+        assert_eq!(
+            all,
+            [
+                (
+                    "holds: # ! [ cfg_attr ( target_os = \"none\" , no_core ) ]",
+                    "# [ cfg ( not ( any (",
+                ),
+                (
+                    "holds: # [ cfg ( not ( any ( unix , target_os = \"wasi\" ) ) ) ]",
+                    "fn fallback ( ) -> usize {",
+                ),
+                ("doesn't hold: cfg ! ( target_family = \"unix\" )", "",),
+                (
+                    "doesn't hold: # [ cfg ( all ( target_thread_local , not ( test ) ) ) ]",
+                    "mod fast ; # [ cfg ( test",
+                ),
+                ("_", "# [ cfg ( windows ) ] mod w ;"),
+                ("doesn't hold: # [ cfg ( windows ) ]", "mod w ;"),
+            ]
+        );
+    }
+
     /// One inside a part that isn't picked doesn't count.
     #[test]
     fn one_inside_another() {
@@ -345,6 +442,8 @@ mod tests {
             "cfg_select! { unix }",
             "cfg_select! { target_os != \"x\" => { a } }",
             "cfg_select! { not(unix, windows) => { a } }",
+            "#[cfg(not(unix, windows))] fn f() {}",
+            "#[cfg(unix",
         ] {
             assert!(picks(text).is_err(), "{text}");
         }
