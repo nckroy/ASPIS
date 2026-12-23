@@ -46,7 +46,7 @@ const THREAD_WINDOW: u64 = 0x0000_2000_0000_0000;
 const LABEL: &str = "test-call";
 
 /// What an error is: one of `aspis.rpc`'s, by name, and the outcome.
-fn said<E>(e: &CallError<'_, E>) -> (&'static str, Outcome) {
+pub fn said<E>(e: &CallError<'_, E>) -> (&'static str, Outcome) {
     let name = e.rpc().and_then(|e| e.name());
     (name.unwrap_or("not aspis.rpc's"), e.outcome)
 }
@@ -513,7 +513,7 @@ pub fn goes(start: &mut Start<'_>, caller: &Calls<'_>) {
 }
 
 /// Three empty slots to receive in.
-fn three(caller: &Calls<'_>) -> Three {
+pub fn three(caller: &Calls<'_>) -> Three {
     [(); 3].map(|()| match caller.space.alloc() {
         Some(s) => s,
         None => panic!("no free slot"),

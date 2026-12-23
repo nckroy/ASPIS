@@ -603,18 +603,17 @@ crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R50 passes, but for [`MISSING`], or
-/// `SKIPPED | n` for one that doesn't apply with no IOMMU, then [`DONE`]; on
-/// a panic, `u64::MAX` and then its message, up to 32 little-endian words
-/// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
-/// numbers.
+/// `STEP | n` as each of its steps R0 to R50 passes, or `SKIPPED | n` for one
+/// that doesn't apply with no IOMMU, then [`DONE`]; on a panic, `u64::MAX`
+/// and then its message, up to 32 little-endian words
+/// (`aspis_rt::testing::fail`). `programs/test-root` holds the same numbers.
 const STEP: u64 = 0x5200;
 const STEPS: u64 = 51;
-/// The step that isn't here yet: another chunk's.
-const MISSING: u64 = 40;
 const SKIPPED: u64 = 0x5300;
 /// The high 32 bits of a number for the log: then come the step and the
-/// number, 16 bits each. A step may report some before it passes.
+/// number, 16 bits each. A step may report some before it passes. They are
+/// rescues, but for R40's and R48's. R40's is how many bodies were refused, in
+/// the high 8 bits, and how many were cut short.
 const NOTE: u64 = 0x4e4f_5445;
 /// What R48's notes are about, in order: the longest of 200, and the median,
 /// in microseconds, for each. The first is one request alone.
@@ -676,7 +675,7 @@ fn stopped() -> bool {
 /// the boot did, binds its context again, and configures it to 4 ms in
 /// 10 ms on the boot core. The children the program spawns, and the thread
 /// one of them makes, each get 1 ms in 10 ms on the boot core, at most four
-/// at once. Those of the call steps, R19 to R29 and R41 to R49, share 6 ms of
+/// at once. Those of the call steps, R19 to R29 and R40 to R49, share 6 ms of
 /// the 10. So the
 /// boot core's share admits them whatever the core count.
 ///
@@ -747,7 +746,8 @@ pub fn root_server() {
     let held = driver::run_until(stopped, hz * WAIT_S);
     let ms = (crate::timer::now() - from) * 1_000 / hz;
     // The program stays as it stopped: suspended, its children gone.
-    // Room for every step, the end, and a panic's 33 words.
+    // Room for every step, the end, the notes, of which there are 36 now, and
+    // a panic's 33 words: 121.
     let mut values = [0u64; 128];
     let mut n = 0;
     for v in report::values_of(t.0) {
@@ -795,7 +795,16 @@ pub fn root_server() {
         let split = notes.map(|v| (v >> 16 & 0xffff, v & 0xffff));
         split.filter(move |(step, _)| of(*step))
     };
-    for (step, number) in notes(|step| step != 48) {
+    for (_, number) in notes(|step| step == 40) {
+        let mut line = crate::log::Line::new();
+        let (refused, cut) = (number >> 8, number & 0xff);
+        let _ = writeln!(
+            line,
+            "  (R40: of 16 bodies taken back at any time, {cut} were cut short and {refused} refused)"
+        );
+        crate::uart::write(line.as_str());
+    }
+    for (step, number) in notes(|step| !matches!(step, 40 | 48)) {
         let mut line = crate::log::Line::new();
         let _ = writeln!(line, "  (R{step}: {number} rescues)");
         crate::uart::write(line.as_str());
@@ -813,7 +822,6 @@ pub fn root_server() {
     crate::uart::write(line.as_str());
     let steps = || values.iter().copied().filter(|v| v >> 32 != NOTE);
     let expected = (0..STEPS)
-        .filter(|&k| k != MISSING)
         .map(|k| match k {
             33 | 35..=38 if !isolated => SKIPPED | k,
             _ => STEP | k,

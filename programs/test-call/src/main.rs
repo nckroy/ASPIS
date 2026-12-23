@@ -21,8 +21,9 @@
 //!
 //! The server serves `org.example.calls`, majors 1 and 2, which are under
 //! `interfaces/` beside this file's directory. Another, a passive one with its
-//! guardian, serves `org.example.passive` ([`passive`], C21). A last mode calls
-//! nobody: it times the entropy service's logic ([`times`], C21).
+//! guardian, serves `org.example.passive` ([`passive`], C21), and one with long
+//! messages `org.example.long` ([`bodies`]). One mode calls nobody: it times
+//! the entropy service's logic ([`times`], C21).
 
 #![no_std]
 #![no_main]
@@ -30,6 +31,7 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-call is a test program: build it with `cargo xtask build --test-build`");
 
+mod bodies;
 mod client;
 mod passive;
 mod server;
@@ -125,6 +127,11 @@ mod mode {
     pub const SPENDS: u8 = b'3';
     /// R49: is served in the meantime, and soon.
     pub const BESIDE: u8 = b'4';
+    /// R40: a server with long messages, which can stop in the middle of a
+    /// copy.
+    pub const LENDS: u8 = b'5';
+    /// R40: sends it long messages, and takes some back.
+    pub const BODIES: u8 = b'6';
 }
 
 /// What a thread's calls are made with, on the real kernel.
@@ -268,6 +275,8 @@ fn main(start: &mut Start<'_>) -> u64 {
         mode::TIMES => times::entropy(start, &caller),
         mode::SPENDS => passive::spends(start, &caller),
         mode::BESIDE => passive::beside(start, &caller),
+        mode::LENDS => bodies::serve(start, &caller, epoch),
+        mode::BODIES => bodies::call(start, &caller),
         m => panic!("an unknown mode, {m}"),
     }
     assert_eq!(space.available(), free, "the client lost a slot");

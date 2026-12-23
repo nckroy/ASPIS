@@ -8,10 +8,10 @@
 //! place of the root server, so the in-QEMU tests run through
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
-//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 and R41
-//! to R50 (R40 is another chunk's) in order, reports `STEP | n` through the
-//! test trap as each passes, then [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
-//! reports the message, and the kernel's test fails with it.
+//! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R50 in order,
+//! reports `STEP | n` through the test trap as each passes, then [`DONE`],
+//! and ends. A failed check panics: `aspis_rt::testing::fail` reports the
+//! message, and the kernel's test fails with it.
 //!
 //! | Step | Checks |
 //! |---|---|
@@ -48,6 +48,7 @@
 //! | R30 | The test builds' UART read (K92): the octets the kernel's test put in the receive FIFO, once, then none |
 //! | R31 | The startup block's 1.1 records (C19a): its own request-ID prefix, number 0; its feature word, and `RNDR` read when the word has FEAT_RNG; a physical address for each piece of UNTYPED; a child's prefix and features, no RANGES; and a prefix written with a child's ID |
 //! | R32 to R39 | A device's DMA and MSIs, with QEMU's virtio-rng ([`dma`]): what it may reach and what it may not. With no IOMMU, R33 and R35 to R38 don't apply, and it reports `SKIPPED \| n` for each |
+//! | R40 | Long messages, in memory objects both ways: bodies of every length; four sessions that share a server's three buffers; bodies and an answer that can't be read; bodies taken back before the first, the second, the middle and the last piece of their copy, after each of which a long message works, and one written over in the middle, of which the server runs its own copy; and 16 taken back at any time, each of which ran once or not at all. Reports `NOTE` with how many of those the server refused or cut short ([`calls`]; `programs/test-call`'s `bodies`) |
 //! | R41 | A passive server with its guardian, and a client whose deadline ends while the method waits: the next call is served within a second ([`calls`]; `programs/test-call`'s `passive`) |
 //! | R42 | A client with 1 ms in each second runs out in a method: it gets its context back, another client is served before it can run again, and its call, sent again, gets the answer of the one run. Reports `NOTE` with the rescues |
 //! | R43 | A method that needs many of the spare's budgets, and more than its caller's, ends over several refills |
@@ -331,7 +332,7 @@ struct Lab<'a> {
     spare: [Option<Piece>; 8],
     /// The executables, in the initial image's object.
     child: Executable,
-    /// The server and the clients of R19 to R29's calls.
+    /// The servers and the clients of R19 to R29's calls, and of R40 to R49's.
     call: Executable,
     dirty: Executable,
     manifest: Executable,
@@ -1482,6 +1483,8 @@ fn main(start: &mut Start<'_>) -> u64 {
     passed(31);
 
     dma::run(start, &mut l);
+
+    calls::run_bodies(&mut l, &mut start.slots, control);
 
     calls::run_passive(&mut l, &mut start.slots, control);
 

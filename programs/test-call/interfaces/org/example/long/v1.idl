@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: what the server with long messages of
+//! `programs/test-call` serves in the in-QEMU tests (C18; ADR 0064, rule 11).
+//! It is never published, and has no lock.
+
+// Its object ID is an example, as org.example.calls's is, with the next
+// sequence number that no other test interface has.
+
+[id(org.example.long), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca4-01-0006-ca11ca11ca), version(1.0), local]
+interface long {
+    /// Answers what it was given.
+    [idempotent]
+    @1 echo(data: bytes<16000>) -> (data: bytes<16000>);
+
+    /// Adds the octets up. It is one-way, so a send of it returns once the
+    /// server has the message, and before the server has copied its body.
+    [oneway]
+    @2 pour(data: bytes<16000>);
+
+    /// How many times `pour` has run, and what its last one added up to. And
+    /// what came of the copies of the long requests before this one: how many
+    /// were copied whole, how many failed before their first piece was read,
+    /// and how many after it.
+    [readonly]
+    @3 poured() -> (times: u32, sum: u64, whole: u32, refused: u32, cut: u32);
+
+    /// The copy of the next long request stops once, before piece `piece`, of
+    /// 512 octets each. The server then advances its eventcount `reached`,
+    /// and goes on once its eventcount `go` has counted as many as there were
+    /// stops.
+    [idempotent]
+    @4 stop_at(piece: u32);
+
+    /// How many capability slots the server has free, so that a client can
+    /// see that the server lost none.
+    [readonly]
+    @5 free_slots() -> (slots: u64);
+}
