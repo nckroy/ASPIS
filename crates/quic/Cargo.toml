@@ -19,10 +19,15 @@ autotests = false
 # product crate that may turn it on (ADR 0069, rule 2; xtask's
 # CRYPTO_QUIC_USERS).
 aspis-crypto = { workspace = true, features = ["sha2", "sha3", "aead", "quic", "hybrid", "composite", "alloc"] }
+aspis-tls.workspace = true
 quinn-proto.workspace = true
 rustls.workspace = true
 bytes.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+# Whether the seed's static is clear.
+aspis-tls = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

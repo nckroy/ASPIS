@@ -62,6 +62,7 @@ members = [
     "crates/crash-copy",
     "crates/net",
     "crates/quic-std",
+    "crates/tls",
     "crates/quic",
     "crates/idl-rt",
     "crates/authzen",
@@ -229,6 +230,9 @@ aspis-public-cert = { path = "crates/public-cert" }
 # The node's clock (ADR 0088; C34a), and the time from public servers
 # (C34c).
 aspis-time = { path = "crates/time" }
+# What rustls takes from ASPIS, shared by aspis-quic and
+# aspis-network-time (C34c).
+aspis-tls = { path = "crates/tls" }
 # QUIC and TLS for secure RPC between nodes (ADR 0071; C29).
 # quinn-proto is vendored, with the patches
 # third_party/quinn-proto/PATCHES.md lists; it takes crates/quic-std for std.
