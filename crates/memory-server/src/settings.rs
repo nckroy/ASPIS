@@ -76,7 +76,9 @@ pub struct Wanted {
     pub lending_batch_pages: u32,
 }
 
-/// The defaults, all to be measured (ADR 0074, rule 10).
+/// The defaults. ADR 0074, rule 10, has what was measured for each, on QEMU.
+/// The Raspberry Pi 4 isn't measured yet, and `pressure_wait_ms` nowhere: no
+/// program gives memory back on that signal yet.
 pub const DEFAULTS: Wanted = Wanted {
     low_watermark_pages: 4_096,
     reclaim_within_ms: 1_000,

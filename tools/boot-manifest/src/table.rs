@@ -63,6 +63,21 @@ impl Default for Memory {
     /// The store gets 16 MiB, and the memory server gives it another original
     /// as soon as anybody borrowed of those. It lends at least 64 pages at
     /// once.
+    ///
+    /// ADR 0074, rule 10, has what was measured for each, on QEMU:
+    ///
+    /// - **The headroom and the low watermark.** An untouched original is in
+    ///   the store in under 1 ms, a used one in 0.27 s at most. The 1,024
+    ///   pages above the least low watermark last a job that takes all it can
+    ///   get 0.4 s.
+    /// - **Reclaim, 1 s, and a pager, 5 s.** A pager with a fortieth of a core
+    ///   took up to 2.7 s for a batch, and a page waited up to 1.2 s.
+    /// - **The batch.** A job took 34,388 pages in 56 s with 16 pages at once,
+    ///   in 18 s with 64, and in 15 s with 128 or 256.
+    /// - **The wait after the pressure signal** isn't measured: no program
+    ///   gives memory back on it yet.
+    ///
+    /// Nothing is measured on the Raspberry Pi 4 yet.
     fn default() -> Memory {
         Memory {
             headroom_pages: 4_096,

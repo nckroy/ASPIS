@@ -123,10 +123,11 @@ pub mod kind {
     /// 41 reserved, 7 octets. Names are `grammars/names.abnf`'s `label`,
     /// unique in the block.
     pub const CAPS: u32 = 2;
-    /// MEMORY_ENDPOINT: the job's memory endpoint, on which the runtime
-    /// asks for more memory (ADR 0058, rule 6). Payload: 0 the capability
-    /// address `u64`. Absent when the job has none, and for the root
-    /// server.
+    /// MEMORY_ENDPOINT: the job's session of `aspis.memory/1`, on which the
+    /// runtime asks for more memory (ADR 0058, rule 6; ADR 0074, rule 5). The
+    /// kernel sends the job's requests on another endpoint. Payload: 0 the
+    /// capability address `u64`. Absent when the job has none, as when no
+    /// memory server ran at its start, and for the root server.
     pub const MEMORY_ENDPOINT: u32 = 3;
     /// SELF (required): the process's own capabilities (K64). Payload: 0
     /// the root CNode `u64`; 8 its radix `u8`; 9 its guard size `u8`; 10

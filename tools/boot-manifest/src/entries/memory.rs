@@ -14,8 +14,9 @@ pub const PROGRAM: &str = "memory-server";
 ///   1 ms in 50 ms. Two serve, at the priority of the highest of their
 ///   callers.
 /// - **It never borrows,** since it is what lends. So its limit is its
-///   reservation. It takes some 445 pages with all of its stacks, and the
-///   entry's spawn 64 more than the number here.
+///   reservation. Measured on QEMU, it takes some 445 pages with all of its
+///   stacks, and 65 KiB of its 128 KiB for kernel objects. The entry's spawn
+///   takes 64 pages more than the number here.
 /// - **Its table** of 1,024 slots has one for each piece it can lend.
 /// - **Its keep node** has a slot for each original of the node's memory, up
 ///   to 256, and its keep memory one page, which says where they lie.

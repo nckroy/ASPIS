@@ -239,8 +239,8 @@ pub fn free_pages(of: &Job) -> u64 {
 
 /// Sets where the kernel sends a job's memory requests. `endpoint` is a copy
 /// with the badge that names the job to whoever receives them: K, with
-/// `aspis_boot::badge::Message::Memory`, until C83 registers the job with
-/// the memory server, which answers from then on.
+/// `aspis_boot::badge::Message::Memory`, until the job is registered with the
+/// memory server ([`crate::lending`]), which answers from then on.
 pub fn set_job_endpoint(of: &Job, endpoint: u64) -> Result<(), u32> {
     job::Calls::set_memory_endpoint(of, Some(Slot(endpoint))).map_err(|e| code(&e))
 }
