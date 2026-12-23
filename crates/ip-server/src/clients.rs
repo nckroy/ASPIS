@@ -45,7 +45,8 @@ pub enum Error {
     NotAllowed,
     /// A slot isn't one of its kind, isn't the client's, or is named twice.
     BadSlot,
-    /// A datagram is longer than its slot.
+    /// A datagram is longer than its slot, or a segment shorter than a TCP
+    /// header.
     BadLength,
     /// The session hasn't opened its flow, or has lost it.
     NotOpen,

@@ -23,6 +23,10 @@ testing = ["aspis-net/testing"]
 # For the test build of the server only: the flows of the tests' clients.
 test-flows = ["aspis-net/test-flows"]
 
+# The two flows of network-time (C34c; aspis-net says more). The program turns
+# it on once an image has network-time.
+time-flows = ["aspis-net/time-flows"]
+
 [dependencies]
 # The packets, the addresses, the neighbors and the policy of flows.
 aspis-net = { path = "../net" }
@@ -63,3 +67,9 @@ path = "tests/worker.rs"
 [[test]]
 name = "lives"
 path = "tests/lives.rs"
+
+# With the feature `time-flows` alone, in a command of its own.
+[[test]]
+name = "time_clients"
+path = "tests/time_clients.rs"
+required-features = ["time-flows"]

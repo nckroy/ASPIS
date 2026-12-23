@@ -12,8 +12,9 @@ use aspis_call::{
 use aspis_interfaces::aspis::net::udp::v1 as udp;
 use aspis_session::Server;
 
-/// Clients, each with a grant of its own. A production build has one flow,
-/// and the tests' have three.
+/// Clients, each with a grant of its own. A production build has one flow, or
+/// three with `time-flows`. The tests' have two more, and never open more than
+/// four.
 pub const GRANTS: usize = 4;
 /// One for each, and the server's own.
 const ACCOUNTS: usize = GRANTS + 1;
