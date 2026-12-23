@@ -1299,3 +1299,23 @@ pub fn net_frame() -> Vec<Vec<u8>> {
     d.extend([64, 128, 129, 192, 255].map(|length| vec![3, 4, length]));
     d
 }
+
+/// `net-settings`: the grammar's literals, the names, and parts of the
+/// vectors' addresses.
+pub fn net_settings() -> Vec<Vec<u8>> {
+    let mut d = literals(&["net-settings"]);
+    d.extend(words(&[
+        "peer-64=",
+        "5c146b14-3c52-8afd-938a-375d0df1fbf6@[",
+        "2001:db8::",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:192.0.2.1",
+        "::1",
+        "],[",
+        "]/64",
+        "]/127",
+        "]:65535",
+    ]));
+    d
+}

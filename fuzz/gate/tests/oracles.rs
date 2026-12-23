@@ -2421,6 +2421,70 @@ fn public_cert_seeds_can_be_mixed() {
     assert!(accepted >= 12, "{accepted}");
 }
 
+/// `net-settings`' two oracles (C75) catch a parser that takes too much, too
+/// little or something else, or that gives the wrong reason, and pass the
+/// real one on every seed.
+#[test]
+fn net_settings_catches_a_wrong_parser() {
+    use aspis_net::{
+        Prefix,
+        settings::{Setting, SettingError},
+    };
+    use fuzz_gate::net_settings_target::{judge_settings, settings_seeds};
+    common::on_big_stack(|| {
+        for (name, input) in settings_seeds() {
+            let at = input.iter().position(|b| *b == b'=');
+            let (key, value) = match at {
+                Some(at) => (&input[..at], &input[at + 1..]),
+                None => (&input[..], &b""[..]),
+            };
+            let Ok(key) = str::from_utf8(key) else {
+                continue;
+            };
+            let real = Setting::parse(key, value);
+            assert!(!judge_settings(&input, real).is_empty());
+            let taken = Setting::Gateway(std::net::Ipv6Addr::from_bits(7));
+            for wrong in [
+                None,
+                Some(Err(SettingError::Form)),
+                Some(Err(SettingError::Address)),
+                Some(Ok(taken)),
+            ] {
+                let caught = panics(|| {
+                    judge_settings(&input, wrong);
+                });
+                assert_eq!(caught, wrong != real, "{name}: {wrong:?}");
+            }
+        }
+        // One value that is wrong, of a setting that is well taken.
+        let ip = "2001:db8::7".parse().unwrap();
+        for (input, ip, length) in [
+            (&b"address=[2001:db8::7]/64"[..], ip, 65),
+            (b"address=[2001:db8::8]/64", ip, 64),
+            (b"gateway=[2001:db8::7]", ip, 64),
+        ] {
+            let prefix = Prefix::new(ip, length).unwrap();
+            assert!(panics(|| {
+                judge_settings(input, Some(Ok(Setting::Address { ip, prefix })));
+            }));
+        }
+        // Name servers in another order, or one too few.
+        let [a, b] = [1, 2].map(|n| Some(std::net::Ipv6Addr::from_bits(0xfe80 << 112 | n)));
+        let input = b"dns=[fe80::1],[fe80::2]";
+        for (names, wrong) in [
+            ([a, b, None], false),
+            ([b, a, None], true),
+            ([a, None, None], true),
+            ([a, None, b], true),
+        ] {
+            let caught = panics(|| {
+                judge_settings(input, Some(Ok(Setting::Dns(names))));
+            });
+            assert_eq!(caught, wrong, "{names:?}");
+        }
+    });
+}
+
 /// `key-record`'s checks (C25) fail on a wrong reader, a writer that loses
 /// something, a key that isn't the slot's, and a row that opens where it
 /// mustn't, and pass the real ones.
