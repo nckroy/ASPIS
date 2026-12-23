@@ -696,9 +696,14 @@ fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// What no program may name: where this machine keeps the repository, the
-/// build and people's files.
+/// build, and people's and temporary files. `/private/` alone, where macOS has
+/// the last, would find `serde`'s own folder `src/private/` too.
 fn folders() -> Vec<String> {
-    let mut all = vec!["/Users/".to_string(), "/private/".to_string()];
+    let mut all = vec![
+        "/Users/".to_string(),
+        "/private/tmp/".to_string(),
+        "/private/var/".to_string(),
+    ];
     let build = fs::canonicalize(build_dir()).ok();
     let home = env::var_os("HOME").map(PathBuf::from);
     // A short one, such as `/`, would be in every program.
