@@ -188,6 +188,7 @@ fn the_boot_tests_tables_pass() {
         entries::storage::PROGRAM,
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
+        entries::names::PROGRAM,
     ]);
     for t in Table::ALL {
         let m = t.manifest();
@@ -324,6 +325,34 @@ fn the_memory_servers_row() {
     let share = e.jobs.shares.iter().next().expect("one");
     let (budget, period) = (u64::from(share.budget_us), u64::from(share.period_us));
     assert_eq!(budget * 100, period * (3 * 5 + 2));
+}
+
+/// The name service looks for its endpoint by the row's name, and has no
+/// other capability of its own. No production image has it yet.
+#[test]
+fn the_name_services_row() {
+    let program = entries::names::PROGRAM;
+    let production = manifest(entries::production());
+    assert!(production.entries.iter().all(|e| *e.executable != *program));
+
+    let m = Table::NamesSlow.manifest();
+    let e = find(&m, entries::names::NAMES);
+    assert_eq!(*e.executable, *program);
+    let main = programs_dir().join(program).join("src/main.rs");
+    let text = std::fs::read_to_string(main).expect("read");
+    let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
+    assert_eq!(served, [entries::names::ENDPOINT]);
+    assert!(text.contains("const ENDPOINT: &str = \"names\";"));
+    let routes: Vec<String> = e.routes.iter().map(|r| r.name.to_string()).collect();
+    assert_eq!(routes, ["log"]);
+    assert!(e.grants.is_empty() && e.namespace.is_empty());
+    // The boot goes on without it, and so does the node.
+    assert!(!e.critical && !e.lifecycle);
+
+    // Its client finds it by a prefix.
+    let client = find(&m, "names-a");
+    let prefix = client.namespace.iter().next().expect("one");
+    assert_eq!((&*prefix.path, &*prefix.grant), (&b"/"[..], "tree"));
 }
 
 /// The storage server looks for what its row gives by the row's names. No

@@ -41,10 +41,15 @@
 //!   [`Table::DisplayBusy`] one that starts while another draws.
 //! - [`Table::Supervise`]: entries that end, and what the root server then
 //!   does by itself (C73).
+//! - [`Table::Names`] and [`Table::NamesSlow`]: the name service with its
+//!   clients (C23), with 5% of a core and with the share that a production
+//!   image would give it.
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
+use aspis_interfaces::aspis::collection::v1 as collection;
+use aspis_interfaces::aspis::directory::v1 as directory;
 use aspis_interfaces::aspis::entropy::{
     source::v1 as source,
     v1::{self as randomness, types::SourceKind},
@@ -52,9 +57,10 @@ use aspis_interfaces::aspis::entropy::{
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
-use crate::entries::{self, devices, entropy as service};
+use crate::entries::{self, devices, entropy as service, names};
 use crate::table::{
-    self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
+    self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
+    condition, ready,
 };
 use crate::{test_devices, test_display, test_store};
 
@@ -100,6 +106,8 @@ pub enum Table {
     DisplayHold,
     DisplayBusy,
     Supervise,
+    Names,
+    NamesSlow,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -109,7 +117,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 21] = [
+    pub const ALL: [Table; 23] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -131,6 +139,8 @@ impl Table {
         Table::DisplayHold,
         Table::DisplayBusy,
         Table::Supervise,
+        Table::Names,
+        Table::NamesSlow,
     ];
 
     pub fn name(self) -> &'static str {
@@ -156,6 +166,8 @@ impl Table {
             Table::DisplayHold => "display-hold",
             Table::DisplayBusy => "display-busy",
             Table::Supervise => "supervise",
+            Table::Names => "names",
+            Table::NamesSlow => "names-slow",
         }
     }
 
@@ -184,6 +196,8 @@ impl Table {
             Table::DisplayHold => test_display::hold(),
             Table::DisplayBusy => test_display::busy(),
             Table::Supervise => supervise(),
+            Table::Names => names_clients(100),
+            Table::NamesSlow => names_clients(SLOW_CALLS),
         }
     }
 
@@ -225,6 +239,10 @@ impl Table {
             Table::Display | Table::DisplayHold | Table::DisplayBusy => {
                 test_display::quick(self.whole())
             }
+            Table::Names | Table::NamesSlow => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                [name_service(self)].into_iter().chain(clients).collect()
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -254,7 +272,9 @@ impl Table {
             | Table::Display
             | Table::DisplayHold
             | Table::DisplayBusy
-            | Table::Supervise => PHASES_MS,
+            | Table::Supervise
+            | Table::Names
+            | Table::NamesSlow => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -672,6 +692,46 @@ fn entropy_bus() -> Vec<(&'static str, Entry)> {
         }),
         doing("in-the-pause", "prefix", 0).with(|e| after(e).on_request().env("PREFIX", "random")),
     ]
+}
+
+/// The name service of a table (C23): as [`names::server`] has it, and in
+/// [`Table::Names`] with a budget five times as often.
+fn name_service(of: Table) -> Entry {
+    let e = names::server();
+    if of == Table::NamesSlow {
+        return e;
+    }
+    e.thread(
+        Thread::on(names::CORE)
+            .priority(names::NAMES_AT)
+            .budget_us(1_000, 20_000),
+    )
+}
+
+/// How often a client of [`Table::NamesSlow`] makes each of its calls.
+const SLOW_CALLS: u32 = 40;
+
+/// The clients of the name service (C23). Each finds it at the prefix `/` of
+/// its namespace.
+fn names_clients(calls: u32) -> Vec<(&'static str, Entry)> {
+    let all = || {
+        vec![
+            allows(
+                directory::ID,
+                directory::META.major,
+                Some(&["lookup", "list", "change"]),
+            ),
+            allows(collection::ID, collection::META.major, Some(&["read"])),
+        ]
+    };
+    vec![behaves("names-a", "names/a", 1).with(|e| {
+        e.grant("tree", names::NAMES, names::ENDPOINT, None, all())
+            .namespace("/", "tree")
+            .systype(Systype::Native)
+            .ready_within_ms(60_000)
+            .env("NAME", "names-a")
+            .env("calls", calls.to_string())
+    })]
 }
 
 /// The most that `due`'s `slow` may take.

@@ -702,6 +702,7 @@ dependencies = [
  "aspis-crypto",
  "aspis-entropy",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "aspis-pager",
  "aspis-random",

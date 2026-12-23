@@ -94,6 +94,10 @@ enum Images {
     /// The same, and one that starts while the first draws.
     DisplayBusy,
     Supervise,
+    /// The name service and its clients (C23).
+    Names,
+    /// The same with the share that a production image would give it.
+    NamesSlow,
 }
 
 /// The name of the copy in the tool's table.
@@ -127,6 +131,8 @@ impl Images {
             Images::DisplayHold => "display-hold",
             Images::DisplayBusy => "display-busy",
             Images::Supervise => "supervise",
+            Images::Names => "names",
+            Images::NamesSlow => "names-slow",
         }
     }
 
@@ -142,6 +148,7 @@ impl Images {
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
                 programs::DISPLAY_TEST
             }
+            Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -2320,6 +2327,18 @@ const RUNS: &[Run] = &[
     stored("store-8-cores", "a72-v2", 8),
     STORE_MEMORY,
     STORE_FOREIGN,
+    Run {
+        name: "names-a72-v2",
+        ..NAMES
+    },
+    // With one core and 1% of it, as the production image of a machine with
+    // one core has it.
+    Run {
+        name: "names-1-core",
+        images: Images::NamesSlow,
+        smp: 1,
+        ..NAMES
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -2382,6 +2401,30 @@ const ENTROPY_SEED: Run = Run {
         "draws-too: 1000 octets of the hook's, 6431f7917d792eca89b0274970dbe0f3",
     ],
     ..ENTROPY
+};
+
+/// The name service, and a client that reaches it through the namespace in
+/// its startup block (C23). `meter=1` has the service say what its turns take
+/// (`programs/name-service/src/meter.rs`), and the monitor's `jobs` what
+/// pages it has.
+const NAMES: Run = Run {
+    images: Images::Names,
+    args: "root.names.meter=1",
+    require: &[
+        "names: the start took ",
+        "ready names run 1",
+        "names-a: the name service answered as it should",
+        "ready names-a run 1",
+    ],
+    reject: &[
+        "it didn't answer in time",
+        " panicked: ",
+        "started names run 2",
+        "late ",
+    ],
+    script: &[("boot complete: 2 entries", "jobs")],
+    end: End::Line("jobs of names-a: "),
+    ..EMPTY
 };
 
 /// With `virtio-rng` as the one source that can open the gate or end a pause
@@ -2753,7 +2796,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Display
         | Images::DisplayHold
         | Images::DisplayBusy
-        | Images::Supervise => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Supervise
+        | Images::Names
+        | Images::NamesSlow => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

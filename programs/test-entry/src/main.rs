@@ -59,6 +59,7 @@ mod late;
 mod lender;
 mod lent;
 mod liar;
+mod names;
 mod narrow;
 mod never;
 mod objects;
@@ -392,6 +393,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"late" => late::run(p),
         b"lender" => lender::run(p),
         b"liar" => liar::run(p),
+        b"names/a" => names::a::run(p),
         b"narrow" => narrow::run(p),
         b"never" => never::run(p),
         b"objects" => objects::run(p),
