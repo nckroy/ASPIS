@@ -415,7 +415,6 @@ fn an_uncommitted_deletion_has_an_owner() {
     store.delete(b()).unwrap();
     store.checkpoint().unwrap();
     assert_eq!(store.owner(b()), Ok(Some(7)));
-    drop(store);
     let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
     assert_eq!(store.owner(b()), Ok(Some(7)));
     assert_eq!(store.stat(b(), 7).unwrap().size, PAGE);

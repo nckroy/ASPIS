@@ -591,7 +591,9 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("cache-without-pages", DRIVER, |e| {
             e.jobs.cache_piece_bits = 17;
         }),
-        ("cache-limit-under-pages", DRIVER, |e| e.jobs.cache_pages = 1),
+        ("cache-limit-under-pages", DRIVER, |e| {
+            e.jobs.cache_pages = 1
+        }),
         ("bad-cache-piece", DRIVER, |e| {
             (e.jobs.cache_pages, e.jobs.cache_limit_pages) = (1, 1);
             e.jobs.cache_piece_bits = 16;
