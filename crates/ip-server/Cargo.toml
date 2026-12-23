@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-ip-server"
+description = "The logic of the server that owns a node's network card: the driver's client, the server of aspis.net.udp, and the worker's loop (ADR 0089; C75)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/driver 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# For tests only, never for a program: the worker's stack, and a check of
+# whose each slot is.
+testing = ["aspis-net/testing"]
+
+# For the test build of the server only: the flows of the tests' clients.
+test-flows = ["aspis-net/test-flows"]
+
+[dependencies]
+# The packets, the addresses, the neighbors and the policy of flows.
+aspis-net = { path = "../net" }
+# SHA3-256, for the random octets of each of the stack's timers.
+aspis-crypto = { workspace = true, features = ["sha3"] }
+# The driver's session, and the server's loop, limits and checks.
+aspis-session.workspace = true
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+# The slots that capabilities are in.
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+aspis-ip-server = { path = ".", features = ["testing", "test-flows"] }
+# A kernel for the tests.
+aspis-session = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "driver"
+path = "tests/driver.rs"
+
+[[test]]
+name = "lies"
+path = "tests/lies.rs"
+
+[[test]]
+name = "clients"
+path = "tests/clients.rs"
+
+[[test]]
+name = "worker"
+path = "tests/worker.rs"
+
+[[test]]
+name = "lives"
+path = "tests/lives.rs"

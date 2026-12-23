@@ -1,0 +1,755 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The one worker, which owns the stack, the driver's side and the clients'
+//! side, and its loop.
+//!
+//! **A turn, and then the wire.** [`serve()`] waits for one of four things:
+//! a client's message, an advance of the driver's eventcount, the time that
+//! [`Worker::due`] gives, or the end. After a message or a timeout the
+//! worker ticks the stack, looks at the driver if that is due, and does one
+//! round of the wire if the driver said that there is something. A round is
+//! one `sent`, one `receive`, and what the frames ask for. So neither the
+//! clients nor the wire can keep the other waiting.
+//!
+//! **An advance only sets a flag.** The next turn's time is then over
+//! already, so the turn gives a message that waits, or a timeout. A driver
+//! that advances without end gets a round after every [`ADVANCES`] of them.
+//!
+//! **It rests only with an empty hand:** when a `receive` gave nothing and
+//! every receive slot is the driver's again.
+
+use core::net::Ipv6Addr;
+
+use aspis_call::{
+    authorize::Objects,
+    server::{Host, Service},
+    stream::BatchWriter,
+    streams::{Pulled, Source},
+};
+use aspis_interfaces::aspis::net::udp::v1::{
+    self as udp, consts,
+    errors::{Error as Named, detail},
+    methods::{open, receive, send, sent, state},
+    types,
+};
+use aspis_net::{
+    Keep, Mac, Stack,
+    flows::Opened,
+    policy::Row,
+    stack::{AddressState, Config, Headers, Inbound, Line, Out, Outbound, Refused, Sent, Session},
+};
+use aspis_rt::slots::CSlot;
+use aspis_session::{Caller, Kernel};
+use idl_rt::{
+    cap::CapArg,
+    channel::{Ctx, Fail, Request, Responder},
+    error::RpcError,
+    rpc::v1::errors::detail as rpc,
+    view::{Array, Seq, Unknown},
+    wire::{DecodeCx, EncodeCx, EncodeError, Mode, Reader, Writer},
+};
+
+use crate::{
+    clients::{BATCH, Came, Clients, EACH_WAY, Error},
+    link::{self, FRAME, Frame, Link, TOUCHES},
+    machine::{Flow, Machine, Note},
+    serving::Itself,
+    small::{Chain, List},
+};
+
+/// So many advances in a row get a round of the wire, with no message and no
+/// timeout between them.
+pub const ADVANCES: u32 = 40;
+/// How often the stack is ticked in one turn, at most. What is due then
+/// still comes in the next.
+pub const TICKS: u32 = 20;
+/// How often the stack may hear news after one call. Each sends a few
+/// frames, during which the driver can be lost, and once more is enough.
+const NEWS: u32 = 4;
+
+/// What ended a turn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Woken {
+    /// A client's message was served.
+    Message,
+    /// The driver's eventcount advanced.
+    Advance,
+    /// The time that [`Worker::due`] gave came.
+    TimedOut,
+    /// The server serves no more.
+    Stopped,
+}
+
+/// What was lost, for a line in the log or a test. A count stops at its
+/// highest value.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Counts {
+    /// At the driver's side.
+    pub link: link::Counts,
+    /// Datagrams that came for a client with no slot free.
+    pub undelivered: u32,
+    /// In the stack.
+    pub stack: aspis_net::stack::Counts,
+}
+
+/// Everything but the stack, which calls it ([`Out`]).
+struct Side<'c, K: Kernel, M: Machine> {
+    machine: M,
+    link: Link<'c, K, M>,
+    clients: Clients<M::Flow>,
+    /// A datagram's data on its way out, and then its frame.
+    data: [u8; FRAME],
+    frame: [u8; FRAME],
+}
+
+impl<K: Kernel, M: Machine> Out for Side<'_, K, M> {
+    fn frame(&mut self, frame: &[u8]) {
+        if let Some(slot) = self.link.room(&mut self.machine) {
+            self.link.put(&mut self.machine, slot, frame);
+        }
+    }
+
+    fn datagram(&mut self, session: Session, slot: u16, headers: &Headers) {
+        let length = self.clients.read(session, slot, &mut self.data);
+        self.clients.done(session, slot);
+        let data = length.and_then(|n| self.data.get(..n));
+        let Some(n) = data.and_then(|data| headers.write(&mut self.frame, data)) else {
+            return;
+        };
+        if let Some(to) = self.link.room(&mut self.machine) {
+            let frame = self.frame.get(..n).unwrap_or_default();
+            self.link.put(&mut self.machine, to, frame);
+        }
+    }
+
+    fn given_up(&mut self, session: Session, slot: u16) {
+        self.clients.done(session, slot);
+    }
+
+    fn deliver(&mut self, session: Session, datagram: &Inbound<'_>) {
+        self.clients.deliver(session, datagram);
+    }
+
+    fn keep(&mut self, keep: &Keep) {
+        self.machine.keep(keep);
+    }
+
+    fn log(&mut self, line: Line) {
+        self.machine.log(Note::Stack(line));
+    }
+}
+
+/// The octets of a list in an answer: its elements borrow, so they can't be
+/// kept beside what they borrow from.
+struct Octets<const N: usize> {
+    all: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Octets<N> {
+    const NONE: Self = Octets {
+        all: [0; N],
+        len: 0,
+    };
+
+    /// Writes a list's elements.
+    fn fill(&mut self, write: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeError>) {
+        let mut w = Writer::new(&mut self.all);
+        // Too little room would be a mistake of ours, and gives an empty
+        // list.
+        self.len = match write(&mut w) {
+            Ok(()) => w.len(),
+            Err(_) => 0,
+        };
+    }
+
+    fn reader(&self) -> Reader<'_> {
+        Reader::new(self.all.get(..self.len).unwrap_or_default())
+    }
+}
+
+fn own() -> DecodeCx {
+    DecodeCx::new(udp::MINOR, Mode::Tolerant, 0)
+}
+
+/// A datagram and an address on the wire.
+const DATAGRAM: usize = 2 + 2 + 16 + 2 + 16 + 1 + 1;
+const ADDRESS: usize = 16 + 1;
+const ADDRESSES: usize = consts::MAX_ADDRESSES as usize;
+const NAMES: usize = consts::MAX_DNS as usize;
+/// A list's count.
+const HEAD: usize = 4;
+
+/// The worker (module docs).
+pub struct Worker<'c, K: Kernel, M: Machine> {
+    stack: Stack,
+    side: Side<'c, K, M>,
+    chain: Chain,
+    /// The driver may have something.
+    flag: bool,
+    advances: u32,
+    /// The generation that the clients heard of.
+    generation: u64,
+    usable: bool,
+    /// The role of the session whose request is served.
+    role: Option<u32>,
+    /// Frames that came.
+    came: [[u8; FRAME]; TOUCHES as usize],
+    // What the last answer gave.
+    datagrams: Octets<{ HEAD + BATCH * DATAGRAM }>,
+    addresses: Octets<{ HEAD + ADDRESSES * ADDRESS }>,
+    names: Octets<{ HEAD + NAMES * 16 }>,
+    free: List<u16, BATCH>,
+    results: [types::SendResult; BATCH],
+}
+
+impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
+    /// A worker with no driver yet, which it looks for in its first turn.
+    ///
+    /// `grant` is the bind grant on the driver, and stays the caller's.
+    /// `keep` is the record that the last run left. `random` is 32 octets
+    /// from the entropy service, which are drawn once.
+    pub fn new(
+        caller: &Caller<'c, K>,
+        grant: CSlot,
+        config: Config,
+        keep: Option<Keep>,
+        random: &[u8; 32],
+        mut machine: M,
+    ) -> Self {
+        let mut chain = Chain::new(random);
+        let first_run = keep.is_none();
+        let stack = Stack::new(config, keep, &chain.draw());
+        if first_run {
+            machine.keep(stack.keep());
+        }
+        Worker {
+            generation: stack.generation(),
+            stack,
+            side: Side {
+                machine,
+                link: Link::new(caller, grant),
+                clients: Clients::new(),
+                data: [0; FRAME],
+                frame: [0; FRAME],
+            },
+            chain,
+            flag: false,
+            advances: 0,
+            usable: false,
+            role: None,
+            came: [[0; FRAME]; TOUCHES as usize],
+            datagrams: Octets::NONE,
+            addresses: Octets::NONE,
+            names: Octets::NONE,
+            free: List::new(),
+            results: [types::SendResult::ACCEPTED; BATCH],
+        }
+    }
+
+    /// When a turn must end at the latest, in the clock's counts. It is past
+    /// when there is something to do.
+    pub fn due(&self) -> u64 {
+        if self.flag {
+            return 0;
+        }
+        let link = self.side.link.due();
+        self.stack.next().map_or(link, |at| at.min(link))
+    }
+
+    /// Does what a turn's end asks for.
+    pub fn woken(&mut self, why: Woken) {
+        match why {
+            Woken::Stopped => return,
+            Woken::Advance => {
+                self.flag = true;
+                self.advances += 1;
+                if self.advances < ADVANCES {
+                    return;
+                }
+            }
+            Woken::Message | Woken::TimedOut => {}
+        }
+        self.advances = 0;
+        self.side.link.wakes(false);
+        self.tick();
+        self.look();
+        if self.flag {
+            self.round();
+        }
+        self.ends();
+        self.side.link.tidy();
+    }
+
+    /// What was lost.
+    pub fn counts(&self) -> Counts {
+        Counts {
+            link: self.side.link.counts,
+            undelivered: self.side.clients.lost,
+            stack: self.stack.counts().clone(),
+        }
+    }
+
+    /// Its stack.
+    #[cfg(feature = "testing")]
+    pub fn stack(&self) -> &Stack {
+        &self.stack
+    }
+
+    /// Its machine.
+    #[cfg(feature = "testing")]
+    pub fn machine(&mut self) -> &mut M {
+        &mut self.side.machine
+    }
+
+    /// Whether it holds receive slots of the driver's, or knows of something
+    /// to do there.
+    #[cfg(feature = "testing")]
+    pub fn is_busy(&self) -> bool {
+        self.flag || !self.side.link.holds_nothing()
+    }
+
+    /// Whether every slot and every datagram that waits is in one place.
+    #[cfg(feature = "testing")]
+    pub fn audit(&self) -> Result<(), &'static str> {
+        self.stack.audit()?;
+        self.side.link.audit()?;
+        self.side.clients.audit()
+    }
+
+    fn now(&self) -> u64 {
+        self.side.link.caller.kernel.now()
+    }
+
+    // ---- The stack -----------------------------------------------------
+
+    /// Serves the stack's timers that are due.
+    fn tick(&mut self) {
+        for _ in 0..TICKS {
+            let now = self.now();
+            if self.stack.next().is_none_or(|at| at > now) {
+                return;
+            }
+            let random = self.chain.draw();
+            let more = self.stack.tick(now, &random, &mut self.side);
+            self.hear();
+            if !more {
+                return;
+            }
+        }
+    }
+
+    /// Tells the stack what became of the link. It is told after a call, and
+    /// not within one.
+    fn hear(&mut self) {
+        if self.side.link.is_stale() {
+            // What is there came before the change. The stack asks the
+            // network anew after that, and must see the answers.
+            self.side.link.receive(&mut self.side.machine);
+            self.flag = true;
+        }
+        for _ in 0..NEWS {
+            let Some(news) = self.side.link.news() else {
+                return;
+            };
+            let now = self.now();
+            if news.fell || news.now.is_none() {
+                self.stack.link(false, Mac([0; 6]), 0, now, &mut self.side);
+            }
+            if let Some(f) = news.now {
+                self.stack
+                    .link(f.up, f.mac, f.max_frame, now, &mut self.side);
+            }
+        }
+    }
+
+    // ---- The driver ----------------------------------------------------
+
+    /// Asks the driver how the link is, or looks for a driver, if that is
+    /// due.
+    fn look(&mut self) {
+        if self.now() < self.side.link.due() {
+            return;
+        }
+        if self.side.link.is_open() {
+            self.side.link.info(&mut self.side.machine);
+        } else if self.side.link.attempt(&mut self.side.machine) {
+            // Frames may be there already.
+            self.flag = true;
+        }
+        self.hear();
+    }
+
+    /// One round of the wire.
+    fn round(&mut self) {
+        let side = &mut self.side;
+        if side.link.has_sent() {
+            side.link.sent(&mut side.machine);
+        }
+        let came = side.link.receive(&mut side.machine);
+        let came = came.unwrap_or(List::new());
+        if side.link.holds_nothing() {
+            // It rests from here. A driver that was lost comes back with a
+            // flag of its own.
+            self.flag = false;
+            side.link.info(&mut side.machine);
+        }
+        for some in came.as_slice().chunks(usize::from(TOUCHES)) {
+            self.frames(some);
+        }
+        self.hear();
+    }
+
+    /// Copies a few frames, and then looks at them.
+    fn frames(&mut self, some: &[Frame]) {
+        let mut lengths = [None; TOUCHES as usize];
+        for ((frame, to), length) in some.iter().zip(&mut self.came).zip(&mut lengths) {
+            *length = self.side.link.copy(&mut self.side.machine, frame, to);
+        }
+        if self.side.link.is_stale() {
+            // Those that were copied before that was seen are old too.
+            self.side.link.skips(lengths.iter().flatten().count());
+            return;
+        }
+        for (n, length) in lengths.into_iter().enumerate() {
+            let now = self.now();
+            let frame = self.came.get(n).zip(length).and_then(|(f, n)| f.get(..n));
+            if let Some(frame) = frame {
+                self.stack.frame(frame, now, &mut self.side);
+                self.hear();
+            }
+        }
+    }
+
+    /// The end of a turn, or of a client's request: the frames that were
+    /// written go out, and everybody hears what is new.
+    fn ends(&mut self) {
+        self.side.link.flush(&mut self.side.machine);
+        self.hear();
+        let generation = self.stack.generation();
+        if core::mem::replace(&mut self.generation, generation) != generation {
+            self.side.clients.changed();
+        }
+        self.side.clients.tell();
+        let usable = self.is_usable();
+        if core::mem::replace(&mut self.usable, usable) != usable {
+            self.side.machine.usable(usable);
+        }
+    }
+
+    /// Whether others can be reached: from an address that a router or an
+    /// operator gave, or from the link-local one if there is no router.
+    fn is_usable(&self) -> bool {
+        let alone = self.stack.is_alone();
+        self.stack.is_up()
+            && self.stack.addresses().any(|(ip, state)| {
+                let used = matches!(state, AddressState::Preferred | AddressState::Deprecated);
+                used && (alone || !ip.is_unicast_link_local())
+            })
+    }
+}
+
+/// One turn and what follows it. `turn` serves the clients until a message
+/// was served, the driver's eventcount advanced, or the count that it is
+/// given came. False when the server serves no more.
+pub fn once<'c, K: Kernel, M: Machine>(
+    worker: &mut Worker<'c, K, M>,
+    turn: &mut impl FnMut(&mut Worker<'c, K, M>, u64) -> Woken,
+) -> bool {
+    let due = worker.due();
+    let why = turn(worker, due);
+    worker.woken(why);
+    why != Woken::Stopped
+}
+
+/// Serves until the server stops ([`once`]).
+pub fn serve<'c, K: Kernel, M: Machine>(
+    worker: &mut Worker<'c, K, M>,
+    mut turn: impl FnMut(&mut Worker<'c, K, M>, u64) -> Woken,
+) {
+    while once(worker, &mut turn) {}
+}
+
+// ---- The clients' requests ---------------------------------------------
+
+/// It has no streams.
+impl<K: Kernel, M: Machine> Source for Worker<'_, K, M> {
+    fn pull(&mut self, _: u64, _: u64, _: &mut BatchWriter<'_>) -> Pulled {
+        Pulled::Batch
+    }
+
+    fn ended(&mut self, _: u64) {}
+}
+
+impl<K: Kernel, M: Machine> Service<CSlot> for Worker<'_, K, M> {
+    fn objects(&self) -> &dyn Objects {
+        &Itself
+    }
+
+    fn dispatch(
+        &mut self,
+        host: &mut dyn Host<CSlot>,
+        _: u8,
+        req: Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        self.role = host.session().role;
+        self.side.link.wakes(true);
+        // The client may be the first to see that a timer is due.
+        self.tick();
+        self.ends();
+        udp::dispatch(self, req, resp);
+    }
+}
+
+type Answer<'a, T> = Result<T, Fail<'a, Named<'a>>>;
+
+fn fail<'a>(e: Error) -> Fail<'a, Named<'a>> {
+    let unknown_ = Unknown::default();
+    Fail::app(match e {
+        Error::NotAllowed => Named::NotAllowed(detail::NotAllowed { unknown_ }),
+        Error::BadSlot => Named::BadSlot(detail::BadSlot { unknown_ }),
+        Error::BadLength => Named::BadLength(detail::BadLength { unknown_ }),
+        Error::NotOpen => Named::NotOpen(detail::NotOpen { unknown_ }),
+    })
+}
+
+/// Whether the server spends less on finding this datagram's receiver.
+/// Today that is what the client says of each. A row whose client can't tell
+/// would be decided here.
+fn is_unproved(row: &Row, said: bool) -> bool {
+    let _ = row;
+    said
+}
+
+fn result(sent: Sent) -> types::SendResult {
+    match sent {
+        Sent::Out | Sent::Parked => types::SendResult::ACCEPTED,
+        Sent::Refused(why) => match why {
+            Refused::NotOpen | Refused::NotAllowed => types::SendResult::NOT_ALLOWED,
+            Refused::TooLong => types::SendResult::TOO_LONG,
+            Refused::NoRoute => types::SendResult::NO_ROUTE,
+            Refused::NoAddress => types::SendResult::NO_ADDRESS,
+            Refused::Unreachable => types::SendResult::UNREACHABLE,
+        },
+    }
+}
+
+/// An address of a request.
+fn address(ip: &types::Ip<'_>) -> Ipv6Addr {
+    let mut octets = [0; 16];
+    for (to, from) in octets.iter_mut().zip(ip.iter()) {
+        *to = from;
+    }
+    octets.into()
+}
+
+fn ip(octets: &[u8; 16]) -> types::Ip<'_> {
+    Array(Seq::Slice(octets))
+}
+
+fn encode_addresses(
+    w: &mut Writer<'_>,
+    all: impl Iterator<Item = (Ipv6Addr, AddressState)> + Clone,
+) -> Result<(), EncodeError> {
+    let all = all.take(ADDRESSES);
+    w.u32(all.clone().count() as u32)?;
+    for (address, state) in all {
+        types::OwnAddress {
+            address: ip(&address.octets()),
+            state: match state {
+                AddressState::Tentative => types::AddressState::TENTATIVE,
+                AddressState::Preferred => types::AddressState::PREFERRED,
+                AddressState::Deprecated => types::AddressState::DEPRECATED,
+                AddressState::Failed => types::AddressState::FAILED,
+            },
+        }
+        .encode(w, &EncodeCx::ANY)?;
+    }
+    Ok(())
+}
+
+fn encode_names(
+    w: &mut Writer<'_>,
+    all: impl Iterator<Item = Ipv6Addr> + Clone,
+) -> Result<(), EncodeError> {
+    let all = all.take(NAMES);
+    w.u32(all.clone().count() as u32)?;
+    for name in all {
+        for octet in name.octets() {
+            w.u8(octet)?;
+        }
+    }
+    Ok(())
+}
+
+fn encode_datagrams(w: &mut Writer<'_>, came: &[Came]) -> Result<(), EncodeError> {
+    w.u32(came.len() as u32)?;
+    for c in came {
+        types::Datagram {
+            slot: c.slot,
+            length: c.length,
+            remote: ip(&c.remote),
+            remote_port: c.remote_port,
+            local: ip(&c.local),
+            ecn: c.ecn,
+            unproved: false,
+        }
+        .encode(w, &EncodeCx::ANY)?;
+    }
+    Ok(())
+}
+
+/// A badge is a session here ([`LIMITS`](crate::serving::LIMITS)), and none
+/// comes twice in a run.
+impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
+    type Cap = CSlot;
+
+    fn state<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: state::Request<'a>,
+    ) -> Answer<'a, state::Reply<'a>> {
+        let stack = &self.stack;
+        self.addresses.fill(|w| {
+            // The iterators can't be cloned as they are.
+            let all = List::<_, ADDRESSES>::of(stack.addresses().map(Some));
+            encode_addresses(w, all.as_slice().iter().copied().flatten())
+        });
+        self.names.fill(|w| {
+            let all = List::<_, NAMES>::of(stack.dns_servers().map(Some));
+            encode_names(w, all.as_slice().iter().copied().flatten())
+        });
+        let addresses = Seq::decode(
+            &mut self.addresses.reader(),
+            &mut own(),
+            consts::MAX_ADDRESSES,
+            types::OwnAddress::decode,
+        );
+        let dns = Seq::decode(
+            &mut self.names.reader(),
+            &mut own(),
+            consts::MAX_DNS,
+            |r, cx| Array::<_, 16>::decode(r, cx, |r, _| r.u8()),
+        );
+        Ok(state::Reply {
+            generation: self.stack.generation(),
+            link_up: self.stack.is_up(),
+            max_payload: u16::try_from(self.stack.max_payload()).unwrap_or(u16::MAX),
+            addresses: addresses.unwrap_or_default(),
+            dns: dns.unwrap_or_default(),
+            unknown_: Unknown::default(),
+        })
+    }
+
+    fn open<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        _: open::Request<'a>,
+    ) -> Answer<'a, open::Reply<'a, CapArg<'a, CSlot>>> {
+        let opened = self.stack.open(self.role, cx.badge);
+        let Some(Opened { row, .. }) = opened else {
+            return Err(fail(Error::NotAllowed));
+        };
+        let Side {
+            machine, clients, ..
+        } = &mut self.side;
+        let lent = clients.open(row, cx.badge, |place| machine.flow(place));
+        let Some(lent) = lent else {
+            // The stack gives rows of the table only.
+            return Err(Fail::rpc(RpcError::Internal(rpc::Internal {
+                unknown_: Unknown::default(),
+            })));
+        };
+        let (datagrams, events) = lent.lend();
+        Ok(open::Reply {
+            datagrams: CapArg::Share(datagrams),
+            events: CapArg::Share(events),
+            receive_slots: EACH_WAY as u16,
+            send_slots: EACH_WAY as u16,
+            // The one place that a client's port comes from.
+            port: row.port,
+            unknown_: Unknown::default(),
+        })
+    }
+
+    fn receive<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        req: receive::Request<'a>,
+    ) -> Answer<'a, receive::Reply<'a>> {
+        let clients = &mut self.side.clients;
+        let came = clients.receive(cx.badge, req.give_back.iter());
+        let came = came.map_err(fail)?;
+        clients.tell();
+        self.datagrams
+            .fill(|w| encode_datagrams(w, came.as_slice()));
+        let datagrams = Seq::decode(
+            &mut self.datagrams.reader(),
+            &mut own(),
+            consts::MAX_BATCH,
+            types::Datagram::decode,
+        );
+        Ok(receive::Reply {
+            datagrams: datagrams.unwrap_or_default(),
+            unknown_: Unknown::default(),
+        })
+    }
+
+    fn send<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        req: send::Request<'a>,
+    ) -> Answer<'a, send::Reply<'a>> {
+        let session = cx.badge;
+        let named = List::<_, BATCH>::of(req.datagrams.iter().map(|d| (d.slot, d.length)));
+        let checked = self.side.clients.check(session, named.as_slice());
+        checked.map_err(fail)?;
+        let row = self.stack.flow(session);
+        let row = row.ok_or_else(|| fail(Error::NotOpen))?;
+        let mut results = [types::SendResult::ACCEPTED; BATCH];
+        let mut taken = 0;
+        for (d, to) in req.datagrams.iter().zip(&mut results) {
+            let datagram = Outbound {
+                slot: d.slot,
+                length: d.length,
+                remote: address(&d.remote),
+                remote_port: d.remote_port,
+                local: address(&d.local),
+                ecn: d.ecn & 3,
+                unproved: is_unproved(row, d.unproved),
+            };
+            self.side.clients.hand(session, d.slot, d.length);
+            let now = self.side.link.caller.kernel.now();
+            let sent = self.stack.send(session, &datagram, now, &mut self.side);
+            if matches!(sent, Sent::Refused(_)) {
+                self.side.clients.refused(session, d.slot);
+            }
+            *to = result(sent);
+            taken += 1;
+            self.hear();
+        }
+        self.ends();
+        self.results = results;
+        let results = self.results.get(..usize::from(taken)).unwrap_or_default();
+        Ok(send::Reply {
+            taken,
+            results: Seq::Slice(results),
+            unknown_: Unknown::default(),
+        })
+    }
+
+    fn sent<'a>(
+        &'a mut self,
+        cx: &Ctx<'a, CSlot>,
+        _: sent::Request<'a>,
+    ) -> Answer<'a, sent::Reply<'a>> {
+        self.free = self.side.clients.sent(cx.badge).map_err(fail)?;
+        self.side.clients.tell();
+        Ok(sent::Reply {
+            free: Seq::Slice(self.free.as_slice()),
+            unknown_: Unknown::default(),
+        })
+    }
+}

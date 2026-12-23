@@ -1576,8 +1576,9 @@ impl Stack {
     }
 
     /// Serves what is due by `now`, the earliest first, at most [`TIMERS`]
-    /// of them. Gives whether more are due. `random` is 32 fresh octets from
-    /// the entropy service.
+    /// of them. Gives whether more are due. `random` is 32 octets that nobody
+    /// can guess and that no other call had, such as the next of a chain that
+    /// one draw from the entropy service began.
     pub fn tick(&mut self, now: u64, random: &[u8; 32], out: &mut dyn Out) -> bool {
         let mut random = Random::new(random);
         for _ in 0..TIMERS {
