@@ -182,12 +182,14 @@ fn failures() -> Vec<(&'static str, Entry)> {
         entry("short", 1).with(|e| e.pages(16, 16)),
         entry("forged", 1).with(|e| e.executable(FORGED)),
         entry("panics", 2),
-        // While it runs, the next two start. It is over before `deaf`.
+        // While it runs, the next one starts, and it is over before `deaf`.
+        // The root server first ends `greedy`, which takes it 2 s or more, so
+        // the flood lasts longer than that on a slow host too.
         entry("flood", 3).with(|e| {
             e.thread(Thread::on(3).budget_us(2_000, 40_000))
                 .pages(1_200, 2_048)
                 .env("PAGES", "1024")
-                .env("FOR_MS", "2000")
+                .env("FOR_MS", "5000")
         }),
         entry("crowd", 1).with(|e| {
             // Its threads are on three cores, so that many fault before the
