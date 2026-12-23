@@ -281,6 +281,7 @@ fn rsa_key_bounds() {
         assert_eq!(decode(&key(&modulus(octets), E)), Ok(octets));
         let n = &modulus(octets)[1..];
         let of_n = RsaVerifyingKey::from_modulus(n).unwrap();
+        assert_eq!(*of_n.modulus(), *n);
         assert_eq!(
             Ok(of_n),
             RsaVerifyingKey::from_der(&key(&modulus(octets), E))
