@@ -129,8 +129,9 @@ fn take(from: &mut Vec<u8>, out: &mut [u8]) -> usize {
 impl Connection {
     /// A new connection, with its first message ready to be sent.
     ///
-    /// `seed` must be fresh from the entropy service and used for nothing
-    /// else (ADR 0069, rule 3). None if the server's name is no DNS name, or
+    /// `seed` must be drawn for this connection alone, from the entropy
+    /// service or a generator that it seeded for this round (ADR 0069, rule
+    /// 3). None if the server's name is no DNS name, or
     /// if another handshake of this process is in the middle of a call.
     pub fn new(server: &Server<'_>, seed: Zeroizing<[u8; SEED_LEN]>) -> Option<Self> {
         let name = ServerName::try_from(server.name).ok()?.to_owned();

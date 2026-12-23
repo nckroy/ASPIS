@@ -3,10 +3,23 @@
 
 //! The library of `network-time`, the program that asks public servers for
 //! the time (ADR 0088, rule 11; C34c). `aspis-nts` decides whom it asks and
-//! when, and speaks DNS, TCP and NTP. This crate gives it the outside world.
+//! when, and speaks DNS, TCP and NTP. This crate gives it the outside world:
 //!
-//! **So far it has the TLS alone:** [`tls::Connection`], the client's side
-//! of one connection. The network, the time service and the loop come next.
+//! | What | Over |
+//! |---|---|
+//! | [`tls::Connection`], the client's side of one TLS connection | rustls and `aspis-crypto` |
+//! | The network: a flow for datagrams and one for TCP segments | Two sessions of `aspis.net.udp/1` |
+//! | The time service | `aspis.time/1` and `aspis.time.control/1` |
+//! | The random numbers, a seed for each round | `aspis.entropy/1` |
+//! | [`Program`], the loop, in which every wait has an end | |
+//! | The [`Line`]s of its log | [`Machine`], its process |
+//!
+//! **No program runs it yet.** That is C34c's step 4.
+//!
+//! **Whatever is gone is waited for.** A session that is lost is bound again
+//! after a wait that grows ([`FIRST_WAIT`], [`LONGEST_WAIT`]). While the
+//! network's server is gone there is no round, and while the time service is
+//! gone the round's result is kept until it is too old.
 //!
 //! # What its TLS offers
 //!
@@ -46,7 +59,26 @@
 
 extern crate alloc;
 
+mod again;
+mod clock;
+mod dice;
+mod flow;
 mod guard;
+mod log;
+mod machine;
+mod network;
+mod program;
 mod provider;
 pub mod tls;
 mod verifier;
+
+pub use again::{BEHAVED, FIRST_WAIT, LONGEST_WAIT};
+pub use dice::SEED_MS;
+pub use log::Line;
+pub use machine::{Machine, Memory};
+pub use program::{
+    Asked, CALL, Grants, LEAST_WAIT, LOOK_ASKING, LOOK_IDLE, Parts, Program, TURN, Wait,
+};
+
+/// The program's name in its servers' logs.
+const LABEL: &str = "network-time";
