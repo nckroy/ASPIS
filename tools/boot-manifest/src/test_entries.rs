@@ -37,7 +37,8 @@
 //!   (`crate::test_display`; C24).
 //! - [`Table::Display`]: the display driver with more than production's share,
 //!   and three of those clients, one after the other. [`Table::DisplayHold`]
-//!   has one that draws while the script starts the driver and it again.
+//!   has one that draws while the script starts the driver and it again, and
+//!   [`Table::DisplayBusy`] one that starts while another draws.
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -95,6 +96,7 @@ pub enum Table {
     DisplayNone,
     Display,
     DisplayHold,
+    DisplayBusy,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -104,7 +106,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 19] = [
+    pub const ALL: [Table; 20] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -124,6 +126,7 @@ impl Table {
         Table::DisplayNone,
         Table::Display,
         Table::DisplayHold,
+        Table::DisplayBusy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -147,6 +150,7 @@ impl Table {
             Table::DisplayNone => "display-none",
             Table::Display => "display",
             Table::DisplayHold => "display-hold",
+            Table::DisplayBusy => "display-busy",
         }
     }
 
@@ -173,6 +177,7 @@ impl Table {
             Table::DisplayNone => test_display::none(),
             Table::Display => test_display::display(),
             Table::DisplayHold => test_display::hold(),
+            Table::DisplayBusy => test_display::busy(),
         }
     }
 
@@ -211,7 +216,9 @@ impl Table {
             Table::StoreStart | Table::Store => test_store::table(self.whole()),
             Table::StoreMemory => test_store::with_memory(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
-            Table::Display | Table::DisplayHold => test_display::quick(self.whole()),
+            Table::Display | Table::DisplayHold | Table::DisplayBusy => {
+                test_display::quick(self.whole())
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -239,7 +246,8 @@ impl Table {
             | Table::StoreMemory
             | Table::DisplayNone
             | Table::Display
-            | Table::DisplayHold => PHASES_MS,
+            | Table::DisplayHold
+            | Table::DisplayBusy => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

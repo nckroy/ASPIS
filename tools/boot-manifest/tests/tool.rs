@@ -229,6 +229,7 @@ fn a_driver_has_time_to_get_ready_under_load() {
         Table::DisplayNone.entries(),
         Table::Display.entries(),
         Table::DisplayHold.entries(),
+        Table::DisplayBusy.entries(),
     ];
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
@@ -248,6 +249,7 @@ fn each_entry_has_a_behavior() {
         (Table::DisplayNone, "test-display"),
         (Table::Display, "test-display"),
         (Table::DisplayHold, "test-display"),
+        (Table::DisplayBusy, "test-display"),
     ];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
@@ -366,8 +368,9 @@ fn the_display_drivers_row() {
     };
     let production = manifest(entries::production());
     let test = manifest(Table::DisplayNone.entries());
-    let quick = [Table::Display, Table::DisplayHold].map(|t| manifest(t.entries()));
-    let rows = [&production, &test, &quick[0], &quick[1]].map(|m| find(m, "bootfb"));
+    let quick = [Table::Display, Table::DisplayHold, Table::DisplayBusy];
+    let [display, hold, busy] = quick.map(|t| manifest(t.entries()));
+    let rows = [&production, &test, &display, &hold, &busy].map(|m| find(m, "bootfb"));
     for e in &rows {
         let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
         assert_eq!(served, ["main"]);
@@ -382,11 +385,11 @@ fn the_display_drivers_row() {
         // Whoever has it must stop with the devices, and holds no boot.
         assert_eq!((e.stops, e.critical), (StopPhase::Device, false));
     }
-    let [production, test, quick, hold] = rows;
+    let [production, test, display, hold, busy] = rows;
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
     assert_eq!(waits(&test), [""; 0]);
     // A test that draws has production's row but for the waits and the share.
-    for e in [&quick, &hold] {
+    for e in [&display, &hold, &busy] {
         assert_eq!((e.thread.budget_us, e.thread.period_us), (3_000, 10_000));
         let (jobs, shares) = (test.jobs.clone(), e.jobs.shares.clone());
         let mut same = (*e).clone();
@@ -396,6 +399,35 @@ fn the_display_drivers_row() {
         same.jobs = test.jobs.clone();
         assert_eq!(same, test);
     }
+}
+
+/// Whether `m` has a client of the display driver, and the driver too small a
+/// share for one. It answers nothing while it copies, and the root server ends
+/// it if a new client's grant waits longer than `ready_within_ms`. 30% is what
+/// the boot test's runs show to be enough for 800x600, a slow host included.
+fn draws_too_slowly(m: &Manifest<'_>) -> bool {
+    let of_it = |e: types::Entry<'_>| {
+        let mut grants = e.grants.iter();
+        grants.any(|g| &*g.manager == entries::bootfb::BOOTFB)
+    };
+    let has_client = m.entries.iter().any(of_it);
+    let t = find(m, entries::bootfb::BOOTFB).thread.clone();
+    has_client && u64::from(t.budget_us) * 10 < u64::from(t.period_us) * 3
+}
+
+/// Nobody draws in production before C45. Whoever changes that gives the
+/// driver a larger share, which its row in `entries/bootfb.rs` says why. This
+/// speaks for a screen of 800x600 alone: a larger one needs more.
+#[test]
+fn a_display_client_needs_a_driver_with_a_share_for_it() {
+    assert!(!draws_too_slowly(&manifest(entries::production())));
+    for t in [Table::Display, Table::DisplayHold, Table::DisplayBusy] {
+        assert!(!draws_too_slowly(&manifest(t.entries())), "{}", t.name());
+    }
+    // Production with one of the clients, and nothing else changed.
+    let client = test_display::none().into_iter().map(|(_, e)| e);
+    let with = entries::production().into_iter().chain(client);
+    assert!(draws_too_slowly(&manifest(with.collect())));
 }
 
 /// The threads that a display client makes itself get what its row leaves

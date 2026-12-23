@@ -26,6 +26,16 @@ pub fn entries() -> Vec<Entry> {
 /// gets 1% of core 1, the least there is, until somebody draws in production
 /// (C45).
 ///
+/// **Whoever adds a client that draws must give it more.** It has one thread,
+/// and answers nothing while it copies. The root server's `mint` for a client
+/// that starts then waits too, and once this row's `ready_within_ms` has
+/// passed, the root server ends the driver, and the client that draws loses
+/// the output. Its `end_sessions` waits [`END_CALL_MS`] and is asked again
+/// [`OWED_RETRY_MS`] later. With 1%, a copy of 800x600 takes some 30 s.
+///
+/// [`END_CALL_MS`]: aspis_boot::plan::END_CALL_MS
+/// [`OWED_RETRY_MS`]: aspis_boot::plan::OWED_RETRY_MS
+///
 /// On a machine without a framebuffer its two routes are absent (ADR 0073,
 /// rule 5), and it serves no output. The boot goes on without it: the
 /// kernel's console stays on the screen.

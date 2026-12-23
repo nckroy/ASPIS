@@ -59,6 +59,14 @@ pub fn hold() -> Vec<(&'static str, Entry)> {
     vec![(name, sees(e))]
 }
 
+/// One client that presents whole frames without a pause, and one that starts
+/// meanwhile and wants the output too. The boot monitor stops the first.
+pub fn busy() -> Vec<(&'static str, Entry)> {
+    let (name, e) = client("busy", Thread::on(2).budget_us(1_000, 10_000));
+    let visit = client("visit", Thread::on(2).budget_us(1_000, 20_000));
+    vec![(name, sees(e)), visit]
+}
+
 /// The driver of these clients, and then they.
 pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     let clients = clients.into_iter().map(|(_, e)| e);

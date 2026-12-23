@@ -1102,8 +1102,10 @@ const DRIVERS_READY: [&str; 6] = [
     "watchdog: ready: the watchdog is not armed",
     "power-key: ready: ",
     // The firmware's mode. This one is no driver of the device manager's: it
-    // starts in its turn, after the bus's (C24).
-    "bootfb: ready: output 0 is 800x600",
+    // starts in its turn, after the bus's (C24). In a production image
+    // nothing claims the display yet (ADR 0080, Consequences), the driver at
+    // its start included.
+    "bootfb: ready: output 0 is 800x600, the kernel draws",
 ];
 
 fn test(host_only: bool) {
@@ -1319,8 +1321,10 @@ fn test(host_only: bool) {
                 "ready bootfb run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
-            // The display driver has the framebuffer mapped by now, and no
-            // client has claimed it: the kernel still draws.
+            // The display driver has the framebuffer mapped by now, and has
+            // drawn nothing over the kernel's title and console. The picture
+            // can't show that the kernel still draws, since a claim repaints
+            // nothing: `DRIVERS_READY` has the driver's own word for that.
             picture: Some(qemu::Picture {
                 path: build_dir().join(format!("screen-{config}.ppm")),
                 check: kernels_console,
@@ -1460,8 +1464,8 @@ fn title_is_there(p: &ppm::Ppm) -> Result<(), String> {
     }
 }
 
-/// The kernel draws its console: its title, and below it a log on the
-/// console's background.
+/// The kernel's console is on the screen: its title, and below it a log on the
+/// console's background. Whether the kernel still draws it, no picture shows.
 fn kernels_console(p: &ppm::Ppm) -> Result<(), String> {
     title_is_there(p)?;
     if (0..p.height).any(|y| p.row(y).contains(&CONSOLE_BACKGROUND)) {

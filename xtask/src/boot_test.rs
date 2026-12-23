@@ -91,6 +91,8 @@ enum Images {
     Display,
     /// The same with one that draws for as long as it runs.
     DisplayHold,
+    /// The same, and one that starts while the first draws.
+    DisplayBusy,
 }
 
 /// The name of the copy in the tool's table.
@@ -122,6 +124,7 @@ impl Images {
             Images::DisplayNone => "display-none",
             Images::Display => "display",
             Images::DisplayHold => "display-hold",
+            Images::DisplayBusy => "display-busy",
         }
     }
 
@@ -134,7 +137,9 @@ impl Images {
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
             Images::StoreStart | Images::Store => programs::STORE_TEST,
             Images::StoreMemory => programs::STORE_TEST_MEMORY,
-            Images::DisplayNone | Images::Display | Images::DisplayHold => programs::DISPLAY_TEST,
+            Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
+                programs::DISPLAY_TEST
+            }
             _ => programs::BOOT_TEST,
         }
     }
@@ -2087,6 +2092,7 @@ const RUNS: &[Run] = &[
         ..DISPLAY_PASS
     },
     DISPLAY_RETIRE,
+    DISPLAY_BUSY,
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -2264,7 +2270,7 @@ const DISPLAY_PASS: Run = Run {
     images: Images::Display,
     when: When::Nightly,
     require: &[
-        "bootfb: ready: output 0 is ",
+        "bootfb: ready: output 0 is 800x600, the kernel draws",
         "draw: has the output, and the kernel's console",
         "draw: its frames are on the screen, every pixel",
         "draw: a newer session of its grant took the output over",
@@ -2332,6 +2338,7 @@ const DISPLAY_HOLD: Run = Run {
         "hold: run 1 has the output, with a console",
         "hold: run 1 lost the driver",
         "ready bootfb run 2",
+        "bootfb: ready: output 0 is 800x600, the kernel has stopped drawing",
         "hold: run 1 has the output, without a console",
         "hold: run 2 has the output, without a console",
     ],
@@ -2351,6 +2358,30 @@ const DISPLAY_HOLD: Run = Run {
     ],
     end: End::Reset(OPERATOR),
     off_within_s: 60,
+    ..EMPTY
+};
+
+/// A client starts while another presents whole frames without a pause, so
+/// the root server's calls to the driver for it wait for a copy. The driver
+/// isn't ended for it, and the client that draws keeps the output until the
+/// boot monitor stops it. The other gets it then.
+const DISPLAY_BUSY: Run = Run {
+    name: "display-busy",
+    images: Images::DisplayBusy,
+    when: When::Nightly,
+    require: &[
+        "busy: presents whole frames without a pause",
+        "visit: is answered while another client presents",
+    ],
+    reject: &[
+        "no answer from bootfb",
+        "ended bootfb ",
+        " panicked: ",
+        ": fault ",
+        "late ",
+    ],
+    script: &[("boot complete: 3 entries", "stop busy")],
+    end: End::Line("visit: has the stopped client's output"),
     ..EMPTY
 };
 
@@ -2513,7 +2544,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::StoreMemory
         | Images::DisplayNone
         | Images::Display
-        | Images::DisplayHold => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::DisplayHold
+        | Images::DisplayBusy => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -3233,7 +3265,7 @@ mod tests {
         let change = rows().filter(|r| r.when == When::Change);
         let names: Vec<&str> = change.map(|r| r.name).collect();
         assert_eq!(names, ["display-none", "display-panic", "display-hold"]);
-        assert_eq!(rows().count(), 7);
+        assert_eq!(rows().count(), 8);
         for r in rows() {
             let o = options(r);
             assert!(r.reject.contains(&" panicked: "), "{}", r.name);

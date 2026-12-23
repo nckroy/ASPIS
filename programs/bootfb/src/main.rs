@@ -5,7 +5,10 @@
 //! rules 5 to 7; C24), which serves `aspis.display` with one output.
 //!
 //! It has one thread, and copies: `present` returns when the damage is on the
-//! screen, and other calls wait meanwhile. Who has the output, what a buffer
+//! screen, and other calls wait meanwhile, the root server's among them. It
+//! ends a driver that doesn't mint a grant within the row's
+//! `ready_within_ms`, so a copy of the whole screen must take well under that
+//! (`tools/boot-manifest/src/entries/bootfb.rs`). Who has the output, what a buffer
 //! must be and the copy are `aspis_display`'s, tested on the host. The calls
 //! to the kernel are in [`screen`].
 //!
@@ -246,7 +249,9 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
     p.ready();
     if let Some(s) = shape {
         let (width, height) = (s.width(), s.height());
-        say!(p, "ready: output {OUTPUT} is {width}x{height}");
+        // No client has been served yet: this is how the driver found it.
+        let state = driver.screen.drawn_by();
+        say!(p, "ready: output {OUTPUT} is {width}x{height}, {state}");
     }
     if let Some(why) = why {
         say!(p, "ready: no output: {why}");

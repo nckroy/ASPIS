@@ -20,6 +20,7 @@
 #[cfg(not(aspis_test_build))]
 compile_error!("test-display is a test program: `cargo xtask boot-test` builds it");
 
+mod busy;
 mod display;
 mod draw;
 mod end;
@@ -28,6 +29,7 @@ mod none;
 mod revoke;
 mod screen;
 mod thread;
+mod visit;
 
 use aspis_boot::env;
 use aspis_driver::with;
@@ -36,11 +38,13 @@ use aspis_rt::start::Start;
 fn main(start: &mut Start<'_>) -> u64 {
     let behavior = env::get(start.environment(), "BEHAVIOR").unwrap_or(&[]);
     match behavior {
+        b"busy" => with(start, "busy", busy::run),
         b"draw" => with(start, "draw", draw::run),
         b"end" => with(start, "end", end::run),
         b"hold" => with(start, "hold", hold::run),
         b"none" => with(start, "none", none::run),
         b"revoke" => with(start, "revoke", revoke::run),
+        b"visit" => with(start, "visit", visit::run),
         _ => panic!("an unknown behavior"),
     }
 }

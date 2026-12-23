@@ -146,6 +146,22 @@ impl<'c> Screen<'c> {
         }
     }
 
+    fn state(&self) -> State {
+        match boot_framebuffer::Calls::state(&self.view().object) {
+            Ok(state) => state,
+            Err(e) => panic!("the framebuffer's state: {e:?}"),
+        }
+    }
+
+    /// Who draws on the output, as the kernel has it, for the log.
+    pub fn drawn_by(&self) -> &'static str {
+        match self.state() {
+            State::KERNEL => "the kernel draws",
+            State::CLAIMED => "the kernel has stopped drawing",
+            _ => "it is retired",
+        }
+    }
+
     fn give_back(&mut self, area: Area) {
         if let Some(a) = self.areas.iter_mut().find(|a| a.is_none()) {
             *a = Some(area);
@@ -168,10 +184,7 @@ impl Port for Screen<'_> {
     }
 
     fn is_retired(&mut self) -> bool {
-        match boot_framebuffer::Calls::state(&self.view().object) {
-            Ok(state) => state == State::RETIRED,
-            Err(e) => panic!("the framebuffer's state: {e:?}"),
-        }
+        self.state() == State::RETIRED
     }
 
     fn pages(&mut self, memory: &Option<CSlot>) -> Option<u64> {
