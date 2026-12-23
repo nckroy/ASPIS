@@ -33,9 +33,10 @@ use aspis_rt::interfaces::{
     address_space::v1 as space, clock::v1 as clock, cnode::v1 as cnode, endpoint::v1 as endpoint,
     sched_context::v1 as sched_context, thread::v1 as thread,
 };
-use aspis_rt::kernel::{AddressSpace, CNode, Clock, Endpoint, SchedContext, Thread};
+use aspis_rt::kernel::{AddressSpace, CNode, Clock, Endpoint, Memory, SchedContext, Thread};
 use aspis_rt::start::Start;
 use aspis_rt::thread::Builder;
+use aspis_rt::window::{Access, Paged};
 use aspis_startup_block::layout::TCB_IPC_BUFFER;
 use cnode::types::Kind;
 use idl_rt::kernel::Slot;
@@ -93,6 +94,11 @@ mod mode {
     /// octets 18 to 25: the prefix is one of the two until the ID is there,
     /// and then the new one.
     pub const PREFIX: u8 = b'N';
+    /// R50: a window with a fetch timeout of 0 on the memory object `paged`,
+    /// of two pages or more. Page 0 is resident, and starts with the word in
+    /// octets 1 to 8. Page 1 isn't, so the load of its first word faults,
+    /// with the virtual count from just before it in `x1`.
+    pub const PAGED: u8 = b'V';
 }
 
 /// The word [`mode::DEBUGGEE`] spins on: the parent ends the spin by
@@ -576,6 +582,34 @@ fn crash(start: &mut Start<'_>) -> Result<(), Fail> {
     Err(Fail(91))
 }
 
+/// R50 (module docs, [`mode::PAGED`]): never returns once the load faults,
+/// as it must.
+fn paged(start: &Start<'_>, env: &[u8]) -> Result<(), Fail> {
+    let object = Memory::from(Slot(start.cap("paged").ok_or(Fail(110))?));
+    let area = start.area().ok_or(Fail(111))?;
+    let (area, _) = area.split(2).map_err(|_| Fail(111))?;
+    let there = Paged::map_in(area, object, 0, Access::Read, 0).map_err(|_| Fail(112))?;
+    let mut word = [0; 8];
+    check(there.read(0, &mut word), 113)?;
+    check(u64::from_le_bytes(word) == u64_at(env, 1), 114)?;
+    let at = there.address() + PAGE;
+    // SAFETY: a deliberate load from the window's second page, which the
+    // parent never supplies, so it faults to the parent. It reads no Rust
+    // object, and the count is a register that EL0 may read.
+    unsafe {
+        core::arch::asm!(
+            "isb",
+            "mrs x1, cntvct_el0",
+            "ldr {v}, [{at}]",
+            v = out(reg) _,
+            at = in(reg) at,
+            out("x1") _,
+            options(nostack, readonly),
+        );
+    }
+    Err(Fail(115))
+}
+
 /// Runs the check the environment asks for (module docs).
 fn main(start: &mut Start<'_>) -> u64 {
     // The data is used whatever the mode, so the link keeps it.
@@ -602,6 +636,7 @@ fn main(start: &mut Start<'_>) -> u64 {
             Err(f) => Err(f),
         },
         Some(mode::CRASH) => crash(start),
+        Some(mode::PAGED) => paged(start, env),
         _ => Err(Fail(1)),
     };
     match r {

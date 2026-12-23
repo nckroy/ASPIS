@@ -9,7 +9,7 @@
 //! the boot stub's placement and the kernel's root build (ADR 0036, rule
 //! 6). The kernel's `root_server` test resumes it, once, after every other
 //! test (`kernel/src/root_tests.rs`). It runs the steps R0 to R39 and R41
-//! to R49 (R40 is another chunk's) in order, reports `STEP | n` through the
+//! to R50 (R40 is another chunk's) in order, reports `STEP | n` through the
 //! test trap as each passes, then [`DONE`], and ends. A failed check panics: `aspis_rt::testing::fail`
 //! reports the message, and the kernel's test fails with it.
 //!
@@ -57,6 +57,7 @@
 //! | R47 | 100 cached calls in a row, of which none is refused, and then one that its client's budget cuts, and that ran once. Reports `NOTE` with the rescues |
 //! | R48 | How long the entropy service's requests take at EL0, 200 of each, with no session: `NOTE` with the longest and the median of each, in microseconds. Nothing is asserted about them |
 //! | R49 | A client with 1 ms in each 100 calls as its budget ends, about 15 times, so that some calls lend the passive server a budget that is spent. Another client's calls don't wait for the first one's refill. Reports `NOTE` with the rescues |
+//! | R50 | A window with a fetch timeout of 0 ([`paged`]): a pager reads a resident page of its own object and zeroes a part of it, which makes it dirty; a child reads that page, and takes a page-deadline fault at once at the next one, which isn't resident, and the pager is asked for nothing |
 //!
 //! **Its capability space.** The root server's root CNode has radix 7 and
 //! a 50-bit guard: a root slot `r`'s own address, `r << 7`, resolves after
@@ -86,6 +87,7 @@ mod calls;
 mod debugging;
 mod dma;
 mod dump;
+mod paged;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -134,6 +136,7 @@ mod mode {
     pub const DEBUGGEE: u8 = b'G';
     pub const CRASH: u8 = b'K';
     pub const PREFIX: u8 = b'N';
+    pub const PAGED: u8 = b'V';
 }
 
 /// Root slots the kernel's root build fills (kernel specification, "What
@@ -1481,6 +1484,9 @@ fn main(start: &mut Start<'_>) -> u64 {
     dma::run(start, &mut l);
 
     calls::run_passive(&mut l, &mut start.slots, control);
+
+    paged::run(&mut l);
+    passed(50);
 
     testing::report(DONE);
     testing::end()

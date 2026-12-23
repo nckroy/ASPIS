@@ -32,6 +32,9 @@
 //! - [`Shared`] maps pages that somebody else writes, read-only, and copies
 //!   octets out in the same way: such as the entropy service's generation
 //!   word (ADR 0076). Its holder needs no right to write them.
+//! - [`Paged`] maps pages of an object that a pager backs, to read or to
+//!   read and write, with the time that an access may wait for the pager.
+//!   The pager itself names 0 (below).
 //!
 //! A driver has two more ([`Mmio`] and [`Dma`]), for a device's registers
 //! and for the memory it shares with the device.
@@ -54,8 +57,18 @@
 //! (`address_space/read_memory`), which answers with an error instead. It
 //! never reads its own mapping, and unmaps it after each copy.
 //!
-//! A window stays mapped until [`Ro::unmap`] or [`Rw::unmap`], which give
-//! its area back; dropping one leaves the mapping in place, which is sound
+//! **A pager's own window.** The access to a page that isn't resident waits
+//! for the object's pager. A pager that waits so waits for itself, and all
+//! who wait for its pages wait with it. So a pager gives its windows a time
+//! of 0. Then the access never waits and never asks: where the page isn't
+//! resident, the thread takes a page-deadline fault at once (ADR 0056, rule
+//! 4), and whoever looks after the process sees it end. That is for a pager
+//! alone, and only for pages that it knows to be resident, from
+//! `pager_object/query`, and that nobody but itself evicts. Whoever doesn't
+//! know it names a time that it can wait.
+//!
+//! A window stays mapped until [`Ro::unmap`], [`Rw::unmap`] or
+//! [`Paged::unmap`], which give its area back; dropping one leaves the mapping in place, which is sound
 //! (nothing reads it again) but keeps its area busy.
 //!
 //! **On a host** the calls go to the thread's backend, which maps
@@ -209,12 +222,14 @@ impl Area {
     }
 
     /// Maps `self.pages` pages of `memory` from page `offset` over the
-    /// whole area, with `rights`. Nothing is mapped on an error.
+    /// whole area, with `rights`. An access waits for a page's pager for at
+    /// most `fetch` counts. Nothing is mapped on an error.
     fn map(
         &self,
         memory: Memory,
         offset: u64,
         rights: memory::types::MapRights,
+        fetch: u64,
     ) -> Result<(), WindowError> {
         memory::Calls::map(
             &memory,
@@ -223,7 +238,7 @@ impl Area {
             offset,
             self.pages,
             rights,
-            NO_PAGER_TIMEOUT,
+            fetch,
         )
         .map_err(WindowError::Map)
     }
@@ -245,7 +260,7 @@ impl Area {
 /// never used: an [`Ro`] refuses a pager-backed object, and the spawn
 /// engine maps nothing else that a pager backs. A mapping of a
 /// pager-backed object, or of a clone that reads through one, would wait
-/// up to this long, so such a caller names a timeout of its own.
+/// up to this long, so such a caller names a timeout of its own ([`Paged`]).
 pub const NO_PAGER_TIMEOUT: u64 = 1 << 62;
 
 /// A read-only window onto an immutable object (module docs).
@@ -285,7 +300,12 @@ impl Ro {
         if let Err(e) = check(memory, offset, area.pages, true) {
             return Err((area, e));
         }
-        match area.map(memory, offset, memory::types::MapRights::READ) {
+        match area.map(
+            memory,
+            offset,
+            memory::types::MapRights::READ,
+            NO_PAGER_TIMEOUT,
+        ) {
             Ok(()) => Ok(Ro { area }),
             Err(e) => Err((area, e)),
         }
@@ -367,7 +387,7 @@ impl Rw {
         if let Err(e) = check(memory, offset, area.pages, false) {
             return Err((area, e));
         }
-        match area.map(memory, offset, READ_WRITE) {
+        match area.map(memory, offset, READ_WRITE, NO_PAGER_TIMEOUT) {
             Ok(()) => Ok(Rw { area }),
             Err(e) => Err((area, e)),
         }
@@ -524,7 +544,12 @@ impl Shared {
         if let Err(e) = check(memory, offset, area.pages, false) {
             return Err((area, e));
         }
-        match area.map(memory, offset, memory::types::MapRights::READ) {
+        match area.map(
+            memory,
+            offset,
+            memory::types::MapRights::READ,
+            NO_PAGER_TIMEOUT,
+        ) {
             Ok(()) => Ok(Shared(Rw { area })),
             Err(e) => Err((area, e)),
         }
@@ -540,6 +565,91 @@ impl Shared {
     /// Unmaps the window, and gives its area back, as [`Rw::unmap`] does.
     pub fn unmap(self) -> Result<Area, SpaceError> {
         self.0.unmap()
+    }
+}
+
+/// What a [`Paged`] window is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Reads alone, for which the capability needs no write right.
+    Read,
+    /// Reads and writes.
+    ReadWrite,
+}
+
+/// A window onto an object that a pager backs, with a time of its own for
+/// the pager's answer (module docs, "A pager's own window"). Its octets are
+/// copied, as an [`Rw`]'s are, since others may write the pages.
+#[derive(Debug)]
+pub struct Paged {
+    pages: Rw,
+    access: Access,
+}
+
+impl Paged {
+    /// Maps `area.pages()` pages of `memory`, from page `offset`, over the
+    /// whole area, after checking that the range is inside the object. An
+    /// access to a page that isn't resident waits for the pager for at most
+    /// `fetch` counts of the virtual count, and with 0 not at all: the thread
+    /// faults. On an error, nothing is mapped and the area comes back.
+    pub fn map_in(
+        area: Area,
+        memory: Memory,
+        offset: u64,
+        access: Access,
+        fetch: u64,
+    ) -> Result<Paged, (Area, WindowError)> {
+        if let Err(e) = check(memory, offset, area.pages, false) {
+            return Err((area, e));
+        }
+        let rights = match access {
+            Access::Read => memory::types::MapRights::READ,
+            Access::ReadWrite => READ_WRITE,
+        };
+        match area.map(memory, offset, rights, fetch) {
+            Ok(()) => Ok(Paged {
+                pages: Rw { area },
+                access,
+            }),
+            Err(e) => Err((area, e)),
+        }
+    }
+
+    /// The window's address.
+    pub fn address(&self) -> u64 {
+        self.pages.address()
+    }
+
+    /// Its length in pages, never 0.
+    pub fn pages(&self) -> u64 {
+        self.pages.area.pages
+    }
+
+    /// Copies octets from `offset` into `out`, in words of 64 bits where they
+    /// are aligned. Whether they lay inside the window; nothing is read
+    /// otherwise.
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> bool {
+        self.pages.read(offset, out)
+    }
+
+    /// Copies the window's page `page` into `out`, in words of 64 bits.
+    /// Whether the window has it.
+    pub fn read_page(&self, page: u64, out: &mut [u8; PAGE as usize]) -> bool {
+        page.checked_mul(PAGE)
+            .is_some_and(|offset| self.pages.read(offset, out))
+    }
+
+    /// Writes zeros over `n` octets from `offset`, which makes their pages
+    /// dirty. Whether they lay inside, in a window to write; nothing is
+    /// written otherwise.
+    pub fn zero(&self, offset: u64, n: u64) -> bool {
+        self.access == Access::ReadWrite && self.pages.zero(offset, n)
+    }
+
+    /// Unmaps the window, and gives its area back (see [`Area`]'s
+    /// `unmap`: on an error the area is dropped).
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        self.pages.unmap()
     }
 }
 
@@ -636,7 +746,12 @@ impl Copier {
                 return Err(CopyError::Ours);
             }
         };
-        if let Err(e) = part.map(memory, offset / PAGE, memory::types::MapRights::READ) {
+        if let Err(e) = part.map(
+            memory,
+            offset / PAGE,
+            memory::types::MapRights::READ,
+            NO_PAGER_TIMEOUT,
+        ) {
             let WindowError::Map(e) = e else {
                 return Err(CopyError::Ours);
             };

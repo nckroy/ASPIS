@@ -603,13 +603,13 @@ crate::kernel_test!(the_uart_read_is_the_root_servers_alone, {
 });
 
 /// What the test root program reports, through the test trap's REPORT:
-/// `STEP | n` as each of its steps R0 to R49 passes, but for [`MISSING`], or
+/// `STEP | n` as each of its steps R0 to R50 passes, but for [`MISSING`], or
 /// `SKIPPED | n` for one that doesn't apply with no IOMMU, then [`DONE`]; on
 /// a panic, `u64::MAX` and then its message, up to 32 little-endian words
 /// (`aspis_rt::testing::fail`). `programs/test-root` holds the same
 /// numbers.
 const STEP: u64 = 0x5200;
-const STEPS: u64 = 50;
+const STEPS: u64 = 51;
 /// The step that isn't here yet: another chunk's.
 const MISSING: u64 = 40;
 const SKIPPED: u64 = 0x5300;

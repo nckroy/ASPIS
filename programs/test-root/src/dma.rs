@@ -274,7 +274,7 @@ impl Lab<'_> {
 
     /// Deletes everything derived from what the depth-64 address `at`
     /// names.
-    fn revoke(&mut self, at: u64) {
+    pub fn revoke(&mut self, at: u64) {
         if let Err(e) = cnode::Calls::revoke(&self.root, at, 64) {
             panic!("can't revoke {at:#x}: {e:?}");
         }

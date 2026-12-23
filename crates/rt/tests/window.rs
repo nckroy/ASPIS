@@ -8,7 +8,7 @@ mod common;
 use aspis_kil_format::word::Error;
 use aspis_rt::abi::{address_space_v1, device_memory_v1, memory_v1};
 use aspis_rt::kernel::{AddressSpace, DeviceMemory, Memory};
-use aspis_rt::window::{Area, Dma, IMMUTABLE, Mmio, Ro, Rw, Shared, WindowError};
+use aspis_rt::window::{Access, Area, Dma, IMMUTABLE, Mmio, Paged, Ro, Rw, Shared, WindowError};
 use common::{Answer, recorder};
 use idl_rt::kernel::Slot;
 
@@ -176,6 +176,59 @@ fn read_write_copies() {
         )
     };
     assert_eq!(r.unwrap_err(), WindowError::BadRange, "unaligned");
+}
+
+/// A pager's own window: the caller's rights and time, 0 among them, reach
+/// the kernel as they are.
+#[test]
+fn a_paged_objects_window_has_the_callers_time() {
+    let mut mem = Box::new(Pages(core::array::from_fn(|i| (i / 4096 + i % 251) as u8)));
+    let at = mem.0.as_mut_ptr() as u64;
+    let obj = Memory::from(Slot(0x30));
+    let seen = backend(5, 2);
+    // SAFETY: `mem` is the tests' own, valid for reads and writes while the
+    // area and the windows in it live, and nothing else touches it meanwhile.
+    let area = unsafe { Area::new(AddressSpace::from(Slot(0x20)), at, 3) }.unwrap();
+    let w = Paged::map_in(area, obj, 2, Access::Read, 0).unwrap();
+    // space, address, offset, pages, rights (read), fetch timeout.
+    let last = || seen.borrow().last().unwrap().input.clone();
+    assert_eq!(last(), vec![0x20, at, 2, 3, 1, 0]);
+    assert_eq!((w.address(), w.pages()), (at, 3));
+
+    let mut page = [0u8; 4096];
+    for n in 0..3 {
+        assert!(w.read_page(n, &mut page));
+        assert_eq!(page[..], mem.0[n as usize * 4096..][..4096], "page {n}");
+    }
+    let mut few = [0u8; 13];
+    assert!(w.read(4091, &mut few));
+    assert_eq!(few[..], mem.0[4091..4104]);
+    for n in [3, 1 << 52, u64::MAX] {
+        assert!(!w.read_page(n, &mut page), "page {n}");
+    }
+    // A window to read writes nothing: the write would fault.
+    let before = mem.0;
+    assert!(!w.zero(0, 8));
+    assert!(mem.0 == before);
+
+    let area = w.unmap().unwrap();
+    assert_eq!(last(), vec![at, 3]);
+    let w = Paged::map_in(area, obj, 0, Access::ReadWrite, 77).unwrap();
+    assert_eq!(last(), vec![0x20, at, 0, 3, 3, 77]);
+    // From an odd octet to its page's end, and nothing beside it.
+    assert!(w.zero(4096 + 5, 4091));
+    let mut wanted = before;
+    wanted[4096 + 5..8192].fill(0);
+    assert!(mem.0 == wanted);
+    assert!(!w.zero(3 * 4096 - 1, 2));
+    assert!(mem.0 == wanted);
+
+    // What maps nothing gives the area back.
+    let area = w.unmap().unwrap();
+    let mapped = seen.borrow().len();
+    let (area, e) = Paged::map_in(area, obj, 3, Access::Read, 0).unwrap_err();
+    assert_eq!((area.pages(), e), (3, WindowError::BadRange));
+    assert_eq!(seen.borrow().len(), mapped + 1, "info only");
 }
 
 #[test]
