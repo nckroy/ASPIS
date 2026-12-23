@@ -42,8 +42,9 @@ use aspis_interfaces::aspis::net::udp::v1::{
 };
 use aspis_net::{
     Keep, Mac, Stack,
+    addresses::DNS_SERVERS,
     flows::Opened,
-    policy::Row,
+    policy::{Kind, Row, row},
     stack::{AddressState, Config, Headers, Inbound, Line, Out, Outbound, Refused, Sent, Session},
 };
 use aspis_rt::slots::CSlot;
@@ -263,6 +264,12 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
             free: List::new(),
             results: [types::SendResult::ACCEPTED; BATCH],
         }
+    }
+
+    /// Sets the operator's name servers ([`Stack::name_servers`]). A program
+    /// calls it before its first turn.
+    pub fn name_servers(&mut self, servers: [Option<Ipv6Addr>; DNS_SERVERS]) {
+        self.stack.name_servers(servers);
     }
 
     /// When a turn must end at the latest, in the clock's counts. It is past
@@ -561,12 +568,18 @@ fn fail<'a>(e: Error) -> Fail<'a, Named<'a>> {
     })
 }
 
-/// Whether the server spends less on finding this datagram's receiver.
-/// Today that is what the client says of each. A row whose client can't tell
-/// would be decided here.
+/// Whether the server spends less on finding this datagram's receiver. Of a
+/// flow for strangers it always does, whatever the client says of it.
 fn is_unproved(row: &Row, said: bool) -> bool {
-    let _ = row;
-    said
+    row.stranger || said
+}
+
+/// The shortest datagram of a kind: a segment has its header.
+fn shortest(kind: Kind) -> u16 {
+    match kind {
+        Kind::Datagrams => 0,
+        Kind::Segments => 20,
+    }
 }
 
 fn result(sent: Sent) -> types::SendResult {
@@ -694,8 +707,15 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
         cx: &Ctx<'a, CSlot>,
         _: open::Request<'a>,
     ) -> Answer<'a, open::Reply<'a, CapArg<'a, CSlot>>> {
-        let opened = self.stack.open(self.role, cx.badge);
-        let Some(Opened { row, .. }) = opened else {
+        // The chain gives octets only where they are needed.
+        let is_random = self.role.and_then(row).is_some_and(Row::is_random);
+        let opened = if is_random {
+            let random = self.chain.draw();
+            self.stack.open_random(self.role, cx.badge, &random)
+        } else {
+            self.stack.open(self.role, cx.badge)
+        };
+        let Some(Opened { row, port, .. }) = opened else {
             return Err(fail(Error::NotAllowed));
         };
         let Side {
@@ -714,8 +734,7 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
             events: CapArg::Share(events),
             receive_slots: EACH_WAY as u16,
             send_slots: EACH_WAY as u16,
-            // The one place that a client's port comes from.
-            port: row.port,
+            port,
             unknown_: Unknown::default(),
         })
     }
@@ -754,6 +773,10 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
         checked.map_err(fail)?;
         let row = self.stack.flow(session);
         let row = row.ok_or_else(|| fail(Error::NotOpen))?;
+        let least = shortest(row.kind);
+        if named.as_slice().iter().any(|(_, length)| *length < least) {
+            return Err(fail(Error::BadLength));
+        }
         let mut results = [types::SendResult::ACCEPTED; BATCH];
         let mut taken = 0;
         for (d, to) in req.datagrams.iter().zip(&mut results) {
