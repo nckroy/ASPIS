@@ -233,3 +233,19 @@ debug = 1
 [profile.user]
 inherits = "release"
 lto = "fat"
+
+# For one report alone, crates/store/tests/speed.rs, which nothing runs by
+# itself: a page's encryption in the build that ships, and with its crates
+# built for speed in place of size. No image is built with either. The
+# report's first lines say why the second changes little.
+[profile.speed-s]
+inherits = "user"
+
+[profile.speed-3]
+inherits = "user"
+
+[profile.speed-3.package]
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+sha3.opt-level = 3
+keccak.opt-level = 3

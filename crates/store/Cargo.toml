@@ -116,3 +116,8 @@ path = "tests/system.rs"
 [[test]]
 name = "reserve"
 path = "tests/reserve.rs"
+
+# Ignored: a report, run by name in the profiles speed-s and speed-3.
+[[test]]
+name = "speed"
+path = "tests/speed.rs"
