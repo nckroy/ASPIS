@@ -24,7 +24,7 @@
 //! nothing that the rest needs is freed.
 
 use crate::{
-    Block, BlockDevice, Error, IoError, Work,
+    Block, BlockDevice, Error, IoError, Source, Work,
     format::{
         log::{MAX_SET, Position},
         root::{Fields, LogStart, ROOT_BLOCKS, Root, SLOTS, slot_of},
@@ -38,8 +38,8 @@ use crate::{
 pub const MARGIN: u64 = 64;
 
 /// A mounted volume below its objects: the tree and its checkpoints.
-pub struct Engine<'m, D> {
-    pub(crate) tree: Tree<'m, D>,
+pub struct Engine<'m, D, S: Source> {
+    pub(crate) tree: Tree<'m, D, S>,
     pub(crate) work: &'m mut Work,
     pub(crate) log: LogBlocks,
     /// Where the log goes on.
@@ -52,14 +52,16 @@ pub struct Engine<'m, D> {
     /// mount of the same volume wrote and the disk lost. What that one's
     /// log had must not follow this one.
     pub(crate) clears_head: bool,
+    /// Whether the older root record lacks something that the newer one has.
+    pub(crate) second: bool,
     /// Makes [`ensure`](Self::ensure) checkpoint more often than it must.
     #[cfg(feature = "testing")]
     pub(crate) forced: crate::testing::Forced,
 }
 
-impl<'m, D: BlockDevice> Engine<'m, D> {
+impl<'m, D: BlockDevice, S: Source> Engine<'m, D, S> {
     /// The volume whose root record is `work`'s.
-    pub(crate) fn new(tree: Tree<'m, D>, work: &'m mut Work) -> Self {
+    pub(crate) fn new(tree: Tree<'m, D, S>, work: &'m mut Work) -> Self {
         let position = work.root.log();
         Self {
             tree,
@@ -69,13 +71,14 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
             rest: None,
             limits: Limits::FORMAT,
             clears_head: false,
+            second: false,
             #[cfg(feature = "testing")]
             forced: crate::testing::Forced::Never,
         }
     }
 
     /// The tree.
-    pub fn tree(&mut self) -> &mut Tree<'m, D> {
+    pub fn tree(&mut self) -> &mut Tree<'m, D, S> {
         &mut self.tree
     }
 
@@ -150,6 +153,7 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
             self.position = self.work.root.log();
         }
         tree.advance();
+        self.second = core::mem::take(&mut tree.news);
         Ok(())
     }
 
@@ -177,7 +181,7 @@ impl<'m, D: BlockDevice> Engine<'m, D> {
     /// takes in the highest tree of so many nodes, and twice the margin: one
     /// for the step, and one for the counters that are logged later.
     pub(crate) fn replay_room(&self, most: u64) -> u64 {
-        let step = Self::cost_of(MAX_SET as u64, Tree::<D>::most_cost(most));
+        let step = Self::cost_of(MAX_SET as u64, Tree::<D, S>::most_cost(most));
         most.saturating_sub(self.tree.nodes()) + step + 2 * MARGIN
     }
 

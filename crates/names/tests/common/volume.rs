@@ -13,8 +13,7 @@ use aspis_names::{
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_store::{
     BLOCK_SIZE, Block, Error, Store,
-    mount::{format, mount},
-    testing::{Image, Room, SimDisk, objects::device},
+    testing::{Image, Room, Seeded, SimDisk, format, mount, objects::device},
 };
 
 /// The least that the format takes.
@@ -26,7 +25,7 @@ const _: () = assert!(PAGE == BLOCK_SIZE);
 
 /// A mounted volume, and a page's room.
 pub struct Volume<'m> {
-    pub store: Store<'m, &'m mut SimDisk>,
+    pub store: Store<'m, &'m mut SimDisk, Seeded>,
     page: Block,
     /// The number of the next new directory.
     next: u64,

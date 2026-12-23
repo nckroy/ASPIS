@@ -22,7 +22,7 @@
 use aspis_object_id::Uuid;
 
 use crate::{
-    BlockDevice, Error, Memory, Work,
+    BlockDevice, Error, KEY_LEN, LOCK_LEN, Memory, Numbers, Source, Work,
     cache::Cache,
     engine::{Engine, read_root, slot_blocks, write_root},
     format::{
@@ -86,16 +86,30 @@ pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, E
 
 /// Makes an empty volume, with this UUID, on a device that is
 /// [`Probe::Empty`]. `Exists` if there is a volume, and `Invalid` if there
-/// is something else, or if the UUID is Nil or Max.
+/// is something else, if the UUID is Nil or Max, or if the lock is all
+/// zeros: nobody could open that volume again.
+///
+/// `key` is the volume key: 32 octets that were drawn for this volume, and
+/// `lock` is that key wrapped. `numbers` gives each block that is sealed its
+/// number. **The [`mount`] after this takes the same one.** So far nothing
+/// is encrypted, and only whether the lock is zeros matters.
 ///
 /// After an error the device is still empty, or has the volume.
-pub fn format<D: BlockDevice>(device: &mut D, work: &mut Work, uuid: Uuid) -> Result<(), Error> {
+pub fn format<D: BlockDevice, S: Source>(
+    device: &mut D,
+    work: &mut Work,
+    uuid: Uuid,
+    key: &[u8; KEY_LEN],
+    lock: &[u8; LOCK_LEN],
+    numbers: &mut Numbers<S>,
+) -> Result<(), Error> {
+    let _ = (key, numbers);
     match probe(device, work)? {
         Probe::Empty => {}
         Probe::Formatted => return Err(Error::Exists),
         Probe::Foreign => return Err(Error::Invalid),
     }
-    if !is_authority(&uuid) {
+    if !is_authority(&uuid) || *lock == [0; LOCK_LEN] {
         return Err(Error::Invalid);
     }
     let volume = Volume {
@@ -154,9 +168,23 @@ pub struct MountReport {
     /// it and every commit after it are lost. Mount can't tell the two
     /// apart.
     pub cut: Option<Error>,
+    /// Why a root record that is whole was passed over, if one was. It may
+    /// have been the newer one.
+    ///
+    /// - `WrongKey`: it is of another key.
+    /// - `Checksum`: its tag is wrong. Somebody changed it.
+    /// - `Corrupt`: this code would never have written it.
+    ///
+    /// So far it is always `None`.
+    pub passed_over: Option<Error>,
 }
 
 /// Mounts the volume on `device`.
+///
+/// `key` is the volume key, and `numbers` gives each block that is sealed
+/// its number: a new one for each start of the store, or the one that
+/// [`format`] had. A mount that fails uses it up. So far neither has a use,
+/// and nor does the witness in `memory`.
 ///
 /// - `Invalid`: `memory` is too small for the volume.
 /// - `Media`: a block couldn't be read, or the checkpoint at the end
@@ -166,20 +194,29 @@ pub struct MountReport {
 /// - `Corrupt`: no root record verifies with its tree, or there is no
 ///   volume ([`probe`] says which), or the objects reserve more than the
 ///   volume has, or the log says what no commit does.
-pub fn mount<D: BlockDevice>(
+/// - `WrongKey`: no root record is of this key, and one is of another.
+///   Nothing was written, and nothing is to be: this isn't an empty device.
+/// - `Older`: the witness is of a newer state than the device has. Nothing
+///   was written.
+/// - `NoNumber`: `numbers` has none to give.
+///
+/// So far the last three never happen.
+pub fn mount<'m, D: BlockDevice, S: Source>(
     device: D,
-    memory: Memory<'_>,
-) -> Result<(Store<'_, D>, MountReport), Error> {
-    let (engine, report, reserved) = open(device, memory)?;
+    memory: Memory<'m>,
+    key: &'m [u8; KEY_LEN],
+    numbers: Numbers<S>,
+) -> Result<(Store<'m, D, S>, MountReport), Error> {
+    let (engine, report, reserved) = open(device, memory, key, numbers)?;
     finish(engine, report, reserved)
 }
 
 /// The rest of a mount after [`open`].
-pub(crate) fn finish<D: BlockDevice>(
-    engine: Engine<'_, D>,
+pub(crate) fn finish<D: BlockDevice, S: Source>(
+    engine: Engine<'_, D, S>,
     mut report: MountReport,
     reserved: Reservation,
-) -> Result<(Store<'_, D>, MountReport), Error> {
+) -> Result<(Store<'_, D, S>, MountReport), Error> {
     if !reserved.fits(engine.tree.volume().blocks) {
         return Err(Error::Corrupt);
     }
@@ -193,16 +230,19 @@ pub(crate) fn finish<D: BlockDevice>(
 }
 
 /// Mount up to the first thing it writes, with what the objects reserve.
-pub(crate) fn open<D: BlockDevice>(
+pub(crate) fn open<'m, D: BlockDevice, S: Source>(
     mut device: D,
-    memory: Memory<'_>,
-) -> Result<(Engine<'_, D>, MountReport, Reservation), Error> {
+    memory: Memory<'m>,
+    key: &'m [u8; KEY_LEN],
+    numbers: Numbers<S>,
+) -> Result<(Engine<'m, D, S>, MountReport, Reservation), Error> {
     memory.check()?;
     let Memory {
         frames,
         tags,
         bitmaps,
         work,
+        witness: _,
     } = memory;
     let mut cache = Cache::new(frames, tags);
     let mut space = Space::new(bitmaps);
@@ -244,7 +284,15 @@ pub(crate) fn open<D: BlockDevice>(
     let working = fields.generation + 1;
     let place = root_place(&fields);
     let root = (&place, totals.nodes);
-    let tree = Tree::new(device, cache, space, fields.volume, root, working);
+    let tree = Tree::new(
+        device,
+        cache,
+        space,
+        fields.volume,
+        root,
+        working,
+        (key, numbers),
+    );
     let mut engine = Engine::new(tree, work);
     let cut = engine.find_log()?;
     if both && fell_back.is_none() && engine.work.other.fields().volume == fields.volume {
@@ -260,6 +308,7 @@ pub(crate) fn open<D: BlockDevice>(
         dropped: 0,
         replayed: 0,
         cut,
+        passed_over: None,
     };
     Ok((engine, report, reserved))
 }
@@ -304,7 +353,7 @@ fn survey<D: BlockDevice>(
 /// Holds the blocks that only the older root record needs, so that it can
 /// still be mounted until the next checkpoint replaces it. If its tree is
 /// damaged it can't be anyway, so an error only ends this.
-fn hold_older<D: BlockDevice>(engine: &mut Engine<'_, D>) {
+fn hold_older<D: BlockDevice, S: Source>(engine: &mut Engine<'_, D, S>) {
     let older = engine.work.other.fields();
     let tree = &mut engine.tree;
     let place = root_place(&older);

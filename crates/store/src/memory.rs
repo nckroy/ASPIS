@@ -14,6 +14,9 @@ use crate::{Block, Error, cache::Tag, format::root::Root, space::Space};
 /// (ADR 0077, rule 7).
 pub const MIN_FRAMES: usize = 48;
 
+/// The witness's length in octets.
+pub const WITNESS_LEN: usize = 184;
+
 /// What [`mount`](crate::mount::mount) takes.
 pub struct Memory<'m> {
     /// Frames for tree nodes, at least [`MIN_FRAMES`]. More keep more of
@@ -26,6 +29,11 @@ pub struct Memory<'m> {
     pub bitmaps: &'m mut [u64],
     /// Everything else.
     pub work: &'m mut Work,
+    /// Where the store leaves a witness of the volume's newest state, for
+    /// the next mount in the same run of the computer. The caller makes it
+    /// zeros when the computer starts, and never changes it after. It is in
+    /// memory that outlives a restart of the storage server.
+    pub witness: &'m mut [u8; WITNESS_LEN],
 }
 
 impl Memory<'_> {

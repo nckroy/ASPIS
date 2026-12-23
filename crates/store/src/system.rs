@@ -22,7 +22,7 @@
 use aspis_object_id::{Counter, SequenceError, Uuid};
 
 use crate::{
-    BlockDevice, Error,
+    BlockDevice, Error, LOCK_LEN, Source,
     format::{
         EditError,
         root::{MAX_GENESIS, SEED_LEN},
@@ -40,7 +40,7 @@ const RAISE: u64 = 1 << 24;
 /// is ever minted.
 const FIRST_MARK: u64 = aspis_object_id::ObjectId::FIRST_MINTED - 1;
 
-impl<D: BlockDevice> Store<'_, D> {
+impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     /// Gives an authority a row in the counter table. It is in both root
     /// records when this returns.
     ///
@@ -58,6 +58,7 @@ impl<D: BlockDevice> Store<'_, D> {
             EditError::NoRoom => Error::Full,
             EditError::Misuse => Error::Invalid,
         })?;
+        self.engine.tree.news = true;
         self.checkpoint_twice()
     }
 
@@ -104,6 +105,7 @@ impl<D: BlockDevice> Store<'_, D> {
     pub fn replace_seed(&mut self, seed: &[u8; SEED_LEN]) -> Result<(), Error> {
         self.engine.tree.check_online()?;
         self.engine.work.root.set_seed(Some(seed));
+        self.engine.tree.news = true;
         self.checkpoint_twice()
     }
 
@@ -115,13 +117,22 @@ impl<D: BlockDevice> Store<'_, D> {
 
     /// Replaces the genesis record. When this returns, neither root record
     /// has the old one. `Invalid` if it is longer than 8,192 octets.
-    pub fn set_genesis(&mut self, record: &[u8]) -> Result<(), Error> {
+    ///
+    /// With `relock`, the volume gets this lock in the same write. **So far
+    /// it is ignored.**
+    pub fn set_genesis(
+        &mut self,
+        record: &[u8],
+        relock: Option<&[u8; LOCK_LEN]>,
+    ) -> Result<(), Error> {
+        let _ = relock;
         self.engine.tree.check_online()?;
         if record.len() > MAX_GENESIS {
             return Err(Error::Invalid);
         }
         let set = self.engine.work.root.set_genesis(record);
         set.map_err(|_| Error::Invalid)?;
+        self.engine.tree.news = true;
         self.checkpoint_twice()
     }
 
@@ -135,6 +146,7 @@ impl<D: BlockDevice> Store<'_, D> {
 
     fn set_mark(&mut self, authority: &Uuid, mark: u64) -> Result<(), Error> {
         let set = self.engine.work.root.set_mark(authority, mark);
+        self.engine.tree.news = true;
         set.map_err(|_| self.abandon(Error::Corrupt))
     }
 

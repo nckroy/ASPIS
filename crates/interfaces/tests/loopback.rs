@@ -3562,7 +3562,7 @@ fn a_process_talks_to_its_manager() {
 
 // ---- The storage server's interfaces ---------------------------------------
 
-type Volume = aspis_store::Store<'static, SimDisk>;
+type Volume = aspis_store::Store<'static, SimDisk, aspis_store::testing::Seeded>;
 
 /// A storage server of one volume, over the object store itself, for one
 /// manager. It does what the interfaces' comments ask for, less the pager's
@@ -3593,8 +3593,8 @@ impl Storage {
         const BLOCKS: u64 = 2048;
         let room: &'static mut Room = Box::leak(Box::new(Room::new(BLOCKS, 64)));
         let mut disk = SimDisk::new(BLOCKS);
-        aspis_store::mount::format(&mut disk, room.work(), Uuid::from_octets([1; 16])).unwrap();
-        let (volume, _) = aspis_store::mount::mount(disk, room.memory()).unwrap();
+        aspis_store::testing::format(&mut disk, room.work(), Uuid::from_octets([1; 16])).unwrap();
+        let (volume, _) = aspis_store::testing::mount(disk, room.memory()).unwrap();
         Storage {
             volume,
             open: BTreeMap::new(),

@@ -17,6 +17,8 @@
 //!   `intent`, and its replay in `recover`.
 //! - [`tree`]: the tree's records: reading, changing and writing them.
 //! - [`walk`]: a walk over a whole tree, and what mount checks on it.
+//! - [`numbers`]: the numbers that name each encryption of a block, and
+//!   where they come from.
 //! - [`cache`], [`space`] and [`memory`]: the frames that hold tree nodes,
 //!   the map of free blocks, and the memory they and the rest take, all of
 //!   it the caller's.
@@ -49,6 +51,7 @@ pub mod format;
 mod intent;
 pub mod memory;
 pub mod mount;
+pub mod numbers;
 mod object;
 mod recover;
 pub mod reserve;
@@ -70,13 +73,22 @@ use core::fmt;
 
 pub use device::{BlockDevice, IoError};
 pub use error::Error;
-pub use memory::{Memory, Work};
+pub use memory::{Memory, WITNESS_LEN, Work};
+pub use numbers::{Answer, Numbers, Source};
 pub use object::Stat;
 pub use store::{Info, MAX_PROMOTING, Store};
 pub use system::MAX_SEQUENCE_BLOCK;
 
 /// A block's length in octets, which is a page's.
 pub const BLOCK_SIZE: usize = 4096;
+
+/// The volume key's length in octets. The store always takes the key by
+/// reference, and keeps no copy of it.
+pub const KEY_LEN: usize = 32;
+
+/// A lock's length in octets: the volume key, wrapped by a key that comes
+/// from a passphrase. The store carries a lock and never reads it.
+pub const LOCK_LEN: usize = 128;
 
 /// One block, aligned as the frames that DMA and Supply move are.
 ///

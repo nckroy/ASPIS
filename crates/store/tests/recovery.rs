@@ -20,9 +20,9 @@ use aspis_store::{
         root::{ROOT_BLOCKS, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::{Probe, mount, probe},
+    mount::{Probe, probe},
     testing::{
-        Committed, Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Committed, Forced, Loss, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload, mount,
         objects::{check_volume, device, engine, limit_log},
         plant,
         rig::{forget_frames, mount_forced, open},
@@ -748,7 +748,7 @@ fn a_full_volume_is_replayed_with_checkpoints() {
     }
     let (image, free, wrote) = last.unwrap();
 
-    let mut right = |store: &mut Store<'_, &mut SimDisk>| {
+    let mut right = |store: &mut Store<'_, &mut SimDisk, Seeded>| {
         let mut buffer = [0; 512];
         for id in &ids {
             for a in 0..EACH {
@@ -823,7 +823,7 @@ fn a_volume_that_grew_and_shrank_within_a_log_is_replayed() {
         let mut images = Vec::new();
         let mut wrote = vec![0_u64; pages as usize];
         let ids = |set: u64| (1..=MAX_SET as u64).map(move |n| object(100 * set + n, [2; 5]));
-        let gone = |store: &mut Store<'_, &mut SimDisk>, set: u64| {
+        let gone = |store: &mut Store<'_, &mut SimDisk, Seeded>, set: u64| {
             let ids: Vec<ObjectId> = ids(set).collect();
             for id in &ids {
                 store.delete(*id).unwrap();
@@ -874,7 +874,7 @@ fn a_volume_that_grew_and_shrank_within_a_log_is_replayed() {
         assert_ne!(store.info().generation, generation, "the log never ended");
         shrunk += images.len();
 
-        let mut right = |store: &mut Store<'_, &mut SimDisk>, wrote: &[u64]| {
+        let mut right = |store: &mut Store<'_, &mut SimDisk, Seeded>, wrote: &[u64]| {
             assert_eq!(check_volume(store).totals.objects, 1);
             for (n, write) in wrote.iter().enumerate() {
                 store.read_page(paged, n as u64, &mut block).unwrap();
@@ -1146,7 +1146,7 @@ enum Kind {
 /// Reads every page of every object of a volume that mounted. Each is what
 /// a commit had, or is refused. Returns how many were refused.
 fn pages_are_right_or_refused(
-    store: &mut Store<'_, &mut SimDisk>,
+    store: &mut Store<'_, &mut SimDisk, Seeded>,
     states: &[Committed],
 ) -> (Committed, u64) {
     let state = common::holds(store, states);

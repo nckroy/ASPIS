@@ -47,11 +47,11 @@ use aspis_store::{
         root::{ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::{MountReport, Probe, format, mount, probe},
+    mount::{MountReport, Probe, probe},
     testing::{
-        Image, Loss, Model, Op, Room, Shape, SimDisk, Workload,
+        Image, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload, format, mount,
         objects::{check_volume, device, fill, unfinished},
-        plant, roundtrip, samples,
+        plant, restart, roundtrip, samples,
     },
 };
 
@@ -553,31 +553,44 @@ const MOST_PAGES: u64 = 6;
 /// twice.
 const MOST_READS: u64 = 2 * BLOCKS;
 
-kinds! {
-    /// The kinds `store-mount` reaches: what the mount did, what a refused
-    /// volume was to a probe, and every error, of the mount, of a root
-    /// record or a log that it gave up, or of a call.
-    pub const MOUNT_KINDS = [
-        "mounted", "refused", "fell-back", "cut", "replayed", "finished",
-        "dropped", "remounted", "crashed", "wrong-page",
-        "empty", "formatted", "foreign",
-    ];
-    /// An error's name, which is the crate's ([`Error::name`]).
-    pub fn store_kind(e: &Error) {
-        Error::Exists => "exists",
-        Error::NoSuchObject => "no-such-object",
-        Error::Invalid => "invalid",
-        Error::PastEnd => "past-end",
-        Error::NoSpace => "no-space",
-        Error::Media => "media",
-        Error::Checksum => "checksum",
-        Error::Corrupt => "corrupt",
-        Error::Unsupported => "unsupported",
-        Error::Offline => "offline",
-        Error::NoAuthority => "no-authority",
-        Error::Exhausted => "exhausted",
-        Error::Full => "full",
-    }
+/// The kinds `store-mount` reaches: what the mount did, what a refused
+/// volume was to a probe, and every error, of the mount, of a root record or
+/// a log that it gave up, or of a call.
+///
+/// `wrong-key`, `older` and `no-number` aren't here yet: nothing gives them
+/// before the store encrypts.
+pub const MOUNT_KINDS: &[&str] = &[
+    "mounted",
+    "refused",
+    "fell-back",
+    "cut",
+    "replayed",
+    "finished",
+    "dropped",
+    "remounted",
+    "crashed",
+    "wrong-page",
+    "empty",
+    "formatted",
+    "foreign",
+    "exists",
+    "no-such-object",
+    "invalid",
+    "past-end",
+    "no-space",
+    "media",
+    "checksum",
+    "corrupt",
+    "unsupported",
+    "offline",
+    "no-authority",
+    "exhausted",
+    "full",
+];
+
+/// An error's name, which is the crate's ([`Error::name`]).
+pub fn store_kind(e: &Error) -> &'static str {
+    e.name()
 }
 
 /// A volume that an honest store wrote.
@@ -660,13 +673,15 @@ fn id(n: u64) -> ObjectId {
     }
 }
 
-fn must(model: &mut Model, store: &mut Store<'_, &mut SimDisk>, op: &Op) {
+fn must(model: &mut Model, store: &mut Store<'_, &mut SimDisk, Seeded>, op: &Op) {
     let done = model.apply(store, op);
     assert_eq!(done, Ok(true), "{op:?}");
 }
 
 /// Makes a volume, with what these calls leave in it.
-fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk>, &mut Model)) -> Base {
+fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Base {
+    // Each volume's prefixes are the same in every run.
+    restart(0);
     let mut disk = SimDisk::new(BLOCKS);
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     format(&mut disk, room.work(), samples::UUID).expect("a format");
@@ -859,7 +874,11 @@ fn refused(disk: &mut SimDisk, room: &mut Room, kinds: &mut Vec<&'static str>) {
 }
 
 /// Makes a call that a record says. The errors are for the caller to count.
-fn call(store: &mut Store<'_, &mut SimDisk>, r: &Record, ids: &[ObjectId]) -> Result<(), Error> {
+fn call(
+    store: &mut Store<'_, &mut SimDisk, Seeded>,
+    r: &Record,
+    ids: &[ObjectId],
+) -> Result<(), Error> {
     let id = ids[r.which % ids.len()];
     let n = r.number;
     let authority = Uuid::from_octets([r.which as u8; 16]);
@@ -892,9 +911,9 @@ fn call(store: &mut Store<'_, &mut SimDisk>, r: &Record, ids: &[ObjectId]) -> Re
         11 => store.reserve_block(&authority, n as u32).map(|_| ()),
         12 => store.read_page(id, n, &mut block),
         13 => store.replace_seed(&[r.at as u8; 64]),
-        14 => store.set_genesis(&vec![r.at as u8; n as usize % 8200]),
+        14 => store.set_genesis(&vec![r.at as u8; n as usize % 8200], None),
         _ => {
-            fail(device::<&mut SimDisk>(store), r);
+            fail(device::<&mut SimDisk, _>(store), r);
             Ok(())
         }
     }
@@ -916,7 +935,7 @@ type Held = Vec<(
 
 /// Reads the volume's objects: every one's size and state, some of its
 /// pages, and the attributes that [`call`] sets.
-fn held(store: &mut Store<'_, &mut SimDisk>) -> Held {
+fn held(store: &mut Store<'_, &mut SimDisk, Seeded>) -> Held {
     let mut out: Held = Vec::new();
     let mut block = Box::new(Block::ZERO);
     while let Some((id, stat)) = store
@@ -955,7 +974,7 @@ fn held(store: &mut Store<'_, &mut SimDisk>) -> Held {
 /// Reads, changes and commits what the volume holds, and gives what it
 /// then holds.
 fn exercise(
-    store: &mut Store<'_, &mut SimDisk>,
+    store: &mut Store<'_, &mut SimDisk, Seeded>,
     ids: &[ObjectId],
     kinds: &mut Vec<&'static str>,
 ) -> Held {
@@ -1002,6 +1021,8 @@ fn exercise(
 /// (`tests/oracles.rs`).
 pub fn check_mount(data: &[u8], meddle: fn(&mut SimDisk)) -> Vec<&'static str> {
     let script = Script::new(data);
+    // No prefix that the volumes were made with.
+    restart(1 << 32);
     let mut disk = changed(&script);
     let frames = MIN_FRAMES - usize::from(script.flags & FEW_FRAMES != 0);
     let mut room = Room::new(BLOCKS, frames);

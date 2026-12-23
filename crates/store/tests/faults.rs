@@ -17,9 +17,9 @@ use aspis_store::{
         record::Value,
     },
     memory::MIN_FRAMES,
-    mount::{Probe, format, probe},
+    mount::{Probe, probe},
     testing::{
-        Held, Image, Room, SimDisk, TreeModel, audit,
+        Held, Image, Room, Seeded, SimDisk, TreeModel, audit, format,
         rig::{Records, forget_frames, mount_tree},
     },
 };
@@ -63,7 +63,7 @@ fn volume(room: &mut Room) -> (Image, TreeModel) {
 /// Changes and checkpoints, until the first error. Each checkpoint that
 /// may be on the disk goes to `done`.
 fn work(
-    engine: &mut Engine<'_, &mut SimDisk>,
+    engine: &mut Engine<'_, &mut SimDisk, Seeded>,
     model: &mut TreeModel,
     done: &mut BTreeMap<u64, Records>,
 ) -> Result<(), Error> {
@@ -77,7 +77,7 @@ fn work(
     Ok(())
 }
 
-fn refuses_changes(engine: &mut Engine<'_, &mut SimDisk>) {
+fn refuses_changes(engine: &mut Engine<'_, &mut SimDisk, Seeded>) {
     let events = engine.tree().device().events();
     let tree = engine.tree();
     assert!(tree.is_offline());

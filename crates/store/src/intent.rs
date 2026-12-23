@@ -20,7 +20,7 @@
 use aspis_object_id::{ObjectId, Uuid};
 
 use crate::{
-    BlockDevice, Error, Work,
+    BlockDevice, Error, Source, Work,
     engine::Engine,
     format::{
         key::{Key, Part},
@@ -119,9 +119,9 @@ impl Records {
     }
 
     /// The next record's key, and its value's length.
-    fn peek<D: BlockDevice>(
+    fn peek<D: BlockDevice, S: Source>(
         &mut self,
-        tree: &mut Tree<'_, D>,
+        tree: &mut Tree<'_, D, S>,
     ) -> Result<Option<(Key, usize)>, Error> {
         while let Some(Some(id)) = self.ids.get(self.at).copied() {
             let next = match self.last.filter(|k| k.object == id) {
@@ -142,7 +142,7 @@ impl Records {
     }
 }
 
-impl<D: BlockDevice> Engine<'_, D> {
+impl<D: BlockDevice, S: Source> Engine<'_, D, S> {
     /// How many blocks of the log the working records of these objects
     /// take. `None` if a transaction doesn't have that many.
     pub(crate) fn log_size(
@@ -202,6 +202,7 @@ impl<D: BlockDevice> Engine<'_, D> {
             let position = writer.finish(next, n == blocks);
             let position = position.map_err(|_| Error::Corrupt)?;
             tree.device.write(self.position.address, &work.io)?;
+            tree.news = true;
             self.log.push(next)?;
             self.position = position;
         }
@@ -219,6 +220,7 @@ impl<D: BlockDevice> Engine<'_, D> {
         let next = tree.space.allocate().ok_or(Error::NoSpace)?;
         let position = writer.finish(next, true).map_err(|_| Error::Corrupt)?;
         tree.device.write(self.position.address, &work.io)?;
+        tree.news = true;
         self.log.push(next)?;
         self.position = position;
         tree.device.flush()?;
@@ -362,7 +364,7 @@ impl<D: BlockDevice> Engine<'_, D> {
 
 /// Holds the log of the older root record, and the pages it names, as far
 /// as it can be read.
-pub(crate) fn hold_log<D: BlockDevice>(tree: &mut Tree<'_, D>, work: &mut Work) {
+pub(crate) fn hold_log<D: BlockDevice, S: Source>(tree: &mut Tree<'_, D, S>, work: &mut Work) {
     let mut at = work.other.log();
     let volume = *tree.volume();
     tree.space.mark_older(at.address);

@@ -30,7 +30,7 @@
 use aspis_object_id::ObjectId;
 
 use crate::{
-    BlockDevice, Error,
+    BlockDevice, Error, Source,
     format::{
         key::{Key, Part},
         log::MAX_SET,
@@ -69,7 +69,7 @@ impl Set {
     }
 }
 
-impl<D: BlockDevice> Store<'_, D> {
+impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     /// Makes every change so far of these objects durable, their deletion
     /// too: of all of them, or, after a crash or an error, of none. When
     /// this returns `Ok`, it is durable. An object without changes already

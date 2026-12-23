@@ -18,7 +18,7 @@
 //! changes until it is mounted again. Reads go on.
 
 use crate::{
-    BlockDevice, Error,
+    BlockDevice, Error, KEY_LEN, Numbers, Source,
     cache::Cache,
     format::{
         EditError, Volume,
@@ -90,7 +90,7 @@ struct Join {
 type Joins = [Option<Join>; LEVELS];
 
 /// The tree of a mounted volume, with its frames and its space map.
-pub struct Tree<'m, D> {
+pub struct Tree<'m, D, S: Source> {
     pub(crate) device: D,
     pub(crate) cache: Cache<'m>,
     pub(crate) space: Space<'m>,
@@ -103,9 +103,18 @@ pub struct Tree<'m, D> {
     /// written now.
     working: u64,
     offline: bool,
+    /// Whether anything was made durable, or will be by the next checkpoint,
+    /// that the last root record hasn't: a node, a block of the log, or a
+    /// record of the root record's own.
+    pub(crate) news: bool,
+    /// What the function that seals will use. Nothing is encrypted yet.
+    #[expect(dead_code)]
+    key: &'m [u8; KEY_LEN],
+    #[expect(dead_code)]
+    numbers: Numbers<S>,
 }
 
-impl<'m, D: BlockDevice> Tree<'m, D> {
+impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
     /// The tree of so many nodes that `root` names, whose blocks `space` has
     /// marked.
     pub(crate) fn new(
@@ -115,6 +124,7 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
         volume: Volume,
         (root, nodes): (&Place, u64),
         working: u64,
+        (key, numbers): (&'m [u8; KEY_LEN], Numbers<S>),
     ) -> Self {
         Self {
             device,
@@ -126,6 +136,9 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
             nodes,
             working,
             offline: false,
+            news: false,
+            key,
+            numbers,
         }
     }
 
@@ -613,6 +626,7 @@ impl<'m, D: BlockDevice> Tree<'m, D> {
                 };
                 let first = node.key(0);
                 self.device.write(pointer.address, block)?;
+                self.news = true;
                 if level == self.level {
                     self.root = pointer;
                 } else {

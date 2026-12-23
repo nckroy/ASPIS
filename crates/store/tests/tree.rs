@@ -16,9 +16,9 @@ use aspis_store::{
         record::{NO_FLOOR, Value},
     },
     memory::MIN_FRAMES,
-    mount::{Probe, format, probe},
+    mount::{Probe, probe},
     testing::{
-        Rng, Room, SimDisk, TreeModel, audit,
+        Rng, Room, SimDisk, TreeModel, audit, format,
         rig::{check_pages, mount_tree},
         runs,
     },

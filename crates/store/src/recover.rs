@@ -26,7 +26,7 @@
 use aspis_object_id::ObjectId;
 
 use crate::{
-    BlockDevice, Error,
+    BlockDevice, Error, Source,
     commit::Set,
     format::{
         key::{Key, Part},
@@ -39,7 +39,7 @@ use crate::{
     store::{Record, Store, Versions, pages_of},
 };
 
-impl<D: BlockDevice> Store<'_, D> {
+impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     /// All of recovery, on a volume that was just opened.
     pub(crate) fn recover(&mut self, report: &mut MountReport) -> Result<(), Error> {
         self.engine.tree.space.hold_all(true);

@@ -11,10 +11,9 @@ use aspis_store::{
     BLOCK_SIZE, Error, Store,
     format::record::{MAX_ATTRIBUTE, Value},
     memory::MIN_FRAMES,
-    mount::{format, mount},
     reserve::{Reservation, slop},
     testing::{
-        Forced, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Forced, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload, format, mount,
         objects::{check_volume, device, force},
         runs,
     },
@@ -31,7 +30,7 @@ fn empty(room: &mut Room, blocks: u64) -> SimDisk {
 }
 
 /// Two checkpoints leave the slop reserve free, whatever the volume holds.
-fn keeps_the_slop_reserve(store: &mut Store<'_, &mut SimDisk>) {
+fn keeps_the_slop_reserve(store: &mut Store<'_, &mut SimDisk, Seeded>) {
     store.checkpoint().unwrap();
     store.checkpoint().unwrap();
     let info = store.info();

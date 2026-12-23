@@ -15,7 +15,7 @@
 use aspis_object_id::ObjectId;
 
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error,
+    BLOCK_SIZE, Block, BlockDevice, Error, Source,
     format::{
         key::{FIRST_ATTRIBUTE, Key, LAST_ATTRIBUTE, MAX_SIZE, Part, is_object},
         pointer::{Pointer, page_checksum},
@@ -53,7 +53,7 @@ impl Stat {
 }
 
 /// What a new version of a page is made of.
-enum Source<'a> {
+enum Contents<'a> {
     /// This.
     Block(&'a Block),
     /// The page that is there, with every octet from this one on zero.
@@ -74,7 +74,7 @@ fn tail(size: u64) -> Option<usize> {
     (octets != 0).then_some(octets)
 }
 
-impl<D: BlockDevice> Store<'_, D> {
+impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     /// Makes an object of zeros, uncommitted. Its space is reserved now, and
     /// none of it is written.
     ///
@@ -301,7 +301,7 @@ impl<D: BlockDevice> Store<'_, D> {
             return Err(Error::PastEnd);
         }
         self.open_working(id, &versions, header)?;
-        self.put_page(id, page, Source::Block(from))
+        self.put_page(id, page, Contents::Block(from))
     }
 
     /// An object that takes changes, with its current header.
@@ -412,19 +412,19 @@ impl<D: BlockDevice> Store<'_, D> {
             _ => return Ok(()),
         }
         self.open_working(id, versions, *header)?;
-        self.put_page(id, page, Source::Cut(pointer, tail))
+        self.put_page(id, page, Contents::Cut(pointer, tail))
     }
 
     /// Writes a page of the working version to a new block, in a step of
     /// its own.
-    fn put_page(&mut self, id: ObjectId, page: u64, source: Source<'_>) -> Result<(), Error> {
+    fn put_page(&mut self, id: ObjectId, page: u64, source: Contents<'_>) -> Result<(), Error> {
         self.begin_step(1)?;
         let key = Key::new(id, Part::Page(page), true);
         let old = self.record_at(&key)?;
         let tree = &mut self.engine.tree;
         let from = match source {
-            Source::Block(from) => from,
-            Source::Cut(pointer, tail) => {
+            Contents::Block(from) => from,
+            Contents::Cut(pointer, tail) => {
                 // Not before the step: a checkpoint uses the buffer too.
                 let io = &mut self.engine.work.io;
                 load(tree, id, page, &pointer, io)?;
@@ -467,8 +467,8 @@ pub(crate) const fn past(id: ObjectId) -> Key {
 }
 
 /// Reads the page that `pointer` names, and checks it.
-fn load<D: BlockDevice>(
-    tree: &mut Tree<'_, D>,
+fn load<D: BlockDevice, S: Source>(
+    tree: &mut Tree<'_, D, S>,
     id: ObjectId,
     page: u64,
     pointer: &Pointer,

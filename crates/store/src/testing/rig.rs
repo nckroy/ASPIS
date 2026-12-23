@@ -17,9 +17,9 @@ use std::{
 
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 
-use super::{Forced, Rng};
+use super::{Forced, KEY, Rng, Seeded, numbers};
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error, Memory, Store, Work,
+    BLOCK_SIZE, Block, BlockDevice, Error, Memory, Source, Store, WITNESS_LEN, Work,
     cache::Tag,
     engine::Engine,
     format::{
@@ -40,6 +40,7 @@ pub struct Room {
     tags: Vec<Tag>,
     bitmaps: Vec<u64>,
     work: Box<Work>,
+    witness: Box<[u8; WITNESS_LEN]>,
 }
 
 impl Room {
@@ -50,16 +51,26 @@ impl Room {
             tags: vec![Tag::FREE; frames],
             bitmaps: vec![0; Memory::bitmap_words(blocks)],
             work: Box::new(Work::NEW),
+            witness: Box::new([0; WITNESS_LEN]),
         }
     }
 
-    /// The memory, for one mount.
+    /// The memory, for one mount after a start of the computer: without a
+    /// witness.
     pub fn memory(&mut self) -> Memory<'_> {
+        self.witness.fill(0);
+        self.memory_again()
+    }
+
+    /// The memory, for a mount after a restart of the storage server alone:
+    /// with the witness that the last mount left.
+    pub fn memory_again(&mut self) -> Memory<'_> {
         Memory {
             frames: &mut self.frames,
             tags: &mut self.tags,
             bitmaps: &mut self.bitmaps,
             work: &mut self.work,
+            witness: &mut self.witness,
         }
     }
 
@@ -106,8 +117,8 @@ impl Held {
 
 /// Mounts a volume up to the checkpoint that ends a mount, and so writes
 /// nothing: what the space map holds for the older root record shows.
-pub fn open<D: BlockDevice>(device: D, memory: Memory<'_>) -> Result<Engine<'_, D>, Error> {
-    crate::mount::open(device, memory).map(|(engine, _, _)| engine)
+pub fn open<D: BlockDevice>(device: D, memory: Memory<'_>) -> Result<Engine<'_, D, Seeded>, Error> {
+    crate::mount::open(device, memory, &KEY, numbers()).map(|(engine, _, _)| engine)
 }
 
 /// Mounts a volume as a tree of records, whatever they reserve, and leaves
@@ -115,8 +126,8 @@ pub fn open<D: BlockDevice>(device: D, memory: Memory<'_>) -> Result<Engine<'_, 
 pub fn mount_tree<D: BlockDevice>(
     device: D,
     memory: Memory<'_>,
-) -> Result<(Engine<'_, D>, MountReport), Error> {
-    let (mut engine, report, _) = crate::mount::open(device, memory)?;
+) -> Result<(Engine<'_, D, Seeded>, MountReport), Error> {
+    let (mut engine, report, _) = crate::mount::open(device, memory, &KEY, numbers())?;
     engine.checkpoint()?;
     Ok((engine, report))
 }
@@ -127,8 +138,8 @@ pub fn mount_forced<D: BlockDevice>(
     device: D,
     memory: Memory<'_>,
     forced: Forced,
-) -> Result<(Store<'_, D>, MountReport), Error> {
-    let (mut engine, report, reserved) = crate::mount::open(device, memory)?;
+) -> Result<(Store<'_, D, Seeded>, MountReport), Error> {
+    let (mut engine, report, reserved) = crate::mount::open(device, memory, &KEY, numbers())?;
     engine.forced = forced;
     let (mut store, report) = crate::mount::finish(engine, report, reserved)?;
     store.engine.forced = Forced::Never;
@@ -189,7 +200,7 @@ impl Visitor for Auditor<'_> {
 /// - the space map has as taken what the tree and the log use and what is
 ///   held, and nothing else;
 /// - the tree has no more nodes than the metadata bound allows.
-pub fn audit<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<Audit, Error> {
+pub fn audit<D: BlockDevice, S: Source>(engine: &mut Engine<'_, D, S>) -> Result<Audit, Error> {
     let log: BTreeSet<u64> = engine.log_blocks().collect();
     let tree = engine.tree();
     let (volume, root, height) = (*tree.volume(), tree.root(), tree.height());
@@ -307,9 +318,9 @@ impl TreeModel {
     }
 
     /// One change. Of 16, `growth` put a record and the others remove one.
-    pub fn step<D: BlockDevice>(
+    pub fn step<D: BlockDevice, S: Source>(
         &mut self,
-        engine: &mut Engine<'_, D>,
+        engine: &mut Engine<'_, D, S>,
         growth: u64,
     ) -> Result<(), Error> {
         if self.objects.is_empty() || self.rng.one_in(40) {
@@ -355,9 +366,9 @@ impl TreeModel {
     }
 
     /// Writes a page of random octets to a block of its own.
-    fn new_page<D: BlockDevice>(
+    fn new_page<D: BlockDevice, S: Source>(
         &mut self,
-        engine: &mut Engine<'_, D>,
+        engine: &mut Engine<'_, D, S>,
         key: &Key,
     ) -> Result<Pointer, Error> {
         let tree = engine.tree();
@@ -378,9 +389,9 @@ impl TreeModel {
         })
     }
 
-    fn put<D: BlockDevice>(
+    fn put<D: BlockDevice, S: Source>(
         &mut self,
-        engine: &mut Engine<'_, D>,
+        engine: &mut Engine<'_, D, S>,
         key: Key,
         held: Held,
     ) -> Result<(), Error> {
@@ -391,7 +402,11 @@ impl TreeModel {
         Ok(())
     }
 
-    fn take<D: BlockDevice>(&mut self, engine: &mut Engine<'_, D>, key: &Key) -> Result<(), Error> {
+    fn take<D: BlockDevice, S: Source>(
+        &mut self,
+        engine: &mut Engine<'_, D, S>,
+        key: &Key,
+    ) -> Result<(), Error> {
         let there = engine.tree().remove(key)?;
         let old = self.records.remove(key);
         assert_eq!(there, old.is_some());
@@ -403,9 +418,9 @@ impl TreeModel {
 
     /// Removes the first record from `key` on. If `key` is a header's, that
     /// is an object, and if it isn't, a header is passed by.
-    fn drop_one<D: BlockDevice>(
+    fn drop_one<D: BlockDevice, S: Source>(
         &mut self,
-        engine: &mut Engine<'_, D>,
+        engine: &mut Engine<'_, D, S>,
         key: &Key,
     ) -> Result<(), Error> {
         let whole = key.part() == Ok(Part::Header);
@@ -433,7 +448,10 @@ impl TreeModel {
     }
 
     /// Compares every record, and a few searches, with the tree.
-    pub fn check<D: BlockDevice>(&mut self, engine: &mut Engine<'_, D>) -> Result<Audit, Error> {
+    pub fn check<D: BlockDevice, S: Source>(
+        &mut self,
+        engine: &mut Engine<'_, D, S>,
+    ) -> Result<Audit, Error> {
         let found = audit(engine)?;
         assert!(found.records == self.records, "the tree isn't its model");
         for _ in 0..8 {
@@ -461,7 +479,9 @@ impl TreeModel {
 
 /// Writes every dirty node and empties every frame, so that the next change
 /// or search reads all it needs.
-pub fn forget_frames<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<(), Error> {
+pub fn forget_frames<D: BlockDevice, S: Source>(
+    engine: &mut Engine<'_, D, S>,
+) -> Result<(), Error> {
     let tree = engine.tree();
     tree.flush_tree()?;
     tree.cache.clear();
@@ -469,8 +489,8 @@ pub fn forget_frames<D: BlockDevice>(engine: &mut Engine<'_, D>) -> Result<(), E
 }
 
 /// Checks that every page the tree names is on the disk.
-pub fn check_pages<D: BlockDevice>(
-    engine: &mut Engine<'_, D>,
+pub fn check_pages<D: BlockDevice, S: Source>(
+    engine: &mut Engine<'_, D, S>,
     records: &Records,
 ) -> Result<(), Error> {
     let tree = engine.tree();

@@ -15,9 +15,8 @@ use aspis_store::{
         log::MAX_SET,
     },
     memory::MIN_FRAMES,
-    mount::{format, mount},
     testing::{
-        Forced, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Forced, Loss, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload, format, mount,
         objects::{check_volume, device, engine, force, unfinished},
         rig::forget_frames,
         runs,
@@ -649,16 +648,16 @@ fn memory_of_another_size_mounts_the_same_volume() {
     let mut large = Room::new(8 * BLOCKS, 500);
     let image = disk.image().clone();
     let mut disk = SimDisk::from_image(image);
-    let (mut store, _): (Store<'_, _>, _) = mount(&mut disk, large.memory()).unwrap();
+    let (mut store, _): (Store<'_, _, _>, _) = mount(&mut disk, large.memory()).unwrap();
     Model::mounted(&start).check(&mut store);
 }
 
 /// What a call makes the disk do.
 fn cost<T>(
-    store: &mut Store<'_, &mut SimDisk>,
-    call: impl FnOnce(&mut Store<'_, &mut SimDisk>) -> T,
+    store: &mut Store<'_, &mut SimDisk, Seeded>,
+    call: impl FnOnce(&mut Store<'_, &mut SimDisk, Seeded>) -> T,
 ) -> (u64, T) {
-    let total = |store: &mut Store<'_, &mut SimDisk>| {
+    let total = |store: &mut Store<'_, &mut SimDisk, Seeded>| {
         let (reads, writes, flushes) = device(store).calls();
         reads + writes + flushes
     };
@@ -687,7 +686,7 @@ fn long_changes_can_be_made_in_short_pieces() {
     let id = object(1, [1; 5]);
     let create = Op::Create(id, 9, PAGES * PAGE);
     model.apply(&mut store, &create).unwrap();
-    let write_all = |store: &mut Store<'_, &mut SimDisk>, model: &mut Model, tag| {
+    let write_all = |store: &mut Store<'_, &mut SimDisk, Seeded>, model: &mut Model, tag| {
         for n in 0..PAGES {
             let op = Op::Write(id, n, tag + n);
             model.apply(store, &op).unwrap();

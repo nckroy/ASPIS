@@ -10,9 +10,9 @@ use aspis_object_id::{ObjectId, Uuid};
 use aspis_store::{
     Store,
     format::log::{MAX_LOG_BLOCKS, MAX_SET, MAX_TRANSACTION_BLOCKS},
-    mount::{MountReport, format, mount},
+    mount::MountReport,
     testing::{
-        Committed, Forced, Image, Loss, Model, Op, Room, SimDisk, Workload,
+        Committed, Forced, Image, Loss, Model, Op, Room, Seeded, SimDisk, Workload, format, mount,
         objects::{device, force, limit_log, marks},
     },
 };
@@ -175,7 +175,7 @@ impl Run {
 /// Checks a volume that was just mounted: its objects must be one of
 /// `allowed` to the last octet. Returns which.
 pub fn check(
-    store: &mut Store<'_, &mut SimDisk>,
+    store: &mut Store<'_, &mut SimDisk, Seeded>,
     report: &MountReport,
     allowed: &[Committed],
 ) -> Committed {
@@ -192,7 +192,7 @@ pub fn check(
 }
 
 /// Checks that no number that was issued can be again.
-pub fn check_marks(store: &Store<'_, &mut SimDisk>, issued: &BTreeMap<Uuid, u64>) {
+pub fn check_marks(store: &Store<'_, &mut SimDisk, Seeded>, issued: &BTreeMap<Uuid, u64>) {
     let marks = marks(store);
     for (authority, last) in issued {
         assert!(marks[authority] >= *last, "{marks:?}, {issued:?}");

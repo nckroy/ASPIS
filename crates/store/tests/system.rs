@@ -11,9 +11,8 @@ use aspis_store::{
     BLOCK_SIZE, Error, MAX_SEQUENCE_BLOCK, Store,
     format::root::{MAX_COUNTERS, MAX_GENESIS, ROOT_BLOCKS, SEED_LEN, SLOTS},
     memory::MIN_FRAMES,
-    mount::mount,
     testing::{
-        Image, Loss, Room, SimDisk,
+        Image, Loss, Room, Seeded, SimDisk, mount,
         objects::{device, marks},
         plant,
     },
@@ -149,7 +148,7 @@ fn a_replaced_seed_is_gone_from_the_disk() {
     store.add_authority(&AUTHORITY).unwrap();
     for (n, (seed, record)) in seeds.iter().zip(&records).enumerate() {
         store.replace_seed(seed).unwrap();
-        store.set_genesis(record).unwrap();
+        store.set_genesis(record, None).unwrap();
         assert_eq!((store.seed(), store.genesis()), (Some(seed), &record[..]));
         // What comes after is written over neither.
         store.reserve_block(&AUTHORITY, 3).unwrap();
@@ -167,12 +166,12 @@ fn a_replaced_seed_is_gone_from_the_disk() {
         }
     }
     let long = vec![1; MAX_GENESIS + 1];
-    assert_eq!(store.set_genesis(&long), Err(Error::Invalid));
+    assert_eq!(store.set_genesis(&long, None), Err(Error::Invalid));
     assert_eq!(store.genesis(), records[2]);
     let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
     assert_eq!(store.seed(), Some(&seeds[2]));
     assert_eq!(store.genesis(), records[2]);
-    store.set_genesis(b"").unwrap();
+    store.set_genesis(b"", None).unwrap();
     assert_eq!(store.genesis(), b"");
     // What a mount works in has the seed still, and prints none of it. One
     // octet may be in a checksum by chance, and four of them aren't.
@@ -190,10 +189,10 @@ fn a_crash_within_a_change_of_the_nodes_records() {
     let mut disk = empty(&mut room);
     let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
     store.replace_seed(&[1; SEED_LEN]).unwrap();
-    store.set_genesis(&[2; 5000]).unwrap();
+    store.set_genesis(&[2; 5000], None).unwrap();
     let image = disk.image().clone();
     type State = (Option<[u8; SEED_LEN]>, Vec<u8>, usize);
-    let state = |store: &Store<'_, &mut SimDisk>| -> State {
+    let state = |store: &Store<'_, &mut SimDisk, Seeded>| -> State {
         let rows = marks(store).len();
         (store.seed().copied(), store.genesis().to_vec(), rows)
     };
@@ -204,7 +203,7 @@ fn a_crash_within_a_change_of_the_nodes_records() {
         let begun = device(&mut store).events();
         match change {
             0 => store.replace_seed(&[3; SEED_LEN]).unwrap(),
-            1 => store.set_genesis(&[4; MAX_GENESIS]).unwrap(),
+            1 => store.set_genesis(&[4; MAX_GENESIS], None).unwrap(),
             _ => store.add_authority(&AUTHORITY).unwrap(),
         }
         let new = state(&store);
@@ -237,4 +236,55 @@ fn a_crash_within_a_change_of_the_nodes_records() {
             assert!(state(&store) == new);
         }
     }
+}
+
+/// The older root record lacks something exactly if something was made
+/// durable between the two. Then one more checkpoint gives it everything,
+/// and after that nothing asks for another.
+#[test]
+fn one_more_checkpoint_after_the_last_change() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    assert!(!store.wants_second());
+    type Volume<'a, 'b> = Store<'a, &'b mut SimDisk, Seeded>;
+    let settle = |store: &mut Volume<'_, '_>, what: &str| {
+        // What is only in the log waits for a checkpoint of its own.
+        store.checkpoint().unwrap();
+        assert!(store.wants_second(), "{what}");
+        store.checkpoint().unwrap();
+        assert!(!store.wants_second(), "{what}");
+        store.checkpoint().unwrap();
+        assert!(!store.wants_second(), "{what}");
+    };
+    store.create(common::a(), 9, 5).unwrap();
+    settle(&mut store, "a change");
+    store.commit(&[common::a()]).unwrap();
+    settle(&mut store, "a commit");
+    while store.work(9).unwrap() {}
+    settle(&mut store, "a promotion");
+    // These write both records themselves.
+    store.add_authority(&AUTHORITY).unwrap();
+    assert!(!store.wants_second());
+    store.replace_seed(&[1; SEED_LEN]).unwrap();
+    assert!(!store.wants_second());
+    store.set_genesis(b"g", None).unwrap();
+    assert!(!store.wants_second());
+    store.reserve_block(&AUTHORITY, 3).unwrap();
+    settle(&mut store, "a counter in the log");
+
+    // A mount that replays something says so too, and one that has nothing
+    // to do doesn't.
+    store.delete(common::a()).unwrap();
+    store.commit(&[common::a()]).unwrap();
+    let (mut store, report) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!(report.replayed, 1);
+    // The marks were raised, which took two checkpoints.
+    assert!(!store.wants_second());
+    store.create(common::a(), 9, 5).unwrap();
+    store.checkpoint().unwrap();
+    assert!(store.wants_second());
+    device(&mut store).fail_write(0, true);
+    assert_eq!(store.checkpoint(), Err(Error::Media));
+    assert!(!store.wants_second(), "a volume that takes no changes");
 }

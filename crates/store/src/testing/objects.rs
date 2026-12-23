@@ -23,7 +23,7 @@ use aspis_object_id::{ObjectId, Uuid};
 
 use super::{Forced, Rng, TreeModel, audit, rig::Audit};
 use crate::{
-    BLOCK_SIZE, Block, BlockDevice, Error, MAX_SEQUENCE_BLOCK, Stat, Store,
+    BLOCK_SIZE, Block, BlockDevice, Error, MAX_SEQUENCE_BLOCK, Source, Stat, Store,
     engine::Engine,
     format::{
         key::Part,
@@ -172,7 +172,10 @@ pub enum Op {
 
 impl Op {
     /// The call, on a volume. `true` stands for an answer of its own.
-    pub fn call<D: BlockDevice>(&self, store: &mut Store<'_, D>) -> Result<bool, Error> {
+    pub fn call<D: BlockDevice, S: Source>(
+        &self,
+        store: &mut Store<'_, D, S>,
+    ) -> Result<bool, Error> {
         let done = match self {
             Self::Create(id, manager, size) => store.create(*id, *manager, *size),
             Self::Write(id, page, tag) => {
@@ -369,9 +372,9 @@ impl Model {
     /// Then the model is as it was. The volume is too, if it is still
     /// online, except that an object may have a working version that is the
     /// same as the committed one, which the model then gets too.
-    pub fn apply<D: BlockDevice>(
+    pub fn apply<D: BlockDevice, S: Source>(
         &mut self,
-        store: &mut Store<'_, D>,
+        store: &mut Store<'_, D, S>,
         op: &Op,
     ) -> Result<bool, Error> {
         let (mut after, expected) = self.expect(op, store.info().blocks);
@@ -399,7 +402,7 @@ impl Model {
         result
     }
 
-    fn reopen<D: BlockDevice>(&mut self, store: &mut Store<'_, D>) {
+    fn reopen<D: BlockDevice, S: Source>(&mut self, store: &mut Store<'_, D, S>) {
         for (id, object) in &mut self.objects {
             if object.working.is_none() {
                 let versions = store.versions(*id);
@@ -412,7 +415,7 @@ impl Model {
 
     /// Compares every object with the volume, page by page, and audits the
     /// volume.
-    pub fn check<D: BlockDevice>(&self, store: &mut Store<'_, D>) -> Audit {
+    pub fn check<D: BlockDevice, S: Source>(&self, store: &mut Store<'_, D, S>) -> Audit {
         let found = check_volume(store);
         let mut after = None;
         for (id, object) in &self.objects {
@@ -446,7 +449,11 @@ impl Model {
 }
 
 /// Compares the version of an object that calls see with the volume.
-fn check_version<D: BlockDevice>(store: &mut Store<'_, D>, id: ObjectId, version: &Version) {
+fn check_version<D: BlockDevice, S: Source>(
+    store: &mut Store<'_, D, S>,
+    id: ObjectId,
+    version: &Version,
+) {
     let (mut page, mut expected) = (Box::new(Block::ZERO), Box::new(Block::ZERO));
     for n in 0..version.page_count() {
         assert_eq!(store.read_page(id, n, &mut page), Ok(()));
@@ -466,7 +473,7 @@ fn check_version<D: BlockDevice>(store: &mut Store<'_, D>, id: ObjectId, version
 /// Audits a volume, and checks that what it says is reserved is what its
 /// records reserve, that this covers what they take, and that the volume
 /// remembers every object it has to promote.
-pub fn check_volume<D: BlockDevice>(store: &mut Store<'_, D>) -> Audit {
+pub fn check_volume<D: BlockDevice, S: Source>(store: &mut Store<'_, D, S>) -> Audit {
     let found = audit(&mut store.engine).unwrap();
     let mut objects: BTreeMap<ObjectId, u64> = BTreeMap::new();
     let mut reserved = Reservation::NONE;
@@ -494,28 +501,28 @@ pub fn check_volume<D: BlockDevice>(store: &mut Store<'_, D>) -> Audit {
 }
 
 /// The volume below the objects, to look into or to break.
-pub fn engine<'a, 'm, D>(store: &'a mut Store<'m, D>) -> &'a mut Engine<'m, D> {
+pub fn engine<'a, 'm, D, S: Source>(store: &'a mut Store<'m, D, S>) -> &'a mut Engine<'m, D, S> {
     &mut store.engine
 }
 
 /// The device, to look into or to break.
-pub fn device<'a, D: BlockDevice>(store: &'a mut Store<'_, D>) -> &'a mut D {
+pub fn device<'a, D: BlockDevice, S: Source>(store: &'a mut Store<'_, D, S>) -> &'a mut D {
     &mut store.engine.tree.device
 }
 
 /// Makes a volume take checkpoints that it doesn't need, before its steps.
-pub fn force<D>(store: &mut Store<'_, D>, forced: Forced) {
+pub fn force<D, S: Source>(store: &mut Store<'_, D, S>, forced: Forced) {
     store.engine.forced = forced;
 }
 
 /// Makes a volume's log, and its transactions, at most so many blocks long,
 /// so that small commits are checkpoints too.
-pub fn limit_log<D>(store: &mut Store<'_, D>, log: u64, transaction: usize) {
+pub fn limit_log<D, S: Source>(store: &mut Store<'_, D, S>, log: u64, transaction: usize) {
     store.engine.limits = Limits { log, transaction };
 }
 
 /// The counter table: each authority and its mark.
-pub fn marks<D>(store: &Store<'_, D>) -> BTreeMap<Uuid, u64> {
+pub fn marks<D, S: Source>(store: &Store<'_, D, S>) -> BTreeMap<Uuid, u64> {
     store.engine.work.root.counters().collect()
 }
 

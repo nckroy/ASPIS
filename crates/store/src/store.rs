@@ -48,7 +48,7 @@
 use aspis_object_id::{ObjectId, Uuid};
 
 use crate::{
-    BLOCK_SIZE, BlockDevice, Error,
+    BLOCK_SIZE, BlockDevice, Error, Source,
     engine::Engine,
     format::{
         key::{Key, Part},
@@ -223,8 +223,8 @@ pub struct Info {
 }
 
 /// A mounted volume.
-pub struct Store<'m, D> {
-    pub(crate) engine: Engine<'m, D>,
+pub struct Store<'m, D, S: Source> {
+    pub(crate) engine: Engine<'m, D, S>,
     /// What every object reserves, all together.
     pub(crate) reserved: Reservation,
     pub(crate) promoting: Promoting,
@@ -237,8 +237,8 @@ pub struct Store<'m, D> {
     step: (u64, u64, u64),
 }
 
-impl<'m, D: BlockDevice> Store<'m, D> {
-    pub(crate) fn new(engine: Engine<'m, D>, reserved: Reservation) -> Self {
+impl<'m, D: BlockDevice, S: Source> Store<'m, D, S> {
+    pub(crate) fn new(engine: Engine<'m, D, S>, reserved: Reservation) -> Self {
         Self {
             engine,
             reserved,
@@ -280,6 +280,17 @@ impl<'m, D: BlockDevice> Store<'m, D> {
         let tree = &self.engine.tree;
         let short = tree.space().free() < slop(tree.volume().blocks) / 2;
         !tree.is_offline() && (short || !self.engine.log_has_room(MAX_TRANSACTION_BLOCKS))
+    }
+
+    /// Whether the older root record doesn't have everything yet that the
+    /// newer one has. If the newer one were lost now, that would be lost
+    /// with it, and nothing would show it.
+    ///
+    /// The server makes one more checkpoint when it is so and the volume has
+    /// been quiet for a while. After that checkpoint it is false, unless
+    /// something changed between the two.
+    pub fn wants_second(&self) -> bool {
+        !self.engine.tree.is_offline() && self.engine.second
     }
 
     /// Unmounts the volume as it is, without a checkpoint, and gives the

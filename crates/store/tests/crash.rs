@@ -13,9 +13,9 @@ use aspis_store::{
     BLOCK_SIZE, Error,
     format::root::{ROOT_BLOCKS, SLOTS, slot_of},
     memory::MIN_FRAMES,
-    mount::{MountReport, Probe, format, probe},
+    mount::{MountReport, Probe, probe},
     testing::{
-        Held, Image, Loss, Room, SimDisk, TreeModel, audit,
+        Held, Image, Loss, Room, SimDisk, TreeModel, audit, format,
         rig::{Records, check_pages, mount_tree, open},
         runs,
     },

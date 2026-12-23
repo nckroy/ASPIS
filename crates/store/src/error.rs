@@ -41,11 +41,22 @@ pub enum Error {
     Exhausted,
     /// The counter table has no room for another authority.
     Full,
+    /// The volume has another key than the one that was given. Nothing was
+    /// written.
+    WrongKey,
+    /// The volume is older than the witness says that this computer left it.
+    /// Nothing was written.
+    Older,
+    /// There is no number to seal the next block with: the [`Source`] gave
+    /// none, or said to stop.
+    ///
+    /// [`Source`]: crate::Source
+    NoNumber,
 }
 
 impl Error {
     /// Every error, in declaration order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Exists,
         Self::NoSuchObject,
         Self::Invalid,
@@ -59,6 +70,9 @@ impl Error {
         Self::NoAuthority,
         Self::Exhausted,
         Self::Full,
+        Self::WrongKey,
+        Self::Older,
+        Self::NoNumber,
     ];
 
     /// The error's name, for logs, tests and the fuzz gate's kinds.
@@ -77,6 +91,9 @@ impl Error {
             Self::NoAuthority => "no-authority",
             Self::Exhausted => "exhausted",
             Self::Full => "full",
+            Self::WrongKey => "wrong-key",
+            Self::Older => "older",
+            Self::NoNumber => "no-number",
         }
     }
 }

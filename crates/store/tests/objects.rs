@@ -14,9 +14,8 @@ use aspis_store::{
         record::MAX_ATTRIBUTE,
     },
     memory::MIN_FRAMES,
-    mount::{format, mount},
     testing::{
-        Forced, Held, Loss, Model, Op, Rng, Room, Shape, SimDisk, Workload,
+        Forced, Held, Loss, Model, Op, Rng, Room, Seeded, Shape, SimDisk, Workload, format, mount,
         objects::{check_volume, device, engine, fill, force},
         rig::forget_frames,
         runs,
@@ -34,7 +33,7 @@ fn empty(room: &mut Room) -> SimDisk {
     disk
 }
 
-type Volume<'a> = Store<'a, &'a mut SimDisk>;
+type Volume<'a> = Store<'a, &'a mut SimDisk, Seeded>;
 
 fn page_of(tag: u64) -> Box<Block> {
     let mut block = Box::new(Block::ZERO);

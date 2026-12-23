@@ -19,10 +19,11 @@ use aspis_store::{
         root::{ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::{MountReport, format, mount},
+    mount::MountReport,
     reserve::Reservation,
     testing::{
-        Image, Model, Op, Rng, Room, Shape, SimDisk, TreeModel, Workload, audit,
+        Image, Model, Op, Rng, Room, Seeded, Shape, SimDisk, TreeModel, Workload, audit, format,
+        mount,
         objects::{check_volume, unfinished},
         plant,
         rig::mount_tree,
@@ -556,7 +557,7 @@ fn mounts_again(room: &mut Room, disk: SimDisk) {
 
 /// Reads, changes, commits and deletes the objects of a volume that a mount
 /// took. Returns how many pages were refused.
-fn every_object_works(store: &mut Store<'_, &mut SimDisk>, rng: &mut Rng) -> u64 {
+fn every_object_works(store: &mut Store<'_, &mut SimDisk, Seeded>, rng: &mut Rng) -> u64 {
     let mut wrong = 0;
     check_volume(store);
     let (mut after, mut block) = (None, Box::new(Block::ZERO));
