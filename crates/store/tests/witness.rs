@@ -399,7 +399,7 @@ fn the_end_can_be_cut_off_and_no_more() {
         }
     }
     assert!(missing.iter().all(|n| *n > 5), "{missing:?}");
-    assert!(whole > 20 && alone < 60, "{whole}, {alone}");
+    assert!(whole > 20 && alone < whole, "{whole}, {alone}");
 }
 
 /// After a quiet time, in which the server makes the second checkpoint that
