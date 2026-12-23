@@ -1042,18 +1042,32 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
 /// as [`check_production`] would find it in a production image: its marker.
 /// The test entries hold it too, so the service's own program is looked at.
 fn check_seed_hook(bytes: &[u8]) -> Result<(), String> {
+    check_marker(
+        bytes,
+        "entropy-service",
+        "entropy service",
+        SEED_HOOK_MARKER,
+    )
+}
+
+/// The same for the policy decision point of its trial's image, and the hash
+/// key that everybody knows (C26a).
+fn check_fixed_key(bytes: &[u8]) -> Result<(), String> {
+    check_marker(bytes, "pdp", "policy decision point", FIXED_KEY_MARKER)
+}
+
+/// Checks that the program `entry` of an image, `what`, loads `marker`.
+fn check_marker(bytes: &[u8], entry: &str, what: &str, marker: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let e = image
-        .entry("entropy-service")
-        .ok_or("the boot test's initfs.img has no entropy service")?;
-    let loaded = program_loaded(e.data);
-    if loaded.iter().any(|l| has_marker(l, SEED_HOOK_MARKER)) {
+        .entry(entry)
+        .ok_or_else(|| format!("the boot test's initfs.img has no {what}"))?;
+    if program_loaded(e.data).iter().any(|l| has_marker(l, marker)) {
         return Ok(());
     }
     Err(format!(
-        "the boot test's entropy service lacks {} in a loaded segment: check-production can't \
-         see it",
-        String::from_utf8_lossy(SEED_HOOK_MARKER)
+        "the boot test's {what} lacks {} in a loaded segment: check-production can't see it",
+        String::from_utf8_lossy(marker)
     ))
 }
 
@@ -1143,6 +1157,7 @@ fn check_test_markers() {
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
+    check_fixed_key(&boot_test::pdp_image()).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -4078,6 +4093,14 @@ mod tests {
         let hook = include_str!("../../crates/entropy/src/hook.rs");
         assert!(hook.contains("*b\"ASPIS-ENTROPY-HOOK\""));
 
+        // The policy decision point's fixed hash key, the same way.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, FIXED_KEY_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-PDP-FIXED-KEY"), "{e}");
+        let pdp = include_str!("../../std-programs/pdp/src/main.rs");
+        assert!(pdp.contains("*b\"ASPIS-PDP-FIXED-KEY\""));
+
         // The enterprise number for documentation, inside a certificate
         // policy, say, or as a constant of a program's.
         let mut w = Writer::program();
@@ -4241,12 +4264,13 @@ mod tests {
     }
 
     /// The boot test's image with the entropy service: the service itself
-    /// carries the seed hook's marker in what it loads.
+    /// carries the seed hook's marker in what it loads. And that of the
+    /// trial, the policy decision point's fixed key.
     #[test]
-    fn the_seed_hooks_check() {
-        let program = |marker_at: u64| {
+    fn the_checks_of_one_programs_marker() {
+        let program = |marker: &[u8], marker_at: u64| {
             let mut w = Writer::program();
-            w.patch(marker_at, SEED_HOOK_MARKER);
+            w.patch(marker_at, marker);
             w.build()
         };
         let image = |name: &str, program: Vec<u8>| {
@@ -4256,12 +4280,19 @@ mod tests {
             b.build().unwrap()
         };
         let (rodata, unloaded) = (layout::RELRO + 0x40, layout::DATA + 0x800);
-        let check = |name, at| check_seed_hook(&image(name, program(at)));
+        let check = |name, at| check_seed_hook(&image(name, program(SEED_HOOK_MARKER, at)));
         assert_eq!(check("entropy-service", rodata), Ok(()));
         let e = check("entropy-service", unloaded).unwrap_err();
         assert!(e.contains("lacks ASPIS-ENTROPY-HOOK"), "{e}");
         let e = check("test-entry", rodata).unwrap_err();
         assert!(e.contains("no entropy service"), "{e}");
+
+        let check = |name, at| check_fixed_key(&image(name, program(FIXED_KEY_MARKER, at)));
+        assert_eq!(check("pdp", rodata), Ok(()));
+        let e = check("pdp", unloaded).unwrap_err();
+        assert!(e.contains("lacks ASPIS-PDP-FIXED-KEY"), "{e}");
+        let e = check("entropy-service", rodata).unwrap_err();
+        assert!(e.contains("no policy decision point"), "{e}");
     }
 
     /// The image with no root server keeps every other entry, and an image

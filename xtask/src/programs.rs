@@ -160,7 +160,7 @@ const FIXED_KEY: &str = "aspis-pdp/fixed-key";
 
 /// **The only programs with Rust's `std`,** which is built with the
 /// compiler's unstable features: the policy decision point, and from C33 on
-/// the policy service (ADR 0035, rule 1). No image has one yet.
+/// the policy service (ADR 0035, rule 1). No production image has one yet.
 pub const STD_PROGRAMS: &[Program] = &[PDP];
 
 /// The Cargo workspace that they are in.
@@ -263,6 +263,9 @@ pub const ENTROPY_BUS_TEST: &[Program] = &[
     TEST_ENTRY,
 ];
 
+/// The programs of the policy decision point's trial (C26a).
+pub const PDP_TEST: &[Program] = &[ROOT_SERVER, PDP];
+
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
 pub const DEVICE_TEST: &[Program] = &[
@@ -353,7 +356,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(DISPLAY_TEST)
         .chain(NAMES_TEST)
         .chain(SERVERS_TEST)
-        .chain(STD_PROGRAMS)
+        .chain(PDP_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There are
@@ -860,8 +863,14 @@ mod tests {
     /// Only a test build has the hash key that everybody knows.
     #[test]
     fn only_a_test_build_has_the_fixed_key() {
-        assert_eq!(features(Flavor::Production, STD_PROGRAMS), None);
-        assert_eq!(features(Flavor::Test, STD_PROGRAMS), Some(FIXED_KEY));
+        // Every program with `std` is in the trial's list, so in `all()`.
+        for p in STD_PROGRAMS {
+            assert!(PDP_TEST.iter().any(|q| q.package == p.package));
+        }
+        for list in [STD_PROGRAMS, PDP_TEST] {
+            assert_eq!(features(Flavor::Production, list), None);
+            assert_eq!(features(Flavor::Test, list), Some(FIXED_KEY));
+        }
     }
 
     #[test]

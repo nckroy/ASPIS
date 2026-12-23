@@ -45,6 +45,18 @@ macro_rules! entry {
         static __ASPIS_STD_HEAP: $crate::aspis_rt::heap::Heap<{ $heap }, 0> =
             $crate::aspis_rt::heap::Heap::new($crate::aspis_rt::heap::Arenas::new());
 
+        $crate::entry!(@main $main);
+    };
+    ($main:path, heap = $heap:expr, counted = $name:ident $(,)?) => {
+        #[cfg(target_os = "none")]
+        #[global_allocator]
+        static $name: $crate::CountedHeap<{ $heap }> = $crate::CountedHeap::new(
+            $crate::aspis_rt::heap::Counted::new($crate::aspis_rt::heap::Arenas::new()),
+        );
+
+        $crate::entry!(@main $main);
+    };
+    (@main $main:path) => {
         #[cfg(target_os = "none")]
         fn __aspis_std_main(start: &mut $crate::aspis_rt::start::Start<'_>) -> u64 {
             $crate::end_on_panic();
@@ -55,11 +67,20 @@ macro_rules! entry {
     };
 }
 
-/// Has a panic write its place and its message for the manager to read, and
-/// end the process.
+/// A heap that counts the most that was in use, for a test build:
+/// `entry!(main, heap = 24 << 20, counted = HEAP)` names it `HEAP`.
+#[cfg(target_os = "none")]
+pub type CountedHeap<const N: usize> = aspis_rt::heap::Clearing<
+    aspis_rt::heap::Counted<aspis_rt::heap::Arenas<aspis_rt::heap::ThreadPointer, N, 0>>,
+>;
+
+/// Takes the heap for the calling thread, the main one, and has a panic write
+/// its place and its message for the manager to read, and end the process.
 #[cfg(target_os = "none")]
 #[doc(hidden)]
 pub fn end_on_panic() {
+    // The first block that a thread gets makes the heap its own.
+    drop(std::hint::black_box(Box::new(0u8)));
     std::panic::set_hook(Box::new(|info| {
         let text = info.payload_as_str().unwrap_or("a panic without a text");
         aspis_rt::exit::fail(info.location(), format_args!("{text}"))

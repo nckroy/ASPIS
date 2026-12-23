@@ -17,7 +17,7 @@ use boot_manifest::table::{
     Allowed, Class, Entry, Memory, PHASES_MS, Resource, StopPhase, Systype, Thread, Wait, allows,
     condition, manifest, ready, role,
 };
-use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
+use boot_manifest::test_entries::{COUNTER_ID, FORGED, PDP, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display};
 use idl_rt::view::Seq;
 
@@ -217,6 +217,7 @@ fn the_boot_tests_tables_pass() {
         "entropy-service",
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
+        PDP,
         entries::names::PROGRAM,
     ];
     // An image has the storage server's program exactly when its table has
@@ -307,6 +308,8 @@ fn each_entry_has_a_behavior() {
     let tables = Table::ALL
         .into_iter()
         .filter(|t| others.iter().all(|(o, _)| o != t));
+    // The policy decision point is a program of its own, with one behavior.
+    let tables = tables.filter(|t| *t != Table::Pdp);
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");

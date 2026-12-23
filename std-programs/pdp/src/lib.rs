@@ -78,13 +78,18 @@ impl Engine {
         }
     }
 
-    /// Loads a policy that is one level too deep, and more. It must be
-    /// refused.
+    /// Loads a policy that is too deep, and short enough for the count of its
+    /// words and signs. It must be refused for its depth.
     pub fn too_deep(&mut self) -> Result<(), Refused> {
-        let chain = vec!["true"; 2 * DEPTH].join(" || ");
-        let text = format!("permit(principal, action, resource) when {{ {chain} }};");
+        let text = deep();
         self.policies.load(Kind::Policy, "deep", &text)
     }
+}
+
+/// A policy whose chain of "or" is twice as deep as a policy may be.
+fn deep() -> String {
+    let chain = vec!["true"; 2 * DEPTH].join(" || ");
+    format!("permit(principal, action, resource) when {{ {chain} }};")
 }
 
 fn uid(kind: &'static str, id: &str) -> EntityUid {
@@ -114,8 +119,11 @@ pub fn trial() -> Result<[String; 3], String> {
     };
     let allow = check("ada", (true, &["readers"]))?;
     let deny = check("bob", (false, &["plans"]))?;
+    // The policy itself takes 2 levels.
+    let depth = 2 * DEPTH + 2;
+    let says = format!("expression depth {depth} exceeds the configured limit of {DEPTH}");
     match engine.too_deep() {
-        Err(Refused::Unreadable(why)) if why.contains("exceeds the configured limit") => {
+        Err(Refused::Unreadable(why)) if why == says => {
             Ok([allow, deny, format!("too deep: refused, {why}")])
         }
         other => Err(format!("too deep: {other:?}")),
@@ -125,16 +133,20 @@ pub fn trial() -> Result<[String; 3], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aspis_policy_load::{WORDS, count};
 
     #[test]
     fn the_trial_on_a_host() {
         let lines = trial().unwrap();
         assert_eq!(lines[0], "ada read plans: allow, by readers");
         assert_eq!(lines[1], "bob read plans: deny, by plans");
-        assert!(
-            lines[2].ends_with("the configured limit of 64"),
-            "{lines:?}"
+        assert_eq!(
+            lines[2],
+            "too deep: refused, expression depth 130 exceeds the configured limit of 64"
         );
+        // The count alone would let it through.
+        let words = count(deep().as_bytes());
+        assert!(words <= WORDS, "{words}");
     }
 
     #[test]
