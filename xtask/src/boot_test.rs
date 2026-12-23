@@ -1939,8 +1939,12 @@ const STORE_MEMORY: Run = Run {
 /// - `greedy` then takes all that there is to borrow, so the storage server
 ///   gives pages back for another job's sake. `squeeze`'s next run finds what
 ///   the first wrote, committed or not.
+///
+/// It is for the nightly, since CI's job for a change would come too near its
+/// limit on a slow runner.
 const STORE_PRESSURE: Run = Run {
     name: "store-pressure",
+    when: When::Nightly,
     images: Images::StorePressure,
     require: &[
         "storage's cache is registered after ",
@@ -2485,7 +2489,6 @@ const RUNS: &[Run] = &[
     Run {
         name: "store-pressure-1-core",
         smp: 1,
-        when: When::Nightly,
         // And it measures how long a large object takes.
         args: "root.squeeze.measure=2500",
         ..STORE_PRESSURE
