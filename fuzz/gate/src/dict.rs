@@ -524,11 +524,24 @@ pub fn tree_record() -> Vec<Vec<u8>> {
 }
 
 /// `key-record`: integers, the lengths and the tags of the records, the
-/// classes of a key's and a realm's ID, a file's first octets, and the contents of the golden slot's short fields.
+/// classes of a key's and a realm's ID, a file's first octets, and the contents
+/// of the golden slot's short fields.
 pub fn key_record() -> Vec<Vec<u8>> {
     let mut d = literals(&["realm.test", "none.invalid", "ASPIS-TEST-SERIAL-20"]);
     d.extend(be_integers());
-    for len in [416u32, 432, 2_350, 20, 16, 249, 999_999_999, 1_000_000_000] {
+    for len in [
+        416u32,
+        432,
+        464,
+        1_216,
+        1_220,
+        2_350,
+        20,
+        16,
+        249,
+        999_999_999,
+        1_000_000_000,
+    ] {
         d.push(len.to_be_bytes().to_vec());
     }
     d.extend([10u16, 12, 13, 14, 15, 16].map(|tag| tag.to_be_bytes().to_vec()));
