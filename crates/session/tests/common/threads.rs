@@ -58,6 +58,8 @@ struct State {
     /// What each wait does, instead of waiting.
     canceled: bool,
     calls: u32,
+    /// The slots that calls gave from, if any call may.
+    given: Option<Vec<u64>>,
 }
 
 struct Machine {
@@ -130,6 +132,12 @@ impl Threads {
     pub fn cancel(&self) {
         self.state().canceled = true;
         self.0.changed.notify_all();
+    }
+
+    /// Lets calls give capabilities from here on, and returns the slots of
+    /// those that did.
+    pub fn takes(&self) -> Vec<u64> {
+        self.state().given.replace(Vec::new()).unwrap_or_default()
     }
 
     pub fn calls(&self) -> u32 {
@@ -210,7 +218,10 @@ impl Kernel for Threads {
         receive: &Three,
         deadline: Option<u64>,
     ) -> Result<Delivered, Stopped> {
-        assert_eq!(*caps, [None; 3]);
+        match &mut self.state().given {
+            Some(given) => given.extend(caps.iter().flatten().map(|c| c.address)),
+            None => assert_eq!(*caps, [None; 3]),
+        }
         assert!(deadline.is_some(), "a call for memory with no deadline");
         let mut server = self.0.server.lock().unwrap();
         let now = self.now();

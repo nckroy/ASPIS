@@ -387,6 +387,30 @@ impl<const N: usize> Pool<N> {
         })
     }
 
+    /// Makes a memory object of `pages` pages that a pager backs, whose
+    /// requests go to the endpoint at the address `endpoint`, into `dest`:
+    /// the pager's capability. A mapping that names no time of its own waits
+    /// for a page for at most `fetch_timeout` counts.
+    pub fn make_pager(
+        &mut self,
+        endpoint: u64,
+        pages: u64,
+        fetch_timeout: u64,
+        dest: &CSlot,
+    ) -> Result<usize, AllocError> {
+        let flags = untyped::types::PagerFlags(0);
+        self.with_piece(size::MEMORY_OBJECT, 1, |u| {
+            untyped::Calls::make_pager(
+                &u,
+                Slot(endpoint),
+                pages,
+                fetch_timeout,
+                flags,
+                dest.address,
+            )
+        })
+    }
+
     /// Carves a whole untyped piece of `2^bits` octets into `dest`, such
     /// as a child's memory for the spawn engine.
     pub fn carve(&mut self, bits: u8, dest: &CSlot) -> Result<Piece, AllocError> {

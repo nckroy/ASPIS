@@ -22,11 +22,12 @@ use aspis_call::{
     header::{Answer as Is, Info as HeadInfo, Message, ResponseHead},
     limits::Timing,
 };
+use aspis_interfaces::aspis::memory::pager::v1::{self as pager, errors as paging};
 use aspis_interfaces::aspis::memory::v1::{self as v1, errors::Error, methods, types::Level};
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_session::{
     Caller, Kernel, Memory, Space,
-    memory::{Info, Lock, MOST_PAGES, NoMemory, NoPiece, Short, TRIES},
+    memory::{Info, Lock, MOST_PAGES, NoMemory, NoPiece, Pager, Short, TRIES},
 };
 use idl_rt::{
     cap::{CapRef, Indexes},
@@ -731,4 +732,139 @@ fn many_threads_ask_one_at_a_time() {
     let all = THREADS as u32 * TURNS;
     assert_eq!((j.lent, got.into_inner()), (all, all));
     assert_eq!(j.calls, all * 3, "each asked as often as it was told");
+}
+
+// ---- A pager ----------------------------------------------------------------
+
+/// What the pager's calls get: the number of its registration, nothing, or
+/// how long to wait.
+#[derive(Clone, Copy)]
+enum Heard {
+    Number(u32),
+    Yes,
+    Wait(u32),
+    No,
+}
+
+fn heard(octets: &[u8], how: Heard) -> (u16, Answer) {
+    let Ok(Message::Request(r)) = Message::decode(octets) else {
+        panic!("a request");
+    };
+    let method = r.head.method;
+    let mut buf = [0; 960];
+    let mut w = Writer::new(&mut buf);
+    let answer = match how {
+        Heard::Number(_) | Heard::Yes => Is::Reply { stream: false },
+        _ => Is::Error,
+    };
+    let info = HeadInfo::NONE;
+    let head = ResponseHead {
+        answer,
+        info,
+        method,
+    };
+    head.encode(&mut w, None).unwrap();
+    let cx = &EncodeCx::ANY;
+    let mut own = |e: paging::Error<'_>| {
+        let fields = envelope::Fields {
+            outcome: e.outcome(),
+            disposition: e.disposition(),
+            key: AppError::key(&e),
+            cause: None,
+            retry_after: None,
+        };
+        envelope::encode(&mut w, &fields, &mut |w| e.encode_detail(w, cx)).unwrap();
+    };
+    let unknown_ = u();
+    match how {
+        Heard::Number(number) => pager::methods::register::Reply { number, unknown_ }
+            .encode(&mut w, cx)
+            .unwrap(),
+        Heard::Yes => pager::methods::done::Reply { unknown_ }
+            .encode(&mut w, cx)
+            .unwrap(),
+        Heard::Wait(retry_after_ms) => {
+            own(paging::Error::Exhausted(paging::detail::Exhausted {
+                retry_after_ms,
+                unknown_,
+            }));
+        }
+        Heard::No => own(paging::Error::NotRegistered(
+            paging::detail::NotRegistered { unknown_ },
+        )),
+    }
+    let n = w.len();
+    (method, Ok((buf[..n].to_vec(), None)))
+}
+
+type Heards = Arc<Mutex<Vec<(u64, u16)>>>;
+
+/// A kernel whose server answers a pager, and the calls that it had: their
+/// milliseconds, and their methods.
+fn pagers_world(says: Vec<Heard>) -> (Threads, Heards) {
+    let calls = Heards::default();
+    let (seen, mut says) = (calls.clone(), says.into_iter());
+    let server = Box::new(move |now: u64, octets: &[u8]| {
+        let (method, answer) = heard(octets, says.next().expect("a call too many"));
+        seen.lock().unwrap().push(((now - START) / MS, method));
+        answer
+    });
+    (Threads::new(Some(START), server), calls)
+}
+
+/// A pager that was told to wait says nothing until then, however much it
+/// does. Else its own job's sessions would end.
+#[test]
+fn a_busy_pager_is_never_early() {
+    use pager::methods::{done, register};
+    let says = [
+        Heard::Wait(5),
+        Heard::Number(7),
+        Heard::Yes,
+        Heard::Wait(40),
+        Heard::Yes,
+        Heard::No,
+    ];
+    let (k, calls) = pagers_world(says.to_vec());
+    let mut slots = Threads::slots();
+    let (session, endpoint) = (slots.slot(8).unwrap(), slots.slot(20).unwrap());
+    let space = Space::new(&mut slots);
+    let lock = Lock::new();
+    let mut p = Pager::new(&caller(&k, &space), session, &lock);
+    k.takes();
+    assert_eq!(p.register(endpoint, LONG), Ok(7));
+    assert_eq!(k.takes(), [endpoint.address; 2], "it goes with each try");
+    assert!(p.done(1, 3, LONG));
+    assert!(!p.done(2, 3, LONG));
+    // A hundred requests in 40 ms.
+    for ask in 0..100 {
+        assert!(!p.done(3 + ask, 64, LONG), "{ask}");
+        assert!(k.sleep_until(k.now() + 390_000));
+    }
+    assert!(k.sleep_until(START + 45 * MS));
+    assert!(p.done(200, 0, LONG));
+    assert!(!p.done(201, 0, LONG), "the job isn't registered");
+    let all = std::mem::take(&mut *calls.lock().unwrap());
+    let (a, b) = (register::NUMBER, done::NUMBER);
+    assert_eq!(all, [(0, a), (5, a), (5, b), (5, b), (45, b), (45, b)]);
+}
+
+/// What one of the job's threads was told holds for its pager, and the other
+/// way round. The pager doesn't wait for the lock.
+#[test]
+fn a_pager_shares_the_jobs_time() {
+    let w = World::new([
+        Say::Exhausted(30),
+        Say::Exhausted(30),
+        Say::Exhausted(30),
+        Say::Exhausted(30),
+    ]);
+    let mut m = w.memory();
+    assert_eq!(m.info(LONG), Err(after(120)));
+    let mut p = Pager::new(&caller(&w.k, &w.space), w.session, &w.lock);
+    // It would be a call too many.
+    assert!(!p.done(1, 1, LONG));
+    let until = START + 100 * MS;
+    assert_eq!(p.register(w.freed, until), Err(after(120)));
+    assert_eq!(w.took().len(), 4);
 }

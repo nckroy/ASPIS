@@ -120,6 +120,10 @@ impl Space {
     }
 }
 
+/// What the test has a pager's object made with: its endpoint, its pages, the
+/// time for a page, and no flags.
+const PAGER: [u64; 4] = [(34 << 7) | 1, 700, 5_000, 0];
+
 fn refuse(code: u16) -> Answer {
     Answer {
         word: Error::own(code).word(),
@@ -143,6 +147,15 @@ fn kernel(space: Rc<RefCell<Space>>) -> Rc<RefCell<Vec<Seen>>> {
                     return refuse(INVALID_CAPABILITY);
                 }
                 s.made.insert(dest & 127);
+                Answer::default()
+            }
+            (untyped_v1::INTERFACE, untyped_v1::make_pager::INDEX) => {
+                if s.invoked(c.target) != Some(wk::KERNEL_UNTYPED) {
+                    return refuse(INVALID_CAPABILITY);
+                }
+                assert_eq!(c.input[..4], PAGER, "the arguments, in their order");
+                assert_eq!(s.named(c.input[4], 64), Some(0), "an empty slot");
+                s.made.insert(c.input[4] & 127);
                 Answer::default()
             }
             (cnode_v1::INTERFACE, cnode_v1::identify::INDEX) => {
@@ -235,6 +248,14 @@ fn the_root_servers_pool_slots_and_identify() {
             .iter()
             .all(|&(i, d)| i != cnode_v1::INTERFACE || d == 64)
     );
+
+    // A pager's object is made as a plain one is, and spends pieces alike.
+    let paged = slots.alloc().unwrap();
+    let mut r = pool(&[piece(130), piece(3)]);
+    let [endpoint, pages, timeout, _] = PAGER;
+    assert_eq!(r.make_pager(endpoint, pages, timeout, &paged), Ok(1));
+    let usable: Vec<bool> = r.pieces().map(|e| e.3).collect();
+    assert_eq!(usable, [false, true]);
 
     // A piece behind a CNode the record doesn't hold, which identify
     // can't name at 64 bits and finds a CNode at 57: the pool can't tell,

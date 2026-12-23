@@ -27,16 +27,22 @@
 //! one that has just come. So [`Memory::piece`] has its caller make the first
 //! object at once, and asks for another piece when that one was dead already.
 //!
+//! **A process that is a pager too** answers the server through a [`Pager`],
+//! which shares the lock's time, and never waits for the lock: whoever has it
+//! may be waiting for memory that only the pager can free.
+//!
 //! A process whose thread dies with the lock has no more use of it: every
 //! other thread's request ends at its own time.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use aspis_interfaces::aspis::memory::pager::v1::{self as pager, errors as paging};
 use aspis_interfaces::aspis::memory::v1::{
     self as memory, errors::Error, methods, types::Level as Shortage,
 };
 use aspis_rt::slots::CSlot;
 use idl_rt::{
+    cap::CapArg,
     channel::{CallOptions, Deadline, Sent, WithCaps},
     error::{CallError, Disposition, ErrorKey, ErrorKind, Outcome, RpcError},
     view::Unknown,
@@ -67,8 +73,7 @@ type Failure<'r> = CallError<'r, Error<'r>>;
 #[derive(Debug, Default)]
 pub struct Lock {
     taken: AtomicBool,
-    /// The count before which the server wants no call of the job's. Only
-    /// whoever has the lock uses it.
+    /// The count before which the server wants no call of the job's.
     not_before: AtomicU64,
 }
 
@@ -78,6 +83,11 @@ impl Lock {
             taken: AtomicBool::new(false),
             not_before: AtomicU64::new(0),
         }
+    }
+
+    /// The server told that count. It never goes back.
+    fn told(&self, again: u64) {
+        self.not_before.fetch_max(again, Ordering::Relaxed);
     }
 
     /// Waits for the lock. Each round but the first follows an advance, which
@@ -416,12 +426,12 @@ impl<'a, K: Kernel> Memory<'a, K> {
     ) -> Result<R, NoMemory> {
         let k = &self.caller.kernel;
         let held = self.lock.take(k, self.freed, until)?;
-        let told = &held.lock.not_before;
+        let lock = held.lock;
         let mut opts = CallOptions::new(Deadline::At(until));
         // What a request that has no try left failed with.
         let mut why = NoMemory::Exhausted { again: k.now() };
         while let Some(left) = tries.checked_sub(1) {
-            let at = told.load(Ordering::Relaxed);
+            let at = lock.not_before.load(Ordering::Relaxed);
             if at > k.now() {
                 if at >= until {
                     return Err(NoMemory::Exhausted { again: at });
@@ -441,7 +451,7 @@ impl<'a, K: Kernel> Memory<'a, K> {
                 Next::Later(ns) => {
                     let wait = self.caller.timing.counts(ns);
                     let again = k.now().saturating_add(wait);
-                    told.store(again, Ordering::Relaxed);
+                    lock.told(again);
                     NoMemory::Exhausted { again }
                 }
             };
@@ -452,5 +462,117 @@ impl<'a, K: Kernel> Memory<'a, K> {
             };
         }
         Err(why)
+    }
+}
+
+/// A pager's way to answer the memory server for one job (ADR 0074, rule 7;
+/// `interfaces/aspis/memory/pager/v1.idl`), over the job's registration
+/// capability, which stays the caller's.
+///
+/// **It says `done` only when the job may call.** The server draws those
+/// calls from the job's share of its time, and needs none of them: it looks
+/// at the job's accounts all the same, only later. A busy pager that kept
+/// saying `done` after it was told to wait would have the job's sessions
+/// ended.
+#[derive(Debug)]
+pub struct Pager<'a, K: Kernel> {
+    client: pager::Client<Session<'a, K>>,
+    caller: Caller<'a, K>,
+    /// The job's, if this process is that job's own, or one that all of the
+    /// process's pagers of that job share.
+    lock: &'a Lock,
+}
+
+impl<'a, K: Kernel> Pager<'a, K> {
+    pub fn new(caller: &Caller<'a, K>, registration: CSlot, lock: &'a Lock) -> Self {
+        let mut channel = Session::borrowed(caller, registration, pager::MINOR);
+        channel.set_auto_retries(0);
+        Pager {
+            client: pager::Client { channel },
+            caller: caller.clone(),
+            lock,
+        }
+    }
+
+    /// Registers the pager's endpoint, which goes to the server, and returns
+    /// the pager's number. It asks again as it is told, up to [`TRIES`]
+    /// times. After an error `endpoint` is the caller's still, unless the
+    /// outcome is unknown.
+    pub fn register(&mut self, endpoint: CSlot, until: u64) -> Result<u32, NoMemory> {
+        let k = &self.caller.kernel;
+        let mut why = NoMemory::Exhausted { again: k.now() };
+        for _ in 0..TRIES {
+            let at = self.lock.not_before.load(Ordering::Relaxed);
+            if at >= until {
+                return Err(NoMemory::Exhausted { again: at });
+            }
+            if at > k.now() && !k.sleep_until(at) {
+                return Err(NoMemory::Canceled);
+            }
+            let req = pager::methods::register::Request {
+                endpoint: CapArg::Move(endpoint),
+                unknown_: Unknown::default(),
+            };
+            let opts = CallOptions::new(Deadline::At(until));
+            why = match self.client.register(&opts, req) {
+                Ok(r) => return Ok(r.number),
+                Err(e) => told(&self.caller, self.lock, &e),
+            };
+            if !matches!(why, NoMemory::Exhausted { .. }) {
+                break;
+            }
+        }
+        Err(why)
+    }
+
+    /// Says that the request `ask` is done, unless the job must wait, and
+    /// whether the server heard it. It waits for the answer until then.
+    pub fn done(&mut self, ask: u64, evicted: u32, until: u64) -> bool {
+        if self.lock.not_before.load(Ordering::Relaxed) > self.caller.kernel.now() {
+            return false;
+        }
+        let req = pager::methods::done::Request {
+            ask,
+            evicted,
+            unknown_: Unknown::default(),
+        };
+        let opts = CallOptions::new(Deadline::At(until));
+        match self.client.done(&opts, req) {
+            Ok(_) => true,
+            Err(e) => {
+                told(&self.caller, self.lock, &e);
+                false
+            }
+        }
+    }
+}
+
+/// What a pager's failed call means. It notes when the job may call again.
+fn told<K: Kernel>(
+    caller: &Caller<'_, K>,
+    lock: &Lock,
+    e: &CallError<'_, paging::Error<'_>>,
+) -> NoMemory {
+    match &e.kind {
+        ErrorKind::App(paging::Error::Exhausted(d)) => {
+            let wait = u64::from(d.retry_after_ms).saturating_mul(1_000_000);
+            let again = caller
+                .kernel
+                .now()
+                .saturating_add(caller.timing.counts(wait));
+            lock.told(again);
+            NoMemory::Exhausted { again }
+        }
+        ErrorKind::App(paging::Error::NotRegistered(_)) => NoMemory::NotRegistered,
+        ErrorKind::Rpc(RpcError::DeadlinePassed(_)) => NoMemory::TimedOut,
+        ErrorKind::Rpc(RpcError::Canceled(_)) => NoMemory::Canceled,
+        kind => NoMemory::Failed {
+            outcome: e.outcome,
+            key: match kind {
+                ErrorKind::App(e) => e.key(),
+                ErrorKind::Rpc(e) => e.key(),
+                ErrorKind::Foreign(r) => r.key,
+            },
+        },
     }
 }
