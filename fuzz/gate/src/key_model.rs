@@ -81,6 +81,17 @@ pub fn authority(public_key: &[u8]) -> [u8; 16] {
     out
 }
 
+/// A public key of X-Wing, which has 1,216 octets: ML-KEM-768's, then
+/// X25519's. The first 1,152 are numbers of 12 bits, two in every three
+/// octets, the low bits first, and each is below 3,329 (FIPS 203, section 7.2).
+fn is_xwing_public(key: &[u8]) -> bool {
+    key.len() == 1_216
+        && key[..1_152].chunks(3).all(|three| {
+            let bits = three.iter().rev().fold(0, |n, b| n << 8 | u32::from(*b));
+            bits % 4_096 < 3_329 && bits / 4_096 < 3_329
+        })
+}
+
 /// A realm's domain name (ADR 0083): 2 to 8 labels.
 fn is_domain(name: &[u8]) -> bool {
     let labels: Vec<&[u8]> = name.split(|b| *b == b'.').collect();
@@ -147,6 +158,7 @@ pub fn slot(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
             12 => !bare(value).is_empty(),
             13 => bare(value).len() == 16,
             15 => is_domain(bare(value)),
+            16 => is_xwing_public(bare(value)),
             _ => true,
         };
     }
@@ -273,7 +285,8 @@ pub fn root_file(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
 }
 
 /// Whether a well-formed file's fields are within their bounds. A realm's
-/// class is 2.
+/// class is 2. What is encrypted is the private key's 416 octets and the
+/// emergency secret's 32, with a tag of 16.
 fn file_is_sound(file: &[u8]) -> bool {
     let (generation, realm) = (&file[5..9], &file[9..41]);
     let fields = file_fields(file);
@@ -281,5 +294,5 @@ fn file_is_sound(file: &[u8]) -> bool {
         && is_minted(realm, 2)
         && fields.public_key.len() == 2_350
         && fields.nonce != [0; 12]
-        && fields.wrapped.len() == 432
+        && fields.wrapped.len() == 464
 }

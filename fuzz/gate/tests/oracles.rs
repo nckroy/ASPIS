@@ -2464,6 +2464,19 @@ fn key_record_checks_catch_a_wrong_reader() {
         // All but the pair's, and the two of a row alone.
         assert_eq!(refusals.len(), 6, "{refusals:?}");
 
+        // The emergency key: which of the seeds' slots are slots.
+        let emergency = |name: &str| {
+            let name = format!("slot-emergency{name}");
+            let (_, input) = record_seeds().into_iter().find(|s| s.0 == name).unwrap();
+            Slot::decode(&input[2..]).map(|slot| slot.emergency.is_some())
+        };
+        for name in ["", "-first", "-last", "-seed", "-x25519"] {
+            assert_eq!(emergency(name), Ok(true), "{name}");
+        }
+        for name in ["-cut", "-first-over", "-last-over", "-short"] {
+            assert_eq!(emergency(name), Err(damaged), "{name}");
+        }
+
         // The pair of keys.
         let slot = golden("slot-full");
         let (private, public) = (&slot[25..441], &slot[445..2_795]);
@@ -2515,7 +2528,9 @@ fn key_record_checks_catch_a_wrong_reader() {
 #[test]
 fn key_record_checks_catch_a_wrong_file() {
     use aspis_keys::{FileError, RootFile, Unknown};
-    use fuzz_gate::key_targets::{check_file, check_file_open, file_error, golden, record_seeds};
+    use fuzz_gate::key_targets::{
+        EMERGENCY_SECRET, check_file, check_file_open, file_error, golden, record_seeds,
+    };
     common::on_big_stack(|| {
         let mut refusals = std::collections::BTreeSet::new();
         let mut read_ones = 0;
@@ -2555,18 +2570,42 @@ fn key_record_checks_catch_a_wrong_file() {
         let recovery: [u8; 32] = std::array::from_fn(|i| 0xc0 + i as u8);
         let recovery = aspis_keys::RecoveryKey::new(&recovery).unwrap();
         let own = RootFile::read(&file).unwrap().open(&recovery).unwrap();
-        let own: &[u8] = own.octets();
-        assert!(!panics(|| check_file_open(&file, 0, false, Some(own))));
-        assert!(panics(|| check_file_open(&file, 0, false, None)));
-        assert!(panics(|| check_file_open(&file, 0, false, Some(other))));
-        assert!(!panics(|| check_file_open(&file, 1, false, None)));
-        assert!(panics(|| check_file_open(&file, 1, false, Some(own))));
+        let (own, emergency) = (&own.private_key.octets()[..], &EMERGENCY_SECRET[..]);
+        let (other, zeros) = ((other, emergency), &[0; 32][..]);
+        let (own, own_and_another) = ((own, emergency), (own, zeros));
+        assert!(!panics(|| check_file_open(&file, 0, None, Some(own))));
+        assert!(panics(|| check_file_open(&file, 0, None, None)));
+        assert!(panics(|| check_file_open(&file, 0, None, Some(other))));
+        assert!(panics(|| check_file_open(
+            &file,
+            0,
+            None,
+            Some(own_and_another)
+        )));
+        assert!(!panics(|| check_file_open(&file, 1, None, None)));
+        assert!(panics(|| check_file_open(&file, 1, None, Some(own))));
         let mut changed = file.clone();
         changed[8] = 2;
-        assert!(panics(|| check_file_open(&changed, 0, false, Some(own))));
-        assert!(!panics(|| check_file_open(&changed, 0, true, Some(own))));
+        assert!(panics(|| check_file_open(&changed, 0, None, Some(own))));
+        let sealed = Some(emergency);
+        assert!(!panics(|| check_file_open(&changed, 0, sealed, Some(own))));
+        assert!(panics(|| check_file_open(
+            &changed,
+            0,
+            Some(&[7; 32]),
+            Some(own)
+        )));
+        // Nobody made an emergency secret of zeros.
+        let zeros = Some(zeros);
+        assert!(!panics(|| check_file_open(&changed, 0, zeros, None)));
+        assert!(panics(|| check_file_open(
+            &changed,
+            0,
+            zeros,
+            Some(own_and_another)
+        )));
         changed[60] ^= 1;
-        assert!(panics(|| check_file_open(&changed, 0, true, Some(own))));
+        assert!(panics(|| check_file_open(&changed, 0, sealed, Some(own))));
     });
 }
 

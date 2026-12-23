@@ -44,6 +44,8 @@ pub const RECORD_MAX: usize = 2 + SLOT_MAX + 64;
 
 /// The golden records of `crates/keys/tests/slot.rs`.
 const GOLDEN: &str = include_str!("../../../crates/keys/tests/data/golden.txt");
+/// X-Wing's published vectors, whose first pair is the golden emergency key.
+const EMERGENCY: &str = include_str!("../../../crates/crypto/tests/data/xwing-11.json");
 /// The keys that they are made of.
 const KEYS: &str = include_str!("../../../crates/x509/tests/data/keys.json");
 
@@ -70,6 +72,12 @@ fn test_key(name: &str, half: &str) -> Vec<u8> {
     let value = entry.split_once(&format!("\"{half}\": \"")).expect(half).1;
     unhex(value.split_once('"').expect("a value").0)
 }
+
+/// The golden emergency secret.
+pub static EMERGENCY_SECRET: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let secret = EMERGENCY.split_once("\"sk\": \"").expect("a secret key").1;
+    unhex(secret.split_once('"').expect("a value").0)
+});
 
 /// The pairs of private and public octets that a record of the seeds may
 /// hold.
@@ -99,17 +107,17 @@ fn recovery_octets(under: u8) -> [u8; 32] {
     std::array::from_fn(|i| (0xc0 + i as u8) ^ under)
 }
 
-/// Encrypts a private key into a record, over whatever the record says.
-fn seal_over(record: &[u8], fields: SealedFields<'_>, key: &[u8; 32], private: &[u8]) -> Vec<u8> {
+/// Encrypts secrets into a record, over whatever the record says.
+fn seal_over(record: &[u8], fields: SealedFields<'_>, key: &[u8; 32], secrets: &[u8]) -> Vec<u8> {
     let nonce = fields.nonce.try_into().expect("12 octets");
     let mut out = record.to_vec();
     let sealed = ChaCha20Poly1305Key::from_bytes(key).seal(
         nonce,
         &fields.covered,
-        private,
+        secrets,
         &mut out[fields.wrapped],
     );
-    sealed.expect("432 octets");
+    sealed.expect("the secrets' octets and a tag");
     out
 }
 
@@ -119,10 +127,11 @@ fn reseal(row: &[u8], under: u8) -> Vec<u8> {
     seal_over(row, fields, &wrapping_octets(under), &PAIRS[2].private)
 }
 
-/// Encrypts the root's key into a file.
-fn reseal_file(file: &[u8], under: u8) -> Vec<u8> {
+/// Encrypts the root's key and this emergency secret into a file.
+fn reseal_file(file: &[u8], under: u8, emergency: &[u8]) -> Vec<u8> {
     let fields = model::file_fields(file);
-    seal_over(file, fields, &recovery_octets(under), &PAIRS[3].private)
+    let secrets = [&PAIRS[3].private, emergency].concat();
+    seal_over(file, fields, &recovery_octets(under), &secrets)
 }
 
 /// The records' interface, as the gate embeds it.
@@ -290,17 +299,27 @@ pub fn check_file(octets: &[u8], got: Result<Vec<u8>, FileError>) {
 }
 
 /// A file opens exactly when it was sealed as it is, under this recovery key,
-/// with a public key that is its private key's, and gives that private key.
-/// `resealed` is whether [`reseal_file`] made it.
-pub fn check_file_open(file: &[u8], under: u8, resealed: bool, got: Option<&[u8]>) {
+/// with a public key that is its private key's, and with an emergency secret
+/// that isn't zeros. It gives that private key, and that emergency secret.
+/// `resealed` is the emergency secret with which [`reseal_file`] made it.
+pub fn check_file_open(
+    file: &[u8],
+    under: u8,
+    resealed: Option<&[u8]>,
+    got: Option<(&[u8], &[u8])>,
+) {
     let root = &PAIRS[3];
-    let want = if resealed {
-        model::file_fields(file).public_key == root.public
+    let want = if let Some(emergency) = resealed {
+        model::file_fields(file).public_key == root.public && emergency.iter().any(|o| *o != 0)
     } else {
         under == 0 && file == golden("root-file")
     };
     assert_eq!(got.is_some(), want, "whether a file opens");
-    assert!(got.is_none_or(|k| k == root.private), "another key");
+    if let Some((private, emergency)) = got {
+        assert!(private == root.private, "another key");
+        let own = resealed.unwrap_or(&EMERGENCY_SECRET);
+        assert!(emergency == own, "another emergency secret");
+    }
 }
 
 /// `key-record`'s entry: the mode, a row whose wrapping key is tried, and a
@@ -314,7 +333,8 @@ pub fn check_file_open(file: &[u8], under: u8, resealed: bool, got: Option<&[u8]
 ///   change gets past the tag;
 /// - 5 reads a root key's file. The second octet's low three bits say which
 ///   recovery key is tried, and the next one whether the file is sealed again
-///   first, under that key.
+///   first, under that key. The one after it takes zeros as the emergency
+///   secret then.
 pub fn record(data: &[u8]) {
     record_run(data);
 }
@@ -332,7 +352,7 @@ fn record_run(data: &[u8]) -> Vec<&'static str> {
         return slot_run(octets);
     }
     if mode == 5 {
-        return file_run(octets, under % 8, under & 8 != 0);
+        return file_run(octets, under % 8, under & 8 != 0, under & 16 != 0);
     }
     let under = under % 8;
     let resealed = mode == 4
@@ -402,13 +422,17 @@ fn page_run(page: &[u8], has_key: bool, under: u8, resealed: bool) -> Vec<&'stat
     vec!["key", if open.is_ok() { "opens" } else { "stays-shut" }]
 }
 
-fn file_run(octets: &[u8], under: u8, reseal: bool) -> Vec<&'static str> {
-    let resealed =
-        reseal && accepts(FILE, octets) && model::file_fields(octets).wrapped.len() == 432;
-    let file = if resealed {
-        reseal_file(octets, under)
+fn file_run(octets: &[u8], under: u8, reseal: bool, zeros: bool) -> Vec<&'static str> {
+    let fits = || accepts(FILE, octets) && model::file_fields(octets).wrapped.len() == 464;
+    let emergency = if zeros {
+        &[0; 32]
     } else {
-        octets.to_vec()
+        &EMERGENCY_SECRET[..]
+    };
+    let resealed = (reseal && fits()).then_some(emergency);
+    let file = match resealed {
+        Some(emergency) => reseal_file(octets, under, emergency),
+        None => octets.to_vec(),
     };
     let read = RootFile::read(&file);
     let again = |f: &RootFile| {
@@ -421,16 +445,14 @@ fn file_run(octets: &[u8], under: u8, reseal: bool) -> Vec<&'static str> {
         Err(e) => return vec![file_error(e)],
     };
     let recovery = RecoveryKey::new(&recovery_octets(under)).expect("not zeros");
-    let private = read.open(&recovery).ok();
+    let secrets = read.open(&recovery).ok();
     // What the service does next: it opens the pair.
-    let private = private.filter(|p| Composite::open(p, read.public_key()).is_some());
-    check_file_open(
-        &file,
-        under,
-        resealed,
-        private.as_ref().map(|p| &p.octets()[..]),
-    );
-    let opens = private.is_some();
+    let secrets = secrets.filter(|s| Composite::open(&s.private_key, read.public_key()).is_some());
+    let got = secrets
+        .as_ref()
+        .map(|s| (&s.private_key.octets()[..], &s.emergency.octets()[..]));
+    check_file_open(&file, under, resealed, got);
+    let opens = secrets.is_some();
     vec!["file", if opens { "opens" } else { "stays-shut" }]
 }
 
@@ -479,6 +501,32 @@ pub fn record_seeds() -> Seeds {
     push("slot-incarnation", slot(&put(&full, 3_063, &[0, 0, 0, 16])));
     push("slot-former", slot(&put(&full, 3_080, &[0; 16])));
     push("slot-domain", slot(&put(&full, full.len() - 5, b"-")));
+    // The emergency key is the slot's last 1,216 octets, and the last of its
+    // numbers of 12 bits ends 64 octets before them.
+    let emergency = golden("slot-emergency");
+    let key = emergency.len() - 1_216;
+    push("slot-emergency", slot(&emergency));
+    push(
+        "slot-emergency-cut",
+        slot(&emergency[..emergency.len() - 1]),
+    );
+    let changes: [(&str, usize, &[u8]); 6] = [
+        // 3,328 and 3,329, first and last.
+        ("first", key, &[0x00, 0x0d]),
+        ("first-over", key, &[0x01, 0x0d]),
+        ("last", key + 1_150, &[0x00, 0xd0]),
+        ("last-over", key + 1_150, &[0x10, 0xd0]),
+        ("seed", key + 1_152, &[0xff; 32]),
+        ("x25519", key + 1_184, &[0; 32]),
+    ];
+    for (name, at, with) in changes {
+        let name = format!("slot-emergency-{name}");
+        push(&name, slot(&put(&emergency, at, with)));
+    }
+    // One octet less, and all the lengths say so.
+    let short = put(&emergency, key - 8, &1_219u32.to_be_bytes());
+    let short = put(&short, key - 4, &1_215u32.to_be_bytes());
+    push("slot-emergency-short", slot(&short[..short.len() - 1]));
 
     let rows = [("operational", 0), ("tree", 3)];
     for (name, own) in rows {
@@ -528,6 +576,7 @@ pub fn record_seeds() -> Seeds {
     push("file", input(5, 0, &file));
     push("file-other-key", input(5, 1, &file));
     push("file-resealed", input(5, 8 + 2, &file));
+    push("file-no-emergency", input(5, 8 + 16, &file));
     push("file-cut", input(5, 0, &file[..file.len() - 1]));
     push("file-longer", input(5, 0, &[&file[..], &[0]].concat()));
     push("file-head", input(5, 0, &file[..5]));
@@ -548,6 +597,9 @@ pub fn record_seeds() -> Seeds {
         ("public", 60, 0),
         ("nonce", 2_395, 0),
         ("wrapped", 2_500, 0),
+        // The emergency secret, before the tag of 16 octets and the tail's
+        // count.
+        ("emergency", file.len() - 4 - 16 - 1, 0),
         ("last", file.len() - 1, 1),
     ] {
         let changed = put(&file, at, &[with]);
@@ -558,6 +610,15 @@ pub fn record_seeds() -> Seeds {
         "file-nonce-zeros",
         input(5, 8, &put(&file, 2_395, &[0; 12])),
     );
+    // The encrypted secrets with one octet less and one more, whose length is
+    // at 2,407.
+    for (name, len) in [("shorter", 463u32), ("wider", 465)] {
+        let mut wrapped = file[2_411..2_411 + 464].to_vec();
+        wrapped.resize(len as usize, 0);
+        let changed = [&file[..2_407], &len.to_be_bytes(), &wrapped, &[0; 4]].concat();
+        push(&format!("file-{name}"), input(5, 0, &changed));
+        push(&format!("file-{name}-resealed"), input(5, 8, &changed));
+    }
 
     for v in seeds::wire_vectors(&interface().wire[0]) {
         let (mode, under) = match v.rule.as_str() {
