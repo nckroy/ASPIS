@@ -20,7 +20,7 @@ use crate::{CORE_LIMIT, MAX_SEQUENCE, Name, PAGE, RUNS, SEALED, TAG, WRAPPED};
 /// How much stack below its own frame [`copy`] overwrites, in octets.
 ///
 /// `crates/rt/tests/crash_stack.rs` measures how deep a copy goes on the host,
-/// and checks that it is less than a third of this: 41,224 octets at most, in a
+/// and checks that it is less than a third of this: 41,240 octets at most, in a
 /// debug and a release build, for either key and for both. A copier's
 /// stack needs this much, a little more for its own frames, and whatever its
 /// [`Snapshot`] and [`Medium`] use.
