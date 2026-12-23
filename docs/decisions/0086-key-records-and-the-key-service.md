@@ -30,9 +30,9 @@ Building it showed these numbers, on a developer's laptop. Nothing was measured 
 |---|---|
 | A signature | 3,693 octets, about 3 ms |
 | A search for a key | 147 ms at the median, 1,082 ms at the slowest seen |
-| The slot's record | 2,820 octets at first, 3,693 at most |
+| The slot's record | 2,820 octets at first, and 4,919 at most, 1,226 of them for the emergency public key |
 | A row of the key table | 2,848 octets, or 2,866 with a date |
-| The file of a saved root key (C35) | 2,847 octets |
+| The file of a saved root key (C35, C85) | 2,879 octets |
 | An open key in memory | about 159 KiB |
 
 The options considered:
@@ -80,6 +80,7 @@ C25's work has six steps. The first two and the interface files of the third are
    | At most 16 former authorities, the newest first | [0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 5 |
    | The key table's ID | Rule 3 |
    | The realm that the identity was first certified for | Rule 10 |
+   | The emergency public key, if the node has one | What copies of crashed servers' memory are encrypted to ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3, proposed; C85) |
 
    - **The checks, in order:** the length, the version, the sealing method, the algorithm, every other field's bounds, the authority against the one that the public key gives ([0070](0070-the-object-id-format.md), rule 8), and the private key against the public one.
    - **What isn't known is never written over.** A slot of another version, sealing method or algorithm, or a damaged one, stops the service for this boot, and stays as it is. A mistake there would end the node's identity.
@@ -134,6 +135,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - Nobody may ask for a signature by it. `certify_node` makes the certificate by which it vouches for the operational key ([0029](0029-founding-node-self-signed-certificate.md)), and builds the statement itself, with [0083](0083-the-certificate-profile-and-its-library.md)'s library. It is valid for 7 days, from a minute before the time given. The service checks the certificate before it returns it. The key is open for that alone.
     - **It waits while a root key is there,** with `not_now` and `root_key`. So at most five keys are ever open: those of the four purposes, and one of these two. Each takes about 159 KiB, and a service that runs out of memory ends.
     - The caller gives the realm's name and the time, since the service has no clock. So whoever may call it can have a statement for any week, but always for this node and its current operational key.
+    - **It also stores the emergency public key** ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3, proposed; C85). The caller gives the SHA3-256 of the key, and never a key. If the slot has that key, nothing is written for it, so a repeat is safe, also after a restart. If the service has it in memory, from this run's `end` (rule 11), the key goes into the slot in the same write as the realm, and takes the place of an earlier run's key for the same realm. Otherwise the answer is `no_emergency`, and nothing is signed or stored. Without a digest the slot keeps what it has, as at a renewal.
     - **One identity, one realm.** The first call stores the realm's name in the slot before it signs. Another name is then refused, for as long as the node has this identity. **There is no way back from a wrong name,** since a way back would let one genesis key vouch in two realms. That is Claude's default (C35): the ceremony stores the name last, and `status` shows it. A node with a wrong name can take a new identity.
 11. **Three interfaces serve the clients,** all `[local]`, and unpublished until C36 has used them.
     - **`aspis.keys/1`** (`0x0204`): `sign`, `public_key` and `info`. One session is one key. **The grant names a purpose, not a key,** since a boot manifest can't know a key's ID. A bind is refused while there is no key for the purpose. A locked key can be bound, so that its client learns that it is locked.
@@ -154,17 +156,18 @@ C25's work has six steps. The first two and the interface files of the third are
 
     | Methods | What they do |
     |---|---|
-    | `make` | The spare key becomes the root key of a realm and generation |
+    | `make` | The spare key becomes the root key of a realm and generation, and the emergency secret is drawn |
     | `seal`, `sealed`, `recovery` | Encrypt it under a new recovery key, and give the file and that key |
     | `fill`, `open` | Put a saved file into a staging area, in pieces of at most 768 octets, and open the key in it |
-    | `check` | Compares a file that was read back with the key in memory |
+    | `check` | Compares a file that was read back with both secrets in memory |
     | `sign` | Signs a digest, 16 times in a session at most |
-    | `end` | Erases the key, and refuses while a key that was made here is unchecked |
+    | `end` | Erases both secrets, and refuses while a key that was made here is unchecked |
 
-    - **The saved file** is `root_file` of `aspis.keys.record/1`, 2,847 octets: the format's version, the algorithm, the protection, the root's generation, the realm's ID, the public key, a nonce, and the private key, encrypted with ChaCha20-Poly1305 as in a row (rule 4). Every other octet is authenticated. **The recovery key is 32 random octets from physical entropy.** Whoever has it and the file has the realm's root key, and without it the file is worth nothing. How the two are kept apart is the ceremony's.
+    - **The saved file** is `root_file` of `aspis.keys.record/1`, 2,879 octets: the format's version, the algorithm, the protection, the root's generation, the realm's ID, the public key, a nonce, and the private key with the emergency secret behind it, encrypted as one text with ChaCha20-Poly1305 as in a row (rule 4). Every other octet is authenticated. **The recovery key is 32 random octets from physical entropy.** Whoever has it and the file has the realm's root key, and can open the encrypted copies of the realm's crashed servers. With a copy of a storage server, that opens a node's disk ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 12, proposed). Without the recovery key the file is worth nothing. **So the two must be kept apart.** How is the ceremony's.
+    - **The emergency secret goes with the root key everywhere** (C85): it is drawn, sealed, checked and erased with it. `make` and `open` also answer with the SHA3-256 of its public key. After the `end` of a key that was saved here, the service keeps that public key in memory, for `certify_node` (rule 10).
     - **There is one root key at a time, and it belongs to one client.** Everybody else hears `busy`. The key, the staging area, the encrypted file and the recovery key are erased together: by `end`, when the client has no session left, after 3 hours, when the machine was resumed ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), when the service stops or fails, and at a shutdown.
     - The logic is built, and tested on the host. All of this is Claude's default. The program doesn't serve it yet.
-    - `status` also gives the realm that the identity was certified for, if any, and whether a root key is there (C35). And it gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
+    - `status` also gives the realm that the identity was certified for, if any, whether a root key is there (C35), and the SHA3-256 of the slot's emergency public key, if it has one (C85). And it gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
 12. **The slot has an interface of its own,** `aspis.store.genesis/1` (`0x0217`), which the storage server serves to the key service alone.
     - **The record goes through in pieces** of at most 768 octets, which fit a message. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
     - **There are two ways to change the slot, so that no counter of an authority ever goes back.** `replace` touches no counter. `renew` stores a new identity and starts its authority's counter in one change, and refuses an authority that has a counter already. After a crash there are both or neither.
