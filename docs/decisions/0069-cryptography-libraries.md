@@ -4,7 +4,7 @@
 # 0069. The cryptography libraries: RustCrypto and dalek
 
 - **Status:** Accepted
-- **Date:** 2026-11-26, updated 2026-12-19
+- **Date:** 2026-11-26, updated 2026-12-22
 
 ## Context
 
@@ -47,6 +47,7 @@ Claude drafted this record from the project owner's choice of 2026-11-26.
    - **The RSA search isn't constant time.** The primes it accepts pass through variable-time code, so timing it, or sharing a core with it, could tell another program something about them. So it runs only where no program outside the trusted servers can do either, and ahead of need, so that no request waits for it. C25 decides how. For the keys of program instances, that rests on D58's direction, which is final when C25 builds the key service ([design backlog](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). A leak would weaken the RSA half alone.
    - **Encapsulation** takes its 32 random bytes (*m*). **ML-DSA signing** is hedged with 32 random bytes from the caller. **Composite signing** takes 112: ML-DSA's 32, a 32-byte PSS salt, and 48 that seed RSA's blinding.
    - **The hybrid key exchange** takes the same inputs: the client's key takes ML-KEM-768's 64-byte seed and an X25519 secret key, and the server's encapsulation takes *m* and an ephemeral X25519 secret key.
+   - **The object store** draws nothing either. Its caller gives it the volume's key and the random prefix of the numbers that name each encryption ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10). It builds the crate with `aead` and `sha3` alone, and uses ChaCha20-Poly1305 with a nonce of zeros. That is safe only because each of its keys is used for one encryption: SHA3-256 makes one for each block, from the volume's key, the number and the address.
    - **Deterministic signing** exists for known-answer tests only. The composite refuses randomness in which any of the three parts is all zero. An all-zero hedge would select deterministic ML-DSA.
 4. **ASPIS implements the composite.** `id-MLDSA65-RSA3072-PSS-SHA512` (OID 1.3.6.1.5.5.7.6.41) follows RFC 10073, sections 2 to 4 and 6:
    - **The message representative** is M′ = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ SHA-512(M). The label is `COMPSIG-MLDSA65-RSA3072-PSS-SHA512`, and ctx is at most 255 bytes.
@@ -78,6 +79,7 @@ Claude drafted this record from the project owner's choice of 2026-11-26.
    - AES-256-GCM and AES-128-GCM use the test cases of the GCM specification. ML-KEM-768 and ML-DSA-65 use NIST's ACVP vectors, and the composite uses RFC 10073, Appendix E. RSASSA-PSS uses Project Wycheproof's vectors, because NIST's samples have none with these parameters, and Appendix E's RSA signatures with the salts recovered from them. HMAC_DRBG uses NIST's ACVP vectors.
    - QUIC's packet protection and header-protection masks use RFC 9001, Appendix A, and the AES masks also FIPS 197's examples (as updated in 2023).
    - RFC 10024 publishes no test vectors. The hybrid is tested by composition: with fixed inputs from the ACVP ML-KEM-768 and RFC 7748 vectors, its shares and secret must equal the concatenations of the components' outputs.
+   - The object store's block keys and masks are its own construct, so no standard has vectors for them. `crates/store/tests/golden.rs` pins the sealed octets of each kind of block for a fixed key. A second encoder made them: a script written from the format's tables, with a ChaCha20-Poly1305 of its own that was checked against RFC 8439's vector.
    - The AES-128-GCM cases and QUIC's vectors run with the `quic` feature. The tests run with and without it.
    - Each vector file keeps its source's notice ([0033](0033-contributions-docs-license-and-notice-years.md), rule 3).
 8. **libcrux is the differential oracle.**
@@ -97,7 +99,7 @@ Claude drafted this record from the project owner's choice of 2026-11-26.
 
 ## References
 
-- [0003](0003-hybrid-post-quantum-cryptography.md), [0008](0008-mpl-2.0-license.md), [0015](0015-jwt-tokens-and-oidc-identity.md), [0020](0020-realm-certificate-authority.md), [0021](0021-entropy-before-keys.md), [0037](0037-initial-image-format-and-contents.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md)
+- [0003](0003-hybrid-post-quantum-cryptography.md), [0008](0008-mpl-2.0-license.md), [0015](0015-jwt-tokens-and-oidc-identity.md), [0020](0020-realm-certificate-authority.md), [0021](0021-entropy-before-keys.md), [0037](0037-initial-image-format-and-contents.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0077](0077-the-object-store-and-the-storage-servers.md)
 - [RFC 10073, Composite ML-DSA for use in X.509](https://www.rfc-editor.org/rfc/rfc10073)
 - [RFC 10024, PQ/T hybrid key agreement for TLS 1.3](https://www.rfc-editor.org/rfc/rfc10024)
 - [RFC 9001, Using TLS to Secure QUIC](https://www.rfc-editor.org/rfc/rfc9001)
