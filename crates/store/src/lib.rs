@@ -28,8 +28,8 @@
 //!
 //! The crate is `no_std`, allocates nothing, has no `unsafe` code and
 //! never panics on what it reads (ADR 0068, rules 1 and 2). It has one
-//! caller: the storage server's one thread, which is both a server and the
-//! pager of every object on the volume (ADR 0077, rule 1).
+//! caller: the one thread of the storage server that serves, which is both a
+//! server and the pager of every object on the volume (ADR 0077, rule 1).
 
 #![no_std]
 #![forbid(unsafe_code)]
