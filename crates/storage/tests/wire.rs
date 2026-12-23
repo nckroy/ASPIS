@@ -729,6 +729,35 @@ fn a_fault_handler_asks_why_a_page_isnt_there() {
     assert!(matches!(e.kind, ErrorKind::Rpc(RpcError::NoSuchObject(_))));
 }
 
+/// An ID is free once its object's deletion is committed. The session that
+/// says why the first object has no page says nothing of the next one, if
+/// that is another manager's.
+#[test]
+fn page_errors_of_an_id_that_another_manager_has() {
+    let w = World::new();
+    let (mut a, mut b) = (Client::new(&w, FIRST), Client::new(&w, SECOND));
+    let mut old = a.create(1, PAGE, 0).unwrap();
+    a.commit(&[1]).unwrap();
+    a.delete(1).unwrap();
+    a.commit(&[1]).unwrap();
+    let deleted = Err(Said::failed("object_deleted"));
+    assert_eq!(old.why(0), deleted);
+    let mut new = b.create(1, 5 * PAGE, 0).unwrap();
+    refused(a.open_read_only(1), "no_such_object");
+    for offset in [0, 4 * PAGE, 5 * PAGE] {
+        assert_eq!(old.why(offset), deleted);
+    }
+    // B's own says all of it.
+    assert_eq!(new.why(4 * PAGE), Ok((4 * PAGE, PAGE)));
+    assert_eq!(new.why(5 * PAGE), Err(Said::failed("past_end")));
+    // Nor does B's say anything once the ID is A's again.
+    b.delete(1).unwrap();
+    b.commit(&[1]).unwrap();
+    let mut again = a.create(1, PAGE, 0).unwrap();
+    assert_eq!(new.why(0), deleted);
+    assert_eq!(again.why(0), Ok((0, PAGE)));
+}
+
 // ---- Who asks -------------------------------------------------------------------
 
 /// Two managers, and one session that has no role.

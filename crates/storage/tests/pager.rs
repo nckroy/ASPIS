@@ -531,6 +531,81 @@ fn an_eviction_goes_in_steps() {
     });
 }
 
+/// How many steps an eviction of this many clean pages takes, and how many
+/// it evicts.
+fn steps(w: &mut Whole<'_, '_>, pages: u32) -> (u32, u32) {
+    let wanted = Wanted {
+        pages,
+        phase: Phase::Clean,
+        until: u64::MAX,
+    };
+    let key = w.server.key();
+    w.server.evict(key, 1, wanted);
+    for steps in 1..100_000 {
+        w.cache.turn();
+        if let Some(done) = w.server.work(Piece::Evict) {
+            return (steps, done.evicted);
+        }
+    }
+    panic!("the sweep has no end");
+}
+
+/// One manager's long objects with nothing in them don't put off the
+/// eviction of another's pages, whatever the manager did to them before.
+#[test]
+fn an_eviction_beside_long_objects() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Were {
+        Empty,
+        /// They had all of the volume in turn, with the last page used.
+        Long,
+        /// The same, and a page in the middle is an IPC buffer, which stays.
+        Pinned,
+    }
+    for were in [Were::Empty, Were::Long, Were::Pinned] {
+        around(64).run(|w| {
+            // The hand is at the first row, so it passes A's before B's.
+            for n in 1..=MOST_EACH as u64 {
+                let m = make(w, n, 0, LARGEST);
+                if were == Were::Empty {
+                    continue;
+                }
+                let free = w.server.storage().unwrap().store().info().available;
+                let pages = free - 200;
+                assert!(pages > 1_000, "{pages} pages");
+                resize(w, n, pages * PAGE);
+                w.read(m, pages - 1).unwrap();
+                if were == Were::Pinned {
+                    w.read(m, 100).unwrap();
+                    assert!(w.cache.pin(m, 100, true));
+                }
+                resize(w, n, 0);
+                // What it had is free again after two checkpoints.
+                for _ in 0..3 {
+                    w.outside.sleep_ms(CHECKPOINT_SECONDS * 1_000);
+                    w.idle();
+                }
+                let stays: &[u64] = if were == Were::Pinned { &[100] } else { &[] };
+                assert_eq!(w.cache.resident_pages(m), stays);
+                // What it gains again is looked for again.
+                resize(w, n, PAGE);
+                holds(w, m, 0..PAGE, 0);
+                resize(w, n, 0);
+            }
+            w.turn(|s| s.create(id(99), B, 8 * PAGE, 0)).unwrap();
+            let m = w.memory(id(99)).unwrap();
+            holds(w, m, 0..8 * PAGE, 0);
+            // Two turns, of which each passes an object in one step. A page
+            // that stays costs the way to it.
+            let pinned = if were == Were::Pinned { MOST_EACH } else { 0 };
+            let (took, evicted) = steps(w, 8);
+            println!("{were:?}: {took} steps");
+            assert_eq!(evicted, 8);
+            assert!(took <= 4 + 2 * 2 * pinned as u32, "{took} steps");
+        });
+    }
+}
+
 /// A fault reads the page and the way to it, and nothing else.
 #[test]
 fn what_a_fault_reads() {
@@ -761,6 +836,84 @@ fn no_memory_object() {
     });
 }
 
+/// An object of so many pages whose commit isn't promoted, with its first
+/// page dirty again. The commit's promotion is work for later, and nothing
+/// here gives the server time for it.
+fn unpromoted(w: &mut Whole<'_, '_>, pages: u64) -> Memory {
+    let m = make(w, 1, pages * PAGE, 0);
+    commit(w, 1).unwrap();
+    w.idle();
+    for page in 0..pages {
+        w.write(m, page * PAGE, &[1; PAGE as usize]).unwrap();
+    }
+    commit(w, 1).unwrap();
+    w.write(m, 0, &[2; PAGE as usize]).unwrap();
+    assert!(promotes(w));
+    // Nothing of the tree is in memory, so the disk is asked.
+    forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+    m
+}
+
+/// Whether a commit isn't promoted yet.
+fn promotes(w: &Whole<'_, '_>) -> bool {
+    let mut s = w.server.storage().unwrap();
+    s.store().info().promoting > 0
+}
+
+/// Before it writes a page back, the server promotes what the object's last
+/// commit left over. That can take longer than a turn has, and then the
+/// page is as dirty as before.
+#[test]
+fn a_promotion_that_takes_long() {
+    around(LIMIT).run(|w| {
+        let m = unpromoted(w, 1_000);
+        w.disk.takes(2_000);
+        let mut tries = 0;
+        while let Err(e) = commit(w, 1) {
+            tries += 1;
+            assert!(tries < 100, "no end");
+            assert_eq!(e, Refused::Unfinished);
+            assert!(w.server.storage().unwrap().takes_changes());
+            if promotes(w) {
+                assert_eq!(w.cache.state(m, 0), Some(true));
+            }
+        }
+        println!("{tries} tries were in vain");
+        assert!(tries > 0);
+        assert_eq!(w.cache.state(m, 0), Some(false));
+    });
+}
+
+/// A read that fails while the server promotes harms nothing, whichever it
+/// is.
+#[test]
+fn a_promotion_that_cant_be_read() {
+    let mut failed = 0;
+    for nth in 0..200 {
+        let promoted = around(LIMIT).run(|w| {
+            let m = unpromoted(w, 300);
+            w.disk.fault(|d| d.fail_read(nth, false));
+            let is = commit(w, 1);
+            if is.is_ok() || !promotes(w) {
+                return true;
+            }
+            assert_eq!(is, Err(Refused::Failed), "read {nth}");
+            assert!(w.server.storage().unwrap().takes_changes(), "read {nth}");
+            assert_eq!(w.cache.state(m, 0), Some(true), "read {nth}");
+            w.disk.mend();
+            commit(w, 1).unwrap();
+            assert_eq!(w.cache.state(m, 0), Some(false));
+            false
+        });
+        if promoted {
+            break;
+        }
+        failed += 1;
+    }
+    println!("{failed} reads");
+    assert!((3..200).contains(&failed), "{failed} reads");
+}
+
 // ---- A volume that stops ----------------------------------------------------------
 
 /// Each thing that can go wrong between a page's clean and its write stops
@@ -959,6 +1112,22 @@ fn a_driver_that_is_gone() {
     session.world().refuses = false;
     assert_eq!(ask(0), None);
     assert_eq!(cache.read(m, 0).unwrap()[0], 7);
+
+    // One that doesn't answer costs each turn one limit, and the turn after
+    // it answers finds it.
+    assert!(cache.clone().evict(&slots, 0, 1));
+    session.world().silent = true;
+    for _ in 0..2 {
+        let before = session.world().now;
+        assert_eq!(code(Err::<(), _>(ask(0))), VOLUME_OFFLINE);
+        assert_eq!(session.world().now - before, Session::LIMIT);
+    }
+    session.world().silent = false;
+    assert_eq!(ask(0), None);
+    assert_eq!(cache.read(m, 0).unwrap()[0], 7);
+    assert!(server.storage().unwrap().takes_changes());
+    cache.write(m, 0, 0, &[6; PAGE as usize]).unwrap();
+    commit().unwrap();
 
     cache.write(m, 0, 0, &[8; PAGE as usize]).unwrap();
     session.world().silent = true;

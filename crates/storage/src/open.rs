@@ -72,6 +72,11 @@ pub struct Open {
     /// The pages of its memory object: enough for `maximum`, and one at
     /// least.
     pub pages: u64,
+    /// The end of the highest page that can be resident. A client can open
+    /// a long object with nothing in it, so whoever looks for pages stops
+    /// here and not at `pages`. Only a Supply makes a page resident, so
+    /// only that raises it.
+    pub reach: u64,
     /// Whether there is a capability only to read it.
     pub read_only: bool,
 }

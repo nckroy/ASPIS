@@ -36,6 +36,7 @@ use crate::{
     open::{Open, ROWS},
     pager::{Cached, Machine, PAGE, Pager, Storage, Undone},
     start::Process,
+    wire::Managers,
 };
 
 /// The most octets of an object, and of its memory. It bounds the search for
@@ -127,6 +128,7 @@ impl<M: Machine> Storage<'_, M> {
             maximum,
             // No memory object is empty.
             pages: maximum.div_ceil(PAGE).max(1),
+            reach: 0,
             read_only: false,
         };
         let (badge, slots) = self.table.take(row, open).ok_or(Refused::System)?;
@@ -390,6 +392,7 @@ pub enum Step {
 /// that it serves are in [`wire`](crate::wire).
 pub struct Server<'c, 'm, M: Machine> {
     storage: &'c RefCell<Storage<'m, M>>,
+    pub(crate) managers: Managers,
     registry: Registry<Cached<'c, 'm, M>, 1, ROWS>,
     key: Key,
     clock: Clock,
@@ -417,6 +420,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             clock: Clock::new(s.process.now_ms(), 1_000),
             generation: s.store.info().generation,
             storage,
+            managers: Managers::default(),
             registry,
             key,
             reported: false,

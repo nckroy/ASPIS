@@ -10,7 +10,10 @@
 //! objects, and can't create one.
 //!
 //! **A session of page errors is an object's.** Each reply that gives an
-//! object's memory makes one, and the caller's account pays for it.
+//! object's memory makes one, and the caller's account pays for it. It
+//! outlives the object, whose ID another manager may use after that. So it
+//! answers only for an object of the manager that it was made for
+//! ([`Managers`]).
 //!
 //! The kernel and the memory server send on the same endpoint, each with
 //! kernel badges. [`Key::MARK`] tells the two apart.
@@ -18,6 +21,7 @@
 use core::cell::RefMut;
 
 use aspis_call::{
+    accounts::Payer,
     authorize::Objects,
     grants::Groups,
     limits::{Bound, Limits, Served, Table},
@@ -199,6 +203,7 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
         };
         let mut on = On {
             storage,
+            managers: &mut self.managers,
             host,
             value: [0; MAX_ATTRIBUTE],
         };
@@ -279,9 +284,31 @@ impl<M: Machine> reclaim::Server for Reclaim<'_, '_, '_, M> {
     }
 }
 
+/// Which manager each account is. A session that no bind made has no role,
+/// but the account of the session whose reply gave it, which is its grant's.
+/// A grant keeps its role and its account for the whole run.
+#[derive(Debug, Default)]
+pub(crate) struct Managers([Option<(Payer, u32)>; LIMITS.grants as usize]);
+
+impl Managers {
+    fn of(&self, payer: Payer) -> Option<u32> {
+        let mut all = self.0.iter().flatten();
+        all.find(|(of, _)| *of == payer)
+            .map(|(_, manager)| *manager)
+    }
+
+    /// None if there are more accounts than grants, which can't be.
+    fn note(&mut self, payer: Payer, manager: u32) -> Option<()> {
+        let is = |p: &&mut Option<(Payer, u32)>| p.is_none_or(|(of, _)| of == payer);
+        *self.0.iter_mut().find(is)? = Some((payer, manager));
+        Some(())
+    }
+}
+
 /// One request on a session.
 struct On<'v, 'c, 'm, M: Machine> {
     storage: RefMut<'c, Storage<'m, M>>,
+    managers: &'v mut Managers,
     host: &'v mut dyn Host<CSlot>,
     /// An attribute's value, while it is sent.
     value: [u8; MAX_ATTRIBUTE],
@@ -296,7 +323,9 @@ impl<M: Machine> On<'_, '_, '_, M> {
 
     /// A session of an object's page errors. One that no reply gives ends
     /// with the call, so it is made before anything is changed.
-    fn errors<'a>(&mut self, object: [u8; 32]) -> Answer<'a, CSlot> {
+    fn errors<'a>(&mut self, object: [u8; 32], manager: u32) -> Answer<'a, CSlot> {
+        let noted = self.managers.note(self.host.session().payer, manager);
+        noted.ok_or_else(|| Fail::rpc(internal()))?;
         let label = self.host.session().label;
         let session = self.host.issue(Issue {
             served: PAGE_ERROR,
@@ -338,7 +367,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         // It names no object that isn't there.
         let role = self.host.session().role;
         let manager = role.ok_or_else(|| Fail::rpc(not_granted()))?;
-        let errors = self.errors(req.object)?;
+        let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
         let made = self.storage.create(id, manager, req.size, req.maximum);
         Ok(m::create::Reply {
@@ -354,7 +383,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         req: m::open::Request<'a>,
     ) -> Answer<'a, m::open::Reply<'a, CapArg<'a, CSlot>>> {
         let manager = self.manager()?;
-        let errors = self.errors(req.object)?;
+        let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
         let open = self.storage.open(id, manager, req.maximum).map_err(fail)?;
         Ok(m::open::Reply {
@@ -371,7 +400,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         req: m::open_read_only::Request<'a>,
     ) -> Answer<'a, m::open_read_only::Reply<'a, CapArg<'a, CSlot>>> {
         let manager = self.manager()?;
-        let errors = self.errors(req.object)?;
+        let errors = self.errors(req.object, manager)?;
         let id = ObjectId::from_octets(req.object);
         let open = self.storage.open_read_only(id, manager).map_err(fail)?;
         Ok(m::open_read_only::Reply {
@@ -544,8 +573,11 @@ impl<M: Machine> page_error::Server for On<'_, '_, '_, M> {
             // One that was bound, and not made for an object.
             return Err(Fail::rpc(no_such_object()));
         };
+        let manager = self.managers.of(self.host.session().payer);
+        let manager = manager.ok_or_else(|| Fail::rpc(internal()))?;
         let page = req.offset / PAGE;
-        let checked = self.storage.check(ObjectId::from_octets(object), page);
+        let id = ObjectId::from_octets(object);
+        let checked = self.storage.check(id, manager, page);
         checked.map_err(Fail::app)?;
         Ok(page_error::methods::page_error::Reply {
             offset: page * PAGE,

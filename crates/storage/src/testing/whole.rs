@@ -11,6 +11,8 @@
 //!   most [`GROUP`], but for the pages past an object's end;
 //! - a page request reads one page, and no more nodes of the tree than are
 //!   on the ways to the object's header and to the page ([`READS`]);
+//! - no page of an open object is resident past where the server would look
+//!   for one ([`Open::reach`]);
 //! - it isn't longer than [`LONGEST_TURN_MS`];
 //! - the volume gives back every page that left the memory, as it was.
 //!   With a disk that has a fault, a page that can't be read says nothing.
@@ -42,7 +44,7 @@ use crate::{
     calls::LONGEST_TURN_MS,
     clock::Piece,
     disk::Line,
-    open::Table,
+    open::{Open, ROWS, Table},
     pager::{GROUP, Machine, Storage},
     serve::{Server, Step},
 };
@@ -247,6 +249,7 @@ impl<'m> Whole<'_, 'm> {
         let turn = self.cache.turn();
         assert!(turn.copied <= self.frames as u64, "{turn:?}");
         assert!(turn.evicted <= most_evicted, "{turn:?}");
+        self.reaches();
         for left in self.cache.left() {
             let Some((id, size)) = self.object(left.memory) else {
                 continue;
@@ -271,10 +274,19 @@ impl<'m> Whole<'_, 'm> {
         self.cache.turn();
     }
 
+    /// Every resident page is one that the server can find.
+    fn reaches(&self) {
+        let s = self.server.storage().unwrap();
+        for (&Open { id, reach, .. }, slots) in (0..ROWS).filter_map(|row| s.table().get(row)) {
+            let last = self.cache.last_resident(self.cache.of(slots).unwrap());
+            assert!(last < Some(reach), "page {last:?} of {id}, over {reach}");
+        }
+    }
+
     /// The object that has this memory, and its size.
     fn object(&self, memory: Memory) -> Option<(ObjectId, u64)> {
         let mut s = self.server.storage()?;
-        let mut open = (0..crate::open::ROWS).filter_map(|row| s.table().get(row));
+        let mut open = (0..ROWS).filter_map(|row| s.table().get(row));
         let (open, _) = open.find(|(_, slots)| self.cache.of(slots) == Some(memory))?;
         let (id, manager) = (open.id, open.manager);
         Some((id, s.store().stat(id, manager).ok()?.size))

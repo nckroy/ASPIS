@@ -287,6 +287,15 @@ impl Cache {
         here.map(|(page, _)| *page).collect()
     }
 
+    /// The highest page of an object that is resident.
+    pub fn last_resident(&self, memory: Memory) -> Option<u64> {
+        let i = self.0.borrow();
+        let mut index = i.objects[&memory].index.iter().rev();
+        index
+            .find(|(_, p)| matches!(p, Page::Here(_)))
+            .map(|p| *p.0)
+    }
+
     /// The oldest page request that waits.
     pub fn request(&self) -> Option<Asks> {
         self.0.borrow_mut().requests.pop_front()

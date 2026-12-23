@@ -237,7 +237,12 @@ impl<'m, M: Machine> Storage<'m, M> {
             return;
         }
         match self.store.read_page(id, page, self.page) {
-            Ok(()) => self.memory.supply(&slots, page, self.page),
+            Ok(()) => {
+                self.memory.supply(&slots, page, self.page);
+                if let Some(open) = self.table.get_mut(row) {
+                    open.reach = open.reach.max(page + 1);
+                }
+            }
             Err(e) => {
                 let key = self.why(id, page, e);
                 self.memory.fail(&slots, page, &octets(&key));
@@ -245,9 +250,20 @@ impl<'m, M: Machine> Storage<'m, M> {
         }
     }
 
-    /// Whether a page of an object can be supplied now, and if not, why.
-    pub(crate) fn check(&mut self, id: ObjectId, page: u64) -> Result<(), Key<'static>> {
-        let checked = self.store.check_page(id, page);
+    /// Whether a page of a manager's object can be supplied now, and if not,
+    /// why. An ID is free once a deletion is committed, so another manager
+    /// may have an object with it. This one's is deleted all the same.
+    pub(crate) fn check(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        page: u64,
+    ) -> Result<(), Key<'static>> {
+        let checked = match self.store.owner(id) {
+            Ok(Some(owner)) if owner == manager => self.store.check_page(id, page),
+            Ok(_) => Err(Error::NoSuchObject),
+            Err(e) => Err(e),
+        };
         checked.map_err(|e| self.why(id, page, e))
     }
 
@@ -289,10 +305,10 @@ impl<'m, M: Machine> Storage<'m, M> {
         let Some((open, slots)) = self.table.get(row) else {
             return Ok(());
         };
-        let (id, pages) = (open.id, open.pages);
+        let (id, reach) = (open.id, open.reach);
         let resident = self.memory.resident(slots).ok_or(Undone::Failed)?;
         let size = self.size(id).map_err(|_| Undone::Failed)?;
-        let end = size.div_ceil(PAGE).min(pages);
+        let end = size.div_ceil(PAGE).min(reach);
         let (mut first, mut seen) = (0, 0);
         // An object may be long, and have few pages in memory.
         while first < end && seen < resident {
@@ -382,7 +398,7 @@ impl<'m, M: Machine> Storage<'m, M> {
     pub(crate) fn clear_growth(&mut self, row: usize, old: u64, new: u64) -> Option<()> {
         let (open, slots) = self.table.get(row)?;
         let cut = old / PAGE;
-        let end = new.div_ceil(PAGE).min(open.pages);
+        let end = new.div_ceil(PAGE).min(open.reach);
         let mut first = cut;
         while first < end {
             let count = (end - first).min(GROUP.into()) as u32;
@@ -414,6 +430,31 @@ impl<'m, M: Machine> Storage<'m, M> {
         if !done {
             let said = format_args!("pages past the end of an object stay in memory");
             self.process.log(said);
+        }
+        self.lower_reach(row, first);
+    }
+
+    /// Lowers a row's [`Open::reach`] to the end of its highest resident
+    /// page, or to `least` if that is lower. Else a client could grow an
+    /// object, touch its last page and shrink it, one object after another,
+    /// and leave every sweep a long way to go for no space at all.
+    fn lower_reach(&mut self, row: usize, least: u64) {
+        let Some(&slots) = self.table.get(row).map(|(_, slots)| slots) else {
+            return;
+        };
+        while let Some(open) = self.table.get_mut(row)
+            && open.reach > least
+        {
+            let first = open.reach.saturating_sub(GROUP.into()).max(least);
+            let count = (open.reach - first) as u32;
+            let Some(is) = self.memory.query(&slots, first, count, false) else {
+                return;
+            };
+            let end = u64::BITS - is.resident.leading_zeros();
+            open.reach = first + u64::from(end);
+            if end > 0 {
+                return;
+            }
         }
     }
 
@@ -475,9 +516,11 @@ impl<'c, 'm, M: Machine> Cached<'c, 'm, M> {
 }
 
 impl<M: Machine> Object for Cached<'_, '_, M> {
+    /// As many as can be resident. A client can open a long object with
+    /// nothing in it, and the sweep would have to pass all of that.
     fn pages(&self) -> u64 {
         let storage = self.storage.try_borrow();
-        storage.map_or(0, |s| s.table.get(self.row).map_or(0, |(o, _)| o.pages))
+        storage.map_or(0, |s| s.table.get(self.row).map_or(0, |(o, _)| o.reach))
     }
 
     fn query(&mut self, first: u64, count: u32, clear: bool) -> Option<Pages> {
