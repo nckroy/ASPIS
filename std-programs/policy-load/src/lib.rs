@@ -14,6 +14,7 @@
 //! | Depth of its expression, by Cedar's own count | [`DEPTH`] | |
 //! | Octets of one string in its expression | [`STRING`] | |
 //! | Characters and stars in the patterns of its `like` | [`PATTERNS`] | [`ALL_PATTERNS`] |
+//! | Variables inside its lists | [`LISTED`] | [`ALL_LISTED`] |
 //! | Number | | [`POLICIES`] |
 //!
 //! **Why words are counted.** One word can cost Cedar's parser 3 KB while it
@@ -25,6 +26,12 @@
 //! **Why patterns are counted.** `like` takes as long as its text times its
 //! pattern: Cedar tries the pattern again at each place of the text. A long
 //! run of letters is one word, so the count of words is no bound on that.
+//!
+//! **Why variables in lists are counted.** Cedar sorts the members of a list,
+//! and `context` in one member is one word, but all of a request to compare.
+//! 1,600 members that differ only behind it took a decision 0.7 s. Nothing
+//! else in an expression goes over a value much more often than once for each
+//! time that the policy names it, so with this limit the words bound that.
 //!
 //! **A request's JSON has limits too:** [`context`] takes the text itself, and
 //! refuses it for its octets, its values, its levels or one long string before
@@ -44,6 +51,9 @@ use cedar_policy::{Context, Policy, PolicyId, PolicySet, Template};
 // The tree of an expression, which `cedar_policy` gives out by this crate's
 // types alone.
 use cedar_policy_core::ast;
+
+#[cfg(feature = "worst")]
+pub mod worst;
 
 /// Octets of one text (ADR 0084).
 pub const TEXT: usize = 49_152;
@@ -65,6 +75,12 @@ pub const STRING: usize = 4_096;
 pub const PATTERNS: usize = 1_024;
 /// The same in all policies.
 pub const ALL_PATTERNS: usize = 8_192;
+/// How often `principal`, `action`, `resource` and `context` may stand inside
+/// the lists that one text writes, `[context.a, resource]`. In a list inside
+/// of a list each counts twice, and so on.
+pub const LISTED: usize = 32;
+/// The same in all policies.
+pub const ALL_LISTED: usize = 256;
 /// Octets of one request (ADR 0085, rule 6).
 pub const REQUEST: usize = 65_536;
 /// JSON values of one request, lists and objects included.
@@ -119,6 +135,7 @@ pub enum Full {
     Words,
     Octets,
     Patterns,
+    Listed,
 }
 
 /// Why a text isn't among the policies. The policies are as they were.
@@ -138,6 +155,8 @@ pub enum Refused {
     LongString(usize),
     /// Its patterns have more than [`PATTERNS`] characters and stars.
     LongPatterns(usize),
+    /// Its lists have variables in more than [`LISTED`] places.
+    ManyListed(usize),
     /// Cedar can't read it, or it isn't of its kind, or it is deeper than
     /// [`DEPTH`]: the start of the first thing that Cedar says, at most
     /// [`REASON`] octets.
@@ -160,12 +179,19 @@ impl fmt::Display for Refused {
                     "more than {ALL_PATTERNS} characters of patterns in all policies"
                 )
             }
+            Refused::Full(Full::Listed) => {
+                write!(
+                    f,
+                    "more than {ALL_LISTED} variables in the lists of all policies"
+                )
+            }
             Refused::NameTaken => f.write_str("another policy has this name"),
             Refused::NotThere => f.write_str("no policy has this name"),
             Refused::LongString(n) => write!(f, "a string of {n} octets, more than {STRING}"),
             Refused::LongPatterns(n) => {
                 write!(f, "{n} characters of patterns, more than {PATTERNS}")
             }
+            Refused::ManyListed(n) => write!(f, "{n} variables in lists, more than {LISTED}"),
             Refused::Unreadable(why) => write!(f, "unreadable: {why}"),
         }
     }
@@ -183,6 +209,8 @@ pub struct Size {
     pub octets: usize,
     /// Characters and stars of patterns.
     pub patterns: usize,
+    /// Variables inside lists.
+    pub listed: usize,
 }
 
 impl Size {
@@ -192,6 +220,7 @@ impl Size {
             words: f(self.words, other.words),
             octets: f(self.octets, other.octets),
             patterns: f(self.patterns, other.patterns),
+            listed: f(self.listed, other.listed),
         }
     }
 
@@ -210,6 +239,7 @@ impl Size {
             (self.words, ALL_WORDS, Full::Words),
             (self.octets, ALL_TEXT, Full::Octets),
             (self.patterns, ALL_PATTERNS, Full::Patterns),
+            (self.listed, ALL_LISTED, Full::Listed),
         ]
         .into_iter()
         .find_map(|(n, most, which)| (n > most).then_some(which))
@@ -329,6 +359,7 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
         words,
         octets,
         patterns: 0,
+        listed: 0,
     };
     let fits = |size: Size| {
         others
@@ -347,16 +378,20 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
         Kind::Template => Template::parse_with_depth_limit(named, text, DEPTH).map(Made::Template),
     }
     .map_err(|e| unreadable(&e))?;
-    size.patterns = match &made {
+    let expression = match &made {
         Made::Policy(p) => {
             let p: &ast::Policy = p.as_ref();
-            patterns(p.non_scope_constraints())
+            p.non_scope_constraints()
         }
         Made::Template(t) => {
             let t: &ast::Template = t.as_ref();
-            patterns(t.non_scope_constraints())
+            t.non_scope_constraints()
         }
-    }?;
+    };
+    if let Some(e) = expression {
+        size.patterns = patterns(e)?;
+        size.listed = listed(e)?;
+    }
     fits(size)?;
     Ok((made, size))
 }
@@ -364,10 +399,10 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
 /// The characters and stars in all patterns of an expression, unless they are
 /// too many, or a string is too long. From Cedar's own tree, so nothing can be
 /// hidden by how it is written.
-fn patterns(expression: Option<&ast::Expr>) -> Result<usize, Refused> {
+fn patterns(expression: &ast::Expr) -> Result<usize, Refused> {
     let mut all = 0;
     // It keeps a list, and doesn't recurse.
-    for e in expression.into_iter().flat_map(ast::Expr::subexpressions) {
+    for e in expression.subexpressions() {
         match e.expr_kind() {
             ast::ExprKind::Like { pattern, .. } => all += pattern.get_elems().len(),
             ast::ExprKind::Lit(ast::Literal::String(s)) if s.len() > STRING => {
@@ -378,6 +413,22 @@ fn patterns(expression: Option<&ast::Expr>) -> Result<usize, Refused> {
     }
     if all > PATTERNS {
         return Err(Refused::LongPatterns(all));
+    }
+    Ok(all)
+}
+
+/// How often a variable stands inside a list, once for each list around it,
+/// unless that is too often. A tree is at most [`DEPTH`] deep, so this looks at
+/// each of its parts at most that often.
+fn listed(expression: &ast::Expr) -> Result<usize, Refused> {
+    let lists =
+        (expression.subexpressions()).filter(|e| matches!(e.expr_kind(), ast::ExprKind::Set(_)));
+    let all = lists
+        .flat_map(ast::Expr::subexpressions)
+        .filter(|e| matches!(e.expr_kind(), ast::ExprKind::Var(_)))
+        .count();
+    if all > LISTED {
+        return Err(Refused::ManyListed(all));
     }
     Ok(all)
 }

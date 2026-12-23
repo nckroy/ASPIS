@@ -80,6 +80,7 @@ dependencies = [
 name = "aspis-policy-load"
 version = "0.1.0"
 dependencies = [
+ "aspis-policy-load",
  "aspis-rt",
  "cedar-policy",
  "cedar-policy-core",

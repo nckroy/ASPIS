@@ -17,9 +17,10 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aspis_policy_load::worst::{self, *};
 use aspis_policy_load::{
-    ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Kind, PATTERNS, POLICIES, Policies, REQUEST, Refused,
-    STRING, TEXT, VALUES, WORDS, context, count, shape,
+    ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, REQUEST, Refused, TEXT, WORDS, context,
+    count, shape,
 };
 use aspis_rt::heap::{Arenas, Clearing, Counted, ThreadPointer};
 use aspis_rt::thread::{install_main_stack, stack_left};
@@ -33,7 +34,7 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// The time for one decision: with patterns, and with comparisons of large
 /// values. Over ten times what the development Mac takes, for slow hosts.
 const PATTERN_TIME: Duration = Duration::from_millis(300);
-const LARGE_TIME: Duration = Duration::from_secs(3);
+const LARGE_TIME: Duration = Duration::from_secs(1);
 
 #[global_allocator]
 static ALLOCATOR: Clearing<Counted<Arenas<ThreadPointer, HEAP, 0>>> =
@@ -89,51 +90,6 @@ const CASES: &[(&str, fn())] = &[
     ("patterns, in full", patterns),
     ("comparisons of large values", large),
 ];
-
-const INSIDE: &str = "permit(principal, action, resource) when { ";
-
-/// `start` and as many of `more` as there may be words and signs.
-fn words(start: &str, more: &str) -> String {
-    let n = (WORDS - count(start.as_bytes())) / count(more.as_bytes());
-    let text = start.to_string() + &more.repeat(n);
-    assert!(text.len() <= TEXT && count(text.as_bytes()) > WORDS - 8);
-    text
-}
-
-/// `start` and `more` up to `octets`.
-fn fill(start: &str, more: &str, octets: usize) -> String {
-    start.to_string() + &more.repeat((octets - start.len()) / more.len())
-}
-
-/// A whole policy: `first`, and `more` as often as fits into `most` words.
-fn closed(first: &str, more: &str, most: usize) -> String {
-    let (start, end) = (format!("{INSIDE}{first}"), " };");
-    let used = count(start.as_bytes()) + count(end.as_bytes());
-    let n = (most - used) / count(more.as_bytes());
-    start + &more.repeat(n) + end
-}
-
-fn chain(operands: usize) -> String {
-    format!("{INSIDE}{} }};", vec!["true"; operands].join("||"))
-}
-
-/// Whether a list holds a number, with a long list. It stands for itself: a
-/// condition that isn't a truth value is an error only when it is evaluated.
-fn flat(most: usize) -> String {
-    let text = closed("[1", ",1", most - 1);
-    text.replace(" };", "] };")
-}
-
-fn records(most: usize) -> String {
-    let text = closed("[{a:1}", ",{a:1}", most - 1);
-    text.replace(" };", "] };")
-}
-
-/// Short clauses, each a node of its own: `!` and a comparison.
-fn comparisons() -> String {
-    let text = closed("[1<1", ",1<1", WORDS - 1);
-    text.replace(" };", "] };")
-}
 
 fn now() -> usize {
     ALLOCATOR.inner().now()
@@ -285,48 +241,6 @@ fn many() {
     decide(&p, &filled(&long_names()));
 }
 
-/// Objects inside one another, as deep as a list in a request can hold them.
-/// Each is a map of its own in all of Cedar's forms, so they cost most.
-const NESTED: &str = r#"{"":{"":{"":{"":{"":{"":{}}}}}}}"#;
-
-/// The same with names too long for a `SmolStr` to hold them itself. There is
-/// room for them within a request's octets.
-fn long_names() -> String {
-    NESTED.replace(r#""":"#, &format!("\"{}\":", "a".repeat(24)))
-}
-
-/// What a list in a request is filled with, again and again.
-const SHAPES: &[&str] = &[
-    "1",
-    "\"\"",
-    "\"aaaaaaaaaaaaaaaaaaaaaaaa\"",
-    "[]",
-    "{}",
-    "[1]",
-    r#"{"":1}"#,
-    r#"{"":{}}"#,
-    r#"{"":[]}"#,
-    r#"{"":[1]}"#,
-    r#"{"":"aaaaaaaaaaaaaaaaaaaaaaaa"}"#,
-    r#"{"":{"":1}}"#,
-    r#"{"":{"":{"":{}}}}"#,
-    NESTED,
-    r#"{"":[{"":[{"":[{}]}]}]}"#,
-    "[[[[[[[]]]]]]]",
-    r#"{"a":{},"b":{}}"#,
-    r#"{"a":{"a":{},"b":{},"c":{}},"b":{"a":{},"b":{},"c":{}},"c":{"a":{},"b":{},"c":{}}}"#,
-    // Cedar's own forms of an entity's name.
-    r#"{"__entity":{"type":"A::B::C::D::E::F::G","id":"b"}}"#,
-    r#"{"type":"A","id":"b"}"#,
-];
-
-/// An object with one list of `part`, as many as fit into the limits.
-fn filled(part: &str) -> String {
-    let one = shape(part);
-    let n = ((VALUES - 2) / one.values).min((REQUEST - 7) / (part.len() + 1));
-    format!("{{\"a\":[{}]}}", vec![part; n].join(","))
-}
-
 fn shapes() {
     for part in SHAPES.iter().map(ToString::to_string).chain([long_names()]) {
         let mut p = warm();
@@ -349,66 +263,15 @@ fn over() {
     }
 }
 
-/// All the patterns that fit, over the longest string: a few as long as they
-/// can be, where each place of the text begins like the pattern and differs at
-/// its end, and many short ones.
 fn patterns() {
-    let long = "a".repeat(STRING);
-    let request = format!(r#"{{"s":"{long}"}}"#);
-    let pattern = format!("*{}c", "a".repeat(PATTERNS - 2));
-    let one = |text: &str| {
-        let policy = format!("{INSIDE}{text} like \"{pattern}\" }};");
-        vec![policy; ALL_PATTERNS / PATTERNS]
-    };
-    let many = |stars: usize| {
-        let more = format!(",context.s like \"{}c\"", "*".repeat(stars));
-        let text = closed("[1", &more, WORDS - 1).replace(" };", "] };");
-        vec![text; ALL_WORDS / WORDS]
-    };
-    for (what, policies) in [
-        ("over a string of the request", one("context.s")),
-        ("over a string of the policy", one(&format!("\"{long}\""))),
-        ("short ones", many(1)),
-        ("stars alone, but for the end", many(6)),
-    ] {
-        let mut p = warm();
-        for (n, text) in policies.iter().enumerate() {
-            let answer = p.load(Kind::Policy, &n.to_string(), text);
-            assert_eq!(answer, Ok(()), "{what}");
-        }
-        say(&format!("    {what}: {:?}", p.sizes()));
-        in_time(PATTERN_TIME, &p, &request);
+    for slow in worst::patterns() {
+        in_time(PATTERN_TIME, &slow);
     }
 }
 
-/// Two large objects that differ at their end alone, compared as often as all
-/// policies together can.
 fn large() {
-    for part in ["1", "{}", NESTED] {
-        let n = (VALUES - 5) / 2 / shape(part).values;
-        let one = |end| {
-            let members: String = (0..n).map(|i| format!("\"{i:03}\":{part},")).collect();
-            format!("{{{members}\"z\":{end}}}")
-        };
-        let request = format!(r#"{{"a":{},"b":{}}}"#, one(1), one(2));
-        for each in [
-            // A set sorts what it holds.
-            "context.a,context.b",
-            "[context.a,context.b]",
-            "context.a==context.b",
-            "[context.a].contains(context.b)",
-            "[context.a].containsAll([context.b])",
-        ] {
-            let text = closed(&format!("[{each}"), &format!(",{each}"), WORDS - 1);
-            let text = text.replace(" };", "] };");
-            let mut p = warm();
-            for n in 0..ALL_WORDS / WORDS {
-                let answer = p.load(Kind::Policy, &n.to_string(), &text);
-                assert_eq!(answer, Ok(()), "{each}");
-            }
-            say(&format!("    {part}, {each}"));
-            in_time(LARGE_TIME, &p, &request);
-        }
+    for slow in worst::large() {
+        in_time(LARGE_TIME, &slow);
     }
 }
 
@@ -435,10 +298,15 @@ fn answer(p: &Policies, request: &Request) {
 }
 
 /// Holds the decision alone to `most`.
-fn in_time(most: Duration, p: &Policies, text: &str) {
-    let request = request_of(text);
+fn in_time(most: Duration, slow: &Slow) {
+    let mut p = warm();
+    for (n, text) in slow.policies.iter().enumerate() {
+        let answer = p.load(Kind::Policy, &n.to_string(), text);
+        assert_eq!(answer, Ok(()), "{}", slow.name);
+    }
+    let request = request_of(&slow.context);
     let start = Instant::now();
-    measured("the decision", REQUEST_HEAP, || answer(p, &request));
+    measured(&slow.name, REQUEST_HEAP, || answer(&p, &request));
     let took = start.elapsed();
     assert!(
         took <= most,

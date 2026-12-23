@@ -13,6 +13,10 @@ rust-version.workspace = true
 # Tests are declared below, not discovered (iCloud's conflict copies).
 autotests = false
 
+[features]
+# The worst inputs that are known, for tests alone (src/worst.rs).
+worst = []
+
 [dependencies]
 cedar-policy.workspace = true
 # Its tree of an expression, in which `load` looks at each pattern.
@@ -20,6 +24,8 @@ cedar-policy-core.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# Itself, so that its own tests have the worst inputs.
+aspis-policy-load = { workspace = true, features = ["worst"] }
 # ASPIS's own heap, in which tests/worst.rs measures Cedar.
 aspis-rt = { workspace = true, features = ["heap"] }
 
