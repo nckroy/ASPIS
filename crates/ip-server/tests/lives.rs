@@ -13,7 +13,11 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use aspis_net::{
     policy::ROWS,
@@ -56,6 +60,8 @@ struct Life {
     said: BTreeSet<u32>,
     sent: BTreeSet<u32>,
     came: Came,
+    /// The driver floods the worker with advances.
+    floods: Rc<Cell<bool>>,
 }
 
 fn note(came: &mut Came, what: &'static str, n: u64) {
@@ -93,6 +99,7 @@ impl Life {
             said: BTreeSet::new(),
             sent: BTreeSet::new(),
             came: Came::new(),
+            floods: Rc::default(),
         }
     }
 
@@ -233,7 +240,14 @@ impl Life {
             1 if !self.all[n].has => self.open(n),
             1 => {
                 let s = &mut self.all[n];
-                s.c.close();
+                if self.rng.once_in(2) {
+                    // Its access is taken away while it still runs.
+                    self.w.end_sessions(s.c.number);
+                    assert_eq!(s.c.sent(), Err("session_ended"));
+                    note(&mut self.came, "sessions ended", 1);
+                } else {
+                    s.c.close();
+                }
                 s.c.bind();
                 s.has = false;
             }
@@ -297,7 +311,7 @@ impl Life {
     // ---- The driver ----------------------------------------------------
 
     fn driver(&mut self) {
-        let what = self.rng.below(20);
+        let what = self.rng.below(22);
         let mut card = self.w.card.borrow_mut();
         match what {
             0 | 1 => {
@@ -325,6 +339,15 @@ impl Life {
                 drop(card);
                 let (n, before) = (self.rng.below(12) as u32, self.rng.once_in(2));
                 self.w.end_driver(n, before);
+            }
+            18 => card.flaps = self.rng.once_in(2),
+            19 => {
+                // It advances before each turn, or no longer.
+                self.floods.set(false);
+                if self.rng.once_in(2) {
+                    drop(card);
+                    self.floods = self.w.flood();
+                }
             }
             _ => {
                 drop(card);
@@ -367,6 +390,10 @@ impl Life {
         let inside = self.w.inside.borrow();
         inside.worker.audit().expect("each slot is in one place");
         assert_eq!(self.w.node.lost(), 0, "a capability was dropped");
+        // Who lost its flow, to another or with its session, reads nothing.
+        for s in self.all.iter().filter(|s| s.c.open.is_some()) {
+            assert_eq!(s.c.has_memory(), s.has);
+        }
     }
 
     fn event(&mut self) {
@@ -386,6 +413,8 @@ impl Life {
             let mut card = self.w.card.borrow_mut();
             (card.gone, card.silent, card.keeps) = (false, false, false);
             (card.restless, card.delay, card.lie) = (false, 0, None);
+            card.flaps = false;
+            self.floods.set(false);
             (card.takes, card.slots) = (EACH, (EACH, EACH));
             card.finish();
             let up = card.up;

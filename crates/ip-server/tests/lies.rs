@@ -8,8 +8,10 @@
 mod common;
 
 use aspis_ip_server::{
-    Note,
+    Note, Woken,
     link::{Lie as Known, Why},
+    once,
+    worker::{ADVANCES, FLOOD},
 };
 use common::{
     ACCEPTED, FAR, SECOND, World,
@@ -250,10 +252,86 @@ fn advances_without_end() {
     assert!(crosses(&mut w, &mut c));
 }
 
-/// The count of the link's changes goes up at each look. Every address
-/// starts over again and again, and nothing breaks.
+/// It advances its eventcount again before each turn, so there is never a gap
+/// for a message (ADR 0053, rule 5). It is lost then, and each client is
+/// served within a fixed number of turns.
+#[test]
+fn advances_before_every_turn() {
+    use aspis_session::testing::Op;
+    const MOST: usize = (ADVANCES * FLOOD) as usize;
+    let mut w = World::up();
+    let mut c = w.tester();
+    c.open().unwrap();
+    w.k.take_ops();
+    let on = w.flood();
+    c.state();
+    let turns = w.k.take_ops().iter().filter(|op| **op == Op::Recv).count();
+    assert!((MOST..=MOST + 1).contains(&turns), "{turns} turns");
+    assert_eq!(w.inside.borrow().worker.counts().link.drivers, 1);
+    let why = Note::NoDriver(Why::Lied(Known::Advances));
+    assert!(w.told.borrow().notes.iter().any(|n| n.1 == why));
+    // Each session ends so, and the wait before the next grows.
+    w.card.borrow_mut().binds.clear();
+    for _ in 0..60 {
+        c.state();
+        w.run_for(SECOND);
+    }
+    let binds = w.card.borrow().binds.len();
+    assert!((10..=6 + 12).contains(&binds), "{binds} binds");
+    on.set(false);
+    w.run_for(10 * SECOND);
+    assert!(crosses(&mut w, &mut c));
+}
+
+/// Two rounds in a row with no gap are fine.
+#[test]
+fn a_gap_after_two_rounds_is_enough() {
+    let w = World::up();
+    w.run();
+    let mut inside = w.inside.borrow_mut();
+    for _ in 0..5 {
+        for _ in 0..ADVANCES * FLOOD - 1 {
+            once(&mut inside.worker, &mut |_, _| Woken::Advance);
+        }
+        once(&mut inside.worker, &mut |_, _| Woken::TimedOut);
+    }
+    assert_eq!(inside.worker.counts().link.drivers, 0);
+    for _ in 0..ADVANCES * FLOOD {
+        once(&mut inside.worker, &mut |_, _| Woken::Advance);
+    }
+    assert_eq!(inside.worker.counts().link.drivers, 1);
+    assert_eq!(w.told.borrow().detached, 1, "its eventcount is unbound");
+}
+
+/// The count of the link's changes goes up at each look, with no advance. The
+/// worker looks again only when that is due, and rests in between.
 #[test]
 fn a_link_that_changes_at_each_look() {
+    let mut w = World::up();
+    let mut c = w.tester();
+    c.open().unwrap();
+    w.card.borrow_mut().flaps = true;
+    // One advance, which has it look.
+    w.card.borrow_mut().plug(true);
+    let turns = w.run();
+    assert!(turns <= 10, "{turns} turns");
+    w.asked();
+    w.run_for(20 * SECOND);
+    let looks = w.asked().iter().filter(|m| **m == INFO).count();
+    // Every 2 s, and after what the stack asks the network after each
+    // change, since each answer is an advance. That has the network's pace.
+    assert!(looks <= 100, "{looks} looks");
+    assert!(!w.is_usable());
+    assert_eq!(w.told.borrow().attached, 1, "it isn't lost");
+    w.card.borrow_mut().flaps = false;
+    w.run_for(10 * SECOND);
+    assert!(crosses(&mut w, &mut c));
+}
+
+/// The link changes every 20 ms. Every address starts over again and again,
+/// and nothing breaks.
+#[test]
+fn a_link_that_changes_all_the_time() {
     let mut w = World::up();
     let mut c = w.tester();
     c.open().unwrap();
@@ -270,6 +348,28 @@ fn a_link_that_changes_at_each_look() {
     assert!(lines <= 25, "{lines} lines");
     w.run_for(8 * SECOND);
     assert!(crosses(&mut w, &mut c));
+}
+
+/// A driver that opens its link each time and tells the same lie after it.
+/// The wait doubles from 100 ms to 5 s, since it never behaved for 10 s.
+#[test]
+fn the_same_lie_in_each_session() {
+    for lie in [Lie::MaxFrame(0), Lie::Frame(40, 60)] {
+        let mut w = World::new();
+        w.card.borrow_mut().lie = Some(lie);
+        w.card.borrow_mut().liar = true;
+        w.run_for(60 * SECOND);
+        let at = w.card.borrow().binds.clone();
+        let waits: Vec<_> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        let first = [100, 200, 400, 800, 1_600, 3_200];
+        assert_eq!(waits[..6], first, "{lie:?}");
+        assert_eq!(waits.len(), 6 + 10, "{lie:?}: {waits:?}");
+        assert!(waits[6..].iter().all(|w| *w == 5_000), "{waits:?}");
+        // The reason is the same, but a driver that gave its link is news.
+        let sessions = w.told.borrow().attached;
+        assert_eq!(sessions, w.told.borrow().detached);
+        assert_eq!(sessions as usize, at.len());
+    }
 }
 
 /// A driver that lies in each session: the log gets no more than ten lines

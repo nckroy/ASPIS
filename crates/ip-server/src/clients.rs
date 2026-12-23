@@ -176,6 +176,21 @@ impl<F: Flow> Clients<F> {
         Some(lent)
     }
 
+    /// The sessions that have a flow.
+    pub(crate) fn sessions(&self) -> [Option<Session>; ROWS.len()] {
+        self.places.each_ref().map(|p| p.session)
+    }
+
+    /// Takes a session's flow away. Its client has nothing of it any more.
+    pub(crate) fn close(&mut self, session: Session) {
+        if let Some(place) = self.of(session) {
+            place.session = None;
+            if let Some(lent) = &mut place.lent {
+                lent.take_back();
+            }
+        }
+    }
+
     // ---- What comes ----------------------------------------------------
 
     /// Puts a datagram into an empty slot. Without one it is lost.

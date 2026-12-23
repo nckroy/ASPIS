@@ -197,6 +197,64 @@ fn a_client_that_starts_again() {
     assert_eq!(w.told.borrow().made, [1]);
 }
 
+/// The root server ends a client's sessions, and the client's process goes
+/// on. Its flow is gone: it can't read what comes for its port any more, it
+/// hears nothing, and what it had sent and still waits never goes out.
+#[test]
+fn a_client_whose_sessions_were_ended_has_nothing_left() {
+    let (mut w, mut c) = warm();
+    let port = c.open.as_ref().unwrap().port;
+    // This one waits for its neighbor.
+    c.write(40, b"waits");
+    assert_eq!(c.send(&[go(40, 5, NEAR)]).unwrap(), [ACCEPTED]);
+    assert!(c.has_memory());
+    w.end_sessions(c.number);
+    assert!(!c.has_memory());
+    assert_eq!(c.count_if_any(), None);
+    assert_eq!(c.receive(&[]), Err("session_ended"));
+    let nobody = w.inside.borrow().worker.counts().stack.nobody;
+    w.peer.got.clear();
+    assert!(w.datagram(FAR, port, b"secret"));
+    w.run_for(10 * SECOND);
+    assert!(w.peer.got.is_empty(), "it was sent");
+    let counts = w.inside.borrow().worker.counts();
+    assert_eq!(counts.stack.nobody, nobody + 1);
+    assert_eq!(counts.undelivered, 0);
+    // Its grant is still good, and its next session starts anew.
+    c.bind();
+    assert_eq!(c.receive(&[]), Err("not_open"));
+    c.open().unwrap();
+    assert!(c.take().is_empty());
+    has_all_send_slots(&mut w, &mut c);
+    w.datagram(FAR, port, b"for it");
+    w.run();
+    assert_eq!(c.take()[0].data, b"for it");
+}
+
+/// The end of one client's sessions is nothing to the others, and nor is the
+/// close of a session that lost its flow to a later one.
+#[test]
+fn the_end_of_a_session_takes_only_its_own_flow() {
+    let (mut w, mut a) = warm();
+    let mut other = w.network_server();
+    other.open().unwrap();
+    let mut b = w.tester();
+    b.open().unwrap();
+    a.close();
+    let gone = w.confined();
+    w.end_sessions(gone.number);
+    for (c, row) in [(&mut b, &TEST_CLIENT), (&mut other, &NETWORK_SERVER)] {
+        assert!(c.has_memory());
+        w.datagram(FAR, row.port, b"x");
+        w.run();
+        assert_eq!(c.take()[0].data, b"x");
+        assert_eq!(c.say(FAR, b"y"), ACCEPTED);
+    }
+    // One that closes its session has no flow either.
+    b.close();
+    assert!(!b.has_memory());
+}
+
 // ---- Slots ---------------------------------------------------------------
 
 /// Slots to give back that aren't its own, aren't receive slots, or are
