@@ -511,6 +511,25 @@ fn summary(log: &Path) -> String {
         .join("\n")
 }
 
+/// From a TLC log's text: the number variables of the last state it
+/// prints, such as `i = 129, k = 78`. In a trace spec these are the trace
+/// and the state in it that no step of the spec follows. CI keeps no log,
+/// so a failed validation prints them.
+fn last_place(text: &str) -> Option<String> {
+    let at = text.rfind("\nState ")? + 1;
+    let place: Vec<&str> = text[at..]
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.strip_prefix("/\\ "))
+        .filter(|l| {
+            l.split_once(" = ")
+                .is_some_and(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    (!place.is_empty()).then(|| place.join(", "))
+}
+
 /// From a TLC log: the initial states, and the distinct states found.
 fn state_counts(log: &Path) -> Option<(u64, u64)> {
     let text = fs::read_to_string(log).ok()?;
@@ -727,6 +746,9 @@ fn validate(
     if ok {
         Ok(())
     } else {
+        if let Some(place) = last_place(&fs::read_to_string(&log).unwrap_or_default()) {
+            eprintln!("xtask: {spec} stopped at {place}");
+        }
         Err(format!("trace validation of {spec}"))
     }
 }
@@ -743,6 +765,18 @@ mod tests {
         assert_eq!(heap_limit(Some(16 << 30)), half);
         assert_eq!(heap_limit(Some(24 << 30)), "-Xmx8192m");
         assert_eq!(heap_limit(Some(128 << 30)), "-Xmx8192m");
+    }
+
+    #[test]
+    fn a_failed_validation_names_its_trace_and_state() {
+        let log = "Error: Deadlock reached.\n\
+            Error: The behavior up to this point is:\n\
+            State 1: <Initial predicate>\n/\\ i = 1\n/\\ k = 78\n/\\ s = [ gv |-> 0 ]\n\n\
+            State 2: <TraceNext line 31>\n/\\ i = 2\n/\\ k = 78\n/\\ s = [ gv |-> 1,\n  \
+            ru |-> 16 ]\n\n\
+            14568 states generated, 14550 distinct states found, 98 states left on queue.\n";
+        assert_eq!(last_place(log).as_deref(), Some("i = 2, k = 78"));
+        assert_eq!(last_place("Error: Parsing failed.\n"), None);
     }
 
     #[test]
