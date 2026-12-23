@@ -3,7 +3,7 @@
 
 # POSIX compatibility on ASPIS
 
-*2026-11-24, updated 2026-12-21. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
+*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
 
 1. [Goal](#1-goal)
 2. [How other systems did it](#2-how-other-systems-did-it)
@@ -261,7 +261,7 @@ Source compatibility comes first. Running unmodified Linux AArch64 binaries woul
 ## 7. C library and Rust
 
 - **libc:** port relibc by adding an ASPIS runtime layer beside its Linux and Redox backends. relibc is MIT-licensed [RELIBC-LIC], which fits [ADR 0008](../decisions/0008-mpl-2.0-license.md). The alternative is musl (also MIT), which is written in C and assumes Linux system calls.
-- **Rust std:** implemented directly on ASPIS APIs, as a target such as `aarch64-unknown-aspis`, rather than through libc. That way native Rust programs don't inherit POSIX semantics. Partly decided: [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rules 1 and 5. The toolchain is pinned stable Rust, and a custom target needs unstable features until `build-std` is stable. Only the policy decision point and the policy service may use those, with a small std of their own (C26a). So until a std port exists, other user-space programs are `no_std`, built for `aarch64-unknown-none` with ASPIS's runtime crate. Whether and when to port std for others is decided when the POSIX personality or applications need it.
+- **Rust std:** implemented directly on ASPIS APIs, as a target such as `aarch64-unknown-aspis`, rather than through libc. That way native Rust programs don't inherit POSIX semantics. Partly decided: [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rules 1 and 5. The toolchain is pinned stable Rust, and a std needs unstable features until `build-std` is stable. Only the policy decision point and the policy service may use those, for a small std of their own (C26a; [0090](../decisions/0090-a-small-std-for-the-policy-engine.md), proposed). That one is Rust's std with a patch. It needs no custom target: it is built for `aarch64-unknown-none`, and has no files, processes, networking or threads. A target with a name of its own comes with C26b. So until a std port exists, other user-space programs are `no_std`, built for `aarch64-unknown-none` with ASPIS's runtime crate. Whether and when to port std for others is decided when the POSIX personality or applications need it.
 
 ## 8. Open questions
 

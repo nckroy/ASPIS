@@ -4,7 +4,7 @@
 # 0068. The fuzzing and differential-testing gate
 
 - **Status:** Accepted
-- **Date:** 2026-11-25, updated 2026-12-21
+- **Date:** 2026-11-25, updated 2026-12-23
 
 ## Context
 
@@ -29,6 +29,7 @@ Checked on 2026-11-25: cargo-fuzz with `--sanitizer none` needs no nightly featu
    - If libFuzzer fails on the pinned toolchain, afl.rs takes its place, and the gate is unchanged.
    - A tool that only runs in CI, and is never linked into ASPIS code or shipped, is outside [0008](0008-mpl-2.0-license.md), rule 4. That covers libFuzzer's NCSA license and the JRE that runs TLC.
 3. **Layout.** `fuzz/` is a separate Cargo workspace, so fuzz dependencies never enter the product lock file, the images or the SBOM ([0038](0038-reproducible-builds-and-provenance.md)). Targets, seeds and minimized regressions are committed; every vector line is also a seed; the growing corpus is never committed or in iCloud.
+   - **There is a second product lock file,** that of the programs with `std` and Cedar, `std-programs/Cargo.lock` ([0090](0090-a-small-std-for-the-policy-engine.md), rule 4, proposed). `cargo xtask fuzz build` checks its licenses and sources beside the other two, and a test in `fuzz/` holds crates that are in several of the three to one version. Cedar is both an oracle in `fuzz/` and the engine that ships there. So the first product lock file still may not name it.
 4. **Which parsers.** The specification lists each trust-boundary parser and its chunk, every IDL-generated decoder included ([Trust-boundary parsers](../design/call-language.md#trust-boundary-parsers)). A later parser that meets rule 1 joins with its chunk. For a third-party parser, the chunk fuzzes ASPIS's wrapper, and the crate itself unless it is fuzzed upstream.
 5. **The gate for each target** ([details](../design/call-language.md#the-gate-for-each-target)):
    - no panic or abort, within time and memory bounds, on inputs up to the format's limit plus 1 KiB;

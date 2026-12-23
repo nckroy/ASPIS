@@ -114,7 +114,7 @@ der = { version = "=0.8.3", default-features = false, features = ["alloc", "oid"
 # C27's authorization tree (ADR 0084), for the `tree-` targets.
 aspis-tree = { path = "../../crates/tree" }
 # C31's reader of AuthZEN answers, for `authzen-answer`, and its oracle,
-# serde_json, in fuzz/ only (ADR 0068, rule 3). The pin is fuzz/cedar's,
+# serde_json, an oracle here (ADR 0068, rule 3). The pin is fuzz/cedar's,
 # where the reason stands.
 aspis-authzen = { path = "../../crates/authzen" }
 serde_json = "=1.0.157"

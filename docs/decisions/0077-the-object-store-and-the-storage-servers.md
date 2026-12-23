@@ -37,7 +37,7 @@ Two facts about the build shaped this record. First, QEMU's only disk today is t
 - **btrfs.** Copy-on-write (COW) B-trees, in Rodeh's "shadowing" design. Every tree block has a header with its checksum, the file system's UUID (universally unique identifier), its own address, its generation, its owning tree and its level, so metadata describes itself.
 - **Genode's Consistent Block Encrypter.** A block-level component with COW snapshots, encryption and rekeying, the nearest thing in the microkernel world. seL4's root task, CAmkES (its component architecture) and Microkit ship no persistent store.
 
-OpenZFS's code is under the CDDL (Common Development and Distribution License) and btrfs's under the GNU GPL (General Public License), so 0008, rule 4 admits their designs but not their code. Rust's embedded stores, such as `redb`, need `std`, and the `std` port (C26) comes after C22. So ASPIS writes its own store, as Fuchsia did.
+OpenZFS's code is under the CDDL (Common Development and Distribution License) and btrfs's under the GNU GPL (General Public License), so 0008, rule 4 admits their designs but not their code. Rust's embedded stores, such as `redb`, need `std`, and the `std` port (C26b) comes after C22. So ASPIS writes its own store, as Fuchsia did.
 
 **Options considered and set aside:**
 
