@@ -43,6 +43,8 @@ pub struct Raw<S: Sort> {
     pub lost: Option<String>,
     /// Whether it answers its own TLS session's questions.
     pub answers: bool,
+    /// Whether it resets a stream that its peer asks it to stop.
+    pub heeds: bool,
 }
 
 fn instant(now: u64) -> Instant {
@@ -82,6 +84,7 @@ impl<S: Sort> Raw<S> {
             connected: false,
             lost: None,
             answers: true,
+            heeds: true,
         }
     }
 
@@ -175,7 +178,7 @@ impl<S: Sort> Raw<S> {
                     connection.handshake_answer(instant(now), Box::new(answer));
                 }
                 // As RFC 9000, section 3.5 asks.
-                Some(Event::Stream(StreamEvent::Stopped { id, error_code })) => {
+                Some(Event::Stream(StreamEvent::Stopped { id, error_code })) if self.heeds => {
                     let _ = connection.send_stream(id).reset(error_code);
                 }
                 Some(_) => {}
