@@ -108,6 +108,7 @@ fn client_start(run: u16, spawn: u64) -> Vec<Step> {
             client: 1,
             grant: 0,
             manager: 0,
+            at: 100,
             within_ms: 5_000,
         },
         allow(0),
@@ -128,6 +129,7 @@ fn allow(allow: usize) -> Step {
         grant: 0,
         allow,
         manager: 0,
+        at: 100,
         within_ms: 5_000,
     }
 }
@@ -142,6 +144,7 @@ const END_SESSIONS: Step = Step::EndSessionsAt {
     client: 1,
     grant: 0,
     manager: 0,
+    at: 100,
     within_ms: 1_000,
 };
 
@@ -188,6 +191,72 @@ fn a_start_and_an_end_go_step_by_step() {
         [Step::StopJob(r(1, 2)), Step::Release(r(1, 2))]
     );
     assert_eq!(b.state("client"), State::Stopped(How::Stopped));
+}
+
+/// The priority of a call to a grant minter, with the grant's number.
+fn asked_at(s: &Step) -> Option<(u32, u8)> {
+    match *s {
+        Step::Mint { at, .. } | Step::Allow { at, .. } | Step::EndSessionsAt { at, .. } => {
+            Some((s.grant_number()?, at))
+        }
+        _ => None,
+    }
+}
+
+/// B asks a grant minter at the priority of the endpoint that it serves on,
+/// whatever the client calls at: for a start, for an end, and for a client
+/// that runs while the manager starts again.
+#[test]
+fn a_minter_is_asked_at_its_endpoints_priority() {
+    let mut e = manager_and_client();
+    (e[0].thread.priority, e[0].thread.max_priority) = (130, 130);
+    e[0].serves = seq(vec![served("main", 130)]);
+    let mut b = Boot::new(e);
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    let all: Vec<_> = b.took().iter().filter_map(asked_at).collect();
+    assert_eq!(all, [(0x101, 130); 3], "mint and two allows");
+
+    b.fault("store");
+    b.ask("store", Want::Restart);
+    b.took();
+    b.ready("store");
+    assert_eq!(b.state("client"), State::Running);
+    let all: Vec<_> = b.took().iter().filter_map(asked_at).collect();
+    assert_eq!(all, [(0x101, 130); 3], "the same, for one that runs");
+
+    // The first answer doesn't come, so the call is made again later.
+    b.answer = Box::new(|s| match s {
+        Step::EndSessionsAt { .. } => Outcome::NoAnswer,
+        s => well(s),
+    });
+    b.ask("client", Want::Stop);
+    b.answer = Box::new(well);
+    b.pass(2 * OWED_RETRY_MS);
+    let all: Vec<_> = b.took().iter().filter_map(asked_at).collect();
+    assert_eq!(all, [(0x101, 130); 2], "end_sessions, twice");
+}
+
+/// Each grant has the priority of its own endpoint, not the manager's highest
+/// or its first.
+#[test]
+fn two_endpoints_of_a_manager_are_asked_at_two_priorities() {
+    let mut e = manager_and_client();
+    (e[0].thread.priority, e[0].thread.max_priority) = (140, 140);
+    e[0].serves = seq(vec![served("slow", 100), served("fast", 140)]);
+    e[1].grants = seq(vec![
+        grant("quick", "store", "fast"),
+        grant("files", "store", "slow"),
+    ]);
+    let mut b = Boot::new(e);
+    b.go();
+    b.ready("store");
+    b.ready("client");
+    b.ask("client", Want::Stop);
+    let all: Vec<_> = b.took().iter().filter_map(asked_at).collect();
+    let (quick, files) = ((0x101, 140), (0x102, 100));
+    assert_eq!(all, [quick, quick, files, files, quick, files]);
 }
 
 #[test]
@@ -1397,7 +1466,7 @@ fn a_plan_fits_the_boot_threads_stack() {
     // Of 256 KiB (`aspis_startup_block::layout::DEFAULT_STACK`).
     let size = size_of::<Plan>();
     println!("{size} octets");
-    assert!(size <= 30 << 10, "{size}");
+    assert!(size <= 31 << 10, "{size}");
 }
 
 #[test]

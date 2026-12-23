@@ -160,7 +160,7 @@
 //! kernel reports the fault as any other, and the run ends by it.
 
 use core::fmt;
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 
 use aspis_object_id::well_known;
 
@@ -235,10 +235,18 @@ pub enum Step {
     Issue(Run),
     /// `mint` the grant ([`grant_number`]), and keep the capability. One
     /// that an earlier run of the manager gave goes: it is the same.
+    ///
+    /// **`at` is the priority to call at,** here and in the two steps like
+    /// it: that of the endpoint that the grant names. No client may call
+    /// there at more, and callers of one priority take turns. So whatever
+    /// the manager's clients do, B waits for the ones before it alone. At
+    /// its own priority a client with a few threads could keep it waiting
+    /// until the deadline, and the manager would be ended for that.
     Mint {
         client: usize,
         grant: usize,
         manager: usize,
+        at: u8,
         within_ms: u64,
     },
     /// `allow` one interface of the grant. "Already allowed" is success.
@@ -247,6 +255,7 @@ pub enum Step {
         grant: usize,
         allow: usize,
         manager: usize,
+        at: u8,
         within_ms: u64,
     },
     /// Ask the session's server for a duplicate (`session_dup`). The slot
@@ -290,6 +299,7 @@ pub enum Step {
         client: usize,
         grant: usize,
         manager: usize,
+        at: u8,
         within_ms: u64,
     },
     /// The spawn engine's teardown. It comes before the job's end, since
@@ -970,6 +980,8 @@ struct Fixed {
     expected: Expected,
     waits: [Option<On>; WAITS],
     grants: [Option<Grant>; GRANTS],
+    /// The grants whose managers it starts again with, as a set.
+    restart_with: u16,
     /// Who offers each offered route's session.
     offers: [Option<u8>; ROUTES],
     /// The offered sessions that its runs don't outlive, as a set of routes.
@@ -982,10 +994,11 @@ struct Fixed {
 #[derive(Clone, Copy, Debug)]
 struct Grant {
     manager: u8,
+    /// The `serves_at` of the endpoint that it names, which is
+    /// [`BOOT_PRIORITY`](crate::check::BOOT_PRIORITY) at least.
+    at: NonZeroU8,
     /// How many interfaces it allows.
     allows: u8,
-    /// Whether its holder starts again with the manager.
-    restart_with: bool,
 }
 
 /// Which parts of a run there are.
@@ -1352,6 +1365,7 @@ impl<P: Policy> Plan<P> {
                 expected: Expected::of(m, &e.name),
                 waits: [None; WAITS],
                 grants: [None; GRANTS],
+                restart_with: 0,
                 offers: [None; ROUTES],
                 tied: 0,
                 given: false,
@@ -1364,11 +1378,14 @@ impl<P: Policy> Plan<P> {
                     }
                 });
             }
-            for (g, place) in e.grants.iter().zip(&mut fixed.grants) {
+            for ((n, g), place) in e.grants.iter().enumerate().zip(&mut fixed.grants) {
+                set(&mut fixed.restart_with, n, g.restart_with);
+                let manager = m.entries.iter().find(|e| e.name == g.manager)?;
+                let endpoint = manager.serves.iter().find(|s| s.name == g.endpoint)?;
                 *place = Some(Grant {
                     manager: small(&g.manager)?,
+                    at: NonZeroU8::new(endpoint.serves_at)?,
                     allows: u8::try_from(g.allows.len()).ok()?,
-                    restart_with: g.restart_with,
                 });
             }
             for (n, (r, place)) in e.routes.iter().zip(&mut fixed.offers).enumerate() {
@@ -2029,11 +2046,10 @@ impl<P: Policy> Plan<P> {
             return false;
         };
         let live = &self.live[i];
-        let grants = fixed.grants.iter().zip(&live.grants);
-        let grants = grants.filter_map(|(g, had)| {
-            let g = (*g).filter(|g| g.restart_with)?;
-            Some((g.manager, had.run))
-        });
+        let grants = fixed.grants.iter().zip(&live.grants).enumerate();
+        let grants = grants
+            .filter(|&(n, _)| has(fixed.restart_with, n))
+            .filter_map(|(_, (g, had))| Some(((*g)?.manager, had.run)));
         let offers = fixed.offers.iter().zip(&live.duplicates).enumerate();
         let offers = offers
             .filter(|(route, _)| has(fixed.tied, *route))
@@ -2155,12 +2171,14 @@ impl<P: Policy> Plan<P> {
             .iter()
             .zip(&self.live[client].grants);
         grants.enumerate().find_map(|(grant, (g, granted))| {
-            let manager = usize::from((*g)?.manager);
+            let Grant { manager, at, .. } = (*g)?;
+            let manager = usize::from(manager);
             let ask = has(which, grant) && self.answers(manager, granted.run);
             ask.then_some(Step::EndSessionsAt {
                 client,
                 grant,
                 manager,
+                at: at.get(),
                 within_ms: self.end_call,
             })
         })
@@ -2382,7 +2400,10 @@ impl<P: Policy> Plan<P> {
         let grants = fixed.grants.iter().zip(&self.live[client].grants);
         grants.enumerate().find_map(|(grant, (g, granted))| {
             let Grant {
-                manager, allows, ..
+                manager,
+                at,
+                allows,
+                ..
             } = (*g)?;
             let manager = usize::from(manager);
             let run = self.live[manager].run;
@@ -2395,6 +2416,7 @@ impl<P: Policy> Plan<P> {
                     client,
                     grant,
                     manager,
+                    at: at.get(),
                     within_ms,
                 })
             } else if granted.allowed < allows {
@@ -2403,6 +2425,7 @@ impl<P: Policy> Plan<P> {
                     grant,
                     allow: granted.allowed.into(),
                     manager,
+                    at: at.get(),
                     within_ms,
                 })
             } else {

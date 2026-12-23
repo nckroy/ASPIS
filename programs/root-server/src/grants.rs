@@ -14,18 +14,23 @@
 //! answer is lost, and its number is taken. So a server that doesn't answer
 //! in time has failed ([`Outcome::NoAnswer`]), and the plan ends it.
 //!
+//! **`mint`, `allow` and `end_sessions` are made at the endpoint's own
+//! priority** ([`ask::called_at`], and `aspis_boot::plan::Step::Mint` for why).
+//! The other calls are made at B's.
+//!
 //! What a server says of a grant or a session never stops the root server.
 //! A failure is the client's: it isn't started.
 
 use core::fmt;
 
 use aspis_boot::badge::grant_number;
-use aspis_boot::check::MAX_GIVEN;
+use aspis_boot::check::{BOOT_PRIORITY, MAX_GIVEN};
 use aspis_boot::manifest::types::{Allowed, Grant};
 use aspis_boot::plan::Outcome;
 use aspis_call::limits::Timing;
 use aspis_interfaces::aspis::bind::grants::v1::{self as minting, errors::Error, methods};
 use aspis_random::DRAW;
+use aspis_rt::kernel::Thread;
 use aspis_rt::slots::{CSlot, Slots as Free};
 use aspis_rt::{id, time};
 use aspis_session::{Caller, Kernel, Rt, Session, Space, Until};
@@ -34,6 +39,7 @@ use idl_rt::error::{CallError, RpcError};
 use idl_rt::view::{Seq, Unknown};
 use idl_rt::wire::Id;
 
+use crate::ask;
 use crate::boot::{after_ms, now};
 use crate::entry::Starts;
 use crate::slots::{Place, delete};
@@ -157,6 +163,11 @@ pub fn opts(within_ms: u64) -> CallOptions {
     CallOptions::new(Until::At(after_ms(within_ms)).deadline())
 }
 
+/// Makes a `call` with B at the priority `at`.
+fn called_at<R>(me: Thread, at: u8, call: impl FnOnce() -> R) -> R {
+    ask::called_at(&me, at, BOOT_PRIORITY, call)
+}
+
 /// What a system error of `what` is to the plan.
 fn system(what: fmt::Arguments<'_>, e: &RpcError<'_>) -> Outcome {
     if matches!(e, RpcError::DeadlinePassed(_)) {
@@ -201,9 +212,8 @@ impl Starts<'_> {
 /// `mint`: the capability of a grant, from its manager.
 pub fn mint(
     on: &mut Starts<'_>,
-    client: usize,
-    grant: usize,
-    manager: usize,
+    (client, grant): (usize, usize),
+    (manager, at): (usize, u8),
     within_ms: u64,
 ) -> Outcome {
     let (row, number) = on.grant(client, grant);
@@ -219,7 +229,8 @@ pub fn mint(
         unknown_: Unknown::default(),
     };
     let began = now();
-    let grant_cap = match minter.mint(&opts(within_ms), req) {
+    let answer = called_at(on.me, at, || minter.mint(&opts(within_ms), req));
+    let grant_cap = match answer {
         Ok(mut got) => got.caps.take(got.reply.grant),
         Err(e) => return failed("mint", number, &e),
     };
@@ -240,7 +251,7 @@ pub fn mint(
 pub fn allow(
     on: &Starts<'_>,
     (client, grant, allow): (usize, usize, usize),
-    manager: usize,
+    (manager, at): (usize, u8),
     within_ms: u64,
 ) -> Outcome {
     let (row, number) = on.grant(client, grant);
@@ -265,7 +276,7 @@ pub fn allow(
         },
         unknown_: Unknown::default(),
     };
-    match minter.allow(&opts(within_ms), req) {
+    match called_at(on.me, at, || minter.allow(&opts(within_ms), req)) {
         Ok(_) => Outcome::Done,
         // The manifest names each interface and major once.
         Err(e) if matches!(e.app(), Some(Error::AlreadyAllowed(_))) => Outcome::Done,
@@ -335,9 +346,8 @@ pub fn mint_own(
 /// `end_sessions`: ends what the client opened with the grant.
 pub fn end_sessions(
     on: &Starts<'_>,
-    client: usize,
-    grant: usize,
-    manager: usize,
+    (client, grant): (usize, usize),
+    (manager, at): (usize, u8),
     within_ms: u64,
 ) -> Outcome {
     let (_, number) = on.grant(client, grant);
@@ -345,7 +355,7 @@ pub fn end_sessions(
     let mut minter = on.minter(&caller, manager);
     let unknown_ = Unknown::default();
     let req = methods::end_sessions::Request { number, unknown_ };
-    match minter.end_sessions(&opts(within_ms), req) {
+    match called_at(on.me, at, || minter.end_sessions(&opts(within_ms), req)) {
         Ok(_) => Outcome::Done,
         // Then it has no sessions either.
         Err(e) if matches!(e.app(), Some(Error::NoSuchGrant(_))) => Outcome::Done,

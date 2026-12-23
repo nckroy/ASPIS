@@ -78,8 +78,7 @@ pub struct Asker<'a> {
 pub type Client<'s> = lifecycle::Client<Session<'s, Rt>>;
 
 /// Has `f` make one call on `session`, at the priority `at` and with the count
-/// `deadline`. This is the one way back too, so the thread is at its own
-/// priority again whatever came of the call.
+/// `deadline`.
 #[inline(never)]
 pub fn call<R>(
     by: &Asker<'_>,
@@ -103,9 +102,20 @@ pub fn call<R>(
     channel.take_nothing();
     let mut server = lifecycle::Client { channel };
     let opts = CallOptions::new(Until::At(deadline).deadline());
-    go_to(by.me, at);
-    let answer = f(&mut server, &opts);
-    go_to(by.me, by.own);
+    called_at(by.me, at, by.own, || f(&mut server, &opts))
+}
+
+/// Has `me` make one `call` at the priority `at`, and takes it back to its
+/// `own` afterwards, whatever came of the call. The kernel queues a caller by
+/// the priority that it has when it calls.
+///
+/// **The root server's threads change their priority here alone:** for these
+/// questions, and for what B asks a manager about its grants
+/// ([`crate::grants`]).
+pub fn called_at<R>(me: &Thread, at: u8, own: u8, call: impl FnOnce() -> R) -> R {
+    go_to(me, at);
+    let answer = call();
+    go_to(me, own);
     answer
 }
 

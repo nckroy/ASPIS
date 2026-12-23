@@ -1176,6 +1176,15 @@ impl World {
     /// What must hold when the plan asks for this step.
     fn check_step(&mut self, step: Step) {
         let i = step.entry();
+        if let Step::Mint { grant, at, .. }
+        | Step::Allow { grant, at, .. }
+        | Step::EndSessionsAt { grant, at, .. } = step
+        {
+            let g = self.entry(i).grants.iter().nth(grant).unwrap();
+            let manager = self.entry(self.place(&g.manager));
+            let served = manager.serves.iter().find(|s| s.name == g.endpoint);
+            assert_eq!(Some(at), served.map(|s| s.serves_at), "{step:?}");
+        }
         let undoes = |place: u8, w: &mut World| {
             assert_eq!(w.ending.unwrap_or(i), i, "two ends at once");
             w.ending = Some(i);

@@ -198,15 +198,17 @@ impl<'b> Starts<'b> {
                 client,
                 grant,
                 manager,
+                at,
                 within_ms,
-            } => grants::mint(self, client, grant, manager, within_ms),
+            } => grants::mint(self, (client, grant), (manager, at), within_ms),
             Step::Allow {
                 client,
                 grant,
                 allow,
                 manager,
+                at,
                 within_ms,
-            } => grants::allow(self, (client, grant, allow), manager, within_ms),
+            } => grants::allow(self, (client, grant, allow), (manager, at), within_ms),
             Step::Duplicate {
                 client,
                 route,
@@ -237,8 +239,9 @@ impl<'b> Starts<'b> {
                 client,
                 grant,
                 manager,
+                at,
                 within_ms,
-            } => grants::end_sessions(self, client, grant, manager, within_ms),
+            } => grants::end_sessions(self, (client, grant), (manager, at), within_ms),
             Step::Teardown(run) => watch::teardown(self, run),
             Step::EndJob(run) => {
                 let ended = watch::end_job(self, run);
