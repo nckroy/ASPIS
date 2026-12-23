@@ -140,6 +140,8 @@ extern crate std;
 
 #[cfg(feature = "passphrase")]
 pub mod cost;
+#[cfg(feature = "crash")]
+pub mod crash;
 pub mod disk;
 #[cfg(feature = "passphrase")]
 pub mod envelope;
