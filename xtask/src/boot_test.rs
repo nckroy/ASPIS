@@ -32,6 +32,7 @@
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
 //! and runs the rows named, or all of them.
 
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -43,6 +44,7 @@ use aspis_object_id::Uuid;
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
 use crate::lines::{self, Script};
+use crate::link_peer::{self, FAR, NEIGHBOR, Tally};
 use crate::phrase::{self, FIXED, Secrets};
 use crate::ppm::Ppm;
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
@@ -479,6 +481,11 @@ struct Run {
     /// Whether the host sends UDP datagrams back ([`Echo`]). Its port is the
     /// variable `port` of `t-udp`.
     echo: bool,
+    /// What the link peer must have seen, with [`qemu::Network::Peer`].
+    peer: Option<link_peer::Check>,
+    /// Lines that may come before the last one or after it. A run that ends
+    /// with [`End::Line`] goes on until it has seen them all.
+    also: &'static [&'static str],
     /// The most seconds that the whole run may take.
     limit_s: u64,
     /// The same on a developer's machine, where `CI` isn't set, if that is
@@ -574,6 +581,8 @@ const EMPTY: Run = Run {
     picture: None,
     network: qemu::Network::User,
     echo: false,
+    peer: None,
+    also: &[],
     limit_s: LIMIT,
     here_s: u64::MAX,
     off_within_s: 0,
@@ -3275,7 +3284,8 @@ const RUNS: &[Run] = &[
     },
     DISPLAY_RETIRE,
     DISPLAY_BUSY,
-    // The IP server on QEMU's user network, and on a node with no card.
+    // The IP server on QEMU's user network, on a node with no card, and on a
+    // link with two routers and a neighbor.
     Run {
         name: "net-user-a72-v2",
         ..NET_USER
@@ -3295,6 +3305,10 @@ const RUNS: &[Run] = &[
     Run {
         name: "net-none",
         ..NET_NONE
+    },
+    Run {
+        name: "net-plain",
+        ..NET_PLAIN
     },
     // The same panic as in a production image, which halts.
     Run {
@@ -3796,6 +3810,85 @@ const NET_NONE: Run = Run {
     ..EMPTY
 };
 const NET_LIMIT: u64 = 120;
+
+/// The IP server on the link of [`link_peer`], with an address and a gateway
+/// that an operator set.
+///
+/// - The node makes itself an address in the network that the router
+///   announces, and has the one that was set too.
+/// - `t-udp` gets 20 datagrams back from a neighbor.
+/// - `t-udp-confined` gets 5 back from a node in its prefix, which only the
+///   gateway leads to, and may send none to the neighbor.
+/// - [`plain`] says what the link must have seen of all this.
+const NET_PLAIN: Run = Run {
+    images: Images::Net,
+    network: qemu::Network::Peer,
+    peer: Some(plain),
+    args: "root.ip-server.address=[2001:db8:c75:2::7]/64 \
+           root.ip-server.gateway=[fe80::c75:b] \
+           root.ip-server.dns=[2001:db8:c75:1::2] \
+           root.t-udp.host=2001:db8:c75:1::2 root.t-udp.port=7 \
+           root.t-udp-confined.host=2001:db8:c75:1::2 root.t-udp-confined.port=7",
+    require: &[
+        "ip-server: the address 2001:db8:c75:2::7 is set",
+        "ip-server: the gateway fe80::c75:b is set",
+        "ip-server: the name server 2001:db8:c75:1::2 is set",
+        "ip-server: has the address 2001:db8:c75:1:",
+        "ip-server: has the address 2001:db8:c75:2::7",
+        "ip-server: the router fe80::c75:a is new",
+        "t-udp: the flow of a session that ended is gone",
+        "t-udp-confined: 2001:db8:c75:1::2 is refused, and 2001:db8:c75:3::1 isn't",
+        PLAIN[0],
+        PLAIN[1],
+    ],
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "ip-server: the setting ",
+        "is ignored",
+    ],
+    limit_s: NET_PLAIN_LIMIT,
+    end: End::Line(PLAIN[0]),
+    also: &[PLAIN[1]],
+    ..EMPTY
+};
+/// The two clients' last lines, which come in either order.
+const PLAIN: [&str; 2] = [
+    "t-udp: round 1: 20 echoes",
+    "t-udp-confined: 2001:db8:c75:3::1 sent 5 datagrams back",
+];
+const NET_PLAIN_LIMIT: u64 = 180;
+/// The address that [`NET_PLAIN`] sets.
+const SET: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 2, 0, 0, 0, 7);
+/// The port of `t-udp-confined` (`aspis_net::policy`).
+const CONFINED_PORT: u16 = 51517;
+
+/// What the link peer must have seen in [`NET_PLAIN`].
+fn plain(t: &Tally) -> Result<(), String> {
+    let of = |to| t.of(to).count();
+    if t.cut > 0 {
+        return Err("a datagram of QEMU's wasn't one whole frame".into());
+    }
+    if of(NEIGHBOR) < 20 || of(FAR) < 5 {
+        return Err("fewer datagrams than the clients say".into());
+    }
+    // To its neighbor the node sends from the address that it made itself,
+    // and through the gateway from the one that was set with it.
+    let mut wrong = t.of(NEIGHBOR).filter(|e| !link_peer::in_prefix(e.from.0));
+    if let Some(e) = wrong.next().or(t.of(FAR).find(|e| e.from.0 != SET)) {
+        return Err(format!("from the wrong address: {e:?}"));
+    }
+    // The announced router passes nothing on, so a stray may be a datagram
+    // that went there. One of the confined client's for anybody else was
+    // refused.
+    let mut all = t.echoes.iter().chain(&t.strays);
+    match all.find(|e| e.from.1 == CONFINED_PORT && e.to.0 != FAR) {
+        Some(e) => Err(format!("the confined client's: {e:?}")),
+        None => Ok(()),
+    }
+}
 /// Three times what a run with the network takes on a developer's machine,
 /// for CI's runners.
 const NET_USER_LIMIT: u64 = 240;
@@ -4239,6 +4332,7 @@ fn options(r: &Run) -> qemu::Options {
             check,
         }),
         network: r.network,
+        peer: r.peer,
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
@@ -4251,6 +4345,7 @@ fn options(r: &Run) -> qemu::Options {
     match r.end {
         End::Line(line) => qemu::Options {
             expect: Some(line.into()),
+            also: r.also.iter().map(|&l| l.into()).collect(),
             require: r.require.iter().map(|&l| l.into()).collect(),
             order: pairs(r.order),
             reject: reject(Some("KERNEL PANIC")),

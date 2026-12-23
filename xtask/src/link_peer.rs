@@ -136,6 +136,11 @@ impl Tally {
     }
 }
 
+/// Whether `ip` is in [`PREFIX`].
+pub fn in_prefix(ip: Ipv6Addr) -> bool {
+    ip.segments()[..4] == PREFIX.segments()[..4]
+}
+
 /// The peer, whose thread ends when this is dropped, or by [`Peer::end`].
 pub struct Peer {
     over: Arc<AtomicBool>,
