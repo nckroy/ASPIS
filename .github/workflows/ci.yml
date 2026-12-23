@@ -91,9 +91,9 @@ jobs:
   # lint 3 min (about 4 with C17b), the two reproducible builds 4 min (about
   # 5). The host tests are estimated at 21 min here, from a run in December
   # 2026 that ended before their end, and the tests in QEMU but the root
-  # server's boot test at 5. Its boots take 15 min on the development Mac:
-  # about 41 min in all if this runner is as fast at them, as it is at
-  # booting QEMU, and 56 at half the speed. No run here has shown it yet. A
+  # server's boot test at 5. Its boots take 16 min on the development Mac:
+  # about 42 min in all if this runner is as fast at them, as it is at
+  # booting QEMU, and 58 at half the speed. No run here has shown it yet. A
   # timeout catches a hang.
   lint:
     name: rustfmt and clippy
@@ -129,7 +129,7 @@ jobs:
       # attach, a boot whose root-server entry's digest doesn't match, and
       # the root server's boot test (C19, C72, C20b, C83, C21): 40 boots of the
       # production root server's code on test manifests, or of the kernel
-      # alone, about 15 min on the development Mac. Most of that is the
+      # alone, about 16 min on the development Mac. Most of that is the
       # drivers' and the memory server's: four boots for the device runs, of
       # 40 to 55 s, and two fault runs of 30 to 75 s, each with a limit of
       # 180 s, and four boots of 60 to 90 s with the memory server, each with
