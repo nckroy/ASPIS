@@ -1203,6 +1203,18 @@ pub fn public_cert() -> Vec<Vec<u8>> {
     d
 }
 
+/// `nts-wire`: the records, fields and names of the three answers.
+pub fn nts_wire() -> Vec<Vec<u8>> {
+    let mut d = be_integers();
+    d.extend(crate::nts_targets::wire_pieces());
+    d
+}
+
+/// `tcp-client`: steps of a script.
+pub fn tcp_client() -> Vec<Vec<u8>> {
+    crate::nts_targets::tcp_pieces()
+}
+
 /// `x509-path`: what certificates are made of, and the times at which one
 /// starts or ends.
 pub fn x509_path() -> Vec<Vec<u8>> {

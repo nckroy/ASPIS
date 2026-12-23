@@ -107,6 +107,9 @@ aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
 # product pins.
 aspis-public-cert = { path = "../../crates/public-cert", features = ["test-chains"] }
 x509-cert = { version = "=0.3.2", default-features = false }
+# C34c's client for the time from public servers, for `nts-wire` and
+# `tcp-client`.
+aspis-nts = { path = "../../crates/nts" }
 der = { version = "=0.8.3", default-features = false, features = ["alloc", "oid"] }
 # C27's authorization tree (ADR 0084), for the `tree-` targets.
 aspis-tree = { path = "../../crates/tree" }
@@ -129,12 +132,12 @@ aspis-core-dump = { path = "../../crates/core-dump" }
 # adds the second writer of frames, whose good and bad frames are the seeds,
 # and what the stack is watched with.
 aspis-net = { path = "../../crates/net", features = ["testing"] }
-# `net-frame`'s oracle, in fuzz/ only (ADR 0068, rule 3): only the `wire`
-# module is used, for Ethernet and IPv6. `socket-udp` is there because the
-# crate doesn't compile without some socket. It is pinned exactly, since the
-# target lists where the two differ. It and `managed`, which it needs, are
+# `net-frame`'s oracle, in fuzz/ only (ADR 0068, rule 3): its `wire` module,
+# for Ethernet and IPv6. It is also the server at the other end of
+# `tcp-client`'s link, which needs `medium-ip` and `socket-tcp`. It is pinned
+# exactly, since the target lists where the two differ. It and `managed`, which it needs, are
 # 0BSD (ADR 0008, rule 4).
-smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv6", "socket-udp"] }
+smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "medium-ip", "proto-ipv6", "socket-tcp"] }
 # C29's vendored quinn-proto, for `quic-datagram`, which brings its own
 # keys: without TLS. `fuzz/quinn-oracle` tests it with aspis-quic.
 quinn-proto = { path = "../../third_party/quinn-proto" }
@@ -168,6 +171,10 @@ test = false
 [[test]]
 name = "replay"
 path = "tests/replay.rs"
+
+[[test]]
+name = "tcp"
+path = "tests/tcp.rs"
 
 [[test]]
 name = "kinds"
