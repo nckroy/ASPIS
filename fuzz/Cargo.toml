@@ -581,3 +581,10 @@ path = "fuzz_targets/rpc-peer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "net-settings"
+path = "fuzz_targets/net-settings.rs"
+test = false
+doc = false
+bench = false

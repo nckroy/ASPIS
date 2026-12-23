@@ -87,6 +87,7 @@ pub mod key_targets;
 pub mod late_alarm;
 pub mod loader_targets;
 pub mod names_target;
+pub mod net_settings_target;
 pub mod net_targets;
 pub mod nts_targets;
 pub mod object_id_targets;
@@ -2075,6 +2076,32 @@ pub const RPC_PEER: Target = Target {
     dict: rpc_peer_target::peer_dict,
 };
 
+/// What an operator sets for a node's network (C75;
+/// [`net_settings_target`]).
+pub const NET_SETTINGS: Target = Target {
+    name: "net-settings",
+    chunk: "C75",
+    adr: "0089, rules 6 and 11; 0068, rules 1, 4 and 5",
+    paths: &[
+        "crates/net",
+        "grammars/net-settings.abnf",
+        "grammars/net-settings.vectors",
+    ],
+    // The grammar takes an authority's rules from the ID's, which the parser
+    // calls too.
+    extra_paths: &["crates/abnf", "crates/object-id", "grammars/object-id.abnf"],
+    max_len: net_settings_target::SETTINGS_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: Some(("net-settings", "net-setting")),
+    run: net_settings_target::settings,
+    kinds: net_settings_target::SETTINGS_KINDS,
+    kinds_of: net_settings_target::settings_kinds,
+    seeds: net_settings_target::settings_seeds,
+    dict: dict::net_settings,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2107,8 +2134,9 @@ pub const RPC_PEER: Target = Target {
 /// ([`rpc_targets`]), the authorization service's `authz-state` (C30a;
 /// [`authz_targets`]), the crash copies' `crash-copy` (C85;
 /// [`crash_targets`]), C34c's `public-cert` ([`public_cert_targets`]),
-/// `nts-wire` and `tcp-client` ([`nts_targets`]), and C29's `rpc-peer`
-/// ([`rpc_peer_target`]), which is last. The order matters: the nightly deals
+/// `nts-wire` and `tcp-client` ([`nts_targets`]), C29's `rpc-peer`
+/// ([`rpc_peer_target`]), and C75's `net-settings` ([`net_settings_target`]),
+/// which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -2187,15 +2215,17 @@ pub const TARGETS: &[Target] = &[
     NTS_WIRE,
     TCP_CLIENT,
     RPC_PEER,
+    NET_SETTINGS,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7 of the 73
-/// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
-/// budget; a shard past 8 targets fails `nightly_shards`, and an eleventh
-/// comes (docs/design/call-language.md, "Seams for later", `--shard`).
+/// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
+/// of the 74 targets, so each gets 525 s or the full 600 s inside its shard's
+/// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
+/// eleventh comes (docs/design/call-language.md, "Seams for later",
+/// `--shard`).
 pub const NIGHTLY_SHARDS: usize = 10;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
