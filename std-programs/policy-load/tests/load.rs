@@ -5,9 +5,9 @@
 //! one past it. What Cedar needs at the limits is worst.rs's to measure.
 
 use aspis_policy_load::{
-    ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, LEVELS, NoContext, PATTERNS, POLICIES,
-    Policies, REASON, REQUEST, Refused, STRING, Shape, Size, TEXT, VALUES, WORDS, context, count,
-    shape,
+    ALL_LISTED, ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, LEVELS, LISTED, NoContext,
+    PATTERNS, POLICIES, Policies, REASON, REQUEST, Refused, STRING, Shape, Size, TEXT, VALUES,
+    WORDS, context, count, shape,
 };
 use cedar_policy::{Authorizer, Context, Decision, Entities, Request};
 use serde_json::{Value, json};
@@ -96,6 +96,7 @@ fn a_text_at_a_limit_and_one_past_it() {
         words: WORDS + count(of_octets(TEXT).as_bytes()),
         octets: of_words(WORDS).len() + TEXT,
         patterns: 0,
+        listed: 0,
     };
     assert_eq!(p.sizes(), want);
 }
@@ -174,6 +175,7 @@ fn a_name_is_free_again_once_its_policy_is_out() {
             words: 9 + count(template.as_bytes()),
             octets: ALL.len() + template.len(),
             patterns: 0,
+            listed: 0,
         }
     );
     assert!(p.remove("a") && p.remove("t"));
@@ -292,6 +294,91 @@ fn the_length_of_patterns_and_strings() {
     assert_eq!(p.sizes().patterns, ALL_PATTERNS - PATTERNS + 1);
 }
 
+#[test]
+fn how_often_a_list_may_name_a_variable() {
+    let of = |text: &str| {
+        let mut p = Policies::new();
+        p.load(Kind::Policy, "p", &when(text))
+            .map(|()| p.sizes().listed)
+    };
+    let list = |n: usize, member: &str| format!("[{}]", vec![member; n].join(","));
+    let long = |n: usize| Err(Refused::ManyListed(n));
+    for (text, want) in [
+        // Not in a list, however often.
+        (list(100, "1") + " == context.a", Ok(0)),
+        (
+            "{a: context, b: principal} == {a: resource, b: action}".into(),
+            Ok(0),
+        ),
+        ("[\"context\", \"a\"].contains(context.a)".into(), Ok(0)),
+        // Each variable, anywhere in a member.
+        ("[principal, action, resource, context.a.b]".into(), Ok(4)),
+        (
+            "[{a: context, b: {c: context}}, if context.a then 1 else -context.b]".into(),
+            Ok(4),
+        ),
+        ("[1].contains(1) && [context] == [resource]".into(), Ok(2)),
+        // Once for each list around it.
+        ("[[[context], resource]]".into(), Ok(5)),
+        (list(LISTED, "context"), Ok(LISTED)),
+        (list(LISTED + 1, "context"), long(LISTED + 1)),
+        (list(LISTED / 2, "[context]"), Ok(LISTED)),
+        (list(LISTED / 2 + 1, "[context]"), long(LISTED + 2)),
+        (
+            format!(
+                "{}, {}",
+                "[[context.a", "context] == [context, {a: context}]]"
+            ),
+            Ok(8),
+        ),
+    ] {
+        assert_eq!(of(&text), want, "{text:.80}");
+    }
+    let template = "permit(principal == ?principal, action, resource) when";
+    let text = format!("{template} {{ {} }};", list(LISTED + 1, "context"));
+    assert_eq!(
+        Policies::new().load(Kind::Template, "t", &text),
+        long(LISTED + 1).map(|_: usize| ())
+    );
+
+    let mut p = Policies::new();
+    let most = when(&list(LISTED, "context"));
+    for n in 0..ALL_LISTED / LISTED {
+        assert_eq!(p.load(Kind::Policy, &n.to_string(), &most), Ok(()));
+    }
+    let more = p.load(Kind::Policy, "more", &when("[resource]"));
+    assert_eq!(more, Err(Refused::Full(Full::Listed)));
+    assert_eq!(p.replace(Kind::Policy, "0", &when("[resource]")), Ok(()));
+    assert_eq!(p.sizes().listed, ALL_LISTED - LISTED + 1);
+}
+
+/// The two policies that ship today, with a name of a group for the place
+/// that the ceremony fills.
+#[test]
+fn what_ships_is_within_every_limit() {
+    let administrators = include_str!("../../../crates/ceremony/policies/administrators-ask.cedar");
+    let mut p = Policies::new();
+    for (id, text) in [
+        (
+            "ask",
+            administrators.replace("{{administrators}}", &"0".repeat(36)),
+        ),
+        (
+            "ceiling",
+            include_str!("../../../crates/ceremony/policies/token-ceiling.cedar").into(),
+        ),
+    ] {
+        assert_eq!(p.load(Kind::Policy, id, &text), Ok(()), "{id}");
+    }
+    let sizes = p.sizes();
+    assert_eq!((sizes.policies, sizes.patterns, sizes.listed), (2, 0, 0));
+    // Together they take well under half of what one policy may.
+    assert!(
+        sizes.words < WORDS / 2 && sizes.octets < TEXT / 2,
+        "{sizes:?}"
+    );
+}
+
 fn allows(p: &Policies) -> bool {
     #[expect(clippy::disallowed_methods, reason = "a constant")]
     let who = || r#"A::"a""#.parse().unwrap();
@@ -319,6 +406,10 @@ fn a_refused_new_version_leaves_the_old_one() {
         (Kind::Policy, &of_words(WORDS + 1)),
         (Kind::Policy, &chain(2 * DEPTH)),
         (Kind::Policy, &when(&like(PATTERNS + 1))),
+        (
+            Kind::Policy,
+            &when(&format!("[{}1]", "context,".repeat(LISTED + 1))),
+        ),
         (
             Kind::Policy,
             &when(&format!("\"{}\"", "a".repeat(STRING + 1))),
