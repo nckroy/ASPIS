@@ -119,11 +119,17 @@ SPDX-FileCopyrightText = "2018 IETF Trust and the persons identified as the docu
 SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
 
 # RFC 4231 predates the IETF Trust's Legal Provisions and is under BCP 78
-# as of 2005 (RFC 3978).
+# as of 2005 (RFC 3978). So is RFC 5297, of October 2008.
 [[annotations]]
 path = "crates/crypto/tests/data/rfc4231.json"
 precedence = "override"
 SPDX-FileCopyrightText = "2005 The Internet Society"
+SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
+
+[[annotations]]
+path = "crates/crypto/tests/data/rfc5297.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2008 The IETF Trust"
 SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
 
 # RFC 7748 and RFC 8032 are of the IRTF Stream, like RFC 8439.
@@ -162,8 +168,8 @@ path = "crates/crypto/tests/data/argon2id-openssl.json"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
-# Project Wycheproof's vectors for RSASSA-PSS, an unchanged copy
-# (crates/crypto/tests/data/README.md names the commit).
+# Project Wycheproof's vectors for RSA signatures and AES-SIV, unchanged
+# copies (crates/crypto/tests/data/README.md names the commit).
 [[annotations]]
 path = "crates/crypto/tests/data/wycheproof/*.json"
 precedence = "override"
@@ -178,6 +184,37 @@ path = "crates/crypto/tests/data/acvp/*.json"
 precedence = "override"
 SPDX-FileCopyrightText = "National Institute of Standards and Technology (not subject to copyright in the United States)"
 SPDX-License-Identifier = "NIST-Software"
+
+# The public roots that vouch for time servers (C34c), taken from
+# certdata.txt of Mozilla's Network Security Services, which is under
+# MPL-2.0. crates/public-cert/src/roots.rs says which, and when.
+[[annotations]]
+path = "crates/public-cert/roots/*.der"
+precedence = "override"
+SPDX-FileCopyrightText = "The contributors to Mozilla's Network Security Services"
+SPDX-License-Identifier = "MPL-2.0"
+
+# aspis-public-cert's test chains, with their roots, their one key and
+# OpenSSL's verdicts, all written by make-chains.py beside them.
+[[annotations]]
+path = [
+    "crates/public-cert/tests/data/chains/*.certs",
+    "crates/public-cert/tests/data/roots/*.cer",
+    "crates/public-cert/tests/data/openssl.txt",
+    "crates/public-cert/tests/data/server.key",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
+# Certificates that public time servers send to whoever connects. They are
+# facts about those servers, in which nobody is known to claim a copyright.
+# Our copies are under the license of the code that they test.
+[[annotations]]
+path = "crates/public-cert/tests/data/real/*.certs"
+precedence = "override"
+SPDX-FileCopyrightText = "NONE"
+SPDX-License-Identifier = "MPL-2.0"
 
 # quinn-proto, vendored with ASPIS's patches (C29). Its files have no
 # notices of their own. ASPIS's changes to them are under the same two

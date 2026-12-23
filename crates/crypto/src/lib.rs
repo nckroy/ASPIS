@@ -25,10 +25,14 @@
 //!   9001, section 5.4). ADR 0003, rule 4 admits AES-128 only for QUIC
 //!   v1's Initial packets and Retry tags, whose keys come from public
 //!   values;
+//! - `outside`: what a client needs to ask servers outside the realm for
+//!   the time (`outside`): AES-SIV-CMAC (RFC 5297), the verification of
+//!   RSA signatures with SHA-256, and X25519 as a group of its own. None
+//!   of it may protect anything of the realm;
 //! - `x25519` and `ml-kem`: X25519 (RFC 7748) and ML-KEM-768 ([`ml_kem`],
 //!   FIPS 203), the halves of the hybrid key exchange (ADR 0003, rule 1).
-//!   X25519 is crate-private: only the hybrid and X-Wing use it (ADR 0069,
-//!   rule 2);
+//!   X25519 is crate-private: only the hybrid and X-Wing use it, and
+//!   `outside`'s own type (ADR 0069, rule 2);
 //! - `hybrid`, which needs `x25519` and `ml-kem`: the hybrid itself, TLS
 //!   1.3's group X25519MLKEM768 ([`hybrid`], RFC 10024), with its shares,
 //!   their checks and the 64-octet shared secret;
@@ -39,8 +43,8 @@
 //!   signs with Ed25519 (ADR 0020, rule 2);
 //! - `composite`: ASPIS's signature, `id-MLDSA65-RSA3072-PSS-SHA512`
 //!   ([`composite`], RFC 10073; ADR 0003, rule 2; ADR 0020, rule 2). It
-//!   needs `ml-dsa` and `sha2`, and holds RSA-3072, which is crate-private
-//!   because only the composite uses it (ADR 0069, rule 2). It also needs
+//!   needs `ml-dsa` and `sha2`, and holds RSA-3072, which signs and is
+//!   crate-private (ADR 0069, rule 2). It also needs
 //!   `alloc`, since rsa can't be built without it, so a program that signs
 //!   or verifies a composite needs a heap;
 //! - `argon2`: Argon2id ([`argon2`], RFC 9106), which turns a passphrase
@@ -50,12 +54,12 @@
 //!   pair of ADR 0003, rule 1 with a combiner of its own, as ADR 0069, rule 2
 //!   asks of a protocol other than TLS.
 //!
-//! Every family is a default feature but `quic`, and AES-128 is reachable
-//! only through `quic`. A crate that doesn't name it can't reach AES-128
-//! when built on its own; cargo unifies features across a build, so
-//! `cargo xtask lint` keeps `quic` to the manifests it lists: the fuzz
-//! harness, and later C29's QUIC, where ADR 0003, rule 4 admits AES-128
-//! (rule 2).
+//! Every family is a default feature but `quic` and `outside`. AES-128 is
+//! reachable only through those two: through `quic` for keys that come
+//! from public values, and through `outside` inside AES-SIV-CMAC-256. A
+//! crate that names neither can't reach it when built on its own; cargo
+//! unifies features across a build, so `cargo xtask lint` keeps each of
+//! the two to the manifests it lists for it (rule 2).
 //!
 //! Three modules are built whatever the families: [`algorithm`], the
 //! algorithms' identifiers (rule 6), [`fuzz`], the entry points C71's
@@ -124,6 +128,8 @@ pub mod mac;
 pub mod ml_dsa;
 #[cfg(feature = "ml-kem")]
 pub mod ml_kem;
+#[cfg(feature = "outside")]
+pub mod outside;
 #[cfg(feature = "quic")]
 pub mod quic;
 #[cfg(feature = "ml-dsa")]

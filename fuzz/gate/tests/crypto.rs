@@ -83,7 +83,7 @@ fn trait_methods() -> Vec<String> {
 #[test]
 fn recording_forwards_every_oracle_method() {
     let methods = trait_methods();
-    assert_eq!(methods.len(), 30, "{methods:?}");
+    assert_eq!(methods.len(), 32, "{methods:?}");
     assert_eq!(
         methods, RECORDED,
         "Recording's forwarded methods and the trait's"
@@ -147,6 +147,8 @@ enum Part {
     XWingEncapsulateSs,
     XWingEncapsulateOk,
     XWingDecapsulate,
+    Rsa2048Verify,
+    Rsa4096Verify,
 }
 
 /// Every output component, each with the oracle method it comes from.
@@ -188,6 +190,8 @@ const PARTS: &[(Part, &str)] = &[
     (Part::XWingEncapsulateSs, "xwing_encapsulate"),
     (Part::XWingEncapsulateOk, "xwing_encapsulate"),
     (Part::XWingDecapsulate, "xwing_decapsulate"),
+    (Part::Rsa2048Verify, "rsa_2048_verify"),
+    (Part::Rsa4096Verify, "rsa_4096_verify"),
 ];
 
 /// [`Libcrux`], with one output component corrupted: bit 0 of its octet
@@ -386,6 +390,12 @@ impl Oracle for Flip {
     }
     fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
         Some(self.out(Part::XWingDecapsulate, Libcrux.xwing_decapsulate(sk, ct)?))
+    }
+    fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool> {
+        Some(self.verdict(Part::Rsa2048Verify, Libcrux.rsa_2048_verify(n, m, sig)?))
+    }
+    fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool> {
+        Some(self.verdict(Part::Rsa4096Verify, Libcrux.rsa_4096_verify(n, m, sig)?))
     }
 }
 
@@ -696,14 +706,11 @@ fn ml_dsa_known_answers() {
     }
 }
 
-/// RSASSA-PSS with a 3,072-bit key: Wycheproof's verdicts, and RFC 10073's
-/// key signing. The RFC doesn't give its signatures' salts, so this checks
-/// that libcrux's signature under the RFC's n and d is a function of the
-/// salt, and verifies; aspis-crypto's own tests recover the salts and
-/// reproduce the RFC's RSA halves.
-fn rsa_known_answers() {
-    let (n, tests) = wycheproof_rsa_pss();
-    let n: [u8; 384] = n.try_into().unwrap();
+/// Wycheproof's verdicts on RSASSA-PSS with a key of `N` octets, through
+/// the oracle's method for that size.
+fn wycheproof_verdicts<const N: usize>(verify: impl Fn(&[u8; N], &[u8], &[u8; N]) -> Option<bool>) {
+    let (n, tests) = wycheproof_rsa_pss(8 * N);
+    let n: [u8; N] = n.try_into().unwrap();
     let (mut good, mut bad, mut wrong_length) = (0, 0, 0);
     for t in tests {
         let valid = t.get("result").as_str() == "valid";
@@ -712,15 +719,26 @@ fn rsa_known_answers() {
             wrong_length += 1;
             continue;
         };
-        let got = Libcrux.rsa_3072_verify(&n, &field(&t, "msg"), &sig);
-        assert_eq!(got, Some(valid), "{}", tc_name(&t));
+        let got = verify(&n, &field(&t, "msg"), &sig);
+        assert_eq!(got, Some(valid), "{N}: {}", tc_name(&t));
         if valid {
             good += 1;
         } else {
             bad += 1;
         }
     }
-    assert_eq!((good, bad, wrong_length), (63, 40, 5));
+    assert_eq!((good, bad, wrong_length), (63, 40, 5), "{N}");
+}
+
+/// RSASSA-PSS: Wycheproof's verdicts for each size, and RFC 10073's
+/// key signing. The RFC doesn't give its signatures' salts, so this checks
+/// that libcrux's signature under the RFC's n and d is a function of the
+/// salt, and verifies; aspis-crypto's own tests recover the salts and
+/// reproduce the RFC's RSA halves.
+fn rsa_known_answers() {
+    wycheproof_verdicts(|n, m, sig| Libcrux.rsa_2048_verify(n, m, sig));
+    wycheproof_verdicts(|n, m, sig| Libcrux.rsa_3072_verify(n, m, sig));
+    wycheproof_verdicts(|n, m, sig| Libcrux.rsa_4096_verify(n, m, sig));
 
     let (t, m, ctx) = rfc10073();
     let sk = base64(t.get("sk").as_str());
@@ -1126,6 +1144,7 @@ fn max_lens_follow_the_module_doc() {
     assert_eq!(VERIFY_MAX, 1 + 2350 + 3693 + 2 + 300 + 1024);
     assert_eq!(VERIFY_MAX, 7370);
     assert_eq!(ALGORITHM_MAX, 1 + 64 + 1024);
+    assert_eq!(OUTSIDE_MAX, 1 + 1 + 256 + 256 + 2048 + 1024);
     assert_eq!(AEAD_MAX, 1 + 12 + 1 + 255 + 16_640 + 1024);
     assert_eq!(AEAD_MAX, 17_933);
     assert_eq!(DIFFERENTIAL_MAX, 1 + 1952 + 3309 + 2 + 300 + 1024);
@@ -1139,6 +1158,7 @@ fn max_lens_follow_the_module_doc() {
         VERIFY_MAX,
         ALGORITHM_MAX,
         XWING_MAX,
+        OUTSIDE_MAX,
     ]
     .into_iter()
     .max()

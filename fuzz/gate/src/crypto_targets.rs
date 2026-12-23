@@ -5,9 +5,10 @@
 //! docs/design/call-language.md, "Trust-boundary parsers" and "Fuzz entry
 //! points"), wrapping C08's own entry functions in `aspis_crypto::fuzz`:
 //!
-//! - `crypto-decode`: the seven decoding entries, `public_key`,
-//!   `ciphertext`, `key_share`, `signature`, `verify`, `algorithm` and
-//!   `xwing`. Octet 0 modulo 7 picks the entry, in that order, and the rest is the
+//! - `crypto-decode`: the eight decoding entries, `public_key`,
+//!   `ciphertext`, `key_share`, `signature`, `verify`, `algorithm`, `xwing`
+//!   and `outside`, which reads what servers outside a realm send (C34c).
+//!   Octet 0 modulo 8 picks the entry, in that order, and the rest is the
 //!   entry's own input, unchanged. Each entry checks its properties with
 //!   `assert!` (re-encoding, documented refusals, determinism inside), and
 //!   the target calls it twice, which must give the same result.
@@ -15,9 +16,10 @@
 //! - `crypto-differential`: `differential`, with libcrux as the oracle
 //!   ([`crate::crypto_oracle::Libcrux`]).
 //!
-//! Why these entries are three targets is recorded in call-language.md,
-//! "The harness" ("C08's eight entries are three targets"): the
-//! decoding entries share a shape and a cost, `aead_open`'s input runs to
+//! Why its entries are three targets is recorded in call-language.md,
+//! "The harness" ("C08's eight entries are three targets", before `xwing`
+//! and `outside`): the decoding entries share a shape and a cost,
+//! `aead_open`'s input runs to
 //! 17 KiB, and the differential's oracle and cost differ.
 //!
 //! Kinds ("The gate for each target", item 4). `aspis_crypto::Error` is
@@ -41,18 +43,20 @@
 use aspis_crypto::{
     Error, aead, composite, ed25519,
     fuzz::{
-        self, AEAD_128_KEY, AEAD_KEY, KEY_SHARE_M, MAX_CIPHERTEXT, MAX_FUZZ_CONTEXT, ML_KEM_SEED,
-        Oracle, X25519_SEED, XWING_RANDOMNESS, XWING_SECRET_KEY,
+        self, AEAD_128_KEY, AEAD_KEY, KEY_SHARE_M, MAX_CIPHERTEXT, MAX_FUZZ_CONTEXT, MAX_SIV,
+        ML_KEM_SEED, Oracle, SIV_512_KEY, X25519_SEED, XWING_RANDOMNESS, XWING_SECRET_KEY,
     },
     hybrid::{self, X25519MlKem768DecapsulationKey},
-    ml_dsa, ml_kem, xwing,
+    ml_dsa, ml_kem,
+    outside::siv,
+    xwing,
 };
 
 use crate::crypto_oracle::{COMPARED, Libcrux, Recording};
 use crate::crypto_repo::{
     acvp, ctx_field, differential_inputs, rfc, rfc10073, tc_name,
     vectors::{base64, field},
-    with,
+    with, wycheproof_rsa_pss, wycheproof_rsa_signature,
 };
 
 const KIB: usize = 1 << 10;
@@ -82,6 +86,10 @@ pub const XWING_MAX: usize = 1 + xwing::PUBLIC_KEY_LEN + KIB;
 pub const OID_MAX: usize = 64;
 /// `algorithm`: a selector, an OID's content octets and 1 KiB.
 pub const ALGORITHM_MAX: usize = 1 + OID_MAX + KIB;
+/// `outside`: a selector, a scheme, a nonce and an aad of up to 255 octets,
+/// each after its length, [`MAX_SIV`] and 1 KiB. An RSA key, signature and
+/// message take less.
+pub const OUTSIDE_MAX: usize = 1 + 1 + 256 + 256 + MAX_SIV + KIB;
 /// `aead_open`: a selector, the nonce, an aad length and up to 255
 /// octets of aad, [`MAX_CIPHERTEXT`] and 1 KiB.
 pub const AEAD_MAX: usize = 1 + aead::NONCE_LEN + 1 + 255 + MAX_CIPHERTEXT + KIB;
@@ -107,8 +115,8 @@ pub struct Entry {
 /// The schemes `signature` and `verify` pick among, mod 3.
 const SIGNATURE_SCHEMES: &[&str] = &["ed25519", "ml-dsa", "composite"];
 
-/// `crypto-decode`'s entries, in the order octet 0 modulo 7 picks them.
-pub const ENTRIES: [Entry; 7] = [
+/// `crypto-decode`'s entries, in the order octet 0 modulo 8 picks them.
+pub const ENTRIES: [Entry; 8] = [
     Entry {
         name: "public-key",
         run: fuzz::public_key,
@@ -143,6 +151,11 @@ pub const ENTRIES: [Entry; 7] = [
         name: "x-wing",
         run: fuzz::xwing,
         schemes: &["public-key", "ciphertext"],
+    },
+    Entry {
+        name: "outside",
+        run: fuzz::outside,
+        schemes: &["rsa-key", "rsa-verify", "siv"],
     },
 ];
 
@@ -281,6 +294,19 @@ pub const DECODE_KINDS: &[&str] = &[
     "x-wing-ciphertext-ok",
     "x-wing-ciphertext-length",
     "x-wing-ciphertext-non-contributory",
+    // outside: an RSA key's size is refused as a length and its form as an
+    // encoding; a signature is short or doesn't verify; and AES-SIV refuses
+    // an empty nonce or less than a tag, or what doesn't verify.
+    "outside-rsa-key-ok",
+    "outside-rsa-key-length",
+    "outside-rsa-key-encoding",
+    "outside-rsa-verify-ok",
+    "outside-rsa-verify-length",
+    "outside-rsa-verify-encoding",
+    "outside-rsa-verify-verification",
+    "outside-siv-ok",
+    "outside-siv-length",
+    "outside-siv-verification",
 ];
 
 /// The kind of an entry's input and result: `empty`, or
@@ -409,6 +435,9 @@ pub const DIFFERENTIAL_KINDS: &[&str] = &[
     "rsa-3072-pss-sign",
     "rsa-3072-pss-verify",
     "x-wing",
+    "outside-rsa-2048-pss-verify",
+    "outside-rsa-3072-pss-verify",
+    "outside-rsa-4096-pss-verify",
 ];
 
 /// The composite's selector in the differential.
@@ -505,6 +534,7 @@ const SIGNATURE: u8 = 3;
 const VERIFY: u8 = 4;
 const ALGORITHM: u8 = 5;
 const XWING: u8 = 6;
+const OUTSIDE: u8 = 7;
 
 /// `input`, cut to `max`, with `-cut` added to its name if it was longer.
 pub fn cut(name: String, mut input: Vec<u8>, max: usize) -> (String, Vec<u8>) {
@@ -1102,6 +1132,145 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
         XWING,
         &[&[0], &[0xff; 3], &public[3..]],
     );
+
+    // outside (7).
+    for (name, input) in outside_inputs() {
+        push(format!("outside-{name}"), OUTSIDE, &[&input]);
+    }
+    out
+}
+
+/// `RSAPublicKey` in DER (RFC 8017, appendix A.1.1) of a modulus of 256 to
+/// 65,000 octets whose top bit is set, and an exponent.
+fn rsa_key_der(n: &[u8], e: &[u8]) -> Vec<u8> {
+    let long = |n: usize| u16::try_from(n).expect("a short key").to_be_bytes();
+    let modulus = [&[0x02, 0x82], &long(n.len() + 1)[..], &[0], n].concat();
+    let exponent = [&[0x02, e.len() as u8], e].concat();
+    let len = long(modulus.len() + exponent.len());
+    [&[0x30, 0x82], &len[..], &modulus, &exponent].concat()
+}
+
+/// `outside`'s inputs, each named by scheme: Wycheproof's keys of each
+/// size, and keys whose size, exponent or form is refused; Wycheproof's
+/// signatures under both schemes, good and bad, a short one and one under
+/// the other scheme; and AES-SIV ciphertexts under the entry's keys, each
+/// with every part changed, and short ones.
+fn outside_inputs() -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut push = |name: String, parts: &[&[u8]]| out.push((name, parts.concat()));
+
+    const E: &[u8] = &[1, 0, 1];
+    for bits in [2048, 3072, 4096] {
+        let (n, tests) = wycheproof_rsa_pss(bits);
+        let key = rsa_key_der(&n, E);
+        push(format!("rsa-key-{bits}"), &[&[0], &key]);
+        push(format!("rsa-key-{bits}-long"), &[&[0], &key, &[0]]);
+        push(
+            format!("rsa-key-{bits}-e-of-3"),
+            &[&[0], &rsa_key_der(&n, &[3])],
+        );
+        let mut even = n.clone();
+        even[bits / 8 - 1] ^= 1;
+        push(
+            format!("rsa-key-{bits}-even"),
+            &[&[0], &rsa_key_der(&even, E)],
+        );
+
+        let first = |valid: bool| {
+            let is = |t: &&crate::crypto_repo::vectors::Value| {
+                (t.get("result").as_str() == "valid") == valid && field(t, "sig").len() == bits / 8
+            };
+            tests.iter().find(is).expect("a case of each verdict")
+        };
+        for (what, t) in [("valid", first(true)), ("invalid", first(false))] {
+            let (sig, msg) = (field(t, "sig"), field(t, "msg"));
+            let name = format!("rsa-verify-pss-{bits}-{what}");
+            push(name.clone(), &[&[1, 1], &key, &sig, &msg]);
+            push(format!("{name}-as-pkcs1"), &[&[1, 0], &key, &sig, &msg]);
+            push(
+                format!("{name}-changed"),
+                &[&[1, 1], &key, &sig, &changed(&msg)],
+            );
+        }
+
+        // Every fifth of some 250 cases, whose names say what is wrong with
+        // them, and the first, which is good.
+        for (i, (key, t)) in wycheproof_rsa_signature(bits).iter().enumerate() {
+            let sig = field(t, "sig");
+            if i % 5 != 0 || sig.len() != bits / 8 {
+                continue;
+            }
+            let name = format!("rsa-verify-pkcs1-{bits}-{}", tc_name(t));
+            let msg = field(t, "msg");
+            push(name.clone(), &[&[1, 0], key, &sig, &msg]);
+            if i == 0 {
+                push(format!("{name}-as-pss"), &[&[1, 1], key, &sig, &msg]);
+                push(format!("{name}-short"), &[&[1, 0], key, &sig[1..]]);
+            }
+        }
+    }
+    let odd = |len: usize| {
+        let mut n = vec![0xc3; len];
+        n[len - 1] = 1;
+        n
+    };
+    for (name, len) in [("1024", 128), ("2040", 255), ("4104", 513)] {
+        // Two octets of length need at least 256 in all.
+        let der = if len == 128 {
+            [
+                &[0x30, 0x81, 0x89, 0x02, 0x81, 0x81, 0],
+                &odd(128)[..],
+                &[2, 3],
+                E,
+            ]
+            .concat()
+        } else {
+            rsa_key_der(&odd(len), E)
+        };
+        push(format!("rsa-key-{name}"), &[&[0], &der]);
+        push(
+            format!("rsa-verify-key-{name}"),
+            &[&[1, 0], &der, &[1; 256]],
+        );
+    }
+    push("rsa-verify-no-key".into(), &[&[1, 0], &[0x30, 0x82]]);
+
+    // AES-SIV: the nonce's and the aad's lengths, and the plaintext's.
+    let cases: [(&str, usize, usize, usize); 5] = [
+        ("empty", 16, 0, 0),
+        ("time-request", 16, 176, 0),
+        ("time-answer", 16, 84, 512),
+        ("nonce-1", 1, 3, 20),
+        ("longest", 255, 255, MAX_SIV - siv::TAG_LEN),
+    ];
+    for which in 0..2u8 {
+        let name = ["siv-256", "siv-512"][usize::from(which)];
+        for (what, nonce, aad, len) in cases {
+            let (nonce, aad, pt) = (vec![7; nonce], vec![8; aad], vec![9; len]);
+            let mut ct = vec![0; len + siv::TAG_LEN];
+            let sealed = if which == 0 {
+                siv::AesSivCmac256Key::from_bytes(&AEAD_KEY).seal(&nonce, &aad, &pt, &mut ct)
+            } else {
+                siv::AesSivCmac512Key::from_bytes(&SIV_512_KEY).seal(&nonce, &aad, &pt, &mut ct)
+            };
+            assert_eq!(sealed, Ok(ct.len()));
+            let head = [&[2, which, nonce.len() as u8][..], &nonce].concat();
+            let aad = [&[aad.len() as u8][..], &aad].concat();
+            push(format!("{name}-{what}"), &[&head, &aad, &ct]);
+            for (part, at) in [("nonce", 0), ("tag", 1), ("text", 2)] {
+                let (mut head, mut ct) = (head.clone(), ct.clone());
+                match at {
+                    0 => head[3] ^= 1,
+                    1 => ct[0] ^= 1,
+                    _ if len > 0 => ct[siv::TAG_LEN] ^= 1,
+                    _ => continue,
+                }
+                push(format!("{name}-{what}-{part}-changed"), &[&head, &aad, &ct]);
+            }
+        }
+        push(format!("{name}-no-nonce"), &[&[2, which, 0, 0], &[1; 40]]);
+        push(format!("{name}-short"), &[&[2, which, 1, 1, 0], &[1; 15]]);
+    }
     out
 }
 

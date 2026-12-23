@@ -28,6 +28,9 @@
 //! - [`algorithm`] decodes an OID, a TLS codepoint or a JOSE name.
 //! - [`xwing`] decodes X-Wing's public keys and ciphertexts, of any length,
 //!   and uses each.
+//! - `outside`, with the `outside` feature only, decodes an RSA key of a
+//!   server outside the realm, verifies with it, or opens an AES-SIV
+//!   ciphertext.
 //! - [`differential`] compares `aspis-crypto` with an [`Oracle`], which C71
 //!   implements with libcrux (rule 8).
 //!
@@ -50,8 +53,9 @@
 //! KiB; for [`key_share`] and [`xwing`], 1 + 1,216 + 1 KiB; for
 //! [`verify`], 1 + 2,350 + 3,693 + 2 + 300 + 1 KiB of message;
 //! for [`aead_open`], 1 + 12 + 1 + 255 + [`MAX_CIPHERTEXT`] + 1 KiB; for
-//! [`algorithm`], 1 + 64 + 1 KiB; for [`differential`], 1 + 1,952 + 3,309
-//! + 2 + 300 + 1 KiB.
+//! [`algorithm`], 1 + 64 + 1 KiB; for `outside`, 1 + 1 + 526 + 512 + 1 KiB
+//! for a key, a signature and a message, and 1 + 1 + 256 + 256 + 2 KiB + 1
+//! KiB for AES-SIV; for [`differential`], 1 + 1,952 + 3,309 + 2 + 300 + 1 KiB.
 
 use crate::Error;
 
@@ -90,7 +94,15 @@ pub const MAX_FUZZ_CONTEXT: usize = 300;
 /// The longest SHAKE256 output [`differential`] compares.
 pub const MAX_XOF: usize = 1024;
 /// How many primitives [`differential`] selects among, by octet 0.
-pub const DIFFERENTIAL_PRIMITIVES: u8 = 27;
+pub const DIFFERENTIAL_PRIMITIVES: u8 = 30;
+/// The fixed AES-SIV-CMAC-512 key of `outside`. AES-SIV-CMAC-256 takes
+/// [`AEAD_KEY`] (feature `outside`).
+#[cfg(feature = "outside")]
+pub const SIV_512_KEY: [u8; 64] = [0x51; 64];
+/// The longest AES-SIV tag and ciphertext `outside` takes, 2 KiB: a time
+/// packet fits in one Ethernet frame. Longer input is cut to it.
+#[cfg(feature = "outside")]
+pub const MAX_SIV: usize = 2048;
 
 /// The seeds of [`RSA_KEYS`], for RSA's key search.
 #[cfg(feature = "composite")]
@@ -695,6 +707,116 @@ pub fn xwing(data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// What servers outside the realm send (feature `outside`). Octet 0 picks
+/// one of three, mod 3:
+///
+/// - **0, an RSA key.** The rest is an `RSAPublicKey` in DER, of any
+///   length. An accepted one is the one DER form of its own modulus, which
+///   has 256 to 512 octets. Every refusal is `Length` or `Encoding`.
+/// - **1, a key and a signature.** Octet 1 picks PKCS #1 v1.5 (even) or
+///   PSS (odd). Then come the key, whose own DER header says how long it
+///   is, a signature as long as its modulus (shorter if the input runs
+///   out), and the message. A bad key is refused as above, a short
+///   signature with `Length`, and one that doesn't verify with
+///   `Verification`. Verifying again gives the same, and no signature
+///   verifies under both schemes.
+/// - **2, an AES-SIV ciphertext.** Octet 1 picks AES-SIV-CMAC-256 (even)
+///   under [`AEAD_KEY`] or -512 (odd) under [`SIV_512_KEY`]. Then come the
+///   nonce and the aad, each after a one-octet length, and the rest is tag
+///   ‖ ciphertext, cut to [`MAX_SIV`]. An empty nonce, or less than a tag,
+///   gives `Length`, and nothing else does. What opens seals back to
+///   itself, and anything else gives `Verification` with the output
+///   zeroed.
+#[cfg(feature = "outside")]
+pub fn outside(data: &[u8]) -> Result<(), Error> {
+    use crate::outside::rsa::{MAX_MODULUS_LEN, MIN_MODULUS_LEN, RsaVerifyingKey};
+    use crate::outside::siv::{AesSivCmac256Key, AesSivCmac512Key, TAG_LEN};
+    use Error::{Encoding, Length, Verification};
+
+    macro_rules! open {
+        ($key:expr, $nonce:expr, $aad:expr, $input:expr) => {{
+            let (key, nonce, aad, input) = ($key, $nonce, $aad, $input);
+            let short = nonce.is_empty() || input.len() < TAG_LEN;
+            let n = input.len().saturating_sub(TAG_LEN);
+            let mut out = [0xa5; MAX_SIV];
+            match key.open(nonce, aad, input, &mut out[..n]) {
+                Ok(len) => {
+                    assert!(len == n && !short, "AES-SIV plaintext length");
+                    let mut again = [0; MAX_SIV];
+                    let sealed = key.seal(nonce, aad, &out[..n], &mut again);
+                    assert!(sealed == Ok(input.len()), "AES-SIV doesn't seal back");
+                    assert!(&again[..input.len()] == input, "AES-SIV doesn't seal back");
+                    Ok(())
+                }
+                Err(e) => {
+                    assert!((e == Length) == short, "AES-SIV refused with {e:?}");
+                    if e == Verification {
+                        assert!(out[..n].iter().all(|&b| b == 0), "output not zeroed");
+                    }
+                    Err(refused(e, &[Length, Verification]))
+                }
+            }
+        }};
+    }
+
+    let Some((&which, rest)) = data.split_first() else {
+        return Ok(());
+    };
+    match which % 3 {
+        0 => {
+            let key =
+                RsaVerifyingKey::from_der(rest).map_err(|e| refused(e, &[Length, Encoding]))?;
+            let n = key.modulus_len();
+            assert!((MIN_MODULUS_LEN..=MAX_MODULUS_LEN).contains(&n));
+            // The two headers with a zero octet, the modulus and the
+            // exponent.
+            assert!(rest.len() == 9 + n + 5, "another form of an RSA key");
+            assert!(
+                RsaVerifyingKey::from_modulus(&rest[9..9 + n]) == Ok(key),
+                "an RSA key that isn't its modulus's"
+            );
+            Ok(())
+        }
+        1 => {
+            let mut input = Input(rest);
+            let pss = input.byte() % 2 == 1;
+            // Every accepted key has a SEQUENCE header of four octets.
+            let len = match input.0 {
+                [0x30, 0x82, high, low, ..] => 4 + usize::from(u16::from_be_bytes([*high, *low])),
+                _ => 0,
+            };
+            let key = RsaVerifyingKey::from_der(input.take(len))
+                .map_err(|e| refused(e, &[Length, Encoding]))?;
+            let sig = input.take(key.modulus_len());
+            let msg = input.rest();
+            let both = || [key.verify_pkcs1v15(msg, sig), key.verify_pss(msg, sig)];
+            let results = both();
+            assert!(results == both(), "RSA verification isn't deterministic");
+            assert!(
+                results != [Ok(()), Ok(())],
+                "a signature under both RSA schemes"
+            );
+            results[usize::from(pss)].map_err(|e| {
+                assert!((e == Length) == (sig.len() < key.modulus_len()));
+                refused(e, &[Length, Verification])
+            })
+        }
+        _ => {
+            let mut input = Input(rest);
+            let long = input.byte() % 2 == 1;
+            let nonce = input.short();
+            let aad = input.short();
+            let rest = input.rest();
+            let rest = &rest[..rest.len().min(MAX_SIV)];
+            if long {
+                open!(AesSivCmac512Key::from_bytes(&SIV_512_KEY), nonce, aad, rest)
+            } else {
+                open!(AesSivCmac256Key::from_bytes(&AEAD_KEY), nonce, aad, rest)
+            }
+        }
+    }
+}
+
 /// An independent implementation that [`differential`] compares
 /// `aspis-crypto` with (ADR 0069, rule 8). C71's `fuzz/` workspace
 /// implements it with libcrux, which never enters the product's lock file.
@@ -718,6 +840,11 @@ pub fn xwing(data: &[u8]) -> Result<(), Error> {
 /// `quic` feature. The trait has them in every build, so an oracle is
 /// written once, whatever features it is built against. They are the
 /// oracle's AES, not this crate's, so they reach no AES-128 here.
+///
+/// Of the `outside` feature, only RSA-PSS has methods, for its three
+/// sizes. libcrux has no AES-SIV and no PKCS #1 v1.5, so the crate's tests
+/// check those two against Project Wycheproof's vectors and RFC 5297's
+/// alone.
 #[allow(unused_variables, reason = "the defaults ignore their inputs")]
 pub trait Oracle {
     /// SHA-256 of `m`.
@@ -910,6 +1037,14 @@ pub trait Oracle {
     fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
         None
     }
+    /// As [`Self::rsa_3072_verify`], with a modulus of 2,048 bits.
+    fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool> {
+        None
+    }
+    /// As [`Self::rsa_3072_verify`], with a modulus of 4,096 bits.
+    fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool> {
+        None
+    }
 }
 
 /// The differential target (ADR 0069, rule 8). Octet 0 picks a primitive,
@@ -938,6 +1073,7 @@ pub trait Oracle {
 /// | 24 | RSA-3072 PSS signing (feature `composite`) | an octet that picks one of [`RSA_KEYS`] (mod 2), the 32-octet salt, the 48-octet blinding seed, the message |
 /// | 25 | RSA-3072 PSS verification (feature `composite`) | the 384-octet modulus, the signature, the message |
 /// | 26 | X-Wing key, encapsulation, decapsulation (feature `sealed`) | the 32-octet secret key, the 64 random octets, an octet that picks what follows (mod 3): nothing, a public key to encapsulate to, or a ciphertext to decapsulate |
+/// | 27, 28, 29 | RSA-2048, -3072 and -4096 PSS verification with a key from outside the realm (feature `outside`) | the modulus, the signature, the message |
 ///
 /// Properties, wherever the oracle returns `Some`:
 ///
@@ -966,7 +1102,8 @@ pub trait Oracle {
 ///   both halves;
 /// - RSA-PSS verification under any 384-octet modulus gives the oracle's
 ///   verdict. Both refuse a modulus that is even or has fewer than 3,072
-///   bits, and a signature that isn't below it;
+///   bits, and a signature that isn't below it. The same holds for the
+///   three sizes of a key from outside the realm;
 /// - X25519 gives [`Error::NonContributory`] exactly when the oracle's raw
 ///   output is 32 zero octets, and the same octets otherwise;
 /// - an ML-KEM-768 encapsulation key is refused with [`Error::Modulus`]
@@ -988,9 +1125,9 @@ pub trait Oracle {
 ///
 /// A primitive whose family isn't built is skipped: the entry returns
 /// without comparing anything. Primitives 21 to 23 are built only with the
-/// `quic` feature, and the selectors keep their numbers without it, so
-/// [`DIFFERENTIAL_PRIMITIVES`] is 27 in every build. Nothing secret is
-/// printed when a property breaks.
+/// `quic` feature, and 27 to 29 only with `outside`. The selectors keep
+/// their numbers without them, so [`DIFFERENTIAL_PRIMITIVES`] is 30 in
+/// every build. Nothing secret is printed when a property breaks.
 pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
     let Some(&which) = data.first() else {
         return;
@@ -1038,6 +1175,12 @@ pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
         25 => diff::rsa_verify(oracle, input),
         #[cfg(feature = "sealed")]
         26 => diff::xwing(oracle, input),
+        #[cfg(feature = "outside")]
+        27 => diff::rsa_outside(|n, m, s| oracle.rsa_2048_verify(n, m, s), input),
+        #[cfg(feature = "outside")]
+        28 => diff::rsa_outside(|n, m, s| oracle.rsa_3072_verify(n, m, s), input),
+        #[cfg(feature = "outside")]
+        29 => diff::rsa_outside(|n, m, s| oracle.rsa_4096_verify(n, m, s), input),
         _ => {}
     }
 }
@@ -1556,6 +1699,26 @@ mod diff {
             &ours,
             "RSA verification",
         );
+    }
+
+    /// PSS verification with a key from outside the realm, whose modulus
+    /// has `N` octets.
+    #[cfg(feature = "outside")]
+    pub(super) fn rsa_outside<const N: usize>(
+        oracle: impl Fn(&[u8; N], &[u8], &[u8; N]) -> Option<bool>,
+        mut input: Input<'_>,
+    ) {
+        use crate::outside::rsa::RsaVerifyingKey;
+        let (n, sig): ([u8; N], [u8; N]) = (input.array(), input.array());
+        let m = input.rest();
+        let ours = match RsaVerifyingKey::from_modulus(&n) {
+            Ok(key) => key.verify_pss(m, &sig).is_ok(),
+            Err(e) => {
+                assert!(e == Error::Encoding, "undocumented refusal {e:?}");
+                false
+            }
+        };
+        same(oracle(&n, m, &sig), &ours, "outside RSA verification");
     }
 
     #[cfg(feature = "composite")]

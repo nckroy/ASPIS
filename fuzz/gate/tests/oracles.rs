@@ -2313,6 +2313,114 @@ fn net_dhcp_catches_a_wrong_reader() {
     caught(Some(open), &octets, Ok(lost), "a lost wait");
 }
 
+/// `public-cert`'s oracle (C34c) passes the verifier's own answers, and
+/// catches one that takes a chain it mustn't: with a changed signature or
+/// content, under another root, for another name, with a certificate that
+/// breaks a rule but is signed, too long, or with another span.
+#[test]
+fn public_cert_checks_catch_a_wrong_verifier() {
+    use fuzz_gate::public_cert_targets::{Question, check_octets, questions};
+    let all = questions();
+    let find = |name: &str| all.iter().find(|(n, _)| n == name).unwrap().1.clone();
+    let good = find("shape-mbix");
+    let answer = good.ask();
+    let span = *answer.as_ref().unwrap();
+
+    let mut accepted = 0;
+    let mut caught = Vec::new();
+    for (name, q) in &all {
+        let real = q.ask();
+        check_octets(q, &real);
+        assert_eq!(Question::read(&q.write()[1..]), *q, "{name}");
+        // The same chain, as a verifier without rules would take it.
+        if real.is_ok() {
+            accepted += 1;
+        } else {
+            assert!(panics(|| check_octets(q, &Ok(span))), "{name}");
+            caught.push(name);
+        }
+    }
+    // The last is the count of the test chains and real ones.
+    assert_eq!((accepted, caught.len()), (13, 51), "{caught:?}");
+
+    let wrong = |change: &dyn Fn(&mut Question)| {
+        let mut q = good.clone();
+        change(&mut q);
+        assert!(q.ask().is_err());
+        panics(|| check_octets(&q, &answer))
+    };
+    assert!(wrong(&|q| q.root = 4));
+    assert!(wrong(&|q| q.name = "other.example.test".into()));
+    assert!(wrong(&|q| *q.chain[0].last_mut().unwrap() ^= 1));
+    assert!(wrong(&|q| q.chain.truncate(1)));
+    assert!(wrong(&|q| q.chain.resize(6, vec![0])));
+    let other = *find("five-certificates").ask().as_ref().unwrap();
+    let real = *find("real-any.time.nl").ask().as_ref().unwrap();
+    assert!(other == span || panics(|| check_octets(&good, &Ok(other))));
+    assert!(panics(|| check_octets(&good, &Ok(real))));
+}
+
+/// Any certificates of the seeds, in any order of up to three, under each
+/// root: the oracle knows every one that can be accepted, so a fuzzer that
+/// puts seeds together finds no false alarm.
+#[test]
+fn public_cert_seeds_can_be_mixed() {
+    use fuzz_gate::public_cert_targets::{Question, check_octets, questions, roots};
+    let mut names: Vec<String> = Vec::new();
+    let mut servers: Vec<Vec<u8>> = Vec::new();
+    let mut above: Vec<Vec<u8>> = roots().iter().map(|r| r.certificate().into()).collect();
+    for (_, q) in questions() {
+        names.push(q.name);
+        let mut chain = q.chain.into_iter();
+        servers.extend(chain.next());
+        above.extend(chain);
+    }
+    for list in [&mut servers, &mut above] {
+        list.sort();
+        list.dedup();
+    }
+    // Names that certificates have, and by which no seed asks for them.
+    names.extend(["meta.com", "other.example.test", "example.test"].map(String::from));
+    names.sort();
+    names.dedup();
+    let mut accepted = 0;
+    let mut ask = |q: &Question| {
+        let answer = q.ask();
+        check_octets(q, &answer);
+        accepted += u32::from(answer.is_ok());
+        // Nothing above helps, unless the chain just ended too soon.
+        answer == Err(aspis_public_cert::Error::NoRoot)
+    };
+    for root in 0..roots().len() {
+        for server in &servers {
+            for name in &names {
+                let mut q = Question {
+                    root,
+                    name: name.clone(),
+                    chain: vec![server.clone()],
+                };
+                if !ask(&q) {
+                    continue;
+                }
+                for a in &above {
+                    q.chain.truncate(1);
+                    q.chain.push(a.clone());
+                    if !ask(&q) {
+                        continue;
+                    }
+                    for b in &above {
+                        q.chain.truncate(2);
+                        q.chain.push(b.clone());
+                        ask(&q);
+                    }
+                }
+            }
+        }
+    }
+    // The good chains of up to three, and what may follow them.
+    assert!(accepted >= 12, "{accepted}");
+}
+
 /// `key-record`'s checks (C25) fail on a wrong reader, a writer that loses
 /// something, a key that isn't the slot's, and a row that opens where it
 /// mustn't, and pass the real ones.

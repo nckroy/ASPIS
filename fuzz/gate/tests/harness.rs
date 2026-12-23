@@ -679,7 +679,9 @@ fn a_change_selects_its_targets() {
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
     let stored = and(&own, &store);
-    let crypto = and(&and(&stored, &x509), &last);
+    // C34c's certificates have keys and signatures too.
+    let public = ["public-cert"];
+    let crypto = and(&and(&and(&stored, &x509), &last), &public);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
     assert_eq!(names(&["crates/crypto/Cargo.toml"]), crypto);
@@ -705,7 +707,8 @@ fn a_change_selects_its_targets() {
                 "quic-datagram",
                 "quic-handshake",
                 "authz-state",
-                "crash-copy"
+                "crash-copy",
+                "public-cert"
             ]
         )
     );
@@ -717,15 +720,19 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[file]), ["quic-datagram"], "{file}");
     }
     assert_eq!(names(&["crates/quic/src/ask.rs"]), ["quic-handshake"]);
-    // C28's crate, its goldens among it.
-    assert_eq!(names(&["crates/x509/src/path.rs"]), x509);
-    assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509);
+    // C28's crate, its goldens among it. C34c's builds on it.
+    let x509_public = and(&x509, &public);
+    assert_eq!(names(&["crates/x509/src/path.rs"]), x509_public);
+    assert_eq!(names(&["crates/x509/tests/data/node.cer"]), x509_public);
+    assert_eq!(names(&["crates/public-cert/src/verify.rs"]), public);
+    assert_eq!(names(&["crates/public-cert/tests/data/server.key"]), public);
     // C25's crate, and what it takes from C28's: a realm's name, and the
     // test keys.
     assert_eq!(names(&["crates/keys/src/slot.rs"]), ["key-record"]);
     for file in ["src/name.rs", "tests/data/keys.json"] {
         let file = format!("crates/x509/{file}");
-        assert_eq!(names(&[&file]), and(&x509, &["key-record"]), "{file}");
+        let both = and(&x509, &["key-record", "public-cert"]);
+        assert_eq!(names(&[&file]), both, "{file}");
     }
     // C17b's loader parsers: each crate selects its row, and initfs's
     // grammar and vectors select initfs-parse beside the ABNF targets
@@ -1069,8 +1076,9 @@ fn nightly_shards() {
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
     // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
     // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
-    // each. At 73 targets a shard would hold 9 (466 s), and a tenth comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // each; C34c's one to 70, 8 or 7 each. At 73 targets a shard would hold
+    // 9 (466 s), and a tenth comes (docs/design/call-language.md, "Seams
+    // for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())

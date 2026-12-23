@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-public-cert"
+description = "The check of a public time server's certificates, the three public roots it trusts, and the list of the servers (C34c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/chains 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# For this crate's tests and the fuzz gate only: a verifier that takes any
+# signature check, and a writer of chains that says what each must give. No
+# product crate turns it on, which `cargo xtask lint` checks. It isn't called
+# `testing`, since the lint reads that word here as aspis-x509's feature.
+test-chains = []
+
+[dependencies]
+# Types and decoding only, as in aspis-x509 (ADR 0083, rule 2). Never turn on
+# x509-cert's `builder`, `hazmat`, `pem` or `std`.
+x509-cert.workspace = true
+der = { workspace = true, features = ["alloc", "oid"] }
+# The scan that bounds hostile input before anything is allocated, the
+# object identifiers, and the times. Its rules for a realm's certificates
+# don't apply here.
+aspis-x509.workspace = true
+# RSA verification alone. xtask's CRYPTO_OUTSIDE_USERS lists this manifest.
+aspis-crypto = { workspace = true, features = ["outside"] }
+
+[dev-dependencies]
+# Itself, with what its tests share.
+aspis-public-cert = { path = ".", features = ["test-chains"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "roots"
+path = "tests/roots.rs"
+
+[[test]]
+name = "real"
+path = "tests/real.rs"
+
+[[test]]
+name = "chains"
+path = "tests/chains.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
+
+[[test]]
+name = "plans"
+path = "tests/plans.rs"

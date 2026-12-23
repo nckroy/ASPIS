@@ -553,3 +553,10 @@ path = "fuzz_targets/crash-copy.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "public-cert"
+path = "fuzz_targets/public-cert.rs"
+test = false
+doc = false
+bench = false

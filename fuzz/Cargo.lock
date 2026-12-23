@@ -44,6 +44,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes-siv"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f60ec3717e40f849d065676ef76a0fbd76ed6c300b18cc70a9a3bde80d7c8e8"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "cmac",
+ "ctr",
+ "dbl",
+ "digest",
+ "zeroize",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -187,10 +203,12 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
+ "aes-siv",
  "argon2",
  "blake2",
  "chacha20",
  "chacha20poly1305",
+ "cmac",
  "crypto-bigint",
  "crypto-primes",
  "curve25519-dalek",
@@ -302,6 +320,16 @@ version = "0.1.0"
 [[package]]
 name = "aspis-pci"
 version = "0.1.0"
+
+[[package]]
+name = "aspis-public-cert"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-x509",
+ "der",
+ "x509-cert",
+]
 
 [[package]]
 name = "aspis-quic"
@@ -765,6 +793,7 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -776,6 +805,17 @@ dependencies = [
  "glob",
  "libc",
  "libloading",
+]
+
+[[package]]
+name = "cmac"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac78aa94ce13e432b332a4d1bf2eff167d3a2520188ee05b337180a42fd2e62e"
+dependencies = [
+ "cipher",
+ "dbl",
+ "digest",
 ]
 
 [[package]]
@@ -972,6 +1012,15 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "dbl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
+dependencies = [
+ "hybrid-array",
 ]
 
 [[package]]
@@ -1246,6 +1295,7 @@ dependencies = [
  "aspis-net",
  "aspis-object-id",
  "aspis-pci",
+ "aspis-public-cert",
  "aspis-quic",
  "aspis-rpc",
  "aspis-startup-block",
@@ -1255,6 +1305,7 @@ dependencies = [
  "aspis-virtio",
  "aspis-x509",
  "bytes",
+ "der",
  "fuzz-alloc",
  "idl",
  "idl-fixtures",
@@ -1278,6 +1329,7 @@ dependencies = [
  "rust-argon2",
  "serde_json",
  "smoltcp",
+ "x509-cert",
  "zeroize",
 ]
 

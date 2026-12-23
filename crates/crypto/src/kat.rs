@@ -10,6 +10,8 @@
 //!   uses it (ADR 0069, rule 2);
 //! - RSA-3072, which is crate-private, because only the composite signs
 //!   and verifies with it (ADR 0069, rule 2);
+//! - AES-SIV with RFC 5297's vector of associated data, of which the
+//!   public API gives the form with one element and a nonce;
 //! - the DRBG's request counter, which can't reach its limit in a test;
 //! - the libraries' expanded key forms, which NIST's ACVP vectors use for
 //!   signing and decapsulation. ASPIS keys come only from seeds, so the
@@ -1062,5 +1064,59 @@ mod argon2 {
         let mut memory = Memory::new(cost(t)).unwrap();
         let key = derive_with(b"password", b"somesalt", cost(t), &none, &mut memory);
         assert_eq!(key.unwrap().as_bytes(), &array::<32>(t, "tag"));
+    }
+}
+
+/// RFC 5297's examples, which take other vectors of associated data than
+/// the public API's (feature `outside`).
+#[cfg(feature = "outside")]
+mod siv {
+    use super::common::{Value, array, field, vectors};
+    use crate::outside::siv::{AesSivCmac256Key, TAG_LEN};
+
+    const RFC5297: &str = include_str!("../tests/data/rfc5297.json");
+
+    /// The tag and the ciphertext of a test's plaintext.
+    fn sealed(t: &Value, vector: &[&[u8]]) -> ([u8; TAG_LEN], std::vec::Vec<u8>) {
+        let mut text = field(t, "plaintext");
+        let tag = AesSivCmac256Key::from_bytes(&array(t, "key"))
+            .seal_vector(vector, &mut text)
+            .unwrap();
+        (tag, text)
+    }
+
+    /// Appendix A.1, with one element and no nonce, and A.2, with two
+    /// elements and then the nonce. A.2 with its nonce in any other place
+    /// gives another tag, so it is the last element that is the nonce.
+    #[test]
+    fn rfc5297_appendix_a() {
+        let v = vectors(RFC5297);
+        let [a1, a2] = v.get("tests").as_array() else {
+            panic!("two examples");
+        };
+        let (tag, text) = sealed(a1, &[&field(a1, "ad")]);
+        assert_eq!([&tag[..], &text].concat(), field(a1, "output"));
+
+        let (ad1, ad2, nonce) = (field(a2, "ad1"), field(a2, "ad2"), field(a2, "nonce"));
+        let (tag, text) = sealed(a2, &[&ad1, &ad2, &nonce]);
+        assert_eq!([&tag[..], &text].concat(), field(a2, "output"));
+        for wrong in [[&nonce, &ad1, &ad2], [&ad1, &nonce, &ad2]] {
+            assert_ne!(sealed(a2, &wrong.map(|v| &v[..])).0, tag);
+        }
+    }
+
+    /// The public form is the vector of the associated data and then the
+    /// nonce, and an empty associated data counts as an element.
+    #[test]
+    fn the_nonce_is_last() {
+        let key = AesSivCmac256Key::from_bytes(&[7; 32]);
+        for aad in [&b"header"[..], b""] {
+            let mut text = *b"text";
+            let tag = key.seal_in_place(b"nonce", aad, &mut text).unwrap();
+            let vector = |v: &[&[u8]]| key.seal_vector(v, &mut { *b"text" }).unwrap();
+            assert_eq!(tag, vector(&[aad, b"nonce"]));
+            assert_ne!(tag, vector(&[b"nonce", aad]));
+            assert_ne!(tag, vector(&[b"nonce"]));
+        }
     }
 }

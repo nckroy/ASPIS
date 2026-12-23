@@ -18,9 +18,10 @@
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
-//! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc` and
-//! C85's `aspis-crash-copy`, from their paths. It is `std` and host-only; the parsers it tests stay
-//! `no_std` and `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
+//! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc`,
+//! C85's `aspis-crash-copy` and C34c's `aspis-public-cert`, from their
+//! paths. It is `std` and host-only; the parsers it tests stay `no_std` and
+//! `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
 
@@ -89,6 +90,7 @@ pub mod names_target;
 pub mod net_targets;
 pub mod object_id_targets;
 pub mod oracle;
+pub mod public_cert_targets;
 pub mod quic_handshake_target;
 pub mod quic_targets;
 pub mod repo;
@@ -647,12 +649,11 @@ pub const IDL_GENERATED: Target = Target {
     dict: dict::idl_frames,
 };
 
-/// `aspis-crypto`'s seven decoding entries (`aspis_crypto::fuzz`): public
+/// `aspis-crypto`'s eight decoding entries (`aspis_crypto::fuzz`): public
 /// keys, the ML-KEM-768 ciphertext, X25519MLKEM768's key shares, signatures,
-/// decoding with verification, algorithm identifiers, and X-Wing's public
-/// keys and ciphertexts. Octet 0 picks
-/// the entry; the rest is the entry's own input
-/// ([`crypto_targets`]).
+/// decoding with verification, algorithm identifiers, X-Wing's public keys
+/// and ciphertexts, and what servers outside a realm send. Octet 0 picks
+/// the entry; the rest is the entry's own input ([`crypto_targets`]).
 pub const CRYPTO_DECODE: Target = Target {
     name: "crypto-decode",
     chunk: "C08",
@@ -663,7 +664,7 @@ pub const CRYPTO_DECODE: Target = Target {
     // aspis-crypto's primitives: their versions and features. A change
     // to features alone changes neither lock.
     extra_paths: &["Cargo.toml"],
-    // The entry's octet and `verify`'s limit, the largest of the seven
+    // The entry's octet and `verify`'s limit, the largest of the eight
     // (aspis_crypto::fuzz's module doc).
     max_len: crypto_targets::DECODE_MAX,
     // The slowest seeds, composite verification (twice in the entry and
@@ -1563,6 +1564,29 @@ pub const X509_PATH: Target = Target {
     dict: dict::x509_path,
 };
 
+/// A public time server's certificates, as octets with real signatures and
+/// as descriptions (C34c; [`public_cert_targets`]). What selects it besides
+/// its crate is what that builds on: the scan and the times of `aspis-x509`,
+/// the RSA of `aspis-crypto`, and the root manifest, which pins `x509-cert`
+/// and `der`.
+pub const PUBLIC_CERT: Target = Target {
+    name: "public-cert",
+    chunk: "C34c",
+    adr: "0068, rules 4 and 5",
+    paths: &["crates/public-cert"],
+    extra_paths: &["crates/x509", "crates/crypto", "Cargo.toml"],
+    max_len: public_cert_targets::MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: public_cert_targets::public_cert,
+    kinds: public_cert_targets::KINDS,
+    kinds_of: public_cert_targets::kinds,
+    seeds: public_cert_targets::seeds,
+    dict: dict::public_cert,
+};
+
 /// The authorization tree's format (C27), which each of its targets reads.
 const TREE_PATHS: &[&str] = &[
     "crates/tree",
@@ -2002,8 +2026,9 @@ pub const CRASH_COPY: Target = Target {
 /// [`key_targets`]), the network's three `net-` rows (C75; [`net_targets`]),
 /// C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
 /// ([`rpc_targets`]), the authorization service's `authz-state` (C30a;
-/// [`authz_targets`]), and the crash copies' `crash-copy` (C85;
-/// [`crash_targets`]), which is last. The order matters: the nightly deals
+/// [`authz_targets`]), the crash copies' `crash-copy` (C85;
+/// [`crash_targets`]), and C34c's `public-cert` ([`public_cert_targets`]),
+/// which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -2078,12 +2103,13 @@ pub const TARGETS: &[Target] = &[
     QUIC_HANDSHAKE,
     AUTHZ_STATE,
     CRASH_COPY,
+    PUBLIC_CERT,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 69
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 70
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

@@ -52,6 +52,7 @@ members = [
     "crates/seal",
     "crates/unlock",
     "crates/x509",
+    "crates/public-cert",
     "crates/tree",
     "crates/authz",
     "crates/tree-replica",
@@ -99,6 +100,7 @@ members = [
     "tools/crash-copies",
     "tools/idlc",
     "tools/logo",
+    "tools/time-servers",
     "xtask",
 ]
 # The fuzz targets are a separate workspace with their own lock file, so
@@ -213,11 +215,16 @@ aspis-store = { path = "crates/store" }
 aspis-storage = { path = "crates/storage" }
 # The disk's partition table (ADR 0077, rule 9).
 aspis-gpt = { path = "crates/gpt" }
-# X.509's types and their decoding, for aspis-x509 alone (ADR 0083, rule
-# 2). Both are pinned exactly: the library's checks fill what these two
-# versions accept beyond DER and RFC 5280, so an update is read first.
+# X.509's types and their decoding, for aspis-x509 (ADR 0083, rule 2) and
+# aspis-public-cert (C34c) alone. Both are pinned exactly: the libraries'
+# checks fill what these two versions accept beyond DER and RFC 5280, so an
+# update is read first.
 x509-cert = { version = "=0.3.2", default-features = false }
 der = { version = "=0.8.3", default-features = false }
+# A realm's certificates (ADR 0083), and the check of a public time server's
+# (C34c), which takes that library's scan and times.
+aspis-x509 = { path = "crates/x509" }
+aspis-public-cert = { path = "crates/public-cert" }
 # QUIC and TLS for secure RPC between nodes (ADR 0071; C29).
 # quinn-proto is vendored, with the patches
 # third_party/quinn-proto/PATCHES.md lists; it takes crates/quic-std for std.
@@ -249,6 +256,11 @@ chacha20 = { version = "0.10.2", default-features = false }
 # only to turn on its `zeroize` feature: argon2's own doesn't.
 argon2 = { version = "0.6.0", default-features = false }
 blake2 = { version = "0.11.0", default-features = false }
+# AES-SIV-CMAC (RFC 5297) for Network Time Security: aspis-crypto's opt-in
+# `outside`. aes-siv brings cmac and dbl. cmac is named so that its
+# `zeroize` feature is on, which aes-siv has no way to ask for.
+aes-siv = { version = "=0.8.0", default-features = false }
+cmac = { version = "0.8.0", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false }
 # aspis-crypto uses curve25519-dalek directly only for Ed25519's canonical
