@@ -537,10 +537,9 @@ jobs:
         env:
           KSCHED_RUNS_SCALE: "20"
       # The root key's sessions in the key service (C35). In shard 2, since
-      # the key service's step in shard 1 is close to its limit, and that
-      # shard has no more minutes. They are short: 10,000 took 5 seconds on
-      # one thread of a developer's machine, and the build is most of this
-      # step.
+      # the key service's step in shard 1 is close to its limit. They are
+      # short: 10,000 took 5 seconds on one thread of a developer's machine,
+      # and the build is most of this step.
       - name: Seeded root-key sessions, 20 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 4
