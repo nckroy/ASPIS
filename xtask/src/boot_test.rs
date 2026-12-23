@@ -13,7 +13,8 @@
 //! **The images** go in `build/boot-test/<images>/`: the test build's
 //! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], for the
 //! devices' of [`programs::DEVICE_TEST`], for the memory server's of
-//! [`programs::BOOT_TEST_MEMORY`], for the entropy service's of
+//! [`programs::BOOT_TEST_MEMORY`], for the watchdog's of
+//! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], or for the display driver's of
 //! [`programs::DISPLAY_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
@@ -107,6 +108,13 @@ enum Images {
     Names,
     /// The same with the share that a production image would give it.
     NamesSlow,
+    /// A node with a watchdog and a critical entry that fails in each boot
+    /// (C73).
+    Loop,
+    /// The same with nothing that fails by itself.
+    Watched,
+    /// A critical entry, and no watchdog.
+    Unwatched,
 }
 
 /// The name of the copy in the tool's table.
@@ -144,6 +152,9 @@ impl Images {
             Images::Supervise => "supervise",
             Images::Names => "names",
             Images::NamesSlow => "names-slow",
+            Images::Loop => "loop",
+            Images::Watched => "watched",
+            Images::Unwatched => "unwatched",
         }
     }
 
@@ -160,6 +171,7 @@ impl Images {
                 programs::DISPLAY_TEST
             }
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
+            Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             _ => programs::BOOT_TEST,
         }
     }
@@ -184,6 +196,17 @@ enum End {
     /// the panic region when it boots again (C73; ADR 0082, rule 8;
     /// [`survived`]). The run ends with the second boot's [`COMPLETE`].
     PanicRebooted,
+    /// The same of a kernel that halts, as a production image's does: the
+    /// watchdog is what resets the machine.
+    PanicReset,
+    /// The machine boots so many times in all, in one QEMU, and never panics.
+    /// The run ends with the line `expect`, once `after` has come: both are the
+    /// last boot's.
+    Boots {
+        boots: usize,
+        after: &'static str,
+        expect: &'static str,
+    },
     /// The kernel panics once and halts, as a production image does, and
     /// QEMU goes on (C73).
     PanicHalted,
@@ -345,6 +368,8 @@ struct Run {
     order: &'static [(&'static str, &'static str)],
     /// Lines that end the run at once, and fail it, besides [`NEVER`].
     reject: &'static [&'static str],
+    /// Texts of [`NEVER`] that this run must show, each once.
+    once: &'static [&'static str],
     /// When the first text of a pair appears, the second is sent, a pair
     /// after the other (`lines::Script`). After `qemu:` it is a command for
     /// QEMU.
@@ -446,6 +471,7 @@ const EMPTY: Run = Run {
     require: &[],
     order: &[],
     reject: &[],
+    once: &[],
     script: &[],
     restarts: None,
     whenever: &[],
@@ -2025,6 +2051,142 @@ const STORE_FOREIGN: Run = Run {
     ..EMPTY
 };
 
+/// A node with a critical entry that can't be kept running (C73; ADR 0082,
+/// rules 7 and 8). It restarts itself in order three times, and the next boot
+/// says why it doesn't. That one has the watchdog off, and stays up. Four boots
+/// take a minute, so it is a row of the night.
+const BOOT_LOOP: Run = Run {
+    name: "boot-loop",
+    images: Images::Loop,
+    when: When::Nightly,
+    require: &[
+        "rebooting: storms ended 2 times in 10 s",
+        "this is boot 1 of 3 in a row that didn't settle",
+        "this is boot 2 of 3 in a row that didn't settle",
+        "this is boot 3 of 3 in a row that didn't settle",
+        "user:3: last boot: rebooting: storms ended 2 times in 10 s",
+        "3 boots in a row didn't settle, so this node won't restart by itself",
+        "the watchdog is off, by watchdog run 1",
+        "this node would reboot: storms ended 2 times in 10 s",
+    ],
+    order: &[(LIMITED, "this node would reboot: ")],
+    // Nobody ended without a word: each reboot was in order.
+    reject: &[SILENT, "the power's thread hasn't begun", "isn't armed for"],
+    times: &[
+        ("power: reset, reason 4", 3),
+        ("user:1: rebooting: ", 3),
+        ("user:3: last boot: rebooting: ", 3),
+        (ARMED, 3),
+        (" ms, for the shutdown", 3),
+        (LIMITED, 1),
+    ],
+    end: End::Boots {
+        boots: 4,
+        after: LIMITED,
+        expect: "the node stays as it is and waits for a person",
+    },
+    // Past the watchdog's two timeouts.
+    linger_ms: 6_500,
+    ..EMPTY
+};
+
+/// The boot thread hangs, and the hardware resets the node. The next boot says
+/// that the last one ended without a word, and goes well.
+const HUNG: Run = Run {
+    name: "hung",
+    images: Images::Watched,
+    require: &["1 boots in a row before this one didn't settle"],
+    reject: &["user:1: rebooting: ", REQUEST],
+    script: &[
+        (ARMED, "hang boot"),
+        ("the boot thread hangs", ""),
+        (ARMED, ""),
+    ],
+    times: &[(ARMED, 2), (SILENT, 1)],
+    end: End::Boots {
+        boots: 2,
+        after: SILENT,
+        expect: ARMED,
+    },
+    // The second boot's watchdog is petted.
+    linger_ms: 8_000,
+    ..EMPTY
+};
+
+/// The same of the thread that gets the kernel's messages, while the node has
+/// nothing to do: the boot thread asks it before each pet.
+const HUNG_KERNEL: Run = Run {
+    name: "hung-kernel",
+    once: &[" hasn't done "],
+    script: &[
+        (ARMED, "hang kernel"),
+        ("the kernel's messages thread hangs", ""),
+        ("the kernel's messages thread hasn't done Drop for 5 s", ""),
+        (ARMED, ""),
+    ],
+    ..HUNG
+};
+
+/// The kernel panics and halts, as a production image's does. The hardware
+/// resets the node, and the next boot has the whole report.
+const PANIC_RESET: Run = Run {
+    name: "panic",
+    images: Images::Watched,
+    args: "test.on-panic=halt",
+    script: &[(ARMED, "panic")],
+    require: &["1 boots in a row before this one didn't settle"],
+    end: End::PanicReset,
+    ..EMPTY
+};
+
+/// The thread that begins a shutdown hangs, on a node without a watchdog. The
+/// boot thread resets the node itself.
+const HUNG_SHUTDOWN: Run = Run {
+    name: "hung-shutdown",
+    images: Images::Unwatched,
+    when: When::Nightly,
+    script: &[
+        (COMPLETE, "hang shutdown"),
+        ("the power's thread hangs", "fault dies"),
+        ("rebooting: ended dies run 1: fault 2 at", ""),
+        (
+            "the power's thread hasn't begun the shutdown for 5000 ms",
+            "",
+        ),
+    ],
+    reject: &[REQUEST],
+    end: End::Reset(FAILURE),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// The boot thread hangs in each boot. After three resets by the hardware the
+/// next boot leaves the watchdog off, and is there well past its two timeouts.
+const WATCHDOG_LOOP: Run = Run {
+    name: "watchdog-loop",
+    when: When::Nightly,
+    require: &["the watchdog is off, by watchdog run 1"],
+    script: &[
+        (ARMED, "hang boot"),
+        (ARMED, "hang boot"),
+        (ARMED, "hang boot"),
+        (LIMITED, ""),
+    ],
+    times: &[(ARMED, 3), (SILENT, 3), (LIMITED, 1)],
+    end: End::Boots {
+        boots: 4,
+        after: LIMITED,
+        expect: COMPLETE,
+    },
+    linger_ms: 15_000,
+    ..HUNG
+};
+
+/// What the root server says once the watchdog is armed, in these runs.
+const ARMED: &str = "the watchdog is armed for 3000 ms, by watchdog run 1";
+/// What a boot says that may not restart the node.
+const LIMITED: &str = "so this node won't restart by itself, and its watchdog stays off";
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -2266,6 +2428,32 @@ const RUNS: &[Run] = &[
         off_within_s: 90,
         ..EMPTY
     },
+    // Restarts by the node itself, and their limit.
+    BOOT_LOOP,
+    HUNG,
+    Run {
+        name: "hung-1cpu",
+        smp: 1,
+        when: When::Nightly,
+        ..HUNG
+    },
+    Run {
+        name: "hung-8cpu",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..HUNG
+    },
+    HUNG_KERNEL,
+    Run {
+        name: "hung-kernel-1cpu",
+        smp: 1,
+        when: When::Nightly,
+        ..HUNG_KERNEL
+    },
+    PANIC_RESET,
+    HUNG_SHUTDOWN,
+    WATCHDOG_LOOP,
     REGION,
     Run {
         name: "region-3g",
@@ -2855,6 +3043,8 @@ const SECOND_BOOT: u64 = 90;
 const TEST_POWER: u32 = 0xc72;
 /// `aspis.root`'s reason `operator`, which the boot monitor gives.
 const OPERATOR: u32 = 1;
+/// `failure`, which the root server gives when it reboots the node by itself.
+const FAILURE: u32 = 4;
 /// And `test`, which `programs/test-entry` gives.
 const TEST: u32 = 6;
 /// The reason of a power-off that a second press of the power key asked for.
@@ -2862,6 +3052,8 @@ const POWER_KEY_AGAIN: u32 = 7;
 
 /// How the last line of a boot begins.
 const COMPLETE: &str = "boot complete: ";
+/// How the root server's first line in each boot begins.
+const STARTS: &str = "user:1: the root server starts: ";
 /// How the root server's first line about a shutdown begins.
 const REQUEST: &str = "shutdown: ";
 
@@ -3006,7 +3198,10 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::DisplayBusy
         | Images::Supervise
         | Images::Names
-        | Images::NamesSlow => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::NamesSlow
+        | Images::Loop
+        | Images::Watched
+        | Images::Unwatched => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -3088,7 +3283,8 @@ fn options(r: &Run) -> qemu::Options {
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
-        let all = more.into_iter().chain(NEVER.iter().copied());
+        let never = NEVER.iter().copied().filter(|t| !r.once.contains(t));
+        let all = more.into_iter().chain(never);
         all.chain(r.reject.iter().copied())
             .map(String::from)
             .collect()
@@ -3118,11 +3314,22 @@ fn options(r: &Run) -> qemu::Options {
             ..o
         },
         // More than one panic is [`judge`]'s to see.
-        End::PanicRebooted => qemu::Options {
-            expect: Some(COMPLETE.into()),
-            expect_after: Some(RESETTING.into()),
-            limit_from: Some((RESETTING.into(), Duration::from_secs(SECOND_BOOT))),
-            reject: reject(None),
+        End::PanicRebooted | End::PanicReset => {
+            let last = last_words(r.end);
+            qemu::Options {
+                expect: Some(COMPLETE.into()),
+                expect_after: Some(last.into()),
+                limit_from: Some((last.into(), Duration::from_secs(SECOND_BOOT))),
+                reject: reject(None),
+                script: script(r),
+                linger: Duration::from_millis(r.linger_ms),
+                ..o
+            }
+        }
+        End::Boots { after, expect, .. } => qemu::Options {
+            expect: Some(expect.into()),
+            expect_after: Some(after.into()),
+            reject: reject(Some("KERNEL PANIC")),
             script: script(r),
             linger: Duration::from_millis(r.linger_ms),
             ..o
@@ -3181,24 +3388,30 @@ fn boot(r: &Run) -> Result<String, String> {
     }
     let (status, seen) = qemu::run_capturing(&options(&r));
     judge(&r, status, &seen)?;
-    if matches!(r.end, End::PanicRebooted) {
+    if matches!(r.end, End::PanicRebooted | End::PanicReset) {
         // The report that the second boot found is as good as the first's:
         // `cargo xtask symbolize` names its frames (ADR 0061, rule 2).
-        named(&found(&seen).join("\n"))?;
+        // The kernel's own panic comes from its start, and one that the root
+        // server brings about from the fault that nobody handles.
+        let frame = match r.end {
+            End::PanicRebooted => "kernel_main at ",
+            _ => "aspis_kernel::sched::fault::no_handler at ",
+        };
+        named(&found(&seen).join("\n"), frame)?;
     }
     Ok(seen)
 }
 
-/// Whether `symbolize` names a frame of the panic report `report`.
-fn named(report: &str) -> Result<(), String> {
+/// Whether `symbolize` names the frame `frame` of the panic report `report`.
+fn named(report: &str, frame: &str) -> Result<(), String> {
     let out = symbolize::log(report, None);
     if let Some(w) = out.warnings.first() {
         return Err(format!("symbolize on the report found: {w}"));
     }
-    let frame = |l: &str| l.trim_start().starts_with("kernel_main at ");
-    match out.text.lines().find(|l| frame(l)) {
-        Some(_) => Ok(()),
-        None => Err(format!("symbolize names no kernel_main in\n{}", out.text)),
+    let mut lines = out.text.lines();
+    match lines.any(|l| l.trim_start().starts_with(frame)) {
+        true => Ok(()),
+        false => Err(format!("symbolize names no {frame}in\n{}", out.text)),
     }
 }
 
@@ -3354,7 +3567,7 @@ fn test_value(run: &str, of: u32) -> [u8; 32] {
 fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let want = match r.end {
         End::Line(_) | End::Off(_) | End::Reset(_) | End::Rebooted(_) => 0,
-        End::PanicRebooted | End::PanicHalted => 0,
+        End::PanicRebooted | End::PanicReset | End::PanicHalted | End::Boots { .. } => 0,
         End::Panic => 101,
         End::Halted => 103,
     };
@@ -3366,7 +3579,11 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     }
     match r.end {
         End::Line(_) | End::Panic => {}
-        End::PanicRebooted => survived(seen)?,
+        End::PanicRebooted | End::PanicReset => survived(seen, last_words(r.end))?,
+        End::Boots { boots, .. } => match seen.matches(STARTS).count() {
+            n if n == boots => {}
+            n => return Err(format!("{n} boots, not {boots}")),
+        },
         End::PanicHalted => one_panic(seen)?,
         End::Off(n) => ended(seen, &format!("power: off, reason {n}"))?,
         End::Reset(n) => ended(seen, &format!("power: reset, reason {n}"))?,
@@ -3383,7 +3600,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let require = r.require.iter().copied().chain(awaited);
     let require: Vec<String> = require.map(|l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
-    let counted = || lines::counted(seen, r.times);
+    let once: Vec<(&str, usize)> = r.once.iter().map(|&t| (t, 1)).collect();
+    let counted = || lines::counted(seen, r.times).or_else(|| lines::counted(seen, &once));
     let changed = || lines::changed(seen, r.steady, "; its run's");
     let sick = || lines::last(seen, r.healthy, "running and ready");
     let fell = || {
@@ -3422,6 +3640,14 @@ fn one_panic(seen: &str) -> Result<(), String> {
     }
 }
 
+/// The last line of a kernel that panicked, for a run that ends so.
+fn last_words(end: End) -> &'static str {
+    match end {
+        End::PanicRebooted => RESETTING,
+        _ => HALTING,
+    }
+}
+
 /// The lines of the report that the second boot found.
 fn found(seen: &str) -> Vec<&str> {
     let lines = seen.lines().map(str::trim_end);
@@ -3432,11 +3658,11 @@ fn found(seen: &str) -> Vec<&str> {
 /// once: the same lines, from the message to the backtrace's last frame. The
 /// kernel says in its log that the first boot found none, and the second one.
 /// The report is cleared after its last line, and not before.
-fn survived(seen: &str) -> Result<(), String> {
+///
+/// `last` is what the first boot's kernel said last.
+fn survived(seen: &str, last: &str) -> Result<(), String> {
     one_panic(seen)?;
-    let (first, second) = seen
-        .split_once(RESETTING)
-        .ok_or(format!("no \"{RESETTING}\""))?;
+    let (first, second) = seen.split_once(last).ok_or(format!("no \"{last}\""))?;
     if !first.contains("no panic report (") {
         return Err("the first boot doesn't say that it found no report".into());
     }
@@ -3892,7 +4118,7 @@ mod tests {
             // Every orderly shutdown has a limit of its own.
             let ordered =
                 !kernels && matches!(r.end, End::Off(_) | End::Reset(_) | End::Rebooted(_));
-            let limited = ordered || matches!(r.end, End::PanicRebooted);
+            let limited = ordered || matches!(r.end, End::PanicRebooted | End::PanicReset);
             assert_eq!(o.limit_from.is_some(), limited, "{}", r.name);
         }
     }

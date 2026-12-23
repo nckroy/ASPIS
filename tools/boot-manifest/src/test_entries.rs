@@ -44,10 +44,15 @@
 //! - [`Table::Names`] and [`Table::NamesSlow`]: the name service with its
 //!   clients (C23), with 5% of a core and with the share that a production
 //!   image would give it.
+//! - [`Table::Loop`], [`Table::Watched`] and [`Table::Unwatched`]: a node
+//!   that restarts itself, in order or by its watchdog (C73). They have the
+//!   device manager and the watchdog's driver as a production image has them,
+//!   but for a timeout of 3 s, or no watchdog, and no PCIe driver.
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
+use aspis_devices::entries::WATCHDOG;
 use aspis_interfaces::aspis::base::v1 as base;
 use aspis_interfaces::aspis::directory::v1 as directory;
 use aspis_interfaces::aspis::entropy::{
@@ -110,6 +115,9 @@ pub enum Table {
     Supervise,
     Names,
     NamesSlow,
+    Loop,
+    Watched,
+    Unwatched,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -119,7 +127,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 25] = [
+    pub const ALL: [Table; 28] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -145,6 +153,9 @@ impl Table {
         Table::Supervise,
         Table::Names,
         Table::NamesSlow,
+        Table::Loop,
+        Table::Watched,
+        Table::Unwatched,
     ];
 
     pub fn name(self) -> &'static str {
@@ -174,6 +185,9 @@ impl Table {
             Table::Supervise => "supervise",
             Table::Names => "names",
             Table::NamesSlow => "names-slow",
+            Table::Loop => "loop",
+            Table::Watched => "watched",
+            Table::Unwatched => "unwatched",
         }
     }
 
@@ -206,6 +220,9 @@ impl Table {
             Table::Supervise => supervise(),
             Table::Names => names_clients(REPEATS),
             Table::NamesSlow => names_clients(FEW),
+            Table::Loop => vec![storms()],
+            Table::Watched => vec![doing("last", "last", 2)],
+            Table::Unwatched => vec![dies()],
         }
     }
 
@@ -252,6 +269,10 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 [name_service(self)].into_iter().chain(clients).collect()
             }
+            Table::Loop | Table::Watched => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                watched().into_iter().chain(clients).collect()
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -290,6 +311,7 @@ impl Table {
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
             Table::Due => servers(SLOW_MS),
+            Table::Loop | Table::Watched | Table::Unwatched => SHORT,
         }
     }
 
@@ -880,6 +902,36 @@ fn supervise() -> Vec<(&'static str, Entry)> {
         }),
         doing("last", "last", 0),
     ]
+}
+
+/// How long the watchdog of these tables waits before its first stage runs
+/// out, in milliseconds: the hardware resets the node after two of them. A
+/// production node's waits longer, but there the PCIe driver has more time to
+/// be ready, and nobody waits for the reset.
+const WATCH_MS: u32 = 3_000;
+
+/// The watchdog's driver, and the device manager that asks for it.
+fn watched() -> [Entry; 2] {
+    [
+        devices::device_manager().ready_within_ms(WATCH_MS),
+        devices::watchdog().critical().watches(WATCH_MS),
+    ]
+}
+
+/// A critical entry that the root server can't keep running. It starts once
+/// the watchdog is armed.
+fn storms() -> (&'static str, Entry) {
+    doing("storms", "flaky", 2).with(|e| {
+        e.waits_for(ready(WATCHDOG))
+            .env("AFTER_MS", "0")
+            .critical()
+            .restart_bound(1, 10_000, 100)
+    })
+}
+
+/// One whose every end is a reboot.
+fn dies() -> (&'static str, Entry) {
+    doing("dies", "last", 1).with(|e| e.class(Class::Reboot))
 }
 
 /// The store starts with no more than its low watermark, so the first page

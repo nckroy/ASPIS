@@ -194,6 +194,9 @@ pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY];
 /// images don't grow.
 pub const BOOT_TEST_MEMORY: &[Program] = &[ROOT_SERVER, TEST_ENTRY, MEMORY_SERVER];
 
+/// Those of the boots with a watchdog (C73).
+pub const BOOT_TEST_WATCHDOG: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, WATCHDOG, TEST_ENTRY];
+
 /// The programs of the boot test's runs with the entropy service (C21).
 pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY];
 
@@ -271,6 +274,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(TEST)
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)
+        .chain(BOOT_TEST_WATCHDOG)
         .chain(DEVICE_TEST)
         .chain(ENTROPY_TEST)
         .chain(ENTROPY_BUS_TEST)
