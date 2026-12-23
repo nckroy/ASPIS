@@ -7,8 +7,8 @@
 //! `xtask/src/boot_test.rs`.
 //!
 //! **They fit on one core** beside a test build's root server, which has 34%
-//! of core 0 with its monitor. The drivers and the server have 17%, so 49%
-//! are left for the clients, and for the memory server's 17%.
+//! of core 0 with its monitor. The drivers have 9% and the server 10%, so 47%
+//! are left for the clients, or 30% beside the memory server's 17%.
 //!
 //! **The clients' grants are without `restart_with`,** so a restart of the
 //! server ends none of them. One that has nothing mapped binds again and goes
@@ -26,6 +26,7 @@
 //! other clients haven't started: 900 pages of octets, and the kernel's
 //! tables for them.
 
+use aspis_boot::check::POOL_ORIGINALS;
 use aspis_interfaces::aspis::store::v1 as store;
 
 use crate::entries;
@@ -43,6 +44,9 @@ const MAPPED: u32 = 4;
 /// The variable of a client that writes a large object: how many pages. A
 /// run's kernel arguments may set another number, `root.worker.pages`.
 const PAGES: &str = "pages";
+/// The variable that has `squeeze` measure with an object of so many pages.
+/// The row on one core sets it, as `root.squeeze.measure`.
+const MEASURE: &str = "measure";
 /// The pages of the large object in a run of every change, which must be
 /// short; and of one that the cache job can't hold.
 const LARGE: u32 = 64;
@@ -99,6 +103,47 @@ pub fn large() -> Vec<(&'static str, Entry)> {
     vec![(big, e.env(PAGES, LARGER.to_string()))]
 }
 
+/// The pages of `squeeze`'s two objects. Together they are more than the
+/// cache job may have. The first takes over 6 s to commit, which is longer
+/// than the memory server waits for a pager, and shall stay so.
+const LONG: u32 = 900;
+const OTHER: u32 = 300;
+/// The untyped pieces of 64 MiB that the memory server has to lend. The other
+/// ones aren't there for it, so that `greedy` is refused soon.
+const ORIGINALS: u32 = 1;
+
+/// The clients that run short of memory (`squeeze`), come in the middle of a
+/// commit (`late`), and take all that there is to borrow (`greedy`). The
+/// harness starts the last two.
+pub fn pressed() -> Vec<(&'static str, Entry)> {
+    let (squeeze, s) = client("squeeze", WORKER, 1, 4_000);
+    let (late, l) = client("late", OWNER, 3, 1_000);
+    let greedy = Entry::server("greedy", PROGRAM)
+        .thread(Thread::on(3).budget_us(4_000, 40_000))
+        .route("log", Resource::LogWrite)
+        .on_request()
+        // The fault that ends it is what it is there for.
+        .class(Class::Once)
+        .ready_within_ms(WITHIN_MS)
+        .pages(256, 60_000)
+        .env("BEHAVIOR", "greedy")
+        .env("BORROW", "300")
+        .env("OBJECT", "50000")
+        .env("HOLD_MS", "0");
+    vec![
+        (
+            squeeze,
+            s.share(1, 5_000, 40_000)
+                .env("CORE", "1")
+                .env("PAGES", LONG.to_string())
+                .env("OTHER", OTHER.to_string())
+                .env(MEASURE, "0"),
+        ),
+        (late, l.on_request()),
+        ("greedy", greedy),
+    ]
+}
+
 /// The drivers and the server, before its clients. All that its cache job may
 /// have is reserved.
 pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
@@ -110,6 +155,16 @@ pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
 /// a cache job that borrows most of its pages.
 pub fn with_memory(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     behind(entries::memory::entries(), storage::server(), clients)
+}
+
+/// The same with little to lend beside the first original.
+pub fn pressure(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    let mut server = entries::memory::entries();
+    server = server
+        .into_iter()
+        .map(|e| e.env(POOL_ORIGINALS, ORIGINALS.to_string()))
+        .collect();
+    behind(server, storage::server(), clients)
 }
 
 fn behind(first: Vec<Entry>, server: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {

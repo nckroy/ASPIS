@@ -16,12 +16,14 @@ pub mod basic;
 pub mod big;
 pub mod hurry;
 pub mod kept;
+pub mod late;
 pub mod mapped;
 pub mod owner;
 pub mod past_end;
 pub mod revert;
 pub mod set;
 pub mod shrink;
+pub mod squeeze;
 pub mod worker;
 
 use aspis_interfaces::aspis::page_error::v1 as page_error;
@@ -347,10 +349,7 @@ impl<'p> Stored<'p> {
         let n = number(o.id);
         self.with(o, pages.end, |w| {
             for page in pages {
-                for at in ENDS {
-                    let word = word(n, page, round) ^ at;
-                    assert!(w.write_word(page * PAGE + at, word), "page {page}");
-                }
+                put(w, n, page, round);
             }
         });
     }
@@ -394,6 +393,14 @@ const ENDS: [u64; 2] = [0, PAGE - 8];
 
 fn number(id: Id) -> u64 {
     ObjectId::from_octets(id).sequence()
+}
+
+/// Writes a page of the object with this number, as [`Stored::fill`] does.
+pub fn put(w: &Rw, object: u64, page: u64, round: u32) {
+    for at in ENDS {
+        let word = word(object, page, round) ^ at;
+        assert!(w.write_word(page * PAGE + at, word), "page {page}");
+    }
 }
 
 /// What a page holds. It is never 0.

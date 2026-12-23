@@ -29,9 +29,9 @@
 //!   the processor's and the one that a client plays.
 //! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
 //!   generator, and what that needs, as a production image has them.
-//! - [`Table::StoreStart`], [`Table::Store`] and [`Table::StoreMemory`]: the
-//!   storage server, the disk's drivers and the server's clients
-//!   (`crate::test_store`).
+//! - [`Table::StoreStart`], [`Table::Store`], [`Table::StoreMemory`] and
+//!   [`Table::StorePressure`]: the storage server, the disk's drivers and the
+//!   server's clients (`crate::test_store`).
 //! - [`Table::DisplayNone`]: the display driver on a machine without a
 //!   framebuffer, and a client, which is another program's
 //!   (`crate::test_display`; C24).
@@ -101,6 +101,7 @@ pub enum Table {
     StoreStart,
     Store,
     StoreMemory,
+    StorePressure,
     DisplayNone,
     Display,
     DisplayHold,
@@ -117,7 +118,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 23] = [
+    pub const ALL: [Table; 24] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -134,6 +135,7 @@ impl Table {
         Table::StoreStart,
         Table::Store,
         Table::StoreMemory,
+        Table::StorePressure,
         Table::DisplayNone,
         Table::Display,
         Table::DisplayHold,
@@ -161,6 +163,7 @@ impl Table {
             Table::StoreStart => "store-start",
             Table::Store => "store",
             Table::StoreMemory => "store-memory",
+            Table::StorePressure => "store-pressure",
             Table::DisplayNone => "display-none",
             Table::Display => "display",
             Table::DisplayHold => "display-hold",
@@ -191,6 +194,7 @@ impl Table {
             Table::StoreStart => test_store::first(),
             Table::Store => test_store::clients(),
             Table::StoreMemory => test_store::large(),
+            Table::StorePressure => test_store::pressed(),
             Table::DisplayNone => test_display::none(),
             Table::Display => test_display::display(),
             Table::DisplayHold => test_display::hold(),
@@ -235,6 +239,7 @@ impl Table {
             Table::Faults => test_devices::faults(),
             Table::StoreStart | Table::Store => test_store::table(self.whole()),
             Table::StoreMemory => test_store::with_memory(self.whole()),
+            Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
             Table::Display | Table::DisplayHold | Table::DisplayBusy => {
                 test_display::quick(self.whole())
@@ -268,6 +273,7 @@ impl Table {
             | Table::StoreStart
             | Table::Store
             | Table::StoreMemory
+            | Table::StorePressure
             | Table::DisplayNone
             | Table::Display
             | Table::DisplayHold

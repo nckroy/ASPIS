@@ -84,6 +84,9 @@ enum Images {
     /// The same with the memory server, and an object that is larger than
     /// what the storage server's cache job may have.
     StoreMemory,
+    /// The same with a client that needs memory in the middle of a commit,
+    /// and one that takes all there is.
+    StorePressure,
     /// The display driver on a machine without a framebuffer, and a client
     /// (C24).
     DisplayNone,
@@ -126,6 +129,7 @@ impl Images {
             Images::StoreStart => "store-start",
             Images::Store => "store",
             Images::StoreMemory => "store-memory",
+            Images::StorePressure => "store-pressure",
             Images::DisplayNone => "display-none",
             Images::Display => "display",
             Images::DisplayHold => "display-hold",
@@ -144,7 +148,7 @@ impl Images {
             Images::Entropy => programs::ENTROPY_TEST,
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
             Images::StoreStart | Images::Store => programs::STORE_TEST,
-            Images::StoreMemory => programs::STORE_TEST_MEMORY,
+            Images::StoreMemory | Images::StorePressure => programs::STORE_TEST_MEMORY,
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
                 programs::DISPLAY_TEST
             }
@@ -1843,6 +1847,70 @@ const STORE_MEMORY: Run = Run {
     ..EMPTY
 };
 
+/// A shortage in the middle of a commit (`squeeze`): the memory server asks
+/// the storage server for pages while that commits 900, which takes longer
+/// than the memory server waits. It hears that, gives some back, and the
+/// commit goes on. Without that the client ends by a memory fault.
+///
+/// - `late` is started in the same commit, and has a grant on the server. The
+///   root server doesn't take the server for one that hangs.
+/// - `greedy` then takes all that there is to borrow, so the storage server
+///   gives pages back for another job's sake. `squeeze`'s next run finds what
+///   the first wrote, committed or not.
+const STORE_PRESSURE: Run = Run {
+    name: "store-pressure",
+    images: Images::StorePressure,
+    require: &[
+        "storage's cache is registered after ",
+        " pages went back during a commit, the first after ",
+        "squeeze: both objects are as they were written",
+        "late: had an answer after ",
+        "ended greedy run 1: fault 5 at",
+        "squeeze: found both objects after the shortage",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        (
+            "squeeze: commits now",
+            " pages went back during a commit, the first after ",
+        ),
+        (
+            " pages went back during a commit, the first after ",
+            "squeeze: committed in ",
+        ),
+        ("squeeze: commits now", "started late run 1"),
+    ],
+    reject: &[
+        "ended squeeze run 1: fault",
+        "ended squeeze run 2: fault",
+        "ended late run 1: ",
+        " panicked: ",
+        "storage: the volume has stopped",
+        "started storage run 2",
+        "stays registered",
+        "memory run 1 reports ",
+        "greedy: was refused nothing",
+        "started greedy run 2",
+    ],
+    script: &[
+        ("squeeze: commits now", "start late"),
+        ("ready late run 1", ""),
+        ("ever:ready squeeze run 1", "start greedy"),
+        ("ended greedy run 1: ", "jobs"),
+        ("jobs of squeeze: ", "restart squeeze"),
+        ("ready squeeze run 2", "jobs"),
+        ("jobs of squeeze: ", "entries"),
+        ("entry squeeze: ", "poweroff"),
+    ],
+    healthy: &["entry storage: ", "entry late: "],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    limit_s: LONGER,
+    script_step: LONGER - 10,
+    store: Some(Store::Once),
+    ..EMPTY
+};
+
 /// A partition of the store's type with something else in it. The server
 /// says so and ends. Each of the runs that its bound allows does the same, and
 /// then the boot stops. Nothing is written to it.
@@ -2329,6 +2397,15 @@ const RUNS: &[Run] = &[
     stored("store-max-v3", "max-v3", 4),
     stored("store-8-cores", "a72-v2", 8),
     STORE_MEMORY,
+    STORE_PRESSURE,
+    Run {
+        name: "store-pressure-1-core",
+        smp: 1,
+        when: When::Nightly,
+        // And it measures how long a large object takes.
+        args: "root.squeeze.measure=2500",
+        ..STORE_PRESSURE
+    },
     STORE_FOREIGN,
     Run {
         name: "names-a72-v2",
@@ -2830,6 +2907,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::StoreStart
         | Images::Store
         | Images::StoreMemory
+        | Images::StorePressure
         | Images::DisplayNone
         | Images::Display
         | Images::DisplayHold
@@ -3304,7 +3382,7 @@ mod tests {
             }
         }
         let disks = RUNS.iter().filter(|r| r.store.is_some()).count();
-        assert_eq!(disks, 7);
+        assert_eq!(disks, 9);
         assert_eq!(seen.len(), 3 * disks);
         seen.sort_unstable();
         seen.dedup();
