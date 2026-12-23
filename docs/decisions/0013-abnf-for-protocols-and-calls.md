@@ -4,7 +4,7 @@
 # 0013. ABNF for protocols, formats, and every RPC and IPC call
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-01
+- **Date:** 2026-11-24, updated 2026-12-22
 
 ## Context
 
@@ -26,7 +26,7 @@ ABNF is the IETF's grammar notation: RFC 5234, extended by RFC 7405 for case-sen
      - token claim values ([0015](0015-jwt-tokens-and-oidc-identity.md));
      - configuration files.
 
-   TLS, QUIC, X.509, PKCS #10 and CMS keep their own normative notations. ABNF covers what ASPIS defines within them: identity URIs, the ALPN identifier and every RPC message ([0020](0020-realm-certificate-authority.md)).
+   TLS, QUIC, TCP, NTP, NTS, DNS, X.509, PKCS #10 and CMS keep their own normative notations. ABNF covers what ASPIS defines within them: identity URIs, the ALPN identifier and every RPC message ([0020](0020-realm-certificate-authority.md)).
 
    ABNF doesn't describe the language of the command interpreter that people use, dm's command language included. That language is designed with the interpreter, and that design chooses how it is specified ([0031](0031-abnf-is-not-a-command-language.md)).
 3. **Source of truth.**
