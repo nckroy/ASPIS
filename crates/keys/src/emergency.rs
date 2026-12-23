@@ -6,9 +6,13 @@
 //! [`EmergencySecret`](crate::EmergencySecret) in the realm's root key file.
 //!
 //! It is no secret. But whoever could put another one in its place could read
-//! every later copy, so the service takes none from a caller: it makes the key
-//! itself and gives out its digest, and a caller says which one it means by
-//! that.
+//! every later copy. So `certify_node` takes no key, only the digest of one
+//! that the service has: from the root key's session that ended last, or in the
+//! slot. **That keeps out whoever may only certify.** Whoever also has a session
+//! of `aspis.keys.root` can `open` a file of their own there. The service can't
+//! tell it from the realm's, since it doesn't know the realm's root. So each
+//! change of a stored key is a note for the log
+//! ([`Note::OtherEmergency`](crate::world::Note::OtherEmergency)).
 
 use alloc::vec::Vec;
 
@@ -16,6 +20,7 @@ use aspis_crypto::{
     hash,
     xwing::{self, XWingPublicKey},
 };
+use aspis_x509::RealmDomain;
 
 /// An emergency public key's length, in octets.
 pub const EMERGENCY_KEY_LEN: usize = xwing::PUBLIC_KEY_LEN;
@@ -52,6 +57,17 @@ impl EmergencyKey {
     pub const fn digest(&self) -> &EmergencyDigest {
         &self.digest
     }
+}
+
+/// What the slot has: a key, and the realm that it was given for. **Whoever
+/// founded that realm opens what is encrypted to the key,** so a node that
+/// joins another one must not keep it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Emergency {
+    /// The realm.
+    pub realm: RealmDomain,
+    /// The key.
+    pub key: EmergencyKey,
 }
 
 /// It shows the first octets of the digest.

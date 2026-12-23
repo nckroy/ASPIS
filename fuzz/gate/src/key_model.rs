@@ -158,7 +158,10 @@ pub fn slot(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
             12 => !bare(value).is_empty(),
             13 => bare(value).len() == 16,
             15 => is_domain(bare(value)),
-            16 => is_xwing_public(bare(value)),
+            16 => {
+                let mut held = Fields(value);
+                is_domain(held.long()) && is_xwing_public(held.long())
+            }
             _ => true,
         };
     }

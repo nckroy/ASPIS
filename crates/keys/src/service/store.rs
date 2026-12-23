@@ -200,6 +200,13 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// The disk has this slot now, in the copy that is read. Whether the
     /// other one is the same is `slot_written`'s.
     fn adopt(&mut self, new: Box<Slot>) {
+        let digest = |slot: &Slot| slot.emergency.as_ref().map(|e| *e.key.digest());
+        let is = digest(&new);
+        if let Some(was) = self.slot.as_ref().and_then(digest)
+            && is != Some(was)
+        {
+            self.world.note(Note::OtherEmergency { was, is });
+        }
         self.slot = Some(*new);
         self.refresh();
     }

@@ -20,7 +20,7 @@ use idl_rt::{
 
 use crate::{
     FORMAT, ROWS,
-    emergency::EmergencyKey,
+    emergency::{Emergency, EmergencyKey},
     octets::{ALGORITHM, Head, Unknown, array, array_into, ascending, decode, measure},
     secret::{PrivateKey, Record, WrappingKey},
 };
@@ -122,9 +122,9 @@ pub struct Slot {
     pub realm: Option<RealmDomain>,
     /// The emergency public key, once the node has one: copies of crashed
     /// servers' memory are encrypted to it (ADR 0098, rule 3). A later
-    /// identity keeps it. **Nothing yet protects it from whoever writes the
-    /// disk.**
-    pub emergency: Option<EmergencyKey>,
+    /// identity keeps it, unless it is certified for another realm. **Nothing
+    /// yet protects it from whoever writes the disk.**
+    pub emergency: Option<Emergency>,
 }
 
 impl Slot {
@@ -257,7 +257,10 @@ impl Slot {
                 .map(|g| Bytes::from(&g[..])),
             key_table: self.key_table.as_ref().map(ObjectId::octets),
             realm: self.realm.as_ref().map(|r| Str::Borrowed(r.as_str())),
-            emergency: self.emergency.as_ref().map(|e| Bytes::Borrowed(e.octets())),
+            emergency: self.emergency.as_ref().map(|e| types::Emergency {
+                realm: Str::Borrowed(e.realm.as_str()),
+                key: Bytes::Borrowed(e.key.octets()),
+            }),
             unknown_: Later::default(),
         };
         let mut out = Record::zeros(measure(|w| record.encode(w, &EncodeCx::ANY))?);
@@ -290,7 +293,10 @@ impl Slot {
             None => None,
         };
         let emergency = match &record.emergency {
-            Some(octets) => Some(EmergencyKey::new(octets)?),
+            Some(held) => Some(Emergency {
+                realm: RealmDomain::parse(&held.realm).ok()?,
+                key: EmergencyKey::new(&held.key)?,
+            }),
             None => None,
         };
         let slot = Self {

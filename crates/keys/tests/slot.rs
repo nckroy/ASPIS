@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 
 use aspis_crypto::{composite::CompositeSignature, hash::sha3_256};
 use aspis_keys::{
-    Purpose, Slot, SlotError, Unknown, WrappingKey, WrappingKeys,
+    Emergency, Purpose, Slot, SlotError, Unknown, WrappingKey, WrappingKeys,
     slot::{MAX_FORMER, MAX_LEN},
 };
 use aspis_object_id::{ObjectId, Uuid, authority};
@@ -59,8 +59,13 @@ fn full_tail() -> Vec<(u16, Vec<u8>)> {
 /// The same with an emergency key.
 fn emergency_tail() -> Vec<(u16, Vec<u8>)> {
     let mut fields = full_tail();
-    fields.push((16, long(&emergency_octets().1)));
+    fields.push((16, held(REALM.as_bytes(), &emergency_octets().1)));
     fields
+}
+
+/// An emergency key with the realm that it was given for.
+fn held(realm: &[u8], key: &[u8]) -> Vec<u8> {
+    [long(realm), long(key)].concat()
 }
 
 fn refusal(octets: &[u8]) -> SlotError {
@@ -137,7 +142,8 @@ fn a_slot_reads_back() {
     assert!(encoded(&slot).unwrap() == golden("slot-full"));
 
     let slot = Slot::decode(&golden("slot-emergency")).unwrap();
-    let key = slot.emergency.as_ref().unwrap();
+    let Emergency { realm, key } = slot.emergency.as_ref().unwrap();
+    assert_eq!(realm.as_str(), REALM);
     assert_eq!(key.octets(), emergency_octets().1);
     assert_eq!(*key.digest(), sha3_256(key.octets()));
     assert_eq!(slot.realm.as_ref().unwrap().as_str(), REALM);
@@ -204,7 +210,8 @@ fn each_field_is_checked() {
         key[at..at + octets.len()].copy_from_slice(octets);
         key
     };
-    let emergency = |key: &[u8]| tail(&[(16, long(key))]);
+    let emergency_of = |realm: &str, key: &[u8]| tail(&[(16, held(realm.as_bytes(), key))]);
+    let emergency = |key: &[u8]| emergency_of("other.test", key);
     let realm = |r: &str| optional(15, long(r.as_bytes()));
 
     let cases: Vec<(&str, Vec<u8>, SlotError)> = vec![
@@ -275,6 +282,16 @@ fn each_field_is_checked() {
         ("tail", emergency(&changed(0, &[0x01, 0x0d])), Malformed),
         ("tail", emergency(&changed(1150, &[0x10, 0xd0])), Malformed),
         ("tail", emergency(&changed(0, &[0xff; 1216])), Malformed),
+        // It has a realm, by its own rules, and nothing behind it.
+        ("tail", emergency_of("", &public), Malformed),
+        ("tail", emergency_of("test", &public), Malformed),
+        ("tail", emergency_of("Realm.test", &public), Malformed),
+        ("tail", tail(&[(16, long(&public))]), Malformed),
+        (
+            "tail",
+            tail(&[(16, [held(b"realm.test", &public), vec![0]].concat())]),
+            Malformed,
+        ),
         (
             "tail",
             tail(&[full_tail()[1].clone(), full_tail()[0].clone()]),
@@ -362,7 +379,7 @@ fn lengths_are_bounded() {
     }
 }
 
-/// What a slot takes: 2,820 octets at first, 4,919 at most.
+/// What a slot takes: 2,820 octets at first, 5,172 at most.
 #[test]
 fn a_slot_is_far_under_its_bound() {
     let label = "a".repeat(63);
@@ -379,7 +396,7 @@ fn a_slot_is_far_under_its_bound() {
     );
     assert_eq!(golden("slot-first").len(), 2_820);
     assert_eq!(encoded(&full_slot(&realm)).unwrap().len(), 3_693);
-    assert_eq!(most.len(), 4_919);
+    assert_eq!(most.len(), 5_172);
     assert!(Slot::decode(&most).is_ok());
 }
 

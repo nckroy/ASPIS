@@ -224,10 +224,16 @@ interface manage {
     ///
     /// With `emergency`, the digest that [aspis.keys.root/1.make] gave, it also
     /// stores the emergency public key, in the same write as the realm. **It
-    /// takes only a digest,** so nobody can hand in a key of their own: the
-    /// service must have the key in memory from the root key's session, or in
-    /// the slot already. Without `emergency` the slot keeps what it has, as a
-    /// renewal wants it.
+    /// takes only a digest,** so whoever has a session of this group alone
+    /// can't hand in a key of their own: the service must have the key in
+    /// memory from a session of [aspis.keys.root/1], or in the slot already,
+    /// given for this realm. Whoever has both sessions can put another key
+    /// there, with a root key's file of their own. The service writes into the
+    /// log whenever another key takes a stored one's place.
+    ///
+    /// Without `emergency` the slot keeps the key that it has for this realm,
+    /// as a renewal wants it. One that a former identity left there for
+    /// another realm goes, and the log says so.
     [group(certify), idempotent]
     @7 certify_node(realm: string<max_realm>, at: date, emergency: array<u8, 32>?)
         -> (certificate: bytes<7168>)

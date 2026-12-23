@@ -2473,7 +2473,7 @@ fn key_record_checks_catch_a_wrong_reader() {
         for name in ["", "-first", "-last", "-seed", "-x25519"] {
             assert_eq!(emergency(name), Ok(true), "{name}");
         }
-        for name in ["-cut", "-first-over", "-last-over", "-short"] {
+        for name in ["-cut", "-realm", "-first-over", "-last-over", "-short"] {
             assert_eq!(emergency(name), Err(damaged), "{name}");
         }
 
