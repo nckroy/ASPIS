@@ -211,6 +211,9 @@ pub const KEYS_ROOT: u16 = 0x022d;
 /// `aspis.ceremony.record`, what the realm ceremony reads and writes on its
 /// disk (ADR 0029). C35 names it.
 pub const CEREMONY_RECORD: u16 = 0x022e;
+/// `aspis.crash.record`, the head of an encrypted copy of a crashed server's
+/// memory (ADR 0061, rule 5).
+pub const CRASH_RECORD: u16 = 0x022f;
 /// The catalog object, a node service (ADR 0028, rule 3).
 pub const CATALOG: u16 = 0x8000;
 /// The entropy service, a node service.
@@ -442,7 +445,8 @@ pub const TABLE: &[Assignment] = &[
     spare(0x022c, 0x022c),
     bound(KEYS_ROOT, "aspis.keys.root"),
     bound(CEREMONY_RECORD, "aspis.ceremony.record"),
-    spare(0x022f, 0x0fff),
+    bound(CRASH_RECORD, "aspis.crash.record"),
+    spare(0x0230, 0x0fff),
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(0x1002, 0x1fff),
