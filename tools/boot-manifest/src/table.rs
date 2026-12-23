@@ -72,7 +72,7 @@ impl Default for Memory {
     ///   that takes all it can get 0.4 s. So requests may have to wait for a
     ///   used one.
     /// - **Reclaim, 1 s, and a pager, 5 s.** With a pager that has a fortieth
-    ///   of a core, the longest wait for a page was 0.5 to 3.7 s.
+    ///   of a core, the longest wait for a page was 0.4 to 3.7 s.
     /// - **The batch.** A job took 34,388 pages in 56 s with 16 pages at once,
     ///   in 18 s with 64, and in 15 s with 128 or 256.
     /// - **The wait after the pressure signal** isn't measured: no program
