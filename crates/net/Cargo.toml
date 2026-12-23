@@ -99,3 +99,7 @@ path = "tests/world.rs"
 [[test]]
 name = "script"
 path = "tests/script.rs"
+
+[[test]]
+name = "name_servers"
+path = "tests/name_servers.rs"

@@ -4,8 +4,8 @@
 ;
 ; A node's network settings (ADR 0089, proposed): variables of a server's
 ; environment, each a name, "=" and a value. The server that owns the
-; network card reads `address` and `gateway`, and the network server reads
-; `peer-1` to `peer-64`. An operator sets one with a kernel argument, such as
+; network card reads `address`, `gateway` and `dns`, and the network server
+; reads `peer-1` to `peer-64`. An operator sets one with a kernel argument, such as
 ; root.ip-server.address=[2001:db8::7]/64, so no value holds a space, a quote
 ; or a backslash (kernel-args.abnf).
 ;
@@ -19,7 +19,8 @@
 ;   prefix that somebody wrote for an address.
 ; Test vectors: net-settings.vectors.
 
-net-setting     = address-setting / gateway-setting / peer-setting
+net-setting     = address-setting / gateway-setting / dns-setting
+                / peer-setting
 
 ; The node's fixed address, and how many of its bits are the network's.
 address-setting = %s"address=" ip-literal "/" prefix-length
@@ -28,6 +29,10 @@ prefix-length   = "0" / %x31-39 *2DIGIT       ; no leading zeros
 
 ; The router to try first.
 gateway-setting = %s"gateway=" ip-literal
+
+; Name servers to ask before those that the network announces, the first one
+; first.
+dns-setting     = %s"dns=" ip-literal *2( "," ip-literal )
 
 ; Where another node may be: its authority, its address and its UDP port. A
 ; node with several addresses has a variable for each.

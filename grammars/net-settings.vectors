@@ -65,6 +65,33 @@ err	gateway=[192.0.2.1]
 err	gateway=router.example
 err	gateway=
 
+# ---- Name servers ----------------------------------------------------------
+ok	dns=[2001:db8::53]
+ok	dns=[fe80::1]
+ok	dns=[2001:db8::53],[2001:db8::54]
+ok	dns=[2001:db8::53],[2001:db8::54],[fd00::53]
+# The same one twice is no error.
+ok	dns=[2001:db8::53],[2001:DB8::53]
+err	dns=[2001:db8::53],[2001:db8::54],[fd00::53],[fd00::54]
+err	dns=
+err	dns
+err	dns=,
+err	dns=[2001:db8::53],
+err	dns=,[2001:db8::53]
+err	dns=[2001:db8::53],,[2001:db8::54]
+err	dns=[2001:db8::53];[2001:db8::54]
+err	dns=[2001:db8::53],\x20[2001:db8::54]
+err	dns=[2001:db8::53][2001:db8::54]
+err	dns=[2001:db8::53],2001:db8::54
+err	dns=[2001:db8::53,2001:db8::54]
+err	dns=[2001:db8::53]:53
+err	dns=[2001:db8::53]/64
+err	dns=2001:db8::53
+err	dns=[192.0.2.53]
+err	dns=dns.example
+err	dns-1=[2001:db8::53]
+err	DNS=[2001:db8::53]
+
 # ---- Peers -----------------------------------------------------------------
 ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[2001:db8::9]:51515
 ok	peer-64=5c146b14-3c52-8afd-938a-375d0df1fbf6@[fe80::9]:1
@@ -111,6 +138,9 @@ ok	address=[::1]/128
 ok	address=[::ffff:192.0.2.1]/96
 ok	gateway=[ff02::2]
 ok	gateway=[::]
+ok	dns=[ff02::fb]
+ok	dns=[::1]
+ok	dns=[2001:db8::53],[::ffff:192.0.2.53]
 ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[::1]:51515
 ok	peer-1=5c146b14-3c52-8afd-938a-375d0df1fbf6@[::ffff:192.0.2.1]:51515
 # Link-local.

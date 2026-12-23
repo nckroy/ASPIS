@@ -385,6 +385,8 @@ pub struct Stack {
     own: [Option<Own>; ADDRESSES],
     on_link: [Option<OnLink>; PREFIXES],
     dns: [Option<Dns>; DNS_SERVERS],
+    /// The name servers that the operator set.
+    names: [Option<Ipv6Addr>; DNS_SERVERS],
     neighbors: Neighbors,
     /// The router that datagrams went to last.
     router_in_use: Option<usize>,
@@ -437,6 +439,7 @@ impl Stack {
             own: [None; ADDRESSES],
             on_link: [None; PREFIXES],
             dns: [None; DNS_SERVERS],
+            names: [None; DNS_SERVERS],
             neighbors: Neighbors::new(),
             router_in_use: None,
             waiting: [None; WAITING],
@@ -503,17 +506,38 @@ impl Stack {
         })
     }
 
-    /// The DNS servers, at most [`DNS_SERVERS`]: those from DHCPv6 first, as
-    /// RFC 8106, section 5.3.1 has it, and then those that routers announced.
-    /// The last place is a router's if one named any, so that no DHCPv6 server
-    /// can push every honest one out.
+    /// The DNS servers, at most [`DNS_SERVERS`]: those that the operator set
+    /// first ([`Stack::name_servers`]), then those from DHCPv6, as RFC 8106,
+    /// section 5.3.1 has it, and then those that routers announced. Of what
+    /// the operator left, the last place is a router's if one named any, so
+    /// that no DHCPv6 server can push every honest one out.
     pub fn dns_servers(&self) -> impl Iterator<Item = Ipv6Addr> + '_ {
-        let names = self.dhcp.names();
+        let (set, names) = (self.names, self.dhcp.names());
+        let left = DNS_SERVERS - set.iter().flatten().count();
+        let names = names.map(|ip| ip.filter(|_| !set.contains(&ip)));
         let routers = self.dns.iter().flatten().map(|d| d.ip);
-        let routers = routers.filter(move |ip| !names.contains(&Some(*ip)));
+        let routers =
+            routers.filter(move |ip| !names.contains(&Some(*ip)) && !set.contains(&Some(*ip)));
         let kept = usize::from(routers.clone().next().is_some());
-        let first = names.into_iter().flatten().take(DNS_SERVERS - kept);
-        first.chain(routers).take(DNS_SERVERS)
+        let first = names.into_iter().flatten().take(left.saturating_sub(kept));
+        let set = set.into_iter().flatten();
+        set.chain(first).chain(routers).take(DNS_SERVERS)
+    }
+
+    /// Sets the operator's name servers
+    /// ([`Setting::Dns`](crate::settings::Setting::Dns)), which stay through
+    /// every change of the link. A server calls it before its first turn. One
+    /// that is named twice counts once.
+    pub fn name_servers(&mut self, servers: [Option<Ipv6Addr>; DNS_SERVERS]) {
+        self.names = [None; DNS_SERVERS];
+        for (n, ip) in servers.into_iter().enumerate() {
+            if !self.names.contains(&ip)
+                && let Some(place) = self.names.get_mut(n)
+            {
+                *place = ip;
+            }
+        }
+        self.generation += 1;
     }
 
     /// The routers, the fixed gateway among them.
