@@ -47,6 +47,8 @@
 //! - [`handoff`]: what a thread is given when it starts;
 //! - [`window`]: the process's own mappings of memory objects, and copies
 //!   out of objects that somebody else controls;
+//! - [`rndrrs`]: the processor's random number generator, for the entropy
+//!   service alone;
 //! - `testing`, in test builds only: the test trap's REPORT and END.
 //!
 //! **Unsafe code** is confined to two modules, `glue` (the one call
@@ -58,8 +60,9 @@
 //! ([`exit`]), the ID's reads from the mapped block ([`id`]), the
 //! windows' accesses to their mappings ([`window`]), the thread
 //! builder's writes to a new thread control block and stack ([`thread`]),
-//! the place where one thread leaves another a value ([`handoff`]), and the
-//! test trap with its marker (`testing`); and to the generated [`abi`] glue,
+//! the place where one thread leaves another a value ([`handoff`]), the read
+//! of the register RNDRRS ([`rndrrs`]), and the test trap with its marker
+//! (`testing`); and to the generated [`abi`] glue,
 //! whose every method body calls `glue::call` in an `unsafe` block, with
 //! one obligation: it passes its own method's `In` and `Out`, and the
 //! thread's buffer or null. Everything the kernel or the
@@ -141,6 +144,8 @@ pub mod listing;
 #[cfg(any(not(target_os = "none"), aspis_test_build))]
 #[allow(unsafe_code)]
 pub mod raw;
+#[allow(unsafe_code)]
+pub mod rndrrs;
 pub mod slots;
 #[allow(unsafe_code)]
 pub mod start;
