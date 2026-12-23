@@ -215,6 +215,16 @@ impl Entropy {
         Some(service)
     }
 
+    /// The next call for `client` is its request `id`, which the client may
+    /// have made before: then it gets the same octets again. Without the
+    /// seed set, it does nothing.
+    #[cfg(feature = "hook")]
+    pub fn begin(&mut self, client: u32, id: [u8; 16]) {
+        if let Some(hook) = &mut self.hook {
+            hook.begin(client, id);
+        }
+    }
+
     /// Takes samples from a source. `kind` is what the source is, as the
     /// service's program knows it, and `session` which of its sessions the
     /// submission came on. Whether more is wanted from it.
@@ -317,7 +327,7 @@ impl Entropy {
         self.notice(now, out);
         #[cfg(feature = "hook")]
         if let Some(hook) = &mut self.hook {
-            hook.generate(client, octets);
+            hook.generate(client, octets, false);
             return Ok(());
         }
         let _ = client;
@@ -338,8 +348,7 @@ impl Entropy {
         self.look(out);
         #[cfg(feature = "hook")]
         if let Some(hook) = &mut self.hook {
-            hook.reseed(client);
-            hook.generate(client, octets);
+            hook.generate(client, octets, true);
             return Ok(());
         }
         let _ = client;

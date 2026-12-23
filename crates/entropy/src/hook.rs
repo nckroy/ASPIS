@@ -6,16 +6,20 @@
 //!
 //! **What replays is what each client draws, in the order in which it draws
 //! it.** With one generator for all, that would depend on how the clients'
-//! calls happen to interleave. So each client has a generator of its own,
-//! made from the seed and the client's number, which is its grant's and the
-//! same in every run.
+//! calls happen to interleave. So each request has a generator of its own,
+//! made from the seed, the client's number, which is its grant's and the same
+//! in every run, and how many requests that client made before.
 //!
+//! - A request that comes again gets the same octets ([`Hook::begin`]). A
+//!   client whose budget ends in a call sends it again, and by then the
+//!   service may have answered it. How often that happens depends on the
+//!   machine.
 //! - Nothing depends on the time: there is no timed reseed.
 //! - Nothing else is mixed in. Sources that earn credit get `not_wanted`,
 //!   and the others their usual answer.
-//! - The hook counts as physical: `generate_pr` reseeds the client's
-//!   generator from the hook's stream, and answers at once.
-//! - A restore reseeds every generator from that stream, without a pause.
+//! - The hook counts as physical: `generate_pr` answers at once, from another
+//!   part of the hook's stream than `generate` does.
+//! - After a restore everything comes from another part, without a pause.
 //!
 //! It is compiled only with the feature `hook`, and `check-production` refuses
 //! a production image that holds [`MARKER`].
@@ -37,9 +41,11 @@ const PERSONALIZATION: &[u8] = b"ASPIS entropy service, seed hook, version 1";
 
 struct Client {
     number: u32,
-    generator: Generator,
-    /// Its requests for physical entropy.
-    physical: u64,
+    /// Its draws so far.
+    draws: u64,
+    /// The last request that said which it is, and how many draws there were
+    /// before it.
+    last: Option<([u8; 16], u64)>,
 }
 
 pub(crate) struct Hook {
@@ -65,17 +71,7 @@ impl Hook {
         })
     }
 
-    /// Octets of the hook's stream: `what` they are for, whose, and which.
-    fn stream(seed: &[u8; 64], what: u8, client: u32, number: u64) -> Zeroizing<[u8; 64]> {
-        let mut hash = Sha512::new();
-        hash.update(seed);
-        hash.update(&[what]);
-        hash.update(&client.to_be_bytes());
-        hash.update(&number.to_be_bytes());
-        Zeroizing::new(hash.finalize())
-    }
-
-    /// The client's generator, made at its first request.
+    /// The client, from its first request on.
     ///
     /// # Panics
     ///
@@ -87,36 +83,43 @@ impl Hook {
             .iter()
             .position(|c| c.as_ref().is_none_or(|c| c.number == number))
             .expect("the seed hook has room for 16 clients");
-        let seed = &self.seed;
-        self.clients[at].get_or_insert_with(|| Client {
+        self.clients[at].get_or_insert(Client {
             number,
-            generator: Generator::new(&Self::stream(seed, 1, number, 0), PERSONALIZATION),
-            physical: 0,
+            draws: 0,
+            last: None,
         })
     }
 
-    pub(crate) fn generate(&mut self, client: u32, octets: &mut [u8]) {
-        let generator = &mut self.client(client).generator;
-        generator
-            .generate(octets, &[])
-            .expect("a test makes 2^48 requests");
-    }
-
-    /// Reseeds one client's generator, as from physical entropy.
-    pub(crate) fn reseed(&mut self, client: u32) {
+    /// The client's next draw is for the request `id`. If that is the one it
+    /// made last, it draws the same again.
+    pub(crate) fn begin(&mut self, client: u32, id: [u8; 16]) {
         let c = self.client(client);
-        c.physical += 1;
-        let number = c.physical;
-        let octets = Self::stream(&self.seed, 2, client, number);
-        self.client(client).generator.reseed(&octets[..], &[]);
+        match c.last {
+            Some((last, before)) if last == id => c.draws = before,
+            _ => c.last = Some((id, c.draws)),
+        }
     }
 
-    /// Reseeds every generator that there is.
+    /// Fills `octets`. `physical` is whether the request wants physical
+    /// entropy.
+    pub(crate) fn generate(&mut self, client: u32, octets: &mut [u8], physical: bool) {
+        let restores = self.restores;
+        let c = self.client(client);
+        let draw = c.draws;
+        c.draws += 1;
+        let mut hash = Sha512::new();
+        hash.update(&self.seed[..]);
+        hash.update(&[u8::from(physical)]);
+        hash.update(&client.to_be_bytes());
+        hash.update(&draw.to_be_bytes());
+        hash.update(&restores.to_be_bytes());
+        let seed = Zeroizing::new(hash.finalize());
+        Generator::new(&seed, PERSONALIZATION)
+            .generate(octets, &[])
+            .expect("a new generator answers");
+    }
+
     pub(crate) fn restore(&mut self) {
         self.restores += 1;
-        for c in self.clients.iter_mut().flatten() {
-            let octets = Self::stream(&self.seed, 3, c.number, self.restores);
-            c.generator.reseed(&octets[..], &[]);
-        }
     }
 }

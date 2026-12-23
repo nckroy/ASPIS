@@ -66,6 +66,34 @@ fn a_clients_octets_dont_depend_on_the_others() {
     assert_ne!(request(&mut b, 3, 4), want[0][4]);
 }
 
+/// A client whose budget ends in a request sends it again, and the service
+/// may have answered it already. It gets the same octets, and so do the
+/// requests after it, however often that happens.
+#[test]
+fn a_request_that_comes_again_gets_the_same_octets() {
+    let id = |i: usize| [i as u8; 16];
+    let once = |b: &mut Bench, i: usize| {
+        b.service.begin(3, id(i));
+        request(b, 3, i)
+    };
+    let mut b = hooked(&[0x42; 32]);
+    let want: Vec<_> = (0..REQUESTS).map(|i| once(&mut b, i)).collect();
+    each(100, |rng: &mut Rng| {
+        let mut b = hooked(&[0x42; 32]);
+        for (i, want) in want.iter().enumerate() {
+            for _ in 0..=rng.below(4) {
+                assert_eq!(once(&mut b, i), *want, "request {i}");
+                // Another client's have the same ID, and are its own.
+                b.service.begin(8, id(i));
+                assert_ne!(request(&mut b, 8, i), *want);
+            }
+        }
+    });
+    // Nor does saying which it is change what a client gets.
+    let mut b = hooked(&[0x42; 32]);
+    assert_eq!(request(&mut b, 3, 0), want[0]);
+}
+
 /// The gate is open at once. Sources that earn credit aren't wanted, and the
 /// others get their usual answers. What they give is dropped.
 #[test]
