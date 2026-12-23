@@ -16,15 +16,18 @@ rust-version.workspace = true
 autotests = false
 
 [features]
-# Models of the block driver, of the entropy service and of the page with
-# the volume key. No product crate turns it on. It needs std.
-testing = []
+# Models of the block driver, of the entropy service, of the page with the
+# volume key and of the kernel's memory objects. No product crate turns it
+# on. It needs std.
+testing = ["aspis-store/testing"]
 
 [dependencies]
 # The volume, and the trait of the disk under it.
 aspis-store.workspace = true
 # The partition table that says where the volume is.
 aspis-gpt.workspace = true
+# Which cached pages go when the memory server asks for some.
+aspis-pager.workspace = true
 # The volume's UUID.
 aspis-object-id.workspace = true
 # The sessions with the driver and the other servers.
@@ -37,6 +40,15 @@ idl-rt = { workspace = true, features = ["rpc"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+# The kernel's own memory objects, beside which the model of them runs, and
+# what the host model that they run over needs.
+kvm.workspace = true
+kcap.workspace = true
+kipc = { workspace = true, features = ["host"] }
+kjob.workspace = true
+kmem.workspace = true
+# How many rows of open objects a boot manifest makes room for.
+aspis-boot.workspace = true
 # Itself, with its models.
 aspis-storage = { path = ".", features = ["testing"] }
 # The fake kernel that the calls' tests run on.
@@ -62,3 +74,15 @@ path = "tests/clock.rs"
 [[test]]
 name = "start"
 path = "tests/start.rs"
+
+[[test]]
+name = "objects"
+path = "tests/objects.rs"
+
+[[test]]
+name = "pager"
+path = "tests/pager.rs"
+
+[[test]]
+name = "kernel"
+path = "tests/kernel.rs"

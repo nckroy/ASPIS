@@ -10,13 +10,24 @@
 //!   that ends, is taken over or goes unanswered at any request.
 //! - [`outside`]: the page with the volume's key, the entropy service, and
 //!   the process's clock and log.
+//! - [`cache`]: the kernel's memory objects that a pager backs, and the
+//!   clients that use them.
+//! - [`whole`]: a server over a simulated disk and that cache, and what has
+//!   to be true of each of its turns.
+//! - [`reference`](mod@reference): what every object holds, committed and now.
 //!
 //! [`BlockSession`]: crate::disk::BlockSession
 
+pub mod cache;
 pub mod driver;
 pub mod outside;
+pub mod reference;
 pub mod session;
+pub mod whole;
 
+pub use cache::{Cache, Memory, Not, Point};
 pub use driver::{Driver, Said, Trouble};
 pub use outside::{Asked, Outside, Page};
+pub use reference::Reference;
 pub use session::{Hit, Session};
+pub use whole::{Disk, Plain, Whole};

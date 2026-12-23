@@ -11,10 +11,16 @@
 //! - [`start`]: the partition, the volume on it with its key, and the
 //!   persisted seed. [`volume`] is the one place that formats and mounts.
 //! - [`clock`]: what is due when.
+//! - [`open`]: the table of open objects.
+//! - [`pager`]: their pages: requests, write-back and eviction.
+//! - [`serve`]: what clients can do with objects, and the server's loop.
+//! - [`wire`]: the interfaces that clients, the kernel and the memory server
+//!   call.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code. The
 //! program gives it what only a program has, through traits: a mapping of
-//! the driver's buffer, the time, the page with the volume's key.
+//! the driver's buffer, the time, the page with the volume's key, the
+//! kernel's calls on memory objects, a window onto their pages.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -33,6 +39,9 @@ extern crate std;
 pub mod calls;
 pub mod clock;
 pub mod disk;
+pub mod open;
+pub mod pager;
+pub mod serve;
 pub mod start;
 #[cfg(feature = "testing")]
 #[allow(
@@ -43,3 +52,4 @@ pub mod start;
 )]
 pub mod testing;
 pub mod volume;
+pub mod wire;

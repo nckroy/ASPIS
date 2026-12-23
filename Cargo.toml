@@ -158,6 +158,7 @@ aspis-names = { path = "crates/names" }
 # The memory server's policy, its threads' shared state and the page on which
 # the root server hands it its memory (ADR 0074; C83).
 aspis-memory = { path = "crates/memory-server" }
+# Which pages a pager evicts when the memory server asks (ADR 0074, rule 7).
 aspis-pager = { path = "crates/pager" }
 # Each user names the families it needs (ADR 0069, rule 2).
 aspis-crypto = { path = "crates/crypto", default-features = false }

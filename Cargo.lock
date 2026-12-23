@@ -490,15 +490,22 @@ dependencies = [
 name = "aspis-storage"
 version = "0.1.0"
 dependencies = [
+ "aspis-boot",
  "aspis-call",
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-object-id",
+ "aspis-pager",
  "aspis-rt",
  "aspis-session",
  "aspis-storage",
  "aspis-store",
  "idl-rt",
+ "kcap",
+ "kipc",
+ "kjob",
+ "kmem",
+ "kvm",
  "zeroize",
 ]
 
