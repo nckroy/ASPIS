@@ -178,7 +178,7 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         // end.
         let first = Key::new(id, Part::Page(pages), true);
         let mut begun = false;
-        let done = self.drop_from(&first, true, &mut begun);
+        let done = self.drop_from(&first, true, u64::MAX, &mut begun);
         let done = done.and_then(|()| self.put_header(id, true, new));
         done.map_err(|e| self.end_early(begun, e))?;
         self.recharge(old, reserved)
@@ -272,6 +272,27 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
             return self.drop_working(id, &versions);
         }
         versions.live().map(|_| ()).ok_or(Error::NoSuchObject)
+    }
+
+    /// Drops at most `most` of the changes that a [`revert`](Self::revert)
+    /// of this object would drop, and says whether it dropped any. An object
+    /// that has none, there or not, has none to drop.
+    ///
+    /// A revert takes as long as there are changed pages, so before a long
+    /// one the server calls this, as often as it takes. **Once it has
+    /// dropped any, only the revert may follow:** the object is neither as it
+    /// was nor as it was committed. If the caller can't go on, it must commit
+    /// nothing any more.
+    pub fn revert_some(&mut self, id: ObjectId, most: u64) -> Result<bool, Error> {
+        self.engine.tree.check_online()?;
+        if self.versions(id)?.uncommitted().is_none() {
+            return Ok(false);
+        }
+        let first = Key::new(id, Part::Page(0), true);
+        let mut begun = false;
+        let done = self.drop_from(&first, false, most, &mut begun);
+        done.map_err(|e| self.end_early(begun, e))?;
+        Ok(begun)
     }
 
     /// Reads a page, and checks it.

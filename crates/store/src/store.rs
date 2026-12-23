@@ -379,16 +379,21 @@ impl<'m, D: BlockDevice, S: Source> Store<'m, D, S> {
         why
     }
 
-    /// Drops the working records from `first` on, each in a step of its
-    /// own: the pages, or everything but the header. `begun` says whether
-    /// any is gone, after an error too, for [`end_early`](Self::end_early).
+    /// Drops the working records from `first` on, at most `most` of them,
+    /// each in a step of its own: the pages, or everything but the header.
+    /// `begun` says whether any is gone, after an error too, for
+    /// [`end_early`](Self::end_early).
     pub(crate) fn drop_from(
         &mut self,
         first: &Key,
         only_pages: bool,
+        most: u64,
         begun: &mut bool,
     ) -> Result<(), Error> {
-        while let Some((key, record)) = self.next_record(first)? {
+        for _ in 0..most {
+            let Some((key, record)) = self.next_record(first)? else {
+                break;
+            };
             if only_pages && !matches!(record, Record::Page(_)) {
                 break;
             }

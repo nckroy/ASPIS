@@ -294,7 +294,7 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     pub(crate) fn drop_working(&mut self, id: ObjectId, versions: &Versions) -> Result<(), Error> {
         let first = Key::new(id, Part::Page(0), true);
         let mut begun = false;
-        let done = self.drop_from(&first, false, &mut begun);
+        let done = self.drop_from(&first, false, u64::MAX, &mut begun);
         let done = done.and_then(|()| self.begin_step(1)).and_then(|()| {
             let header = Key::new(id, Part::Header, true);
             self.engine.tree.remove(&header)

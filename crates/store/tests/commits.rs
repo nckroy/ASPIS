@@ -732,6 +732,28 @@ fn long_changes_can_be_made_in_short_pieces() {
     let (calls, _) = cost(&mut store, |s| model.apply(s, &revert).unwrap());
     most = most.max(calls);
     model.check(&mut store);
+
+    // A revert of as many, and of attributes. Nothing else has any to drop.
+    assert_eq!(store.revert_some(id, PIECE), Ok(false));
+    assert_eq!(store.revert_some(object(2, [2; 5]), PIECE), Ok(false));
+    write_all(&mut store, &mut model, 40_000);
+    let attribute = Op::SetAttribute(id, 0x100, vec![7; 3]);
+    model.apply(&mut store, &attribute).unwrap();
+    model.apply(&mut store, &Op::Delete(id)).unwrap();
+    assert_eq!(store.revert_some(id, 0), Ok(false));
+    let mut pieces = 0;
+    loop {
+        let (calls, some) = cost(&mut store, |s| s.revert_some(id, PIECE));
+        most = most.max(calls);
+        if !some.unwrap() {
+            break;
+        }
+        pieces += 1;
+    }
+    assert_eq!(pieces, PAGES / PIECE + 1);
+    let (calls, _) = cost(&mut store, |s| model.apply(s, &revert).unwrap());
+    most = most.max(calls);
+    model.check(&mut store);
     assert!(
         most <= MOST && whole > 3 * MOST,
         "{most} calls, {whole} in one"
