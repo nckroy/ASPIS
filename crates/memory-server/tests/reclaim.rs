@@ -914,6 +914,31 @@ fn a_piece_that_cant_be_had_refuses_no_fault() {
     }
 }
 
+/// A job asks again and again for a piece that nobody can have, each time
+/// when it is told to. No free page of another job's helps it, so none is
+/// taken: not of a job that has only its floor, and not of a richer one.
+#[test]
+fn a_piece_that_cant_be_had_takes_no_free_pages() {
+    let words = Words::default();
+    let mut w = world(&words, 5_000);
+    let quiet = job(&mut w, FLOOR_PAGES, NO_LIMIT);
+    let rich = job(&mut w, 500, NO_LIMIT);
+    let asks = job(&mut w, 0, NO_LIMIT);
+    let end = w.now + 10_000;
+    let mut calls = 0;
+    while w.now < end {
+        let got = w.call(asks, PAGE_PIECE);
+        let Reply::Exhausted { retry_after_ms } = got else {
+            panic!("{got:?}");
+        };
+        calls += 1;
+        w.run_until(w.now + Ms::from(retry_after_ms));
+    }
+    assert!(calls > 10, "{calls}");
+    let free = [quiet, rich].map(|j| w.jobs[j].free);
+    assert_eq!((free, w.seen.taken), ([FLOOR_PAGES, 500], 0));
+}
+
 /// A silent pager that registers again and again has its strikes still, also
 /// if it does so while a request is out.
 #[test]

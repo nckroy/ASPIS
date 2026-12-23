@@ -1471,8 +1471,14 @@ impl<'w> Server<'w> {
             };
             let is = self.is(row);
             // Up to a batch, as from a pager: each pass is a wait for those
-            // that ask, and more of them come while memory is short.
-            let most = short.max(self.settings.batch());
+            // that ask, and more of them come while memory is short. For a
+            // piece none: it comes from an original, and no page makes one
+            // whole. That pass only looks for empty pieces.
+            let most = if scope == PIECE {
+                0
+            } else {
+                short.max(self.settings.batch())
+            };
             let pages = is.free.min(self.excess(scope, row)).min(most);
             let takes = pages > 0 && !self.waits(row);
             if takes {
