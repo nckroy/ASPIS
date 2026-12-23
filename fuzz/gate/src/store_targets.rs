@@ -1232,7 +1232,12 @@ fn first_mount(
 ) -> Result<MountReport, Error> {
     let (reads, writes, _) = disk.calls();
     let result = giver.mount(disk, room, true).map(|(mut store, report)| {
-        if script.flags & KEEP != 0 && script.sealed() {
+        let kept = script.flags & KEEP != 0;
+        assert!(
+            !kept || report.fell_back.is_none(),
+            "a mount that went back"
+        );
+        if kept && script.sealed() {
             device(&mut store).mend();
             let now = held(&mut store);
             assert!(still_holds(&now, &script.base.held), "another state");
@@ -1477,6 +1482,15 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     add("kept-log-cut", 1, kept, &[(blank, log1, 0, 0)]);
     add("kept-leaf-unsealed", 3, kept, &[(flip, leaf3, 100, 1)]);
     add("kept-page-damaged", 3, kept, &[(flip, page3, 9, 1)]);
+    // The newer root record's tree alone is damaged. The witness lets no
+    // mount go back to the older one, whose tree is whole.
+    let tree1 = of(1, &|b: &Base, block: u64| {
+        let tree = |slot| plant::read(&b.image, slot).fields().tree.address;
+        assert_ne!(tree(0), tree(1), "two trees");
+        block == tree(b.newer)
+    });
+    add("tree-damaged", 1, sealed, &[(flip, tree1, 100, 1)]);
+    add("kept-tree-damaged", 1, kept, &[(flip, tree1, 100, 1)]);
     add("kept-few-frames", 1, KEEP | FEW_FRAMES, &[]);
     add(
         "root-torn",

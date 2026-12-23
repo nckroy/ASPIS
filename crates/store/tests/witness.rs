@@ -155,6 +155,59 @@ fn a_witness_of_something_else() {
     mount(&mut disk, room.memory()).unwrap();
 }
 
+/// The newest state is there, but the root node of its tree is damaged. A
+/// mount with the witness says so, and never goes back to the older record,
+/// whose tree is whole. After a start of the computer it does.
+#[test]
+fn a_damaged_tree_is_no_reason_to_go_back() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    let mut model = Model::default();
+    for n in 1..=2 {
+        let id = common::object(n, [1; 5]);
+        for op in [
+            Op::Create(id, 9, BLOCK_SIZE as u64),
+            Op::Write(id, 0, n),
+            Op::Commit(vec![id]),
+        ] {
+            model.apply(&mut store, &op).unwrap();
+        }
+        while store.work(99).unwrap() {}
+        store.checkpoint().unwrap();
+    }
+    let generation = store.info().generation;
+    let witness = *room.witness();
+    let image = disk.image();
+    let slot = newer(image);
+    let tree = |slot: usize| plant::read(image, slot).fields().tree.address;
+    assert_ne!(tree(slot), tree(1 - slot));
+    let node = tree(slot);
+
+    let (mut zeros, mut flipped) = (image.clone(), image.clone());
+    zeros.set_block(node, &[0; BLOCK_SIZE]);
+    flipped.flip(node, 1000, 1);
+    for damaged in [zeros, flipped] {
+        *room.witness() = witness;
+        let (mounted, wrote) = again(&mut room, damaged.clone());
+        assert_eq!((mounted, wrote), (Err(Error::Corrupt), false));
+        assert!(*room.witness() == witness);
+        let mut disk = SimDisk::from_image(damaged);
+        let (_, report) = mount(&mut disk, room.memory()).unwrap();
+        assert_eq!(report.fell_back, Some(Error::Checksum));
+        assert_eq!(report.generation, generation - 1);
+    }
+
+    // A block that can't be read says nothing about the tree.
+    *room.witness() = witness;
+    let mut unread = SimDisk::from_image(image.clone());
+    unread.break_block(node);
+    let mounted = mount(&mut unread, room.memory_again()).map(|_| ());
+    assert_eq!(mounted, Err(Error::Media));
+    assert_eq!((unread.calls().1, unread.calls().2), (0, 0));
+    assert!(*room.witness() == witness);
+}
+
 /// What a run of the store left that an error of the disk ended: the disk,
 /// with every write that no flush covered lost, kept or torn, and what may
 /// be committed there.
