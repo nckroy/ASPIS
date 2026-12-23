@@ -1926,6 +1926,58 @@ fn check_crypto_quic_users() {
     }
 }
 
+/// The manifests, besides those of tests, that may turn on aspis-store's
+/// `testing` feature. The fuzz workspace is its own build, so the feature
+/// reaches no program.
+const STORE_TESTING_USERS: &[&str] = &["fuzz/gate/Cargo.toml"];
+
+/// Fails if a manifest outside [`STORE_TESTING_USERS`] turns on
+/// aspis-store's `testing` feature, but for its tests. The feature has the
+/// test key, and numbers that can be given again, which would open what a
+/// disk has. Cargo merges features across a build, so one program that
+/// named it would bring both to every program beside it.
+fn check_store_testing_users() {
+    let manifests = grammars::tracked(&["*Cargo.toml"]);
+    for path in manifests
+        .iter()
+        .filter(|p| Path::new(p).file_name().is_some_and(|n| n == "Cargo.toml"))
+        .filter(|p| !STORE_TESTING_USERS.contains(&p.as_str()))
+    {
+        let text =
+            fs::read_to_string(root().join(path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        if turns_on_store_testing(&text) {
+            fail(format!(
+                "{path} may turn on aspis-store's `testing` feature outside its tests, \
+                 which has a known key and numbers that repeat; only the manifests in \
+                 xtask's STORE_TESTING_USERS may"
+            ));
+        }
+    }
+}
+
+/// Whether a manifest may turn on aspis-store's `testing` feature for
+/// something else than tests. It reads the manifest as text and errs on the
+/// side of yes, as [`check_crypto_quic_users`] does.
+fn turns_on_store_testing(manifest: &str) -> bool {
+    let mut for_tests = false;
+    let (mut names_store, mut names_testing) = (false, false);
+    for line in manifest.lines() {
+        let line = line.split_once('#').map_or(line, |(code, _)| code);
+        if line.trim_start().starts_with('[') {
+            for_tests = line.contains("dev-dependencies");
+        }
+        if for_tests {
+            continue;
+        }
+        if line.contains("aspis-store/testing") || line.contains("aspis-store?/testing") {
+            return true;
+        }
+        names_store |= line.contains("aspis-store") && !line.contains("name =");
+        names_testing |= line.contains("\"testing\"");
+    }
+    names_store && names_testing
+}
+
 /// Fails if aspis-crypto's tree, with every feature, for the target
 /// without std, holds a crate of [`CRYPTO_FORBIDDEN`] (ADR 0069, rule 1).
 fn crypto_dependencies() {
@@ -2151,6 +2203,7 @@ fn lint() {
     // unused, and the family alone builds without std.
     check_crypto_families();
     check_crypto_quic_users();
+    check_store_testing_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
             cargo()
@@ -2425,6 +2478,29 @@ mod tests {
         }
         assert_eq!(untouched_screen(&picture(&[C, C], (0, 0, C))), Ok(()));
         assert!(untouched_screen(&picture(&[C, C], (3, 1, P))).is_err());
+    }
+
+    /// Tests may turn on the store's `testing`, and nothing else may, however
+    /// the manifest says it.
+    #[test]
+    fn a_program_with_the_stores_test_key_is_found() {
+        let yes = [
+            "[dependencies]\naspis-store = { workspace = true, features = [\"testing\"] }\n",
+            "[dependencies.aspis-store]\nfeatures = [\n  \"testing\",\n]\n",
+            "[dependencies]\naspis-store.workspace = true\n[features]\nx = [\"aspis-store/testing\"]\n",
+            "[dev-dependencies]\na = \"1\"\n[build-dependencies]\naspis-store = { path = \"s\", features = [\"testing\"] }\n",
+        ];
+        for manifest in yes {
+            assert!(turns_on_store_testing(manifest), "{manifest}");
+        }
+        let no = [
+            "[package]\nname = \"aspis-store\"\n[features]\ntesting = []\n[dev-dependencies]\naspis-store = { path = \".\", features = [\"testing\"] }\n",
+            "[dependencies]\naspis-store.workspace = true # not \"testing\"\n",
+            "[dependencies]\naspis-call = { workspace = true, features = [\"testing\"] }\n",
+        ];
+        for manifest in no {
+            assert!(!turns_on_store_testing(manifest), "{manifest}");
+        }
     }
 
     #[test]
