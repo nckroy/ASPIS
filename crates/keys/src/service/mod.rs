@@ -451,7 +451,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
             former: slot.and_then(|s| s.former.first().copied()),
             realm: slot.and_then(|s| s.realm.clone()),
             root_key: self.has_root_key(),
-            emergency: slot.and_then(|s| s.emergency.as_ref()).map(|e| *e.digest()),
+            emergency: slot
+                .and_then(|s| s.emergency.as_ref())
+                .map(|e| *e.key.digest()),
         }
     }
 

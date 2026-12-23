@@ -80,7 +80,7 @@ pub mod service;
 pub mod slot;
 pub mod world;
 
-pub use emergency::{EmergencyDigest, EmergencyKey};
+pub use emergency::{Emergency, EmergencyDigest, EmergencyKey};
 pub use octets::Unknown;
 pub use purpose::Purpose;
 pub use root::{AboutRoot, FileError, RootFile, RootSecrets};

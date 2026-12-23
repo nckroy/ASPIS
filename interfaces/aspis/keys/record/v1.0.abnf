@@ -23,6 +23,17 @@ t-date = i64 u32
 t-wrapping-key = u8 t-wrapping-key--key
 t-wrapping-key--key = 32u8
 
+; emergency
+t-emergency = t-emergency--realm t-emergency--key
+t-emergency--realm = t-emergency--realm---len *249text-char
+    ; constraint: exactly t-emergency--realm---len octets
+t-emergency--realm---len = len32
+    ; constraint: at most 249
+t-emergency--key = t-emergency--key---len *1216OCTET
+    ; constraint: exactly t-emergency--key---len octets
+t-emergency--key---len = len32
+    ; constraint: at most 1216
+
 ; genesis_record
 t-genesis-record = u16 t-sealing t-algorithm uuid t-genesis-record--private-key t-genesis-record--public-key t-genesis-record--wrapping-keys t-genesis-record--incarnation u64 bool t-genesis-record--former t-genesis-record---tail
 t-genesis-record--private-key = t-genesis-record--private-key---len *416OCTET
@@ -72,13 +83,9 @@ t-genesis-record--realm---len = len32
 t-genesis-record--realm---body = t-genesis-record--realm---value
     ; constraint: exactly t-genesis-record--realm---len octets
 t-genesis-record--emergency = %x00.10 t-genesis-record--emergency---len t-genesis-record--emergency---body
-t-genesis-record--emergency---value = t-genesis-record--emergency---value---len *1216OCTET
-    ; constraint: exactly t-genesis-record--emergency---value---len octets
-t-genesis-record--emergency---value---len = len32
-    ; constraint: at most 1216
 t-genesis-record--emergency---len = len32
-    ; constraint: in 4..1220
-t-genesis-record--emergency---body = t-genesis-record--emergency---value
+    ; constraint: in 8..1473
+t-genesis-record--emergency---body = t-emergency
     ; constraint: exactly t-genesis-record--emergency---len octets
 t-genesis-record---unknown = t-genesis-record---unknown-tag octets
 t-genesis-record---unknown-tag = %x00 %x11-FF / %x01-FF OCTET
@@ -137,13 +144,9 @@ r-genesis-record--realm---len = len32
 r-genesis-record--realm---body = r-genesis-record--realm---value
     ; constraint: exactly r-genesis-record--realm---len octets
 r-genesis-record--emergency = %x00.10 r-genesis-record--emergency---len r-genesis-record--emergency---body
-r-genesis-record--emergency---value = r-genesis-record--emergency---value---len *1216OCTET
-    ; constraint: exactly r-genesis-record--emergency---value---len octets
-r-genesis-record--emergency---value---len = len32
-    ; constraint: at most 1216
 r-genesis-record--emergency---len = len32
-    ; constraint: in 4..1220
-r-genesis-record--emergency---body = r-genesis-record--emergency---value
+    ; constraint: in 8..1473
+r-genesis-record--emergency---body = t-emergency
     ; constraint: exactly r-genesis-record--emergency---len octets
 r-genesis-record---tail = tail-count *5r-genesis-record---opt
     ; constraint: ascending tags

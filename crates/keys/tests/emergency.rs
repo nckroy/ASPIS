@@ -8,7 +8,7 @@
 mod common;
 
 use aspis_keys::service::{Client, ManageError, Phase, ROOT_LIFE, RootError, WaitsFor};
-use aspis_keys::world::SECOND;
+use aspis_keys::world::{Note, SECOND};
 use aspis_keys::{EmergencyDigest, Purpose, RecoveryKey, RootFile, Slot};
 use common::model::*;
 use common::{REALM, about_root};
@@ -49,7 +49,7 @@ fn slot(world: &World) -> Slot {
 
 /// The digest of the key that is on the disk.
 fn stored(world: &World) -> Option<EmergencyDigest> {
-    slot(world).emergency.map(|e| *e.digest())
+    slot(world).emergency.map(|e| *e.key.digest())
 }
 
 /// How often the slot was written since operation `ops`.
@@ -57,6 +57,13 @@ fn writes(world: &World, ops: usize) -> usize {
     let see = world.see();
     let trace = &see.trace[ops..];
     trace.iter().filter(|op| **op == Op::Replace).count()
+}
+
+/// What the log says of another emergency key.
+fn others(world: &World) -> Vec<Note> {
+    let see = world.see();
+    let other = |note: &&Note| matches!(note, Note::OtherEmergency { .. });
+    see.notes.iter().filter(other).copied().collect()
 }
 
 fn next_boot(world: &World, keys: Service) -> Service {
@@ -74,7 +81,7 @@ fn opens(saved: &Saved, slot: &Slot) -> bool {
     let secrets = RootFile::read(&saved.file).unwrap().open(&recovery);
     let secret = secrets.unwrap().emergency.secret_key().unwrap();
     let key = slot.emergency.as_ref().unwrap();
-    let public = aspis_crypto::xwing::XWingPublicKey::from_bytes(key.octets()).unwrap();
+    let public = aspis_crypto::xwing::XWingPublicKey::from_bytes(key.key.octets()).unwrap();
     let (ciphertext, shared) = public.encapsulate(&[7; 64]).unwrap();
     let opened = secret.decapsulate(&ciphertext).unwrap();
     opened.as_bytes() == shared.as_bytes()
@@ -95,7 +102,10 @@ fn the_key_is_stored_with_the_realm() {
     assert_eq!(world.see().changes, changes + 1, "the watchers hear once");
     let slot = slot(&world);
     assert_eq!(slot.realm.as_ref().unwrap().as_str(), REALM);
-    assert_eq!(*slot.emergency.as_ref().unwrap().digest(), saved.emergency);
+    assert_eq!(
+        *slot.emergency.as_ref().unwrap().key.digest(),
+        saved.emergency
+    );
     assert!(opens(&saved, &slot));
     assert_eq!(keys.status().emergency, Some(saved.emergency));
     let operational = keys.bind(Purpose::Operational).unwrap();
@@ -189,9 +199,11 @@ fn a_second_run_for_the_same_realm() {
     );
     let slot = slot(&world);
     assert!(opens(&second, &slot) && !opens(&first, &slot));
-    // The first is nowhere now.
+    // The first is nowhere now, and the log says it once.
     let gone = certify(&mut keys, Some(&first.emergency));
     assert_eq!(gone, Err(NO_EMERGENCY));
+    let (was, is) = (first.emergency, Some(second.emergency));
+    assert_eq!(others(&world), [Note::OtherEmergency { was, is }]);
     let keys = next_boot(&world, keys);
     assert_eq!(keys.status().emergency, Some(second.emergency));
 }
@@ -219,6 +231,88 @@ fn a_new_identity_keeps_the_key() {
             certify(&mut keys, Some(&saved.emergency)).unwrap();
         }
     }
+    // Or it names none, as a renewal does.
+    certify(&mut keys, None).unwrap();
+    assert!(opens(&saved, &slot(&world)));
+    assert_eq!(others(&world), []);
+}
+
+/// A node of one realm that takes a new identity and joins another realm: a
+/// disk that was given away, or a copy of one. **The first realm's people have
+/// the first key's secret,** so nothing of the second realm is for that key.
+#[test]
+fn another_realm_never_gets_the_key() {
+    const OTHER: &str = "other.test";
+    for crash in [None, Some(false), Some(true)] {
+        let (world, mut keys, first) = left(6);
+        certify(&mut keys, Some(&first.emergency)).unwrap();
+        world.sim().serial = Some(b"ANOTHER".to_vec());
+        keys = next_boot(&world, keys);
+        assert_eq!(slot(&world).realm, None);
+        // Until it joins, it is the first realm's node still.
+        assert_eq!(keys.status().emergency, Some(first.emergency));
+
+        // The key that is stored can't be named for another realm either.
+        let disk = world.see().disk.clone();
+        let named = keys.certify_node(OTHER, NOW, Some(&first.emergency));
+        assert_eq!(named, Err(NO_EMERGENCY));
+        assert!(world.see().disk == disk);
+        assert_eq!(others(&world), []);
+
+        // Without a digest it goes, with the write of the realm.
+        if let Some(made) = crash {
+            // Nobody answers for the write, and the client asks again.
+            let mut armed = true;
+            world.sim().trouble = Some(Box::new(move |op| {
+                (op == Op::Replace && std::mem::take(&mut armed)).then_some(Trouble::Never { made })
+            }));
+            let got = keys.certify_node(OTHER, NOW, None);
+            assert_eq!(got, Err(ManageError::Unfinished), "{made}");
+            world.sim().trouble = None;
+            world.sim().now += 700 * SECOND;
+        }
+        let ops = world.see().ops;
+        keys.certify_node(OTHER, NOW, None).unwrap();
+        assert_eq!(writes(&world, ops), usize::from(crash != Some(true)));
+        assert_eq!(slot(&world).realm.unwrap().as_str(), OTHER);
+        assert_eq!((stored(&world), keys.status().emergency), (None, None));
+        let was = first.emergency;
+        assert_eq!(others(&world), [Note::OtherEmergency { was, is: None }]);
+
+        // The second realm's own comes from a root key's session.
+        settle(&mut keys);
+        let second = session(&mut keys);
+        keys.certify_node(OTHER, NOW, Some(&second.emergency))
+            .unwrap();
+        let has = slot(&world);
+        assert!(opens(&second, &has) && !opens(&first, &has));
+        assert_eq!(has.emergency.unwrap().realm.as_str(), OTHER);
+        assert_eq!(others(&world).len(), 1, "it had none");
+    }
+}
+
+/// Whoever has a session of the root key and one that certifies can put a key
+/// of their own into the slot, with a file that the realm's root didn't make:
+/// the service doesn't know the root. **The log says so.**
+#[test]
+fn a_file_from_elsewhere_is_told() {
+    let (_, _, foreign) = left(7);
+    let (world, mut keys, ours) = left(8);
+    certify(&mut keys, Some(&ours.emergency)).unwrap();
+    let mut keys = next_boot(&world, keys);
+    let named = certify(&mut keys, Some(&foreign.emergency));
+    assert_eq!(named, Err(NO_EMERGENCY), "by a digest alone");
+    for (n, piece) in foreign.file.chunks(768).enumerate() {
+        keys.fill_root(US, (n * 768) as u16, piece).unwrap();
+    }
+    let len = foreign.file.len() as u16;
+    keys.open_root(US, len, &foreign.recovery).unwrap();
+    keys.end_root(US).unwrap();
+    assert_eq!(others(&world), []);
+    certify(&mut keys, Some(&foreign.emergency)).unwrap();
+    assert!(opens(&foreign, &slot(&world)));
+    let (was, is) = (ours.emergency, Some(foreign.emergency));
+    assert_eq!(others(&world), [Note::OtherEmergency { was, is }]);
 }
 
 // ---- What a session leaves ------------------------------------------------------

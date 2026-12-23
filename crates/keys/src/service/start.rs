@@ -316,7 +316,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 .collect::<Vec<_>>();
             new.key_table = old.key_table;
             // The realm's administrators have its secret still, and nobody
-            // would give the key again.
+            // would give the key again. `certify_node` for another realm drops
+            // it.
             new.emergency = old.emergency.clone();
         } else {
             new.incarnation = NonZeroU32::MIN;
