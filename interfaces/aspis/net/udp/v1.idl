@@ -12,6 +12,19 @@ edition 2026;
 //! the server's code. A session with no role, or with one that has no flow,
 //! opens nothing.
 //!
+//! **A flow may be for strangers** (C34c): servers outside the realm. It gets
+//! a random port at each `open`. It sends to nobody on the node's own links
+//! but the name servers that `state` gives, and all its datagrams count as
+//! `unproved`.
+//!
+//! **A flow may carry TCP segments** in place of datagrams (C34c). The client
+//! speaks TCP. A slot then holds a segment with its header, and `length` counts
+//! both. What the client writes for the ports and the checksum doesn't
+//! matter: the server puts its own there. Of what comes, the server has
+//! checked the length, the checksum and both ports, and nothing else. It keeps
+//! no connection, so **the client compares `remote` with the one that it
+//! talks to.** The server never answers a segment itself.
+//!
 //! **One session at a time has a flow.** The session that opened it last
 //! has it. A later `open` takes it over, and the session before it then
 //! gets `not_open`. A session's end ends its flow. Whoever loses a flow
@@ -88,7 +101,8 @@ interface udp {
         unreachable = 4,
         /// It is longer than `state`'s `max_payload`.
         too_long = 5,
-        /// The flow may not send there.
+        /// The flow may not send there. A flow for strangers may not send to
+        /// the node itself or to its links.
         not_allowed = 6,
     }
 
@@ -101,7 +115,8 @@ interface udp {
     [refused]
     error bad_slot = 2;
 
-    /// A datagram is longer than its slot. Nothing of the call was done.
+    /// A datagram is longer than its slot, or a segment shorter than TCP's
+    /// header of 20 octets. Nothing of the call was done.
     [refused]
     error bad_length = 3;
 
@@ -134,13 +149,15 @@ interface udp {
         /// In `send`, that `remote` hasn't proved that it is where it says:
         /// anybody could have written that address. The server then spends
         /// less on finding it, so that strangers can't push out the nodes
-        /// that matter. False in `receive`.
+        /// that matter. A flow for strangers needs no word of it. False in
+        /// `receive`.
         unproved: bool,
     }
 
     /// The node's place on the network. `generation` changes with anything
     /// else here. `max_payload` is the longest datagram's data in octets.
-    /// The name servers are the ones that the network announced.
+    /// The name servers are the operator's, and then those that the network
+    /// announced.
     [group(observe, use), readonly]
     @1 state() -> (
         generation: u64,
