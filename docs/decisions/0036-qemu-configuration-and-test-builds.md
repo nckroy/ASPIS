@@ -27,7 +27,7 @@ Facts checked on 2026-11-25:
 - **Firmware levels.** With `virtualization=off`, EDK2 enters the boot stub at EL1. With `virtualization=on`, it enters at EL2.
 - **ACPI or the device tree.** EDK2's ArmVirtQemu firmware installs either the ACPI tables or the device tree in the UEFI configuration table, never both. `virt` has ACPI on by default, so the firmware withholds the device tree unless the machine sets `acpi=off`. M1's first boot (2026-11-25) found this: the kernel got no device tree, and so no UART ([0043](0043-qemu-boots-with-acpi-off.md)).
 - **Test harnesses.** Rust's `custom_test_frameworks` is unstable.
-- **The watchdog** (checked on 2026-12-14). QEMU 11.1.3 accepts `-device sbsa-gwdt` on `virt`, and describes it in the device tree as `arm,sbsa-gwdt`, on the platform bus. Whether its timeout resets the machine is C73's test.
+- **The watchdog** (checked on 2026-12-14). QEMU 11.1.3 accepts `-device sbsa-gwdt` on `virt`, and describes it in the device tree as `arm,sbsa-gwdt`, on the platform bus. Its second timeout resets the machine, with QEMU's default action, and the RAM stays as it was (C73, tested on 2026-12-23).
 
 The project owner decided on 2026-11-25: two configurations on every change and the full matrix nightly. The rules below spell that decision out.
 

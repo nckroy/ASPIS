@@ -85,7 +85,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - its readiness condition (rule 3);
    - the phase of an orderly shutdown that stops it, how long it may take, and whether it offers the root server a session of `aspis.lifecycle/1` ([0081](0081-shutdown-reboot-and-power.md), rule 4).
 
-   Beside the entries, the manifest names the watchdog, if there is one: the entry of its driver, and its timeout ([0082](0082-supervision-of-system-servers.md), rule 7). Nothing uses the watchdog yet, though it is checked (rule 8). C73's later steps do.
+   Beside the entries, the manifest names the watchdog, if there is one: the entry of its driver, and its timeout ([0082](0082-supervision-of-system-servers.md), rule 7). The driver offers a session of `aspis.watchdog/1` before it is ready, and the root server arms and pets the watchdog on it. An image whose manifest names none has a node that nothing resets when it hangs.
 
    An entry carries the reserved role ID exactly when its role is one that [0070](0070-the-object-id-format.md), rule 5 lists as a node service.
 
@@ -144,7 +144,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
     - `root.<entry>.<key>=v` becomes `key=v` in that entry's environment, and `root.<key>` is the root server's own.
 11. **A boot monitor, in test builds only.**
     - The root server of a test build has a boot monitor. It reads the kernel's UART through a kernel call that exists in test builds only ([kernel specification K92](../design/kernel-specification.md#k92-the-test-build-uart-read)).
-    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), `press` (say that the power key was pressed), and `poweroff` and `reboot`, which end the node by an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 4).
+    - It has a fixed handful of commands: `help`, `entries` (the entries and their states), `jobs` (their job accounts), `log` (the end of the log ring), `start`, `stop` and `restart` an entry, `fault` (make an entry's main thread fault), `press` (say that the power key was pressed), `panic` (have the kernel panic), `hang` (have one of the root server's own threads hang), and `poweroff` and `reboot`, which end the node by an orderly shutdown ([0081](0081-shutdown-reboot-and-power.md), rule 4).
     - It is a thread of the lowest priority, and uses no capability of an entry. What a command asks for, the thread that runs the boot does.
     - Its commands use a word syntax of its own, which is neither ABNF nor D102's language ([0031](0031-abnf-is-not-a-command-language.md)).
     - Production builds hold neither the monitor nor the kernel call ([0036](0036-qemu-configuration-and-test-builds.md), rules 6 and 8).
@@ -169,7 +169,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - **Piece addresses.** The root server learns each untyped piece's physical base from the startup block's RANGES record (type 11, minor 1.1). It lists the RAM and device ranges in piece order, and the kernel and the root server split each range with one shared `kmem` function. A kernel call that reports a piece's base stays a candidate for C49's K83 work.
 - **M3 servers can say what went wrong** (rule 12). The user-space tag and the rate limit keep the kernel's own records trustworthy. C74 collects every record from one ring.
 - **The root server carries more code.** It serves three interfaces and checks priorities. In return, nothing it can't recover ever sits in a server that restarts.
-- **A dead memory server reboots the node in M3.** Only the memory server holds the moved RAM originals, in its keep node, and no new instance takes them over until C73 can restart it safely ([0082](0082-supervision-of-system-servers.md), rules 2 and 3).
+- **A dead memory server reboots the node in M3.** Only the memory server holds the moved RAM originals, in its keep node, and no new instance takes them over until a later chunk can restart it safely ([0082](0082-supervision-of-system-servers.md), rules 2 and 3).
 - **Boot is sequential.** Entries start one after another, with no parallel start. M3 starts few servers, so the cost is small.
 - **Chunks.** C19a builds the kernel's parts:
   - rule 10's kernel panic;
@@ -187,7 +187,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 - **Still open, each with its owner:**
   - the environment's lasting format ([design backlog, D107](../design/design-backlog.md#m7-workloads-and-discovery)). Until then it is `NAME=value` with a zero octet after each, one page at most, and names that start with `ASPIS_` are the root server's;
   - the headroom's value on the Raspberry Pi 4 ([0074](0074-the-memory-server.md), rule 10). On QEMU it is measured;
-  - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
+  - the restart class of each entry that a later chunk adds, which that chunk sets ([0082](0082-supervision-of-system-servers.md), rule 2);
   - priorities of callers the process manager starts (C49).
 
 ## References
