@@ -17,14 +17,14 @@ Two facts shaped this record:
 - **A TLS library wants a signature and a verdict on a certificate at once.** Here the key is in the key service ([0086](0086-key-records-and-the-key-service.md), proposed), and the verdict needs the date and the tree. Each is another server, which may take seconds. A TLS server signs before it knows who is there. So if the engine waited, any stranger could stop every call on the node.
 - **A full heap ends the process,** and with it every connection. So what others can make the node keep needs a bound.
 
-**It says of each rule whether it is built, planned or open.** What is built is two libraries, `crates/quic` (`aspis-quic`) and `crates/rpc` (`aspis-rpc`), tested on the host. **No program uses them yet, and nothing here has run on ASPIS.** Between two engines in one test process, clients call managers of the other node, and pass them sessions. Without a realm's certificates, which come with C36, a production node opens no connection and answers none.
+**It says of each rule whether it is built, planned or open.** What is built is two libraries, `crates/quic` (`aspis-quic`) and `crates/rpc` (`aspis-rpc`), tested on the host. The cryptography that rustls needs is in a third, `crates/tls` (`aspis-tls`), since the client for public time servers needs it too ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). **No program uses them yet, and nothing here has run on ASPIS.** Between two engines in one test process, clients call managers of the other node, and pass them sessions. Without a realm's certificates, which come with C36, a production node opens no connection and answers none.
 
 Claude drafted this record. **Its choices are Claude's defaults. The project owner has decided one of them,** the list of ciphers in rule 2.
 
 ## Decision
 
 1. **The libraries are rustls and quinn-proto.** *Built.*
-   - rustls is 0.24.0-dev.4, unmodified and pinned exactly. **It is a pre-release.** Its cryptography is `aspis-crypto`'s ([0069](0069-cryptography-libraries.md)), and nothing else's.
+   - rustls is 0.24.0-dev.4, unmodified and pinned exactly. **It is a pre-release.** Its cryptography is `aspis-crypto`'s ([0069](0069-cryptography-libraries.md)), and nothing else's. `aspis-tls` joins the two: the hash, the key schedule, the hybrid group, the records and the seed. What only QUIC or a realm's certificates need, such as QUIC's packet keys and the composite signature, is in `aspis-quic`.
    - quinn-proto is 0.11.19, vendored in `third_party/quinn-proto` with changes: it runs without `std`, it takes a late answer (rule 3), and its memory has bounds (rule 9). `PATCHES.md` beside it names every change, and each later fix of upstream's that was taken or left out.
    - Neither needs `std` or an async runtime.
    - QUIC sends no datagram frames, and congestion control is NewReno, the simplest.
