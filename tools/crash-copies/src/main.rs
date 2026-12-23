@@ -7,6 +7,7 @@
 //! ```text
 //! crash-copies list <disk>
 //! crash-copies open <disk> <number> <file>
+//! crash-copies open <disk> <number> <file> --root-key <root key file>
 //! crash-copies erase <disk> <number> | --all
 //! ```
 //!
@@ -20,24 +21,27 @@
 //!   checks the whole copy, and writes the core file that is in it to `<file>`,
 //!   which only its owner may read, whatever the folder gives to others. It
 //!   never writes over a file, and one that fails leaves nothing.
+//! - `open --root-key` is the emergency way, for a node whose passphrase is
+//!   lost. It asks for the recovery key of the root key's file, and takes the
+//!   emergency key from that file. **It never uses the root key** that is in
+//!   there too, and clears it at once. Of the disk it reads the copy alone, so
+//!   the node's store may be damaged or gone.
 //! - `erase` asks for the word `erase`. It takes away the key first, then
 //!   writes zeros over the whole place.
 //!
 //! **Input from outside.** Whoever wrote the disk chose every octet of it. So
 //! what is shown of it is cleaned of control characters, and the memory that
 //! it asks for is judged before any is set aside.
-//!
-//! **What isn't here yet:** the emergency way, by the root key's file and its
-//! recovery key.
 
 #![forbid(unsafe_code)]
 
 mod disk;
+mod recovery;
 mod show;
 mod terminal;
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -45,13 +49,16 @@ use std::process::ExitCode;
 use aspis_crash_copy::page;
 use aspis_crash_copy::types::{CrashHead, KeyKind};
 use aspis_crash_copy::{OpenError, PAGE, PLACES, Place, SEALED, open};
+use aspis_crypto::xwing::XWingSecretKey;
+use aspis_keys::root::{FileError, MAX_FILE};
+use aspis_keys::{RootFile, RootSecrets};
 use aspis_seal::{Salt, SealCost, UnlockKey, crash};
 use zeroize::Zeroizing;
 
 use disk::Disk;
 
 const USAGE: &str = "usage: cargo xtask crash-copies list <disk>
-       cargo xtask crash-copies open <disk> <number> <file>
+       cargo xtask crash-copies open <disk> <number> <file> [--root-key <root key file>]
        cargo xtask crash-copies erase <disk> <number> | --all
        with --region <file> in place of <disk>: one copy by itself, number 1";
 
@@ -67,8 +74,15 @@ struct Job {
 #[derive(Debug, PartialEq, Eq)]
 enum What {
     List,
-    Open { number: usize, file: PathBuf },
-    Erase { number: usize },
+    Open {
+        number: usize,
+        file: PathBuf,
+        /// The root key's file, for the emergency way.
+        root_key: Option<PathBuf>,
+    },
+    Erase {
+        number: usize,
+    },
     EraseAll,
 }
 
@@ -90,12 +104,15 @@ fn parse(args: &[String]) -> Result<Job, String> {
     };
     let what = match (command.as_str(), rest) {
         ("list", []) => What::List,
-        ("open", [_, _, option, ..]) if option == "--root-key" => {
-            return Err("the emergency way, by the root key's file, isn't built yet".into());
-        }
         ("open", [n, file]) => What::Open {
             number: number(n)?,
             file: file.into(),
+            root_key: None,
+        },
+        ("open", [n, file, option, root_key]) if option == "--root-key" => What::Open {
+            number: number(n)?,
+            file: file.into(),
+            root_key: Some(root_key.into()),
         },
         ("erase", [all]) if all == "--all" => What::EraseAll,
         ("erase", [n]) => What::Erase { number: number(n)? },
@@ -120,7 +137,11 @@ fn run(job: &Job) -> Result<(), String> {
     }?;
     match &job.what {
         What::List => list(&mut disk),
-        What::Open { number, file } => open_copy(&mut disk, *number, file),
+        What::Open {
+            number,
+            file,
+            root_key,
+        } => open_copy(&mut disk, *number, file, root_key.as_deref()),
         What::Erase { number } => erase(&mut disk, Some(*number)),
         What::EraseAll => erase(&mut disk, None),
     }
@@ -161,7 +182,12 @@ fn list(disk: &mut Disk) -> Result<(), String> {
     Ok(())
 }
 
-fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> {
+fn open_copy(
+    disk: &mut Disk,
+    number: usize,
+    file: &Path,
+    root_key: Option<&Path>,
+) -> Result<(), String> {
     if fs::symlink_metadata(file).is_ok() {
         return Err(exists(file));
     }
@@ -170,15 +196,54 @@ fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> 
         .map_err(|e| OpenError::Head(e).to_string())?
         .ok_or(format!("there is no copy with the number {number}"))?;
     let has = |kind| head.keys.iter().any(|key| key.kind == kind);
-    if has(KeyKind::Emergency) {
-        eprintln!(
-            "This copy has an emergency key too. To open it with the root key's file isn't \
-             built yet."
-        );
-    }
-    if !has(KeyKind::Administrator) {
-        return Err("no passphrase opens this copy, only its emergency key".into());
-    }
+    let (kind, secret, refused) = match root_key {
+        Some(_) if !has(KeyKind::Emergency) => {
+            return Err("this copy has no emergency key: only the passphrase opens it".into());
+        }
+        Some(root_key) => (
+            KeyKind::Emergency,
+            emergency_key(root_key)?,
+            "the copy was made for another root key's file, or its head was changed",
+        ),
+        None if !has(KeyKind::Administrator) => {
+            return Err(
+                "no passphrase opens this copy, only its emergency key: name the root key's \
+                 file with --root-key"
+                    .into(),
+            );
+        }
+        None => {
+            if has(KeyKind::Emergency) {
+                eprintln!("With --root-key <root key file> this copy opens without a passphrase.");
+            }
+            (
+                KeyKind::Administrator,
+                administrators_key(&head)?,
+                "the passphrase is wrong, or the copy's head was changed",
+            )
+        }
+    };
+
+    // The whole file is in memory until every piece is checked. It is never
+    // longer than a place.
+    let mut core = Zeroizing::new(Vec::with_capacity(head.core_length as usize));
+    let mut buffer = Box::new([0; SEALED]);
+    let mut place = place(disk, number)?;
+    open(&mut place, kind, &secret, &mut buffer, &mut |octets| {
+        core.extend_from_slice(octets);
+        Ok(())
+    })
+    .map_err(|e| match e {
+        OpenError::Refused => refused.into(),
+        e => e.to_string(),
+    })?;
+    write_new(file, &core)?;
+    print!("{}", report(&head, file));
+    Ok(())
+}
+
+/// The administrator's secret key, from the passphrase that a person types.
+fn administrators_key(head: &CrashHead<'_>) -> Result<XWingSecretKey, String> {
     // Whoever wrote the disk chose the cost: judge it before any memory is
     // set aside.
     let cost = SealCost::check(head.memory_kib, head.passes).map_err(|_| {
@@ -192,7 +257,11 @@ fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> 
     let salt = salt.try_into().ok().and_then(|salt| Salt::new(salt).ok());
     let salt = salt.ok_or("the copy's salt is zeros, which no node has")?;
 
-    let phrase = terminal::passphrase(&show::which_passphrase(head.time.as_ref()))?;
+    let which = show::which_passphrase(head.time.as_ref());
+    let phrase = terminal::hidden(
+        &which,
+        "a node's passphrase has only the letters, digits and signs of ASCII",
+    )?;
     let text = phrase.as_bytes().ok_or(format!(
         "a node's passphrase has {} to {} characters",
         aspis_seal::phrase::LEAST,
@@ -203,31 +272,46 @@ fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> 
         .map_err(|e| format!("{} KiB of memory: {e}", cost.memory_kib()))?;
     let unlock = UnlockKey::derive(text, &salt, cost, &mut memory).map_err(|e| e.to_string())?;
     drop((phrase, memory));
-    let secret = crash::secret_key(&unlock).map_err(|e| e.to_string())?;
-    drop(unlock);
+    crash::secret_key(&unlock).map_err(|e| e.to_string())
+}
 
-    // The whole file is in memory until every piece is checked. It is never
-    // longer than a place.
-    let mut core = Zeroizing::new(Vec::with_capacity(head.core_length as usize));
-    let mut buffer = Box::new([0; SEALED]);
-    let mut place = place(disk, number)?;
-    open(
-        &mut place,
-        KeyKind::Administrator,
-        &secret,
-        &mut buffer,
-        &mut |octets| {
-            core.extend_from_slice(octets);
-            Ok(())
-        },
-    )
-    .map_err(|e| match e {
-        OpenError::Refused => "the passphrase is wrong, or the copy's head was changed".into(),
-        e => e.to_string(),
-    })?;
-    write_new(file, &core)?;
-    print!("{}", report(&head, file));
-    Ok(())
+/// The realm's emergency secret key, from the root key's file and the recovery
+/// key that a person types. The root key is in that file too: it is cleared
+/// here, and nothing is done with it.
+fn emergency_key(path: &Path) -> Result<XWingSecretKey, String> {
+    let says = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut octets = Vec::new();
+    // One octet more than a file has shows that it is too long.
+    open_file(path, false)?
+        .take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut octets)
+        .map_err(says)?;
+    let refused = |e| match e {
+        FileError::Unknown(_) => format!(
+            "{}: a later version of ASPIS may have written this root key's file",
+            path.display()
+        ),
+        FileError::Damaged => "the recovery key isn't this file's, or the root key's file is \
+                               damaged"
+            .to_string(),
+    };
+    // A file that can't be one is told before anybody types a secret.
+    let file = RootFile::read(&octets).map_err(refused)?;
+    let typed = terminal::hidden(
+        "The recovery key of the root key's file opens it: 64 hexadecimal digits. Spaces and \
+         hyphens don't count.",
+        recovery::FORM,
+    )?;
+    let recovery = recovery::read(&typed).ok_or(recovery::FORM)?;
+    drop(typed);
+    let RootSecrets {
+        private_key,
+        emergency,
+    } = file.open(&recovery).map_err(refused)?;
+    drop((private_key, recovery));
+    emergency
+        .secret_key()
+        .ok_or_else(|| refused(FileError::Damaged))
 }
 
 fn exists(file: &Path) -> String {
@@ -450,11 +534,32 @@ mod tests {
         let open = |number| What::Open {
             number,
             file: "out".into(),
+            root_key: None,
+        };
+        let by_root_key = What::Open {
+            number: 2,
+            file: "out".into(),
+            root_key: Some("k".into()),
         };
         assert_eq!(parsed("list a.img"), job("a.img", false, What::List));
         assert_eq!(parsed("list --region r"), job("r", true, What::List));
         assert_eq!(parsed("open a.img 16 out"), job("a.img", false, open(16)));
         assert_eq!(parsed("open --region r 1 out"), job("r", true, open(1)));
+        assert_eq!(
+            parsed("open --region r 1 out --root-key k").map(|job| (job.region, job.what)),
+            Ok((
+                true,
+                What::Open {
+                    number: 1,
+                    file: "out".into(),
+                    root_key: Some("k".into()),
+                }
+            ))
+        );
+        assert_eq!(
+            parsed("open a.img 2 out --root-key k"),
+            job("a.img", false, by_root_key)
+        );
         let erase = |number| What::Erase { number };
         assert_eq!(parsed("erase a.img 3"), job("a.img", false, erase(3)));
         assert_eq!(
@@ -470,6 +575,11 @@ mod tests {
             "open a",
             "open a 1",
             "open a 1 b c",
+            "open a 1 b --root-key",
+            "open a 1 b --root-key k more",
+            "open a 1 --root-key k",
+            "open a 1 b --root-kez k",
+            "list a --root-key k",
             "erase a",
             "erase a 1 2",
             "erase --all",
@@ -482,8 +592,6 @@ mod tests {
             assert!(e.contains("from 1 to 16"), "{e}");
         }
         assert!(parsed("erase --region r 2").unwrap_err().contains("1 to 1"));
-        let e = parsed("open a 1 b --root-key k").unwrap_err();
-        assert!(e.contains("isn't built yet"));
     }
 
     /// Something that has the unfinished file's name stays, whatever it is,

@@ -1255,6 +1255,7 @@ dependencies = [
  "aspis-crash-copy",
  "aspis-crypto",
  "aspis-gpt",
+ "aspis-keys",
  "aspis-seal",
  "zeroize",
 ]
