@@ -145,6 +145,11 @@ kinds! {
         Reason::PassiveByMain => "passive-by-main",
         Reason::PassiveTooHigh => "passive-too-high",
         Reason::NoSpareShare { .. } => "no-spare-share",
+        Reason::SecondDiskKey => "second-disk-key",
+        Reason::DiskKeyNotStorage => "disk-key-not-storage",
+        Reason::DiskKeyDebugged => "disk-key-debugged",
+        Reason::DiskKeyPhase => "disk-key-phase",
+        Reason::StorageWithoutDiskKey => "storage-without-disk-key",
     }
 }
 
@@ -380,6 +385,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     }
     assert!(done.iter().all(|&d| d), "an entry that never starts");
     restore(&entries);
+    disk_key(&entries);
     shutdown(m, &entries, find);
     supervision(m, &entries, find);
     entries.iter().for_each(|e| roots(e, &entries));
@@ -429,6 +435,25 @@ fn restore(entries: &[Entry<'_>]) {
     let (there, own, others) = (!own.is_empty(), sum(own), sum(others));
     assert!(own <= 1 && others <= 1, "a restore that anybody may tell");
     assert!(there || own + others == 0, "a restore that nobody hears of");
+}
+
+/// Who gets the page with the disk's key: the storage server and nobody else.
+/// There is one at most, no debugger reads it, and it stops in storage's
+/// phase, before the root server clears the page.
+fn disk_key(entries: &[Entry<'_>]) {
+    let storage = |e: &&Entry<'_>| &*e.executable == "storage-server";
+    let pages = |e: &Entry<'_>| {
+        let mine = |r: &aspis_boot::manifest::types::Route<'_>| r.resource == Resource::DiskKey;
+        e.routes.iter().filter(mine).count()
+    };
+    let total: usize = entries.iter().map(pages).sum();
+    let servers: Vec<_> = entries.iter().filter(storage).collect();
+    assert!(servers.len() <= 1, "two storage servers");
+    assert_eq!(total, servers.len(), "a key for nobody, or for another");
+    for e in servers {
+        assert_eq!(pages(e), 1, "no key");
+        assert!(e.never_debug && e.stops == StopPhase::Storage, "a key kept");
+    }
 }
 
 /// What a passive server's guardian needs (C18): a thread of its own that
@@ -1035,6 +1060,30 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     ms[8] = 0;
     ms[7] = 499;
     add("short-phase", 0, &with_phases(manifest(), ms));
+
+    // The storage server, last of all, and each way to get its page wrong.
+    let storage: &[(&str, Change)] = &[
+        ("storage", |_| {}),
+        ("second-disk-key", |e| {
+            let twice = ["a", "b"].map(|n| route(n, Resource::DiskKey));
+            e.routes = seq(twice.into());
+        }),
+        ("disk-key-not-storage", |e| e.executable = s("server")),
+        ("disk-key-debugged", |e| e.never_debug = false),
+        ("disk-key-phase", |e| e.stops = StopPhase::Server),
+        ("storage-without-disk-key", |e| e.routes = Seq::default()),
+    ];
+    for (name, change) in storage {
+        let mut e = entry("storage");
+        e.executable = s("storage-server");
+        e.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+        e.never_debug = true;
+        e.stops = StopPhase::Storage;
+        change(&mut e);
+        let mut all = entries();
+        all.push(e);
+        add(name, TEST, &manifest_of(all));
+    }
 
     // More of one kind than there may be. Each entry has a small share.
     let small = |name: String| {

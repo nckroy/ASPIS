@@ -93,6 +93,7 @@ dependencies = [
  "aspis-panic-record",
  "aspis-startup-block",
  "idl-rt",
+ "initfs",
  "kargs",
  "kmem",
  "ksched",

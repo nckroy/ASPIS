@@ -211,7 +211,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
     manager::know(&m);
     devices::know(&m);
     watch::know(&m);
-    shutdown::know(&m, scale);
+    let key = start.object("disk_key");
+    let key = key.map(|slot| (slot, maker.addresses(1)));
+    shutdown::know(&m, scale, key);
     supervise::know(&m, scale);
     #[cfg(aspis_test_build)]
     monitor::know(&m);

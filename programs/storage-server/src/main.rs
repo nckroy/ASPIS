@@ -11,7 +11,8 @@
 //! 1. It has its memory, and touches all of it, so that a job that is too
 //!    small shows now and not in the middle of a commit.
 //! 2. It opens the disk, finds the store's partition, and formats or mounts
-//!    the volume. It keeps a new seed for the next start.
+//!    the volume, with the key in the page that the boot stub handed over. It
+//!    keeps a new seed for the next start.
 //! 3. It cuts the memory for the objects that may be open out of
 //!    `cache_memory`, which is the cache job's. If the root server gave it a
 //!    `cache_pager`, it makes an endpoint for the memory server and registers
@@ -30,11 +31,17 @@
 //! status 1 ([`ear::end`]). The root server starts the entry again within its
 //! bound. Storage is critical, so past that the boot stops.
 //!
+//! **The page is the boot's, and outlives a run of the server.** The next run
+//! finds the key and the volume's witness there, so nobody has to type the
+//! passphrase again. The root server gives it to every run, and clears it in
+//! a shutdown.
+//!
 //! **Only a test build has it so far.** The volume's key and its random
 //! numbers are the kernel arguments `root.storage.test-key` and
 //! `root.storage.test-random` (`aspis_storage::test_start`): the server
-//! doesn't draw from the entropy service before C22's step 6, and no boot stub
-//! hands over the disk's key yet.
+//! doesn't draw from the entropy service before C22's step 6, and the boot
+//! stub asks for no passphrase yet and hands over a page of zeros, which the
+//! first run fills.
 //! The authority of the test's objects gets its row here for the same reason.
 
 #![no_std]
@@ -72,9 +79,11 @@ use aspis_gpt::Scratch;
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_pager::registry::Done;
 use aspis_rt::handoff::InPlace;
+use aspis_rt::kernel::Memory as PageObject;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
 use aspis_rt::untyped::{Object as Kind, Pool};
+use aspis_rt::window::Only;
 use aspis_session::memory::{Lock, Pager};
 use aspis_session::{Kernel as _, Parts, Rt, Turn, Until};
 use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
@@ -92,6 +101,7 @@ use aspis_storage::wire::{LIFECYCLE, LIMITS, SEQUENCE, SERVED, Sessions};
 use aspis_store::cache::Tag;
 use aspis_store::{Block, Error, Memory, Work};
 use idl_rt::cap::CapArg;
+use idl_rt::kernel::Slot;
 
 use ear::end;
 use kernel::{Buffer, Cache};
@@ -123,9 +133,6 @@ static WORK: InPlace<Work> = InPlace::new(Work::NEW);
 static SCRATCH: InPlace<Scratch> = InPlace::new(Scratch::new());
 /// A page of an object, on its way.
 static PAGE: InPlace<Block> = InPlace::new(Block::ZERO);
-/// What the boot stub will hand over: the volume's key. This one is made
-/// here, so the witness in it doesn't outlive the run.
-static HANDED: InPlace<[u8; PAGE_LEN]> = InPlace::new([0; PAGE_LEN]);
 
 fn take<T>(of: &'static InPlace<T>) -> &'static mut T {
     match of.take() {
@@ -278,6 +285,26 @@ fn lender<'p>(
     }
 }
 
+/// The page that the boot stub handed over, for as long as the process runs.
+/// No other process maps it meanwhile (`aspis_rt::window::Only`).
+fn handed(p: &mut Process<'_, '_>) -> &'static mut [u8; PAGE_LEN] {
+    let Some(page) = p.start.cap("disk_key") else {
+        say!(p, "no page with the disk's key: the boot stub gave none");
+        end();
+    };
+    let area = p.addresses(1);
+    match Only::map_in(area, PageObject::from(Slot(page))) {
+        Ok(page) => match page.keep().first_chunk_mut() {
+            Some(used) => used,
+            None => panic!("a page is shorter than what is used of it"),
+        },
+        Err((_, e)) => {
+            say!(p, "the page with the disk's key can't be mapped: {e:?}");
+            end();
+        }
+    }
+}
+
 /// Offers the root server a session of the interface at the place `served`.
 fn offer(p: &Process<'_, '_>, sessions: &mut Sessions<'_>, served: u8, number: u16) {
     let Some(of) = SERVED.get(usize::from(served)) else {
@@ -370,7 +397,7 @@ fn run<'a, 'p: 'a>(
             end();
         }
     };
-    let page = test_start::page(take(&HANDED), found, Some(values));
+    let page = test_start::page(handed(p), found, Some(values));
     let mut entropy = Stream::new(values, p.run.into(), count);
     line.turn();
     let begun = start::begin(device, room, page, entropy.clone(), line, &mut host);

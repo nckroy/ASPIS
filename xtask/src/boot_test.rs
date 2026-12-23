@@ -1350,6 +1350,9 @@ const POWER_RESET: Run = Run {
         "shutdown: half: unfinished 7, after ",
         "5 finished, 1 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
     ],
+    // The image has no storage server: no page for a key, and nobody waits
+    // for a passphrase.
+    reject: &[KEY_FROM_STUB, KEY_CLEARED, PASSPHRASE_NEXT],
     script: &[(COMPLETE, "reboot")],
     end: End::Reset(OPERATOR),
     off_within_s: 20,
@@ -1694,6 +1697,7 @@ const STORE_START: Run = Run {
     name: STORE,
     images: Images::StoreStart,
     require: &[
+        KEY_FROM_STUB,
         "storage: formatted a new volume of 16384 blocks, generation ",
         "storage: the start took ",
         "kept: committed its object",
@@ -1704,8 +1708,11 @@ const STORE_START: Run = Run {
     order: &[
         ("storage: formatted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
     ],
     reject: &[
+        SAME_BOOT,
+        PASSPHRASE_NEXT,
         "storage: mounted ",
         "storage: the volume has stopped",
         " panicked: ",
@@ -1729,7 +1736,19 @@ const STORE: &str = "store-start";
 /// Looks at the storage server's pages, and shuts the node down.
 const STORE_SCRIPT: &[(&str, &str)] = &[(COMPLETE, "jobs"), ("jobs of storage: ", "poweroff")];
 
-/// The second boot of [`STORE_START`]'s disk.
+/// The kernel's line for the page that the boot stub hands over.
+const KEY_FROM_STUB: &str = "disk key: one page from the stub, not read";
+/// The storage server's line when the page has the witness of an earlier run
+/// in the same boot.
+const SAME_BOOT: &str = "storage: the volume is no older than the last run of the server left it";
+/// The root server's line once it has cleared the page.
+const KEY_CLEARED: &str = "shutdown: the page with the disk's key is cleared";
+/// Its last line before it resets a node with such a page: `aspis_boot`'s
+/// `shutdown::PASSPHRASE_NEXT`, to which this tool has no link.
+const PASSPHRASE_NEXT: &str = "This node starts again only when somebody types its passphrase";
+
+/// The second boot of [`STORE_START`]'s disk, which ends with a reset. The
+/// boot stub gives a new page, so nothing of the first boot is in it.
 const STORE_MOUNTS: Run = Run {
     name: STORE,
     images: Images::StoreStart,
@@ -1743,15 +1762,19 @@ const STORE_MOUNTS: Run = Run {
     order: &[
         ("storage: mounted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
+        (KEY_CLEARED, PASSPHRASE_NEXT),
+        (PASSPHRASE_NEXT, "power: reset, reason 1"),
     ],
     reject: &[
+        SAME_BOOT,
         "storage: formatted ",
         "storage: the volume has stopped",
         " panicked: ",
         TWICE,
     ],
-    script: STORE_SCRIPT,
-    end: End::Off(OPERATOR),
+    script: &[(COMPLETE, "jobs"), ("jobs of storage: ", "reboot")],
+    end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY
 };
@@ -1765,6 +1788,9 @@ const STORE_MOUNTS: Run = Run {
 ///   bind again and find what they committed. `mapped` ends by a fault, a read
 ///   of nothing (2). The root server starts it again by itself, and it finds
 ///   its object.
+/// - The server's second run gets the same page with the disk's key: it finds
+///   the witness there that the first run left. The page is cleared at the
+///   end, once.
 /// - `past-end` ends by a fault too: a page that its pager can't supply (3).
 ///   It is a task, and stays ended.
 /// - Each job of the server and of the drivers holds the same afterwards.
@@ -1789,9 +1815,11 @@ const STORED: Run = Run {
         ("past-end: reads past the end", "ended past-end run 1: "),
         ("ready virtio-blk run 2", "started worker run 2"),
         ("ended storage run 1: ", "storage: mounted "),
-        ("storage: mounted ", "ready storage run 2"),
+        ("storage: mounted ", SAME_BOOT),
+        (SAME_BOOT, "ready storage run 2"),
         ("ready storage run 2", "worker: found its objects"),
         ("ended mapped run 1: fault 2 at ", "ready mapped run 2"),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
     ],
     reject: &[
         " panicked: ",
@@ -1816,7 +1844,12 @@ const STORED: Run = Run {
         ("jobs of mapped: ", "entries"),
         ("entry mapped: ", "poweroff"),
     ],
-    times: &[("storage: formatted ", 1), ("storage: mounted ", 1)],
+    times: &[
+        ("storage: formatted ", 1),
+        ("storage: mounted ", 1),
+        (SAME_BOOT, 1),
+        (KEY_CLEARED, 1),
+    ],
     steady: &[
         "jobs of the root server: ",
         "jobs of device-manager: ",
@@ -1951,8 +1984,10 @@ const STORE_MEMORY: Run = Run {
             "storage's cache is off the memory server's list",
             "storage: mounted ",
         ),
-        ("storage: mounted ", "ready storage run 2"),
+        ("storage: mounted ", SAME_BOOT),
+        (SAME_BOOT, "ready storage run 2"),
         ("ready storage run 2", "started big run 2"),
+        ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
     ],
     reject: &[
         " panicked: ",
@@ -3701,8 +3736,13 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
     image::write(&disk, &images, &esp::Boot::default(), store.mib());
     let boot = |r: &Run, n: u32| {
         let (status, seen) = qemu::run_capturing(&on_disk(options(r), &disk, r.name, n));
-        let passed = judge(r, status, &seen).map_err(|e| format!("boot {n}: {e}"));
-        passed.map(|()| seen)
+        let passed =
+            judge(r, status, &seen).and_then(|()| match shows(&seen, &test_value(r.name, KEY)) {
+                Some(line) => Err(format!("the disk's key is in the log: \"{line}\"")),
+                None => Ok(()),
+            });
+        passed.map_err(|e| format!("boot {n}: {e}"))?;
+        Ok::<_, String>(seen)
     };
     let look = |n| {
         let is = store_disk::look(&disk, &test_value(r.name, KEY));
@@ -3803,6 +3843,24 @@ fn last_number(seen: &str, before: &str) -> Option<u32> {
     let (_, rest) = seen.rsplit_once(before)?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     digits.parse().ok()
+}
+
+/// The first line of `seen` with eight octets of `key` in a row, written in
+/// hexadecimal digits: as octets, or as the word that a register has of them.
+/// The kernel's arguments have the key of a test, and are left out.
+fn shows<'s>(seen: &'s str, key: &[u8; 32]) -> Option<&'s str> {
+    let digits = |octets: &mut dyn Iterator<Item = &u8>| -> String {
+        octets.map(|o| format!("{o:02x}")).collect()
+    };
+    let parts: Vec<String> = key
+        .windows(8)
+        .flat_map(|w| [digits(&mut w.iter()), digits(&mut w.iter().rev())])
+        .collect();
+    let argument = format!("root.storage.test-key={}", digits(&mut key.iter()));
+    seen.lines().find(|line| {
+        let line = line.to_lowercase().replace(&argument, "");
+        parts.iter().any(|p| line.contains(p.as_str()))
+    })
 }
 
 /// The options of a run for boot `n` of its disk, with the disk's key and
@@ -4039,6 +4097,35 @@ mod tests {
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
         }
+    }
+
+    /// A key in a log is found, however its octets are printed. The argument
+    /// that gives a test's key is no find, and neither is a part too short to
+    /// be one.
+    #[test]
+    fn a_key_in_a_log_is_found() {
+        let key = test_value("store", KEY);
+        let hex = |o: &[u8]| -> String { o.iter().map(|o| format!("{o:02x}")).collect() };
+        let argument = format!("boot: arguments: root.storage.test-key={} a=b", hex(&key));
+        let clean = format!("{argument}\nstorage: mounted\nx {}\n", hex(&key[3..10]));
+        assert_eq!(shows(&clean, &key), None);
+        let mut word: [u8; 8] = key[16..24].try_into().unwrap();
+        word.reverse();
+        for bad in [
+            format!("x0 {:#x}", u64::from_be_bytes(word)),
+            format!("page: {}", hex(&key[5..13]).to_uppercase()),
+            format!("{argument} {}", hex(&key)),
+        ] {
+            let seen = format!("{clean}{bad}\nmore\n");
+            assert_eq!(shows(&seen, &key), Some(bad.as_str()));
+        }
+    }
+
+    /// The root server's last line before a reset is the one looked for.
+    #[test]
+    fn the_line_before_a_reset_is_the_root_servers() {
+        let text = include_str!("../../crates/boot/src/shutdown.rs");
+        assert!(text.contains(&format!("\"{PASSPHRASE_NEXT}\"")));
     }
 
     /// The two boots of a disk have one key and other random numbers, and no

@@ -36,6 +36,11 @@
 //!   read and write, with the time that an access may wait for the pager.
 //!   The pager itself names 0 (below).
 //!
+//! - [`Only`] maps the one page of a boot object that no other process maps
+//!   meanwhile, and lends it as a `&mut`: the page in which the boot stub
+//!   hands over the disk's key. A secret is so used where it lies, and never
+//!   copied.
+//!
 //! A driver has two more ([`Mmio`] and [`Dma`]), for a device's registers
 //! and for the memory it shares with the device.
 //!
@@ -78,7 +83,7 @@
 
 mod device;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use aspis_interfaces::aspis::kernel::{address_space::v1 as space, memory::v1 as memory};
 use idl_rt::error::{CallError, ErrorKind, Outcome};
@@ -92,6 +97,11 @@ const PAGE: u64 = 4096;
 
 /// `memory/info`'s immutable flag (`aspis.kernel.memory`).
 pub const IMMUTABLE: u64 = 1 << 8;
+
+/// `memory/info`'s flag of a boot object (`aspis.kernel.memory`): memory that
+/// the boot stub or the firmware left, which the kernel never clears, moves
+/// or pages.
+pub const BOOT_OBJECT: u64 = 1 << 13;
 
 /// `memory/info`'s kind field, bits 0 and 1 (`aspis.kernel.memory`).
 pub const KIND_MASK: u64 = 0b11;
@@ -121,6 +131,11 @@ pub enum WindowError {
     PagerBacked,
     /// The range is empty, overflows, or passes the object's end.
     BadRange,
+    /// The object isn't a page that one process alone can have (an [`Only`]
+    /// alone).
+    NotOnly,
+    /// The process has an [`Only`] already.
+    Taken,
     /// The map failed.
     Map(MemoryError),
 }
@@ -582,6 +597,86 @@ impl Shared {
     /// Unmaps the window, and gives its area back, as [`Rw::unmap`] does.
     pub fn unmap(self) -> Result<Area, SpaceError> {
         self.0.unmap()
+    }
+}
+
+/// A page that nobody else maps, to read and to write in place (module docs).
+///
+/// **What the kernel says of the object, this checks:** it is a boot object
+/// of one page, neither immutable nor a pager's. So the kernel never touches
+/// the page, and nobody supplies it again.
+///
+/// **What it can't check is who else has a capability to it.** There is one
+/// such object that goes to an entry, the page with the disk's key, and two
+/// rules of others keep it from everybody else: the boot manifest gives it to
+/// one entry (its check 37), whose runs follow each other, and the root
+/// server maps its own only in a shutdown, once that entry's job has ended.
+/// Within the process, one [`Only`] at a time is mapped.
+#[derive(Debug)]
+pub struct Only {
+    area: Area,
+}
+
+/// Whether the process has an [`Only`].
+static ONLY: AtomicBool = AtomicBool::new(false);
+
+impl Only {
+    /// Maps the one page of `memory` over `area`, which is one page too,
+    /// after checking what [`Only`] says. On an error, nothing is mapped and
+    /// the area comes back.
+    pub fn map_in(area: Area, memory: Memory) -> Result<Only, (Area, WindowError)> {
+        let info = match memory::Calls::info(&memory) {
+            Ok(info) => info,
+            Err(e) => return Err((area, WindowError::Info(e))),
+        };
+        let boots = info.flags & BOOT_OBJECT != 0 && info.flags & IMMUTABLE == 0;
+        if !boots || pager_backed(info.flags) || info.pages != 1 {
+            return Err((area, WindowError::NotOnly));
+        }
+        if area.pages != 1 {
+            return Err((area, WindowError::BadRange));
+        }
+        if ONLY.swap(true, Ordering::Acquire) {
+            return Err((area, WindowError::Taken));
+        }
+        match area.map(memory, 0, READ_WRITE, NO_PAGER_TIMEOUT) {
+            Ok(()) => Ok(Only { area }),
+            Err(e) => {
+                ONLY.store(false, Ordering::Release);
+                Err((area, e))
+            }
+        }
+    }
+
+    /// The page's octets.
+    pub fn octets(&mut self) -> &mut [u8; PAGE as usize] {
+        let p = core::ptr::with_exposed_provenance_mut(self.area.base as usize);
+        // SAFETY: the area's promise: the page is the process's own and
+        // nobody else maps or unmaps it. It is mapped read-write while `self`
+        // lives, and holds one array of octets, for which any value is good.
+        // No other reference to the memory exists: the reference borrows
+        // `self`, `map_in` lets the process have one such window, and no
+        // other process, nor the kernel, maps the page (the type's docs).
+        unsafe { &mut *p }
+    }
+
+    /// Keeps the window for the process's life, and gives the page. The
+    /// process has no other [`Only`] after it.
+    pub fn keep(self) -> &'static mut [u8; PAGE as usize] {
+        let p = core::ptr::with_exposed_provenance_mut(self.area.base as usize);
+        // SAFETY: as for `octets`. The window is consumed here, so nothing
+        // unmaps it any more or makes another reference, and `ONLY` stays
+        // set: the promise then holds for the process's life.
+        unsafe { &mut *p }
+    }
+
+    /// Unmaps the window, and gives its area back (see [`Area`]'s `unmap`:
+    /// on an error the area is dropped, and the process gets no other
+    /// [`Only`]).
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        let area = self.area.unmap()?;
+        ONLY.store(false, Ordering::Release);
+        Ok(area)
     }
 }
 

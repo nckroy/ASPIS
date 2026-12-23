@@ -46,6 +46,7 @@
 //! | 34 | A `restart_bound` allows 1 to 8 restarts, in a window of at least 1 s, after a first wait from 10 ms to the window. The waits together take at most half of the window: else a server that ends as soon as it is up never ends too often, and is started again until its run numbers are used up |
 //! | 35 | The watchdog's entry is critical, since nobody else could pet an armed one. Its timeout is at least every manager's `ready_within_ms`: the root server pets it, and waits as long for a manager |
 //! | 36 | A path prefix leads to the root that its path says. With a grant on the name service that names no object, `//` and what is below it takes the role [`NETWORK_ROLE`], and every other path no role |
+//! | 37 | The page with the disk's key goes to one entry, whose program is the storage server ([`DISK_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug` and stops in the phase `storage`, after which the page is cleared |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -227,6 +228,11 @@ pub const POOL_ORIGINALS: &str = "POOL_ORIGINALS";
 /// it binds before the run's own, since the service job's other memory counts
 /// too. A production root server doesn't know it.
 pub const SERVICE_LIMIT: &str = "SERVICE_LIMIT";
+
+/// The executable whose entry gets the page with the disk's key (rule 37):
+/// the boot stub gives a page exactly when the image has it
+/// (`initfs::STORAGE_SERVER_NAME`).
+pub const DISK_KEY_PROGRAM: &str = "storage-server";
 
 /// Which numbers of online cores a manifest is checked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,6 +545,18 @@ pub enum Reason {
     /// A prefix at `//` or below it has a grant for `/`, or another prefix one
     /// for `//`, or the grant's role leads to neither.
     WrongRoot,
+    // Rule 37.
+    /// Another entry gets the page with the disk's key already, or this one
+    /// gets it twice.
+    SecondDiskKey,
+    /// The entry gets that page, and isn't of [`DISK_KEY_PROGRAM`].
+    DiskKeyNotStorage,
+    /// The entry gets it, and isn't marked `never_debug`.
+    DiskKeyDebugged,
+    /// The entry gets it, and stops in another phase than `storage`.
+    DiskKeyPhase,
+    /// The entry is of [`DISK_KEY_PROGRAM`], and doesn't get the page.
+    StorageWithoutDiskKey,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -660,6 +678,13 @@ impl fmt::Display for Reason {
             LongRestartWaits => "has a restart bound whose waits take more than half of its window",
             WatchdogNotCritical => "drives the watchdog, and isn't critical",
             ShortWatchdog => "has a watchdog that a slow manager could set off",
+            SecondDiskKey => "is the second to get the page with the disk's key",
+            DiskKeyNotStorage => "gets the page with the disk's key, and isn't the storage server",
+            DiskKeyDebugged => "gets the page with the disk's key, and isn't marked never_debug",
+            DiskKeyPhase => "gets the page with the disk's key, and doesn't stop with the storage",
+            StorageWithoutDiskKey => {
+                "is the storage server, and doesn't get the page with the disk's key"
+            }
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -772,6 +797,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         }
     }
     once(m)?;
+    disk_key(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
     roots(m)?;
@@ -1225,6 +1251,35 @@ fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
         }
         if m.entries.iter().take(i).any(|o| o.role == Some(role)) {
             return Err(at(i, Reason::DuplicateRole));
+        }
+    }
+    Ok(())
+}
+
+/// Rule 37.
+fn disk_key(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let mut has = false;
+    for (i, e) in m.entries.iter().enumerate() {
+        let routes = e.routes.iter().filter(|r| r.resource == Resource::DiskKey);
+        let routes = routes.count();
+        let is_storage = *e.executable == *DISK_KEY_PROGRAM;
+        if routes == 0 {
+            if is_storage {
+                return Err(at(i, Reason::StorageWithoutDiskKey));
+            }
+            continue;
+        }
+        if !is_storage {
+            return Err(at(i, Reason::DiskKeyNotStorage));
+        }
+        if routes > 1 || core::mem::replace(&mut has, true) {
+            return Err(at(i, Reason::SecondDiskKey));
+        }
+        if !e.never_debug {
+            return Err(at(i, Reason::DiskKeyDebugged));
+        }
+        if e.stops != StopPhase::Storage {
+            return Err(at(i, Reason::DiskKeyPhase));
         }
     }
     Ok(())

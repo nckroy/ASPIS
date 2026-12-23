@@ -369,6 +369,9 @@ pub struct Begun<'m, 'l, D, E: Random + Watch, P: Process, L> {
     pub report: MountReport,
     /// Whether this start made it.
     pub formatted: bool,
+    /// Whether the page had the witness of an earlier run in this boot. The
+    /// mount then found the volume no older than that run left it.
+    pub resumed: bool,
 }
 
 /// Formats or mounts the volume (module docs). It logs what it did, or why
@@ -428,6 +431,7 @@ where
         }
         (Probe::Empty, false, true) => true,
     };
+    let resumed = page.has_witness();
     let mut patience = Patience::new(process);
     let (numbers, nonce) = if formatted {
         let numbers = first(
@@ -462,6 +466,7 @@ where
         relock,
         report,
         formatted,
+        resumed,
     })
 }
 
@@ -560,6 +565,11 @@ where
          {} commits finished, {} objects' uncommitted changes dropped",
         info.blocks, r.generation, r.replayed, r.finished, r.dropped
     ));
+    if begun.resumed {
+        process.log(format_args!(
+            "the volume is no older than the last run of the server left it"
+        ));
+    }
     let mut why = |what, e: Option<Error>| {
         if let Some(e) = e {
             process.log(format_args!("{what}: {e}"));

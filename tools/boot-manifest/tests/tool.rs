@@ -202,7 +202,7 @@ fn m3_fits_one_core() {
 /// needs its exception.
 #[test]
 fn the_boot_tests_tables_pass() {
-    let p = programs([
+    let all = [
         PROGRAM,
         FORGED,
         test_devices::PROGRAM,
@@ -215,16 +215,24 @@ fn the_boot_tests_tables_pass() {
         "power-key",
         entries::memory::PROGRAM,
         "entropy-service",
-        entries::storage::PROGRAM,
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
         entries::names::PROGRAM,
-    ]);
+    ];
+    // An image has the storage server's program exactly when its table has
+    // the entry.
+    let storage = entries::storage::PROGRAM;
+    let with_storage = programs(all.into_iter().chain([storage]));
+    let p = programs(all);
     for t in Table::ALL {
         let m = t.manifest();
+        let p = match m.entries.iter().any(|e| *e.executable == *storage) {
+            true => &with_storage,
+            false => &p,
+        };
         let short = |name: &str| t.may_be_short(name);
-        let (octets, _) = record_but(&m, Flavor::Test, &p, &short)
-            .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        let (octets, _) =
+            record_but(&m, Flavor::Test, p, &short).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
         assert_eq!(decode(&octets).expect("decodes"), m);
     }
     let m = Table::Failures.manifest();
@@ -319,11 +327,11 @@ fn each_entry_has_a_behavior() {
 }
 
 /// The root server says only the place of a panic in an entry that holds
-/// secrets, and knows it by the mark (`aspis_boot::last_words`). The storage
-/// server gets it with its disk's key, for which it has a test's own so far.
+/// secrets, and knows it by the mark (`aspis_boot::last_words`).
 #[test]
-fn the_entropy_service_is_marked_in_every_table() {
-    let mut seen = 0;
+fn the_entries_with_secrets_are_marked_in_every_table() {
+    let secret = ["entropy-service", entries::storage::PROGRAM];
+    let mut seen = std::collections::BTreeSet::new();
     let production = manifest(entries::production());
     for m in Table::ALL
         .into_iter()
@@ -333,13 +341,13 @@ fn the_entropy_service_is_marked_in_every_table() {
         for e in m
             .entries
             .iter()
-            .filter(|e| *e.executable == *"entropy-service")
+            .filter(|e| secret.contains(&&*e.executable))
         {
             assert!(e.never_debug, "{}", &*e.name);
-            seen += 1;
+            seen.insert(e.executable.to_string());
         }
     }
-    assert!(seen > 1);
+    assert_eq!(seen.len(), secret.len());
 }
 
 /// An entry that is told its place in the table is told the right one: its
@@ -499,6 +507,46 @@ fn the_storage_servers_row() {
     assert!(e.critical && e.lifecycle);
     // It has all that it may hold from the start.
     assert_eq!((e.jobs.pages, e.jobs.limit_pages), (1_024, 1_024));
+    // The page with the disk's key, which the root server clears once the
+    // server's memory is.
+    let key = e.routes.iter().filter(|r| r.resource == Resource::DiskKey);
+    let key: Vec<String> = key.map(|r| r.name.to_string()).collect();
+    assert_eq!(key, [entries::storage::DISK_KEY]);
+    assert!(text.contains(&format!("(\"{}\")", entries::storage::DISK_KEY)));
+    assert!(e.never_debug && e.stops == StopPhase::Storage);
+}
+
+/// The boot stub asks for the disk's passphrase when the image has the
+/// storage server's program, so an image with the program and no entry of it
+/// is refused, and one with the entry and no program too.
+#[test]
+fn the_storage_servers_program_and_its_entry_go_together() {
+    let storage = entries::storage::PROGRAM;
+    let production = manifest(entries::production());
+    let names: std::collections::BTreeSet<String> = production
+        .entries
+        .iter()
+        .map(|e| e.executable.to_string())
+        .collect();
+    let of = |more: Option<&'static str>| programs(names.iter().map(String::as_str).chain(more));
+    record(&production, Flavor::Production, &of(None)).expect("passes");
+    let why = record(&production, Flavor::Production, &of(Some(storage))).expect_err("refused");
+    assert_eq!(
+        why,
+        "the image has storage-server, and no entry that gets the page with the disk's key"
+    );
+    let empty = manifest(Vec::new());
+    record(&empty, Flavor::Test, &programs([storage])).expect_err("refused");
+
+    let m = Table::StoreStart.manifest();
+    let others = [PROGRAM, "device-manager", "pcie", "virtio-blk"];
+    let why = record(&m, Flavor::Test, &programs(others)).expect_err("refused");
+    assert_eq!(
+        why,
+        "the entry storage names an executable that the image doesn't have"
+    );
+    let all = programs(others.into_iter().chain([storage]));
+    record(&m, Flavor::Test, &all).expect("passes");
 }
 
 /// The display driver looks for what its row gives by the row's names. Two of

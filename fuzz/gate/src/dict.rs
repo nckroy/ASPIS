@@ -969,6 +969,8 @@ pub fn boot_manifest() -> Vec<Vec<u8>> {
         "missing",
         "keep",
         "keep_memory",
+        "storage-server",
+        "disk_key",
         "/",
         "//",
         "/tmp",

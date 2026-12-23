@@ -168,8 +168,10 @@ fn a_first_start_makes_the_volume_and_the_next_mounts_it() {
         assert_eq!(new[..], up.kept.unwrap()[..]);
         assert_eq!(seeds(disk.image(), &page.key().unwrap()), [up.kept; 2]);
         let lines = out.lines();
-        assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("mounted the volume of 2048 blocks"));
+        // The page has the last run's witness, unless the boot is new.
+        let resumed = "the volume is no older than the last run of the server left it";
+        assert_eq!(lines[1..], [resumed][..usize::from(!reboot)]);
         last = up;
     }
 }

@@ -1558,6 +1558,11 @@ fn a_manifest_let_by_is_caught() {
         "unknown-watchdog": Reason::UnknownEntry,
         "watchdog-not-critical": Reason::WatchdogNotCritical,
         "short-watchdog": Reason::ShortWatchdog,
+        "second-disk-key": Reason::SecondDiskKey,
+        "disk-key-not-storage": Reason::DiskKeyNotStorage,
+        "disk-key-debugged": Reason::DiskKeyDebugged,
+        "disk-key-phase": Reason::DiskKeyPhase,
+        "storage-without-disk-key": Reason::StorageWithoutDiskKey,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
@@ -1569,6 +1574,7 @@ fn a_manifest_let_by_is_caught() {
         "power-key-first",
         "both-roots",
         "passive",
+        "storage",
         "servers",
         "restart-with",
         "restart-bound",

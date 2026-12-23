@@ -105,13 +105,26 @@ fn found(disk: &mut SimDisk) -> Probe {
     probe(disk, &mut Box::new(Work::NEW)).unwrap()
 }
 
-/// One run of the server, as a test build starts it.
+/// The page of a boot, as the boot stub hands it over.
+const HANDED: [u8; PAGE_LEN] = [0; PAGE_LEN];
+
+/// The first run of the server in a boot, as a test build starts it.
 fn run(disk: &mut SimDisk, values: Option<&Values>, number: u64) -> Result<bool, End> {
+    run_with(&mut HANDED.clone(), disk, values, number).map(|r| r.0)
+}
+
+/// A run with the page that the last one left. It says whether it made the
+/// volume, and whether it found a witness.
+fn run_with(
+    octets: &mut [u8; PAGE_LEN],
+    disk: &mut SimDisk,
+    values: Option<&Values>,
+    number: u64,
+) -> Result<(bool, bool), End> {
     let none = Values::read(Some(KEY), Some(KEY)).unwrap();
     let count = Cell::new(0);
     let mut stream = Stream::new(values.unwrap_or(&none), number, &count);
-    let mut octets = [0; PAGE_LEN];
-    let page = page(&mut octets, found(disk), values);
+    let page = page(octets, found(disk), values);
     let (mut rooms, line) = (Rooms::new(MIN_BLOCKS), Line::new());
     let mut process = Outside::new(1);
     let begun = begin(
@@ -130,7 +143,7 @@ fn run(disk: &mut SimDisk, values: Option<&Values>, number: u64) -> Result<bool,
     let page = Block([number as u8; BLOCK_SIZE]);
     store.write_page(samples::a(), 0, &page).unwrap();
     store.commit(&[samples::a()]).unwrap();
-    Ok(begun.formatted)
+    Ok((begun.formatted, begun.resumed))
 }
 
 /// Several runs with one value, as after `restart storage`: each has numbers
@@ -155,6 +168,38 @@ fn two_runs_with_one_value() {
         assert_eq!(Lock::read(&shown.lock), Err(Seal::Format));
         assert_eq!(shown.lock[..2], [0xff; 2]);
     }
+}
+
+/// The page outlives a run: the next one finds the key and the witness there.
+/// A disk that is older than the last run left it is then refused, which a
+/// page of zeros can't tell. So a new boot starts with zeros again.
+#[test]
+fn a_restart_finds_the_page_as_the_last_run_left_it() {
+    let mut disk = SimDisk::new(MIN_BLOCKS);
+    let values = values();
+    let mut octets = HANDED;
+    let mut left = Vec::new();
+    for number in 1..=4 {
+        let (formatted, resumed) = run_with(&mut octets, &mut disk, Some(&values), number).unwrap();
+        assert_eq!((formatted, resumed), (number == 1, number > 1));
+        // Whose the key is, and where the volume is: never the same twice.
+        let key: [u8; KEY_LEN] = std::array::from_fn(|i| i as u8);
+        assert!(octets.windows(KEY_LEN).any(|part| *part == key));
+        assert!(!left.contains(&octets));
+        left.push(octets);
+    }
+    // Other values change nothing: the page is taken as it is.
+    let other = Values::read(Some(RANDOM), Some(RANDOM));
+    let again = run_with(&mut octets, &mut disk, other.as_ref(), 5);
+    assert_eq!(again, Ok((false, true)));
+    // One whose witness is of a newer state than the disk's.
+    let mut old = SimDisk::new(MIN_BLOCKS);
+    run(&mut old, Some(&values), 6).unwrap();
+    let refused = run_with(&mut octets, &mut old, Some(&values), 7);
+    assert!(refused.is_err(), "{refused:?}");
+    // The next boot's page is new.
+    let (formatted, resumed) = run_with(&mut HANDED.clone(), &mut disk, Some(&values), 8).unwrap();
+    assert_eq!((formatted, resumed), (false, false));
 }
 
 /// Without both values nothing is formatted or mounted.

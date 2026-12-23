@@ -4,10 +4,16 @@
 //! The entries of the storage server (C22).
 //!
 //! **A production image has none yet.** The server's key and random numbers
-//! are a test's until it draws from the entropy service (C22's step 6) and a
-//! boot stub hands over the disk's key, and it doesn't build for production
+//! are a test's until it draws from the entropy service (C22's step 6) and
+//! the boot stub asks for the passphrase, and it doesn't build for production
 //! before that. So only the boot test's tables call [`server`]
 //! (`crate::test_store`).
+//!
+//! **The disk's key comes in a page** that the boot stub hands over exactly
+//! when the image has [`PROGRAM`] ([`DISK_KEY`]; the manifest's check 37).
+//! Every run gets it, so a restart needs nobody. The entry has `never_debug`:
+//! no debugger and no crash dump reads what the server derives from it, and a
+//! shutdown clears the server's memory, then the page.
 
 use aspis_driver::storage::{PRIORITY, SHARE};
 use aspis_interfaces::aspis::block::v1 as block;
@@ -18,11 +24,13 @@ use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
 /// The storage server's entry. The arguments `root.storage.` are its own.
 pub const STORAGE: &str = "storage";
 /// Its executable's name.
-pub const PROGRAM: &str = "storage-server";
+pub const PROGRAM: &str = aspis_boot::check::DISK_KEY_PROGRAM;
 /// Its endpoint, and the name of its grant on the disk
 /// (`programs/storage-server/src/main.rs`).
 pub const STORE: &str = "store";
 pub const DISK: &str = "disk";
+/// The name of the page with the disk's key, among its capabilities.
+pub const DISK_KEY: &str = "disk_key";
 
 /// Its priority: above its clients', and below the disk's driver.
 const STORAGE_AT: u8 = PRIORITY;
@@ -83,6 +91,8 @@ pub fn server() -> Entry {
             )],
         )
         .route("log", Resource::LogWrite)
+        .route(DISK_KEY, Resource::DiskKey)
+        .never_debug()
         .ready_within_ms(WITHIN_MS)
         .must_be_ready()
         .critical()

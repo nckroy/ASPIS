@@ -39,12 +39,18 @@
 //! checks see to it that the key's driver calls above everyone who may ask
 //! for a shutdown.
 //!
+//! **The page with the disk's key is cleared last** ([`KeyPage`]), once the
+//! storage server's job has ended and nobody maps it any more. Only a shutdown
+//! that W runs does that: a second press of the power key, a panic and a
+//! watchdog go straight to the power or to a reset, and the page keeps the key
+//! until the memory loses it or something else is written there.
+//!
 //! What comes next is `aspis_boot::shutdown::Order`'s to say, which goes by
 //! the manifest and not by the boot's plan. **An entry without a process is
 //! never asked:** its endpoint outlives its runs, so the question would wait
 //! there until its deadline.
 
-use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
@@ -54,7 +60,8 @@ use aspis_boot::check::{BOOT_LEFT, MAX_ROOT_HOLDERS, RUNNER_SHARE, SHUTDOWN_SHAR
 use aspis_boot::command::Part;
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::shutdown::{
-    How, Inside, Kind, Order, Pressed, Question, Reason, Request as Asked, Requests, Step, Stops,
+    How, Inside, Kind, Order, PASSPHRASE_NEXT, Pressed, Question, Reason, Request as Asked,
+    Requests, Step, Stops,
 };
 use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
@@ -74,10 +81,11 @@ use aspis_interfaces::aspis::root::v1::{
 };
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::{job::v1 as job, power::v1 as power, thread::v1 as thread};
-use aspis_rt::kernel::{Job, Power, SchedContext, SchedControl, Thread};
+use aspis_rt::kernel::{Job, Memory, Power, SchedContext, SchedControl, Thread};
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::time::Deadline;
 use aspis_rt::untyped::{Object, Pool};
+use aspis_rt::window::{Area, Rw};
 use aspis_rt::{cspace, time};
 use aspis_session::Space;
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
@@ -165,8 +173,20 @@ pub fn start_server(
 }
 
 /// B: tells both what the manifest says, before the first entry starts.
-/// `scale` is the deadline scale.
-pub fn know(m: &Manifest<'static>, scale: u32) {
+/// `scale` is the deadline scale, and `key` the page with the disk's key, if
+/// the boot stub handed one over, and an address to clear it at.
+pub fn know(m: &Manifest<'static>, scale: u32, key: Option<(CSlot, Area)>) {
+    let has = |e: Entry<'_>| e.routes.iter().any(|r| r.resource == Resource::DiskKey);
+    ASKS_SOMEBODY.store(m.entries.iter().any(has), Release);
+    if let Some((slot, area)) = key {
+        let page = KeyPage {
+            memory: Memory::from(Slot(slot.address)),
+            area,
+        };
+        if KEY_PAGE.put(page).is_err() {
+            panic!("the shutdown was told of two pages with a key");
+        }
+    }
     let names = names(m);
     let mut entries = [Ask::default(); ENTRIES];
     let mut groups = [None; ENTRIES];
@@ -210,10 +230,25 @@ pub fn press(ms: u32) {
     cells::SHUTDOWN.ring();
 }
 
+/// Whether the next boot asks somebody for the disk's passphrase: whether an
+/// entry gets the page with its key.
+static ASKS_SOMEBODY: AtomicBool = AtomicBool::new(false);
+
+/// The last line before the node resets, if the next boot waits for somebody.
+/// **Whoever resets the node calls this right before.**
+pub fn before_reset() {
+    if ASKS_SOMEBODY.load(Acquire) {
+        log!(NOTICE, "{PASSPHRASE_NEXT}");
+    }
+}
+
 /// The kernel's call. It returns only if the kernel refuses it, which it
 /// has no reason to. Then nothing is left to do but to stop the node. P's and
 /// W's, and B's when P doesn't answer it.
 pub fn go(power: &Power, kind: Kind, reason: Reason) -> ! {
+    if kind == Kind::Reset {
+        before_reset();
+    }
     let reason = reason.0.into();
     let refused = match kind {
         Kind::Off => power::Calls::system_off(power, reason),
@@ -731,6 +766,9 @@ extern "C" fn run(_: u64) -> ! {
                 stopped: 0,
             };
             shutdown.run(&mut order);
+            if let Some(page) = KEY_PAGE.take() {
+                page.clear();
+            }
             let all = ms_since(began);
             let a = order.answers();
             log!(
@@ -751,6 +789,51 @@ extern "C" fn run(_: u64) -> ! {
         }
     }
     go(&power, asked.kind, asked.reason)
+}
+
+/// The page with the disk's key, of which each run of the storage server got a
+/// copy of the capability (ADR 0073, rule 5).
+struct KeyPage {
+    memory: Memory,
+    /// Where it is mapped, once.
+    area: Area,
+}
+
+static KEY_PAGE: Handoff<KeyPage> = Handoff::new();
+
+impl KeyPage {
+    /// Writes zeros over the page, and looks that they are there. The kernel
+    /// maps it non-cacheable for everybody, so the zeros are in memory and not
+    /// in a cache, at the latest once the kernel has unmapped the page. What
+    /// goes wrong is logged and holds nothing up, and nothing of the page is.
+    fn clear(self) {
+        let window = match Rw::map_in(self.area, self.memory, 0) {
+            Ok(w) => w,
+            Err((_, e)) => {
+                log!(
+                    ERROR,
+                    "shutdown: the page with the disk's key can't be cleared: {e:?}"
+                );
+                return;
+            }
+        };
+        let len = window.len();
+        let written = window.zero(0, len);
+        let mut words = (0..len / 8).map(|n| window.read_word(8 * n));
+        let is_clear = written && words.all(|w| w == Some(0));
+        let unmapped = window.unmap();
+        match (is_clear, unmapped) {
+            (true, Ok(_)) => log!(INFO, "shutdown: the page with the disk's key is cleared"),
+            (true, Err(e)) => log!(
+                ERROR,
+                "shutdown: the page with the disk's key is cleared, and stays mapped: {e:?}"
+            ),
+            (false, _) => log!(
+                ERROR,
+                "shutdown: the page with the disk's key isn't cleared"
+            ),
+        }
+    }
 }
 
 /// The milliseconds since a count of the clock.

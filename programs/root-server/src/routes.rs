@@ -26,6 +26,10 @@ pub struct Boot {
     /// 0042, rule 6).
     pub framebuffer: Option<CSlot>,
     pub boot_framebuffer: Option<CSlot>,
+    /// The page in which the boot stub hands over the disk's key. **It is
+    /// given in each run and stays here:** a restart needs it, and the
+    /// shutdown clears it ([`shutdown::know`]).
+    pub disk_key: Option<CSlot>,
     /// B's own ([`entropy::make_restore`]).
     pub restore: CSlot,
 }
@@ -41,6 +45,7 @@ impl Boot {
             information: start.object("boot_info"),
             framebuffer: start.object("framebuffer"),
             boot_framebuffer: start.object("boot_framebuffer"),
+            disk_key: start.object("disk_key"),
             restore,
         }
     }
@@ -115,6 +120,9 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
             }
         }
         Resource::BootInformation => Answer::of(on.boot.information, Rights::READ),
+        // The storage server writes the volume's witness there, and a new
+        // volume's key.
+        Resource::DiskKey => Answer::of(on.boot.disk_key, Rights(Rights::READ.0 | Rights::WRITE.0)),
         // Another entry's, and not the boot's: `grants` has each run's
         // duplicate.
         Resource::Offered => Answer::NotYet,

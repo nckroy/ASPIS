@@ -146,6 +146,13 @@ impl<'p, L: Locks> Page<'p, L> {
         self.parts.as_ref().is_some_and(|(_, w)| is_witness(w))
     }
 
+    /// Whether a run of the server has left its witness, since the boot stub
+    /// filled the page.
+    pub(crate) fn has_witness(&self) -> bool {
+        let witness = self.parts.as_ref().map(|(_, w)| w);
+        witness.is_some_and(|w| w.iter().any(|&octet| octet != 0))
+    }
+
     /// Draws a new key into its field, where nobody but the caller knows of
     /// it yet. None if the page has a key already, or nothing to wrap one
     /// with: **the key of a volume is never made again.**

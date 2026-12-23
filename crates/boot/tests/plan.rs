@@ -275,6 +275,45 @@ fn what_an_entry_gets_for_good_is_dropped_once_it_runs() {
     assert_eq!(b.steps[at + 2], Step::Check { entry: 1 });
 }
 
+/// The page with the disk's key isn't given for good: every run of the storage
+/// server gets it, however the last one ended, and the root server keeps its
+/// own capability for the next.
+#[test]
+fn the_page_with_the_disks_key_is_there_in_each_run() {
+    const RUNS: u16 = 40;
+    let mut storage = after("storage", &[]);
+    storage.executable = s(aspis_boot::check::DISK_KEY_PROGRAM);
+    storage.never_debug = true;
+    storage.stops = StopPhase::Storage;
+    storage.routes = seq(vec![
+        route("disk_key", Resource::DiskKey),
+        route("log", Resource::LogWrite),
+    ]);
+    let mut b = Boot::new(vec![storage]);
+    b.go();
+    for run in 1..=RUNS {
+        assert_eq!(b.run_of("storage"), run);
+        let took = b.took();
+        let this = Step::Spawn {
+            run: r(0, run),
+            spawn: run.into(),
+        };
+        assert_eq!(took.last(), Some(&this), "nothing follows the spawn");
+        assert!(!took.iter().any(|s| matches!(s, Step::DropGiven { .. })));
+        b.ready("storage");
+        match run % 3 {
+            0 => b.fault("storage"),
+            1 => b.ask("storage", Want::Stop),
+            _ => {}
+        }
+        if run < RUNS {
+            b.ask("storage", Want::Restart);
+        }
+    }
+    let took = b.took();
+    assert!(!took.iter().any(|s| matches!(s, Step::DropGiven { .. })));
+}
+
 /// What undoes the first `n` steps of the client's start.
 fn undo(n: usize) -> Vec<Step> {
     let c = r(1, 1);

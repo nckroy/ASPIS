@@ -153,6 +153,10 @@ name = "window"
 path = "tests/window.rs"
 
 [[test]]
+name = "only_page"
+path = "tests/only_page.rs"
+
+[[test]]
 name = "copier"
 path = "tests/copier.rs"
 

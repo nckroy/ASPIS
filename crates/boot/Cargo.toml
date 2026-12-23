@@ -36,6 +36,8 @@ kvm.workspace = true
 ksched.workspace = true
 
 [dev-dependencies]
+# The storage server's reserved name in the initial image, to compare.
+initfs.workspace = true
 # The memory server's own least low watermark, to compare.
 aspis-memory.workspace = true
 

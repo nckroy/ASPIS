@@ -1599,6 +1599,9 @@ impl<P: Policy> Plan<P> {
                 });
             }
             for (n, (r, place)) in e.routes.iter().zip(&mut fixed.offers).enumerate() {
+                // What the root server gives away for good. The page with the
+                // disk's key isn't: each run of its entry gets it, and the
+                // root server clears it in a shutdown, so it keeps its own.
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
                 if let Some(o) = r.offer {
                     *place = Some(small(&o.by)?);

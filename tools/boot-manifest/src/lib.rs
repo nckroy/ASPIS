@@ -24,7 +24,8 @@ pub mod test_store;
 use std::collections::BTreeMap;
 
 use aspis_boot::check::{
-    BANK_BITS, Cores, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums, TABLE_BITS, check,
+    BANK_BITS, Cores, DISK_KEY_PROGRAM, Flavor, Inputs, MAX_PAGES, Refusal, Spawn, Sums,
+    TABLE_BITS, check,
 };
 use aspis_boot::env;
 use aspis_boot::manifest::types::{Entry, Manifest};
@@ -105,7 +106,23 @@ pub fn record_but(
         },
     )
     .map_err(|r| refused(m, r))?;
+    asked_for_somebody(m, programs)?;
     Ok((encoded(m)?, sums))
+}
+
+/// Refuses an image with the storage server's program and no entry of it. The
+/// boot stub gives a page for the disk's key, and asks for its passphrase,
+/// whenever the image has the program, and nobody would read either. The other
+/// way round is the manifest's own check: an entry with that route is of the
+/// program (rule 37), which the image has (rule 2).
+fn asked_for_somebody(m: &Manifest<'_>, programs: &Programs) -> Result<(), String> {
+    let used = m.entries.iter().any(|e| *e.executable == *DISK_KEY_PROGRAM);
+    if programs.0.contains_key(DISK_KEY_PROGRAM) && !used {
+        return Err(format!(
+            "the image has {DISK_KEY_PROGRAM}, and no entry that gets the page with the disk's key"
+        ));
+    }
+    Ok(())
 }
 
 /// The record of a manifest that decodes and that every root server

@@ -61,6 +61,10 @@ use crate::{ENTRIES, PerEntry};
 /// of it on a laptop, most of that to clear one small entry. The real
 /// servers with secrets aren't measured.
 pub const WORK_MS: u64 = 2_000;
+/// The last line of the log before a node with the page for the disk's key
+/// starts again: the boot stub then waits for somebody, so whoever started
+/// the shutdown from afar has to know.
+pub const PASSPHRASE_NEXT: &str = "This node starts again only when somebody types its passphrase";
 
 /// A phase, by its number in the record. Storage's stands for phases 4 to
 /// 6. Phase 9 is [`Step::Power`].

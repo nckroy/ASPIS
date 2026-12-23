@@ -185,18 +185,24 @@ impl Locks for NoLock {
     }
 }
 
-/// Fills a page of zeros as the boot stub would: with the key if there is a
-/// volume, and with what a new lock is made with if the partition is empty.
-/// Without values, or for anything else on the partition, it has nothing,
-/// so nothing is formatted or mounted.
+/// Fills a page of zeros as the boot stub would, which gives such a page as
+/// long as it asks for no passphrase: with the key if there is a volume, and
+/// with what a new lock is made with if the partition is empty. Without
+/// values, or for anything else on the partition, it has nothing, so nothing
+/// is formatted or mounted.
 ///
-/// A test build makes it in its own memory, so it doesn't outlive the run.
+/// **A page with anything in it is taken as it is.** The last run of the
+/// server left it, and what it left is what a restart is to find: the key, and
+/// the witness of the volume. A run that ended between the format and the
+/// page's change leaves what a new lock is made with, and a test's lock isn't
+/// made with anything, so that restart fails.
 pub fn page<'p>(
     octets: &'p mut [u8; PAGE_LEN],
     found: Probe,
     values: Option<&Values>,
 ) -> Page<'p, NoLock> {
-    if let Some((disk, _)) = octets.split_first_chunk_mut()
+    if octets.iter().all(|&octet| octet == 0)
+        && let Some((disk, _)) = octets.split_first_chunk_mut()
         && let Some(values) = values
     {
         let mut disk = DiskPage::make(disk);

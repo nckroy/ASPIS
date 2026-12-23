@@ -2076,3 +2076,77 @@ fn reasons_read_as_sentences() {
         "reserves too few pages: its spawn needs 40"
     );
 }
+
+// Rule 37.
+
+/// The nodes that rule 37 is tried on: an ordinary entry at [`CLIENT`], made
+/// the storage server by `f`.
+fn with_storage(f: impl Fn(&mut Vec<Entry<'static>>)) -> Result<Sums, Refusal> {
+    let mut e = entries();
+    let mut storage = entry("storage");
+    storage.executable = s(DISK_KEY_PROGRAM);
+    storage.routes = seq(vec![route("disk_key", Resource::DiskKey)]);
+    storage.never_debug = true;
+    storage.stops = StopPhase::Storage;
+    e.push(storage);
+    f(&mut e);
+    let inputs = Inputs {
+        executable: &|n| n == "server" || n == DISK_KEY_PROGRAM,
+        ..inputs()
+    };
+    check(&manifest_of(e), &inputs)
+}
+
+#[test]
+fn rule_37_the_page_with_the_disks_key() {
+    // Where the storage server is.
+    const STORAGE: usize = 4;
+    let refused = |i, why| Err(at(i, why));
+    with_storage(|_| {}).expect("passes");
+    // The boot stub looks for the same program.
+    assert_eq!(DISK_KEY_PROGRAM, initfs::STORAGE_SERVER_NAME);
+
+    // An entry of that program without the page.
+    assert_eq!(
+        with_storage(|e| e[STORAGE].routes = Seq::default()),
+        refused(STORAGE, Reason::StorageWithoutDiskKey)
+    );
+    // Another program with it, beside the storage server or without one.
+    let mine = || seq(vec![route("mine", Resource::DiskKey)]);
+    assert_eq!(
+        with_storage(|e| e[CLIENT].routes = mine()),
+        refused(CLIENT, Reason::DiskKeyNotStorage)
+    );
+    assert_eq!(
+        with_storage(|e| e[STORAGE].executable = s("server")),
+        refused(STORAGE, Reason::DiskKeyNotStorage)
+    );
+    // Two entries of the program, or two pages for one.
+    let second = |e: &mut Vec<Entry<'static>>| {
+        let mut other = e[STORAGE].clone();
+        other.name = s("other");
+        e.push(other);
+    };
+    assert_eq!(
+        with_storage(second),
+        refused(STORAGE + 1, Reason::SecondDiskKey)
+    );
+    let twice = |e: &mut Vec<Entry<'static>>| {
+        let two = ["disk_key", "again"].map(|n| route(n, Resource::DiskKey));
+        e[STORAGE].routes = seq(two.to_vec());
+    };
+    assert_eq!(with_storage(twice), refused(STORAGE, Reason::SecondDiskKey));
+    // One that a debugger may read.
+    assert_eq!(
+        with_storage(|e| e[STORAGE].never_debug = false),
+        refused(STORAGE, Reason::DiskKeyDebugged)
+    );
+    // One that stops at another time.
+    for phase in [StopPhase::Workload, StopPhase::Server, StopPhase::Secrets] {
+        assert_eq!(
+            with_storage(|e| e[STORAGE].stops = phase),
+            refused(STORAGE, Reason::DiskKeyPhase),
+            "{phase:?}"
+        );
+    }
+}

@@ -158,6 +158,9 @@ interface manifest {
         /// another entry advances it (ADR 0076). The service gets it, and at
         /// most one other entry.
         restore_signal = 14,
+        /// The page in which the boot stub hands over the disk's key, which
+        /// the storage server gets, in each of its runs.
+        disk_key = 15,
     }
 
     /// An entry's share of one core (ADR 0058, rule 8), in microseconds.
