@@ -43,21 +43,39 @@ pub struct Signed<'a> {
 /// `name` is a DNS name in lower case, as [`is_server_name`] has it. No
 /// certificate is good for anything else.
 pub fn verify(chain: &[&[u8]], name: &str, root: &Root<'_>) -> Result<Span, Error> {
-    verify_with(
-        |s| s.key.verify_pkcs1v15(s.content, s.signature).is_ok(),
-        chain,
-        name,
-        root,
-    )
+    let (span, _) = verify_server(chain, name, root)?;
+    Ok(span)
+}
+
+/// [`verify`], which also gives the key in the server's own certificate. TLS
+/// checks with it that the server has the private key.
+pub fn verify_server(
+    chain: &[&[u8]],
+    name: &str,
+    root: &Root<'_>,
+) -> Result<(Span, RsaVerifyingKey), Error> {
+    let good = |s: &Signed<'_>| s.key.verify_pkcs1v15(s.content, s.signature).is_ok();
+    check(good, chain, name, root)
 }
 
 /// [`verify`], with `good` in place of the RSA signature check.
+#[cfg(feature = "test-chains")]
 pub(crate) fn verify_with(
-    mut good: impl FnMut(&Signed<'_>) -> bool,
+    good: impl FnMut(&Signed<'_>) -> bool,
     chain: &[&[u8]],
     name: &str,
     root: &Root<'_>,
 ) -> Result<Span, Error> {
+    let (span, _) = check(good, chain, name, root)?;
+    Ok(span)
+}
+
+fn check(
+    mut good: impl FnMut(&Signed<'_>) -> bool,
+    chain: &[&[u8]],
+    name: &str,
+    root: &Root<'_>,
+) -> Result<(Span, RsaVerifyingKey), Error> {
     if chain.len() > MAX_CERTIFICATES {
         return Err(Error::TooManyCertificates);
     }
@@ -109,7 +127,7 @@ pub(crate) fn verify_with(
     if !is_server_name(name) || !server.extensions.names(name) {
         return Err(Error::Name);
     }
-    Ok(span)
+    Ok((span, server.key))
 }
 
 /// The rules for the server's own certificate, but for its name.
