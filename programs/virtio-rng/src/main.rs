@@ -13,6 +13,9 @@
 //! **When the service goes,** the wait or the call fails. The driver then
 //! binds again until the new service answers, and leaves its device as it
 //! is.
+//!
+//! **When the service answers `stopped`,** this source has failed its tests
+//! for good. The driver submits no more in this boot, and stays.
 
 #![no_std]
 #![no_main]
@@ -20,7 +23,7 @@
 
 use aspis_driver::pci::Function;
 use aspis_driver::rng::{OCTETS, Rng};
-use aspis_driver::{Device as _, Process, limit, opts, say, sleep_ms, with};
+use aspis_driver::{Device as _, Process, limit, opts, say, sleep_ms, stay, with};
 use aspis_interfaces::aspis::entropy::source::v1 as source;
 use aspis_rt::interfaces::eventcount::v1 as eventcount;
 use aspis_rt::kernel::Eventcount;
@@ -53,6 +56,14 @@ struct Service<'c> {
 
 /// The service is gone.
 struct Gone;
+
+/// What the service said to a submission.
+enum Said {
+    /// It took the samples, or didn't want them.
+    Heard,
+    /// It takes no more from this source in this boot.
+    Stopped,
+}
 
 impl<'c> Service<'c> {
     /// `None` when there is none now.
@@ -100,16 +111,19 @@ impl<'c> Service<'c> {
         Ok(())
     }
 
-    fn submit(&mut self, samples: &[u8]) -> Result<(), Gone> {
+    fn submit(&mut self, samples: &[u8]) -> Result<Said, Gone> {
         let request = submit::Request {
             samples: Bytes::Borrowed(samples),
             unknown_: Unknown::default(),
         };
         match self.client.submit(&opts(), request) {
-            Ok(_) => Ok(()),
-            // An earlier demand was met meanwhile. The samples are gone.
-            Err(e) if matches!(e.app(), Some(Error::NotWanted(_))) => Ok(()),
-            Err(_) => Err(Gone),
+            Ok(_) => Ok(Said::Heard),
+            Err(e) => match e.app() {
+                // An earlier demand was met meanwhile. The samples are gone.
+                Some(Error::NotWanted(_)) => Ok(Said::Heard),
+                Some(Error::Stopped(_)) => Ok(Said::Stopped),
+                _ => Err(Gone),
+            },
         }
     }
 }
@@ -150,8 +164,13 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
                 "gave samples {given} times, with {interrupts} interrupts"
             );
         }
-        if sent.is_err() {
-            service = service.again(p, &mut binder);
+        match sent {
+            Ok(Said::Heard) => {}
+            Ok(Said::Stopped) => {
+                say!(p, "the entropy service takes no more from this device");
+                stay();
+            }
+            Err(Gone) => service = service.again(p, &mut binder),
         }
     }
 }

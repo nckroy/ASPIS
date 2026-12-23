@@ -524,6 +524,8 @@ const RESTARTS: Run = Run {
 const PRESSED: &str = "power-key: the power key was pressed";
 /// What `t-entropy` says when a new run of its driver met a new demand.
 const GAVE: &str = "t-entropy: a new session gave 512 octets";
+/// What the driver says when `t-entropy` then answers `stopped`.
+const NO_MORE: &str = "virtio-rng: the entropy service takes no more from this device";
 
 /// Has QEMU pass 32 KiB in a second to and from the scratch disk, and has it
 /// pass all again. The first long request after a pause passes at once, and
@@ -712,7 +714,9 @@ const DEVICES: Run = Run {
 ///
 /// - `virtio-rng-1` misbehaves in one run after the other, and its next run
 ///   always works (`programs/test-device/src/virtio_rng_1.rs`).
-/// - Five more runs of `virtio-rng` give `t-entropy` octets again.
+/// - Five more runs of `virtio-rng` give `t-entropy` octets again. A sixth,
+///   after the PCIe driver's new run, is then told `stopped`, and submits no
+///   more.
 /// - A new run of the PCIe driver, which nobody calls at that time, brings
 ///   new runs of its functions' drivers, and `t-link` has its answers again.
 /// - What the root server's jobs hold is the same after all of that.
@@ -769,6 +773,7 @@ const DEVICES_PCI: Run = Run {
         (GAVE, "help"),
         ("ever:ready virtio-blk run 2", "help"),
         ("ever:ready virtio-blk-1 run 2", "help"),
+        ("ever:virtio-rng: the entropy service takes no more", "help"),
         ("ever:t-link: 10.0.2.2 answers the next run", "jobs"),
         ("jobs of t-entropy: ", "entries"),
         ("entry virtio-rng: run 7, running and ready", "reboot"),
@@ -778,7 +783,7 @@ const DEVICES_PCI: Run = Run {
         ("t-link: the link went down", UP, 1),
     ],
     soon: &[(GAVE, 10)],
-    times: &[(GAVE, 6)],
+    times: &[(GAVE, 6), (NO_MORE, 1)],
     steady: &[
         "jobs of the root server: ",
         "jobs of device-manager: ",

@@ -3,7 +3,9 @@
 
 //! The entropy service's place, taken by a server that only looks at what it
 //! gets (`aspis.entropy.source`). It wants [`WANTED`] octets, one submission
-//! after the other, and then one submission from each new session.
+//! after the other, and then one submission from each new session. After
+//! [`SESSIONS`] of those it asks once more, answers `stopped`, and lets
+//! nobody submit again.
 
 use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
@@ -28,6 +30,9 @@ use source::methods::{demand, submit};
 /// How many octets the test looks at, and as words of 64 bits.
 const WANTED: usize = 4096;
 const WORDS: usize = WANTED / 8;
+/// The new sessions of the row `devices-pci`, which starts the driver again
+/// that often.
+const SESSIONS: u32 = 6;
 
 static SERVED: [Served; 1] = [Served {
     meta: &source::META,
@@ -46,6 +51,10 @@ struct Entropy<'c, 'p, 's> {
     /// What came, up to [`WANTED`].
     octets: [u8; WANTED],
     len: usize,
+    /// How many new sessions gave some after that, and whether the source
+    /// was told `stopped`.
+    sessions: u32,
+    stopped: bool,
 }
 
 no_streams!(Entropy<'_, '_, '_>);
@@ -101,6 +110,11 @@ impl source::Server for Entropy<'_, '_, '_> {
         req: submit::Request<'a>,
     ) -> Result<submit::Reply<'a>, Fail<'a, Error<'a>>> {
         let unknown_ = Unknown::default();
+        if self.sessions == SESSIONS {
+            assert!(!self.stopped, "a source submitted after `stopped`");
+            self.stopped = true;
+            return Err(Fail::app(Error::Stopped(detail::Stopped { unknown_ })));
+        }
         if self.met == self.asked {
             return Err(Fail::app(Error::NotWanted(detail::NotWanted { unknown_ })));
         }
@@ -111,6 +125,10 @@ impl source::Server for Entropy<'_, '_, '_> {
         assert!(samples.len() < 64 || zeros < samples.len() / 4, "zeros");
         if self.len == WANTED {
             say!(self.p, "a new session gave {} octets", samples.len());
+            self.sessions += 1;
+            if self.sessions == SESSIONS {
+                self.ask();
+            }
             return Ok(submit::Reply {
                 more: false,
                 unknown_,
@@ -165,6 +183,8 @@ pub fn serve(p: &mut Process<'_, '_>, load: Option<Passes>) -> u64 {
         load,
         octets: [0; WANTED],
         len: 0,
+        sessions: 0,
+        stopped: false,
     };
     server::serve(&mut server, &mut entropy)
 }
