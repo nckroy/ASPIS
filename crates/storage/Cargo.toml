@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-storage"
-description = "The logic of the ASPIS storage server: its disk and its calls, over traits (ADR 0077)"
+description = "The logic of the ASPIS storage server: its disk, its calls and its clock, over traits (ADR 0077)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -52,3 +52,7 @@ path = "tests/calls.rs"
 [[test]]
 name = "disk"
 path = "tests/disk.rs"
+
+[[test]]
+name = "clock"
+path = "tests/clock.rs"

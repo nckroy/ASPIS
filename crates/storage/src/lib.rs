@@ -8,6 +8,7 @@
 //!   client's deadline, and its session with the disk's driver.
 //! - [`disk`]: the disk, as `aspis-store` and `aspis-gpt` want it, over that
 //!   session.
+//! - [`clock`]: what is due when.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code. The
 //! program gives it what only a program has, through traits: a mapping of
@@ -28,6 +29,7 @@
 extern crate std;
 
 pub mod calls;
+pub mod clock;
 pub mod disk;
 #[cfg(feature = "testing")]
 #[allow(
