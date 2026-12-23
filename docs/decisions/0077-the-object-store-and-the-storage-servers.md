@@ -125,7 +125,7 @@ Building the store on the host (C22, December 2026) settled what this record had
 - **On an Apple M5 Max, the checksum costs no more than SHA-256 would in the code ASPIS ships.** There, in software, SHA3-256 is slightly the faster of the two. The Raspberry Pi 4 is unmeasured (C63). What the choice gives up is the larger gain the processor's SHA instructions would bring SHA-256, if ASPIS used them later. The superblock's algorithm identifier keeps a later change cheap (rule 5). The reply cache's digest is SHA3-256 too, as [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 asks ([0071](0071-the-call-runtime.md), rule 2).
 - **Still open, each with its owner:**
   - the interface to the block driver (C22, with C20b), and publishing `aspis.store/1`, `aspis.sequence/1` and `aspis.page_error/1`, once the storage server serves them (C22);
-  - who creates and sizes the cache job, which C19's boot manifest doesn't make yet, and who registers it (rule 7; C22 with C83);
+  - who creates and sizes the cache job, which C19's boot manifest doesn't make yet (rule 7; C22). Its manager registers it with the memory server, as the root server does each entry's job ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2);
   - the checksum's cost on the Raspberry Pi 4, and a mount's, which are unmeasured (C63);
   - a repair tool for a volume that doesn't mount, and a map of free blocks on the disk, which large SD cards will want so that they mount quickly;
   - charging cached pages to client jobs, with storage quotas ([D130](../design/design-backlog.md#m8-twelve-factor-apps-on-a-multi-node-realm));
