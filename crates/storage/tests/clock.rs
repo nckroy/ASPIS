@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What is due when: the order of the pieces, the times of checkpoints, a
-//! flood of messages, and that an idle server waits without a deadline.
+//! flood of messages, that an idle server waits without a deadline, and that
+//! a busy one isn't deaf to the memory server.
 
-use aspis_storage::clock::{CHECKPOINT_SECONDS, Clock, FLOOD, Next, Piece, Wants};
+use aspis_storage::clock::{
+    CHECKPOINT_SECONDS, Clock, DEAF_MS, FLOOD, LISTEN_MS, Next, Piece, Wants,
+};
 use aspis_store::testing::{Rng, runs};
 
 const HZ: u64 = 1_000;
@@ -168,9 +171,52 @@ fn a_piece_that_failed_waits() {
     );
 }
 
+/// A request to evict arrives only in a receive that waits. A commit of a
+/// thousand pages leaves over a hundred pieces, which on a slow machine take
+/// longer than the memory server waits for a pager.
+#[test]
+fn work_isnt_deaf_to_the_memory_server() {
+    let mut wants = Wants {
+        work: true,
+        ..NOTHING
+    };
+    let mut c = Clock::new(0, HZ);
+    let (mut now, mut waited, mut waits) = (0, 0, 0);
+    while now < 10_000 {
+        match c.next(now, &wants) {
+            Next::Receive { until } => {
+                let until = until.expect("there is work");
+                if until > now {
+                    assert_eq!(until, now + LISTEN_MS);
+                    assert!(now - waited >= DEAF_MS, "sooner than it has to");
+                    (now, waited, waits) = (until, until, waits + 1);
+                }
+                c.nothing();
+            }
+            Next::Do(piece) => {
+                assert_eq!(piece, Piece::Work);
+                assert!(now - waited < DEAF_MS, "deaf for {} ms", now - waited);
+                now += 40;
+                c.did();
+            }
+        }
+    }
+    // One in about 7 pieces.
+    assert!((25..=40).contains(&waits), "{waits}");
+
+    // The request came. Nothing holds it up now.
+    now += 1_000;
+    wants.evict = true;
+    c.message();
+    assert_eq!(c.next(now, &wants), receive(now));
+    c.nothing();
+    assert_eq!(c.next(now, &wants), Next::Do(Piece::Evict));
+}
+
 /// Seeded: whatever comes, the server never waits past a time that is due,
-/// never waits without a deadline while something is to do, and never lets
-/// more than a flood's messages go before a piece that waits.
+/// but to listen for a moment, never waits without a deadline while something
+/// is to do, never lets more than a flood's messages go before a piece that
+/// waits, and is never deaf for longer than it may be.
 #[test]
 fn seeded_rounds() {
     for seed in 0..runs(200) {
@@ -181,6 +227,8 @@ fn seeded_rounds() {
         // The oldest change that no checkpoint has.
         let mut oldest: Option<u64> = None;
         let mut waiting = 0;
+        // When it last waited in vain.
+        let mut heard = now;
         for n in 0..2_000 {
             let what = format!("seed {seed}, round {n}");
             wants.evict |= rng.one_in(40);
@@ -188,10 +236,13 @@ fn seeded_rounds() {
             match c.next(now, &wants) {
                 Next::Receive { until } => {
                     assert!(until.is_some() || (!busy && oldest.is_none()), "{what}");
-                    if busy {
+                    let listens = until == Some(now + LISTEN_MS) && now - heard >= DEAF_MS;
+                    if busy && !(listens && !wants.evict) {
                         assert!(until.unwrap() <= now, "{what}: it waits");
                     }
-                    if let Some(at) = oldest {
+                    if let Some(at) = oldest
+                        && !listens
+                    {
                         assert!(until.unwrap() <= at + PERIOD, "{what}: too late");
                     }
                     if rng.one_in(3) {
@@ -207,11 +258,17 @@ fn seeded_rounds() {
                         }
                     } else {
                         // Without a deadline, a message does come.
-                        now = until.map_or(now + 9, |at| at.max(now));
+                        let end = until.map_or(now + 9, |at| at.max(now));
+                        if until.is_some() && end - now >= LISTEN_MS {
+                            heard = end;
+                        }
+                        now = end;
                         c.nothing();
                     }
                 }
                 Next::Do(piece) => {
+                    let deaf = now - heard >= DEAF_MS && piece != Piece::Evict;
+                    assert!(!deaf || waiting == FLOOD, "{what}: deaf");
                     waiting = 0;
                     now += rng.below(20);
                     c.did();

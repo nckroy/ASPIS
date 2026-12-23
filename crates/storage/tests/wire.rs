@@ -30,6 +30,7 @@ use aspis_session::{
 };
 use aspis_storage::{
     calls::LONGEST_TURN_MS,
+    clock::LISTEN_MS,
     disk::Line,
     open::{MOST_EACH, ROWS, Slots, Table},
     pager::{Machine, Pager, Storage, Window},
@@ -317,7 +318,8 @@ impl World {
                 run.set(Some((storage, server.key())));
                 server
             },
-            // The rest of the program's loop, until it would wait.
+            // The rest of the program's loop, until it would wait for longer
+            // than to listen between two pieces.
             move |server: &mut Server<'static, 'static, Real>| {
                 let now = || server_now.now();
                 server.message();
@@ -325,7 +327,10 @@ impl World {
                     longest.set(server.longest());
                     match server.step() {
                         // Something is due, and no message was there.
-                        Step::Receive { until: Some(at) } if at <= now() => server.nothing(),
+                        Step::Receive { until: Some(at) } if at <= now() + LISTEN_MS => {
+                            server_now.pass(at.saturating_sub(now()));
+                            server.nothing();
+                        }
                         Step::Receive { .. } => return,
                         Step::Report => reports.set(reports.get() + 1),
                         Step::Do(piece) => done.borrow_mut().extend(server.work(piece)),

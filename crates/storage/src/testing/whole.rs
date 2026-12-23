@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     calls::LONGEST_TURN_MS,
-    clock::Piece,
+    clock::{LISTEN_MS, Piece},
     disk::Line,
     open::{Open, ROWS, Table},
     pager::{GROUP, Machine, Storage},
@@ -323,16 +323,20 @@ impl<'m> Whole<'_, 'm> {
     }
 
     /// Does what the server's loop does while no message comes, until it
-    /// would wait. Gives the answers for the memory server.
+    /// would wait for longer than to listen between two pieces. Gives the
+    /// answers for the memory server.
     pub fn idle(&mut self) -> Option<Done> {
         let mut answer = None;
         for _ in 0..100_000 {
             match self.server.step() {
                 Step::Report => self.reports += 1,
-                Step::Receive { until } if until.is_some_and(|at| at <= self.outside.now()) => {
-                    self.server.nothing();
-                }
-                Step::Receive { .. } => return answer,
+                Step::Receive { until } => match until {
+                    Some(at) if at <= self.outside.now() + LISTEN_MS => {
+                        self.outside.pass(at.saturating_sub(self.outside.now()));
+                        self.server.nothing();
+                    }
+                    _ => return answer,
+                },
                 Step::Do(piece) => {
                     self.cache.turn();
                     let from = self.outside.now();

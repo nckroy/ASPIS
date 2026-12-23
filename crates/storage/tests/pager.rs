@@ -12,7 +12,7 @@ use aspis_interfaces::aspis::page_error::v1 as page_error;
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::clock::{Phase, Wanted};
 use aspis_storage::{
-    clock::{CHECKPOINT_SECONDS, FLOOD, Piece},
+    clock::{CHECKPOINT_SECONDS, DEAF_MS, FLOOD, LISTEN_MS, Piece},
     disk::{Disk, Line, Volume},
     open::{MOST_EACH, ROWS, Table},
     pager::{GROUP, Machine, Pager, Storage, WRITE_BACK_MS},
@@ -1183,6 +1183,44 @@ fn an_idle_server_waits_without_a_deadline() {
         let after = generation(w);
         assert!((1..=2).contains(&(after - before)), "{before} to {after}");
         assert_eq!(w.server.step(), Step::Receive { until: None });
+    });
+}
+
+/// The memory server's requests arrive only while the server waits. The work
+/// that a large commit leaves over, on a slow machine, doesn't keep them out.
+#[test]
+fn a_request_to_evict_arrives_while_a_commit_leaves_work() {
+    const PAGES: u64 = 128;
+    const SLOW_MS: u64 = 60;
+    around(PAGES as usize + 16).run(|w| {
+        w.idle();
+        let m = make(w, 1, PAGES * PAGE, 0);
+        w.write(m, 0, &[1; (PAGES * PAGE) as usize]).unwrap();
+        commit(w, 1).unwrap();
+        let from = w.outside.now();
+        let mut pieces = 0;
+        loop {
+            match w.server.step() {
+                // It waits here, so the request is taken.
+                Step::Receive { until: Some(at) } if at > w.outside.now() => break,
+                Step::Receive { until } => {
+                    assert!(until.is_some(), "no work is left after {pieces} pieces");
+                    w.server.nothing();
+                }
+                Step::Do(piece) => {
+                    w.server.work(piece);
+                    w.outside.pass(SLOW_MS);
+                    pieces += 1;
+                }
+                Step::Report => panic!("the volume has stopped"),
+            }
+        }
+        let took = w.outside.now() - from;
+        assert!(took <= DEAF_MS + SLOW_MS, "deaf for {took} ms");
+        let left = |w: &Whole<'_, '_>| w.server.storage().unwrap().store().info().promoting;
+        assert!(left(w) > 0, "nothing is left after {pieces} pieces");
+        assert_eq!(w.reclaim(8, Phase::Clean, 5_000), 8);
+        assert!(w.outside.now() - from < DEAF_MS + SLOW_MS + LISTEN_MS + 1_000);
     });
 }
 
