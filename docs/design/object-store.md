@@ -3,7 +3,7 @@
 
 # The object store
 
-*2026-12-22. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what C22 has built on the host so far, the encryption of the whole volume included. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6 and [0069](../decisions/0069-cryptography-libraries.md), rules 3 and 7.*
+*2026-12-22, updated 2026-12-23. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what C22 has built on the host so far, the encryption of the whole volume included. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6, [0069](../decisions/0069-cryptography-libraries.md), rules 2, 3, 5 and 7, [0021](../decisions/0021-entropy-before-keys.md), rule 5 and [0076](../decisions/0076-the-entropy-service.md), rule 7.*
 
 1. [What is built](#1-what-is-built)
 2. [The disk](#2-the-disk)
@@ -28,18 +28,17 @@ C22 is built in two parts. **No storage server boots yet.** What there is runs o
 - **`cargo xtask image`**, which writes the disk image, and `cargo xtask run --gpt`, which boots one.
 - **The fuzz targets** `store-format`, `store-mount` and `gpt-read`.
 
-**A volume is always encrypted.** The project owner decided on 2026-12-22 that a node's whole disk is encrypted in M4, and opened by the passphrase that the node asks for at each start. How it is done is Claude's default, here and in [section 9](#9-choices-c22-made). **The store's part is built, and the rest isn't:**
+**A volume is always encrypted.** The project owner decided on 2026-12-22 that a node's whole disk is encrypted in M4, and opened by the passphrase that the node asks for at each start. How it is done is Claude's default, here and in [section 9](#9-choices-c22-made). **The store's part, the lock and the storage server's start with a key are built, on the host. No node asks for a passphrase or has an encrypted disk yet:**
 
-| Not built yet | What the store has for it |
+| Not built yet | What is there for it |
 |---|---|
-| The lock: the volume's key, wrapped by a key that comes from the passphrase | 128 octets in the root record, which it carries and never reads |
-| The prompt for the passphrase | Nothing. The store is given an open key |
-| The rest of the storage server's start: `crates/storage` makes the key at the first start and gives the store a key, a lock and its first prefix, but over a model of the page that holds the key | The calls that take a key, a lock, the numbers and the witness |
-| The wait after the computer was restored from a copy | The store asks before each block that it seals, and stops if it is told to |
+| The prompt for the passphrase, in the boot stub | `mount::records` reads the root records' open part without a key, for a loader that looks for the lock. The prompt's logic is in `crates/seal` |
+| Whoever hands the storage server its page, and keeps it while the server restarts | The storage server's start reads such a page. The tests make one |
+| The call by which the key service writes its slot, and a new lock with it | `set_genesis` takes both, and `crates/storage` has the function that such a call will use |
 
 The second part is the storage server, in six steps. Steps 1 and 2 are built, on the host:
 
-- **`crates/storage`** (`aspis-storage`): the server's logic, over traits for the kernel's calls, the clock and the other servers. Step 1 made the disk over a session with the block driver, the limits of the server's own calls, the clock and the start. Step 2 made the open objects, the pager, and the handlers of the three interfaces. It is `no_std`, allocates nothing and has no `unsafe` code.
+- **`crates/storage`** (`aspis-storage`): the server's logic, over traits for the kernel's calls, the clock and the other servers. Step 1 made the disk over a session with the block driver, the limits of the server's own calls, the clock and the start. Step 2 made the open objects, the pager, and the handlers of the three interfaces. Then came [the start with a key](#the-start-with-a-key) and new numbers while the store runs. It is `no_std`, allocates nothing and has no `unsafe` code.
 
 Steps 3 to 6 are left: the program itself with its window, the root server's part with the cache job, reclaim and power loss in QEMU, and the exchange of the persisted seed with the entropy service. They build on the root server (C19), the block driver (C20b) and the memory server (C83), which are there.
 
@@ -266,7 +265,7 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 - **The outer check needs no key.** By the hash at the end it tells a whole record from a torn one, and it says whether this version of the code may read it. `probe` uses it, and so can a loader that looks for the lock. It protects against damage, and not against somebody who changes the disk.
 - **The inner check opens the record with the key.** Only then is it known that nobody changed it, the open part included. The key ID tells another volume's key from a record that was changed.
 
-**The locks.** The store carries the first one and never reads it. `format` refuses a lock of zeros, since nobody could open that volume again. The second place is kept for a recovery key. A record that has anything in it is refused as unsupported.
+**The locks.** The store carries the first one and never reads it. Its 128 octets are `aspis-seal`'s: the version and the method, the cost and the salt of the passphrase's derivation, a step, a nonce, and the volume's key, encrypted. The table is in that crate's module `lock`, and the volume's UUID is bound to it. `format` refuses a lock of zeros, since nobody could open that volume again. The second place is kept for a recovery key. A record that has anything in it is refused as unsupported.
 
 **Versions.** Another major version, block size or algorithm is refused as unsupported, and so is an unknown incompatible feature. Algorithm 1, a SHA3-256 checksum without encryption, was the store's while it was being built. No volume that anybody keeps has it, and it is refused like any other. The octets that name the first three are checked before the hash, whose place and kind they decide, so a record could seem to be of a later version when it is only damaged there. If its hash is right once they are put back to version 1's values, the record is a damaged one of version 1, and the other slot serves. An unknown read-only-compatible feature is refused too, since the store has no read-only mode. A later minor version and unknown compatible features are kept. The octets that are zero today are still checked then, so a feature that gives one of them a meaning needs an incompatible or a read-only-compatible bit. A compatible feature has another limit: this version changes the volume and keeps the bit. So whatever such a feature stores must say which generation it was written for, or a later version would trust it when it is stale.
 
@@ -325,7 +324,7 @@ A log has at most 64 blocks. A transaction of 16 blocks has room for the pointer
 
 **What a thief still learns.** The boot files, the partition table and the open part of a root record can't be encrypted, since they are read before the passphrase is known. They show:
 
-- that this is an ASPIS volume, its version, UUID and size, and what a guess of the passphrase costs, once there is a lock;
+- that this is an ASPIS volume, its version, UUID and size, and, from the lock, what a guess of the passphrase costs;
 - how many checkpoints were made;
 - how much of the partition was ever used. The store fills it from front to back before it uses a block again, so a block's place also hints at when it was written;
 - from two copies of one disk, which blocks changed in between, and so how busy the node was.
@@ -526,7 +525,7 @@ An **offline** volume takes no changes until it is mounted again. Reads go on. T
 
 ## 5. The storage server's duties
 
-The library makes no kernel call. The server that runs it has these duties. `crates/storage` does them all but parts of 17 to 19, the exchange of the seed, and the kernel's calls themselves, which its program will make:
+The library makes no kernel call. The server that runs it has these duties. `crates/storage` does them all but the exchange of the seed and the kernel's calls themselves, which its program will make, and it relies on somebody else for the memory of 19:
 
 1. **One thread.** It calls the store from the one thread that is both the server of `aspis.store/1` and the pager of every object. A call returns when it is done.
 2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, what is sealed could be a mix of two versions.
@@ -556,13 +555,45 @@ The library makes no kernel call. The server that runs it has these duties. `cra
 14. **A stopped volume.** Once the store is offline, or a change may be lost, the server takes no changes, and evicts no page: one in memory may be the only copy. It still supplies pages, and an object can still be opened to read. It reports to the root server that it has failed, once, and goes on running. Only a new run mounts the volume again.
 15. **Work between messages.** A step of an eviction, of at most 64 pages, a checkpoint, or `work`: one piece when no message waits, and one after 32 messages in a row. A client can open an object of 1 GiB that has nothing in it, and an eviction that passed all of that would take thousands of steps. So the server keeps the end of the highest page that can be resident, for each open object: a Supply raises it, and a shrink lowers it to what is left. No search for pages goes past it. A page past the end that is pinned keeps it up, so a manager's 16 objects can still cost an eviction up to 16 times the length that the volume had room for.
 16. **The volume's UUID** comes from the entropy service when it formats the partition ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 9).
-17. **The volume's key.** 32 octets that the entropy service drew for this volume alone, since it lives as long as the volume ([0021](../decisions/0021-entropy-before-keys.md), rule 5). The store takes it by reference and keeps no copy. Whoever has it can read the whole disk.
-18. **The numbers.** It makes one `Numbers` for each run, with a new prefix from the entropy service before the first write, and gives the one that it formatted with to the mount. Its source draws a new prefix from time to time, when the entropy service has noticed a restore ([0076](../decisions/0076-the-entropy-service.md), rule 9), and before the count ends. If a restore was signaled and no new prefix is there yet, it says to stop.
+17. **The volume's key.** 32 octets that the entropy service drew for this volume alone, since it lives as long as the volume ([0021](../decisions/0021-entropy-before-keys.md), rule 5). The store takes it by reference and keeps no copy. Whoever has it can read the whole disk. So it is in the page that was handed over and nowhere else, for as long as the server runs.
+18. **The numbers.** It makes one `Numbers` for each run, with a new prefix from the entropy service before the first write, and gives the one that it formatted with to the mount. Its source draws a new prefix after a minute of sealing, when the entropy service has reseeded, and before the count ends. After a restore ([0076](../decisions/0076-the-entropy-service.md), rule 9) it waits for a new one, and says to stop if none comes ([Numbers while it runs](#numbers-while-it-runs)).
 19. **The witness's memory.** 184 octets that are zeros at a start of the computer and stay as they are over a restart of the storage server.
 
-Duties 17 to 19 are built in part. At the first start `crates/storage` draws the key, and at every start the first prefix. It doesn't draw a later prefix or wait after a restore yet, and the page that keeps the key and the witness over a restart is a model in the tests.
-
 A logged commit and a sequence block cost one flush. A checkpoint costs two. Adding an authority, replacing the seed and setting the genesis record, with or without a new lock, take two checkpoints each.
+
+### The start with a key
+
+The storage server is handed 312 octets of memory that a restart leaves as they are. The first 120 are `aspis-seal`'s page: flags, the volume's key, and what the next lock is made with, which is a cost, a salt, a step and a key that wraps. Eight octets are zero, and the last 184 are the witness. At the start `crates/storage` splits that memory once, into the key, the witness and the rest.
+
+| Partition | The page's key | For a next lock | What the start does |
+|---|---|---|---|
+| A volume | There | Nothing | Mounts it |
+| A volume | There | There | Mounts it. If the disk has that lock already, a run ended before it cleared the page, and this one clears it. If not, it makes the new lock in memory and writes nothing yet |
+| A volume | Not there | There | A run may have ended after it formatted and before the key counted. So it looks for a lock with the page's cost, salt and step, takes the key out of it, compares it with the record's key ID, and mounts. No such lock: "no key". One that doesn't open: "wrong key" |
+| A volume | Not there | Nothing | "No key" |
+| Empty | Not there | There | The first start: draws the key, the UUID, the nonce and a prefix, makes the lock, formats, and mounts with the same numbers |
+| Empty | There | Either | "Wrong key". A key says that there was a volume |
+| Empty | Not there | Nothing | "No key". Nobody could open the volume later |
+| Anything else | | | Refuses |
+
+- **A start that can't go on writes nothing,** neither on the disk nor in the page.
+- **The key goes right into its field of the page.** It counts only once the volume is there, by one octet, which is written last. What the lock was made with is cleared after that.
+- **A new lock is written only with the key service's slot,** in one `set_genesis`. After a power cut exactly one of the two passphrases opens both. A start that had to pass over a root record makes no new lock, since the older record has an older slot.
+- **Reading a lock from another disk** gives nothing: the UUID is bound to it, and so is each of its fields.
+
+### Numbers while it runs
+
+Before each block that is sealed, the source of prefixes answers the store. It has no loop without a limit:
+
+| What it sees | What it does |
+|---|---|
+| Nothing new | Keeps the prefix. So a quiet volume asks for nothing |
+| The generation word changed, or blocks were sealed and the prefix is 60 seconds old, or 2^20 numbers are left | Asks for a new one, for at most a second in a turn. If that fails, or gives zeros, the old one goes on, and it asks again after 5 seconds |
+| A restore was signaled, or can't be ruled out | Never uses the old prefix again. Waits for the reseed, at most 10 seconds and once in a turn. Then it stops the volume |
+
+It reads the count of restores before it asks and again after the answer. An answer from before a restore isn't used. Reading it costs a call to the kernel for each block that is sealed, which nobody has measured yet.
+
+**For test images** the feature `test-start` has a known key and a stream of numbers that follows from a value and the run's number, so that a restarted server doesn't repeat them. The disk that it makes has a lock that nobody can open. `cargo xtask lint` refuses the feature in every program's manifest, and `check-production` looks for its mark. No image has it yet.
 
 ## 6. The interfaces
 
@@ -623,9 +654,13 @@ All but the last two are the format's or the library's.
 - **Commits.** As the server answers, the test takes the disk as a power cut would leave it, without the writes that no flush covered, and mounts it. The commit is there.
 - **Single cases:** sizes, deletions, the bounds of a turn, a slow disk, a volume that stops at each place where it can, and what a hostile client can try.
 - **The calls,** over the call runtime on a fake kernel, with sessions that were bound with a grant.
+- **Starts with a key,** on the real page: each row of [the table](#the-start-with-a-key), a power cut or an end of the server at each write of the disk, an end between any two writes of the page, and a page that is none.
+- **A new passphrase:** a power cut at each write. After it, exactly one of the two passphrases opens the lock and the slot. A fallback to the older record, a lock from another disk, and a lock with each field changed.
+- **New numbers:** a restore at each point of a start and of a commit, a reseed that never comes, a service that fails, is slow or gives zeros, and a count near its end. The guard against a number given twice is on in all of them.
+- **The key in one place:** after each kind of start it is in the page once, and nowhere in the memory that the volume has.
 - **Nothing readable:** no block of the whole disk ever holds what a client wrote, nor does any write that a later one covered.
 
-The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
+The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60 to 80, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
 
 ### What a page's encryption costs
 
@@ -670,6 +705,9 @@ So in the build that ships, encryption takes less than a third of the checksum's
 | What do octets past an object's size read as? | Zeros. On the disk they are cleared when the object grows, so octets that were cut off may stay on the disk until then, or until the block is used again | A few lines |
 | Where is a block encrypted? | In the store. A layer below it would need a second pass over the data or could be shown old blocks, and would be a second place for crashes | The format |
 | Which key has a block? | One of its own, from its number and address, with a nonce of zero. A nonce of 12 octets is too short to be random for billions of blocks | The format |
+| When does the server draw a new prefix? | After 60 seconds of sealing, when the generation word changes, and near the count's end | Constants |
+| What if no new prefix comes after a restore? | The volume stops after 10 seconds | A constant |
+| What if there is an empty partition and a key, or a volume and no key? | Neither is formatted or mounted | A rule in one place |
 | How long does the volume's key live? | As long as the volume | A format minor. Each pointer has a birth, so a later version can tell which key a block needs ([D173](design-backlog.md#mh-hardware-and-hardening)) |
 | Is there an unencrypted form? | No, not in tests either | Nothing to add before the first volume that anybody keeps |
 | Does formatting fill the partition? | No. What was there before stays, and a thief sees how much was ever used | Time at the first start |
@@ -689,7 +727,7 @@ So in the build that ships, encryption takes less than a third of the checksum's
 - **Tests that wait for the server's program:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
-- **The rest of the encryption** ([section 1](#1-what-is-built)): the lock and what is in it, the prompt, the storage server's start, and the wait after a restore. No record has the lock's format yet.
+- **The rest of the encryption** ([section 1](#1-what-is-built)): the prompt in the boot stub, the page that it hands on and that is kept while the storage server restarts, and the call that writes a new lock with the key service's slot. Until then no node has an encrypted disk.
 - **A review of the construction** by somebody outside the project, before the first realm that anybody keeps.
 - **An older state at the first mount after a start** ([section 4](#what-encryption-protects-and-what-it-doesnt)). The boot stub will read a root record for the lock, before any driver of ASPIS runs. But nothing is planned that compares what it saw with what the driver shows the storage server later. The stub could write it into the witness. A volume whose newest tree is damaged would then need a rule of its own, since a mount with a witness never goes back.
 - **A new key for a volume** that keeps its data ([D173](design-backlog.md#mh-hardware-and-hardening)), **and a repair tool** ([D174](design-backlog.md#mh-hardware-and-hardening)), which the build plan proposes as C84.

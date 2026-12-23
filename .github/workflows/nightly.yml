@@ -421,10 +421,10 @@ jobs:
       # aspis-entropy's sequences against its model (C21) 11.
       # aspis-storage's clients of the storage server, with crashes and
       # faults, its disk and its model of the kernel's memory objects beside
-      # kvm (C22) take 60 to 65 seconds at 5 times there, on the store that
+      # kvm (C22) take 60 to 80 seconds at 5 times there, on the store that
       # encrypts, and shard 3's step, which has aspis-store, has no room for
-      # them. That makes 165 seconds in all, and 20 more for the build.
-      # Unmeasured on CI, whose runners are 2 to 3 times slower: 6 to 9.5
+      # them. That makes 180 seconds in all, and 20 more for the build.
+      # Unmeasured on CI, whose runners are 2 to 3 times slower: 6.5 to 10
       # minutes. With TLC's 65 that stays within the job's 80.
       - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
