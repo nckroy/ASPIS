@@ -40,7 +40,7 @@ The other options were to wrap `smoltcp` and patch its core, or to take another 
 - **the link peer and the boots** of rule 11. Nothing here has run on ASPIS or met a real network;
 - **the network server** (C29), which uses all of this and is itself not built.
 
-Claude drafted this record. **The project owner decided two things in it,** on 2026-12-22: DHCPv6 is added now (rule 3), and a node's address looks random, stays the same on one network and differs on another (rule 4). **Every other choice is Claude's default.** One question is still open: whether a node should ask for a DHCPv6 address also where it can make its own (rule 3). Another answer would change one function and one line of the code.
+Claude drafted this record. **The project owner decided four things in it,** on 2026-12-22: ASPIS keeps its own network stack, with `smoltcp` as an oracle for tests (rule 2); DHCPv6 is added now (rule 3); where a network offers both kinds of address, a node makes its own and asks for none (rule 3); and a node's address looks random, stays the same on one network and differs on another (rule 4). **Every other choice is Claude's default.**
 
 ## Decision
 

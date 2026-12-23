@@ -5,8 +5,8 @@
 //! realm that isn't real. No product crate turns the feature on.
 //!
 //! Its enterprise number is [`EnterpriseNumber::example`], 32473, which RFC
-//! 5612 reserves for documentation. Whether ASPIS registers a number of its
-//! own is an open question for the project owner (ADR 0083, rule 9).
+//! 5612 reserves for documentation. The project owner registers a number of
+//! ASPIS's own, which doesn't exist yet (ADR 0083, rule 9).
 
 use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, ObjectId, Random, Uuid};

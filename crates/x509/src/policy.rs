@@ -3,10 +3,10 @@
 
 //! Policy numbers and ASPIS's own key purpose (ADR 0083, rules 7 and 9).
 //!
-//! They stand under one enterprise number, which ASPIS doesn't have yet:
-//! whether to register one is an open question for the project owner. Until
-//! then only tests can make an [`EnterpriseNumber`], from 32473, the number
-//! RFC 5612 reserves for documentation.
+//! They stand under one enterprise number, which ASPIS doesn't have yet: the
+//! project owner registers one. Until then only tests can make an
+//! [`EnterpriseNumber`], from 32473, the number RFC 5612 reserves for
+//! documentation.
 
 use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::{Class, ObjectId};

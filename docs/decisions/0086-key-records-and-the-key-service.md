@@ -42,7 +42,7 @@ The options considered:
 - **What they are encrypted under.** A wrapping key for each row (chosen). One wrapping key for all is simpler, but then a destroyed key could be opened for as long as its old blocks were on the disk, and changing that later would change a stored format.
 - **How a slot of several KiB reaches the storage server.** In pieces that fit a message (chosen). As one long message, the storage server would need large buffers for every client, and private keys would lie in them.
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them,** except where a rule names an accepted record. Two questions to the project owner are open, and rules 6 and 17 rest on them: whether a node's keys may sit on its disk without protection (Q4 of the questions for M4), and whether it is final that the key service holds the keys of programs (Q8).
+Claude drafted this record. **The project owner decided two things in it,** on 2026-12-22: a node asks for a passphrase at each start, so its keys don't stay on its disk without protection (rule 6; Q4 of the questions for M4), and it is final that the key service holds the keys of programs (rule 17; Q8). **Every other choice is Claude's default,** except where a rule names an accepted record.
 
 ### What is built
 
@@ -104,8 +104,8 @@ C25's work has six steps. The first two and the interface files of the third are
    - **A row that shows no key is destroyed by its number,** with `destroy_row`. A page that the disk can't read may be readable again later, and its key would then sign again. So it must be possible to end a key that can't be named.
 6. **Nothing is sealed yet.**
    - The slot isn't encrypted. **Whoever has the disk has the node, and on the founding node also the realm's working CAs.** The wrapping keys don't change that, since they are in the slot. They are for destroying keys, and they keep a copy of the key table alone from being of any use.
-   - A node must start by itself after a power cut, and the Raspberry Pi 4 has no chip that keeps a key. The record names its sealing method, now `none`, and `status` gives it. So a later method, such as a passphrase or a chip, needs no other format. A node that ran unsealed should then make new keys.
-   - **Open:** the project owner hasn't answered whether that is acceptable in M4 (Q4).
+   - The Raspberry Pi 4 has no chip that keeps a key. The record names its sealing method, now `none`, and `status` gives it. So a later method, such as a passphrase or a chip, needs no other format. A node that ran unsealed should then make new keys.
+   - **The project owner decided on 2026-12-22 that a node asks for a passphrase at each start** (Q4). So its keys will be sealed under it, and no node will restart without a person, after a power cut either. `crates/seal` has the parts, and nothing on a node uses them yet. How the record and the start change is still to be written, and it replaces this rule.
 7. **A key has one purpose.**
 
    | Purpose | Signs | Context |
@@ -201,7 +201,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - It is never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
     - The search runs on a core where no untrusted program has a share, core 3 if there are four. Nothing untrusted runs before C49. On a node with one core C49 must pause such programs while a search runs. The cache that the Raspberry Pi 4's cores share is a known gap.
 17. **Not here yet.**
-    - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **Whether that is final is open** (Q8). C49 builds it. Nothing in the rules above depends on the answer.
+    - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **On 2026-12-22 the project owner decided that this is final** (Q8). C49 builds it. Nothing in the rules above depends on it.
     - **The program's half of the root key's session** (rule 11): the handlers, the grant, and the look after each message whether the root key's client still has a session, for which `aspis-call` has `Registry::has_session` (C35).
     - **Exports and backups** of a realm's keys are C80's.
 18. **The gates before the first genesis key that anybody keeps.**
@@ -210,13 +210,13 @@ C25's work has six steps. The first two and the interface files of the third are
 
 ## Consequences
 
-- **D59 is answered** by rules 1 and 7 to 14, and **D58 in part**, by rules 6, 8 and 17, once this record is accepted. Q4 and Q8 stay open.
+- **D59 is answered** by rules 1 and 7 to 14, and **D58 in part**, by rules 6, 8 and 17, once this record is accepted. The project owner has answered Q4 and Q8 (rules 6 and 17). The sealing that Q4 asks for is still to be built.
 - **The format is hard to change** once a node keeps its identity in it: the slot's fields, the row's layout, what is authenticated, and one wrapping key for each row. The version comes first in both, so a later format can be told from this one. The interfaces, the limits and the number of rows are easy to change until they are published.
 - **A lost slot is a lost identity.** Nothing else holds the genesis key. The node then takes a new one, and enrolls again ([0087](0087-restores-copies-and-a-nodes-new-authority.md)).
 - **One process holds every key of the node.** A bug in it reaches them all. It parses only its three records, its clients' small requests and its servers' answers.
 - **An unknown state of the slot stops the node's identity for that boot.** That is the safe side: it can be repaired by hand, and a wrong write can't.
 - **Tested on the host alone.** The logic runs against models of the entropy service, the storage server and the search: a crash at each of 127 operations of one node's life, and 1,000 seeded lives for each change, with a client that asks for a signature by every key between any two operations. The root key's sessions run through every order of four of 13 events, from two states, and 500 seeded runs of 40. Times under emulation, the heap's size on the target, and every message between real servers are untested.
-- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and five interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0073](0073-the-root-server-and-the-boot-manifest.md) and [0082](0082-supervision-of-system-servers.md) change when the service runs. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key, and change only if Q8's answer is yes.
+- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and five interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0073](0073-the-root-server-and-the-boot-manifest.md) and [0082](0082-supervision-of-system-servers.md) change when the service runs. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key. Q8's answer changes that, and they don't say so yet.
 
 ## References
 
