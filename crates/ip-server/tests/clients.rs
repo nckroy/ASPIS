@@ -59,19 +59,25 @@ fn each_role_has_its_port() {
 }
 
 /// A session with no role, or one that has no flow, sees the state and
-/// opens nothing.
+/// opens nothing. The time's flows (C34c) are such ones in a build without
+/// them.
 #[test]
 fn a_session_without_a_flow() {
-    let mut w = World::up();
-    for role in [None, Some(0), Some(99)] {
+    let time: &[u32] = match cfg!(feature = "time-flows") {
+        true => &[],
+        false => &[4, 5],
+    };
+    let none = [None, Some(0), Some(99)].into_iter();
+    for role in none.chain(time.iter().copied().map(Some)) {
+        let mut w = World::up();
         let mut c = w.client(role);
         assert_eq!(c.open(), Err("not_allowed"));
         assert_eq!(c.receive(&[]), Err("not_open"));
         assert_eq!(c.send(&[go(32, 1, FAR)]), Err("not_open"));
         assert_eq!(c.sent(), Err("not_open"));
         assert!(c.state().link_up);
+        assert!(w.told.borrow().made.is_empty());
     }
-    assert!(w.told.borrow().made.is_empty());
 }
 
 #[test]
