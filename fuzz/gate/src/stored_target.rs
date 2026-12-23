@@ -11,13 +11,18 @@
 //!
 //! **What is checked** ([`Script::check`]):
 //!
-//! - The start ends, and reads each page of each directory at most once.
+//! - The start ends, and reads each page of each directory once. It reads two
+//!   again only to compare entries that may be the same.
+//! - A directory is damaged exactly if it is so in a tree with room for all.
+//!   One that is sound and has no room makes the store too large.
 //! - What it accepts it writes back the same. Only a tombstone that is at or
 //!   below its directory's floor, or that the tables have no row for, is left
 //!   out ([`same`](aspis_names::testing::stored::same)).
 //! - After each change, the store has what the tree has. After one that was
 //!   refused, both have what they had
 //!   ([`agrees`](aspis_names::testing::stored::agrees)).
+//! - A store that fits still does after any changes, damage and restarts,
+//!   unless what was damaged can be read again.
 
 use aspis_interfaces::aspis::directory::record::v1::types::{Entry, Target};
 use aspis_names::testing::stored::{
@@ -43,6 +48,10 @@ const RENAME: u8 = 6;
 const OWN: u8 = 7;
 /// With this bit, the store fails at a call.
 const FAILS: u8 = 0x10;
+/// With this one, the tree starts again before the change.
+pub const RESTARTS: u8 = 0x20;
+/// With this one too, and one bit of the store is another by then.
+pub const DAMAGES: u8 = 0x40;
 
 /// `names-stored`'s entry.
 pub fn names_stored(data: &[u8]) {
@@ -303,6 +312,33 @@ pub fn names_stored_seeds() -> Vec<(String, Vec<u8>)> {
         s.changes = changes.to_vec();
         seed(name, &s);
     }
+    // `/b` has two links, and an object whose slot is damaged: the third one
+    // of the first page, in the store's third object. `/` and `/a` take all
+    // four rows of links, so at the next start the links of `/b` have none
+    // when what is wrong is still to come. Then `/b` can be read again.
+    let damage = [DAMAGES | SYMBOLIC, 2, 0x21, 5];
+    let mut s = root(written(None, 1, 1, &[]));
+    s.changes = vec![
+        [MAKE, 0, 0, 0],
+        [MAKE, 0, 1, 0],
+        [SYMBOLIC, 2, 0, 0],
+        [SYMBOLIC, 2, 1, 0],
+        [LINK, 2, 2, 1],
+        damage,
+        [SYMBOLIC, 1, 0, 0],
+        [SYMBOLIC, 1, 1, 0],
+        [SYMBOLIC, 1, 2, 0],
+        [RESTARTS | UNLINK, 1, 0, 0],
+        [SYMBOLIC, 1, 0, 0],
+    ];
+    seed("damaged-and-then-full", &s);
+    s.changes.extend([
+        damage,
+        [UNLINK, 1, 0, 0],
+        [UNLINK, 1, 1, 0],
+        [RESTARTS | LINK, 2, 4, 1],
+    ]);
+    seed("damaged-and-whole-again", &s);
     // `/dd` is far ahead of all others, with one position left.
     let mut s = sound();
     put_header(&mut s.objects[1][0], parent, (1 << 63) - 2, 13);

@@ -31,16 +31,45 @@
 //! **At the start** each directory is reverted, so that what a manager that
 //! crashed left behind is gone, and then read, a page at a time. What was
 //! stored from these tables fits them again: the entries that are there do,
-//! and the oldest tombstones go if they have to, as they do at any time. A
-//! volume from elsewhere may hold more. A directory that doesn't fit is then
-//! damaged, and none is left out in silence.
+//! and the oldest tombstones go if they have to, as they do at any time.
+//!
+//! - Whether a directory is damaged depends on its record and its parent, and
+//!   not on how much room there is. So its whole record is checked, also when
+//!   the rows run out in the middle of it. One that is damaged takes no row,
+//!   whatever it has, and others may have those that were its own.
+//! - The order in which directories are read depends on their records alone
+//!   too: a directory's children come in the order of their slots, after all
+//!   those that were found before.
+//! - One that is sound and doesn't fit is too large ([`Keeping::TooLarge`]).
+//!   It is said to be damaged, so none is left out in silence.
+//!
+//! **What isn't known.** That it fits again holds only while the store has no
+//! more than the rows say. Where it may have more, whatever else took the
+//! last rows would be acknowledged, and at the next start a sound directory
+//! would find none left. So these rows stay free until the tree starts again:
+//!
+//! - Those of a new entry whose commit may or may not have been made, which
+//!   isn't in the tables: one for the entry, and one for the directory or the
+//!   text that comes with it. A rename needs none, and what may have been
+//!   removed still has its own.
+//! - All that were free at a start that couldn't read a directory, which may
+//!   have as much. So nothing new is made but in the place of something that
+//!   was removed since.
+//!
+//! **A store that is too large.** Another system wrote it, or a directory was
+//! damaged, others took its rows, and now it can be read again. Which
+//! directory finds no room depends on all those that are read before it, so a
+//! change could make it another. The tree then makes and moves nothing. It
+//! removes an entry if every directory that can be used now still has its
+//! rows at the next start ([`fits_without`](Tree::fits_without)). So the
+//! store gets smaller until all of it fits.
 
 use aspis_manager::feed::{History, Position};
 use aspis_object_id::{Class, ObjectId, Uuid};
 
 use super::{Change, Dir, DirId, Entry, Key, Put, Refused, State, Target, Text, Tree};
 use crate::stored::{
-    Backing, Bad, FAR, Header, IN_PAGE, Names, NotDone, Outcome, PAGE, Record, SLOT, Unread,
+    Backing, Bad, FAR, Header, IN_PAGE, Names, NotDone, Outcome, PAGE, Record, SLOT, SLOTS, Unread,
     is_own_well_known, pages,
 };
 
@@ -53,6 +82,9 @@ pub(super) enum Keeping {
     Stored,
     /// Its pages can't be used.
     Damaged,
+    /// Its record is right, and the tables have no room for what is in it,
+    /// which is this much. Whoever asks is told that it is damaged.
+    TooLarge(Rows),
     /// Nobody knows what its pages have.
     Failed,
 }
@@ -80,6 +112,74 @@ impl Kept {
             pages: 1,
             id,
         }
+    }
+}
+
+/// A number of rows of each table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Rows {
+    pub(super) entries: u32,
+    pub(super) dirs: u32,
+    pub(super) texts: u32,
+}
+
+impl Rows {
+    pub(super) const NONE: Rows = Rows {
+        entries: 0,
+        dirs: 0,
+        texts: 0,
+    };
+
+    /// One entry more, and what comes with it.
+    fn add(&mut self, directory: bool, link: bool) {
+        self.entries += 1;
+        self.dirs += u32::from(directory);
+        self.texts += u32::from(link);
+    }
+
+    /// What is left of these. None if they are too few.
+    fn without(self, o: Rows) -> Option<Rows> {
+        Some(Rows {
+            entries: self.entries.checked_sub(o.entries)?,
+            dirs: self.dirs.checked_sub(o.dirs)?,
+            texts: self.texts.checked_sub(o.texts)?,
+        })
+    }
+}
+
+/// What tells an entry that was read from the others of its directory, in
+/// short: not all of them may have a row to compare.
+#[derive(Clone, Copy)]
+struct Mark {
+    /// 0 for a slot without an entry.
+    position: u64,
+    /// The hash of its name.
+    name: u64,
+    /// That of the ID of the directory that it leads to, and 0 for others.
+    child: u64,
+}
+
+impl Mark {
+    const NONE: Mark = Mark {
+        position: 0,
+        name: 0,
+        child: 0,
+    };
+
+    fn of(dir: DirId, r: &Record<'_>) -> Mark {
+        Mark {
+            position: r.position,
+            name: Key::new(dir, r.name).hash,
+            child: child(r).map_or(0, |id| Key::new(dir, id).hash | 1),
+        }
+    }
+}
+
+/// The directory that an entry leads to, if it isn't gone.
+fn child<'i>(r: &'i Record<'_>) -> Option<&'i [u8; 32]> {
+    match &r.names {
+        Names::Directory(id) if !r.gone => Some(id),
+        _ => None,
     }
 }
 
@@ -208,6 +308,11 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 let put = c.put.as_ref().map(|p| p.position);
                 for p in [put, c.bury.map(|b| b.2)].into_iter().flatten() {
                     self.spend(p);
+                }
+                // A rename makes no entry more than there were, and what goes
+                // keeps its rows here.
+                if let (Some(p), None) = (&c.put, &c.bury) {
+                    self.unknown.add(c.makes.is_some(), p.text.is_some());
                 }
                 Err(Refused::StorageFailed)
             }
@@ -426,6 +531,9 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 Err(how) => self.forget(dir, how),
             }
         }
+        if self.kept.iter().any(|k| k.how == Keeping::Failed) {
+            self.unknown = self.unused();
+        }
         let position = Position::starting_at(highest);
         if let Some(d) = self.there_mut(DirId::NETWORK) {
             d.history = History::new(position.current());
@@ -456,25 +564,106 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         if let Some(k) = self.kept.get_mut(dir.row()) {
             k.pages = has as u8;
         }
+        let (mut marks, mut need, mut fits) = ([Mark::NONE; SLOTS], Rows::NONE, true);
         for page in 1..has {
             b.read(&id, page)?;
             let slots = b.buffer().as_chunks::<SLOT>().0.iter().take(IN_PAGE);
             for (i, slot) in slots.enumerate() {
                 let at = (page as usize - 1) * IN_PAGE + i;
-                if let Some(r) = Record::read(slot, &self.node, header.highest)? {
-                    self.take(dir, at as u8, &r)?;
+                let r = Record::read(slot, &self.node, header.highest)?;
+                // Such a tombstone is no entry.
+                let Some(r) = r.filter(|r| !r.gone || r.position > header.floor) else {
+                    continue;
+                };
+                if let Some(m) = marks.get_mut(at) {
+                    *m = Mark::of(dir, &r);
                 }
+                if !r.gone {
+                    let link = matches!(r.names, Names::Symbolic(_) | Names::Variant(_));
+                    need.add(child(&r).is_some(), link);
+                }
+                // Once one has no row, the rest is only checked.
+                fits = fits && self.take(dir, at as u8, &r)?;
             }
+        }
+        self.each_once(b, dir, &marks)?;
+        if !fits || need.dirs > self.free_dirs() {
+            return Err(Keeping::TooLarge(need));
         }
         self.take_children(dir)?;
         Ok(header.highest)
     }
 
-    /// Puts an entry that was read into a row.
-    fn take(&mut self, dir: DirId, slot: u8, r: &Record<'_>) -> Result<(), Keeping> {
+    /// Whether the entries of a directory that was read have each a name, a
+    /// position and a directory of their own.
+    ///
+    /// Two names in rows were compared there. Of others only the hash is
+    /// known, so where two are the same, their pages are read again. That is
+    /// rare, and never more than once for each two pages.
+    fn each_once<B: Backing>(
+        &self,
+        b: &mut B,
+        dir: DirId,
+        marks: &[Mark; SLOTS],
+    ) -> Result<(), Keeping> {
+        let id = self.id(dir).ok_or(Keeping::Damaged)?;
+        let all = || marks.iter().enumerate().filter(|(_, m)| m.position != 0);
+        let in_row = |slot: usize| {
+            let mut rows = self.entries.iter();
+            rows.any(|e| e.state != State::Free && e.parent == dir && usize::from(e.slot) == slot)
+        };
+        // For each page of slots, those whose entries may be the same as one
+        // of its own.
+        let mut alike = [0u64; SLOTS / IN_PAGE];
+        for (i, a) in all() {
+            for (j, o) in all().skip_while(|(j, _)| *j <= i) {
+                if a.position == o.position {
+                    return Err(Keeping::Damaged);
+                }
+                let names = a.name == o.name && !(in_row(i) && in_row(j));
+                if (names || (a.child != 0 && a.child == o.child))
+                    && let Some(with) = alike.get_mut(i / IN_PAGE)
+                {
+                    *with |= 1 << (j / IN_PAGE);
+                }
+            }
+        }
+        let there = |at: usize| marks.get(at).is_some_and(|m| m.position != 0);
+        for (page, with) in alike.into_iter().enumerate() {
+            if with == 0 {
+                continue;
+            }
+            b.read(&id, page as u32 + 1)?;
+            let first: [u8; PAGE] = *b.buffer().first_chunk().ok_or(Keeping::Damaged)?;
+            for other in (page..SLOTS / IN_PAGE).filter(|o| with >> o & 1 != 0) {
+                b.read(&id, other as u32 + 1)?;
+                for (i, a) in first.as_chunks::<SLOT>().0.iter().enumerate() {
+                    for (j, o) in b.buffer().as_chunks::<SLOT>().0.iter().enumerate() {
+                        let (i, j) = (page * IN_PAGE + i, other * IN_PAGE + j);
+                        if i >= j || !there(i) || !there(j) {
+                            continue;
+                        }
+                        let read = |slot| Record::read(slot, &self.node, u64::MAX);
+                        let (Some(a), Some(o)) = (read(a)?, read(o)?) else {
+                            continue;
+                        };
+                        if a.name == o.name || (child(&a).is_some() && child(&a) == child(&o)) {
+                            return Err(Keeping::Damaged);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts an entry that was read into a row. False if there is none for it,
+    /// or none for a link's text.
+    fn take(&mut self, dir: DirId, slot: u8, r: &Record<'_>) -> Result<bool, Keeping> {
         let d = self.there(dir).map_err(|_| Keeping::Damaged)?;
+        // The floor goes up when a row is given to another.
         if r.gone && r.position <= d.history.floor() {
-            return Ok(());
+            return Ok(true);
         }
         let key = Key::new(dir, r.name);
         let (mut free, mut oldest) = (None, None);
@@ -489,8 +678,16 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 }
                 _ => {}
             }
-            if e.is(&key) || (e.parent == dir && e.position == r.position) {
+            if e.is(&key) {
                 return Err(Keeping::Damaged);
+            }
+        }
+        let mut text = None;
+        // A tombstone has no text, so no row either.
+        if let (Names::Symbolic(_) | Names::Variant(_), false) = (&r.names, r.gone) {
+            text = self.texts.iter().position(|t| t.len == 0);
+            if text.is_none() {
+                return Ok(false);
             }
         }
         let at = match (free, oldest) {
@@ -500,7 +697,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 if let Some(d) = self.there_mut(dir) {
                     d.history.purge(r.position);
                 }
-                return Ok(());
+                return Ok(true);
             }
             (None, Some((at, of, position))) => {
                 if let Some(d) = self.there_mut(of) {
@@ -508,24 +705,20 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 }
                 at
             }
-            (None, None) => return Err(Keeping::Damaged),
+            (None, None) => return Ok(false),
         };
-        let mut text = |t: &[u8]| {
-            // A tombstone has no text, so no row either.
-            if r.gone {
-                return Ok::<_, Keeping>(u16::MAX);
+        let mut set = |target: &[u8]| {
+            if let Some(t) = text.and_then(|row| self.texts.get_mut(row)) {
+                t.set(target);
             }
-            let mut rows = self.texts.iter_mut().enumerate();
-            let (row, to) = rows.find(|(_, t)| t.len == 0).ok_or(Keeping::Damaged)?;
-            to.set(t);
-            Ok(row as u16)
+            text.map_or(u16::MAX, |row| row as u16)
         };
         let target = match r.names {
             Names::Object(id) => Target::Object(id),
             // Until `take_children`, for one that is there too.
             Names::Directory(id) => Target::Past(id),
-            Names::Symbolic(t) => Target::Symbolic(text(t)?),
-            Names::Variant(t) => Target::Variant(text(t)?),
+            Names::Symbolic(t) => Target::Symbolic(set(t)),
+            Names::Variant(t) => Target::Variant(set(t)),
         };
         if let Some(e) = self.entries.get_mut(at) {
             *e = Entry::live(&key, r.position, target, slot);
@@ -538,36 +731,23 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         {
             d.live += 1;
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Gives each directory in one that was read a row. It is read in its
-    /// turn.
+    /// Gives each directory in one that was read a row, in the order of their
+    /// slots. It is read in its turn.
     fn take_children(&mut self, dir: DirId) -> Result<(), Keeping> {
-        let child = |e: &Entry| match e.target {
-            Target::Past(id) if e.state == State::Live && e.parent == dir => Some(id),
-            _ => None,
-        };
-        let mut children = 0;
-        for (at, e) in self.entries.iter().enumerate() {
-            let Some(id) = child(e) else { continue };
-            children += 1;
-            // One directory, one name.
-            if self
-                .entries
-                .iter()
-                .skip(at + 1)
-                .any(|e| child(e) == Some(id))
-            {
-                return Err(Keeping::Damaged);
-            }
-        }
-        if children > self.dirs.iter().filter(|d| d.is_none()).count() {
-            return Err(Keeping::Damaged);
-        }
-        for at in 0..E {
-            let Some(id) = self.entries.get(at).and_then(child) else {
-                continue;
+        loop {
+            // One that has its row is a `Target::Directory`.
+            let rows = self.entries.iter().enumerate();
+            let left = rows.filter_map(|(at, e)| match e.target {
+                Target::Past(id) if e.state == State::Live && e.parent == dir => {
+                    Some((e.slot, at, id))
+                }
+                _ => None,
+            });
+            let Some((_, at, id)) = left.min() else {
+                return Ok(());
             };
             let d = self.vacant_dir().map_err(|_| Keeping::Damaged)?;
             // Its header has its history.
@@ -576,7 +756,6 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 e.target = Target::Directory(d);
             }
         }
-        Ok(())
     }
 
     /// Takes back what was read of a directory that can't be used. Nobody in
@@ -602,13 +781,88 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             k.how = how;
         }
     }
+
+    // ---- A store that is too large ----
+
+    /// The rows that nothing live has.
+    fn unused(&self) -> Rows {
+        Rows {
+            entries: self.not_live(),
+            dirs: self.free_dirs(),
+            texts: self.free_texts(),
+        }
+    }
+
+    /// The rows that a directory's live entries need, but for the one in the
+    /// row `gone`.
+    fn need(&self, dir: DirId, gone: usize) -> Rows {
+        let mut need = Rows::NONE;
+        for (at, e) in self.entries.iter().enumerate() {
+            if e.state == State::Live && e.parent == dir && at != gone {
+                let link = matches!(e.target, Target::Symbolic(_) | Target::Variant(_));
+                need.add(matches!(e.target, Target::Directory(_)), link);
+            }
+        }
+        need
+    }
+
+    /// Whether each directory that can be used now finds its rows at the next
+    /// start of a store that is too large, once the entry in the row `gone` is
+    /// removed.
+    ///
+    /// This does what the start will do. It can, since nothing was made or
+    /// moved since the last one: the directories are in the order in which
+    /// they are read.
+    pub(super) fn fits_without(&self, gone: usize) -> bool {
+        let all = Rows {
+            entries: E as u32,
+            // The roots have theirs.
+            dirs: D as u32 - 2,
+            texts: L as u32,
+        };
+        let mut left = all;
+        // A directory finds room that had none, and nobody knows what is
+        // below it, which is read before the rest.
+        let mut unknown = false;
+        for dir in self.all() {
+            let how = self.kept(dir).map(|k| k.how);
+            let need = match how {
+                Some(Keeping::Stored) => self.need(dir, gone),
+                Some(Keeping::TooLarge(need)) => need,
+                // It may have more than is here, or less.
+                Some(Keeping::Failed) => return false,
+                // A damaged one takes none, and `//` has none.
+                _ => continue,
+            };
+            let usable = how == Some(Keeping::Stored);
+            match left.without(need) {
+                Some(_) if usable && unknown && need != Rows::NONE => return false,
+                Some(l) => {
+                    left = l;
+                    unknown |= !usable && need.dirs > 0;
+                }
+                None if usable => return false,
+                None => {}
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "a test may stop")]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a test may stop"
+)]
 mod tests {
+    extern crate std;
+
     use super::*;
-    use crate::testing::stored::{Memory, directory, dump, minted, node};
+    use aspis_interfaces::aspis::directory::record::v1::types;
+    use std::vec::Vec;
+
+    use crate::testing::stored::{Memory, directory, dump, entry, minted, node, written};
 
     /// No method makes a stored directory beside a volatile one, so this
     /// tree is made by hand. A commit can't have what isn't stored, so a
@@ -642,5 +896,45 @@ mod tests {
         c.rename(DirId::ROOT, b"v/y", b"v/z").unwrap();
         c.rename(DirId::ROOT, b"s/x", b"s/z").unwrap();
         assert_eq!(m.faults.commits.get(), commits + 1);
+    }
+
+    /// Two names with one hash are read again, and compared. No two are at
+    /// hand, so this forges it.
+    #[test]
+    fn entries_with_one_hash_are_read_again() {
+        let mut m = Memory::new();
+        let object = types::Target::Object(minted(Class::FILE, 1));
+        let names = ["a", "b", "c", "d", "e", "b"].into_iter();
+        let rows: Vec<_> = names
+            .zip(10..)
+            .map(|(n, p)| entry(n, p, object.clone()))
+            .collect();
+        m.set(directory(0), written(None, 40, 5, &rows));
+        let mut t: Tree<16, 4, 4, 16> = Tree::VACANT;
+        t.start_stored(&mut m, 9, &node(), &directory(0));
+        assert_eq!(t.kept[0].how, Keeping::Damaged);
+        let mark = |position, name| Mark {
+            position,
+            name,
+            child: 0,
+        };
+        for (slots, reads, sound) in [
+            (&[0, 1, 2, 3, 4][..], 0, true),
+            // One page, and then two.
+            (&[0, 1, 0], 2, true),
+            (&[0, 1, 2, 0], 2, true),
+            (&[0, 1, 2, 3, 0], 2, true),
+            (&[7, 7, 7, 7, 7], 3, true),
+            (&[0, 7, 2, 3, 4, 7], 2, false),
+        ] {
+            let mut marks = [Mark::NONE; SLOTS];
+            for ((to, hash), p) in marks.iter_mut().zip(slots).zip(10..) {
+                *to = mark(p, *hash);
+            }
+            let from = m.faults.reads.get();
+            let r = t.each_once(&mut m, DirId::ROOT, &marks);
+            assert_eq!(r.is_ok(), sound, "{slots:?}");
+            assert_eq!(m.faults.reads.get() - from, reads, "{slots:?}");
+        }
     }
 }

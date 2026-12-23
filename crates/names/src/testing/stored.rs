@@ -199,6 +199,26 @@ impl Memory {
         self.faults = Rc::default();
     }
 
+    /// The manager starts again, and the store does if it has stopped.
+    fn start_again(&mut self) {
+        if self.stopped {
+            self.restart();
+        } else {
+            self.crash_of_the_manager();
+        }
+    }
+
+    /// Damage at rest: one bit of a committed page is another. The same again
+    /// undoes it. The object's ID comes back, if it has a page.
+    fn damage(&mut self, object: usize, page: usize, octet: usize) -> Option<Id> {
+        let n = object % self.committed.len().max(1);
+        let (id, pages) = self.committed.iter_mut().nth(n)?;
+        let page = page % pages.len().max(1);
+        let page = Rc::make_mut(pages.get_mut(page)?);
+        page[octet % PAGE] ^= 1;
+        Some(*id)
+    }
+
     /// The objects with changes that a commit could still take along.
     pub fn uncommitted(&self) -> Vec<Id> {
         let all = self.working.keys().copied();
@@ -548,12 +568,15 @@ pub fn read_again<const E: usize, const D: usize, const L: usize, const S: usize
 /// slots, so that a short input reaches every bound.
 pub type Little = Tree<24, 6, 4, 16>;
 
+/// One with room for all that a script has.
+type Roomy = Tree<128, 128, 128, 16>;
+
 /// The names that changes use.
 pub const NAMES: [&[u8]; 6] = [b"a", b"b", b"c", b"dd", b"x.y", &[b'n'; 255]];
 
 /// The kinds that a script reaches: what was read, and what became of
 /// changes.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 21] = [
     "usable",
     "damaged",
     "object",
@@ -573,6 +596,8 @@ pub const KINDS: [&str; 19] = [
     "limit-reached",
     "not-storable",
     "storage-failed",
+    "started-again",
+    "too-large",
 ];
 
 /// A refusal's kind.
@@ -607,6 +632,11 @@ pub struct Script {
     /// which the last octet picks. The second octet picks one of the
     /// directories there are, and the third a name, and with bit 4 the
     /// directory to rename to.
+    ///
+    /// With bit 5 or 6 of the first, the tree starts again before that. With
+    /// bit 6 one bit of the store is another by then: in the object that the
+    /// second octet picks, in the page that the low four bits of the third
+    /// pick, in the slot that its high four do, at the last octet modulo 128.
     pub changes: Vec<[u8; 4]>,
 }
 
@@ -658,6 +688,22 @@ pub fn same(t: &Little, m: &Memory) -> bool {
         assert!(!t.page(d, read.len() as u32, &mut now));
     }
     forgotten
+}
+
+/// Whether a tree that was just read finds the same directories damaged as one
+/// with room for all, but for those that don't fit. Panics if not, and
+/// returns the other one.
+fn judged_alike(t: &Little, m: &Memory) -> Box<Roomy> {
+    let roomy: Box<Roomy> = read_again(m, Script::COUNT);
+    assert!(!roomy.is_too_large());
+    let (all, mut without_room) = (dump(&roomy), false);
+    for (path, d) in dump(t) {
+        let sound = all[&path].is_ok();
+        assert!(sound || d.is_err(), "{path:?} is damaged, and can be used");
+        without_room |= sound && d.is_err();
+    }
+    assert_eq!(t.is_too_large(), without_room);
+    roomy
 }
 
 impl Script {
@@ -737,17 +783,20 @@ impl Script {
     /// isn't what it should be:
     ///
     /// - A start reads each directory at most once, a page at a time.
+    /// - A directory is damaged exactly if it is in a tree with room for all,
+    ///   and one that only doesn't fit makes the store too large.
     /// - A directory is written back as it was read, but for the tombstones
     ///   that the tables or the floor leave out ([`same`]).
     /// - After each change the store has what the tree has, and after each
     ///   refusal both have what they had.
+    /// - A store that wasn't too large isn't at the next start either, neither
+    ///   by the tree's own changes nor by damage, which harms one directory.
     ///
     /// The kinds that it reached come back.
     pub fn check(&self) -> Vec<&'static str> {
-        const COUNT: u64 = 40;
         let mut m = self.memory();
         let mut t: Box<Little> = Box::new(Tree::VACANT);
-        t.start_stored(&mut m, COUNT, &node(), &directory(0));
+        t.start_stored(&mut m, Script::COUNT, &node(), &directory(0));
         assert!(m.faults.reads.get() <= 6 * 5, "more reads than pages");
         assert_eq!(m.faults.commits.get(), 0);
         let mut kinds = BTreeSet::new();
@@ -771,14 +820,22 @@ impl Script {
         if same(&t, &m) {
             kinds.insert("forgotten");
         }
-        let again: Box<Little> = read_again(&m, COUNT);
+        judged_alike(&t, &m);
+        let again: Box<Little> = read_again(&m, Script::COUNT);
         assert!(*again == *t, "the same pages were read another way");
 
         for c in &self.changes {
+            if c[0] & 0x60 != 0 {
+                kinds.insert("started-again");
+                Script::start_again(&mut t, &mut m, c);
+            }
+            if t.is_too_large() {
+                kinds.insert("too-large");
+            }
             let before = dump(&t);
             let r = Script::change(&mut t, &mut m, c);
             let after = dump(&t);
-            let stored: Box<Little> = read_again(&m, COUNT);
+            let stored: Box<Little> = read_again(&m, Script::COUNT);
             match r {
                 Ok(_) => {
                     kinds.insert("made");
@@ -805,6 +862,50 @@ impl Script {
             }
         }
         kinds.into_iter().collect()
+    }
+
+    const COUNT: u64 = 40;
+
+    /// Starts a tree again, once the store is damaged if the change says so.
+    fn start_again(t: &mut Little, m: &mut Memory, c: &[u8; 4]) {
+        let start = |t: &mut Little, m: &mut Memory| {
+            m.start_again();
+            t.start_stored(m, Script::COUNT, &node(), &directory(0));
+            same(t, m);
+            judged_alike(t, m)
+        };
+        let was = t.is_too_large();
+        start(t, m);
+        assert!(was || !t.is_too_large(), "{c:?}: its own changes don't fit");
+        let [what, object, place, octet] = c.map(usize::from);
+        if what & 0x40 == 0 {
+            return;
+        }
+        let (was, mut before) = (t.is_too_large(), dump(t));
+        let octet = (place >> 4) % IN_PAGE * SLOT + octet % 128;
+        let Some(id) = m.damage(object, place & 0xf, octet) else {
+            return;
+        };
+        let roomy = start(t, m);
+        // Another record may be as good, and have more. And what was damaged
+        // may be whole again.
+        let harmed = roomy.find(&id).map(|d| roomy.check(d)) == Some(Err(Refused::Damaged));
+        if was || !harmed {
+            return;
+        }
+        assert!(!t.is_too_large(), "{c:?}: a damaged directory takes rows");
+        let is = |d: &Result<Listing, Refused>| d.as_ref().is_ok_and(|d| d.id == Some(id));
+        if let Some(at) = before.iter().find(|(_, d)| is(d)).map(|(p, _)| p.clone()) {
+            let below = |p: &[u8]| match p.strip_prefix(&at[..]) {
+                Some(rest) => at.is_empty() || rest.is_empty() || rest[0] == b'/',
+                None => false,
+            };
+            before.retain(|p, _| !below(p));
+            before.insert(at, Err(Refused::Damaged));
+        }
+        if let Err(e) = agrees(&before, &dump(t)) {
+            panic!("{c:?} harmed another directory: {e}");
+        }
     }
 
     fn change(t: &mut Little, m: &mut Memory, c: &[u8; 4]) -> Result<Changed, Refused> {

@@ -48,7 +48,9 @@
 //!   to everything. Its entry stays where it is.
 //! - One whose last change may or may not be stored answers
 //!   [`Refused::StorageFailed`] to everything, until the tree starts again.
-//! - No other directory suffers in either case.
+//! - No other directory suffers in either case, now or at the next start. So
+//!   the rows of what may be stored, and isn't known here, are given to
+//!   nothing else (`keep`, "What isn't known"), and a damaged one takes none.
 //!
 //! **A tree is large,** about 200 KiB, and most of a thread's stack. So it
 //! is built where it stays: a `static` that starts as [`Tree::VACANT`], which
@@ -67,7 +69,7 @@ use crate::{
     stored::{Backing, IN_PAGE, POSITIONS, SLOTS, Volatile, is_own_well_known},
 };
 pub use keep::make_root;
-use keep::{Keeping, Kept};
+use keep::{Keeping, Kept, Rows};
 
 /// Rows for entries, tombstones among them.
 pub const ENTRIES: usize = 512;
@@ -134,9 +136,11 @@ pub enum Refused {
     EntryExists,
     NotEmpty,
     IsADirectory,
-    /// Every row has a live entry, or every slot of a stored directory, or
-    /// the store has no room, or the directory has had its last position. The
-    /// last two meet a removal too.
+    /// Every row has a live entry, or may be needed for one at the next
+    /// start, or every slot of a stored directory has one, or the store has
+    /// no room, or it has more than the tables hold ([`Tree::is_too_large`]),
+    /// or the directory has had its last position. The last three can meet a
+    /// removal too.
     Full,
     InsideItself,
     UnknownVariable,
@@ -151,7 +155,8 @@ pub enum Refused {
     /// The store failed. If a change was under way, nobody may know whether
     /// it was made, and its directories say this from now on.
     StorageFailed,
-    /// There are this many directories, or links, and no room for more.
+    /// There are this many directories, or links, or there may be at the next
+    /// start, and no room for more.
     Limit {
         maximum: usize,
     },
@@ -417,6 +422,8 @@ pub struct Tree<
     generations: [u32; D],
     /// What is stored of each row of `dirs`.
     kept: [Kept; D],
+    /// The rows that nothing new may take, in a stored tree.
+    unknown: Rows,
     /// The node's authority, in a stored tree.
     node: [u8; 16],
     texts: [Text; L],
@@ -444,6 +451,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             dirs: [None; D],
             generations: [0; D],
             kept: [Kept::VACANT; D],
+            unknown: Rows::NONE,
             node: [0; 16],
             texts: [Text::VACANT; L],
         }
@@ -458,6 +466,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         self.dirs.fill(None);
         self.generations.fill(0);
         self.kept.fill(Kept::VACANT);
+        self.unknown = Rows::NONE;
         self.node = [0; 16];
         self.texts.fill(Text::VACANT);
         for root in [DirId::ROOT, DirId::NETWORK] {
@@ -501,7 +510,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         let d = self.there(id)?;
         match self.kept(id).map(|k| k.how) {
             None | Some(Keeping::Volatile | Keeping::Stored) => Ok(d),
-            Some(Keeping::Damaged) => Err(Refused::Damaged),
+            Some(Keeping::Damaged | Keeping::TooLarge(_)) => Err(Refused::Damaged),
             Some(Keeping::Failed) => Err(Refused::StorageFailed),
         }
     }
@@ -557,13 +566,30 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         self.id(id).is_some()
     }
 
-    /// The directory, if it takes changes.
-    fn changeable(&self, id: DirId) -> Result<&Dir, Refused> {
-        let d = self.dir(id)?;
+    /// Whether the store had more than the tables hold when it was read. A
+    /// directory without room says that it is damaged, and its record is right.
+    /// The tree then takes removals alone, and not all of them (`keep`).
+    pub fn is_too_large(&self) -> bool {
+        let is = |k: &Kept| matches!(k.how, Keeping::TooLarge(_));
+        self.kept.iter().any(is)
+    }
+
+    /// Whether entries may be removed from a directory.
+    fn removable(&self, id: DirId) -> Result<(), Refused> {
+        self.check(id)?;
         if id == DirId::NETWORK {
             return Err(Refused::Fixed);
         }
-        Ok(d)
+        Ok(())
+    }
+
+    /// Whether a directory takes every kind of change.
+    fn changeable(&self, id: DirId) -> Result<(), Refused> {
+        self.removable(id)?;
+        if self.is_too_large() {
+            return Err(Refused::Full);
+        }
+        Ok(())
     }
 
     /// How many entries a directory has. None when it isn't there, or can't be
@@ -774,6 +800,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         }
         let row = || {
             let row = self.texts.iter().position(|t| t.len == 0);
+            let row = row.filter(|_| self.free_texts() > self.unknown.texts);
             let row = row.ok_or(Refused::Limit { maximum: L })?;
             Ok::<_, Refused>(row as u16)
         };
@@ -787,9 +814,17 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                 let row = row()?;
                 (Target::Variant(row), Some((row, t)))
             }
+            New::Directory if self.free_dirs() <= self.unknown.dirs => {
+                return Err(Refused::Limit { maximum: D });
+            }
             New::Directory => (Target::Directory(self.vacant_dir()?), None),
         };
         let room = room?;
+        // A tombstone's row is as good as a free one, here and when the store
+        // is read.
+        if self.not_live() <= self.unknown.entries {
+            return Err(Refused::Full);
+        }
         let position = self.position_in(dir, self.given()?)?;
         Ok(Change {
             put: Some(Put {
@@ -808,6 +843,20 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         })
     }
 
+    /// The rows without a live entry.
+    fn not_live(&self) -> u32 {
+        let rows = self.entries.iter();
+        rows.filter(|e| e.state != State::Live).count() as u32
+    }
+
+    fn free_dirs(&self) -> u32 {
+        self.dirs.iter().filter(|d| d.is_none()).count() as u32
+    }
+
+    fn free_texts(&self) -> u32 {
+        self.texts.iter().filter(|t| t.len == 0).count() as u32
+    }
+
     /// The number that the next directory gets. A row that was used 2^32 - 1
     /// times is used no more.
     fn vacant_dir(&self) -> Result<DirId, Refused> {
@@ -823,7 +872,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         name: &[u8],
         directory: bool,
     ) -> Result<Change<'static>, Refused> {
-        self.changeable(dir)?;
+        self.removable(dir)?;
         if !is_entry_name(name) {
             return Err(Refused::InvalidPath);
         }
@@ -840,6 +889,9 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             }
             (_, false) => None,
         };
+        if self.is_too_large() && !self.fits_without(at) {
+            return Err(Refused::Full);
+        }
         Ok(Change {
             bury: Some((at, dir, self.position_in(dir, self.given()?)?)),
             removes,

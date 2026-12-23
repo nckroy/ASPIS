@@ -303,6 +303,496 @@ fn a_position_that_may_be_stored_isnt_given_again() {
     }
 }
 
+/// A tree of few rows, for what fills it.
+type Few = Tree<12, 6, 3, 16>;
+
+fn few(m: &mut Memory) -> Box<Few> {
+    let mut t: Box<Few> = Box::new(Tree::VACANT);
+    t.start_stored(m, COUNT, &node(), &directory(0));
+    t
+}
+
+/// Makes entries of one kind until the tree refuses one, and says how many it
+/// made and what it said. A name that is there is passed over.
+fn fill(t: &mut Few, m: &mut Memory, dir: DirId, kind: usize) -> (usize, Refused) {
+    let mut made = 0;
+    for n in 0.. {
+        match put(t, m, dir, kind, &format!("{kind}{n}")) {
+            Ok(()) => made += 1,
+            Err(Refused::EntryExists) => {}
+            Err(e) => return (made, e),
+        }
+    }
+    unreachable!()
+}
+
+/// An object, a link or a directory.
+fn put(t: &mut Few, m: &mut Memory, dir: DirId, kind: usize, name: &str) -> Result<(), Refused> {
+    let (mut t, name) = (t.with(m), name.as_bytes());
+    match kind {
+        0 => t.link(dir, name, &ID),
+        1 => t.link_symbolic(dir, name, b"x"),
+        _ => t.make_directory(dir, name),
+    }
+    .map(drop)
+}
+
+/// What a tree without room for more of each kind says.
+const NO_ROOM: [Refused; 3] = [
+    Refused::Full,
+    Refused::Limit { maximum: 3 },
+    Refused::Limit { maximum: 6 },
+];
+
+/// When nobody knows whether an entry was made, its rows stay free. Else what
+/// others make in the meantime is acknowledged, and the next start finds more
+/// than the tables hold: a sound directory is then damaged, with all that is
+/// below it.
+#[test]
+fn an_entry_that_may_be_stored_keeps_its_rows() {
+    for (kind, full) in NO_ROOM.into_iter().enumerate() {
+        for made in [false, true] {
+            let what = format!("kind {kind}, made: {made}");
+            let mut m = Memory::new();
+            make_root(&mut m, &directory(0)).unwrap();
+            let mut t = few(&mut m);
+            for name in [b"a", b"b"] {
+                t.with(&mut m).make_directory(ROOT, name).unwrap();
+            }
+            let [a, b] = ["a", "b"].map(|p| at(&t, p));
+            // How many fit in all, and in how many calls one is made.
+            let (most, calls) = {
+                let (mut m, mut t) = (m.clone(), few(&mut m.clone()));
+                let from = m.faults.calls.get();
+                put(&mut t, &mut m, a, kind, "it").unwrap();
+                let calls = m.faults.calls.get() - from;
+                (1 + fill(&mut t, &mut m, b, kind).0, calls)
+            };
+            m.faults.after(calls - 1, Fault::Unknown { made });
+            let r = put(&mut t, &mut m, a, kind, "it");
+            assert_eq!(r, Err(Refused::StorageFailed), "{what}");
+            assert_eq!(t.check(a), Err(Refused::StorageFailed), "{what}");
+
+            let filled = fill(&mut t, &mut m, b, kind);
+            assert_eq!(filled, (most - 1, full), "{what}");
+            // A rename takes no row more, and a removal gives one.
+            let mut c = t.with(&mut m);
+            let first = format!("{kind}0");
+            c.rename(b, first.as_bytes(), b"new").unwrap();
+            c.unlink(b, b"new", kind == 2).unwrap();
+            put(&mut t, &mut m, b, kind, "again").unwrap();
+            assert_eq!(put(&mut t, &mut m, b, kind, "more"), Err(full), "{what}");
+
+            agrees(&dump(&t), &dump(&read_again::<12, 6, 3, 16>(&m, COUNT))).unwrap();
+            m.crash_of_the_manager();
+            let mut t = few(&mut m);
+            assert_eq!(t.unusable().count(), 0, "{what}");
+            let b = at(&t, "b");
+            assert_eq!(t.len(b), Some(most as u32 - 1), "{what}");
+            // Now it is known.
+            let left = fill(&mut t, &mut m, b, kind);
+            assert_eq!(left, (usize::from(!made), full), "{what}");
+        }
+    }
+}
+
+/// A directory that couldn't be read has some of the rows at the next start.
+/// So nothing new is made meanwhile, but in the place of what goes.
+#[test]
+fn a_directory_that_wasnt_read_keeps_its_rows() {
+    for (kind, full) in NO_ROOM.into_iter().enumerate() {
+        let mut m = Memory::new();
+        make_root(&mut m, &directory(0)).unwrap();
+        let mut t = few(&mut m);
+        for name in [b"a", b"b"] {
+            t.with(&mut m).make_directory(ROOT, name).unwrap();
+        }
+        let [a, b] = ["a", "b"].map(|p| at(&t, p));
+        put(&mut t, &mut m, b, kind, "was").unwrap();
+        fill(&mut t, &mut m, a, kind);
+        // Three calls for each directory, and one more for each page of
+        // slots. The root has one: these are the first of `/a`.
+        m.faults.after(4, Fault::Fails);
+        let mut t = few(&mut m);
+        assert!(!m.faults.end());
+        assert_eq!(t.walk(ROOT, b"a"), Err(Refused::StorageFailed));
+        let b = at(&t, "b");
+        assert_eq!(put(&mut t, &mut m, b, kind, "new"), Err(full));
+        t.with(&mut m).rename(ROOT, b"b/was", b"was").unwrap();
+        assert_eq!(put(&mut t, &mut m, b, kind, "new"), Err(full));
+        t.with(&mut m).unlink(ROOT, b"was", kind == 2).unwrap();
+        put(&mut t, &mut m, b, kind, "new").unwrap();
+        assert_eq!(put(&mut t, &mut m, b, kind, "more"), Err(full));
+        agrees(&dump(&t), &dump(&read_again::<12, 6, 3, 16>(&m, COUNT))).unwrap();
+        assert_eq!(few(&mut m).unusable().count(), 0, "kind {kind}");
+    }
+}
+
+/// Damage at rest harms the directory that it is in, and no other, at any
+/// start after it. Its rows are others' from then on, and a directory that
+/// can't be used takes none, however much its record has before it is wrong.
+/// So the store never has more than the tables hold.
+#[test]
+fn a_damaged_directory_leaves_the_others_theirs() {
+    for (kind, full) in NO_ROOM.into_iter().enumerate() {
+        let mut m = Memory::new();
+        make_root(&mut m, &directory(0)).unwrap();
+        let mut t = few(&mut m);
+        for name in [b"a", b"b"] {
+            t.with(&mut m).make_directory(ROOT, name).unwrap();
+        }
+        let b = at(&t, "b");
+        // What is good comes first, and is more than will be free.
+        for n in ["0", "1"] {
+            put(&mut t, &mut m, b, kind, n).unwrap();
+        }
+        put(&mut t, &mut m, b, 0, "2").unwrap();
+        let id = t.id(b).unwrap();
+        let whole = m.get(&id).unwrap();
+        let mut bad = whole.clone();
+        bad[1][2 * SLOT + 5] ^= 0xff;
+        m.set(id, bad);
+
+        let damaged = |t: &Few| {
+            let broken: Vec<_> = t.unusable().map(|(d, why)| (t.id(d), why)).collect();
+            assert_eq!(broken, [(Some(id), Refused::Damaged)], "kind {kind}");
+            assert!(!t.is_too_large(), "kind {kind}");
+        };
+        let mut t = few(&mut m);
+        damaged(&t);
+        let a = at(&t, "a");
+        assert_eq!(fill(&mut t, &mut m, a, kind).1, full);
+        for n in 0..3 {
+            let before = dump(&t);
+            t = few(&mut m);
+            damaged(&t);
+            agrees(&before, &dump(&t)).unwrap();
+            // Every kind of change is still made.
+            let a = at(&t, "a");
+            let mut c = t.with(&mut m);
+            let gone = if n == 0 {
+                format!("{kind}0")
+            } else {
+                format!("again{}", n - 1)
+            };
+            c.unlink(a, gone.as_bytes(), kind == 2).unwrap();
+            let (from, to) = (["1", "x0", "x1"][n], format!("x{n}"));
+            let from = if n == 0 {
+                format!("{kind}1")
+            } else {
+                from.into()
+            };
+            c.rename(a, from.as_bytes(), to.as_bytes()).unwrap();
+            put(&mut t, &mut m, a, kind, &format!("again{n}")).unwrap();
+            assert_eq!(put(&mut t, &mut m, a, kind, "more"), Err(full));
+        }
+    }
+}
+
+/// A store whose `/a`, `/b` and `/c` have so many objects, and after them so
+/// many directories.
+fn three(rows: [(usize, usize); 3]) -> Memory {
+    let mut m = Memory::new();
+    let top = [("a", 1), ("b", 2), ("c", 3)];
+    let top = top.map(|(n, i)| entry(n, 10 + i, Target::Directory(directory(i))));
+    m.set(directory(0), written(None, 40, 1, &top));
+    for (i, (objects, dirs)) in (1..).zip(rows) {
+        let names: Vec<_> = (0..objects + dirs).map(|n| format!("n{n}")).collect();
+        let below = |n: usize| directory(i * 10 + n as u64);
+        let of = |(n, name): (usize, &'_ String)| Entry {
+            name: name.as_bytes().to_vec().leak()[..].into(),
+            ..entry(
+                "",
+                20 + n as u64,
+                match n < objects {
+                    true => Target::Object(ID),
+                    false => Target::Directory(below(n)),
+                },
+            )
+        };
+        let rows: Vec<_> = names.iter().enumerate().map(of).collect();
+        m.set(directory(i), written(Some(directory(0)), 40, 1, &rows));
+        for n in objects..objects + dirs {
+            m.set(below(n), written(Some(directory(i)), 40, 1, &[]));
+        }
+    }
+    m
+}
+
+/// A store that has more than the tables hold is read, and makes and moves
+/// nothing. It gets smaller by each removal that leaves every directory that
+/// can be used its rows. Here `/b` finds none. Once `/a`, which is read before
+/// it, has less, `/b` would fit, and `/c`, which was sound, would not.
+#[test]
+fn a_store_that_is_too_large_gets_smaller() {
+    type Steps<'s> = &'s [(&'s str, &'s str, bool)];
+    let cases: [([(usize, usize); 3], Steps<'_>); 4] = [
+        // Of 12 rows the root has 3, and `/b` finds 6 for its 7.
+        (
+            [(3, 0), (7, 0), (3, 0)],
+            &[
+                ("a", "n0", false),
+                ("c", "n0", true),
+                ("a", "n0", false),
+                ("c", "n1", true),
+                ("c", "n2", true),
+                ("a", "n0", true),
+            ],
+        ),
+        // It finds 4 for its 6, so `/a` may have one less before that.
+        (
+            [(5, 0), (6, 0), (2, 0)],
+            &[
+                ("a", "n0", true),
+                ("a", "n1", false),
+                ("c", "n1", true),
+                ("a", "n1", false),
+                ("c", "n0", true),
+                ("a", "n1", true),
+            ],
+        ),
+        // One row for its 2 directories.
+        (
+            [(0, 0), (0, 2), (0, 1)],
+            &[("", "a", false), ("c", "n0", true), ("", "a", true)],
+        ),
+        // Nobody knows what those have, and `/c` has something.
+        (
+            [(0, 0), (0, 2), (1, 0)],
+            &[("", "a", false), ("c", "n0", true), ("", "a", true)],
+        ),
+    ];
+    for (rows, steps) in cases {
+        let mut m = three(rows);
+        let mut t = few(&mut m);
+        let broken: Vec<_> = t.unusable().map(|(d, why)| (t.id(d), why)).collect();
+        assert_eq!(broken, [(Some(directory(2)), Refused::Damaged)], "{rows:?}");
+        for (path, name, made) in steps {
+            let what = format!("{rows:?}, {path}/{name}");
+            assert!(few(&mut m).is_too_large(), "{what}");
+            let c = at(&t, "c");
+            let (before, commits) = (dump(&t), m.faults.commits.get());
+            let mut w = t.with(&mut m);
+            for r in [
+                w.rename(ROOT, b"c", b"d"),
+                w.link(c, b"new", &ID),
+                w.link_symbolic(c, b"new", b"x"),
+                w.link_variant(c, b"new", b"x"),
+                w.make_directory(c, b"new"),
+            ] {
+                assert_eq!(r, Err(Refused::Full), "{what}");
+            }
+            let dir = at(&t, path);
+            let is = t.walk(dir, name.as_bytes()).unwrap().found;
+            let is = matches!(is, Found::Directory(_));
+            let r = t.with(&mut m).unlink(dir, name.as_bytes(), is);
+            if *made {
+                r.unwrap();
+            } else {
+                assert_eq!(r, Err(Refused::Full), "{what}");
+                assert_eq!((dump(&t), m.faults.commits.get()), (before, commits));
+            }
+            agrees(&dump(&t), &dump(&few(&mut m))).unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        assert!(t.is_too_large(), "until it starts again");
+        let mut t = few(&mut m);
+        assert_eq!(t.unusable().count(), 0, "{rows:?}");
+        let b = at(&t, "b");
+        t.with(&mut m).unlink(b, b"n0", rows[1].1 > 0).unwrap();
+        t.with(&mut m).link(b, b"new", &ID).unwrap();
+    }
+}
+
+/// Directories are read in the order of their slots, whichever rows they got.
+/// `/a/x` gets the row of the oldest tombstone, which `/d` has, and `/a/y`
+/// the next one's, which is before it in the table. Without `/d` it is the
+/// other way round. One of the two has no room, and has to stay the same one.
+#[test]
+fn the_order_of_reading_is_the_records() {
+    let mut m = Memory::new();
+    let object = |n, p| entry(n, p, Target::Object(ID));
+    let below = |n, p, i| entry(n, p, Target::Directory(directory(i)));
+    let gone = |n, p| Entry {
+        gone: true,
+        ..object(n, p)
+    };
+    let mut top = vec![gone("g", 5), below("d", 10, 1), below("a", 11, 2)];
+    top.extend((12..).zip(["o", "p", "q", "r"]).map(|(p, n)| object(n, p)));
+    top.extend((20..).zip(["s", "t", "u", "v"]).map(|(p, n)| gone(n, p)));
+    m.set(directory(0), written(None, 40, 1, &top));
+    let root = Some(directory(0));
+    m.set(directory(1), written(root, 40, 1, &[gone("t", 4)]));
+    let a = [below("x", 30, 3), below("y", 31, 4)];
+    m.set(directory(2), written(root, 40, 1, &a));
+    let three = [object("0", 32), object("1", 33), object("2", 34)];
+    for i in [3, 4] {
+        m.set(directory(i), written(Some(directory(2)), 40, 1, &three));
+    }
+    // 12 rows: 6 for `/`, 2 for `/a`, and 4 for 2 times 3.
+    let start = |m: &mut Memory| {
+        let mut t: Box<Tree<12, 8, 3, 16>> = Box::new(Tree::VACANT);
+        t.start_stored(m, COUNT, &node(), &directory(0));
+        assert!(t.is_too_large());
+        assert!(t.walk(ROOT, b"a/x/0").is_ok());
+        assert_eq!(t.walk(ROOT, b"a/y"), Err(Refused::Damaged));
+        t
+    };
+    let mut t = start(&mut m);
+    t.with(&mut m).unlink(ROOT, b"d", true).unwrap();
+    agrees(&dump(&t), &dump(&start(&mut m))).unwrap();
+}
+
+/// When nobody knows whether such a removal was made, there is no other until
+/// the next start: what it frees may be what was missing.
+#[test]
+fn a_removal_that_nobody_knows_of_is_the_last() {
+    for made in [false, true] {
+        let mut m = three([(5, 0), (6, 0), (2, 0)]);
+        let mut t = few(&mut m);
+        let [a, c] = ["a", "c"].map(|p| at(&t, p));
+        let calls = {
+            let (mut m, mut t) = (m.clone(), few(&mut m.clone()));
+            let from = m.faults.calls.get();
+            t.with(&mut m).unlink(a, b"n0", false).unwrap();
+            m.faults.calls.get() - from
+        };
+        m.faults.after(calls - 1, Fault::Unknown { made });
+        let r = t.with(&mut m).unlink(a, b"n0", false);
+        assert_eq!(r, Err(Refused::StorageFailed));
+        assert_eq!(t.with(&mut m).unlink(c, b"n0", false), Err(Refused::Full));
+        m.crash_of_the_manager();
+        let mut t = few(&mut m);
+        let [a, c] = ["a", "c"].map(|p| at(&t, p));
+        assert_eq!((t.len(a), t.len(c)), (Some(5 - u32::from(made)), Some(2)));
+        let r = t.with(&mut m).unlink(a, b"n1", false).map(drop);
+        assert_eq!(r, if made { Err(Refused::Full) } else { Ok(()) });
+    }
+}
+
+/// A directory that was damaged, and can be read again after others took its
+/// rows. Then the store is too large, and gets smaller.
+#[test]
+fn a_directory_that_comes_back_may_find_no_room() {
+    for (kind, full) in NO_ROOM.into_iter().enumerate() {
+        let mut m = Memory::new();
+        make_root(&mut m, &directory(0)).unwrap();
+        let mut t = few(&mut m);
+        for name in [b"a", b"b"] {
+            t.with(&mut m).make_directory(ROOT, name).unwrap();
+        }
+        let b = at(&t, "b");
+        for n in ["0", "1"] {
+            put(&mut t, &mut m, b, kind, n).unwrap();
+        }
+        let id = t.id(b).unwrap();
+        // The start reads `/b` after `/` and `/a`: three calls each, and the
+        // one page of slots that `/` has.
+        m.faults.after(3 + 1 + 3 + 2, Fault::Damaged);
+        let mut t = few(&mut m);
+        assert!(!m.faults.end());
+        let broken: Vec<_> = t.unusable().map(|(d, why)| (t.id(d), why)).collect();
+        assert_eq!(broken, [(Some(id), Refused::Damaged)], "kind {kind}");
+        let a = at(&t, "a");
+        let (made, e) = fill(&mut t, &mut m, a, kind);
+        assert_eq!(e, full);
+
+        let mut t = few(&mut m);
+        assert!(t.is_too_large(), "kind {kind}");
+        let a = at(&t, "a");
+        assert_eq!(t.len(a), Some(made as u32));
+        for n in 0..2 {
+            let mut c = t.with(&mut m);
+            let r = c.link(a, b"new", &ID);
+            assert_eq!(r, Err(Refused::Full), "kind {kind}");
+            c.unlink(a, format!("{kind}{n}").as_bytes(), kind == 2)
+                .unwrap();
+            let u = few(&mut m);
+            agrees(&dump(&t), &dump(&u)).unwrap();
+            assert_eq!(u.is_too_large(), n == 0, "kind {kind}");
+        }
+        let t = few(&mut m);
+        assert_eq!(t.unusable().count(), 0, "kind {kind}");
+        assert_eq!(t.len(at(&t, "b")), Some(2));
+    }
+}
+
+/// Whether a directory is damaged depends on its record, and not on how many
+/// rows there are for it. Each page is read once, but where two entries may
+/// be the same.
+#[test]
+fn a_record_is_as_wrong_without_rows() {
+    let objects = |all: &[(&'static str, u64)]| -> Vec<Entry<'static>> {
+        let of = |(n, p): &(&'static str, u64)| entry(n, *p, Target::Object(ID));
+        all.iter().map(of).collect()
+    };
+    let six = [("a", 10), ("b", 11), ("c", 12), ("d", 13), ("e", 14)];
+    let six = |last| [&six[..], &[last]].concat();
+    let below = |e: &mut Entry<'_>, n| e.target = Target::Directory(directory(n));
+    let sound = objects(&six(("f", 15)));
+    let mut children = sound.clone();
+    children[4..].iter_mut().for_each(|e| below(e, 9));
+    let mut others = sound.clone();
+    (8..10).zip(&mut others[4..]).for_each(|(n, e)| below(e, n));
+    // The first tombstone gives its row to `d`, before its name comes again.
+    let mut was = objects(&[("a", 10), ("b", 11), ("c", 12), ("d", 13), ("a", 14)]);
+    was[..2].iter_mut().for_each(|e| e.gone = true);
+    let mut bad = written(Some(directory(0)), 40, 5, &sound);
+    bad[2][2 * SLOT - 1] = 1;
+    let cases = [
+        ("sound", written(Some(directory(0)), 40, 5, &sound), true, 3),
+        (
+            "directories",
+            written(Some(directory(0)), 40, 5, &others),
+            true,
+            3,
+        ),
+        ("an octet", bad, false, 3),
+        (
+            "a name twice",
+            written(Some(directory(0)), 40, 5, &objects(&six(("e", 15)))),
+            false,
+            5,
+        ),
+        (
+            "a name twice, once with a row",
+            written(Some(directory(0)), 40, 5, &objects(&six(("b", 15)))),
+            false,
+            5,
+        ),
+        (
+            "a position twice",
+            written(Some(directory(0)), 40, 5, &objects(&six(("f", 14)))),
+            false,
+            3,
+        ),
+        (
+            "a directory twice",
+            written(Some(directory(0)), 40, 5, &children),
+            false,
+            5,
+        ),
+        (
+            "a name that is and was",
+            written(Some(directory(0)), 40, 5, &was),
+            false,
+            5,
+        ),
+    ];
+    for (name, pages, is_sound, reads) in cases {
+        let mut m = Memory::new();
+        let a = [entry("a", 10, Target::Directory(directory(1)))];
+        m.set(directory(0), written(None, 12, 1, &a));
+        m.set(directory(1), pages);
+        let mut t: Box<Tree<4, 4, 2, 16>> = Box::new(Tree::VACANT);
+        t.start_stored(&mut m, COUNT, &node(), &directory(0));
+        assert_eq!(t.walk(ROOT, b"a"), Err(Refused::Damaged), "{name}");
+        assert_eq!(t.is_too_large(), is_sound, "{name}");
+        assert_eq!(m.faults.reads.get(), 2 + reads, "{name}");
+        // And with room for all.
+        assert_eq!(started(&mut m).walk(ROOT, b"a").is_ok(), is_sound, "{name}");
+    }
+}
+
 /// A new directory gets an ID of its own, or isn't made.
 #[test]
 fn an_id_is_checked() {

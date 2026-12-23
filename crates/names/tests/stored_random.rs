@@ -12,13 +12,21 @@
 //! `random` has the paths' and the refusals' finer points: a stored tree
 //! takes them from the same code.
 //!
+//! A second test has scripts, as the fuzz target `names-stored` has. There
+//! the tree goes on after a commit of which nobody knows whether it was made,
+//! where the model starts it again, and some stores have more than it holds.
+//! It starts again at any time, also on a store that was damaged at rest.
+//!
 //! `KSCHED_RUNS_SCALE` multiplies the runs, as for the other seeded tests.
 
 use std::collections::BTreeMap;
 
+use aspis_interfaces::aspis::directory::record::v1::types::Target;
 use aspis_manager::feed::{MemberKind, start};
 use aspis_names::{
-    testing::stored::{Fault, Memory, agrees, directory, dump, minted, node, read_again},
+    testing::stored::{
+        Fault, Memory, Script, agrees, directory, dump, entry, minted, node, read_again, written,
+    },
     tree::{DirId, Found, Refused, Tree, make_root},
 };
 use aspis_object_id::Class;
@@ -463,5 +471,109 @@ fn a_stored_tree_is_a_map_of_paths() {
         "reader resumed",
     ] {
         assert!(seen.get(k).is_some_and(|n| *n > 5), "{k}: {seen:?}");
+    }
+}
+
+/// A store of up to four directories, each with some entries of each kind.
+/// The next one is in one of those before it.
+fn some_store(rng: &mut Rng) -> Script {
+    const COUNT: usize = 4;
+    let mut rows: [Vec<_>; COUNT] = Default::default();
+    let mut above = [None; COUNT];
+    let mut position = 10;
+    let mut next = |rng: &mut Rng, dir: &mut Vec<_>, target| {
+        position += 1 + rng.below(3);
+        let Some(name) = NAMES.get(dir.len()) else {
+            return false;
+        };
+        dir.push(entry(name, position, target));
+        true
+    };
+    // An honest one is empty, and what comes later is made in it.
+    let more = if rng.below(2) == 0 { 0 } else { 9 };
+    let count = if more == 0 { 1 } else { COUNT };
+    for (n, above) in above.iter_mut().enumerate().take(count).skip(1) {
+        let parent = rng.below(n as u64) as usize;
+        let d = Target::Directory(directory(n as u64));
+        if next(rng, &mut rows[parent], d) {
+            *above = Some(directory(parent as u64));
+        }
+    }
+    for dir in &mut rows {
+        for _ in 0..rng.below(1 + more as u64) {
+            let target = match rng.below(8) {
+                0 => Target::SymbolicLink((&b"../t"[..]).into()),
+                // Nothing is stored of it, so it is damaged.
+                1 => Target::Directory(directory(10 + rng.below(1_000))),
+                n => Target::Object(minted(Class::FILE, n)),
+            };
+            next(rng, dir, target);
+        }
+    }
+    let all = rows.iter().zip(above).take(count);
+    Script {
+        objects: all.map(|(r, up)| written(up, 80, 5, r)).collect(),
+        changes: Vec::new(),
+    }
+}
+
+/// [`Script::check`] says what holds of each: what was acknowledged is there
+/// at the next start, whatever else the store may have.
+#[test]
+fn what_is_acknowledged_can_be_read_again() {
+    let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
+    for seed in 0..runs(1_500) {
+        let mut rng = Rng(seed);
+        let mut s = some_store(&mut rng);
+        let mut hurt = [0; 3];
+        // Some mostly remove, which is how a store that is too large gets
+        // smaller.
+        let what = if seed % 3 == 0 { 5 } else { 4 };
+        for _ in 0..40 {
+            let often = rng.below(2) == 0;
+            let mut c = [(); 4].map(|()| rng.below(256) as u8);
+            c[0] = if often { what } else { c[0] & 7 };
+            if rng.below(6) == 0 {
+                // Most often at the commit, of which nobody then knows.
+                c[0] |= 0x10;
+                c[3] = (4 + rng.below(2) as u8) << 4 | rng.below(8) as u8;
+            }
+            match rng.below(16) {
+                0 | 1 => c[0] |= 0x20,
+                // In an entry, or in the header. Sometimes what was damaged
+                // last is whole again.
+                2 | 3 => {
+                    c[0] |= 0x40;
+                    c[3] = rng.below(64) as u8;
+                    hurt = [c[1], c[2], c[3]];
+                }
+                4 => {
+                    c[0] |= 0x40;
+                    c[1..].copy_from_slice(&hurt);
+                }
+                _ => {}
+            }
+            s.changes.push(c);
+        }
+        let run = std::panic::catch_unwind(|| s.check());
+        let kinds = run.unwrap_or_else(|e| {
+            eprintln!("seed {seed}: {:?}", s.changes);
+            std::panic::resume_unwind(e)
+        });
+        for k in kinds {
+            *seen.entry(k).or_default() += 1;
+        }
+    }
+    println!("{seen:?}");
+    for k in [
+        "made",
+        "damaged",
+        "storage-failed",
+        "directory-full",
+        "limit-reached",
+        "started-again",
+        "too-large",
+    ] {
+        assert!(seen.get(k).is_some_and(|n| *n > 50), "{k}: {seen:?}");
     }
 }

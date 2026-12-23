@@ -859,7 +859,7 @@ pub fn names_resolve() -> Vec<Vec<u8>> {
 /// `names-stored`: a slot's start for each kind of entry, the headers' ends,
 /// the places of pages and slots, and each change of the root.
 pub fn names_stored() -> Vec<Vec<u8>> {
-    use crate::stored_target::{STORED_CHANGES, record_parts};
+    use crate::stored_target::{DAMAGES, RESTARTS, STORED_CHANGES, record_parts};
     let mut d = record_parts();
     for slot in 0..4u16 {
         d.push((slot * 1024).to_be_bytes().to_vec());
@@ -868,6 +868,8 @@ pub fn names_stored() -> Vec<Vec<u8>> {
     for what in STORED_CHANGES {
         d.push(vec![*what, 0, 1, 1]);
         d.push(vec![*what | 0x10, 0, 1, 0x32]);
+        d.push(vec![*what | RESTARTS, 0, 1, 1]);
+        d.push(vec![*what | DAMAGES, 1, 0x11, 5]);
     }
     d
 }
