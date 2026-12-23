@@ -3086,6 +3086,15 @@ fn lint() {
             .args(["-p", "aspis-x509", "--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
+    // aspis-seal with the key pair for crash copies, as the boot stub is to
+    // link it. Its tests, in the run above, turn that on too.
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-seal", "--features", "crash"])
+            .args(["--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // The crates the catalog and generated bindings run are no_std (ADR
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
     // klog, the kernel's: build them for a target without std, so a

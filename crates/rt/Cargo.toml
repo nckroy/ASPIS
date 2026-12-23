@@ -67,8 +67,8 @@ argon2 = { workspace = true, features = ["zeroize"] }
 blake2 = { workspace = true, features = ["zeroize"] }
 # How a node's keys are sealed, whose used stack and freed memory
 # `seal_secrets` searches. Without its weak cost, which only its own tests
-# may have.
-aspis-seal = { path = "../seal" }
+# may have. With the key pair for crash copies, for `crash_stack`.
+aspis-seal = { path = "../seal", features = ["crash"] }
 # How a root record tells the volume's key, which hashes that key.
 aspis-store.workspace = true
 
@@ -188,3 +188,7 @@ required-features = ["heap"]
 name = "heap_key"
 path = "tests/heap_key.rs"
 required-features = ["heap"]
+
+[[test]]
+name = "crash_stack"
+path = "tests/crash_stack.rs"

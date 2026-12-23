@@ -27,6 +27,10 @@ passphrase = ["aspis-crypto/argon2", "zeroize/alloc"]
 # never turns this on: `cargo xtask lint` refuses a manifest that does,
 # apart from this one and the fuzz workspace's.
 testing = ["passphrase"]
+# The administrator's key pair for copies of crashed servers' memory, an
+# X-Wing pair. Only a program that makes or uses it takes ML-KEM in.
+# The pair is made from the unlock key, so this needs `passphrase`.
+crash = ["passphrase", "aspis-crypto/sealed"]
 
 [dependencies]
 aspis-crypto = { workspace = true, features = ["sha3", "aead"] }
@@ -34,8 +38,8 @@ subtle.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# Itself, with the weak cost.
-aspis-seal = { path = ".", features = ["testing"] }
+# Itself, with the weak cost and the pair for crash copies.
+aspis-seal = { path = ".", features = ["testing", "crash"] }
 
 [[test]]
 name = "cost"
@@ -64,3 +68,7 @@ path = "tests/prompt.rs"
 [[test]]
 name = "secrets"
 path = "tests/secrets.rs"
+
+[[test]]
+name = "crash"
+path = "tests/crash.rs"

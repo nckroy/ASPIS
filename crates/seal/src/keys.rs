@@ -99,7 +99,7 @@ impl UnlockKey {
         }
     }
 
-    fn octets(&self) -> &[u8; KEY_LEN] {
+    pub(crate) fn octets(&self) -> &[u8; KEY_LEN] {
         self.0.as_bytes()
     }
 }
