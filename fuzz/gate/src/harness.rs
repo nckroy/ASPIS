@@ -415,12 +415,17 @@ pub fn ended_cleanly(
 /// In fork mode (`fork`), the parent said so, in its own lines, because a
 /// job ended on the SIGINT ([`CHILD_INTERRUPTED`]); its inner log, if any,
 /// is no finding ([`inner_log_is_finding`]); and no log of a job still in
-/// its temporary directory reports one ([`job_log_is_finding`]). Those are
-/// the jobs it was still waiting for, one of which hung. A job that hangs
-/// in its own crash handler, deadlocked on an allocator lock, leaves no
-/// artifact, but its log already says `ERROR: libFuzzer`. A finding a job
-/// reached and wrote just before the stop leaves an artifact, which counts
-/// on its own ([`RunRecord::finding`]), as it does with one worker.
+/// its temporary directory reports one ([`worker_log_is_finding`]: a job is
+/// a libFuzzer with one worker). Those are the jobs it was still waiting
+/// for, one of which hung. A job that hangs in its own crash handler,
+/// deadlocked on an allocator lock, leaves no artifact, but its log already
+/// says `ERROR: libFuzzer`.
+///
+/// A finding a job reached and wrote just before the stop leaves an
+/// artifact, which counts on its own ([`RunRecord::finding`]), as it does
+/// with one worker. The one artifact that doesn't is a timeout's that the
+/// alarm wrote after the exit line, once its input has run again, clean
+/// ([`late_alarm`](crate::late_alarm)).
 pub fn killed_after_stop_cleanly(
     interrupted: bool,
     fork: bool,
@@ -436,11 +441,11 @@ pub fn killed_after_stop_cleanly(
     interrupted
         && own_lines(log).any(|l| l.trim_end().ends_with(CHILD_INTERRUPTED))
         && !inner_log_is_finding(inner, log)
-        && !job_logs.iter().any(|j| job_log_is_finding(j))
+        && !job_logs.iter().any(|j| worker_log_is_finding(j))
 }
 
-/// Whether the log of a run with one worker, which the harness stopped,
-/// reports a finding.
+/// Whether the log of a libFuzzer with one worker, which the harness
+/// stopped, reports a finding: a run's own, or a fork-mode job's.
 ///
 /// A crash's report is one wherever it is: libFuzzer's or a sanitizer's
 /// `ERROR:` or `SUMMARY:`, and what comes before it, a panic's message or
@@ -451,7 +456,8 @@ pub fn killed_after_stop_cleanly(
 /// input. After the exit line the input makes no more progress, since the
 /// handler that printed the line never gives the thread back to it. The
 /// alarm still counts against that input, so with a timeout of 1 s it goes
-/// off in a process that hangs in its exit, as it did on CI.
+/// off in a process that hangs in its exit, as it did on CI, with one
+/// worker and in a fork-mode job.
 ///
 /// A status line quotes the target's dictionary, so in one only
 /// libFuzzer's own `ERROR: libFuzzer` counts, which the thread that
@@ -482,14 +488,6 @@ pub fn worker_log_is_finding(log: &str) -> bool {
         stopped |= exits;
     }
     false
-}
-
-/// Whether one job's own log, from the fork-mode parent's temporary
-/// directory, reports a finding: `ERROR: libFuzzer: …` or
-/// `SUMMARY: libFuzzer: …`, as [`inner_log_is_stop`] reads them.
-pub fn job_log_is_finding(log: &str) -> bool {
-    log.lines()
-        .any(|l| l.contains("ERROR: libFuzzer") || l.contains("SUMMARY: libFuzzer"))
 }
 
 /// The fork-mode parent's temporary directory, from its `starting to
@@ -679,7 +677,8 @@ pub struct RunRecord {
     /// User plus sys seconds, measured: the gate's CPU time.
     pub cpu_s: f64,
     pub status: Status,
-    /// Finding files the run wrote.
+    /// Finding files the run wrote, less those that a late alarm did
+    /// ([`late_alarm`](crate::late_alarm)).
     pub artifacts: u64,
     /// Whether libFuzzer ended cleanly ([`ended_cleanly`]): it exited 0,
     /// or it stopped when the harness interrupted it at the end of its

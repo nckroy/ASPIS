@@ -1,0 +1,19 @@
+WARNING: Failed to find function "__sanitizer_acquire_crash_state".
+WARNING: Failed to find function "__sanitizer_print_stack_trace".
+WARNING: Failed to find function "__sanitizer_set_death_callback".
+Dictionary: 34 entries
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 29
+INFO: Loaded 1 modules   (134279 inline 8-bit counters): 134279 [0xaac619c83720, 0xaac619ca43a7), 
+INFO: Loaded 1 PC tables (134279 PCs): 134279 [0xaac619ca43a8,0xaac619eb0c18), 
+INFO:        0 files found in /tmp/libFuzzerTemp.FuzzWithFork7587.dir/C69
+INFO: seed corpus: files: 43 min: 25b max: 201b total: 3332b rss: 33Mb
+#44	INITED cov: 7302 ft: 12309 corp: 43/3332b exec/s: 0 rss: 42Mb
+#34748	REDUCE cov: 8843 ft: 15992 corp: 820/86Kb lim: 201 exec/s: 1654 rss: 46Mb L: 175/201 MS: 3 ChangeByte-CrossOver-ManualDict- DE: "aspis.catalog/1.1\012"-
+#34819	REDUCE cov: 8843 ft: 15992 corp: 820/86Kb lim: 201 exec/s: 1658 rss: 46Mb L: 43/201 MS: 1 EraseBytes-
+==7863== libFuzzer: run interrupted; exiting
+stat::number_of_executed_units: 34837
+stat::average_exec_per_sec:     1658
+stat::new_units_added:          1162
+stat::slowest_unit_time_sec:    0
+stat::peak_rss_mb:              46

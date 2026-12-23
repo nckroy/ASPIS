@@ -74,6 +74,7 @@ pub mod harness;
 pub mod idl_repo;
 pub mod idl_targets;
 pub mod kargs_targets;
+pub mod late_alarm;
 pub mod loader_targets;
 pub mod names_target;
 pub mod object_id_targets;
@@ -82,6 +83,7 @@ pub mod repo;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
+pub mod verdict;
 
 use abnf::Limits;
 

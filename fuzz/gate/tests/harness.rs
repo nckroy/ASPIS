@@ -1104,8 +1104,8 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     // A job that hung in its crash handler wrote no artifact, but its log
     // reports the finding.
     let crashed = "==7615== ERROR: libFuzzer: deadly signal\n".to_string();
-    assert!(harness::job_log_is_finding(&crashed));
-    assert!(!harness::job_log_is_finding(&stopped));
+    assert!(harness::worker_log_is_finding(&crashed));
+    assert!(!harness::worker_log_is_finding(&stopped));
     assert!(!harness::killed_after_stop_cleanly(
         true,
         true,
@@ -1218,7 +1218,7 @@ fn a_run_with_one_worker_killed_after_it_said_it_was_exiting_is_clean() {
     assert!(worker_clean(&log));
     assert_eq!(harness::time_p(&log), Some((14.01 + 0.10, 26.10)));
     // Nor is its full report there, had libFuzzer got that far. (It would
-    // have saved the input first, and an artifact is a finding.)
+    // have saved the input first: tests/late_alarm.rs.)
     let reported = format!(
         "{WORKER_HUNG}==7673== ERROR: libFuzzer: timeout after 1 seconds\nSUMMARY: libFuzzer: timeout\n"
     );

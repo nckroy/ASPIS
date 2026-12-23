@@ -1,0 +1,16 @@
+WARNING: Failed to find function "__sanitizer_acquire_crash_state".
+WARNING: Failed to find function "__sanitizer_print_stack_trace".
+WARNING: Failed to find function "__sanitizer_set_death_callback".
+Dictionary: 34 entries
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 29
+INFO: Loaded 1 modules   (134279 inline 8-bit counters): 134279 [0xaab50fa83720, 0xaab50faa43a7), 
+INFO: Loaded 1 PC tables (134279 PCs): 134279 [0xaab50faa43a8,0xaab50fcb0c18), 
+INFO: -fork=4: fuzzing in separate process(s)
+INFO: -fork=4: 1903 seed inputs, starting to fuzz in /tmp/libFuzzerTemp.FuzzWithFork7587.dir
+#2292: cov: 10587 ft: 18649 corp: 1903 exec/s: 1146 oom/timeout/crash: 0/0/0 time: 4s job: 1 dft_time: 0
+#3694109: cov: 10588 ft: 18805 corp: 1907 exec/s: 1465 oom/timeout/crash: 0/0/0 time: 598s job: 66 dft_time: 0
+==7587== libFuzzer: a child was interrupted; exiting
+real 722.93
+user 2301.84
+sys 28.77

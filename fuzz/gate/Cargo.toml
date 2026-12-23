@@ -136,6 +136,14 @@ name = "harness"
 path = "tests/harness.rs"
 
 [[test]]
+name = "late_alarm"
+path = "tests/late_alarm.rs"
+
+[[test]]
+name = "verdict"
+path = "tests/verdict.rs"
+
+[[test]]
 name = "differential"
 path = "tests/differential.rs"
 

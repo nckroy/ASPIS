@@ -43,6 +43,8 @@ use std::{
 use fuzz_gate::{
     TARGETS, Target,
     harness::{self, RunRecord},
+    late_alarm,
+    verdict::{self, Ended},
 };
 
 use crate::{binary, committed, fail, fuzz_build, output, root, selected};
@@ -195,7 +197,9 @@ pub struct Outcome {
 /// after the stop and is a stopped job's. With one worker, a run that the
 /// stop ended passes only if its log reports no finding
 /// ([`harness::ended_cleanly`]). So does one that hangs in its exit after
-/// the stop, and is killed ([`harness::killed_after_stop_cleanly`]).
+/// the stop, and is killed ([`harness::killed_after_stop_cleanly`]), even
+/// with a timeout's artifact, if its alarm went off in that exit and the
+/// input runs clean by itself. [`verdict::judge`] decides all of that.
 pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let bin = binary(t.name);
     if !bin.is_file() {
@@ -296,7 +300,8 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
             }
         });
     }
-    let mut stop_watch = false;
+    // When the harness read that libFuzzer was exiting on the stop.
+    let mut exiting: Option<SystemTime> = None;
     // The fork-mode parent's temporary directory, where the jobs it still
     // waits for keep their logs (harness::fork_temp_dir).
     let mut fork_dir: Option<PathBuf> = None;
@@ -324,12 +329,12 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
         }
         // libFuzzer says it is exiting after the stop: if it hasn't exited
         // a while later, it hangs (harness::stop_grace_s).
-        if !stop_watch
+        if exiting.is_none()
             && inner == harness::InnerLog::Absent
             && interrupted.load(Ordering::SeqCst)
             && let Some(grace) = harness::stop_grace_s(&line, fork_mode)
         {
-            stop_watch = true;
+            exiting = Some(SystemTime::now());
             let (done, stop_killed) = (done.clone(), stop_killed.clone());
             let name = t.name;
             thread::spawn(move || {
@@ -369,23 +374,38 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let exit = child.wait().unwrap();
     done.store(true, Ordering::SeqCst);
     let fuzz_s = started.map_or(0.0, |at| at.elapsed().as_secs_f64());
-    let fork = fork_mode;
-    let interrupted = interrupted.load(Ordering::SeqCst);
-    let killed = stop_killed.load(Ordering::SeqCst) || overran.load(Ordering::SeqCst);
+    let stop_killed = stop_killed.load(Ordering::SeqCst);
+    let overran = overran.load(Ordering::SeqCst);
     // A killed parent leaves its temporary directory: keep the logs of
     // the jobs it was still waiting for beside the run's, then remove it.
-    let job_logs = match (&fork_dir, killed) {
-        (Some(d), true) => keep_job_logs(d, &logs, t.name, opts.seed),
+    let run_name = format!("{}-{}", t.name, opts.seed);
+    let job_logs = match &fork_dir {
+        Some(d) if stop_killed || overran => verdict::keep_job_logs(d, &logs, &run_name),
         _ => vec![],
     };
-    let clean = harness::ended_cleanly(exit.code(), interrupted, fork, inner, &text)
-        || (stop_killed.load(Ordering::SeqCst)
-            && !overran.load(Ordering::SeqCst)
-            && harness::killed_after_stop_cleanly(interrupted, fork, inner, &text, &job_logs));
-
     let status = harness::last_status(&text);
     let (cpu_s, wall_s) = harness::time_p(&text).unwrap_or((0.0, 0.0));
-    let new: Vec<String> = listing(&artifacts).difference(&before).cloned().collect();
+    let new = listing(&artifacts).difference(&before).cloned().collect();
+    let verdict = verdict::judge(
+        &Ended {
+            exit: exit.code(),
+            interrupted: interrupted.load(Ordering::SeqCst),
+            fork: fork_mode,
+            inner,
+            stop_killed,
+            overran,
+            exiting,
+            log: &text,
+            job_logs: &job_logs,
+        },
+        new,
+        &artifacts,
+        &logs.join(&run_name),
+        |input, log| replay_once(t, input, log),
+    );
+    for n in &verdict.notes {
+        eprintln!("xtask fuzz: run {}: {n}", t.name);
+    }
     let (commit, dirty, rustc, cargo_fuzz) = provenance();
     let r = RunRecord {
         utc: harness::utc(now()),
@@ -401,8 +421,8 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
         fuzz_execs: harness::fuzz_execs(&text),
         cpu_s,
         status,
-        artifacts: new.len() as u64,
-        clean,
+        artifacts: verdict.findings.len() as u64,
+        clean: verdict.clean,
     };
     record(t, &r);
     let passed = !r.finding();
@@ -429,10 +449,10 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
             wall_s - fuzz_s
         );
     }
-    for a in &new {
+    for a in &verdict.findings {
         eprintln!("xtask fuzz: finding: {}", artifacts.join(a).display());
     }
-    if fork && harness::inner_log_is_finding(inner, &text) {
+    if fork_mode && harness::inner_log_is_finding(inner, &text) {
         eprintln!(
             "xtask fuzz: finding: a job ended on a finding; its log follows \"{}\" in {}",
             harness::INNER_LOG,
@@ -459,29 +479,49 @@ fn kill_libfuzzer(group: u32) {
     }
 }
 
-/// The logs a killed fork-mode parent left in its temporary directory
-/// `dir`, one a job it was still waiting for: copied into `logs` as
-/// `<target>-<seed>-job-<file>`, where CI uploads them, and returned.
-/// The directory is removed.
-fn keep_job_logs(dir: &Path, logs: &Path, name: &str, seed: u64) -> Vec<String> {
-    let mut kept = vec![];
-    let Ok(entries) = fs::read_dir(dir) else {
-        return kept;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.extension().is_some_and(|x| x == "log")
-            && let Ok(text) = fs::read_to_string(&p)
-        {
-            let file = p.file_name().unwrap().to_string_lossy();
-            let to = logs.join(format!("{name}-{seed}-job-{file}"));
-            let _ = fs::write(&to, &text);
-            eprintln!("xtask fuzz: run {name}: kept a job's log: {}", to.display());
-            kept.push(text);
+/// Runs one input once in a process of its own, under the target's limits
+/// and [`late_alarm::replay_limit_s`], with its output in `log`. It gives
+/// the input's milliseconds, or why it isn't clean.
+fn replay_once(t: &Target, input: &Path, log: &Path) -> Result<u64, String> {
+    let limit = Duration::from_secs(late_alarm::replay_limit_s(t));
+    let file = fs::File::create(log).unwrap_or_else(|e| fail(format!("{}: {e}", log.display())));
+    let start = Instant::now();
+    let mut child = Command::new(binary(t.name))
+        .current_dir(root())
+        .args(harness::libfuzzer_flags(t))
+        .arg(input)
+        .stdout(Stdio::null())
+        .stderr(file)
+        .spawn()
+        .unwrap_or_else(|e| fail(format!("{}: {e}", t.name)));
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
         }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "its replay still ran after {} s ({})",
+                limit.as_secs(),
+                log.display()
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let text = String::from_utf8_lossy(&fs::read(log).unwrap_or_default()).into_owned();
+    let ms = late_alarm::executed_ms(&text);
+    match ms {
+        Some(ms) if late_alarm::replay_is_clean(t, status.success(), &text) => Ok(ms),
+        _ => Err(format!(
+            "its replay ended with {status}{} ({})",
+            ms.map_or(String::new(), |ms| format!(
+                " after {ms} ms, and its timeout is {} s",
+                t.timeout_s
+            )),
+            log.display()
+        )),
     }
-    let _ = fs::remove_dir_all(dir);
-    kept
 }
 
 /// `run <target> [--time s] [--jobs n] [--seed s]`.
