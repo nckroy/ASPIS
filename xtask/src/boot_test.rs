@@ -1940,6 +1940,9 @@ const STORE_MEMORY: Run = Run {
 ///   gives pages back for another job's sake. `squeeze`'s next run finds what
 ///   the first wrote, committed or not.
 ///
+/// Right after the commit `squeeze` writes every page of the object again and
+/// touches others, so pages have to go whose object's commit left work.
+///
 /// It is for the nightly, since CI's job for a change would come too near its
 /// limit on a slow runner.
 const STORE_PRESSURE: Run = Run {
@@ -1964,6 +1967,7 @@ const STORE_PRESSURE: Run = Run {
             " pages went back during a commit, the first after ",
             "squeeze: committed in ",
         ),
+        ("squeeze: committed in ", "squeeze: wrote it again at once"),
         ("squeeze: commits now", "started late run 1"),
     ],
     reject: &[

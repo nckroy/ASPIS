@@ -8,6 +8,10 @@
 //! memory server needs pages back while the storage server commits. If it got
 //! none within 5 s, this process would end by a memory fault.
 //!
+//! Right after the commit every page of the first object is written again, and
+//! then more pages are touched. Such a page can only leave the memory once the
+//! server has done what the commit left over.
+//!
 //! Its second run finds both objects as the first left them, with what the
 //! storage server gave back to others in between.
 
@@ -200,6 +204,12 @@ fn first(p: &mut Process<'_, '_>, s: &mut Stored<'_>, pages: u64, others: u64) {
             break;
         }
     }
+    s.fill(&long, 0..pages, round);
+    for page in (second.next..others).take(TOUCHES as usize) {
+        put(&second.window, second.object, page, 1);
+        second.next = page + 1;
+    }
+    say!(p, "wrote it again at once");
     let check = |s: &mut Stored<'_>, long: &Opened<'_>, other: &Opened<'_>, n: u64| {
         s.check(long, 0..pages, round);
         s.check(other, 0..n, 1);

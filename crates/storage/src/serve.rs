@@ -86,8 +86,8 @@ const NODES: usize = 16;
 /// The most of such pieces in a row. The program keeps 192 nodes.
 const MOST_AHEAD: u32 = 16;
 
-/// How many pages a shrink or a revert drops between two looks. That took a
-/// fifth of a second at 20 ms for each call of the disk.
+/// How many pages a shrink or a revert drops between two looks. In the tests'
+/// model that takes 14 calls of the disk.
 pub const DROPS: u64 = 256;
 /// The pages that a change may need beside those that it adds, for a header or
 /// an attribute.
