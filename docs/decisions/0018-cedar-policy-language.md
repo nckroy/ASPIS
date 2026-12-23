@@ -4,7 +4,7 @@
 # 0018. Cedar as the realm's policy language and engine
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-23
 
 ## Context
 
@@ -55,7 +55,7 @@ The engine is written in Rust. The project keeps a definitional model of the lan
 - **Fixed action sets.** Templates can't take an action slot, so each grant template fixes its own set of actions.
 - **Group memberships must be recorded in the principal tree,** not only in the registry (rule 3). How the registry's changes reach the tree is part of the tree's write path, which is still to be designed.
 - **Decisions keep working during a partition.** Everything a decision point needs about a principal is in its node's replica ([0019](0019-authzen-decision-protocol.md), rule 3).
-- **Std dependency.** The Cedar engine depends on Rust's standard library, so decision points arrive after the Rust `std` port ([0012](0012-posix-compatibility-layer.md)).
+- **Std dependency.** The Cedar engine depends on Rust's standard library, `std`. ASPIS has no full `std` port yet ([0012](0012-posix-compatibility-layer.md), rule 9). It has a small `std` for the policy decision point and the policy service alone, with which Cedar runs on ASPIS ([0090](0090-a-small-std-for-the-policy-engine.md), proposed).
 
 ## References
 

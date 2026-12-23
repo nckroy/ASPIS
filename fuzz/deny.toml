@@ -21,8 +21,8 @@ targets = [
 
 [licenses]
 confidence-threshold = 0.9
-# Dev-dependencies too, which cargo-deny leaves out unless told: Cedar and
-# all it brings are dependencies of fuzz/cedar's tests alone, and certval and
+# Dev-dependencies too, which cargo-deny leaves out unless told: here Cedar
+# and all it brings are dependencies of fuzz/cedar's tests alone, and certval and
 # what it brings are x509-oracle's, whose only target is its test.
 include-dev = true
 # The permissive licenses ADR 0008, rule 4 allows. NCSA is libFuzzer's,
@@ -32,8 +32,9 @@ include-dev = true
 #
 # Today, 0BSD is smoltcp's and managed's (`net-frame`'s oracle, C75), Zlib
 # is foldhash's, in what builds Cedar, and Unicode-3.0 is unicode-ident's,
-# Unicode's data tables in the proc-macro stacks. None of the four is linked
-# into ASPIS or ships.
+# Unicode's data tables in the proc-macro stacks. Nothing that this file
+# checks ships. Cedar ships from std-programs/ (C26a), with foldhash under
+# Zlib, and ../deny.toml checks that.
 allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "0BSD", "Zlib", "Unicode-3.0", "NCSA"]
 # The list is ADR 0008's, whether or not today's lock uses each one.
 unused-allowed-license = "allow"
