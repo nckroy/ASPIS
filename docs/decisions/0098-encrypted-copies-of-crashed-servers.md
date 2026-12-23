@@ -20,7 +20,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 
 **Everything else here is Claude's default,** and Claude drafted this record.
 
-**This record says of each rule whether it is built, planned or open.** What is built runs on the host: the format, `crates/crash-copy` (`aspis-crash-copy`), and a tool that lists, opens and erases copies. **No node makes a copy yet,** and nothing here has run on ASPIS.
+**This record says of each rule whether it is built, planned or open.** What is built runs on the host: the format, `crates/crash-copy` (`aspis-crash-copy`); the emergency key, in the logic of the key service and of the ceremony; and a tool that lists, opens and erases copies. **No node makes a copy yet.** Two questions that rules 9 and 10 rest on were put to the test kernel in QEMU, and answered.
 
 **The store on the disk is encrypted** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10), under a key that the same passphrase is to open. No node asks for the passphrase yet, and the command `erase-node`, which wipes a disk, isn't built. Where this record speaks of `erase-node`, it speaks of that plan.
 
@@ -38,7 +38,10 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - The root server waits for a copy for 30 seconds at most, times the deadline scale, and then restarts the server or the node.
 3. **Two key pairs, and either one opens a copy.** The running node has neither private key, so nothing on it can read a copy back.
    - **The administrator's.** *Built, as a library.* Its private key is SHA3-256 of the label `aspis-crash1-adm` and the unlock key. `aspis-seal` derives it. A copy carries the salt and the cost, so whoever knows the passphrase can work the key out again. *Planned:* the boot stub makes the public key at each start and hands it to the copier alone, since a reader could test guesses of the passphrase with it.
-   - **The emergency key.** *Planned. The format has it, and so do the library's tests.* Its private key is 32 random octets of its own, made with the root key and kept in the root key's file under the same recovery key. The root key itself is used for nothing here ([0020](0020-realm-certificate-authority.md), rule 1).
+   - **The emergency key.** *Built, on the host* (`crates/keys`, `crates/ceremony`). Its private key is 32 random octets of its own, drawn with the root key from fresh physical entropy, and kept in the root key's file: one plaintext with the root key, under the same recovery key and one tag. The root key itself is used for nothing here ([0020](0020-realm-certificate-authority.md), rule 1).
+     - *Its way to the node.* The key service puts the public key into the node's genesis slot, in the same write as the realm, when the ceremony has it certify the node ([0086](0086-key-records-and-the-key-service.md), rule 10). Before the realm's first write, the ceremony compares the SHA3-256 of the key in the slot with that of the key that it saved. If they differ, there is no realm. A new identity keeps the key ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 5).
+     - *Planned:* the boot stub hands it to the copier at each start. So it counts from the node's next start, and the ceremony's last line says so. A node that is never started again after its founding has copies for the passphrase alone.
+     - **The key in the slot isn't protected yet against somebody who writes the raw disk.** The slot isn't sealed, so such a person could put a public key of their own there, and read every later copy. The sealed slot ([0086](0086-key-records-and-the-key-service.md), rule 6) and the stub's check of it are to end that. They must come before a node hands the key to a copier.
    - **A copy opens with the passphrase that was in force when it was made.** A new passphrase doesn't protect an old copy.
 4. **How a copy is encrypted.** *Built.*
    - Each public key gets the copy's key by X-Wing, a KEM of ML-KEM-768 and X25519 ([0003](0003-hybrid-post-quantum-cryptography.md), rule 1; [0069](0069-cryptography-libraries.md), rule 2). **X-Wing isn't a standard.** It is an Internet-Draft, `draft-connolly-cfrg-xwing-kem-11` of 23 September 2026. The head names the method, so another can come beside it.
@@ -65,15 +68,18 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. **Kept for longer** are a copy without a time, one with a time in the future, and one of a later format, whose time an older system can't read. They go when another copy takes their place, or when a person erases them.
    - A copy with a damaged head is erased at the same check, whatever its age, which can't be read. The tool can't open it, but somebody could put a wrong bit right by hand, and the key and the body are still there.
    - *Planned:* `erase-node` refuses a disk whose partition still has copies, and names `cargo xtask crash-copies erase --all`, since an old copy may open what is left of a wiped disk. That is simpler than a second way to erase them.
-8. **Opening a copy.** *Built, but for the emergency way.*
+8. **Opening a copy.** *Built, both ways.*
    - It takes another computer with the ASPIS tools, and the disk or an image of it. Nobody can log in on a node before M6. `cargo xtask crash-copies` has `list`, `open` and `erase`.
+   - **In the administrator's way,** `open` asks for the passphrase. **In the emergency way,** `open ... --root-key <file>` takes the root key's file and asks for its recovery key, as 64 hexadecimal digits, among which spaces and hyphens don't count. That is the tool's form until the ceremony's program settles how it shows the key. This way needs neither the encrypted store, nor the slot, nor the passphrase. The root key is cleared at once, and never used. A wrong recovery key and a damaged file give one answer.
    - `open` judges the cost that the copy asks for before it sets memory aside, checks every piece, and only then writes the file. It never writes over a file, and only the file's owner may read it. On a Mac that also holds in a folder whose access control list gives new files to others.
-   - What is typed as the passphrase isn't shown, from before the tool asks for it. Nothing of it is left in the terminal for the shell, also after a wrong key or Control-C. What was typed before the tool started can't be hidden.
+   - What is typed as the passphrase or the recovery key isn't shown, from before the tool asks for it. Nothing of it is left in the terminal for the shell, also after a wrong key or Control-C. What was typed before the tool started can't be hidden.
    - **A copy proves nothing about who made it.** Its keys are public ones, so anybody who can write the disk can make one.
 9. **A copy goes to RAM first.** *Planned.*
-   - The boot stub reserves one more place of 8 MiB behind C73's panic region ([0082](0082-supervision-of-system-servers.md), rule 8). It survives a reset. So a crash that reboots the node, or takes the disk away, leaves its copy there, and the copier writes it to the disk when it can. Whether that much RAM survives isn't tested.
+   - The boot stub reserves one more place of 8 MiB behind C73's panic region ([0082](0082-supervision-of-system-servers.md), rule 8). It survives a reset. So a crash that reboots the node, or takes the disk away, leaves its copy there, and the copier writes it to the disk when it can.
+   - **That much RAM survives a reset on QEMU.** A test build's stub takes these 8 MiB already, and the boot test's rows `region` fill them, panic, reset by PSCI's `SYSTEM_RESET`, and compare all 2,048 pages at the next boot. No production build reserves them yet. **Not shown:** a reset by the watchdog, a power cut, and real hardware.
    - It holds one copy. A crash while one waits isn't copied.
 10. **The root server's own copy.** *Planned.* While a watchdog is armed, the root server's threads have a fault endpoint that the copier owns. The copier copies, revokes the endpoint, and the thread faults again, now into the kernel's panic. Without an armed watchdog the node panics at once, as it does today, and there is no copy. The copy leaves out the initial image, which the build has.
+   - **The kernel can do its part as it is.** Tests in the kernel hold a fault of a root-server thread, a bad access and a `brk`, and then let it go. With the endpoint's original revoked first and the reply dropped after it, the panic has the same words as without a copier. So it does when the reply object is destroyed, and when all of the copier's memory is taken away. In the wrong order, or if only another capability of the endpoint is revoked, the fault comes to the endpoint again. So the copier must own the endpoint's original. The [kernel specification](../design/kernel-specification.md#fault-delivery) says what these tests don't show.
 11. **An opened copy is as secret as what it can open.** People who keep a node must know this table.
 
     | Copy of | Whoever opens it can |
@@ -91,6 +97,9 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
     - **Storage server:** erase the whole disk and join again. Nothing less helps, a new passphrase least of all. On the founding node that ends the realm's records until M5.
 
 12. **The root key's file and its recovery key also protect the disk's contents, and must be kept apart.** *This follows from the project owner's decision that the emergency way opens every copy.* Whoever has both, and a node's disk with a copy of its storage server, can read that disk without the passphrase.
+    - They also open every other copy of the realm's servers' memory that was encrypted to that key, the key service's among them.
+    - **Keep them in two places,** neither of them with the node. One of the two alone opens nothing.
+    - An old file goes on opening the copies that were made for it, also after the node has a newer emergency key.
 
 ### How it is to work
 
@@ -146,7 +155,7 @@ These leave no copy in M4, only their line in the log or the kernel's panic repo
 - **People's and apps' programs aren't covered.** [0061](0061-debugging.md), rule 5 has them, from M7. They can use this format.
 - **Nobody outside has reviewed how a copy's secrets are derived.** It is made of standard parts.
 
-**Open:** the emergency key's way through the ceremony and the key service; how long a copy takes on a node; whether 8 MiB of RAM survive a reset; who keeps the servers' unstripped programs.
+**Open:** how long a copy takes on a node; whether 8 MiB of RAM survive a reset by the watchdog, and one on real hardware; in which form the ceremony shows a recovery key; who keeps the servers' unstripped programs.
 
 ## References
 
