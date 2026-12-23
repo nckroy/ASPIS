@@ -19,7 +19,7 @@ use std::hint::black_box;
 use aspis_core_dump::{Absent, Mapping, PAGE, Process, Snapshot, Thread};
 use aspis_crash_copy::derive::{Moment, Secrets};
 use aspis_crash_copy::types::KeyKind;
-use aspis_crash_copy::{Copied, CopyError, Medium, Place, STACK, copy_wiping};
+use aspis_crash_copy::{Copied, CopyError, Medium, Place, STACK, copy, copy_wiping};
 use aspis_crypto::argon2::{Cost, Memory, derive};
 use aspis_crypto::hash::{Sha3_256, shake256};
 use aspis_crypto::xwing::XWingSecretKey;
@@ -233,11 +233,9 @@ fn of_a_copy() -> HashMap<[u8; 16], String> {
     wanted
 }
 
-/// The stack that a copy used, and how it ended.
-fn copied<const OCTETS: usize>(
-    kinds: &[KeyKind],
-    works: usize,
-) -> (Vec<u8>, Result<Copied, CopyError>) {
+/// The stack that a copy used, and how it ended. The control is the same work
+/// without the wipe.
+fn copied(kinds: &[KeyKind], works: usize, control: bool) -> (Vec<u8>, Result<Copied, CopyError>) {
     let mut server = Marked(copies::large());
     let mut region = Region {
         octets: vec![0; 1 << 20],
@@ -249,7 +247,12 @@ fn copied<const OCTETS: usize>(
     let mut room = copies::room();
     let mut done = None;
     let stack = stack_of(|| {
-        done = Some(copy_wiping::<OCTETS, _, _>(
+        let run = if control {
+            copy_wiping::<0, _, _>
+        } else {
+            copy::<_, _>
+        };
+        done = Some(run(
             &mut server,
             &mut Place::first(&mut region),
             &about,
@@ -270,7 +273,7 @@ const ACCESSES: usize = 11;
 fn a_copy_leaves_nothing_on_the_stack() {
     let wanted = of_a_copy();
     for works in 0..=ACCESSES {
-        let (stack, done) = copied::<STACK>(&copies::BOTH, works);
+        let (stack, done) = copied(&copies::BOTH, works, false);
         assert_eq!(done.is_ok(), works == ACCESSES, "{works}: {done:?}");
         assert_eq!(found(&stack, &wanted), NOTHING, "after {works} accesses");
         let depth = depth(&stack);
@@ -286,7 +289,7 @@ fn a_copy_without_the_wipe_stays_on_the_stack() {
     let wanted = of_a_copy();
     let mut deepest = 0;
     for kinds in [&copies::BOTH[..], &copies::BOTH[..1], &copies::BOTH[1..]] {
-        let (stack, done) = copied::<0>(kinds, ACCESSES);
+        let (stack, done) = copied(kinds, ACCESSES, true);
         done.unwrap();
         let found = found(&stack, &wanted);
         let depth = depth(&stack);
@@ -297,7 +300,7 @@ fn a_copy_without_the_wipe_stays_on_the_stack() {
         }
     }
     // Given up early, the page is there all the same.
-    let (stack, done) = copied::<0>(&copies::BOTH, 3);
+    let (stack, done) = copied(&copies::BOTH, 3, true);
     assert_eq!(done, Err(CopyError::Medium));
     let left = found(&stack, &wanted);
     assert!(left.iter().any(|f| f.contains("memory")), "{left:?}");
