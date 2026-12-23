@@ -24,7 +24,7 @@ workspace = true
 testing = []
 
 [dependencies]
-aspis-crypto = { workspace = true, features = ["argon2", "sha2", "aead"] }
+aspis-crypto = { workspace = true, features = ["argon2", "sha3", "aead"] }
 subtle.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
 

@@ -8,6 +8,7 @@
 use alloc::vec::Vec;
 
 use aspis_crypto::aead::{NONCE_LEN, TAG_LEN};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::keys::{KEY_LEN, label, wiped};
@@ -254,20 +255,13 @@ pub fn open_body(
 /// The mark "must renew" of a stored record. `record` is the encoded record,
 /// with its `body` and without `mark`.
 pub fn mark(data: &DataKey, record: &[u8]) -> [u8; MARK_LEN] {
-    wiped(|| {
-        let mut tag = data.marker();
-        tag.update(record);
-        tag.finalize()
-    })
+    wiped(|| data.mark(record))
 }
 
 /// Checks a mark. [`Error::Refused`] for one that wasn't made with this data
-/// key for this record.
+/// key for this record. It compares in constant time.
 pub fn check_mark(data: &DataKey, record: &[u8], mark: &[u8; MARK_LEN]) -> Result<(), Error> {
-    wiped(|| {
-        let mut tag = data.marker();
-        tag.update(record);
-        tag.verify(mark)
-    })?;
-    Ok(())
+    // The right mark is a secret for as long as nobody has written it.
+    let same: bool = wiped(|| data.mark(record)[..].ct_eq(&mark[..]).into());
+    if same { Ok(()) } else { Err(Error::Refused) }
 }

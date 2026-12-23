@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 """Works out aspis-seal's golden octets apart from it, from the format in the
-crate's documentation: HKDF and HMAC with Python's standard library, Argon2id
-with OpenSSL's command, and ChaCha20-Poly1305 with OpenSSL's libcrypto.
+crate's documentation: SHA3-256 with Python's standard library, Argon2id with
+OpenSSL's command, and ChaCha20-Poly1305 with OpenSSL's libcrypto.
 
     python3 -I golden.py /opt/homebrew/opt/openssl@4 > golden.txt
 
@@ -14,7 +14,6 @@ and lib/libcrypto. The committed file was made with OpenSSL 4.1.0 (23 October
 import ctypes
 import glob
 import hashlib
-import hmac
 import struct
 import subprocess
 import sys
@@ -38,10 +37,10 @@ def argon2id(passphrase, salt, kib, passes):
     return bytes.fromhex(out.strip().replace(":", ""))
 
 
-def hkdf(key, info):
-    """RFC 5869 with SHA-256, no salt, and one block of output."""
-    prk = hmac.digest(bytes(32), key, hashlib.sha256)
-    return hmac.digest(prk, info + b"\x01", hashlib.sha256)
+def sha3(label, key, more=b""):
+    """SHA3-256 of a label and its zero octet, a key of 32 octets, and more."""
+    assert len(key) == 32
+    return hashlib.sha3_256(b"aspis-seal/1 " + label + b"\0" + key + more).digest()
 
 
 def seal(key, nonce, bound, text):
@@ -95,11 +94,11 @@ RECORD_EMPTY = b"the record with an empty body and no mark"
 RECORD_STORED = b"the record with its body and no mark"
 
 unlock = argon2id(PASSPHRASE, SALT, KIB, PASSES)
-wrapping = hkdf(unlock, b"aspis-seal/1 wrapping key\0" + STEP)
+wrapping = sha3(b"wrapping key", unlock, STEP)
 bound = b"aspis-seal/1 wrapped key\0" + struct.pack(">HBII", 1, 1, KIB, PASSES) + SALT + STEP
 wrapped = seal(wrapping, KEY_NONCE, bound, DATA_KEY)
-body = seal(hkdf(DATA_KEY, b"aspis-seal/1 body key\0"), NONCE, b"aspis-seal/1 body\0" + RECORD_EMPTY, INSIDE)
-mark = hmac.digest(hkdf(DATA_KEY, b"aspis-seal/1 mark key\0"), RECORD_STORED, hashlib.sha256)
+body = seal(sha3(b"body key", DATA_KEY), NONCE, b"aspis-seal/1 body\0" + RECORD_EMPTY, INSIDE)
+mark = sha3(b"mark", sha3(b"mark key", DATA_KEY), RECORD_STORED)
 
 
 def page(flags, data_key, following):

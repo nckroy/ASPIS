@@ -55,7 +55,7 @@ idl-fixtures.workspace = true
 # which aspis-crypto forbids. The library itself is there for the control,
 # which shows what it leaves without aspis-crypto's wrapper, and blake2 to
 # know what to look for.
-aspis-crypto = { workspace = true, features = ["aead", "argon2", "sha2"] }
+aspis-crypto = { workspace = true, features = ["aead", "argon2", "sha3"] }
 argon2 = { workspace = true, features = ["zeroize"] }
 blake2 = { workspace = true, features = ["zeroize"] }
 # How a node's keys are sealed, whose used stack and freed memory

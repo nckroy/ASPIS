@@ -22,19 +22,23 @@
 //! | Key | Made from | Used for |
 //! |---|---|---|
 //! | [`UnlockKey`] | Argon2id (RFC 9106) of the passphrase, 16 octets of salt and the [`cost`] | The next one |
-//! | [`WrappingKey`], one for each envelope | HKDF-SHA-256 of the unlock key, with the envelope's step | `wrapped_key` |
+//! | [`WrappingKey`], one for each envelope | SHA3-256 of the unlock key, with the envelope's step | `wrapped_key` |
 //! | [`DataKey`] | Random octets | The next two |
-//! | Body key | HKDF-SHA-256 of the data key | `body` |
-//! | Mark key | HKDF-SHA-256 of the data key | `mark` |
+//! | Body key | SHA3-256 of the data key | `body` |
+//! | Mark key | SHA3-256 of the data key | `mark` |
 //!
-//! HKDF (RFC 5869) is Extract without a salt, then Expand to 32 octets. The
-//! `info` is one of these labels, in ASCII, with one zero octet at its end:
+//! The hash is SHA3-256 (FIPS 202), as ADR 0003, rule 3 has it for what ASPIS
+//! defines. It is taken once, over a label in ASCII with one zero octet at its
+//! end, and what follows:
 //!
-//! | Derived | `info` |
+//! | Derived | SHA3-256 of |
 //! |---|---|
-//! | Wrapping key | `aspis-seal/1 wrapping key`, 0, then the 16 octets of the step |
-//! | Body key | `aspis-seal/1 body key`, 0 |
-//! | Mark key | `aspis-seal/1 mark key`, 0 |
+//! | Wrapping key | `aspis-seal/1 wrapping key`, 0, the unlock key (32 octets), the step (16) |
+//! | Body key | `aspis-seal/1 body key`, 0, the data key (32) |
+//! | Mark key | `aspis-seal/1 mark key`, 0, the data key (32) |
+//!
+//! Each label fixes the length of what follows it, so no two inputs can be
+//! read as each other.
 //!
 //! No label holds a zero octet before its end, so none is the start of
 //! another. A second wrap of the unlock key, such as one under a recovery
@@ -51,9 +55,10 @@
 //! | `wrapped_key`, 48 octets | The wrapping key, `key_nonce` | `aspis-seal/1 wrapped key`, 0, then format (2 octets), method (1), memory in KiB (4), passes (4), salt (16) and step (16), big-endian |
 //! | `body`, 16 to 7,900 octets | The body key, `nonce` | `aspis-seal/1 body`, 0, then the record |
 //!
-//! `mark`, 32 octets, says that the identity must be renewed. It is
-//! HMAC-SHA-256 (RFC 2104) under the mark key, over the record. It needs no
-//! nonce, so it can be set when no random numbers can be had. That somebody
+//! `mark`, 32 octets, says that the identity must be renewed. It is SHA3-256
+//! of `aspis-seal/1 mark`, 0, the mark key (32 octets) and the record. SHA-3
+//! needs no HMAC around it for this: its digest gives nobody a state to go on
+//! hashing from. It needs no nonce, so it can be set when no random numbers can be had. That somebody
 //! takes it away can't be noticed: what is left is the older record.
 //!
 //! The format is 1 and the method, a passphrase, is 1.
@@ -92,9 +97,9 @@
 //! The boot stub has no process isolation, so its old stack counts as
 //! readable. Every operation that uses a key therefore overwrites the stack
 //! below it: [`STACK`] octets, and
-//! [`aspis_crypto::argon2::STACK`] after a derivation. HKDF would otherwise
-//! leave the unlock key's pseudorandom key there, which opens every envelope
-//! of that passphrase without a guess. `crates/rt/tests/seal_secrets.rs`
+//! [`aspis_crypto::argon2::STACK`] after a derivation. SHA3-256 would
+//! otherwise leave the unlock key there, which opens every envelope of that
+//! passphrase without a guess. `crates/rt/tests/seal_secrets.rs`
 //! searches the used stack, and the heap memory that was freed.
 //!
 //! **What isn't cleared:** registers, which can hold pieces of a key until

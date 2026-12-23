@@ -20,7 +20,7 @@ use std::hint::black_box;
 
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::argon2::{Cost, Memory, derive};
-use aspis_crypto::mac::{HmacSha256, hkdf_sha256_extract};
+use aspis_crypto::hash::Sha3_256;
 use aspis_seal::{
     DataKey, Head, Next, Nonce, Phrase, STACK, Salt, SealCost, Step, UnlockKey, WrappingKey,
     check_mark, mark, open_body, page, seal_body,
@@ -85,16 +85,13 @@ fn freed(run: impl FnOnce()) -> Vec<Vec<u8>> {
 
 // The keys, worked out apart from `aspis-seal`.
 
-fn labeled(name: &str, step: &[u8]) -> Vec<u8> {
-    [b"aspis-seal/1 ", name.as_bytes(), b"\0", step].concat()
-}
-
-/// Extract and Expand of `key`.
-fn expanded(key: &[u8; 32], info: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let prk = hkdf_sha256_extract(None, key);
-    let mut out = [0; 32];
-    prk.expand(info, &mut out).unwrap();
-    (*prk.as_bytes(), out)
+/// SHA3-256 of a label, its zero octet, a key and what follows it.
+fn hashed(label: &str, key: &[u8; 32], more: &[u8]) -> [u8; 32] {
+    let mut hash = Sha3_256::new();
+    for part in [b"aspis-seal/1 ", label.as_bytes(), b"\0", key, more] {
+        hash.update(part);
+    }
+    hash.finalize()
 }
 
 struct Keys {
@@ -103,7 +100,9 @@ struct Keys {
     wanted: HashMap<[u8; 16], String>,
 }
 
-/// Every secret of both envelopes, in each form that it takes at work.
+/// Every secret of both envelopes. Each is at work as it is: SHA3-256 takes
+/// it into a state of zeros, and the cipher and BLAKE2b keep numbers whose
+/// octets lie in its order.
 fn keys() -> Keys {
     let cost = Cost::new(KIB, 1).unwrap();
     let mut memory = Memory::new(cost).unwrap();
@@ -111,33 +110,17 @@ fn keys() -> Keys {
         .unwrap()
         .as_bytes();
     let mut wanted = HashMap::new();
-    let mut add = |name: &str, key: &[u8; 32]| {
-        // As it is, and as HMAC pads it. SHA-256 also has each as numbers of
-        // 32 bits, whose octets lie the other way round.
-        for (form, pad) in [("", 0), (" with ipad", 0x36), (" with opad", 0x5c)] {
-            let mut octets = key.map(|o| o ^ pad);
-            want(&mut wanted, &format!("{name}{form}"), &octets);
-            octets
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .for_each(|w| w.reverse());
-            want(&mut wanted, &format!("{name}{form}, as numbers"), &octets);
-        }
-    };
+    let mut add = |name: &str, key: &[u8; 32]| want(&mut wanted, name, key);
     add("the unlock key", &unlock);
     let wrapping = STEPS.map(|step| {
-        let (prk, key) = expanded(&unlock, &labeled("wrapping key", &step));
-        add("the unlock key's PRK", &prk);
+        let key = hashed("wrapping key", &unlock, &step);
         add("a wrapping key", &key);
         key
     });
     for data in &DATA {
         add("a data key", data);
-        let (prk, body) = expanded(data, &labeled("body key", b""));
-        add("a data key's PRK", &prk);
-        add("a body key", &body);
-        add("a mark key", &expanded(data, &labeled("mark key", b"")).1);
+        add("a body key", &hashed("body key", data, b""));
+        add("a mark key", &hashed("mark key", data, b""));
     }
     want(&mut wanted, "the passphrase", PASSPHRASE);
     Keys {
@@ -319,23 +302,20 @@ fn the_same_work_without_the_wipe_leaves_keys_on_the_stack() {
         wrapping,
         wanted,
     } = keys();
-    let info = labeled("wrapping key", &STEPS[0]);
     let long = vec![0x11; 7884];
     let mut out = vec![0; 7900];
     let mut key = Box::new([0; 32]);
     let works: [(&str, &str, &mut dyn FnMut()); 3] = [
-        ("HKDF", "the unlock key's PRK", &mut || {
-            let prk = hkdf_sha256_extract(None, &unlock);
-            prk.expand(&info, &mut key[..]).unwrap();
+        ("a derivation", "the unlock key", &mut || {
+            *key = hashed("wrapping key", &unlock, &STEPS[0]);
         }),
         ("the cipher", "a wrapping key", &mut || {
             let cipher = ChaCha20Poly1305Key::from_bytes(&wrapping[0]);
             cipher.seal(&[1; 12], RECORD, &long, &mut out).unwrap();
         }),
-        ("HMAC", "a mark key", &mut || {
-            let mut tag = HmacSha256::new(&expanded(&DATA[0], &labeled("mark key", b"")).1);
-            tag.update(RECORD);
-            assert!(tag.verify(&[0; 32]).is_err());
+        ("a mark", "a mark key", &mut || {
+            let own = hashed("mark key", &DATA[0], b"");
+            assert_ne!(hashed("mark", &own, RECORD), [0; 32]);
         }),
     ];
     for (name, left, run) in works {

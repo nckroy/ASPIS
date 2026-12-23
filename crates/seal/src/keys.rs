@@ -8,7 +8,7 @@ use core::fmt;
 
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::argon2::{DerivedKey, Memory, derive};
-use aspis_crypto::mac::{HmacSha256, hkdf_sha256_extract};
+use aspis_crypto::hash::Sha3_256;
 use aspis_crypto::stack;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -37,6 +37,7 @@ pub(crate) mod label {
     pub(crate) const WRAPPING_KEY: &[u8] = b"aspis-seal/1 wrapping key\0";
     pub(crate) const BODY_KEY: &[u8] = b"aspis-seal/1 body key\0";
     pub(crate) const MARK_KEY: &[u8] = b"aspis-seal/1 mark key\0";
+    pub(crate) const MARK: &[u8] = b"aspis-seal/1 mark\0";
     pub(crate) const WRAPPED_KEY: &[u8] = b"aspis-seal/1 wrapped key\0";
     pub(crate) const BODY: &[u8] = b"aspis-seal/1 body\0";
 }
@@ -113,14 +114,16 @@ impl Drop for Octets {
     }
 }
 
-/// HKDF-SHA-256 of `key`, without a salt, with this `info`. It leaves the
-/// pseudorandom key on the stack, which is as good as `key`: only for use
-/// inside [`wiped`].
-fn hkdf(key: &[u8; KEY_LEN], info: &[u8]) -> Octets {
+/// SHA3-256 (ADR 0003, rule 3) of the label, then `key`, then `more`, whose
+/// length the label fixes. It leaves the hash's state on the stack, from which
+/// `key` can be worked out: only for use inside [`wiped`].
+fn derived(label: &[u8], key: &[u8; KEY_LEN], more: &[u8]) -> Octets {
+    let mut hash = Sha3_256::new();
+    for part in [label, key, more] {
+        hash.update(part);
+    }
     let mut out = Octets::zeros();
-    hkdf_sha256_extract(None, key)
-        .expand(info, &mut out.0[..])
-        .expect("32 octets are within HKDF's limit");
+    out.0.copy_from_slice(&hash.finalize());
     out
 }
 
@@ -173,11 +176,9 @@ impl UnlockKey {
 
     /// The wrapping key of the envelope with this step.
     pub fn wrapping_key(&self, step: &Step) -> WrappingKey {
-        let mut info = [0; label::WRAPPING_KEY.len() + Step::LEN];
-        let (start, end) = info.split_at_mut(label::WRAPPING_KEY.len());
-        start.copy_from_slice(label::WRAPPING_KEY);
-        end.copy_from_slice(step.as_bytes());
-        WrappingKey(wiped(|| hkdf(self.octets(), &info)))
+        WrappingKey(wiped(|| {
+            derived(label::WRAPPING_KEY, self.octets(), step.as_bytes())
+        }))
     }
 
     fn octets(&self) -> &[u8; KEY_LEN] {
@@ -233,12 +234,17 @@ impl DataKey {
 
     /// Only for use inside [`wiped`].
     pub(crate) fn body_cipher(&self) -> ChaCha20Poly1305Key {
-        ChaCha20Poly1305Key::from_bytes(&hkdf(self.octets(), label::BODY_KEY).0)
+        ChaCha20Poly1305Key::from_bytes(&derived(label::BODY_KEY, self.octets(), &[]).0)
     }
 
-    /// Only for use inside [`wiped`].
-    pub(crate) fn marker(&self) -> HmacSha256 {
-        HmacSha256::new(&hkdf(self.octets(), label::MARK_KEY).0[..])
+    /// The mark of `record`. Only for use inside [`wiped`].
+    pub(crate) fn mark(&self, record: &[u8]) -> [u8; Sha3_256::LEN] {
+        let key = derived(label::MARK_KEY, self.octets(), &[]);
+        let mut hash = Sha3_256::new();
+        for part in [label::MARK, &key.0[..], record] {
+            hash.update(part);
+        }
+        hash.finalize()
     }
 }
 
@@ -254,6 +260,7 @@ mod tests {
             label::WRAPPING_KEY,
             label::BODY_KEY,
             label::MARK_KEY,
+            label::MARK,
             label::WRAPPED_KEY,
             label::BODY,
         ];

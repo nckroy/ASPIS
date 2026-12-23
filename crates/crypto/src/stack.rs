@@ -4,10 +4,10 @@
 //! Work with a key whose traces on the stack are overwritten.
 //!
 //! The libraries leave copies on the stack that they used: HKDF its
-//! pseudorandom key, HMAC its padded key, ChaCha20 its key, Argon2 its last
-//! block. A server relies on its process isolation for those (the crate's
-//! documentation). A program without such isolation, as the boot stub is,
-//! runs the work through [`wiped`].
+//! pseudorandom key, HMAC its padded key, SHA-3 a key that it hashed, ChaCha20
+//! its key, Argon2 its last block. A server relies on its process isolation
+//! for those (the crate's documentation). A program without such isolation, as
+//! the boot stub is, runs the work through [`wiped`].
 
 use core::hint::black_box;
 
