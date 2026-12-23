@@ -38,7 +38,7 @@ impl TestKey {
     }
 }
 
-/// The 12 test keys of aspis-x509 (`crates/x509/tests/data/README.md`).
+/// The 14 test keys of aspis-x509 (`crates/x509/tests/data/README.md`).
 static KEYS: LazyLock<Vec<TestKey>> = LazyLock::new(|| {
     let text = include_str!("../../../x509/tests/data/keys.json");
     let field = |name: &str| -> Vec<String> {
@@ -59,6 +59,11 @@ static KEYS: LazyLock<Vec<TestKey>> = LazyLock::new(|| {
     assert_eq!(keys.len(), 14);
     keys
 });
+
+/// All of them.
+pub fn keys() -> &'static [TestKey] {
+    &KEYS
+}
 
 /// The test key of this name.
 pub fn key(name: &str) -> &'static TestKey {

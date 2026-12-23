@@ -37,6 +37,10 @@ pub const FORMAT: u16 = 1;
 /// The octets of a recovery key.
 pub const RECOVERY_KEY: usize = 32;
 
+/// How many sectors [`digest`] reads and [`write`] writes at once, 16 KiB.
+/// Each area has fewer, or a multiple of it.
+const TOGETHER: u32 = 32;
+
 /// The octets of the first sector that belong to the body.
 const FIRST: usize = SECTOR - HEADER;
 
@@ -336,8 +340,16 @@ pub fn write<D: Disk>(disk: &mut D, area: Area, body: &Body) -> Result<(), DiskE
         .split_at_checked(body.0.len().min(FIRST))
         .ok_or(DiskError::Length)?;
     let mut sector = Zeroizing::new([0; SECTOR]);
-    for (number, part) in (area.first() + 1..).zip(later.chunks(SECTOR)) {
-        fill(&mut sector, &[part]);
+    let whole = later.len() - later.len() % SECTOR;
+    let (whole, end) = later.split_at_checked(whole).ok_or(DiskError::Length)?;
+    let mut number = area.first() + 1;
+    for sectors in whole.chunks(TOGETHER as usize * SECTOR) {
+        disk.write(number, sectors).map_err(DiskError::Disk)?;
+        // At most `TOGETHER`.
+        number += (sectors.len() / SECTOR) as u32;
+    }
+    if !end.is_empty() {
+        fill(&mut sector, &[end]);
         disk.write(number, &sector[..]).map_err(DiskError::Disk)?;
     }
     let hash = sha3(body.octets());
@@ -357,14 +369,16 @@ pub fn write<D: Disk>(disk: &mut D, area: Area, body: &Body) -> Result<(), DiskE
 /// The SHA3-256 of all of an area's sectors, whatever they hold, or None if
 /// they are zeros.
 pub fn digest<D: Disk>(disk: &mut D, area: Area) -> Result<Option<[u8; 32]>, DiskError<D::Error>> {
-    let mut sector = Zeroizing::new([0; SECTOR]);
     let mut hash = Sha3_256::new();
     let mut empty = true;
-    for number in (area.first()..).take(area.sectors() as usize) {
-        disk.read(number, &mut sector[..])
-            .map_err(DiskError::Disk)?;
-        empty &= is_zero(&sector[..]);
-        hash.update(&sector[..]);
+    let mut sectors = Zeroizing::new(vec![0; TOGETHER.min(area.sectors()) as usize * SECTOR]);
+    for number in (area.first()..)
+        .step_by(TOGETHER as usize)
+        .take(area.sectors().div_ceil(TOGETHER) as usize)
+    {
+        disk.read(number, &mut sectors).map_err(DiskError::Disk)?;
+        empty &= is_zero(&sectors);
+        hash.update(&sectors);
     }
     Ok((!empty).then(|| hash.finalize()))
 }

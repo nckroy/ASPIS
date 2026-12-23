@@ -1,0 +1,1414 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A node that holds a ceremony: the real key service and the real
+//! authorization service over their own models of a disk, the real clock of
+//! the time service, and a second disk. It can be crashed at each call that
+//! the ceremony makes, answer late, not at all, or with an error.
+//!
+//! **Its clock is virtual.** While the ceremony waits, the services do their
+//! work, and the clock goes on to whatever is due next. So a run of hours
+//! takes milliseconds.
+//!
+//! It also watches the ceremony: what it logs, how long each call may take,
+//! what it destroys and what it counts as an answer.
+#![allow(dead_code)] // Each test file uses its own part of it.
+
+pub mod behind;
+pub mod person;
+pub mod scheme;
+pub mod time;
+pub mod watch;
+
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../keys/tests/common/model.rs"]
+pub mod keys;
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../authz/tests/common/sim.rs"]
+pub mod sim;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    rc::Rc,
+};
+
+use aspis_authz::{Authz, Caller, Composite, service::Next as Work};
+use aspis_ceremony::{
+    disk::{Area, Disk, RecoveryKey, SECTOR},
+    genesis::{FileKind, Genesis},
+    questions::{KeyState, Purpose, Row},
+    run::{End, Limits, Next, Run, Settings},
+    world::{self, *},
+};
+use aspis_interfaces::aspis::authz::v1::{
+    methods::{found, set_crl},
+    types::{self as authz, Role, u1},
+};
+use aspis_keys::{
+    AboutRoot, Keys,
+    service::{Client, ManageError, RootError as KeysRootError, SignError as KeysSignError},
+};
+use aspis_object_id::{ObjectId, Uuid};
+use aspis_time::Date;
+use aspis_tree::Path;
+use aspis_x509::{EnterpriseNumber, RealmDomain};
+use idl_rt::view::{Array, Bytes, Seq, Unknown};
+
+use behind::{Behind, SharedKeys};
+pub use keys::{Bound, Rng};
+use scheme::Remembered;
+use time::TimeService;
+
+/// The octets of the ceremony's disk.
+const DISK: usize = 768 * SECTOR;
+/// The true date of the first boot, 2027-01-01. Each later one is an hour
+/// after the last.
+pub const FIRST_BOOT: i64 = 1_798_761_600;
+pub const HOUR: i64 = 3_600;
+pub const MINUTE: u64 = 60 * SECOND;
+/// The most calls that a run may make.
+pub const MOST_CALLS: usize = 2_000;
+
+const CEREMONY: Caller<'static> = Caller {
+    client: 1,
+    role: Role::CEREMONY,
+    label: "ceremony",
+};
+/// The ceremony's account at the key service.
+const ACCOUNT: Client = Client(35);
+
+/// What a run asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Call {
+    KeyStatus,
+    List,
+    Create(Purpose),
+    Destroy(ObjectId),
+    DestroyRow(u8),
+    PublicKey,
+    Certify,
+    Sign(Purpose),
+    Make,
+    Fill,
+    Open,
+    RootSign,
+    Seal,
+    Sealed,
+    Recovery,
+    Check,
+    EndRoot,
+    Date,
+    Clock,
+    Confirm,
+    Generate,
+    Reserve,
+    AuthzStatus,
+    Settle,
+    Found,
+    SetCrl,
+    Newest,
+    Items,
+    Record,
+    File(FileKind),
+    Read(u32),
+    Write(u32),
+    Flush,
+    OpenAgain,
+}
+
+impl Call {
+    /// Whether it changes something that a person must have agreed to.
+    pub fn changes(self) -> bool {
+        use Call::*;
+        matches!(
+            self,
+            Create(_)
+                | Destroy(_)
+                | DestroyRow(_)
+                | Certify
+                | Make
+                | Settle
+                | Found
+                | SetCrl
+                | Confirm
+        ) || matches!(self, Write(first) if first != Area::Results.first())
+    }
+}
+
+/// What becomes of a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fate {
+    /// It is answered.
+    Well,
+    /// The ceremony ends before the call, or once it was done. With `power`
+    /// the whole machine does.
+    Crash { done: bool, power: bool },
+    /// Nobody answers in time. It may have been done all the same.
+    Lost { done: bool },
+    /// It gives its `n`th error, and nothing is done.
+    Fails(usize),
+    /// The service starts again just before it.
+    Restart(Service),
+}
+
+/// A service that can start again by itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Service {
+    Keys,
+    Authz,
+}
+
+/// The payload of a crash.
+struct Crash {
+    power: bool,
+}
+
+type Fates = Box<dyn FnMut(usize, Call) -> Fate>;
+type Event = (u64, Box<dyn FnOnce(&mut Node)>);
+
+/// The ceremony's own disk, with a cache that the power's loss empties.
+#[derive(Clone)]
+pub struct Usb {
+    pub durable: Vec<u8>,
+    pub written: Vec<u8>,
+    /// Whether what is read comes from the disk, and from no buffer.
+    is_fresh: bool,
+}
+
+fn range(first: u32, len: usize) -> std::ops::Range<usize> {
+    assert!(len > 0 && len.is_multiple_of(SECTOR), "whole sectors only");
+    let from = first as usize * SECTOR;
+    assert!(from + len <= DISK);
+    from..from + len
+}
+
+impl Usb {
+    fn new() -> Self {
+        Self {
+            durable: vec![0; DISK],
+            written: vec![0; DISK],
+            is_fresh: true,
+        }
+    }
+}
+
+/// For the person and for the tests, who write it at another machine.
+impl Disk for Usb {
+    type Error = std::convert::Infallible;
+
+    fn read(&mut self, first: u32, to: &mut [u8]) -> Result<(), Self::Error> {
+        to.copy_from_slice(&self.durable[range(first, to.len())]);
+        Ok(())
+    }
+
+    fn write(&mut self, first: u32, from: &[u8]) -> Result<(), Self::Error> {
+        self.durable[range(first, from.len())].copy_from_slice(from);
+        self.written.clone_from(&self.durable);
+        Ok(())
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Outcome {
+    Over(End),
+    /// The ceremony, or the machine, stopped in it.
+    Crashed,
+}
+
+impl Outcome {
+    #[track_caller]
+    pub fn end(self) -> End {
+        match self {
+            Outcome::Over(end) => end,
+            Outcome::Crashed => panic!("it crashed"),
+        }
+    }
+}
+
+pub struct Node {
+    seed: u64,
+    pub boots: u64,
+    /// The key service's machine.
+    pub machine: keys::World,
+    pub keys: SharedKeys,
+    /// The authorization service's storage.
+    pub files: sim::Machine,
+    pub authz: Authz<Behind, Composite>,
+    pub time: time::Shared,
+    pub usb: Usb,
+    /// The key service signs no root until then.
+    pub deaf_until: Rc<Cell<u64>>,
+    /// How long a search for a key takes.
+    pub search: u64,
+    search_ends: Option<u64>,
+    last_found: Option<usize>,
+    root_key: Option<usize>,
+    /// The octets for the ceremony alone, so that they don't depend on what
+    /// the services draw.
+    rng: Rng,
+    /// The number of the next ID in this boot.
+    numbers: u64,
+    pub settings: Settings,
+
+    pub fates: Fates,
+    /// How long a call takes.
+    pub latency: u64,
+    /// What happens when, in this boot.
+    pub events: VecDeque<Event>,
+    /// The calls of the last run.
+    pub calls: Vec<Call>,
+    /// Whether the last fate that failed had such an error.
+    pub had_error: bool,
+    /// The lines of the last run, and of all of them.
+    pub log: Vec<String>,
+    pub all_logs: Vec<String>,
+    /// What no log may have.
+    pub secrets: Vec<Vec<u8>>,
+    pub watch: watch::Watch,
+}
+
+impl Node {
+    /// A node that has never had a realm, before its first start.
+    pub fn new(seed: u64) -> Self {
+        // The keys of all nodes are counted together, so there is one node.
+        scheme::none_open();
+        let machine = keys::World::new(seed);
+        let files = sim::Machine::new(seed, sim::Signer::Real(&scheme::KEYS[0]));
+        let time = Rc::new(RefCell::new(TimeService::new(FIRST_BOOT)));
+        let deaf_until = Rc::new(Cell::new(0));
+        let (keys, authz) = services(&machine, &files, &time, &deaf_until, true);
+        let mut node = Self {
+            seed,
+            boots: 0,
+            machine,
+            keys,
+            files,
+            authz,
+            time,
+            usb: Usb::new(),
+            deaf_until,
+            search: 2 * MINUTE,
+            search_ends: None,
+            last_found: None,
+            root_key: None,
+            rng: Rng::new(seed),
+            numbers: 0,
+            settings: Settings::new(EnterpriseNumber::example()),
+            fates: Box::new(|_, _| Fate::Well),
+            latency: SECOND / 1000,
+            events: VecDeque::new(),
+            calls: Vec::new(),
+            had_error: false,
+            log: Vec::new(),
+            all_logs: Vec::new(),
+            secrets: Vec::new(),
+            watch: watch::Watch::default(),
+        };
+        node.boot();
+        node
+    }
+
+    /// The machine starts, or starts again. What wasn't stored is gone.
+    pub fn boot(&mut self) {
+        self.boots += 1;
+        self.usb.written.clone_from(&self.usb.durable);
+        self.usb.is_fresh = true;
+        self.machine.reboot();
+        self.files.sim().crash(true);
+        let epoch = FIRST_BOOT + (self.boots as i64 - 1) * HOUR;
+        self.time.borrow_mut().boot(epoch);
+        self.set_now(SECOND);
+        // So that every machine draws alike in its nth boot, whatever became
+        // of the ones before.
+        self.rng = Rng::new(self.seed ^ (self.boots << 32));
+        self.machine.sim().rng = Rng::new(self.seed ^ (self.boots << 40));
+        self.numbers = self.boots << 16;
+        self.deaf_until.set(0);
+        self.events.clear();
+        self.fates = Box::new(|_, _| Fate::Well);
+        self.files.sim().all_well();
+        self.search_ends = None;
+        self.last_found = None;
+        self.root_key = None;
+        self.start(true);
+    }
+
+    fn start(&mut self, first_run: bool) {
+        let made = services(
+            &self.machine,
+            &self.files,
+            &self.time,
+            &self.deaf_until,
+            first_run,
+        );
+        (self.keys, self.authz) = made;
+    }
+
+    /// One service starts again, and forgets what it hasn't stored.
+    fn restart(&mut self, service: Service) {
+        let behind = |node: &Self, keys: &SharedKeys| Behind {
+            files: node.files.clone(),
+            node: node.machine.clone(),
+            keys: keys.clone(),
+            time: node.time.clone(),
+            deaf_until: node.deaf_until.clone(),
+        };
+        match service {
+            Service::Keys => {
+                let keys = self.machine.start_with::<Remembered>(false);
+                *self.keys.borrow_mut() = keys;
+                self.search_ends = None;
+                self.root_key = None;
+            }
+            Service::Authz => {
+                self.files.sim().crash(false);
+                let number = Some(EnterpriseNumber::example());
+                self.authz = Authz::new(behind(self, &self.keys), number);
+            }
+        }
+    }
+
+    pub fn now(&self) -> u64 {
+        self.machine.see().now.max(self.files.look().now)
+    }
+
+    fn set_now(&self, now: u64) {
+        self.machine.sim().now = now;
+        self.files.sim().now = now;
+    }
+
+    /// The clock goes on, and what was to happen by then happens.
+    fn go_on(&mut self, now: u64) {
+        self.set_now(now.max(self.now()));
+        while self.events.front().is_some_and(|(at, _)| *at <= self.now()) {
+            let (_, what) = self.events.pop_front().unwrap();
+            what(self);
+        }
+    }
+
+    /// Has something happen at this count of this boot. Later ones come
+    /// after earlier ones.
+    pub fn at(&mut self, when: u64, what: impl FnOnce(&mut Node) + 'static) {
+        self.events.push_back((when, Box::new(what)));
+    }
+
+    /// The services do what is due, and say when something is due next.
+    pub fn work(&mut self) -> u64 {
+        let now = self.now();
+        self.set_now(now);
+        let mut next = self.time.borrow_mut().work(now);
+        next = next.min(self.keys.borrow_mut().work().0);
+        let node = self.keys.borrow().status().node;
+        self.time.borrow_mut().named(node);
+        next = next.min(self.look_for_a_key());
+        self.set_now(self.now());
+        let own = match self.turn(|authz| authz.background()) {
+            Work::Now => self.now(),
+            Work::At(at) => at.0,
+            Work::Idle(at) => at.map_or(u64::MAX, |at| at.0),
+        };
+        if let Some((at, _)) = self.events.front() {
+            next = next.min(*at);
+        }
+        next.min(own)
+    }
+
+    /// One turn of the authorization service.
+    fn turn<T>(&mut self, act: impl FnOnce(&mut Authz<Behind, Composite>) -> T) -> T {
+        self.set_now(self.now());
+        self.files.sim().begin_turn();
+        let done = act(&mut self.authz);
+        self.set_now(self.now());
+        self.files.sim().end_turn();
+        done
+    }
+
+    fn look_for_a_key(&mut self) -> u64 {
+        let world = self.keys.borrow_mut().world().clone();
+        if world.job().is_idle() {
+            return u64::MAX;
+        }
+        let ends = *self.search_ends.get_or_insert(self.now() + self.search);
+        if self.now() < ends {
+            return ends;
+        }
+        self.search_ends = None;
+        let n = self.free_key();
+        world.sim().stock = vec![scheme::found(n)];
+        if world.search() && world.see().stock.is_empty() {
+            self.last_found = Some(n);
+        }
+        world.sim().stock.clear();
+        self.now()
+    }
+
+    /// A test key that nothing on this node has.
+    fn free_key(&self) -> usize {
+        let sim = self.machine.see();
+        let rows = sim.disk.keys();
+        let slot = sim.disk.slot();
+        let is_free = |n: &usize| {
+            let public = &scheme::PUBLIC[*n];
+            Some(*n) != self.last_found
+                && Some(*n) != self.root_key
+                && slot.as_ref().is_none_or(|slot| slot.public_key() != public)
+                && rows.iter().all(|(_, row)| row.public_key() != public)
+        };
+        (0..scheme::PUBLIC.len()).find(is_free).expect("a free key")
+    }
+
+    /// The services work until this is true, or until then.
+    pub fn idle(&mut self, until: u64, mut done: impl FnMut(&Self) -> bool) {
+        let mut bound = Bound::new(200_000, 100);
+        loop {
+            bound.step();
+            let next = self.work();
+            let now = self.now();
+            if done(self) || now >= until {
+                return;
+            }
+            self.go_on(next.max(now + SECOND / 1000).min(until));
+        }
+    }
+
+    // ---- Runs ------------------------------------------------------------
+
+    /// One run, in this boot.
+    pub fn run(&mut self) -> Outcome {
+        self.calls.clear();
+        self.log.clear();
+        self.had_error = false;
+        self.watch.begin();
+        let settings = self.settings;
+        let began = self.now();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut run = Run::new(Session(self), settings);
+            for _ in 0..20 {
+                if let Next::Over(end) = run.step() {
+                    // It says the same again, and does nothing.
+                    assert_eq!(run.step(), Next::Over(end.clone()));
+                    return end;
+                }
+            }
+            panic!("a run has ten steps");
+        }));
+        let outcome = match outcome {
+            Ok(end) => Outcome::Over(end),
+            Err(payload) => match payload.downcast::<Crash>() {
+                Ok(crash) => {
+                    self.keys.borrow_mut().root_client_left(ACCOUNT);
+                    self.root_key = None;
+                    if crash.power {
+                        self.boot();
+                    }
+                    Outcome::Crashed
+                }
+                Err(other) => resume_unwind(other),
+            },
+        };
+        if let Outcome::Over(_) = outcome {
+            assert_eq!(self.keys.borrow().root_client(), None, "a root key stays");
+            let limits = settings.limits;
+            let most = limits.run + limits.after_found();
+            assert!(
+                self.now() - began <= most,
+                "a run of {} ns",
+                self.now() - began
+            );
+        }
+        self.fates = Box::new(|_, _| Fate::Well);
+        self.all_logs.extend(self.log.iter().cloned());
+        self.check();
+        outcome
+    }
+
+    /// A run whose nth call, from 0 on, has this fate.
+    pub fn run_with(&mut self, n: usize, fate: Fate) -> Outcome {
+        self.fates = Box::new(move |i, _| if i == n { fate } else { Fate::Well });
+        self.run()
+    }
+
+    pub fn logged(&self, what: &str) -> bool {
+        self.log.iter().any(|line| line.contains(what))
+    }
+
+    /// The lines of the last run, for a failure's message.
+    pub fn told(&self) -> String {
+        self.log.join("\n")
+    }
+}
+
+type Services = (SharedKeys, Authz<Behind, Composite>);
+
+fn services(
+    machine: &keys::World,
+    files: &sim::Machine,
+    time: &time::Shared,
+    deaf_until: &Rc<Cell<u64>>,
+    first_run: bool,
+) -> Services {
+    let keys: Keys<keys::World, Remembered> = machine.start_with(first_run);
+    let keys = Rc::new(RefCell::new(keys));
+    let behind = Behind {
+        files: files.clone(),
+        node: machine.clone(),
+        keys: keys.clone(),
+        time: time.clone(),
+        deaf_until: deaf_until.clone(),
+    };
+    let authz = Authz::new(behind, Some(EnterpriseNumber::example()));
+    (keys, authz)
+}
+
+// ---- The ceremony's world -----------------------------------------------
+
+/// The node as a run sees it.
+pub struct Session<'a>(pub &'a mut Node);
+
+impl Session<'_> {
+    /// One call, which may take `limit` at most.
+    fn call<T, E: Copy>(
+        &mut self,
+        call: Call,
+        until: Time,
+        lost: E,
+        errors: &[E],
+        act: impl FnOnce(&mut Node) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let node = &mut *self.0;
+        let n = node.calls.len();
+        assert!(n < MOST_CALLS, "too many calls: {:?}", &node.calls[..60]);
+        node.calls.push(call);
+        let limits = &node.settings.limits;
+        let limit = match call {
+            Call::Found | Call::SetCrl => limits.commit,
+            _ => limits.call,
+        };
+        let now = node.now();
+        assert!(until.0 > now, "{call:?} gets no time");
+        assert!(until.0 - now <= limit, "{call:?} gets too long");
+        let fate = (node.fates)(n, call);
+        let crash = |power| -> ! { resume_unwind(Box::new(Crash { power })) };
+        if let Fate::Crash { done: false, power } = fate {
+            crash(power)
+        }
+        if let Fate::Fails(error) = fate {
+            node.had_error = error < errors.len();
+            if let Some(error) = errors.get(error) {
+                node.go_on(now + node.latency);
+                return Err(*error);
+            }
+        }
+        if fate == (Fate::Lost { done: false }) {
+            node.go_on(until.0);
+            return Err(lost);
+        }
+        if let Fate::Restart(service) = fate {
+            node.restart(service);
+        }
+        if call.changes() {
+            watch::before_change(node, call);
+        }
+        node.go_on(now + node.latency.min(until.0 - now));
+        let answer = act(node);
+        match fate {
+            Fate::Crash { power, .. } => crash(power),
+            Fate::Lost { .. } => {
+                node.go_on(until.0);
+                Err(lost)
+            }
+            // Its own work may have taken longer than anybody waited.
+            _ if node.now() > until.0 => Err(lost),
+            _ => answer,
+        }
+    }
+}
+
+impl Clock for Session<'_> {
+    fn now(&mut self) -> Time {
+        Time(self.0.now())
+    }
+}
+
+impl Points for Session<'_> {
+    fn count(&mut self, point: Point) -> u64 {
+        self.0.count(point)
+    }
+
+    fn wait(&mut self, point: Point, seen: u64, until: Time) {
+        let wake = self.0.settings.limits.wake;
+        assert!(until.0 <= self.0.now() + wake, "a wait without a look");
+        self.0.idle(until.0, |node| node.count(point) > seen);
+    }
+}
+
+impl Node {
+    fn count(&self, point: Point) -> u64 {
+        match point {
+            Point::Keys => self.machine.see().changes,
+            Point::Authz => self.files.look().changes,
+            Point::Time => self.time.borrow().changes,
+        }
+    }
+}
+
+impl Log for Session<'_> {
+    fn line(&mut self, line: &str) {
+        assert!(!line.contains(['\n', '\r']), "one line only");
+        self.0.log.push(line.to_owned());
+    }
+}
+
+const WAITS: aspis_interfaces::aspis::keys::v1::types::WaitsFor =
+    aspis_interfaces::aspis::keys::v1::types::WaitsFor::STORAGE;
+
+fn key_error(error: ManageError) -> KeyError {
+    match error {
+        ManageError::NotNow(waits) => KeyError::NotNow(waits.number()),
+        ManageError::Stopped => KeyError::Stopped,
+        ManageError::Exists(key) => KeyError::Exists(key),
+        ManageError::NoSpare => KeyError::NoSpare,
+        ManageError::NoRoom => KeyError::NoRoom,
+        ManageError::NoSuchKey => KeyError::NoSuchKey,
+        ManageError::Damaged => KeyError::Damaged,
+        ManageError::StorageOffline => KeyError::StorageOffline,
+        ManageError::Unfinished => KeyError::Unfinished,
+        ManageError::OtherRealm => KeyError::OtherRealm,
+        ManageError::BadRealm => KeyError::BadRealm,
+        ManageError::BadDate => KeyError::BadDate,
+    }
+}
+
+fn root_error(error: KeysRootError) -> RootError {
+    match error {
+        KeysRootError::NotNow(waits) => RootError::NotNow(waits.number()),
+        KeysRootError::Stopped => RootError::Stopped,
+        KeysRootError::NoSpare => RootError::NoSpare,
+        KeysRootError::Busy => RootError::Busy,
+        KeysRootError::NoRoot => RootError::NoRoot,
+        KeysRootError::NotSealed => RootError::NotSealed,
+        KeysRootError::AlreadySaved => RootError::AlreadySaved,
+        KeysRootError::OutOfOrder { filled } => RootError::OutOfOrder { filled },
+        KeysRootError::BadFile => RootError::BadFile,
+        KeysRootError::Unchecked => RootError::Unchecked,
+        KeysRootError::UsedUp => RootError::UsedUp,
+    }
+}
+
+/// Every error of a call that changes keys but the lost one.
+fn key_errors(key: ObjectId) -> [KeyError; 9] {
+    [
+        KeyError::NotNow(WAITS),
+        KeyError::Stopped,
+        KeyError::Exists(key),
+        KeyError::NoSpare,
+        KeyError::NoRoom,
+        KeyError::NoSuchKey,
+        KeyError::Damaged,
+        KeyError::StorageOffline,
+        KeyError::Unfinished,
+    ]
+}
+
+const ROOT_ERRORS: [RootError; 10] = [
+    RootError::NotNow(WAITS),
+    RootError::Stopped,
+    RootError::NoSpare,
+    RootError::Busy,
+    RootError::NoRoot,
+    RootError::NotSealed,
+    RootError::OutOfOrder { filled: 7 },
+    RootError::BadFile,
+    RootError::Unchecked,
+    RootError::UsedUp,
+];
+
+pub fn to_purpose(purpose: Purpose) -> aspis_keys::Purpose {
+    aspis_keys::Purpose::from_number(aspis_interfaces::aspis::keys::record::v1::types::Purpose(
+        purpose.0,
+    ))
+    .expect("a purpose")
+}
+
+/// The rows as `list` gives them.
+pub fn rows(node: &Node) -> Vec<Row> {
+    let listed = node.keys.borrow().list();
+    listed
+        .iter()
+        .map(|row| Row {
+            row: row.row as u8,
+            state: KeyState(row.state.number().0),
+            key: row.about.as_ref().map(|about| about.key),
+            purpose: row
+                .about
+                .as_ref()
+                .map(|about| Purpose(about.purpose.number().0)),
+        })
+        .collect()
+}
+
+fn boxed(octets: &[u8]) -> Box<PublicKey> {
+    Box::new(octets.try_into().unwrap())
+}
+
+impl KeyService for Session<'_> {
+    fn status(&mut self, until: Time) -> Result<KeyStatus, NoAnswer> {
+        self.call(Call::KeyStatus, until, NoAnswer, &[], |node| {
+            let status = node.keys.borrow().status();
+            Ok(KeyStatus {
+                phase: status.phase.number(),
+                problem: status.problem.map(|p| p.number()),
+                waits_for: status.waits_for.map(|w| w.number()),
+                node: status.node,
+                former: status.former,
+                realm: status.realm,
+            })
+        })
+    }
+
+    fn list(&mut self, until: Time) -> Result<Vec<Row>, NoAnswer> {
+        self.call(Call::List, until, NoAnswer, &[], |node| Ok(rows(node)))
+    }
+
+    fn create(&mut self, purpose: Purpose, until: Time) -> Result<ObjectId, KeyError> {
+        let errors = key_errors(super::common::ids().rpc_ca);
+        self.call(
+            Call::Create(purpose),
+            until,
+            KeyError::NoAnswer,
+            &errors,
+            |node| {
+                let made = node.keys.borrow_mut().create(to_purpose(purpose));
+                made.map_err(key_error)
+            },
+        )
+    }
+
+    fn destroy(&mut self, key: &ObjectId, until: Time) -> Result<(), KeyError> {
+        let errors = key_errors(*key);
+        self.call(
+            Call::Destroy(*key),
+            until,
+            KeyError::NoAnswer,
+            &errors,
+            |node| node.keys.borrow_mut().destroy(key).map_err(key_error),
+        )
+    }
+
+    fn destroy_row(&mut self, row: u8, until: Time) -> Result<(), KeyError> {
+        let errors = key_errors(super::common::ids().rpc_ca);
+        self.call(
+            Call::DestroyRow(row),
+            until,
+            KeyError::NoAnswer,
+            &errors,
+            |node| node.keys.borrow_mut().destroy_row(row).map_err(key_error),
+        )
+    }
+
+    fn public_key(
+        &mut self,
+        key: Option<&ObjectId>,
+        until: Time,
+    ) -> Result<Box<PublicKey>, KeyError> {
+        let errors = [
+            KeyError::NotNow(WAITS),
+            KeyError::Stopped,
+            KeyError::NoSuchKey,
+        ];
+        self.call(
+            Call::PublicKey,
+            until,
+            KeyError::NoAnswer,
+            &errors,
+            |node| {
+                let keys = node.keys.borrow();
+                keys.public_key_of(key).map(boxed).map_err(key_error)
+            },
+        )
+    }
+
+    fn certify_node(
+        &mut self,
+        realm: &RealmDomain,
+        at: Date,
+        until: Time,
+    ) -> Result<Vec<u8>, KeyError> {
+        let errors = [
+            KeyError::NotNow(WAITS),
+            KeyError::Stopped,
+            KeyError::StorageOffline,
+            KeyError::Unfinished,
+            KeyError::OtherRealm,
+            KeyError::BadRealm,
+            KeyError::BadDate,
+        ];
+        self.call(Call::Certify, until, KeyError::NoAnswer, &errors, |node| {
+            let mut keys = node.keys.borrow_mut();
+            let certificate = keys.certify_node(realm.as_str(), at.seconds());
+            certificate.map_err(key_error)
+        })
+    }
+
+    fn sign(
+        &mut self,
+        purpose: Purpose,
+        key: &ObjectId,
+        digest: &Digest,
+        until: Time,
+    ) -> Result<Box<Signature>, SignError> {
+        let errors = [
+            SignError::NotNow(WAITS),
+            SignError::Locked,
+            SignError::NoKey,
+            SignError::Stopped,
+        ];
+        self.call(
+            Call::Sign(purpose),
+            until,
+            SignError::NoAnswer,
+            &errors,
+            |node| {
+                let mut keys = node.keys.borrow_mut();
+                let error = |error| match error {
+                    KeysSignError::NotNow(waits) => SignError::NotNow(waits.number()),
+                    KeysSignError::Locked => SignError::Locked,
+                    KeysSignError::NoKey => SignError::NoKey,
+                    KeysSignError::Stopped => SignError::Stopped,
+                };
+                let bound = keys.bind(to_purpose(purpose)).map_err(error)?;
+                if bound != *key {
+                    return Err(SignError::NoKey);
+                }
+                keys.sign(key, digest).map_err(error)
+            },
+        )
+    }
+}
+
+impl Node {
+    /// One call to the root key's interface.
+    fn root<T>(
+        &mut self,
+        ask: impl FnOnce(&mut Keys<keys::World, Remembered>) -> Result<T, KeysRootError>,
+    ) -> Result<T, RootError> {
+        ask(&mut self.keys.borrow_mut()).map_err(root_error)
+    }
+
+    fn has_root_key(&mut self, public: &PublicKey) {
+        self.root_key = scheme::PUBLIC.iter().position(|key| *key == public);
+    }
+
+    fn keeps_secret(&mut self, recovery: &RecoveryKey) {
+        let octets = recovery.octets().to_vec();
+        if !self.secrets.contains(&octets) {
+            self.secrets.push(octets);
+        }
+    }
+}
+
+impl RootKey for Session<'_> {
+    fn make(
+        &mut self,
+        realm: &ObjectId,
+        generation: u32,
+        until: Time,
+    ) -> Result<Box<PublicKey>, RootError> {
+        self.call(
+            Call::Make,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                let about = AboutRoot {
+                    realm: *realm,
+                    generation: generation.try_into().unwrap(),
+                };
+                let made = node.root(|keys| keys.make_root(ACCOUNT, about).map(boxed))?;
+                node.has_root_key(&made);
+                Ok(made)
+            },
+        )
+    }
+
+    fn fill(&mut self, offset: u16, piece: &[u8], until: Time) -> Result<(), RootError> {
+        assert!((1..=PIECE).contains(&piece.len()));
+        self.call(
+            Call::Fill,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| node.root(|keys| keys.fill_root(ACCOUNT, offset, piece)),
+        )
+    }
+
+    fn open(
+        &mut self,
+        length: u16,
+        recovery: &RecoveryKey,
+        until: Time,
+    ) -> Result<Box<PublicKey>, RootError> {
+        self.0.keeps_secret(recovery);
+        self.call(
+            Call::Open,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                let open = |keys: &mut Keys<keys::World, Remembered>| {
+                    keys.open_root(ACCOUNT, length, recovery.octets())
+                        .map(boxed)
+                };
+                let opened = node.root(open)?;
+                node.has_root_key(&opened);
+                Ok(opened)
+            },
+        )
+    }
+
+    fn sign(&mut self, digest: &Digest, until: Time) -> Result<Box<Signature>, RootError> {
+        self.call(
+            Call::RootSign,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| node.root(|keys| keys.sign_with_root(ACCOUNT, digest)),
+        )
+    }
+
+    fn seal(&mut self, until: Time) -> Result<(), RootError> {
+        self.call(
+            Call::Seal,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| node.root(|keys| keys.seal_root(ACCOUNT)),
+        )
+    }
+
+    fn sealed(&mut self, until: Time) -> Result<Vec<u8>, RootError> {
+        self.call(
+            Call::Sealed,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| node.root(|keys| keys.sealed_root(ACCOUNT).map(<[u8]>::to_vec)),
+        )
+    }
+
+    fn recovery(&mut self, until: Time) -> Result<RecoveryKey, RootError> {
+        self.call(
+            Call::Recovery,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                let recovery = node.root(|keys| {
+                    let octets = keys.root_recovery(ACCOUNT)?;
+                    Ok(RecoveryKey::copied(octets).unwrap())
+                })?;
+                node.keeps_secret(&recovery);
+                Ok(recovery)
+            },
+        )
+    }
+
+    fn check(&mut self, length: u16, recovery: &RecoveryKey, until: Time) -> Result<(), RootError> {
+        self.call(
+            Call::Check,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                let usb = &node.usb;
+                assert!(usb.is_fresh, "what is checked comes from a buffer");
+                assert!(usb.durable == usb.written, "it isn't flushed");
+                node.root(|keys| keys.check_root(ACCOUNT, length, recovery.octets()))
+            },
+        )
+    }
+
+    fn end(&mut self, until: Time) -> Result<(), RootError> {
+        self.call(
+            Call::EndRoot,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                node.root(|keys| keys.end_root(ACCOUNT))?;
+                node.root_key = None;
+                Ok(())
+            },
+        )
+    }
+
+    fn leave(&mut self) {
+        self.0.keys.borrow_mut().root_client_left(ACCOUNT);
+        self.0.root_key = None;
+    }
+}
+
+impl world::TimeService for Session<'_> {
+    fn date(&mut self, until: Time) -> Result<Date, NowError> {
+        let errors = [NowError::NoTime];
+        self.call(Call::Date, until, NowError::NoAnswer, &errors, |node| {
+            node.time.borrow().date(node.now())
+        })
+    }
+
+    fn clock(&mut self, until: Time) -> Result<Shown, NoAnswer> {
+        self.call(Call::Clock, until, NoAnswer, &[], |node| {
+            Ok(node.time.borrow().shown(node.now()))
+        })
+    }
+
+    fn confirm(
+        &mut self,
+        time: Date,
+        at: u64,
+        go_back: bool,
+        until: Time,
+    ) -> Result<u64, ConfirmError> {
+        let errors = [
+            ConfirmError::BeforeBuild(time),
+            ConfirmError::BeforeFloor(time),
+            ConfirmError::BadMoment,
+            ConfirmError::Loading,
+            ConfirmError::ClockMoved,
+        ];
+        self.call(
+            Call::Confirm,
+            until,
+            ConfirmError::NoAnswer,
+            &errors,
+            |node| {
+                let now = node.now();
+                node.watch.confirmed(time, node.time.borrow().truth(at));
+                node.time.borrow_mut().confirm(time, at, go_back, now)
+            },
+        )
+    }
+}
+
+impl Entropy for Session<'_> {
+    fn generate(&mut self, out: &mut [u8], until: Time) -> Result<(), EntropyError> {
+        assert!(out.len() <= 512);
+        let errors = [EntropyError::NotYet];
+        self.call(
+            Call::Generate,
+            until,
+            EntropyError::NoAnswer,
+            &errors,
+            |node| {
+                node.rng.fill(out);
+                Ok(())
+            },
+        )
+    }
+}
+
+impl Sequence for Session<'_> {
+    fn reserve(
+        &mut self,
+        authority: &Uuid,
+        count: u32,
+        until: Time,
+    ) -> Result<(u64, u64), SequenceError> {
+        let errors = [
+            SequenceError::NoSuchAuthority,
+            SequenceError::Exhausted,
+            SequenceError::VolumeOffline,
+        ];
+        self.call(
+            Call::Reserve,
+            until,
+            SequenceError::NoAnswer,
+            &errors,
+            |node| {
+                if node.keys.borrow().status().node != Some(*authority) {
+                    return Err(SequenceError::NoSuchAuthority);
+                }
+                let first = node.numbers + 1;
+                node.numbers += u64::from(count);
+                Ok((first, node.numbers))
+            },
+        )
+    }
+}
+
+fn set_error(error: aspis_authz::SetError) -> SetError {
+    use aspis_authz::SetError as E;
+    match error {
+        E::Invalid { why, index } => SetError::Invalid { why, index },
+        E::NoSpace => SetError::NoSpace,
+        E::Spread => SetError::Spread,
+        E::LogFull => SetError::LogFull,
+        E::Sealed => SetError::Sealed,
+        E::NoState => SetError::NoState,
+        E::NotNow(waits) => SetError::NotNow(waits),
+        E::Unsigned(epoch) => SetError::Unsigned(epoch),
+        E::Unfinished => SetError::Unfinished,
+        _ => SetError::Other,
+    }
+}
+
+fn read_error(error: aspis_authz::ReadError) -> ReadError {
+    use aspis_authz::ReadError as E;
+    match error {
+        E::NotNow => ReadError::NotNow,
+        E::Moved(epoch) => ReadError::Moved(epoch),
+        E::NoRecord | E::NoFile => ReadError::NotThere,
+        _ => ReadError::Other,
+    }
+}
+
+const SET_ERRORS: [SetError; 9] = [
+    SetError::NotNow(authz::WaitsFor::STORAGE),
+    SetError::Invalid {
+        why: authz::Why::RECORD,
+        index: Some(3),
+    },
+    SetError::NoSpace,
+    SetError::Spread,
+    SetError::LogFull,
+    SetError::Sealed,
+    SetError::NoState,
+    // It wasn't stored after all.
+    SetError::Unfinished,
+    SetError::Other,
+];
+
+const READ_ERRORS: [ReadError; 4] = [
+    ReadError::NotNow,
+    ReadError::Moved(9),
+    ReadError::NotThere,
+    ReadError::Other,
+];
+
+impl world::Authz for Session<'_> {
+    fn authz_status(&mut self, until: Time) -> Result<AuthzStatus, NoAnswer> {
+        self.call(Call::AuthzStatus, until, NoAnswer, &[], |node| {
+            let status = node.authz.status();
+            Ok(AuthzStatus {
+                phase: phase(status.phase),
+                realm: status.realm,
+                epoch: status.epoch,
+                signed_epoch: status.signed_epoch,
+                crl_number: status.crl_number,
+            })
+        })
+    }
+
+    fn settle(&mut self, own: &Uuid, was: Option<&Uuid>, until: Time) -> Result<(), SetError> {
+        self.call(
+            Call::Settle,
+            until,
+            SetError::NoAnswer,
+            &SET_ERRORS,
+            |node| {
+                let settled = node.turn(|authz| authz.settle(&CEREMONY, *own, was.copied()));
+                settled.map_err(set_error)
+            },
+        )
+    }
+
+    fn found(
+        &mut self,
+        realm: &ObjectId,
+        genesis: &Genesis,
+        actor: &ObjectId,
+        until: Time,
+    ) -> Result<u64, SetError> {
+        self.call(
+            Call::Found,
+            until,
+            SetError::NoAnswer,
+            &SET_ERRORS,
+            |node| {
+                watch::before_found(node, realm);
+                let paths: Vec<_> = genesis
+                    .changes
+                    .iter()
+                    .map(|put| put.path.octets())
+                    .collect();
+                let changes: Vec<_> = genesis
+                    .changes
+                    .iter()
+                    .zip(&paths)
+                    .map(|(put, path)| {
+                        authz::Change::Put(authz::Put {
+                            path: Array(Seq::Slice(path)),
+                            length: put.length,
+                            was: None,
+                        })
+                    })
+                    .collect();
+                let files: Vec<_> = genesis
+                    .files
+                    .iter()
+                    .map(|file| authz::File {
+                        kind: u1::FileKind(file.kind.0),
+                        length: file.length,
+                    })
+                    .collect();
+                let request = found::Request {
+                    realm: realm.octets(),
+                    changes: Seq::from(&changes[..]),
+                    records: Bytes::from(&genesis.records[..]),
+                    files: Seq::from(&files[..]),
+                    octets: Bytes::from(&genesis.octets[..]),
+                    actor: Some(actor.octets()),
+                    unknown_: Unknown::default(),
+                };
+                node.turn(|authz| authz.found(&CEREMONY, &request))
+                    .map_err(set_error)
+            },
+        )
+    }
+
+    fn set_crl(&mut self, crl: &[u8], until: Time) -> Result<u64, SetError> {
+        self.call(
+            Call::SetCrl,
+            until,
+            SetError::NoAnswer,
+            &SET_ERRORS,
+            |node| {
+                let request = set_crl::Request {
+                    crl: Bytes::from(crl),
+                    unknown_: Unknown::default(),
+                };
+                node.turn(|authz| authz.set_crl(&CEREMONY, &request))
+                    .map_err(set_error)
+            },
+        )
+    }
+
+    fn newest(&mut self, until: Time) -> Result<Newest, ReadError> {
+        self.call(
+            Call::Newest,
+            until,
+            ReadError::NoAnswer,
+            &READ_ERRORS,
+            |node| {
+                let newest = node.authz.newest(&CEREMONY).map_err(read_error)?;
+                Ok(Newest {
+                    root: newest.root.map(<[u8]>::to_vec),
+                    current: newest.current,
+                    crl_number: newest.crl_number,
+                })
+            },
+        )
+    }
+
+    fn items(
+        &mut self,
+        epoch: u64,
+        under: &[u8],
+        after: Option<&Path>,
+        until: Time,
+    ) -> Result<(Vec<u8>, bool), ReadError> {
+        self.call(
+            Call::Items,
+            until,
+            ReadError::NoAnswer,
+            &READ_ERRORS,
+            |node| {
+                let after = after.map(Path::octets);
+                let items = node.turn(|authz| authz.list(&CEREMONY, epoch, under, after));
+                items.map_err(read_error)
+            },
+        )
+    }
+
+    fn record(
+        &mut self,
+        epoch: u64,
+        path: &Path,
+        from: u32,
+        until: Time,
+    ) -> Result<Part, ReadError> {
+        self.call(
+            Call::Record,
+            until,
+            ReadError::NoAnswer,
+            &READ_ERRORS,
+            |node| {
+                let part = node.turn(|authz| authz.record(&CEREMONY, epoch, path.octets(), from));
+                part.map(part_of).map_err(read_error)
+            },
+        )
+    }
+
+    fn file(&mut self, kind: FileKind, from: u32, until: Time) -> Result<Part, ReadError> {
+        self.call(
+            Call::File(kind),
+            until,
+            ReadError::NoAnswer,
+            &READ_ERRORS,
+            |node| {
+                let which = aspis_interfaces::aspis::tree::v1::types::FileKind(kind.0);
+                let part = node.turn(|authz| authz.file(&CEREMONY, which, from));
+                part.map(part_of).map_err(read_error)
+            },
+        )
+    }
+}
+
+fn part_of(answer: aspis_authz::service::Answer) -> Part {
+    Part {
+        part: answer.part,
+        length: answer.length,
+    }
+}
+
+fn phase(phase: aspis_authz::service::Phase) -> authz::Phase {
+    use aspis_authz::service::Phase as P;
+    match phase {
+        P::Starting => authz::Phase::STARTING,
+        P::NoRealm => authz::Phase::NO_REALM,
+        P::Serving => authz::Phase::SERVING,
+        P::Unsigned => authz::Phase::UNSIGNED,
+        P::Restored => authz::Phase::RESTORED,
+        P::Unknown => authz::Phase::UNKNOWN,
+        P::Damaged => authz::Phase::DAMAGED,
+    }
+}
+
+impl Drive for Session<'_> {
+    fn read_sectors(&mut self, first: u32, to: &mut [u8], until: Time) -> Result<(), DriveError> {
+        self.call(Call::Read(first), until, DriveError, &[], |node| {
+            to.copy_from_slice(&node.usb.written[range(first, to.len())]);
+            Ok(())
+        })
+    }
+
+    fn write_sectors(&mut self, first: u32, from: &[u8], until: Time) -> Result<(), DriveError> {
+        self.call(Call::Write(first), until, DriveError, &[], |node| {
+            node.usb.written[range(first, from.len())].copy_from_slice(from);
+            node.usb.is_fresh = false;
+            Ok(())
+        })
+    }
+
+    fn flush(&mut self, until: Time) -> Result<(), DriveError> {
+        self.call(Call::Flush, until, DriveError, &[], |node| {
+            node.usb.durable.clone_from(&node.usb.written);
+            Ok(())
+        })
+    }
+
+    fn open_again(&mut self, until: Time) -> Result<(), DriveError> {
+        self.call(Call::OpenAgain, until, DriveError, &[], |node| {
+            node.usb.is_fresh = true;
+            Ok(())
+        })
+    }
+}
+
+/// The limits that a test gives a run.
+pub fn limits() -> Limits {
+    Limits::USUAL
+}

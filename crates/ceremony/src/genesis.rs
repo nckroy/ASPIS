@@ -251,7 +251,11 @@ pub fn build(of: &Material<'_>) -> Result<Genesis, Error> {
     for (kind, octets, most) in [
         (FileKind::ROOT_CERTIFICATE, of.root.as_der(), certificate),
         (FileKind::TREE_CERTIFICATE, of.tree.as_der(), certificate),
-        (FileKind::RPC_CA_CERTIFICATE, of.rpc_ca.as_der(), certificate),
+        (
+            FileKind::RPC_CA_CERTIFICATE,
+            of.rpc_ca.as_der(),
+            certificate,
+        ),
         (
             FileKind::HTTPS_CA_CERTIFICATE,
             of.https_ca.as_der(),
@@ -259,7 +263,11 @@ pub fn build(of: &Material<'_>) -> Result<Genesis, Error> {
         ),
         (FileKind::NODE_CERTIFICATE, of.node.as_der(), certificate),
         (FileKind::CRL, of.crl.as_der(), MAX_CRL),
-        (FileKind::RPC_CA_REQUEST, of.rpc_request.as_der(), certificate),
+        (
+            FileKind::RPC_CA_REQUEST,
+            of.rpc_request.as_der(),
+            certificate,
+        ),
         (
             FileKind::HTTPS_CA_REQUEST,
             of.https_request.as_der(),
