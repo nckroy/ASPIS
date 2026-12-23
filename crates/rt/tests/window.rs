@@ -8,7 +8,7 @@ mod common;
 use aspis_kil_format::word::Error;
 use aspis_rt::abi::{address_space_v1, device_memory_v1, memory_v1};
 use aspis_rt::kernel::{AddressSpace, DeviceMemory, Memory};
-use aspis_rt::window::{Area, Dma, IMMUTABLE, Mmio, Ro, Rw, WindowError};
+use aspis_rt::window::{Area, Dma, IMMUTABLE, Mmio, Ro, Rw, Shared, WindowError};
 use common::{Answer, recorder};
 use idl_rt::kernel::Slot;
 
@@ -176,6 +176,33 @@ fn read_write_copies() {
         )
     };
     assert_eq!(r.unwrap_err(), WindowError::BadRange, "unaligned");
+}
+
+#[test]
+fn shared_pages_are_only_read() {
+    let mut mem = Box::new(Pages([0; 3 * 4096]));
+    let at = mem.0.as_mut_ptr() as u64;
+    // Neither immutable nor the process's own to write.
+    let seen = backend(3, 0);
+    let object = Memory::from(Slot(0x30));
+    let space = AddressSpace::from(Slot(0x20));
+    // SAFETY: `mem` is the test's own, valid while the windows live, and
+    // nothing else touches it meanwhile but through `w`.
+    let area = |at, pages| unsafe { Area::new(space, at, pages) }.unwrap();
+    let w = Rw::map_in(area(at, 1), object, 0).unwrap();
+    let s = Shared::map_in(area(at, 1), object, 0).unwrap();
+    assert_eq!(seen.borrow().last().unwrap().input[4], 1, "read alone");
+    // It sees what is written after it was mapped.
+    let mut word = [0; 8];
+    for v in [1u64, u64::MAX, 7] {
+        assert!(w.store_word_release(8, v));
+        assert!(s.read(8, &mut word));
+        assert_eq!(u64::from_le_bytes(word), v);
+    }
+    assert!(!s.read(4089, &mut word), "past the window");
+    s.unmap().unwrap();
+    let r = Shared::map_in(area(at, 3), object, 1);
+    assert_eq!(r.unwrap_err().1, WindowError::BadRange);
 }
 
 #[test]

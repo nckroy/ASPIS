@@ -29,6 +29,9 @@
 //! - [`Rw`] maps pages read-write and copies octets in and out with
 //!   volatile accesses: another process, or the kernel, may use the same
 //!   pages, so no reference into them is ever made.
+//! - [`Shared`] maps pages that somebody else writes, read-only, and copies
+//!   octets out in the same way: such as the entropy service's generation
+//!   word (ADR 0076). Its holder needs no right to write them.
 //!
 //! A driver has two more ([`Mmio`] and [`Dma`]), for a device's registers
 //! and for the memory it shares with the device.
@@ -506,6 +509,37 @@ impl Rw {
     /// `unmap`: on an error the area is dropped).
     pub fn unmap(self) -> Result<Area, SpaceError> {
         self.area.unmap()
+    }
+}
+
+/// A read-only window on pages that another process writes (module docs).
+#[derive(Debug)]
+pub struct Shared(Rw);
+
+impl Shared {
+    /// Maps `area.pages()` pages of `memory`, from page `offset`, read-only
+    /// over the whole area, after checking that the range is inside the
+    /// object. On an error, nothing is mapped and the area comes back.
+    pub fn map_in(area: Area, memory: Memory, offset: u64) -> Result<Shared, (Area, WindowError)> {
+        if let Err(e) = check(memory, offset, area.pages, false) {
+            return Err((area, e));
+        }
+        match area.map(memory, offset, memory::types::MapRights::READ) {
+            Ok(()) => Ok(Shared(Rw { area })),
+            Err(e) => Err((area, e)),
+        }
+    }
+
+    /// Copies octets from `offset` into `out`, as [`Rw::read`] does. Eight
+    /// octets at a multiple of eight, into eight, are read at once: they
+    /// are never half of what the writer stored in one go.
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> bool {
+        self.0.read(offset, out)
+    }
+
+    /// Unmaps the window, and gives its area back, as [`Rw::unmap`] does.
+    pub fn unmap(self) -> Result<Area, SpaceError> {
+        self.0.unmap()
     }
 }
 
