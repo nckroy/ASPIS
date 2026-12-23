@@ -697,6 +697,16 @@ D169 was added on 2026-12-22, with C18's calls-only endpoints, and is numbered o
 - **Options:** no limit, since a request is short; a count for each account, past which the server refuses that account's calls for a while; or a spare context for each account.
 - **Blocks:** nothing in M3. **Depends on:** D17, D39.
 
+D172 was added on 2026-12-22 and is numbered out of order.
+
+**D172. Encryption of a node's disk**
+
+- **Decide:** whether a node's disk is encrypted, when, what opens it, and what happens if that is forgotten.
+- **Why open:** [0077](../decisions/0077-the-object-store-and-the-storage-servers.md) kept room for encryption and put it later, with no entry here.
+- **Options:** later, in a format minor; now, for the whole volume; the key service's record alone.
+- **Blocks:** C22's production image, C25. **Depends on:** D50, D59.
+- **Settled:** by the project owner on 2026-12-22. The whole disk is encrypted now, in M4, and opened by the passphrase that a node asks for at each start. There is no second way in for a forgotten passphrase for now, so forgetting it loses everything on that node's disk, and the format keeps room for a second lock. The rest is Claude's default: the store encrypts every block with ChaCha20-Poly1305 ([the object store](object-store.md#sealed-blocks)). The matching edits of [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6, [0069](../decisions/0069-cryptography-libraries.md), rules 3 and 7, and [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rules 4, 5 and 10 are proposed with it. **Built:** the store's part, on the host. **Not built, and in no record yet:** the lock's format, the prompt, the storage server's start with a key, and the wait after a restore. Replacing a volume's key is D173, and a repair tool D174.
+
 **D58. Key custody, and which keys count as long-lived**
 
 - **Decide:** how keys are protected on boards without a TPM; where workloads keep their keys; which keys beyond those [0021](../decisions/0021-entropy-before-keys.md), rule 5 lists need a physical source and prediction resistance (the provider's signing keys, the external ML-DSA-65 and classical keys, decision-signing keys, the AuthZEN metadata key, the secret store's keys); how federation keys are minted for topologies joined later; who makes and holds each program instance's composite key.
@@ -1387,7 +1397,7 @@ Chunks C59 to C62, C67 and C82 ([build plan](build-plan.md#m9-federation-and-ext
 
 ## MH. Hardware and hardening
 
-Chunks C63 to C66, C77 to C79 and C81 ([build plan](build-plan.md#mh-hardware-and-hardening)).
+Chunks C63 to C66, C77 to C79, C81 and the proposed C84 ([build plan](build-plan.md#mh-hardware-and-hardening)).
 
 **D143. The Pi 4: confirmations, firmware and drivers**
 
@@ -1443,6 +1453,22 @@ Chunks C63 to C66, C77 to C79 and C81 ([build plan](build-plan.md#mh-hardware-an
 - **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 3 promises animation "through a separate declarative API rather than SMIL". The others are open questions in the [discovery note §8](extensibility-and-discovery.md#8-open-questions) and the [twelve-factor note §9](twelve-factor-apps.md#9-open-questions).
 - **Options:** none named.
 - **Blocks:** no chunk yet. **Depends on:** none.
+
+D173 and D174 were added on 2026-12-22, with D172, and are numbered out of order.
+
+**D173. Replacing a volume's key**
+
+- **Decide:** whether a volume can get a new key while its data stays, and how.
+- **Why open:** a volume has one key for its whole life. A new passphrase changes the lock and not the key. So somebody who knows the old passphrase and has an older copy of the disk, or finds the old lock in a place that a flash drive kept, can still open today's disk. A node made from a copy of another's disk has the same key too. Until this is settled, only erasing the disk and joining the realm again helps.
+- **Options:** erase and join again, and nothing more; a second key in the root record, with every block written anew over time. Each pointer has a birth, so a later format minor can tell which key a block needs ([the object store](object-store.md#pointers)).
+- **Blocks:** no chunk yet. **Depends on:** D172.
+
+**D174. A repair tool for the object store** (proposed as C84)
+
+- **Decide:** whether ASPIS has a tool that repairs a damaged volume, where it runs, how it gets the passphrase, and how much it may guess.
+- **Why open:** a mount refuses a volume if a block of its tree, its log or a root record can't be read, and if both root records lead to a damaged node. [0077](../decisions/0077-the-object-store-and-the-storage-servers.md) calls a repair tool "later", and no chunk has it. Encryption makes it harder: the tool needs the volume's key, and if both root records are damaged, nobody can repair anything.
+- **Options:** a command on a developer's machine, over a copy of the disk; a program in a boot image of its own; no tool, and a second node that has a copy (M5).
+- **Blocks:** C84, and the first node that anybody wants to keep. **Depends on:** D172.
 
 D164 was added on 2026-12-14, with D163 and D165, when [0081](../decisions/0081-shutdown-reboot-and-power.md) settled D56 for M3 only, and is numbered out of order.
 

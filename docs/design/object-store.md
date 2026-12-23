@@ -3,7 +3,7 @@
 
 # The object store
 
-*2026-12-22. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what the first part of C22 built on the host. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md) and [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6.*
+*2026-12-22. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what the first part of C22 built on the host, and the encryption of the whole volume that followed. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6 and [0069](../decisions/0069-cryptography-libraries.md), rules 3 and 7.*
 
 1. [What is built](#1-what-is-built)
 2. [The disk](#2-the-disk)
@@ -22,13 +22,22 @@
 
 C22 is built in two parts. The first needs no kernel, driver or server, and runs on the host:
 
-- **`crates/store`** (`aspis-store`): the format's codecs and the store's logic, from formatting an empty partition to recovery after a crash. It is `no_std`, allocates nothing, has no `unsafe` code, and takes its block device through a trait.
+- **`crates/store`** (`aspis-store`): the format's codecs and the store's logic, from formatting an empty partition to recovery after a crash. It encrypts and authenticates every block with the volume's key. It is `no_std`, allocates nothing, has no `unsafe` code, and takes its block device through a trait.
 - **`crates/gpt`** (`aspis-gpt`): a strict reader and a writer of the GUID Partition Table (GPT; GUID is a globally unique identifier).
 - **`interfaces/aspis/store/v1.idl`, `interfaces/aspis/sequence/v1.idl` and `interfaces/aspis/page_error/v1.idl`**: the storage server's interfaces, unpublished.
 - **`cargo xtask image`**, which writes the disk image, and `cargo xtask run --gpt`, which boots one.
 - **The fuzz targets** `store-format`, `store-mount` and `gpt-read`.
 
-The second part builds on the root server (C19) and the block driver (C20b), which are there: the storage server itself, its pager, its cache job and its part in reclaim, the exchange of the persisted seed with the entropy service, and the tests in QEMU.
+**A volume is always encrypted.** The project owner decided on 2026-12-22 that a node's whole disk is encrypted in M4, and opened by the passphrase that the node asks for at each start. How it is done is Claude's default, here and in [section 9](#9-choices-c22-made). **The store's part is built, and the rest isn't:**
+
+| Not built yet | What the store has for it |
+|---|---|
+| The lock: the volume's key, wrapped by a key that comes from the passphrase | 128 octets in the root record, which it carries and never reads |
+| The prompt for the passphrase | Nothing. The store is given an open key |
+| The storage server's start: making the key at the first start, getting it at every other one, and giving the store its numbers | The calls that take a key, a lock, the numbers and the witness |
+| The wait after the computer was restored from a copy | The store asks before each block that it seals, and stops if it is told to |
+
+The second part of C22 builds on the root server (C19) and the block driver (C20b), which are there: the storage server itself, its pager, its cache job and its part in reclaim, the exchange of the persisted seed with the entropy service, and the tests in QEMU.
 
 ## 2. The disk
 
@@ -80,7 +89,7 @@ flowchart TB
 
 There is no map of free blocks on the disk. Mount rebuilds it from the tree ([Mount and recovery](#mount-and-recovery)).
 
-**What a decoder accepts.** A decoder takes whole blocks, reads every octet, and refuses what it doesn't know. The exceptions are a later minor version and unknown compatible features, which it keeps. So an accepted block encodes again to the same octets ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5). A checksum says that a block is the one its parent names, not that an honest writer made it. So the decoders trust nothing because a checksum was right.
+**What a decoder accepts.** A decoder takes whole blocks, reads every octet, and refuses what it doesn't know. The exceptions are a later minor version and unknown compatible features, which it keeps. So an accepted block encodes again to the same octets ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5). A tag says that somebody with the key made the block, for this place. It doesn't say that the code that made it had no mistakes. So the decoders trust nothing because a tag was right.
 
 ### Keys
 
@@ -103,7 +112,35 @@ Bit 31 of the attribute marks a **working** record: one of the version of the ob
 
 An object's ID is of format version 1, and its authority is neither the Nil nor the Max UUID ([0070](../decisions/0070-the-object-id-format.md)).
 
-### Pointers and checksums
+### Sealed blocks
+
+Every page, tree node and log block, and the private part of a root record, is encrypted and authenticated ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rules 5 and 10). There is no other form, not even in tests. `||` joins octets, and each label has 16 octets.
+
+```text
+number    = prefix (12 random octets) || count (u32)
+block key = SHA3-256( "aspis-store-key1" || volume key (32) || number (16) || address (u64) )
+sealed    = ChaCha20-Poly1305( key = block key, nonce = 12 zeros, associated data, octets )
+
+masked number = number XOR the first 16 octets of
+                SHA3-256( "aspis-store-msk1" || volume key (32) || address (u64) || tag (16) )
+```
+
+- **The cipher is ChaCha20-Poly1305** ([RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), June 2018, the current version), and the hash that makes the keys is SHA3-256 ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rules 3 and 4). Both come from `aspis-crypto` ([0069](../decisions/0069-cryptography-libraries.md)).
+- **The nonce is zero, because each block key is used once.** So all that has to hold is that no number is given twice ([Numbers](#numbers)).
+- **A number is never on the disk in the open.** It would show in what order blocks were written, and which belong together. A pointer has it as it is, inside an encrypted node. A block that carries its own number has it masked, beside its tag.
+- **The block's address is in its key.** If a number were ever given twice after all, that would do harm only where both blocks went to one address. A root record's address is its slot's first block.
+
+What is bound to each kind of block, as its associated data:
+
+| Block | Associated data | Octets |
+|---|---|---|
+| Page | `aspis-store-data`; the volume's UUID; the object's ID (32); the page's offset, u64; the birth, u64 | 80 |
+| Tree node | `aspis-store-node`; the UUID; the address, u64 | 40 |
+| Log block | `aspis-store-log1`; the UUID; the chain before it (32); the address, the base and the index, u64 each | 88 |
+| Root record | `aspis-store-root`; SHA3-256 of the record's open octets (32) | 48 |
+| Zeros at a new log's head | `aspis-store-wipe`; the UUID; the address, u64 | 40 |
+
+### Pointers
 
 A pointer names a block and checks it ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 5).
 
@@ -111,35 +148,28 @@ A pointer names a block and checks it ([0077](../decisions/0077-the-object-store
 |---|---|
 | 0–7 | The block's address, u64 |
 | 8–15 | Its birth: the generation it was written in, u64, at least 1 |
-| 16–47 | Its checksum, SHA3-256 |
+| 16–31 | The number it was sealed with |
+| 32–47 | Its tag |
 
-A tree node's checksum is over its 4,096 octets, which say what volume, address, generation and level they are of. A page has no room to say so. Its checksum is over all of this, in order:
-
-| Octets | What |
-|---|---|
-| 16 | `aspis-store-data` |
-| 16 | The volume's UUID |
-| 32 | The object's ID |
-| 8 | The page's offset, u64 |
-| 8 | The birth, u64 |
-| 4,096 | The page |
+A tree node says inside what address, generation and level it is of. A page has no room to say so: all of its 4,096 octets are the object's. So its object, offset and birth are bound to it. A block that was changed, swapped with another, or put back from an earlier time doesn't open.
 
 ### Tree nodes
 
 | Octets | Field |
 |---|---|
-| 0–3 | `ASND` |
-| 4 | Kind, u8: 1 interior, 2 leaf |
-| 5 | Level, u8: 0 in a leaf, at most 11 |
-| 6–7 | The number of entries, u16 |
-| 8–9 | The octets of entries, u16 |
-| 10–15 | Zero |
-| 16–31 | The volume's UUID |
-| 32–39 | The node's own address, u64 |
+| 0–15 | The node's number, masked |
+| 16–31 | Its tag |
+| 32 | Kind, u8: 1 interior, 2 leaf |
+| 33 | Level, u8: 0 in a leaf, at most 11 |
+| 34–35 | The number of entries, u16 |
+| 36–37 | The octets of entries, u16 |
+| 38–39 | Zero |
 | 40–47 | Its generation, u64: its pointer's birth |
 | 48–55 | Its owner, u64: 1, the object tree |
-| 56–63 | Zero |
+| 56–63 | The node's own address, u64 |
 | 64–4095 | The entries, packed, in strictly ascending order of their keys, then zeros |
+
+**Octets 32 to 4,095 are encrypted.** So a node looks like any other block, and only somebody with the key can tell what it is. The number and the tag must be the ones that the parent's pointer has. They are in the node too, so that somebody with the key can open it without its parent: a tag that fits says that the block is a node of this volume at this address. A scan can find every node that way, and rebuild metadata.
 
 An interior node's entry takes 92 octets: a child's lower bound, which is a key, and the child's pointer. A leaf's entry is a record:
 
@@ -192,7 +222,7 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 | 8–9 | Major version, u16: 1 |
 | 10–11 | Minor version, u16: 0 |
 | 12 | Block size, u8: 12, for 2^12 octets |
-| 13 | Checksum algorithm, u8: 1, SHA3-256 |
+| 13 | Algorithm, u8: 2, ChaCha20-Poly1305 with a key for each block |
 | 14–15 | Zero |
 | 16–23 | Incompatible features, u64: none |
 | 24–31 | Read-only-compatible features, u64: none |
@@ -201,14 +231,14 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 | 56–63 | The generation, u64, at least 1 |
 | 64–71 | The volume's blocks, u64 |
 | 72–79 | The first data block, u64: 128 |
-| 80–111 | The key ID: zero until volumes are encrypted |
+| 80–111 | The key ID: SHA3-256 of `aspis-store-kid1` and the volume's key |
 | 112–159 | The pointer to the tree's root |
 | 160 | The root's level, u8 |
 | 161–167 | Zero |
 | 168–175 | The log's base generation, u64 |
 | 176–183 | The next log block's address, u64 |
 | 184–191 | Its index, u64 |
-| 192–223 | The log's chain; zero for this record's own checksum |
+| 192–223 | The log's chain; zero for this record's own hash, at 16352 |
 | 224–225 | The number of counters, u16, at most 64 |
 | 226–231 | Zero |
 | 232–1767 | The counters, 24 octets each: an authority's UUID and its mark, u64, 0 for none |
@@ -218,10 +248,23 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 | 1840–1841 | The genesis record's length in octets, u16; 0 for none |
 | 1842–1847 | Zero |
 | 1848–10039 | The genesis record |
-| 10040–16351 | Zero |
-| 16352–16383 | SHA3-256 of octets 0 to 16,351 |
+| 10040–10167 | The lock: the volume's key, wrapped |
+| 10168–10295 | The place of a second lock: zero |
+| 10296–16319 | Zero |
+| 16320–16335 | The record's number, masked, with the slot's first block as its address |
+| 16336–16351 | Its tag |
+| 16352–16383 | SHA3-256 of octets 0 to 16,351, as they are on the disk |
 
-**Versions.** Another major version, block size or checksum algorithm is refused as unsupported, and so is an unknown incompatible feature. The octets that name the first three are checked before the checksum, whose place and kind they decide, so a record could seem to be of a later version when it is only damaged there. If its checksum is right once they are put back to version 1's values, the record is a damaged one of version 1, and the other slot serves. An unknown read-only-compatible feature is refused too, since the store has no read-only mode. A later minor version and unknown compatible features are kept. The octets that are zero today are still checked then, so a feature that gives one of them a meaning needs an incompatible or a read-only-compatible bit. A compatible feature has another limit: this version changes the volume and keeps the bit. So whatever such a feature stores must say which generation it was written for, or a later version would trust it when it is stale.
+**Octets 112 to 1,839 are encrypted:** where the tree and the log are, the counters and the seed. The rest is open. What is bound to them is the hash of octets 0 to 111 and then 1,840 to 16,319, the open ones. The genesis record is open here, since its owner, the key service, encrypts it. The lock is open too, since it is read before there is a key.
+
+**A record is checked twice.**
+
+- **The outer check needs no key.** By the hash at the end it tells a whole record from a torn one, and it says whether this version of the code may read it. `probe` uses it, and so can a loader that looks for the lock. It protects against damage, and not against somebody who changes the disk.
+- **The inner check opens the record with the key.** Only then is it known that nobody changed it, the open part included. The key ID tells another volume's key from a record that was changed.
+
+**The locks.** The store carries the first one and never reads it. `format` refuses a lock of zeros, since nobody could open that volume again. The second place is kept for a recovery key. A record that has anything in it is refused as unsupported.
+
+**Versions.** Another major version, block size or algorithm is refused as unsupported, and so is an unknown incompatible feature. Algorithm 1, a SHA3-256 checksum without encryption, was the store's while it was being built. No volume that anybody keeps has it, and it is refused like any other. The octets that name the first three are checked before the hash, whose place and kind they decide, so a record could seem to be of a later version when it is only damaged there. If its hash is right once they are put back to version 1's values, the record is a damaged one of version 1, and the other slot serves. An unknown read-only-compatible feature is refused too, since the store has no read-only mode. A later minor version and unknown compatible features are kept. The octets that are zero today are still checked then, so a feature that gives one of them a meaning needs an incompatible or a read-only-compatible bit. A compatible feature has another limit: this version changes the volume and keeps the bit. So whatever such a feature stores must say which generation it was written for, or a later version would trust it when it is stale.
 
 **The log's place.** A log starts at its root record: the base is the record's generation, the index 0 and the chain zero. Only recovery writes a record that keeps an earlier record's log. It has that log's base, how far the log was replayed, and the chain there.
 
@@ -231,21 +274,26 @@ The log holds what was committed since the last checkpoint. Each block names the
 
 | Octets | Field |
 |---|---|
-| 0–3 | `ASLG` |
-| 4 | Flags, u8: 1 the first block of a transaction, 2 the last |
-| 5 | Zero |
-| 6–7 | The number of items, u16 |
-| 8–9 | The octets of items, u16 |
-| 10–15 | Zero |
-| 16–31 | The volume's UUID |
-| 32–39 | The block's own address, u64 |
-| 40–47 | The base generation, u64: that of the root record the log starts from |
-| 48–55 | The block's index in the log, u64, from 0 |
-| 56–63 | The next block's address, u64 |
+| 0–15 | The claim: the first 16 octets of SHA3-256 of `aspis-store-clm1`, the volume's key, the address, the base and the index, u64 each |
+| 16 | Flags, u8: 1 the first block of a transaction, 2 the last |
+| 17 | Zero |
+| 18–19 | The number of items, u16 |
+| 20–21 | The octets of items, u16 |
+| 22–23 | Zero |
+| 24–31 | The base generation, u64: that of the root record the log starts from |
+| 32–39 | The block's index in the log, u64, from 0 |
+| 40–47 | The block's own address, u64 |
+| 48–55 | The next block's address, u64 |
+| 56–63 | Zero |
 | 64–4063 | The items, packed, then zeros |
-| 4064–4095 | SHA3-256 of the chain's last value, 32 octets, and octets 0 to 4,063 |
+| 4064–4079 | The block's number, masked |
+| 4080–4095 | Its tag |
 
-A block's checksum is the chain's next value. The chain starts from the root record's own checksum. So a log that another root record left at the same addresses, even one of the same generation, never follows this record.
+**Octets 16 to 4,063 are encrypted.**
+
+**The chain.** A block's last 32 octets, as they are on the disk, are the chain's next value, which is bound to the block after it. The chain starts from the root record's own hash. So a log that another root record left at the same addresses, even one of the same generation, never follows this record.
+
+**The claim** says, to somebody with the key, that a block which doesn't open was meant for this place in this log. So a mount can tell a log that a crash cut off from whatever was at that address before. Without the key a claim looks like any other octets.
 
 An item:
 
@@ -266,6 +314,78 @@ A record is of the object of the last object item before it, in the same block. 
 A log has at most 64 blocks. A transaction of 16 blocks has room for the pointers of 975 changed pages of one object, a little under 4 MiB.
 
 ## 4. How it works, and why it is safe
+
+### What encryption protects, and what it doesn't
+
+**It protects a disk that was taken.** Without the key nobody reads a name, a page, an attribute or an object's size. Without it nobody makes a block that opens, either.
+
+**What a thief still learns.** The boot files, the partition table and the open part of a root record can't be encrypted, since they are read before the passphrase is known. They show:
+
+- that this is an ASPIS volume, its version, UUID and size, and what a guess of the passphrase costs, once there is a lock;
+- how many checkpoints were made;
+- how much of the partition was ever used. The store fills it from front to back before it uses a block again, so a block's place also hints at when it was written;
+- from two copies of one disk, which blocks changed in between, and so how busy the node was.
+
+**What was on the disk before stays readable** until something is written over it. Formatting writes nine blocks, and looks at blocks 0 to 127 alone. So a node needs a new disk, or one that was erased in full.
+
+**A taken-over disk driver learns more, while the node runs:** which blocks are read and written, when, and in what order. From that it can guess the tree's shape, how large a commit is, and which data is used together. It can lose data and stop the node, but it can't change what is stored or show an older state within one run of the computer ([The witness](#the-witness)).
+
+**What goes unnoticed:**
+
+- **An older state of the whole volume,** put there while the node is off, or by a taken-over driver before a reboot. It is as well sealed as the newest.
+- **The last seconds before a power cut.** Whoever has the disk can cut off the end of the log, or damage the newer root record, and needs no key for it. It looks like a power cut a moment earlier. What is lost is what was committed since the older root record was written. With a checkpoint every 5 seconds, and one more after a quiet time, that is about ten seconds, or more if the disk is slow. **Such a change may be access that was just taken away.** Nothing on the disk itself can show it.
+- **A running virtual machine whose saved state is started twice,** where nobody tells ASPIS. Both copies give the same numbers until each has a prefix that came from noise it took after the start. Where both wrote different data to one address in that time, somebody with both disks learns how the two differ, and may be able to forge a block for that place. So a saved state must never be started twice. It also has the key in it.
+
+**Losing the key loses everything.** The two root records are the only places for the lock. If both are damaged, or the passphrase is forgotten, nobody can open the volume.
+
+**One bad place can stop a node.** A mount reads every tree node, both root records and the log. If a block of these can't be read, the volume doesn't mount. If a tree node is damaged and both root records lead to it, it doesn't mount either. By the estimate of [section 9](#9-choices-c22-made), about one block in thirty of a full volume is a tree node. A damaged page costs that page alone. If the bad place is in a root record or in the log, a copy of the disk with zeros there mounts, and lacks the last changes. With a tree node that doesn't help. There is no repair tool yet ([D174](design-backlog.md#mh-hardware-and-hardening)), and one will need the volume's key.
+
+### Numbers
+
+A number names one encryption of one block. If one were ever given twice with different octets, the volume would go on working, and leak. So one object, `Numbers`, gives them all:
+
+- It is neither `Copy` nor `Clone`, and one function alone takes a number from it. `format` borrows it, and the mount that follows takes the same one, so the count goes on. A mount that fails uses it up.
+- **Each start of the store has a new random prefix,** drawn before its first write. A crash, a restart and a copied disk then need no special case, and nothing about numbers is kept on the disk.
+- The count goes up before the block goes to the disk, whatever becomes of the write.
+- **It asks its source before each block.** The source is the storage server's, over the entropy service. It says to keep the prefix, gives a new one, or says to stop. After a stop the old prefix is never used again. A prefix of zeros, or the last one again, counts as a stop.
+- A prefix gives 2^32 − 1 numbers. Then, and after a stop, a call fails with "no number" and the volume goes offline.
+
+Address and birth don't serve as a number, because they repeat: a block that was freed before a commit is used again in the same generation, and after a crash the same generation is made again with other data.
+
+The limits, all far away:
+
+| What | Limit |
+|---|---|
+| Two equal prefixes among 2^32 random ones | A chance of 2^-33. At one prefix a minute, that many take 8,000 years |
+| Octets under one block key | At most 4,096. RFC 8439, section 2.8 allows 274,877,906,880 for one key and nonce |
+| *v* forged blocks, tried anywhere on the volume without the key | One of them passes with a chance of about *v* × 2^-94, by RFC 8439, section 4 |
+
+The construction is ASPIS's own, from standard parts. Nobody outside the project has looked at it yet.
+
+### The witness
+
+An older state of the volume opens as well as the newest. While the store runs, it has the newest in its memory. But a taken-over driver could make the storage server fail, and show its next run an older one. So the store writes down what it left in 184 octets of memory that outlives the storage server and that the driver can't reach. They are zeros at each start of the computer.
+
+| Octets | Field |
+|---|---|
+| 0 | The state, u8: 0 for none; 1 or 2, the place that counts; 4 more if the other place is *begun* |
+| 1–7 | Zero |
+| 8–95 | Place 1 |
+| 96–183 | Place 2 |
+
+A place:
+
+| Octets | Field |
+|---|---|
+| 0–7 | The root record's generation, u64 |
+| 8–39 | Its hash |
+| 40–47 | The base generation of its log, u64 |
+| 48–55 | The index that its log goes on at, u64 |
+| 56–87 | The log's chain there |
+
+A change writes the place that doesn't count, and then the state, which is one octet. So a run may end anywhere. What a mount finds counts before the mount writes anything. A root record is begun before it is written, and counts once it is flushed. A transaction moves the log's place once it is flushed. While a mount replays a log, the witness names the end of the log that was found, not how far it was replayed.
+
+**With a witness, a mount takes the root record that it names,** or the one that was begun if that one is whole. The log must reach the place that it names. Otherwise the mount fails with "older" and writes nothing. It never goes back to the older root record, even if the newer one's tree is damaged. So damage to a log's last block after a restart also gives "older": the store can't tell the two apart. After a reboot there is no witness, and the ordinary rules hold.
 
 The store has one caller, the storage server's one thread, and no locks. It assumes this of the device: writes to one block land in order, writes to different blocks land in any order, and until a flush each may land whole, in part, or not at all. A part is a sector of 512 octets.
 
@@ -337,33 +457,35 @@ Of a deleted object, every record goes, the headers last. Of any other, the comm
 
 A checkpoint of generation g:
 
-1. writes every changed node, children first, so that each parent gets its children's checksums, and takes a block for the head of the next log, which starts empty;
+1. seals and writes every changed node, children first, so that each parent gets its children's numbers and tags, and takes a block for the head of the next log, which starts empty;
 2. flushes, so that everything the new root record names is durable;
-3. writes the root record of g over that of g − 2, and flushes;
+3. seals the root record of g, writes it over that of g − 2, and flushes. The [witness](#the-witness) has the record as begun before that, and as the one that counts after it;
 4. frees what was held for the record of g − 2.
 
-A crash before the end of step 3 leaves the record of g − 1, and one after it the record of g. Both name whole trees. A root record that was torn at any of its blocks fails its checksum. A checkpoint commits no object.
+A crash before the end of step 3 leaves the record of g − 1, and one after it the record of g. Both name whole trees. A root record that was torn at any of its blocks fails its hash. A checkpoint commits no object.
+
+**One more after a quiet time.** What can be cut off unnoticed is what the newer root record has and the older one hasn't. If a node made one checkpoint and then fell quiet, that would stay so for hours. So `wants_second` says whether anything was made durable between the last two root records. The server then takes one more checkpoint, after which it says no, and an idle volume writes nothing.
 
 ### Mount and recovery
 
-1. Read both slots. If either can't be read, is of another version or has a feature this code doesn't know, stop. A slot that is only damaged, in the octets of its version too, leaves the other.
-2. Walk the whole tree of the newest record that verifies. Check each node against its parent and each block's address against the map, and rebuild the space map and the reservation. If a block of the tree is **wrong**, try the older record. If a block **can't be read**, stop: another try may do better, and going back would lose the newest commits.
-3. Follow the log. A transaction counts if all of its blocks follow the chain and every page it names matches its checksum. One flush covers the log and the pages, so a crash can leave a log block without its page. The log ends at the first transaction that doesn't count.
+1. Read both slots, and check each record from outside. If either can't be read, is of another version or has a feature this code doesn't know, stop. A slot that is only damaged, in the octets of its version too, leaves the other. Then open both with the key. A record that is whole and doesn't open is passed over, and the report says why: it is of another key, somebody changed it, or it says what no store writes. If none opens and one is of another key, the mount fails with "wrong key". With a [witness](#the-witness), only the record that it names counts.
+2. Walk the whole tree of the newest record that opens. Open each node, check it against its parent, and check each block's address against the map. This rebuilds the space map and the reservation. If a block of the tree is **wrong**, try the older record. If a block **can't be read**, stop: another try may do better, and going back would lose the newest commits.
+3. Follow the log. A transaction counts if all of its blocks follow the chain and open, and every page it names opens. One flush covers the log and the pages, so a crash can leave a log block without its page. The log ends at the first transaction that doesn't count.
 4. Mark what only the older root record needs as held, as long as 64 blocks stay free. An older record of another volume is ignored.
 5. Finish the objects whose working version is flagged as committed, and drop every other working version.
 6. Replay each transaction: put its records back as an uncommitted working version, a step each; then, in one step, flag it and move the log's place on; then promote it.
 7. Raise every counter's mark.
-8. Write zeros over the head of the new log, and take a checkpoint, or two if there is any counter.
+8. Write sealed zeros over the head of the new log, and take a checkpoint, or two if there is any counter. The zeros are 4,064 octets, sealed like a log block, with a number and a tag at its end. They look like any other block, and no claim fits them.
 
 Nothing is written before step 5, so a mount that stops earlier leaves the disk as it was. During steps 5 to 7 every freed block is held, because the log may name it. If the volume is too full to go on without a checkpoint, that checkpoint keeps the old log, with its place in the root record. A crash within a recovery is like any other crash: the next mount starts again from step 1.
 
-A mount reports what it did: whether it went back to the older root record and why, how many transactions it replayed, and why the log ended if it ended in something that claims to be a part of it. A crash within a commit that never returned looks the same as damage to one that did, so the report says only that one of the two happened.
+A mount reports what it did: whether it went back to the older root record and why, why a whole root record was passed over, how many transactions it replayed, and why the log ended if it ended in something that claims to be a part of it. A crash within a commit that never returned looks the same as damage to one that did, so the report says only that one of the two happened.
 
-**Three cases that checksums alone don't catch:**
+**Three cases that tags alone don't catch:**
 
-- **A disk that loses a root record it said was durable.** The mount then finds the older record, whole, with its log.
-- **A stale log at the right address.** Its chain starts from another root record's checksum, so it doesn't verify.
-- **Two root records with the same octets.** Two mounts of one volume can write the very same record. That is why a mount writes zeros over the new log's head first.
+- **A disk that loses a root record it said was durable.** The mount then finds the older record, whole, with its log. After a restart of the storage server alone, the witness catches it.
+- **A stale log at the right address.** Its chain starts from another root record's hash, so it doesn't open.
+- **A stale log that claims to be this one.** Two mounts of one volume can write root records of the same generation, with their logs at the same address. The second record has another number and so another hash, and the first log doesn't follow it. But its claim has the same address, base and index, so the next mount would report a commit that was cut off. That is why a mount writes over the new log's head first.
 
 ### Sequence numbers
 
@@ -377,20 +499,24 @@ Gaps are allowed, and reuse never is ([0001](../decisions/0001-object-identifier
 
 ### The seed and the genesis record
 
-Neither is ever in the log. A change of either goes to both root records before the call returns, so no slot keeps the old one. The blocks of a root record are the only ones that hold them, and no `Debug` output prints them. The store doesn't know what the genesis record says ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4).
+Neither is ever in the log. A change of either goes to both root records before the call returns, so no slot keeps the old one. The blocks of a root record are the only ones that hold them, and no `Debug` output prints them. The seed is in the encrypted part. The genesis record is in the open part, sealed by the key service, and the store doesn't know what it says ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4).
+
+**A new lock** goes into the same write as a new genesis record: `set_genesis` takes both. After a crash, each root record has the old two or the new two, never one of each. The volume's key stays as it is. So an old lock, on an older copy of the disk or in a place that a flash drive kept, still opens today's volume with the old passphrase ([D173](design-backlog.md#mh-hardware-and-hardening)).
 
 ### Formatting
 
-`probe` says that a partition is empty, formatted or foreign. **Empty** means that no root record verifies and every reserved block is zero, except those of slot 1. `format` writes an empty leaf, flushes, writes root record 1 to slot 1, flushes, writes root record 2 to slot 0, and flushes. So a crash within it leaves a partition that is still empty, or a volume. The store never writes to a foreign partition. That includes a volume whose root records are both damaged.
+`probe` says that a partition is empty, formatted or foreign. It needs no key. **Empty** means that no root record passes the outer check and every reserved block is zero, except those of slot 1. `format` takes the volume's key, its lock and the numbers. It writes an empty leaf, flushes, writes root record 1 to slot 1, flushes, writes root record 2 to slot 0, and flushes. So a crash within it leaves a partition that is still empty, or a volume. The store never writes to a foreign partition. That includes a volume whose root records are both damaged.
 
 ### Errors
 
 | What happened | What the store does |
 |---|---|
-| A page can't be read, or fails its checksum | The call fails. The page reads as zeros in the caller's buffer, and the volume goes on |
+| A page can't be read, or doesn't open | The call fails. The page reads as zeros in the caller's buffer, and the volume goes on |
 | A tree node can't be read, before a change began | The call fails, and nothing changed |
 | A tree node can't be read in the middle of a change of many steps, such as a long shrink | The volume goes offline, so that nobody commits half of the change |
 | A write or a flush fails | The volume goes offline, since nobody knows what is durable |
+| There is no number for the next block | The volume goes offline. Only a mount with a new prefix goes on |
+| A mount finds another key, or a state older than its witness | The mount fails, and nothing was written. Neither may ever be followed by a format |
 
 An **offline** volume takes no changes until it is mounted again. Reads go on. The disk then has every object's last commit, and perhaps the one that was under way.
 
@@ -399,7 +525,7 @@ An **offline** volume takes no changes until it is mounted again. Reads go on. T
 The library makes no kernel call. The server that runs it has these duties:
 
 1. **One thread.** It calls the store from the one thread that is both the server of `aspis.store/1` and the pager of every object. A call returns when it is done.
-2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, the checksum would be of octets that were never on the disk.
+2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, what is sealed could be a mix of two versions.
 3. **Only resident pages through the window.** It is the pager of those very objects. If it touched a page that isn't resident, it would wait for itself.
 4. **Cleaning before a commit.** It cleans the objects' dirty pages, which write-protects them, and writes them with `write_page`, and then calls `commit` ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
 5. **Short calls while faults may wait.** The thread that calls the store is the pager too, so no page is supplied during a call. It calls `work` with a small budget when no page request waits. These calls take a step for each record they go through, so the server makes them short first, and serves page requests between the pieces:
@@ -413,14 +539,19 @@ The library makes no kernel call. The server that runs it has these duties:
    | `create`, `resize` to a larger size, `set_attribute` | There is no room, and every waiting object is finished | `work`, until nothing is left |
 
    Between the pieces of a shrink, calls see the size reached so far, so the server answers for the pages past the end it is going to. If a piece fails and the volume is still online, the object keeps the size of the last piece. Any call may still take one or two checkpoints. A mount takes as long as it takes, before anything is served.
-6. **Checkpoints.** It calls `checkpoint` every 5 seconds if anything changed, and sooner when `wants_checkpoint` says that one is due: the log has too few blocks left for the largest commit, or fewer blocks are free than half of the slop reserve. A call that can't wait for that takes a checkpoint itself.
+6. **Checkpoints.** It calls `checkpoint` every 5 seconds if anything changed, and sooner when `wants_checkpoint` says that one is due: the log has too few blocks left for the largest commit, or fewer blocks are free than half of the slop reserve. If `wants_second` says so, it takes one more 5 seconds after the last, and one at an orderly end. A call that can't wait for that takes a checkpoint itself.
 7. **Evicting past a shrink.** When an object shrinks or is deleted, it evicts or decommits the pages past the new end. The kernel would otherwise go on showing them.
 8. **Failing what isn't there.** It answers a page request that `read_page` refuses with a Fail, whose key is one of `aspis.page_error/1`'s.
 9. **Keeping write errors apart from read errors.** A driver that queues writes reports a failed one at a later write or at the flush, never at a read. The store goes on after a failed read, and must not after a failed write.
-10. **Memory.** It gives the store its frames for tree nodes, at least 48, the space map, 3 bits a block, and 40 KiB of buffers. The buffers hold both root records, and so the seed and the genesis record. It never prints, copies or shares them, and neither does the driver.
+10. **Memory.** It gives the store its frames for tree nodes, at least 48, the space map, 3 bits a block, and 44 KiB of buffers. The buffers hold both root records, open, and so the seed. The frames hold open tree nodes. It never prints, copies or shares them. The driver gets sealed blocks alone.
 11. **The volume's UUID** comes from the entropy service when it formats the partition ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 9).
+12. **The volume's key.** 32 octets that the entropy service drew for this volume alone, since it lives as long as the volume ([0021](../decisions/0021-entropy-before-keys.md), rule 5). The store takes it by reference and keeps no copy. Whoever has it can read the whole disk.
+13. **The numbers.** It makes one `Numbers` for each run, with a new prefix from the entropy service before the first write, and gives the one that it formatted with to the mount. Its source draws a new prefix from time to time, when the entropy service has noticed a restore ([0076](../decisions/0076-the-entropy-service.md), rule 9), and before the count ends. If a restore was signaled and no new prefix is there yet, it says to stop.
+14. **The witness's memory.** 184 octets that are zeros at a start of the computer and stay as they are over a restart of the storage server.
 
-A logged commit and a sequence block cost one flush. A checkpoint costs two. Adding an authority, replacing the seed and setting the genesis record take two checkpoints each.
+Duties 12 to 14 are the plan. Nothing of the storage server is built.
+
+A logged commit and a sequence block cost one flush. A checkpoint costs two. Adding an authority, replacing the seed and setting the genesis record, with or without a new lock, take two checkpoints each.
 
 ## 6. The interfaces
 
@@ -453,21 +584,43 @@ All but the last two are the format's or the library's.
 | Slop reserve | 1/32 of the data blocks, at least 512 blocks |
 | Committed objects whose promotion waits | 32 |
 | Frames for tree nodes | at least 48 |
-| Checkpoint interval | 5 seconds, in the server |
+| Buffers (`Work`) | 44 KiB: two root records, three blocks |
+| The volume's key, a lock, the witness | 32, 128 and 184 octets |
+| Numbers under one prefix | 2^32 − 1 |
+| Checkpoint interval, and the wait for one more after a quiet time | 5 seconds, in the server |
 | Store partition in an image | 64 MiB, in `cargo xtask image` |
 
 ## 8. How it is tested
 
-- **Golden octets.** A separate encoder, written in Python from the format's tables, made the golden blocks that the Rust codecs are compared with.
+- **Golden octets.** A separate encoder, written in Python from the format's tables, made the golden blocks that the Rust codecs are compared with. It has a cipher of its own, checked against RFC 8439's vector, and made the sealed octets too, with a block key and a mask for each kind of block.
 - **Crashes.** A simulated disk keeps a journal of one run's writes and flushes. For every point in it, the tests build what a crash there may leave, with unflushed writes dropped, torn by sector and reordered. They mount it, and compare each object with a reference model. Crashes within a recovery are tested the same way, twice over, and so is a disk that loses a flushed root record.
-- **Damage.** Every kind of block is swapped, made stale or has bits flipped. Hostile volumes have right checksums and wrong contents: cycles, shared children, wrong levels, orders and counts, logs that loop, and shrinks without a floor. A volume that a mount took is mounted again, once neither root record is the damaged one's.
+- **Starts.** A volume is formatted, mounted with the same numbers, given a seed, ended and started again, as the storage server will do it.
+- **Numbers.** Each number is recorded where it is given. A scan with the key finds the numbers on the disk too, and both must agree. No number is given twice over hundreds of seeded runs with crashes, restarts, copied disks that both go on, and disks that were set back. In every other test a guard watches for a number given twice. A copied computer is tested as far as the store sees it: the source stops it, or both copies give the same numbers until a new prefix.
+- **The witness.** The disk goes back to each earlier flush between two runs, and each state is refused. The store ends at each write, in a recovery too, and the next run starts. Without a witness the end is cut off, and what is missing is never older than the checkpoint before the last, and nothing after a quiet time.
+- **What the disk shows.** The tests' names, pages, attributes and seeds hold a marker, and no block of the disk ever has it. Each field and each part of a page is changed, and each time the block is refused and the buffer holds nothing open. Blocks are swapped, and put back from earlier. A lock, a key and a root record of somebody else's making open nothing. The store's own memory never has a copy of the volume's key.
+- **One bad place.** A read error or damage in each kind of block gives what [What encryption protects](#what-encryption-protects-and-what-it-doesnt) says.
+- **Damage.** Every kind of block is swapped, made stale or has bits flipped. Hostile volumes are sealed with the right key and have wrong contents: cycles, shared children, wrong levels, orders and counts, logs that loop, and shrinks without a floor. A volume that a mount took is mounted again, once neither root record is the damaged one's.
 - **Errors.** Reads, writes and flushes fail at every call.
 - **Full volumes.** Every page of a full volume is rewritten and committed over and over. The tree also grows and shrinks within one log before the pages fill it. The volume is mounted after the commits that left the least space.
 - **Long calls.** The calls of the disk are counted while a commit of 2,000 pages is promoted, and a shrink of as many is made, in pieces.
-- **Deliberate breaks.** The code was broken on purpose in about a hundred ways, once, by hand-run scripts that aren't in the repository. Tests were added for most of the breaks that none caught. One is known to be uncaught still: a block that leaks after a failed insert, on a path that no test reaches.
-- **Fuzzing.** `store-format`, `store-mount` and `gpt-read` ([The harness](call-language.md#the-harness)) have had smoke runs only. Their CPU-hours and coverage reviews ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5) are owed.
+- **Deliberate breaks.** The code was broken on purpose in about a hundred ways, once, by hand-run scripts that aren't in the repository. Tests were added for most of the breaks that none caught. One is known to be uncaught still: a block that leaks after a failed insert, on a path that no test reaches. Six more breaks were made in the encryption, the numbers and the witness. Two of them got past the first tests, which then got two more.
+- **Fuzzing.** `store-format`, `store-mount` and `gpt-read` ([The harness](call-language.md#the-harness)) have had smoke runs only. A fuzzer can't get past a tag, so the first two change what is inside a block, and the target seals it again with the tests' key. Some inputs change the sealed octets. Their CPU-hours and coverage reviews ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5) are owed, on the encrypted format.
 
-The nightly runs the seeded tests at 5 times the per-change count, not at the other crates' 20: that takes over 160 seconds on an Apple M5 Max, too long for the nightly's step on CI's (continuous integration's) runners.
+The nightly runs the seeded tests at 5 times the per-change count, not at the other crates' 20: 5 times takes 100 seconds on an Apple M5 Max since every block is encrypted, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
+
+### What a page's encryption costs
+
+`crates/store/tests/speed.rs` prints the time of one page of 4 KiB, beside that of the SHA3-256 checksum that encryption took the place of. It is a report, not a gate. It decides nothing about the Raspberry Pi 4, where neither has been measured (C63).
+
+Measured on 2026-12-22 on an Apple M5 Max, in the software code that `aarch64-unknown-none` gets, without the processor's SHA instructions. The machine wasn't quiet: other builds ran, and the load average was 11 on 18 cores. Five runs of each build, 41 rounds of 500 pages a run. Each cell has the range of the five runs' middle rounds, and the fastest round of all.
+
+| Build | SHA3-256, as before | ChaCha20-Poly1305 with a block key |
+|---|---|---|
+| As user programs are built, for size (`opt-level = "s"`) | 33.1 to 36.8 µs, fastest 30.2 | 9.0 to 10.1 µs, fastest 7.5 |
+| The same, with `chacha20`, `poly1305`, `sha3` and `keccak` at `opt-level = 3` | 32.5 to 35.1 µs, fastest 30.3 | 7.9 to 9.6 µs, fastest 6.9 |
+| The same, with `aspis-crypto` at 3 as well | 6.7 to 6.8 µs, fastest 6.1 | 6.5 to 7.3 µs, fastest 5.4 |
+
+So in the build that ships, encryption takes less than a third of the checksum's time on this machine. Opening a page takes as long as sealing one, within the spread. The second build changes little, because those crates' code is generic and is compiled in `aspis-crypto`, at that crate's level. If the board's measurement asks for speed, that is the crate to build for it. Nothing is built that way today.
 
 ## 9. Choices C22 made
 
@@ -487,7 +640,7 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 | Who may open an object? | The manager that created it | A header field |
 | How does an object grow in a memory object of fixed size? | Up to the `maximum` it was opened with. A fault past the object's size Fails with `past_end` | None while the interface is unpublished |
 | Does the format have ABNF? | No. [0013](../decisions/0013-abnf-for-protocols-and-calls.md) covers calls and text formats. The tables and golden images are normative | Writing a grammar |
-| What if both trees are damaged? | The mount refuses and says why. The store never formats a partition that isn't empty | A repair tool. Metadata blocks describe themselves, so a scan can find them |
+| What if both trees are damaged? | The mount refuses and says why. The store never formats a partition that isn't empty | A repair tool. With the volume's key, a scan can find the tree nodes |
 | When does a mount go back to the older root record? | Only for a block that is wrong, never for one that can't be read or for an unknown version. A record that is damaged only in the octets of its version counts as wrong | A rule in one place |
 | What if a log block can't be read? | The mount stops. Taking it for the log's end would silently drop commits that returned. So a card with one unreadable log block doesn't mount until there is a repair tool | A rule in one place |
 | What if the device fails in a change? | The volume goes offline until the next mount, and so it does when a change of many steps ends halfway | Finer handling, with a flag in the working header |
@@ -496,6 +649,13 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 | How is a transaction replayed? | In steps, since a full volume has no room for it in one | None |
 | How large may the volume be beside its device? | `format` takes the whole partition. A volume smaller than its partition mounts, and one that is larger is corrupt | A tool that grows a volume |
 | What do octets past an object's size read as? | Zeros. On the disk they are cleared when the object grows, so octets that were cut off may stay on the disk until then, or until the block is used again | A few lines |
+| Where is a block encrypted? | In the store. A layer below it would need a second pass over the data or could be shown old blocks, and would be a second place for crashes | The format |
+| Which key has a block? | One of its own, from its number and address, with a nonce of zero. A nonce of 12 octets is too short to be random for billions of blocks | The format |
+| How long does the volume's key live? | As long as the volume | A format minor. Each pointer has a birth, so a later version can tell which key a block needs ([D173](design-backlog.md#mh-hardware-and-hardening)) |
+| Is there an unencrypted form? | No, not in tests either | Nothing to add before the first volume that anybody keeps |
+| Does formatting fill the partition? | No. What was there before stays, and a thief sees how much was ever used | Time at the first start |
+| What if the numbers stop? | The call fails, and the volume goes offline until it is mounted with a new prefix | A rule in one place |
+| Does a mount with a witness ever go back? | No, not for a damaged tree either. A log that ends too early is "older", even if damage did it | A rule in one place. The witness isn't on the disk |
 | How strict are the decoders? | As strict as an honest writer allows, in the format and in the partition table | Loosening a check is easy, tightening one isn't |
 | Which sizes and GUIDs has the image? | Those of [section 2](#2-the-disk) | An option. The type GUID can't change once an image ships |
 
@@ -504,7 +664,10 @@ The nightly runs the seeded tests at 5 times the per-change count, not at the ot
 - **For the second part of C22:** the storage server's side of the block driver's interface, `aspis.block/1`, which C20b wrote; who creates and sizes the cache job, in the root server that C19 built, and who registers it, with C83 ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7); the sweep that orders evictions, with C83; the exchange of the seed with the entropy service, with C21; whether an offline volume, which can still be read, goes on supplying pages; and publishing the three interfaces.
 - **Tests that wait for the server:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
-- **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews.
-- **Time on the Raspberry Pi 4,** of the checksum and of a mount, is unmeasured (C63).
+- **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
+- **The rest of the encryption** ([section 1](#1-what-is-built)): the lock and what is in it, the prompt, the storage server's start, and the wait after a restore. No record has the lock's format yet.
+- **A review of the construction** by somebody outside the project, before the first realm that anybody keeps.
+- **A new key for a volume** that keeps its data ([D173](design-backlog.md#mh-hardware-and-hardening)), **and a repair tool** ([D174](design-backlog.md#mh-hardware-and-hardening)), which the build plan proposes as C84.
+- **Time on the Raspberry Pi 4,** of a page's encryption and of a mount, is unmeasured (C63).
 - **The genesis record's interface,** and whether 8,192 octets are enough (C25).
-- **Later tools and features:** a repair tool, growing a volume to fill its card (C76), a space map on the disk, snapshots, several volumes, compression, encryption at rest and replication.
+- **Later tools and features:** growing a volume to fill its card (C76), a space map on the disk, snapshots, several volumes, compression and replication.

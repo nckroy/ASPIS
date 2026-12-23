@@ -331,7 +331,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -400,12 +400,13 @@ jobs:
       # its resolver against a slow one half as long, and its stored
       # directories, against a model and with crashes, 55 seconds, and
       # aspis-display's clients (C24) 4 seconds.
-      # aspis-store's crashes, damage and errors (C22) take over 160 seconds
-      # at 20 times there, so they run at 5 times, which takes 50 to 75
-      # seconds. Unmeasured on CI, and estimated at about 6 minutes.
+      # aspis-store's crashes, damage and errors (C22) take far longer at 20
+      # times, so they run at 5 times, which takes 100 seconds there since
+      # every block is encrypted. That makes 225 seconds in all. Unmeasured
+      # on CI, whose runners are 2 to 3 times slower: 7.5 to 11 minutes.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio -p aspis-driver -p aspis-manager -p aspis-names -p aspis-display --features aspis-names/server,aspis-names/client
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
