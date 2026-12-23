@@ -14,23 +14,40 @@
 
 use aspis_devices::tree::POWER_PIN;
 use aspis_driver::irq::Irq;
-use aspis_driver::pl061::Key;
-use aspis_driver::{Process, now_ms, say, with};
+use aspis_driver::pl061::{Key, LET_GO_MS};
+use aspis_driver::{Process, now_ms, say, sleep_ms, with};
 use aspis_rt::start::Start;
 
 /// The controller's registers take a page.
 const REGISTER_BITS: u8 = 12;
+/// How long the driver waits at its start to see the key up, in
+/// milliseconds. Somebody may be holding it.
+const UP_WITHIN_MS: u64 = 1_000;
 
 fn run(p: &mut Process<'_, '_>) -> u64 {
     let registers = p.registers("mmio0", REGISTER_BITS);
     let mut irq = Irq::named(p, "irq0");
-    let mut key = Key::new(registers, POWER_PIN);
+    let mut key = Key::new(registers, POWER_PIN, now_ms);
+    // From "ready" on a press counts, unless the key is held.
+    let until = now_ms() + UP_WITHIN_MS;
+    while !key.is_up() && now_ms() < until {
+        sleep_ms(LET_GO_MS);
+        key.look(now_ms);
+    }
     p.ready();
     say!(p, "ready: the key is on the pin {POWER_PIN}");
     loop {
-        irq.wait();
-        let pressed = key.pressed(now_ms());
-        irq.done();
+        let came = match key.look_in(now_ms()) {
+            Some(ms) => irq.wait_for(ms),
+            None => {
+                irq.wait();
+                true
+            }
+        };
+        let pressed = key.look(now_ms);
+        if came {
+            irq.done();
+        }
         if pressed {
             say!(p, "the power key was pressed");
         }
