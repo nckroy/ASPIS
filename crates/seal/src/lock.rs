@@ -300,7 +300,8 @@ impl Lock {
 }
 
 /// What the next lock is made with: what the stub hands on, so that the
-/// storage server can wrap the volume key without the passphrase.
+/// storage server can wrap the volume key without the passphrase. Its cost
+/// is Argon2id's memory in KiB, and its passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NextLock<'a> {
     pub(crate) memory_kib: u32,
@@ -310,7 +311,21 @@ pub struct NextLock<'a> {
     pub(crate) key: LockKey<'a>,
 }
 
-impl NextLock<'_> {
+impl<'a> NextLock<'a> {
+    /// The fields, from whoever has them. `key` is the disk's wrapping key,
+    /// from an unlock key that was derived with this salt and cost, and this
+    /// step.
+    pub fn new(cost: [u32; 2], salt: Salt, step: Step, key: LockKey<'a>) -> Self {
+        let [memory_kib, passes] = cost;
+        Self {
+            memory_kib,
+            passes,
+            salt,
+            step,
+            key,
+        }
+    }
+
     /// Wraps the key of the volume with this UUID, under a new `nonce`.
     pub fn wrap(
         &self,

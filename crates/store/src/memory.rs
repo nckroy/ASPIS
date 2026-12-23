@@ -82,6 +82,19 @@ pub(crate) struct Buffers {
     pub(crate) other: Root,
 }
 
+/// For tests alone.
+#[cfg(feature = "testing")]
+impl Work {
+    /// Whether these octets are anywhere in the buffers.
+    pub fn has(&self, octets: &[u8]) -> bool {
+        let open = &self.open;
+        let blocks = [&open.io, &open.log, &self.sealed].map(|block| &block.0[..]);
+        let roots = [&open.root, &open.other].map(|root| &root.octets()[..]);
+        let mut parts = blocks.into_iter().chain(roots);
+        parts.any(|part| part.windows(octets.len()).any(|w| w == octets))
+    }
+}
+
 impl Work {
     /// Buffers of zeros.
     pub const NEW: Self = Self {

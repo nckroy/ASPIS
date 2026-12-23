@@ -9,54 +9,31 @@ use aspis_gpt::{
     BACK_SECTORS, Error as Table, FRONT_SECTORS, Guid, NewPartition, SECTOR_SIZE, Scratch, write,
 };
 use aspis_object_id::Uuid;
+use aspis_seal::{
+    Nonce,
+    lock::{NextLock, VolumeKey},
+};
 use aspis_storage::{
     disk::{Disk, Line, Unfit},
+    handed::Locks,
     start::{
-        End, FirstPrefix, PATIENCE_MS, Secret, Seed, TRIES, Unanswered, Waits, begin,
-        exchange_seed, partition, rewrite_seed,
+        End, PATIENCE_MS, Secret, Seed, TRIES, Unanswered, Waits, begin, exchange_seed, partition,
+        rewrite_seed,
     },
-    testing::{Asked, Driver, Hit, Outside, Page, Session, outside::REASONS},
-    volume::{MAX_BLOCKS, Room},
+    testing::{
+        Asked, Driver, Hit, Outside, Page, Rooms, Session,
+        outside::{REASONS, opens},
+    },
+    volume::MAX_BLOCKS,
 };
 use aspis_store::{
-    Block, BlockDevice, Error, KEY_LEN, Memory, Work,
-    cache::Tag,
+    Block, BlockDevice, Error, KEY_LEN, LOCK_LEN, Memory, Work,
     format::{MIN_BLOCKS, root::SLOTS},
     mount::{self, Probe, probe},
     testing::{
         Image, KEY, Loss, Rng, SimDisk, format as store_format, numbers, restart, runs, samples,
     },
 };
-
-/// Memory for one volume.
-struct Rooms {
-    frames: Vec<Block>,
-    tags: Vec<Tag>,
-    bitmaps: Vec<u64>,
-    work: Box<Work>,
-    witness: [u8; 184],
-}
-
-impl Rooms {
-    fn new(blocks: u64) -> Self {
-        Self {
-            frames: (0..64).map(|_| Block::ZERO).collect(),
-            tags: vec![Tag::FREE; 64],
-            bitmaps: vec![0; Memory::bitmap_words(blocks)],
-            work: Box::new(Work::NEW),
-            witness: [0; 184],
-        }
-    }
-
-    fn room(&mut self) -> Room<'_> {
-        Room {
-            frames: &mut self.frames,
-            tags: &mut self.tags,
-            bitmaps: &mut self.bitmaps,
-            work: &mut self.work,
-        }
-    }
-}
 
 /// What a start that mounted came to.
 #[derive(Clone, PartialEq, Debug)]
@@ -72,7 +49,9 @@ struct Up {
 fn start(device: impl BlockDevice, page: &mut Page, out: &Outside) -> Result<Up, End> {
     let mut rooms = Rooms::new(device.blocks());
     let (mut random, mut process) = (out.clone(), out.clone());
-    let begun = begin(device, rooms.room(), page, &mut random, &mut process)?;
+    let line = Line::new();
+    let page = page.handed();
+    let begun = begin(device, rooms.room(), page, out.clone(), &line, &mut process)?;
     let mut store = begun.store;
     let seed = exchange_seed(&mut store, &mut out.clone(), &mut random, &mut process);
     Ok(Up {
@@ -98,17 +77,19 @@ fn seeds(image: &Image, key: &[u8; KEY_LEN]) -> [Option<[u8; 64]>; 2] {
             image.set_block(SLOTS[1 - slot] + b, &Block::ZERO.0);
         }
         let mut rooms = Rooms::new(MIN_BLOCKS);
-        let memory = Memory {
-            frames: &mut rooms.frames,
-            tags: &mut rooms.tags,
-            bitmaps: &mut rooms.bitmaps,
-            work: &mut rooms.work,
-            witness: &mut rooms.witness,
-        };
         let disk = SimDisk::from_image(image);
-        let (store, _) = mount::mount(disk, memory, key, numbers()).unwrap();
+        let (store, _) = mount::mount(disk, rooms.memory(), key, numbers()).unwrap();
         store.seed().copied()
     })
+}
+
+/// The keys that were made.
+fn keys(asked: &[Asked]) -> Vec<Vec<u8>> {
+    let key = |a: &Asked| match a {
+        Asked::Key(key) => Some(key.clone()),
+        _ => None,
+    };
+    asked.iter().filter_map(key).collect()
 }
 
 fn same(a: &Image, b: &Image) -> bool {
@@ -122,7 +103,7 @@ fn made() -> (Image, Page, Up) {
     let mut disk = SimDisk::new(MIN_BLOCKS);
     let mut page = Page::new(None, true);
     let up = start(&mut disk, &mut page, &Outside::new(77)).unwrap();
-    page.reboot(Probe::Formatted);
+    page.reboot(&mut disk);
     (disk.image().clone(), page, up)
 }
 
@@ -159,7 +140,8 @@ fn a_first_start_makes_the_volume_and_the_next_mounts_it() {
     let lengths = [key, uuid, nonce, prefix, seed].map(Vec::len);
     assert_eq!(lengths, [32, 16, 12, 12, 64]);
     assert_eq!(page.key().unwrap()[..], key[..]);
-    assert_eq!(page.wrapped(), page.key());
+    assert_eq!(opens(&mut disk), page.key());
+    assert!(!page.has_next());
     let lines = out.lines();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("formatted a new volume of 2048 blocks"));
@@ -171,7 +153,7 @@ fn a_first_start_makes_the_volume_and_the_next_mounts_it() {
     let mut last = one;
     for reboot in [false, true] {
         if reboot {
-            page.reboot(found(disk.image()));
+            page.reboot(&mut disk);
         }
         let up = start(&mut disk, &mut page, &out).unwrap();
         assert_eq!((up.formatted, up.seed), (false, Ok(Seed::New)));
@@ -192,7 +174,7 @@ fn a_first_start_makes_the_volume_and_the_next_mounts_it() {
     }
 }
 
-/// Every page with every partition. Only two of them get anywhere, and the
+/// Every page with every partition. A few of them get somewhere, and the
 /// others leave the partition as it was, octet for octet, and ask for no
 /// random number.
 #[test]
@@ -219,38 +201,107 @@ fn each_page_with_each_partition() {
         ("damaged", damaged),
         ("a later version", later),
     ];
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Fields {
+        No,
+        /// Those that the volume's lock was made with.
+        Own,
+        /// Those of another lock.
+        Others,
+    }
+    use Fields::{No, Others, Own};
     let mut cases = 0;
     for (name, image) in partitions {
         for has_key in [false, true] {
-            for has_next in [false, true] {
+            for fields in [No, Own, Others] {
                 cases += 1;
-                let case = format!("{name}, key: {has_key}, next: {has_next}");
-                let mut page = Page::new(has_key.then_some(key), has_next);
+                let case = format!("{name}, key: {has_key}, next: {fields:?}");
+                let mut page = Page::new(has_key.then_some(key), fields != No);
+                if fields == Others {
+                    page.renew();
+                }
+                let before = *page.octets();
                 let out = Outside::new(200 + cases);
                 let mut disk = SimDisk::from_image(image.clone());
                 let r = start(&mut disk, &mut page, &out);
-                let want = match (name, has_key, has_next) {
-                    ("empty", false, true) | ("a volume", true, _) => {
-                        assert_eq!(r.unwrap().seed, Ok(Seed::New), "{case}");
+                let want = match (name, has_key, fields) {
+                    ("empty", false, Own | Others)
+                    | ("a volume", true, _)
+                    | ("a volume", false, Own) => {
+                        let up = r.unwrap();
+                        assert_eq!(up.seed, Ok(Seed::New), "{case}");
+                        assert_eq!(up.formatted, name == "empty", "{case}");
+                        assert_eq!(page.key() == Some(key), !up.formatted, "{case}");
+                        // The fields wait for the key service's slot, or
+                        // the volume has that lock.
+                        let waits = has_key && fields == Others;
+                        assert_eq!(page.has_next(), waits, "{case}");
                         continue;
                     }
                     ("empty", true, _) => End::WrongKey,
-                    ("a later version", true, _) => End::Unsupported,
+                    ("a later version", true, _) | ("a later version", _, Own | Others) => {
+                        End::Unsupported
+                    }
                     ("foreign" | "damaged", ..) => End::Foreign,
                     _ => End::NoKey,
                 };
                 assert_eq!(r, Err(want), "{case}");
                 assert!(same(disk.image(), &image), "{case}: it was changed");
                 assert_eq!(disk.events(), 0, "{case}: it was written");
-                assert_eq!(page.key(), has_key.then_some(key), "{case}");
+                assert!(*page.octets() == before, "{case}: the page changed");
                 one_line(&out, &want.to_string());
-                // The version shows only when the volume is mounted.
-                let draws = usize::from(want == End::Unsupported);
+                // With a key, the version shows only when the volume is
+                // mounted, and a new lock needs a nonce.
+                let draws = match (want, has_key) {
+                    (End::Unsupported, true) => 1 + usize::from(fields != No),
+                    _ => 0,
+                };
                 assert_eq!(out.asked().len(), draws, "{case}");
             }
         }
     }
-    assert_eq!(cases, 20);
+    assert_eq!(cases, 30);
+}
+
+/// A page that is none, or that says what isn't so, counts as one without a
+/// key, and isn't written: zeros, the key service's page, one that was cut
+/// off, and one with a key of zeros.
+#[test]
+fn a_page_that_is_none() {
+    let (volume, page, _) = made();
+    let key = page.key().unwrap();
+    let empty = Image::new(MIN_BLOCKS);
+    let good = Page::new(Some(key), true);
+    let mut pages = vec![Page::new(None, false); 7];
+    pages[0].octets().fill(0);
+    pages[1].octets().fill(0xff);
+    for (page, (from, to, octet)) in pages[2..].iter_mut().zip([
+        // `ASPISKEY`: the other server's.
+        (4, 8, None),
+        // Another version, and a flag that isn't known.
+        (8, 9, Some(2)),
+        (10, 11, Some(7)),
+        // The key, and the next wrapping key.
+        (16, 48, Some(0)),
+        (88, 120, Some(0)),
+    ]) {
+        *page = good.clone();
+        match octet {
+            Some(octet) => page.octets()[from..to].fill(octet),
+            None => page.octets()[from..to].copy_from_slice(b"SKEY"),
+        }
+    }
+    for (n, page) in pages.iter_mut().enumerate() {
+        for (image, name) in [(&volume, "a volume"), (&empty, "empty")] {
+            let before = *page.octets();
+            let out = Outside::new(12);
+            let mut disk = SimDisk::from_image(image.clone());
+            let r = start(&mut disk, page, &out);
+            assert_eq!(r, Err(End::NoKey), "page {n}, {name}");
+            assert_eq!((disk.events(), out.asked().len()), (0, 0));
+            assert!(*page.octets() == before, "page {n} was written");
+        }
+    }
 }
 
 /// Power is lost after any write or flush of a first start, with any loss
@@ -269,10 +320,10 @@ fn a_crash_at_every_write_of_a_first_start() {
         for loss in losses.into_iter().chain((0..6).map(Loss::Random)) {
             let case = format!("{loss:?} after {point}");
             let image = disk.crash(point, loss);
-            let mut page = Page::new(Some(key), false);
+            let mut page = first.clone();
             let there = found(&image);
-            page.reboot(there);
             let mut next = SimDisk::from_image(image);
+            page.reboot(&mut next);
             // Each has numbers of its own, and the first start's are still
             // the volume's.
             crashes += 1;
@@ -341,23 +392,120 @@ fn a_restart_at_every_write_of_a_first_start() {
             disk.mend();
             let left = disk.image().clone();
             let has_key = page.key().is_some();
+            assert!(has_key || page.field() == [0; 32], "{case}");
+            let asked = out.asked();
             let again = start(&mut disk, &mut page, &out);
-            if found(&left) == Probe::Formatted && !has_key {
-                // The key is in the volume's lock, which nothing reads yet.
-                // The next start of the computer goes on.
-                assert_eq!(again, Err(End::NoKey), "{case}");
-                assert!(same(disk.image(), &left), "{case}");
-                page.reboot(Probe::Formatted);
-                start(&mut disk, &mut page, &out).expect(&case);
+            let there = found(&left) == Probe::Formatted;
+            let again = again.expect(&case);
+            assert_eq!(again.formatted, !there, "{case}");
+            assert_eq!(opens(&mut disk), page.key(), "{case}");
+            assert!(!page.has_next(), "{case}");
+            if there && !has_key {
+                // The key comes out of the volume's own lock.
+                assert_eq!(page.key().unwrap()[..], keys(&asked)[0][..], "{case}");
                 ends[0] += 1;
             } else {
-                let again = again.expect(&case);
-                assert_eq!(again.formatted, !has_key, "{case}");
+                assert_eq!(there, has_key, "{case}");
                 ends[1 + usize::from(has_key)] += 1;
             }
+            // No key was made while the disk had one.
+            let made = keys(&asked).len() + keys(&out.asked()).len();
+            assert_eq!(made, 1 + usize::from(!there), "{case}");
         }
     }
     assert!(ends.iter().all(|n| *n > 1), "{ends:?}");
+}
+
+/// A run of the server ends between any two writes of the page, which come
+/// in the order that `aspis_seal` has them. What it left is taken for what
+/// it is, and in the end the page has the key alone.
+#[test]
+fn a_run_that_ends_between_two_writes_of_the_page() {
+    let (volume, page, up) = made();
+    let key = page.key().unwrap();
+    let empty = Image::new(MIN_BLOCKS);
+    // What the first run got, and what it would have left.
+    let given = Page::new(None, true);
+    let with = |change: &dyn Fn(&mut [u8; 312])| {
+        let mut page = given.clone();
+        change(page.octets());
+        page
+    };
+    let both = |octets: &mut [u8; 312]| {
+        octets[16..48].copy_from_slice(&key);
+        octets[10] = 3;
+    };
+    let mut cases: Vec<(&Image, Page, bool)> = Vec::new();
+    // A key that was drawn in part or whole, before there was a volume.
+    for len in [0, 1, 17, 32] {
+        let drawn = with(&|octets| octets[16..16 + len].copy_from_slice(&key[..len]));
+        cases.push((&empty, drawn, true));
+    }
+    // The volume is there. The key is in its field, and nothing says so.
+    let drawn = with(&|octets| octets[16..48].copy_from_slice(&key));
+    cases.push((&volume, drawn, false));
+    // The key counts, and what its lock was made with is still there, or
+    // gone in part.
+    cases.push((&volume, with(&both), false));
+    for len in [0, 1, 40, 71, 72] {
+        let cleared = with(&|octets| {
+            both(octets);
+            octets[10] = 1;
+            octets[48..48 + len].fill(0);
+        });
+        cases.push((&volume, cleared, false));
+    }
+    for (n, (image, mut page, formats)) in cases.into_iter().enumerate() {
+        let out = Outside::new(900 + n as u64);
+        let mut disk = SimDisk::from_image(image.clone());
+        let again = start(&mut disk, &mut page, &out).unwrap();
+        assert_eq!(again.formatted, formats, "case {n}");
+        assert_eq!(keys(&out.asked()).len(), usize::from(formats), "case {n}");
+        assert!(!page.has_next(), "case {n}");
+        assert_eq!(opens(&mut disk), page.key(), "case {n}");
+        if !formats {
+            assert_eq!((page.key(), again.uuid), (Some(key), up.uuid), "case {n}");
+        }
+    }
+}
+
+/// The volume's key is in the page, once, and nowhere in the memory that the
+/// volume has: after a first start, after a later one, after one that took
+/// the key out of the lock, and after a new passphrase. Neither is the key
+/// that wraps it.
+#[test]
+fn the_key_is_in_the_page_alone() {
+    let mut disk = SimDisk::new(MIN_BLOCKS);
+    let mut page = Page::new(None, true);
+    let first = page.clone();
+    let out = Outside::new(13);
+    for n in 0..4 {
+        match n {
+            2 => page = first.clone(),
+            3 => page.change(&mut disk),
+            _ => {}
+        }
+        let wrapping: [u8; 32] = page.octets()[88..120].try_into().unwrap();
+        let mut rooms = Rooms::new(MIN_BLOCKS);
+        let line = Line::new();
+        let (handed, mut process) = (page.handed(), out.clone());
+        let room = rooms.room();
+        let begun = begin(&mut disk, room, handed, out.clone(), &line, &mut process);
+        let mut begun = begun.unwrap();
+        let kept = begun.relock.keep(&mut begun.store, b"slot", true);
+        assert_eq!(kept, Ok(()));
+        drop(begun);
+        let key = page.key().unwrap();
+        assert!(!rooms.has(&key[..16]) && !rooms.has(&key[16..]), "run {n}");
+        assert!(!page.has_next());
+        let octets = page.octets();
+        let found = octets.windows(16).filter(|w| *w == &key[..16]).count();
+        assert_eq!(found, 1, "run {n}");
+        if wrapping != [0; 32] {
+            assert!(!rooms.has(&wrapping[16..]), "run {n}");
+            assert!(!octets.windows(16).any(|w| w == &wrapping[16..]));
+        }
+    }
 }
 
 /// Without random numbers nothing is mounted, made or written, whatever the
@@ -396,7 +544,8 @@ fn no_entropy_changes_nothing() {
                 assert_eq!(out.lines().len(), 1);
                 assert_eq!(disk.events(), 0);
                 assert!(same(disk.image(), image));
-                assert_eq!((page.key(), page.wrapped()), (key, key));
+                assert_eq!((page.key(), page.has_next()), (key, next));
+                assert_eq!(page.field(), key.unwrap_or([0; 32]));
             }
         }
     }
@@ -541,7 +690,9 @@ fn a_seed_is_written_once_more() {
     let (mut random, mut process) = (out.clone(), out.clone());
     let mut rooms = Rooms::new(MIN_BLOCKS);
     let disk = SimDisk::from_image(volume);
-    let begun = begin(disk, rooms.room(), &mut page, &mut random, &mut process);
+    let line = Line::new();
+    let page = page.handed();
+    let begun = begin(disk, rooms.room(), page, out.clone(), &line, &mut process);
     let mut store = begun.unwrap().store;
     out.asked();
     assert_eq!(store.seed().copied(), before.kept);
@@ -558,9 +709,19 @@ fn a_seed_is_written_once_more() {
     assert_eq!(store.seed().unwrap()[..], seed[..], "zeros are no seed");
 }
 
+/// Locks that can't be made.
+struct Refuses;
+
+impl Locks for Refuses {
+    fn wrap(_: &NextLock<'_>, _: VolumeKey<'_>, _: &Uuid, _: Nonce) -> Option<[u8; LOCK_LEN]> {
+        None
+    }
+}
+
 /// What is too large for the server's memory isn't made, and isn't mounted.
 #[test]
 fn a_volume_that_doesnt_fit() {
+    let line = Line::new();
     let (volume, page, _) = made();
     for (image, key, next) in [
         (volume, page.key(), false),
@@ -573,8 +734,9 @@ fn a_volume_that_doesnt_fit() {
         let r = begin(
             &mut disk,
             rooms.room(),
-            &mut page,
-            &mut out.clone(),
+            page.handed(),
+            out.clone(),
+            &line,
             &mut out.clone(),
         );
         assert_eq!(r.map(drop).unwrap_err(), End::TooLarge);
@@ -601,8 +763,9 @@ fn a_volume_that_doesnt_fit() {
         let r = begin(
             &mut disk,
             frames.room(),
-            &mut page,
-            &mut out.clone(),
+            page.handed(),
+            out.clone(),
+            &line,
             &mut out,
         );
         assert_eq!(r.map(drop).unwrap_err(), End::TooLarge);
@@ -610,11 +773,20 @@ fn a_volume_that_doesnt_fit() {
     }
     // A key that can't be wrapped makes no volume either.
     let mut page = Page::new(None, true);
-    page.refuses = true;
     let mut disk = SimDisk::new(MIN_BLOCKS);
-    let r = start(&mut disk, &mut page, &Outside::new(11));
-    assert_eq!(r, Err(End::NotWrapped));
+    let mut out = Outside::new(11);
+    let mut rooms = Rooms::new(MIN_BLOCKS);
+    let r = begin(
+        &mut disk,
+        rooms.room(),
+        page.handed_with::<Refuses>(),
+        out.clone(),
+        &line,
+        &mut out,
+    );
+    assert_eq!(r.map(drop).unwrap_err(), End::NotWrapped);
     assert_eq!((disk.events(), page.key()), (0, None));
+    assert_eq!(page.field(), [0; 32], "a key of no volume stays");
     // Nor does a partition that can't be read.
     disk.break_block(70);
     let r = start(&mut disk, &mut Page::new(None, true), &Outside::new(11));
@@ -670,19 +842,22 @@ fn nothing_secret_is_shown() {
     for _ in 0..3 {
         let mut rooms = Rooms::new(MIN_BLOCKS);
         let (mut random, mut process) = (out.clone(), out.clone());
+        let line = Line::new();
         let begun = begin(
             &mut disk,
             rooms.room(),
-            &mut page,
-            &mut random,
+            page.handed(),
+            out.clone(),
+            &line,
             &mut process,
         )
         .unwrap();
         let mut store = begun.store;
-        text += &format!("{:?} {:?}", begun.report, store.info());
+        text += &format!("{:?} {:?} {:?}", begun.report, store.info(), begun.relock);
         let r = exchange_seed(&mut store, &mut out.clone(), &mut random, &mut process);
         text += &format!("{r:?}");
     }
+    text += &format!("{:?}", page.handed());
     text += &out.lines().concat();
     let mut secret = Secret::<32>::zeros();
     *secret.octets_mut() = page.key().unwrap();
@@ -696,8 +871,6 @@ fn nothing_secret_is_shown() {
         }
     }
     assert!(!shows(&text, &page.key().unwrap()));
-    fn debug<T: std::fmt::Debug>() {}
-    debug::<FirstPrefix>();
 }
 
 mod on_a_disk {
@@ -765,7 +938,10 @@ mod on_a_disk {
         assert!(lines[1].starts_with("formatted"));
         // The power goes. What was made is durable.
         s.world().driver.reset();
-        page.reboot(Probe::Formatted);
+        let line = Line::new();
+        let d = Disk::open(s.clone(), &line).unwrap();
+        page.reboot(&mut partition(d, &mut Scratch::new(), &mut out.clone()).unwrap());
+        out.lines();
         // The table's first copy is damaged, and it still starts.
         s.world().driver.put(1, &[0; SECTOR_SIZE]);
         let two = boot(&s, &mut page, &out).unwrap();
@@ -849,9 +1025,10 @@ mod on_a_disk {
                 let line = Line::new();
                 let disk = Disk::open(s.clone(), &line).unwrap();
                 let v = partition(disk, &mut Scratch::new(), &mut out.clone());
-                let there = probe(&mut v.unwrap(), &mut Box::new(Work::NEW)).unwrap();
+                let mut v = v.unwrap();
+                let there = probe(&mut v, &mut Box::new(Work::NEW)).unwrap();
                 assert_ne!(there, Probe::Foreign, "{case}");
-                page.reboot(there);
+                page.reboot(&mut v);
             }
             let up = boot(&s, &mut page, &out).expect("a good driver");
             assert_eq!(up.seed, Ok(Seed::New));
@@ -868,13 +1045,15 @@ fn what_was_committed_is_there() {
     let mut disk = SimDisk::from_image(volume);
     let out = Outside::new(30);
     let id = samples::a();
+    let line = Line::new();
     for n in 0..2 {
         let mut rooms = Rooms::new(MIN_BLOCKS);
         let begun = begin(
             &mut disk,
             rooms.room(),
-            &mut page,
-            &mut out.clone(),
+            page.handed(),
+            out.clone(),
+            &line,
             &mut out.clone(),
         );
         let mut store = begun.unwrap().store;

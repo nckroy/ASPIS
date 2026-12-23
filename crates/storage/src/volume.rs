@@ -18,7 +18,7 @@ use aspis_store::{
     WITNESS_LEN, Work,
     cache::Tag,
     memory::MIN_FRAMES,
-    mount::{self, MountReport, Probe},
+    mount::{self, MountReport, Probe, Shown},
 };
 
 /// The largest volume, in blocks: 16 GiB. The memory that the boot manifest
@@ -50,6 +50,15 @@ impl Room<'_> {
 /// Says what is on the device. It writes nothing.
 pub fn probe<D: BlockDevice>(device: &mut D, room: &mut Room<'_>) -> Result<Probe, Error> {
     mount::probe(device, room.work)
+}
+
+/// Reads what both root records say without the key, the newer one first. It
+/// writes nothing.
+pub fn records<D: BlockDevice>(
+    device: &mut D,
+    room: &mut Room<'_>,
+) -> Result<[Option<Shown>; 2], Error> {
+    mount::records(device, room.work)
 }
 
 /// Makes an empty volume on a device that is [`Probe::Empty`].

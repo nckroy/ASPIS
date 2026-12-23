@@ -637,17 +637,27 @@ const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 /// starts (C72; `programs/root-server/src/supervise.rs`).
 const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 
+/// The marker of the storage server's start with a known disk key (C22;
+/// `aspis_storage::test_start`), which a test build of the server carries in
+/// a loaded segment.
+const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 3] = [RT_TEST_MARKER, MONITOR_MARKER, EARLY_OFF_MARKER];
+const PROGRAM_MARKERS: [&[u8]; 4] = [
+    RT_TEST_MARKER,
+    MONITOR_MARKER,
+    EARLY_OFF_MARKER,
+    DISK_KEY_MARKER,
+];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
 /// programs' (C12), fuzz mode's (C71), the kernel argument `test.power`'s
 /// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]), the boot
-/// monitor's ([`MONITOR_MARKER`]) and the early shutdown's
-/// ([`EARLY_OFF_MARKER`]):
+/// monitor's ([`MONITOR_MARKER`]), the early shutdown's
+/// ([`EARLY_OFF_MARKER`]) and the known disk key's ([`DISK_KEY_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 8] = [
+const TEST_MARKERS: [&[u8]; 9] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -656,6 +666,7 @@ const TEST_MARKERS: [&[u8]; 8] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
+    DISK_KEY_MARKER,
 ];
 
 /// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
@@ -1984,18 +1995,51 @@ fn store_testing_refused(path: &str, manifest: &str) -> Option<&'static str> {
         .collect();
     let mut packages = STORE_TESTING_USERS.iter();
     let refused = |(package, users): &&(&str, &[&str])| {
-        !users.contains(&path) && turns_on_testing(&manifest, package)
+        !users.contains(&path) && turns_on(&manifest, package, "testing")
     };
     packages.find(refused).map(|(package, _)| *package)
 }
 
-/// Whether a manifest may turn on this package's `testing` feature for
+/// The manifests that may turn on aspis-storage's feature `test-start`
+/// outside their tests: none yet. The storage server's test build will.
+const TEST_START_USERS: &[&str] = &[];
+
+/// Fails if a manifest that [`TEST_START_USERS`] doesn't name turns on
+/// aspis-storage's `test-start`: the disk's key and every random number
+/// follow from the kernel's arguments with it.
+fn check_test_start_users() {
+    for path in grammars::tracked(&["*Cargo.toml"]) {
+        if Path::new(&path)
+            .file_name()
+            .is_none_or(|n| n != "Cargo.toml")
+        {
+            continue;
+        }
+        let text =
+            fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        if test_start_refused(&path, &text) {
+            fail(format!(
+                "{path} may turn on aspis-storage's `test-start` feature outside its tests, \
+                 with which the disk's key is known; only the manifests in xtask's \
+                 TEST_START_USERS may"
+            ));
+        }
+    }
+}
+
+/// Whether this manifest may turn on `test-start`, and must not.
+fn test_start_refused(path: &str, manifest: &str) -> bool {
+    !TEST_START_USERS.contains(&path) && turns_on(manifest, "aspis-storage", "test-start")
+}
+
+/// Whether a manifest may turn on this feature of this package for
 /// something else than tests. It reads the manifest as text and errs on the
 /// side of yes, as [`check_crypto_quic_users`] does.
-fn turns_on_testing(manifest: &str, package: &str) -> bool {
+fn turns_on(manifest: &str, package: &str, feature: &str) -> bool {
     let mut for_tests = false;
-    let forwards = ["/testing", "?/testing"].map(|end| format!("{package}{end}"));
-    let (mut names_package, mut names_testing) = (false, false);
+    let forwards = ["/", "?/"].map(|between| format!("{package}{between}{feature}"));
+    let quoted = format!("\"{feature}\"");
+    let (mut names_package, mut names_feature) = (false, false);
     for line in manifest.lines() {
         let line = line.split_once('#').map_or(line, |(code, _)| code);
         if line.trim_start().starts_with('[') {
@@ -2008,9 +2052,29 @@ fn turns_on_testing(manifest: &str, package: &str) -> bool {
             return true;
         }
         names_package |= line.contains(package) && !line.contains("name =");
-        names_testing |= line.contains("\"testing\"");
+        names_feature |= line.contains(&quoted);
     }
-    names_package && names_testing
+    names_package && names_feature
+}
+
+/// The manifest that names aspis-seal, and has a `testing` feature of other
+/// crates beside it, with each line of its that names aspis-seal. None of
+/// them turns on aspis-seal's.
+const SEAL_BESIDE_TESTING: (&str, &[&str]) = (
+    "crates/storage/Cargo.toml",
+    &[
+        "aspis-seal.workspace = true",
+        "aspis-seal = { workspace = true, features = [\"passphrase\"] }",
+    ],
+);
+
+/// Whether this manifest is [`SEAL_BESIDE_TESTING`]'s, and says of
+/// aspis-seal only what that one may.
+fn names_seal_harmlessly(path: &str, manifest: &str) -> bool {
+    let (beside, lines) = SEAL_BESIDE_TESTING;
+    let names = |line: &&str| !line.trim_start().starts_with('#') && line.contains("aspis-seal");
+    let mut named = manifest.lines().filter(names);
+    path == beside && named.all(|line| lines.contains(&line.trim()))
 }
 
 /// Whether the manifest `path` may turn on aspis-seal's `testing` feature.
@@ -2023,7 +2087,9 @@ fn may_test_seal(path: &str) -> bool {
 /// nobody.
 fn check_seal_testing_users() {
     for path in manifests_naming("aspis-seal", "testing") {
-        if !may_test_seal(&path) {
+        let text =
+            fs::read_to_string(root().join(&path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+        if !may_test_seal(&path) && !names_seal_harmlessly(&path, &text) {
             fail(format!(
                 "{path} may turn on aspis-seal's `testing` feature; only crates/seal and fuzz/ may"
             ));
@@ -2298,6 +2364,7 @@ fn lint() {
     check_crypto_families();
     check_crypto_quic_users();
     check_store_testing_users();
+    check_test_start_users();
     check_seal_testing_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
@@ -2344,16 +2411,24 @@ fn lint() {
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // Without its default feature too, as the storage server takes it: the
-    // disk's lock and its page alone, which need no heap. It is on its own
-    // here, since Cargo merges the features of all that it builds at once.
-    for (command, more) in [("clippy", &["--", "-D", "warnings"][..]), ("build", &[])] {
-        run_cmd(
-            cargo()
-                .args([command, "--locked", "--target", "aarch64-unknown-none"])
-                .args(["-p", "aspis-seal", "--no-default-features"])
-                .args(more)
-                .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
-        );
+    // disk's lock and its page alone, which need no heap. And that server's
+    // logic, which brings in no more of aspis-seal than that, with and
+    // without the start of its test build. Each is on its own here, since
+    // Cargo merges the features of all that it builds at once.
+    for what in [
+        &["-p", "aspis-seal", "--no-default-features"][..],
+        &["-p", "aspis-storage"],
+        &["-p", "aspis-storage", "--features", "test-start"],
+    ] {
+        for (command, more) in [("clippy", &["--", "-D", "warnings"][..]), ("build", &[])] {
+            run_cmd(
+                cargo()
+                    .args([command, "--locked", "--target", "aarch64-unknown-none"])
+                    .args(what)
+                    .args(more)
+                    .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+            );
+        }
     }
     // The crates the catalog and generated bindings run are no_std (ADR
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
@@ -2610,7 +2685,7 @@ mod tests {
             "[dev-dependencies]\na = \"1\"\n[build-dependencies]\naspis-store = { path = \"s\", features = [\"testing\"] }\n",
         ];
         for manifest in yes {
-            assert!(turns_on_testing(manifest, "aspis-store"), "{manifest}");
+            assert!(turns_on(manifest, "aspis-store", "testing"), "{manifest}");
         }
         let no = [
             "[package]\nname = \"aspis-store\"\n[features]\ntesting = []\n[dev-dependencies]\naspis-store = { path = \".\", features = [\"testing\"] }\n",
@@ -2618,7 +2693,7 @@ mod tests {
             "[dependencies]\naspis-call = { workspace = true, features = [\"testing\"] }\n",
         ];
         for manifest in no {
-            assert!(!turns_on_testing(manifest, "aspis-store"), "{manifest}");
+            assert!(!turns_on(manifest, "aspis-store", "testing"), "{manifest}");
         }
     }
 
@@ -2971,6 +3046,59 @@ mod tests {
         }
         // The check sees the crate's own manifest, so it isn't blind.
         assert!(manifests_naming("aspis-seal", "testing").contains("crates/seal/Cargo.toml"));
+    }
+
+    /// The storage server's manifest names aspis-seal beside other crates'
+    /// `testing`. As it is that is no harm, and with one more word it is.
+    #[test]
+    fn the_storage_servers_manifest_may_name_aspis_seal() {
+        let (path, lines) = SEAL_BESIDE_TESTING;
+        let real = fs::read_to_string(root().join(path)).unwrap();
+        assert!(manifests_naming("aspis-seal", "testing").contains(path));
+        assert!(names_seal_harmlessly(path, &real));
+        assert!(!names_seal_harmlessly("crates/keys/Cargo.toml", &real));
+        for line in lines {
+            assert!(real.contains(line), "{line}");
+        }
+        for more in [
+            "aspis-seal = { workspace = true, features = [\"testing\"] }",
+            "aspis-seal = { workspace = true, features = [\"passphrase\", \"testing\"] }",
+            "tests = [\"aspis-seal/testing\"]",
+            "tests = [\"aspis-seal?/testing\"]",
+            "[dependencies.aspis-seal]\nfeatures = [\"testing\"]",
+        ] {
+            let text = format!("{real}\n{more}\n");
+            assert!(!names_seal_harmlessly(path, &text), "{more}");
+        }
+    }
+
+    /// Only a test may start with a known disk key.
+    #[test]
+    fn a_manifest_that_turns_on_the_known_disk_key_is_found() {
+        let own = "crates/storage/Cargo.toml";
+        let real = fs::read_to_string(root().join(own)).unwrap();
+        assert!(
+            real.contains("test-start = ["),
+            "the feature has another name"
+        );
+        // Its own tests turn it on, and that is allowed.
+        assert!(real.contains("\"test-start\"]"));
+        assert!(!test_start_refused(own, &real));
+        let server = "programs/storage-server/Cargo.toml";
+        for refused in [
+            "[dependencies]\naspis-storage = { workspace = true, features = [\"test-start\"] }",
+            "[features]\ntest = [\"aspis-storage/test-start\"]",
+            "[features]\ntest = [\"aspis-storage?/test-start\"]",
+            "[dependencies.aspis-storage]\nworkspace = true\nfeatures = [\"test-start\"]",
+        ] {
+            assert!(test_start_refused(server, refused), "{refused}");
+        }
+        for allowed in [
+            "[dependencies]\naspis-storage.workspace = true # not \"test-start\"",
+            "[dev-dependencies]\naspis-storage = { path = \".\", features = [\"test-start\"] }",
+        ] {
+            assert!(!test_start_refused(server, allowed), "{allowed}");
+        }
     }
 
     /// A PE image of the sections `(name, raw data)`, with no optional

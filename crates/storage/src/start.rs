@@ -5,21 +5,21 @@
 //!
 //! [`partition`] finds the one partition that may have the volume. Then
 //! [`begin`] formats or mounts it. What it does depends on the partition
-//! and on what the boot stub left in the page with the volume's key
-//! ([`Handed`]):
+//! and on what the boot stub, or an earlier run of the server in this boot,
+//! left in the [`Page`]:
 //!
-//! | Partition | The page has | |
-//! |---|---|---|
-//! | A volume | The key | Mounts |
-//! | Empty | The next lock's fields, and no key | Makes a key, wraps it, formats, puts the key into the page, and mounts |
-//! | Anything else | Or anything else | **Writes nothing,** says why, and ends |
+//! | Partition | Key | Next lock's fields | |
+//! |---|---|---|---|
+//! | A volume | Yes | No | Mounts |
+//! | A volume | Yes | Yes | Mounts, and prepares the next lock ([`Relock`]). If the volume has it already, clears the fields |
+//! | A volume | No | Yes | Takes the key out of the volume's own lock, which was made with these fields, and mounts |
+//! | Empty | No | Yes | Makes a key, wraps it, formats, says in the page that the key is there, clears the fields, and mounts |
+//! | Anything else | Or anything else | Or anything else | **Writes nothing,** says why, and ends |
 //!
 //! - **An empty partition with a key in the page is refused.** The stub saw
 //!   a volume there a moment ago, so the disk is lying.
-//! - **A volume with the next lock's fields alone is refused so far.** A
-//!   server that ended between the format and the page leaves that. The key
-//!   is in the volume's lock then, and `aspis_store` has no call yet that
-//!   reads one. The next start of the computer has the key.
+//! - **A volume with the fields alone** is what a run leaves that ended
+//!   between the format and the page. No key is made a second time.
 //! - **Nothing is written before every number is there.** The key, the UUID,
 //!   the nonce and the first prefix are all drawn first, so a start without
 //!   entropy changes nothing on the disk.
@@ -34,17 +34,19 @@ use core::fmt;
 
 use aspis_gpt::{self as gpt, Guid, Scratch};
 use aspis_object_id::Uuid;
+use aspis_seal::Nonce;
 use aspis_store::{
-    Answer, BlockDevice, Error, KEY_LEN, LOCK_LEN, Numbers, Source, Store, WITNESS_LEN,
+    BlockDevice, Error, Numbers, Source, Store,
     format::root::SEED_LEN,
     mount::{MountReport, Probe},
-    numbers::PREFIX_LEN,
 };
 use zeroize::Zeroize;
 
 use crate::{
     calls::START_ENTROPY_MS,
-    disk::{BlockSession, Disk, Unfit, Volume},
+    disk::{BlockSession, Disk, Line, Unfit, Volume},
+    handed::{Locked, Locks, Page, Relock, Split},
+    prefixes::{self, Prefixes, Watch},
     volume::{self, Room},
 };
 
@@ -54,9 +56,6 @@ pub const TRIES: u32 = 30;
 pub const PAUSE_MS: u64 = 1_000;
 /// How long all of it may take, the calls' own time included.
 pub const PATIENCE_MS: u64 = 30_000;
-
-/// A nonce's length in octets, for the lock.
-pub const NONCE_LEN: usize = 12;
 
 /// Octets that nobody may see: they are wiped when this goes, and it prints
 /// none.
@@ -141,36 +140,6 @@ pub trait Random {
 pub trait SeedSink {
     /// Mixes the last run's seed in. It earns no credit.
     fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered>;
-}
-
-/// The page that the boot stub filled, or the last run of the server in
-/// this boot. It is memory of its own, which outlives the process.
-pub trait Handed {
-    /// Whether it has the volume's key.
-    fn has_key(&self) -> bool;
-
-    /// Whether it has the next lock's fields: the salt, the cost, the step
-    /// and the key that wraps.
-    fn has_next(&self) -> bool;
-
-    /// Wraps the key of the volume with this UUID for the next lock. None if
-    /// that can't be done.
-    fn wrap(
-        &mut self,
-        key: &[u8; KEY_LEN],
-        uuid: &Uuid,
-        nonce: &[u8; NONCE_LEN],
-    ) -> Option<[u8; LOCK_LEN]>;
-
-    /// Puts the volume's key into the page, and then says that it is there.
-    fn put_key(&mut self, key: &[u8; KEY_LEN]);
-
-    /// Says that the next lock's fields are gone, and then clears them.
-    fn clear_next(&mut self);
-
-    /// The key, where it is in the page, and the store's witness. None
-    /// without a key.
-    fn open(&mut self) -> Option<(&[u8; KEY_LEN], &mut [u8; WITNESS_LEN])>;
 }
 
 /// The process: its clock and its log.
@@ -288,28 +257,6 @@ fn ends(why: End, process: &mut impl Process) -> End {
     why
 }
 
-/// The source of a store's one prefix: the first, which was drawn before
-/// the store was opened. A later one, and the end of a prefix after a
-/// restore, need the entropy service while the store runs, and aren't here
-/// yet.
-pub struct FirstPrefix(Option<[u8; PREFIX_LEN]>);
-
-impl Source for FirstPrefix {
-    fn ask(&mut self, sealed: Option<u32>) -> Answer {
-        match sealed {
-            Some(_) => Answer::Keep,
-            // Once it was given, it never may be again.
-            None => self.0.take().map_or(Answer::Stop, Answer::New),
-        }
-    }
-}
-
-impl fmt::Debug for FirstPrefix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FirstPrefix(..)")
-    }
-}
-
 /// What is left of the start's patience with the entropy service. All draws
 /// share it.
 struct Patience {
@@ -325,23 +272,20 @@ impl Patience {
         }
     }
 
-    /// Draws octets, and asks again each second until there are some.
-    fn draw<const N: usize>(
+    /// Asks, and asks again each second until there is an answer.
+    fn ask<T>(
         &mut self,
         process: &mut impl Process,
-        mut ask: impl FnMut(&mut [u8], u64) -> Result<(), Unanswered>,
-    ) -> Result<Secret<N>, End> {
-        let mut out = Secret::zeros();
+        mut ask: impl FnMut(u64) -> Result<T, Unanswered>,
+    ) -> Result<T, End> {
         let mut last = Unanswered::Gone;
         loop {
             let left = self.until.saturating_sub(process.now_ms());
             if left == 0 {
                 return Err(End::NoEntropy(last));
             }
-            match ask(&mut out.0, left.min(START_ENTROPY_MS)) {
-                // Zeros are what a broken service gives, or none at all.
-                Ok(()) if out.0 != [0; N] => return Ok(out),
-                Ok(()) => last = Unanswered::Gone,
+            match ask(left.min(START_ENTROPY_MS)) {
+                Ok(answer) => return Ok(answer),
                 Err(why) => last = why,
             }
             self.tries = self.tries.saturating_sub(1);
@@ -352,12 +296,53 @@ impl Patience {
             process.sleep_ms(left.min(PAUSE_MS));
         }
     }
+
+    /// Fills `out` with octets that `ask` draws.
+    fn draw(
+        &mut self,
+        process: &mut impl Process,
+        out: &mut [u8],
+        mut ask: impl FnMut(&mut [u8], u64) -> Result<(), Unanswered>,
+    ) -> Result<(), End> {
+        self.ask(process, |ms| {
+            ask(out, ms)?;
+            // Zeros are what a broken service gives, or none at all.
+            let real = out.iter().any(|octet| *octet != 0);
+            real.then_some(()).ok_or(Unanswered::Gone)
+        })
+    }
+
+    fn nonce(
+        &mut self,
+        random: &mut impl Random,
+        process: &mut impl Process,
+    ) -> Result<Nonce, End> {
+        let mut octets = [0; Nonce::LEN];
+        self.draw(process, &mut octets, |out, ms| random.generate(out, ms))?;
+        Nonce::new(octets).map_err(|_| End::NoEntropy(Unanswered::Gone))
+    }
+
+    /// The numbers of this run, whose first prefix no other run has.
+    fn numbers<'l, E: Random + Watch, P: Process + Clone>(
+        &mut self,
+        mut entropy: E,
+        line: &'l Line,
+        process: &mut P,
+    ) -> Result<Numbers<Prefixes<'l, E, P>>, End> {
+        let drawn = self.ask(process, |ms| prefixes::first(&mut entropy, ms))?;
+        let source = Prefixes::new(entropy, process.clone(), line, &drawn);
+        // A restore since then, and no new prefix after it.
+        Numbers::new(source).map_err(|_| End::NoEntropy(Unanswered::NotYet(Waits::Reseed)))
+    }
 }
 
-/// A volume that is mounted.
-pub struct Begun<'m, D> {
+/// A volume that is mounted. `E` is the entropy service and `P` the process.
+pub struct Begun<'m, 'l, D, E: Random + Watch, P: Process, L> {
     /// The volume.
-    pub store: Store<'m, D, FirstPrefix>,
+    pub store: Store<'m, D, Prefixes<'l, E, P>>,
+    /// The disk's next lock, if there is to be one. The key service's slot
+    /// is stored through it.
+    pub relock: Relock<'m, L>,
     /// What the mount found.
     pub report: MountReport,
     /// Whether this start made it.
@@ -366,14 +351,25 @@ pub struct Begun<'m, D> {
 
 /// Formats or mounts the volume (module docs). It logs what it did, or why
 /// it ended.
-pub fn begin<'m, D: BlockDevice, H: Handed>(
+///
+/// The volume takes `entropy` for as long as it is mounted, since it draws a
+/// new prefix now and then. `line` is the one that the server says its turns
+/// on.
+pub fn begin<'m, 'l, D, E, P, L>(
     device: D,
     room: Room<'m>,
-    handed: &'m mut H,
-    random: &mut impl Random,
-    process: &mut impl Process,
-) -> Result<Begun<'m, D>, End> {
-    match volume(device, room, handed, random, process) {
+    page: Page<'m, L>,
+    entropy: E,
+    line: &'l Line,
+    process: &mut P,
+) -> Result<Begun<'m, 'l, D, E, P, L>, End>
+where
+    D: BlockDevice,
+    E: Random + Watch,
+    P: Process + Clone,
+    L: Locks,
+{
+    match volume(device, room, page, entropy, line, process) {
         Ok(begun) => {
             say(&begun, process);
             Ok(begun)
@@ -382,78 +378,111 @@ pub fn begin<'m, D: BlockDevice, H: Handed>(
     }
 }
 
-fn volume<'m, D: BlockDevice, H: Handed>(
+fn volume<'m, 'l, D, E, P, L>(
     mut device: D,
     mut room: Room<'m>,
-    handed: &'m mut H,
-    random: &mut impl Random,
-    process: &mut impl Process,
-) -> Result<Begun<'m, D>, End> {
+    mut page: Page<'m, L>,
+    mut entropy: E,
+    line: &'l Line,
+    process: &mut P,
+) -> Result<Begun<'m, 'l, D, E, P, L>, End>
+where
+    D: BlockDevice,
+    E: Random + Watch,
+    P: Process + Clone,
+    L: Locks,
+{
     let found = volume::probe(&mut device, &mut room).map_err(End::Probe)?;
-    let formatted = match (found, handed.has_key(), handed.has_next()) {
-        // The next fields beside a key are for a new passphrase, which the
-        // key service and the store change together. They wait.
+    let formatted = match (found, page.has_key(), page.has_next()) {
         (Probe::Formatted, true, _) => false,
+        (Probe::Formatted, false, true) => {
+            unlock(&mut device, &mut room, &mut page)?;
+            false
+        }
         (Probe::Empty, false, true) => true,
         (Probe::Foreign, ..) => return Err(End::Foreign),
         (Probe::Empty, true, _) => return Err(End::WrongKey),
-        (Probe::Empty | Probe::Formatted, false, _) => return Err(End::NoKey),
+        (Probe::Empty | Probe::Formatted, false, false) => return Err(End::NoKey),
     };
     let mut patience = Patience::new(process);
-    let numbers = if formatted {
-        first(&mut device, &mut room, handed, random, process, patience)?
+    let (numbers, nonce) = if formatted {
+        let numbers = first(
+            &mut device,
+            &mut room,
+            &mut page,
+            (entropy, line),
+            process,
+            patience,
+        );
+        // Whatever went wrong, a key of no volume doesn't stay.
+        let numbers = numbers.inspect_err(|_| page.forget_drawn())?;
+        page.keep_drawn();
+        (numbers, None)
     } else {
-        prefix(&mut patience, random, process)?
+        let mut nonce = None;
+        if page.has_next() {
+            nonce = Some(patience.nonce(&mut entropy, process)?);
+        }
+        (patience.numbers(entropy, line, process)?, nonce)
     };
-    let (key, witness) = handed.open().ok_or(End::NoKey)?;
-    let mounted = volume::mount(device, room, key, witness, numbers);
+    let Split { key, witness, next } = page.split().ok_or(End::NoKey)?;
+    let mounted = volume::mount(device, room, key.octets(), witness, numbers);
     let (store, report) = mounted.map_err(|e| match formatted {
         true => End::AfterFormat(e),
         false => End::of_mount(e),
     })?;
+    let whole = report.fell_back.is_none() && report.passed_over.is_none();
+    let relock = Relock::prepare(next, key, nonce, &store, whole);
     Ok(Begun {
         store,
+        relock,
         report,
         formatted,
     })
 }
 
-/// The numbers of this run, from a prefix that no other run has.
-fn prefix(
-    patience: &mut Patience,
-    random: &mut impl Random,
-    process: &mut impl Process,
-) -> Result<Numbers<FirstPrefix>, End> {
-    let drawn = patience.draw(process, |out, ms| random.generate(out, ms))?;
-    let source = FirstPrefix(Some(*drawn.octets()));
-    Numbers::new(source).map_err(|_| End::NoEntropy(Unanswered::Gone))
+/// Takes the volume's key out of its own lock.
+fn unlock<L: Locks>(
+    device: &mut impl BlockDevice,
+    room: &mut Room<'_>,
+    page: &mut Page<'_, L>,
+) -> Result<(), End> {
+    let records = volume::records(device, room).map_err(|e| match e {
+        Error::Unsupported => End::Unsupported,
+        e => End::Probe(e),
+    })?;
+    page.unlock(&records).map_err(|why| match why {
+        Locked::NotMade => End::NoKey,
+        Locked::WrongKey => End::WrongKey,
+    })
 }
 
-/// Makes the volume, with a key that it leaves in the page, and gives the
-/// numbers that the mount goes on with.
-fn first<D: BlockDevice>(
-    device: &mut D,
+/// Makes the volume, with a key that it leaves in the key's field of the
+/// page, and gives the numbers that the mount goes on with.
+fn first<'l, E: Random + Watch, P: Process + Clone, L: Locks>(
+    device: &mut impl BlockDevice,
     room: &mut Room<'_>,
-    handed: &mut impl Handed,
-    random: &mut impl Random,
-    process: &mut impl Process,
+    page: &mut Page<'_, L>,
+    (mut random, line): (E, &'l Line),
+    process: &mut P,
     mut patience: Patience,
-) -> Result<Numbers<FirstPrefix>, End> {
+) -> Result<Numbers<Prefixes<'l, E, P>>, End> {
     // A volume that couldn't be mounted isn't made.
     if !room.holds(device.blocks()) {
         return Err(End::TooLarge);
     }
-    let key: Secret<KEY_LEN> = patience.draw(process, |out, ms| random.generate_pr(out, ms))?;
-    let uuid: Secret<{ Uuid::LEN }> = patience.draw(process, |out, ms| random.generate(out, ms))?;
-    let uuid = random_uuid(*uuid.octets());
-    let nonce: Secret<NONCE_LEN> = patience.draw(process, |out, ms| random.generate(out, ms))?;
-    let mut numbers = prefix(&mut patience, random, process)?;
-    let lock = handed.wrap(key.octets(), &uuid, nonce.octets());
-    let lock = lock.ok_or(End::NotWrapped)?;
-    let made = volume::format(device, room, uuid, key.octets(), &lock, &mut numbers);
+    // Into the page, and nowhere else.
+    let key = page.draw(|key| patience.draw(process, key, |out, ms| random.generate_pr(out, ms)));
+    key.ok_or(End::NoKey)??;
+    let mut uuid = [0; Uuid::LEN];
+    patience.draw(process, &mut uuid, |out, ms| random.generate(out, ms))?;
+    let uuid = random_uuid(uuid);
+    let nonce = patience.nonce(&mut random, process)?;
+    let mut numbers = patience.numbers(random, line, process)?;
+    let lock = page.wrap(&uuid, nonce).ok_or(End::NotWrapped)?;
+    let key = page.drawn().ok_or(End::NotWrapped)?;
+    let made = volume::format(device, room, uuid, key, &lock, &mut numbers);
     made.map_err(End::Format)?;
-    handed.put_key(key.octets());
-    handed.clear_next();
     Ok(numbers)
 }
 
@@ -468,7 +497,13 @@ fn random_uuid(octets: [u8; Uuid::LEN]) -> Uuid {
 
 /// Logs what became of the volume. A start that made it says `formatted`,
 /// and never `mounted`.
-fn say<D: BlockDevice>(begun: &Begun<'_, D>, process: &mut impl Process) {
+fn say<D, E, P, L>(begun: &Begun<'_, '_, D, E, P, L>, process: &mut P)
+where
+    D: BlockDevice,
+    E: Random + Watch,
+    P: Process,
+    L: Locks,
+{
     let r = &begun.report;
     let info = begun.store.info();
     if begun.formatted {
@@ -491,6 +526,11 @@ fn say<D: BlockDevice>(begun: &Begun<'_, D>, process: &mut impl Process) {
     why("the newer root record's tree wasn't taken", r.fell_back);
     why("a root record was passed over", r.passed_over);
     why("the log ended within a transaction", r.cut);
+    if begun.relock.is_withheld() {
+        process.log(format_args!(
+            "the disk's lock stays as it is: this isn't the newest state of the volume"
+        ));
+    }
 }
 
 /// What became of the persisted seed.

@@ -1,114 +1,227 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Models of what a start meets besides the disk: the page with the volume's
-//! key, the entropy service, and the process's clock and log.
+//! Models of what a start meets besides the disk: who fills the page with
+//! the volume's key, the entropy service with its signs, and the process's
+//! clock and log.
 //!
-//! The page's lock isn't a real one: it has a format that no lock has. The
-//! model remembers what it wrapped, as the boot stub gets a key back out of
-//! a lock at the next start of the computer.
+//! The page itself is the real one, and so are the locks. Only the key that
+//! wraps isn't derived from a passphrase, since that takes 64 MiB each time:
+//! it follows from the lock's step, and [`Page::reboot`] opens a lock with
+//! it as the boot stub does.
 
 use std::{
+    boxed::Box,
     cell::{Cell, RefCell},
+    collections::VecDeque,
     fmt, format,
     rc::Rc,
     string::String,
+    vec,
     vec::Vec,
 };
 
-use aspis_object_id::Uuid;
+use aspis_seal::{
+    Salt, Step,
+    disk::DiskPage,
+    lock::{Lock, LockKey, NextLock},
+    page,
+};
 use aspis_store::{
-    KEY_LEN, LOCK_LEN, WITNESS_LEN, format::root::SEED_LEN, mount::Probe, testing::LOCK,
+    Block, BlockDevice, KEY_LEN, Memory, WITNESS_LEN, Work,
+    cache::Tag,
+    format::root::SEED_LEN,
+    mount::{Probe, probe, records},
     testing::Rng,
 };
 
-use crate::start::{Handed, NONCE_LEN, Process, Random, SeedSink, Unanswered, Waits};
+use crate::{
+    handed::{self, Locks, PAGE_LEN, Passphrase},
+    prefixes::Watch,
+    start::{Process, Random, SeedSink, Unanswered, Waits},
+    volume::Room,
+};
 
-/// The page (module docs).
+/// The page, and the boot stub that fills it (module docs).
+#[derive(Clone)]
 pub struct Page {
-    key: Option<[u8; KEY_LEN]>,
-    next: bool,
-    witness: [u8; WITNESS_LEN],
-    /// The key that was wrapped last.
-    wrapped: Option<[u8; KEY_LEN]>,
-    /// Whether the next wrap fails.
-    pub refuses: bool,
+    octets: [u8; PAGE_LEN],
+    /// The step of the last lock that the page was filled for.
+    step: u8,
 }
+
+/// The key that wraps in the lock with this step. The stub would derive it
+/// from the passphrase.
+fn wrapping(step: &Step) -> [u8; 32] {
+    let mut key = [0x33; 32];
+    key[..16].copy_from_slice(step.as_bytes());
+    key
+}
+
+const COST: [u32; 2] = [64 << 10, 1];
 
 impl Page {
     /// A page with this key, or with the next lock's fields, or with both or
     /// neither.
     pub fn new(key: Option<[u8; KEY_LEN]>, next: bool) -> Self {
-        Self {
-            key,
-            next,
-            witness: [0; WITNESS_LEN],
-            wrapped: key,
-            refuses: false,
+        let mut page = Self {
+            octets: [0; PAGE_LEN],
+            step: 0,
+        };
+        page.fill(key, next);
+        page
+    }
+
+    fn fill(&mut self, key: Option<[u8; KEY_LEN]>, next: bool) {
+        self.octets = [0; PAGE_LEN];
+        let mut disk = DiskPage::make(self.octets.first_chunk_mut().unwrap());
+        if let Some(key) = key {
+            disk.place().copy_from_slice(&key);
+            disk.keep_key().unwrap();
+        }
+        if next {
+            self.step += 1;
+            let step = Step::new([self.step; 16]).unwrap();
+            let key = wrapping(&step);
+            let key = LockKey::new(&key).unwrap();
+            let salt = Salt::new([self.step; 16]).unwrap();
+            disk.put_next(&NextLock::new(COST, salt, step, key));
         }
     }
 
-    /// The page that the boot stub makes at the next start of the computer,
-    /// from what it finds on the partition: the key out of the lock, or the
-    /// fields of a new one.
-    pub fn reboot(&mut self, found: Probe) {
-        let key = self.wrapped;
-        *self = match found {
-            Probe::Formatted => Self::new(Some(key.expect("a lock")), false),
-            Probe::Empty => Self::new(None, true),
-            Probe::Foreign => Self::new(None, false),
-        };
+    /// Fills the page anew, as the boot stub does at a start of the
+    /// computer, from what is on the partition: with the key out of the
+    /// lock, or with the fields of a new one.
+    pub fn reboot(&mut self, device: &mut impl BlockDevice) {
+        match probe(device, &mut Box::new(Work::NEW)).unwrap() {
+            Probe::Formatted => {
+                let key = opens(device).expect("a lock that opens");
+                self.fill(Some(key), false);
+            }
+            Probe::Empty => self.fill(None, true),
+            Probe::Foreign => self.fill(None, false),
+        }
+    }
+
+    /// Fills the page as the boot stub does after a new passphrase: with the
+    /// key out of the lock, and with the fields of a new one.
+    pub fn change(&mut self, device: &mut impl BlockDevice) {
+        self.fill(Some(opens(device).expect("a lock that opens")), true);
+    }
+
+    /// Gives it the fields of another next lock, and keeps its key.
+    pub fn renew(&mut self) {
+        self.fill(self.key(), true);
+    }
+
+    /// The page as the server gets it.
+    pub fn handed(&mut self) -> handed::Page<'_> {
+        self.handed_with::<Passphrase>()
+    }
+
+    /// The same, with locks of another kind.
+    pub fn handed_with<L: Locks>(&mut self) -> handed::Page<'_, L> {
+        handed::Page::open(&mut self.octets)
     }
 
     /// The key that the page has.
     pub fn key(&self) -> Option<[u8; KEY_LEN]> {
-        self.key
+        let mut octets = self.octets;
+        let disk = DiskPage::open(octets.first_chunk_mut()?).ok()?;
+        disk.key().unwrap().map(|key| *key.octets())
     }
 
-    /// The key that was wrapped last.
-    pub fn wrapped(&self) -> Option<[u8; KEY_LEN]> {
-        self.wrapped
+    /// Whether the page has what the next lock is made with.
+    pub fn has_next(&self) -> bool {
+        let mut octets = self.octets;
+        let disk = DiskPage::open(octets.first_chunk_mut().unwrap());
+        disk.is_ok_and(|disk| disk.has_next())
+    }
+
+    /// The key's field, whatever the flags say.
+    pub fn field(&self) -> [u8; KEY_LEN] {
+        self.octets[16..48].try_into().unwrap()
+    }
+
+    /// The store's witness.
+    pub fn witness(&mut self) -> &mut [u8; WITNESS_LEN] {
+        self.octets.last_chunk_mut().unwrap()
+    }
+
+    /// All of it, to look at and to change.
+    pub fn octets(&mut self) -> &mut [u8; PAGE_LEN] {
+        &mut self.octets
+    }
+
+    /// The `aspis_seal` part.
+    pub fn disk(&mut self) -> &mut [u8; page::LEN] {
+        self.octets.first_chunk_mut().unwrap()
     }
 }
 
-impl Handed for Page {
-    fn has_key(&self) -> bool {
-        self.key.is_some()
-    }
+/// The key out of the newest lock on the disk that opens, if it is the
+/// volume's.
+pub fn opens(device: &mut impl BlockDevice) -> Option<[u8; KEY_LEN]> {
+    let records = records(device, &mut Box::new(Work::NEW)).unwrap();
+    records.iter().flatten().find_map(|shown| {
+        let lock = Lock::read(&shown.lock).ok()?;
+        let with = wrapping(lock.step());
+        let mut key = [0; KEY_LEN];
+        let with = LockKey::new(&with).ok()?;
+        lock.unwrap(with, shown.uuid.as_octets(), &mut key).ok()?;
+        shown.is_of(&key).then_some(key)
+    })
+}
 
-    fn has_next(&self) -> bool {
-        self.next
-    }
+/// Memory for one volume, without the witness, which is in the [`Page`].
+pub struct Rooms {
+    /// For the space map.
+    pub bitmaps: Vec<u64>,
+    frames: Vec<Block>,
+    tags: Vec<Tag>,
+    work: Box<Work>,
+    witness: [u8; WITNESS_LEN],
+}
 
-    fn wrap(
-        &mut self,
-        key: &[u8; KEY_LEN],
-        uuid: &Uuid,
-        nonce: &[u8; NONCE_LEN],
-    ) -> Option<[u8; LOCK_LEN]> {
-        assert!(self.next, "a wrap without the next lock's fields");
-        assert_eq!(uuid.version(), 4);
-        if self.refuses {
-            return None;
+impl Rooms {
+    /// For a volume of so many blocks.
+    pub fn new(blocks: u64) -> Self {
+        Self {
+            bitmaps: vec![0; Memory::bitmap_words(blocks)],
+            frames: (0..64).map(|_| Block::ZERO).collect(),
+            tags: vec![Tag::FREE; 64],
+            work: Box::new(Work::NEW),
+            witness: [0; WITNESS_LEN],
         }
-        self.wrapped = Some(*key);
-        let mut lock = LOCK;
-        lock[48..60].copy_from_slice(nonce);
-        Some(lock)
     }
 
-    fn put_key(&mut self, key: &[u8; KEY_LEN]) {
-        assert!(self.next, "the next fields go after the key has come");
-        self.key = Some(*key);
+    /// Whether these octets are anywhere in the memory.
+    pub fn has(&self, octets: &[u8]) -> bool {
+        let has = |part: &[u8]| part.windows(octets.len()).any(|w| w == octets);
+        self.frames.iter().any(|frame| has(&frame.0)) || self.work.has(octets)
     }
 
-    fn clear_next(&mut self) {
-        assert!(self.key.is_some(), "the page would have nothing");
-        self.next = false;
+    /// The memory as the server has it.
+    pub fn room(&mut self) -> Room<'_> {
+        Room {
+            frames: &mut self.frames,
+            tags: &mut self.tags,
+            bitmaps: &mut self.bitmaps,
+            work: &mut self.work,
+        }
     }
 
-    fn open(&mut self) -> Option<(&[u8; KEY_LEN], &mut [u8; WITNESS_LEN])> {
-        self.key.as_ref().map(|key| (key, &mut self.witness))
+    /// The memory for a mount by the store's own function, with a witness of
+    /// its own that nobody left anything in.
+    pub fn memory(&mut self) -> Memory<'_> {
+        self.witness.fill(0);
+        Memory {
+            frames: &mut self.frames,
+            tags: &mut self.tags,
+            bitmaps: &mut self.bitmaps,
+            work: &mut self.work,
+            witness: &mut self.witness,
+        }
     }
 }
 
@@ -142,6 +255,26 @@ struct Inside {
     /// then, with nothing.
     takes: Cell<u64>,
     zeros: Cell<bool>,
+    signs: RefCell<Signs>,
+}
+
+/// The service's signs, and what will come of them.
+#[derive(Default)]
+struct Signs {
+    generation: u64,
+    restores: u64,
+    /// How often the restore count was read.
+    reads: u64,
+    /// The computer is restored right before each of these reads of the
+    /// count.
+    at: VecDeque<u64>,
+    /// How long after a restore the service reseeds. `None`: never.
+    reseeds_after: Option<u64>,
+    /// When the restore was that the service hasn't reseeded after.
+    since: Option<u64>,
+    reseeds: u64,
+    /// The count can't be read any more.
+    unreadable: bool,
 }
 
 impl Outside {
@@ -158,6 +291,10 @@ impl Outside {
             bad: Cell::new((0, Unanswered::Gone)),
             takes: Cell::new(0),
             zeros: Cell::new(false),
+            signs: RefCell::new(Signs {
+                reseeds_after: Some(500),
+                ..Signs::default()
+            }),
         }))
     }
 
@@ -175,6 +312,68 @@ impl Outside {
     /// It gives zeros from now on, or no longer.
     pub fn gives_zeros(&self, zeros: bool) {
         self.0.zeros.set(zeros);
+    }
+
+    /// The computer is restored from a saved state now.
+    pub fn restore(&self) {
+        let now = self.now();
+        let mut signs = self.0.signs.borrow_mut();
+        signs.restores += 1;
+        signs.since = Some(now);
+    }
+
+    /// The computer is restored, and the service knows it before the restore
+    /// count says so.
+    pub fn restore_unseen(&self) {
+        self.0.signs.borrow_mut().since = Some(self.now());
+    }
+
+    /// The computer is restored right before the restore count is read for
+    /// the `n`th time from now, for each of these, which go up.
+    pub fn restore_at(&self, reads: impl IntoIterator<Item = u64>) {
+        let mut signs = self.0.signs.borrow_mut();
+        let from = signs.reads;
+        signs.at = reads.into_iter().map(|n| from + n).collect();
+    }
+
+    /// How often the restore count was read.
+    pub fn count_reads(&self) -> u64 {
+        self.0.signs.borrow().reads
+    }
+
+    /// How long after a restore the service reseeds, or that it never does.
+    pub fn reseeds_after(&self, ms: Option<u64>) {
+        self.0.signs.borrow_mut().reseeds_after = ms;
+    }
+
+    /// The generation page's word changes.
+    pub fn new_generation(&self) {
+        self.0.signs.borrow_mut().generation += 1;
+    }
+
+    /// The restore count can't be read from now on.
+    pub fn hides_restores(&self) {
+        self.0.signs.borrow_mut().unreadable = true;
+    }
+
+    /// Time goes by.
+    pub fn pass(&self, ms: u64) {
+        self.0.now.set(self.now() + ms);
+    }
+
+    /// Whether the service still has to reseed after a restore. If the time
+    /// for it has come, it has.
+    fn must_reseed(&self) -> bool {
+        let now = self.now();
+        let mut signs = self.0.signs.borrow_mut();
+        let Some(since) = signs.since else {
+            return false;
+        };
+        if signs.reseeds_after.is_some_and(|ms| now >= since + ms) {
+            signs.since = None;
+            signs.reseeds += 1;
+        }
+        signs.since.is_some()
     }
 
     /// The time in milliseconds.
@@ -199,6 +398,8 @@ impl Outside {
         i.now.set(i.now.get() + i.takes.get().min(within_ms));
         let fails = if i.takes.get() >= within_ms {
             Some(Unanswered::Gone)
+        } else if self.must_reseed() {
+            Some(Unanswered::NotYet(Waits::Reseed))
         } else if let Some(left) = i.good.get().checked_sub(1) {
             i.good.set(left);
             None
@@ -239,6 +440,48 @@ impl Random for Outside {
         self.fill(out);
         self.0.asked.borrow_mut().push(Asked::Draw(out.to_vec()));
         Ok(())
+    }
+}
+
+impl Watch for Outside {
+    fn generation(&mut self) -> u64 {
+        self.0.signs.borrow().generation
+    }
+
+    fn restores(&mut self) -> Option<u64> {
+        let restored = {
+            let mut signs = self.0.signs.borrow_mut();
+            let read = signs.reads;
+            signs.reads += 1;
+            let restored = signs.at.front() == Some(&read);
+            if restored {
+                signs.at.pop_front();
+            }
+            restored
+        };
+        if restored {
+            self.restore();
+        }
+        let signs = self.0.signs.borrow();
+        (!signs.unreadable).then_some(signs.restores)
+    }
+
+    fn reseeds(&mut self) -> u64 {
+        self.must_reseed();
+        self.0.signs.borrow().reseeds
+    }
+
+    fn await_reseed(&mut self, past: u64, within_ms: u64) {
+        let now = self.now();
+        let mut wakes = now + within_ms;
+        if self.reseeds() > past {
+            return;
+        }
+        let signs = self.0.signs.borrow();
+        if let (Some(since), Some(ms)) = (signs.since, signs.reseeds_after) {
+            wakes = wakes.min(since + ms);
+        }
+        self.0.now.set(wakes.max(now));
     }
 }
 

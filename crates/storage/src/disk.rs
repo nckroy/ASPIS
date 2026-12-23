@@ -120,13 +120,14 @@ pub trait BlockSession {
     fn copy_in(&mut self, from: &[u8]) -> Result<(), Failed>;
 }
 
-/// What the server and the disk tell each other: when a turn begins, and
-/// whether the driver can be reached. The store owns the disk, so the server
-/// can't ask that.
+/// What the server and those that the store owns tell each other: when a
+/// turn begins, and whether the disk's driver can be reached. The server
+/// can't reach into the store to ask, or to say, that.
 #[derive(Debug, Default)]
 pub struct Line {
     stuck: Cell<bool>,
     away: Cell<bool>,
+    turns: Cell<u64>,
 }
 
 impl Line {
@@ -135,13 +136,20 @@ impl Line {
         Self {
             stuck: Cell::new(false),
             away: Cell::new(false),
+            turns: Cell::new(0),
         }
     }
 
     /// Says that a turn of the server's begins, so the disk may be waited
-    /// for once more.
+    /// for once more, and the entropy service too.
     pub fn turn(&self) {
         self.stuck.set(false);
+        self.turns.set(self.turns.get().wrapping_add(1));
+    }
+
+    /// How many turns have begun.
+    pub fn turns(&self) -> u64 {
+        self.turns.get()
     }
 
     /// Whether the last operation ran into its limit, in this turn.

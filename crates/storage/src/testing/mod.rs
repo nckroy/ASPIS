@@ -8,8 +8,9 @@
 //!   the rules of `aspis.block`.
 //! - [`session`]: a session with that driver, as a [`BlockSession`]: one
 //!   that ends, is taken over or goes unanswered at any request.
-//! - [`outside`]: the page with the volume's key, the entropy service, and
-//!   the process's clock and log.
+//! - [`outside`]: who fills the page with the volume's key, the entropy
+//!   service with its signs, the process's clock and log, and memory for a
+//!   volume.
 //! - [`cache`]: the kernel's memory objects that a pager backs, and the
 //!   clients that use them.
 //! - [`whole`]: a server over a simulated disk and that cache, and what has
@@ -27,7 +28,7 @@ pub mod whole;
 
 pub use cache::{Cache, Memory, Not, Point};
 pub use driver::{Driver, Said, Trouble};
-pub use outside::{Asked, Outside, Page};
+pub use outside::{Asked, Outside, Page, Rooms};
 pub use reference::Reference;
 pub use session::{Hit, Session};
 pub use whole::{Disk, Plain, Whole};

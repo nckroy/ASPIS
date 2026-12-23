@@ -520,11 +520,13 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-call",
+ "aspis-crypto",
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-object-id",
  "aspis-pager",
  "aspis-rt",
+ "aspis-seal",
  "aspis-session",
  "aspis-storage",
  "aspis-store",

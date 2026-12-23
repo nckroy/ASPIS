@@ -81,15 +81,10 @@ impl Room {
 
     /// Whether these octets are anywhere in the memory.
     pub fn has(&self, octets: &[u8]) -> bool {
-        let work = &self.work;
-        let open = &work.open;
-        let blocks = [&open.io, &open.log, &work.sealed];
-        let roots = [open.root.octets(), open.other.octets()];
-        let blocks = self.frames.iter().chain(blocks).map(|b| &b.0[..]);
-        blocks
-            .chain(roots.map(|root| &root[..]))
-            .chain([&self.witness[..]])
-            .any(|part| part.windows(octets.len()).any(|w| w == octets))
+        let has = |part: &[u8]| part.windows(octets.len()).any(|w| w == octets);
+        self.frames.iter().any(|frame| has(&frame.0))
+            || has(&self.witness[..])
+            || self.work.has(octets)
     }
 
     /// The buffers alone, for a probe or a format.

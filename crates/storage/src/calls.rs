@@ -42,7 +42,8 @@ pub const CLOSES_MS: u64 = 2_000;
 /// A call to the entropy service at the start, and in the wait after a
 /// signaled restore.
 pub const START_ENTROPY_MS: u64 = 10_000;
-/// All calls to the entropy service of one turn, while the store runs.
+/// All calls to the entropy service of one turn, while the store runs, but
+/// for the wait after a signaled restore.
 pub const ENTROPY_MS: u64 = 1_000;
 /// A call to the memory server.
 pub const MEMORY_MS: u64 = 5_000;

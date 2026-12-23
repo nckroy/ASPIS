@@ -10,6 +10,10 @@
 //!   session.
 //! - [`start`]: the partition, the volume on it with its key, and the
 //!   persisted seed. [`volume`] is the one place that formats and mounts.
+//! - [`handed`]: the page that the boot stub hands over, which has that key,
+//!   and the disk's next lock.
+//! - [`prefixes`]: where the numbers of the blocks come from while the store
+//!   runs, and what a restored computer changes.
 //! - [`clock`]: what is due when.
 //! - [`open`]: the table of open objects.
 //! - [`pager`]: their pages: requests, write-back and eviction.
@@ -39,10 +43,14 @@ extern crate std;
 pub mod calls;
 pub mod clock;
 pub mod disk;
+pub mod handed;
 pub mod open;
 pub mod pager;
+pub mod prefixes;
 pub mod serve;
 pub mod start;
+#[cfg(feature = "test-start")]
+pub mod test_start;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
