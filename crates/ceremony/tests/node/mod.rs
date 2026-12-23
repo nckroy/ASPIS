@@ -299,6 +299,8 @@ pub struct Node {
     pub says: Option<(authz::Phase, Option<ObjectId>)>,
     /// The node that the key service's status names in place of the truth.
     pub says_node: Option<Uuid>,
+    /// The same for the emergency key.
+    pub says_emergency: Option<Option<EmergencyDigest>>,
     /// The most calls that a run may make.
     pub most_calls: usize,
     /// How long a call takes.
@@ -352,6 +354,11 @@ impl Given for RecoveryKey {
 impl<const N: usize> Given for Box<[u8; N]> {
     fn heap(&self) -> usize {
         N
+    }
+}
+impl Given for RootPublic {
+    fn heap(&self) -> usize {
+        self.public_key.heap()
     }
 }
 impl<T> Given for Vec<T> {
@@ -413,6 +420,7 @@ impl Node {
             before: Box::new(|_, _, _| {}),
             says: None,
             says_node: None,
+            says_emergency: None,
             most_calls: MOST_CALLS,
             latency: SECOND / 1000,
             events: VecDeque::new(),
@@ -458,7 +466,7 @@ impl Node {
     fn all_is_well(&mut self) {
         self.fates = Box::new(|_, _| Fate::Well);
         self.before = Box::new(|_, _, _| {});
-        (self.says, self.says_node) = (None, None);
+        (self.says, self.says_node, self.says_emergency) = (None, None, None);
     }
 
     /// Somebody takes the ceremony's disk out, with all that was written to
@@ -1011,6 +1019,7 @@ fn key_error(error: ManageError) -> KeyError {
         ManageError::OtherRealm => KeyError::OtherRealm,
         ManageError::BadRealm => KeyError::BadRealm,
         ManageError::BadDate => KeyError::BadDate,
+        ManageError::NoEmergency => KeyError::NoEmergency,
     }
 }
 
@@ -1086,6 +1095,13 @@ fn boxed(octets: &[u8]) -> Box<PublicKey> {
     Box::new(octets.try_into().unwrap())
 }
 
+fn root_public(said: aspis_keys::service::RootPublic<'_>) -> RootPublic {
+    RootPublic {
+        public_key: boxed(said.public_key),
+        emergency: *said.emergency,
+    }
+}
+
 impl KeyService for Session<'_> {
     fn status(&mut self, until: Time) -> Result<KeyStatus, NoAnswer> {
         self.call(Call::KeyStatus, until, NoAnswer, &[], |node| {
@@ -1097,6 +1113,7 @@ impl KeyService for Session<'_> {
                 node: node.says_node.or(status.node),
                 former: status.former,
                 realm: status.realm,
+                emergency: node.says_emergency.unwrap_or(status.emergency),
             })
         })
     }
@@ -1167,6 +1184,7 @@ impl KeyService for Session<'_> {
         &mut self,
         realm: &RealmDomain,
         at: Date,
+        emergency: Option<&EmergencyDigest>,
         until: Time,
     ) -> Result<Vec<u8>, KeyError> {
         let errors = [
@@ -1177,10 +1195,12 @@ impl KeyService for Session<'_> {
             KeyError::OtherRealm,
             KeyError::BadRealm,
             KeyError::BadDate,
+            KeyError::NoEmergency,
         ];
         self.call(Call::Certify, until, KeyError::NoAnswer, &errors, |node| {
             let mut keys = node.keys.borrow_mut();
-            let certificate = keys.certify_node(realm.as_str(), at.seconds());
+            assert!(emergency.is_some(), "a founding names its emergency key");
+            let certificate = keys.certify_node(realm.as_str(), at.seconds(), emergency);
             certificate.map_err(key_error)
         })
     }
@@ -1248,7 +1268,7 @@ impl RootKey for Session<'_> {
         realm: &ObjectId,
         generation: u32,
         until: Time,
-    ) -> Result<Box<PublicKey>, RootError> {
+    ) -> Result<RootPublic, RootError> {
         self.call(
             Call::Make,
             until,
@@ -1259,8 +1279,8 @@ impl RootKey for Session<'_> {
                     realm: *realm,
                     generation: generation.try_into().unwrap(),
                 };
-                let made = node.root(|keys| keys.make_root(ACCOUNT, about).map(boxed))?;
-                node.has_root_key(&made);
+                let made = node.root(|keys| keys.make_root(ACCOUNT, about).map(root_public))?;
+                node.has_root_key(&made.public_key);
                 Ok(made)
             },
         )
@@ -1282,7 +1302,7 @@ impl RootKey for Session<'_> {
         length: u16,
         recovery: &RecoveryKey,
         until: Time,
-    ) -> Result<Box<PublicKey>, RootError> {
+    ) -> Result<RootPublic, RootError> {
         self.outside(|session| session.0.keeps_secret(recovery), |()| 0);
         self.call(
             Call::Open,
@@ -1292,10 +1312,10 @@ impl RootKey for Session<'_> {
             |node| {
                 let open = |keys: &mut Keys<keys::World, Remembered>| {
                     keys.open_root(ACCOUNT, length, recovery.octets())
-                        .map(boxed)
+                        .map(root_public)
                 };
                 let opened = node.root(open)?;
-                node.has_root_key(&opened);
+                node.has_root_key(&opened.public_key);
                 Ok(opened)
             },
         )

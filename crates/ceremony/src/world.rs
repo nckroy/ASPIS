@@ -147,6 +147,8 @@ pub struct KeyStatus {
     pub former: Option<Uuid>,
     /// The realm that the node's identity is certified for.
     pub realm: Option<RealmDomain>,
+    /// Which emergency key is stored in the node's identity, if there is one.
+    pub emergency: Option<EmergencyDigest>,
 }
 
 /// Why the key service didn't do something (`aspis.keys.manage`).
@@ -178,6 +180,9 @@ pub enum KeyError {
     BadRealm,
     /// It isn't a date that a certificate can have.
     BadDate,
+    /// The key service doesn't have this emergency key. Nothing was signed or
+    /// stored.
+    NoEmergency,
 }
 
 /// Why a certificate authority's (CA's) key didn't sign (`aspis.keys`).
@@ -219,11 +224,14 @@ pub trait KeyService {
         until: Time,
     ) -> Result<Box<PublicKey>, KeyError>;
 
-    /// `certify_node`: the node's certificate, in DER.
+    /// `certify_node`: the node's certificate, in DER. With `emergency`, the
+    /// node's identity gets that emergency key, which the key service must
+    /// have in memory still.
     fn certify_node(
         &mut self,
         realm: &RealmDomain,
         at: Date,
+        emergency: Option<&EmergencyDigest>,
         until: Time,
     ) -> Result<Vec<u8>, KeyError>;
 
@@ -237,6 +245,19 @@ pub trait KeyService {
         digest: &Digest,
         until: Time,
     ) -> Result<Box<Signature>, SignError>;
+}
+
+/// The SHA3-256 of an emergency public key, to which copies of crashed
+/// servers' memory are encrypted (ADR 0098, rule 3). A run never has the key
+/// itself, nor needs it.
+pub type EmergencyDigest = [u8; 32];
+
+/// What `make` and `open` of `aspis.keys.root` say of a root key.
+pub struct RootPublic {
+    /// The root's public key.
+    pub public_key: Box<PublicKey>,
+    /// The emergency key whose secret goes with it.
+    pub emergency: EmergencyDigest,
 }
 
 /// Why something wasn't done with the root key (`aspis.keys.root`).
@@ -279,7 +300,7 @@ pub trait RootKey {
         realm: &ObjectId,
         generation: u32,
         until: Time,
-    ) -> Result<Box<PublicKey>, RootError>;
+    ) -> Result<RootPublic, RootError>;
 
     /// `fill`, with at most [`PIECE`] octets.
     fn fill(&mut self, offset: u16, piece: &[u8], until: Time) -> Result<(), RootError>;
@@ -290,7 +311,7 @@ pub trait RootKey {
         length: u16,
         recovery: &RecoveryKey,
         until: Time,
-    ) -> Result<Box<PublicKey>, RootError>;
+    ) -> Result<RootPublic, RootError>;
 
     /// `sign`, which counts.
     fn sign(&mut self, digest: &Digest, until: Time) -> Result<Box<Signature>, RootError>;

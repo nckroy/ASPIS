@@ -224,6 +224,11 @@ pub enum Stop {
     Exists(ObjectId),
     /// The node's genesis key isn't the one that its authority comes from.
     Genesis,
+    /// The key service started again since it erased the root key, and has lost
+    /// the emergency key that belongs to it.
+    NoEmergency,
+    /// The node has another emergency key than the root key's, or none.
+    OtherEmergency,
 
     /// There is a realm, or it looks like one, and the service can't read it.
     Damaged,
@@ -292,7 +297,11 @@ impl Display for End {
             }
             Self::Founded { realm, fingerprint } => {
                 write!(f, "The realm {realm} was founded. Its fingerprint is ")?;
-                hexadecimal(f, fingerprint.as_octets())
+                hexadecimal(f, fingerprint.as_octets())?;
+                f.write_str(
+                    ". The root key's file also has the emergency key for encrypted copies of \
+                     crashed servers' memory. It counts from the node's next start",
+                )
             }
             Self::Renewed { realm, number } => {
                 write!(
@@ -445,6 +454,13 @@ impl Display for Stop {
             }
             Self::Exists(key) => write!(f, "Somebody else made a key for the realm: {key}"),
             Self::Genesis => f.write_str("The node's authority isn't its genesis key's"),
+            Self::NoEmergency => f.write_str(
+                "The key service started again, and has lost the emergency key of this run's root \
+                 key. The next run makes both again",
+            ),
+            Self::OtherEmergency => f.write_str(
+                "The node's emergency key isn't the one whose secret was saved with the root key",
+            ),
             Self::Damaged => f.write_str(
                 "The authorization service can't read what it stored. There may be a realm",
             ),

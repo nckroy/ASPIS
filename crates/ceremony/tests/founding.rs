@@ -69,7 +69,9 @@ fn a_new_node_founds_a_realm() {
     for step in 1..=10 {
         assert!(node.logged(&format!("ceremony: step {step}: ")), "{step}");
     }
-    assert!(node.log.last().unwrap().contains("was founded"));
+    let last = node.log.last().unwrap();
+    assert!(last.contains("was founded. Its fingerprint is "));
+    assert!(last.ends_with("It counts from the node's next start."));
     // The first list is number 1, and the first epoch 1.
     assert_eq!(node.authz.status().crl_number, 1);
     assert_eq!(node.authz.status().epoch, 1);

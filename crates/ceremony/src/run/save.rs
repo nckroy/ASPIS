@@ -22,17 +22,33 @@ use super::{
 };
 use crate::{
     disk::{Area, Body, Disk, DiskError, RecoveryKey, SECTOR},
-    world::{PIECE, Point, RootError, World},
+    world::{EmergencyDigest, PIECE, Point, RootError, World},
 };
 
 /// **The proof that the root key's file and its recovery key were read back
 /// from the disk, that they open the key, and that the key service has erased
 /// it.** Only [`save`] makes one, and nothing is handed in without one.
-pub(super) struct Erased(());
+///
+/// The key service has kept the emergency public key of that root key, for as
+/// long as it runs. Its secret half was read back with the root key.
+pub(super) struct Erased {
+    emergency: EmergencyDigest,
+}
+
+impl Erased {
+    /// Which emergency key the file that was saved can open copies for.
+    pub fn emergency(&self) -> &EmergencyDigest {
+        &self.emergency
+    }
+}
 
 /// Step 7. If the disk doesn't give the key back, it is encrypted anew and
-/// written again, 3 times in all.
-pub(super) fn save<W: World>(cx: &mut Cx<'_, W>, looked: &Looked) -> Result<Erased, Stop> {
+/// written again, 3 times in all. `emergency` is what `make` said of the key.
+pub(super) fn save<W: World>(
+    cx: &mut Cx<'_, W>,
+    looked: &Looked,
+    emergency: EmergencyDigest,
+) -> Result<Erased, Stop> {
     let mut held = Held::new(looked);
     for _ in 0..TRIES {
         let Some((length, recovery)) = keep(cx, &mut held)? else {
@@ -51,7 +67,7 @@ pub(super) fn save<W: World>(cx: &mut Cx<'_, W>, looked: &Looked) -> Result<Eras
         cx.log(format_args!(
             "the root key is saved, was read back, and is erased from memory"
         ));
-        return Ok(Erased(()));
+        return Ok(Erased { emergency });
     }
     Err(Stop::NotKept)
 }
