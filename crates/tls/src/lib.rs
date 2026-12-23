@@ -10,7 +10,8 @@
 //!
 //! - [`seed`]: the randomness of the handshake that runs;
 //! - [`provider`]: the hash, HMAC, HKDF, the hybrid group and what a cipher
-//!   suite of ChaCha20-Poly1305 has in common.
+//!   suite of ChaCha20-Poly1305 has in common;
+//! - [`records`]: the records of TLS over TCP, which QUIC doesn't have.
 //!
 //! It decides nothing: which groups, ciphers and signatures a connection may
 //! use is each user's to say.
@@ -33,4 +34,5 @@
 extern crate alloc;
 
 pub mod provider;
+pub mod records;
 pub mod seed;
