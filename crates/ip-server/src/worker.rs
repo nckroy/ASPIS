@@ -9,15 +9,22 @@
 //! [`Worker::due`] gives, or the end. After a message or a timeout the
 //! worker ticks the stack, looks at the driver if that is due, and does one
 //! round of the wire if the driver said that there is something. A round is
-//! one `sent`, one `receive`, and what the frames ask for. So neither the
-//! clients nor the wire can keep the other waiting.
+//! one `sent`, one `receive`, and what the frames ask for. So a flood of
+//! messages doesn't keep the wire waiting, nor a flood of frames the clients.
 //!
 //! **An advance only sets a flag.** The next turn's time is then over
-//! already, so the turn gives a message that waits, or a timeout. A driver
-//! that advances without end gets a round after every [`ADVANCES`] of them.
+//! already, so the turn gives a message that waits, or a timeout. But if
+//! both are there, an advance comes before a message (ADR 0053, rule 5). A
+//! driver that advances again before each turn would keep every client
+//! waiting. So [`ADVANCES`] in a row get a round of the wire, and after
+//! [`FLOOD`] times as many the driver is lost, and its eventcount unbound.
+//!
+//! **The driver can keep the worker busy,** if it advances after each
+//! answer. The clients are served all the same.
 //!
 //! **It rests only with an empty hand:** when a `receive` gave nothing and
-//! every receive slot is the driver's again.
+//! every receive slot is the driver's again. It asks how the link is then,
+//! since a change of that may be why the driver advanced.
 
 use core::net::Ipv6Addr;
 
@@ -61,17 +68,26 @@ use crate::{
 /// So many advances in a row get a round of the wire, with no message and no
 /// timeout between them.
 pub const ADVANCES: u32 = 40;
+/// After so many times [`ADVANCES`] in a row the driver is lost. An honest
+/// one advances once for a frame or a change of the link, and all that
+/// happens while the worker is busy is one advance. So it always leaves a
+/// gap.
+pub const FLOOD: u32 = 3;
 /// How often the stack is ticked in one turn, at most. What is due then
 /// still comes in the next.
 pub const TICKS: u32 = 20;
 /// How often the stack may hear news after one call. Each sends a few
 /// frames, during which the driver can be lost, and once more is enough.
 const NEWS: u32 = 4;
+/// The most answers of the driver's that hold frames from before a change of
+/// the link.
+const STALE: usize = (link::SLOTS_MAX as usize).div_ceil(link::BATCH);
 
 /// What ended a turn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Woken {
-    /// A client's message was served.
+    /// A client's message was served. [`Worker::drop_ended`] comes before
+    /// this is said.
     Message,
     /// The driver's eventcount advanced.
     Advance,
@@ -188,6 +204,7 @@ pub struct Worker<'c, K: Kernel, M: Machine> {
     chain: Chain,
     /// The driver may have something.
     flag: bool,
+    /// Advances since the last message or timeout.
     advances: u32,
     /// The generation that the clients heard of.
     generation: u64,
@@ -265,14 +282,18 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
             Woken::Advance => {
                 self.flag = true;
                 self.advances += 1;
-                if self.advances < ADVANCES {
+                if !self.advances.is_multiple_of(ADVANCES) {
                     return;
                 }
             }
-            Woken::Message | Woken::TimedOut => {}
+            Woken::Message | Woken::TimedOut => self.advances = 0,
         }
-        self.advances = 0;
         self.side.link.wakes(false);
+        if self.advances >= FLOOD * ADVANCES {
+            self.advances = 0;
+            self.side.link.floods(&mut self.side.machine);
+            self.hear();
+        }
         self.tick();
         self.look();
         if self.flag {
@@ -280,6 +301,24 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
         }
         self.ends();
         self.side.link.tidy();
+    }
+
+    /// Takes the flow away from each client whose session has ended: what it
+    /// was lent goes, and what it had sent and still waits is forgotten.
+    /// `knows` says whether a badge is still anyone's
+    /// ([`Core::knows`](aspis_call::server::Core::knows)).
+    ///
+    /// Nothing tells a service that a session ended, and any message may end
+    /// some. So the turn calls this after each, before it gives
+    /// [`Woken::Message`]. Else a client whose access was taken away would go
+    /// on reading what comes for its port.
+    pub fn drop_ended(&mut self, knows: impl Fn(Session) -> bool) {
+        for session in self.side.clients.sessions().into_iter().flatten() {
+            if !knows(session) {
+                self.stack.close(session);
+                self.side.clients.close(session);
+            }
+        }
     }
 
     /// What was lost.
@@ -343,12 +382,18 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     /// Tells the stack what became of the link. It is told after a call, and
     /// not within one.
     fn hear(&mut self) {
-        if self.side.link.is_stale() {
+        for _ in 0..STALE {
+            if !self.side.link.is_stale() {
+                break;
+            }
             // What is there came before the change. The stack asks the
             // network anew after that, and must see the answers.
             self.side.link.receive(&mut self.side.machine);
-            self.flag = true;
         }
+        // The slots go back with the next round. If there are none, there is
+        // nothing to do: a driver whose link changes at each look would else
+        // keep the worker at it without end.
+        self.flag |= !self.side.link.holds_nothing();
         for _ in 0..NEWS {
             let Some(news) = self.side.link.news() else {
                 return;
@@ -452,7 +497,8 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
 
 /// One turn and what follows it. `turn` serves the clients until a message
 /// was served, the driver's eventcount advanced, or the count that it is
-/// given came. False when the server serves no more.
+/// given came. After a message it calls [`Worker::drop_ended`]. False when
+/// the server serves no more.
 pub fn once<'c, K: Kernel, M: Machine>(
     worker: &mut Worker<'c, K, M>,
     turn: &mut impl FnMut(&mut Worker<'c, K, M>, u64) -> Woken,

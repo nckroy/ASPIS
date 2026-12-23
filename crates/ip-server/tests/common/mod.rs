@@ -288,7 +288,11 @@ fn turn(
     let turn = server.turn(worker, buf);
     watch.left.set(0);
     match turn {
-        Turn::Message => Some(Woken::Message),
+        Turn::Message => {
+            let (core, _) = server.split();
+            worker.drop_ended(|badge| core.knows(badge));
+            Some(Woken::Message)
+        }
         Turn::Advance(_) => Some(Woken::Advance),
         Turn::TimedOut => unreachable!("a turn without a deadline"),
         Turn::Stop(Stop::Canceled) => None,
@@ -701,6 +705,24 @@ impl World {
         });
     }
 
+    /// The driver advances its eventcount just before each of the worker's
+    /// receives, for as long as this says so.
+    pub fn flood(&self) -> Rc<Cell<bool>> {
+        let on = Rc::new(Cell::new(true));
+        advances(self.k.clone(), self.card.clone(), on.clone());
+        on
+    }
+
+    /// The root server ends every session of a client, by its grant's
+    /// number. The client's process goes on.
+    pub fn end_sessions(&mut self, number: u32) {
+        let req = minting::end_sessions::Request {
+            number,
+            unknown_: u(),
+        };
+        self.minter.end_sessions(&NOW, req).expect("they end");
+    }
+
     /// Every slot of the process that the driver's side had is free again,
     /// but for a session that waits to be closed.
     pub fn check_no_driver(&self) {
@@ -765,6 +787,7 @@ impl World {
             k,
             space,
             of,
+            number,
             session: None,
             open: None,
             next: 0,
@@ -788,6 +811,20 @@ impl Drop for World {
 
 fn is_call(op: &Op) -> bool {
     matches!(op, Op::Call(_))
+}
+
+fn advances(k: Thread, card: Shared, on: Rc<Cell<bool>>) {
+    let again = k.clone();
+    k.before(
+        |op| matches!(op, Op::Recv),
+        move || {
+            if on.get() {
+                card.borrow().advance();
+                advances(again, card, on);
+            }
+            None
+        },
+    );
 }
 
 /// Runs `f` just before the worker's `n`th call from now.
@@ -855,6 +892,8 @@ pub struct Client {
     pub k: Thread,
     space: &'static Space,
     of: Caller<'static, Thread>,
+    /// Its grant's.
+    pub number: u32,
     session: Option<udp::Client<Session<'static, Thread>>>,
     pub open: Option<Opened>,
     /// The next slot that [`Client::say`] takes.
@@ -1078,8 +1117,13 @@ impl Client {
 
     /// How often its eventcount advanced.
     pub fn count(&self) -> u64 {
+        self.count_if_any().expect("its eventcount")
+    }
+
+    /// The same. None once the eventcount was taken back.
+    pub fn count_if_any(&self) -> Option<u64> {
         let events = self.open.as_ref().expect("it is open").events;
-        self.k.count(events).expect("its eventcount")
+        self.k.count(events)
     }
 
     /// Its slots of what it opened last are still there.

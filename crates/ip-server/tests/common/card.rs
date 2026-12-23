@@ -194,7 +194,11 @@ pub struct Card {
     pub gone: bool,
     /// It advances the eventcount in each answer.
     pub restless: bool,
+    /// Its link changes just before each look.
+    pub flaps: bool,
     pub lie: Option<Lie>,
+    /// It tells its lie each time, not once.
+    pub liar: bool,
     /// How often it told its lie.
     pub lied: u32,
     /// Its last answer, by the badge and the ID of the request. A client that
@@ -240,7 +244,9 @@ pub fn start(node: &Node) -> Shared {
         silent: false,
         gone: false,
         restless: false,
+        flaps: false,
         lie: None,
+        liar: false,
         lied: 0,
         last: None,
         k: k.clone(),
@@ -263,7 +269,7 @@ impl Card {
         self.k.node().give(from, (to, at), Rights(14), GRANT);
     }
 
-    fn advance(&self) {
+    pub fn advance(&self) {
         let events = self.k.slot(EVENTS);
         if self.k.holds(events).is_some() {
             assert!(self.k.advance(events));
@@ -433,9 +439,12 @@ impl Card {
         free
     }
 
-    /// The lie for this method, once.
+    /// The lie for this method, once unless it is a `liar`.
     fn lies(&mut self, method: u16) -> Option<Lie> {
-        let lie = self.lie.take_if(|l| l.method() == method);
+        let lie = self.lie.filter(|l| l.method() == method);
+        if lie.is_some() && !self.liar {
+            self.lie = None;
+        }
         self.lied += u32::from(lie.is_some());
         lie
     }
@@ -576,6 +585,9 @@ impl Card {
             }
             INFO => {
                 info::Request::decode(&mut body, &mut cx).expect("a request");
+                if self.flaps {
+                    self.changes = self.changes.wrapping_add(2);
+                }
                 head(w, Answer::Reply { stream: false }, method);
                 let max_frame = match lie {
                     Some(Lie::MaxFrame(n)) => n,

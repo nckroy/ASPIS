@@ -9,8 +9,9 @@ mod common;
 
 use aspis_ip_server::{
     Note,
-    link::{Lie as Known, Why},
+    link::{Lie as Known, TURN_MS, Why},
 };
+use aspis_net::testing::{Frame, PEER_MAC, link_option, neighbor};
 use aspis_session::testing::Fault;
 use common::{
     ACCEPTED, FAR, NEAR, NO_ADDRESS, NO_ROUTE, PORT, SECOND, World,
@@ -148,6 +149,33 @@ fn frames_from_before_a_change_are_skipped() {
     assert_eq!(c.state().addresses[0].1, 1, "it starts over");
 }
 
+/// A driver may have more slots than one answer names. What waits in the
+/// others is from before the change too: here the old network's router.
+#[test]
+fn all_slots_are_skipped_after_a_change() {
+    for (slots, frames) in [(64, 39), (64, 63), (40, 39), (32, 31)] {
+        let mut w = World::new();
+        w.card.borrow_mut().slots = (slots, 32);
+        w.run_for(6 * SECOND);
+        assert!(w.has_address(), "{slots} slots");
+        // The new network has no router.
+        w.peer.routes = false;
+        for n in 0..frames {
+            assert!(w.datagram(NEAR, 9, &[n]));
+        }
+        w.announce();
+        assert_eq!(w.card.borrow().waiting(), usize::from(frames) + 1);
+        // A look comes before any of them is taken.
+        w.card.borrow_mut().plug(true);
+        w.node.pass(2 * SECOND);
+        w.run();
+        let skipped = w.inside.borrow().worker.counts().link.skipped;
+        assert_eq!(skipped, u32::from(frames) + 1, "{slots} slots");
+        w.run_for(5 * SECOND);
+        assert!(!w.has_address(), "{slots} slots");
+    }
+}
+
 #[test]
 fn a_pulled_cable_is_down_until_it_is_back() {
     let mut w = World::up();
@@ -196,12 +224,17 @@ fn the_wait_for_a_driver_grows() {
     assert!(w.is_usable());
     // It goes too soon: the wait is still the longest.
     w.card.borrow_mut().ends();
-    w.run_for(4_900 + 2 * SECOND);
-    let lost = whys(&w);
-    assert_eq!(lost.len(), 2);
-    assert!(w.card.borrow().is_open() || count(&w.asked(), BIND) == 1);
-    w.run_for(17 * SECOND);
+    w.card.borrow_mut().binds.clear();
+    // The next look finds that out.
+    w.run_for(2 * SECOND);
+    assert_eq!(whys(&w).len(), 2);
+    let lost = w.told.borrow().notes.last().expect("a line").0;
+    w.run_for(lost + 4_800 - w.now());
+    assert!(!w.card.borrow().is_open());
+    w.run_for(400);
     assert!(w.card.borrow().is_open());
+    assert_eq!(w.card.borrow().binds, [lost + 5_000]);
+    w.run_for(12 * SECOND);
     // Now it behaved for more than ten seconds.
     w.asked();
     w.card.borrow_mut().ends();
@@ -280,6 +313,67 @@ fn a_slow_driver_has_one_second_for_a_whole_request() {
     c.send(&all).unwrap();
     // A turn that took too long is told of it at its end.
     assert!(w.now() - started <= SECOND + 400);
+}
+
+/// The driver answers each call just in time, and every receive slot has a
+/// frame that needs an answer. All the calls of one turn have two seconds
+/// together. It is lost then, so that it can't do this again and again.
+#[test]
+fn a_slow_driver_has_two_seconds_for_a_whole_turn() {
+    for (delay, calls) in [(990, 3), (900, 3), (150, 14)] {
+        let mut w = World::up();
+        solicit(&w);
+        w.card.borrow_mut().delay = delay;
+        w.asked();
+        let longest = longest_turn(&w, 20);
+        // A turn that took too long is told of it when the answer comes.
+        let most = TURN_MS + delay;
+        assert!(longest <= most, "{longest} ms, each call {delay} ms");
+        assert!(longest >= TURN_MS, "{longest} ms");
+        assert!(w.asked().len() >= calls);
+        assert!(matches!(whys(&w)[..], [Why::Late(_)]), "{:?}", whys(&w));
+        assert_eq!(w.inside.borrow().worker.counts().link.drivers, 1);
+        w.card.borrow_mut().delay = 0;
+        w.run_for(5 * SECOND);
+        assert!(w.is_usable());
+    }
+}
+
+/// One that is slow, but not so slow, is kept.
+#[test]
+fn a_driver_that_takes_its_time_is_kept() {
+    let mut w = World::up();
+    solicit(&w);
+    w.card.borrow_mut().delay = 120;
+    let longest = longest_turn(&w, 20);
+    assert!((SECOND..TURN_MS).contains(&longest), "{longest} ms");
+    assert!(whys(&w).is_empty());
+    w.card.borrow_mut().delay = 0;
+    let mut c = w.tester();
+    w.run_for(SECOND);
+    crosses(&mut w, &mut c);
+}
+
+/// Each receive slot gets a frame that asks for the node's own card.
+fn solicit(w: &World) {
+    w.run();
+    let options = link_option(1, PEER_MAC);
+    let packet = neighbor(135, 0, w.address(), &options);
+    let mac = w.card.borrow().mac;
+    let frame = Frame::new(w.address(), 255, 58, packet).from(NEAR);
+    for _ in 0..32 {
+        assert!(w.arrive(&frame.clone().with(|f| f.to.0 = mac)));
+    }
+}
+
+/// The longest of so many turns.
+fn longest_turn(w: &World, turns: u32) -> u64 {
+    let turn = |_| {
+        let started = w.now();
+        w.turns(1);
+        w.now() - started
+    };
+    (0..turns).map(turn).max().unwrap_or(0)
 }
 
 /// The driver's calls don't have the client's deadline.

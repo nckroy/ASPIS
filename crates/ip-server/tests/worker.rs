@@ -72,7 +72,8 @@ fn the_wire_doesnt_keep_clients_waiting() {
 }
 
 /// Advances set a flag. The fortieth in a row has a round, and so has a
-/// timeout after one.
+/// timeout after one. What comes after three rounds in a row is in
+/// `lies.rs`.
 #[test]
 fn forty_advances_get_a_round() {
     let w = World::up();
@@ -81,7 +82,7 @@ fn forty_advances_get_a_round() {
     let mut inside = w.inside.borrow_mut();
     let worker = &mut inside.worker;
     assert!(worker.due() > w.now(), "it rests");
-    for _ in 0..3 {
+    for _ in 0..2 {
         for _ in 0..39 {
             assert!(once(worker, &mut |_, _| Woken::Advance));
             assert!(w.asked().is_empty());

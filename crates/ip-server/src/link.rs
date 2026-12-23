@@ -18,8 +18,14 @@
 //!
 //! **A call has [`CALL_MS`],** whatever the deadline of the client whose
 //! request the worker serves. All the calls that one client's request needs
-//! have that time together, so it waits for no longer. The session's close
-//! comes after the request, and counts for nobody's.
+//! have that time together, and all that one turn of the worker's own needs
+//! have [`TURN_MS`]. So a driver that answers each call just in time is lost
+//! too. The close of a session that was dropped has a second of its own, and
+//! never comes within a request.
+//!
+//! **A driver may advance its eventcount for nothing,** but not without a
+//! gap: an advance comes before a message that waits. One that leaves none
+//! is lost ([`crate::worker::FLOOD`]).
 //!
 //! **No frame waits for a slot.** With none free it is lost and counted, as
 //! on any network. So is one that the driver doesn't take.
@@ -59,6 +65,10 @@ pub const TOUCHES: u8 = 4;
 
 /// How long a call may take, in milliseconds.
 pub const CALL_MS: u64 = 1_000;
+/// How long all calls of one turn of the worker's own may take, a try to
+/// reach the driver included. A client may wait that long before its request
+/// is looked at. With 32 slots each way, a turn has about 20 calls.
+pub const TURN_MS: u64 = 2_000;
 /// How often the driver is asked how the link is, at least.
 pub const INFO_MS: u64 = 2_000;
 /// The first wait after a driver was lost, and the longest.
@@ -109,6 +119,8 @@ pub enum Lie {
     Length(u16),
     /// It took more frames than it was given.
     Taken(u16),
+    /// Its eventcount advanced again and again, with no gap for a message.
+    Advances,
 }
 
 impl fmt::Display for Why {
@@ -126,6 +138,7 @@ impl fmt::Display for Why {
             Why::Lied(Lie::Slot(n)) => write!(f, "it gave slot {n}, which it doesn't have"),
             Why::Lied(Lie::Length(n)) => write!(f, "it gave a frame of {n} octets"),
             Why::Lied(Lie::Taken(n)) => write!(f, "it took {n} frames, more than there were"),
+            Why::Lied(Lie::Advances) => f.write_str("it says without end that there is news"),
         }
     }
 }
@@ -245,12 +258,12 @@ pub(crate) struct Link<'c, K: Kernel, M: Machine> {
     may_close: bool,
     wait: u64,
     try_at: u64,
-    /// The end of the time for the calls of one client's request.
-    limit: Option<u64>,
+    /// The end of the time for all calls of this request, or of this turn.
+    limit: u64,
     news: Option<News>,
     /// The frames that are there now may be from before a change of the
-    /// link.
-    stale: bool,
+    /// link. So many times more [`Link::receive`] throws away what it gets.
+    stale: u16,
     /// The last `sent` of this wake gave nothing, and the driver got no
     /// frame since.
     dry: bool,
@@ -295,9 +308,9 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             may_close: false,
             wait: 0,
             try_at: 0,
-            limit: None,
+            limit: u64::MAX,
             news: None,
-            stale: false,
+            stale: 0,
             dry: false,
             last: None,
             lines: Lines::new(),
@@ -331,11 +344,11 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
     }
 
     /// The driver's answers from before now count no more: its memory may
-    /// have gone since. `request` says that the calls are for one client's
-    /// request, and have their time together.
+    /// have gone since. `request` says that the calls from here are for one
+    /// client's request. Else they are for a turn of the worker's own.
     pub(crate) fn wakes(&mut self, request: bool) {
         self.dry = false;
-        self.limit = request.then(|| self.after(CALL_MS));
+        self.limit = self.after(if request { CALL_MS } else { TURN_MS });
         if let Some(o) = &mut self.open {
             o.touches = 0;
         }
@@ -348,7 +361,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
 
     /// Whether frames that came may be from before a change of the link.
     pub(crate) fn is_stale(&self) -> bool {
-        self.stale
+        self.stale > 0
     }
 
     /// So many frames that came aren't looked at.
@@ -387,11 +400,15 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         }
     }
 
-    /// A call's deadline, never that of a client's request.
+    /// When a call that is made now must be answered. It is never the
+    /// deadline of a client's request.
+    fn deadline(&self) -> u64 {
+        self.after(CALL_MS).min(self.limit)
+    }
+
     fn options(&self) -> CallOptions {
-        let at = self.limit.unwrap_or_else(|| self.after(CALL_MS));
         CallOptions {
-            deadline: Deadline::Detached(Some(at)),
+            deadline: Deadline::Detached(Some(self.deadline())),
             again: None,
         }
     }
@@ -437,7 +454,8 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         // all the same.
         let fell = before != Some(changes);
         if fell && before.is_some() {
-            self.stale = true;
+            // One answer may not name all that waits.
+            self.stale = o.receive.div_ceil(BATCH as u16);
         }
         self.tell(fell, Some(facts));
     }
@@ -506,7 +524,9 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             self.lose(machine, lie.into());
             return None;
         }
-        if core::mem::take(&mut self.stale) {
+        if self.stale > 0 {
+            let all = came.as_slice().len() < BATCH;
+            self.stale = if all { 0 } else { self.stale - 1 };
             self.skips(came.as_slice().len());
             // Their slots go back with the next one.
             return Some(Frames::new());
@@ -534,7 +554,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
             self.info(machine);
         }
         let o = self.open.as_mut()?;
-        if self.stale {
+        if self.stale > 0 {
             count(&mut self.counts.skipped, 1);
             return None;
         }
@@ -658,7 +678,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         match self.bind(machine) {
             Ok(opened) => {
                 self.open = Some(opened);
-                self.stale = false;
+                self.stale = 0;
                 self.info(machine);
             }
             Err(why) => self.fail(machine, why),
@@ -674,7 +694,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
     fn bind(&mut self, machine: &mut M) -> Result<Opened<'c, K, M::Slots>, Why> {
         let _none = self.caller.kernel.serve(None);
         let mut binder = Binder::new(&self.caller, self.grant);
-        let until = Until::At(self.after(CALL_MS));
+        let until = Until::At(self.deadline());
         let bound = binder.bind(&Want::all(&link::META, LABEL), until);
         let channel = bound.map_err(|e| match e {
             NotBound::Call(e) => failed("bind", &e),
@@ -750,6 +770,12 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         self.may_close = !matches!(why, Why::Late(_));
     }
 
+    /// The driver's eventcount advanced again and again, and left no gap for
+    /// a message.
+    pub(crate) fn floods(&mut self, machine: &mut M) {
+        self.lose(machine, Lie::Advances.into());
+    }
+
     /// Lets the driver go. Its memory isn't touched any more.
     fn lose(&mut self, machine: &mut M, why: Why) {
         let Some(o) = self.open.take() else { return };
@@ -760,7 +786,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         if o.since.saturating_add(self.millis(BEHAVED_MS)) <= self.now() {
             self.wait = self.millis(FIRST_WAIT_MS);
         }
-        self.stale = false;
+        self.stale = 0;
         self.tell(true, None);
         self.fail(machine, why);
     }
