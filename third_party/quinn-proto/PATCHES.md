@@ -3,7 +3,7 @@
 
 # quinn-proto, and what ASPIS changed in it
 
-*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, three more put in by hand, a port to `no_std`, two new functions, BBR taken out, a seed that isn't printed, one limit for all that a connection keeps of its peer's data, and limits for what it remembers of the packets that it sent. Nothing here was sent upstream.*
+*2026-12-22, C29. This is quinn-proto 0.11.19, with 14 later fixes from its own repository, three more put in by hand, a port to `no_std`, three new functions, BBR taken out, a seed that isn't printed, one limit for all that a connection keeps of its peer's data, and limits for what it remembers of the packets that it sent. Nothing here was sent upstream.*
 
 ## Where it comes from
 
@@ -82,6 +82,10 @@ ASPIS gets the signature and the verdict on a certificate from other servers, la
 ## `Connection::remote_address_validated`
 
 It says whether the peer has shown that it is at the address where packets go now. After a peer has moved to another address, ASPIS doesn't take that address for a proven one before this says so.
+
+## `RecvStream::ask_to_stop`
+
+It sends STOP_SENDING as `stop` does, and goes on reading the stream. After `stop`, whatever comes is dropped unread, and the peer still gets its acknowledgments. So a peer whose answer was on the way takes it for delivered, and this end never knows what was in it. An answer may bring sessions, which both ends count (ADR 0071, rule 5), so an end that gives a call up has to know. `crates/quic`'s test `a_stream_that_is_asked_to_stop_is_still_read` has both cases.
 
 ## What a connection keeps of its peer's data
 

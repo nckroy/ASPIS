@@ -125,6 +125,12 @@ impl<C: Copy> Frame<C> {
             if *pieces == 0 {
                 return Wrote::Later;
             }
+            // Whether there is room at all. One that waits for it costs no
+            // copy and no piece, or a turn with many of them would follow
+            // another for ever.
+            if let Err(e) = to.write(&[]) {
+                return failed(&e);
+            }
             *pieces -= 1;
             let from = self.at - self.front.len();
             let mut piece = vec![0; (end - self.at).min(PIECE)];
@@ -195,6 +201,12 @@ pub(super) fn give_up(quic: &mut Connection, stream: StreamId, why: Reset) {
     }
 }
 
+/// Asks the peer to write no more to a stream, and goes on reading it. What
+/// comes says whether the peer had written all of it.
+pub(super) fn ask_to_stop(quic: &mut Connection, stream: StreamId, why: Reset) {
+    let _ = quic.recv_stream(stream).ask_to_stop(code(why));
+}
+
 /// Writes no more to a stream.
 pub(super) fn reset(quic: &mut Connection, stream: StreamId, why: Reset) {
     let _ = quic.send_stream(stream).reset(code(why));
@@ -223,6 +235,8 @@ pub(super) enum Reading {
     Long(FrameHead),
     /// All of a long one is there.
     There(FrameHead),
+    /// Nobody wants a long one, and so many of its octets have come.
+    Unwanted(FrameHead, usize),
 }
 
 /// What a read brought.
@@ -276,24 +290,50 @@ impl Reading {
                     if *pieces == 0 {
                         break Read::Later;
                     }
-                    *pieces -= 1;
                     left(head, &place.octets).min(PIECE)
+                }
+                Reading::Unwanted(head, got) => {
+                    if *pieces == 0 {
+                        break Read::Later;
+                    }
+                    head.message_len().saturating_sub(*got).min(PIECE) + 1
                 }
                 Reading::Waits(..) => break Read::Blocked,
                 Reading::There(head) => break Read::Long(*head),
             };
+            let is_long = matches!(self, Reading::Long(_) | Reading::Unwanted(..));
             let chunk = match chunks.next(most) {
                 Ok(Some(chunk)) => chunk.bytes,
                 Ok(None) => break self.end(place),
                 Err(ReadError::Blocked) => break Read::Blocked,
                 Err(ReadError::Reset(code)) => break Read::Reset(code.into_inner()),
             };
+            if is_long {
+                // Only what was there counts, as in `Frame::write`.
+                *pieces = pieces.saturating_sub(1);
+            }
             if let Err(e) = self.take(&chunk, of, now, place) {
                 break Read::Bad(e);
             }
         };
         let _ = chunks.finalize();
         read
+    }
+
+    /// Keeps no more of a long frame, whose place is free then. It is still
+    /// read, so that this end knows when all of it is there, as the peer
+    /// does. Whether that changed anything.
+    pub(super) fn skip(&mut self, of: (LinkId, StreamId), place: &mut Option<Place>) -> bool {
+        let (head, got) = match self {
+            Reading::Waits(head, first) => (*head, first.len()),
+            Reading::Long(head) => {
+                let taken = place.take_if(|p| p.of == of);
+                (*head, taken.map_or(0, |p| p.octets.len()))
+            }
+            _ => return false,
+        };
+        *self = Reading::Unwanted(head, got);
+        true
     }
 
     /// Takes the peer's place for a long frame, if it is free.
@@ -340,6 +380,14 @@ impl Reading {
             octets.extend_from_slice(first);
             *self = Reading::Short(head, octets);
         }
+        if let Reading::Unwanted(head, got) = self {
+            *got = got.saturating_add(chunk.len());
+            return if *got > head.message_len() {
+                Err(Error::Trailing)
+            } else {
+                Ok(())
+            };
+        }
         let (head, octets) = match (self, place) {
             (Reading::Short(head, octets), _) => (head, octets),
             (Reading::Long(head), Some(place)) => (head, &mut place.octets),
@@ -357,6 +405,7 @@ impl Reading {
             (Reading::Short(head, octets), _) if octets.len() == head.message_len() => {
                 Read::Short(*head, core::mem::take(octets))
             }
+            (Reading::Unwanted(head, got), _) if *got == head.message_len() => Read::Long(*head),
             (Reading::Long(head), Some(p)) if p.octets.len() == head.message_len() => {
                 p.there = true;
                 let head = *head;

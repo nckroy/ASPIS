@@ -209,6 +209,11 @@ impl<S: Sort> Raw<S> {
         &mut self.connection.as_mut().expect("a connection").1
     }
 
+    pub fn close(&mut self, now: u64) {
+        let code = aspis_quic::quinn_proto::VarInt::from_u32(0);
+        self.quic().close(instant(now), code, Default::default());
+    }
+
     /// Opens a stream, writes these octets on it, and ends it if `ends`.
     pub fn say(&mut self, dir: Dir, octets: &[u8], ends: bool) -> StreamId {
         let quic = self.quic();

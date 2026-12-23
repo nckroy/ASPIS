@@ -43,9 +43,10 @@ pub trait Local {
     /// The rights of an endpoint capability. None for anything else.
     fn rights(&mut self, cap: Self::Cap) -> Option<Rights>;
 
-    /// Answers a caller, with a copy of `cap`. True says that the caller has
-    /// it. False: it was no call, or nobody waits any more.
-    fn answer(&mut self, to: Self::Reply, message: &[u8], cap: Option<Self::Cap>) -> bool;
+    /// Answers a caller, with a copy of each of `caps`, of which there are 3
+    /// at most. True says that the caller has it. False: it was no call, or
+    /// nobody waits any more.
+    fn answer(&mut self, to: Self::Reply, message: &[u8], caps: &[Self::Cap]) -> bool;
     /// Gives back what no answer goes to.
     fn forget(&mut self, reply: Self::Reply);
     /// Sends one way, if somebody receives there just now.
@@ -93,17 +94,43 @@ pub enum What<C> {
     Call {
         on: C,
         message: Vec<u8>,
+        /// What the message names, in its order.
+        caps: Vec<Pass<C>>,
         /// The memory object of a body that spilled.
         body: Option<C>,
         /// A value of the kernel's count.
         deadline: u64,
-        /// It is a bind, and this node gets the session.
-        bind: Option<[u8; 32]>,
+        /// The node that asks. Whatever session comes goes there.
+        peer: [u8; 32],
+        /// It is a bind.
+        bind: bool,
     },
-    /// Close a session. It may be the one that the same worker has just
-    /// brought, for which the engine had no room. That one is the worker's
-    /// to delete.
-    Close { on: C },
+    /// Tell each session's manager that this node uses it from now on.
+    Mark {
+        caps: Vec<C>,
+        peer: [u8; 32],
+        deadline: u64,
+    },
+    /// Make a new badge of each session, with these rights at most.
+    Dup {
+        caps: Vec<(C, Rights)>,
+        deadline: u64,
+    },
+    /// Close sessions. They may be some that the same worker has just
+    /// brought, for which the engine had no room. Those are the worker's to
+    /// delete.
+    Close { on: Vec<C> },
+}
+
+/// A capability for a manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pass<C> {
+    pub cap: C,
+    /// It is a session of this node's that comes back. The manager gets a new
+    /// badge of it, with these rights at most: the export's own stays with
+    /// the export, and whoever got that could close it for the other node.
+    /// The worker makes the new one, and closes it if nobody took it.
+    pub dup: Option<Rights>,
 }
 
 /// What came of a [`Job`].
@@ -113,10 +140,10 @@ pub enum End<C> {
     Answer {
         head: ResponseHead,
         body: Body,
-        /// The session that a bind gave. Its manager knows that another node
-        /// uses it. The engine takes it ([`Local::adopt`]) before the worker
-        /// has its next job.
-        session: Option<C>,
+        /// The sessions that came with it, in its order. Their managers know
+        /// that another node uses them. The engine takes them
+        /// ([`Local::adopt`]) before the worker has its next job.
+        sessions: Vec<Brought<C>>,
     },
     /// An error in place of an answer.
     Error {
@@ -124,11 +151,30 @@ pub enum End<C> {
         error: RpcError<'static>,
         /// The session is gone, whoever asks.
         ended: bool,
+        /// The manager had run it before, and has taken nothing that came
+        /// this time.
+        replayed: bool,
     },
+    /// What came of a [`What::Mark`]: the first session that can't go.
+    Marked { failed: Option<C> },
+    /// The new badges, in the job's order, which the engine takes as those of
+    /// an answer.
+    Dups(Vec<C>),
+    /// This one can't be had. The others are closed again.
+    NoDup(C),
     /// The manager had it, and nobody knows more.
     Lost,
-    /// A session is closed, or as good as.
+    /// The sessions are closed, or as good as.
     Closed,
+}
+
+/// A session that a manager gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brought<C> {
+    pub cap: C,
+    /// It is one of another node's: its badge of the engine's endpoint. A
+    /// worker can't see that by itself, so it asks the engine.
+    pub own: Option<u64>,
 }
 
 /// The body of an answer.

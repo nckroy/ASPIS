@@ -43,14 +43,20 @@ pub const BINDS_OF_GRANT: usize = 8;
 pub const WORKERS: usize = 4;
 /// Of those, the ones that work for one peer at once.
 pub const WORKERS_OF_PEER: usize = 2;
+/// Of those, the ones that work for this node's own clients at once: they tell
+/// managers that a session goes to another node, and make new badges of
+/// those that come back. A client can pass a session that nobody serves.
+pub const WORKERS_OF_CLIENTS: usize = 2;
+/// And those for one client's grant.
+pub const WORKERS_OF_GRANT: usize = 1;
 /// Short requests of one peer that wait for a worker. A long one doesn't
 /// wait.
 pub const QUEUED: usize = 16;
 /// How long after a call's time is over its worker is still waited for,
 /// before the peer is told that nobody waits any more.
 pub const LATE: u64 = SECOND;
-/// How long the manager may take to be told that a session goes to another
-/// node.
+/// How long managers may take to be told of all the sessions of one message
+/// that go to another node, or to make new badges of those that come back.
 pub const MARK: u64 = 2 * SECOND;
 /// This many calls that ran and were reset, within [`RESETS_IN`], end the
 /// peer's connection.
@@ -78,13 +84,10 @@ pub const NOTES: usize = 128;
 /// through whatever the client made of it.
 pub const RELEASES: usize = 16;
 
-/// How much longer than its time a bind that its client has given up is
-/// still read, so that the session that it brings is given back: as long as
-/// a connection lives without traffic, and as long again for quinn to try
-/// once more.
-pub const LEFT: u64 = 60 * SECOND;
-/// And how many of them for one node, beside the calls that wait: as many as
-/// that node may have given sessions.
+/// How many calls that nobody waits for any more are still read for one node,
+/// beside those that somebody waits for, so that the sessions that they bring
+/// are given back: as many as that node may have given sessions. There is no
+/// limit of time, since each ends with its connection.
 pub const LEFT_OF_NODE: usize = EXPORTS.most;
 
 /// How long the client of a call that found no place is told to wait.

@@ -7,7 +7,7 @@
 //! | Thread | Its part | Whom it waits for |
 //! |---|---|---|
 //! | The engine's | [`Engine::turn`]: one message, what came from the network, and what follows | Nobody: its thread receives |
-//! | A worker's | [`Worker::run`]: one [`Job`](crate::calls::Job) | A manager of this node |
+//! | A worker's | [`Worker::run`]: one [`Job`](crate::calls::Job) | A manager of this node, or the engine |
 //! | The main one | [`Nodes`]: the service of `aspis.rpc.peers/1` | The engine, for [`ENGINE_ANSWERS`] at most |
 //!
 //! **The program is another's.** Who starts the threads, how a job and its
@@ -19,8 +19,8 @@
 //! Those from [`FIRST_BADGE`](crate::calls::FIRST_BADGE) on are proxies.
 //! Below it are the process's own:
 //!
-//! - [`ASKS`]: the main thread *calls* with an [`Ask`], and the engine
-//!   answers within the turn.
+//! - [`ASKS`]: the main thread and the workers *call* with an [`Ask`], and
+//!   the engine answers within the turn.
 //! - Any other, such as [`WAKES`]: a one-way message of a thread that has
 //!   something for the engine. What it says doesn't matter.
 //!
@@ -40,16 +40,16 @@ mod worker;
 pub use ask::Ask;
 pub use engine::{Engine, Hands, Outside, Parts, REPLIES, Rooms};
 pub use nodes::Nodes;
-pub use worker::Worker;
+pub use worker::{SLOTS, Worker};
 
 use crate::peers::limits::SECOND;
 
-/// The badge of the main thread's questions.
+/// The badge of the other threads' questions.
 pub const ASKS: u64 = 1;
 /// A badge for whatever only wakes the engine.
 pub const WAKES: u64 = 2;
 
-/// How long the main thread waits for the engine, which answers in its next
+/// How long another thread waits for the engine, which answers in its next
 /// turn.
 pub const ENGINE_ANSWERS: u64 = SECOND;
 

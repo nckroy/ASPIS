@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aspis_quic::config;
-use aspis_quic::quinn_proto::{self, ConnectError, Dir, Endpoint, Side};
+use aspis_quic::quinn_proto::{self, ConnectError, Dir, Endpoint, ReadError, Side};
 use aspis_quic::session::initial_keys;
 use aspis_quic::{Answer, Identity};
 use common::net::{AT_ONCE, CLIENT, LATENCY, Log, Net, Peer, Plan, Reply, SERVER, lock};
@@ -113,6 +113,60 @@ fn a_peer_that_means_well_makes_few_gaps() {
     // compacted. 277 were measured.
     assert!(most.get() < 512, "{}", most.get());
     assert_eq!(kept.compactions, 0);
+}
+
+/// An end asks the other to stop, and goes on reading. So it learns whether
+/// the other had said all of it: then the end comes, and else a reset.
+#[test]
+fn a_stream_that_is_asked_to_stop_is_still_read() {
+    let _lock = lock();
+    let stop = quinn_proto::VarInt::from_u32(5);
+    for whole in [true, false] {
+        let quiet = Plan {
+            payload: 0,
+            ..CLIENT
+        };
+        let mut net = net(quiet, SERVER);
+        net.connect();
+        net.run_until(Net::both_connected).unwrap();
+        let got = |n: &Node| n.connection.as_ref().unwrap().1.stats().frame_rx;
+        let (_, client) = net.client.connection.as_mut().unwrap();
+        let id = client.streams().open(Dir::Uni).unwrap();
+        assert_eq!(client.send_stream(id).write(&[7; 100]), Ok(100));
+        net.run_until(|n| got(&n.server).stream > 0).unwrap();
+        let (_, server) = net.server.connection.as_mut().unwrap();
+        assert_eq!(server.streams().accept(Dir::Uni), Some(id));
+        server.recv_stream(id).ask_to_stop(stop).unwrap();
+        // The rest crosses it.
+        let (_, client) = net.client.connection.as_mut().unwrap();
+        assert_eq!(client.send_stream(id).write(&[7; 100]), Ok(100));
+        if whole {
+            client.send_stream(id).finish().unwrap();
+        }
+        net.run_until(|n| got(&n.client).stop_sending > 0).unwrap();
+        if !whole {
+            let (_, client) = net.client.connection.as_mut().unwrap();
+            assert_eq!(client.send_stream(id).stopped(), Ok(Some(stop)));
+            client.send_stream(id).reset(stop).unwrap();
+            net.run_until(|n| got(&n.server).reset_stream > 0).unwrap();
+        }
+        let (_, server) = net.server.connection.as_mut().unwrap();
+        let mut stream = server.recv_stream(id);
+        let mut chunks = stream.read(true).unwrap();
+        if whole {
+            let mut len = 0;
+            while let Some(chunk) = chunks.next(200).unwrap() {
+                len += chunk.bytes.len();
+            }
+            assert_eq!(len, 200);
+        } else {
+            assert_eq!(chunks.next(200), Err(ReadError::Reset(stop)));
+        }
+        let _ = chunks.finalize();
+        // Nothing is left to ask.
+        let again = server.recv_stream(id).ask_to_stop(stop);
+        assert!(again.is_err());
+    }
 }
 
 #[test]

@@ -8,7 +8,12 @@
 //! calls of each node are a [`Desk`], which is the kernel's part, and
 //! managers. A manager is `aspis_call::server::Core` itself ([`Shop`]), with
 //! its reply cache, its limits and its badges, or an [`Echo`], for bodies
-//! that are longer than that one's.
+//! that are longer than that one's. A [`Hub`] takes sessions and gives them,
+//! and counts every badge.
+//!
+//! **What a client or a manager has are [`Thing`]s,** which a call passes and
+//! an answer brings. Whose a session is after a call follows from how that
+//! ended, as in a client's runtime: it is its caller's just when nothing ran.
 //!
 //! **What went wrong is told by the desks:** each panics when a capability
 //! is used that is gone, or a caller is answered twice. [`Town::rest`] says
@@ -17,6 +22,7 @@
 // Each test binary uses a part of it.
 #![allow(dead_code)]
 
+pub mod hub;
 #[path = "../nodes/mod.rs"]
 pub mod nodes;
 
@@ -35,8 +41,11 @@ use aspis_call::testing::net::{self, Got};
 use aspis_call::testing::port::Cap as NetCap;
 use aspis_interfaces::aspis::bind::v1 as bind;
 use aspis_rpc::calls::limits::{MARK, WORKERS};
-use aspis_rpc::calls::{Arrival, Body, Calls, End, Held, Job, Lent, Local, Served, What};
+use aspis_rpc::calls::{
+    Arrival, Body, Brought, Calls, End, Given, Held, Job, Lent, Local, Served, What,
+};
 use aspis_rpc::peers::limits::{PEERS, SECOND};
+use hub::{HUB, Hub};
 use idl_rt::cap::{Indexes, Rights};
 use idl_rt::error::{Outcome, RpcError};
 use idl_rt::rpc::v1::errors::detail;
@@ -49,8 +58,8 @@ use nodes::{MS, NODE, PEER, Rng, Who, World};
 pub type Cap = u32;
 
 /// What a capability names.
-#[derive(Clone, Debug)]
-enum Thing {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Thing {
     /// The engine's own endpoint, with this badge.
     Proxy(u64),
     /// A manager's: which one, and the capability at its own desk.
@@ -72,8 +81,10 @@ struct Entry {
 pub struct Answered {
     pub at: u64,
     pub got: Got,
-    /// The badge of the proxy that came with it.
+    /// The badge of the first proxy that came with it.
     pub session: Option<u64>,
+    /// The sessions that came with it, which are the client's.
+    pub caps: Vec<Thing>,
 }
 
 /// A buffer for local clients: until when it is on loan.
@@ -85,6 +96,9 @@ pub struct Desk {
     pub now: u64,
     caps: BTreeMap<Cap, Entry>,
     last: u32,
+    /// Copies of the network server's that went with their badge. Their slots
+    /// are empty, and still to be given back.
+    emptied: BTreeSet<Cap>,
     /// Callers that wait, by their number.
     replies: BTreeSet<u32>,
     last_reply: u32,
@@ -138,7 +152,7 @@ impl Desk {
     /// The network server's capabilities, less those it began with.
     pub fn kept(&self) -> usize {
         let own = self.caps.values().filter(|e| !e.client);
-        own.count()
+        own.count() + self.emptied.len()
     }
 
     /// Whether a client still has this badge.
@@ -147,7 +161,45 @@ impl Desk {
         all.any(|e| matches!(e.thing, Thing::Proxy(b) if b == badge))
     }
 
-    fn badge(&self, cap: Cap) -> u64 {
+    /// A capability of the network server's for a session that it gets.
+    fn hold(&mut self, thing: &Thing, rights: Rights) -> Cap {
+        let parent = self.kept_for(thing);
+        if matches!(thing, Thing::Proxy(_)) && parent.is_none() {
+            // It is gone already.
+            self.last += 1;
+            self.emptied.insert(self.last);
+            return self.last;
+        }
+        self.add(thing.clone(), parent, rights, false)
+    }
+
+    /// The engine's own copy of a badge.
+    fn kept_for(&self, thing: &Thing) -> Option<Cap> {
+        let Thing::Proxy(badge) = thing else {
+            return None;
+        };
+        let mut all = self.caps.iter();
+        let is = |e: &Entry| matches!(e.thing, Thing::Proxy(b) if b == *badge);
+        let kept = all.find(|(_, e)| is(e) && !e.client && e.parent.is_none());
+        kept.map(|(c, _)| *c)
+    }
+
+    /// What the engine gets for a capability that a message brings.
+    fn give(&mut self, thing: &Thing) -> Given<Cap> {
+        let rights = match thing {
+            Thing::Proxy(badge) => return Given::Own(*badge),
+            Thing::Memory(_) => Rights::READ,
+            Thing::Manager(..) => SEND,
+        };
+        Given::Cap(self.add(thing.clone(), None, rights, false))
+    }
+
+    /// Whether this badge of the engine's still is one.
+    pub fn is_there(&self, badge: u64) -> bool {
+        self.kept_for(&Thing::Proxy(badge)).is_some()
+    }
+
+    pub fn badge(&self, cap: Cap) -> u64 {
         match self.caps[&cap].thing {
             Thing::Proxy(b) => b,
             _ => panic!("{cap} is no badge"),
@@ -172,7 +224,8 @@ impl Local for Desk {
     }
     fn copy(&mut self, cap: Cap, rights: Rights) -> Option<Cap> {
         let from = self.own(cap).clone();
-        assert!(from.rights.contains(rights), "a copy never gains a right");
+        // The kernel leaves out the others.
+        let rights = Rights(rights.bits() & from.rights.bits());
         (!self.full).then(|| self.add(from.thing, Some(cap), rights, false))
     }
     fn release(&mut self, kept: Cap) {
@@ -182,53 +235,80 @@ impl Local for Desk {
             all.find(|(_, e)| e.parent == Some(kept)).map(|(c, _)| *c)
         };
         while let Some(c) = child(self) {
+            if !self.caps[&c].client {
+                self.emptied.insert(c);
+            }
             self.remove(c);
         }
         self.remove(kept);
     }
     fn delete(&mut self, cap: Cap) {
+        if self.emptied.remove(&cap) {
+            return;
+        }
         if let Thing::Manager(m, theirs) = self.own(cap).thing {
             self.deleted.push((m, theirs));
         }
         self.remove(cap);
     }
     fn adopt(&mut self, brought: Cap) -> Option<Cap> {
+        if self.emptied.contains(&brought) {
+            return None;
+        }
         let e = self.own(brought).clone();
-        assert!(matches!(e.thing, Thing::Manager(..)));
+        assert!(!matches!(e.thing, Thing::Memory(_)));
         (!self.full).then(|| {
             self.remove(brought);
-            self.add(e.thing, None, e.rights, false)
+            self.add(e.thing, e.parent, e.rights, false)
         })
     }
     fn rights(&mut self, cap: Cap) -> Option<Rights> {
+        if self.emptied.contains(&cap) {
+            return None;
+        }
         let e = self.own(cap);
         (!matches!(e.thing, Thing::Memory(_))).then_some(e.rights)
     }
-    fn answer(&mut self, to: u32, message: &[u8], cap: Option<Cap>) -> bool {
+    fn answer(&mut self, to: u32, message: &[u8], given: &[Cap]) -> bool {
         assert!(self.replies.remove(&to), "{to} is answered twice");
         assert!(message.len() <= aspis_call::MAX_INLINE);
-        let given = cap.map(|c| self.own(c).clone());
+        assert!(given.len() <= 3);
+        let given: Vec<Entry> = given.iter().map(|c| self.own(*c).clone()).collect();
         if self.gone.remove(&to) {
             return false;
         }
         let (mut session, mut body, mut caps) = (None, None, Vec::new());
-        if let Some(e) = given {
-            caps.push(NetCap(0));
+        let mut names = Vec::new();
+        for e in given {
+            names.push(NetCap(names.len() as u32));
             match &e.thing {
-                Thing::Proxy(badge) => {
-                    session = Some(*badge);
-                    self.add(e.thing.clone(), cap, e.rights, true);
-                }
                 Thing::Memory(octets) => {
                     self.lent = self.lent.max(octets.len());
                     body = Some(octets.to_vec().into());
                 }
-                Thing::Manager(..) => panic!("a manager's capability goes to a client"),
+                thing => {
+                    if let Thing::Proxy(badge) = thing {
+                        session = session.or(Some(*badge));
+                    }
+                    if matches!(thing, Thing::Proxy(_)) {
+                        let parent = self.kept_for(thing);
+                        self.add(thing.clone(), parent, e.rights, true);
+                    }
+                    caps.push(thing.clone());
+                }
             }
         }
-        let got = Got::read(message, caps, body);
+        let got = Got::read(message, names, body);
         let at = self.now;
-        self.answers.insert(to, Answered { at, got, session });
+        self.answers.insert(
+            to,
+            Answered {
+                at,
+                got,
+                session,
+                caps,
+            },
+        );
         true
     }
     fn forget(&mut self, reply: u32) {
@@ -281,13 +361,25 @@ impl Local for Desk {
 
 // ---- Managers -------------------------------------------------------------------
 
-/// What a manager answers: the message, a body that spilled, and a session.
+/// A session that goes to a manager, or comes from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arg {
+    /// One of the manager's own.
+    Own(NetCap),
+    /// Another's.
+    Other(Thing),
+}
+
+/// What a manager answers: the message, a body that spilled, and sessions.
+/// Without octets, the kernel has answered: the session's badge is gone.
+#[derive(Default)]
 pub struct Reply {
     pub octets: Vec<u8>,
     pub body: Option<Vec<u8>>,
-    pub session: Option<NetCap>,
-    /// Other capabilities came with it, and are deleted.
-    pub extra: bool,
+    pub caps: Vec<Arg>,
+    /// The place of the first capability that is no session. All of those
+    /// are deleted.
+    pub extra: Option<usize>,
 }
 
 /// A manager of a node's.
@@ -300,6 +392,7 @@ pub trait Manager {
         on: NetCap,
         octets: &[u8],
         body: Option<Vec<u8>>,
+        caps: Vec<Arg>,
         waits: bool,
     ) -> Option<Reply>;
     /// How long a call takes.
@@ -314,6 +407,10 @@ pub trait Manager {
     fn sessions(&self) -> usize;
     /// Ends all of them.
     fn end_sessions(&mut self);
+    /// What it has closed since the last time.
+    fn closes(&mut self) -> Vec<Arg> {
+        Vec::new()
+    }
 }
 
 pub const HZ: Timing = Timing::at(SECOND);
@@ -340,6 +437,7 @@ pub struct Shop {
     /// It says that it doesn't know `session_exported`.
     pub old: bool,
     pub exported: u32,
+    closes: Vec<Arg>,
 }
 
 impl Shop {
@@ -356,6 +454,7 @@ impl Shop {
             takes: MS,
             old: false,
             exported: 0,
+            closes: Vec::new(),
         };
         (shop, grants)
     }
@@ -368,6 +467,7 @@ impl Manager for Shop {
         on: NetCap,
         octets: &[u8],
         body: Option<Vec<u8>>,
+        caps: Vec<Arg>,
         waits: bool,
     ) -> Option<Reply> {
         let method = u16::from_be_bytes([octets[4], octets[5]]);
@@ -376,30 +476,37 @@ impl Manager for Shop {
         if method == 0xFF09 {
             self.exported += 1;
             if self.old {
-                let no = no_such_method(method);
                 return Some(Reply {
-                    octets: no,
-                    body: None,
-                    session: None,
-                    extra: false,
+                    octets: no_such_method(method),
+                    ..Reply::default()
                 });
             }
         }
         if port.rights(on).is_none() {
             // What a client's kernel says of a badge that was revoked.
-            return Some(Reply {
-                octets: Vec::new(),
-                body: None,
-                session: None,
-                extra: false,
-            });
+            return Some(Reply::default());
         }
         let object = body.map(|b| port.new_body(&b, false));
         let mut net = self.desk.net.borrow_mut();
-        let caps: Vec<NetCap> = object.into_iter().collect();
+        let given = caps.clone();
+        let theirs = caps.iter().map(|c| match c {
+            Arg::Own(cap) => (*cap, false),
+            // It looks at it, and that is all.
+            Arg::Other(_) => (port.foreign_with(SEND, false), true),
+        });
+        let theirs: Vec<(NetCap, bool)> = theirs.chain(object.map(|o| (o, true))).collect();
+        let caps: Vec<NetCap> = theirs.iter().map(|(c, _)| *c).collect();
         let came = net.deliver(on, octets, &caps);
-        if let Some(o) = object {
-            port.client_delete(o);
+        for (cap, _) in theirs.iter().filter(|(_, is_copy)| *is_copy) {
+            port.client_delete(*cap);
+        }
+        // What a method that ran doesn't want is closed, and what a refusal
+        // that nobody hears had.
+        if let net::Came::Answer { octets, .. } = &came
+            && (octets[1] == 2 || !waits)
+            && octets[2] & 1 == 0
+        {
+            self.closes.extend(given);
         }
         if !waits {
             net.lose(came);
@@ -414,21 +521,27 @@ impl Manager for Shop {
             return None;
         };
         let caps = net.hand_over(&caps, confirm);
-        let session = caps.iter().copied().find(|c| port.badge(*c).is_some());
+        let mut own = caps;
         let mut body = None;
-        let own = caps.len() - usize::from(session.is_some());
-        for c in caps.iter().filter(|c| Some(**c) != session) {
-            body = body.or_else(|| port.body(*c).map(|b| b.to_vec()));
-            port.client_delete(*c);
+        let Ok(Message::Response(r)) = Message::decode(&octets) else {
+            panic!("no answer");
+        };
+        if let Some(at) = r.body.spill() {
+            let object = own.pop().unwrap();
+            let mut b = port.body(object).unwrap().to_vec();
+            b.truncate(at.length as usize);
+            body = Some(b);
+            port.client_delete(object);
         }
-        if let (Some(b), Ok(Message::Response(r))) = (&mut body, Message::decode(&octets)) {
-            b.truncate(r.body.spill().map_or(0, |s| s.length as usize));
-        }
+        let is_session = |c: &NetCap| port.badge(*c).is_some();
+        let extra = own.iter().position(|c| !is_session(c));
+        let (sessions, others): (Vec<_>, Vec<_>) = own.into_iter().partition(is_session);
+        others.into_iter().for_each(|c| port.client_delete(c));
         Some(Reply {
             octets,
-            extra: own > usize::from(body.is_some()),
+            extra,
             body,
-            session,
+            caps: sessions.into_iter().map(Arg::Own).collect(),
         })
     }
     fn takes(&self) -> u64 {
@@ -457,6 +570,9 @@ impl Manager for Shop {
             self.desk.end_sessions(number);
         }
     }
+    fn closes(&mut self) -> Vec<Arg> {
+        std::mem::take(&mut self.closes)
+    }
 }
 
 /// A manager that answers with as many octets as it is told, and keeps what
@@ -474,6 +590,7 @@ pub struct Echo {
     binds: BTreeMap<[u8; 16], u32>,
     /// It says nothing to calls.
     pub silent: bool,
+    closes: Vec<Arg>,
 }
 
 pub const ECHO: [u8; 32] = [0xEC; 32];
@@ -505,6 +622,7 @@ impl Manager for Echo {
         on: NetCap,
         octets: &[u8],
         body: Option<Vec<u8>>,
+        caps: Vec<Arg>,
         waits: bool,
     ) -> Option<Reply> {
         let request = match Message::decode(octets).unwrap() {
@@ -529,26 +647,26 @@ impl Manager for Echo {
             is_new = self.live.insert(n);
             self.binds.insert(request.head.id.0, n);
             session = Some(NetCap(n));
-            let reply = bind::methods::bind::Reply {
-                session: idl_rt::cap::CapRef(0),
-                minor: 0,
-                unknown_: Unknown::default(),
-            };
-            let mut buf = [0; 64];
-            let mut w = Writer::new(&mut buf);
-            let cx = &idl_rt::wire::EncodeCx::ANY;
-            reply.encode(&mut w, cx, &mut Indexes::default()).unwrap();
-            out = w.written().to_vec();
+            out = hub::bind_reply();
         } else {
             // A bind that was sent again may still have brought it after its
             // peer was gone, and then it is closed once more.
             let is_live = self.live.contains(&on.0);
-            assert!(is_live || method == 0xFF04, "a session that is closed");
+            assert!(is_live || method >= 0xFF00, "a session that is closed");
+            if !is_live {
+                return Some(Reply::default());
+            }
             match method {
                 0xFF04 => {
                     self.live.remove(&on.0);
                 }
                 0xFF09 => {}
+                0xFF08 => {
+                    self.last += 1;
+                    self.live.insert(self.last);
+                    session = Some(NetCap(self.last));
+                    out = vec![0; 5];
+                }
                 _ => {
                     let body = match (request.body, body) {
                         (IpcBody::Inline(b), None) => b.to_vec(),
@@ -558,11 +676,15 @@ impl Manager for Echo {
                         }
                         _ => panic!("a body that isn't where it says"),
                     };
-                    let asks = u32::from_be_bytes(body[..4].try_into().unwrap());
-                    assert_eq!(body, body_of(body.len(), asks as usize));
+                    let asks = body.first_chunk().map_or(0, |n| u32::from_be_bytes(*n));
+                    if body.len() >= 4 {
+                        assert_eq!(body, body_of(body.len(), asks as usize));
+                    }
                     // A repeat gets the same answer, as from every manager.
                     let ran = self.ran.entry(request.head.id.0);
                     ran.or_insert(1);
+                    // It wants none.
+                    self.closes.extend(caps);
                     self.got.push(body.len());
                     if self.silent {
                         return None;
@@ -577,28 +699,20 @@ impl Manager for Echo {
             }
             return None;
         }
-        let head = ResponseHead {
-            answer: Answer::Reply { stream: false },
-            info: Info::NONE,
-            method,
-        };
         let long = out.len() + ResponseHead::OCTETS > aspis_call::MAX_INLINE;
         let at = SpillRef {
             offset: 0,
             length: out.len() as u64,
         };
-        let mut buf = vec![0; 64];
-        let mut w = Writer::new(&mut buf);
-        head.encode(&mut w, long.then_some(&at)).unwrap();
-        let mut octets = w.written().to_vec();
+        let mut octets = hub::head_of(method, long.then_some(&at));
         if !long {
             octets.extend(&out);
         }
         Some(Reply {
             octets,
             body: long.then_some(out),
-            session,
-            extra: false,
+            caps: session.map(Arg::Own).into_iter().collect(),
+            extra: None,
         })
     }
     fn takes(&self) -> u64 {
@@ -619,6 +733,9 @@ impl Manager for Echo {
     }
     fn end_sessions(&mut self) {
         self.live.clear();
+    }
+    fn closes(&mut self) -> Vec<Arg> {
+        std::mem::take(&mut self.closes)
     }
 }
 
@@ -657,14 +774,21 @@ fn error(method: u16, outcome: Outcome, e: &RpcError<'_>) -> Vec<u8> {
     w.written().to_vec()
 }
 
-fn internal() -> End<Cap> {
+fn failed(outcome: Outcome, error: RpcError<'static>, ended: bool, replayed: bool) -> End<Cap> {
     End::Error {
-        outcome: Outcome::Failed,
-        error: RpcError::Internal(detail::Internal {
-            unknown_: Unknown::default(),
-        }),
-        ended: false,
+        outcome,
+        error,
+        ended,
+        replayed,
     }
+}
+
+fn not_remotable(outcome: Outcome, place: usize, replayed: bool) -> End<Cap> {
+    let e = RpcError::CapabilityNotRemotable(detail::CapabilityNotRemotable {
+        position: place as u8,
+        unknown_: Unknown::default(),
+    });
+    failed(outcome, e, false, replayed)
 }
 
 // ---- A node ----------------------------------------------------------------------
@@ -677,17 +801,31 @@ pub struct Side {
     pub desk: Desk,
     pub managers: Vec<Shared<dyn Manager>>,
     served: Vec<Served<Cap>>,
-    /// The session that each worker brought last, for as long as it is its
-    /// own.
-    brought: [Option<Cap>; WORKERS],
+    /// The sessions that each worker brought last, for as long as they are
+    /// its own.
+    brought: [Vec<Cap>; WORKERS],
     /// Jobs that are done then.
     working: Vec<(u64, u64, End<Cap>)>,
+    /// Workers that call the engine itself, for a third node's session.
+    chained: Vec<Chained>,
+    /// How often a manager was asked something beside a call.
+    asks: u64,
     /// How many events were passed on.
     heard: usize,
     /// Capabilities that it began with.
     began: usize,
     /// The next results never come.
     pub hangs: bool,
+}
+
+/// A worker's call on a badge of its own engine's.
+struct Chained {
+    reply: u32,
+    number: u64,
+    worker: usize,
+    deadline: u64,
+    peer: [u8; 32],
+    made: Vec<Thing>,
 }
 
 pub struct Town {
@@ -697,114 +835,336 @@ pub struct Town {
 }
 
 impl Side {
+    /// Has a manager, or the engine for a badge of its own, answer a method
+    /// of the protocol's at once. None: the session's badge is gone, or
+    /// nobody serves it.
+    fn protocol(&mut self, now: u64, on: &Thing, method: u16, body: &[u8]) -> Option<Reply> {
+        self.asks += 1;
+        let mut id = [9; 16];
+        id[8..].copy_from_slice(&self.asks.to_be_bytes());
+        let octets = request(method, id, now + MARK, body);
+        match on {
+            Thing::Manager(m, cap) => {
+                let manager = self.managers.get(*m)?.clone();
+                let reply = manager
+                    .borrow_mut()
+                    .take(now, *cap, &octets, None, Vec::new(), true);
+                reply.filter(|r| !r.octets.is_empty())
+            }
+            Thing::Proxy(badge) => {
+                let reply = self.engine(now, *badge, &octets, &[]);
+                let answered = self.desk.answers.remove(&reply)?;
+                Some(Reply {
+                    octets: answered.got.octets,
+                    caps: answered.caps.into_iter().map(Arg::Other).collect(),
+                    ..Reply::default()
+                })
+            }
+            Thing::Memory(_) => None,
+        }
+    }
+
+    /// Whether that was answered, and not with an error.
+    fn told(&mut self, now: u64, on: &Thing, method: u16, body: &[u8]) -> Option<Reply> {
+        let reply = self.protocol(now, on, method, body);
+        reply.filter(|r| r.octets[1] == 2)
+    }
+
+    /// Closes a session, whosever it is.
+    fn close(&mut self, now: u64, thing: &Thing) {
+        self.told(now, thing, 0xFF04, &[]);
+    }
+
+    /// Sends the engine a message on a badge: its reply object.
+    fn engine(&mut self, now: u64, badge: u64, octets: &[u8], caps: &[Thing]) -> u32 {
+        self.desk.now = now;
+        self.desk.last_reply += 1;
+        let reply = self.desk.last_reply;
+        self.desk.replies.insert(reply);
+        // What the kernel does with each.
+        let caps: Vec<Given<Cap>> = caps.iter().map(|c| self.desk.give(c)).collect();
+        let m = Arrival {
+            badge,
+            octets,
+            caps: &caps,
+            reply,
+        };
+        self.calls.message(now, &mut self.desk, m);
+        reply
+    }
+
+    /// A new badge of a session.
+    fn dup(&mut self, now: u64, thing: &Thing) -> Option<Thing> {
+        let reply = self.told(now, thing, 0xFF08, &[])?;
+        let Thing::Manager(m, _) = thing else {
+            panic!("the engine makes its own");
+        };
+        match reply.caps[..] {
+            [Arg::Own(cap)] => Some(Thing::Manager(*m, cap)),
+            _ => panic!("no new badge"),
+        }
+    }
+
     /// What a worker does with a job, and how long that takes.
     fn work(&mut self, now: u64, job: Job<Cap>) {
-        let (on, message, body, deadline, peer) = match job.what {
-            What::Close { on } => {
-                let Thing::Manager(m, cap) = self.desk.own(on).thing else {
-                    panic!("no session is closed");
-                };
-                let close = request(0xFF04, [1; 16], now + SECOND, &[]);
-                let manager = &mut *self.managers[m].borrow_mut();
-                manager.take(now, cap, &close, None, true);
-                if self.brought[job.worker] == Some(on) {
-                    self.desk.delete(on);
-                    self.brought[job.worker] = None;
+        let (worker, number) = (job.worker, job.number);
+        let last = std::mem::take(&mut self.brought[worker]);
+        if let What::Close { on } = &job.what {
+            for cap in on {
+                if !self.desk.emptied.contains(cap) {
+                    let thing = self.desk.own(*cap).thing.clone();
+                    self.close(now, &thing);
                 }
-                self.working.push((now + MS, job.number, End::Closed));
+                if last.contains(cap) {
+                    self.desk.delete(*cap);
+                }
+            }
+            self.working.push((now + MS, number, End::Closed));
+            return;
+        }
+        for cap in last {
+            assert!(!self.desk.caps.contains_key(&cap), "{cap} is left behind");
+        }
+        let (on, message, passes, body, deadline, peer) = match job.what {
+            What::Mark {
+                caps,
+                peer,
+                deadline,
+            } => {
+                let mut at = now + MS;
+                let mut failed = None;
+                for cap in caps {
+                    let thing = self.desk.own(cap).thing.clone();
+                    if self.told(now, &thing, 0xFF09, &peer).is_none() {
+                        failed = Some(cap);
+                        // One that says nothing takes all of the time.
+                        if !self.answers(&thing) {
+                            at = deadline;
+                        }
+                        break;
+                    }
+                }
+                self.working.push((at, number, End::Marked { failed }));
+                return;
+            }
+            What::Dup { caps, .. } => {
+                let mut all: Vec<Cap> = Vec::new();
+                for (cap, rights) in caps {
+                    let thing = self.desk.own(cap).thing.clone();
+                    let Some(new) = self.dup(now, &thing) else {
+                        for c in all {
+                            let thing = self.desk.own(c).thing.clone();
+                            self.close(now, &thing);
+                            self.desk.delete(c);
+                        }
+                        self.working.push((now + MS, number, End::NoDup(cap)));
+                        return;
+                    };
+                    let rights = Rights(rights.bits() & SEND.bits());
+                    all.push(self.desk.add(new, None, rights, false));
+                }
+                self.brought[worker].clone_from(&all);
+                self.working.push((now + MS, number, End::Dups(all)));
                 return;
             }
             What::Call {
                 on,
                 message,
+                caps,
                 body,
                 deadline,
-                bind,
-            } => (on, message, body, deadline, bind),
-        };
-        let Thing::Manager(m, cap) = self.desk.own(on).thing else {
-            panic!("no manager is called");
+                peer,
+                ..
+            } => (on, message, caps, body, deadline, peer),
+            What::Close { .. } => unreachable!(),
         };
         assert!(now < deadline, "a call whose time is over");
+        let mut made = Vec::new();
+        let mut args = Vec::new();
+        for (place, pass) in passes.iter().enumerate() {
+            let thing = self.desk.own(pass.cap).thing.clone();
+            args.push(match pass.dup {
+                None => thing,
+                Some(_) => {
+                    let Some(new) = self.dup(now, &thing) else {
+                        made.iter().for_each(|t| self.close(now, t));
+                        let end = not_remotable(Outcome::Unreachable, place, false);
+                        self.working.push((now + MS, number, end));
+                        return;
+                    };
+                    made.push(new.clone());
+                    new
+                }
+            });
+        }
         let body = body.map(|b| {
             let Thing::Memory(octets) = self.desk.own(b).thing.clone() else {
                 panic!("a body that is no memory");
             };
-            octets.to_vec()
+            octets
         });
-        let manager = &mut *self.managers[m].borrow_mut();
-        let at = now + manager.takes();
-        let reply = manager.take(now, cap, &message, body, at < deadline);
+        let gone = || {
+            let e = RpcError::SessionEnded(detail::SessionEnded {
+                reason: Default::default(),
+                unknown_: Unknown::default(),
+            });
+            failed(Outcome::Unreachable, e, true, false)
+        };
+        if self.desk.emptied.contains(&on) {
+            made.iter().for_each(|t| self.close(now, t));
+            self.working.push((now + MS, number, gone()));
+            return;
+        }
+        let (m, cap) = match self.desk.own(on).thing.clone() {
+            Thing::Manager(m, cap) => (m, cap),
+            Thing::Proxy(badge) => {
+                args.extend(body.map(Thing::Memory));
+                let reply = self.engine(now, badge, &message, &args);
+                self.chained.push(Chained {
+                    reply,
+                    number,
+                    worker,
+                    deadline,
+                    peer,
+                    made,
+                });
+                return;
+            }
+            Thing::Memory(_) => panic!("no manager is called"),
+        };
+        let args = args.into_iter().map(|t| match t {
+            Thing::Manager(of, cap) if of == m => Arg::Own(cap),
+            t => Arg::Other(t),
+        });
+        let args: Vec<Arg> = args.collect();
+        let manager = self.managers[m].clone();
+        let at = now + manager.borrow().takes();
+        let body = body.map(|b| b.to_vec());
+        let reply = manager
+            .borrow_mut()
+            .take(now, cap, &message, body, args, at < deadline);
+        let closes = manager.borrow_mut().closes();
+        for closed in closes {
+            let thing = match closed {
+                Arg::Own(cap) => Thing::Manager(m, cap),
+                Arg::Other(thing) => thing,
+            };
+            self.close(now, &thing);
+        }
         let Some(reply) = reply else {
             // The manager had it, and says nothing in time.
-            self.working.push((deadline, job.number, End::Lost));
+            self.working.push((deadline, number, End::Lost));
             return;
         };
         if reply.octets.is_empty() {
-            let end = End::Error {
-                outcome: Outcome::Unreachable,
-                error: RpcError::SessionEnded(detail::SessionEnded {
-                    reason: Default::default(),
-                    unknown_: Unknown::default(),
-                }),
-                ended: true,
-            };
-            self.working.push((at, job.number, end));
+            made.iter().for_each(|t| self.close(now, t));
+            self.working.push((at, number, gone()));
             return;
         }
-        let Ok(Message::Response(r)) = Message::decode(&reply.octets) else {
+        let mut no = reply.extra;
+        if let Ok(Message::Response(r)) = Message::decode(&reply.octets)
+            && r.head.answer == (Answer::Reply { stream: true })
+        {
+            let close = request(0xFF02, [4; 16], now + SECOND, &r.body.inline()[..4]);
+            let mut manager = manager.borrow_mut();
+            let closed = manager.take(now, cap, &close, None, Vec::new(), true);
+            assert_eq!(closed.unwrap().octets[1], 2, "a stream isn't closed");
+            no = Some(0);
+        }
+        let caps = reply.caps.into_iter().map(|c| match c {
+            Arg::Own(cap) => Thing::Manager(m, cap),
+            Arg::Other(thing) => thing,
+        });
+        let answer = (reply.octets, reply.body, caps.collect(), no);
+        let end = self.answered(now, (worker, peer), &made, answer);
+        self.working.push((at, number, end));
+    }
+
+    /// What a worker makes of an answer.
+    fn answered(
+        &mut self,
+        now: u64,
+        (worker, peer): (usize, [u8; 32]),
+        made: &[Thing],
+        (octets, body, caps, no): (Vec<u8>, Option<Vec<u8>>, Vec<Thing>, Option<usize>),
+    ) -> End<Cap> {
+        let Ok(Message::Response(r)) = Message::decode(&octets) else {
             panic!("no answer");
         };
-        let mut session = None;
-        let mut fails = reply.extra;
-        if r.head.answer == (Answer::Reply { stream: true }) {
-            let stream = &r.body.inline()[..4];
-            let close = request(0xFF02, [4; 16], now + SECOND, stream);
-            let closed = manager.take(now, cap, &close, None, true).unwrap();
-            assert_eq!(closed.octets[1], 2, "a stream isn't closed");
-            fails = true;
+        let replayed = r.head.info.replayed();
+        let ran = r.head.answer != Answer::Error || {
+            let outcome = Got::read(&octets, Vec::new(), None).error().outcome;
+            matches!(outcome, Outcome::Failed | Outcome::Indeterminate)
+        };
+        if !ran || replayed {
+            made.iter().for_each(|t| self.close(now, t));
         }
-        if let Some(cap) = reply.session {
-            let mark = peer.map(|p| request(0xFF09, [2; 16], now + MARK, &p));
-            let marked = mark.and_then(|m| manager.take(now, cap, &m, None, true));
-            if marked.is_some_and(|m| m.octets[1] == 2) {
-                let rights = manager.rights(cap).unwrap();
-                let thing = Thing::Manager(m, cap);
-                session = Some(self.desk.add(thing, None, rights, false));
-                self.brought[job.worker] = session;
-            } else {
-                let close = request(0xFF04, [3; 16], now + SECOND, &[]);
-                manager.take(now, cap, &close, None, true);
-                manager.delete(cap);
-                fails = true;
+        let mut no = no;
+        for (place, thing) in caps.iter().enumerate() {
+            if no.is_none()
+                && matches!(thing, Thing::Manager(..))
+                && self.told(now, thing, 0xFF09, &peer).is_none()
+            {
+                no = Some(place);
             }
         }
-        let body = match reply.body {
+        if let Some(place) = no {
+            caps.iter().for_each(|t| self.close(now, t));
+            return not_remotable(Outcome::Failed, place, replayed);
+        }
+        let sessions = caps.iter().map(|thing| {
+            let own = match thing {
+                Thing::Proxy(badge) => Some(*badge),
+                _ => None,
+            };
+            let cap = self.desk.hold(thing, SEND);
+            Brought { cap, own }
+        });
+        let sessions: Vec<Brought<Cap>> = sessions.collect();
+        self.brought[worker] = sessions.iter().map(|s| s.cap).collect();
+        let body = match body {
             Some(b) if b.len() > 952 => {
                 let n = b.len();
-                self.desk.long[job.worker] = b;
+                self.desk.long[worker] = b;
                 Body::Long(n)
             }
             Some(b) => Body::Short(b),
             None => Body::Short(r.body.inline().to_vec()),
         };
-        let end = if fails {
-            End::Error {
-                outcome: Outcome::Failed,
-                error: RpcError::CapabilityNotRemotable(detail::CapabilityNotRemotable {
-                    position: 0,
-                    unknown_: Unknown::default(),
-                }),
-                ended: false,
-            }
-        } else {
-            End::Answer {
-                head: r.head,
-                body,
-                session,
-            }
+        End::Answer {
+            head: r.head,
+            body,
+            sessions,
+        }
+    }
+
+    /// Workers whose call on the engine has an answer, or no more time.
+    fn chained(&mut self, now: u64) {
+        let of = |c: &mut Chained| {
+            let there = self.desk.answers.contains_key(&c.reply);
+            there || c.deadline <= now
         };
-        self.working.push((at, job.number, end));
+        let done: Vec<Chained> = self.chained.extract_if(.., of).collect();
+        for c in done {
+            let end = match self.desk.answers.remove(&c.reply) {
+                None => {
+                    self.desk.gone.insert(c.reply);
+                    End::Lost
+                }
+                Some(a) => {
+                    let body = a.got.octets.len() > 16 && a.got.octets[3] & 1 != 0;
+                    let body = body.then_some(a.got.body);
+                    let answer = (a.got.octets, body, a.caps, None);
+                    self.answered(now, (c.worker, c.peer), &c.made, answer)
+                }
+            };
+            self.working.push((now, c.number, end));
+        }
+    }
+
+    /// Whether a session's manager answers this at all.
+    fn answers(&self, thing: &Thing) -> bool {
+        matches!(thing, Thing::Manager(m, _) if *m < self.managers.len())
     }
 
     /// The numbers of the jobs that aren't done.
@@ -858,8 +1218,10 @@ impl Town {
                 desk: Desk::default(),
                 managers: Vec::new(),
                 served: Vec::new(),
-                brought: [None; WORKERS],
+                brought: Default::default(),
                 working: Vec::new(),
+                chained: Vec::new(),
+                asks: 0,
                 heard: 0,
                 began: 0,
                 hangs: false,
@@ -896,11 +1258,13 @@ impl Town {
         let served = s.served.clone();
         s.calls = self.net.with(side, |peers, _| Calls::new(peers, served));
         s.working.clear();
-        s.brought = [None; WORKERS];
+        s.brought = Default::default();
+        s.chained.clear();
         s.heard = self.net.hosts[side].events.len();
         let first = u32::try_from(s.began).unwrap();
         let desk = &mut s.desk;
         desk.caps.retain(|c, _| *c <= first);
+        desk.emptied.clear();
         desk.replies.clear();
         desk.gone.clear();
         for m in &s.managers {
@@ -935,6 +1299,30 @@ impl Town {
         echo
     }
 
+    /// Gives a node a [`Hub`] for this many peers.
+    pub fn hub(&mut self, side: usize, peers: usize) -> Shared<Hub> {
+        let (hub, grants) = Hub::new(peers);
+        let hub = Rc::new(RefCell::new(hub));
+        self.serve(side, HUB, hub.clone(), grants);
+        hub
+    }
+
+    /// Has the program at a node call a session that it has: the octets of
+    /// the answer. One of another node's is a [`Town::call`].
+    pub fn at_home(&mut self, side: usize, on: &Thing, method: u16, body: &[u8]) -> Option<Got> {
+        let now = self.net.now;
+        let reply = self.sides[side].protocol(now, on, method, body);
+        self.settle(side);
+        reply.map(|r| Got::read(&r.octets, Vec::new(), None))
+    }
+
+    /// Whoever has a session closes it.
+    pub fn close(&mut self, side: usize, thing: &Thing) {
+        let now = self.net.now;
+        self.sides[side].close(now, thing);
+        self.settle(side);
+    }
+
     pub fn now(&self) -> u64 {
         self.net.now
     }
@@ -966,12 +1354,25 @@ impl Town {
     /// A client's message, whatever is in it. A body over what a message
     /// holds is in memory.
     pub fn send(&mut self, on: On, method: u16, id: [u8; 16], deadline: u64, body: &[u8]) -> Call {
+        self.pass(on, method, id, deadline, body, &[])
+    }
+
+    /// The same, with sessions.
+    pub fn pass(
+        &mut self,
+        on: On,
+        method: u16,
+        id: [u8; 16],
+        deadline: u64,
+        body: &[u8],
+        passes: &[Thing],
+    ) -> Call {
         let s = &mut self.sides[on.side];
         s.desk.now = self.net.now;
         s.desk.last_reply += 1;
         let reply = s.desk.last_reply;
         s.desk.replies.insert(reply);
-        let mut caps = Vec::new();
+        let mut caps: Vec<Given<Cap>> = passes.iter().map(|t| s.desk.give(t)).collect();
         let octets = if body.len() + 32 > aspis_call::MAX_INLINE {
             let head = RequestHead {
                 info: Info::NONE,
@@ -988,7 +1389,7 @@ impl Town {
             let mut w = Writer::new(&mut buf);
             head.encode(&mut w, Some(&at)).unwrap();
             let memory = Thing::Memory(Rc::new(body.to_vec()));
-            caps.push(Some(s.desk.add(memory, None, Rights::READ, false)));
+            caps.push(s.desk.give(&memory));
             w.written().to_vec()
         } else {
             request(method, id, deadline, body)
@@ -1001,7 +1402,7 @@ impl Town {
         }
     }
 
-    fn raw(&mut self, on: On, octets: &[u8], caps: &[Option<Cap>], reply: u32) {
+    fn raw(&mut self, on: On, octets: &[u8], caps: &[Given<Cap>], reply: u32) {
         let now = self.net.now;
         let s = &mut self.sides[on.side];
         let badge = on.badge;
@@ -1022,7 +1423,7 @@ impl Town {
         self.send(on, method, id, deadline, body)
     }
 
-    /// A client passes this many capabilities beside its body.
+    /// A client passes a memory object beside its body.
     pub fn call_with_cap(&mut self, on: On, method: u16) -> Call {
         let id = self.fresh();
         let s = &mut self.sides[on.side];
@@ -1030,8 +1431,8 @@ impl Town {
         let reply = s.desk.last_reply;
         s.desk.replies.insert(reply);
         let memory = Thing::Memory(Rc::default());
-        let cap = s.desk.add(memory, None, Rights::READ, false);
-        self.raw(on, &request(method, id, 0, &[0; 6]), &[Some(cap)], reply);
+        let cap = s.desk.give(&memory);
+        self.raw(on, &request(method, id, 0, &[0; 6]), &[cap], reply);
         Call {
             side: on.side,
             reply,
@@ -1104,6 +1505,7 @@ impl Town {
                 s.calls.event(*event);
             }
             s.heard = self.net.hosts[side].events.len();
+            s.chained(now);
             let done = s.working.iter().position(|(at, ..)| *at <= now);
             let done = done.map(|i| s.working.swap_remove(i));
             self.net.with(side, |peers, turn| {
@@ -1118,15 +1520,21 @@ impl Town {
                 }
             }
             for (m, cap) in std::mem::take(&mut s.desk.deleted) {
-                s.managers[m].borrow_mut().delete(cap);
+                // One that nobody serves has none.
+                if let Some(manager) = s.managers.get(m) {
+                    manager.borrow_mut().delete(cap);
+                }
             }
             for (m, cap, octets) in std::mem::take(&mut s.desk.cancels) {
                 let manager = &mut *s.managers[m].borrow_mut();
                 if manager.rights(cap).is_some() {
-                    manager.take(now, cap, &octets, None, true);
+                    manager.take(now, cap, &octets, None, Vec::new(), true);
                 }
             }
             let more = s.working.iter().any(|(at, ..)| *at <= now)
+                || s.chained
+                    .iter()
+                    .any(|c| s.desk.answers.contains_key(&c.reply))
                 || s.heard < self.net.hosts[side].events.len()
                 || s.calls.wake(now).is_some_and(|t| t <= now);
             if !more {
@@ -1145,7 +1553,9 @@ impl Town {
         let now = self.net.now;
         let wakes = self.sides.iter().filter_map(|s| s.calls.wake(now));
         let work = self.sides.iter().flat_map(|s| s.working.iter());
-        let mine = wakes.chain(work.map(|(at, ..)| *at)).min();
+        let chained = self.sides.iter().flat_map(|s| s.chained.iter());
+        let mine = wakes.chain(work.map(|(at, ..)| *at));
+        let mine = mine.chain(chained.map(|c| c.deadline)).min();
         let next = mine.map_or(end, |m| m.clamp(now, end));
         let more = self.net.step(next) || next < end;
         for side in 0..self.sides.len() {
@@ -1195,7 +1605,7 @@ impl Town {
             assert_eq!(h.proxies + h.binds, proxies[i], "node {i}: {h:?}");
             assert_eq!(s.desk.kept(), s.began + proxies[i] + h.exports, "node {i}");
             assert_eq!(s.desk.replies, BTreeSet::new(), "node {i}");
-            assert_eq!(s.working.len(), 0, "node {i}");
+            assert_eq!(s.working.len() + s.chained.len(), 0, "node {i}");
         }
     }
 }

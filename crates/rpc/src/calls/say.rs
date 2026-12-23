@@ -110,9 +110,13 @@ impl No {
         No::new(outcome, RpcError::Internal(error))
     }
 
-    /// The first capability can't go to another node.
-    pub(crate) fn not_remotable(outcome: Outcome) -> No {
-        No::new(outcome, not_remotable())
+    /// The capability at this place can't go to another node.
+    pub(crate) fn not_remotable(outcome: Outcome, place: usize) -> No {
+        let error = detail::CapabilityNotRemotable {
+            position: u8::try_from(place).unwrap_or(u8::MAX),
+            unknown_: unknown_(),
+        };
+        No::new(outcome, RpcError::CapabilityNotRemotable(error))
     }
 
     pub(crate) fn deadline_passed(outcome: Outcome) -> No {
@@ -167,13 +171,6 @@ impl No {
             Err(_) => Vec::new(),
         }
     }
-}
-
-pub(crate) fn not_remotable() -> RpcError<'static> {
-    RpcError::CapabilityNotRemotable(detail::CapabilityNotRemotable {
-        position: 0,
-        unknown_: unknown_(),
-    })
 }
 
 pub(crate) fn indeterminate(cause: IndeterminateCause) -> RpcError<'static> {
