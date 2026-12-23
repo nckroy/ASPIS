@@ -154,6 +154,9 @@ fuzz-alloc = { path = "../alloc" }
 # What C29's engine of the network server is given in its tests
 # (`tests/peers.rs`, `tests/peers_heap.rs`).
 aspis-time = { path = "../../crates/time" }
+# What a block takes in the allocator of the network server's process
+# (`tests/peers_heap.rs`).
+aspis-rt = { path = "../../crates/rt", features = ["heap"] }
 # A second Argon2id, written apart from RustCrypto's, for `tests/argon2.rs`
 # (ADR 0069, rule 8): libcrux has none. In fuzz/ only (ADR 0068, rule 3), and
 # pinned exactly, as the other oracles are. Its default feature brings in

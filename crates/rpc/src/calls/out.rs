@@ -687,11 +687,6 @@ impl<L: Local> Calls<L> {
         }
         let stops = stops && out.session != 0;
         out.stops = Some(if stops { Stop::Call } else { Stop::Request });
-        // All of the request was copied.
-        if let Source::Memory(cap, _) = out.body {
-            local.delete(cap);
-            out.body = Source::Short(Vec::new());
-        }
         if let Some(road) = &mut out.road {
             // Others may have the place.
             let mut place = self.places.remove(&out.node);

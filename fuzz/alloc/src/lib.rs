@@ -27,6 +27,9 @@ use std::{
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// The most bytes live at once since the last [`reset_peak`].
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// The same two, as another allocator would count them ([`Bounded::as_in`]).
+static HELD: AtomicUsize = AtomicUsize::new(0);
+static PEAK_HELD: AtomicUsize = AtomicUsize::new(0);
 /// Set once an allocation is over the limit, so the report is written
 /// once, even if another thread is over it at the same time.
 static OVER: AtomicBool = AtomicBool::new(false);
@@ -35,6 +38,8 @@ static OVER: AtomicBool = AtomicBool::new(false);
 pub struct Bounded {
     /// The limit in bytes; `usize::MAX` counts without a limit.
     limit: usize,
+    /// What a block takes in another allocator.
+    takes: Option<fn(Layout) -> usize>,
 }
 
 impl Bounded {
@@ -42,12 +47,40 @@ impl Bounded {
     pub const fn mib(mib: u32) -> Self {
         Bounded {
             limit: (mib as usize).saturating_mul(1 << 20),
+            takes: None,
         }
     }
 
     /// Counts, with no limit (for `fuzz-gate measure`).
     pub const fn unlimited() -> Self {
-        Bounded { limit: usize::MAX }
+        Bounded {
+            limit: usize::MAX,
+            takes: None,
+        }
+    }
+
+    /// Counts, with no limit, and counts a second time what each block takes
+    /// in an allocator that adds headers and rounds, and that makes a new
+    /// block for each that changes its size ([`held`], [`peak_held`]).
+    pub const fn as_in(takes: fn(Layout) -> usize) -> Self {
+        Bounded {
+            limit: usize::MAX,
+            takes: Some(takes),
+        }
+    }
+
+    fn hold(&self, layout: Layout) {
+        if let Some(takes) = self.takes {
+            let size = takes(layout);
+            let before = HELD.fetch_add(size, Ordering::Relaxed);
+            PEAK_HELD.fetch_max(before.saturating_add(size), Ordering::Relaxed);
+        }
+    }
+
+    fn give_back(&self, layout: Layout) {
+        if let Some(takes) = self.takes {
+            HELD.fetch_sub(takes(layout), Ordering::Relaxed);
+        }
     }
 }
 
@@ -61,9 +94,20 @@ pub fn peak() -> usize {
     PEAK.load(Ordering::Relaxed)
 }
 
-/// Starts a new peak from the bytes live now.
+/// What the live blocks take in the allocator of [`Bounded::as_in`].
+pub fn held() -> usize {
+    HELD.load(Ordering::Relaxed)
+}
+
+/// The most of that at once since the last [`reset_peak`].
+pub fn peak_held() -> usize {
+    PEAK_HELD.load(Ordering::Relaxed)
+}
+
+/// Starts new peaks from what is live now.
 pub fn reset_peak() {
     PEAK.store(live(), Ordering::Relaxed);
+    PEAK_HELD.store(held(), Ordering::Relaxed);
 }
 
 /// Whether a request of `size` bytes, with `live` bytes already live, is
@@ -133,6 +177,8 @@ unsafe impl GlobalAlloc for Bounded {
         let p = unsafe { System.alloc(layout) };
         if p.is_null() {
             LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        } else {
+            self.hold(layout);
         }
         p
     }
@@ -143,6 +189,8 @@ unsafe impl GlobalAlloc for Bounded {
         let p = unsafe { System.alloc_zeroed(layout) };
         if p.is_null() {
             LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        } else {
+            self.hold(layout);
         }
         p
     }
@@ -152,6 +200,7 @@ unsafe impl GlobalAlloc for Bounded {
         // allocator, which got it from `System` with the same layout.
         unsafe { System.dealloc(ptr, layout) };
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        self.give_back(layout);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -164,6 +213,13 @@ unsafe impl GlobalAlloc for Bounded {
         // fits `isize` when rounded to the alignment, as
         // `GlobalAlloc::realloc` requires of the caller.
         let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null()
+            && let Ok(new) = Layout::from_size_align(new_size, layout.align())
+        {
+            // Both are there for a moment.
+            self.hold(new);
+            self.give_back(layout);
+        }
         if p.is_null() {
             // The old block is still allocated: undo the reservation.
             if new_size > old {
@@ -196,6 +252,24 @@ mod tests {
     fn limits_in_mib() {
         assert_eq!(Bounded::mib(64).limit, 64 << 20);
         assert_eq!(Bounded::unlimited().limit, usize::MAX);
+    }
+
+    #[test]
+    fn it_counts_as_another_allocator_does() {
+        let bounded = Bounded::as_in(|l| l.size() + 16);
+        let layout = |size| Layout::from_size_align(size, 8).unwrap();
+        // SAFETY: the sizes aren't zero, and each block is freed once, with
+        // the layout that it has.
+        unsafe {
+            let p = bounded.alloc(layout(100));
+            assert_eq!((held(), peak_held()), (116, 116));
+            let p = bounded.realloc(p, layout(100), 40);
+            assert_eq!((held(), peak_held()), (56, 116 + 56));
+            reset_peak();
+            assert_eq!(peak_held(), 56);
+            bounded.dealloc(p, layout(40));
+        }
+        assert_eq!((held(), live()), (0, 0));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::process::Command;
 use std::ptr::NonNull;
 
-use aspis_rt::heap::{Arenas, Clearing, Heap, ThreadPointer, Threads};
+use aspis_rt::heap::{Arenas, Clearing, Heap, ThreadPointer, Threads, takes};
 
 /// An allocator that keeps every block it is given back, and never lets
 /// anybody have it again, so a test can look at what was left in it. It
@@ -291,6 +291,37 @@ fn every_alignment_to_a_page_and_a_size_of_zero() {
         for (p, l, seed) in live {
             assert!(holds(p, l.size(), seed), "{l:?}");
             h.dealloc(p, l);
+        }
+    }
+}
+
+/// Blocks lie behind each other in a fresh arena, so an address says how much
+/// the block before it took.
+#[test]
+fn a_block_takes_as_much_as_it_says() {
+    let h = arenas::<262144, 4096>();
+    WHO.set(1);
+    let after = |l: Layout| {
+        // SAFETY: two blocks of the test's own, which it never uses.
+        let [one, two] = [l, layout(1, 1)].map(|l| unsafe { h.alloc(l) });
+        assert!(!one.is_null() && !two.is_null(), "{l:?}");
+        // SAFETY: they are live, and freed once.
+        unsafe {
+            h.dealloc(two, layout(1, 1));
+            h.dealloc(one, l);
+        }
+        two.addr() - one.addr()
+    };
+    for size in (0..200).chain([1000, 4096, 65_536]) {
+        for align in [1, 8, 16] {
+            let l = layout(size, align);
+            assert_eq!(after(l), takes(l), "{l:?}");
+        }
+        // Some of what is before such a block may be its own too.
+        for align in [32, 64, 128] {
+            let l = layout(size, align);
+            let header = takes(l) - size.div_ceil(32) * 32;
+            assert!(after(l) <= takes(l) && header <= align.max(32), "{l:?}");
         }
     }
 }

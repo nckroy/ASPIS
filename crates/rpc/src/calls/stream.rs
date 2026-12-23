@@ -152,6 +152,8 @@ impl<C: Copy> Frame<C> {
         match to.finish() {
             Ok(()) => {
                 self.whole = true;
+                // The call may wait for long.
+                self.front = Vec::new();
                 Wrote::Whole
             }
             Err(FinishError::Stopped(_)) => Wrote::Stopped,

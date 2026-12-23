@@ -187,6 +187,25 @@ unsafe impl Threads for ThreadPointer {
     }
 }
 
+/// The octets that a block takes of an arena, at most, whatever `layout` it
+/// was asked for with: for a count of how much of a heap is in use.
+///
+/// `rlsf` (0.2.3, `Tlsf::allocate`) puts a header of 16 octets before each
+/// block, `UsedBlockHdr`, and rounds the two together up to 32 octets,
+/// [`rlsf::GRANULARITY`]. If the alignment is 32 octets or more, there is
+/// padding between the header and the block, so that both take as much as
+/// one more alignment at most.
+pub const fn takes(layout: Layout) -> usize {
+    let header = if layout.align() < rlsf::GRANULARITY {
+        rlsf::GRANULARITY / 2
+    } else {
+        layout.align()
+    };
+    let all = layout.size().saturating_add(header);
+    all.div_ceil(rlsf::GRANULARITY)
+        .saturating_mul(rlsf::GRANULARITY)
+}
+
 /// Free lists for blocks below 2 MiB, in sixteenths of each power of two.
 type Lists = rlsf::Tlsf<'static, u16, u16, 16, 16>;
 

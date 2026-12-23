@@ -13,7 +13,7 @@ use crate::common::pki::{PKI, dates, octets, public, serial, sign};
 use crate::nodes::{Who, key};
 
 /// How many nodes there are.
-const NODES: usize = 12;
+const NODES: usize = 14;
 
 static MADE: LazyLock<Vec<&'static Who>> = LazyLock::new(|| {
     let make = |n: usize| {
