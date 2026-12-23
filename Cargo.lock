@@ -529,6 +529,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-network-time"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-nts",
+ "aspis-public-cert",
+ "aspis-tls",
+ "rustls",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-nts"
 version = "0.1.0"
 dependencies = [

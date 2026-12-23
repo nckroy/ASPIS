@@ -2282,15 +2282,18 @@ const CRYPTO_FAMILIES: &[&str] = &[
 const CRYPTO_OPT_IN: &[&str] = &["quic", "outside"];
 
 /// What deals with public servers (C34c): the crate that checks their
-/// certificates, the one that asks them for the time, and the tool behind
-/// `cargo xtask time-servers`. They are checked in commands of their own,
+/// certificates, the one that asks them for the time, the library of the
+/// program that will, with its TLS, and the tool behind `cargo xtask
+/// time-servers`. They are checked in commands of their own,
 /// because the crates turn on aspis-crypto's `outside`, which would come to
 /// every crate built beside them.
-const PUBLIC_SERVER_PACKAGES: [&str; 6] = [
+const PUBLIC_SERVER_PACKAGES: [&str; 8] = [
     "-p",
     "aspis-public-cert",
     "-p",
     "aspis-nts",
+    "-p",
+    "aspis-network-time",
     "-p",
     "time-servers",
 ];
@@ -2640,12 +2643,14 @@ fn names_feature(text: &str, package: &str, feature: &str) -> bool {
 /// RSA signatures alone and X25519 alone, which servers outside a realm use.
 /// Each is weaker than ADR 0003 asks for, and only the time from public
 /// servers may rest on them (C34c). `crates/public-cert` checks those
-/// servers' certificates, and `crates/nts` the tags of their answers. The
-/// fuzz harness builds aspis-crypto with it, so the `crypto-` targets reach
-/// it; the fuzz workspace is its own build.
+/// servers' certificates, `crates/nts` the tags of their answers, and
+/// `crates/network-time` speaks TLS with them. The fuzz harness builds
+/// aspis-crypto with it, so the `crypto-` targets reach it; the
+/// fuzz workspace is its own build.
 const CRYPTO_OUTSIDE_USERS: &[&str] = &[
     "crates/public-cert/Cargo.toml",
     "crates/nts/Cargo.toml",
+    "crates/network-time/Cargo.toml",
     "fuzz/gate/Cargo.toml",
 ];
 
@@ -2683,12 +2688,17 @@ fn check_crypto_outside_users() {
 
 /// The libraries that turn on aspis-crypto's `outside`. Whatever depends on
 /// one of them turns it on too, without naming it.
-const OUTSIDE_LIBRARIES: [&str; 2] = ["aspis-public-cert", "aspis-nts"];
+const OUTSIDE_LIBRARIES: [&str; 3] = ["aspis-public-cert", "aspis-nts", "aspis-network-time"];
 
-/// The packages that may do so: the two themselves, and the tool behind
+/// The packages that may do so: the three themselves, and the tool behind
 /// `cargo xtask time-servers`. `network-time`, the program, comes later
 /// (C34c). The fuzz workspace is a build of its own, and isn't looked at.
-const OUTSIDE_DEPENDENTS: [&str; 3] = ["aspis-public-cert", "aspis-nts", "time-servers"];
+const OUTSIDE_DEPENDENTS: [&str; 4] = [
+    "aspis-public-cert",
+    "aspis-nts",
+    "aspis-network-time",
+    "time-servers",
+];
 
 fn may_depend_on_outside(package: &str) -> bool {
     OUTSIDE_DEPENDENTS.contains(&package)
@@ -2895,13 +2905,13 @@ fn quic_dependencies() {
     eprintln!("xtask: aspis-quic's {count} crates bring in no other cryptography or randomness");
 }
 
-/// Fails if the tree of aspis-public-cert or of aspis-nts, as a program links
-/// it, holds a crate of [`CRYPTO_FORBIDDEN`], [`X509_FORBIDDEN`] or
-/// [`QUIC_FORBIDDEN`]: every signature, tag and hash is aspis-crypto's (ADR
-/// 0069, rule 2).
+/// Fails if the tree of aspis-public-cert, aspis-nts or aspis-network-time,
+/// as a program links it, holds a crate of [`CRYPTO_FORBIDDEN`],
+/// [`X509_FORBIDDEN`] or [`QUIC_FORBIDDEN`]: every signature, tag and hash is
+/// aspis-crypto's (ADR 0069, rule 2).
 fn public_server_dependencies() {
     let forbidden = [CRYPTO_FORBIDDEN, X509_FORBIDDEN, QUIC_FORBIDDEN].concat();
-    for package in ["aspis-public-cert", "aspis-nts"] {
+    for package in OUTSIDE_LIBRARIES {
         let count = no_std_tree(package, &[], &forbidden, "ADR 0069, rule 2");
         eprintln!(
             "xtask: {package}'s {count} crates bring in no std, randomness or other cryptography"
@@ -3299,6 +3309,7 @@ fn lint() {
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-public-cert", "-p", "aspis-nts"])
+            .args(["-p", "aspis-network-time"])
             .args(["--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
@@ -3306,6 +3317,7 @@ fn lint() {
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-public-cert", "-p", "aspis-nts"])
+            .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-x509 as a program links it, without its `testing` feature,
@@ -4365,7 +4377,7 @@ mod tests {
     }
 
     /// `outside` is weaker than ADR 0003 asks for, so no program names it,
-    /// and no library but the two that deal with public servers.
+    /// and no library but the three that deal with public servers.
     #[test]
     fn the_outside_feature_has_its_own_list() {
         let names = |text| names_feature(text, "aspis-crypto", "outside");
@@ -4385,6 +4397,7 @@ mod tests {
             "xtask/Cargo.toml",
             "crates/x509/Cargo.toml",
             "crates/quic/Cargo.toml",
+            "crates/tls/Cargo.toml",
             "crates/public-cert-more/Cargo.toml",
             "crates/time/Cargo.toml",
             "programs/network-server/Cargo.toml",
@@ -4392,11 +4405,18 @@ mod tests {
         ] {
             assert!(!may_use_outside(refused), "{refused}");
         }
-        // Whoever depends on one of the two needs no name for it.
+        // Whoever depends on one of the three needs no name for it.
         let list = OUTSIDE_DEPENDENTS.map(String::from);
         let found: BTreeSet<_> = outside_dependents().into_iter().collect();
         assert_eq!(found, list.into(), "the check sees each of them");
-        for refused in ["aspis-keys", "aspis-x509", "network-server", "xtask"] {
+        for refused in [
+            "aspis-keys",
+            "aspis-x509",
+            "aspis-quic",
+            "aspis-tls",
+            "network-server",
+            "xtask",
+        ] {
             assert!(!may_depend_on_outside(refused), "{refused}");
         }
         // The check sees each manifest on the list, so it isn't blind.
