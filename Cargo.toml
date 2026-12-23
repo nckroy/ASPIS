@@ -53,6 +53,7 @@ members = [
     "crates/unlock",
     "crates/x509",
     "crates/public-cert",
+    "crates/nts",
     "crates/tree",
     "crates/authz",
     "crates/tree-replica",
@@ -225,6 +226,9 @@ der = { version = "=0.8.3", default-features = false }
 # (C34c), which takes that library's scan and times.
 aspis-x509 = { path = "crates/x509" }
 aspis-public-cert = { path = "crates/public-cert" }
+# The node's clock (ADR 0088; C34a), and the time from public servers
+# (C34c).
+aspis-time = { path = "crates/time" }
 # QUIC and TLS for secure RPC between nodes (ADR 0071; C29).
 # quinn-proto is vendored, with the patches
 # third_party/quinn-proto/PATCHES.md lists; it takes crates/quic-std for std.

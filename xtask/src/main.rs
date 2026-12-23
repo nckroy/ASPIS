@@ -1546,14 +1546,14 @@ fn services_tests() {
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "aspis-rpc"]),
     );
-    // Public certificates and the tool that looks after the list of time
-    // servers (C34c), on their own as in `lint`. The tool's tests ask
-    // `openssl s_server` on this machine, and nobody else.
+    // Public certificates, the time from public servers, and the tool that
+    // looks after their list (C34c), on their own as in `lint`. The tool's
+    // tests ask `openssl s_server` on this machine, and nobody else.
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
             .args(["test", "--locked", "--quiet"])
-            .args(PUBLIC_CERT_PACKAGES),
+            .args(PUBLIC_SERVER_PACKAGES),
     );
 }
 
@@ -2326,11 +2326,19 @@ const CRYPTO_FAMILIES: &[&str] = &[
 /// alone, as it does the default ones.
 const CRYPTO_OPT_IN: &[&str] = &["quic", "outside"];
 
-/// What reads public certificates (C34c): the crate, and the tool behind
+/// What deals with public servers (C34c): the crate that checks their
+/// certificates, the one that asks them for the time, and the tool behind
 /// `cargo xtask time-servers`. They are checked in commands of their own,
-/// because the crate turns on aspis-crypto's `outside`, which would come to
-/// every crate built beside it.
-const PUBLIC_CERT_PACKAGES: [&str; 4] = ["-p", "aspis-public-cert", "-p", "time-servers"];
+/// because the crates turn on aspis-crypto's `outside`, which would come to
+/// every crate built beside them.
+const PUBLIC_SERVER_PACKAGES: [&str; 6] = [
+    "-p",
+    "aspis-public-cert",
+    "-p",
+    "aspis-nts",
+    "-p",
+    "time-servers",
+];
 
 /// The default families that build without `alloc`, as cargo's `--features`
 /// takes them: all but `composite`, whose RSA half needs a heap, and
@@ -2677,9 +2685,14 @@ fn names_feature(text: &str, package: &str, feature: &str) -> bool {
 /// RSA signatures alone and X25519 alone, which servers outside a realm use.
 /// Each is weaker than ADR 0003 asks for, and only the time from public
 /// servers may rest on them (C34c). `crates/public-cert` checks those
-/// servers' certificates. The fuzz harness builds aspis-crypto with it, so
-/// the `crypto-` targets reach it; the fuzz workspace is its own build.
-const CRYPTO_OUTSIDE_USERS: &[&str] = &["crates/public-cert/Cargo.toml", "fuzz/gate/Cargo.toml"];
+/// servers' certificates, and `crates/nts` the tags of their answers. The
+/// fuzz harness builds aspis-crypto with it, so the `crypto-` targets reach
+/// it; the fuzz workspace is its own build.
+const CRYPTO_OUTSIDE_USERS: &[&str] = &[
+    "crates/public-cert/Cargo.toml",
+    "crates/nts/Cargo.toml",
+    "fuzz/gate/Cargo.toml",
+];
 
 /// Whether the manifest `path` may turn on aspis-crypto's `outside` feature:
 /// its own, which has it, and those of [`CRYPTO_OUTSIDE_USERS`].
@@ -2868,15 +2881,18 @@ fn quic_dependencies() {
     eprintln!("xtask: aspis-quic's {count} crates bring in no other cryptography or randomness");
 }
 
-/// Fails if aspis-public-cert's tree, as a program links it, holds a crate
-/// of [`CRYPTO_FORBIDDEN`], [`X509_FORBIDDEN`] or [`QUIC_FORBIDDEN`]: every
-/// signature and hash is aspis-crypto's (ADR 0069, rule 2).
-fn public_cert_dependencies() {
+/// Fails if the tree of aspis-public-cert or of aspis-nts, as a program links
+/// it, holds a crate of [`CRYPTO_FORBIDDEN`], [`X509_FORBIDDEN`] or
+/// [`QUIC_FORBIDDEN`]: every signature, tag and hash is aspis-crypto's (ADR
+/// 0069, rule 2).
+fn public_server_dependencies() {
     let forbidden = [CRYPTO_FORBIDDEN, X509_FORBIDDEN, QUIC_FORBIDDEN].concat();
-    let count = no_std_tree("aspis-public-cert", &[], &forbidden, "ADR 0069, rule 2");
-    eprintln!(
-        "xtask: aspis-public-cert's {count} crates bring in no std, randomness or other cryptography"
-    );
+    for package in ["aspis-public-cert", "aspis-nts"] {
+        let count = no_std_tree(package, &[], &forbidden, "ADR 0069, rule 2");
+        eprintln!(
+            "xtask: {package}'s {count} crates bring in no std, randomness or other cryptography"
+        );
+    }
 }
 
 /// The number of crates `package` depends on, built with the arguments
@@ -2906,7 +2922,8 @@ fn no_std_tree(package: &str, features: &[&str], forbidden: &[&str], rule: &str)
 /// aspis-kfuzz, the kernel fuzzer's programs, which are for test builds
 /// only (ADR 0036, rule 8).
 ///
-/// It doesn't look for aspis-public-cert, which a program will link (C34c).
+/// It doesn't look for aspis-public-cert or aspis-nts, which a program will
+/// link (C34c).
 fn production_dependencies() {
     let mut args = vec!["-e", "normal,build", "--target", "all"];
     let programs = programs::programs(Flavor::Production);
@@ -3253,24 +3270,25 @@ fn lint() {
             .args(["-p", "quinn-proto", "-p", "aspis-rpc"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
-    // Public certificates and their tool (C34c), on their own for the same
-    // reason.
+    // Public certificates, the time from public servers and their tool
+    // (C34c), on their own for the same reason.
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--all-targets"])
-            .args(PUBLIC_CERT_PACKAGES)
+            .args(PUBLIC_SERVER_PACKAGES)
             .args(["--", "-D", "warnings"]),
     );
     run_cmd(
         cargo()
             .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
-            .args(["-p", "aspis-public-cert", "--", "-D", "warnings"])
+            .args(["-p", "aspis-public-cert", "-p", "aspis-nts"])
+            .args(["--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
-            .args(["-p", "aspis-public-cert"])
+            .args(["-p", "aspis-public-cert", "-p", "aspis-nts"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-x509 as a program links it, without its `testing` feature,
@@ -3406,7 +3424,7 @@ fn lint() {
     crypto_dependencies();
     x509_dependencies();
     quic_dependencies();
-    public_cert_dependencies();
+    public_server_dependencies();
     production_dependencies();
     // The kernel and the stub need the build's inputs: lint against them.
     let out = build(Flavor::Production);
@@ -4373,7 +4391,7 @@ mod tests {
     }
 
     /// `outside` is weaker than ADR 0003 asks for, so no program names it,
-    /// and no library but the one that checks public certificates.
+    /// and no library but the two that deal with public servers.
     #[test]
     fn the_outside_feature_has_its_own_list() {
         let names = |text| names_feature(text, "aspis-crypto", "outside");
@@ -4394,6 +4412,7 @@ mod tests {
             "crates/x509/Cargo.toml",
             "crates/quic/Cargo.toml",
             "crates/public-cert-more/Cargo.toml",
+            "crates/time/Cargo.toml",
             "programs/network-server/Cargo.toml",
             "tools/time-servers/Cargo.toml",
         ] {
