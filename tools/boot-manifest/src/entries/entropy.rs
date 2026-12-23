@@ -44,6 +44,14 @@ const PAGES: u32 = 224;
 /// machine with other work.
 const READY_WITHIN_MS: u32 = 20_000;
 
+/// In how long it must answer that it still takes calls. Its longest turn, a
+/// reseed, takes some milliseconds.
+const LIVENESS_MS: u32 = 20_000;
+
+/// How long it may take over its `stop`, of the 2 s that the secrets' phase of a
+/// shutdown has. It answers at once until C72's step 5.
+const STOPS_MS: u32 = 1_000;
+
 pub fn entries() -> Vec<Entry> {
     vec![entropy()]
 }
@@ -86,5 +94,8 @@ pub fn entropy() -> Entry {
         .route("restore", Resource::RestoreSignal)
         .route("log", Resource::LogWrite)
         .condition(GATE, 1)
+        .lifecycle()
+        .liveness_ms(LIVENESS_MS)
+        .stop_within_ms(STOPS_MS)
         .stops(StopPhase::Secrets)
 }

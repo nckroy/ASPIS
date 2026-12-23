@@ -26,9 +26,11 @@
 //! What a function goes through at an `open` is `aspis_pci::unit`'s, tested
 //! on the host, and what this program adds to it is in [`machine`].
 //!
-//! `aspis_pci::Units::stop`, the orderly end, waits for C72's `stop`. Until
-//! then an end is a crash's: the kernel ends the devices with the job, and
-//! the next run's scan turns the functions off.
+//! **The root server asks it** whether it still takes calls
+//! (`aspis.lifecycle`; ADR 0082, rule 7). `aspis_pci::Units::stop`, the orderly
+//! end, waits for C72's step 5: until then `stop` is answered at once, and an
+//! end is a crash's. The kernel ends the devices with the job, and the next
+//! run's scan turns the functions off.
 
 #![no_std]
 #![no_main]
@@ -69,10 +71,15 @@ use pci::methods;
 /// The configuration space of a bus: 256 functions of 4 KiB each.
 const SPACE_BITS: u8 = 20;
 
-static SERVED: [Served; 1] = [Served {
-    meta: &pci::META,
-    highest_minor: pci::MINOR,
-}];
+static SERVED: [Served; 2] = [
+    Served {
+        meta: &pci::META,
+        highest_minor: pci::MINOR,
+    },
+    server::LIFECYCLE,
+];
+/// The place of the bus in it.
+const BUS: u8 = 0;
 
 /// What the driver knows, for as long as it runs.
 struct Driver<'c, 'p, 's> {
@@ -100,10 +107,13 @@ impl Service<CSlot> for Driver<'_, '_, '_> {
     fn dispatch(
         &mut self,
         host: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        if served != BUS {
+            return server::idle(req, resp);
+        }
         let role = host.session().role;
         pci::dispatch(&mut Call { driver: self, role }, req, resp);
     }

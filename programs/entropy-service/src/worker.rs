@@ -27,13 +27,14 @@ use aspis_session::{Caller, Kernel, Parts, Passive, Rt, Server, Space};
 use zeroize::Zeroize;
 
 use crate::outside::{Points, Signals};
-use crate::service::{Binds, Randomness, SERVED, SOURCE, own};
+use crate::service::{Binds, LIFECYCLE, Randomness, SERVED, SOURCE, own};
 
 /// Clients: as many grants as the root server may mint of one endpoint
 /// (`crates/boot`, rule 14).
 const GRANTS: usize = 16;
-/// One for each, the server's own, and the sampler's.
-const ACCOUNTS: usize = GRANTS + 2;
+/// One for each, the server's own, the sampler's, and the root server's, which
+/// asks whether the service still takes calls.
+const ACCOUNTS: usize = GRANTS + 3;
 /// The most sessions that one client has at once: storage has one of each
 /// interface, and a client that lost its answer may bind again before its old
 /// session is gone.
@@ -51,13 +52,13 @@ const MARKS: usize = ACCOUNTS;
 
 /// The slots of the worker's own: what [`LIMITS`] asks for, and a few to
 /// spare. A process has 128 to give out, for all of its threads.
-pub const SLOTS: u64 = 64;
+pub const SLOTS: u64 = 66;
 
 const LIMITS: Limits = Limits {
-    slots: 62,
+    slots: 64,
     runtime_slots: RUNTIME_SLOTS,
     grants: GRANTS as u8,
-    issued: 1,
+    issued: 2,
     badges: Bound {
         floor: 2,
         max: SESSIONS as u8,
@@ -119,6 +120,8 @@ pub struct Made {
     /// The sampler's.
     pub rndrrs: CSlot,
     pub jitter: CSlot,
+    /// Of `aspis.lifecycle`, for the root server.
+    pub lifecycle: CSlot,
 }
 
 pub static WORK: Handoff<Work> = Handoff::new();
@@ -180,8 +183,8 @@ pub extern "C" fn worker(_: u64) -> ! {
     panic!("the server stopped")
 }
 
-/// Makes the grant minter and the sampler's sessions, and moves them where
-/// the main thread looks for them.
+/// Makes the grant minter, the sampler's sessions and the root server's, and
+/// moves them where the main thread looks for them.
 fn give(server: &mut Tables<'_>, caller: &Caller<'_, Rt>, to: Made) {
     let (core, port) = server.split();
     let hand = |made, to| {
@@ -210,6 +213,16 @@ fn give(server: &mut Tables<'_>, caller: &Caller<'_, Rt>, to: Made) {
         };
         hand(core.issue(payer, issue, port), to);
     }
+    let Some(payer) = core.open_account() else {
+        panic!("no account for the root server");
+    };
+    let issue = Issue {
+        served: LIFECYCLE,
+        groups: Groups::All,
+        object: Object::Unnamed,
+        label: "root server",
+    };
+    hand(core.issue(payer, issue, port), to.lifecycle);
 }
 
 /// Makes each request of the logic once, on a service that is thrown away.

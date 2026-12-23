@@ -4,16 +4,20 @@
 //! A server with a few clients, no streams and no long messages, on the
 //! main thread. Clients bind with the grants that the root server mints.
 
+use aspis_boot::check::LIFECYCLE_OFFER;
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::{Bootstrap, Objects};
 use aspis_call::grants::Groups;
 use aspis_call::limits::{Bound, Limits, Served, Table};
 use aspis_call::server::{Issue, Service};
 use aspis_call::session::Object;
+use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object as Kind;
+use aspis_session::lifecycle::Idle;
 use aspis_session::{Parts, Rt, Server, Turn};
 use idl_rt::cap::CapArg;
+use idl_rt::channel::{Request, Responder};
 
 use crate::{Process, limit};
 
@@ -63,6 +67,19 @@ pub const LIMITS: Limits = Limits {
 pub type Tables<'s> =
     Server<'s, Rt, Bootstrap, GRANTS, ACCOUNTS, { ACCOUNTS * BADGES }, 0, CELLS, MARKS>;
 
+/// `aspis.lifecycle`, for a server that [`giving::start`] is to give the root
+/// server a session of. [`idle`] serves it.
+pub const LIFECYCLE: Served = Served {
+    meta: &lifecycle::META,
+    highest_minor: lifecycle::MINOR,
+};
+
+/// Answers a request of [`LIFECYCLE`], for a driver that has nothing to
+/// finish.
+pub fn idle(req: Request<'_, CSlot>, resp: &mut dyn Responder<Cap = CSlot>) {
+    lifecycle::dispatch(&mut Idle, req, resp);
+}
+
 /// The server is one object, which has no ID.
 pub struct Itself;
 
@@ -102,7 +119,8 @@ pub mod giving {
 
     /// Clients, each with a grant of its own.
     pub const GRANTS: usize = 8;
-    const ACCOUNTS: usize = GRANTS + 1;
+    /// One for each, the root server's, and the server's own.
+    const ACCOUNTS: usize = GRANTS + 2;
     const BADGES: usize = 4;
     const CELLS: usize = 40;
     const MARKS: usize = ACCOUNTS;
@@ -112,10 +130,10 @@ pub mod giving {
     /// four of them on the stack for a moment, so a program asks for a main
     /// stack of 512 KiB (`programs/pcie/build.rs`).
     pub const LIMITS: Limits = Limits {
-        slots: 72,
+        slots: 75,
         runtime_slots: 16,
         grants: GRANTS as u8,
-        issued: 0,
+        issued: 1,
         badges: Bound {
             floor: 2,
             max: BADGES as u8,
@@ -148,12 +166,20 @@ pub mod giving {
 
     /// Starts serving, as [`start`](super::start) does, but leaves it to the
     /// program to say that it is ready.
+    ///
+    /// If [`LIFECYCLE`] is among what it serves, the root server gets a session
+    /// of that, as the offer that an entry with `lifecycle` makes.
     pub fn start<'s>(
         p: &mut Process<'s, '_>,
         endpoint: &str,
         served: &'static [Served],
     ) -> Tables<'s> {
-        announced(p, endpoint, served, LIMITS)
+        let mut server: Tables<'s> = announced(p, endpoint, served, LIMITS);
+        let (number, id, _) = LIFECYCLE_OFFER;
+        if let Some(place) = served.iter().position(|s| s.meta.id == id) {
+            offer(p, &mut server, served, place, number);
+        }
+        server
     }
 }
 
@@ -189,31 +215,42 @@ pub mod offering {
     ) -> Tables<'s> {
         let mut server: Tables<'s> = announced(p, endpoint, served, LIMITS);
         if let Some(number) = number {
-            offer(p, &mut server, served, number);
+            offer(p, &mut server, served, 0, number);
         }
         p.ready();
         server
     }
+}
 
-    fn offer(p: &Process<'_, '_>, server: &mut Tables<'_>, [of]: &[Served; 1], number: u16) {
-        let (core, port) = server.split();
-        let Some(payer) = core.open_account() else {
-            panic!("no account for the root server's session");
-        };
-        let issue = Issue {
-            served: 0,
-            groups: Groups::All,
-            object: Object::Unnamed,
-            label: "root server",
-        };
-        let session: CSlot = match core.issue(payer, issue, port) {
-            Ok(s) => s.cap,
-            Err(e) => panic!("no session for the root server: {e:?}"),
-        };
-        let mut manager = p.manager();
-        if let Err(e) = manager.offer(number, of.meta, CapArg::Move(session), limit()) {
-            panic!("offer {number}: {e:?}");
-        }
+/// Gives the root server a session of what `served` has at `place`, as this
+/// process's offer `number`, on an account of its own.
+fn offer<const G: usize, const A: usize, const N: usize, const CELLS: usize, const MARKS: usize>(
+    p: &Process<'_, '_>,
+    server: &mut Server<'_, Rt, Bootstrap, G, A, N, 0, CELLS, MARKS>,
+    served: &[Served],
+    place: usize,
+    number: u16,
+) {
+    let (Some(of), Ok(served)) = (served.get(place), u8::try_from(place)) else {
+        panic!("nothing is served at the place {place}");
+    };
+    let (core, port) = server.split();
+    let Some(payer) = core.open_account() else {
+        panic!("no account for the root server's session");
+    };
+    let issue = Issue {
+        served,
+        groups: Groups::All,
+        object: Object::Unnamed,
+        label: "root server",
+    };
+    let session: CSlot = match core.issue(payer, issue, port) {
+        Ok(s) => s.cap,
+        Err(e) => panic!("no session for the root server: {e:?}"),
+    };
+    let mut manager = p.manager();
+    if let Err(e) = manager.offer(number, of.meta, CapArg::Move(session), limit()) {
+        panic!("offer {number}: {e:?}");
     }
 }
 

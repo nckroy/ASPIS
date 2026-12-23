@@ -5,6 +5,11 @@
 //! 0021). It serves `aspis.entropy/1` and `aspis.entropy.source/1` on the
 //! endpoint `main`. Its logic is `crates/entropy`'s, tested on the host.
 //!
+//! **The root server asks it** whether it still takes calls
+//! (`aspis.lifecycle`; ADR 0082, rule 7). The worker answers, on the root
+//! server's own time. That says nothing of the sampler: a source that gives
+//! nothing any more shows in `status`.
+//!
 //! | Thread | Does | Priority | Time |
 //! |---|---|---|---|
 //! | Main ([`setup`], then the guardian) | Makes the others, and keeps the worker going | Above the others | The entry's row |

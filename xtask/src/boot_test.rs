@@ -1661,7 +1661,7 @@ const STORE_START: Run = Run {
         "kept: committed its object",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
-        "1 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "3 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     order: &[
         ("storage: formatted ", "ready storage run 1"),

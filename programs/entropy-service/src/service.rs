@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The two interfaces, each method as one call of `aspis_entropy::Entropy`.
+//! The two interfaces, each method as one call of `aspis_entropy::Entropy`, and
+//! `aspis.lifecycle`, for the root server alone.
 //!
 //! **Who asks.** The logic has to know what kind of source a session is,
 //! which of its sessions a submission comes on, and in a test build the
@@ -14,7 +15,7 @@ use aspis_call::grants::Grant;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_call::session::{Object, Session};
-use aspis_driver::server::Itself;
+use aspis_driver::server::{Itself, LIFECYCLE as LIFECYCLE_SERVED, idle};
 use aspis_driver::{no_streams, now_ms};
 use aspis_entropy::limits::OUTPUT;
 use aspis_entropy::source::ROWS;
@@ -38,7 +39,7 @@ use source::errors::Error as SourceError;
 use source::methods as s;
 
 /// What the service serves, and the places in it.
-pub static SERVED: [Served; 2] = [
+pub static SERVED: [Served; 3] = [
     Served {
         meta: &entropy::META,
         highest_minor: entropy::MINOR,
@@ -47,8 +48,12 @@ pub static SERVED: [Served; 2] = [
         meta: &source::META,
         highest_minor: source::MINOR,
     },
+    LIFECYCLE_SERVED,
 ];
 pub const SOURCE: u8 = 1;
+/// The root server's question whether the service still takes calls (ADR 0082,
+/// rule 7). No grant may give it (`crates/boot`, rule 23).
+pub const LIFECYCLE: u8 = 2;
 
 const _: () = {
     assert!(OUTPUT == entropy::consts::MAX_OUTPUT as usize);
@@ -203,6 +208,10 @@ impl Service<CSlot> for Randomness {
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
         self.octets.zeroize();
+        if served == LIFECYCLE {
+            // The logic never hears of it, nor does the seed hook.
+            return idle(req, resp);
+        }
         self.asker = Asker::of(host.session());
         #[cfg(feature = "hook")]
         self.entropy.begin(self.asker.client, req.request_id);

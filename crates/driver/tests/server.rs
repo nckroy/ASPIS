@@ -4,7 +4,7 @@
 //! The small server's limits add up, for the interfaces that use them.
 
 use aspis_call::limits::{Served, Tables, Timing, check};
-use aspis_driver::server::{GRANTS, LIMITS, giving};
+use aspis_driver::server::{GRANTS, LIFECYCLE, LIMITS, giving};
 use aspis_interfaces::aspis::{
     block::v1 as block, devices::v1 as devices, entropy::source::v1 as source,
     net::link::v1 as link, pci::v1 as pci, watchdog::v1 as watchdog,
@@ -44,11 +44,18 @@ fn the_limits_fit_what_is_served() {
 fn the_limits_of_a_server_that_gives() {
     use giving::{LIMITS, Tables as Whole};
     let tables = Tables::for_limits(&LIMITS).expect("the limits add up");
-    assert_eq!((tables.grants, tables.badges), (giving::GRANTS, 9 * 4));
+    assert_eq!((tables.grants, tables.badges), (giving::GRANTS, 10 * 4));
     let served = [Served {
         meta: &pci::META,
         highest_minor: pci::MINOR,
     }];
+    check(
+        &LIMITS,
+        &Timing::at(62_500_000),
+        &tables,
+        &[served[0], LIFECYCLE],
+    )
+    .expect("the root server's question fits too");
     check(&LIMITS, &Timing::at(62_500_000), &tables, &served).expect("they fit");
     // The disk's driver and the network's give one and two.
     for served in [

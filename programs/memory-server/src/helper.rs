@@ -15,7 +15,6 @@
 use aspis_boot::check::{KEEP, KEEP_MEMORY};
 use aspis_call::limits::Timing;
 use aspis_interfaces::aspis::manager::v1::types::Status;
-use aspis_interfaces::aspis::memory::manage::v1 as manage;
 use aspis_memory::handover::{self, Handover};
 use aspis_memory::pieces::{Ended, Task};
 use aspis_memory::rows::{Fixed, PAGERS};
@@ -323,12 +322,14 @@ pub fn run(start: &mut Start<'_>) -> ! {
         manager: manager(m.start, &caller),
     };
     helper.wait_for(2);
-    let Some(session) = state::OFFER.take() else {
-        panic!("the memory thread made no session for the root server");
+    let Some(sessions) = state::OFFER.take() else {
+        panic!("the memory thread made no sessions for the root server");
     };
-    let (n, session) = (state::NUMBER, CapArg::Move(session));
-    if let Err(e) = helper.manager.offer(n, &manage::META, session, limit()) {
-        panic!("the root server doesn't take the offer {n}: {e:?}");
+    for ((n, served), session) in state::OFFERS.iter().zip(&state::SERVED).zip(sessions) {
+        let session = CapArg::Move(session);
+        if let Err(e) = helper.manager.offer(*n, served.meta, session, limit()) {
+            panic!("the root server doesn't take the offer {n}: {e:?}");
+        }
     }
     let room = m.start.untyped.free();
     log!(

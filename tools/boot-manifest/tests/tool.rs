@@ -19,6 +19,7 @@ use boot_manifest::table::{
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
 use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display};
+use idl_rt::view::Seq;
 
 /// Programs of the names `names`, each the ELF writer's small program.
 fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
@@ -122,6 +123,34 @@ fn the_production_table_passes() {
             check(&m, &inputs).unwrap_or_else(|e| panic!("{n} cores: {e:?}"));
         }
     }
+}
+
+/// Who is asked whether it still takes calls, how often, and what the node
+/// can't go on without. The watchdog guards a production image, and no table of
+/// the boot tests' whose clients arm it themselves.
+#[test]
+fn productions_watch_over_itself() {
+    let m = manifest(entries::production());
+    let of = |name| {
+        let e = find(&m, name);
+        (e.critical, e.lifecycle, e.liveness_ms)
+    };
+    assert_eq!(of("memory"), (true, true, Some(20_000)));
+    assert_eq!(of("entropy"), (true, true, Some(20_000)));
+    assert_eq!(of("pcie"), (true, true, Some(20_000)));
+    assert_eq!(of("virtio-blk"), (true, true, Some(40_000)));
+    assert_eq!(of("device-manager"), (true, false, None));
+    assert_eq!(of("watchdog"), (true, false, None));
+    for name in ["virtio-net", "virtio-rng", "power-key"] {
+        assert_eq!(of(name), (false, false, None), "{name}");
+    }
+    let watch = m.watchdog.as_ref().expect("a watch");
+    assert_eq!(
+        (&*watch.by.to_string(), watch.timeout_ms),
+        ("watchdog", 60_000)
+    );
+    let watched = |t: Table| t.manifest().watchdog.is_some();
+    assert!(!watched(Table::Devices) && !watched(Table::Faults));
 }
 
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
@@ -274,6 +303,10 @@ fn each_entry_has_a_behavior() {
         for e in m.entries.iter().filter(|e| !is_other(e)) {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
+            if &*e.executable == test_devices::PROGRAM {
+                assert!(known(test_devices::PROGRAM, does), "{does}");
+                continue;
+            }
             assert!(known("test-entry", does) || does == "forged", "{does}");
             assert!(
                 main.contains(&format!("b\"{does}\"")) || does == "forged",
@@ -839,8 +872,9 @@ fn bad_arguments_fail() {
 }
 
 /// The storage server is critical (ADR 0082, rule 2), and so is what it can't
-/// start without: the check refuses it behind any driver that isn't critical, and so
-/// behind production's as they are.
+/// start without. Production's drivers are, so the server passes behind them.
+/// The check refuses it when any of the three isn't, and names the critical
+/// entry that needs that one: the server itself, or a driver on its way.
 #[test]
 fn what_the_storage_server_needs_is_critical() {
     let inputs = Inputs {
@@ -849,31 +883,29 @@ fn what_the_storage_server_needs_is_critical() {
         flavor: Flavor::Test,
         spawn: None,
     };
-    let passes = |entries: Vec<Entry>| {
-        let m = manifest(entries);
-        check(&m, &inputs).map(drop).map_err(|r| r.reason)
-    };
-    let behind = |mut needs: Vec<Entry>| {
-        needs.push(entries::storage::server());
-        needs
-    };
-    assert_eq!(passes(behind(entries::storage::needs())), Ok(()));
+    let mut entries = entries::production();
+    entries.push(entries::storage::server());
+    let m = manifest(entries);
+    assert!(check(&m, &inputs).is_ok());
+    for (unmarked, client) in [
+        (devices::DEVICE_MANAGER, "pcie"),
+        ("pcie", devices::VIRTIO_BLK),
+        (devices::VIRTIO_BLK, entries::storage::STORAGE),
+    ] {
+        let mut marked: Vec<_> = m.entries.iter().collect();
+        let place = |name: &str| marked.iter().position(|e| &*e.name == name);
+        let (at, needs) = (place(unmarked).expect(unmarked), place(client));
+        assert!(marked[at].critical, "{unmarked}");
+        marked[at].critical = false;
+        let mut m = m.clone();
+        m.entries = Seq::Slice(&marked);
+        let refused = check(&m, &inputs)
+            .map(drop)
+            .map_err(|r| (r.entry, r.reason));
+        assert_eq!(refused, Err((needs, Reason::NeedsUncritical)), "{unmarked}");
+    }
     // It is asked whether it hangs, and its longest turn is no reason to end
     // it.
-    let m = manifest(behind(entries::storage::needs()));
     let limit = find(&m, entries::storage::STORAGE).liveness_ms;
     assert!(limit.is_some_and(|ms| u64::from(ms) > 2 * LONGEST_TURN_MS));
-    let refused = Err(Reason::NeedsUncritical);
-    let unmarked = [
-        devices::device_manager(),
-        devices::pcie(),
-        devices::virtio_blk(devices::VIRTIO_BLK, aspis_devices::roles::role::BLK),
-    ];
-    for (n, driver) in unmarked.into_iter().enumerate() {
-        let mut needs = entries::storage::needs();
-        needs[n] = driver;
-        assert_eq!(passes(behind(needs)), refused, "{n}");
-    }
-    assert_eq!(passes(entries::production()), Ok(()));
-    assert_eq!(passes(behind(entries::production())), refused);
 }

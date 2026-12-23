@@ -14,6 +14,8 @@
 
 use core::sync::atomic::AtomicU64;
 
+use aspis_boot::check::LIFECYCLE_OFFER;
+use aspis_driver::server::LIFECYCLE;
 use aspis_driver::{Process, now_ms, say, with};
 use aspis_rt::exit::exit;
 use aspis_rt::interfaces::thread::v1 as thread;
@@ -159,6 +161,7 @@ fn set_up(p: &mut Process<'_, '_>) -> Ready {
         minter: p.slot(),
         rndrrs: p.slot(),
         jitter: p.slot(),
+        lifecycle: p.slot(),
     };
 
     // The timeout endpoint's two copies can send, and take no capability.
@@ -239,6 +242,10 @@ fn set_up(p: &mut Process<'_, '_>) -> Ready {
     let mut manager = p.manager();
     if let Err(e) = manager.announce(CapArg::Move(made.minter), until(ANSWER_MS)) {
         panic!("announce: {e:?}");
+    }
+    let (number, session) = (LIFECYCLE_OFFER.0, CapArg::Move(made.lifecycle));
+    if let Err(e) = manager.offer(number, LIFECYCLE.meta, session, until(ANSWER_MS)) {
+        panic!("offer {number}: {e:?}");
     }
     if let Err(e) = manager.ready(until(ANSWER_MS)) {
         panic!("ready: {e:?}");

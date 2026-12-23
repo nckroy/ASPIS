@@ -3,6 +3,8 @@
 
 //! The entry of the memory server, which gets the pool (C83).
 
+use aspis_memory::settings::LIVENESS_MS;
+
 use crate::table::{Class, Entry, Resource, StopPhase, Thread, role};
 
 /// The program's name in the image.
@@ -20,6 +22,8 @@ pub const PROGRAM: &str = "memory-server";
 /// - **Its table** of 1,024 slots has one for each piece it can lend.
 /// - **Its keep node** has a slot for each original of the node's memory, up
 ///   to 256, and its keep memory one page, which says where they lie.
+/// - **It says that it hangs** when the thread that serves the jobs has been in
+///   one call for half of its [`LIVENESS_MS`].
 pub fn entries() -> Vec<Entry> {
     vec![
         Entry::server("memory", PROGRAM)
@@ -41,6 +45,8 @@ pub fn entries() -> Vec<Entry> {
             .route("pool", Resource::Pool)
             .route("log", Resource::LogWrite)
             .class(Class::Reboot)
+            .lifecycle()
+            .liveness_ms(LIVENESS_MS)
             .stops(StopPhase::Last),
     ]
 }

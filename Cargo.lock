@@ -223,6 +223,7 @@ dependencies = [
 name = "aspis-entropy-service"
 version = "0.1.0"
 dependencies = [
+ "aspis-boot",
  "aspis-call",
  "aspis-driver",
  "aspis-entropy",
@@ -849,6 +850,7 @@ dependencies = [
  "aspis-driver",
  "aspis-elf",
  "aspis-interfaces",
+ "aspis-memory",
  "aspis-names",
  "aspis-object-id",
  "aspis-spawn",

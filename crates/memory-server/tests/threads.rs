@@ -28,7 +28,8 @@ use aspis_call::accounts::Payer;
 use aspis_memory::pieces::{Ended, Task};
 use aspis_memory::rows::{Fixed, NotRegistered, Number, PAGERS, Part, Rows, State, Words};
 use aspis_memory::server::{Call, Reply};
-use aspis_memory::shared::{Answered, CutOffs, News, Shared};
+use aspis_memory::settings::{HANGS_MS, LIVENESS_MS};
+use aspis_memory::shared::{Answered, CutOffs, News, Pulse, Shared, Watch};
 use aspis_rt::slots::CSlot;
 use aspis_session::release::{Given, Releaser, Releases, Ring};
 use aspis_session::testing::{Node, Thread};
@@ -796,3 +797,36 @@ fn every_job_that_is_cut_off_is_reported() {
 }
 
 const _: () = assert!(PAGERS == 2);
+
+/// S tells the root server that C hangs once C has left a mark alone for half
+/// of the server's time, and no sooner, however long C slept before.
+#[test]
+fn a_thread_that_hangs_is_told_of() {
+    let (pulse, mut s) = (Pulse::new(), Watch::default());
+    let half = u64::from(HANGS_MS);
+    assert_eq!(2 * half, u64::from(LIVENESS_MS));
+    // Nobody asked for a day, and C took no turn.
+    let mut now = 86_400_000;
+    assert!(s.goes_on(&pulse, now));
+    // C is in a turn, and has left the mark alone so far.
+    now += half - 1;
+    assert!(s.goes_on(&pulse, now));
+    assert!(!s.goes_on(&pulse, now + 1));
+    // It stays so for as long as C hangs, and no longer.
+    assert!(!s.goes_on(&pulse, now + 10 * half));
+    pulse.take();
+    now += 11 * half;
+    assert!(s.goes_on(&pulse, now));
+    // A turn that ends between two questions counts, whatever came before.
+    for _ in 0..100 {
+        pulse.take();
+        now += half;
+        assert!(s.goes_on(&pulse, now));
+    }
+    // Two turns of C's between two questions are as good as one.
+    pulse.take();
+    pulse.take();
+    now += half;
+    assert!(s.goes_on(&pulse, now));
+    assert!(!s.goes_on(&pulse, now + half));
+}

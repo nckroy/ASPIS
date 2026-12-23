@@ -9,7 +9,7 @@
 //! receive of a round. A pager gets its request only if it is receiving at
 //! that moment.
 
-use aspis_boot::check::MANAGE_OFFER;
+use aspis_boot::check::{LIFECYCLE_OFFER, MANAGE_OFFER};
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::{Bootstrap, Objects};
 use aspis_call::badge::Badge;
@@ -20,6 +20,7 @@ use aspis_call::server::{Host, Issue, Service};
 use aspis_call::session::Object;
 use aspis_call::stream::BatchWriter;
 use aspis_call::streams::{Pulled, Source};
+use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::memory::manage::v1::errors::{Error, detail};
 use aspis_interfaces::aspis::memory::manage::v1::{self as manage, methods};
 use aspis_interfaces::aspis::memory::reclaim::v1::{self as reclaim, types as asks};
@@ -29,7 +30,7 @@ use aspis_memory::reclaim::Phase;
 use aspis_memory::rows::{NotEnded, NotRegistered, Number, PAGERS};
 use aspis_memory::server::{Action, Answer, Evict, Listed, Outcome, Request, Server, Snapshot};
 use aspis_memory::settings::ROWS;
-use aspis_memory::shared::{Answered, News};
+use aspis_memory::shared::{Answered, News, Watch};
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::job_memory::v1::{
     Calls as _, errors::Error as Refused, plain::JobDetails, types::Answer as Told, types::Unit,
@@ -40,6 +41,7 @@ use aspis_rt::kernel::{JobMemory, SchedContext};
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::{id, time};
 use aspis_session::kernel::AT_ONCE;
+use aspis_session::lifecycle as alive;
 use aspis_session::{Caller, Kernel, Parts, Rt, Session, Space, Turn};
 use idl_rt::cap::{CapArg, CapIn};
 use idl_rt::channel::{CallOptions, Ctx, Deadline, Fail, Request as Asked, Responder};
@@ -55,12 +57,11 @@ use crate::{Bells, SHARED, counts, ms, us};
 pub const STACK: u64 = 256 << 10;
 
 /// S's own slots: those of [`LIMITS`], and three for `register`'s answer,
-/// one for the give of an original, and the offered session.
-pub const SLOTS: u64 = LIMITS.slots as u64 + 5;
+/// one for the give of an original, and the offered sessions.
+pub const SLOTS: u64 = LIMITS.slots as u64 + 4 + ISSUED as u64;
 
-/// The accounts of sessions that no bind made: the root server's, and one
-/// that C73's `aspis.lifecycle` will need.
-const ISSUED: usize = 2;
+/// The accounts of sessions that no bind made: the root server's two.
+const ISSUED: usize = OFFERS.len();
 const ACCOUNTS: usize = ISSUED + 1;
 const BADGES: usize = ACCOUNTS * 2;
 const CELLS: usize = 16;
@@ -96,10 +97,21 @@ const LIMITS: Limits = Limits {
 
 type Port<'s> = aspis_session::Server<'s, Rt, Bootstrap, 0, ACCOUNTS, BADGES, 0, CELLS, 0>;
 
-static SERVED: [Served; 1] = [Served {
-    meta: &manage::META,
-    highest_minor: manage::MINOR,
-}];
+/// The offers' numbers, as the root server expects them. Each is a session of
+/// the interface at its place in [`SERVED`].
+pub const OFFERS: [u16; 2] = [LIFECYCLE_OFFER.0, MANAGE_OFFER.0];
+const LIFECYCLE: u8 = 0;
+
+pub static SERVED: [Served; OFFERS.len()] = [
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
+    Served {
+        meta: &manage::META,
+        highest_minor: manage::MINOR,
+    },
+];
 
 /// The most messages that can wait at once: one for each job, and the root
 /// server's. More than twice as many is a bug, and S goes on with its round.
@@ -124,8 +136,8 @@ pub struct Start {
 /// Where W leaves it.
 pub static START: Handoff<Start> = Handoff::new();
 
-/// The session that the root server gets, for W to hand over.
-pub static OFFER: Handoff<CSlot> = Handoff::new();
+/// The sessions that the root server gets, for W to hand over.
+pub static OFFER: Handoff<[CSlot; OFFERS.len()]> = Handoff::new();
 
 pub extern "C" fn entry(_: u64) -> ! {
     let (Some(start), Some(kernel), Ok(hz)) = (START.take(), Rt::new(), time::frequency()) else {
@@ -168,6 +180,7 @@ pub extern "C" fn entry(_: u64) -> ! {
     let mut me = Memory {
         is: Server::new(handover.settings, &SHARED.words),
         news: News::default(),
+        watch: Watch::default(),
         caller,
         endpoint,
         giving,
@@ -196,28 +209,30 @@ pub extern "C" fn entry(_: u64) -> ! {
     }
 }
 
-/// Makes the root server's session.
+/// Makes the root server's sessions.
 fn offer(port: &mut Port<'_>) {
     let (core, port) = port.split();
-    let issue = Issue {
-        served: 0,
-        groups: Groups::All,
-        object: Object::Unnamed,
-        label: "manager",
-    };
-    let made = match core.open_account() {
-        Some(payer) => core.issue(payer, issue, port),
-        None => panic!("no account for the manager's session"),
-    };
-    match made {
-        Ok(s) if OFFER.put(s.cap).is_ok() => {}
-        Ok(_) => panic!("the manager's session has no place"),
-        Err(e) => panic!("no session for the manager: {e:?}"),
+    let mut served = 0..;
+    let made = [(); OFFERS.len()].map(|()| {
+        let issue = Issue {
+            served: served.next().unwrap_or(u8::MAX),
+            groups: Groups::All,
+            object: Object::Unnamed,
+            label: "manager",
+        };
+        let made = match core.open_account() {
+            Some(payer) => core.issue(payer, issue, port),
+            None => panic!("no account for the manager's session"),
+        };
+        match made {
+            Ok(s) => s.cap,
+            Err(e) => panic!("no session for the manager: {e:?}"),
+        }
+    });
+    if OFFER.put(made).is_err() {
+        panic!("the manager's sessions have no place");
     }
 }
-
-/// The offer's number and interface, as the root server expects it.
-pub const NUMBER: u16 = MANAGE_OFFER.0;
 
 pub fn advance(kernel: &Rt, bell: &CSlot) {
     if !kernel.advance(*bell) {
@@ -300,6 +315,7 @@ fn done(ok: bool) -> Outcome<'static> {
 struct Memory<'s> {
     is: Server<'static>,
     news: News,
+    watch: Watch,
     caller: Caller<'s, Rt>,
     endpoint: CSlot,
     /// Empty but while S gives an original away.
@@ -619,11 +635,15 @@ impl Service<CSlot> for Memory<'_> {
     fn dispatch(
         &mut self,
         _: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Asked<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        manage::dispatch(self, req, resp);
+        if served == LIFECYCLE {
+            lifecycle::dispatch(self, req, resp);
+        } else {
+            manage::dispatch(self, req, resp);
+        }
     }
 
     /// Every badge of the kernel's names a job, registered or not any more.
@@ -633,6 +653,36 @@ impl Service<CSlot> for Memory<'_> {
 
     fn kernel(&mut self, _: u64, req: Asked<'_, CSlot>, resp: &mut dyn Responder<Cap = CSlot>) {
         memory_request::dispatch(self, req, resp);
+    }
+}
+
+impl lifecycle::Server for Memory<'_> {
+    type Cap = CSlot;
+
+    /// Its end is the node's, and loses nothing that the node keeps.
+    fn stop<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::stop::Request<'a>,
+    ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        alive::stop()
+    }
+
+    /// S answers for itself and for C, and waits for neither.
+    fn alive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::alive::Request<'a>,
+    ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        let now = self.now();
+        let goes_on = self.watch.goes_on(&SHARED.pulse, now);
+        advance(&self.caller.kernel, &self.bells.calls);
+        if goes_on {
+            alive::alive()
+        } else {
+            log!(ERROR, "the thread that serves the jobs is stuck in a call");
+            alive::hangs()
+        }
     }
 }
 

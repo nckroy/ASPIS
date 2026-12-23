@@ -10,6 +10,11 @@
 //! that fails leaves in doubt, is [`aspis_driver::blk`]'s, tested on the
 //! host.
 //!
+//! **The root server's question** whether it still takes calls waits as they do
+//! (`aspis.lifecycle`; ADR 0082, rule 7), so its row gives it more than twice
+//! that time. It answers `stop` at once: what a client wrote and didn't flush
+//! is the client's to finish (C72's step 5).
+//!
 //! **The disk reaches only the entry's keep memory,** which no other process
 //! ever gets: a request that is in flight when this run ends may still write
 //! there. The client's buffer is an object of this run, and the driver
@@ -40,10 +45,15 @@ use idl_rt::view::{Bytes, Unknown};
 use block::errors::{Error, detail};
 use block::methods;
 
-static SERVED: [Served; 1] = [Served {
-    meta: &block::META,
-    highest_minor: block::MINOR,
-}];
+static SERVED: [Served; 2] = [
+    Served {
+        meta: &block::META,
+        highest_minor: block::MINOR,
+    },
+    server::LIFECYCLE,
+];
+/// The place of the disk in it.
+const DISK: u8 = 0;
 
 struct Driver<'c> {
     /// The disk and its client.
@@ -62,10 +72,13 @@ impl Service<CSlot> for Driver<'_> {
     fn dispatch(
         &mut self,
         _: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        if served != DISK {
+            return server::idle(req, resp);
+        }
         block::dispatch(self, req, resp);
     }
 }

@@ -36,6 +36,8 @@ hook = ["aspis-entropy/hook"]
 aspis-entropy.workspace = true
 # The process, its log, and its session with the root server.
 aspis-driver.workspace = true
+# The number of its offer.
+aspis-boot.workspace = true
 # The passive server and its guardian.
 aspis-call.workspace = true
 aspis-session.workspace = true

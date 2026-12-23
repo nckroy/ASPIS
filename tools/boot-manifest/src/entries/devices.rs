@@ -45,23 +45,45 @@ const MANAGER_AT: u8 = 170;
 const PCIE_AT: u8 = 160;
 pub const DRIVERS_AT: u8 = 150;
 
+/// The entries without the root server's watch over the node, for the boot
+/// tests whose clients arm the watchdog themselves.
 pub fn entries() -> Vec<Entry> {
+    all(watchdog())
+}
+
+/// Those of a production image. The watchdog is critical in it: a node that
+/// restarts itself mustn't lose the one thing that restarts it when all else
+/// hangs. A machine without one never starts the driver.
+pub fn watched() -> Vec<Entry> {
+    all(watchdog().critical().watches(WATCHDOG_MS))
+}
+
+/// How long the root server may leave the watchdog alone before it warns. As
+/// long again, and it resets the node (ADR 0082, rule 7). It is as long as the
+/// root server's longest wait in one step, which is a `mint` at an entry that
+/// may take a minute to get ready, and a reset takes twice as long.
+const WATCHDOG_MS: u32 = 60_000;
+
+fn all(watchdog: Entry) -> Vec<Entry> {
     vec![
         device_manager(),
         pcie(),
-        virtio_blk(VIRTIO_BLK, role::BLK),
+        // The node can't go on without its boot disk.
+        virtio_blk(VIRTIO_BLK, role::BLK).critical(),
         virtio_net(VIRTIO_NET, role::NET),
-        watchdog(),
+        watchdog,
         power_key(),
     ]
 }
 
-/// The device manager. The boot goes on without it, and then without
-/// drivers.
+/// The device manager. Critical entries depend on it, so it is critical too: a
+/// node whose device manager is given up starts again (ADR 0082, rule 1). It
+/// may be late, and the boot goes on meanwhile.
 pub fn device_manager() -> Entry {
     Entry::server(DEVICE_MANAGER, DEVICE_MANAGER)
         .thread(Thread::on(0).priority(MANAGER_AT).budget_us(1_000, 50_000))
         .serves(DEVICES, MANAGER_AT)
+        .critical()
         .route("log", Resource::LogWrite)
         .route("device_tree", Resource::DeviceTree)
         .route("device_authority", Resource::DeviceAuthority)
@@ -85,6 +107,10 @@ pub fn pcie() -> Entry {
         .keep_pages(1)
         .thread(Thread::on(0).priority(PCIE_AT).budget_us(1_000, 50_000))
         .serves(PCI, PCIE_AT)
+        .critical()
+        .lifecycle()
+        .liveness_ms(PCIE_LIVENESS_MS)
+        .stop_within_ms(PCIE_STOPS_MS)
         .grant(
             DEVICES,
             DEVICE_MANAGER,
@@ -106,6 +132,16 @@ pub fn pcie() -> Entry {
 /// looks at the functions. Its functions' drivers wait for it however late
 /// it is, but what waits for them doesn't.
 const PCIE_WITHIN_MS: u32 = 30_000;
+
+/// In how long the PCIe driver must answer that it still takes calls, more than
+/// twice its longest turn: a function's reset, for some 1.1 s.
+const PCIE_LIVENESS_MS: u32 = 20_000;
+
+/// How long the PCIe driver and the boot disk's may take over their `stop` in a
+/// shutdown. The devices' phase has 5 s for all who are asked in it. Both answer
+/// at once until C72's step 5, which measures them.
+const PCIE_STOPS_MS: u32 = 3_000;
+const BLK_STOPS_MS: u32 = 1_000;
 
 /// The driver of the PCIe function with the role `role`
 /// (`aspis_devices::roles`), whose entry is `name`, as that table has it. All
@@ -141,6 +177,12 @@ const CALL_MS: u64 = 30_000;
 const _: () = assert!(blk::LONGEST_MS < DRIVER_WITHIN_MS as u64);
 const _: () = assert!((DRIVER_WITHIN_MS as u64) < CALL_MS);
 
+/// In how long a disk's driver must answer that it still takes calls.
+const BLK_LIVENESS_MS: u32 = 40_000;
+// Its longest turn is that flush and that reset, and an answer that takes more
+// than half of the time is a warning in the log.
+const _: () = assert!(2 * blk::LONGEST_MS < BLK_LIVENESS_MS as u64);
+
 /// The driver of the virtio disk of this role, which serves `aspis.block`.
 /// It gets 5% of core 0.
 ///
@@ -155,6 +197,9 @@ pub fn virtio_blk(name: &str, role: u32) -> Entry {
         .thread(Thread::on(0).priority(DRIVERS_AT).budget_us(1_000, 20_000))
         .serves(BLOCK, DRIVERS_AT)
         .must_be_ready()
+        .lifecycle()
+        .liveness_ms(BLK_LIVENESS_MS)
+        .stop_within_ms(BLK_STOPS_MS)
 }
 
 /// The driver of the virtio network device of this role, which serves
@@ -193,7 +238,8 @@ pub fn virtio_rng(name: &str, role: u32, service: &str, endpoint: &str) -> Entry
     )
 }
 
-/// The watchdog's driver, which serves `aspis.watchdog`.
+/// The watchdog's driver, which serves `aspis.watchdog`. A production image's
+/// also gives the root server a session of it ([`watched`]).
 pub fn watchdog() -> Entry {
     driver(WATCHDOG)
         .serves(WATCHDOG, DRIVERS_AT)

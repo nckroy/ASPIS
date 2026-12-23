@@ -27,9 +27,11 @@
 //! tables for them.
 
 use aspis_boot::check::POOL_ORIGINALS;
+use aspis_devices::roles::role;
 use aspis_interfaces::aspis::store::v1 as store;
 
 use crate::entries;
+use crate::entries::devices;
 use crate::entries::storage::{self, STORAGE, STORE};
 use crate::table::{Class, Entry, Resource, Thread, allows};
 use crate::test_entries::PROGRAM;
@@ -177,7 +179,11 @@ pub fn pressure(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
 
 fn behind(first: Vec<Entry>, server: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     let mut all = first;
-    all.extend(storage::needs());
+    all.extend([
+        devices::device_manager(),
+        devices::pcie(),
+        devices::virtio_blk(devices::VIRTIO_BLK, role::BLK).critical(),
+    ]);
     all.push(server);
     all.extend(clients.into_iter().map(|(_, e)| e));
     all

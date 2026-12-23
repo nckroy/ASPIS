@@ -204,6 +204,8 @@ pub extern "C" fn entry(_: u64) -> ! {
             jobs.cut_off(&mut port);
             jobs.renew(&mut port)
         });
+        // S may have asked whether this thread goes on.
+        SHARED.pulse.take();
     }
 }
 

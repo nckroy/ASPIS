@@ -8,6 +8,7 @@
 //! - **S and C** share a word for each job's row ([`crate::rows::Words`]).
 //! - **C gives E** the badges to release: that ring is `aspis-session`'s.
 //! - **C tells W** which jobs it cut off ([`CutOffs`]).
+//! - **C shows S** that it goes on, when S asks ([`Pulse`]).
 //!
 //! **Every change is followed by an advance** of the eventcount that the
 //! other thread waits for. That thread reads the count first, then looks at
@@ -28,7 +29,7 @@ use aspis_rt::handoff::Handoff;
 use crate::pieces::{Ended, Task};
 use crate::rows::{Number, Words};
 use crate::server::{Call, Reply};
-use crate::settings::ROWS;
+use crate::settings::{HANGS_MS, ROWS};
 
 /// Questions from one thread to another, one at a time, each with its answer.
 ///
@@ -122,6 +123,62 @@ impl CutOffs {
     }
 }
 
+/// Whether C still ends its turns, which S must know before it tells the root
+/// server that the server takes calls (ADR 0082, rule 7).
+///
+/// C may sleep for hours when no job calls. So S leaves a mark and advances
+/// C's eventcount, and C takes the mark after its next turn, whichever that
+/// is. S goes on meanwhile, and looks when it is asked again.
+#[derive(Debug)]
+pub struct Pulse {
+    left: AtomicU32,
+    taken: AtomicU32,
+}
+
+impl Default for Pulse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pulse {
+    pub const fn new() -> Pulse {
+        Pulse {
+            left: AtomicU32::new(0),
+            taken: AtomicU32::new(0),
+        }
+    }
+
+    /// C, after every turn.
+    pub fn take(&self) {
+        // It guards no other memory: S reads only this.
+        self.taken
+            .store(self.left.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+}
+
+/// S's side of a [`Pulse`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Watch {
+    /// When S left the last mark, in milliseconds.
+    since: u64,
+}
+
+impl Watch {
+    /// Whether C goes on, at `now`. S then advances C's eventcount.
+    ///
+    /// A mark that C hasn't taken stays as it is, so its age is how long C
+    /// has been in one turn, or has waited for a processor.
+    pub fn goes_on(&mut self, pulse: &Pulse, now: u64) -> bool {
+        let left = pulse.left.load(Ordering::Relaxed);
+        if pulse.taken.load(Ordering::Relaxed) == left {
+            pulse.left.store(left.wrapping_add(1), Ordering::Relaxed);
+            self.since = now;
+        }
+        now.saturating_sub(self.since) < u64::from(HANGS_MS)
+    }
+}
+
 /// What S, C and W share, such as in a `static`.
 #[derive(Debug)]
 pub struct Shared {
@@ -129,6 +186,7 @@ pub struct Shared {
     pub calls: Exchange<(Number, Call), Answered>,
     pub work: Exchange<Task, Ended>,
     pub cut_off: CutOffs,
+    pub pulse: Pulse,
 }
 
 impl Default for Shared {
@@ -144,6 +202,7 @@ impl Shared {
             calls: Exchange::new(),
             work: Exchange::new(),
             cut_off: CutOffs::new(),
+            pulse: Pulse::new(),
         }
     }
 }

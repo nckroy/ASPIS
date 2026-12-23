@@ -1118,8 +1118,8 @@ fn crypto_tests() {
 }
 
 /// What the drivers say in every production boot, before the boot is complete
-/// or after it.
-const DRIVERS_READY: [&str; 6] = [
+/// or after it, and what the root server says once it has armed the watchdog.
+const DRIVERS_READY: [&str; 7] = [
     "pcie: ready: 4 functions, scanned in ",
     "virtio-blk: ready: ",
     "virtio-net: ready: the link is up, behind an IOMMU",
@@ -1130,6 +1130,7 @@ const DRIVERS_READY: [&str; 6] = [
     // nothing claims the display yet (ADR 0080, Consequences), the driver at
     // its start included.
     "bootfb: ready: output 0 is 800x600, the kernel draws",
+    "the watchdog is armed for 60000 ms, by watchdog run 1",
 ];
 
 /// The two halves of `cargo xtask test`. CI runs each in a job of its own, at

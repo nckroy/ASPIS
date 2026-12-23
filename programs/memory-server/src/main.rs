@@ -12,12 +12,13 @@
 //! | Thread | Module | Does | Waits for |
 //! |---|---|---|---|
 //! | **W**, the first | [`helper`] | Starts the others, and then what takes as long as the memory is large: resets, gives, take-backs, deletes | S's next task |
-//! | **S** | [`state`] | Has all that is known of the memory. Lends it, answers the kernel, asks the pagers. Serves `aspis.memory.manage` | its endpoint, and the time |
+//! | **S** | [`state`] | Has all that is known of the memory. Lends it, answers the kernel, asks the pagers. Serves `aspis.memory.manage`, and `aspis.lifecycle` for itself and C | its endpoint, and the time |
 //! | **C** | [`calls`] | Serves the jobs: `aspis.memory` and `aspis.memory.pager`. Has every session | its endpoint, and S's answer |
 //! | **E** | [`release`] | Releases the badges of sessions that ended | C's next badge |
 //!
 //! S waits for no other thread, so no cycle can form. How they ask each
-//! other is in [`aspis_memory::shared`].
+//! other is in [`aspis_memory::shared`]. When the root server asks whether the
+//! server still takes calls, S says no if C has been in one turn for too long.
 //!
 //! **Two endpoints.** The kernel's requests and the root server's calls come
 //! on one that no job has a capability to. So nothing that a job sends can
@@ -60,7 +61,7 @@ static SHARED: Shared = Shared::new();
 struct Bells {
     /// Bound to S: C asks something, or W is done, or C is done with a row.
     state: CSlot,
-    /// Bound to C: a job of a row has ended.
+    /// Bound to C: a job of a row has ended, or S asks whether C goes on.
     calls: CSlot,
     /// S answered C. C waits on it, and receives nothing meanwhile.
     answer: CSlot,

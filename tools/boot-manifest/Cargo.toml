@@ -25,6 +25,8 @@ aspis-object-id.workspace = true
 aspis-devices.workspace = true
 # How much memory a driver's device reaches, and how long its calls take.
 aspis-driver.workspace = true
+# In how long the memory server must answer.
+aspis-memory.workspace = true
 # What a spawn of each executable writes and makes.
 aspis-elf.workspace = true
 aspis-spawn.workspace = true

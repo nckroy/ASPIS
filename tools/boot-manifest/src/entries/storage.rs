@@ -9,11 +9,10 @@
 //! before that. So only the boot test's tables call [`server`]
 //! (`crate::test_store`).
 
-use aspis_devices::roles::role;
 use aspis_driver::storage::{PRIORITY, SHARE};
 use aspis_interfaces::aspis::block::v1 as block;
 
-use super::devices::{BLOCK, VIRTIO_BLK, device_manager, pcie, virtio_blk};
+use super::devices::{BLOCK, VIRTIO_BLK};
 use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
 
 /// The storage server's entry. The arguments `root.storage.` are its own.
@@ -51,27 +50,15 @@ pub fn entries() -> Vec<Entry> {
     Vec::new()
 }
 
-/// What [`server`] can't start without, in start order: the device manager,
-/// the PCIe driver and the boot disk's.
-///
-/// **They are critical here, since the server is** (ADR 0082, rules 1 and 2;
-/// the manifest's check 32): a node that can't get them back has no disk, and
-/// starts again. [`super::devices`] doesn't mark them. A production image has
-/// no store yet, and goes on without its drivers. C73 sets their classes
-/// there, and once it has, this is that table's own.
-pub fn needs() -> Vec<Entry> {
-    vec![
-        device_manager().critical(),
-        pcie().critical(),
-        virtio_blk(VIRTIO_BLK, role::BLK).critical(),
-    ]
-}
-
 /// The storage server on the boot disk. It gets 10% of core 2: 8% for the
 /// server, which is a worker (`aspis_driver::worker`), and 2% for the main
 /// thread, which hears the memory server meanwhile. Nothing that
 /// needs the store can go on without it, so the boot waits for it. A start
 /// that fails is tried again within the entry's bound, and then the boot stops.
+///
+/// **It is critical** (ADR 0082, rule 2), and so is what it can't start
+/// without: the device manager, the PCIe driver and the boot disk's, which
+/// [`super::devices`] marks (rule 1; the manifest's check 32).
 pub fn server() -> Entry {
     let whole = SHARE.whole;
     let main = Thread::on(SHARE.core)

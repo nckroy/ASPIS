@@ -20,6 +20,14 @@ pub const KEPT_PAGES: u64 = 1_024;
 /// floor.
 pub const MIN_LOW_WATERMARK_PAGES: u32 = (KEPT_PAGES + ROWS as u64 * FLOOR_PAGES) as u32;
 
+/// In how long the server must answer that it still takes calls, which the boot
+/// manifest's row for it says (ADR 0082, rule 7).
+pub const LIVENESS_MS: u32 = 20_000;
+
+/// How long C may leave a question of S's ([`crate::shared::Pulse`]) before S
+/// says that it hangs. The other half of [`LIVENESS_MS`] is for S's own answer.
+pub const HANGS_MS: u32 = LIVENESS_MS / 2;
+
 /// How often the server looks again while a request or a pass is open.
 pub const TICK_MS: u32 = 10;
 
