@@ -162,10 +162,11 @@ Revocation replaces the subtree at a prefix with a marker node:
 - **The catalog's keys** in tree 5 (C51).
 - **The principal in an HTTPS server's certificate record** (C36, C52).
 
-The project owner decided two questions on 2026-12-22:
+The project owner decided three questions on 2026-12-22:
 
 - **The staleness bound** (D68). A node that is cut off may grant new access for 10 minutes. Each realm may choose from 2 minutes to 24 hours.
 - **What a node may hold** (D69). Every node may hold the whole tree for now. This is to be looked at again before nodes stand in places that the realm doesn't control.
+- **The old tree after a restore** (D69). It isn't used until somebody with the root key's file and its recovery key has looked through it. Until then the realm grants no new access.
 
 C30a's part 1 answers the rest with Claude's defaults, which are proposed and not settled. Their record comes with its part 2, and the [design backlog](design-backlog.md) has them under D68 to D72:
 
@@ -177,7 +178,6 @@ C30a's part 1 answers the rest with Claude's defaults, which are proposed and no
 
 Still open too:
 
-- **Whether the old tree may be used after a restore** (D69). That is the project owner's to answer. It is built as no.
 - **Transparency.** Whether signed roots should also go into an append-only transparency log, so auditors can detect a forked tree. A node sees a fork only when it is shown both sides of it, within one epoch of each other. A thief who stays two epochs ahead of the service isn't seen ([0084](../decisions/0084-the-authorization-trees-format.md), Consequences).
 
 ## Sources

@@ -94,8 +94,8 @@ interface authz {
         /// The disk is a restored or a copied one, which holds a realm. The
         /// tree may give back access that was revoked since. Nothing is
         /// signed, no root is served, and no set is taken until the ceremony
-        /// brings a new key with `replace_key`. This is a default, and the
-        /// project owner hasn't decided it.
+        /// brings a new key with `replace_key`. The project owner decided
+        /// this on 2026-12-22.
         restored = 5,
         /// There is no state, and there may have been a realm. A person ends
         /// it with `settle`.
