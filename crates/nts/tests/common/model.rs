@@ -371,6 +371,10 @@ pub struct Net {
     pub addressed: bool,
     pub resolvers: usize,
     pub changes: u64,
+    /// Whether there are no random numbers, and how often a round wanted
+    /// some.
+    pub dry: bool,
+    pub fresh: u64,
     /// How many packets of 100 are lost.
     pub loses: u64,
     way: Vec<(u64, Event)>,
@@ -405,6 +409,8 @@ impl Net {
             addressed: true,
             resolvers: 1,
             changes: 0,
+            dry: false,
+            fresh: 0,
             loses: 0,
             way: Vec::new(),
             flows: 0,
@@ -754,7 +760,13 @@ impl Outside for Net {
         s.now()
     }
 
+    fn fresh(&mut self) -> bool {
+        self.fresh += 1;
+        !self.dry
+    }
+
     fn random(&mut self, out: &mut [u8]) {
+        assert!(self.fresh > 0, "no round has begun");
         let mut s = self.s.borrow_mut();
         out.iter_mut().for_each(|b| *b = s.rng.next() as u8);
     }

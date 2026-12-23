@@ -357,6 +357,68 @@ fn no_way_out() {
     });
 }
 
+/// No round starts without random numbers, and nobody is told that one did.
+#[test]
+fn a_round_waits_for_random_numbers() {
+    sim(&honest(), |sim| {
+        sim.net.dry = true;
+        sim.pass(MINUTE);
+        let wanted = sim.net.fresh;
+        assert!((25..=31).contains(&wanted), "{wanted} times in a minute");
+        assert_eq!((sim.states(), sim.asked()), (vec![], 0));
+        sim.net.dry = false;
+        assert!(sim.run(2 * MINUTE, |sim| sim.off().is_some()));
+        assert_eq!(sim.net.fresh, wanted + 1, "once for a round");
+        // And six hours later, when the last round went well.
+        sim.net.dry = true;
+        sim.pass(AGAIN + AGAIN / 10);
+        let asked = sim.asked();
+        sim.pass(MINUTE);
+        assert_eq!(sim.asked(), asked);
+        let wanted = sim.net.fresh - wanted;
+        assert!(wanted <= 2_200, "{wanted}: it goes round");
+        sim.net.dry = false;
+        sim.pass(MINUTE);
+        assert!(sim.asked() > asked);
+        assert_eq!(sim.handed(), [Ok(1), Ok(2)]);
+    });
+}
+
+/// A restore, or a session that is gone, ends the round. It is nobody's
+/// fault, so no server waits longer for it, and none is asked again at once.
+#[test]
+fn a_round_that_is_broken_off() {
+    for lost in [false, true] {
+        sim(&honest(), |sim| {
+            assert!(!sim.asker.asks());
+            sim.asker.break_off(&mut sim.net, &mut sim.service);
+            assert_eq!(sim.states(), [], "there was nothing to end");
+            for turn in 1..=6 {
+                assert!(sim.run(3 * MINUTE, |sim| sim.asker.asks()), "{turn}");
+                sim.pass(100 * MS);
+                let asked = sim.asked();
+                sim.net.addressed = !lost;
+                sim.asker.break_off(&mut sim.net, &mut sim.service);
+                assert!(!sim.asker.asks());
+                let end = if lost { N::NO_ADDRESS } else { N::TRYING };
+                assert_eq!(sim.states().last(), Some(&end));
+                // The world's own book of the rounds.
+                sim.s.borrow_mut().round = None;
+                if lost {
+                    sim.net.addressed = true;
+                    sim.net.changes += 1;
+                }
+                sim.pass(FIRST_DELAY / 2);
+                // The other four may be asked, once there is a network.
+                assert_eq!(sim.asked() > asked, lost, "{turn}");
+            }
+            assert!(sim.run(3 * MINUTE, |sim| sim.off().is_some()));
+            let failed = |n: &Note| matches!(n, Note::Failed { .. });
+            assert!(!sim.s.borrow().notes.iter().any(failed));
+        });
+    }
+}
+
 #[test]
 fn a_change_of_the_network_starts_the_delays_again() {
     let mut models = honest();
@@ -598,6 +660,25 @@ fn a_result_waits_for_the_record() {
     // It isn't a failure: nobody was asked again.
     assert_eq!(sim.asked(), 3);
     assert_eq!(sim.states(), [N::TRYING]);
+}
+
+/// After a restore, a result that nobody could take yet is of no use either:
+/// the count may have jumped since.
+#[test]
+fn a_kept_result_is_thrown_away() {
+    let models = honest();
+    let list = list(&models);
+    let mut disk = Disk::new();
+    disk.mode = Mode::Hangs;
+    let mut sim = Sim::new(&models, &list, world(), disk);
+    assert!(sim.run(MINUTE, |sim| !sim.handed().is_empty()));
+    assert!(!sim.asker.asks());
+    let (handed, asked) = (sim.handed().len(), sim.asked());
+    sim.asker.break_off(&mut sim.net, &mut sim.service);
+    sim.pass(HAND_IN_AGAIN + S);
+    assert_eq!((sim.handed().len(), sim.asked()), (handed, asked));
+    assert!(sim.run(5 * MINUTE, |sim| sim.off().is_some()));
+    assert_eq!(sim.asked(), asked + 3, "it asked anew");
 }
 
 /// Where the wrong date comes from.
