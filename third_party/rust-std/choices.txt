@@ -1,8 +1,119 @@
 # What Rust's `std` picks for aarch64-unknown-none, with std.patch (C26a):
 # for each `cfg_select!` of a compiled file, the condition that holds and the
-# start of what it picks. Then every compiled file of std/src/sys/.
+# start of what it picks. For each `#[cfg]`, `#[cfg_attr]` and `cfg!` that asks
+# for the system, whether it holds, the condition, and the start of the item.
+# Then every compiled file of std/src/sys/.
 #
 # cargo xtask std-programs --write makes this file. Look at each change.
+
+../../backtrace/src/backtrace/mod.rs: doesn't hold: # [ cfg ( all ( target_env = "sgx" , target_vendor = "fortanix" ) ) ]
+    mod sgx_image_base { # [ cfg ( not
+
+../../backtrace/src/backtrace/mod.rs: doesn't hold: # [ cfg ( all ( target_env = "sgx" , target_vendor = "fortanix" , not ( feature = "std" ) ) ) ]
+    pub use sgx_image_base::imp::
+
+../../backtrace/src/backtrace/mod.rs: doesn't hold: # [ cfg ( any ( all ( unix , not ( target_os = "emscripten" ) , not ( all ( target_os = "ios" , target_arch = "arm" ) ) , ) , all ( target_env = "sgx" , target_vendor = "fortanix" , ) , ) ) ]
+    { mod libunwind ; use self::
+
+../../backtrace/src/backtrace/mod.rs: doesn't hold: # [ cfg ( all ( windows , not ( target_vendor = "uwp" ) ) ) ]
+    { cfg_if::cfg_if ! { if
+
+../../backtrace/src/lib.rs: doesn't hold: # ! [ cfg_attr ( all ( feature = "std" , target_env = "sgx" , target_vendor = "fortanix" ) , feature ( sgx_platform ) ) ]
+    # ! [ warn ( rust_2018_idioms ) ]
+
+../../backtrace/src/lib.rs: doesn't hold: # [ cfg ( all ( target_env = "sgx" , target_vendor = "fortanix" , not ( feature = "std" ) ) ) ]
+    { pub use self::backtrace :
+
+../../backtrace/src/lib.rs: doesn't hold: # [ cfg ( all ( windows , any ( target_env = "msvc" , all ( target_env = "gnu" , any ( target_arch = "x86" , target_arch = "arm" ) ) ) , not ( target_vendor = "uwp" ) ) ) ]
+    mod dbghelp ; # [ cfg ( any
+
+../../backtrace/src/lib.rs: doesn't hold: # [ cfg ( any ( windows , target_os = "cygwin" ) ) ]
+    mod windows_sys ;
+
+../../backtrace/src/print.rs: doesn't hold: # [ cfg ( target_os = "fuchsia" ) ]
+    mod fuchsia ; pub struct BacktraceFmt < '
+
+../../backtrace/src/print.rs: doesn't hold: # [ cfg ( target_os = "fuchsia" ) ]
+    fuchsia::print_dso_context ( self . fmt
+
+../../backtrace/src/print.rs: doesn't hold: # [ cfg ( target_os = "fuchsia" ) ]
+    fuchsia::finish_context ( self . fmt
+
+../../backtrace/src/print.rs: doesn't hold: cfg ! ( target_os = "fuchsia" )
+
+../../backtrace/src/symbolize/mod.rs: doesn't hold: # [ cfg ( all ( windows , target_env = "msvc" , not ( target_vendor = "uwp" ) ) ) ]
+    { mod dbghelp ; use dbghelp as imp
+
+../../backtrace/src/symbolize/mod.rs: doesn't hold: # [ cfg ( all ( any ( unix , all ( windows , target_env = "gnu" ) ) , not ( target_vendor = "uwp" ) , not ( target_os = "emscripten" ) , any ( not ( backtrace_in_libstd ) , feature = "backtrace" ) , ) ...
+    { mod gimli ; use gimli as imp
+
+../../backtrace/src/types.rs: doesn't hold: # [ cfg ( unix ) ]
+    { use std::ffi::
+
+../../backtrace/src/types.rs: doesn't hold: # [ cfg ( windows ) ]
+    { use std::ffi::
+
+../../core/src/keyword_docs.rs: doesn't hold: # [ cfg_attr ( target_os = "wasi" , doc = "```rust,ignore (thread::spawn not supported)" ) ]
+    # [ cfg_attr ( not ( target_os =
+
+../../core/src/keyword_docs.rs: holds: # [ cfg_attr ( not ( target_os = "wasi" ) , doc = "```rust" ) ]
+    const _ : ( ) = ( )
+
+alloc.rs: doesn't hold: cfg ! ( panic = "immediate-abort" )
+
+fs.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , target_os = "wasi" , target_env = "sgx" , target_os = "xous" , target_os = "trusty" , target_os = "l4re" , ) ) ) ) ]
+    mod tests ; use crate::ffi
+
+fs.rs: doesn't hold: # [ cfg_attr ( unix , doc = "```no_run" ) ]
+    # [ cfg_attr ( not ( unix )
+
+fs.rs: holds: # [ cfg_attr ( not ( unix ) , doc = "```ignore" ) ]
+    # [ must_use ] # [ stable (
+
+io/stdio.rs: doesn't hold: # [ cfg ( windows ) ]
+    impl StdoutRaw { # [ inline ] fn
+
+io/stdio.rs: doesn't hold: # [ cfg ( windows ) ]
+    impl StderrRaw { # [ inline ] fn
+
+io/stdio.rs: doesn't hold: # [ cfg ( any ( target_os = "linux" , target_os = "android" ) ) ]
+    impl StdinLock < ' _ > { pub
+
+io/stdio.rs: doesn't hold: # [ cfg ( windows ) ]
+    { if let Ok ( mut w )
+
+io/stdio.rs: doesn't hold: # [ cfg ( windows ) ]
+    { if let Ok ( mut w )
+
+lib.rs: doesn't hold: # ! [ cfg_attr ( all ( target_vendor = "fortanix" , target_env = "sgx" ) , feature ( slice_index_methods , coerce_unsized , sgx_platform ) ) ]
+    # ! [ cfg_attr ( all ( test
+
+lib.rs: doesn't hold: # ! [ cfg_attr ( all ( test , target_os = "uefi" ) , feature ( uefi_std ) ) ]
+    # ! [ cfg_attr ( target_family = "wasm"
+
+lib.rs: doesn't hold: # ! [ cfg_attr ( target_family = "wasm" , feature ( stdarch_wasm_atomic_wait ) ) ]
+    # ! [ cfg_attr ( target_arch = "wasm64"
+
+lib.rs: holds: # [ cfg ( not ( all ( windows , target_env = "msvc" ) ) ) ]
+    extern crate libc ; # [ doc (
+
+lib.rs: doesn't hold: # [ cfg ( all ( not ( all ( windows , target_env = "msvc" , not ( target_vendor = "uwp" ) ) ) , feature = "miniz_oxide" ) ) ]
+    extern crate miniz_oxide ; # [ cfg (
+
+net/ip_addr.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , all ( target_os = "wasi" , target_env = "p1" ) , target_os = "l4re" ) ) ) ) ]
+    mod tests ; # [ stable ( feature
+
+net/mod.rs: doesn't hold: # [ cfg ( all ( test , not ( target_os = "l4re" ) ) ) ]
+    pub ( crate ) mod tests ; mod
+
+net/socket_addr.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , all ( target_os = "wasi" , target_env = "p1" ) , target_os = "l4re" ) ) ) ) ]
+    mod tests ; # [ stable ( feature
+
+net/tcp.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , all ( target_os = "wasi" , target_env = "p1" ) , target_os = "xous" , target_os = "trusty" , target_os = "l4re" , ) ) ) ) ]
+    mod tests ; use crate::fmt
+
+net/udp.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , all ( target_os = "wasi" , target_env = "p1" ) , target_env = "sgx" , target_os = "xous" , target_os = "trusty" , target_os = "l4re" , ) ) ...
+    mod tests ; use crate::fmt
 
 os/mod.rs: _
     pub mod darwin ; pub mod linux ; pub mod unix ; pub mod wasi ; pub mod wasip2 ; pub mod windows ;
@@ -10,8 +121,215 @@ os/mod.rs: _
 os/mod.rs: _
     nothing
 
+os/mod.rs: doesn't hold: # [ cfg ( any ( unix , target_os = "hermit" , target_os = "trusty" , target_os = "wasi" , target_os = "motor" , doc ) ) ]
+    pub mod fd ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( any ( target_os = "linux" , target_os = "android" , target_os = "cygwin" , doc ) ) ]
+    mod net ; # [ cfg ( target_os
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "aix" ) ]
+    pub mod aix ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "android" ) ]
+    pub mod android ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "cygwin" ) ]
+    pub mod cygwin ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "dragonfly" ) ]
+    pub mod dragonfly ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "emscripten" ) ]
+    pub mod emscripten ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "espidf" ) ]
+    pub mod espidf ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) ]
+    pub mod fortanix_sgx ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "freebsd" ) ]
+    pub mod freebsd ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "fuchsia" ) ]
+    pub mod fuchsia ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "haiku" ) ]
+    pub mod haiku ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "hermit" ) ]
+    pub mod hermit ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "horizon" ) ]
+    pub mod horizon ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "hurd" ) ]
+    pub mod hurd ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "illumos" ) ]
+    pub mod illumos ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "ios" ) ]
+    pub mod ios ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "l4re" ) ]
+    pub mod l4re ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "macos" ) ]
+    pub mod macos ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "motor" ) ]
+    pub mod motor ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "netbsd" ) ]
+    pub mod netbsd ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( any ( target_os = "nto" , target_os = "qnx" ) ) ]
+    pub mod nto ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "nuttx" ) ]
+    pub mod nuttx ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "openbsd" ) ]
+    pub mod openbsd ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "redox" ) ]
+    pub mod redox ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "rtems" ) ]
+    pub mod rtems ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "solaris" ) ]
+    pub mod solaris ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "solid_asp3" ) ]
+    pub mod solid ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "trusty" ) ]
+    pub mod trusty ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "uefi" ) ]
+    pub mod uefi ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "vita" ) ]
+    pub mod vita ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "vxworks" ) ]
+    pub mod vxworks ; # [ cfg (
+
+os/mod.rs: doesn't hold: # [ cfg ( target_os = "xous" ) ]
+    pub mod xous ;
+
+panicking.rs: doesn't hold: # [ cfg ( panic = "immediate-abort" ) ]
+    # [ unstable ( feature = "update_panic_count" ,
+
+panicking.rs: holds: # [ cfg ( not ( panic = "immediate-abort" ) ) ]
+    # [ unstable ( feature = "update_panic_count" ,
+
+panicking.rs: doesn't hold: # [ cfg ( panic = "immediate-abort" ) ]
+    pub unsafe fn catch_unwind < R , F
+
+panicking.rs: holds: # [ cfg ( not ( panic = "immediate-abort" ) ) ]
+    pub ( crate ) unsafe fn catch_unwind <
+
+panicking.rs: holds: # [ cfg_attr ( not ( panic = "immediate-abort" ) , inline ( never ) , cold , optimize ( size ) ) ]
+    # [ cfg_attr ( panic = "immediate-abort" ,
+
+panicking.rs: doesn't hold: # [ cfg_attr ( panic = "immediate-abort" , inline ) ]
+    # [ track_caller ] # [ rustc_do_not_const_check ]
+
+panicking.rs: doesn't hold: cfg ! ( panic = "immediate-abort" )
+
+panicking.rs: doesn't hold: # [ cfg_attr ( panic = "immediate-abort" , inline ) ]
+    pub ( crate ) fn resume_unwind ( payload
+
+panicking.rs: holds: # [ cfg ( not ( panic = "immediate-abort" ) ) ]
+    fn rust_panic ( msg : & mut dyn
+
+panicking.rs: doesn't hold: # [ cfg ( panic = "immediate-abort" ) ]
+    fn rust_panic ( _ : & mut dyn
+
+path.rs: doesn't hold: cfg ! ( target_os = "cygwin" )
+
+process.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , target_os = "wasi" , target_env = "sgx" , target_os = "xous" , target_os = "trusty" , target_os = "hermit" , target_os = "l4re" , ) ) ) )  ...
+    mod tests ; use crate::ffi
+
+rt.rs: holds: # [ cfg ( not ( panic = "immediate-abort" ) ) ]
+    if let Some ( mut out ) =
+
+rt.rs: doesn't hold: # [ cfg ( panic = "immediate-abort" ) ]
+    { let _ = format_args ! ( $
+
+rt.rs: doesn't hold: # [ cfg_attr ( target_os = "teeos" , allow ( unused_unsafe ) ) ]
+    unsafe { sys::init ( argc
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    use crate::sync::atomic
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    use crate::thread ; mod condvar
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    failed : Atomic < bool > , }
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    failed : AtomicBool::new ( false
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    panicking : thread::panicking ( )
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    pub ( crate ) fn done ( &
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    pub ( crate ) fn done ( &
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    pub ( crate ) fn get ( &
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    pub ( crate ) fn get ( &
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    self . failed . store ( false ,
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    panicking : bool , } # [ stable
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    _never : ! , } # [ stable
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    # [ stable ( feature = "sync_poison" ,
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    # [ stable ( feature = "sync_poison" ,
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    TryLockError::Poisoned ( . . )
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    TryLockError::Poisoned ( ref p )
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    TryLockError::Poisoned ( . . )
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    TryLockError::Poisoned ( ref p )
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    TryLockError::Poisoned ( ref p )
+
+sync/poison.rs: holds: # [ cfg ( not ( panic = "unwind" ) ) ]
+    TryLockError::Poisoned ( ref p )
+
+sync/poison.rs: doesn't hold: # [ cfg ( panic = "unwind" ) ]
+    Err ( PoisonError { data } ) =
+
 sync/reentrant_lock.rs: target_has_atomic = "64"
     use crate::sync::atomic::Ordering::Relaxed ; use crate::sync::atomic::{ Atomic , AtomicU64 } ; struct Tid ( Atomic < u64 > ) ; impl Tid { const fn new ( ) -> Self { Self ( AtomicU64::new ( 0 ) ) } # [ ...
+
+sys/alloc/mod.rs: doesn't hold: cfg ! ( any ( all ( target_arch = "riscv32" , any ( target_os = "espidf" , target_os = "zkvm" ) ) , all ( target_arch = "xtensa" , target_os = "espidf" ) , ) )
 
 sys/alloc/mod.rs: target_os = "none"
     mod aspis ; use aspis as imp ;
@@ -19,17 +337,176 @@ sys/alloc/mod.rs: target_os = "none"
 sys/alloc/mod.rs: _
     pub use imp::alloc_zeroed ;
 
+sys/args/mod.rs: doesn't hold: # [ cfg ( any ( all ( target_family = "unix" , not ( any ( target_os = "espidf" , target_os = "vita" ) ) ) , target_family = "windows" , target_os = "hermit" , target_os = "motor" , target_os = "uefi" ...
+    mod common ; cfg_select ! { any (
+
 sys/args/mod.rs: _
     mod unsupported ; pub use unsupported::* ;
 
 sys/backtrace.rs: _
     false
 
+sys/backtrace.rs: doesn't hold: # [ cfg ( all ( target_os = "nto" , any ( target_env = "nto70" , target_env = "nto71" ) ) ) ]
+    if libc::__my_thread_exit as * mut
+
+sys/backtrace.rs: doesn't hold: # [ cfg ( unix ) ]
+    BytesOrWideString::Bytes ( bytes ) =
+
+sys/backtrace.rs: holds: # [ cfg ( not ( unix ) ) ]
+    BytesOrWideString::Bytes ( bytes ) =
+
+sys/backtrace.rs: doesn't hold: # [ cfg ( windows ) ]
+    BytesOrWideString::Wide ( wide ) =
+
+sys/backtrace.rs: holds: # [ cfg ( not ( windows ) ) ]
+    BytesOrWideString::Wide ( _wide ) =
+
+sys/backtrace.rs: doesn't hold: # [ cfg ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) ]
+    pub fn set_image_base ( ) { let image_base
+
+sys/backtrace.rs: holds: # [ cfg ( not ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) ) ]
+    pub fn set_image_base ( ) { }
+
+sys/cmath.rs: doesn't hold: # [ cfg_attr ( target_env = "msvc" , link_name = "_hypot" ) ]
+    pub safe fn hypot ( x : f64
+
+sys/cmath.rs: doesn't hold: # [ cfg_attr ( target_env = "msvc" , link_name = "_hypotf" ) ]
+    pub safe fn hypotf ( x : f32
+
+sys/cmath.rs: holds: # [ cfg ( not ( target_os = "aix" ) ) ]
+    pub safe fn lgammaf_r ( n : f32
+
 sys/cmath.rs: _
     unsafe extern "C" { pub safe fn acosf ( n : f32 ) -> f32 ; pub safe fn acoshf ( n : f32 ) -> f32 ; pub safe fn asinf ( n : f32 ) -> f32 ; pub safe fn asinhf ( n : f32 ) -> f32 ; pub safe fn atan2f ( a ...
 
+sys/cmath.rs: doesn't hold: # [ cfg ( target_os = "aix" ) ]
+    pub fn lgammaf_r ( n : f32 ,
+
+sys/configure_builtins.rs: doesn't hold: # [ cfg_attr ( target_vendor = "apple" , unsafe ( link_section = "__DATA,__mod_init_func,mod_init_funcs" ) ) ]
+    # [ cfg_attr ( target_os = "windows" ,
+
+sys/configure_builtins.rs: doesn't hold: # [ cfg_attr ( target_os = "windows" , unsafe ( link_section = ".CRT$XCT" ) ) ]
+    # [ cfg_attr ( not ( any (
+
+sys/configure_builtins.rs: holds: # [ cfg_attr ( not ( any ( target_vendor = "apple" , target_os = "windows" ) ) , unsafe ( link_section = ".init_array.90" ) ) ]
+    static RUST_LSE_INIT : extern "C" fn ( )
+
+sys/env/mod.rs: doesn't hold: # [ cfg ( any ( target_family = "unix" , target_os = "hermit" , target_os = "motor" , all ( target_vendor = "fortanix" , target_env = "sgx" ) , target_os = "solid_asp3" , target_os = "uefi" , target_o ...
+    mod common ; cfg_select ! { target_family =
+
 sys/env/mod.rs: _
     mod unsupported ; pub use unsupported::* ;
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "aix" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "android" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "cygwin" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "dragonfly" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "emscripten" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "espidf" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "freebsd" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "fuchsia" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "haiku" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "hermit" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "horizon" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "hurd" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "illumos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "ios" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "l4re" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "linux" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "macos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "netbsd" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "nto" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "qnx" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "nuttx" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "openbsd" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "redox" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "rtems" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "solaris" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "solid_asp3" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "tvos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "uefi" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "vexos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "visionos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "vita" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "vxworks" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( all ( target_family = "wasm" , not ( any ( target_os = "emscripten" , target_os = "linux" ) ) ) ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "watchos" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "windows" ) ]
+    pub mod os { pub const FAMILY :
+
+sys/env_consts.rs: doesn't hold: # [ cfg ( target_os = "zkvm" ) ]
+    pub mod os { pub const FAMILY :
 
 sys/exit.rs: _
     # [ cfg_attr ( any ( test , doctest ) , expect ( dead_code ) ) ] pub fn unique_thread_exit ( ) { }
@@ -46,6 +523,63 @@ sys/fd/mod.rs: _
 sys/fs/mod.rs: _
     mod unsupported ; use unsupported as imp ;
 
+sys/fs/mod.rs: holds: # [ cfg ( not ( any ( target_family = "unix" , target_os = "windows" , target_os = "wasi" ) ) ) ]
+    # [ inline ] pub fn with_native_path <
+
+sys/fs/mod.rs: holds: # [ cfg ( not ( windows ) ) ]
+    return imp::remove_dir_all ( path )
+
+sys/fs/mod.rs: doesn't hold: # [ cfg ( windows ) ]
+    with_native_path ( path , & imp::
+
+sys/fs/mod.rs: doesn't hold: # [ cfg ( windows ) ]
+    return imp::symlink ( original ,
+
+sys/fs/mod.rs: holds: # [ cfg ( not ( windows ) ) ]
+    with_native_path ( original , & | original |
+
+sys/fs/mod.rs: holds: # [ cfg ( not ( windows ) ) ]
+    return imp::copy ( from ,
+
+sys/fs/mod.rs: doesn't hold: # [ cfg ( windows ) ]
+    with_native_path ( from , & | from |
+
+sys/fs/mod.rs: holds: # [ cfg ( not ( windows ) ) ]
+    return imp::exists ( path )
+
+sys/fs/mod.rs: doesn't hold: # [ cfg ( windows ) ]
+    with_native_path ( path , & imp::
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "netbsd" ) , allow ( unused ) ) ]
+    mod c_opaque ; # [ cfg_attr ( not
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused ) ) ]
+    mod small_c_string ; # [ cfg_attr ( not
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "windows" ) , allow ( unused ) ) ]
+    mod wstr ; # [ cfg ( test
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "netbsd" ) , allow ( unused ) ) ]
+    pub use c_opaque::COpaque ; #
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused ) ) ]
+    pub use small_c_string::{ run_path_with_cstr ,
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "windows" ) , allow ( unused ) ) ]
+    pub use wstr::WStrUnits ; #
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "windows" ) , allow ( unused ) ) ]
+    pub fn mul_div_u64 ( value : u64 ,
+
+sys/helpers/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused ) ) ]
+    pub fn ignore_notfound < T > ( result
+
+sys/helpers/small_c_string.rs: holds: # [ cfg ( not ( target_os = "espidf" ) ) ]
+    const MAX_STACK_ALLOCATION : usize = 384 ; #
+
+sys/helpers/small_c_string.rs: doesn't hold: # [ cfg ( target_os = "espidf" ) ]
+    const MAX_STACK_ALLOCATION : usize = 32 ; const
+
 sys/io/error/mod.rs: target_os = "none"
     mod generic ; pub use generic::* ;
 
@@ -55,8 +589,29 @@ sys/io/kernel_copy/mod.rs: _
 sys/io/mod.rs: _
     mod unsupported ; pub use unsupported::* ;
 
+sys/io/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused_imports ) ) ]
+    # [ cfg ( all ( target_family =
+
+sys/io/mod.rs: doesn't hold: # [ cfg ( all ( target_family = "unix" , not ( any ( target_os = "dragonfly" , target_os = "vxworks" , target_os = "rtems" ) ) ) ) ]
+    pub use error::errno_location ; #
+
+sys/io/mod.rs: doesn't hold: # [ cfg ( any ( all ( target_family = "unix" , not ( any ( target_os = "espidf" , target_os = "lynxos178" , target_os = "qurt" , target_os = "rtems" , target_os = "vxworks" , ) ) ) , target_os = "wasi ...
+    pub use error::set_errno ; pub
+
+sys/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused ) ) ]
+    pub ( crate ) trait AsInner < Inner
+
+sys/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused ) ) ]
+    pub ( crate ) trait AsInnerMut < Inner
+
 sys/net/connection/mod.rs: _
     mod unsupported ; pub use unsupported::* ;
+
+sys/net/connection/mod.rs: holds: # [ cfg_attr ( not ( any ( target_os = "linux" , target_os = "windows" ) ) , allow ( dead_code ) ) ]
+    fn each_addr < A : crate::
+
+sys/net/connection/mod.rs: holds: # [ cfg ( not ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) ) ]
+    pub ( crate ) fn lookup_host_string ( addr
 
 sys/net/hostname/mod.rs: _
     mod unsupported ; pub use unsupported::hostname ;
@@ -70,8 +625,12 @@ sys/pal/mod.rs: target_os = "none"
 sys/path/mod.rs: _
     mod unix ; pub use unix::* ;
 
+sys/path/unix.rs: doesn't hold: cfg ! ( any ( unix , target_os = "hermit" , target_os = "wasi" , target_os = "motor" ) )
+
 sys/paths/mod.rs: _
     mod unsupported ; use unsupported as imp ;
+
+sys/personality/dwarf/eh.rs: doesn't hold: cfg ! ( all ( target_vendor = "apple" , not ( target_os = "watchos" ) , target_arch = "arm" ) )
 
 sys/personality/mod.rs: _
     nothing
@@ -79,11 +638,35 @@ sys/personality/mod.rs: _
 sys/pipe/mod.rs: _
     mod unsupported ; pub use unsupported::{ Pipe , pipe } ;
 
+sys/pipe/unsupported.rs: doesn't hold: # [ cfg ( any ( unix , target_os = "hermit" , target_os = "wasi" ) ) ]
+    mod unix_traits { use super::Pipe
+
+sys/platform_version/mod.rs: doesn't hold: # [ cfg ( target_vendor = "apple" ) ]
+    mod darwin ;
+
 sys/process/mod.rs: _
     mod unsupported ; use unsupported as imp ;
 
+sys/process/mod.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( dead_code ) ) ]
+    mod env ; pub use env::
+
+sys/process/mod.rs: doesn't hold: # [ cfg ( target_os = "linux" ) ]
+    pub use imp::PidFd ; #
+
+sys/process/mod.rs: doesn't hold: # [ cfg ( target_family = "unix" ) ]
+    pub use imp::getppid ; pub
+
+sys/process/mod.rs: doesn't hold: # [ cfg ( any ( all ( target_family = "unix" , not ( any ( target_os = "espidf" , target_os = "horizon" , target_os = "vita" , target_os = "nuttx" , target_os = "l4re" ) ) ) , target_os = "windows" )  ...
+    pub fn output ( cmd : & mut
+
+sys/process/mod.rs: holds: # [ cfg ( not ( any ( all ( target_family = "unix" , not ( any ( target_os = "espidf" , target_os = "horizon" , target_os = "vita" , target_os = "nuttx" , target_os = "l4re" ) ) ) , target_os = "windo ...
+    pub use imp::output ;
+
 sys/random/mod.rs: target_os = "none"
     mod aspis ; pub use aspis::{ fill_bytes , hashmap_random_keys } ;
+
+sys/random/mod.rs: doesn't hold: # [ cfg ( not ( any ( target_os = "none" , target_os = "linux" , target_os = "android" , all ( target_family = "wasm" , target_os = "unknown" ) , all ( target_os = "wasi" , not ( target_env = "p1" ) ) ...
+    pub fn hashmap_random_keys ( ) -> (
 
 sys/stdio/mod.rs: _
     mod unsupported ; pub use unsupported::* ;
@@ -93,6 +676,12 @@ sys/sync/condvar/mod.rs: target_os = "none"
 
 sys/sync/futex/mod.rs: target_os = "none"
     mod aspis ; pub use aspis::* ;
+
+sys/sync/mod.rs: doesn't hold: # [ cfg ( any ( all ( target_vendor = "fortanix" , target_env = "sgx" ) , test ) ) ]
+    # [ cfg_attr ( not ( all (
+
+sys/sync/mod.rs: holds: # [ cfg_attr ( not ( all ( target_vendor = "fortanix" , target_env = "sgx" ) ) , allow ( dead_code ) ) ]
+    pub ( crate ) mod unsafe_list ; pub
 
 sys/sync/mutex/mod.rs: target_os = "none"
     mod futex ; pub use futex::Mutex ;
@@ -109,8 +698,14 @@ sys/sync/thread_parking/mod.rs: target_os = "none"
 sys/thread/mod.rs: target_os = "none"
     mod aspis ; pub use aspis::sleep ; # [ expect ( dead_code ) ] mod unsupported ; pub use unsupported::{ DEFAULT_MIN_STACK_SIZE , Thread , available_parallelism , current_os_id , set_name , yield_now ,  ...
 
+sys/thread/mod.rs: holds: # [ cfg ( not ( any ( target_os = "freebsd" , target_os = "netbsd" , target_os = "linux" , target_os = "android" , target_os = "solaris" , target_os = "illumos" , target_os = "dragonfly" , target_os = ...
+    pub fn sleep_until ( deadline : crate :
+
 sys/thread_local/mod.rs: target_os = "none"
     mod native ; pub use native::{ EagerStorage , LazyStorage , thread_local_inner } ; pub ( crate ) use native::{ LocalPointer , local_pointer } ;
+
+sys/thread_local/mod.rs: holds: # [ cfg ( all ( any ( target_thread_local , target_os = "none" ) , not ( all ( target_family = "wasm" , not ( target_feature = "atomics" ) , not ( target_os = "wasi" ) ) ) ) ) ]
+    pub ( crate ) mod destructors { cfg_select
 
 sys/thread_local/mod.rs: _
     mod list ; pub ( super ) use list::register ; pub ( crate ) use list::run ;
@@ -130,8 +725,23 @@ thread/current.rs: target_os = "none"
 thread/id.rs: target_has_atomic = "64"
     use crate::sync::atomic::AtomicU64 ; static COUNTER : Atomic < u64 > = AtomicU64::new ( 0 ) ; let mut last = COUNTER . load ( Ordering::Relaxed ) ; loop { let Some ( id ) = last . checked_add ( 1 ) el ...
 
+thread/id.rs: holds: # [ cfg ( any ( not ( target_thread_local ) , target_has_atomic = "64" ) ) ]
+    pub ( super ) fn from_u64 ( v
+
+thread/join_handle.rs: doesn't hold: # [ cfg_attr ( target_os = "teeos" , must_use ) ]
+    pub struct JoinHandle < T > ( pub
+
+thread/local.rs: holds: # [ cfg_attr ( not ( panic = "immediate-abort" ) , inline ( never ) ) ]
+    # [ track_caller ] # [ cold ]
+
 thread/main_thread.rs: target_has_atomic = "64"
     use super::id::ThreadId ; use crate::sync::atomic::Ordering::Relaxed ; use crate::sync::atomic::{ Atomic , AtomicU64 } ; static MAIN : Atomic < u64 > = AtomicU64::new ( 0 ) ; pub ( super ) fn get ( )  ...
+
+thread/mod.rs: doesn't hold: # [ cfg ( all ( test , not ( any ( target_os = "emscripten" , target_os = "wasi" ) ) ) ) ]
+    mod tests ; # [ stable ( feature
+
+time.rs: holds: # [ cfg_attr ( not ( target_os = "linux" ) , allow ( unused , reason = "not every platform has a specific `sleep_until`" ) ) ]
+    pub ( crate ) fn into_inner ( self
 
 # Compiled:
 sys/alloc/aspis.rs

@@ -22,11 +22,14 @@
 //! The key is a hash of all that goes in, so a finished one is used again. The folder keeps one.
 //!
 //! **The guards.** [`refuse_switch`] ends an xtask that was started with the
-//! switch, so none of its other children has it. This module's tests look
-//! for the switch, and for other ways to the same, in every file that can
-//! change a build. This file alone may name them.
+//! switch, with a program in the compiler's place, or with another toolchain,
+//! by its environment or by a configuration of cargo's, so none of its other
+//! children has it. This module's tests look for the switch, and for other
+//! ways to the same, in every file that can change a build. This file alone
+//! may name them. And they look at the result: no source outside `std` asks
+//! for an unstable feature.
 
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -38,6 +41,21 @@ use super::{build_dir, fail, root, std_choices};
 
 /// With this environment variable a stable compiler takes unstable code.
 const SWITCH: &str = "RUSTC_BOOTSTRAP";
+
+/// With these, cargo runs another program as the compiler.
+const COMPILERS: [&str; 2] = ["RUSTC", "CARGO_BUILD_RUSTC"];
+
+/// With these, it runs another program and hands it the compiler's command
+/// line. One that is empty means none.
+const WRAPPERS: [&str; 4] = [
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+];
+
+/// The toolchain that rustup takes, which it sets for each child too.
+const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 
 /// Where ASPIS's part is.
 const OURS: &str = "third_party/rust-std";
@@ -85,22 +103,85 @@ const CARGO: [&str; 10] = [
     "--quiet",
 ];
 
-/// Ends the process if it was started with [`SWITCH`]: every cargo that it
-/// starts would have it. `main` calls this before anything else.
+/// Ends the process if it was started with [`SWITCH`], or with another way
+/// to the same: every cargo that it starts would have it. `main` calls this
+/// before anything else.
 pub fn refuse_switch() {
-    if let Err(e) = check_switch(env::var_os(SWITCH).as_deref()) {
+    let checked = toolchain_file().and_then(|channel| {
+        check_environment(env::vars_os(), &channel)?;
+        check_configurations(&configurations())
+    });
+    if let Err(e) = checked {
         fail(e);
     }
 }
 
-fn check_switch(value: Option<&OsStr>) -> Result<(), String> {
-    match value {
-        None => Ok(()),
-        Some(_) => Err(format!(
-            "{SWITCH} is set. It would let every program use unstable features, and only the \
-             build of `std` may (ADR 0035, rule 1). Unset it"
-        )),
+/// The release that `rust-toolchain.toml` names.
+fn toolchain_file() -> Result<String, String> {
+    let name = "rust-toolchain.toml";
+    let text = fs::read_to_string(root().join(name)).map_err(|e| format!("{name}: {e}"))?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"'))
+        .map(str::to_string)
+        .ok_or_else(|| format!("{name} names no channel"))
+}
+
+fn check_environment(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+    channel: &str,
+) -> Result<(), String> {
+    for (name, value) in variables {
+        let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+        let refused = if COMPILERS.contains(&&*name) {
+            true
+        } else if WRAPPERS.contains(&&*name) {
+            !value.is_empty()
+        } else if name == TOOLCHAIN {
+            // `1.100.0-aarch64-apple-darwin`, say.
+            let rest = value.strip_prefix(channel);
+            !rest.is_some_and(|r| r.is_empty() || r.starts_with('-'))
+        } else {
+            name == SWITCH || name.ends_with("RUSTFLAGS") && opens_a_way(&value)
+        };
+        if refused {
+            return Err(format!("the variable {name} is set to `{value}`. {WHY}"));
+        }
     }
+    Ok(())
+}
+
+const WHY: &str = "It would let every program use unstable features, or another `std`, and only \
+                   the build of `std` may (ADR 0035, rule 1). Take it out";
+
+/// The configurations that cargo reads for the programs: those in every folder
+/// from the innermost workspace up, outside the repository too, and the user's.
+fn configurations() -> Vec<PathBuf> {
+    let inner = root().join(super::programs::STD_WORKSPACE);
+    let inner = fs::canonicalize(&inner).unwrap_or(inner);
+    let user = env::var_os("CARGO_HOME").map(PathBuf::from);
+    let user = user.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cargo")));
+    let mut found: Vec<PathBuf> = inner
+        .ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(user)
+        .flat_map(|dir| ["config.toml", "config"].map(|name| dir.join(name)))
+        .filter(|file| file.exists())
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+fn check_configurations(files: &[PathBuf]) -> Result<(), String> {
+    for file in files {
+        let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = String::from_utf8_lossy(&text);
+        if let Some((n, line)) = (text.lines().enumerate()).find(|(_, l)| configures_a_way(l)) {
+            let (file, line) = (file.display(), line.trim());
+            return Err(format!("{file}, line {}, has `{line}`. {WHY}", n + 1));
+        }
+    }
+    Ok(())
 }
 
 /// The flag that gives a build this `std`, for `programs` alone.
@@ -344,9 +425,11 @@ struct Toolchain {
 
 impl Toolchain {
     fn find() -> Result<Self, String> {
-        let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+        // The one that `rust-toolchain.toml` names: nothing else is let
+        // through by `refuse_switch`.
+        let rustc = "rustc";
         let ask = |argument: &[&str]| {
-            let out = Command::new(&rustc)
+            let out = Command::new(rustc)
                 .args(argument)
                 .current_dir(root())
                 .output();
@@ -567,42 +650,93 @@ impl Toolchain {
     }
 }
 
-/// Whether a line of a file gives the switch or a flag that does as much:
-/// the switch's name anywhere, another sysroot, or an unstable option of the
-/// compiler or of cargo, which is `-Z` where an argument can begin, with a
-/// letter after it or alone in quotation marks.
-#[cfg(test)]
+/// Whether a line of a file gives the switch or something that does as much:
+///
+/// - the switch's name, that of a compiler's wrapper or of rustup's choice
+///   of a toolchain, anywhere;
+/// - another compiler: `RUSTC` with `=`, with `:` or as a variable for a child;
+/// - another toolchain on a command line, as in `cargo +nightly`;
+/// - another sysroot;
+/// - an unstable option of the compiler or of cargo, which is `-Z` where an
+///   argument can begin, with a letter after it or alone in quotation marks.
 fn opens_a_way(line: &str) -> bool {
     let option = |at: usize| {
         let before = line[..at].chars().next_back();
         let after = line[at + 2..].chars().next();
-        let begins = before.is_none_or(|c| c.is_whitespace() || "\"'`=,([".contains(c));
+        let begins =
+            before.is_none_or(|c| c.is_whitespace() || c.is_control() || "\"'`=,([".contains(c));
         begins && after.is_some_and(|c| c.is_ascii_alphabetic() || c == '"' || c == '\'')
     };
-    line.contains(SWITCH)
-        || line.contains("--sysroot")
+    let names = [
+        SWITCH,
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "rustc-wrapper",
+        "rustc-workspace-wrapper",
+        TOOLCHAIN,
+        "--sysroot",
+        "cargo +",
+        "rustc +",
+        "+nightly",
+        "env(\"RUSTC\"",
+    ];
+    names.iter().any(|n| line.contains(n))
+        || sets(line, "RUSTC", &['=', ':'])
         || line.match_indices("-Z").any(|(at, _)| option(at))
 }
 
-/// Whether a file of the repository can change how a program is built.
+/// Whether a line of a configuration of cargo's does: as [`opens_a_way`], and
+/// with the key for the compiler, or the one for another file of settings.
+fn configures_a_way(line: &str) -> bool {
+    opens_a_way(line) || sets(line, "rustc", &['=']) || sets(line, "include", &['='])
+}
+
+/// Whether `name` stands in `line` as a word of its own, with one of `signs`
+/// behind it. It may have quotation marks and white space around it.
+fn sets(line: &str, name: &str, signs: &[char]) -> bool {
+    line.match_indices(name).any(|(at, _)| {
+        let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        let rest = line[at + name.len()..].trim_start_matches(['"', '\'', ' ', '\t']);
+        let alone = !line[..at].ends_with(part);
+        // `::` is a path.
+        alone && rest.starts_with(signs) && !rest.starts_with("::") && !rest.starts_with("==")
+    })
+}
+
+/// Whether a file of the repository can change how a program is built: by its
+/// name, or because it is a program that something can start. `text` is what
+/// it holds.
 #[cfg(test)]
-fn changes_a_build(path: &str) -> bool {
+fn changes_a_build(path: &str, text: &[u8], executable: bool) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
-    [
-        "Cargo.toml",
-        "build.rs",
-        "rust-toolchain.toml",
-        "clippy.toml",
-    ]
-    .contains(&name)
+    let script = text.starts_with(b"#!") && !text.starts_with(b"#![");
+    executable
+        || script
+        || name == "build.rs"
         || path.starts_with(".cargo/")
         || path.contains("/.cargo/")
         || path.starts_with(".github/")
         || name.contains("Dockerfile")
         || name.contains("akefile")
-        || ["sh", "py", "js", "yml", "yaml"].contains(&extension)
-        || extension == "rs" && (path.starts_with("xtask/") || path.starts_with("fuzz/gate/"))
+        || ["toml", "sh", "py", "js", "yml", "yaml"].contains(&extension)
+        || extension == "rs"
+            && ["xtask/", "fuzz/gate/", "tools/"]
+                .iter()
+                .any(|dir| path.starts_with(dir))
+}
+
+/// Whether a Rust source asks for unstable features: `feature(` in an
+/// attribute of the whole crate, behind a `cfg_attr` too.
+#[cfg(test)]
+fn asks_for_features(text: &str) -> bool {
+    let words = std_choices::words(text);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    words.windows(3).enumerate().any(|(at, w)| {
+        w == ["#", "!", "["]
+            && std_choices::closing(&words, at + 2)
+                .is_ok_and(|end| words[at..end].windows(2).any(|w| w == ["feature", "("]))
+    })
 }
 
 #[cfg(test)]
@@ -612,17 +746,80 @@ mod tests {
     /// This file, the only one that may name the switch.
     const HERE: &str = "xtask/src/std_lib.rs";
 
-    /// An xtask with the switch ends, before it starts anything.
+    /// An xtask with the switch ends, before it starts anything, and so does
+    /// one with any other way to the same in its environment.
     #[test]
     fn xtask_refuses_the_switch() {
-        assert_eq!(check_switch(None), Ok(()));
-        for value in ["1", "0", "", "aspis_pdp"] {
-            let e = check_switch(Some(OsStr::new(value))).unwrap_err();
-            assert!(e.contains(SWITCH), "{e}");
+        let check = |name: &str, value: &str| {
+            let all = [("PATH", "/bin"), (name, value), ("RUSTFLAGS", "-Dwarnings")];
+            let all = all.map(|(n, v)| (n.into(), v.into()));
+            check_environment(all, "1.100.0")
+        };
+        for (name, value) in [
+            ("RUSTC_BOOTSTRAP", "1"),
+            ("RUSTC_BOOTSTRAP", "0"),
+            ("RUSTC_BOOTSTRAP", ""),
+            ("RUSTC_BOOTSTRAP", "aspis_pdp"),
+            ("RUSTC", "rustc"),
+            ("CARGO_BUILD_RUSTC", "/x/rustc"),
+            ("RUSTC_WRAPPER", "tools/ci/rustc"),
+            ("RUSTC_WORKSPACE_WRAPPER", "x"),
+            ("CARGO_BUILD_RUSTC_WRAPPER", "x"),
+            ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "x"),
+            ("RUSTUP_TOOLCHAIN", "nightly-aarch64-apple-darwin"),
+            ("RUSTUP_TOOLCHAIN", "1.100.01"),
+            ("CARGO_BUILD_RUSTFLAGS", "--sysroot=x"),
+            ("CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS", "-Zx=y"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Dwarnings\x1f-Zx=y"),
+        ] {
+            let e = check(name, value).unwrap_err();
+            assert!(e.contains(name) && e.contains("0035"), "{e}");
+        }
+        for (name, value) in [
+            ("RUSTC_WRAPPER", ""),
+            ("RUSTUP_TOOLCHAIN", "1.100.0"),
+            ("RUSTUP_TOOLCHAIN", "1.100.0-aarch64-apple-darwin"),
+            ("RUSTC_LOG", "info"),
+        ] {
+            assert_eq!(check(name, value), Ok(()), "{name}={value}");
         }
         let main = fs::read_to_string(root().join("xtask/src/main.rs")).unwrap();
         let start = "\nfn main() {\n    std_lib::refuse_switch();\n";
         assert!(main.contains(start), "main() doesn't begin with the check");
+        let channel = toolchain_file().unwrap();
+        let pin = fs::read_to_string(root().join(OURS).join("PIN")).unwrap();
+        assert_eq!(channel, Pin::parse(&pin).unwrap().release);
+    }
+
+    /// Cargo's own configuration, the user's too, can't give another compiler.
+    #[test]
+    fn a_configuration_with_a_wrapper_ends_xtask() {
+        for line in [
+            "rustc-wrapper = \"tools/ci/rustc\"",
+            "build.rustc-workspace-wrapper = \"x\"",
+            "build = { rustc = \"x\" }",
+            "\"rustc\" = \"x\"",
+            "RUSTC_BOOTSTRAP = \"1\"",
+            "RUSTC = { value = \"x\", force = true }",
+            "rustflags = [\"-Zx\"]",
+            "include = \"more.toml\"",
+        ] {
+            assert!(configures_a_way(line), "{line}");
+            let dir = tree("configuration");
+            let good = dir.join("good");
+            let bad = dir.join("bad");
+            fs::write(&good, "[build]\njobs = 3\n").unwrap();
+            fs::write(&bad, format!("[build]\n{line}\n")).unwrap();
+            assert_eq!(check_configurations(std::slice::from_ref(&good)), Ok(()));
+            let e = check_configurations(&[good, bad]).unwrap_err();
+            assert!(e.contains("bad, line 2, has"), "{e}");
+        }
+        for line in ["[target.x]", "linker = \"rustc-lld\"", "# rustc's flags"] {
+            assert!(!configures_a_way(line), "{line}");
+        }
+        let all = configurations();
+        assert!(all.iter().any(|f| f.ends_with(".cargo/config.toml")));
+        assert_eq!(check_configurations(&all), Ok(()));
     }
 
     #[test]
@@ -639,6 +836,14 @@ mod tests {
             "-Zshare-generics=y",
             "RUSTFLAGS='-Zthreads=8'",
             "RUSTFLAGS=-Zthreads=8",
+            "rustc-wrapper = \"tools/ci/rustc\"",
+            "export RUSTC_WORKSPACE_WRAPPER=x",
+            "CARGO_BUILD_RUSTC_WRAPPER: x",
+            "RUSTC=/x/rustc cargo build",
+            "  RUSTC: x",
+            "    .env(\"RUSTC\", x)",
+            "RUSTUP_TOOLCHAIN=nightly",
+            "run: cargo +nightly build",
         ] {
             assert!(opens_a_way(line), "{line}");
         }
@@ -651,6 +856,8 @@ mod tests {
             "[A-Za-z0-9]",
             "A-Z",
             "rustc --print sysroot",
+            "env::var(\"RUSTC\")",
+            "RUSTC::x",
         ] {
             assert!(!opens_a_way(line), "{line}");
         }
@@ -672,17 +879,23 @@ mod tests {
             "xtask/src/main.rs",
             "fuzz/gate/src/main.rs",
         ] {
-            assert!(changes_a_build(path), "{path}");
+            assert!(changes_a_build(path, b"", false), "{path}");
         }
-        assert!(!changes_a_build("docs/decisions/0035-x.md"));
-        assert!(!changes_a_build("crates/rt/src/lib.rs"));
+        for path in ["docs/decisions/0035-x.md", "crates/rt/src/lib.rs"] {
+            assert!(!changes_a_build(path, b"#![no_std]", false), "{path}");
+        }
+        // Whatever it is called, and wherever it is.
+        assert!(changes_a_build("tools/ci/rustc", b"#!/bin/sh\n", false));
+        assert!(changes_a_build("docs/x.md", b"#! /usr/bin/env x", false));
+        assert!(changes_a_build("crates/rt/rustc", b"\x7fELF", true));
+        assert!(!changes_a_build("crates/rt/rustc", b"\x7fELF", false));
     }
 
-    /// No file that can change a build has the switch, another sysroot or an
-    /// unstable option, but this one. New files count before they are
-    /// committed.
-    #[test]
-    fn nothing_else_opens_a_way() {
+    /// Every file of the repository with what it holds, and whether it can be
+    /// started. New ones count before they are committed.
+    fn repository() -> Vec<(String, Vec<u8>, bool)> {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let out = Command::new("git")
             .args(["ls-files", "-z", "-co", "--exclude-standard"])
             .current_dir(root())
@@ -690,16 +903,36 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let list = String::from_utf8(out.stdout).unwrap();
+        let read = |path: &str| {
+            let file = root().join(path);
+            // One that was deleted and not yet committed is on the list, and
+            // so is a link to a folder.
+            let text = fs::read(&file).ok()?;
+            let mode = fs::metadata(&file).ok()?.permissions().mode();
+            Some((path.to_string(), text, mode & 0o111 != 0))
+        };
+        list.split('\0').filter_map(read).collect()
+    }
+
+    /// No file that can change a build has the switch, another compiler,
+    /// another sysroot or an unstable option, but this one.
+    #[test]
+    fn nothing_else_opens_a_way() {
         let (mut seen, mut found) = (0, Vec::new());
-        for path in list.split('\0').filter(|p| changes_a_build(p)) {
-            // A file that was deleted and not yet committed is on the list.
-            let Ok(text) = fs::read(root().join(path)) else {
+        for (path, text, executable) in repository() {
+            if !changes_a_build(&path, &text, executable) {
                 continue;
-            };
+            }
             seen += 1;
+            let configuration = path.starts_with(".cargo/") || path.contains("/.cargo/");
+            let opens = if configuration {
+                configures_a_way
+            } else {
+                opens_a_way
+            };
             let text = String::from_utf8_lossy(&text);
             for (n, line) in text.lines().enumerate() {
-                if opens_a_way(line) {
+                if opens(line) {
                     found.push(format!("{path}:{}", n + 1));
                 }
             }
@@ -709,6 +942,38 @@ mod tests {
         assert!(found.iter().any(|f| f.starts_with(HERE)));
         found.retain(|f| !f.starts_with(HERE));
         assert!(found.is_empty(), "only {HERE} may name these: {found:?}");
+    }
+
+    /// Whatever way there may be, nothing uses it: no source outside `std`
+    /// itself asks for an unstable feature. The stable compiler refuses such a
+    /// source, so one that is there would mean that it got the switch.
+    #[test]
+    fn no_source_asks_for_unstable_features() {
+        for text in [
+            "#![feature(auto_traits)]",
+            "//! x\n#![no_std]\n#! [ feature (a, b) ]",
+            "#![cfg_attr(target_os = \"none\", feature(a))]",
+        ] {
+            assert!(asks_for_features(text), "{text}");
+        }
+        for text in [
+            "// #![feature(a)]\nconst X: &str = \"#![feature(a)]\";",
+            "#[cfg(feature = \"a\")]\nfn feature() { feature() }",
+            "#![cfg(feature = \"a\")]",
+        ] {
+            assert!(!asks_for_features(text), "{text}");
+        }
+        let mut seen = 0;
+        for (path, text, _) in repository() {
+            if path.ends_with(".rs") && !path.starts_with(OURS) {
+                seen += 1;
+                let text = String::from_utf8_lossy(&text);
+                // Most have no such word, and need no closer look.
+                let asks = text.contains("feature") && asks_for_features(&text);
+                assert!(!asks, "{path} asks for unstable features");
+            }
+        }
+        assert!(seen > 500, "only {seen} files");
     }
 
     /// A small tree in a folder of its own.

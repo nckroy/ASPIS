@@ -19,7 +19,7 @@ Each change adds the case `target_os = "none"`, which is ASPIS's target. For eve
 | File in `std/` | Change |
 |---|---|
 | `build.rs` | The target is one that `std` knows, so `std` isn't marked as unstable for it |
-| `src/sys/pal/mod.rs` | `aspis/pal.rs`: the ten functions that `aspis-std-glue` defines, and `abort` |
+| `src/sys/pal/mod.rs` | `aspis/pal.rs`: the nine functions that `aspis-std-glue` defines, `abort` among them |
 | `src/sys/alloc/mod.rs` | `aspis/alloc.rs`: `System` is the program's own heap |
 | `src/sys/sync/futex/mod.rs` | `aspis/futex.rs`: waits and wakes on a word of 32 bits |
 | `src/sys/sync/{mutex,condvar,rwlock,once,thread_parking}/mod.rs` | Rust's own locks over those. The other choice is a lock for one thread, which does nothing |
@@ -35,7 +35,7 @@ Files, sockets, processes, the environment, and standard input and output are Ru
 ## The lists
 
 - **`crates.txt`:** what is compiled, with licenses.
-- **`choices.txt`:** what `std` picks for the target, wherever it chooses, and every file of `std/src/sys/` that is compiled.
+- **`choices.txt`:** what `std` picks for the target, and every file of `std/src/sys/` that is compiled. It has every choice of a compiled file that asks for the system: each `cfg_select!`, with the part it picks, and each `#[cfg]`, `#[cfg_attr]` and `cfg!`, with whether its condition holds. A choice by the processor or by a feature is there only if it is a `cfg_select!`. The list doesn't say what the code in a chosen part does.
 
 The build ends if either differs from what it finds.
 
@@ -45,7 +45,7 @@ All in one commit:
 
 1. Change `rust-toolchain.toml`. The build stops, and names the release, the hash and the number of files for `PIN`.
 2. Build with `cargo xtask std-programs`. Where the patch doesn't fit, the build names the file and the line. Read what changed there, and do it again by hand: apply the change to a copy of the new `library/` in a Git repository, and take `git diff`.
-3. If `choices.txt` differs, look at each new choice. A part for "unsupported" systems is sometimes a stub that isn't safe with two threads, or a fixed key. When all are right: `cargo xtask std-programs --write`.
+3. If `choices.txt` differs, look at each new choice, and at each that holds now and didn't, or the other way round. A part for "unsupported" systems is sometimes a stub that isn't safe with two threads, or a fixed key. When all are right: `cargo xtask std-programs --write`.
 4. If `crates.txt` differs, look at the license of each new crate first.
 5. Run `cargo xtask test --host`, and compare two builds in different folders with `tools/ci/reproducible.sh`.
 6. Look for advisories on `std`'s vendored crates.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The other half of ASPIS's `std` (C26a). Rust's `std`, as
-//! `third_party/rust-std` patches it, calls ten functions by plain names,
+//! `third_party/rust-std` patches it, calls nine functions by plain names,
 //! `__aspis_std_…`, and this crate defines them over `aspis-rt`. So no
 //! program that has that `std` without this crate links.
 //!
