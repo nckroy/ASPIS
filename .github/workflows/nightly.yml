@@ -8,8 +8,10 @@
 # configuration (C19), and with the drivers (C20b), the device runs on 1 core
 # and the fault runs on 1 and 8, six boots of 40 to 90 s each on the
 # development Mac, with the memory server (C83), its two manifests on 8 cores
-# and the first on the second configuration, and with the entropy service
-# (C21), nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores.
+# and the first on the second configuration, with the entropy service (C21),
+# nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, and the
+# panic region (C73) on 1 and 8 cores and with 3 GiB of RAM, and a panic that
+# halts, four boots of 9 to 16 s each.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in seven shards, and the ABNF differential on 20,000 generated
