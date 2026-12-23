@@ -61,6 +61,8 @@ mod power;
 // address space, mappings, startup block and first thread.
 mod root;
 #[cfg(aspis_test_build)]
+mod root_fault_tests;
+#[cfg(aspis_test_build)]
 mod root_tests;
 // C12's threads and scheduling, which the boot and C17a's thread and
 // scheduling calls reach (`syscall`).
