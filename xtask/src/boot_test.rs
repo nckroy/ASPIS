@@ -115,6 +115,8 @@ enum Images {
     Watched,
     /// A critical entry, and no watchdog.
     Unwatched,
+    /// Production's own table, and clients of its servers (C73).
+    Servers,
 }
 
 /// The name of the copy in the tool's table.
@@ -155,6 +157,7 @@ impl Images {
             Images::Loop => "loop",
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
+            Images::Servers => "servers",
         }
     }
 
@@ -172,6 +175,7 @@ impl Images {
             }
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
+            Images::Servers => programs::SERVERS_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -2182,6 +2186,144 @@ const WATCHDOG_LOOP: Run = Run {
     ..HUNG
 };
 
+/// Production's own table, with its watch over the node, and clients that keep
+/// its servers busy (C73). Each server that may start again is made to fault
+/// once, and the boot disk is read again after each. The node goes on, and the
+/// next run of the watchdog's driver finds it armed.
+///
+/// The end of the memory server's and the entropy service's run is the node's,
+/// so nobody asks for that here.
+const SERVERS: Run = Run {
+    name: "servers",
+    images: Images::Servers,
+    require: &[
+        "the watchdog is armed for 60000 ms, by watchdog run 1",
+        "watchdog: ready: the watchdog is armed already",
+        "the watchdog is armed for 60000 ms, by watchdog run 2",
+        // Each server that is asked has answered, and the new runs too.
+        "entropy run 1 answered after ",
+        "memory run 1 answered after ",
+        "pcie run 1 answered after ",
+        "pcie run 2 answered after ",
+        "virtio-blk run 1 answered after ",
+        "virtio-blk run 3 answered after ",
+        // The one shutdown, and the watchdog guards it.
+        " ms, for the shutdown",
+    ],
+    reject: &[
+        "PANIC",
+        "rebooting: ",
+        "more messages of ",
+        "no answer from ",
+        "more than half of what it has",
+        "stays stopped",
+        "is given up",
+        "late ",
+    ],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:uses: pass ", ""),
+        ("ever:t-load-link: pass ", ""),
+        (DISK_READ, "fault virtio-rng"),
+        ("ended virtio-rng run 1: fault 2 at", ""),
+        ("ready virtio-rng run 2", ""),
+        (DISK_READ, "fault power-key"),
+        ("ended power-key run 1: fault 2 at", ""),
+        ("ready power-key run 2", ""),
+        (DISK_READ, "fault watchdog"),
+        ("ended watchdog run 1: fault 2 at", ""),
+        ("the watchdog is armed for 60000 ms, by watchdog run 2", ""),
+        (DISK_READ, "fault virtio-net"),
+        ("ended virtio-net run 1: fault 2 at", ""),
+        ("ready virtio-net run 2", ""),
+        ("t-load-link: pass ", ""),
+        (DISK_READ, "fault virtio-blk"),
+        ("ended virtio-blk run 1: fault 2 at", ""),
+        ("ready virtio-blk run 2", ""),
+        (DISK_READ, "fault pcie"),
+        ("ended pcie run 1: fault 2 at", ""),
+        ("ready pcie run 2", ""),
+        ("ready virtio-blk run 3", ""),
+        (DISK_READ, "fault device-manager"),
+        ("ended device-manager run 1: fault 2 at", ""),
+        ("ready device-manager run 2", ""),
+        (DISK_READ, "fault bootfb"),
+        ("ended bootfb run 1: fault 2 at", ""),
+        ("ready bootfb run 2", ""),
+        (DISK_READ, "fault names"),
+        ("ended names run 1: fault 2 at", ""),
+        ("ready names run 2", ""),
+        (DISK_READ, ""),
+        ("uses: pass ", ""),
+        ("t-load-link: pass ", ""),
+        // A new run is asked a quarter of its time after it is ready.
+        ("ever:virtio-blk run 3 answered after ", ""),
+        ("ever:pcie run 2 answered after ", "entries"),
+        ("entry uses: ", "reboot"),
+    ],
+    healthy: &[
+        "entry entropy: ",
+        "entry memory: ",
+        "entry device-manager: ",
+        "entry pcie: ",
+        "entry virtio-blk: ",
+        "entry virtio-net: ",
+        "entry watchdog: ",
+        "entry power-key: ",
+        "entry virtio-rng: ",
+        "entry bootfb: ",
+        "entry names: ",
+        "entry t-load-boot-disk: ",
+        "entry t-load-link: ",
+        "entry uses: ",
+    ],
+    end: End::Reset(OPERATOR),
+    off_within_s: 90,
+    ..EMPTY
+};
+
+/// The boot disk was read once more, whole.
+const DISK_READ: &str = "t-load-boot-disk: pass ";
+
+/// The same with nothing that goes wrong, for a minute under load: no server is
+/// started again, and none takes more than half of its time to answer. The log
+/// has each server's longest answer.
+const QUIET: Run = Run {
+    name: "quiet",
+    images: Images::Servers,
+    when: When::Nightly,
+    require: &[
+        "the watchdog is armed for 60000 ms, by watchdog run 1",
+        "entropy run 1 answered after ",
+        "memory run 1 answered after ",
+        "pcie run 1 answered after ",
+        "virtio-blk run 1 answered after ",
+    ],
+    reject: &[
+        "PANIC",
+        "user:1: ended ",
+        "rebooting: ",
+        "no answer from ",
+        "more than half of what it has",
+        "is slow",
+        "late ",
+    ],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:uses: pass ", ""),
+        ("ever:t-load-link: pass ", ""),
+        (DISK_READ, ""),
+        // Each is asked four times in its time.
+        ("ever:virtio-blk run 1 answered after ", ""),
+        ("ever:pcie run 1 answered after ", ""),
+        ("ever:memory run 1 answered after ", ""),
+        ("ever:entropy run 1 answered after ", "entries"),
+    ],
+    end: End::Line("entry uses: run 1, running and ready"),
+    linger_ms: 60_000,
+    ..EMPTY
+};
+
 /// What the root server says once the watchdog is armed, in these runs.
 const ARMED: &str = "the watchdog is armed for 3000 ms, by watchdog run 1";
 /// What a boot says that may not restart the node.
@@ -2454,6 +2596,29 @@ const RUNS: &[Run] = &[
     PANIC_RESET,
     HUNG_SHUTDOWN,
     WATCHDOG_LOOP,
+    // Production's servers under load.
+    SERVERS,
+    Run {
+        name: "servers-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..SERVERS
+    },
+    Run {
+        name: "servers-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..SERVERS
+    },
+    QUIET,
+    Run {
+        name: "quiet-1-core",
+        config: "max-v3",
+        smp: 1,
+        when: When::Nightly,
+        ..QUIET
+    },
     REGION,
     Run {
         name: "region-3g",
@@ -3201,7 +3366,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::NamesSlow
         | Images::Loop
         | Images::Watched
-        | Images::Unwatched => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Unwatched
+        | Images::Servers => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

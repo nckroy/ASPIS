@@ -80,6 +80,7 @@ mod store;
 mod stored;
 mod threads;
 mod throng;
+mod uses;
 mod waits;
 
 /// The bindings of the program's own interfaces. The program has no `alloc`
@@ -421,6 +422,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"stored/worker" => stored::worker::run(p),
         b"threads" => threads::run(p),
         b"throng" => throng::run(p),
+        b"uses" => uses::run(p),
         _ => panic!("an unknown behavior: {}", p.name),
     }
 }

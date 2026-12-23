@@ -118,6 +118,7 @@ pub enum Table {
     Loop,
     Watched,
     Unwatched,
+    Servers,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -127,7 +128,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 28] = [
+    pub const ALL: [Table; 29] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -156,6 +157,7 @@ impl Table {
         Table::Loop,
         Table::Watched,
         Table::Unwatched,
+        Table::Servers,
     ];
 
     pub fn name(self) -> &'static str {
@@ -188,6 +190,7 @@ impl Table {
             Table::Loop => "loop",
             Table::Watched => "watched",
             Table::Unwatched => "unwatched",
+            Table::Servers => "servers",
         }
     }
 
@@ -223,6 +226,7 @@ impl Table {
             Table::Loop => vec![storms()],
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
+            Table::Servers => servers(),
         }
     }
 
@@ -273,6 +277,10 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 watched().into_iter().chain(clients).collect()
             }
+            Table::Servers => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                entries::production().into_iter().chain(clients).collect()
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -306,7 +314,8 @@ impl Table {
             | Table::DisplayBusy
             | Table::Supervise
             | Table::Names
-            | Table::NamesSlow => PHASES_MS,
+            | Table::NamesSlow
+            | Table::Servers => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -916,6 +925,32 @@ fn watched() -> [Entry; 2] {
         devices::device_manager().ready_within_ms(WATCH_MS),
         devices::watchdog().critical().watches(WATCH_MS),
     ]
+}
+
+/// The clients that keep a production image's servers busy: two of the fault
+/// runs', for the boot disk and the network, and one for the memory server and
+/// the entropy service. All of production comes before them, with its watch over
+/// the node.
+fn servers() -> Vec<(&'static str, Entry)> {
+    let of_drivers = test_devices::load().into_iter();
+    let mut all: Vec<_> = of_drivers
+        .filter(|(name, _)| ["t-load-boot-disk", "t-load-link"].contains(name))
+        .collect();
+    let draw = allows(
+        randomness::ID,
+        randomness::META.major,
+        Some(&["draw", "keys"]),
+    );
+    all.push(doing("uses", "uses", 2).with(|e| {
+        e.waits_for(condition(service::GATE))
+            .grant("entropy", service::ENTROPY, service::MAIN, None, vec![draw])
+            .thread(Thread::on(2).budget_us(2_000, 40_000))
+            .pages(256, 4_096)
+            .ready_within_ms(60_000)
+            .env("OBJECT", "3000")
+            .env("EVERY_MS", "20")
+    }));
+    all
 }
 
 /// A critical entry that the root server can't keep running. It starts once

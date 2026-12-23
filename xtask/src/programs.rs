@@ -184,6 +184,8 @@ pub const KERNEL_FUZZ: &[Program] = &[
 
 /// The program that the entries of the boot test are.
 const TEST_ENTRY: Program = program("aspis-test-entry", "test-entry");
+/// The one that its drivers' clients are (C20b).
+const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
 
 /// The boot test's programs (C19): the root server itself, with the test
 /// builds' flags, and the program that its entries are. They are of the
@@ -222,7 +224,26 @@ pub const DEVICE_TEST: &[Program] = &[
     WATCHDOG,
     POWER_KEY,
     VIRTIO_RNG,
-    program("aspis-test-device", "test-device"),
+    TEST_DEVICE,
+];
+
+/// The programs of its runs over production's own table (C73): production's,
+/// with the two programs that its clients are.
+pub const SERVERS_TEST: &[Program] = &[
+    ROOT_SERVER,
+    MEMORY_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    VIRTIO_NET,
+    WATCHDOG,
+    POWER_KEY,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    BOOTFB,
+    NAME_SERVICE,
+    TEST_DEVICE,
+    TEST_ENTRY,
 ];
 
 /// Those of the boot test's runs of the storage server (C22), which only
@@ -281,6 +302,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(STORE_TEST)
         .chain(DISPLAY_TEST)
         .chain(NAMES_TEST)
+        .chain(SERVERS_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There is
