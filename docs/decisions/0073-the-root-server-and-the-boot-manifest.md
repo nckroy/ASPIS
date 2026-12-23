@@ -4,7 +4,7 @@
 # 0073. The root server and the boot manifest
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -113,6 +113,8 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - It keeps every original it can't recover: interrupt control, the device untyped originals, from C20a the device-control capability over every requester ID ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 3), and from C72 the power capability, which can't be copied ([0081](0081-shutdown-reboot-and-power.md), rule 1). It hands out narrowed copies and derived objects along the manifest's routes.
    - At boot it gives the kernel's store of fault pages what the manifest's entries reserve, plus a stated headroom ([0074](0074-the-memory-server.md), rule 2). A manifest whose headroom is under 1,088 pages is refused: the root server keeps 1,024 for itself, and lends 64 at once. With a memory server, the low watermark must be at least 3,072 pages and the headroom at least the low watermark ([0074](0074-the-memory-server.md), rule 2).
    - The seed's capability goes only to the entropy service, unread, and the root server deletes its own copy ([0076](0076-the-entropy-service.md), rule 1).
+   - The root server makes the eventcount that says the machine was restored ([0076](0076-the-entropy-service.md), rule 9). A route to the resource `restore_signal` gives the right to advance it: to the entropy service, and to one other entry at most, only where the manifest has that service. No production entry has the second route yet.
+   - It has one grant on the entropy service itself, with the group `draw`, which counts with the manifest's grants there. It draws the request-ID prefixes of the processes that it starts after the gate ([0071](0071-the-call-runtime.md), rule 1), a stock of 64 at a time. When the stock is used up in a pause, a start fails, and is tried again as any that failed is.
    - The framebuffer's memory object goes to `bootfb`, and from C24 the boot framebuffer's kernel object too ([0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 5).
    - The device tree goes to the device manager, read-only.
    - Copies of scheduling control go to whoever configures scheduling contexts.
@@ -126,7 +128,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
    The root server also answers the memory requests of each job that isn't registered with the memory server, on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4): of every job until the memory server is ready, of an entry that is starting, since the root server's own boot thread is what then needs the job's memory, and of every job of a manifest without a memory server. While the memory server serves, that lending leaves it the pages it promises to the jobs it knows ([0074](0074-the-memory-server.md), rule 10), but for the few that an entry in the middle of its start can't do without.
 7. **The root server spawns only manifest entries.** This holds until the process manager runs. Drivers are manifest entries, which the device manager asks it to start. The child-job request and the badged handle are C49's ([kernel specification K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job)).
-8. **Priorities are checked twice.** `cargo xtask` at build time, and the root server again at boot, check that each server's priority is at least that of every caller its routes allow. Both run the same code, `aspis-boot`'s, with the manifest's other checks. The manifest's routes are the call graph. Servers that the process manager starts later are C49's.
+8. **Priorities are checked twice.** `cargo xtask` at build time, and the root server again at boot, check that each server's priority is at least that of every caller its routes allow. Both run the same code, `aspis-boot`'s, with the manifest's other checks. A passive endpoint serves below its entry's main thread, which guards it, and at or above every caller. The manifest is refused otherwise, or when the entry's share has no room for the guardian's spare context. The manifest's routes are the call graph. Servers that the process manager starts later are C49's.
 9. **Early processes are named late.**
    - Processes started before the node authority exists stay unnamed, and are reached by capability.
    - Once the ID allocator has a durably recorded block, they are named through the startup block's ID record ([kernel specification K67](../design/kernel-specification.md#k67-a-process-named-after-it-starts); [0050](0050-ids-for-kernel-objects.md), rule 6).
