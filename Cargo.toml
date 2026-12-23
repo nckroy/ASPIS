@@ -57,6 +57,7 @@ members = [
     "crates/tree-replica",
     "crates/keys",
     "crates/ceremony",
+    "crates/crash-copy",
     "crates/net",
     "crates/quic-std",
     "crates/quic",
@@ -138,6 +139,8 @@ aspis-kdebug = { path = "crates/kdebug" }
 # The ELF core file writer for user processes, and its reader (ADR 0061,
 # rule 5; C70).
 aspis-core-dump = { path = "crates/core-dump" }
+# Encrypted copies of a crashed server's memory (ADR 0061, rule 5).
+aspis-crash-copy = { path = "crates/crash-copy" }
 # The kernel-call fuzzer's programs: for test programs and host tools only
 # (ADR 0068, rule 11; C71).
 aspis-kfuzz = { path = "crates/kfuzz" }

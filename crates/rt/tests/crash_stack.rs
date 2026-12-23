@@ -6,12 +6,20 @@
 //!
 //! The administrator's key pair is made by the boot stub, which has no
 //! process isolation. Its secret key opens every copy of a passphrase's time.
+//! A copy is made by the copier, which holds a server's memory in plain form
+//! meanwhile.
 
+#[path = "../../crash-copy/tests/common/mod.rs"]
+mod copies;
 mod used_stack;
 
 use std::collections::HashMap;
 use std::hint::black_box;
 
+use aspis_core_dump::{Absent, Mapping, PAGE, Process, Snapshot, Thread};
+use aspis_crash_copy::derive::{Moment, Secrets};
+use aspis_crash_copy::types::KeyKind;
+use aspis_crash_copy::{Copied, CopyError, Medium, Place, STACK, copy_wiping};
 use aspis_crypto::argon2::{Cost, Memory, derive};
 use aspis_crypto::hash::{Sha3_256, shake256};
 use aspis_crypto::xwing::XWingSecretKey;
@@ -116,4 +124,182 @@ fn the_pair_without_the_wipe_stays_on_the_stack() {
     println!("the pair: {depth} octets down, and left {found:?}");
     assert!(!found.is_empty());
     assert!(depth <= crash::STACK / 3, "{depth}");
+}
+
+// A copy.
+
+/// 16 octets that every page of the server is full of.
+const MARKER: [u8; 16] = *b"plain memory! <>";
+
+/// A server whose memory is the marker, and whose third page and all after it
+/// can't be read if `fails`.
+struct Marked(copies::cores::Fixture);
+
+impl Snapshot for Marked {
+    fn process(&self) -> Process<'_> {
+        self.0.process()
+    }
+    fn thread_count(&self) -> usize {
+        self.0.thread_count()
+    }
+    fn thread(&self, index: usize) -> Option<Thread<'_>> {
+        self.0.thread(index)
+    }
+    fn mapping_count(&self) -> usize {
+        self.0.mapping_count()
+    }
+    fn mapping(&self, index: usize) -> Option<Mapping> {
+        self.0.mapping(index)
+    }
+    fn resident(&mut self, address: u64) -> bool {
+        self.0.resident(address)
+    }
+    fn read_page(&mut self, address: u64, page: &mut [u8; PAGE]) -> Result<(), Absent> {
+        if self.0.evicted.contains(&address) {
+            return Err(Absent);
+        }
+        for to in page.as_chunks_mut::<16>().0 {
+            *to = MARKER;
+        }
+        Ok(())
+    }
+}
+
+/// A place in memory that is there from the start, so that writing it needs
+/// neither heap nor stack, and that fails after `left` accesses.
+struct Region {
+    octets: Vec<u8>,
+    left: usize,
+}
+
+impl Region {
+    fn spend(&mut self) -> Result<(), aspis_crash_copy::Failed> {
+        self.left = self.left.checked_sub(1).ok_or(aspis_crash_copy::Failed)?;
+        Ok(())
+    }
+}
+
+impl Medium for Region {
+    fn read(&mut self, at: u64, to: &mut [u8]) -> Result<(), aspis_crash_copy::Failed> {
+        self.spend()?;
+        to.copy_from_slice(&self.octets[at as usize..][..to.len()]);
+        Ok(())
+    }
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), aspis_crash_copy::Failed> {
+        self.spend()?;
+        self.octets[at as usize..][..from.len()].copy_from_slice(from);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), aspis_crash_copy::Failed> {
+        self.spend()
+    }
+}
+
+const NUMBERS: (u64, u64) = (7, 99);
+
+/// Everything of a copy to look for: the server's memory, the random octets,
+/// what follows from them, and both keys that the copy's key is encrypted
+/// under, all worked out here.
+fn of_a_copy() -> HashMap<[u8; 16], String> {
+    let mut wanted = HashMap::new();
+    let markers = [MARKER; 3].concat();
+    for from in 0..16 {
+        want(&mut wanted, "memory", &markers[from..from + 32]);
+    }
+    want(&mut wanted, "the random octets", &copies::RANDOM);
+    let about = copies::about("one");
+    let secrets = Secrets::draw(
+        &copies::RANDOM,
+        &Moment {
+            server: &about.server,
+            run: about.run,
+            sequence: NUMBERS.0,
+            clock: NUMBERS.1,
+        },
+    );
+    let (key, draws) = secrets.octets().split_at(32);
+    want(&mut wanted, "the copy's key", key);
+    want(&mut wanted, "X-Wing's random octets", draws);
+    for (kind, draw) in copies::BOTH.into_iter().zip(draws.as_chunks::<64>().0) {
+        let public = copies::secret(kind).public_key();
+        let (_, shared) = public.encapsulate(draw).unwrap();
+        want(&mut wanted, "X-Wing's shared secret", shared.as_bytes());
+        let mut hash = Sha3_256::new();
+        hash.update(b"aspis-crash1-wrp");
+        hash.update(&[kind.value()]);
+        hash.update(shared.as_bytes());
+        want(&mut wanted, "a wrap key", &hash.finalize());
+    }
+    wanted
+}
+
+/// The stack that a copy used, and how it ended.
+fn copied<const OCTETS: usize>(
+    kinds: &[KeyKind],
+    works: usize,
+) -> (Vec<u8>, Result<Copied, CopyError>) {
+    let mut server = Marked(copies::large());
+    let mut region = Region {
+        octets: vec![0; 1 << 20],
+        left: works,
+    };
+    let about = copies::about("one");
+    let recipients = copies::recipients(kinds);
+    let mut spare = Box::new(copies::spare());
+    let mut room = copies::room();
+    let mut done = None;
+    let stack = stack_of(|| {
+        done = Some(copy_wiping::<OCTETS, _, _>(
+            &mut server,
+            &mut Place::first(&mut region),
+            &about,
+            &recipients,
+            NUMBERS,
+            &mut spare,
+            &mut room,
+        ));
+    });
+    assert!(spare.is_clear() && room.is_clear());
+    (stack, done.unwrap())
+}
+
+/// The media's accesses for a copy of [`copies::large`].
+const ACCESSES: usize = 11;
+
+#[test]
+fn a_copy_leaves_nothing_on_the_stack() {
+    let wanted = of_a_copy();
+    for works in 0..=ACCESSES {
+        let (stack, done) = copied::<STACK>(&copies::BOTH, works);
+        assert_eq!(done.is_ok(), works == ACCESSES, "{works}: {done:?}");
+        assert_eq!(found(&stack, &wanted), NOTHING, "after {works} accesses");
+        let depth = depth(&stack);
+        assert!((STACK..STACK + FRAMES).contains(&depth), "{works}: {depth}");
+    }
+}
+
+/// The control: without the wipe the same copy leaves a page and a wrap key,
+/// which is as good as the copy's key, on the stack,
+/// and goes less than a third as deep as the wipe.
+#[test]
+fn a_copy_without_the_wipe_stays_on_the_stack() {
+    let wanted = of_a_copy();
+    let mut deepest = 0;
+    for kinds in [&copies::BOTH[..], &copies::BOTH[..1], &copies::BOTH[1..]] {
+        let (stack, done) = copied::<0>(kinds, ACCESSES);
+        done.unwrap();
+        let found = found(&stack, &wanted);
+        let depth = depth(&stack);
+        println!("a copy for {kinds:?}: {depth} octets down, and left {found:?}");
+        deepest = deepest.max(depth);
+        for what in ["memory", "a wrap key"] {
+            assert!(found.iter().any(|f| f.contains(what)), "{what}: {found:?}");
+        }
+    }
+    // Given up early, the page is there all the same.
+    let (stack, done) = copied::<0>(&copies::BOTH, 3);
+    assert_eq!(done, Err(CopyError::Medium));
+    let left = found(&stack, &wanted);
+    assert!(left.iter().any(|f| f.contains("memory")), "{left:?}");
+    assert!(deepest <= STACK / 3, "{deepest}");
 }

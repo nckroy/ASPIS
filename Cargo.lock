@@ -168,6 +168,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-crash-copy"
+version = "0.1.0"
+dependencies = [
+ "aspis-core-dump",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-seal",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-crypto"
 version = "0.1.0"
 dependencies = [
@@ -623,6 +635,8 @@ name = "aspis-rt"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "aspis-core-dump",
+ "aspis-crash-copy",
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-kil-format",
