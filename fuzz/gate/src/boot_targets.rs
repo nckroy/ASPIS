@@ -122,6 +122,7 @@ kinds! {
         Reason::DuplicatePrefix => "duplicate-prefix",
         Reason::UnknownGrant => "unknown-grant",
         Reason::SystypeAlone => "systype-alone",
+        Reason::WrongRoot => "wrong-root",
         Reason::PowerKeyStops => "power-key-stops",
         Reason::PowerKeyWaits => "power-key-waits",
         Reason::CacheWithoutPages => "cache-without-pages",
@@ -381,6 +382,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     restore(&entries);
     shutdown(m, &entries, find);
     supervision(m, &entries, find);
+    entries.iter().for_each(|e| roots(e, &entries));
 
     // The memory.
     let pages: u64 = entries.iter().map(reserved_pages).sum();
@@ -465,6 +467,24 @@ fn namespace(e: &Entry<'_>) {
     }
     assert!(paths.len() <= 8, "more prefixes than fit");
     assert!(e.systype.is_none() || !paths.is_empty(), "no link to read");
+}
+
+/// That no prefix leads to the other root (ADR 0078, rule 10). The name
+/// service binds `/` for a grant without an object and a role, and `//` for
+/// one with the role 1.
+fn roots(e: &Entry<'_>, entries: &[Entry<'_>]) {
+    let role = Some(aspis_object_id::well_known::NAME_SERVICE);
+    for g in e.grants.iter().filter(|g| g.object.is_none()) {
+        let manager = entries.iter().find(|m| m.name == g.manager);
+        if manager.is_none_or(|m| m.role != role) {
+            continue;
+        }
+        for p in e.namespace.iter().filter(|p| p.grant == g.name) {
+            let network = p.path.get(1) == Some(&b'/');
+            let there = if network { Some(1) } else { None };
+            assert_eq!(g.role, there, "a prefix for the other root");
+        }
+    }
 }
 
 /// What the supervision relies on (ADR 0082, rules 1, 2, 3 and 8; C73).
@@ -895,6 +915,22 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         let cores = if name.ends_with("-on-two") { 1 } else { 3 };
         add(&format!("{name}-of-{cores}"), cores, &manifest_of(e));
     }
+    // Prefixes for both roots of the name service, and each with the other's
+    // grant.
+    let roots = |node: Option<u32>, network: Option<u32>| {
+        let mut e = entries();
+        e[STORE].role = Some(aspis_object_id::well_known::NAME_SERVICE);
+        let of = |name, role| Grant {
+            role,
+            ..grant(name, "store", "main")
+        };
+        e[CLIENT].grants = seq(vec![of("tree", node), of("network", network)]);
+        e[CLIENT].namespace = seq(vec![prefix(b"/", "tree"), prefix(b"//", "network")]);
+        manifest_of(e)
+    };
+    add("both-roots", TEST, &roots(None, Some(1)));
+    add("wrong-root", TEST, &roots(None, None));
+    add("wrong-node-root", TEST, &roots(Some(1), Some(1)));
     let mut e = entries();
     e[STORE].serves = seq(vec![served("main", BOOT_PRIORITY - 1)]);
     e[CLIENT].thread.calls_at = 10;

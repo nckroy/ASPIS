@@ -45,6 +45,7 @@
 //! | 33 | An entry with a `restart_with` grant is of class `restart` |
 //! | 34 | A `restart_bound` allows 1 to 8 restarts, in a window of at least 1 s, after a first wait from 10 ms to the window. The waits together take at most half of the window: else a server that ends as soon as it is up never ends too often, and is started again until its run numbers are used up |
 //! | 35 | The watchdog's entry is critical, since nobody else could pet an armed one. Its timeout is at least every manager's `ready_within_ms`: the root server pets it, and waits as long for a manager |
+//! | 36 | A path prefix leads to the root that its path says. With a grant on the name service that names no object, `//` and what is below it takes the role [`NETWORK_ROLE`], and every other path no role |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -65,8 +66,8 @@ use ksched::time::{MAX_PERIOD_US, MAX_SHORTEST_US};
 use crate::ENTRIES;
 use crate::env;
 use crate::manifest::types::{
-    Class, Condition, Entry, Jobs, Manifest, Name, Resource, Served, Share as EntryShare, Start,
-    StopPhase, Wait,
+    Class, Condition, Entry, Grant, Jobs, Manifest, Name, Resource, Served, Share as EntryShare,
+    Start, StopPhase, Wait,
 };
 use crate::shutdown::{self, Phase};
 use crate::supervise::{MAX_RESTARTS, waits_ms};
@@ -160,6 +161,11 @@ pub const MANAGE_OFFER: (u16, Id, u16) = (1, manage::ID, manage::MAJOR);
 pub const WATCHDOG_OFFER: (u16, Id, u16) = (1, watchdog::ID, watchdog::MAJOR);
 /// The grants one manager may have: `aspis-call`'s limit for now.
 pub const MAX_MANAGER_GRANTS: usize = 16;
+
+/// The role of a grant on the name service that leads to `//`. One without a
+/// role leads to `/` (ADR 0078, rule 10). `aspis_names::server` has the same
+/// number, which a test of `tools/boot-manifest` compares.
+pub const NETWORK_ROLE: u32 = 1;
 
 /// The routes that may give the root server's interface, `aspis.root`.
 pub const MAX_ROOT_HOLDERS: usize = 4;
@@ -529,6 +535,10 @@ pub enum Reason {
     WatchdogNotCritical,
     /// The watchdog's timeout is under a manager's `ready_within_ms`.
     ShortWatchdog,
+    // Rule 36.
+    /// A prefix at `//` or below it has a grant for `/`, or another prefix one
+    /// for `//`, or the grant's role leads to neither.
+    WrongRoot,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -619,6 +629,7 @@ impl fmt::Display for Reason {
             DuplicatePrefix => "has one path prefix twice",
             UnknownGrant => "has a path prefix for a grant that it doesn't have",
             SystypeAlone => "has a SYSTYPE and no path prefix",
+            WrongRoot => "has a path prefix whose grant doesn't lead to the root of that path",
             PowerKeyStops => "says that the power key was pressed, and stops before the power goes",
             PowerKeyWaits => {
                 "says that the power key was pressed, no higher than one that may ask for a \
@@ -763,6 +774,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     once(m)?;
     order(m, &rows)?;
     managers(m, &rows)?;
+    roots(m)?;
     memory_server(m)?;
     critical(m, &rows)?;
     stops(m, &rows)?;
@@ -1332,6 +1344,31 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
             return Err(at(j, Reason::TooManyGrants));
         }
         offers(m, &r.name).map_err(|reason| at(j, reason))?;
+    }
+    Ok(())
+}
+
+/// Rule 36. The resolver takes the prefix off a path, and walks the rest from
+/// what a bind with the grant leads to. So with a grant for `/` at `//`,
+/// whoever may change `/` would say what a realm's name means.
+fn roots(m: &Manifest<'_>) -> Result<(), Refusal> {
+    let service = Some(well_known::NAME_SERVICE);
+    // One entry at most has the role (rule 12).
+    let Some(names) = m.entries.iter().find(|e| e.role == service) else {
+        return Ok(());
+    };
+    for (i, e) in m.entries.iter().enumerate() {
+        for p in e.namespace.iter() {
+            let role = p.path.starts_with(b"//").then_some(NETWORK_ROLE);
+            // A grant that names an object leads to that directory, wherever
+            // the prefix puts it.
+            let wrong = |g: &Grant<'_>| {
+                g.name == p.grant && g.manager == names.name && g.object.is_none() && g.role != role
+            };
+            if e.grants.iter().any(|g| wrong(&g)) {
+                return Err(at(i, Reason::WrongRoot));
+            }
+        }
     }
     Ok(())
 }

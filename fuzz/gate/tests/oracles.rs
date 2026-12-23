@@ -1337,6 +1337,8 @@ fn a_manifest_let_by_is_caught() {
         "duplicate-prefix": Reason::DuplicatePrefix,
         "unknown-grant": Reason::UnknownGrant,
         "systype-alone": Reason::SystypeAlone,
+        "wrong-root": Reason::WrongRoot,
+        "wrong-node-root": Reason::WrongRoot,
         "pool-not-reboot": Reason::PoolNotReboot,
         "pool-serves-nothing": Reason::UnknownEndpoint,
         "pool-served-too-low": Reason::ServedTooLow,
@@ -1371,6 +1373,7 @@ fn a_manifest_let_by_is_caught() {
     for name in [
         "four-root-holders",
         "power-key-first",
+        "both-roots",
         "passive",
         "servers",
         "restart-with",

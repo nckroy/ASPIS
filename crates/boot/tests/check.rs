@@ -1724,6 +1724,53 @@ fn rule_24_a_systype_needs_a_prefix() {
     passes(&with(CLIENT, |e| e.systype = None));
 }
 
+/// `//` is the realms' root, and `/` the node's own. A prefix for the one never
+/// gets a grant for the other, which the grant's role alone tells apart.
+#[test]
+fn rule_36_a_prefix_leads_to_its_root() {
+    use aspis_boot::check::NETWORK_ROLE;
+    use aspis_object_id::well_known;
+    let of = |manager_role, path, role, object| {
+        let mut e = entries();
+        e[STORE].role = Some(manager_role);
+        e[CLIENT].grants = seq(vec![Grant {
+            role,
+            object,
+            ..grant("tree", "store", "main")
+        }]);
+        e[CLIENT].namespace = seq(vec![prefix(path, "tree")]);
+        manifest_of(e)
+    };
+    let names = |path, role| of(well_known::NAME_SERVICE, path, role, None);
+    let wrong = at(CLIENT, Reason::WrongRoot);
+    const NETWORK: Option<u32> = Some(NETWORK_ROLE);
+    for path in [&b"//"[..], b"//example.org", b"//example.org/apps"] {
+        passes(&names(path, NETWORK));
+        for role in [None, Some(0), Some(2)] {
+            assert_eq!(refusal(&names(path, role)), wrong, "{path:?} {role:?}");
+        }
+    }
+    for path in [&b"/"[..], b"/tmp", b"/a/b"] {
+        passes(&names(path, None));
+        for role in [NETWORK, Some(0), Some(2)] {
+            assert_eq!(refusal(&names(path, role)), wrong, "{path:?} {role:?}");
+        }
+    }
+    // The second prefix of an entry too.
+    let mut e: Vec<_> = names(b"/", None).entries.iter().collect();
+    e[CLIENT].namespace = seq(vec![prefix(b"/", "tree"), prefix(b"//", "tree")]);
+    assert_eq!(refusal(&manifest_of(e)), wrong);
+    // A directory that the grant names may be put anywhere, and other
+    // managers' roles mean what they say.
+    for path in [&b"/"[..], b"//"] {
+        for role in [None, NETWORK, Some(7)] {
+            let object = Some(interface(9));
+            passes(&of(well_known::NAME_SERVICE, path, role, object));
+            passes(&of(well_known::CATALOG, path, role, None));
+        }
+    }
+}
+
 /// The manifest's bounds are the startup block's, and so are its values of
 /// `SYSTYPE`.
 #[test]
@@ -2016,6 +2063,7 @@ fn reasons_read_as_sentences() {
         Reason::LongRestartWaits,
         Reason::WatchdogNotCritical,
         Reason::ShortWatchdog,
+        Reason::WrongRoot,
     ] {
         let t = r.to_string();
         assert!(
