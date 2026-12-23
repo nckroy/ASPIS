@@ -4,7 +4,7 @@
 # 0071. The call runtime: request IDs, the reply cache and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-21
+- **Date:** 2026-12-14, updated 2026-12-22
 
 ## Context
 
@@ -117,7 +117,7 @@ stateDiagram-v2
 - **idl-rt's server types grow.** A server's `Request` and `Ctx` gain the request ID and the deadline, so that rule 6 can work (C18).
 - **Early servers keep a guessable prefix in M3.** A process started before the gate is named only when it can be named normally, after the key service reports the node's authority ([0050](0050-ids-for-kernel-objects.md), rule 6). M3 has no node authority, so its early servers keep their tagged spawn numbers for the boot. Their IDs stay unique on the node. But a co-holder of the same badge who could guess an ID and send the same octets would get a cached reply. A deterministic prefix is unique only on its node in its boot. Whether a process that still holds one may call across nodes is open, for C29, which brings the network server.
 - **"At most once" for a call with no deadline holds only within its window.** A client that retries such a call after the 60-second window, or after network server A's default has passed, may run it twice: A gives each retry a fresh default, so the manager's entry may have expired. A client that needs the guarantee for longer sets a deadline. C18's bindings send every retry of such a call with a kernel deadline 55 seconds after its first send (rule 5). How network server A keeps them inside the window is open, for C29.
-- **The digest is SHA3-256,** by the project owner's decision of 2026-12-14: [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 names the SHA-3 family for hashing in constructs ASPIS defines. The store's block checksum is SHA3-256 for the same reason ([0077](0077-the-object-store-and-the-storage-servers.md), rule 5).
+- **The digest is SHA3-256,** by the project owner's decision of 2026-12-14: [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 names the SHA-3 family for hashing in constructs ASPIS defines. The store makes its block keys with SHA3-256 for the same reason ([0077](0077-the-object-store-and-the-storage-servers.md), rule 5).
 - **Idempotent methods aren't cached.** NFSv4.1 caches even idempotent writes, so that an old copy can't land after a newer one. ASPIS leaves that hazard to a method's author, who doesn't mark an order-sensitive write `[idempotent]`.
 - **A retried `session_dup` may mint a second badge**, since protocol methods aren't cached. The extra badge ends with the session: in M3, at the latest when its grant's sessions end ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
 - **A restarted manager starts with an empty cache.** It answers the old badges `session_ended`, refused, so nothing runs twice. That holds because a new instance never mints a badge an earlier one minted; how it avoids them is C73's ([0082](0082-supervision-of-system-servers.md), rule 4). If C73 ever restores a manager's session table across a restart, it restores the reply cache with it, or ends those sessions.

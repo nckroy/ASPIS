@@ -205,7 +205,7 @@ Proposals from the discussion. The ones accepted on 2026-11-24 are recorded as d
 | `//` namespace, variant links, `` `node_data `` | Keep | Realm-rooted namespace; friendly node names over node UUIDs; context-dependent links |
 | Eventcounts, mailboxes, `pgm_$invoke` | Keep | 64-bit eventcounts as the async primitive; spawn-only process creation; fork only in the POSIX layer |
 | Structured status codes | Keep | Typed errors namespaced by subsystem ID, preserved across RPC |
-| Self-describing disk blocks | Keep | Back-references and checksums in the object store. [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 5 takes this up: each block pointer carries the child's SHA3-256 (the 256-bit hash of SHA-3, the Secure Hash Algorithm's third version) checksum and birth generation, and every metadata block's header names its volume, its own address, its generation, its owner and its level, so a scan can rebuild metadata |
+| Self-describing disk blocks | Keep | Back-references and checksums in the object store. [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 5 takes this up: each block pointer carries the child's authentication tag and birth generation, since every block is encrypted. A metadata block names its own address, its generation, its owner and its level inside, so a scan with the volume's key can rebuild metadata |
 | Kernel-checked ACLs | Change | Kernel capabilities; ACLs and policy enforced by object managers |
 | Hardware-serial node IDs | Change | Node UUID derived from the node's post-quantum identity key |
 | Unauthenticated network | Change | Mutually authenticated ML-KEM/ML-DSA transport in a user-space network server |
