@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The genesis slot (ADR 0077, rule 4; ADR 0086, rule 2): the node's identity, the key that
-//! each row of the key table is encrypted under, and what tells this machine
-//! from a copy of its disk.
+//! each row of the key table is encrypted under, what tells this machine from a
+//! copy of its disk, and the public key that copies of crashed servers' memory
+//! are encrypted to.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU32;
@@ -19,6 +20,7 @@ use idl_rt::{
 
 use crate::{
     FORMAT, ROWS,
+    emergency::EmergencyKey,
     octets::{ALGORITHM, Head, Unknown, array, array_into, ascending, decode, measure},
     secret::{PrivateKey, Record, WrappingKey},
 };
@@ -118,6 +120,11 @@ pub struct Slot {
     pub key_table: Option<ObjectId>,
     /// The realm that this identity was first certified for.
     pub realm: Option<RealmDomain>,
+    /// The emergency public key, once the node has one: copies of crashed
+    /// servers' memory are encrypted to it (ADR 0098, rule 3). A later
+    /// identity keeps it. **Nothing yet protects it from whoever writes the
+    /// disk.**
+    pub emergency: Option<EmergencyKey>,
 }
 
 impl Slot {
@@ -141,6 +148,7 @@ impl Slot {
             signs: Signs::default(),
             key_table: None,
             realm: None,
+            emergency: None,
         }
     }
 
@@ -199,6 +207,7 @@ impl Slot {
             former: self.former.clone(),
             signs: self.signs.clone(),
             realm: self.realm.clone(),
+            emergency: self.emergency.clone(),
             ..*self
         }
     }
@@ -248,6 +257,7 @@ impl Slot {
                 .map(|g| Bytes::from(&g[..])),
             key_table: self.key_table.as_ref().map(ObjectId::octets),
             realm: self.realm.as_ref().map(|r| Str::Borrowed(r.as_str())),
+            emergency: self.emergency.as_ref().map(|e| Bytes::Borrowed(e.octets())),
             unknown_: Later::default(),
         };
         let mut out = Record::zeros(measure(|w| record.encode(w, &EncodeCx::ANY))?);
@@ -279,6 +289,10 @@ impl Slot {
             Some(text) => Some(RealmDomain::parse(text).ok()?),
             None => None,
         };
+        let emergency = match &record.emergency {
+            Some(octets) => Some(EmergencyKey::new(octets)?),
+            None => None,
+        };
         let slot = Self {
             private_key: PrivateKey::copied(&record.private_key)?,
             public_key: record.public_key.to_vec(),
@@ -294,6 +308,7 @@ impl Slot {
             },
             key_table: record.key_table.map(ObjectId::from_octets),
             realm,
+            emergency,
         };
         slot.is_sound().then_some(slot)
     }

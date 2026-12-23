@@ -14,7 +14,8 @@ use super::{
     store::{Made, Then, open},
 };
 use crate::{
-    Purpose, Row, Scheme,
+    Purpose, Row, Scheme, Slot,
+    emergency::{EmergencyDigest, EmergencyKey},
     row::About,
     scheme::{Signature, Statement},
     world::World,
@@ -60,6 +61,8 @@ pub enum ManageError {
     BadRealm,
     /// It isn't a date that a certificate can have.
     BadDate,
+    /// No emergency public key of that digest is here.
+    NoEmergency,
 }
 
 impl From<Trouble> for SignError {
@@ -344,13 +347,28 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// `certify_node`: the genesis key's certificate for the operational key,
     /// in DER, for 7 days from a minute before `at`, which is in seconds since
     /// 1970. It opens the genesis key, so it waits while a root key is there.
-    pub fn certify_node(&mut self, realm: &str, at: i64) -> Result<Vec<u8>, ManageError> {
-        let certificate = self.try_certify(realm, at);
+    ///
+    /// With `emergency`, the slot also gets the emergency public key of that
+    /// digest, in the same write as the realm. **It must be here already:** in
+    /// the slot, or left by the root key's session that ended last. Without
+    /// it, the slot keeps what it has.
+    pub fn certify_node(
+        &mut self,
+        realm: &str,
+        at: i64,
+        emergency: Option<&EmergencyDigest>,
+    ) -> Result<Vec<u8>, ManageError> {
+        let certificate = self.try_certify(realm, at, emergency);
         self.tell();
         certificate
     }
 
-    fn try_certify(&mut self, realm: &str, at: i64) -> Result<Vec<u8>, ManageError> {
+    fn try_certify(
+        &mut self,
+        realm: &str,
+        at: i64,
+        emergency: Option<&EmergencyDigest>,
+    ) -> Result<Vec<u8>, ManageError> {
         self.serving()?;
         if self.has_root_key() {
             return Err(ManageError::NotNow(WaitsFor::RootKey));
@@ -358,40 +376,58 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let realm = RealmDomain::parse(realm).map_err(|_| ManageError::BadRealm)?;
         let at = UnixTime::new(at).map_err(|_| ManageError::BadDate)?;
         let validity = Validity::issued(at, life::NODE).map_err(|_| ManageError::BadDate)?;
-        let slot = self.slot.as_ref().ok_or(ManageError::Stopped)?;
-        let bound = match &slot.realm {
-            Some(first) if *first == realm => true,
-            Some(_) => return Err(ManageError::OtherRealm),
-            None => false,
-        };
+        let bound = self.to_store(&realm, emergency)?.is_none();
         self.live(Purpose::Operational)
             .ok_or(ManageError::NoSpare)?;
         let parts = [Serial::LEN, 32, 32, 48];
         let mut octets = Zeroizing::new([0; Serial::LEN + composite::RANDOMNESS_LEN]);
         if !bound {
-            // The realm is in the slot before the genesis key says it.
+            // Both are in the slot before the genesis key says the realm.
             self.may_change()?;
             self.fresh(&mut octets[..], false, &parts)?;
-            let slot = self.slot.as_ref().ok_or(ManageError::Stopped)?;
             // An earlier call that nobody answered for may have come through.
-            match &slot.realm {
-                Some(first) if *first == realm => {}
-                Some(_) => return Err(ManageError::OtherRealm),
-                None => {
-                    let mut new = Box::new(slot.again());
-                    new.realm = Some(realm.clone());
-                    self.change_slot(new, Then::Nothing)?;
-                }
+            if let Some(new) = self.to_store(&realm, emergency)? {
+                self.change_slot(new, Then::Nothing)?;
             }
         }
         let certificate = self
             .fresh(&mut octets[..], false, &parts)
             .and_then(|()| self.certify(&realm, at, validity, &octets));
         match certificate {
-            // The realm was stored in this call, so it wasn't refused.
+            // Something was stored in this call, so it wasn't refused.
             Err(_) if !bound => Err(ManageError::Unfinished),
             other => Ok(other?),
         }
+    }
+
+    /// The slot with this realm, and the emergency key of this digest if one
+    /// is given. None if the slot has them already.
+    fn to_store(
+        &self,
+        realm: &RealmDomain,
+        emergency: Option<&EmergencyDigest>,
+    ) -> Result<Option<Box<Slot>>, ManageError> {
+        let slot = self.slot.as_ref().ok_or(ManageError::Stopped)?;
+        if slot.realm.as_ref().is_some_and(|first| first != realm) {
+            return Err(ManageError::OtherRealm);
+        }
+        let is_it = |key: &&EmergencyKey| Some(key.digest()) == emergency;
+        let stored = slot.emergency.as_ref();
+        let key = if emergency.is_none() || stored.filter(is_it).is_some() {
+            stored
+        } else {
+            // Another key of the same realm takes the stored one's place.
+            let left = self.emergency.as_ref().filter(is_it);
+            Some(left.ok_or(ManageError::NoEmergency)?)
+        };
+        if slot.realm.is_some() && key == stored {
+            return Ok(None);
+        }
+        let key = key.cloned();
+        let mut new = Box::new(slot.again());
+        new.realm = Some(realm.clone());
+        new.emergency = key;
+        Ok(Some(new))
     }
 
     fn certify(

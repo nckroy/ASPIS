@@ -12,7 +12,11 @@ use core::fmt;
 use aspis_crypto::{
     Zeroizing, aead,
     composite::{CompositeSigningKey, CompositeVerifyingKey, PRIVATE_KEY_LEN},
+    stack,
+    xwing::{SECRET_KEY_LEN, XWingSecretKey},
 };
+
+use crate::emergency::EmergencyKey;
 
 /// `N` secret octets.
 struct Secret<const N: usize>(Box<Zeroizing<[u8; N]>>);
@@ -27,6 +31,13 @@ impl<const N: usize> Secret<N> {
         let mut out = Self::zeros();
         out.0.copy_from_slice(from);
         Some(out)
+    }
+
+    /// Whether they are the same. It looks at every octet, wherever they
+    /// differ.
+    fn is(&self, other: &Self) -> bool {
+        let pairs = self.0.iter().zip(other.0.iter());
+        pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
     }
 }
 
@@ -67,10 +78,9 @@ impl PrivateKey {
         &mut self.0.0
     }
 
-    /// Whether it is this key. It looks at every octet, wherever they differ.
+    /// Whether it is this key.
     pub(crate) fn is(&self, other: &Self) -> bool {
-        let pairs = self.octets().iter().zip(other.octets());
-        pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+        self.0.is(&other.0)
     }
 
     /// The key, ready to sign, if it is the one that `public_key` belongs
@@ -80,6 +90,56 @@ impl PrivateKey {
         CompositeSigningKey::from_bytes(self.octets(), &public_key)
             .ok()
             .map(Box::new)
+    }
+}
+
+/// How much stack [`EmergencySecret::public_key`] overwrites below its own
+/// frame, in octets. A caller's stack needs this much and a little more. The
+/// tests in `crates/rt/tests/root_key_stack.rs` measure what the work itself
+/// takes, and check that it is less than a third of this.
+pub const STACK: usize = 112 << 10;
+
+/// The private half of a realm's emergency key pair (ADR 0098, rule 3):
+/// X-Wing's secret key as it is. It goes wherever the root key goes, and
+/// whoever has it can open the copies of crashed servers' memory that were
+/// encrypted to the pair.
+pub struct EmergencySecret(Secret<SECRET_KEY_LEN>);
+
+impl EmergencySecret {
+    /// The secret from 32 fresh octets of the entropy service. Zeros are
+    /// refused, as for every key.
+    pub fn new(octets: &[u8; SECRET_KEY_LEN]) -> Option<Self> {
+        Self::copied(octets)
+    }
+
+    pub(crate) fn copied(octets: &[u8]) -> Option<Self> {
+        let all = octets.iter().fold(0, |all, b| all | b);
+        if all == 0 {
+            return None;
+        }
+        Secret::copied(octets).map(Self)
+    }
+
+    /// The octets, to be written into the root key's file.
+    pub fn octets(&self) -> &[u8; SECRET_KEY_LEN] {
+        &self.0.0
+    }
+
+    /// Whether it is this secret.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.0.is(&other.0)
+    }
+
+    /// The secret key, ready to open a copy. Its own operations overwrite no
+    /// stack.
+    pub fn secret_key(&self) -> Option<XWingSecretKey> {
+        XWingSecretKey::from_bytes(self.octets()).ok()
+    }
+
+    /// The public key. The stack that the work used is overwritten
+    /// ([`STACK`]).
+    pub fn public_key(&self) -> Option<EmergencyKey> {
+        stack::wiped::<STACK, _>(|| EmergencyKey::new(&self.secret_key()?.public_key().to_bytes()))
     }
 }
 
@@ -119,7 +179,7 @@ impl WrappingKey {
 }
 
 /// The key that a realm's root key is saved under. It is in no file, and
-/// whoever has it and the file has the root key.
+/// whoever has it and the file has the root key and the emergency secret.
 pub struct RecoveryKey(WrappingKey);
 
 impl RecoveryKey {
@@ -171,4 +231,10 @@ macro_rules! prints_nothing {
         }
     )*};
 }
-prints_nothing!(PrivateKey, WrappingKey, RecoveryKey, Record);
+prints_nothing!(
+    PrivateKey,
+    EmergencySecret,
+    WrappingKey,
+    RecoveryKey,
+    Record
+);

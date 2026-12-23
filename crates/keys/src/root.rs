@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The file in which a realm's root key is saved (C35): its private half,
-//! encrypted under a [`RecoveryKey`] that is shown once. **No node stores
+//! The file in which a realm's root key is saved (C35): its private half and
+//! the emergency secret (ADR 0098, rule 3), encrypted as one plaintext under a
+//! [`RecoveryKey`] that is shown once. **No node stores
 //! the root key,** so whoever founded the realm keeps both, apart from each
 //! other.
 //!
@@ -15,7 +16,7 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU32;
 
-use aspis_crypto::aead;
+use aspis_crypto::{aead, composite::PRIVATE_KEY_LEN, stack};
 use aspis_interfaces::aspis::keys::record::v1::{consts, types};
 use aspis_object_id::{Class, ObjectId};
 use idl_rt::{
@@ -26,14 +27,22 @@ use idl_rt::{
 use crate::{
     FORMAT,
     octets::{ALGORITHM, Unknown, array, array_into, decode, measure},
-    secret::{PrivateKey, Record, RecoveryKey},
+    secret::{EmergencySecret, PrivateKey, Record, RecoveryKey},
 };
 
 /// The longest file, in octets: what `sealed` can return.
 pub const MAX_FILE: usize = 3072;
 
-const WRAPPED: usize = consts::WRAPPED_KEY_LEN as usize;
+const WRAPPED: usize = consts::WRAPPED_ROOT_LEN as usize;
+/// What is encrypted: the private key, then the emergency secret.
+const PLAIN: usize = WRAPPED - aead::TAG_LEN;
 const PROTECTION: types::Protection = types::Protection::RECOVERY_KEY;
+
+/// How much stack [`RootFile::seal`] and [`RootFile::open`] overwrite below
+/// their own frames, in octets: the cipher leaves pieces of both secrets
+/// there. The tests in `crates/rt/tests/root_key_stack.rs` check that the
+/// work takes less than a third of this.
+pub const STACK: usize = 32 << 10;
 
 /// Why a file can't be used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,6 +73,42 @@ impl AboutRoot {
     }
 }
 
+/// The two secrets that a file holds. They are made together, and erased
+/// together.
+#[derive(Debug)]
+pub struct RootSecrets {
+    /// The root's private key.
+    pub private_key: PrivateKey,
+    /// The private half of the emergency key pair.
+    pub emergency: EmergencySecret,
+}
+
+impl RootSecrets {
+    /// Whether both are the same. It always looks at both.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.private_key.is(&other.private_key) & self.emergency.is(&other.emergency)
+    }
+
+    fn joined(&self) -> Record {
+        let mut plain = Record::zeros(PLAIN);
+        let from = self.private_key.octets().iter();
+        let from = from.chain(self.emergency.octets());
+        for (to, b) in plain.octets_mut().iter_mut().zip(from) {
+            *to = *b;
+        }
+        plain
+    }
+
+    /// None if the emergency secret is zeros, which nobody made.
+    fn parted(plain: &Record) -> Option<Self> {
+        let (private_key, emergency) = plain.octets().split_at_checked(PRIVATE_KEY_LEN)?;
+        Some(Self {
+            private_key: PrivateKey::copied(private_key)?,
+            emergency: EmergencySecret::copied(emergency)?,
+        })
+    }
+}
+
 /// A saved root key, still encrypted.
 #[derive(Clone, PartialEq)]
 pub struct RootFile {
@@ -74,12 +119,13 @@ pub struct RootFile {
 }
 
 impl RootFile {
-    /// Encrypts a root key, whose two halves must be a pair. The recovery key
+    /// Encrypts a root key, whose two halves must be a pair, and the emergency
+    /// secret that goes with it. The recovery key
     /// and `nonce` are fresh from the entropy service for each file. None if
     /// `nonce` is zeros, or something else is out of its bounds.
     pub fn seal(
         about: AboutRoot,
-        private_key: &PrivateKey,
+        secrets: &RootSecrets,
         public_key: &[u8],
         recovery: &RecoveryKey,
         nonce: &[u8; aead::NONCE_LEN],
@@ -94,15 +140,13 @@ impl RootFile {
             return None;
         }
         let data = file.encode(&[])?;
-        recovery
-            .cipher()
-            .seal(
-                nonce,
-                data.octets(),
-                private_key.octets(),
-                &mut file.wrapped,
-            )
-            .ok()?;
+        let wrapped = &mut file.wrapped;
+        stack::wiped::<STACK, _>(|| {
+            let plain = secrets.joined();
+            let cipher = recovery.cipher();
+            cipher.seal(nonce, data.octets(), plain.octets(), wrapped)
+        })
+        .ok()?;
         Some(file)
     }
 
@@ -117,22 +161,21 @@ impl RootFile {
         Self::decode(octets).ok_or(FileError::Damaged)
     }
 
-    /// Decrypts the private key's octets. **Whether they and the public key
-    /// are one pair isn't checked yet.** Whoever has no key to compare them
-    /// with finds out by opening it.
-    pub fn open(&self, recovery: &RecoveryKey) -> Result<PrivateKey, FileError> {
+    /// Decrypts both secrets. **Whether the private key's octets and the
+    /// public key are one pair isn't checked yet.** Whoever has no key to
+    /// compare them with finds out by opening it.
+    pub fn open(&self, recovery: &RecoveryKey) -> Result<RootSecrets, FileError> {
         let data = self.encode(&[]).ok_or(FileError::Damaged)?;
-        let mut private = PrivateKey::zeros();
-        recovery
-            .cipher()
-            .open(
-                &self.nonce,
-                data.octets(),
-                &self.wrapped,
-                private.octets_mut(),
-            )
-            .map_err(|_| FileError::Damaged)?;
-        Ok(private)
+        stack::wiped::<STACK, _>(|| {
+            let mut plain = Record::zeros(PLAIN);
+            let to = plain.octets_mut();
+            recovery
+                .cipher()
+                .open(&self.nonce, data.octets(), &self.wrapped, to)
+                .ok()?;
+            RootSecrets::parted(&plain)
+        })
+        .ok_or(FileError::Damaged)
     }
 
     /// Which root key it says it is. Only a file that opens shows that it is
@@ -211,7 +254,7 @@ impl RootFile {
     }
 }
 
-/// It leaves out the encrypted key.
+/// It leaves out what is encrypted.
 impl core::fmt::Debug for RootFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RootFile")

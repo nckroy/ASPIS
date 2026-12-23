@@ -12,12 +12,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Instant;
 
 use aspis_keys::service::{
-    Client, ManageError, Phase, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, STAGED, WaitsFor,
+    Client, ManageError, Phase, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, RootPublic,
+    STAGED, WaitsFor,
 };
 use aspis_keys::world::SECOND;
-use aspis_keys::{AboutRoot, PrivateKey, Purpose, RecoveryKey, RootFile};
+use aspis_keys::{AboutRoot, EmergencyDigest, Purpose, RecoveryKey, RootFile, RootSecrets};
 use common::model::*;
-use common::{REALM, about_root, id};
+use common::{REALM, about_root, emergency_key, id, root_secrets};
 
 const NOW: i64 = 1_800_000_000;
 const HOUR: u64 = 3_600 * SECOND;
@@ -42,7 +43,7 @@ fn ready(seed: u64) -> (World, Service) {
         keys.create(purpose).unwrap();
         settle(&mut keys);
     }
-    keys.certify_node(REALM, NOW).unwrap();
+    keys.certify_node(REALM, NOW, None).unwrap();
     most_open_keys();
     (world, keys)
 }
@@ -56,16 +57,46 @@ struct Kept {
     recovery: [u8; 32],
 }
 
-/// Another root key's file, which was saved long ago. **A test key's.**
-fn old_file() -> Kept {
-    let key = cheap_key(b"an old root key");
-    seal_by_hand(about(7), &key.private, &key.public[..])
+/// What `make` and `open` say of a root key.
+#[derive(Clone, PartialEq, Debug)]
+struct Public {
+    root: Vec<u8>,
+    emergency: EmergencyDigest,
 }
 
-fn seal_by_hand(about: AboutRoot, private: &PrivateKey, public: &[u8]) -> Kept {
+impl Public {
+    fn of(said: RootPublic<'_>) -> Self {
+        Public {
+            root: said.public_key.to_vec(),
+            emergency: *said.emergency,
+        }
+    }
+}
+
+/// The two secrets of the root key that was saved long ago.
+fn old_secrets() -> RootSecrets {
+    RootSecrets {
+        private_key: cheap_key(b"an old root key").private,
+        ..root_secrets("root")
+    }
+}
+
+fn old_public() -> Public {
+    Public {
+        root: cheap_key(b"an old root key").public.to_vec(),
+        emergency: *emergency_key().digest(),
+    }
+}
+
+/// Another root key's file, which was saved long ago. **A test key's.**
+fn old_file() -> Kept {
+    seal_by_hand(about(7), &old_secrets(), &old_public().root)
+}
+
+fn seal_by_hand(about: AboutRoot, secrets: &RootSecrets, public: &[u8]) -> Kept {
     let recovery = [0x3c; 32];
     let key = RecoveryKey::new(&recovery).unwrap();
-    let file = RootFile::seal(about, private, public, &key, &[5; 12]).unwrap();
+    let file = RootFile::seal(about, secrets, public, &key, &[5; 12]).unwrap();
     Kept {
         file: file.octets().unwrap().octets().to_vec(),
         recovery,
@@ -79,18 +110,18 @@ fn fill(keys: &mut Service, client: Client, file: &[u8]) -> Result<(), RootError
     Ok(())
 }
 
-fn open(keys: &mut Service, client: Client, kept: &Kept) -> Result<Vec<u8>, RootError> {
+fn open(keys: &mut Service, client: Client, kept: &Kept) -> Result<Public, RootError> {
     let opened = keys.open_root(client, kept.file.len() as u16, &kept.recovery);
-    opened.map(<[u8]>::to_vec)
+    opened.map(Public::of)
 }
 
 fn check(keys: &mut Service, client: Client, kept: &Kept) -> Result<(), RootError> {
     keys.check_root(client, kept.file.len() as u16, &kept.recovery)
 }
 
-fn make(keys: &mut Service, client: Client, generation: u32) -> Result<Vec<u8>, RootError> {
+fn make(keys: &mut Service, client: Client, generation: u32) -> Result<Public, RootError> {
     let made = keys.make_root(client, about(generation));
-    made.map(<[u8]>::to_vec)
+    made.map(Public::of)
 }
 
 /// Seals, and reads both.
@@ -103,7 +134,7 @@ fn save(keys: &mut Service) -> Kept {
 }
 
 /// A key that was made here, sealed, and staged again, but not checked.
-fn with_root(seed: u64) -> (World, Service, Vec<u8>, Kept) {
+fn with_root(seed: u64) -> (World, Service, Public, Kept) {
     let (world, mut keys) = ready(seed);
     let public = make(&mut keys, US, 1).unwrap();
     let kept = save(&mut keys);
@@ -154,7 +185,7 @@ fn a_root_key_is_saved_and_comes_back() {
     assert_eq!(keys.list().len(), 3);
 
     let signature = keys.sign_with_root(US, &DIGEST).unwrap();
-    assert!(cheap_verify(&public, b"", &DIGEST, &signature).is_some());
+    assert!(cheap_verify(&public.root, b"", &DIGEST, &signature).is_some());
     let kept = save(&mut keys);
     assert_eq!(keys.end_root(US), Err(RootError::Unchecked));
     fill(&mut keys, US, &kept.file).unwrap();
@@ -172,7 +203,7 @@ fn a_root_key_is_saved_and_comes_back() {
     fill(&mut keys, US, &kept.file).unwrap();
     assert_eq!(open(&mut keys, US, &kept).unwrap(), public);
     let signature = keys.sign_with_root(US, &DIGEST).unwrap();
-    assert!(cheap_verify(&public, b"", &DIGEST, &signature).is_some());
+    assert!(cheap_verify(&public.root, b"", &DIGEST, &signature).is_some());
     // It is saved already.
     assert_eq!(keys.seal_root(US), Err(RootError::AlreadySaved));
     assert_eq!(keys.sealed_root(US), Err(RootError::NotSealed));
@@ -325,16 +356,27 @@ fn a_file_that_is_not_this_keys() {
     let bad = Err(RootError::BadFile);
     // Its own key, sealed by whoever has it, as another root.
     let own = RootFile::read(&kept.file).unwrap();
-    let private = own
-        .open(&RecoveryKey::new(&kept.recovery).unwrap())
-        .unwrap();
+    let open_own = || {
+        let recovery = RecoveryKey::new(&kept.recovery).unwrap();
+        own.open(&recovery).unwrap()
+    };
+    let secrets = open_own();
+    // Its own private key, with the emergency secret of another root.
+    let swapped = RootSecrets {
+        private_key: open_own().private_key,
+        ..old_secrets()
+    };
     let another = AboutRoot {
         realm: id(0x3_0009, 0x0002),
         ..about(1)
     };
     let others = [
-        ("generation", seal_by_hand(about(2), &private, &public)),
-        ("realm", seal_by_hand(another, &private, &public)),
+        ("generation", seal_by_hand(about(2), &secrets, &public.root)),
+        ("realm", seal_by_hand(another, &secrets, &public.root)),
+        (
+            "emergency secret",
+            seal_by_hand(about(1), &swapped, &public.root),
+        ),
         ("key", old_file()),
     ];
     for (what, other) in &others {
@@ -362,7 +404,7 @@ fn a_file_that_is_not_this_keys() {
     assert!(keys.status().spare, "it is still there");
 
     // Two halves of two keys, sealed by whoever has a private one.
-    let halves = seal_by_hand(about(1), &private, &cheap_key(b"another").public[..]);
+    let halves = seal_by_hand(about(1), &secrets, &cheap_key(b"another").public[..]);
     fill(&mut keys, US, &halves.file).unwrap();
     assert_eq!(open(&mut keys, US, &halves).map(|_| ()), bad);
 }
@@ -423,7 +465,7 @@ fn a_second_owner_is_refused() {
     fill(&mut keys, US, &kept.file[..700]).unwrap();
     assert!(!keys.status().root_key);
     refuse_all(&mut keys);
-    keys.certify_node(REALM, NOW).unwrap();
+    keys.certify_node(REALM, NOW, None).unwrap();
     keys.root_client_left(US);
     fill(&mut keys, THEM, &kept.file).unwrap();
     assert_eq!(open(&mut keys, THEM, &kept).unwrap(), public);
@@ -664,9 +706,9 @@ fn state_for(method: &str, seed: u64) -> (World, Service, Kept) {
 fn call(method: &str, keys: &mut Service, kept: &Kept) -> Result<Vec<u8>, RootError> {
     let nothing = |()| Vec::new();
     match method {
-        "make" => make(keys, US, 1),
+        "make" => make(keys, US, 1).map(|p| p.root),
         "fill" => fill(keys, US, &kept.file).map(nothing),
-        "open" => open(keys, US, kept),
+        "open" => open(keys, US, kept).map(|p| p.root),
         "sign" => keys.sign_with_root(US, &DIGEST).map(|s| s.to_vec()),
         "seal" => keys.seal_root(US).map(nothing),
         "sealed" => keys.sealed_root(US).map(<[u8]>::to_vec),
@@ -802,7 +844,7 @@ fn a_certificate_waits_for_the_root_key() {
     settle(&mut keys);
     assert_eq!(keys.status().realm, None);
     let changes = world.see().changes;
-    keys.certify_node(REALM, NOW).unwrap();
+    keys.certify_node(REALM, NOW, None).unwrap();
     let realm = keys.status().realm.unwrap();
     assert_eq!(realm.as_str(), REALM);
     assert_eq!(world.see().changes, changes + 1, "its realm is new");
@@ -812,8 +854,8 @@ fn a_certificate_waits_for_the_root_key() {
     assert!(world.see().changes > changes, "a root key is there");
     let waits = Err(ManageError::NotNow(WaitsFor::RootKey));
     let ops = world.see().trace.len();
-    assert_eq!(keys.certify_node(REALM, NOW), waits);
-    assert_eq!(keys.certify_node("other.test", NOW), waits);
+    assert_eq!(keys.certify_node(REALM, NOW, None), waits);
+    assert_eq!(keys.certify_node("other.test", NOW, None), waits);
     assert_eq!(world.see().trace.len(), ops, "nothing was done for it");
     // The other keys go on.
     let node = keys.bind(Purpose::Operational).unwrap();
@@ -824,7 +866,7 @@ fn a_certificate_waits_for_the_root_key() {
     let changes = world.see().changes;
     keys.root_client_left(US);
     assert_eq!(world.see().changes, changes + 1, "it is gone");
-    keys.certify_node(REALM, NOW).unwrap();
+    keys.certify_node(REALM, NOW, None).unwrap();
 
     // The realm is there at the next start, and gone when the service
     // stops.
@@ -935,7 +977,7 @@ type Staged = (Part<Vec<u8>>, Part<[u8; 32]>);
 /// What the service must have of a root key.
 struct Held {
     about: AboutRoot,
-    public: Vec<u8>,
+    public: Public,
     made: bool,
     saved: bool,
     /// The last `seal`, until a good `check`.
@@ -958,7 +1000,10 @@ struct Judge {
     /// What is staged, and the recovery key that goes with it.
     staged: Option<Staged>,
     /// What each `seal` was of.
-    seals: Vec<(AboutRoot, Vec<u8>)>,
+    seals: Vec<(AboutRoot, Public)>,
+    /// The emergency key that the last `end` left, and the one that is stored.
+    left: Option<EmergencyDigest>,
+    stored: Option<EmergencyDigest>,
     file: Option<Part<Vec<u8>>>,
     recovery: Option<Part<[u8; 32]>>,
     recoveries: HashSet<[u8; 32]>,
@@ -974,6 +1019,7 @@ struct Totals {
     signed: u64,
     checked: u64,
     ended: u64,
+    named: u64,
     expired: u64,
     resumed: u64,
     refused: u64,
@@ -982,7 +1028,6 @@ struct Totals {
 impl Judge {
     fn new(world: World, keys: Service) -> Judge {
         assert_eq!(open_keys(), 3);
-        let old = cheap_key(b"an old root key");
         Judge {
             world,
             keys,
@@ -993,7 +1038,9 @@ impl Judge {
             since: 0,
             held: None,
             staged: None,
-            seals: vec![(about(7), old.public.to_vec())],
+            seals: vec![(about(7), old_public())],
+            left: None,
+            stored: None,
             file: None,
             recovery: None,
             recoveries: HashSet::new(),
@@ -1054,7 +1101,7 @@ impl Judge {
 
     /// Whether the staged file is what this recovery key opens, and whose it
     /// then is.
-    fn staged_as(&self, right: bool) -> Result<&(AboutRoot, Vec<u8>), RootError> {
+    fn staged_as(&self, right: bool) -> Result<&(AboutRoot, Public), RootError> {
         let empty = RootError::OutOfOrder { filled: 0 };
         let (file, recovery) = self.staged.as_ref().ok_or(empty)?;
         if !right || file.seal != recovery.seal {
@@ -1063,7 +1110,7 @@ impl Judge {
         Ok(&self.seals[file.seal as usize])
     }
 
-    fn is_ours(&self, staged: &(AboutRoot, Vec<u8>)) -> bool {
+    fn is_ours(&self, staged: &(AboutRoot, Public)) -> bool {
         let held = self.held.as_ref();
         held.is_some_and(|h| h.about == staged.0 && h.public == staged.1)
     }
@@ -1078,7 +1125,7 @@ impl Judge {
     fn given(&self, right: bool) -> (u16, [u8; 32]) {
         let (len, mut recovery) = match &self.staged {
             Some((file, recovery)) => (file.octets.len(), recovery.octets),
-            None => (2_847, [9; 32]),
+            None => (2_879, [9; 32]),
         };
         recovery[3] ^= u8::from(!right);
         (len as u16, recovery)
@@ -1163,7 +1210,7 @@ impl Judge {
         });
         let (len, recovery) = self.given(right);
         let got = self.keys.open_root(client, len, &recovery);
-        assert_eq!(got.map(<[u8]>::to_vec), want.clone().map(|w| w.0.1));
+        assert_eq!(got.map(Public::of), want.clone().map(|w| w.0.1));
         match want {
             Ok(((about, public), true)) => {
                 self.totals.opened += 1;
@@ -1196,7 +1243,7 @@ impl Judge {
         if let Ok(signature) = got {
             let held = self.held.as_mut().unwrap();
             held.signatures += 1;
-            assert!(cheap_verify(&held.public, b"", &DIGEST, &signature).is_some());
+            assert!(cheap_verify(&held.public.root, b"", &DIGEST, &signature).is_some());
             self.totals.signed += 1;
         }
     }
@@ -1282,21 +1329,39 @@ impl Judge {
         assert_eq!(self.keys.end_root(client), want);
         if want.is_ok() {
             self.totals.ended += u64::from(self.held.is_some());
+            // Nothing else that ends a session leaves one.
+            if let Some(held) = &self.held {
+                self.left = Some(held.public.emergency);
+            }
             self.clear();
         }
     }
 
-    fn certify(&mut self) {
+    /// With the emergency key that is there, if any, or with one that nobody
+    /// has.
+    fn certify(&mut self, right: bool) {
+        let digest = if right {
+            self.left.or(self.stored)
+        } else {
+            Some([0x55; 32])
+        };
         let not_now = |waits_for| Err(ManageError::NotNow(waits_for));
         let want = if self.held.is_some() {
             not_now(WaitsFor::RootKey)
+        } else if !right {
+            Err(ManageError::NoEmergency)
         } else if self.resumed || self.paused() {
             self.looks();
             not_now(WaitsFor::Reseed)
         } else {
             Ok(())
         };
-        assert_eq!(self.keys.certify_node(REALM, NOW).map(|_| ()), want);
+        let got = self.keys.certify_node(REALM, NOW, digest.as_ref());
+        assert_eq!(got.map(|_| ()), want);
+        if want.is_ok() {
+            self.totals.named += u64::from(digest != self.stored);
+            self.stored = digest;
+        }
     }
 
     fn create(&mut self) {
@@ -1349,7 +1414,7 @@ impl Judge {
             Recovery => self.recovery(client),
             Check => self.check(client, right),
             End => self.end(client),
-            Certify => self.certify(),
+            Certify => self.certify(right),
             Create => self.create(),
             Resume => {
                 self.world.sim().resume();
@@ -1370,6 +1435,7 @@ impl Judge {
         let status = self.keys.status();
         assert_eq!(status.root_key, self.held.is_some());
         assert_eq!(status.realm.unwrap().as_str(), REALM);
+        assert_eq!(status.emergency, self.stored);
         assert_eq!(status.phase, Phase::Serving);
     }
 
@@ -1501,6 +1567,7 @@ fn seeded_sessions() {
                 totals.signed += t.signed;
                 totals.checked += t.checked;
                 totals.ended += t.ended;
+                totals.named += t.named;
                 totals.expired += t.expired;
                 totals.resumed += t.resumed;
                 totals.refused += t.refused;
@@ -1515,6 +1582,7 @@ fn seeded_sessions() {
         assert!(totals.signed > count, "{totals:?}");
         assert!(totals.checked > count / 2, "{totals:?}");
         assert!(totals.ended > count / 2, "{totals:?}");
+        assert!(totals.named > count / 20, "{totals:?}");
         assert!(totals.expired > count / 20, "{totals:?}");
         assert!(totals.resumed > count / 10, "{totals:?}");
         assert!(totals.refused > count, "{totals:?}");
