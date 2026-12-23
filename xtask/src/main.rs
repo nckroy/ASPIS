@@ -230,10 +230,10 @@ fn main() {
             let code = qemu::run(&opts);
             exit(code);
         }
-        "test" if rest.iter().any(|a| a == "--keep-core") => keep_core(),
-        "test" if rest.iter().any(|a| a == "--no-iommu") => no_iommu(),
-        "test" => match halves(rest) {
-            Ok(halves) => test(&halves),
+        "test" => match Tests::parse(rest) {
+            Ok(Tests::Halves(halves)) => test(&halves),
+            Ok(Tests::KeepCore) => keep_core(),
+            Ok(Tests::NoIommu) => no_iommu(),
             Err(e) => fail(e),
         },
         "check-production" => {
@@ -265,6 +265,26 @@ fn main() {
         "symbolize" => symbolize::run(rest),
         "time-servers" => time_servers(rest),
         other => fail(format!("unknown command {other}")),
+    }
+}
+
+/// What `test` runs: everything, or one part by its option.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Tests {
+    Halves(Vec<Half>),
+    KeepCore,
+    NoIommu,
+}
+
+impl Tests {
+    /// An error for anything else: everything takes half an hour and starts
+    /// QEMU, so a typing error must not mean that.
+    fn parse(args: &[String]) -> Result<Self, String> {
+        match args {
+            [option] if option == "--keep-core" => Ok(Self::KeepCore),
+            [option] if option == "--no-iommu" => Ok(Self::NoIommu),
+            _ => halves(args).map(Self::Halves),
+        }
     }
 }
 
@@ -3756,6 +3776,34 @@ mod tests {
                 .status
                 .success()
         );
+    }
+
+    /// `test` runs everything only when nothing else is asked for.
+    #[test]
+    fn test_refuses_what_it_does_not_know() {
+        let parse = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            Tests::parse(&args).ok()
+        };
+        assert_eq!(
+            parse(""),
+            Some(Tests::Halves(vec![Half::Host, Half::Qemu(None)]))
+        );
+        assert_eq!(parse("--host"), Some(Tests::Halves(vec![Half::Host])));
+        let qemu = |shard| Some(Tests::Halves(vec![Half::Qemu(shard)]));
+        assert_eq!(parse("--qemu"), qemu(None));
+        assert_eq!(parse("--qemu --shard 2/2"), qemu(Some(2)));
+        assert_eq!(parse("--keep-core"), Some(Tests::KeepCore));
+        assert_eq!(parse("--no-iommu"), Some(Tests::NoIommu));
+        for wrong in [
+            "--help",
+            "--hots",
+            "host",
+            "--host --no-iommu",
+            "--host --host",
+        ] {
+            assert_eq!(parse(wrong), None, "{wrong}");
+        }
     }
 
     /// A picture of rows of one color each, and one pixel of another.
