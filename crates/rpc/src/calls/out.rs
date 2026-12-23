@@ -3,6 +3,7 @@
 
 //! The caller's side: local clients that call other nodes.
 
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -22,7 +23,7 @@ use idl_rt::{
 };
 
 use super::came::live;
-use super::exports::{By, New, is_session};
+use super::exports::{By, New, Of, is_session};
 use super::limits::*;
 use super::local::{Lent, Local, What};
 use super::say::{self, No};
@@ -77,6 +78,14 @@ pub(super) struct Kept {
     pub(super) until: u64,
     /// One that was sent may have run, and nobody has heard how it ended.
     unaccounted: bool,
+    /// When it was first sent. The other node runs a call for
+    /// [`deadline::LONGEST`] at most, whatever time its client has, and its
+    /// manager remembers it for no longer. So a repeat after that would run
+    /// once more.
+    first: Option<u64>,
+    /// The exports that it brought, by their places. A repeat names the same,
+    /// even if they have ended since: its manager looks at none of them.
+    brought: Vec<Option<(u64, Rights)>>,
     /// A call has it now.
     pub(super) waiting: bool,
 }
@@ -90,8 +99,8 @@ pub(super) enum Passed<C> {
     Chain(C, u64),
     /// Of the same node's: this node's badge for it.
     Back(u64),
-    /// An earlier sending of this call exported it.
-    Again(u64),
+    /// An earlier sending of this call exported it, with these rights.
+    Again(u64, Rights),
 }
 
 /// One that was sent.
@@ -169,6 +178,10 @@ pub(super) struct Out<L: Local> {
     len: usize,
     since: u64,
     deadline: u64,
+    /// Its client has more time than that, and no repeat may come later.
+    is_last: bool,
+    /// Its client's grant has ended.
+    pub(super) ended: bool,
     /// What it passes and hasn't sent, and the job that tells its managers.
     pub(super) passes: Vec<Passed<L::Cap>>,
     marks: Option<u64>,
@@ -192,6 +205,29 @@ impl<L: Local> Out<L> {
     /// The other node may have the whole request.
     fn is_written(&self) -> bool {
         self.road.as_ref().is_some_and(|r| r.frame.whole)
+    }
+
+    /// A client waits for an answer that has to come on a connection.
+    pub(super) fn needs_road(&self) -> bool {
+        self.road.is_some() && self.reply.is_some()
+    }
+
+    /// This node's badges for the sessions that it has sent back to where
+    /// they are from.
+    pub(super) fn sent_back(&self) -> impl Iterator<Item = u64> {
+        self.sent.iter().filter_map(|s| match s {
+            Sent::Back(badge) => Some(*badge),
+            Sent::Export(_) => None,
+        })
+    }
+
+    /// What its client hears when its time is over.
+    fn too_late(&self, outcome: Outcome) -> No {
+        match self.is_last {
+            // An earlier sending may have run, and nobody will ever know.
+            true => No::indeterminate(IndeterminateCause::ABANDONED),
+            false => No::deadline_passed(outcome),
+        }
     }
 
     /// Its client has waited for long enough.
@@ -405,32 +441,55 @@ impl<L: Local> Calls<L> {
         self.workers.iter().position(Option::is_none)
     }
 
+    /// Whether one more call may wait for this node. One that answers nothing
+    /// leaves places for the others.
+    fn admits_call(&self, node: &ObjectId) -> bool {
+        let waits = self.outs.iter().filter(|o| o.reply.is_some());
+        let mut each: BTreeMap<ObjectId, usize> = BTreeMap::new();
+        waits.for_each(|o| *each.entry(o.node).or_default() += 1);
+        let own = each.get(node).copied().unwrap_or(0);
+        CALLS.admits(own, each.into_values())
+    }
+
     /// Looks at what a call passes, and does nothing to it yet.
     fn passes(
         &mut self,
         local: &mut L,
         node: ObjectId,
-        id: RequestId,
+        (grant, id): (u32, RequestId),
         caps: &[Given<L::Cap>],
     ) -> Result<Vec<Passed<L::Cap>>, No> {
+        let before = self.kept.iter();
+        let mut before = before.filter(|k| k.grant == grant && k.id == id);
+        let before = before.next().map_or(Vec::new(), |k| k.brought.clone());
+
         let mut passes = Vec::new();
         for (place, cap) in caps.iter().enumerate() {
             let no = || No::not_remotable(Outcome::Unreachable, place);
-            let again = self.exported(&node, by(id, place));
+            let there = || {
+                let export = self.exported(&node, by(grant, id, place))?;
+                let rights = self.session(&(node, export))?.rights;
+                Some((export, rights))
+            };
+            let again = before.get(place).copied().flatten().or_else(there);
             passes.push(match *cap {
+                // Its own node may have closed it in the meantime.
+                Given::Cap(_) if let Some((export, rights)) = again => {
+                    Passed::Again(export, rights)
+                }
                 Given::Own(badge) => {
                     // A bind capability is for its own client.
                     let p = self.proxies.get(&badge).filter(|p| p.session != 0);
                     let p = p.ok_or_else(no)?;
                     match again {
                         _ if p.node == node => Passed::Back(badge),
-                        Some(export) => Passed::Again(export),
+                        Some((export, rights)) => Passed::Again(export, rights),
                         // The capability is made when the call is taken.
                         None => Passed::Chain(p.kept, badge),
                     }
                 }
                 Given::Cap(cap) if !is_session(local.rights(cap)) => return Err(no()),
-                Given::Cap(cap) => again.map_or(Passed::Ours(cap), Passed::Again),
+                Given::Cap(cap) => Passed::Ours(cap),
             });
         }
         let new = |p: &&Passed<L::Cap>| matches!(p, Passed::Ours(_) | Passed::Chain(..));
@@ -486,22 +545,34 @@ impl<L: Local> Calls<L> {
             .position(|k| k.grant == grant && k.id == head.id);
         let before = known.and_then(|i| self.kept.get(i));
         let waiting = before.is_some_and(|k| k.waiting);
+        // A repeat gets no new time (ADR 0071, rule 5): its manager forgets the
+        // first one when the time of that is over.
         let until = match (given, before) {
-            (Some(given), _) => given,
+            (Some(given), Some(k)) => given.min(k.deadline),
+            (Some(given), None) => given,
             (None, Some(k)) => k.deadline,
             (None, None) => now.saturating_add(deadline::DEFAULT),
         };
+        // And from when an earlier one that may have run isn't remembered any
+        // more, none is sent.
+        let sent = before.filter(|k| k.unaccounted).and_then(|k| k.first);
+        let last = sent.map(|t| t.saturating_add(deadline::LONGEST));
+        let is_last = last.is_some_and(|t| t < until);
         if waiting {
             return self.again(local, m, head.method, len);
         }
         if until <= now {
             return Err(No::deadline_passed(Outcome::Unreachable));
         }
+        if last.is_some_and(|t| t <= now) {
+            return Err(No::indeterminate(IndeterminateCause::ABANDONED));
+        }
+        let until = last.map_or(until, |t| t.min(until));
         let caps = m.caps.get(..own.into()).unwrap_or(&[]);
-        let mut passes = self.passes(local, node, head.id, caps)?;
+        let mut passes = self.passes(local, node, (grant, head.id), caps)?;
         let waits = self.outs.iter().filter(|o| o.reply.is_some());
         let of_grant = waits.clone().filter(|o| o.grant == grant).count();
-        if waits.count() >= WAITING || of_grant >= WAITING_OF_GRANT {
+        if waits.count() >= WAITING || of_grant >= WAITING_OF_GRANT || !self.admits_call(&node) {
             return Err(No::overloaded(RETRY));
         }
         if known.is_none() {
@@ -593,6 +664,8 @@ impl<L: Local> Calls<L> {
                 // A client that gave a deadline doesn't ask after it.
                 until: given.unwrap_or(now.saturating_add(REMEMBERS)),
                 unaccounted: false,
+                first: None,
+                brought: Vec::new(),
                 waiting: true,
             }),
         }
@@ -614,6 +687,8 @@ impl<L: Local> Calls<L> {
             len,
             since: now,
             deadline: until,
+            is_last,
+            ended: false,
             passes,
             marks,
             sent: Vec::new(),
@@ -799,19 +874,24 @@ impl<L: Local> Calls<L> {
         let node = out.node;
         let mut kept = self.kept.iter();
         let kept = kept.find(|k| k.grant == out.grant && k.id == out.ask.id);
-        // A moment later than a repeat can come.
-        let until = kept.map_or(0, |k| k.until.saturating_add(SECOND));
+        // A moment later than a repeat can come. If the client has ended, none
+        // does, but the other node may have it, and use it.
+        let until = kept.map_or(out.deadline, |k| k.until);
+        let until = until.saturating_add(SECOND);
         for (place, sent) in out.sent.drain(..).enumerate() {
             match (sent, ran) {
-                (Sent::Export(export), Ran::No) => self.take_back(local, &node, export),
+                (Sent::Export(export), Ran::No) => {
+                    self.take_back(local, &node, export, !out.ended);
+                }
                 (Sent::Export(export), Ran::Yes) => self.export_stays(&node, export),
                 (Sent::Export(export), Ran::Perhaps) => self.not_taken(&node, export, until),
-                // It is still the client's.
+                // It is still the client's, if there is one.
+                (Sent::Back(badge), Ran::No) if out.ended => self.close_proxy(badge),
                 (Sent::Back(_), Ran::No) => {}
                 // The other node has made one of its own of it.
                 (Sent::Back(badge), Ran::Yes) => self.close_proxy(badge),
                 (Sent::Back(badge), Ran::Perhaps) => {
-                    self.goes_back(badge, node, by(out.ask.id, place), until);
+                    self.goes_back(badge, node, by(out.grant, out.ask.id, place), until);
                 }
             }
         }
@@ -1449,7 +1529,10 @@ impl<L: Local> Calls<L> {
         }
         while let Some(i) = self.outs.iter().position(|o| o.is_late(now)) {
             let outcome = after_loss(self.outs.get(i).is_some_and(Out::is_written));
-            self.leave(now, local, i, &No::deadline_passed(outcome), false);
+            let Some(no) = self.outs.get(i).map(|o| o.too_late(outcome)) else {
+                break;
+            };
+            self.leave(now, local, i, &no, false);
         }
         self.leave_streams(peers);
     }
@@ -1523,7 +1606,8 @@ impl<L: Local> Calls<L> {
             let left = out.deadline.saturating_sub(now);
             let round_trip = u64::try_from(quic.rtt().as_nanos()).unwrap_or(u64::MAX);
             let Some(remaining) = deadline::to_send(left, round_trip) else {
-                self.tell(now, local, i, &No::deadline_passed(Outcome::Unreachable));
+                let no = out.too_late(Outcome::Unreachable);
+                self.tell(now, local, i, &no);
                 continue;
             };
             let caps = out.passes.iter().map(|p| match *p {
@@ -1534,10 +1618,7 @@ impl<L: Local> Calls<L> {
                     let (export, rights) = (p.session, p.rights);
                     Some(Some(CapDesc::Receiver { export, rights }))
                 }
-                Passed::Again(export) => {
-                    self.session(&(node, export))?;
-                    Some(None)
-                }
+                Passed::Again(..) => Some(None),
             });
             let caps: Vec<Option<Option<CapDesc>>> = caps.collect();
             if let Some(place) = caps.iter().position(Option::is_none) {
@@ -1555,6 +1636,7 @@ impl<L: Local> Calls<L> {
                 continue;
             };
             let (ask, session, len) = (out.ask.clone(), out.session, out.len);
+            let grant = out.grant;
             let Some(out) = self.outs.get_mut(i) else {
                 continue;
             };
@@ -1565,7 +1647,8 @@ impl<L: Local> Calls<L> {
                 let new = |cap, chain| New {
                     cap,
                     chain,
-                    by: by(ask.id, place),
+                    by: by(grant, ask.id, place),
+                    again: false,
                     until: 0,
                     manager: OTHERS,
                 };
@@ -1574,7 +1657,12 @@ impl<L: Local> Calls<L> {
                     Passed::Chain(cap, badge) => {
                         self.export(turn, local, node, new(cap, Some(badge)))
                     }
-                    Passed::Again(export) => self.export_again(&node, export, 0),
+                    Passed::Again(export, rights) => {
+                        let there = self.export_again(&node, export, 0);
+                        // If it has ended, the other node gives it back, and
+                        // nothing is counted for it here.
+                        there.or(Some(CapDesc::Sender { export, rights }))
+                    }
                     Passed::Back(_) => desc.flatten(),
                 };
                 sent.push(match pass {
@@ -1585,6 +1673,15 @@ impl<L: Local> Calls<L> {
                 let _ = desc.and_then(|d| known.push(d));
             }
             let whole = usize::from(known.count()) == sent.len();
+            let mut kept = self.kept.iter_mut();
+            if let Some(k) = kept.find(|k| k.grant == grant && k.id == ask.id) {
+                k.first = k.first.or(Some(now));
+                let brought = known.iter().map(|d| match d {
+                    CapDesc::Sender { export, rights } => Some((export, rights)),
+                    _ => None,
+                });
+                k.brought = brought.collect();
+            }
             let head = RequestHead {
                 info: ask.info,
                 method: ask.method,
@@ -1691,12 +1788,9 @@ impl<L: Local> Calls<L> {
 }
 
 /// What brought a session that a call passes.
-fn by(id: RequestId, place: usize) -> By {
-    By {
-        id,
-        place,
-        reply: false,
-    }
+fn by(grant: u32, id: RequestId, place: usize) -> By {
+    let of = Of::Request(grant);
+    By { id, place, of }
 }
 
 /// The answer came, and no client can have it.

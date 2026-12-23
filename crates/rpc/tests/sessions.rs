@@ -10,7 +10,7 @@
 mod callers;
 
 use aspis_call::testing::fixtures::{COUNTER, ask, how, method::OPEN, method::RUN};
-use aspis_rpc::calls::limits::{EXPORTS, IMPORTS, MARK};
+use aspis_rpc::calls::limits::{EXPORTS, IMPORTS, MARK, UNCLOSED};
 use aspis_rpc::peers::limits::SECOND;
 use callers::hub::{HUB, Hub, does};
 use callers::nodes::{MS, World};
@@ -793,4 +793,150 @@ fn a_chain_ends_from_its_beginning() {
     assert!(!p.town.sides[C].desk.is_there(at_c.badge));
     p.town.end_grant(B, 7);
     p.end(&[0, 1, 0]);
+}
+
+/// The client that passed on another node's session ends before the answer is
+/// there. If the call ran, the session is the third node's, which uses it, as
+/// it would be a moment later. If not, nobody has it.
+#[test]
+fn a_chain_whose_giver_ends() {
+    for (method, stays) in [(does::KEEP, true), (does::REFUSE, false)] {
+        let mut p = three(21);
+        // A client at B has a session of each of the others.
+        let node = p.town.node(B, 7, A);
+        let first = p.town.bound(node, HUB);
+        let node = p.town.node(B, 7, C);
+        let far = p.town.bound(node, HUB);
+        p.hubs[C].borrow_mut().takes = 500 * MS;
+        p.start(far, method, 0, &[Thing::Proxy(first.badge)]);
+        p.town.run_for(100 * MS);
+        p.town.end_grant(B, 7);
+        p.town.run_for(SECOND);
+        p.hubs[C].borrow_mut().takes = MS;
+        // Nobody waited for the answer, so A's stays for a while in any case.
+        assert_eq!(p.live(A), 1);
+        if stays {
+            let at_c = p.kept(C);
+            p.ok(at_c, does::NEW, 0, &[]);
+            p.town.run_for(100 * SECOND);
+            p.ok(at_c, does::NEW, 0, &[]);
+            p.town.close(C, &Thing::Proxy(at_c.badge));
+        }
+        p.town.run_for(25 * SECOND);
+        assert_eq!(p.live(A), 0);
+        p.end(&[0, 1, 0]);
+    }
+}
+
+/// The last node's client gives a call up, and the first node's manager hears
+/// of it.
+#[test]
+fn a_cancel_goes_along_a_chain() {
+    let mut p = three(22);
+    let mine = p.own(A);
+    p.ok(p.far, does::KEEP, 0, &[mine]);
+    let at_b = p.kept(B);
+    let node = p.town.node(B, 7, C);
+    let far = p.town.bound(node, HUB);
+    p.ok(far, does::KEEP, 0, &[Thing::Proxy(at_b.badge)]);
+    let at_c = p.kept(C);
+    p.hubs[A].borrow_mut().takes = 3 * SECOND;
+    let call = p.start(at_c, does::NEW, 0, &[]);
+    p.town.run_for(100 * MS);
+    p.town.leave(at_c, call, true);
+    p.town.run_for(100 * MS);
+    assert_eq!(p.hubs[A].borrow().canceled, [call.id]);
+    // Only the manager's own node still waits for it.
+    let workers = p.town.held().iter().map(|h| h.workers).collect::<Vec<_>>();
+    assert_eq!(workers, [1, 0, 0]);
+    p.town.run_for(3 * SECOND);
+    p.town.close(C, &Thing::Proxy(at_c.badge));
+    p.town.end_grant(B, 7);
+    p.end(&[0, 1, 0]);
+}
+
+/// A client asks again for the answer to a call that passed a session, which
+/// the manager has closed in the meantime.
+#[test]
+fn a_repeat_whose_session_is_closed() {
+    for method in [does::KEEP, does::DROP] {
+        let mut p = Pair::new(23);
+        let mine = [p.own(A), p.own(A)];
+        let id = p.town.fresh();
+        let until = p.town.now() + 40 * SECOND;
+        let first = p.town.pass(p.far, method, id, until, &[5], &mine);
+        p.town.leave(p.far, first, false);
+        p.town.run_for(2 * SECOND);
+        assert_eq!(p.hubs[B].borrow().ran(id), 1);
+        let left = if method == does::KEEP { 2 } else { 0 };
+        assert_eq!(p.live(A), left);
+        for _ in 0..2 {
+            let again = p.town.pass(p.far, method, id, until, &[5], &mine);
+            let got = p.town.wait(again);
+            assert!(got.got.is_reply(), "{method}: {:?}", got.got.error);
+            assert!(got.got.replayed);
+            assert_eq!(p.hubs[B].borrow().ran(id), 1);
+            p.town.run_for(SECOND);
+            let h = p.town.held();
+            assert_eq!((h[A].exports, h[B].imports), (left, left));
+            if method == does::DROP {
+                // The client has the answer, so its ID is spent.
+                break;
+            }
+        }
+        let kept = std::mem::take(&mut p.hubs[B].borrow_mut().kept);
+        for k in kept {
+            let callers::Arg::Other(thing) = k else {
+                panic!("{k:?}")
+            };
+            p.town.close(B, &thing);
+        }
+        p.end(&[0, 1]);
+    }
+}
+
+/// A manager doesn't answer for a while, and what it is to close stays open.
+/// It is asked again until it does.
+#[test]
+fn a_manager_that_closes_nothing_for_a_while() {
+    let mut p = Pair::new(24);
+    p.hubs[A].borrow_mut().silent.push(0xFF04);
+    for _ in 0..12 {
+        let mine = p.own(A);
+        p.ok(p.far, does::DROP, 0, &[mine]);
+        p.town.run_for(2 * SECOND);
+    }
+    p.town.run_for(10 * SECOND);
+    assert_eq!(p.live(A), 12);
+    let h = p.town.held()[A];
+    assert_eq!((h.exports, h.closing + h.workers), (0, 12));
+    // It takes one worker at most, so the others work.
+    for _ in 0..100 {
+        p.town.run_for(200 * MS);
+        assert!(p.town.held()[A].workers <= 1);
+    }
+    p.hubs[A].borrow_mut().silent.clear();
+    p.town.run_for(70 * SECOND);
+    assert_eq!((p.live(A), p.town.held()[A].closing), (0, 0));
+    p.end(&[0, 1]);
+}
+
+/// There is an end to what is kept for one that never answers.
+#[test]
+fn a_manager_that_closes_nothing() {
+    let mut p = Pair::new(25);
+    p.hubs[A].borrow_mut().silent.push(0xFF04);
+    for _ in 0..UNCLOSED + 20 {
+        let mine = p.own(A);
+        p.ok(p.far, does::DROP, 0, &[mine]);
+        p.town.run_for(500 * MS);
+    }
+    p.town.run_for(30 * SECOND);
+    let h = p.town.held()[A];
+    assert!(h.closing + h.workers <= UNCLOSED + 1, "{h:?}");
+    p.hubs[A].borrow_mut().silent.clear();
+    p.town.run_for(200 * SECOND);
+    let left = p.live(A);
+    assert!((1..=20).contains(&left), "{left}");
+    p.end(&[left, 1]);
 }

@@ -20,6 +20,10 @@
 //! left is that of a client which gave its call up, and so doesn't know that
 //! nothing ran. A call to a manager of its own node leaves the same.
 //!
+//! In every eighth run the clients sometimes wait for up to 65 s, and then ask
+//! once more: that is when a call without a deadline has no more time, and when
+//! a manager has forgotten one that had more than a minute.
+//!
 //! 2,000 seeds per change, with a stand-in for TLS. `KSCHED_RUNS_SCALE`
 //! multiplies them, as for the other seeded tests. A failure names its seed,
 //! and `SEED=879` runs only that one.
@@ -67,6 +71,9 @@ struct Seen {
     replayed: AtomicU64,
     binds: AtomicU64,
     repeats: AtomicU64,
+    /// Repeats after half a minute, and after a whole one.
+    late: AtomicU64,
+    latest: AtomicU64,
     long: AtomicU64,
     left: AtomicU64,
     cuts: AtomicU64,
@@ -95,6 +102,8 @@ struct Asked {
     /// Its session's manager, at the other node.
     of: Of,
     deadline: u64,
+    /// When it was first sent.
+    first: u64,
     passes: Vec<Thing>,
     sent: Vec<Call>,
     /// Those that were given up.
@@ -165,6 +174,20 @@ impl Run<'_> {
             3 => Some(120 * SECOND),
             _ => Some(SECOND * (1 + self.rng.below(20))),
         };
+        self.pass_for(on, grant, of, method, body, passes, time);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass_for(
+        &mut self,
+        on: On,
+        grant: u32,
+        of: Of,
+        method: u16,
+        body: Vec<u8>,
+        passes: Vec<Thing>,
+        time: Option<u64>,
+    ) -> [u8; 16] {
         let deadline = time.map_or(0, |t| self.town.now() + t);
         let id = self.town.fresh();
         let asked = Asked {
@@ -174,6 +197,7 @@ impl Run<'_> {
             body,
             of,
             deadline,
+            first: self.town.now(),
             passes,
             sent: Vec::new(),
             left: false,
@@ -183,6 +207,7 @@ impl Run<'_> {
         self.asked.insert(id, asked);
         self.again(id);
         count(&self.seen.calls);
+        id
     }
 
     fn again(&mut self, id: [u8; 16]) {
@@ -261,31 +286,7 @@ impl Run<'_> {
                     count(&self.seen.left);
                 }
             }
-            (5..=9, _) => {
-                // One that may have run is sent again.
-                let of = self.asked.iter().filter(|(_, a)| {
-                    let last = *a.sent.last().unwrap();
-                    a.on.side == side
-                        && a.grant == grant
-                        && !a.over
-                        && a.method < 0xFF00
-                        && (a.deadline == 0 || a.deadline > self.town.now())
-                        && match self.town.answer(last) {
-                            None => !self.town.waits(last) || self.town.has_left(last),
-                            Some(n) => n.got.error.as_ref().is_some_and(|e| {
-                                matches!(e.outcome, Outcome::Unreachable | Outcome::Indeterminate)
-                            }),
-                        }
-                });
-                let of: Vec<[u8; 16]> = of.map(|(id, _)| *id).collect();
-                // The last ones are the likeliest.
-                let of = &of[of.len().saturating_sub(4)..];
-                if !of.is_empty() {
-                    let id = of[self.pick(of.len())];
-                    count(&self.seen.repeats);
-                    self.again(id);
-                }
-            }
+            (5..=9, _) => self.repeat(side, grant),
             (10, Some((on, _))) => {
                 let call = self.town.call_with_cap(on, TAKE);
                 let got = self.town.answer(call).unwrap().got.no();
@@ -323,6 +324,89 @@ impl Run<'_> {
                 };
                 let body = ask(end, self.rng.below(9) as u32).octets();
                 self.send(on, grant, Of::Shop, method, body);
+            }
+        }
+    }
+
+    /// A client sends one that may have run again.
+    fn repeat(&mut self, side: usize, grant: u32) {
+        let now = self.town.now();
+        let outcome = |c: &Call| {
+            let n = self.town.answer(*c)?;
+            n.got.error.as_ref().map(|e| e.outcome)
+        };
+        let may = |a: &Asked| {
+            let age = now - a.first;
+            // A client's runtime stops then, and an ID is spent once its client
+            // has heard that nobody knows.
+            let mut all = a.sent.iter();
+            let is_spent = all.any(|c| outcome(c) == Some(Outcome::Indeterminate));
+            match a.deadline {
+                _ if is_spent && age > 25 * SECOND => false,
+                0 => age < 55 * SECOND,
+                until => until > now,
+            }
+        };
+        let of = self.asked.iter().filter(|(_, a)| {
+            let last = *a.sent.last().unwrap();
+            a.on.side == side
+                && a.grant == grant
+                && !a.over
+                && a.method < 0xFF00
+                && may(a)
+                && match self.town.answer(last) {
+                    None => !self.town.waits(last) || self.town.has_left(last),
+                    Some(_) => {
+                        let o = outcome(&last);
+                        matches!(o, Some(Outcome::Unreachable | Outcome::Indeterminate))
+                    }
+                }
+        });
+        let of: Vec<([u8; 16], u64)> = of.map(|(id, a)| (*id, now - a.first)).collect();
+        // The last ones are the likeliest.
+        let of = &of[of.len().saturating_sub(4)..];
+        if !of.is_empty() {
+            let (id, age) = of[self.pick(of.len())];
+            count(&self.seen.repeats);
+            if age > 60 * SECOND {
+                count(&self.seen.latest);
+            } else if age > 30 * SECOND {
+                count(&self.seen.late);
+            }
+            self.again(id);
+        }
+    }
+
+    /// Every client gives up a call that ran, or will, and can ask for it
+    /// once more much later.
+    fn leave_one_each(&mut self) {
+        let of = self.sessions.iter().filter(|s| s.of == Of::Shop);
+        let of: BTreeMap<(usize, u32), On> = of.map(|s| ((s.on.side, s.grant), s.on)).collect();
+        let mut ids = Vec::new();
+        for ((_, grant), on) in of {
+            let body = ask(how::REPLY, 1).octets();
+            let time = [None, Some(120 * SECOND)][self.pick(2)];
+            ids.push(self.pass_for(on, grant, Of::Shop, RUN, body, Vec::new(), time));
+        }
+        let time = MS * (1 + self.rng.below(300));
+        self.town.run_for(time);
+        for id in ids {
+            let a = self.asked.get_mut(&id).unwrap();
+            let call = a.sent[0];
+            if self.town.waits(call) {
+                a.left = true;
+                let says = self.rng.percent(50);
+                self.town.leave(a.on, call, says);
+                count(&self.seen.left);
+            }
+        }
+    }
+
+    /// Every client asks again for what it may.
+    fn repeat_all(&mut self) {
+        for side in 0..2 {
+            for grant in 1..=CLIENTS {
+                self.repeat(side, grant);
             }
         }
     }
@@ -561,6 +645,8 @@ fn run(seed: u64, seen: &Seen) {
     let bad = 100 + rng.below(1200);
     let what = rng.below(6);
     let gap = MS * [5, 60, 400][rng.below(3) as usize];
+    let is_slow = rng.percent(12);
+    let mut waited = false;
     let mut run = Run {
         town,
         rng,
@@ -620,7 +706,17 @@ fn run(seed: u64, seen: &Seen) {
         if left > 0 && run.town.now() >= next {
             next = run.town.now() + run.rng.below(gap);
             left -= 1;
-            run.act();
+            if std::mem::take(&mut waited) {
+                run.repeat_all();
+            } else {
+                run.act();
+            }
+            if is_slow && run.rng.percent(4) {
+                run.leave_one_each();
+                let wait = [30 + run.rng.below(30), 61 + run.rng.below(5)][run.pick(2)];
+                next = run.town.now() + wait * SECOND;
+                waited = true;
+            }
         }
         let mut end = if left > 0 {
             next
@@ -713,6 +809,8 @@ fn nothing_runs_twice_and_nothing_is_left() {
         assert!(n.load(Ordering::Relaxed) > runs * least, "{seen:?}");
     }
     assert!(seen.replayed.load(Ordering::Relaxed) > runs / 20);
+    assert!(seen.late.load(Ordering::Relaxed) > runs / 20, "{seen:?}");
+    assert!(seen.latest.load(Ordering::Relaxed) > runs / 20, "{seen:?}");
     assert!(seen.home.load(Ordering::Relaxed) > runs / 2);
     assert!(seen.cuts.load(Ordering::Relaxed) > runs / 4);
     assert!(seen.restarts.load(Ordering::Relaxed) > runs / 12);

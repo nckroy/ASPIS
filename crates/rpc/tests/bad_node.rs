@@ -13,29 +13,31 @@ use aspis_call::header::{Answer, Info, RequestId, ResponseHead};
 use aspis_call::testing::net::Got;
 use aspis_quic::config::transport;
 use aspis_quic::quinn_proto::{Dir, ReadError, StreamId, VarInt};
-use aspis_rpc::calls::limits::NOTES;
+use aspis_rpc::calls::limits::{CALLS, NOTES};
 use aspis_rpc::cap::{CapDesc, Caps};
 use aspis_rpc::codes::{Close, Reset};
 use aspis_rpc::frame::{Frame, Front, MAX_FRAME};
 use aspis_rpc::message::{Head, Message, RequestHead};
 use aspis_rpc::peer::PeerRequest;
-use aspis_rpc::peers::Stage;
-use aspis_rpc::peers::limits::SECOND;
+use aspis_rpc::peers::limits::{BETWEEN, SECOND};
+use aspis_rpc::peers::{Stage, View};
 use callers::hub::{HUB, Hub, does};
 use callers::nodes::{MS, World};
-use callers::{Arg, Manager, On, Shared, Thing, Town, who};
+use callers::{Arg, ECHO, Manager, On, Shared, Thing, Town, who};
 use idl_rt::cap::Rights;
 use idl_rt::error::Outcome;
 use idl_rt::wire::Writer;
 
 const A: usize = 0;
-/// The bad node is the only one that isn't a host.
+/// The first bad node. None of them is a host.
 const RAW: usize = 0;
 
 struct Bad {
     town: Town,
     hub: Shared<Hub>,
     ids: u8,
+    /// Which of the bad nodes speaks.
+    raw: usize,
 }
 
 /// What came on a stream: an answer's head, its capabilities and its body,
@@ -52,42 +54,73 @@ fn frame(caps: &[CapDesc], head: Head<'_>, body: &[u8]) -> Vec<u8> {
 }
 
 /// Enough to call a session: write and grant-reply.
-const CALLS: Rights = Rights(10);
+const MAY_CALL: Rights = Rights(10);
 
 fn sender(export: u64) -> CapDesc {
     CapDesc::Sender {
         export,
-        rights: CALLS,
+        rights: MAY_CALL,
     }
 }
 
 fn receiver(export: u64) -> CapDesc {
     CapDesc::Receiver {
         export,
-        rights: CALLS,
+        rights: MAY_CALL,
     }
 }
 
 impl Bad {
     fn new(seed: u64) -> Bad {
+        Bad::many(seed, 1, |_| {})
+    }
+
+    /// As many bad nodes, of which one speaks at a time, and what else the
+    /// good one serves.
+    fn many(seed: u64, count: usize, more: impl FnOnce(&mut Town)) -> Bad {
         let mut net = World::new(seed);
         net.add(who(0));
-        let raw = net.add_raw(who(1), transport());
-        assert_eq!(raw, RAW);
-        let mut town = Town::of(net, 1);
-        let hub = town.hub(A, 1);
-        let mut bad = Bad { town, hub, ids: 0 };
-        bad.join();
+        for i in 0..count {
+            assert_eq!(net.add_raw(who(1 + i), transport()), i);
+        }
+        Bad::of(Town::of(net, 1), count, more)
+    }
+
+    fn of(mut town: Town, count: usize, more: impl FnOnce(&mut Town)) -> Bad {
+        let hub = town.hub(A, count);
+        more(&mut town);
+        let mut bad = Bad {
+            town,
+            hub,
+            ids: 0,
+            raw: RAW,
+        };
+        for raw in (0..count).rev() {
+            bad.raw = raw;
+            bad.join();
+            if raw > 0 {
+                // It takes strangers one after the other.
+                bad.town.run_for(BETWEEN);
+            }
+        }
         bad
     }
 
     fn join(&mut self) {
+        let raw = self.raw;
         let to = self.town.net.hosts[A].at;
-        self.town.net.raw(RAW, |r, now| r.dial(now, to));
-        let there = |t: &mut Town| t.net.raws[RAW].connected;
-        assert!(self.town.run_until(SECOND, there));
+        self.town.net.raw(self.raw, |r, now| r.dial(now, to));
+        let there = |t: &mut Town| t.net.raws[raw].connected;
+        let is_there = self.town.run_until(SECOND, there);
+        assert!(
+            is_there,
+            "{:?} {:?}",
+            self.town.net.raws[raw].lost, self.raw
+        );
         self.tell(PeerRequest::PeerHello { holds: [7; 16] });
-        let of = |t: &mut Town| t.net.links(A).iter().any(|l| l.stage == Stage::Confirmed);
+        let at = self.town.net.raws[raw].at;
+        let is = |l: &View| l.remote == at && l.stage == Stage::Confirmed;
+        let of = |t: &mut Town| t.net.links(A).iter().any(is);
         assert!(self.town.run_until(SECOND, of));
     }
 
@@ -109,7 +142,7 @@ impl Bad {
         let id = self
             .town
             .net
-            .raw(RAW, |r, _| r.say(dir, first, ends && is_all));
+            .raw(self.raw, |r, _| r.say(dir, first, ends && is_all));
         if !is_all {
             self.write(id, rest, ends);
         }
@@ -120,7 +153,7 @@ impl Bad {
     fn write(&mut self, id: StreamId, octets: &[u8], ends: bool) {
         let mut rest = octets;
         for _ in 0..1000 {
-            self.town.net.raw(RAW, |r, _| {
+            self.town.net.raw(self.raw, |r, _| {
                 let mut stream = r.quic().send_stream(id);
                 if let Ok(n) = stream.write(rest) {
                     rest = &rest[n..];
@@ -154,7 +187,7 @@ impl Bad {
 
     /// What has come on a stream, if it is whole.
     fn came(&mut self, id: StreamId, octets: &mut Vec<u8>) -> Option<Came> {
-        let quic = self.town.net.raws[RAW].quic();
+        let quic = self.town.net.raws[self.raw].quic();
         let mut stream = quic.recv_stream(id);
         let mut chunks = stream.read(true).ok()?;
         let came = loop {
@@ -217,7 +250,7 @@ impl Bad {
     }
 
     fn lost(&self) -> Option<&str> {
-        self.town.net.raws[RAW].lost.as_deref()
+        self.town.net.raws[self.raw].lost.as_deref()
     }
 
     /// It was closed for this reason.
@@ -234,7 +267,7 @@ impl Bad {
     /// The node has nothing of it any more.
     fn rest(mut self) {
         if self.lost().is_none() {
-            self.town.net.raw(RAW, |r, now| r.close(now));
+            self.town.net.raw(self.raw, |r, now| r.close(now));
         }
         self.town.run_for(200 * SECOND);
         self.town.rest(&[0]);
@@ -681,4 +714,193 @@ fn it_goes_while_a_manager_works() {
     b.town.run_for(5 * SECOND);
     assert_eq!(b.town.held()[A].notes, 0);
     b.rest();
+}
+
+// ---- What a bad node could take from the others ------------------------------------
+
+/// A bad node, or two, ask for long answers and read nothing of them. No
+/// worker waits for that longer than a long message may take.
+#[test]
+fn long_answers_that_nobody_reads() {
+    for count in [1, 2] {
+        let mut b = Bad::many(16, count, |_| {});
+        let mut asked = Vec::new();
+        for raw in 0..count {
+            b.raw = raw;
+            let own = b.bind();
+            for _ in 0..2 {
+                // Each brings a session, which nobody hears of.
+                let cap = b.hub.borrow_mut().open(None);
+                b.hub.borrow_mut().kept.push(Arg::Own(cap));
+                let mut head = b.head(own, does::LONG);
+                head.remaining = NonZeroU64::new(SECOND).unwrap();
+                let octets = frame(&[], Head::Request(head), &[200]);
+                asked.push((raw, own, b.say(Dir::Bi, &octets, true)));
+                b.town.run_for(5 * MS);
+            }
+        }
+        b.town.run_for(SECOND);
+        assert_eq!(b.town.held()[A].workers, 2 * count);
+        b.town.run_for(28 * SECOND);
+        assert_eq!(b.town.held()[A].workers, 2 * count);
+        b.town.run_for(2 * SECOND);
+        let h = b.town.held()[A];
+        assert_eq!((h.workers, h.coming, h.exports), (0, 0, count), "{h:?}");
+        // The sessions that the answers had are closed.
+        assert_eq!(b.hub.borrow().badges.len(), count);
+        for (raw, own, id) in asked {
+            b.raw = raw;
+            assert_eq!(b.lost(), None);
+            assert_eq!(b.wait(id), Err(Reset::Abandoned));
+            assert!(b.call(own, does::NEW, &[], &[0]).is_ok());
+        }
+        for raw in 1..count {
+            b.town.net.raw(raw, |r, now| r.close(now));
+        }
+        b.raw = 0;
+        b.rest();
+    }
+}
+
+impl Bad {
+    /// The same ID for more than one request.
+    fn call_as(&mut self, id: u8, session: u64, method: u16, body: &[u8]) -> Vec<u64> {
+        let mut head = self.head(session, method);
+        head.id = RequestId([id; 16]);
+        let id = self.say(Dir::Bi, &frame(&[], Head::Request(head), body), true);
+        let reply = self.wait(id).unwrap();
+        self.exports(&reply)
+    }
+}
+
+/// It gives one ID to requests that have nothing to do with each other. Each
+/// is a request of its own to its manager, and what that gives is a session of
+/// its own. None is left open.
+#[test]
+fn one_id_for_many_requests() {
+    const ID: u8 = 200;
+    let mut echo = None;
+    let mut b = Bad::many(17, 1, |t| echo = Some(t.echo(A, 1)));
+    let echo = echo.unwrap();
+    // Two managers.
+    let first = b.call_as(ID, 0, 1, &bind_of(HUB))[0];
+    let other = b.call_as(ID, 0, 1, &bind_of(ECHO))[0];
+    assert_ne!(first, other);
+    // A repeat is the same session once more.
+    assert_eq!(b.call_as(ID, 0, 1, &bind_of(HUB)), [first]);
+    assert_eq!(b.call_as(ID, 0, 1, &bind_of(ECHO)), [other]);
+    assert_eq!(b.town.held()[A].exports, 2);
+    // Two sessions of one manager.
+    let second = b.bind();
+    let mut all = vec![first, second];
+    for on in [first, second] {
+        let new = b.call_as(ID, on, does::NEW, &[2]);
+        assert_eq!(b.call_as(ID, on, does::NEW, &[2]), new);
+        all.extend(new);
+    }
+    // And one whose answer its manager has forgotten, so that it runs again.
+    b.hub.borrow_mut().forget_answers();
+    let new = b.call_as(ID, first, does::NEW, &[2]);
+    assert_eq!(b.call_as(ID, first, does::NEW, &[2]), new);
+    all.extend(new);
+    let count = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!((all.len(), count), (8, 8), "one stands for two sessions");
+    assert_eq!(b.town.held()[A].exports, 9);
+    assert_eq!(b.hub.borrow().badges.len(), 8);
+    // Each is its own to give back.
+    b.tell(PeerRequest::ExportRelease {
+        export: all[0],
+        delta: 1,
+    });
+    b.town.run_for(SECOND);
+    let hub = b.hub.clone();
+    b.rest();
+    assert_eq!(hub.borrow().badges.len(), 0);
+    assert_eq!(echo.borrow().sessions(), 0);
+}
+
+/// The same request comes twice at once. The second is told to come again, as
+/// its manager would say, and there is one session in the end.
+#[test]
+fn one_id_twice_at_once() {
+    let mut b = Bad::new(18);
+    let own = b.bind();
+    b.hub.borrow_mut().takes = 100 * MS;
+    let mut head = b.head(own, does::NEW);
+    head.id = RequestId([200; 16]);
+    let octets = frame(&[], Head::Request(head), &[1]);
+    let first = b.say(Dir::Bi, &octets, true);
+    b.town.run_for(20 * MS);
+    let second = b.say(Dir::Bi, &octets, true);
+    let (_, _, body) = b.wait(second).unwrap();
+    let no = error_of(does::NEW, &body);
+    assert_eq!(no, ("overloaded", Outcome::Refused));
+    let reply = b.wait(first).unwrap();
+    let one = b.exports(&reply);
+    assert_eq!(b.call_as(200, own, does::NEW, &[1]), one);
+    assert_eq!(b.hub.borrow().badges.len(), 2);
+    b.rest();
+}
+
+/// Requests with one ID on two sessions wait at once. They are two.
+#[test]
+fn one_id_twice_in_the_queue() {
+    let mut b = Bad::new(20);
+    let both = [b.bind(), b.bind()];
+    b.hub.borrow_mut().takes = 100 * MS;
+    let busy = [0; 2].map(|_| b.send(both[0], does::NEW, &[], &[0]));
+    b.town.run_for(20 * MS);
+    let wait = both.map(|own| {
+        let mut head = b.head(own, does::NEW);
+        head.id = RequestId([200; 16]);
+        b.say(Dir::Bi, &frame(&[], Head::Request(head), &[1]), true)
+    });
+    for id in busy.into_iter().chain(wait) {
+        let (head, ..) = b.wait(id).unwrap();
+        assert_eq!(head.answer, Answer::Reply { stream: false });
+    }
+    assert_eq!(b.hub.borrow().badges.len(), 4);
+    b.rest();
+}
+
+/// A node takes every call and answers none. Calls to another go on.
+#[test]
+fn a_silent_node_and_an_honest_one() {
+    let mut net = World::new(19);
+    net.add(who(0));
+    let honest = net.add(who(2));
+    net.introduce(A, honest);
+    net.introduce(honest, A);
+    assert_eq!(net.add_raw(who(1), transport()), RAW);
+    let mut town = Town::of(net, 2);
+    let echo = town.echo(honest, 1);
+    let mut b = Bad::of(town, 1, |_| {});
+    let town = &mut b.town;
+    let node = town.node(A, 9, honest);
+    let far = town.bound(node, ECHO);
+    let mut calls = Vec::new();
+    for grant in 1..=4 {
+        let silent = town.node_of(A, grant, who(1).id);
+        for _ in 0..8 {
+            calls.push(town.bind(silent, HUB, None));
+        }
+    }
+    town.run_for(SECOND);
+    // It has as many as one node may, and the rest are told to come again.
+    let waiting = town.held()[A].waiting;
+    assert_eq!(waiting, CALLS.most);
+    for _ in 0..3 {
+        let call = town.call(far, 1, Some(5 * SECOND), &callers::body_of(4, 4));
+        assert!(town.wait(call).got.is_reply());
+        town.run_for(5 * SECOND);
+    }
+    for call in calls {
+        let got = town.wait(call);
+        assert!(["overloaded", "deadline_passed"].contains(&got.got.no().0));
+    }
+    town.end_grant(A, 9);
+    town.run_for(3 * SECOND);
+    assert_eq!(echo.borrow().sessions(), 0);
 }

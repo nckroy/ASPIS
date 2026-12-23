@@ -50,7 +50,8 @@ pub struct Hub {
     /// Its live badges, and which node uses each.
     pub badges: BTreeMap<u32, Option<[u8; 32]>>,
     last: u32,
-    done: BTreeMap<[u8; 16], Done>,
+    /// By the badge and the request's ID.
+    done: BTreeMap<(u32, [u8; 16]), Done>,
     pub ran: BTreeMap<[u8; 16], u32>,
     pub kept: Vec<Arg>,
     /// What it has closed, for whoever calls the managers.
@@ -59,6 +60,8 @@ pub struct Hub {
     pub unknown: Vec<u16>,
     /// It says nothing to these.
     pub silent: Vec<u16>,
+    /// Requests that their callers gave up.
+    pub canceled: Vec<[u8; 16]>,
     /// How often it was told that a session goes to another node.
     pub exported: usize,
     /// Badges that a test knows to be lost.
@@ -94,6 +97,11 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// Forgets every answer, as when the time of each is over.
+    pub fn forget_answers(&mut self) {
+        self.done.clear();
     }
 
     fn gives(&mut self) -> Vec<Arg> {
@@ -171,8 +179,13 @@ impl Manager for Hub {
         caps: Vec<Arg>,
         waits: bool,
     ) -> Option<Reply> {
-        let Ok(Message::Request(request)) = Message::decode(octets) else {
-            return None;
+        let request = match Message::decode(octets) {
+            Ok(Message::Request(request)) => request,
+            Ok(Message::Cancel(cancel)) => {
+                self.canceled.push(cancel.id.0);
+                return None;
+            }
+            _ => return None,
         };
         let (method, id) = (request.head.method, request.head.id.0);
         let mut answer = Reply::default();
@@ -203,7 +216,7 @@ impl Manager for Hub {
                 answer.octets = reply(method, &[]);
             }
             _ => {
-                let before = self.done.get(&id).cloned();
+                let before = self.done.get(&(on.0, id)).cloned();
                 let replays = before.is_some();
                 let body = body.unwrap_or_else(|| request.body.inline().to_vec());
                 let done = match before {
@@ -213,7 +226,7 @@ impl Manager for Hub {
                             if method != 1 {
                                 *self.ran.entry(id).or_default() += 1;
                             }
-                            self.done.insert(id, done.clone());
+                            self.done.insert((on.0, id), done.clone());
                             done
                         }
                         Err(no) => {
@@ -226,7 +239,7 @@ impl Manager for Hub {
                         }
                     },
                 };
-                if waits && let Some(d) = self.done.get_mut(&id) {
+                if waits && let Some(d) = self.done.get_mut(&(on.0, id)) {
                     d.delivered = true;
                 }
                 answer.octets = done.octets;

@@ -22,7 +22,7 @@ use aspis_interfaces::aspis::rpc::peers::v1 as peers;
 use aspis_net::locator::Locator;
 use aspis_object_id::ObjectId;
 use aspis_rpc::calls::limits::WORKERS;
-use aspis_rpc::calls::{End, Held, Job, Served};
+use aspis_rpc::calls::{Done, Held, Job, Served};
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn as EngineTurn};
 use aspis_rpc::threads::{
     ASKS, Engine, Nodes, Outside, Parts, REPLIES, Rooms, SLOTS, WAKES, Worker,
@@ -90,7 +90,7 @@ struct Out {
     rng: Rng,
     came: VecDeque<(SocketAddr, Vec<u8>)>,
     answers: VecDeque<(u64, Answer)>,
-    results: VecDeque<(u64, End<CSlot>)>,
+    results: VecDeque<(u64, Done<CSlot>)>,
 }
 
 impl Outside for Out {
@@ -138,7 +138,7 @@ impl Outside for Out {
         let node = site.node.clone();
         node.at(node.now(), move || site.work(&job));
     }
-    fn result(&mut self) -> Option<(u64, End<CSlot>)> {
+    fn result(&mut self) -> Option<(u64, Done<CSlot>)> {
         self.results.pop_front()
     }
 }

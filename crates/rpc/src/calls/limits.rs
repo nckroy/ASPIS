@@ -11,6 +11,13 @@ use crate::peers::limits::{PEERS, SECOND};
 pub const WAITING: usize = 32;
 /// And those of one client's grant.
 pub const WAITING_OF_GRANT: usize = 8;
+/// And those to one node, so that one that answers nothing can't take the
+/// places of the others.
+pub const CALLS: Table = Table {
+    total: WAITING,
+    kept: 2,
+    most: 16,
+};
 /// Request IDs that are remembered for each grant, with their deadlines.
 /// Its waiting calls are among them.
 pub const REMEMBERED: usize = 16;
@@ -71,6 +78,10 @@ pub const LONG_UNANSWERED: usize = 2;
 /// A long frame that isn't complete this long after it got the peer's place
 /// is given up.
 pub const LONG_IN: u64 = 30 * SECOND;
+/// A long answer that its peer hasn't taken this long after a worker brought
+/// it is given up. The worker keeps it until then, so a peer that never
+/// reads would keep its workers for good.
+pub const LONG_OUT: u64 = LONG_IN;
 /// What is copied of a long body at once, and how many such pieces are in
 /// one turn.
 pub const PIECE: usize = 16 * 1024;
@@ -79,6 +90,15 @@ pub const PIECES: usize = 4;
 /// Messages between network servers that wait for one node to take them. One
 /// that takes none of so many isn't working.
 pub const NOTES: usize = 128;
+
+/// How long after a session couldn't be closed that is tried again, and the
+/// most that it grows to: each time it is twice as long.
+pub const UNCLOSED_FROM: u64 = SECOND;
+pub const UNCLOSED_TO: u64 = 60 * SECOND;
+/// Sessions that wait to be closed again. One more, and the one that was
+/// tried most often is given up: its manager answers nobody, and has it until
+/// the grant ends.
+pub const UNCLOSED: usize = 64;
 
 /// Badges that are taken back from their clients in one turn: each is a walk
 /// through whatever the client made of it.
