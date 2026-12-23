@@ -1123,8 +1123,8 @@ fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 32 and 35, and rule 16 for managers. Every name is an entry's by now ([`order`]), but for the
-/// watchdog's.
+/// Rules 32 and 35, and rule 16 for managers. Every name is an entry's by now
+/// ([`order`]), but for the watchdog's.
 fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     let watchdog = match &m.watchdog {
         None => None,
