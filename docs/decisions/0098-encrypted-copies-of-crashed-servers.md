@@ -50,6 +50,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - It is the type `crash_head` of `aspis.crash.record` (`0x022f`), in one page of 4,096 octets with a SHA3-256 at its end.
    - **It can be read without a key:** the server's name and run, how it ended, when, how large it is, what was left out, and the digests of the server's program and of the initial image. The choice of a place and the list need them. The address of a fault is inside only.
    - The tag of a key's entry covers every other field of the head, but for the other key's encrypted entry. So whoever changes that one takes the copy away from the other key alone.
+   - Behind the head, the page has the copy's number on the disk (rule 7). No tag covers it, since the copy is encrypted before it has one.
    - A new field is a new format. A reader looks at the format first, and leaves one that it doesn't know alone.
 6. **What is inside.** *Built.*
    - An ELF core file, as `aspis-core-dump` writes it: every thread's registers, the mappings, and the resident memory. LLDB and GDB read it unchanged. It has 127 pieces at most, 8,323,072 octets. If a server has more, the copy says what is missing.
@@ -57,13 +58,17 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - **Pages that only one server may read** stay out: the kernel refuses a debugger's read of them. That isn't a promise about the keys on them, since registers and stacks can hold the same keys.
 7. **Where copies lie on the disk.** *The logic is built. No disk has the partition yet.*
    - A partition of its own, with a type GUID of its own (`Guid::ASPIS_CRASH_COPIES` in `aspis-gpt`), outside the encrypted store. So a copy can be written while storage is dead, and read when the store can't be opened. It has 16 places of 8 MiB. So no crash can fill the disk.
-   - A copy takes the first of these: the older of the server's own two; an empty place; the oldest copy of a server that has two; the oldest of all. So a server never has more than two.
+   - A copy takes the first of these: the older of the server's own two; an empty place, or one with a damaged head; the oldest copy of a server that has two; the oldest of all. So a server never has more than two.
+   - **Which copy is older is told by a number that the disk gives,** when a copy is written to it: one more than the newest copy's there. All copies go through the region, one after the other, so they are written in the order of their age. The copy's own sequence number, in the head, can't tell it: a copy that was made while the disk was away has the number 1. It only goes into the copy's keys.
+   - The numbers go around: after 2^64 - 1 comes 0, and the newest copy is the one with the widest gap behind it. So whoever writes to the disk once, with whatever numbers, can't make each new copy take the place of the last one for good.
    - The place's old head is cleared first, then the body is written, and the head comes last. A cut at any moment leaves no head on a body that isn't whole.
-   - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. One without a time, or with a time in the future, is kept.
+   - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. **Kept for longer** are a copy without a time, one with a time in the future, and one of a later format, whose time an older system can't read. They go when another copy takes their place, or when a person erases them.
+   - A copy with a damaged head is erased at the same check, whatever its age, which can't be read. The tool can't open it, but somebody could put a wrong bit right by hand, and the key and the body are still there.
    - *Planned:* `erase-node` must erase this partition too, since an old copy may open what is left of a wiped disk.
 8. **Opening a copy.** *Built, but for the emergency way.*
    - It takes another computer with the ASPIS tools, and the disk or an image of it. Nobody can log in on a node before M6. `cargo xtask crash-copies` has `list`, `open` and `erase`.
-   - `open` judges the cost that the copy asks for before it sets memory aside, checks every piece, and only then writes the file. It never writes over a file, and only the file's owner may read it.
+   - `open` judges the cost that the copy asks for before it sets memory aside, checks every piece, and only then writes the file. It never writes over a file, and only the file's owner may read it. On a Mac that also holds in a folder whose access control list gives new files to others.
+   - What is typed as the passphrase isn't shown, from before the tool asks for it. Nothing of it is left in the terminal for the shell, also after a wrong key or Control-C. What was typed before the tool started can't be hidden.
    - **A copy proves nothing about who made it.** Its keys are public ones, so anybody who can write the disk can make one.
 9. **A copy goes to RAM first.** *Planned.*
    - The boot stub reserves one more place of 8 MiB behind C73's panic region ([0082](0082-supervision-of-system-servers.md), rule 8). It survives a reset. So a crash that reboots the node, or takes the disk away, leaves its copy there, and the copier writes it to the disk when it can. Whether that much RAM survives isn't tested.

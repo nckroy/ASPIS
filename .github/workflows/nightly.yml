@@ -562,16 +562,16 @@ jobs:
       # of a node with a cut at any access (C85). In shard 1, whose steps
       # have the lowest limits together, and last there, so that a slow night
       # can't take the others' time. In a release build on a developer's
-      # busy machine 1,000 lives took 28 seconds and 5,000 took 126, on 4 threads:
-      # 503 seconds of processor time. So 5 times and not 20, which is 4 to
-      # 6.5 minutes on four cores that are 2 to 3 times slower, and a minute
-      # or so for the build. Unmeasured on CI.
-      - name: Seeded lives of the crash copies' places, 5 times the per-change count
+      # busy machine 5,000 lives took 191 seconds on 4 threads: 750 seconds of
+      # processor time. So 3 times and not 20, which is 4 to 6 minutes on
+      # four cores that are 2 to 3 times slower, and a minute or so for the
+      # build. Unmeasured on CI.
+      - name: Seeded lives of the crash copies' places, 3 times the per-change count
         if: matrix.shard == 1
         timeout-minutes: 10
         run: cargo test --locked --release -p aspis-crash-copy --test places
         env:
-          KSCHED_RUNS_SCALE: "5"
+          KSCHED_RUNS_SCALE: "3"
       - name: TLC, the shard's models
         timeout-minutes: 65
         env:
