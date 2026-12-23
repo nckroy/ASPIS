@@ -487,6 +487,17 @@ fn no_job_can_hold_up_or_starve_another() {
     }
 }
 
+/// Three runs that only the nightly's count reached. In 6947 a job's limit
+/// eases while its own pagers are asked, and the node is short instead: S
+/// refused it with no pass for the node. In 15391 jobs still race while the
+/// floors are looked at, and in 18538 a pass failed just before a job asked.
+#[test]
+fn what_is_short_can_change_while_a_job_waits() {
+    for seed in [6947, 15391, 18538] {
+        run(seed);
+    }
+}
+
 /// How many whole originals are left while jobs come and go for a million
 /// steps (ADR 0074, Consequences). A report, which no number fails.
 #[test]

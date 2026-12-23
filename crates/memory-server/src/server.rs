@@ -254,6 +254,9 @@ struct Waiting {
     /// The pass that it waits for.
     scope: Option<usize>,
     own: Option<Own>,
+    /// The scope whose pass failed before the job's own pages were asked for,
+    /// if any did.
+    failed: Option<usize>,
 }
 
 /// What a job's runtime was short of, while a pass works on it.
@@ -465,6 +468,7 @@ impl<'w> Server<'w> {
                 seen: now,
                 scope: None,
                 own: None,
+                failed: None,
             });
         }
         true
@@ -1136,7 +1140,11 @@ impl<'w> Server<'w> {
             // The pool isn't short while an original is on its way.
             w.reclaim_until = w.reclaim_until.saturating_add(since);
         }
-        if w.own.is_some() || now >= w.reclaim_until || now < rest {
+        // While its own pagers were asked, a limit may have eased, and what is
+        // short now has had no pass yet.
+        let tried = w.own.is_some() && w.failed == Some(scope);
+        if tried || now >= w.reclaim_until || now < rest {
+            w.failed = Some(scope);
             return self.own(row, Some(scope));
         }
         let before = self.short(scope);

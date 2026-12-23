@@ -954,11 +954,11 @@ impl<'w> World<'w> {
 
     /// A refusal for want of `short` pages. ADR 0058, rule 7 has the server
     /// reclaim before it refuses: so honest pagers were asked, unless that
-    /// failed a moment ago.
+    /// failed a moment before the job asked.
     fn judge(&mut self, job: usize, short: u64, since: Ms) {
         self.seen.judged += 1;
         let pass = Ms::from(PASS_REST_MS + self.settings.reclaim_within_ms);
-        let recent = since.min(self.now.saturating_sub(pass));
+        let recent = since.saturating_sub(pass);
         let mut unasked = 0;
         for (at, j) in self.jobs.iter().enumerate() {
             let honest = |p: &PagerAt| matches!(p.kind, Pager::Honest(_)) && p.since < recent;
@@ -1020,7 +1020,15 @@ impl<'w> World<'w> {
     }
 
     /// Every job, and one that registers only now, can borrow its floor.
+    /// Nothing else happens meanwhile: a call that raced with something may
+    /// say to ask again.
     pub fn check_floors(&mut self) {
+        let races = std::mem::take(&mut self.races);
+        self.look_at_floors();
+        self.races = races;
+    }
+
+    fn look_at_floors(&mut self) {
         for job in 0..self.jobs.len() {
             let j = &self.jobs[job];
             let n = FLOOR_PAGES.saturating_sub(j.as_pages());
