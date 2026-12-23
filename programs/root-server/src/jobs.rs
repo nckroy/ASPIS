@@ -21,7 +21,7 @@ use core::cell::Cell;
 
 use aspis_boot::badge::{Message, Run};
 #[cfg(aspis_test_build)]
-use aspis_boot::check::KEEP_ORIGINAL;
+use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::check::{gets_pool, instance_limit, reserved_pages, service_limit, share_on};
 #[cfg(aspis_test_build)]
 use aspis_boot::env;
@@ -83,7 +83,10 @@ fn make(e: &Entry<'_>, place: usize, root: &Job, records: u64, rows: &Rows, core
     let at = |p| rows.slot(place, p).address;
     let reserved = reserved_pages(e);
     let service = at(Place::ServiceJob);
-    let made = job::Calls::make_child(root, Slot(records), service, service_limit(e));
+    let limit = service_limit(e);
+    #[cfg(aspis_test_build)]
+    let limit = test_number(e, SERVICE_LIMIT).unwrap_or(limit);
+    let made = job::Calls::make_child(root, Slot(records), service, limit);
     if let Err(e) = made {
         panic!("can't make the job of {name}: {e:?}");
     }
@@ -270,6 +273,23 @@ pub fn undo_start(on: &Starts<'_>, run: Run, first: bool) {
     }
 }
 
+/// The number that a variable of the boot test's has in an entry's
+/// environment.
+#[cfg(aspis_test_build)]
+fn test_number(e: &Entry<'_>, name: &str) -> Option<u64> {
+    let n = env::get(&e.environment, name)?;
+    core::str::from_utf8(n).ok()?.parse().ok()
+}
+
+/// How many originals the pool may have, if an entry of `m` says so
+/// ([`POOL_ORIGINALS`]).
+#[cfg(aspis_test_build)]
+pub fn pool_originals(m: &Manifest<'_>) -> Option<usize> {
+    let mut all = m.entries.iter();
+    all.find_map(|e| test_number(&e, POOL_ORIGINALS))
+        .and_then(|n| n.try_into().ok())
+}
+
 /// An original of the pool's, if an entry of `m` gets one in its keep node
 /// ([`keep_original`]). Else the pool stays whole.
 #[cfg(aspis_test_build)]
@@ -382,10 +402,14 @@ pub fn stop(on: &Starts<'_>, run: Run) -> Outcome {
 /// knows that the process is gone.
 pub fn end(on: &Starts<'_>, run: Run) -> Outcome {
     let ended = job::Calls::end(&instance(&on.slots.rows, run.entry));
+    #[cfg(aspis_test_build)]
+    let still = borrows(on, run.entry);
     lending::unregister(on, run.entry);
     clear(&on.slots.rows, run.entry);
     if ended.is_ok() {
         came_back(on, run);
+        #[cfg(aspis_test_build)]
+        log_borrowed(on, run, still);
     }
     match ended {
         Ok(()) => Outcome::Done,
@@ -439,6 +463,35 @@ fn came_back(on: &Starts<'_>, run: Run) {
         if let Some(left) = on.lender.pages_left(on).filter(|&n| n < SPARE_PAGES) {
             log!(ERROR, "the memory server has only {left} pages left");
         }
+    }
+}
+
+/// What an ended job, whose record is still there, holds as borrowed: in all,
+/// and of that in pieces. Its end must have given both back.
+#[cfg(aspis_test_build)]
+fn borrows(on: &Starts<'_>, entry: usize) -> Option<(u64, u64)> {
+    let is = job::Calls::info(&instance(&on.slots.rows, entry)).ok()?;
+    Some((is.borrowed, is.details.piece_borrowed))
+}
+
+/// Logs that, and how much the store has grown since the start. The memory
+/// server lends meanwhile, and gives the store originals. `came_back` has
+/// said what is wrong with the second number.
+#[cfg(aspis_test_build)]
+fn log_borrowed(on: &Starts<'_>, run: Run, still: Option<(u64, u64)>) {
+    let name = on.entry(run.entry).name;
+    let Some((0, 0)) = still else {
+        log!(ERROR, "{}'s ended job still borrows {still:?}", &*name);
+        return;
+    };
+    let all = root_and_lent(&on.root, |n| instance(&on.slots.rows, n));
+    let grown = all.ok().and_then(|n| n.checked_sub(on.pool?));
+    if let Some(grown) = grown {
+        log!(
+            INFO,
+            "{}'s ended job borrows nothing, and the store has {grown} pages more than at the start",
+            &*name
+        );
     }
 }
 

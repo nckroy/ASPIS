@@ -13,7 +13,7 @@ use aspis_session::memory::{Memory, NoMemory, NoPiece};
 use aspis_session::{Caller, Kernel, Rt};
 
 use crate::Process;
-use crate::lent::{self, Session, by};
+use crate::lent::{self, ONE, Session, Threads, by};
 
 const MIN_BITS: u8 = 12;
 const MAX_BITS: u8 = 26;
@@ -108,7 +108,7 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     p.caller.space.discard(&kernel, first);
     say!(p, "got another piece of the same number");
 
-    lent::start(p, session, 2, (500, 40_000), same);
+    lent::start(p, session, Threads { count: 2, ..ONE }, same);
     lent::wait_until("the same number twice", || {
         OUTCOMES.iter().all(|o| o.load(Ordering::Acquire) != 0)
     });

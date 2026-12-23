@@ -29,8 +29,10 @@ macro_rules! say {
 mod after_gate;
 mod asker;
 mod asks;
+mod attack;
 mod big;
 mod borrow;
+mod cache;
 mod callers;
 mod client_a;
 mod client_b;
@@ -51,17 +53,22 @@ mod last;
 mod late;
 mod lender;
 mod lent;
+mod liar;
+mod narrow;
 mod never;
 mod objects;
 mod offer;
+mod paged;
 mod panics;
 mod pieces;
 mod server;
 mod short;
+mod silent;
 mod stopping;
 mod store;
 mod threads;
 mod throng;
+mod waits;
 
 /// The bindings of the program's own interfaces. The program has no `alloc`
 /// feature, which they name.
@@ -71,7 +78,7 @@ mod interfaces {
 }
 
 use core::fmt::{self, Write as _};
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use aspis_boot::env;
 use aspis_call::limits::Timing;
@@ -290,6 +297,7 @@ fn touch(there: &Rw, which: core::ops::Range<u64>) {
 }
 
 fn main(start: &mut Start<'_>) -> u64 {
+    LOG.store(start.cap("log").unwrap_or(0), Ordering::Relaxed);
     let environment = environment(start);
     let behavior = env::get(environment, "BEHAVIOR").unwrap_or(&[]);
     // Before anything else happens in the process.
@@ -318,15 +326,27 @@ fn main(start: &mut Start<'_>) -> u64 {
         start,
         caller: &caller,
         environment,
-        name: core::str::from_utf8(behavior).unwrap_or("?"),
+        name: core::str::from_utf8(behavior)
+            .ok()
+            .and_then(|b| b.rsplit('/').next())
+            .unwrap_or("?"),
     };
     let p = &mut p;
     match behavior {
         b"after-gate" => after_gate::run(p),
         b"asker" => asker::run(p),
         b"asks" => asks::run(p),
+        b"attack/copier" => attack::copier::run(p),
+        b"attack/flood" => attack::flood::run(p),
+        b"attack/greedy" => attack::greedy::run(p),
+        b"attack/late" => attack::late::run(p),
+        b"attack/quiet" => attack::quiet::run(p),
+        b"attack/reuse" => attack::reuse::run(p),
+        b"attack/steady" => attack::steady::run(p),
+        b"attack/victim" => attack::victim::run(p),
         b"big" => big::run(p),
         b"borrow" => borrow::run(p),
+        b"cache" => cache::run(p),
         b"callers" => callers::run(p),
         b"client-a" => client_a::run(p),
         b"client-b" => client_b::run(p),
@@ -345,12 +365,15 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"last" => last::run(p),
         b"late" => late::run(p),
         b"lender" => lender::run(p),
+        b"liar" => liar::run(p),
+        b"narrow" => narrow::run(p),
         b"never" => never::run(p),
         b"objects" => objects::run(p),
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
         b"pieces" => pieces::run(p),
         b"short" => short::run(p),
+        b"silent" => silent::run(p),
         b"stopping" => stopping::run(p),
         b"store" => store::run(p),
         b"threads" => threads::run(p),
@@ -359,4 +382,24 @@ fn main(start: &mut Start<'_>) -> u64 {
     }
 }
 
-aspis_rt::entry!(main);
+/// The log's capability, for [`panic`].
+static LOG: AtomicU64 = AtomicU64::new(0);
+
+/// The panic function. The root server can tell what a process's first thread
+/// panicked with, and of the others only that one did. So this logs it first.
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    let mut line = Line {
+        octets: [0; 512],
+        len: 0,
+    };
+    let (file, at) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
+    let _ = write!(line, "a thread panics: {file}:{at}: {}", info.message());
+    let text = line.octets.get(..line.len).unwrap_or(&[]);
+    let ring = LogRing::from(Slot(LOG.load(Ordering::Relaxed)));
+    if let Ok(text) = core::str::from_utf8(text) {
+        let _ = log_ring::Calls::write(&ring, log_ring::types::Level::ERROR, text);
+    }
+    aspis_rt::exit::panic(info)
+}
+
+aspis_rt::entry!(main, panic = panic);

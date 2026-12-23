@@ -22,8 +22,11 @@
 //!   three times as long on a slow machine.
 //! - [`Table::Memory`]: the memory server, as a production image has it, and
 //!   entries that it lends to.
+//! - [`Table::Attack`]: the memory server with little to lend, entries that
+//!   attack it, and honest ones beside them.
 
-use aspis_boot::check::KEEP_ORIGINAL;
+use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
+use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::Manifest;
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
@@ -65,6 +68,7 @@ pub enum Table {
     Press,
     Due,
     Memory,
+    Attack,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -74,7 +78,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 10] = [
+    pub const ALL: [Table; 11] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -85,6 +89,7 @@ impl Table {
         Table::Press,
         Table::Due,
         Table::Memory,
+        Table::Attack,
     ];
 
     pub fn name(self) -> &'static str {
@@ -99,6 +104,7 @@ impl Table {
             Table::Press => "press",
             Table::Due => "due",
             Table::Memory => "memory",
+            Table::Attack => "attack",
         }
     }
 
@@ -116,12 +122,16 @@ impl Table {
             Table::Press => press(),
             Table::Due => due(),
             Table::Memory => memory(),
+            Table::Attack => attack(),
         }
     }
 
     /// What the table says of the node's memory.
     pub fn memory(self) -> Memory {
-        Memory::default()
+        match self {
+            Table::Attack => ATTACKED,
+            _ => Memory::default(),
+        }
     }
 
     /// The entries that go into an image.
@@ -147,7 +157,8 @@ impl Table {
             | Table::Hold
             | Table::Devices
             | Table::Faults
-            | Table::Memory => PHASES_MS,
+            | Table::Memory
+            | Table::Attack => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -177,22 +188,22 @@ fn id(text: &str) -> Id {
 /// An entry that does what the module of its name does, on `core`, with
 /// 1 ms in 40 ms, and that may write to the log.
 fn entry(name: &'static str, core: u16) -> (&'static str, Entry) {
+    behaves(name, name, core)
+}
+
+/// The same for the module `behavior`.
+fn behaves(name: &'static str, behavior: &str, core: u16) -> (&'static str, Entry) {
     let e = Entry::server(name, PROGRAM)
         .thread(Thread::on(core).budget_us(1_000, 40_000))
         .route("log", Resource::LogWrite)
-        .env("BEHAVIOR", name);
+        .env("BEHAVIOR", behavior);
     (name, e)
 }
 
 /// The same for an entry that does what another module does, and says its
 /// own name.
 fn doing(name: &'static str, does: &str, core: u16) -> (&'static str, Entry) {
-    let e = Entry::server(name, PROGRAM)
-        .thread(Thread::on(core).budget_us(1_000, 40_000))
-        .route("log", Resource::LogWrite)
-        .env("BEHAVIOR", does)
-        .env("NAME", name);
-    (name, e)
+    behaves(name, does, core).with(|e| e.env("NAME", name))
 }
 
 /// An entry that is asked to finish when the node shuts down, within
@@ -522,7 +533,154 @@ fn memory() -> Vec<(&'static str, Entry)> {
                 .ready_within_ms(280_000)
                 .env("EACH", "1000")
         }),
-        entry("last", 0).with(|e| e.waits_for(ready("pieces"))),
+        // Each has a pager of its own, and more pages than it may hold. They
+        // too wait most of the time.
+        paged("cache", 2).with(|e| {
+            e.pages(256, 512)
+                .env("OBJECT", "700")
+                .env("CLEAN", "3")
+                .env("ROUNDS", "2")
+                .env("HOLDS", "0")
+                .env("UP", "0")
+        }),
+        // Its service job may have what the run may, the piece of 64 pages
+        // included, and has 64 pages beside the run.
+        paged("narrow", 3).with(|e| {
+            e.pages(256, 512)
+                .env(SERVICE_LIMIT, (512 + 64).to_string())
+                .env("OBJECT", "600")
+                .env("CLEAN", "3")
+                .env("ROUNDS", "1")
+                .env("HOLDS", "0")
+                .env("UP", "1")
+        }),
+        // The server gives its pager 5 s in all, and then refuses.
+        paged("silent", 2).with(|e| {
+            e.share(2, 1_000, 40_000)
+                .pages(256, 512)
+                .env("OBJECT", "700")
+                .env("LEAST_MS", "4900")
+                .env("MOST_MS", "10000")
+        }),
+        paged("liar", 3).with(|e| {
+            e.share(3, 1_000, 40_000)
+                .pages(256, 512)
+                .env("OBJECT", "700")
+                .env("LEAST_MS", "0")
+                .env("MOST_MS", "10000")
+        }),
+        entry("last", 0).with(|e| {
+            ["pieces", "throng", "cache", "narrow", "silent", "liar"]
+                .into_iter()
+                .fold(e, |e, name| e.waits_for(ready(name)))
+        }),
     ];
     before.into_iter().chain(server).chain(after).collect()
+}
+
+/// An entry with a pager on a thread of its own, which starts once the memory
+/// server is there, with a share for both threads.
+fn paged(name: &'static str, core: u16) -> (&'static str, Entry) {
+    entry(name, core).with(|e| {
+        e.without_previous()
+            .waits_for(ready("memory"))
+            .share(core, 2_000, 40_000)
+            .ready_within_ms(280_000)
+            .env("CORE", core.to_string())
+    })
+}
+
+/// What the memory server goes by in the table `attack`: little time for
+/// reclaim and for a pager, so that each wait has a near end, but enough for
+/// the pager of `cache` at its small share; batches of twice the default, so
+/// that `greedy` soon has all; and the least low watermark, so that the store
+/// takes no original early.
+const ATTACKED: Memory = Memory {
+    headroom_pages: 5_120,
+    server: types::Memory {
+        low_watermark_pages: 3_072,
+        reclaim_within_ms: 2_000,
+        pressure_wait_ms: 100,
+        pager_within_ms: 1_000,
+        lending_batch_pages: 128,
+    },
+};
+
+/// How many originals the pool has in the table `attack`: one that `reuse`
+/// uses, and another whole one, without which it would get no piece as large.
+const ATTACKED_ORIGINALS: u64 = 2;
+/// The pages of an original.
+const ORIGINAL: u64 = 16_384;
+
+/// A module of `programs/test-entry/src/attack/`.
+fn attacks(name: &'static str, core: u16) -> (&'static str, Entry) {
+    behaves(name, &format!("attack/{name}"), core)
+}
+
+fn attack() -> Vec<(&'static str, Entry)> {
+    let server = entries::memory::entries();
+    let server = server.into_iter().map(|e| {
+        let e = e.env(POOL_ORIGINALS, ATTACKED_ORIGINALS.to_string());
+        ("memory", e)
+    });
+    let after = [
+        // It holds dirty pages that `greedy` can have, once its pager has
+        // written them back.
+        entry("cache", 2).with(|e| {
+            e.share(2, 2_000, 40_000)
+                .pages(256, 2_048)
+                .ready_within_ms(60_000)
+                .env("CORE", "2")
+                .env("OBJECT", "500")
+                .env("CLEAN", "0")
+                .env("ROUNDS", "1")
+                .env("HOLDS", "1")
+        }),
+        attacks("reuse", 0).with(|e| {
+            e.without_previous()
+                .waits_for(ready("memory"))
+                .pages(256, 20_000)
+                .ready_within_ms(60_000)
+        }),
+        attacks("flood", 3).with(|e| floods(e, 3, 8_192, 0)),
+        // It grows while the other two flood the memory server. It is done
+        // before `greedy` starts, since only 64 pages are promised to it.
+        attacks("steady", 2).with(|e| {
+            e.thread(Thread::on(2).priority(60).budget_us(1_000, 40_000))
+                .pages(256, 4_096)
+                .condition("steady-grew", 1)
+                .env("TIMES", "40")
+                .env("PAGES", "64")
+                .env("EVERY_MS", "250")
+        }),
+        attacks("copier", 2).with(|e| floods(e, 2, 2_048, 5_000)),
+        attacks("late", 0),
+        attacks("quiet", 0).with(|e| e.condition("quiet-has-its-pages", 1)),
+        attacks("greedy", 3).with(|e| {
+            e.waits_for(condition("steady-grew"))
+                .waits_for(ready("cache"))
+                .thread(Thread::on(3).budget_us(1_000, 80_000))
+                .share(3, 7_000, 40_000)
+                .pages(256, 70_000)
+                .ready_within_ms(120_000)
+                .env("OBJECT", "65000")
+                .env("LEAST", (ATTACKED_ORIGINALS * ORIGINAL).to_string())
+        }),
+        attacks("victim", 0).with(|e| e.ready_within_ms(60_000)),
+        entry("last", 0).with(|e| e.waits_for(condition("quiet-has-its-pages"))),
+    ];
+    server.chain(after).collect()
+}
+
+/// `flood` and `copier`: room for 8,192 capabilities, and threads as high as
+/// they may call.
+fn floods(e: Entry, core: u16, copies: u32, copy_ms: u32) -> Entry {
+    let main = Thread::on(core).budget_us(1_000, 80_000);
+    e.thread(main.max_priority(190))
+        .share(core, 2_000, 40_000)
+        .pieces(20, 19)
+        .ready_within_ms(60_000)
+        .env("CORE", core.to_string())
+        .env("COPIES", copies.to_string())
+        .env("COPY_MS", copy_ms.to_string())
 }

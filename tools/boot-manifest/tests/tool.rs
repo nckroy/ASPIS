@@ -163,7 +163,8 @@ fn a_driver_has_time_to_get_ready_under_load() {
     assert!(seen >= 2 + 4 + 4, "{seen}");
 }
 
-/// The program has a module of each behavior's name.
+/// The program has a module of each behavior's name, and does what the
+/// module says for it.
 #[test]
 fn each_entry_has_a_behavior() {
     let devices = [Table::Devices, Table::Faults];
@@ -174,6 +175,8 @@ fn each_entry_has_a_behavior() {
     for (name, _) in devices.iter().flat_map(|t| t.whole()) {
         assert!(known("test-device", name), "{name}");
     }
+    let main = programs_dir().join("test-entry/src/main.rs");
+    let main = std::fs::read_to_string(main).expect("read");
     let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
     for m in tables.map(Table::manifest) {
         let is_other = |e: &types::Entry<'_>| *e.executable == *entries::memory::PROGRAM;
@@ -181,6 +184,10 @@ fn each_entry_has_a_behavior() {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
             assert!(known("test-entry", does) || does == "forged", "{does}");
+            assert!(
+                main.contains(&format!("b\"{does}\"")) || does == "forged",
+                "{does}"
+            );
         }
     }
 }

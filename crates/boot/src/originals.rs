@@ -41,7 +41,7 @@ impl<const N: usize> Originals<N> {
     }
 
     /// Those that nobody has: each one's place and size.
-    pub fn iter(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (usize, u8)> + '_ {
         let all = self.0.iter().copied().enumerate();
         all.filter(|&(_, bits)| bits != 0)
     }
@@ -49,6 +49,23 @@ impl<const N: usize> Originals<N> {
     /// The size of the one at `place`, if nobody has it.
     pub fn at(&self, place: usize) -> Option<u8> {
         self.0.get(place).copied().filter(|&bits| bits != 0)
+    }
+
+    /// Leaves only the `n` largest, the first ones on a tie.
+    pub fn keep_largest(&mut self, n: usize) {
+        let mut kept = Originals([0; N]);
+        for _ in 0..n {
+            let largest = self.iter().rev().max_by_key(|&(_, b)| b);
+            let Some((place, bits)) = largest else {
+                break;
+            };
+            for (all, bits) in [(&mut *self, 0), (&mut kept, bits)] {
+                if let Some(b) = all.0.get_mut(place) {
+                    *b = bits;
+                }
+            }
+        }
+        *self = kept;
     }
 
     /// Whether some of them, each once, have `pages` pages in all. Each size

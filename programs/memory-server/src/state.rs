@@ -50,7 +50,7 @@ use idl_rt::rpc::v1::errors::detail as rpc;
 use idl_rt::view::Unknown;
 
 use crate::table::{self, Keep, Table};
-use crate::{Bells, SHARED, counts, ms};
+use crate::{Bells, SHARED, counts, ms, us};
 
 pub const STACK: u64 = 256 << 10;
 
@@ -177,6 +177,7 @@ pub extern "C" fn entry(_: u64) -> ! {
         pool,
         keep,
         hz,
+        measured: Measured::default(),
     };
     for (place, o) in handover.originals().iter().enumerate() {
         if !me.is.add_original(place, o.base, o.bits, o.used) {
@@ -185,6 +186,9 @@ pub extern "C" fn entry(_: u64) -> ! {
     }
     offer(&mut port);
     advance(&me.caller.kernel, &bells.helper);
+    // The start is no round's.
+    me.used();
+    me.measured.took = 0;
     let mut buf = [0; MAX_INLINE];
     loop {
         me.receive(&mut port, &mut buf);
@@ -306,6 +310,32 @@ struct Memory<'s> {
     pool: JobMemory,
     keep: Keep,
     hz: u64,
+    measured: Measured,
+}
+
+/// What a test build tells of, in counts of the clock.
+#[derive(Default)]
+struct Measured {
+    /// What this round has taken S so far.
+    took: u64,
+    longest: u64,
+    /// When each row's memory request came, and when an original went to the
+    /// store last.
+    asked: [u64; ROWS],
+    gave: u64,
+    /// The longest that a request waited for its answer, without a give
+    /// meanwhile and with one.
+    waited: [u64; 2],
+}
+
+/// Whether to tell of `new`: when it is a quarter more than what was told of
+/// last.
+fn is_news(told: &mut u64, new: u64) -> bool {
+    let is = new > *told + *told / 4;
+    if is {
+        *told = new;
+    }
+    is
 }
 
 impl Memory<'_> {
@@ -332,12 +362,45 @@ impl Memory<'_> {
     }
 
     /// The processor time that S used since it last asked.
-    fn used(&self) -> u64 {
-        self.context.consumed().unwrap_or(0)
+    fn used(&mut self) -> u64 {
+        let n = self.context.consumed().unwrap_or(0);
+        self.measured.took = self.measured.took.saturating_add(n);
+        n
+    }
+
+    /// Tells of the longest round.
+    fn measure(&mut self) {
+        self.used();
+        let took = core::mem::take(&mut self.measured.took);
+        if is_news(&mut self.measured.longest, took) {
+            let took = us(0, took);
+            log!(INFO, "a round took {took} us of processor time");
+        }
+    }
+
+    /// Tells of the longest waits for an answer.
+    fn answered(&mut self, row: usize) {
+        let (now, m) = (self.caller.kernel.now(), &mut self.measured);
+        let since = m.asked.get(row).copied().unwrap_or(now);
+        let with = usize::from(m.gave >= since);
+        let took = now.saturating_sub(since);
+        if m.waited
+            .get_mut(with)
+            .is_some_and(|told| is_news(told, took))
+        {
+            let how = ["without", "with"].get(with).unwrap_or(&"");
+            let took = us(0, took);
+            log!(INFO, "a request was answered after {took} us, {how} a give");
+        }
     }
 
     fn round(&mut self) {
-        self.used();
+        if cfg!(aspis_test_build) {
+            // The messages before it are the round's too.
+            self.measure();
+        } else {
+            self.used();
+        }
         if let Some((job, call)) = SHARED.calls.asked() {
             self.is.call(job, call);
         }
@@ -387,8 +450,15 @@ impl Memory<'_> {
                 }
             }
             Action::Piece { row, step } => self.piece(row, step),
-            Action::Give(original) => done(self.give(original)),
+            Action::Give(original) => {
+                let ok = self.give(original);
+                self.measured.gave = self.caller.kernel.now();
+                done(ok)
+            }
             Action::Answer { row, seq, answer } => {
+                if cfg!(aspis_test_build) {
+                    self.answered(row);
+                }
                 let answer = match answer {
                     Answer::Lent => Told::LENT,
                     Answer::Freed => Told::FREED,
@@ -454,9 +524,11 @@ impl Memory<'_> {
             log!(ERROR, "{original:?} can't be moved out to be given");
             return false;
         }
+        let began = self.caller.kernel.now();
         match self.pool.give_root(Slot(self.giving.address)) {
             Ok(()) => {
-                log!(INFO, "gave the store {original:?}");
+                let took = us(began, self.caller.kernel.now());
+                log!(INFO, "gave the store {original:?} in {took} us");
                 true
             }
             Err(e) => {
@@ -592,6 +664,10 @@ impl memory_request::Server for Memory<'_> {
             limit_up: (up != memory_request::consts::NO_LIMIT).then_some(up),
             limit_job: named(req.limit_badge),
         };
+        let row = self.is.rows().find(job);
+        if let Some(asked) = row.and_then(|r| self.measured.asked.get_mut(r)) {
+            *asked = self.caller.kernel.now();
+        }
         // One of a job that isn't registered any more is over with its job.
         self.is.request(request, self.now());
     }

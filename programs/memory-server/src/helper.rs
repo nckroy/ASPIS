@@ -36,7 +36,7 @@ use idl_rt::cap::CapArg;
 use idl_rt::kernel::Slot;
 
 use crate::table::{self, CALLS, Keep, STATE, Table};
-use crate::{Bells, SHARED, calls, log, release, state};
+use crate::{Bells, SHARED, calls, log, release, state, us};
 
 const PAGE: u64 = 4096;
 
@@ -400,7 +400,13 @@ impl Helper<'_> {
     /// Clears what is in the slot, from which nothing is made any more. The
     /// kernel does that as it makes the first piece again, which then goes.
     fn reset(&self, s: &CSlot) -> bool {
-        table::carve(s, 12, &self.spare) && table::delete(&self.spare)
+        let began = self.kernel.now();
+        let ok = table::carve(s, 12, &self.spare) && table::delete(&self.spare);
+        if cfg!(aspis_test_build) {
+            let took = us(began, self.kernel.now());
+            log!(INFO, "a piece was cleared in {took} us");
+        }
+        ok
     }
 
     fn work(&self, task: Task) -> Ended {
@@ -412,9 +418,11 @@ impl Helper<'_> {
                     None => self.keep.take(original, &from),
                 };
                 // The kernel clears it first, if it was used.
+                let began = self.kernel.now();
                 let given = there && self.pool.give_root(Slot(from.address)).is_ok();
                 if given {
-                    log!(INFO, "gave the store {original:?}");
+                    let took = us(began, self.kernel.now());
+                    log!(INFO, "gave the store {original:?} in {took} us");
                 }
                 if there && !given && out.is_none() && !self.keep.put(original, &from) {
                     panic!("{original:?} can't be put back");

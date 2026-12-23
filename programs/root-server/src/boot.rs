@@ -78,6 +78,11 @@ pub fn after_ms(ms: u64) -> u64 {
     }
 }
 
+/// The microseconds since the clock had this count.
+pub fn since_us(began: u64) -> u64 {
+    time::to_nanos(now().saturating_sub(began)).map_or(0, |ns| ns / 1_000)
+}
+
 /// The time now in milliseconds, which the plan goes by.
 pub fn now_ms() -> u64 {
     match time::to_nanos(now()) {
@@ -173,6 +178,10 @@ pub fn run(start: &mut Start<'_>) -> ! {
 
     // 7.
     jobs::make_service_jobs(&m, &root, &mut memory, &slots.rows, &cores);
+    #[cfg(aspis_test_build)]
+    if let Some(n) = jobs::pool_originals(&m) {
+        memory.keep_largest(n);
+    }
     let (originals, rest) = memory.rest();
     log!(
         INFO,

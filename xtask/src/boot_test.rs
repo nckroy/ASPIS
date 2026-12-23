@@ -59,6 +59,8 @@ enum Images {
     Due,
     /// Its image has the memory server too.
     Memory,
+    /// The same, with less to lend, and entries that attack it.
+    Attack,
 }
 
 /// The name of the copy in the tool's table.
@@ -81,6 +83,7 @@ impl Images {
             Images::Press => "press",
             Images::Due => "due",
             Images::Memory => "memory",
+            Images::Attack => "attack",
         }
     }
 
@@ -88,7 +91,7 @@ impl Images {
     fn programs(self) -> &'static [programs::Program] {
         match self {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
-            Images::Memory => programs::BOOT_TEST_MEMORY,
+            Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             _ => programs::BOOT_TEST,
         }
     }
@@ -277,6 +280,7 @@ const NEVER: &[&str] = &[
     "the manager thread has now ",
     // The pages of an entry that has ended.
     "'s end gave back",
+    "'s ended job still borrows",
     " pages are to lend, of ",
     "'s end a job still has ",
     "the memory server has only ",
@@ -1196,6 +1200,12 @@ const MEMORY: Run = Run {
         "ended pieces run 1: exit status 0",
         "throng: each of 32 threads has its 1000 pages",
         "ended throng run 1: exit status 0",
+        "cache: each of 700 pages holds what was written: ",
+        "cache: is at the limit 0 above its own",
+        "narrow: each of 600 pages holds what was written: ",
+        "narrow: is at the limit 1 above its own",
+        "silent: was refused a page after ",
+        "liar: was refused a page after ",
         "last: boot-test: passed",
     ],
     order: &[
@@ -1223,6 +1233,79 @@ const MEMORY: Run = Run {
     // Two of the entries wait for their share of the server's time, which is
     // some 30 ms of it for each, at 1 ms a second. On a machine that is
     // three times as slow that is three times as much.
+    script_step: 300,
+    limit_s: 400,
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// Entries that take what they can of the memory server's time and of the
+/// node's memory. Each honest one gets its reservation and 64 pages more, and
+/// no page takes it 10 s, which each of them checks by itself.
+const ATTACK: Run = Run {
+    images: Images::Attack,
+    require: &[
+        "the pool has 32768 pages in 2 pieces",
+        "steady: grew 40 times by 64 pages: ",
+        "reuse: used 2^26 octets and gave them back",
+        "reuse's ended job borrows nothing, and the store has 0 pages more",
+        "flood: has 8192 copies of its session",
+        "flood: lost its session after ",
+        "flood: lost every copy ",
+        "flood: still borrows: ",
+        "flood's ended job borrows nothing",
+        "copier: lost its session after ",
+        "copier: lost every copy ",
+        "copier: still borrows: ",
+        "copier's ended job borrows nothing",
+        "late: had an answer after ",
+        "cache: was asked ",
+        "cache: each of 500 pages holds what was written: ",
+        "last: boot-test: passed",
+        // Both originals, one of them used before, are in the store.
+        "greedy's ended job borrows nothing, and the store has 32768 pages more",
+    ],
+    order: &[
+        ("started copier run 1", "started late run 1"),
+        ("reuse: used 2^26 octets", ": gave the store Original("),
+        // The one that `reuse` had, before it can go to the store.
+        ("a piece was cleared in ", "greedy: was refused a page"),
+        ("gave the store Original(0)", "greedy: was refused a page"),
+        ("gave the store Original(1)", "greedy: was refused a page"),
+        ("steady: grew ", ": gave the store Original("),
+        ("ready quiet run 1", ": gave the store Original("),
+        ("greedy: was refused a page", "started victim run 1"),
+        (
+            "greedy: was refused a page",
+            "victim: has its 320 pages and ",
+        ),
+        // `cache` gives way first, so `greedy` may go on for a while.
+        ("gave the store Original(0)", "quiet: was told "),
+        ("gave the store Original(1)", "quiet: was told "),
+        ("quiet: was told ", "quiet: has its 320 pages and "),
+        ("cache: holds 500 pages", "cache: was asked "),
+        ("flood: has 8192 copies of its session", "steady: grew "),
+    ],
+    reject: &[
+        "a thread panics: ",
+        "ended steady",
+        "ended late run 1: fault",
+        "ended quiet",
+        "ended cache",
+        "ended victim",
+        "ended memory",
+        ": a bug",
+        "dead",
+        "stays registered",
+        "no more pages",
+        "PANIC",
+    ],
+    script: &[
+        ("boot complete: ", "stop greedy"),
+        ("greedy's ended job borrows nothing", "jobs"),
+        ("jobs of last: ", "reboot"),
+    ],
     script_step: 300,
     limit_s: 400,
     end: End::Reset(OPERATOR),
@@ -1367,12 +1450,35 @@ const RUNS: &[Run] = &[
     Run {
         name: "memory-max-v3",
         config: "max-v3",
+        // The four others take long enough on every change.
+        when: When::Nightly,
         ..MEMORY
     },
     Run {
         name: "memory-1-core",
         smp: 1,
         ..MEMORY
+    },
+    Run {
+        name: "memory-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..MEMORY
+    },
+    Run {
+        name: "attack-a72-v2",
+        ..ATTACK
+    },
+    Run {
+        name: "attack-1-core",
+        smp: 1,
+        ..ATTACK
+    },
+    Run {
+        name: "attack-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..ATTACK
     },
     // A critical entry that is never ready holds the boot, for good. The
     // entry before it was refused memory some hundred times, and the root
@@ -1600,7 +1706,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Hang
         | Images::Press
         | Images::Due
-        | Images::Memory => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Memory
+        | Images::Attack => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

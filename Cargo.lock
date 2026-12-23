@@ -552,6 +552,7 @@ dependencies = [
  "aspis-boot",
  "aspis-call",
  "aspis-interfaces",
+ "aspis-pager",
  "aspis-rt",
  "aspis-session",
  "aspis-startup-block",

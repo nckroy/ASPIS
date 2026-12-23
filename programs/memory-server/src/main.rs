@@ -84,6 +84,12 @@ fn counts(ms: u64, hz: u64) -> u64 {
     ms.saturating_mul(hz) / 1_000
 }
 
+/// The microseconds from one count of the clock to another.
+fn us(from: u64, to: u64) -> u64 {
+    let counts = to.saturating_sub(from);
+    aspis_rt::time::to_nanos(counts).map_or(0, |ns| ns / 1_000)
+}
+
 /// The first thread, W.
 fn main(start: &mut Start<'_>) -> u64 {
     helper::run(start)

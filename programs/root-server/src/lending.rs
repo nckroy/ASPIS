@@ -37,7 +37,7 @@ use idl_rt::cap::CapArg;
 use idl_rt::error::CallError;
 use idl_rt::view::Unknown;
 
-use crate::boot::{after_ms, now};
+use crate::boot::{after_ms, now, since_us};
 use crate::entry::Starts;
 use crate::grants::{caller, kernel, opts};
 use crate::memory::{self, set_job_endpoint};
@@ -217,11 +217,18 @@ pub fn register(on: &Starts<'_>, entry: usize) -> Result<Option<Registered>, u32
     }
     let name = on.entry(entry).name;
     let mut tries = 1;
+    let began = now();
     loop {
         match register_once(on, entry) {
             // It has ended, which stops the boot.
             None => return Err(0),
-            Some(Ok(r)) => return Ok(Some(r)),
+            Some(Ok(r)) => {
+                if cfg!(aspis_test_build) {
+                    let us = since_us(began);
+                    log!(INFO, "{} is registered after {us} us", &*name);
+                }
+                return Ok(Some(r));
+            }
             Some(Err(Refused::Full)) if tries < TRIES => tries += 1,
             Some(Err(why)) => {
                 let (why, n) = match why {

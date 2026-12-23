@@ -206,6 +206,13 @@ impl<'b> Memory<'b> {
         Some(self.pieces.iter().nth(place)?.0)
     }
 
+    /// Leaves the pool only its `n` largest originals, for the boot test
+    /// ([`crate::jobs::pool_originals`]). The others stay unused.
+    #[cfg(aspis_test_build)]
+    pub fn keep_largest(&mut self, n: usize) {
+        self.originals.keep_largest(n);
+    }
+
     /// The pool: every original that is still untouched, once. The store
     /// must be full by then, since [`Memory::fill_store`] can take no more
     /// after.

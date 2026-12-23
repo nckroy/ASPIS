@@ -173,6 +173,16 @@ pub const KEEP_MEMORY: &str = "keep_memory";
 /// pool's in its keep node, at the slot that it says. A production root
 /// server doesn't know it.
 pub const KEEP_ORIGINAL: &str = "KEEP_ORIGINAL";
+/// The variable of the boot test's by which the pool has only so many
+/// originals, the largest. The others stay unused, and aren't in the store
+/// either. An entry can then take all that there is in a short time. A
+/// production root server doesn't know it.
+pub const POOL_ORIGINALS: &str = "POOL_ORIGINALS";
+/// The variable of the boot test's that sets the limit of an entry's service
+/// job, in pages. Down to [`instance_limit`], the kernel takes it, and then
+/// it binds before the run's own, since the service job's other memory counts
+/// too. A production root server doesn't know it.
+pub const SERVICE_LIMIT: &str = "SERVICE_LIMIT";
 
 /// Which numbers of online cores a manifest is checked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -99,3 +99,17 @@ fn what_some_originals_add_up_to() {
         (Some(26), None, Some(17), None)
     );
 }
+
+#[test]
+fn the_largest_stay() {
+    let left = |n: usize| {
+        let mut o = of(&[12, 26, 17, 26, 26, 14].map(|bits| (bits, false)));
+        o.keep_largest(n);
+        self::left(&o)
+    };
+    assert_eq!(left(0), []);
+    // The first ones on a tie, each where it was.
+    assert_eq!(left(2), [(1, 26), (3, 26)]);
+    assert_eq!(left(4), [(1, 26), (2, 17), (3, 26), (4, 26)]);
+    assert_eq!(left(100).len(), 6);
+}

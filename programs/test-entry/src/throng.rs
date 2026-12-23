@@ -10,7 +10,7 @@ use aspis_rt::exit;
 use aspis_session::{Caller, Rt};
 
 use crate::Process;
-use crate::lent::{self, Session, THREADS, by};
+use crate::lent::{self, ONE, Session, THREADS, by};
 
 /// The pages that each thread wants.
 static WANTS: AtomicU64 = AtomicU64::new(0);
@@ -27,7 +27,12 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     let each = p.number("EACH");
     WANTS.store(each, Ordering::Release);
     let session = Session::of(p);
-    lent::start(p, session, THREADS, (500, 200_000), work);
+    let all = lent::Threads {
+        count: THREADS,
+        share: (500, 200_000),
+        ..ONE
+    };
+    lent::start(p, session, all, work);
     let all = THREADS as u64;
     lent::wait_until("the memory for all", || DONE.load(Ordering::Acquire) == all);
     let borrowed = match session.memory(p.caller).info(by()) {
