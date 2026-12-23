@@ -70,3 +70,7 @@ path = "tests/handshake.rs"
 [[test]]
 name = "heap"
 path = "tests/heap.rs"
+
+[[test]]
+name = "joined"
+path = "tests/joined.rs"

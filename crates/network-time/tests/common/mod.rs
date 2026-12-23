@@ -25,8 +25,8 @@ use std::rc::Rc;
 use aspis_network_time::{Grants, Line, Machine, Memory, Parts, Program, Wait};
 use aspis_public_cert::servers::Server;
 use aspis_rt::slots::CSlot;
-use aspis_session::Kernel;
 use aspis_session::testing::{Node, Thread, Window};
+use aspis_session::{Caller, Kernel};
 
 use clocks::build;
 use entropy::View;
@@ -97,7 +97,9 @@ impl Machine for Own {
     }
 }
 
-pub type Real = Program<'static, Thread, Own, View>;
+/// The program on a kernel of this kind.
+pub type On<K> = Program<'static, K, Own, View>;
+pub type Real = On<Thread>;
 
 /// The program's process, and its servers but for the network's.
 pub struct Rig {
@@ -153,8 +155,29 @@ impl Rig {
         list: &'static [Server<'static>],
         setting: Option<&'static [u8]>,
     ) -> Real {
+        self.program_on(self.own.k.clone(), list, setting)
+    }
+
+    /// The same with its thread as another kind of kernel.
+    pub fn program_on<K: Kernel>(
+        &self,
+        kernel: K,
+        list: &'static [Server<'static>],
+        setting: Option<&'static [u8]>,
+    ) -> On<K> {
+        let Caller {
+            space,
+            prefix,
+            timing,
+            ..
+        } = self.own.caller(|| Some(*b"net-time"));
         let parts = Parts {
-            caller: self.own.caller(|| Some(*b"net-time")),
+            caller: Caller {
+                kernel,
+                space,
+                prefix,
+                timing,
+            },
             grants: self.grants,
             machine: Own {
                 k: self.own.k.clone(),
