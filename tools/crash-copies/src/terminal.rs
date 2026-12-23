@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What a person types: a passphrase, which isn't shown, and a word.
+//! What a person types: a passphrase or a recovery key, which isn't shown, and
+//! a word.
 //!
-//! Standard input is read one octet at a time and without a buffer, so a
-//! passphrase is nowhere but in its [`Phrase`], which clears itself.
+//! Standard input is read one octet at a time and without a buffer, so such a
+//! secret is nowhere but in its [`Phrase`], which clears itself.
 //!
-//! **Nothing of a passphrase may be left in the terminal when the program
+//! **Nothing of a secret may be left in the terminal when the program
 //! ends.** The next to read it is the shell, which shows it and keeps it in its
 //! history. So a wrong key doesn't end the line, and what is still there after
 //! the line, or after Control-C, is thrown away before the terminal shows
@@ -21,11 +22,9 @@ use aspis_seal::Phrase;
 
 /// The most octets of a line that isn't a passphrase.
 const LINE: usize = 256;
-/// The most octets that are thrown away behind a passphrase. Who sends more
+/// The most octets that are thrown away behind a secret. Who sends more
 /// isn't typing or pasting.
 const REST: usize = 1 << 20;
-
-const NOT_ASCII: &str = "a node's passphrase has only the letters, digits and signs of ASCII";
 
 fn input() -> Result<File, String> {
     let input = io::stdin().as_fd().try_clone_to_owned();
@@ -42,19 +41,20 @@ fn octet(input: &mut File) -> Result<Option<u8>, String> {
     Ok(read)
 }
 
-/// Says `which` passphrase is asked for, and takes it. If standard input is no
-/// terminal, it is the next line there.
-pub fn passphrase(which: &str) -> Result<Phrase, String> {
+/// Says `which` secret is asked for, and takes it. If standard input is no
+/// terminal, it is the next line there. `not_ascii` is the error for a line
+/// with other characters than ASCII's.
+pub fn hidden(which: &str, not_ascii: &str) -> Result<Phrase, String> {
     let mut input = input()?;
     if !input.is_terminal() {
         eprintln!("{which}");
-        return typed(|| octet(&mut input), false);
+        return typed(|| octet(&mut input), false, not_ascii);
     }
     // Nobody is asked for anything before the terminal is quiet: a paste, or a
     // password manager, comes with the first word.
     let quiet = Quiet::new()?;
     eprintln!("{which}\nType it, which isn't shown, then Enter:");
-    let phrase = typed(|| octet(&mut input), true);
+    let phrase = typed(|| octet(&mut input), true, not_ascii);
     let thrown_away = quiet.throw_away_the_rest(&mut input);
     drop(quiet);
     let phrase = phrase?;
@@ -64,16 +64,17 @@ pub fn passphrase(which: &str) -> Result<Phrase, String> {
 
 /// Takes octets up to a line's end. On a terminal the keys that change a line
 /// come through too, and after a wrong one the rest of the line is read all the
-/// same: it may be most of a passphrase.
+/// same: it may be most of a secret.
 fn typed(
     mut next: impl FnMut() -> Result<Option<u8>, String>,
     terminal: bool,
+    not_ascii: &str,
 ) -> Result<Phrase, String> {
     let mut phrase = Phrase::new();
     let mut wrong = false;
     let done = |phrase, wrong| {
         if wrong {
-            Err(NOT_ASCII.into())
+            Err(not_ascii.into())
         } else {
             Ok(phrase)
         }
@@ -93,7 +94,7 @@ fn typed(
             Some(octet) => {
                 wrong |= !phrase.push(char::from(octet));
                 if wrong && !terminal {
-                    return Err(NOT_ASCII.into());
+                    return Err(not_ascii.into());
                 }
             }
         }
@@ -168,9 +169,11 @@ fn stty(args: &[&str]) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    const NOT_ASCII: &str = "not ASCII";
+
     fn of(octets: &[u8], terminal: bool) -> Result<Vec<u8>, String> {
         let mut octets = octets.iter().copied();
-        let phrase = typed(|| Ok(octets.next()), terminal)?;
+        let phrase = typed(|| Ok(octets.next()), terminal, NOT_ASCII)?;
         Ok(phrase.as_bytes().unwrap_or_default().to_vec())
     }
 
@@ -210,7 +213,7 @@ mod tests {
         ] {
             let typed_in = format!("{line}{end}");
             let mut octets = typed_in.bytes().chain(*b"next");
-            let done = typed(|| Ok(octets.by_ref().next()), true);
+            let done = typed(|| Ok(octets.by_ref().next()), true, NOT_ASCII);
             assert_eq!(done.err().as_deref(), Some(says), "{line:?}");
             let rest: Vec<u8> = octets.collect();
             let want: &[u8] = if end.is_empty() { b"" } else { b"next" };
