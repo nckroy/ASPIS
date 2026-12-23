@@ -12,6 +12,8 @@
 //! | Octets | [`TEXT`] | [`ALL_TEXT`] |
 //! | Words and signs, by [`count`] | [`WORDS`] | [`ALL_WORDS`] |
 //! | Depth of its expression, by Cedar's own count | [`DEPTH`] | |
+//! | Octets of one string in its expression | [`STRING`] | |
+//! | Characters and stars in the patterns of its `like` | [`PATTERNS`] | [`ALL_PATTERNS`] |
 //! | Number | | [`POLICIES`] |
 //!
 //! **Why words are counted.** One word can cost Cedar's parser 3 KB while it
@@ -20,8 +22,14 @@
 //! memory. After an error the parser's time grows with the square of the
 //! number of words, too.
 //!
-//! **A request's JSON has a limit too:** [`context`] refuses more than
-//! [`VALUES`] values. One costs Cedar about 1,500 octets in three forms.
+//! **Why patterns are counted.** `like` takes as long as its text times its
+//! pattern: Cedar tries the pattern again at each place of the text. A long
+//! run of letters is one word, so the count of words is no bound on that.
+//!
+//! **A request's JSON has limits too:** [`context`] takes the text itself, and
+//! refuses it for its octets, its values, its levels or one long string before
+//! anything is made of it. An object with one member costs Cedar over 2,000
+//! octets in its three forms.
 //!
 //! [`Policies::load`] and [`context`] are the only functions that hand Cedar
 //! something from outside. `clippy.toml` beside
@@ -33,7 +41,9 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use cedar_policy::{Context, Policy, PolicyId, PolicySet, Template};
-use serde_json::Value;
+// The tree of an expression, which `cedar_policy` gives out by this crate's
+// types alone.
+use cedar_policy_core::ast;
 
 /// Octets of one text (ADR 0084).
 pub const TEXT: usize = 49_152;
@@ -48,8 +58,20 @@ pub const POLICIES: usize = 512;
 pub const ALL_WORDS: usize = 16_000;
 /// Octets of all of them.
 pub const ALL_TEXT: usize = 262_144;
+/// Octets of one string in a policy's expression, and of one string or name
+/// in a request's JSON, as it is written there.
+pub const STRING: usize = 4_096;
+/// Characters and stars in all patterns of one text.
+pub const PATTERNS: usize = 1_024;
+/// The same in all policies.
+pub const ALL_PATTERNS: usize = 8_192;
+/// Octets of one request (ADR 0085, rule 6).
+pub const REQUEST: usize = 65_536;
 /// JSON values of one request, lists and objects included.
-pub const VALUES: usize = 4_096;
+pub const VALUES: usize = 2_560;
+/// Levels of one request's JSON: an object, and in it attributes that nest 8
+/// deep (ADR 0085, rule 6).
+pub const LEVELS: usize = 9;
 /// Octets kept of what Cedar says of a text that it can't read.
 pub const REASON: usize = 256;
 
@@ -96,6 +118,7 @@ pub enum Full {
     Policies,
     Words,
     Octets,
+    Patterns,
 }
 
 /// Why a text isn't among the policies. The policies are as they were.
@@ -109,6 +132,12 @@ pub enum Refused {
     Full(Full),
     /// Another has this name.
     NameTaken,
+    /// There is none with this name to replace.
+    NotThere,
+    /// A string of its expression has more than [`STRING`] octets.
+    LongString(usize),
+    /// Its patterns have more than [`PATTERNS`] characters and stars.
+    LongPatterns(usize),
     /// Cedar can't read it, or it isn't of its kind, or it is deeper than
     /// [`DEPTH`]: the start of the first thing that Cedar says, at most
     /// [`REASON`] octets.
@@ -125,7 +154,18 @@ impl fmt::Display for Refused {
                 write!(f, "more than {ALL_WORDS} words and signs in all policies")
             }
             Refused::Full(Full::Octets) => write!(f, "more than {ALL_TEXT} octets in all policies"),
+            Refused::Full(Full::Patterns) => {
+                write!(
+                    f,
+                    "more than {ALL_PATTERNS} characters of patterns in all policies"
+                )
+            }
             Refused::NameTaken => f.write_str("another policy has this name"),
+            Refused::NotThere => f.write_str("no policy has this name"),
+            Refused::LongString(n) => write!(f, "a string of {n} octets, more than {STRING}"),
+            Refused::LongPatterns(n) => {
+                write!(f, "{n} characters of patterns, more than {PATTERNS}")
+            }
             Refused::Unreadable(why) => write!(f, "unreadable: {why}"),
         }
     }
@@ -133,21 +173,62 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// What a loaded text takes of the limits.
-#[derive(Clone, Copy, Debug)]
-struct Size {
-    kind: Kind,
-    words: usize,
-    octets: usize,
+/// What a loaded text takes of the limits for all together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    /// Policies and templates.
+    pub policies: usize,
+    /// Words and signs.
+    pub words: usize,
+    pub octets: usize,
+    /// Characters and stars of patterns.
+    pub patterns: usize,
+}
+
+impl Size {
+    fn each(self, other: Self, f: impl Fn(usize, usize) -> usize) -> Self {
+        Self {
+            policies: f(self.policies, other.policies),
+            words: f(self.words, other.words),
+            octets: f(self.octets, other.octets),
+            patterns: f(self.patterns, other.patterns),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        self.each(other, |a, b| a + b)
+    }
+
+    fn minus(self, other: Self) -> Self {
+        self.each(other, |a, b| a - b)
+    }
+
+    /// Which limit for all of them this passes.
+    fn over(self) -> Option<Full> {
+        [
+            (self.policies, POLICIES, Full::Policies),
+            (self.words, ALL_WORDS, Full::Words),
+            (self.octets, ALL_TEXT, Full::Octets),
+            (self.patterns, ALL_PATTERNS, Full::Patterns),
+        ]
+        .into_iter()
+        .find_map(|(n, most, which)| (n > most).then_some(which))
+    }
+}
+
+/// What Cedar made of a text.
+#[expect(clippy::large_enum_variant, reason = "one at a time, and never kept")]
+enum Made {
+    Policy(Policy),
+    Template(Template),
 }
 
 /// The policies and templates that were loaded, within the limits.
 #[derive(Debug, Default)]
 pub struct Policies {
     set: PolicySet,
-    sizes: HashMap<PolicyId, Size>,
-    words: usize,
-    octets: usize,
+    sizes: HashMap<PolicyId, (Kind, Size)>,
+    all: Size,
 }
 
 impl Policies {
@@ -158,70 +239,67 @@ impl Policies {
     /// Reads one text and puts it among the policies, under the name `id`,
     /// which is the caller's own and short.
     pub fn load(&mut self, kind: Kind, id: &str, text: &str) -> Result<(), Refused> {
-        let octets = text.len();
-        if octets > TEXT {
-            return Err(Refused::TooLong(octets));
-        }
-        let words = count(text.as_bytes());
-        if words > WORDS {
-            return Err(Refused::TooManyWords(words));
-        }
-        let full = [
-            (self.sizes.len() + 1, POLICIES, Full::Policies),
-            (self.words + words, ALL_WORDS, Full::Words),
-            (self.octets + octets, ALL_TEXT, Full::Octets),
-        ];
-        if let Some((.., which)) = full.into_iter().find(|(n, most, _)| n > most) {
-            return Err(Refused::Full(which));
-        }
         let id = PolicyId::new(id);
         if self.sizes.contains_key(&id) {
             return Err(Refused::NameTaken);
         }
-        // The name is free, and that is all that adding asks for.
-        let named = Some(id.clone());
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the one place that reads a policy's text, after its limits"
-        )]
-        match kind {
-            Kind::Policy => Policy::parse_with_depth_limit(named, text, DEPTH)
-                .map_err(|e| unreadable(&e))
-                .and_then(|p| self.set.add(p).map_err(|_| Refused::NameTaken))?,
-            Kind::Template => Template::parse_with_depth_limit(named, text, DEPTH)
-                .map_err(|e| unreadable(&e))
-                .and_then(|t| self.set.add_template(t).map_err(|_| Refused::NameTaken))?,
-        }
-        self.words += words;
-        self.octets += octets;
-        self.sizes.insert(
-            id,
-            Size {
-                kind,
-                words,
-                octets,
-            },
-        );
+        let (made, size) = read(&id, kind, text, self.all)?;
+        self.put(made)?;
+        self.sizes.insert(id, (kind, size));
+        self.all = self.all.plus(size);
         Ok(())
     }
 
-    /// Takes a policy or a template out, so that a new version of it can be
-    /// loaded. Whether it was there.
+    /// Puts a new text in the place of the policy or template `id`, all at
+    /// once. **If the new one is refused, the old one stays,** so a `forbid`
+    /// is never lost to a mistake in its next version. The new one needs room
+    /// in the limits only for what it has more than the old.
+    pub fn replace(&mut self, kind: Kind, id: &str, text: &str) -> Result<(), Refused> {
+        let id = PolicyId::new(id);
+        let Some(&(old_kind, old_size)) = self.sizes.get(&id) else {
+            return Err(Refused::NotThere);
+        };
+        let (new, size) = read(&id, kind, text, self.all.minus(old_size))?;
+        let old = self.take(old_kind, &id).ok_or(Refused::NotThere)?;
+        if let Err(e) = self.put(new) {
+            // The name is free, and that is all that `put` asks for.
+            self.put(old)?;
+            return Err(e);
+        }
+        self.sizes.insert(id, (kind, size));
+        self.all = self.all.minus(old_size).plus(size);
+        Ok(())
+    }
+
+    /// Takes a policy or a template out for good. For a new version of it
+    /// there is [`replace`](Self::replace): between this and a `load` that is
+    /// refused, a `forbid` would be missing. Whether it was there.
     pub fn remove(&mut self, id: &str) -> bool {
         let id = PolicyId::new(id);
-        let Some(size) = self.sizes.get(&id).copied() else {
+        let Some(&(kind, size)) = self.sizes.get(&id) else {
             return false;
         };
-        let gone = match size.kind {
-            Kind::Policy => self.set.remove_static(id.clone()).is_ok(),
-            Kind::Template => self.set.remove_template(id.clone()).is_ok(),
-        };
+        let gone = self.take(kind, &id).is_some();
         if gone {
             self.sizes.remove(&id);
-            self.words -= size.words;
-            self.octets -= size.octets;
+            self.all = self.all.minus(size);
         }
         gone
+    }
+
+    fn put(&mut self, made: Made) -> Result<(), Refused> {
+        match made {
+            Made::Policy(p) => self.set.add(p),
+            Made::Template(t) => self.set.add_template(t),
+        }
+        .map_err(|_| Refused::NameTaken)
+    }
+
+    fn take(&mut self, kind: Kind, id: &PolicyId) -> Option<Made> {
+        match kind {
+            Kind::Policy => self.set.remove_static(id.clone()).ok().map(Made::Policy),
+            Kind::Template => (self.set.remove_template(id.clone()).ok()).map(Made::Template),
+        }
     }
 
     /// For `Authorizer::is_authorized`.
@@ -229,10 +307,79 @@ impl Policies {
         &self.set
     }
 
-    /// How many there are, their words and signs, and their octets.
-    pub fn sizes(&self) -> (usize, usize, usize) {
-        (self.sizes.len(), self.words, self.octets)
+    /// What all of them take of the limits.
+    pub fn sizes(&self) -> Size {
+        self.all
     }
+}
+
+/// Reads one text, if it is within every limit, those for all policies with
+/// `others` too. What can be known without Cedar is checked before it.
+fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Size), Refused> {
+    let octets = text.len();
+    if octets > TEXT {
+        return Err(Refused::TooLong(octets));
+    }
+    let words = count(text.as_bytes());
+    if words > WORDS {
+        return Err(Refused::TooManyWords(words));
+    }
+    let mut size = Size {
+        policies: 1,
+        words,
+        octets,
+        patterns: 0,
+    };
+    let fits = |size: Size| {
+        others
+            .plus(size)
+            .over()
+            .map_or(Ok(()), |f| Err(Refused::Full(f)))
+    };
+    fits(size)?;
+    let named = Some(id.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place that reads a policy's text, after its limits"
+    )]
+    let made = match kind {
+        Kind::Policy => Policy::parse_with_depth_limit(named, text, DEPTH).map(Made::Policy),
+        Kind::Template => Template::parse_with_depth_limit(named, text, DEPTH).map(Made::Template),
+    }
+    .map_err(|e| unreadable(&e))?;
+    size.patterns = match &made {
+        Made::Policy(p) => {
+            let p: &ast::Policy = p.as_ref();
+            patterns(p.non_scope_constraints())
+        }
+        Made::Template(t) => {
+            let t: &ast::Template = t.as_ref();
+            patterns(t.non_scope_constraints())
+        }
+    }?;
+    fits(size)?;
+    Ok((made, size))
+}
+
+/// The characters and stars in all patterns of an expression, unless they are
+/// too many, or a string is too long. From Cedar's own tree, so nothing can be
+/// hidden by how it is written.
+fn patterns(expression: Option<&ast::Expr>) -> Result<usize, Refused> {
+    let mut all = 0;
+    // It keeps a list, and doesn't recurse.
+    for e in expression.into_iter().flat_map(ast::Expr::subexpressions) {
+        match e.expr_kind() {
+            ast::ExprKind::Like { pattern, .. } => all += pattern.get_elems().len(),
+            ast::ExprKind::Lit(ast::Literal::String(s)) if s.len() > STRING => {
+                return Err(Refused::LongString(s.len()));
+            }
+            _ => {}
+        }
+    }
+    if all > PATTERNS {
+        return Err(Refused::LongPatterns(all));
+    }
+    Ok(all)
 }
 
 /// The start of what Cedar says first. All that it says can take megabytes.
@@ -266,37 +413,89 @@ impl fmt::Write for Start {
 /// Why there is no context for a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoContext {
+    /// More than [`REQUEST`] octets.
+    TooLong(usize),
     /// More than [`VALUES`] values.
     TooManyValues(usize),
-    /// Cedar can't use it: the start of what it says.
+    /// More than [`LEVELS`] levels.
+    TooDeep(usize),
+    /// A string or a name of more than [`STRING`] octets.
+    LongString(usize),
+    /// It isn't JSON, or Cedar can't use it: the start of what is said of it.
     Unusable(String),
 }
 
-/// The values in `json`: itself, and all that its lists and objects hold.
-pub fn values(json: &Value) -> usize {
-    let mut n = 0;
-    let mut left = vec![json];
-    while let Some(v) = left.pop() {
-        n += 1;
-        match v {
-            Value::Array(list) => left.extend(list),
-            Value::Object(members) => left.extend(members.values()),
+/// What a JSON text takes of the limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    /// The value itself, and all that its lists and objects hold.
+    pub values: usize,
+    /// Lists and objects inside one another.
+    pub levels: usize,
+    /// Octets of the longest string or name, as it is written.
+    pub longest: usize,
+}
+
+/// The shape of a JSON text, in one pass that keeps nothing. In a text that
+/// isn't JSON, it is that of the part before the first mistake, and of what
+/// comes after it as well as can be told. A parser stops at that mistake.
+pub fn shape(text: &str) -> Shape {
+    let mut octets = text.bytes();
+    let mut of = Shape {
+        values: 1,
+        ..Shape::default()
+    };
+    let mut level = 0usize;
+    // Behind a bracket, so what comes next is a first member, or closes it.
+    let mut open = false;
+    while let Some(b) = octets.next() {
+        let first = open && !b.is_ascii_whitespace() && !matches!(b, b']' | b'}');
+        of.values += usize::from(first || b == b',');
+        open &= b.is_ascii_whitespace();
+        match b {
+            b'[' | b'{' => {
+                level += 1;
+                of.levels = of.levels.max(level);
+                open = true;
+            }
+            b']' | b'}' => level = level.saturating_sub(1),
+            b'"' => {
+                let mut n = 0;
+                while let Some(b) = octets.next().filter(|b| *b != b'"') {
+                    n += 1;
+                    if b == b'\\' {
+                        n += usize::from(octets.next().is_some());
+                    }
+                }
+                of.longest = of.longest.max(n);
+            }
             _ => {}
         }
     }
-    n
+    of
 }
 
-/// Makes a request's context of a JSON object. Whoever reads the request
-/// counts the values of its other parts as well (C32).
-pub fn context(json: Value) -> Result<Context, NoContext> {
-    let n = values(&json);
-    if n > VALUES {
-        return Err(NoContext::TooManyValues(n));
+/// Makes a request's context of the text of a JSON object. A name that comes
+/// twice isn't refused here: the strict reader of C32 does that, and checks
+/// the shape of the whole request, of which this may be a part.
+pub fn context(text: &str) -> Result<Context, NoContext> {
+    if text.len() > REQUEST {
+        return Err(NoContext::TooLong(text.len()));
     }
+    let of = shape(text);
+    if of.values > VALUES {
+        return Err(NoContext::TooManyValues(of.values));
+    }
+    if of.levels > LEVELS {
+        return Err(NoContext::TooDeep(of.levels));
+    }
+    if of.longest > STRING {
+        return Err(NoContext::LongString(of.longest));
+    }
+    let json = serde_json::from_str(text).map_err(|e| NoContext::Unusable(start_of(e)))?;
     #[expect(
         clippy::disallowed_methods,
-        reason = "the one place that gives Cedar JSON, after its limit"
+        reason = "the one place that gives Cedar JSON, after its limits"
     )]
     Context::from_json_value(json, None).map_err(|e| NoContext::Unusable(start_of(e)))
 }

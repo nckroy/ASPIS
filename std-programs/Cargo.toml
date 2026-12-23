@@ -37,6 +37,8 @@ idl-rt = { path = "product/crates/idl-rt" }
 # `partial-eval`, `permissive-validate`, `partial-validate` or
 # `entity-manifest`, which 4.16.0 deprecates.
 cedar-policy = { version = "=4.16.0", default-features = false }
+# A part of it, which policy-load names for the tree of a parsed policy.
+cedar-policy-core = { version = "=4.16.0", default-features = false }
 # ADR 0085, rule 12. Its feature `std` stays on: without it, its maps have
 # hashes that whoever writes a request can make collide.
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
