@@ -3,7 +3,7 @@
 
 # The object store
 
-*2026-12-22. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what the first part of C22 built on the host, and the encryption of the whole volume that followed. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6 and [0069](../decisions/0069-cryptography-libraries.md), rules 3 and 7.*
+*2026-12-22. How an ASPIS volume is laid out on a disk, how the store changes it without ever losing a commit, and what the storage server owes the library that does so. It gives the mechanism behind [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), and records what C22 has built on the host so far, the encryption of the whole volume included. It led to edits of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), [0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), rule 6, [0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6 and [0069](../decisions/0069-cryptography-libraries.md), rules 3 and 7.*
 
 1. [What is built](#1-what-is-built)
 2. [The disk](#2-the-disk)
@@ -20,7 +20,7 @@
 
 ## 1. What is built
 
-C22 is built in two parts. The first needs no kernel, driver or server, and runs on the host:
+C22 is built in two parts. **No storage server boots yet.** What there is runs on the host. The first part is the store:
 
 - **`crates/store`** (`aspis-store`): the format's codecs and the store's logic, from formatting an empty partition to recovery after a crash. It encrypts and authenticates every block with the volume's key. It is `no_std`, allocates nothing, has no `unsafe` code, and takes its block device through a trait.
 - **`crates/gpt`** (`aspis-gpt`): a strict reader and a writer of the GUID Partition Table (GPT; GUID is a globally unique identifier).
@@ -34,10 +34,14 @@ C22 is built in two parts. The first needs no kernel, driver or server, and runs
 |---|---|
 | The lock: the volume's key, wrapped by a key that comes from the passphrase | 128 octets in the root record, which it carries and never reads |
 | The prompt for the passphrase | Nothing. The store is given an open key |
-| The storage server's start: making the key at the first start, getting it at every other one, and giving the store its numbers | The calls that take a key, a lock, the numbers and the witness |
+| The rest of the storage server's start: `crates/storage` makes the key at the first start and gives the store a key, a lock and its first prefix, but over a model of the page that holds the key | The calls that take a key, a lock, the numbers and the witness |
 | The wait after the computer was restored from a copy | The store asks before each block that it seals, and stops if it is told to |
 
-The second part of C22 builds on the root server (C19) and the block driver (C20b), which are there: the storage server itself, its pager, its cache job and its part in reclaim, the exchange of the persisted seed with the entropy service, and the tests in QEMU.
+The second part is the storage server, in six steps. Steps 1 and 2 are built, on the host:
+
+- **`crates/storage`** (`aspis-storage`): the server's logic, over traits for the kernel's calls, the clock and the other servers. Step 1 made the disk over a session with the block driver, the limits of the server's own calls, the clock and the start. Step 2 made the open objects, the pager, and the handlers of the three interfaces. It is `no_std`, allocates nothing and has no `unsafe` code.
+
+Steps 3 to 6 are left: the program itself with its window, the root server's part with the cache job, reclaim and power loss in QEMU, and the exchange of the persisted seed with the entropy service. They build on the root server (C19), the block driver (C20b) and the memory server (C83), which are there.
 
 ## 2. The disk
 
@@ -522,13 +526,14 @@ An **offline** volume takes no changes until it is mounted again. Reads go on. T
 
 ## 5. The storage server's duties
 
-The library makes no kernel call. The server that runs it has these duties:
+The library makes no kernel call. The server that runs it has these duties. `crates/storage` does them all but parts of 17 to 19, the exchange of the seed, and the kernel's calls themselves, which its program will make:
 
 1. **One thread.** It calls the store from the one thread that is both the server of `aspis.store/1` and the pager of every object. A call returns when it is done.
 2. **A stable copy of each page.** It copies a dirty page out of its mapping window into a buffer of its own before it calls `write_page`. If a client could write to the page during the call, what is sealed could be a mix of two versions.
 3. **Only resident pages through the window.** It is the pager of those very objects. If it touched a page that isn't resident, it would wait for itself.
-4. **Cleaning before a commit.** It cleans the objects' dirty pages, which write-protects them, and writes them with `write_page`, and then calls `commit` ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3).
-5. **Short calls while faults may wait.** The thread that calls the store is the pager too, so no page is supplied during a call. It calls `work` with a small budget when no page request waits. These calls take a step for each record they go through, so the server makes them short first, and serves page requests between the pieces:
+4. **Cleaning before a commit.** It cleans the objects' dirty pages, which write-protects them, and writes them with `write_page`, and then calls `commit` ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 3). It answers only after `commit` returned. The pages go in groups of 64: it asks which are dirty, cleans exactly those, maps the group, and copies and writes one after another. A page that a client writes after the clean is dirty again, and the next write-back has it.
+5. **Stopping when a change may be lost.** After a clean the kernel takes the page for unchanged, so only the server knows that it isn't on the disk. `write_page` can fail there and leave the store online. An eviction would then lose the change, or a later commit would leave it out and still say yes. So any failure between a clean and the end of its write stops the volume, by a flag of the server's own. All that can fail without harm comes before the clean.
+6. **Short calls while faults may wait.** The thread that calls the store is the pager too, so no page is supplied during a call. It calls `work` with a small budget when no page request waits. These calls take a step for each record they go through. A server can make them short first, and serve page requests between the pieces:
 
    | Call | What takes long | What to call first |
    |---|---|---|
@@ -539,29 +544,35 @@ The library makes no kernel call. The server that runs it has these duties:
    | `create`, `resize` to a larger size, `set_attribute` | There is no room, and every waiting object is finished | `work`, until nothing is left |
 
    Between the pieces of a shrink, calls see the size reached so far, so the server answers for the pages past the end it is going to. If a piece fails and the volume is still online, the object keeps the size of the last piece. Any call may still take one or two checkpoints. A mount takes as long as it takes, before anything is served.
-6. **Checkpoints.** It calls `checkpoint` every 5 seconds if anything changed, and sooner when `wants_checkpoint` says that one is due: the log has too few blocks left for the largest commit, or fewer blocks are free than half of the slop reserve. If `wants_second` says so, it takes one more 5 seconds after the last, and one at an orderly end. A call that can't wait for that takes a checkpoint itself.
-7. **Evicting past a shrink.** When an object shrinks or is deleted, it evicts or decommits the pages past the new end. The kernel would otherwise go on showing them.
-8. **Failing what isn't there.** It answers a page request that `read_page` refuses with a Fail, whose key is one of `aspis.page_error/1`'s.
-9. **Keeping write errors apart from read errors.** A driver that queues writes reports a failed one at a later write or at the flush, never at a read. The store goes on after a failed read, and must not after a failed write.
-10. **Memory.** It gives the store its frames for tree nodes, at least 48, the space map, 3 bits a block, and 44 KiB of buffers. The buffers hold both root records, open, and so the seed. The frames hold open tree nodes. It never prints, copies or shares them. The driver gets sealed blocks alone.
-11. **The volume's UUID** comes from the entropy service when it formats the partition ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 9).
-12. **The volume's key.** 32 octets that the entropy service drew for this volume alone, since it lives as long as the volume ([0021](../decisions/0021-entropy-before-keys.md), rule 5). The store takes it by reference and keeps no copy. Whoever has it can read the whole disk.
-13. **The numbers.** It makes one `Numbers` for each run, with a new prefix from the entropy service before the first write, and gives the one that it formatted with to the mount. Its source draws a new prefix from time to time, when the entropy service has noticed a restore ([0076](../decisions/0076-the-entropy-service.md), rule 9), and before the count ends. If a restore was signaled and no new prefix is there yet, it says to stop.
-14. **The witness's memory.** 184 octets that are zeros at a start of the computer and stay as they are over a restart of the storage server.
 
-Duties 12 to 14 are the plan. Nothing of the storage server is built.
+   `crates/storage` does the first row before each write-back, in steps of 8, and `work` in between messages. It doesn't cut a shrink into pieces: on M3's volume of 64 MiB an object has at most about 7,000 pages. Step 5 measures the largest shrink, and C76, which makes volumes grow, needs the pieces.
+7. **A bound for each turn.** A turn begins no group of pages after 20 seconds of write-back. The call is then refused with `write_back_unfinished`. Nothing is committed, what was written stays in the store, and the next try goes on from there. With one disk operation that fails, at most 20 seconds, and 5 for the rest, a turn takes at most 45 seconds. The 5 isn't measured yet.
+8. **Checkpoints.** It calls `checkpoint` every 5 seconds if anything changed, and sooner when `wants_checkpoint` says that one is due: the log has too few blocks left for the largest commit, or fewer blocks are free than half of the slop reserve. If `wants_second` says so, it takes one more 5 seconds after the last, and one at an orderly end. A call that can't wait for that takes a checkpoint itself.
+9. **Evicting past a shrink.** When an object shrinks, the server changes the store first, and then cleans and evicts the pages past the new end. The kernel would otherwise go on showing them. A page that is pinned, or that a client writes meanwhile, may stay. It is never written back. When an object is deleted, reverted or closed, its memory object ends, for everybody who has it.
+10. **Zeros before growth.** What an object gains reads as zeros, and the store sees to that for the disk's copy only. A resident page can hold other octets there: whatever a client wrote past the end, or what a shrink left. So before it calls `resize` to a larger size, the server writes zeros over every resident page of the part that is gained, and over the end of the last page.
+11. **Failing what isn't there.** It answers a page request that `read_page` refuses with a Fail, whose key is one of `aspis.page_error/1`'s.
+12. **Keeping write errors apart from read errors.** A driver that queues writes reports a failed one at a later write or at the flush, never at a read. The store goes on after a failed read, and must not after a failed write.
+13. **Memory.** It gives the store its frames for tree nodes, at least 48, the space map, 3 bits a block, and 44 KiB of buffers. The buffers hold both root records, open, and so the seed. The frames hold open tree nodes. It never prints, copies or shares them. The driver gets sealed blocks alone.
+14. **A stopped volume.** Once the store is offline, or a change may be lost, the server takes no changes, and evicts no page: one in memory may be the only copy. It still supplies pages, and an object can still be opened to read. It reports to the root server that it has failed, once, and goes on running. Only a new run mounts the volume again.
+15. **Work between messages.** A step of an eviction, of at most 64 pages, a checkpoint, or `work`: one piece when no message waits, and one after 32 messages in a row.
+16. **The volume's UUID** comes from the entropy service when it formats the partition ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 9).
+17. **The volume's key.** 32 octets that the entropy service drew for this volume alone, since it lives as long as the volume ([0021](../decisions/0021-entropy-before-keys.md), rule 5). The store takes it by reference and keeps no copy. Whoever has it can read the whole disk.
+18. **The numbers.** It makes one `Numbers` for each run, with a new prefix from the entropy service before the first write, and gives the one that it formatted with to the mount. Its source draws a new prefix from time to time, when the entropy service has noticed a restore ([0076](../decisions/0076-the-entropy-service.md), rule 9), and before the count ends. If a restore was signaled and no new prefix is there yet, it says to stop.
+19. **The witness's memory.** 184 octets that are zeros at a start of the computer and stay as they are over a restart of the storage server.
+
+Duties 17 to 19 are built in part. At the first start `crates/storage` draws the key, and at every start the first prefix. It doesn't draw a later prefix or wait after a restore yet, and the page that keeps the key and the witness over a restart is a model in the tests.
 
 A logged commit and a sequence block cost one flush. A checkpoint costs two. Adding an authority, replacing the seed and setting the genesis record, with or without a new lock, take two checkpoints each.
 
 ## 6. The interfaces
 
-The IDL files are the reference. All three interfaces are at version 1.0 and unpublished, with empty locks, until the storage server serves them. The tests in `crates/interfaces/tests/loopback.rs` serve them over the real store on a simulated disk, and are a model for the server's handlers.
+The IDL files are the reference. All three interfaces are at version 1.0 and unpublished, with empty locks, until the storage server serves them. `crates/storage` serves them, in `src/wire.rs`. The tests in `crates/interfaces/tests/loopback.rs` serve them over the real store on a simulated disk with a model of their own, and `crates/storage/tests/wire.rs` makes the same calls to the server.
 
-- **`aspis.store/1`** (`0x0212`) is for managers. A kernel memory object has a fixed size, so `create` and `open` take a `maximum`: the object grows in place up to it, and needs a new `open` to grow past it. An open object has one memory object, whoever opens it again. `delete` is a change like any other: it is durable, and the ID free, once `commit` names the object. There is no call that drops uncommitted changes.
+- **`aspis.store/1`** (`0x0212`) is for managers. A kernel memory object has a fixed size, so `create` and `open` take a `maximum`: the object grows in place up to it, and needs a new `open` to grow past it. An open object has one memory object, whoever opens it again. `delete` is a change like any other: it is durable, and the ID free, once `commit` names the object. `revert` drops what isn't committed, a deletion included, and closes the object: a manager that starts again after a crash finds its old changes in its open objects. At most 32 objects are open at once, and at most 16 of one manager's. More are `too_many_open`.
 - **`aspis.sequence/1`** (`0x0213`) hands out blocks of up to 65,536 sequence numbers.
 - **`aspis.page_error/1`** (`0x020c`) says why a page isn't there. It has the six common codes of [0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 8. One of them is `past_end`, since the memory object may be longer than the object.
 
-**Whose objects.** Each object records the number of the manager that created it. Any other manager that names it gets `no_such_object`, since an ID isn't a permission ([0001](../decisions/0001-object-identifiers.md), rule 8). The number comes from the session's bind grant.
+**Whose objects.** Each object records the number of the manager that created it. Any other manager that names it gets `no_such_object`, since an ID isn't a permission ([0001](../decisions/0001-object-identifiers.md), rule 8). The number comes from the session's bind grant. A session whose grant has none has no objects, and can't create one. `stat` says nothing of an object whose deletion isn't committed, and `commit` and `revert` take one, so the server asks `Store::owner` for these two, before anything is written.
 
 **A volume that stops within a call.** In `aspis.store/1`, `volume_offline` says that the volume had stopped before the call, so nothing ran. A call in which it stops ends with `media_error`, which says no such thing. In `aspis.sequence/1`, `volume_offline` covers both: numbers lost that way are never given, so asking again is always safe.
 
@@ -606,7 +617,15 @@ All but the last two are the format's or the library's.
 - **Deliberate breaks.** The code was broken on purpose in about a hundred ways, once, by hand-run scripts that aren't in the repository. Tests were added for most of the breaks that none caught. One is known to be uncaught still: a block that leaks after a failed insert, on a path that no test reaches. Six more breaks were made in the encryption, the numbers and the witness. Two of them got past the first tests, which then got two more.
 - **Fuzzing.** `store-format`, `store-mount` and `gpt-read` ([The harness](call-language.md#the-harness)) have had smoke runs only. A fuzzer can't get past a tag, so the first two change what is inside a block, and the target seals it again with the tests' key. Some inputs change the sealed octets. Their CPU-hours and coverage reviews ([0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 5) are owed, on the encrypted format.
 
-The nightly runs the seeded tests at 5 times the per-change count, not at the other crates' 20: 5 times takes 100 seconds on an Apple M5 Max since every block is encrypted, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
+**The storage server's logic** has tests of its own, in `crates/storage/tests/`:
+
+- **Seeded clients.** They map, write, read, commit, resize, close, delete and revert objects, over a simulated disk and a model of the kernel's memory objects, with evictions, power cuts, disk errors and restarts in between. A reference model holds every object's committed and current octets. Every page that a client reads is compared with it, and every object after each restart. The model of the kernel is held to `kvm`'s own code by a test that runs both.
+- **Commits.** As the server answers, the test takes the disk as a power cut would leave it, without the writes that no flush covered, and mounts it. The commit is there.
+- **Single cases:** sizes, deletions, the bounds of a turn, a slow disk, a volume that stops at each place where it can, and what a hostile client can try.
+- **The calls,** over the call runtime on a fake kernel, with sessions that were bound with a grant.
+- **Nothing readable:** no block of the disk holds what a client wrote. The test is there and is ignored: it needs a store that encrypts.
+
+The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: the store's take 100 seconds at 5 times on an Apple M5 Max since every block is encrypted, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
 
 ### What a page's encryption costs
 
@@ -657,12 +676,17 @@ So in the build that ships, encryption takes less than a third of the checksum's
 | What if the numbers stop? | The call fails, and the volume goes offline until it is mounted with a new prefix | A rule in one place |
 | Does a mount with a witness ever go back? | No, not for a damaged tree either. A log that ends too early is "older", even if damage did it | A rule in one place. The witness isn't on the disk |
 | How strict are the decoders? | As strict as an honest writer allows, in the format and in the partition table | Loosening a check is easy, tightening one isn't |
+| How many objects are open at once? | 32, and 16 of one manager's | A constant here and one in the manifest's check, and the size of the cache job's piece |
+| How large may an object be? | 1 GiB, which bounds the search for dirty pages | A constant |
+| What does a commit do that takes too long? | It is refused after 20 seconds of write-back, with `write_back_unfinished`, and the next try goes on. The error names no time to wait | A constant |
+| What does a server do whose volume has stopped? | It supplies pages, evicts nothing, and refuses changes, `open` to write and `close` | A few lines. Ending instead would take the pages in memory with it |
+| Which pages does a page request bring? | The one that faulted, whatever the kernel suggests: Supply takes no other | The kernel's `read_ahead` |
 | Which sizes and GUIDs has the image? | Those of [section 2](#2-the-disk) | An option. The type GUID can't change once an image ships |
 
 ## 10. Still open
 
-- **For the second part of C22:** the storage server's side of the block driver's interface, `aspis.block/1`, which C20b wrote; who creates and sizes the cache job, in the root server that C19 built, and who registers it, with C83 ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7); the sweep that orders evictions, with C83; the exchange of the seed with the entropy service, with C21; whether an offline volume, which can still be read, goes on supplying pages; and publishing the three interfaces.
-- **Tests that wait for the server:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
+- **For steps 3 to 6 of the storage server:** its program and its window; the cache job, which the root server makes, sizes from the manifest and registers ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7), and which the manifest's check refuses until it does; the exchange of the seed with the entropy service, with C21; how long a full commit, the largest shrink and the slowest start take; and publishing the three interfaces.
+- **Tests that wait for the server's program:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
 - **The rest of the encryption** ([section 1](#1-what-is-built)): the lock and what is in it, the prompt, the storage server's start, and the wait after a restore. No record has the lock's format yet.

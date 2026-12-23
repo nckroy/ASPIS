@@ -42,8 +42,8 @@ use crate::{
 /// dirty pages.
 pub const LARGEST: u64 = 1 << 30;
 
-/// Why a client's call isn't done, or not in full. Each but the last three
-/// is an error of `aspis.store/1`.
+/// Why a client's call isn't done, or not in full. Each but
+/// [`Refused::System`] is an error of `aspis.store/1`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refused {
     /// There is an object with this ID, or its deletion isn't committed.
