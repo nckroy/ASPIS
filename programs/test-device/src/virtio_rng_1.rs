@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A driver that misbehaves, of a second random number generator. Each of
-//! its runs does another thing, and the boot monitor starts the next one:
+//! its runs does another thing. The boot monitor starts the next one, and
+//! the root server the one after the third:
 //!
 //! 1. it asks for registers before it opened the function, and then for the
 //!    BAR (base address register) with the table of interrupts;

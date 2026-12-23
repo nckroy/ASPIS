@@ -29,6 +29,7 @@ use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::{Action, Level, Plan};
 use aspis_boot::settled::Settling;
+use aspis_boot::supervise::Supervisor;
 use aspis_rt::interfaces::memory::v1 as memory_object;
 use aspis_rt::kernel::{
     Endpoint, Job, Memory as Object, Power, SchedContext, SchedControl, Thread,
@@ -441,7 +442,10 @@ fn manifest(image: &initfs::Image<'static>, cores: usize) -> (Manifest<'static>,
 /// Runs the plan: starts the entries, and deals with their ends, for good.
 fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
     let m = starts.m;
-    let Some(mut plan) = Plan::new(m, scale, supervise::policy()) else {
+    // It stays where it was made, since a second copy would be a tenth of the
+    // stack more.
+    let mut made = Plan::new(m, scale, Supervisor::new(m, scale));
+    let Some(plan) = &mut made else {
         panic!("the boot manifest names what isn't there");
     };
     let mut settling = Settling::new(m, scale, now_ms());
@@ -454,7 +458,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
         let refill = entropy::look(starts, plan.gate());
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
-        monitor::serve(&plan, starts);
+        monitor::serve(plan, starts);
         match action {
             Action::Step(step) => {
                 let outcome = starts.step(step);

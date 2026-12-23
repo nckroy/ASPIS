@@ -191,8 +191,6 @@ fn lost(end: &End) -> Verdict {
 }
 
 impl Policy for Supervisor {
-    const SUPERVISES: bool = true;
-
     fn on_end(&mut self, now: u64, end: &End) -> Verdict {
         self.past = None;
         let record = &mut self.of[end.run.entry];

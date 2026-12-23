@@ -43,7 +43,7 @@ use crate::boot::{after_ms, now};
 use crate::cells::{TABLE, news};
 use crate::entry::{Names, Starts, names, text};
 use crate::threads::{Maker, Spec};
-use crate::{jobs, log, shutdown, slots, supervise};
+use crate::{jobs, log, shutdown, slots};
 
 /// The mark of a root server that has the monitor, which
 /// `cargo xtask check-production` refuses in a production image. M's first
@@ -116,7 +116,7 @@ pub fn know(m: &Manifest<'static>) {
 
 /// B, each time it goes round: shows M every entry as the plan has it, and
 /// answers what M has asked.
-pub fn serve(plan: &Plan<supervise::Rules>, starts: &Starts<'_>) {
+pub fn serve(plan: &Plan, starts: &Starts<'_>) {
     for n in 0..ENTRIES {
         if let (Some(row), Some(view)) = (TABLE.row(n), plan.view(n)) {
             row.show(view.into());

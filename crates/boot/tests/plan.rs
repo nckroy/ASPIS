@@ -16,6 +16,7 @@ use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::prefixes::Gate;
 use aspis_boot::supervise::Supervisor;
+use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_object_id::well_known;
 use common::boot::*;
 use common::*;
@@ -261,7 +262,9 @@ fn a_start_that_fails_at_any_step_is_undone() {
 
 #[test]
 fn a_failed_start_says_why() {
-    let mut b = Boot::new(with_an_offer());
+    let mut e = with_an_offer();
+    e[1] = once(e[1].clone());
+    let mut b = Boot::new(e);
     b.answer = Box::new(|s| match s {
         Step::Allow { allow: 1, .. } => Outcome::Failed(3),
         s => well(s),
@@ -288,6 +291,8 @@ fn a_late_entry_holds_the_boot_and_can_resume_it() {
         b.lines(),
         ["late a run 1: not ready in time, holding the boot"]
     );
+    // It says what it waits for, so it isn't given up.
+    b.report("a", Status::WAITING, 0);
     b.pass(29_999);
     assert!(b.lines().is_empty());
     b.pass(30_001);
@@ -330,6 +335,7 @@ fn the_boot_goes_on_without_an_entry_that_may_be_late() {
             "started b run 1 spawn 2, which logs as user:85",
         ]
     );
+    b.report("a", Status::WAITING, 0);
     b.ready("b");
     assert_eq!(b.lines()[1], "boot complete: 1 entries");
     b.pass(120_000);
@@ -341,7 +347,7 @@ fn the_boot_goes_on_without_an_entry_that_may_be_late() {
 #[test]
 fn the_deadline_scale_multiplies_every_deadline() {
     let m = manifest_of(with_an_offer());
-    let mut b = Boot::of(m, 3, Interim);
+    let mut b = Boot::scaled(m, 3);
     b.pass(14_999);
     b.lines();
     b.pass(1);
@@ -454,6 +460,7 @@ fn no_entry_starts_before_its_condition_even_where_the_boot_goes_on() {
         b.lines(),
         [
             "not started client: the condition open doesn't hold",
+            "client starts once the condition open holds",
             "starting last without client, which isn't ready",
             "started last run 1 spawn 2, which logs as user:86",
         ]
@@ -467,11 +474,11 @@ fn a_condition_whose_entry_is_gone_isnt_waited_for() {
     let boot = || {
         let mut e = gate_and_client();
         e.push(after("last", &[]));
-        let mut b = Boot::new(e);
+        let mut b = Boot::of(manifest_of(e), 1, Stays);
         b.go();
         b
     };
-    let given_up = |b: &mut Boot, gate_ends: &str| {
+    let given_up = |b: &mut Boot<Stays>, gate_ends: &str| {
         let lines = b.lines();
         let at = lines.iter().position(|l| l.starts_with(gate_ends));
         let at = at.unwrap_or_else(|| panic!("{lines:?}"));
@@ -479,7 +486,8 @@ fn a_condition_whose_entry_is_gone_isnt_waited_for() {
             lines[at + 1],
             "not started client: the condition open doesn't hold"
         );
-        assert!(lines[at + 2].starts_with("started last run 1"), "{lines:?}");
+        assert_eq!(lines[at + 2], "client starts once the condition open holds");
+        assert!(lines[at + 3].starts_with("started last run 1"), "{lines:?}");
         assert_eq!(b.state("last"), State::Running);
     };
     let mut b = boot();
@@ -499,7 +507,7 @@ fn a_condition_whose_entry_is_gone_isnt_waited_for() {
     // It never ran.
     let mut e = gate_and_client();
     e.push(after("last", &[]));
-    let mut b = Boot::new(e);
+    let mut b = Boot::of(manifest_of(e), 1, Stays);
     b.answer = Box::new(|s| match s {
         Step::Check { entry: 0 } => Outcome::Failed(1),
         s => well(s),
@@ -507,11 +515,10 @@ fn a_condition_whose_entry_is_gone_isnt_waited_for() {
     b.go();
     given_up(&mut b, "not started gate");
 
-    // By hand, both start again.
+    // The gate starts again by hand, and the client with it.
     b.answer = Box::new(well);
     b.ask("gate", Want::Restart);
     b.meet("gate");
-    b.ask("client", Want::Restart);
     assert_eq!(b.state("client"), State::Running);
 }
 
@@ -621,7 +628,7 @@ fn a_request_waits_for_what_the_entry_needs() {
 
 #[test]
 fn the_boot_goes_on_past_an_entry_that_ends() {
-    let mut b = Boot::new(vec![after("crash", &[]), after("last", &["crash"])]);
+    let mut b = Boot::new(vec![once(after("crash", &[])), after("last", &["crash"])]);
     b.go();
     b.fault("crash");
     assert_eq!(
@@ -683,7 +690,7 @@ fn a_task_that_ends_well_is_success() {
 #[test]
 fn nothing_starts_after_a_critical_end() {
     let mut b = Boot::new(vec![
-        critical(after("a", &[])),
+        reboots(after("a", &[])),
         on_request(after("driver", &[])),
         after("b", &["a"]),
     ]);
@@ -714,7 +721,7 @@ fn nothing_starts_after_a_critical_end() {
 
 #[test]
 fn a_critical_end_undoes_the_start_under_way() {
-    let mut b = Boot::new(vec![critical(after("a", &[])), after("b", &[])]);
+    let mut b = Boot::new(vec![reboots(after("a", &[])), after("b", &[])]);
     // a faults while b's job is adopted.
     for _ in 0..MOST {
         b.plan.read(b.now, &b.table);
@@ -740,7 +747,7 @@ fn a_critical_end_undoes_the_start_under_way() {
 
 #[test]
 fn a_critical_entry_that_cant_start_stops_the_boot() {
-    let mut b = Boot::new(vec![critical(after("a", &[])), after("b", &[])]);
+    let mut b = Boot::new(vec![reboots(after("a", &[])), after("b", &[])]);
     b.answer = Box::new(|s| match s {
         Step::Check { .. } => Outcome::Failed(1),
         s => well(s),
@@ -773,17 +780,18 @@ fn a_manager_that_doesnt_answer_is_ended_and_its_client_not_started() {
         assert_eq!(lines[2], "no answer from store run 1 in time, ending it");
         assert!(lines[3].starts_with("not started client: "), "{lines:?}");
         assert!(lines[3].ends_with(" wasn't answered in time"), "{lines:?}");
-        assert_eq!(lines[4], "ended store run 1: it didn't answer in time");
-        assert!(lines[6].starts_with("started last"), "{lines:?}");
+        assert_eq!(lines[4], "client starts once store is ready");
+        assert_eq!(lines[5], "ended store run 1: it didn't answer in time");
+        assert!(lines[7].starts_with("started last"), "{lines:?}");
         // The one that didn't answer isn't asked for anything more.
         let calls = |s: &&Step| matches!(s, Step::CloseSession { .. } | Step::EndSessionsAt { .. });
         assert_eq!(b.took().iter().filter(calls).count(), 0);
 
         // Its next instance has an empty table, so the same number does.
         b.answer = Box::new(well);
-        b.ask("store", Want::Restart);
+        b.pass(100);
+        assert_eq!(b.run_of("store"), 2);
         b.ready("store");
-        b.ask("client", Want::Restart);
         assert_eq!(b.state("client"), State::Running);
         let mints = b.took();
         assert!(mints.contains(&client_start(1, 1)[5]));
@@ -837,6 +845,8 @@ fn a_client_on_request_waits_for_a_late_manager() {
     ] {
         assert!(lines.contains(&line.into()), "{lines:?}");
     }
+    // It waits for something itself, and says so. Else it would be ended.
+    b.report("store", Status::WAITING, 0);
     for _ in 0..10 {
         b.pass(60_000);
         assert_eq!(b.state("client"), State::Waiting);
@@ -886,11 +896,11 @@ fn a_client_on_request_outlasts_a_late_managers_restart() {
     assert_eq!(b.state("client"), State::Running);
 }
 
-/// A start that loses its manager on the way is given up. The manager's next
-/// run asks for the client again, as the device manager does for `pcie`, and
-/// that starts it.
+/// A start that loses its manager on the way is given up, and comes back when
+/// the manager does. Nobody has to ask for it, as the device manager once did
+/// for `pcie`.
 #[test]
-fn a_client_whose_start_lost_its_manager_starts_when_it_is_asked_for_again() {
+fn a_client_whose_start_lost_its_manager_starts_once_it_is_back() {
     let mut b = Boot::new(late_manager_and_driver(after("last", &[])));
     b.ask("store", Want::Start);
     b.go();
@@ -914,13 +924,17 @@ fn a_client_whose_start_lost_its_manager_starts_when_it_is_asked_for_again() {
     let lines = b.lines();
     assert!(lines.contains(&line.into()), "{lines:?}");
     let why = State::Stopped(How::NotStarted(Why::Manager(0)));
+    assert_eq!((b.state("client"), b.run_of("client")), (why, 2));
+    b.pass(3_000);
+    assert_eq!(b.state("client"), why, "the store isn't ready yet");
+    b.ready("store");
+    assert_eq!((b.state("client"), b.run_of("client")), (State::Running, 3));
+    // And a new run of the store that comes later is no reason for another.
+    b.ready("client");
+    b.ask("store", Want::Restart);
     b.ready("store");
     b.pass(60_000);
-    assert_eq!(b.state("client"), why, "nobody asked for it again");
-    assert_eq!(b.run_of("client"), 2);
-    b.ask("client", Want::Start);
-    assert_eq!(b.state("client"), State::Running);
-    assert_eq!(b.run_of("client"), 3);
+    assert_eq!((b.state("client"), b.run_of("client")), (State::Running, 3));
 }
 
 #[test]
@@ -1028,8 +1042,13 @@ fn what_an_ended_client_owes_is_tried_again_though_it_never_starts() {
         Step::CloseSession { .. } | Step::EndSessionsAt { .. } => Outcome::NoAnswer,
         s => well(s),
     };
+    let entries = || {
+        let mut e = with_an_offer();
+        e[1] = once(e[1].clone());
+        e
+    };
     for answers in [true, false] {
-        let mut b = Boot::new(with_an_offer());
+        let mut b = Boot::new(entries());
         b.go();
         b.ready("store");
         b.ready("client");
@@ -1052,7 +1071,7 @@ fn what_an_ended_client_owes_is_tried_again_though_it_never_starts() {
     }
 
     // A server that ended meanwhile is owed nothing.
-    let mut b = Boot::new(with_an_offer());
+    let mut b = Boot::new(entries());
     b.go();
     b.ready("store");
     b.ready("client");
@@ -1061,7 +1080,9 @@ fn what_an_ended_client_owes_is_tried_again_though_it_never_starts() {
     b.fault("store");
     b.took();
     b.pass(10 * OWED_RETRY_MS);
-    assert!(b.took().is_empty());
+    let steps = b.took();
+    assert!(!steps.contains(&CLOSE) && !steps.contains(&END_SESSIONS));
+    assert!(b.run_of("store") > 1, "it came back meanwhile");
 }
 
 /// A manager that answers each call just in time, but not all of them in the
@@ -1150,8 +1171,8 @@ fn a_wish_that_makes_no_sense_yet_is_refused() {
 }
 
 #[test]
-fn a_restart_by_hand_doesnt_ask_the_policy() {
-    let mut b = Boot::new(vec![critical(after("a", &[]))]);
+fn a_wish_ends_a_critical_entry_without_a_reboot() {
+    let mut b = Boot::new(vec![reboots(after("a", &[]))]);
     b.go();
     b.ready("a");
     b.ask("a", Want::Restart);
@@ -1160,11 +1181,13 @@ fn a_restart_by_hand_doesnt_ask_the_policy() {
     b.table.row(0).unwrap().end(2, FAULT);
     b.ask("a", Want::Restart);
     assert_eq!(b.state("a"), State::Stopped(How::Fault(FAULT)));
-    // And a stop by hand is an end like any other.
-    let mut b = Boot::new(vec![critical(after("a", &[]))]);
+    assert!(b.lines().iter().any(|l| l.starts_with("boot stopped")));
+    // A stop by hand is what somebody wants.
+    let mut b = Boot::new(vec![reboots(after("a", &[]))]);
     b.go();
     b.ask("a", Want::Stop);
-    assert!(b.lines().iter().any(|l| l.starts_with("boot stopped")));
+    assert_eq!(b.state("a"), State::Stopped(How::Stopped));
+    assert!(!b.lines().iter().any(|l| l.starts_with("boot stopped")));
 }
 
 /// An asker that saw a run end and asks for the next one gets it, however
@@ -1221,6 +1244,17 @@ fn a_wish_that_follows_an_end_is_never_taken_for_the_run_before() {
             lost
         });
         assert_eq!(lost, None, "the wish after this run's end is lost");
+    }
+}
+
+/// Nothing starts again: what the root server's policy says of an entry that
+/// is past its bound.
+struct Stays;
+
+impl Policy for Stays {
+    fn on_end(&mut self, _: u64, end: &End) -> Verdict {
+        assert!(!end.critical);
+        Verdict::GoOn
     }
 }
 
@@ -1351,21 +1385,19 @@ fn trouble_in_an_end_is_logged_and_the_end_goes_on() {
 fn a_plan_needs_names_that_are_there() {
     let mut e = vec![after("a", &[]), after("b", &["a"])];
     e[1].waits = seq(vec![Wait::Ready(s("nobody"))]);
-    assert!(Plan::new(&manifest_of(e), 1, Interim).is_none());
+    let plan = |m: &Manifest<'static>, scale| Plan::new(m, scale, Supervisor::new(m, scale));
+    assert!(plan(&manifest_of(e), 1).is_none());
     // The manifest that uses every part of the record.
-    assert!(Plan::new(&manifest(), 1, Interim).is_some());
-    assert!(
-        Plan::new(&manifest(), 0, Interim).is_some(),
-        "no scale is 1"
-    );
+    assert!(plan(&manifest(), 1).is_some());
+    assert!(plan(&manifest(), 0).is_some(), "no scale is 1");
 }
 
 #[test]
 fn a_plan_fits_the_boot_threads_stack() {
     // Of 256 KiB (`aspis_startup_block::layout::DEFAULT_STACK`).
-    let sizes = [size_of::<Plan>(), size_of::<Plan<Supervisor>>()];
-    println!("{sizes:?} octets");
-    assert!(sizes[0] <= 26 << 10 && sizes[1] <= 30 << 10, "{sizes:?}");
+    let size = size_of::<Plan>();
+    println!("{size} octets");
+    assert!(size <= 30 << 10, "{size}");
 }
 
 #[test]
@@ -1435,7 +1467,7 @@ fn what_an_entry_waits_for_can_be_seen() {
         on_request(after("driver", &["b"])),
     ]);
     m.conditions = seq(vec![condition("gate-open", "a")]);
-    let mut b = Boot::of(m, 1, Interim);
+    let mut b = Boot::scaled(m, 1);
     let waits = |b: &Boot, name: &str| b.plan.view(b.at(name)).unwrap().waits_on;
     let (a, second) = (b.at("a"), b.at("b"));
     b.go();

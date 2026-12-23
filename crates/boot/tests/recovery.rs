@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The plan with the policy that supervises (ADR 0082, rules 1 and 2): how
-//! entries come back, by hand. `plan.rs` has what the plan does with any
-//! policy, and `simulation.rs` runs both at random.
+//! How entries come back (ADR 0082, rules 1 and 2), by hand. `plan.rs` has
+//! the rest of what the plan does, and `simulation.rs` runs all of it at
+//! random.
 
 mod common;
 
 use std::sync::Arc;
 
 use aspis_boot::badge::Run;
-use aspis_boot::cells::{Asker, Report, Table, Want};
+use aspis_boot::cells::{Asker, Table, Want};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::supervise::Supervisor;
@@ -22,12 +22,6 @@ use idl_rt::view::Seq;
 /// The store of these tests, and its client.
 const STORE: usize = 0;
 const CLIENT: usize = 1;
-
-fn supervised(entries: Vec<Entry<'static>>) -> Boot<Supervisor> {
-    let m = manifest_of(entries);
-    let policy = Supervisor::new(&m, 1);
-    Boot::of(m, 1, policy)
-}
 
 /// A manager, and a client with a grant and an offered session of it. Both
 /// are critical, or neither.
@@ -72,11 +66,6 @@ impl<P: Policy> Boot<P> {
                 }
             }
         }
-    }
-
-    fn report(&mut self, name: &str, status: Status, detail: u32) {
-        let row = self.table.row(self.at(name)).unwrap();
-        row.report(self.run_of(name), Report::new(status, detail));
     }
 
     fn runs(&self, name: &str) -> bool {
@@ -128,7 +117,7 @@ fn end_store(table: &Arc<Table>, run: u16) {
 #[test]
 fn a_manager_that_hangs_once_costs_its_client_a_run() {
     for (call, critical) in cases() {
-        let mut b = supervised(pair(critical));
+        let mut b = Boot::new(pair(critical));
         let mut hangs = true;
         b.answer = Box::new(move |s| match is(s, call) && std::mem::take(&mut hangs) {
             true => Outcome::NoAnswer,
@@ -152,7 +141,7 @@ fn a_manager_that_hangs_once_costs_its_client_a_run() {
 #[test]
 fn a_manager_that_hangs_each_time_ends_at_the_bound() {
     for (call, critical) in cases() {
-        let mut b = supervised(pair(critical));
+        let mut b = Boot::new(pair(critical));
         b.answer = Box::new(move |s| match is(s, call) {
             true => Outcome::NoAnswer,
             false => well(s),
@@ -199,7 +188,7 @@ fn a_manager_that_ends_inside_a_call_costs_its_client_a_run() {
         for answer in [Outcome::NoAnswer, refused] {
             for news in [News::Before, News::InTheUndoing, News::Late] {
                 let case = format!("{call:?} {critical} {answer:?} {news:?}");
-                let mut b = supervised(pair(critical));
+                let mut b = Boot::new(pair(critical));
                 let table = b.table.clone();
                 let mut called = false;
                 b.answer = Box::new(move |s| {
@@ -252,7 +241,7 @@ fn slow_store(both_critical: bool) -> Vec<Entry<'static>> {
     e
 }
 
-impl Boot<Supervisor> {
+impl Boot {
     /// For an hour, the store is ready 29 s after each of its starts.
     fn an_hour_of_slow_starts(&mut self) {
         for _ in 0..3_600 / 29 {
@@ -278,7 +267,7 @@ fn a_manager_that_never_grants_again_is_ended_as_often_as_the_bound_says() {
                 window_ms: 60_000,
                 backoff_ms: 100,
             });
-            let mut b = supervised(e);
+            let mut b = Boot::new(e);
             b.live(200);
             assert!(b.runs("client"), "{case}");
             b.answer = Box::new(move |s| match is(s, call) {
@@ -322,7 +311,7 @@ fn a_manager_that_hangs_for_one_client_after_the_other_is_no_way_out() {
     let mut second = e[CLIENT].clone();
     second.name = s("second");
     e.push(second);
-    let mut b = supervised(e);
+    let mut b = Boot::new(e);
     b.live(200);
     assert!(b.runs("client") && b.runs("second"));
     let table = b.table.clone();
@@ -349,7 +338,7 @@ fn a_manager_that_hangs_for_one_client_after_the_other_is_no_way_out() {
 /// A run of the store that gives everything again ends the row.
 #[test]
 fn a_manager_that_grants_again_now_and_then_costs_no_client() {
-    let mut b = supervised(slow_store(true));
+    let mut b = Boot::new(slow_store(true));
     b.live(200);
     for _ in 0..20 {
         for hangs in [true, true, true, false] {
@@ -375,7 +364,7 @@ fn a_manager_that_grants_again_now_and_then_costs_no_client() {
 #[test]
 fn a_manager_that_refuses_is_asked_as_often_as_the_bound_says() {
     for (call, critical) in cases() {
-        let mut b = supervised(pair(critical));
+        let mut b = Boot::new(pair(critical));
         b.answer = Box::new(move |s| match is(s, call) {
             true => Outcome::Failed(4),
             false => well(s),
@@ -392,7 +381,7 @@ fn a_manager_that_refuses_is_asked_as_often_as_the_bound_says() {
 #[test]
 fn a_client_ends_with_its_managers_run_and_starts_again_uncounted() {
     for critical in [false, true] {
-        let mut b = supervised(tied(critical));
+        let mut b = Boot::new(tied(critical));
         b.live(200);
         for run in 1..10 {
             assert_eq!((b.run_of("store"), b.run_of("client")), (run, run));
@@ -426,7 +415,7 @@ fn a_client_ends_with_its_managers_run_and_starts_again_uncounted() {
 #[test]
 fn a_client_that_faults_before_the_news_of_its_managers_end_isnt_blamed() {
     for critical in [false, true] {
-        let mut b = supervised(tied(critical));
+        let mut b = Boot::new(tied(critical));
         b.live(200);
         for run in 1..10 {
             assert_eq!((b.run_of("store"), b.run_of("client")), (run, run));
@@ -459,7 +448,7 @@ fn a_client_that_faults_while_its_manager_hangs_is_blamed_once() {
             if !has_session {
                 e[CLIENT].routes = Seq::default();
             }
-            let mut b = supervised(e);
+            let mut b = Boot::new(e);
             b.live(200);
             let table = b.table.clone();
             b.answer = Box::new(move |s| match s {
@@ -495,7 +484,7 @@ fn a_client_that_faults_while_its_manager_hangs_is_blamed_once() {
 /// Without the mark in its grant a client goes on, and is given a new grant.
 #[test]
 fn a_client_without_the_mark_outlives_its_manager() {
-    let mut b = supervised(pair(false));
+    let mut b = Boot::new(pair(false));
     b.live(200);
     b.took();
     b.fault("store");
@@ -507,7 +496,7 @@ fn a_client_without_the_mark_outlives_its_manager() {
 /// A stop goes before what its manager does to it.
 #[test]
 fn a_client_that_somebody_stops_stays_stopped() {
-    let mut b = supervised(tied(false));
+    let mut b = Boot::new(tied(false));
     b.live(200);
     // Both at once.
     let row = b.table.row(CLIENT).unwrap();
@@ -539,7 +528,7 @@ fn an_entry_starts_once_what_it_lacked_is_there() {
     let mut e = pair(false);
     e[STORE].on_late = OnLate::GoOn;
     e[CLIENT].waits = Seq::default();
-    let mut b = supervised(e);
+    let mut b = Boot::new(e);
     b.pass(5_000);
     let lines = b.lines();
     let why = How::NotStarted(Why::Manager(STORE));
@@ -560,7 +549,7 @@ fn an_entry_starts_once_what_it_lacked_is_there() {
         let mut e = pair(false);
         e[STORE].on_late = OnLate::GoOn;
         e[CLIENT].waits = Seq::default();
-        let mut b = supervised(e);
+        let mut b = Boot::new(e);
         b.pass(5_000);
         if let Some(want) = wish {
             b.ask("client", want);
@@ -592,7 +581,7 @@ fn nothing_that_lacks_something_starts_after_a_reboot() {
     e[CLIENT].waits = Seq::default();
     e.push(critical(after("last", &[])));
     e[2].class = Class::Reboot;
-    let mut b = supervised(e);
+    let mut b = Boot::new(e);
     b.pass(5_000);
     assert!(b.runs("last") && b.said("client starts once store is ready"));
     b.fault("last");
@@ -604,7 +593,7 @@ fn nothing_that_lacks_something_starts_after_a_reboot() {
 
 #[test]
 fn a_run_that_says_it_failed_is_ended() {
-    let mut b = supervised(vec![after("a", &[])]);
+    let mut b = Boot::new(vec![after("a", &[])]);
     b.live(200);
     // Something milder before B looks doesn't take it back.
     b.report("a", Status::FAILED, 7);
@@ -629,7 +618,7 @@ fn a_task_that_says_it_failed_hasnt_succeeded_by_its_exit() {
         for looks in [true, false] {
             let mut task = after("task", &[]);
             (task.class, task.critical) = (Class::Once, critical_one);
-            let mut b = supervised(vec![task, after("next", &["task"])]);
+            let mut b = Boot::new(vec![task, after("next", &["task"])]);
             b.go();
             assert!(b.runs("task") && !b.runs("next"));
             b.report("task", Status::FAILED, 7);
@@ -646,7 +635,7 @@ fn a_task_that_says_it_failed_hasnt_succeeded_by_its_exit() {
         for (failed, status) in [(true, 9), (false, 0)] {
             let mut task = after("task", &[]);
             (task.class, task.critical) = (Class::Once, critical_one);
-            let mut b = supervised(vec![task]);
+            let mut b = Boot::new(vec![task]);
             b.go();
             if failed {
                 b.report("task", Status::FAILED, 7);
@@ -660,7 +649,7 @@ fn a_task_that_says_it_failed_hasnt_succeeded_by_its_exit() {
 
 #[test]
 fn a_run_whose_job_was_cut_off_is_ended() {
-    let mut b = supervised(vec![after("a", &[]), after("b", &[])]);
+    let mut b = Boot::new(vec![after("a", &[]), after("b", &[])]);
     b.live(200);
     // Both before B looks.
     for entry in 0..2 {
@@ -690,7 +679,7 @@ fn a_run_whose_job_was_cut_off_is_ended() {
 
 #[test]
 fn a_run_that_is_never_ready_is_given_up() {
-    let mut b = supervised(vec![after("a", &[])]);
+    let mut b = Boot::new(vec![after("a", &[])]);
     b.pass(19_999);
     assert_eq!((b.runs("a"), b.run_of("a")), (true, 1));
     assert!(b.said("late a run 1"));
@@ -706,7 +695,7 @@ fn a_run_that_is_never_ready_is_given_up() {
 
 #[test]
 fn a_run_that_says_it_waits_has_its_time_after_that() {
-    let mut b = supervised(vec![after("a", &[]), on_request(after("b", &[]))]);
+    let mut b = Boot::new(vec![after("a", &[]), on_request(after("b", &[]))]);
     b.pass(10_000);
     b.report("a", Status::WAITING, 0);
     b.pass(1_000_000);
@@ -724,7 +713,7 @@ fn a_run_that_says_it_waits_has_its_time_after_that() {
 fn a_task_and_a_run_that_nothing_would_replace_have_their_time() {
     let mut task = after("task", &[]);
     task.class = Class::Once;
-    let mut b = supervised(vec![go_on(task), after("a", &[])]);
+    let mut b = Boot::new(vec![go_on(task), after("a", &[])]);
     b.pass(10_000);
     b.plan.no_more_starts();
     b.pass(1_000_000);
@@ -736,7 +725,7 @@ fn a_crash_loop_ends_at_the_bound() {
     for critical_one in [false, true] {
         let mut a = after("a", &[]);
         a.critical = critical_one;
-        let mut b = supervised(vec![a]);
+        let mut b = Boot::new(vec![a]);
         for wait in [100, 200, 400] {
             b.go();
             b.ready("a");
@@ -754,45 +743,4 @@ fn a_crash_loop_ends_at_the_bound() {
         b.pass(1_000_000);
         assert_eq!((b.runs("a"), b.run_of("a")), (false, 4));
     }
-}
-
-/// [`Interim`] starts nothing again, so an end that the plan makes would be
-/// for good. Everything that supervision brings waits for the policy.
-#[test]
-fn without_supervision_none_of_this_happens() {
-    let mut e = tied(false);
-    e.push(after("a", &[]));
-    e.push(go_on(after("slow", &[])));
-    let mut lacks = after("lacks", &[]);
-    lacks.grants = seq(vec![grant("files", "store", "main")]);
-    e.push(on_request(lacks));
-    let mut b = Boot::new(e);
-    b.go();
-    for name in ["store", "client", "a"] {
-        b.ready(name);
-    }
-    // One that failed, one that was cut off, and one that is never ready.
-    b.report("a", Status::FAILED, 7);
-    b.table.row(CLIENT).unwrap().cut_off(1);
-    b.pass(1_000_000);
-    for name in ["store", "client", "a", "slow"] {
-        assert_eq!((b.runs(name), b.run_of(name)), (true, 1), "{name}");
-    }
-    // A client outlives its manager.
-    b.fault("store");
-    b.pass(10_000);
-    assert!(b.runs("client"));
-    // One that lacks its manager doesn't wait for it.
-    b.ask("lacks", Want::Start);
-    b.pass(10_000);
-    assert!(b.said("not started lacks: it needs store"));
-    b.ask("store", Want::Restart);
-    b.ready("store");
-    b.pass(10_000);
-    assert!(b.runs("store") && b.runs("client") && !b.runs("lacks"));
-    assert_eq!(b.run_of("client"), 1);
-    for line in ["starts once", "given up", "times in"] {
-        assert!(!b.said(line), "{line}: {:?}", b.log);
-    }
-    assert!(b.plan.view(CLIENT).unwrap().up);
 }

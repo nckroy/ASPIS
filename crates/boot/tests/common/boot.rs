@@ -9,10 +9,12 @@
 use std::sync::Arc;
 
 use aspis_boot::badge::Run;
-use aspis_boot::cells::{Asker, Fault, Mark, Table, Want};
+use aspis_boot::cells::{Asker, Fault, Mark, Report, Table, Want};
 use aspis_boot::check::{Cores, Flavor, Inputs, check};
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
+use aspis_boot::supervise::Supervisor;
+use aspis_interfaces::aspis::manager::v1::types::Status;
 
 use super::*;
 
@@ -22,7 +24,7 @@ pub const MOST: usize = 10_000;
 pub type Answer = Box<dyn FnMut(&Step) -> Outcome>;
 
 /// A boot whose steps all go well, unless `answer` says otherwise.
-pub struct Boot<P: Policy = Interim> {
+pub struct Boot<P: Policy = Supervisor> {
     pub m: Manifest<'static>,
     pub plan: Plan<P>,
     /// Shared with the threads that write to it, in one test.
@@ -43,7 +45,13 @@ pub fn well(step: &Step) -> Outcome {
 
 impl Boot {
     pub fn new(entries: Vec<Entry<'static>>) -> Boot {
-        Boot::of(manifest_of(entries), 1, Interim)
+        Boot::scaled(manifest_of(entries), 1)
+    }
+
+    /// A boot with the root server's policy, whose deadlines are multiplied.
+    pub fn scaled(m: Manifest<'static>, scale: u32) -> Boot {
+        let policy = Supervisor::new(&m, scale);
+        Boot::of(m, scale, policy)
     }
 }
 
@@ -142,6 +150,12 @@ impl<P: Policy> Boot<P> {
         self.go();
     }
 
+    /// The entry reports this. B doesn't look yet.
+    pub fn report(&mut self, name: &str, status: Status, detail: u32) {
+        let row = self.table.row(self.at(name)).unwrap();
+        row.report(self.run_of(name), Report::new(status, detail));
+    }
+
     /// Its main thread exits, for K as a fault like any other.
     pub fn exit(&mut self, name: &str, status: u64) {
         let mut before = std::mem::replace(&mut self.answer, Box::new(well));
@@ -196,6 +210,18 @@ pub fn go_on(mut e: Entry<'static>) -> Entry<'static> {
 
 pub fn critical(mut e: Entry<'static>) -> Entry<'static> {
     e.critical = true;
+    e
+}
+
+/// One whose every end is a reboot.
+pub fn reboots(mut e: Entry<'static>) -> Entry<'static> {
+    e.class = Class::Reboot;
+    critical(e)
+}
+
+/// A task: it isn't started again.
+pub fn once(mut e: Entry<'static>) -> Entry<'static> {
+    e.class = Class::Once;
     e
 }
 

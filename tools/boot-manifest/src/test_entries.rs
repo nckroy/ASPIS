@@ -39,10 +39,12 @@
 //!   and three of those clients, one after the other. [`Table::DisplayHold`]
 //!   has one that draws while the script starts the driver and it again, and
 //!   [`Table::DisplayBusy`] one that starts while another draws.
+//! - [`Table::Supervise`]: entries that end, and what the root server then
+//!   does by itself (C73).
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
-use aspis_boot::manifest::types::Manifest;
+use aspis_boot::manifest::types::{Class, Manifest};
 use aspis_interfaces::aspis::entropy::{
     source::v1 as source,
     v1::{self as randomness, types::SourceKind},
@@ -97,6 +99,7 @@ pub enum Table {
     Display,
     DisplayHold,
     DisplayBusy,
+    Supervise,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -106,7 +109,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 20] = [
+    pub const ALL: [Table; 21] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -127,6 +130,7 @@ impl Table {
         Table::Display,
         Table::DisplayHold,
         Table::DisplayBusy,
+        Table::Supervise,
     ];
 
     pub fn name(self) -> &'static str {
@@ -151,6 +155,7 @@ impl Table {
             Table::Display => "display",
             Table::DisplayHold => "display-hold",
             Table::DisplayBusy => "display-busy",
+            Table::Supervise => "supervise",
         }
     }
 
@@ -178,6 +183,7 @@ impl Table {
             Table::Display => test_display::display(),
             Table::DisplayHold => test_display::hold(),
             Table::DisplayBusy => test_display::busy(),
+            Table::Supervise => supervise(),
         }
     }
 
@@ -247,7 +253,8 @@ impl Table {
             | Table::DisplayNone
             | Table::Display
             | Table::DisplayHold
-            | Table::DisplayBusy => PHASES_MS,
+            | Table::DisplayBusy
+            | Table::Supervise => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -327,6 +334,13 @@ fn stopping_at(
     })
 }
 
+/// A task: the end that its module has is what it is there for, and it isn't
+/// started again (ADR 0082, rule 1). One that is never ready isn't ended
+/// either.
+fn once(of: (&'static str, Entry)) -> (&'static str, Entry) {
+    of.with(|e| e.class(Class::Once))
+}
+
 /// Changes the entry of a pair.
 trait With {
     fn with(self, f: impl FnOnce(Entry) -> Entry) -> Self;
@@ -372,7 +386,8 @@ fn main() -> Vec<(&'static str, Entry)> {
         entry("driver", 3).with(|e| e.on_request().env("note", "from the manifest")),
         // It touches 400 pages of its 512, and all of them would be past
         // its limit.
-        entry("hungry", 2).with(|e| e.pages(256, 512).env("BORROW", "400").env("OBJECT", "600")),
+        once(entry("hungry", 2))
+            .with(|e| e.pages(256, 512).env("BORROW", "400").env("OBJECT", "600")),
         entry("threads", 0).with(|e| e.share(0, 2_000, 40_000)),
         // Not one of them is there on every machine. It looks at its table
         // too, which is larger than the others'.
@@ -383,8 +398,8 @@ fn main() -> Vec<(&'static str, Entry)> {
                 .route("information", Resource::BootInformation)
                 .route("screen", Resource::Framebuffer)
         }),
-        entry("late", 3).with(|e| e.may_be_late().ready_within_ms(500)),
-        entry("crash", 1),
+        once(entry("late", 3)).with(|e| e.may_be_late().ready_within_ms(500)),
+        once(entry("crash", 1)),
         entry("done", 0).with(|e| {
             e.env("EXPECT", expected.join(",")).grant(
                 "store",
@@ -401,7 +416,7 @@ fn failures() -> Vec<(&'static str, Entry)> {
     vec![
         // The root server lends down to its floor, and then refuses. The
         // limit is past all there is.
-        entry("greedy", 3).with(|e| {
+        once(entry("greedy", 3)).with(|e| {
             e.thread(Thread::on(3).budget_us(8_000, 40_000))
                 .pages(256, 60_000)
                 .env("BORROW", "3000")
@@ -414,19 +429,19 @@ fn failures() -> Vec<(&'static str, Entry)> {
                 .pages(3_000, 3_000)
                 .env("OBJECT", "2800")
         }),
-        entry("short", 1).with(|e| e.pages(16, 16)),
-        entry("forged", 1).with(|e| e.executable(FORGED)),
-        entry("panics", 2),
+        once(entry("short", 1)).with(|e| e.pages(16, 16)),
+        once(entry("forged", 1)).with(|e| e.executable(FORGED)),
+        once(entry("panics", 2)),
         // While it runs, the next one starts, and it is over before `deaf`.
         // The root server first ends `greedy`, which takes it 2 s or more, so
         // the flood lasts longer than that on a slow host too.
-        entry("flood", 3).with(|e| {
+        once(entry("flood", 3)).with(|e| {
             e.thread(Thread::on(3).budget_us(2_000, 40_000))
                 .pages(1_200, 2_048)
                 .env("PAGES", "1024")
                 .env("FOR_MS", "5000")
         }),
-        entry("crowd", 1).with(|e| {
+        once(entry("crowd", 1)).with(|e| {
             // Its threads are on three cores, so that many fault before the
             // first fault has stopped them all.
             e.share(1, 2_000, 40_000)
@@ -448,6 +463,8 @@ fn failures() -> Vec<(&'static str, Entry)> {
                 .env("AFTER_MS", "1000")
                 .env("EVERY_MS", "25")
         }),
+        // It answers no `mint`, so each run is ended, and it runs again as
+        // often as the default bound lets it.
         entry("deaf", 2).with(|e| e.serves("deaf", 127).ready_within_ms(1_000)),
         entry("deaf-client", 1).with(|e| {
             e.grant("deaf", "deaf", "deaf", None, {
@@ -468,7 +485,8 @@ fn hold() -> Vec<(&'static str, Entry)> {
                 .env("OBJECT", "600")
                 .env("TIMES", "300")
         }),
-        entry("never", 1).with(|e| e.critical().ready_within_ms(500)),
+        // It would be ended after four times as long, which is after the run.
+        entry("never", 1).with(|e| e.critical().ready_within_ms(3_000)),
         // The harness refuses to see it start.
         entry("last", 0),
     ]
@@ -664,8 +682,39 @@ const SLOW_MS: u32 = 15_000;
 fn due() -> Vec<(&'static str, Entry)> {
     vec![
         // First, so that its job is stopped after `slow`'s, and could run.
-        doing("flaky", "flaky", 2).with(|e| e.env("AFTER_MS", "1000")),
+        doing("flaky", "flaky", 2)
+            .with(|e| e.env("AFTER_MS", "1000").restart_bound(3, 60_000, 4_000)),
         stopping("slow", 1, "finishes", 10_000, SLOW_MS).with(|e| e.env("TURN_MS", "0")),
+    ]
+}
+
+/// What the root server does by itself when an entry ends (C73; ADR 0082,
+/// rules 1 to 4).
+///
+/// - `two` ends the first run of `one` in the middle of `between`'s start,
+///   which has its grant from `one` by then and waits for that of `two`. The
+///   start is given up, and comes again once `one` is back.
+/// - `follows` and `stays` hold a grant on `one` too. Only `follows` has it
+///   with `restart_with`, so its run ends with `one`'s, and the other goes on.
+/// - `fails` says that it failed, and `loops` ends in each run.
+fn supervise() -> Vec<(&'static str, Entry)> {
+    let on = |e: Entry, manager| {
+        e.grant(manager, manager, "main", None, {
+            vec![allows(id(COUNTER_ID), 1, None)]
+        })
+    };
+    let manager = |name, core| {
+        doing(name, "keeper", core).with(|e| e.serves("main", 127).ready_within_ms(20_000))
+    };
+    vec![
+        manager("one", 0),
+        doing("follows", "held", 1).with(|e| on(e, "one").restart_with()),
+        doing("stays", "held", 2).with(|e| on(e, "one")),
+        manager("two", 3).with(|e| on(e, "one").env("ENDS", "1")),
+        doing("between", "last", 1).with(|e| on(on(e, "one"), "two")),
+        entry("fails", 2),
+        doing("loops", "flaky", 3).with(|e| e.env("AFTER_MS", "300")),
+        doing("last", "last", 0),
     ]
 }
 
@@ -685,7 +734,7 @@ fn memory() -> Vec<(&'static str, Entry)> {
         // These run side by side, since each waits most of the time for its
         // own share of the server's. The first waits longest. It wants two
         // originals' worth of pages.
-        entry("throng", 0).with(|e| {
+        once(entry("throng", 0)).with(|e| {
             e.without_previous()
                 .waits_for(ready("memory"))
                 .share(0, 4_200, 40_000)
@@ -696,7 +745,7 @@ fn memory() -> Vec<(&'static str, Entry)> {
                 .env("EACH", "1000")
         }),
         // Room for one piece of each size, and not much more.
-        entry("pieces", 0).with(|e| {
+        once(entry("pieces", 0)).with(|e| {
             e.without_previous()
                 .waits_for(ready("memory"))
                 .share(0, 2_000, 40_000)
@@ -818,13 +867,13 @@ fn attack() -> Vec<(&'static str, Entry)> {
                 .env("ROUNDS", "1")
                 .env("HOLDS", "1")
         }),
-        attacks("reuse", 0).with(|e| {
+        once(attacks("reuse", 0)).with(|e| {
             e.without_previous()
                 .waits_for(ready("memory"))
                 .pages(256, 20_000)
                 .ready_within_ms(60_000)
         }),
-        attacks("flood", 3).with(|e| floods(e, 3, 8_192, 0)),
+        once(attacks("flood", 3)).with(|e| floods(e, 3, 8_192, 0)),
         // It grows while the other two flood the memory server. It is done
         // before `greedy` starts, since only 64 pages are promised to it.
         attacks("steady", 2).with(|e| {
@@ -835,8 +884,8 @@ fn attack() -> Vec<(&'static str, Entry)> {
                 .env("PAGES", "64")
                 .env("EVERY_MS", "250")
         }),
-        attacks("copier", 2).with(|e| floods(e, 2, 2_048, 5_000)),
-        attacks("late", 0),
+        once(attacks("copier", 2)).with(|e| floods(e, 2, 2_048, 5_000)),
+        once(attacks("late", 0)),
         attacks("quiet", 0).with(|e| e.condition("quiet-has-its-pages", 1)),
         attacks("greedy", 3).with(|e| {
             e.waits_for(condition("steady-grew"))

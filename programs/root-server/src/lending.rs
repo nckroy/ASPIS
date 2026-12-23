@@ -199,6 +199,18 @@ enum Refused {
     With(u32),
 }
 
+/// Notes the memory server's number of a job of the entry's, for S, which
+/// hears by it that the job was cut off, and has the run ended for either;
+/// or, with 0, that it has none any more.
+fn note(entry: usize, of: Of, number: u32) {
+    if let Some(row) = cells::TABLE.row(entry) {
+        match of {
+            Of::Run => row.register(row.run(), number),
+            Of::Cache => row.register_cache(row.run(), number),
+        }
+    }
+}
+
 /// Asks once, for the job `from`.
 fn register_once(
     on: &Starts<'_>,
@@ -247,6 +259,9 @@ fn register_once(
                         if let Some(n) = on.lender.number(entry, of) {
                             n.set(r.number);
                         }
+                        // Before anything of the run can be cut off by that
+                        // number: none of its requests goes there yet.
+                        note(entry, of, r.number);
                         Ok(Registered {
                             of,
                             kernel,
@@ -423,6 +438,7 @@ pub fn unregister(on: &Starts<'_>, entry: usize, of: Of) {
     if number == 0 {
         return;
     }
+    note(entry, of, 0);
     let req = methods::unregister::Request {
         number,
         unknown_: Unknown::default(),

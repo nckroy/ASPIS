@@ -803,6 +803,29 @@ fn a_job_that_was_cut_off_is_found_by_its_number() {
     assert_eq!(report(10), run(5, 1));
 }
 
+/// The storage server's cache job has a number of its own (C22), and a
+/// cut-off of it is one of the run.
+#[test]
+fn a_cache_job_that_was_cut_off_is_its_runs_too() {
+    let table = Table::new();
+    let row = table.row(ENTRY).unwrap();
+    let run = |run| Some(Run { entry: ENTRY, run });
+    row.register(1, 7);
+    row.register_cache(1, 8);
+    assert_eq!((table.job(7), table.job(8)), (run(1), run(1)));
+    // The run's own job is taken off the list first, and the cache job's
+    // number still stands.
+    row.register(1, 0);
+    assert_eq!((table.job(7), table.job(8)), (None, run(1)));
+    row.register_cache(1, 0);
+    assert_eq!((table.job(8), table.job(0)), (None, None));
+    // The next run has other numbers, and a late look for an old one finds
+    // nobody.
+    row.register(2, 9);
+    row.register_cache(2, 10);
+    assert_eq!((table.job(8), table.job(10)), (None, run(2)));
+}
+
 #[test]
 fn a_row_knows_the_run_that_was_opened_last() {
     let table = Table::new();
@@ -1008,7 +1031,8 @@ fn b_sees_each_wish_once() {
 
     // The count goes round without becoming 0, which is nothing asked.
     let mut words = row.words();
-    words[9] = u64::from(u32::MAX) << 32;
+    // The monitor's, before the device manager's and what is shown.
+    words[ROW_WORDS - 3] = u64::from(u32::MAX) << 32;
     let row = Row::of_words(words);
     let mut seen = u32::MAX;
     row.ask(Asker::Monitor, Want::Start);

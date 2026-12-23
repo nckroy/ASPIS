@@ -80,11 +80,10 @@
 //! is undone. Nothing carries the reboot out yet: C73's step 5 does, and what
 //! runs goes on until then.
 //!
-//! # What only a policy that supervises gets
+//! # What the plan ends and starts by itself
 //!
-//! With [`Policy::SUPERVISES`] the plan does more by itself. Without it none
-//! of this happens, since [`Interim`] starts nothing again, and an end that
-//! the plan made would be for good.
+//! Before it asks the policy what an end means, the plan brings some ends
+//! about, and some starts:
 //!
 //! - **More ways to end.** A run ends when it reports `failed`
 //!   ([`How::Failed`]), and when the memory server cut its job off
@@ -134,6 +133,7 @@ use crate::env::MAX_RUN;
 use crate::manifest::consts::{MAX_CONDITIONS, MAX_GRANTS, MAX_ROUTES, MAX_WAITS};
 use crate::manifest::types::{Class, Manifest, OnLate, Resource, Start, Wait};
 use crate::prefixes::Gate;
+use crate::supervise::Supervisor;
 use crate::{ENTRIES, PerEntry};
 use aspis_interfaces::aspis::manager::v1::types::Status;
 
@@ -149,9 +149,9 @@ pub const OWED_RETRY_MS: u64 = 10_000;
 /// it logs a line, and again after each. It never gives up on them: a
 /// child can slow them down, so their slowness is no proof of a bug.
 pub const SLOW_ANSWER_MS: u64 = 5_000;
-/// A run that isn't ready at this many times its `ready_within_ms` ends, if
-/// the policy supervises. A slow machine gets four times what a start should
-/// need, and an entry that hangs in its start doesn't stay so for good.
+/// A run that isn't ready at this many times its `ready_within_ms` ends. A
+/// slow machine gets four times what a start should need, and an entry that
+/// hangs in its start doesn't stay so for good.
 pub const GIVE_UP_TIMES: u64 = 4;
 
 const WAITS: usize = MAX_WAITS as usize;
@@ -329,7 +329,7 @@ pub struct End {
     pub asked: AskedFor,
     /// Whether it starts again with its manager: a grant of it has
     /// `restart_with`, and the manager isn't up on the run that this run was
-    /// started with. False for a policy that doesn't supervise.
+    /// started with.
     pub with_manager: bool,
     /// Whether it wasn't started because a manager didn't answer, or ended
     /// before it could.
@@ -366,10 +366,9 @@ impl End {
 /// What an end means for the boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The entry stays stopped, and the boot goes on. If the policy
-    /// supervises, an entry that wasn't started for want of something gets
-    /// its turn again once that is there, unless it is past its bound
-    /// ([`Policy::past`]).
+    /// The entry stays stopped, and the boot goes on. One that wasn't started
+    /// for want of something gets its turn again once that is there, unless it
+    /// is past its bound ([`Policy::past`]).
     GoOn,
     /// The entry starts again after this long.
     Restart { after_ms: u64 },
@@ -378,17 +377,11 @@ pub enum Verdict {
     Reboot,
 }
 
-/// What an entry's end means. [`crate::supervise::Supervisor`] replaces
-/// [`Interim`] in the root server with C73's step 3.
+/// What an entry's end means. [`crate::supervise::Supervisor`] is the root
+/// server's.
 pub trait Policy {
-    /// Whether the plan ends runs, and starts entries, by itself (module
-    /// docs). The constant goes with [`Interim`].
-    const SUPERVISES: bool = false;
-
     /// Called once for each end, when all of the run is undone. Not called
-    /// for a start that a [`Verdict::Reboot`] undid. A policy that doesn't
-    /// supervise isn't asked about a [`Want::Restart`] that found the entry
-    /// running either.
+    /// for a start that a [`Verdict::Reboot`] undid.
     fn on_end(&mut self, now: u64, end: &End) -> Verdict;
 
     /// A manager has a new run, and was asked to give the running client at
@@ -405,21 +398,6 @@ pub trait Policy {
     /// the verdict was for that.
     fn past(&self) -> Option<Past> {
         None
-    }
-}
-
-/// The policy until C73's step 3: nothing restarts by itself, and the end of
-/// a critical entry stops the boot.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Interim;
-
-impl Policy for Interim {
-    fn on_end(&mut self, _now: u64, end: &End) -> Verdict {
-        if end.critical && !end.is_success() {
-            Verdict::Reboot
-        } else {
-            Verdict::GoOn
-        }
     }
 }
 
@@ -1176,7 +1154,7 @@ impl Lines {
 /// more with [`crate::supervise::Supervisor`], so it belongs in a static or on
 /// a large stack.
 #[derive(Clone, Debug)]
-pub struct Plan<P = Interim> {
+pub struct Plan<P = Supervisor> {
     policy: P,
     fixed: PerEntry<Option<Fixed>>,
     live: PerEntry<Live>,
@@ -1208,6 +1186,10 @@ impl<P: Policy> Plan<P> {
     /// (`root.deadline-scale`, from 1). `m` must have passed
     /// [`crate::check::check`]: None if a name in it is no entry's or
     /// condition's.
+    ///
+    /// A plan is large, and this makes it in a frame of its own. Inlined, its
+    /// copies would lie under every step that the boot thread then takes.
+    #[inline(never)]
     pub fn new(m: &Manifest<'_>, scale: u32, policy: P) -> Option<Plan<P>> {
         let scaled = |ms: u32| u64::from(ms) * u64::from(scale.max(1));
         let entry = |name: &str| m.entries.iter().position(|e| *e.name == *name);
@@ -1602,7 +1584,7 @@ impl<P: Policy> Plan<P> {
                 if let (How::Fault(_), Outcome::Exit(Some(status))) = (live.how, outcome) {
                     live.how = match live.failed {
                         // It said so itself, before it exited.
-                        Some(detail) if P::SUPERVISES && status == 0 => How::Failed(detail),
+                        Some(detail) if status == 0 => How::Failed(detail),
                         _ => How::Exit(status),
                     };
                 }
@@ -1829,7 +1811,7 @@ impl<P: Policy> Plan<P> {
     /// names that run: one with `restart_with` isn't minted again while the
     /// client runs.
     fn outlived(&self, i: usize) -> bool {
-        let Some(fixed) = self.fixed(i).filter(|_| P::SUPERVISES) else {
+        let Some(fixed) = self.fixed(i) else {
             return false;
         };
         let grants = fixed.grants.iter().zip(&self.live[i].grants);
@@ -1844,9 +1826,6 @@ impl<P: Policy> Plan<P> {
     /// Has the runs end that say they can't work, that the memory server cut
     /// off, or whose manager is gone.
     fn end_what_cant_go_on(&mut self) {
-        if !P::SUPERVISES {
-            return;
-        }
         // One that this ends takes others with it. The plan looks again
         // before each step, and finds those that are left.
         for i in 0..self.count {
@@ -2007,7 +1986,6 @@ impl<P: Policy> Plan<P> {
         };
         let verdict = match how {
             How::NotStarted(Why::NoMoreStarts) => return,
-            How::Stopped if again && !P::SUPERVISES => Verdict::Restart { after_ms: 0 },
             _ => self.policy.on_end(now, &end),
         };
         if self.no_more {
@@ -2028,12 +2006,12 @@ impl<P: Policy> Plan<P> {
             }
             _ if again => self.live[i].wait(now),
             // Somebody asked for it to stop, after it began to end.
-            _ if stay && P::SUPERVISES => {}
+            _ if stay => {}
             Verdict::Restart { .. } if how == How::NotStarted(Why::RunsUsedUp) => {}
             Verdict::Restart { after_ms } => {
                 self.live[i].restart_at = Some(now.saturating_add(after_ms));
             }
-            Verdict::GoOn if P::SUPERVISES && past.is_none() => {
+            Verdict::GoOn if past.is_none() => {
                 self.live[i].lacks = lack;
                 let on = match lack {
                     None => return,
@@ -2272,8 +2250,7 @@ impl<P: Policy> Plan<P> {
                 continue;
             }
             let for_ms = now.saturating_sub(live.since);
-            let given_up =
-                !self.no_more && fixed.gives_up_at::<P>(live).is_some_and(|at| now >= at);
+            let given_up = !self.no_more && fixed.gives_up_at(live).is_some_and(|at| now >= at);
             if given_up {
                 live.stop = Some(Stop::Unanswering);
                 self.lines.push(Line::NeverReady { run, for_ms });
@@ -2547,7 +2524,7 @@ impl<P: Policy> Plan<P> {
                     at = earliest(at, Some(live.line_at));
                 }
                 if !self.no_more {
-                    at = earliest(at, fixed.gives_up_at::<P>(live));
+                    at = earliest(at, fixed.gives_up_at(live));
                 }
             }
             if self.may_start(i)
@@ -2572,8 +2549,8 @@ impl Fixed {
     /// When a run of the entry that isn't ready is given up. None if it
     /// isn't: a task takes the time that it takes, and one that waits says
     /// what it waits for.
-    fn gives_up_at<P: Policy>(&self, live: &Live) -> Option<u64> {
-        let gives_up = P::SUPERVISES && self.class != Class::Once && !live.waiting;
+    fn gives_up_at(&self, live: &Live) -> Option<u64> {
+        let gives_up = self.class != Class::Once && !live.waiting;
         let within = self.ready_within.saturating_mul(GIVE_UP_TIMES);
         gives_up.then(|| live.trying_since.saturating_add(within))
     }

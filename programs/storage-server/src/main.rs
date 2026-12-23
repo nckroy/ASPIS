@@ -21,8 +21,8 @@
 //!    `aspis.sequence/1`, as number 1. It hands over its grant minter, and
 //!    is ready.
 //!
-//! A start that fails says why and ends. Storage is a critical entry, so the
-//! boot stops there.
+//! A start that fails says why and ends. The root server starts the entry
+//! again within its bound. Storage is critical, so past that the boot stops.
 //!
 //! **Only a test build has it so far.** The volume's key and its random
 //! numbers are the kernel arguments `root.storage.test-key` and

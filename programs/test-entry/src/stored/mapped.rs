@@ -3,12 +3,13 @@
 
 //! A client that has an object mapped while the storage server is started
 //! again. The object goes with the server's run, so the next access ends the
-//! client.
+//! client. The root server then starts it again by itself (C73), and it finds
+//! what it committed.
 
 use aspis_rt::interfaces::address_space::v1 as space;
 
-use super::{Stored, must};
-use crate::{PAGE, Process, sleep_ms};
+use super::{Said, Stored, must};
+use crate::{PAGE, Process, sleep_ms, stay};
 
 const OBJECT: u32 = 1;
 /// How long nothing may have changed on the volume until it has nothing more
@@ -23,7 +24,17 @@ const LOOKS: u32 = 1_200;
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let mut s = Stored::new(p, 1);
     let id = s.id(OBJECT);
-    let o = must(s.create(id, PAGE, 0), "create");
+    let o = match s.open(id, 0) {
+        // Its run before this one ended by the fault, after the commit.
+        Ok(o) => {
+            s.check(&o, 0..1, 1);
+            say!(p, "found its object after its own restart");
+            p.ready();
+            stay()
+        }
+        Err(e) if e.said == Said::NoSuchObject => must(s.create(id, PAGE, 0), "create"),
+        Err(e) => panic!("open: {e:?}"),
+    };
     s.fill(&o, 0..1, 1);
     s.commit(&[id]);
     let area = p.addresses(1);

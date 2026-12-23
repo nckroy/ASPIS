@@ -11,8 +11,8 @@
 //!
 //! **This process can be ended by a fault,** when the driver's run ends while
 //! it fills or reads the shared buffer, which goes with that run
-//! (`aspis.block`, "The buffer"). The script then starts it again, as the
-//! root server will restart the storage server (C73). So what it knows of
+//! (`aspis.block`, "The buffer"). The root server then starts it again, as it
+//! would the storage server (C73). So what it knows of
 //! each region is in its keep memory: what is durable is noted after the
 //! flush, and what is tried before the write.
 

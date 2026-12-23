@@ -44,11 +44,14 @@ mod done;
 mod draws;
 mod driver;
 mod early;
+mod fails;
 mod flaky;
 mod flood;
 mod gate;
 mod greedy;
+mod held;
 mod hungry;
+mod keeper;
 mod kept;
 mod key;
 mod last;
@@ -134,7 +137,12 @@ fn environment(start: &Start<'_>) -> &'static [u8] {
 /// How long a call may take: 20 s from now. The root server's threads run
 /// at a small share, on a machine that may be slow.
 fn limit() -> Until {
-    match time::Deadline::after(20_000_000_000) {
+    until_ms(20_000)
+}
+
+/// So many milliseconds from now.
+fn until_ms(ms: u64) -> Until {
+    match time::Deadline::after(ms.saturating_mul(1_000_000)) {
         Ok(d) => Until::At(d.counts()),
         Err(e) => panic!("no clock: {e:?}"),
     }
@@ -219,6 +227,11 @@ impl<'p> Process<'p, '_> {
             Ok(n) => n,
             Err(e) => panic!("{name}: {e}"),
         }
+    }
+
+    /// Which run of its entry it is.
+    fn run(&self) -> u16 {
+        env::run(self.environment).unwrap_or(0)
     }
 
     /// The slot of the capability that CAPS names `name`.
@@ -364,11 +377,14 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"draws" => draws::run(p),
         b"driver" => driver::run(p),
         b"early" => early::run(p),
+        b"fails" => fails::run(p),
         b"flaky" => flaky::run(p),
         b"flood" => flood::run(p),
         b"gate" => gate::run(p),
         b"greedy" => greedy::run(p),
+        b"held" => held::run(p),
         b"hungry" => hungry::run(p),
+        b"keeper" => keeper::run(p),
         b"kept" => kept::run(p),
         b"key" => key::run(p),
         b"last" => last::run(p),

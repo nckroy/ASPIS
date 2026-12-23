@@ -33,7 +33,8 @@ use aspis_boot::check::{
     check, is_segment, reserved_pages, share_on,
 };
 use aspis_boot::manifest::types::{Class, Entry, Manifest, Resource, Start, StopPhase, Wait};
-use aspis_boot::plan::{Interim, Plan};
+use aspis_boot::plan::Plan;
+use aspis_boot::supervise::Supervisor;
 use aspis_boot::{ENTRIES, decode, encode, encoded_len, env};
 use idl_rt::view::Seq;
 use kmem::untyped::JOB_BITS;
@@ -409,7 +410,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
     }
 
-    assert!(Plan::new(m, 1, Interim).is_some(), "no plan");
+    assert!(Plan::new(m, 1, Supervisor::new(m, 1)).is_some(), "no plan");
 }
 
 /// Who gets the restore eventcount (ADR 0076; C21): the entropy service, and

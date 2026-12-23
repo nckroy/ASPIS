@@ -93,6 +93,7 @@ enum Images {
     DisplayHold,
     /// The same, and one that starts while the first draws.
     DisplayBusy,
+    Supervise,
 }
 
 /// The name of the copy in the tool's table.
@@ -125,6 +126,7 @@ impl Images {
             Images::Display => "display",
             Images::DisplayHold => "display-hold",
             Images::DisplayBusy => "display-busy",
+            Images::Supervise => "supervise",
         }
     }
 
@@ -206,13 +208,13 @@ const SEED: &str = "ASPIS_BOOT_TEST_SEED";
 /// new PCIe driver has it start again.
 const BUS_GOES: (&str, &str) = ("asking for restart pcie", "ready pcie run ");
 
-/// From the first of these texts to the second the device manager is being
-/// started again, and a start of the PCIe driver that is under way is given
-/// up: it needs the device manager (`Plan::lost_need` in `crates/boot`). The
-/// new device manager asks for the PCIe driver again, as each of its runs
-/// does, and that starts it. The start that was given up may have used up a
-/// run's number, so the PCIe driver's next run is its second or its third.
-const MANAGER_GOES: (&str, &str) = ("asking for restart device-manager", "ready pcie run ");
+/// The start of the PCIe driver that a new run of the device manager may cut
+/// short: one that is under way needs it, and is given up (`Plan::lost_need`
+/// in `crates/boot`). The root server starts it again by itself, and nobody
+/// has to ask ([`lines::lost_for_good`]).
+const LOSES: (&str, &str) = ("pcie", "device-manager");
+/// What the boot monitor says when a script asks for a start.
+const ASKED: &[&str] = &["asking for start ", "asking for restart "];
 
 impl Restarts {
     /// Which entries to start again, in order, and whether the next one waits
@@ -490,6 +492,12 @@ const FAILURES: Run = Run {
         "ended panics run 1: exit status 101",
         "ended deaf run 1: it didn't answer in time",
         "not started deaf-client: minting its grant deaf at deaf wasn't answered in time",
+        // Both come again, as often as the default bound says, and nobody
+        // asks for it.
+        "deaf-client starts once deaf is ready",
+        "ended deaf run 4: it didn't answer in time",
+        "deaf ended 4 times in 60 s, and stays stopped",
+        "deaf-client failed to start 4 times in a row, and stays stopped",
         "flood: sent ",
         "flood run 1 hands over its grant minter: refused, Again",
         "flood run 1 hands over the offer 1: refused, no route names it",
@@ -518,6 +526,7 @@ const FAILURES: Run = Run {
         "ended lender",
         "crowd: goes on",
         "started deaf-client run",
+        "started deaf run 5",
         // As in `main`, but for `crowd`.
         "more messages of greedy",
         "more messages of panics",
@@ -567,7 +576,10 @@ const MONITOR: Run = Run {
             "restart client-b",
         ),
         ("ready client-b run 2", "fault client-b"),
-        ("ended client-b run 2: fault 2 at 0x0, ", "fault client-b"),
+        // Nobody asks for its next run. One that somebody stops stays so.
+        ("ended client-b run 2: fault 2 at 0x0, ", ""),
+        ("ready client-b run 3", "stop client-b"),
+        ("ended client-b run 3: stopped", "fault client-b"),
         ("can't fault client-b: it has no process", "stop gate"),
         ("ended gate run 1: stopped", "jobs"),
         ("jobs of done: ", "log 5"),
@@ -830,12 +842,16 @@ const DEVICES: Run = Run {
 /// the drivers on the PCIe bus, and then of the bus's own.
 ///
 /// - `virtio-rng-1` misbehaves in one run after the other, and its next run
-///   always works (`programs/test-device/src/virtio_rng_1.rs`).
+///   always works (`programs/test-device/src/virtio_rng_1.rs`). Its third run
+///   ends by itself, and the root server starts the fourth.
 /// - Five more runs of `virtio-rng` give `t-entropy` octets again. A sixth,
 ///   after the PCIe driver's new run, is then told `stopped`, and submits no
 ///   more.
 /// - A new run of the PCIe driver, which nobody calls at that time, brings
 ///   new runs of its functions' drivers, and `t-link` has its answers again.
+///   Each of them gets one new run, though the device manager asks for one
+///   and their entries would have one after a fault too: a driver needs the
+///   PCIe driver, which is ready only once the device manager has asked.
 /// - What the root server's jobs hold is the same after all of that.
 ///
 /// The clients that want something else of the script are stopped first.
@@ -876,7 +892,8 @@ const DEVICES_PCI: Run = Run {
         ("ever:virtio-rng-1: run 1 is done", "jobs"),
         ("jobs of t-entropy: ", "restart virtio-rng-1"),
         ("virtio-rng-1: run 2 is done", "restart virtio-rng-1"),
-        ("ended virtio-rng-1 run 3: ", "start virtio-rng-1"),
+        // It ends by itself there, and nobody asks for its next run.
+        ("ended virtio-rng-1 run 3: ", ""),
         ("virtio-rng-1: run 4 is done", "restart virtio-rng"),
         (GAVE, "restart virtio-rng"),
         (GAVE, "restart virtio-rng"),
@@ -924,10 +941,11 @@ const DEVICES_PCI: Run = Run {
 ///   may do that at no other time ([`BUS_GOES`]), and no other program may
 ///   panic at all.
 /// - A new run of the device manager may come while the PCIe driver is being
-///   started. That start is given up, and there is another one
-///   ([`MANAGER_GOES`]).
+///   started. That start is given up, and there must be another one, which
+///   nobody asks for ([`LOSES`]).
 /// - A client that shares memory with a driver faults when the driver's run
-///   ends while it uses that memory. The script starts it again, as C73 will.
+///   ends while it uses that memory. The root server starts it again, within
+///   the bound that every entry has (C73).
 const FAULTS: Run = Run {
     name: "faults",
     images: Images::Faults,
@@ -999,8 +1017,8 @@ const FAULTS: Run = Run {
         after: "jobs of virtio-rng: ",
         then: &[
             ("ever:ready device-manager run 2", ""),
-            // Its third if a start was given up ([`MANAGER_GOES`]).
-            ("ever:ready pcie run 2|ready pcie run 3", ""),
+            // Which run says it depends on whether a start was lost.
+            ("ever:pcie: ready: 6 functions, scanned again in ", ""),
             // The first of each may have begun before the last restart.
             ("t-load-disk: pass ", ""),
             ("t-load-boot-disk: pass ", ""),
@@ -1017,11 +1035,7 @@ const FAULTS: Run = Run {
             ("entry virtio-rng: run ", "reboot"),
         ],
     }),
-    whenever: &[
-        ("ended t-load-disk run ", "restart t-load-disk", 8),
-        ("ended t-load-boot-disk run ", "restart t-load-boot-disk", 8),
-        ("ended t-load-link run ", "restart t-load-link", 8),
-    ],
+    whenever: &[],
     soon: &[(PRESSED, 10)],
     times: &[(PRESSED, 1)],
     steady: &[
@@ -1053,6 +1067,89 @@ const FAULTS: Run = Run {
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..DEVICES
+};
+
+/// What the root server does by itself when an entry ends, over entries that
+/// end (C73; ADR 0082, rules 1 to 4). The script asks for one more end, once
+/// all is well: another run of `one`, which has had two of its three
+/// restarts. No page is lost on the way.
+const SUPERVISE: Run = Run {
+    name: "supervise",
+    images: Images::Supervise,
+    require: &[
+        // A crash loop: four runs, and then no more.
+        "ended loops run 1: fault 2 at",
+        "ended loops run 2: fault 2 at",
+        "ended loops run 3: fault 2 at",
+        "ended loops run 4: fault 2 at",
+        "loops ended 4 times in 60 s, and stays stopped",
+        "ended fails run 1: it reported that it failed, detail 7",
+        "fails: run 2 is well",
+        "ended one run 1: fault 2 at",
+        "not started between: it needs one, which isn't ready",
+        "between starts once one is ready",
+        "stays: run 1 has a session with run 1",
+        "entry one: run 3, running and ready",
+        "entry two: run 1, running and ready",
+        "entry stays: run 1, running and ready",
+        "entry fails: run 2, running and ready",
+        "entry loops: run 4, ended: fault 2",
+        "entry follows: run 3, running and ready",
+        "entry between: run 2, running and ready",
+    ],
+    order: &[
+        ("ready two run 1", "two: ends the other manager"),
+        ("two: ends the other manager", "ended one run 1: fault 2 at"),
+        ("ended one run 1: fault 2 at", "started one run 2"),
+        (
+            "ended one run 1: fault 2 at",
+            "ended follows run 1: stopped",
+        ),
+        ("ended follows run 1: stopped", "started follows run 2"),
+        ("ready one run 2", "started follows run 2"),
+        ("ready one run 2", {
+            "stays: run 1 binds again with its grant, to run 2"
+        }),
+        ("not started between: ", "ready one run 2"),
+        ("ready one run 2", "started between run 2"),
+        ("fault one", "ended one run 2: fault 2 at"),
+        ("ready one run 3", "started follows run 3"),
+    ],
+    reject: &[
+        "PANIC",
+        "panicked: ",
+        "more messages of ",
+        "started loops run 5",
+        "started fails run 3",
+        "started stays run 2",
+        "started two run 2",
+        "started between run 3",
+        "late ",
+    ],
+    script: &[
+        // `loops` is ready in each run, so the boot doesn't wait for its end.
+        (COMPLETE, ""),
+        ("ever:loops ended 4 times in 60 s, and stays stopped", ""),
+        ("ever:ready between run 2", "jobs"),
+        ("jobs of last: ", "fault one"),
+        ("stays: run 1 binds again with its grant, to run 3", ""),
+        ("ever:ready follows run 3", "jobs"),
+        ("jobs of last: ", "entries"),
+        ("entry last: ", "reboot"),
+    ],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of one: ",
+        "jobs of follows: ",
+        "jobs of stays: ",
+        "jobs of two: ",
+        "jobs of between: ",
+        "jobs of fails: ",
+        "jobs of loops: ",
+    ],
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
 };
 
 /// A row of the fault runs, with its own order.
@@ -1258,12 +1355,11 @@ const POWER_PRESS_RESET: Run = Run {
 };
 
 /// A restart that comes due while the node shuts down: `flaky` is to start
-/// again 4 s after its end, and `slow` takes 10 s to finish. The boot thread
-/// is suspended by then, so nothing starts.
+/// again 4 s after its end, as its entry says, and `slow` takes 10 s to
+/// finish. The boot thread is suspended by then, so nothing starts.
 const POWER_RESTART: Run = Run {
     name: "power-restart",
     images: Images::Due,
-    args: "root.restart-after-ms=4000",
     require: &[
         "ended flaky run 1: fault 2 at",
         "shutdown: slow: finished, after 1",
@@ -1344,19 +1440,14 @@ const LONG: u64 = 300;
 /// no page takes it 10 s, which each of them checks by itself.
 const ATTACK: Run = Run {
     images: Images::Attack,
+    args: "root.leave-cut-off",
     require: &[
         "the pool has 32768 pages in 2 pieces",
         "steady: grew 40 times by 64 pages: ",
         "reuse: used 2^26 octets and gave them back",
         "reuse's ended job borrows nothing, and the store has 0 pages more",
         "flood: has 8192 copies of its session",
-        "flood: lost its session after ",
-        "flood: lost every copy ",
-        "flood: still borrows: ",
         "flood's ended job borrows nothing",
-        "copier: lost its session after ",
-        "copier: lost every copy ",
-        "copier: still borrows: ",
         "copier's ended job borrows nothing",
         "late: had an answer after ",
         "copier: closed 8 sessions with ",
@@ -1410,11 +1501,35 @@ const ATTACK: Run = Run {
     ],
     script_step: LONG - 10,
     limit_s: LONG,
-    // `flood` and `copier` are cut off, and the root server hears of both.
-    times: &[("memory run 1 reports degraded, detail ", 2)],
+    // `flood` and `copier` are cut off, and the root server hears of both. It
+    // leaves them alone here ([`ATTACK_ENDED`]), so they lose their sessions
+    // with every copy, and their page faults are served as before.
+    times: &[
+        ("memory run 1 reports degraded, detail ", 2),
+        ("flood: lost its session after ", 1),
+        ("flood: lost every copy ", 1),
+        ("flood: still borrows: ", 1),
+        ("copier: lost its session after ", 1),
+        ("copier: lost every copy ", 1),
+        ("copier: still borrows: ", 1),
+    ],
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY
+};
+
+/// The same without the test argument, as a production root server is: it ends
+/// the runs that the memory server cut off (C73; ADR 0082, rule 3). The
+/// others have all that they have in [`ATTACK`].
+const ATTACK_ENDED: Run = Run {
+    args: "",
+    times: &[
+        ("memory run 1 reports degraded, detail ", 2),
+        ("ended flood run 1: the memory server cut it off", 1),
+        ("ended copier run 1: the memory server cut it off", 1),
+        (" run 2 ", 0),
+    ],
+    ..ATTACK
 };
 
 /// The panic region survives a reset (C73; ADR 0082, rule 8): the first boot
@@ -1452,6 +1567,7 @@ const STORE_START: Run = Run {
         "storage: mounted ",
         "storage: the volume has stopped",
         " panicked: ",
+        TWICE,
     ],
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
@@ -1459,6 +1575,11 @@ const STORE_START: Run = Run {
     store: Some(Store::Again(&STORE_MOUNTS)),
     ..EMPTY
 };
+
+/// What the log has when an entry ended and started again. A row where nothing
+/// should do that refuses it: since the root server starts such an entry by
+/// itself, the rest of the row may pass although a server or a client crashed.
+const TWICE: &str = " run 2 ";
 
 /// The name of both boots.
 const STORE: &str = "store-start";
@@ -1485,6 +1606,7 @@ const STORE_MOUNTS: Run = Run {
         "storage: formatted ",
         "storage: the volume has stopped",
         " panicked: ",
+        TWICE,
     ],
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
@@ -1499,8 +1621,10 @@ const STORE_MOUNTS: Run = Run {
 ///   The server goes on over the new driver, and `worker`'s new run commits.
 /// - Then the server is started again. The clients that have nothing mapped
 ///   bind again and find what they committed. `mapped` ends by a fault, a read
-///   of nothing (2), and nobody starts it again until C73 does.
+///   of nothing (2). The root server starts it again by itself, and it finds
+///   its object.
 /// - `past-end` ends by a fault too: a page that its pager can't supply (3).
+///   It is a task, and stays ended.
 /// - Each job of the server and of the drivers holds the same afterwards.
 const STORED: Run = Run {
     name: "store",
@@ -1514,6 +1638,7 @@ const STORED: Run = Run {
         "owner: another manager's objects aren't there for it",
         "ended past-end run 1: fault 3 at ",
         "mapped: its object is gone, and it reads it",
+        "mapped: found its object after its own restart",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
     ],
@@ -1524,12 +1649,18 @@ const STORED: Run = Run {
         ("ended storage run 1: ", "storage: mounted "),
         ("storage: mounted ", "ready storage run 2"),
         ("ready storage run 2", "worker: found its objects"),
+        ("ended mapped run 1: fault 2 at ", "ready mapped run 2"),
     ],
     reject: &[
         " panicked: ",
         "storage: the volume has stopped",
         "stays registered",
         "started storage run 3",
+        "started past-end run 2",
+        "started mapped run 3",
+        // Nobody asks for that one.
+        "asking for restart mapped",
+        "asking for start mapped",
     ],
     script: &[
         ("mapped: the volume has nothing more to write", "jobs"),
@@ -1538,7 +1669,8 @@ const STORED: Run = Run {
         ("ready worker run 2", "restart storage"),
         ("worker: found its objects after the restart", ""),
         ("ever:owner: found its object after the restart", ""),
-        ("ever:ended mapped run 1: fault 2 at ", "jobs"),
+        ("ever:ended mapped run 1: fault 2 at ", ""),
+        ("ever:ready mapped run 2", "jobs"),
         ("jobs of mapped: ", "entries"),
         ("entry mapped: ", "poweroff"),
     ],
@@ -1555,6 +1687,7 @@ const STORED: Run = Run {
         "entry storage: ",
         "entry worker: ",
         "entry owner: ",
+        "entry mapped: ",
     ],
     // The first step waits for all of the clients' work.
     script_step: LONG - 10,
@@ -1661,7 +1794,8 @@ const STORE_MEMORY: Run = Run {
 };
 
 /// A partition of the store's type with something else in it. The server
-/// says so and ends, which stops the boot, and nothing is written to it.
+/// says so and ends. Each of the runs that its bound allows does the same, and
+/// then the boot stops. Nothing is written to it.
 const STORE_FOREIGN: Run = Run {
     name: "store-foreign",
     images: Images::StoreStart,
@@ -1669,6 +1803,7 @@ const STORE_FOREIGN: Run = Run {
     require: &[
         "storage: the store's partition holds something else, or a damaged volume",
         "ended storage run 1: exit status 1",
+        "ended storage run 4: exit status 1",
     ],
     reject: &[
         "storage: formatted ",
@@ -1772,6 +1907,20 @@ const RUNS: &[Run] = &[
     },
     MONITOR,
     RESTARTS,
+    SUPERVISE,
+    Run {
+        name: "supervise-1-core",
+        config: "max-v3",
+        smp: 1,
+        ..SUPERVISE
+    },
+    Run {
+        name: "supervise-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..SUPERVISE
+    },
     Run {
         name: "failures",
         ..FAILURES
@@ -1841,7 +1990,7 @@ const RUNS: &[Run] = &[
     Run {
         name: "attack-1-core",
         smp: 1,
-        ..ATTACK
+        ..ATTACK_ENDED
     },
     Run {
         name: "attack-8-cores",
@@ -2562,7 +2711,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::DisplayNone
         | Images::Display
         | Images::DisplayHold
-        | Images::DisplayBusy => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::DisplayBusy
+        | Images::Supervise => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -2875,12 +3025,21 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let sick = || lines::last(seen, r.healthy, "running and ready");
     let fell = || {
         let drivers = r.restarts?.under_pcie;
-        let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)
-            .or_else(|| lines::fell(seen, &["pcie"], MANAGER_GOES.0, MANAGER_GOES.1))?;
+        let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)?;
         Some(format!("a driver ended by itself: \"{}\"", line.trim_end()))
     };
+    // Nothing takes the PCIe driver with it, so it never ends by itself, and
+    // is never not started but for the one thing that it loses.
+    let bus = || {
+        r.restarts?;
+        let lost = lines::lost_start(LOSES.0, LOSES.1);
+        let others = seen.lines().filter(|l| !l.contains(&lost));
+        let fell = lines::by_itself(others, &[LOSES.0]);
+        let fell = fell.map(|l| format!("{} ended by itself: \"{}\"", LOSES.0, l.trim_end()));
+        fell.or_else(|| lines::lost_for_good(seen, LOSES.0, LOSES.1, ASKED))
+    };
     // A crash first: the rest may only follow from it.
-    let bad = fell().or(missing).or_else(counted);
+    let bad = fell().or_else(bus).or(missing).or_else(counted);
     match bad.or_else(changed).or_else(sick) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -3180,9 +3339,9 @@ mod tests {
     }
 
     /// A start of the PCIe driver under way when the device manager goes
-    /// (recorded; seed 48).
+    /// (recorded, seed 48; the lines about what comes back are C73's).
     #[test]
-    fn a_pcie_driver_may_lose_a_start_with_the_device_manager_alone() {
+    fn a_pcie_driver_that_loses_a_start_must_come_back_by_itself() {
         let r = Run {
             restarts: FAULTS.restarts,
             ..EMPTY
@@ -3192,30 +3351,46 @@ mod tests {
         let goes = "user:2: asking for restart device-manager\r\n\
                     user:1: ended device-manager run 1: stopped\r\n";
         let lost = "user:1: not started pcie: it needs device-manager, which isn't ready\r\n";
+        let says = "user:1: pcie starts once device-manager is ready\r\n";
         let back = "user:1: ready device-manager run 2\r\n\
                     user:1: the device manager asks for pcie: 2 regions, 0 interrupts\r\n\
+                    user:1: started pcie run 3 spawn 20, which logs as user:185\r\n\
                     user:1: ready pcie run 3\r\n";
-        let seen = [bus, goes, lost, back, end].concat();
-        assert_eq!(judge(&r, 0, &seen), Ok(()));
         for seen in [
-            [bus, lost, goes, back, end].concat(),
-            [bus, goes, back, lost, end].concat(),
+            [bus, goes, lost, says, back, end].concat(),
+            [bus, lost, says, goes, back, end].concat(),
+            [bus, goes, back, end].concat(),
+        ] {
+            assert_eq!(judge(&r, 0, &seen), Ok(()));
+        }
+        // It stays away; or it comes back only since somebody asks.
+        let asked = "user:2: asking for start pcie\r\n";
+        let again = "user:2: asking for restart pcie\r\n";
+        for seen in [
+            [bus, goes, lost, end].concat(),
+            [bus, goes, lost, says, end].concat(),
+            [bus, goes, back, lost, says, end].concat(),
+            [bus, goes, lost, says, asked, back, end].concat(),
+            [bus, goes, lost, says, again, back, end].concat(),
         ] {
             let why = judge(&r, 0, &seen).unwrap_err();
             assert!(why.contains("not started pcie"), "{why}");
         }
-        // One that never came back is not well at the end, and the script
-        // waits for it.
-        assert!(FAULTS.healthy.contains(&"entry pcie: "));
-        let (up, _) = *FAULTS.restarts.unwrap().then.get(1).unwrap();
-        let up = up.strip_prefix(lines::EVER).unwrap();
-        assert!(up.split(lines::OR).all(|t| t.starts_with(MANAGER_GOES.1)));
-        assert!(up.split(lines::OR).any(|t| seen.contains(t)));
-        assert!(!up.split(lines::OR).any(|t| "ready pcie run 1".contains(t)));
-        // `judge` looks for a row's own texts as they are.
-        for (when, _) in RUNS.iter().flat_map(|r| r.script) {
-            assert!(!when.contains(lines::OR), "{when}");
+        // Any other loss, or an end that nobody asked for.
+        for other in [
+            "user:1: not started pcie: its spawn failed with error 2\r\n",
+            "user:1: ended pcie run 3: exit status 101\r\n",
+        ] {
+            for seen in [
+                [bus, goes, other, back, end].concat(),
+                [bus, goes, lost, says, back, other, end].concat(),
+            ] {
+                let why = judge(&r, 0, &seen).unwrap_err();
+                assert!(why.contains("pcie ended by itself"), "{why}");
+            }
         }
+        // One that isn't well at the end fails the run too.
+        assert!(FAULTS.healthy.contains(&"entry pcie: "));
     }
 
     /// What `kernel-off` and `kernel-returns` showed last, with the lines

@@ -648,6 +648,10 @@ const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 /// starts (C72; `programs/root-server/src/supervise.rs`).
 const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 
+/// The mark of a root server that can be told to leave a run alone that the
+/// memory server has cut off (C73; the same file).
+const LEAVE_CUT_OFF_MARKER: &[u8] = b"ASPIS-LEAVE-CUT-OFF";
+
 /// The marker of the storage server's start with a known disk key (C22;
 /// `aspis_storage::test_start`), which the server carries in a loaded segment
 /// in the boot test's images. There is no other build of it so far.
@@ -664,10 +668,11 @@ const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 6] = [
+const PROGRAM_MARKERS: [&[u8]; 7] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
+    LEAVE_CUT_OFF_MARKER,
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
@@ -677,11 +682,12 @@ const PROGRAM_MARKERS: [&[u8]; 6] = [
 /// programs' (C12), fuzz mode's (C71), the kernel arguments `test.power`'s
 /// (C72) and `test.panic=reset`'s (C73), `aspis-rt`'s test trap module's
 /// ([`RT_TEST_MARKER`]), the boot monitor's ([`MONITOR_MARKER`]), the early
-/// shutdown's ([`EARLY_OFF_MARKER`]), the known disk key's
+/// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
+/// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]) and the
 /// test authority's ([`AUTHORITY_MARKER`]): production images hold none of
 /// them.
-const TEST_MARKERS: [&[u8]; 12] = [
+const TEST_MARKERS: [&[u8]; 13] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -691,6 +697,7 @@ const TEST_MARKERS: [&[u8]; 12] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
+    LEAVE_CUT_OFF_MARKER,
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,

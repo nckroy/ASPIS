@@ -21,9 +21,7 @@
 //! check. It keeps its own account of what happened, and shares no code
 //! with the plan.
 //!
-//! **The two policies share the seeds.** An even seed has [`Interim`], and
-//! starts some entries again now and then; none of what only a supervising
-//! policy gets may happen there. An odd seed has [`Supervisor`], and then:
+//! The policy is the root server's, [`Supervisor`], and so:
 //!
 //! - no entry has more counted restarts within a window than its bound;
 //! - a client with `restart_with` never runs with an old run of its manager
@@ -291,6 +289,13 @@ enum Deed {
     End(Option<u64>),
 }
 
+/// What the memory server's numbers of the jobs of `run` of the entry `i`
+/// are here: its own, and its cache job's.
+fn numbers(i: usize, run: u16) -> [u32; 2] {
+    let job = 1_000 * i as u32 + u32::from(run);
+    [job, 1_000_000 + job]
+}
+
 /// One run of an entry, as it really is.
 #[derive(Clone, Debug, Default)]
 struct Instance {
@@ -395,29 +400,6 @@ type Restarts = Rc<RefCell<HashMap<usize, u64>>>;
 /// The policy's last verdict, with what it was on, until the model takes it.
 type Verdicts = Rc<RefCell<Option<(End, Verdict)>>>;
 
-/// The interim policy, but now and then an entry that isn't critical
-/// starts again.
-struct Sometimes {
-    rng: Rng,
-    restarts: Restarts,
-}
-
-impl Policy for Sometimes {
-    fn on_end(&mut self, now: u64, end: &End) -> Verdict {
-        assert!(!end.was_up || !matches!(end.how, How::NotStarted(_)));
-        // A restart that was to come has come.
-        self.restarts.borrow_mut().remove(&end.run.entry);
-        let verdict = Interim.on_end(now, end);
-        if verdict != Verdict::GoOn || end.is_success() || !self.rng.percent(20) {
-            return verdict;
-        }
-        let after_ms = self.rng.below(3_000);
-        let mut restarts = self.restarts.borrow_mut();
-        restarts.insert(end.run.entry, now + after_ms);
-        Verdict::Restart { after_ms }
-    }
-}
-
 /// [`Supervisor`], with the model's own count of what it restarts.
 struct Watched {
     policy: Supervisor,
@@ -447,8 +429,6 @@ impl Watched {
 }
 
 impl Policy for Watched {
-    const SUPERVISES: bool = true;
-
     fn on_end(&mut self, now: u64, end: &End) -> Verdict {
         assert!(!end.was_up || !matches!(end.how, How::NotStarted(_)));
         let i = end.run.entry;
@@ -494,8 +474,6 @@ enum Rest {
 }
 
 struct World {
-    /// Whether the policy supervises.
-    supervised: bool,
     rest: Rest,
     restarts: Restarts,
     verdicts: Verdicts,
@@ -544,9 +522,8 @@ struct World {
 const DEADLINE_LOG: u64 = REPEAT_MS;
 
 impl World {
-    fn new(m: Manifest<'static>, rng: Rng, supervised: bool) -> World {
+    fn new(m: Manifest<'static>, rng: Rng) -> World {
         World {
-            supervised,
             rest: Rest::NotYet,
             restarts: Restarts::default(),
             verdicts: Verdicts::default(),
@@ -679,7 +656,9 @@ impl World {
                 p.waits = waits;
             }
             Deed::CutOff => {
-                let number = 1_000 * i as u32 + u32::from(run);
+                // The job of an even run, and the cache job of an odd one.
+                let [job, cache] = numbers(i, run);
+                let number = if run.is_multiple_of(2) { job } else { cache };
                 let job = self.table.job(number);
                 assert_eq!(job, Some(Run { entry: i, run }));
                 row.cut_off(run);
@@ -797,11 +776,9 @@ impl World {
 
     /// B looks at the cells.
     fn look(&mut self) {
-        let (now, supervised) = (self.now, self.supervised);
+        let now = self.now;
         for i in 0..self.e.len() {
             self.look_at_wants(i);
-            let class = self.entry(i).class;
-            let critical = self.entry(i).critical;
             let r = &mut self.e[i];
             let Some(p) = r.now.as_mut() else { continue };
             let waited = p.seen.waits;
@@ -815,11 +792,6 @@ impl World {
             };
             if p.spawned && (p.tries_since.is_none() || p.waits || waited) {
                 p.tries_since = Some(now);
-            }
-            let success = class == Class::Once && p.ended == Some(Some(0));
-            if critical && p.seen.ended && !success && self.ending != Some(i) && !supervised {
-                // From here nothing may start.
-                self.halted = true;
             }
         }
     }
@@ -1012,7 +984,7 @@ impl World {
     /// Ends the rows of the running clients whose managers are all up, if
     /// every client has its answers. `waits` says that B waits.
     fn count_grants(&mut self, waits: bool) {
-        if !self.supervised || !self.all_granted() {
+        if !self.all_granted() {
             return;
         }
         for i in 0..self.e.len() {
@@ -1165,8 +1137,9 @@ impl World {
                 if fails {
                     return failed;
                 }
-                self.row(i)
-                    .register(run.run, 1_000 * i as u32 + u32::from(run.run));
+                let [job, cache] = numbers(i, run.run);
+                self.row(i).register(run.run, job);
+                self.row(i).register_cache(run.run, cache);
                 let calls = if self.rng.percent(15) && !self.quiet {
                     self.rng.below(8) as u32
                 } else {
@@ -1441,7 +1414,7 @@ impl World {
                 self.halted = true;
             }
             Line::NeverReady { run, .. } => {
-                assert!(self.supervised && !self.halted, "ended for good");
+                assert!(!self.halted, "ended for good");
                 let i = run.entry;
                 let p = self.e[i].now.as_ref().expect("it runs");
                 assert!(!self.is_up(i) && !p.seen.waits, "it is up, or waits");
@@ -1451,7 +1424,7 @@ impl World {
                 assert!(now >= since + within, "given up too soon");
             }
             Line::Lacks { entry, on } => {
-                assert!(self.supervised && self.e[entry].now.is_none());
+                assert!(self.e[entry].now.is_none());
                 self.e[entry].lacks = true;
                 match on {
                     On::Ready(m) => assert!(self.needs(entry).contains(&m)),
@@ -1461,7 +1434,6 @@ impl World {
             Line::GivenUp {
                 entry, critical, ..
             } => {
-                assert!(self.supervised);
                 assert_eq!(critical, self.entry(entry).critical);
                 self.e[entry].given_up = true;
             }
@@ -1480,7 +1452,7 @@ impl World {
         let i = run.entry;
         assert!(self.e[i].now.is_none(), "a part of e{i} is left");
         assert_eq!(run.run, self.e[i].run);
-        let (class, critical) = (self.entry(i).class, self.entry(i).critical);
+        let class = self.entry(i).class;
         // Its manager is only slow, and it holds nobody up.
         if let How::NotStarted(Why::Manager(m)) = how
             && self.entry(i).start == Start::OnRequest
@@ -1498,30 +1470,18 @@ impl World {
         r.waits_since = None;
         r.succeeded = class == Class::Once && how == How::Exit(0);
         r.given_up = false;
-        if self.supervised {
-            let failed = self.said_failed.remove(&i) == Some(true);
-            assert!(!failed || how != How::Exit(0), "e{i} said that it failed");
-            if let How::Ungranted(m) = how {
-                assert!(self.needs(i).contains(&m));
-                let most = self.e[i].ungranted_most;
-                assert!(most > self.restarts_of(i), "e{i} is ended after {most}");
-            }
-            (self.e[i].ungranted, self.e[i].ungranted_most) = (0, 0);
-            self.judged(run, how);
-            return;
+        let failed = self.said_failed.remove(&i) == Some(true);
+        assert!(!failed || how != How::Exit(0), "e{i} said that it failed");
+        if let How::Ungranted(m) = how {
+            assert!(self.needs(i).contains(&m));
+            let most = self.e[i].ungranted_most;
+            assert!(most > self.restarts_of(i), "e{i} is ended after {most}");
         }
-        let r = &mut self.e[i];
-        r.over = !self.restarts.borrow().contains_key(&i);
-        if critical && !r.succeeded && how != How::Stopped {
-            self.halted = true;
-        }
-        assert!(!matches!(
-            how,
-            How::Failed(_) | How::CutOff | How::Ungranted(_)
-        ));
+        (self.e[i].ungranted, self.e[i].ungranted_most) = (0, 0);
+        self.judged(run, how);
     }
 
-    /// What the supervising policy was told of an end, and what it said.
+    /// What the policy was told of an end, and what it said.
     fn judged(&mut self, run: Run, how: How) {
         let i = run.entry;
         let told = self.verdicts.borrow_mut().take();
@@ -1608,9 +1568,7 @@ impl World {
     fn check_wait<P: Policy>(&self, plan: &Plan<P>, until: Option<u64>) {
         assert!(self.starting.is_none() && self.ending.is_none());
         assert!(until.is_none_or(|u| u > self.now), "a wait that is over");
-        if self.supervised {
-            self.check_supervised(until);
-        }
+        self.check_policy(until);
         // What an ended client owes a server that still runs is asked again,
         // whether the client starts again or not.
         for (i, r) in self.e.iter().enumerate().filter(|(_, r)| r.now.is_none()) {
@@ -1705,8 +1663,8 @@ impl World {
         assert!(first.is_some() || self.complete || until.is_some() || self.waits_for_ready());
     }
 
-    /// What must hold besides when B waits, for a policy that supervises.
-    fn check_supervised(&self, until: Option<u64>) {
+    /// What the policy promises when B waits.
+    fn check_policy(&self, until: Option<u64>) {
         for with in &self.must_end {
             let gone = |&(m, run): &(usize, u16)| self.e[m].run != run || self.e[m].now.is_none();
             assert!(with.iter().any(gone), "none of {with:?} is gone");
@@ -1933,34 +1891,20 @@ fn hang_for_one(w: &mut World) {
 /// One run of the simulation. Returns the world as it ended.
 fn simulate(seed: u64, m: Manifest<'static>) -> World {
     assert!(passes(&m), "the manifest passes the checks");
-    let supervised = seed % 2 == 1;
-    let mut w = Guard(World::new(m.clone(), Rng::new(seed), supervised), seed);
+    let mut w = Guard(World::new(m.clone(), Rng::new(seed)), seed);
     let w = &mut w.0;
-    if supervised {
-        hang_for_one(w);
-        let m = w.m.clone();
-        let policy = Watched::new(&m, w);
-        run(w, Plan::new(&m, 1, policy).expect("every name is one"))
-    } else {
-        let policy = Sometimes {
-            rng: Rng::new(!seed),
-            restarts: w.restarts.clone(),
-        };
-        run(w, Plan::new(&m, 1, policy).expect("every name is one"))
-    }
+    hang_for_one(w);
+    let m = w.m.clone();
+    let policy = Watched::new(&m, w);
+    run(w, Plan::new(&m, 1, policy).expect("every name is one"))
 }
 
 /// Runs the plan in the world, until nothing runs any more.
 fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
     let mut waits_in_a_row = 0;
     for n in 0..MOST_STEPS {
-        if n == STEPS && w.supervised {
-            if w.rest == Rest::NotYet && !w.quiet {
-                w.settle();
-            }
-        } else if n == STEPS {
-            // The rest is a shutdown: everything that runs is stopped.
-            w.quiet = true;
+        if n == STEPS && w.rest == Rest::NotYet && !w.quiet {
+            w.settle();
         }
         w.look();
         w.count_grants(false);
@@ -2011,7 +1955,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                             w.ask(i, Asker::Monitor, Want::Stop);
                         }
                         None => {
-                            let empty = World::new(manifest_of(vec![]), Rng(1), false);
+                            let empty = World::new(manifest_of(vec![]), Rng(1));
                             return std::mem::replace(w, empty);
                         }
                     }
@@ -2023,8 +1967,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                 }
                 let deed = w.next_deed().map(|(at, _)| at);
                 match (until, deed) {
-                    (None, None) if waits_in_a_row > 5 && w.supervised => w.settle(),
-                    (None, None) if waits_in_a_row > 5 => w.quiet = true,
+                    (None, None) if waits_in_a_row > 5 => w.settle(),
                     (None, None) => w.meddle(),
                     (u, d) => {
                         let at = u.unwrap_or(u64::MAX).min(d.unwrap_or(u64::MAX));

@@ -9,7 +9,6 @@ use aspis_boot::badge::Run;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::settled::*;
-use aspis_boot::supervise::Supervisor;
 use common::boot::*;
 use common::*;
 
@@ -113,7 +112,7 @@ fn slow_entries_and_long_waits_take_their_time() {
 
 /// Runs the plan for `ms` with the rule beside it, as the root server does.
 /// Returns when the boot settled.
-fn beside<P: Policy>(b: &mut Boot<P>, scale: u32, ms: u64) -> Option<u64> {
+fn beside(b: &mut Boot, scale: u32, ms: u64) -> Option<u64> {
     let mut s = Settling::new(&b.m, scale, b.now);
     let end = b.now + ms;
     for _ in 0..MOST {
@@ -168,9 +167,7 @@ fn a_boot_that_fails_slowly_never_settles() {
             window_ms: 1_000_000,
             backoff_ms: 70_000,
         });
-        let m = manifest_of(vec![slow]);
-        let policy = Supervisor::new(&m, scale);
-        let mut b = Boot::of(m, scale, policy);
+        let mut b = Boot::scaled(manifest_of(vec![slow]), scale);
         assert_eq!(beside(&mut b, scale, 1_000_000_000), None);
         assert!(b.log.iter().any(|l| l.starts_with("boot stopped")));
         // Four starts, each ended at four times its deadline.

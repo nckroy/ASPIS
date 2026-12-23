@@ -63,8 +63,8 @@ pub fn needs() -> Vec<Entry> {
 }
 
 /// The storage server on the boot disk. It gets 8% of core 2. Nothing that
-/// needs the store can go on without it, so the boot waits for it, and a
-/// start that fails stops the boot.
+/// needs the store can go on without it, so the boot waits for it. A start
+/// that fails is tried again within the entry's bound, and then the boot stops.
 pub fn server() -> Entry {
     Entry::server(STORAGE, PROGRAM)
         .thread(Thread::on(2).priority(STORAGE_AT).budget_us(2_000, 25_000))

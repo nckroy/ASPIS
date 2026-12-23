@@ -86,6 +86,11 @@ pub fn fell<'s>(seen: &'s str, names: &[&str], from: &str, to: &str) -> Option<&
     let begin = seen.find(from).unwrap_or(seen.len());
     let (before, rest) = seen.split_at(begin);
     let after = rest.find(to).map_or("", |at| &rest[at..]);
+    by_itself(before.lines().chain(after.lines()), names)
+}
+
+/// The first of these lines that says so.
+pub fn by_itself<'s>(mut lines: impl Iterator<Item = &'s str>, names: &[&str]) -> Option<&'s str> {
     let of_one = |line: &str, name: &str| {
         let end = line.split_once(&format!("ended {name} run "));
         let how = end.and_then(|(_, run)| run.split_once(": "));
@@ -94,8 +99,43 @@ pub fn fell<'s>(seen: &'s str, names: &[&str], from: &str, to: &str) -> Option<&
             || line.contains(&format!("not started {name}: "))
             || !stopped
     };
-    let mut lines = before.lines().chain(after.lines());
     lines.find(|l| names.iter().any(|n| of_one(l, n)))
+}
+
+/// Why a start of the entry `name` that was given up, for want of `manager`,
+/// didn't come back by itself. `asked` is what somebody says who asks for
+/// one, before the name. None if each did come back: the root server says
+/// that it will, and then the entry starts and is ready, and nobody asked for
+/// it in between.
+pub fn lost_for_good(seen: &str, name: &str, manager: &str, asked: &[&str]) -> Option<String> {
+    let lost = lost_start(name, manager);
+    seen.match_indices(&lost).find_map(|(at, _)| {
+        let mut rest = &seen[at..];
+        for what in [
+            format!("{name} starts once {manager} is ready"),
+            format!("started {name} run "),
+        ] {
+            let Some(next) = rest.find(&what) else {
+                return Some(format!("no \"{what}\" after \"{lost}\""));
+            };
+            let before = rest[..next].lines();
+            let mut asks =
+                before.filter(|l| asked.iter().any(|a| l.ends_with(&format!("{a}{name}"))));
+            if let Some(l) = asks.next() {
+                return Some(format!(
+                    "\"{l}\" after \"{lost}\", which comes back by itself"
+                ));
+            }
+            rest = &rest[next + what.len()..];
+        }
+        let ready = format!("ready {name} run ");
+        (!rest.contains(&ready)).then(|| format!("no \"{ready}\" after \"{lost}\""))
+    })
+}
+
+/// What the root server says of a start of `name` that lost `manager`.
+pub fn lost_start(name: &str, manager: &str) -> String {
+    format!("not started {name}: it needs {manager}")
 }
 
 /// What a step of a script sends.
@@ -126,9 +166,6 @@ pub const QEMU: &str = "qemu:";
 /// What a step's text begins with that may have come before the step's turn,
 /// while the script was at another.
 pub const EVER: &str = "ever:";
-
-/// What parts the texts after [`EVER`] when any of them will do.
-pub const OR: char = '|';
 
 /// "Whenever this appears, send that", so many times at most, whatever step
 /// the script is at.
@@ -163,8 +200,7 @@ impl Script {
     /// nothing, for a step that only waits.
     /// Each text must come `within` that long of the one before, so a run
     /// that waits in vain says for what, and soon. After [`EVER`], a text
-    /// counts that came at any time, or any of several with [`OR`] between
-    /// them.
+    /// counts that came at any time.
     pub fn new(steps: Vec<(String, String)>, within: Duration) -> Script {
         Script {
             steps,
@@ -217,7 +253,7 @@ impl Script {
         }
         let (when, send) = self.steps.get(self.next)?;
         match when.strip_prefix(EVER) {
-            Some(any) => _ = any.split(OR).find_map(|when| seen.find(when))?,
+            Some(when) => _ = seen.find(when)?,
             None => {
                 let found = seen.get(self.from..)?.find(when.as_str())?;
                 self.from += found + when.len();
@@ -342,6 +378,33 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_was_lost_comes_back_by_itself() {
+        let why = |seen: &str| lost_for_good(seen, "disk", "bus", &["asking for start "]);
+        let lost = "not started disk: it needs bus, which isn't ready\r\n";
+        let says = "disk starts once bus is ready\r\n";
+        let back = "started disk run 3 spawn 9\r\nready disk run 3\r\n";
+        let asked = "asking for start disk\r\n";
+        assert_eq!(why("started disk run 1\n"), None);
+        assert_eq!(why(&[lost, says, back].concat()), None);
+        // Asked for before, or for another.
+        let other = "asking for start disk-1\r\n";
+        assert_eq!(why(&[asked, lost, other, says, other, back].concat()), None);
+        for seen in [
+            [lost, says].concat(),
+            [lost, back].concat(),
+            [says, back, lost].concat(),
+            [lost, says, "started disk run 3\n"].concat(),
+            [lost, asked, says, back].concat(),
+            [lost, says, asked, back].concat(),
+            // The first comes back, and the second doesn't.
+            [lost, says, back, lost].concat(),
+            [lost, says, back, lost, says].concat(),
+        ] {
+            assert!(why(&seen).is_some(), "{seen}");
+        }
+    }
+
+    #[test]
     fn who_ended_by_itself() {
         let names = ["disk", "disk-1"];
         let fell = |seen: &'static str| fell(seen, &names, "restart bus", "ready bus run 2");
@@ -389,18 +452,6 @@ mod tests {
             s.due(seen, Duration::ZERO),
             Some(Send::Line("jobs\n".into()))
         );
-    }
-
-    #[test]
-    fn any_of_several_texts_that_ever_came_will_do() {
-        for seen in ["b\nx\n", "x\na\n"] {
-            let mut s = Script::new(pairs(&[("x", "one"), ("ever:a|b", "two")]), WITHIN);
-            assert_eq!(s.due("c\n", Duration::ZERO), None);
-            assert_eq!(s.due(seen, Duration::ZERO), Some(Send::of("one")));
-            assert_eq!(s.due(seen, Duration::ZERO), Some(Send::of("two")));
-        }
-        let mut s = Script::new(pairs(&[("ever:a|b", "one")]), WITHIN);
-        assert_eq!(s.due("c\n", Duration::ZERO), None);
     }
 
     /// A rule answers at any step, as often as it may, and a step may be met

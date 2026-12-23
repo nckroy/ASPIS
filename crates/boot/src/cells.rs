@@ -16,14 +16,15 @@
 //! | last | S | the run, and its last report |
 //! | failed | S | the run's first report that it failed, by its detail, and the run |
 //! | job | B | the number that the memory server gave the run's job, and the run |
-//! | cut off | S | the run whose job the memory server cut off |
+//! | cache | B | the same of the run's cache job, if the entry has one |
+//! | cut off | S | the run of which the memory server cut a job off |
 //! | ended | K | the run's first fault, then the run |
 //! | wanted | each [`Asker`] its own | what is asked of B |
 //!
 //! Two cells of the row go the other way. **Shown**, which B writes and M
 //! reads, holds what the plan knows of the entry ([`Shown`]). The plan is
 //! B's alone. And S finds the run of a job that was cut off by the number
-//! that B wrote into **job** ([`Table::job`]).
+//! that B wrote into **job** or **cache** ([`Table::job`]).
 //!
 //! There is no queue, so nothing overflows.
 //!
@@ -381,6 +382,7 @@ pub struct Row {
     last: AtomicU64,
     failed: AtomicU64,
     job: AtomicU64,
+    cache: AtomicU64,
     cut_off: AtomicU64,
     fault: [AtomicU64; 3],
     ended: AtomicU64,
@@ -396,6 +398,7 @@ impl Row {
             last: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             job: AtomicU64::new(0),
+            cache: AtomicU64::new(0),
             cut_off: AtomicU64::new(0),
             fault: [const { AtomicU64::new(0) }; 3],
             ended: AtomicU64::new(0),
@@ -459,7 +462,7 @@ impl Row {
         }
     }
 
-    /// Records that the memory server cut the job of `run` off
+    /// Records that the memory server cut a job of `run` off
     /// ([`Table::job`]).
     pub fn cut_off(&self, run: u16) {
         self.cut_off.store(run.into(), Release);
@@ -561,7 +564,7 @@ impl Row {
         (run != 0 && run_of(word) == run).then_some((word >> NUMBER) as u32)
     }
 
-    /// Whether the memory server cut the job of `run` off.
+    /// Whether the memory server cut the job of `run` off, or its cache job.
     pub fn is_cut_off(&self, run: u16) -> bool {
         run != 0 && self.cut_off.load(Acquire) == u64::from(run)
     }
@@ -572,6 +575,14 @@ impl Row {
     pub fn register(&self, run: u16, number: u32) {
         let word = u64::from(number) << NUMBER | u64::from(run);
         self.job.store(word, Release);
+    }
+
+    /// The same for the run's cache job (ADR 0077, rule 7). A storage server
+    /// that can't get pages for what it serves is of no use, so a cut-off of
+    /// this job ends the run too.
+    pub fn register_cache(&self, run: u16, number: u32) {
+        let word = u64::from(number) << NUMBER | u64::from(run);
+        self.cache.store(word, Release);
     }
 
     /// The first fault of `run`, if K saw one.
@@ -622,6 +633,7 @@ impl Row {
             &self.last,
             &self.failed,
             &self.job,
+            &self.cache,
             &self.cut_off,
             a,
             b,
@@ -641,6 +653,7 @@ impl Row {
             last,
             failed,
             job,
+            cache,
             cut_off,
             a,
             b,
@@ -655,6 +668,7 @@ impl Row {
             last: last.into(),
             failed: failed.into(),
             job: job.into(),
+            cache: cache.into(),
             cut_off: cut_off.into(),
             fault: [a.into(), b.into(), c.into()],
             ended: ended.into(),
@@ -665,7 +679,7 @@ impl Row {
 }
 
 /// The words of a [`Row`].
-pub const ROW_WORDS: usize = 10 + ASKERS.len();
+pub const ROW_WORDS: usize = 11 + ASKERS.len();
 
 /// M's half.
 impl Row {
@@ -692,17 +706,19 @@ impl Table {
         self.0.get(entry)
     }
 
-    /// S: the run whose job has the memory server's `number`, for
-    /// [`Row::cut_off`]. None for a number that no entry's last job has: it
-    /// is of an ended run, or of no entry.
+    /// S: the run whose job, or cache job, has the memory server's `number`,
+    /// for [`Row::cut_off`]. None for a number that no entry's last jobs have:
+    /// it is of an ended run, or of no entry.
     pub fn job(&self, number: u32) -> Option<Run> {
         if number == 0 {
             return None;
         }
         self.0.iter().enumerate().find_map(|(entry, row)| {
-            let word = row.job.load(Acquire);
-            let run = run_of(word);
-            ((word >> NUMBER) as u32 == number).then_some(Run { entry, run })
+            [&row.job, &row.cache].into_iter().find_map(|cell| {
+                let word = cell.load(Acquire);
+                let run = run_of(word);
+                ((word >> NUMBER) as u32 == number).then_some(Run { entry, run })
+            })
         })
     }
 }

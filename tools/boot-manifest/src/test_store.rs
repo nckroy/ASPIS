@@ -10,6 +10,13 @@
 //! of core 0 with its monitor. The drivers and the server have 17%, so 49%
 //! are left for the clients, and for the memory server's 17%.
 //!
+//! **The clients' grants are without `restart_with`,** so a restart of the
+//! server ends none of them. One that has nothing mapped binds again and goes
+//! on. `mapped` is there to show the other kind: it touches an object that
+//! went with the server's run, ends by the fault, and starts again as after
+//! any other end. A server of a node that maps objects should have a grant
+//! with `restart_with` (ADR 0073, rule 2).
+//!
 //! **At most four entries have a grant on the server**
 //! (`aspis_storage::wire::LIMITS`).
 //!
@@ -23,7 +30,7 @@ use aspis_interfaces::aspis::store::v1 as store;
 
 use crate::entries;
 use crate::entries::storage::{self, STORAGE, STORE};
-use crate::table::{Entry, Resource, Thread, allows};
+use crate::table::{Class, Entry, Resource, Thread, allows};
 use crate::test_entries::PROGRAM;
 
 /// Under a client's name: the grant on the server.
@@ -77,7 +84,11 @@ pub fn clients() -> Vec<(&'static str, Entry)> {
     vec![
         (worker, w.env(PAGES, LARGE.to_string())),
         (owner, o.env("OTHER", WORKER.to_string())),
-        client("past-end", PAST_END, 3, 1_000),
+        {
+            // The fault that ends it is what it is there for.
+            let (past_end, p) = client("past-end", PAST_END, 3, 1_000);
+            (past_end, p.class(Class::Once))
+        },
         client("mapped", MAPPED, 0, 1_000),
     ]
 }

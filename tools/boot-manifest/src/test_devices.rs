@@ -116,8 +116,9 @@ const READ: Option<&[&str]> = Some(&["read"]);
 
 /// The clients of the fault runs. The disks' and the network's share memory
 /// with a driver, which goes when the driver's run ends, so a fault can end
-/// them. The script then starts them again, and what they must know lasts in
-/// their keep memory.
+/// them. The root server then starts them again, and what they must know lasts
+/// in their keep memory. Their grants are without `restart_with`: a client that
+/// the end of its driver's run didn't hurt goes on, and binds again.
 pub fn load() -> Vec<(&'static str, Entry)> {
     vec![
         client("t-load-disk", |e| {

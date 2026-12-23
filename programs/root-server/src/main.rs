@@ -47,7 +47,7 @@
 //! | [`entropy`] | the seed, the restore eventcount, request-ID prefixes and the root server's own grant for them | |
 //! | [`display`] | the framebuffers | C24 |
 //! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
-//! | [`supervise`] | what an end means | C73 |
+//! | [`supervise`] | the bridge to the policy for what an end means | C73: the reboot |
 //! | [`last_boot`] | the panic region: the last boot's report, and the count of failed boots | C73: the reason for a reboot |
 //! | `monitor` | the boot monitor, in test builds | |
 //!

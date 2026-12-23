@@ -26,8 +26,9 @@
 //!   the nonce and the first prefix are all drawn first, so a start without
 //!   entropy changes nothing on the disk.
 //!
-//! A start that fails ends the process ([`End`]). Storage is a critical
-//! entry, so the boot stops, and the log says why.
+//! A start that fails ends the process ([`End`]), and the log says why. The
+//! root server starts the entry again within its bound. Storage is critical,
+//! so past that the boot stops.
 //!
 //! **No secret is ever logged or printed:** not the key, not the seed, and
 //! no prefix. [`Secret`] wipes what it held.

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What the servers of the boot test share: `store`, `offer`, `deaf` and
-//! `flood`.
+//! What the servers of the boot test share: `store`, `offer`, `deaf`, `flood`
+//! and `keeper`.
 
 use core::cell::RefCell;
 
@@ -22,11 +22,11 @@ use idl_rt::error::CallError;
 
 use crate::{Process, limit};
 
-/// For three grants, and two sessions that no bind makes.
+/// For four grants, and two sessions that no bind makes.
 const LIMITS: Limits = Limits {
     slots: 64,
     runtime_slots: 16,
-    grants: 3,
+    grants: 4,
     issued: 2,
     badges: Bound { floor: 2, max: 8 },
     held: Bound { floor: 1, max: 4 },
@@ -107,7 +107,7 @@ impl Objects for Itself {
 }
 
 /// The tables that [`LIMITS`] needs.
-pub type Tables<'s, 'n> = Server<'s, Rt, Notes<'n>, 3, 6, 48, 4, 36, 8>;
+pub type Tables<'s, 'n> = Server<'s, Rt, Notes<'n>, 4, 7, 56, 4, 36, 8>;
 
 /// Starts serving, on the endpoint that CAPS names `endpoint`.
 pub fn start<'s, 'n>(

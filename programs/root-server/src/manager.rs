@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
 use aspis_boot::cells::{Conditions, Expected, Mark, Offers, Report, Row, Work};
-use aspis_boot::check::{MAX_OFFERS, ROOT_SHARES};
+use aspis_boot::check::{MAX_OFFERS, ROOT_SHARES, gets_pool};
 use aspis_boot::manifest::consts::MAX_CONDITIONS;
 use aspis_boot::manifest::types::Manifest;
 use aspis_call::accounts::Payer;
@@ -37,6 +37,7 @@ use aspis_interfaces::aspis::manager::v1::{
     self as manager,
     errors::{Error, detail},
     methods,
+    types::Status,
 };
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::sched_control::v1::{self as sched_control, errors::Error as Refusal};
@@ -55,6 +56,7 @@ use crate::entry::{Names, names, text};
 use crate::log::{self, Level};
 use crate::serve::{self, Desked, Tables};
 use crate::slots::{Place, Rows, delete};
+use crate::supervise;
 use crate::threads::{HIGH, Seat, Spec};
 
 /// What S starts with.
@@ -119,6 +121,8 @@ pub struct Known {
     condition_names: [&'static str; MAX_CONDITIONS as usize],
     expected: [Expected; ENTRIES],
     offers: [Offers; ENTRIES],
+    /// The memory server's place: the entry that gets the pool.
+    lender: Option<usize>,
 }
 
 static KNOWN: Handoff<Known> = Handoff::new();
@@ -131,6 +135,7 @@ pub fn know(m: &Manifest<'static>) {
         condition_names: [""; MAX_CONDITIONS as usize],
         expected: [Expected::default(); ENTRIES],
         offers: [Offers::default(); ENTRIES],
+        lender: m.entries.iter().position(|e| gets_pool(&e)),
     };
     let of = known.expected.iter_mut().zip(&mut known.offers);
     for (name, (expected, offers)) in known.names.iter().zip(of) {
@@ -326,6 +331,25 @@ impl Manager {
             .line(level, (name, run), "the manager thread's", what);
     }
 
+    /// The memory server says that it cut off the job with this number. B
+    /// then ends the job's run.
+    fn cut_off(&mut self, who: &Who, number: u32) {
+        match cells::TABLE.job(number) {
+            Some(_) if supervise::leaves_cut_off() => {}
+            Some(run) => {
+                if let Some(row) = cells::TABLE.row(run.entry) {
+                    row.cut_off(run.run);
+                }
+            }
+            // Its run has ended meanwhile, or it is of no entry.
+            None => self.say(
+                who,
+                Level::WARNING,
+                format_args!("cut off the job {number}, which no entry has now"),
+            ),
+        }
+    }
+
     /// Takes the capability `at` that the run hands over as `mark`, and puts
     /// it in the entry's slot `to`. Refuses it before it is moved, if the
     /// run can't hand it over now.
@@ -508,6 +532,9 @@ impl manager::Server for Manager {
         }
         who.row.report(who.run, report);
         who.row.meet(who.run, met);
+        if known.lender == Some(who.entry) && report.status == Status::DEGRADED {
+            self.cut_off(&who, report.detail);
+        }
         cells::news();
         let unknown_ = Unknown::default();
         Ok(methods::report::Reply { unknown_ })
