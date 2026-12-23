@@ -850,6 +850,46 @@ fn a_session_has_its_grants_role() {
     }
 }
 
+/// A session that opens later has a larger number, whatever ended before it,
+/// though it gets the row of one that ended. A driver tells by it which of a
+/// client's sessions is the newer (C24).
+#[test]
+fn a_sessions_number_only_grows() {
+    let mut w = World::with_grants(0..2);
+    let number = |w: &World, b: Badge| {
+        let Lookup::Session(id) = w.reg.lookup(b) else {
+            panic!("a session's badge");
+        };
+        (w.reg.session(id).unwrap().number, id)
+    };
+    let mut last = 0;
+    let mut rows = BTreeSet::new();
+    for round in 0..200 {
+        // One that stays, and one that ends before it.
+        let c = w.bind(round % 2).unwrap();
+        let old = w.badge(c);
+        let c = w.bind(1 - round % 2).unwrap();
+        let new = w.badge(c);
+        let ((first, _), (second, id)) = (number(&w, old), number(&w, new));
+        assert!(last < first && first < second, "{last} {first} {second}");
+        // Another badge of the session has the session's, and takes none.
+        let dup = w.reg.dup(old, &w.port).unwrap().badge;
+        assert_eq!(number(&w, dup).0, first);
+        w.reg.close_badge(old, &w.port, &mut w.rest);
+        assert_eq!(number(&w, dup).0, first, "it outlives the first badge");
+        w.reg.close_badge(dup, &w.port, &mut w.rest);
+        w.reg.close_badge(new, &w.port, &mut w.rest);
+        rows.insert(format!("{id:?}"));
+        last = second;
+    }
+    assert_eq!(last, 400, "one for each session, and none for a dup");
+    assert!(rows.len() < 10, "the rows were used again: {rows:?}");
+    // A bind that is refused opens none.
+    assert!(w.bind_to(&One, 0, bind_req(Some([1; 32]), None)).is_err());
+    let c = w.bind(0).unwrap();
+    assert_eq!(number(&w, w.badge(c)).0, 401);
+}
+
 #[test]
 fn each_badge_closes_alone_and_the_last_ends_the_session() {
     let mut w = World::with_grants(0..1);

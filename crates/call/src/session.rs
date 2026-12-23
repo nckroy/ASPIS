@@ -150,6 +150,11 @@ pub struct GrantId(pub(crate) u8);
 /// One session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Session {
+    /// Which of the server's sessions it is, counted from 1 as they open: a
+    /// newer one's is larger, and no other has it while the server runs. A
+    /// [`SessionId`] and a badge's index are used again, so neither says
+    /// which of two is newer. Every badge of the session has this number.
+    pub number: u64,
     pub of: Of,
     /// The minor it speaks, fixed when it was made: its bind's (ADR 0014,
     /// rule 4), or for a session that no bind made the highest the server
@@ -303,6 +308,8 @@ pub struct Registry<C, const G: usize, const A: usize, const N: usize> {
     /// Whose room is whose. The reply cache and the streams charge it too.
     pub accounts: Accounts<A>,
     sessions: [Option<Session>; N],
+    /// How many sessions have opened: the last one's number.
+    opened: u64,
     badges: [Option<BadgeRow<C>>; N],
     /// Why each index's last badge ended.
     ended: [SessionEnd; N],
@@ -347,6 +354,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             badges_per_session: limits.badges_per_session,
             accounts: Accounts::new(limits, shared),
             sessions: [None; N],
+            opened: 0,
             badges: core::array::from_fn(|_| None),
             ended: [SessionEnd::UNKNOWN; N],
             indexes: Indexes::new(epoch).map_err(NotStarted::Epoch)?,
@@ -475,8 +483,11 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             LimitKind::SESSIONS,
             port,
         )?;
+        // It can't run out.
+        self.opened = self.opened.saturating_add(1);
         if let Some(s) = self.sessions.get_mut(usize::from(opened.session.0)) {
             *s = Some(Session {
+                number: self.opened,
                 of: o.of,
                 minor: o.minor,
                 granted: o.granted,
