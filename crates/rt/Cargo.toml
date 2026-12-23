@@ -71,6 +71,10 @@ blake2 = { workspace = true, features = ["zeroize"] }
 aspis-seal = { path = "../seal", features = ["crash"] }
 # How a root record tells the volume's key, which hashes that key.
 aspis-store.workspace = true
+# Encrypted copies of crashed servers' memory, for `crash_stack` too, and the
+# servers that crashed.
+aspis-core-dump.workspace = true
+aspis-crash-copy.workspace = true
 
 [lints]
 workspace = true

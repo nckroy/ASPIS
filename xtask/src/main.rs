@@ -1484,6 +1484,8 @@ fn services_tests() {
                 "-p",
                 "aspis-tree-replica",
                 "-p",
+                "aspis-crash-copy",
+                "-p",
                 "aspis-net",
                 "-p",
                 "aspis-ip-server",
@@ -2963,6 +2965,8 @@ fn lint() {
         "-p",
         "aspis-tree-replica",
         "-p",
+        "aspis-crash-copy",
+        "-p",
         "aspis-net",
         "-p",
         "aspis-ip-server",
@@ -3226,10 +3230,13 @@ fn lint() {
             .args(["-p", "aspis-object-id", "--no-default-features"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
+    // Without `alloc`: the generated bindings, and aspis-crash-copy, which the
+    // copier of a crashed server's memory is to run without a heap.
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "idl-rt", "-p", "aspis-interfaces"])
+            .args(["-p", "aspis-crash-copy"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-crypto without `alloc`, on its own: its default families turn
