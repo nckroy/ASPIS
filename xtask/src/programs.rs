@@ -57,8 +57,8 @@ use std::{env, fs};
 use aspis_elf::{PAGE, Plan, page_up};
 
 use super::{
-    Code, FIXED_KEY_MARKER, Flavor, build_dir, fail, has_marker, program_loaded, root, run_cmd,
-    rustflags, source_date_epoch, std_lib,
+    Code, FIXED_KEY_MARKER, Flavor, STD_MARKER, build_dir, fail, has_marker, program_loaded, root,
+    run_cmd, rustflags, source_date_epoch, std_lib,
 };
 
 /// The link flags every program's `build.rs` gives, one argument each,
@@ -661,8 +661,9 @@ fn dependencies(tree: &str) -> Result<(), String> {
 /// is loaded, and nothing after it. Its debugging information is several
 /// times as long, since `std` and Cedar are large.
 ///
-/// Refuses one over its limits, one that names a folder of this machine, and
-/// one whose hash key isn't as `flavor` has it.
+/// Refuses one over its limits, one that names a folder of this machine, one
+/// that doesn't load the marker of ASPIS's `std`, so that no check of an image
+/// can miss it, and one whose hash key isn't as `flavor` has it.
 fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
     for folder in folders() {
         if has_marker(whole, folder.as_bytes()) {
@@ -679,9 +680,11 @@ fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
             "{relocations} relocations, more than {STD_RELOCATIONS_MOST}"
         ));
     }
-    let fixed = program_loaded(&file)
-        .iter()
-        .any(|l| has_marker(l, FIXED_KEY_MARKER));
+    let loads = |marker| program_loaded(&file).iter().any(|l| has_marker(l, marker));
+    if !loads(STD_MARKER) {
+        return Err("it lacks the marker of ASPIS's std".into());
+    }
+    let fixed = loads(FIXED_KEY_MARKER);
     if fixed != (flavor == Flavor::Test) {
         return Err(format!(
             "a {} build {} the hash key that everybody knows",
@@ -1005,12 +1008,17 @@ mod tests {
     }
 
     /// A program with `std` is refused with a folder of this machine in it,
-    /// or with the other flavor's hash key.
+    /// without the marker of its `std`, or with the other flavor's hash key.
     #[test]
     fn what_a_program_with_std_may_hold() {
         use aspis_elf::writer::Writer;
 
-        let plain = Writer::program().build();
+        let bare = Writer::program().build();
+        let e = std_program(Flavor::Production, &bare).unwrap_err();
+        assert_eq!(e, "it lacks the marker of ASPIS's std");
+        let mut w = Writer::program();
+        w.patch(aspis_elf::writer::layout::RELRO + 0x40, STD_MARKER);
+        let plain = w.build();
         let cut = std_program(Flavor::Production, &plain).unwrap();
         assert!(cut.len() <= plain.len());
         assert_eq!(check(&cut), check(&plain));
