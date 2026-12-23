@@ -48,37 +48,79 @@ struct Seen {
     outside: u64,
     person: u64,
     insisted: u64,
-    /// Disputes that a person ended, and that servers did.
+    /// Disputes that a person ended, that they ended by saying what the
+    /// servers did, and that servers ended.
     settled: u64,
+    sided: u64,
     ended: u64,
+    /// Refused only because of what a person said: it doesn't differ from
+    /// the date.
+    crept: u64,
+    /// Taken although a person had confirmed another time before, and
+    /// servers had agreed with it since.
+    lasted: u64,
     /// Dates that honest servers put right, by over a minute.
     right: u64,
     /// How often the old trust stood in for an unproven one.
     kept: u64,
     late: u64,
     durable: u64,
+    /// Runs that the test couldn't follow to their end.
+    lost: u64,
 }
 
-/// Whose word the date is, as the test follows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Word {
-    Record,
-    Servers,
-    Person,
+/// What somebody said: the earliest and the latest that it could be at a
+/// moment.
+#[derive(Clone, Copy, Debug)]
+struct Said {
+    earliest: i128,
+    latest: i128,
+    at: u64,
+}
+
+impl Said {
+    /// How much time lies between the two at this moment. The count drifts
+    /// by a ten thousandth.
+    fn apart(self, other: Said, now: u64) -> i128 {
+        let later = |s: Said| {
+            let age = now - s.at;
+            let (age, drift) = (i128::from(age), i128::from(age.div_ceil(10_000)));
+            (s.earliest + age - drift, s.latest + age + drift)
+        };
+        let (a, b) = (later(self), later(other));
+        (a.0 - b.1).max(b.0 - a.1)
+    }
+}
+
+/// Whether it is over a minute. None if it is too close to call, since the
+/// middle of an answer is rounded.
+fn differs(apart: i128) -> Option<bool> {
+    let over = apart - i128::from(DIFFERS);
+    (over.abs() > 4).then_some(over > 0)
 }
 
 struct Run<'a> {
     rng: Rng,
     b: Bench,
-    word: Word,
+    /// What a person last said, while it counts.
+    person: Option<Said>,
+    /// Whether a reading may have contradicted it unseen.
+    unsure: bool,
+    /// Whether servers have agreed with it since.
+    agreed: bool,
     insisted: bool,
     disputed: bool,
+    /// What the servers said when they last differed and weren't taken.
+    against: Option<Said>,
     by_person: u64,
     floor: i128,
     late: bool,
     /// Whether the machine ever stood still. A pause from before a
     /// confirmation may show after it.
     stood: bool,
+    /// Whether the test can't follow it any more, and the run is over: a
+    /// comparison was too close to call, or hangs on an unseen reading.
+    lost: bool,
     seen: &'a mut Seen,
 }
 
@@ -95,14 +137,14 @@ impl Run<'_> {
             self.late = true;
             self.seen.late += 1;
             if late.taken == Taken::Overruled {
-                (self.word, self.insisted, self.disputed) = (Word::Record, false, false);
+                (self.person, self.insisted, self.disputed) = (None, false, false);
             }
         }
         for (_, problem, _) in std::mem::take(&mut self.b.refused) {
-            // In a dispute, that is what is shown.
-            if problem == Problem::JUMPED && self.word == Word::Person {
-                self.word = Word::Record;
-            }
+            // It may be far from what the person said, or not. In a dispute,
+            // that one is what is shown.
+            let may = [Problem::JUMPED, Problem::NETWORK_DIFFERS].contains(&problem);
+            self.unsure |= may && !self.insisted;
         }
     }
 
@@ -137,9 +179,25 @@ impl Run<'_> {
         self.pass(took);
         if self.b.confirm(date(time), at, go_back).is_ok() {
             self.b.vouched = wrong;
+            let now = self.b.now();
+            // What the date is now is what they said.
+            let guess = self.b.clock.status(now).guess.unwrap();
+            let (t, u) = (guess.time.as_nanos(), i128::from(guess.uncertainty));
+            let said = Said {
+                earliest: t - u,
+                latest: t + u,
+                at: now,
+            };
             self.seen.settled += u64::from(self.disputed);
-            self.insisted |= self.disputed;
-            (self.word, self.disputed) = (Word::Person, false);
+            if self.disputed || self.insisted {
+                // Only somebody who says something else has insisted.
+                let apart = said.apart(self.against.unwrap(), now);
+                let insists = differs(apart).unwrap_or(true);
+                self.seen.sided += u64::from(!insists);
+                self.insisted = insists;
+            }
+            (self.person, self.unsure, self.agreed) = (Some(said), false, false);
+            self.disputed = false;
             self.by_person = self.b.clock.confirmed();
             if go_back {
                 self.floor = 0;
@@ -186,13 +244,29 @@ impl Run<'_> {
             // The middle is rounded down, by one at most.
             (earliest - (t + u)).max(t - u - latest)
         });
-        let edge = apart.is_some_and(|a| (a - i128::from(DIFFERS)).abs() <= 2);
-        let differs = apart.map(|a| a > i128::from(DIFFERS));
-        let seen = &mut *self.seen;
-        if edge {
+        let said = Said {
+            earliest,
+            latest,
+            at: now,
+        };
+        // From the date, and from what a person said.
+        let from_date = apart.map(|a| differs(a).ok_or(()));
+        let from_person = self.person.map(|p| differs(said.apart(p, now)).ok_or(()));
+        let both = (from_date.transpose(), from_person.transpose());
+        let (from_date, from_person) = match both {
+            (Ok(date), Ok(person)) => (date, person == Some(true)),
+            _ => {
+                self.lost = true;
+                return;
+            }
+        };
+        if self.unsure && from_person && from_date == Some(false) {
+            // It depends on what nobody can see from here.
+            self.lost = true;
             return;
         }
-        let want = match differs {
+        let seen = &mut *self.seen;
+        let want = match from_date.map(|d| d || from_person) {
             None if low || high => {
                 seen.none += 1;
                 false
@@ -205,32 +279,35 @@ impl Run<'_> {
                 *(if low { &mut seen.low } else { &mut seen.close }) += 1;
                 !low
             }
+            Some(true) if !low && !high && !from_person => {
+                seen.won += 1;
+                seen.lasted += u64::from(self.person.is_some() && self.agreed);
+                true
+            }
+            Some(true) if !low && !high && self.unsure && got.is_ok() => {
+                assert!(self.stood, "a person's word is gone");
+                self.person = None;
+                seen.won += 1;
+                true
+            }
             Some(true) if self.insisted => {
                 seen.insisted += 1;
+                self.against = Some(said);
                 assert_eq!(got, Err(NotAgreed::PersonDiffers));
                 false
             }
             Some(true) if low || high => {
                 seen.outside += 1;
-                self.disputed = true;
-                false
-            }
-            // In a dispute, `clock` doesn't show that a reading has
-            // contradicted the person since.
-            Some(true) if self.word == Word::Person && self.disputed && got.is_ok() => {
-                assert!(self.stood, "a person's word is gone");
-                seen.won += 1;
-                true
-            }
-            Some(true) if self.word == Word::Person => {
-                seen.person += 1;
-                self.disputed = true;
-                assert_eq!(got, Err(NotAgreed::PersonDiffers));
+                (self.disputed, self.against) = (true, Some(said));
                 false
             }
             Some(true) => {
-                seen.won += 1;
-                true
+                self.unsure = false;
+                seen.person += 1;
+                seen.crept += u64::from(from_date == Some(false));
+                (self.disputed, self.against) = (true, Some(said));
+                assert_eq!(got, Err(NotAgreed::PersonDiffers));
+                false
             }
         };
         assert_eq!(got.is_ok(), want, "{got:?}, {before:?}");
@@ -238,13 +315,13 @@ impl Run<'_> {
         if let Ok(agreed) = got {
             assert_eq!(network, NetworkState::AGREED);
             assert_eq!(agreed.number, shown.confirmed + 1);
-            assert_eq!(agreed.moved.is_some(), differs == Some(true));
+            assert_eq!(agreed.moved.is_some(), from_date == Some(true));
             seen.ended += u64::from(self.disputed);
-            (self.word, self.disputed) = (Word::Servers, false);
+            (self.agreed, self.disputed) = (true, false);
             self.b.vouched = wrong;
             let trust = self.b.clock.record().trust;
             seen.kept += u64::from(trust.is_some());
-            assert!(trust.is_none() || differs != Some(true));
+            assert!(trust.is_none() || from_date != Some(true));
         } else {
             assert_eq!(network, NetworkState::REFUSED);
             // Nothing but the dispute.
@@ -265,6 +342,17 @@ impl Run<'_> {
             seen.right += u64::from(got.is_ok_and(|a| a.moved.is_some()));
         }
         self.check();
+    }
+
+    /// Servers that walk away from the date, each time by less than a minute.
+    fn creep(&mut self) {
+        let step = self.rng.around(55 * S);
+        for n in 1..=4 {
+            if self.lost {
+                return;
+            }
+            self.agree(step * n);
+        }
     }
 
     /// The machine stands still, and the hardware clock is read, if it is.
@@ -307,6 +395,7 @@ fn an_agreement_goes_by_the_table() {
         }
     }
     println!("{seen:?}");
+    assert!(seen.lost < runs(1_000) / 8, "{seen:?}");
     for n in [
         seen.loading,
         seen.moved_on,
@@ -319,7 +408,10 @@ fn an_agreement_goes_by_the_table() {
         seen.person,
         seen.insisted,
         seen.settled,
+        seen.sided,
         seen.ended,
+        seen.crept,
+        seen.lasted,
         seen.right,
         seen.kept,
         seen.late,
@@ -355,9 +447,13 @@ fn run(seed: u64, seen: &mut Seen) {
     let mut run = Run {
         rng,
         b,
-        word: Word::Record,
+        person: None,
+        unsure: false,
+        agreed: false,
         insisted: false,
         disputed: false,
+        against: None,
+        lost: false,
         by_person: 0,
         floor: 0,
         late: false,
@@ -365,6 +461,10 @@ fn run(seed: u64, seen: &mut Seen) {
         seen,
     };
     for _ in 0..EVENTS {
+        if run.lost {
+            run.seen.lost += 1;
+            return;
+        }
         match run.rng.below(100) {
             0..=39 => {
                 let time = run.rng.time(1, 2 * MINUTE);
@@ -375,10 +475,11 @@ fn run(seed: u64, seen: &mut Seen) {
                 run.pass(time);
             }
             45..=66 => run.agree(0),
-            67..=71 => {
+            67..=70 => {
                 let wrong = run.wrong();
                 run.agree(wrong);
             }
+            71 => run.creep(),
             72..=77 => run.confirm(0, false),
             78..=79 => run.confirm(0, true),
             80..=81 => {
@@ -405,5 +506,9 @@ fn run(seed: u64, seen: &mut Seen) {
             }
         }
     }
-    run.settle();
+    if run.lost {
+        run.seen.lost += 1;
+    } else {
+        run.settle();
+    }
 }

@@ -262,7 +262,7 @@ fn a_time_that_does_not_differ_is_taken_unless_it_is_below_the_floor() {
     }
 }
 
-/// Rows 5 to 8, a nanosecond past the minute and years past it.
+/// The rows below, a nanosecond past the minute and years past it.
 #[test]
 fn a_time_that_differs_goes_by_whose_word_it_is() {
     for by in ALL {
@@ -408,6 +408,140 @@ fn old(by: By, wrong: i128) -> Clock {
     }
     assert!(clock.now(START).is_ok());
     clock
+}
+
+/// Servers that agree with a person once don't take their place: a lie of
+/// days is still held against what the person said.
+#[test]
+fn a_person_s_word_outlives_an_agreement() {
+    for days in [1, 300] {
+        for rounds in [0, 1, 5] {
+            let mut clock = dated(By::Person, 0);
+            for n in 1..=rounds {
+                let at = START + n * 6 * HOUR;
+                assert_eq!(honest(&mut clock, at).unwrap().moved, None);
+            }
+            let at = START + (rounds + 1) * 6 * HOUR;
+            let before = clock.status(at).floor;
+            let lie = clock.agreed(off(at, days * ns(DAY)), 0, at, at);
+            assert_eq!(lie, Err(NotAgreed::PersonDiffers), "after {rounds}");
+            assert_eq!(clock.now(at), Err(State::UNSYNCHRONIZED));
+            assert_eq!(clock.clock(at).problem, Some(Problem::NETWORK_DIFFERS));
+            assert_eq!(clock.status(at).floor, before);
+            // Honest ones settle it.
+            honest(&mut clock, at).unwrap();
+            assert!(right(&clock, at));
+        }
+    }
+}
+
+/// Servers can't walk away from a person's time in steps that are each too
+/// small to differ.
+#[test]
+fn servers_dont_creep_away_from_a_person() {
+    let round = 6 * HOUR;
+    for by in [By::Person, By::Insisting] {
+        for sign in [1, -1] {
+            let mut clock = dated(by, 0);
+            let mut refused = 0;
+            for n in 1..=120u64 {
+                let at = START + n * round;
+                // From where they were, and never below the floor's reach.
+                let guess = clock.status(at).guess.unwrap().time.as_nanos();
+                let next = date(guess + sign * ns(MINUTE));
+                let got = clock.agreed(next, 0, at, at);
+                refused += u64::from(got == Err(NotAgreed::PersonDiffers));
+                // A minute from what the person said, their second, and the
+                // drift of the count since.
+                let most = ns(MINUTE + S + (n * round).div_ceil(10_000));
+                let guess = clock.status(at).guess.unwrap().time.as_nanos();
+                let away = (guess - truth(at).as_nanos()).abs();
+                assert!(away <= most, "{by:?}: {away} away after {n}");
+            }
+            assert!(sign < 0 || refused > 0, "{by:?}");
+        }
+    }
+    // Where the last word is the servers' own, each step is taken.
+    let mut clock = dated(By::Servers, 0);
+    for n in 1..=120 {
+        let next = off(START, n * ns(MINUTE));
+        assert_eq!(clock.agreed(next, 0, START, START).unwrap().moved, None);
+    }
+}
+
+/// Servers that move the date by less than a minute make an honest hardware
+/// clock look as if it had jumped. That doesn't end the person's word.
+#[test]
+fn an_honest_clock_doesnt_contradict_a_person() {
+    let (mut clock, _) = ready();
+    read(&mut clock, truth(START), START);
+    clock.confirm(truth(START), START, false, START).unwrap();
+    let at = START + S;
+    read(&mut clock, truth(at), at);
+    assert!(clock.record().trust.is_some());
+    // Without a reading at hand, the clock keeps its offset.
+    let at = at + HOUR;
+    clock.agreed(off(at, ns(61 * S)), 0, at, at).unwrap();
+    let at = at + 10 * S;
+    read(&mut clock, truth(at), at);
+    assert_eq!(problem(&clock), Some(Problem::JUMPED));
+    let lie = clock.agreed(off(at, ns(300 * DAY)), 0, at, at);
+    assert_eq!(lie, Err(NotAgreed::PersonDiffers));
+    assert!(clock.now(at).is_err());
+    // One that is far from it does.
+    let at = at + 10 * S;
+    let paused = off(at, ns(DAY));
+    read(&mut clock, paused, at);
+    assert_eq!(clock.agreed(paused, 0, at, at).unwrap().number, 3);
+}
+
+/// A person who slipped and then says what the servers said hasn't insisted.
+/// So a later pause doesn't leave a wrong date in silence.
+#[test]
+fn a_corrected_slip_is_no_insisting() {
+    let later = START + 6 * HOUR;
+    let pause = ns(2 * DAY);
+    for slip in [YEAR, -YEAR] {
+        let (mut clock, _) = ready_from(date(truth(START).as_nanos() - 2 * YEAR));
+        clock.confirm(off(START, slip), START, true, START).unwrap();
+        assert!(honest(&mut clock, START).is_err());
+        // They are asked, and answer a minute later.
+        let at = START + MINUTE;
+        clock.confirm(truth(at), at, true, at).unwrap();
+        assert_eq!(honest(&mut clock, at).unwrap().moved, None);
+        // The machine stands still, and no clock shows it.
+        let now = off(later, pause);
+        assert!(clock.agreed(now, 0, later, later).is_err());
+        assert!(clock.now(later).is_err(), "two days behind, and silent");
+        assert_eq!(problem(&clock), Some(Problem::NETWORK_DIFFERS));
+        clock.confirm(now, later, false, later).unwrap();
+        assert!(clock.agreed(now, 0, later, later).is_ok());
+    }
+    // Who insisted on a wrong time, and then says the servers', no longer
+    // insists either.
+    let mut clock = dated(By::Person, YEAR);
+    assert!(honest(&mut clock, START).is_err());
+    clock.confirm(off(START, YEAR), START, true, START).unwrap();
+    assert_eq!(honest(&mut clock, START), Err(NotAgreed::PersonDiffers));
+    assert!(clock.now(START).is_ok(), "they insist");
+    clock.confirm(truth(START), START, true, START).unwrap();
+    assert!(honest(&mut clock, START).is_ok());
+    assert!(clock.agreed(off(START, YEAR), 0, START, START).is_err());
+    assert!(clock.now(START).is_err(), "they don't");
+    // The limit is the servers': over a minute from what they said.
+    for (away, insists) in [(MINUTE + S, false), (MINUTE + S + 1, true)] {
+        let mut clock = dated(By::Person, 0);
+        let servers = 10 * DAY;
+        let ask = |clock: &mut Clock| clock.agreed(off(START, ns(servers)), 0, START, START);
+        assert!(ask(&mut clock).is_err());
+        let near = off(START, ns(servers + away));
+        clock.confirm(near, START, false, START).unwrap();
+        assert!(clock.now(START).is_ok());
+        clock
+            .agreed(off(START, ns(20 * DAY)), 0, START, START)
+            .unwrap_err();
+        assert_eq!(clock.now(START).is_ok(), insists, "{away}");
+    }
 }
 
 /// The machine stands still for 40 days. If its clock is read, that shows,
