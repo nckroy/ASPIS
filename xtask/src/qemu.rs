@@ -4,11 +4,12 @@
 //! Running ASPIS on QEMU `virt` with EDK2 (ADR 0007, rule 1; ADR 0036).
 
 use crate::lines::{self, Phrase, Script, Send};
+use crate::link_peer::{self, Check, Peer};
 use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::net::{UnixDatagram, UnixStream},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
@@ -49,6 +50,8 @@ const PICTURE_WAIT: Duration = Duration::from_millis(250);
 pub struct Options {
     /// The machine's network card, if it has one, and what it is plugged into.
     pub network: Network,
+    /// Judges what the link peer saw, for a run with [`Network::Peer`].
+    pub peer: Option<Check>,
     pub flavor: Flavor,
     pub direct: bool,
     pub config: String,
@@ -149,6 +152,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             network: Network::User,
+            peer: None,
             flavor: Flavor::Production,
             direct: false,
             config: "a72-v2".into(),
@@ -222,7 +226,10 @@ impl Options {
                     o.network = match name.as_str() {
                         "user" => Network::User,
                         "none" => Network::None,
-                        _ => return Err(format!("bad --network {name}; use user or none")),
+                        "peer" => Network::Peer,
+                        _ => {
+                            return Err(format!("bad --network {name}; use user, none or peer"));
+                        }
                     };
                 }
                 "--scratch" => o.scratch = true,
@@ -302,19 +309,27 @@ pub enum Network {
     User,
     /// The machine has no card.
     None,
+    /// A cable to the link peer's routers and nodes (the `link_peer` module).
+    Peer,
 }
 
 impl Network {
     fn arguments(self) -> Vec<String> {
-        match self {
-            Network::User => vec![
-                "-netdev".into(),
-                "user,id=net0".into(),
-                "-device".into(),
-                format!("virtio-net-pci,{VIRTIO},netdev=net0,romfile="),
-            ],
-            Network::None => Vec::new(),
-        }
+        let backend = match self {
+            Network::User => "user,id=net0".into(),
+            Network::None => return Vec::new(),
+            Network::Peer => format!(
+                "dgram,id=net0,local.type=unix,local.path={},remote.type=unix,remote.path={}",
+                link_peer::QEMU_SOCKET,
+                link_peer::PEER_SOCKET
+            ),
+        };
+        vec![
+            "-netdev".into(),
+            backend,
+            "-device".into(),
+            format!("virtio-net-pci,{VIRTIO},netdev=net0,romfile="),
+        ]
     }
 }
 
@@ -464,6 +479,8 @@ pub struct Qemu {
     /// How our own terminal was, if QEMU has it: it may be killed before it
     /// puts that back.
     terminal: Option<String>,
+    /// What the network card is plugged into, for [`Network::Peer`].
+    peer: Option<Peer>,
     /// The run directory: the ESP image, the firmware's variables, the
     /// QMP socket and, for `--gdb`, the attach files.
     pub work: PathBuf,
@@ -795,9 +812,20 @@ pub fn start(o: &Options) -> Qemu {
     .stdout(Stdio::piped())
     .stderr(Stdio::inherit());
     let terminal = o.ask_passphrase.then(terminal).flatten();
+    // The peer's socket is there first, for whatever QEMU sends.
+    let socket = (o.network == Network::Peer).then(|| {
+        let s = within(&work, || link_peer::bind(Path::new("")));
+        s.unwrap_or_else(|e| fail(format!("the link peer's socket: {e}")))
+    });
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
+    let peer = socket.map(|s| {
+        plug_in(&work, s, &mut child).unwrap_or_else(|e| {
+            let _ = child.kill();
+            fail(format!("the link peer: {e}"))
+        })
+    });
 
     // Copy the UART to our output, or to the log file, and pass each line
     // on.
@@ -817,8 +845,37 @@ pub fn start(o: &Options) -> Qemu {
         reader: Some(reader),
         input,
         terminal,
+        peer,
         work,
     }
+}
+
+/// Connects the link peer's socket to QEMU's, once QEMU has made that, and
+/// starts the peer.
+fn plug_in(work: &Path, socket: UnixDatagram, child: &mut Child) -> Result<Peer, String> {
+    let theirs = Path::new(link_peer::QEMU_SOCKET);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !work.join(theirs).exists() {
+        if let Ok(Some(code)) = child.try_wait() {
+            return Err(format!("QEMU ended while starting: {code}"));
+        }
+        if Instant::now() > deadline {
+            return Err("QEMU made no socket in time".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    within(work, || socket.connect(theirs)).map_err(|e| e.to_string())?;
+    Peer::start(socket).map_err(|e| e.to_string())
+}
+
+/// Does `f` in the directory `dir`: a socket's path can then be its name
+/// alone. macOS allows 104 octets, and a checkout's path may be longer.
+fn within<T>(dir: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let back = std::env::current_dir()?;
+    std::env::set_current_dir(dir)?;
+    let done = f();
+    std::env::set_current_dir(back)?;
+    done
 }
 
 /// Boots and returns an exit status: QEMU's own for a run without
@@ -973,7 +1030,21 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
         let _ = r.join();
     }
     q.take_lines(&mut seen);
+    let peer = q.peer.take();
     drop(q);
+    if let Some(peer) = peer {
+        let tally = peer.end().ok_or("its thread panicked".to_string());
+        let judged = tally.and_then(|t| {
+            eprintln!("xtask: {}", t.said());
+            o.peer.map_or(Ok(()), |check| check(&t))
+        });
+        if let Err(why) = judged
+            && status == 0
+        {
+            eprintln!("xtask: the link peer: {why}");
+            status = 1;
+        }
+    }
     // What came while it lingered counts too.
     if status == 0
         && let Some(r) = lines::any_of(&seen, &o.reject)
@@ -1002,10 +1073,9 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
 /// the socket's name from its directory, as QEMU made it, so a long
 /// checkout path never reaches macOS's 104-octet limit on a socket's path.
 fn qmp_connect(sock: &Path) -> Result<(UnixStream, BufReader<UnixStream>), String> {
-    let back = std::env::current_dir().map_err(|e| e.to_string())?;
-    std::env::set_current_dir(sock.parent().unwrap()).map_err(|e| e.to_string())?;
-    let s = UnixStream::connect(sock.file_name().unwrap());
-    std::env::set_current_dir(back).map_err(|e| e.to_string())?;
+    let s = within(sock.parent().unwrap(), || {
+        UnixStream::connect(sock.file_name().unwrap())
+    });
     let s = s.map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
