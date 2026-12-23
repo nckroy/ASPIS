@@ -314,26 +314,25 @@ fn write_the_material() {
 fn the_files_are_the_certificates_requests_and_list() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
-    use FileKind::*;
     let want = [
-        (RootCertificate, made.root.as_der()),
-        (TreeCertificate, made.tree.as_der()),
-        (RpcCaCertificate, made.rpc_ca.as_der()),
-        (HttpsCaCertificate, made.https_ca.as_der()),
-        (NodeCertificate, made.node.as_der()),
-        (Crl, made.crl.as_der()),
-        (RpcCaRequest, made.rpc_request.as_der()),
-        (HttpsCaRequest, made.https_request.as_der()),
+        (FileKind::ROOT_CERTIFICATE, made.root.as_der()),
+        (FileKind::TREE_CERTIFICATE, made.tree.as_der()),
+        (FileKind::RPC_CA_CERTIFICATE, made.rpc_ca.as_der()),
+        (FileKind::HTTPS_CA_CERTIFICATE, made.https_ca.as_der()),
+        (FileKind::NODE_CERTIFICATE, made.node.as_der()),
+        (FileKind::CRL, made.crl.as_der()),
+        (FileKind::RPC_CA_REQUEST, made.rpc_request.as_der()),
+        (FileKind::HTTPS_CA_REQUEST, made.https_request.as_der()),
     ];
     let files = files(&genesis);
     assert_eq!(files, want);
     // The numbers of the authorization service's own list.
-    let numbers: Vec<_> = files.iter().map(|(kind, _)| *kind as u8).collect();
+    let numbers: Vec<_> = files.iter().map(|(kind, _)| kind.0).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
     for (kind, octets) in files {
         match kind {
-            Crl => drop(self::Crl::decode(octets).unwrap()),
-            RpcCaRequest | HttpsCaRequest => drop(Request::decode(octets).unwrap()),
+            FileKind::CRL => drop(Crl::decode(octets).unwrap()),
+            FileKind::RPC_CA_REQUEST | FileKind::HTTPS_CA_REQUEST => drop(Request::decode(octets).unwrap()),
             _ => drop(Certificate::decode(octets).unwrap()),
         }
     }
@@ -357,7 +356,7 @@ fn measure(domain: &str) -> Genesis {
     for file in &genesis.files {
         println!("    {:?}: {}", file.kind, file.length);
         let most = match file.kind {
-            FileKind::Crl => MAX_CRL,
+            FileKind::CRL => MAX_CRL,
             _ => MAX_CERTIFICATE,
         };
         assert!(file.length as usize <= most);

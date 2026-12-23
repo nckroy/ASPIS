@@ -18,9 +18,6 @@ t-standing = %x01 / %x02 / %x03
 ; policy_number
 t-policy-number = %x01
 
-; file_kind
-t-file-kind = %x01 / %x02 / %x03 / %x04 / %x05 / %x06 / %x07 / %x08
-
 ; session_facts
 t-session-facts = uuid t-standing t-session-facts--realm
 t-session-facts--realm = %x00 / %x01 object-id
@@ -158,7 +155,7 @@ t-recovery-key = t-recovery-key--key
 t-recovery-key--key = 32u8
 
 ; file
-t-file = t-file-kind u32
+t-file = u4--t-file-kind u32
 
 ; results
 t-results = t-session-kind object-id t-results--domain object-id object-id object-id object-id t-results--fingerprint u64 u64 t-results--root t-results--files t-results--octets
@@ -181,6 +178,7 @@ t-results--octets---len = len32
     ; constraint: at most 98304
 
 ; types the use lines import, read at the minor each names
+u4--t-file-kind = u8
 u2--t-purpose = u8
 u1--t-key-state = u8
 u3--t-date = i64 u32

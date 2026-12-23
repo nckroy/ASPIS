@@ -249,19 +249,19 @@ pub fn build(of: &Material<'_>) -> Result<Genesis, Error> {
     }
     let certificate = MAX_CERTIFICATE;
     for (kind, octets, most) in [
-        (FileKind::RootCertificate, of.root.as_der(), certificate),
-        (FileKind::TreeCertificate, of.tree.as_der(), certificate),
-        (FileKind::RpcCaCertificate, of.rpc_ca.as_der(), certificate),
+        (FileKind::ROOT_CERTIFICATE, of.root.as_der(), certificate),
+        (FileKind::TREE_CERTIFICATE, of.tree.as_der(), certificate),
+        (FileKind::RPC_CA_CERTIFICATE, of.rpc_ca.as_der(), certificate),
         (
-            FileKind::HttpsCaCertificate,
+            FileKind::HTTPS_CA_CERTIFICATE,
             of.https_ca.as_der(),
             certificate,
         ),
-        (FileKind::NodeCertificate, of.node.as_der(), certificate),
-        (FileKind::Crl, of.crl.as_der(), MAX_CRL),
-        (FileKind::RpcCaRequest, of.rpc_request.as_der(), certificate),
+        (FileKind::NODE_CERTIFICATE, of.node.as_der(), certificate),
+        (FileKind::CRL, of.crl.as_der(), MAX_CRL),
+        (FileKind::RPC_CA_REQUEST, of.rpc_request.as_der(), certificate),
         (
-            FileKind::HttpsCaRequest,
+            FileKind::HTTPS_CA_REQUEST,
             of.https_request.as_der(),
             certificate,
         ),

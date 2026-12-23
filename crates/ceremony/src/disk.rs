@@ -19,7 +19,10 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::fmt;
 
 use aspis_crypto::{Zeroizing, hash::Sha3_256};
-use aspis_interfaces::aspis::ceremony::record::v1::{MINOR, types};
+use aspis_interfaces::aspis::ceremony::record::v1::{
+    MINOR,
+    types::{self, FileKind},
+};
 use idl_rt::{
     view::{Array, Seq},
     wire::{DecodeCx, DecodeError, EncodeCx, EncodeError, Mode, Reader, Writer, decode_all},
@@ -185,9 +188,23 @@ impl Body {
         decode(&self.0, types::Answers::decode)
     }
 
-    /// The results, if it is their record.
+    /// The results, if it is their record. Each file's kind must be known and
+    /// come once, and the lengths must add up to the octets.
     pub fn as_results(&self) -> Option<types::Results<'_>> {
-        decode(&self.0, types::Results::decode)
+        let results = decode(&self.0, types::Results::decode)?;
+        let mut seen = 0_u16;
+        let mut rest = results.octets.len();
+        for file in results.files.iter() {
+            let kind = file.kind.0;
+            let known = FileKind::ROOT_CERTIFICATE.0..=FileKind::HTTPS_CA_REQUEST.0;
+            let bit = known.contains(&kind).then(|| 1 << kind)?;
+            if seen & bit != 0 {
+                return None;
+            }
+            seen |= bit;
+            rest = rest.checked_sub(usize::try_from(file.length).ok()?)?;
+        }
+        (rest == 0).then_some(results)
     }
 
     /// The recovery key, if it is its record.
