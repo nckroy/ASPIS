@@ -660,7 +660,7 @@ All but the last two are the format's or the library's.
 - **The key in one place:** after each kind of start it is in the page once, and nowhere in the memory that the volume has.
 - **Nothing readable:** no block of the whole disk ever holds what a client wrote, nor does any write that a later one covered.
 
-The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60 to 80, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
+The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60 to 90, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
 
 ### What a page's encryption costs
 
