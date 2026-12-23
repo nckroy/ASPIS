@@ -121,8 +121,15 @@ Claude drafted this record from the options set out for the project owner, who a
     - **A stored directory is one object of the store,** in the form of `aspis.directory.record/1`. It holds at most 256 entries, those that are gone and still remembered among them. When it is full, its oldest remembered deletion goes.
     - **A change is one commit** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 3), of all the directories it touches. The name service's memory changes after the commit, and a watcher is told last. So a crash leaves all of a change or none.
     - **All stored directories are read when the name service starts.** It has room for 64 directories and 512 entries, and an entry that isn't in memory can't make a walk fail half way.
-    - **A directory whose record is wrong is `damaged`,** and no other is. It answers so to everything, and its entry can't be removed or renamed, since nobody knows what it holds.
+    - **A directory whose record is wrong is `damaged`,** and no other is. It answers so to everything, and its entry can't be removed or renamed, since nobody knows what it holds. It takes no room but its own entry's, so others may take what it had. Whether it is damaged never depends on how much room there is.
     - **When the store can't say whether a commit was made,** the client gets `storage_failed`, which promises nothing about the change. The directories of that commit answer so to everything until the name service has started again and read what is there.
+    - **What may be stored keeps its room.** A directory that finds no room at the start would be damaged though its record is right. So room that the next start may need is given to nothing new:
+      - An entry whose commit may have been made keeps the room of one entry, and of its directory or its link, until the name service has started again.
+      - While a directory couldn't be read at the last start, a new entry can only take the place of one that was removed since.
+      - The client gets `directory_full` or `limit_reached`, and nothing has changed.
+    - **A store can still have more than the name service has room for:** another system wrote it, or a damaged directory can be read again after others took its room. Then a sound directory finds no room at the start, and answers `damaged` too. Which one it is depends on all that are read before it.
+      - The name service makes and moves nothing in such a store. It removes an entry only if every directory that it can use now still has its room at the next start. It refuses anything else with `directory_full`.
+      - So the store gets smaller. When all of it fits, the next start finds every directory, and takes every change again.
     - **A store without room refuses a removal too.** It is written before it is made. The client gets `directory_full`, and nothing has changed.
     - **A record's positions can't use up those of other directories.** Positions stay below 2^63, and a change that would need a higher one is refused. A stored position of 2^62 or more, which no manager reaches by itself, counts for its own directory alone. So such a directory may take no more changes, and every other goes on.
     - **A stored directory has an ID, so it serves `aspis.base/1`** ([0014](0014-versioned-object-apis.md), rule 5), and may be bound by that ID. The bind needs a grant that names the ID. A grant for `/` is enough for `/` alone, by its ID or by `0xf001`. Otherwise a client could reach a directory by its ID without the right to look names up (rule 6).
@@ -171,7 +178,7 @@ sequenceDiagram
 - **The startup block gains a record.** Its page was nearly full in the worst case, which is why the table is bounded (rule 10).
 - **Still open, each with its owner:**
   - how a process learns the values of `NODE` and `REALM` (C36, with the names themselves), and the form of a namespace of more than 8 prefixes (C49);
-  - where the ID of the root directory's stored object is kept, whether rule 11's bounds on stored directories stay, and how a damaged directory is repaired or removed (C23b);
+  - where the ID of the root directory's stored object is kept, whether rule 11's bounds on stored directories stay, how a damaged directory is repaired or removed, and what makes a store smaller that has too much for removals alone (C23b);
   - a limit for each account on the entries it makes. Until then a client that may change a directory can fill the name service's table for everyone (C49);
   - which realm service presents each realm directory: the registry (C36), the catalog (C51) and the control plane (C54) are the candidates, and who presents `sys` is not decided;
   - how other realms appear under `//` (D114);

@@ -141,7 +141,10 @@ interface directory {
 
     /// The directory, the manager's table of all entries, or the store that
     /// keeps the directory takes no more. The last can refuse an `unlink`
-    /// too: a removal is written before it is made, and that takes room.
+    /// too: a removal is written before it is made, and that takes room. A
+    /// store that has more than the manager can hold refuses every change but
+    /// some removals. Room that may be needed for what is already stored
+    /// counts as taken.
     [refused]
     error directory_full = 7;
 
@@ -154,7 +157,8 @@ interface directory {
     [refused]
     error not_storable = 9;
 
-    /// What is stored of a directory on the path is damaged.
+    /// What is stored of a directory on the path is damaged, or is more than
+    /// the manager has room for.
     [refused]
     error damaged = 10;
 
@@ -168,7 +172,8 @@ interface directory {
     [refused]
     error not_supported = 12;
 
-    /// The manager holds as many directories, or links, as it can.
+    /// The manager holds as many directories, or links, as it can, with those
+    /// that may be stored and that it doesn't know of.
     [refused]
     error limit_reached = 13 { maximum: u32 };
 
