@@ -11,7 +11,8 @@
 //!
 //! [`verify`] reads the chain that a server sends and says whether one
 //! [`Root`] vouches for one name. [`servers`] has the list of the servers,
-//! each with its one root, and [`roots`] the three roots.
+//! each with its one root, and [`roots`] the three roots. [`verify_server`]
+//! gives the server's key too, for TLS.
 //!
 //! # No dates
 //!
@@ -94,4 +95,5 @@ pub use error::Error;
 pub use roots::Root;
 pub use verify::{
     MAX_CERTIFICATE, MAX_CERTIFICATES, MAX_CHAIN, MAX_EXTENSIONS, Signed, is_server_name, verify,
+    verify_server,
 };
