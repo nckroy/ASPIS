@@ -10,11 +10,14 @@
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host | --keep-core | --no-iommu]
+//! cargo xtask test [--host | --qemu | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
-//!                                           (--host: the grammars, the
-//!                                           interfaces and the host
-//!                                           crates' tests only;
+//!                                           (--host: the first half, which
+//!                                           is the grammars, the interfaces
+//!                                           and the host crates' tests;
+//!                                           --qemu: the second half, which
+//!                                           is the images' checks and all
+//!                                           that boots them;
 //!                                           --keep-core: the in-QEMU
 //!                                           tests once, keeping the test
 //!                                           root program's crash dump in
@@ -202,7 +205,10 @@ fn main() {
         }
         "test" if rest.iter().any(|a| a == "--keep-core") => keep_core(),
         "test" if rest.iter().any(|a| a == "--no-iommu") => no_iommu(),
-        "test" => test(rest.iter().any(|a| a == "--host")),
+        "test" => match halves(rest) {
+            Ok(halves) => test(halves),
+            Err(e) => fail(e),
+        },
         "check-production" => {
             build(Flavor::Production);
             check_production();
@@ -1108,7 +1114,51 @@ const DRIVERS_READY: [&str; 6] = [
     "bootfb: ready: output 0 is 800x600, the kernel draws",
 ];
 
-fn test(host_only: bool) {
+/// The two halves of `cargo xtask test`. CI runs each in a job of its own, at
+/// the same time (`.github/workflows/ci.yml`), so whatever is added to the
+/// tests of a change goes into one of the two, and then CI runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Half {
+    /// [`host_tests`].
+    Host,
+    /// [`qemu_tests`].
+    Qemu,
+}
+
+/// The halves that `cargo xtask test` runs with these arguments. It refuses
+/// what it doesn't know, so a mistyped half isn't both.
+fn halves(args: &[String]) -> Result<&'static [Half], String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] => Ok(&[Half::Host, Half::Qemu]),
+        ["--host"] => Ok(&[Half::Host]),
+        ["--qemu"] => Ok(&[Half::Qemu]),
+        _ => Err("usage: cargo xtask test [--host | --qemu | --keep-core | --no-iommu]".into()),
+    }
+}
+
+/// The tests of a change, or half of them.
+fn test(halves: &[Half]) {
+    for half in halves {
+        match half {
+            Half::Host => host_tests(),
+            Half::Qemu => qemu_tests(),
+        }
+    }
+    eprintln!(
+        "xtask: {} passed",
+        match halves {
+            [Half::Host] => "host tests",
+            [Half::Qemu] => "the images' checks and the tests in QEMU",
+            _ => "all tests",
+        }
+    );
+}
+
+/// The grammars, the interfaces, and every test that runs on the host. The
+/// first that fails ends it. It needs no QEMU or GRUB, but xtask's own tests
+/// need mtools.
+fn host_tests() {
     // The grammars and their vectors, with the Rust checker (ADR 0062,
     // rule 8), then the interfaces, their locks and generated files (ADR
     // 0067, rules 7 and 9).
@@ -1259,10 +1309,11 @@ fn test(host_only: bool) {
             .args(["-p", "fuzz-gate", "-p", "fuzz-alloc", "--target-dir"])
             .arg(fuzz::host_target_dir()),
     );
-    if host_only {
-        eprintln!("xtask: host tests passed");
-        return;
-    }
+}
+
+/// Both flavors' images with their checks, and everything that boots them. A
+/// boot that fails doesn't keep the next from running.
+fn qemu_tests() {
     build(Flavor::Production);
     check_production();
     build(Flavor::Test);
@@ -1437,9 +1488,7 @@ fn test(host_only: bool) {
         eprintln!("xtask: {e}");
         failed.push("no root server".into());
     }
-    if failed.is_empty() {
-        eprintln!("xtask: all tests passed");
-    } else {
+    if !failed.is_empty() {
         fail(format!("failed: {}", failed.join(", ")));
     }
 }
@@ -2749,6 +2798,95 @@ fn lint() {
 mod tests {
     use super::*;
     use aspis_elf::writer::{Writer, layout};
+
+    #[test]
+    fn a_test_run_is_both_halves_or_the_named_one() {
+        let halves = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|&a| a.into()).collect();
+            super::halves(&args).ok()
+        };
+        assert_eq!(halves(&[]), Some(&[Half::Host, Half::Qemu][..]));
+        assert_eq!(halves(&["--host"]), Some(&[Half::Host][..]));
+        assert_eq!(halves(&["--qemu"]), Some(&[Half::Qemu][..]));
+        for refused in [&["--quemu"][..], &["host"], &["--host", "--qemu"]] {
+            assert_eq!(halves(refused), None, "{refused:?}");
+        }
+    }
+
+    /// A job of `ci.yml`: its lines, from its key to the next job's.
+    fn job<'y>(yml: &'y str, key: &str) -> Vec<&'y str> {
+        let is_key =
+            |l: &str| l.starts_with("  ") && !l.starts_with("   ") && !l.starts_with("  #");
+        let mut lines = yml.lines().skip_while(|l| *l != format!("  {key}:"));
+        let first = lines.next();
+        let rest = lines.take_while(|l| !is_key(l));
+        first.into_iter().chain(rest).map(str::trim).collect()
+    }
+
+    /// CI runs both halves of the tests of a change, and the check that the
+    /// main branch requires, "Host and QEMU tests", is the job that needs
+    /// both and always runs: a check that is skipped passes.
+    #[test]
+    fn ci_runs_both_halves_of_the_tests() {
+        let yml = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        for (key, half) in [("host-tests", "--host"), ("qemu-tests", "--qemu")] {
+            let job = job(&yml, key);
+            let runs = job.iter().filter(|l| l.contains("cargo xtask test"));
+            let runs: Vec<_> = runs.filter(|l| !l.starts_with('#')).collect();
+            assert_eq!(runs.len(), 1, "{key}: {runs:?}");
+            assert!(
+                runs[0].contains(&format!("cargo xtask test {half} ")),
+                "{key}"
+            );
+            // A step that fails fails the job.
+            assert!(
+                !job.iter().any(|l| l.starts_with("continue-on-error")),
+                "{key}"
+            );
+        }
+        let both = job(&yml, "test");
+        for line in [
+            "name: Host and QEMU tests",
+            "needs: [changes, host-tests, qemu-tests]",
+            "if: ${{ always() }}",
+            "CODE: ${{ needs.changes.outputs.code }}",
+            "HOST: ${{ needs.host-tests.result }}",
+            "QEMU: ${{ needs.qemu-tests.result }}",
+            "run: sh tools/ci/tests-passed.sh \"$CODE\" \"$HOST\" \"$QEMU\"",
+        ] {
+            assert!(both.contains(&line), "the job `test` lacks `{line}`");
+        }
+        assert_eq!(yml.matches("name: Host and QEMU tests\n").count(), 1);
+    }
+
+    /// The script passes only if each half succeeded, or was skipped for a
+    /// change of documents alone.
+    #[test]
+    fn a_half_that_did_not_pass_fails_the_required_check() {
+        let results = ["success", "skipped", "failure", "cancelled", ""];
+        for code in ["true", "false", ""] {
+            for host in results {
+                for qemu in results {
+                    let mut c = Command::new("sh");
+                    c.current_dir(root()).arg("tools/ci/tests-passed.sh");
+                    let out = c.args([code, host, qemu]).output().unwrap();
+                    let passed = |r| r == "success" || (r == "skipped" && code == "false");
+                    let want = passed(host) && passed(qemu);
+                    assert_eq!(out.status.success(), want, "{code:?} {host:?} {qemu:?}");
+                }
+            }
+        }
+        // Without a result there is nothing to pass on.
+        let mut c = Command::new("sh");
+        c.current_dir(root()).arg("tools/ci/tests-passed.sh");
+        assert!(
+            !c.args(["true", "success"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
 
     /// A picture of rows of one color each, and one pixel of another.
     fn picture(rows: &[[u8; 3]], (x, y, c): (usize, usize, [u8; 3])) -> ppm::Ppm {

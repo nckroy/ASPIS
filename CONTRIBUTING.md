@@ -38,7 +38,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 |---|---|
 | `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test` |
 | `cargo xtask run [options]` | Boots in QEMU, through GRUB by default |
-| `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic |
+| `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic. `--host` runs only the first half, the host tests, and `--qemu` only the second, all the rest |
 | `cargo xtask test --no-iommu` | The in-QEMU tests on machines without the SMMUv3, where a device uses bus addresses. The nightly runs it on `max-v3`; run it when you change DMA or MSI code |
 | `cargo xtask lint` | `rustfmt` and `clippy` for every crate, each on the target it builds for |
 | `cargo xtask matrix` | The nightly matrix: four CPU and GIC configurations, 1, 4 and 8 cores, 1 and 3 GiB, and a boot with the firmware at EL2 |
@@ -79,12 +79,14 @@ Useful `run` options:
 
 ### The checks CI runs
 
-CI runs six jobs on every pull request, model checking as three shards in parallel. `cargo xtask lint`, `cargo xtask test`, `cargo xtask fuzz` and `cargo xtask tlc` cover four of them, the Rust lints, the tests, the fuzz targets and model checking. Model checking runs only when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `crates/call/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, and is skipped otherwise. The host and QEMU tests include an attach of LLDB to QEMU's gdbstub, for which CI installs `lldb`; without `lldb` on your `PATH`, `cargo xtask test` skips that case and says so, except in CI, where it fails. They also check that the forced panic's report carries the kernel's build ID and a backtrace, and that `cargo xtask symbolize` names the backtrace's functions and files. When a pull request changes only Markdown files and `docs/`, CI skips the lints, the tests, the fuzz targets and the reproducibility check, and runs only the document checks. A change to documents or file headers needs the others too. From the repository root:
+CI runs eight jobs on every pull request, model checking as three shards in parallel. `cargo xtask lint`, `cargo xtask test`, `cargo xtask fuzz` and `cargo xtask tlc` cover six of them, the Rust lints, the tests, the fuzz targets and model checking. The tests are three of these jobs: the host tests and the tests in QEMU run at the same time, and "Host and QEMU tests", the check that `main` requires, passes when both have. Model checking runs only when a change touches `specs/`, `crates/ksched/`, `crates/kipc/`, `crates/kvm/`, `crates/kjob/`, `crates/kcap/`, `crates/kmem/`, `crates/call/`, `xtask/`, `.github/workflows/`, `.github/actions/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, and is skipped otherwise. The tests in QEMU include an attach of LLDB to QEMU's gdbstub, for which CI installs `lldb`; without `lldb` on your `PATH`, `cargo xtask test` skips that case and says so, except in CI, where it fails. They also check that the forced panic's report carries the kernel's build ID and a backtrace, and that `cargo xtask symbolize` names the backtrace's functions and files. When a pull request changes only Markdown files and `docs/`, CI skips the lints, the tests, the fuzz targets and the reproducibility check, and runs only the document checks. A change to documents or file headers needs the others too. From the repository root:
 
 | CI job | Run it yourself |
 |---|---|
 | rustfmt and clippy | `cargo xtask lint` |
-| Host and QEMU tests | `cargo xtask test` |
+| Host tests | `cargo xtask test --host` |
+| Tests in QEMU | `cargo xtask test --qemu` |
+| Host and QEMU tests | `cargo xtask test`, which runs both |
 | Fuzz targets | `cargo xtask fuzz install && cargo xtask fuzz build && cargo xtask fuzz replay`, then `cargo xtask fuzz smoke --base main` and, with a Python that has `abnf==2.9.1` in `ASPIS_PYTHON`, `cargo xtask fuzz differential --self-test` and `cargo xtask fuzz differential --seed 0 --cases 300` |
 | Model checking (shard i/3) | `cargo xtask tlc --shard i/3`, or all three with `cargo xtask tlc`, with Java 11 or later |
 | Licenses (REUSE) | `pipx run --spec 'reuse[charset-normalizer]==6.3.0' reuse lint` |
@@ -134,10 +136,10 @@ A contribution is licensed under the license of the files it changes or adds: MP
 
 1. **Branch from `main`.**
 2. **Sign off every commit** with `git commit -s`. The sign-off certifies the Developer Certificate of Origin, below. The name in it identifies you; anonymous contributions aren't accepted.
-3. **Push your branch and open a pull request.** CI runs six jobs, model checking as three shards, and all must pass on a branch that's up to date with `main`:
+3. **Push your branch and open a pull request.** CI runs eight jobs, model checking as three shards, and all must pass on a branch that's up to date with `main`:
    - licenses (REUSE), sign-offs, grammars and their vectors, and diagrams;
    - `rustfmt` and `clippy`;
-   - host tests and QEMU tests;
+   - host tests, and tests in QEMU, with a third job that passes when both have;
    - the fuzz targets: every target built, its seeds, regressions and cached corpus replayed, the targets the change touches fuzzed, and the ABNF differential ([0068](docs/decisions/0068-the-fuzzing-and-differential-testing-gate.md));
    - model checking, when the change touches the specs or the code their traces come from ([0068](docs/decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10);
    - reproducible images: two builds, in different directories and as different users, must give the same `aspis.efi` and `initfs.img` ([0038](docs/decisions/0038-reproducible-builds-and-provenance.md)).
