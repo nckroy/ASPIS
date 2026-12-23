@@ -264,4 +264,31 @@ mod tests {
             assert_eq!(read.is_ok(), [0, 1, 2, 5, 6].contains(&state), "{state}");
         }
     }
+
+    /// A root record is known by its checksum too. Two records of one
+    /// generation, of which each keeps the same log up to the same place,
+    /// are two states: two recoveries of one image write such a pair.
+    #[test]
+    fn a_record_is_known_by_its_checksum_too() {
+        use crate::format::root::{ROOT_LEN, Root};
+        const CHECKSUM: usize = ROOT_LEN - 32;
+        let mut root = std::boxed::Box::new(Root::ZERO);
+        root.octets_mut()[CHECKSUM..].fill(5);
+        // It keeps a log up to a place. A log of its own would begin with
+        // its checksum.
+        root.octets_mut()[191] = 7;
+        let log = root.log();
+        assert_eq!(log.index, 7);
+        let seen = Seen::new(&root, &log);
+        assert!(seen.is_of(&root) && seen.is_at(&log));
+        for at in CHECKSUM..ROOT_LEN {
+            root.octets_mut()[at] ^= 1;
+            assert_eq!(root.log(), log);
+            assert!(!seen.is_of(&root), "octet {at}");
+            root.octets_mut()[at] ^= 1;
+        }
+        // And by its generation.
+        root.octets_mut()[63] ^= 1;
+        assert!(root.fields().generation == 1 && !seen.is_of(&root));
+    }
 }

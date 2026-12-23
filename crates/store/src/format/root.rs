@@ -270,7 +270,13 @@ impl Root {
 
     /// Whether the record is of a volume with this key.
     pub fn is_of(&self, key: &[u8; KEY_LEN]) -> bool {
-        array(&self.0, AT_KEY_ID) == seal::key_id(key)
+        self.key_id() == seal::key_id(key)
+    }
+
+    /// What the record says of its key: enough to know the key by, and no
+    /// help to find it.
+    pub fn key_id(&self) -> [u8; 32] {
+        array(&self.0, AT_KEY_ID)
     }
 
     /// The inner check of a record that passed the outer one: opens its

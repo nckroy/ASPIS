@@ -117,6 +117,12 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         self.engine.work.root.genesis()
     }
 
+    /// The lock in the root record: the volume's key, wrapped. What it says
+    /// is for whoever opens it.
+    pub fn lock(&self) -> [u8; LOCK_LEN] {
+        self.engine.work.root.lock()
+    }
+
     /// Replaces the genesis record. When this returns, neither root record
     /// has the old one.
     ///

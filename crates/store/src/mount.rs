@@ -37,7 +37,7 @@ use crate::{
     },
     intent::hold_log,
     reserve::Reservation,
-    seal::Sealer,
+    seal::{Sealer, key_id},
     space::Space,
     store::Store,
     tree::Tree,
@@ -89,6 +89,72 @@ pub fn probe<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<Probe, E
         }
     }
     Ok(Probe::Empty)
+}
+
+/// What a root record says to anybody who reads the disk: it is open, and
+/// the store can't vouch for it. Only a mount can, with the key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shown {
+    /// The volume's UUID.
+    pub uuid: Uuid,
+    /// The record's generation.
+    pub generation: u64,
+    /// The volume's key, wrapped. What it says is for whoever opens it.
+    pub lock: [u8; LOCK_LEN],
+    key_id: [u8; 32],
+}
+
+impl Shown {
+    /// Whether the record says that it is of a volume with this key. So it
+    /// tells the right key from another one, for whoever has just opened a
+    /// lock.
+    pub fn is_of(&self, key: &[u8; KEY_LEN]) -> bool {
+        self.key_id == key_id(key)
+    }
+}
+
+/// Reads what both root records say in the open, without the key, the newer
+/// one first. A record that is damaged isn't there, and neither is one if
+/// there is no volume. It writes nothing.
+///
+/// This is for whoever is to open a lock: the boot stub, and a storage
+/// server that has the key of the lock and not the volume's.
+///
+/// `Invalid` if the device is too small for a volume, `Media` if a record
+/// can't be read, and `Unsupported` as [`mount`] says it.
+pub fn records<D: BlockDevice>(
+    device: &mut D,
+    work: &mut Work,
+) -> Result<[Option<Shown>; 2], Error> {
+    if device.blocks() < MIN_BLOCKS {
+        return Err(Error::Invalid);
+    }
+    let work = &mut work.open;
+    let mut read = |slot| {
+        let read = read_root(device, &mut work.io, slot, &mut work.other);
+        let root = &work.other;
+        let shown = match root.check(slot) {
+            Ok(()) => Ok(Some(Shown {
+                uuid: root.fields().volume.uuid,
+                generation: root.fields().generation,
+                lock: root.lock(),
+                key_id: root.key_id(),
+            })),
+            Err(Refusal::Unsupported) => Err(Error::Unsupported),
+            Err(_) => Ok(None),
+        };
+        work.other.octets_mut().fill(0);
+        read?;
+        shown
+    };
+    let [first, second] = [read(0), read(1)];
+    let (first, second) = (first?, second?);
+    let of = |shown: &Option<Shown>| shown.map(|shown| shown.generation);
+    Ok(if of(&second) > of(&first) {
+        [second, first]
+    } else {
+        [first, second]
+    })
 }
 
 /// Makes an empty volume, with this UUID, on a device that is

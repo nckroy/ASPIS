@@ -360,6 +360,82 @@ fn a_store_that_ends_within_a_recovery_starts_again() {
     assert!(ends > 40 && kept > 10, "{ends}, {kept}");
 }
 
+/// The witness as octets: the state, and then the place that counts.
+fn witnessed(witness: &[u8; WITNESS_LEN]) -> (u8, &[u8]) {
+    let at = match witness[0] & 3 {
+        1 => 8,
+        2 => 96,
+        state => panic!("no place counts: {state}"),
+    };
+    (witness[0], &witness[at..at + 88])
+}
+
+/// Two recoveries of one image, each up to a root record that keeps the
+/// log. The two records have one generation and one place in one log, and
+/// differ in what they were sealed with. So only the record's checksum tells
+/// them apart, and the disk of the one is refused with the witness of the
+/// other.
+#[test]
+fn two_recoveries_of_one_disk_are_two_states() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    let generation = store.info().generation;
+    let mut model = Model::default();
+    for n in 1..=4 {
+        let id = common::object(n, [1; 5]);
+        for op in [
+            Op::Create(id, 9, BLOCK_SIZE as u64),
+            Op::Write(id, 0, n),
+            Op::Commit(vec![id]),
+        ] {
+            model.apply(&mut store, &op).unwrap();
+        }
+    }
+    assert_eq!(store.info().generation, generation, "all in one log");
+    let image = disk.image().clone();
+    let witness = *room.witness();
+
+    // The disk goes at the same write in both.
+    let ended = |room: &mut Room, after| {
+        let mut disk = SimDisk::from_image(image.clone());
+        disk.fail_write(after, true);
+        *room.witness() = witness;
+        let _ = mount_forced(&mut disk, room.memory_again(), Forced::Always);
+        (disk.image().clone(), *room.witness())
+    };
+    let (mut pairs, mut kept) = (0, 0);
+    for after in 0..40 {
+        let [first, second] = [ended(&mut room, after), ended(&mut room, after)];
+        let root = plant::read(&first.0, newer(&first.0));
+        let [a, b] = [&first, &second].map(|(_, witness)| witnessed(witness));
+        // That record is flushed and counts, and it says how much of the log
+        // is replayed.
+        let counts = a.1[..8] == root.fields().generation.to_be_bytes();
+        if root.log().index == 0 || a.0 > 2 || !counts {
+            continue;
+        }
+        kept += 1;
+        assert_eq!(a.0, b.0);
+        assert_eq!(a.1[..8], b.1[..8], "the generation");
+        assert_eq!(a.1[40..], b.1[40..], "the place in the log");
+        assert_ne!(a.1[8..40], b.1[8..40], "the checksum");
+        for (own, other) in [(&first, &second), (&second, &first)] {
+            *room.witness() = own.1;
+            let (mounted, wrote) = again(&mut room, other.0.clone());
+            assert_eq!((mounted, wrote), (Err(Error::Older), false), "{after}");
+            assert!(*room.witness() == own.1);
+            let (mounted, _) = again(&mut room, own.0.clone());
+            assert_eq!(mounted, Ok(()));
+            pairs += 1;
+        }
+        if kept == 3 {
+            break;
+        }
+    }
+    assert!(kept == 3 && pairs == 6, "{kept}, {pairs}");
+}
+
 // ---- Without a witness -------------------------------------------------
 
 /// Which part of the end is cut off.

@@ -14,7 +14,7 @@ use aspis_store::{
     BLOCK_SIZE, Block, Error, KEY_LEN, LOCK_LEN, Numbers,
     format::Volume,
     memory::MIN_FRAMES,
-    mount::{Probe, format, mount, probe},
+    mount::{Probe, format, mount, probe, records},
     testing::{
         KEY, LOCK, Room, Seeded, SimDisk,
         ledger::{self, Entry},
@@ -197,4 +197,71 @@ fn a_key_or_a_lock_of_zeros() {
     let numbers = Numbers::new(Seeded::new(2)).unwrap();
     let mounted = mount(&mut disk, room.memory(), &other, numbers).map(|_| ());
     assert_eq!(mounted, Err(Error::WrongKey));
+}
+
+/// What both root records say to whoever has no key, as the boot stub reads
+/// it before it opens the lock. Nothing is written, and nothing is taken
+/// from a record that is damaged.
+#[test]
+fn what_the_disk_says_without_a_key() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut small = SimDisk::new(aspis_store::format::MIN_BLOCKS - 1);
+    assert_eq!(records(&mut small, room.work()), Err(Error::Invalid));
+    let mut disk = SimDisk::new(BLOCKS);
+    assert_eq!(records(&mut disk, room.work()), Ok([None, None]));
+    aspis_store::testing::format(&mut disk, room.work(), common::UUID).unwrap();
+
+    let other: [u8; LOCK_LEN] = std::array::from_fn(|i| i as u8);
+    let (mut store, _) = mount(
+        &mut disk,
+        room.memory(),
+        &KEY,
+        Numbers::new(Seeded::new(1)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store.lock(), LOCK);
+    store.set_genesis(b"a slot", Some(&other)).unwrap();
+    assert_eq!(store.lock(), other);
+    // One write of the next change, so that the records have two locks.
+    let generation = store.info().generation;
+    aspis_store::testing::objects::device(&mut store).fail_flush(2, true);
+    assert_eq!(store.set_genesis(b"", Some(&LOCK)), Err(Error::Media));
+
+    let image = disk.image().clone();
+    let show = |room: &mut Room, image: &aspis_store::testing::Image| {
+        let mut disk = SimDisk::from_image(image.clone());
+        let shown = records(&mut disk, room.work());
+        assert_eq!((disk.calls().1, disk.calls().2), (0, 0));
+        shown
+    };
+    let [newer, older] = show(&mut room, &image).unwrap().map(Option::unwrap);
+    assert_eq!((newer.generation, newer.lock), (generation + 1, LOCK));
+    assert_eq!((older.generation, older.lock), (generation, other));
+    for shown in [newer, older] {
+        assert_eq!(shown.uuid, common::UUID);
+        assert!(shown.is_of(&KEY));
+        for octet in 0..KEY_LEN {
+            let mut wrong = KEY;
+            wrong[octet] ^= 1;
+            assert!(!shown.is_of(&wrong));
+        }
+    }
+
+    // One is damaged, then both, then one can't be read, and one is newer
+    // than this code.
+    let slot = |generation: u64| aspis_store::format::root::slot_of(generation);
+    let start = |shown: &aspis_store::mount::Shown| {
+        aspis_store::format::root::SLOTS[slot(shown.generation)]
+    };
+    let mut damaged = image.clone();
+    damaged.flip(start(&newer), 200, 1);
+    assert_eq!(show(&mut room, &damaged), Ok([Some(older), None]));
+    damaged.flip(start(&older), 200, 1);
+    assert_eq!(show(&mut room, &damaged), Ok([None, None]));
+    let mut unread = SimDisk::from_image(image.clone());
+    unread.break_block(start(&older));
+    assert_eq!(records(&mut unread, room.work()), Err(Error::Media));
+    let mut later = image.clone();
+    aspis_store::testing::plant::forge(&mut later, slot(older.generation), |o| o[23] = 1);
+    assert_eq!(show(&mut room, &later), Err(Error::Unsupported));
 }
