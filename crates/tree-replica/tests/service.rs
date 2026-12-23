@@ -13,8 +13,8 @@
 //! - It is shown until the realm's bound after the last request whose answer
 //!   confirmed it, or an epoch before it, and not a millisecond longer.
 //! - After a restore, until a new key comes, nothing is confirmed, and a
-//!   replica that starts gets no root (Claude's default for a question that is
-//!   open for the project owner: `aspis_authz::restore`).
+//!   replica that starts gets no root (the project owner decided this on
+//!   2026-12-22: `aspis_authz::restore`).
 
 mod common;
 

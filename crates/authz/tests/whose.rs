@@ -366,9 +366,9 @@ fn a_persons_word_whose_answer_is_lost_is_read_back() {
 
 // ---- After a restore ---------------------------------------------------
 
-/// What a restore means is an open question for the project owner. If the
-/// answer is another one than `restore::AFTER_A_RESTORE`'s, this changes, and
-/// so do the other tests named `restored_*`.
+/// The project owner decided what a restore means (2026-12-22). If the answer
+/// ever becomes another one than `restore::AFTER_A_RESTORE`'s, this changes,
+/// and so do the other tests named `restored_*`.
 #[test]
 fn restored_disks_get_no_root_and_no_set() {
     let mut life = disk(true);

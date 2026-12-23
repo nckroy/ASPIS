@@ -840,7 +840,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Blocks:** C30a. **Depends on:** D58.
 - **Proposed, 2026-12-22,** Claude's defaults, with C30a: one service for a realm, with one key, until after M5. C25's key service keeps the key, and the root certifies it. No transparency log; each root names the one before it, which keeps one possible. Every node may hold the whole tree, and who may read which branch is a role in the grant that a client binds with.
 - **Decided by the project owner, 2026-12-22 (Q13):** every node may hold the whole tree for now, and the documents are to say so. This is to be looked at again before nodes stand in places that the realm doesn't control.
-- **Open, for the project owner: whether the old tree may be used after a restore.** Access that was revoked after the backup would work again. It is built as no: nothing is signed or served until a root session has brought a new tree key. That is Claude's default, and one constant in `crates/authz` holds it (`AFTER_A_RESTORE`).
+- **Decided by the project owner, 2026-12-22: the old tree isn't used after a restore** until somebody with the root key's file and its recovery key has looked through it. Until then the realm grants no new access. Otherwise access that was revoked after the backup would work again. C30a's part 1 has it: nothing is signed or served until a root session has brought a new tree key. One constant in `crates/authz` holds it (`AFTER_A_RESTORE`).
 
 **D70. The write path into the authorization service**
 

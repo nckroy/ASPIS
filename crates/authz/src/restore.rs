@@ -13,13 +13,13 @@ pub enum AfterRestore {
     GoOn,
 }
 
-/// **Claude's default, and an open question for the project owner:** may the
-/// old tree be used after a restore? The default is no. The old tree may give
-/// back access that was revoked after the backup was made, and its root would
-/// look fresh to every reader. (Decisions 7 and 38 of C30a's notes; record
-/// 0091, not written yet.)
+/// **The project owner decided on 2026-12-22** that the old tree isn't used
+/// after a restore until somebody with the root key's file and its recovery
+/// key has looked through it. The old tree may give back access that was
+/// revoked after the backup was made, and its root would look fresh to every
+/// reader. (Decisions 7 and 38 of C30a's notes; record 0091, not written yet.)
 ///
-/// To change the answer, change this line and the tests named
+/// If the answer ever changes, change this line and the tests named
 /// `restored_*`. The service reads it in one place, where it chooses the
 /// phase of the state that it has loaded.
 pub const AFTER_A_RESTORE: AfterRestore = AfterRestore::NewKeyFirst;
