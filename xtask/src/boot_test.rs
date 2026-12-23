@@ -34,9 +34,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use crate::lines::{self, Script};
+use crate::ppm::Ppm;
 use crate::{
     Flavor, build, build_dir, esp, fail, image, initfs, programs, qemu, read_boot_manifest, root,
-    store_disk, symbolize,
+    store_disk, symbolize, untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -86,6 +87,10 @@ enum Images {
     /// The display driver on a machine without a framebuffer, and a client
     /// (C24).
     DisplayNone,
+    /// The display driver, and three clients that draw, one after the other.
+    Display,
+    /// The same with one that draws for as long as it runs.
+    DisplayHold,
 }
 
 /// The name of the copy in the tool's table.
@@ -115,6 +120,8 @@ impl Images {
             Images::Store => "store",
             Images::StoreMemory => "store-memory",
             Images::DisplayNone => "display-none",
+            Images::Display => "display",
+            Images::DisplayHold => "display-hold",
         }
     }
 
@@ -127,7 +134,7 @@ impl Images {
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
             Images::StoreStart | Images::Store => programs::STORE_TEST,
             Images::StoreMemory => programs::STORE_TEST_MEMORY,
-            Images::DisplayNone => programs::DISPLAY_TEST,
+            Images::DisplayNone | Images::Display | Images::DisplayHold => programs::DISPLAY_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -274,6 +281,9 @@ enum Store {
 /// The size of the store's partition of such a disk, in MiB.
 const STORE_MIB: u64 = image::DEFAULT_STORE_MIB;
 
+/// Says what is wrong with a picture of the screen (`qemu::Picture`).
+type Check = fn(&Ppm) -> Result<(), String>;
+
 /// One boot.
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -326,6 +336,8 @@ struct Run {
     store: Option<Store>,
     /// Whether the machine has a screen (`qemu::Options`).
     framebuffer: bool,
+    /// What the screen must show at the end.
+    picture: Option<Check>,
     /// The most seconds that the whole run may take.
     limit_s: u64,
     /// The most seconds from [`REQUEST`] to the end of QEMU, for a run that
@@ -402,6 +414,7 @@ const EMPTY: Run = Run {
     scratch: false,
     store: None,
     framebuffer: true,
+    picture: None,
     limit_s: LIMIT,
     off_within_s: 0,
     linger_ms: 500,
@@ -2048,6 +2061,32 @@ const RUNS: &[Run] = &[
         ..ENTROPY_BUS
     },
     DISPLAY_NONE,
+    // The display driver, whose clients draw, take their memory back while it
+    // copies, and hand the screen to a panic.
+    Run {
+        name: "display-panic",
+        ..DISPLAY_PANIC
+    },
+    Run {
+        name: "display-panic-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..DISPLAY_PANIC
+    },
+    DISPLAY_HOLD,
+    Run {
+        name: "display-pass-1-core",
+        smp: 1,
+        ..DISPLAY_PASS
+    },
+    Run {
+        name: "display-pass-8-cores",
+        config: "max-v3",
+        smp: 8,
+        ..DISPLAY_PASS
+    },
+    DISPLAY_RETIRE,
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -2214,6 +2253,107 @@ const DISPLAY_NONE: Run = Run {
     ..EMPTY
 };
 
+/// The display driver, with clients that find each pixel they present on the
+/// screen, are refused all that they may not do, and revoke a buffer while
+/// the driver copies from it (`programs/test-display`). Each says that it
+/// passed, and ends before the next one starts.
+///
+/// The last one ends as the row's `root.end.with=` says. Here the boot is
+/// complete then.
+const DISPLAY_PASS: Run = Run {
+    images: Images::Display,
+    when: When::Nightly,
+    require: &[
+        "bootfb: ready: output 0 is ",
+        "draw: has the output, and the kernel's console",
+        "draw: its frames are on the screen, every pixel",
+        "draw: a newer session of its grant took the output over",
+        "draw: passed",
+        "revoke: passed",
+        "end: display: passed",
+    ],
+    reject: SOUND,
+    end: End::Line("boot complete: 4 entries"),
+    ..EMPTY
+};
+/// No run of the display's may lose the driver, or see a check fail.
+const SOUND: &[&str] = &[
+    " panicked: ",
+    "ended bootfb run 1: fault",
+    "ended draw run 1: fault",
+    "ended revoke run 1: fault",
+    "ended end run 1: fault",
+    "late ",
+];
+
+/// The same, and then a panic while the driver copies. The kernel has the
+/// whole screen for its report (ADR 0042, rule 6), and the driver, which was
+/// drawing on another core, puts nothing over it.
+const DISPLAY_PANIC: Run = Run {
+    args: "test.on-panic=halt root.end.with=panic",
+    when: When::Change,
+    require: &[
+        "draw: passed",
+        "revoke: passed",
+        "end: panics while the driver copies",
+        "KERNEL PANIC: forced by the test trap",
+        "panic: on the screen",
+    ],
+    picture: Some(whole_screen_report),
+    end: End::PanicHalted,
+    ..DISPLAY_PASS
+};
+
+/// The last client retires the framebuffer, as a hardware driver does (ADR
+/// 0080, rule 6). The driver has no output then, and the panic draws nothing.
+const DISPLAY_RETIRE: Run = Run {
+    name: "display-retire",
+    args: "test.on-panic=halt root.end.with=retire",
+    when: When::Nightly,
+    require: &[
+        "draw: passed",
+        "revoke: passed",
+        "end: the framebuffer is retired, and the driver has no output",
+        "KERNEL PANIC: forced by the test trap",
+        "panic: the screen is retired",
+    ],
+    picture: Some(untouched_screen),
+    ..DISPLAY_PANIC
+};
+
+/// A client draws while the boot monitor starts the driver again, and then
+/// the client (ADR 0082, rule 2). Each time it has the output again, with no
+/// console, and its frames are on the screen. No page is lost on the way.
+const DISPLAY_HOLD: Run = Run {
+    name: "display-hold",
+    images: Images::DisplayHold,
+    config: "max-v3",
+    require: &[
+        "hold: run 1 has the output, with a console",
+        "hold: run 1 lost the driver",
+        "ready bootfb run 2",
+        "hold: run 1 has the output, without a console",
+        "hold: run 2 has the output, without a console",
+    ],
+    reject: &[" panicked: ", ": fault ", "late "],
+    script: &[
+        ("boot complete: 2 entries", "jobs"),
+        ("jobs of hold: ", "restart bootfb"),
+        ("without a console", ""),
+        ("hold: run 1 draws", "restart hold"),
+        ("hold: run 2 draws", "jobs"),
+        ("jobs of hold: ", "reboot"),
+    ],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of bootfb: ",
+        "jobs of hold: ",
+    ],
+    end: End::Reset(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
@@ -2371,7 +2511,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::StoreStart
         | Images::Store
         | Images::StoreMemory
-        | Images::DisplayNone => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::DisplayNone
+        | Images::Display
+        | Images::DisplayHold => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -2446,6 +2588,10 @@ fn options(r: &Run) -> qemu::Options {
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         scratch: r.scratch,
         framebuffer: r.framebuffer,
+        picture: r.picture.map(|check| qemu::Picture {
+            path: out().join(format!("run-{}", r.name)).join("screen.ppm"),
+            check,
+        }),
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
@@ -3076,6 +3222,41 @@ mod tests {
         let names: Vec<&str> = without.map(|r| r.name).collect();
         assert_eq!(names, ["display-none"]);
         assert!(qemu::Options::default().framebuffer);
+    }
+
+    /// Of the display's rows three are made for each change. A row whose last
+    /// client makes the kernel panic says so in its arguments, keeps QEMU for
+    /// the picture, and asks for one that fits its end.
+    #[test]
+    fn the_displays_rows() {
+        let rows = || RUNS.iter().filter(|r| r.name.starts_with("display-"));
+        let change = rows().filter(|r| r.when == When::Change);
+        let names: Vec<&str> = change.map(|r| r.name).collect();
+        assert_eq!(names, ["display-none", "display-panic", "display-hold"]);
+        assert_eq!(rows().count(), 7);
+        for r in rows() {
+            let o = options(r);
+            assert!(r.reject.contains(&" panicked: "), "{}", r.name);
+            let with = r.args.split("root.end.with=").nth(1);
+            let line = match with {
+                Some("panic") => "panic: on the screen",
+                Some("retire") => "panic: the screen is retired",
+                Some(w) => panic!("{}: {w}", r.name),
+                None => {
+                    assert!(o.picture.is_none() && !o.stays, "{}", r.name);
+                    continue;
+                }
+            };
+            assert!(r.require.contains(&line), "{}", r.name);
+            assert!(o.args.contains(" test.on-panic=halt "), "{}", r.name);
+            assert!(o.stays, "{}", r.name);
+            let check = o.picture.expect("a picture").check;
+            // All of one color, the test's: right after a retire alone.
+            let mut file = b"P6\n1 1\n255\n".to_vec();
+            file.extend([0x20, 0xd0, 0x60]);
+            let untouched = Ppm::parse(&file).expect("a picture");
+            assert_eq!(check(&untouched).is_ok(), with == Some("retire"));
+        }
     }
 
     #[test]

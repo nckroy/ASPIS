@@ -224,7 +224,12 @@ fn a_driver_has_time_to_get_ready_under_load() {
         }
         assert_eq!(find(&m, "pcie").ready_within_ms, 30_000);
     }
-    let of = [entries::production(), Table::DisplayNone.entries()];
+    let of = [
+        entries::production(),
+        Table::DisplayNone.entries(),
+        Table::Display.entries(),
+        Table::DisplayHold.entries(),
+    ];
     for m in of.map(manifest) {
         assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
     }
@@ -241,6 +246,8 @@ fn each_entry_has_a_behavior() {
         (Table::Devices, "test-device"),
         (Table::Faults, "test-device"),
         (Table::DisplayNone, "test-display"),
+        (Table::Display, "test-display"),
+        (Table::DisplayHold, "test-display"),
     ];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
@@ -359,7 +366,8 @@ fn the_display_drivers_row() {
     };
     let production = manifest(entries::production());
     let test = manifest(Table::DisplayNone.entries());
-    let rows = [&production, &test].map(|m| find(m, "bootfb"));
+    let quick = [Table::Display, Table::DisplayHold].map(|t| manifest(t.entries()));
+    let rows = [&production, &test, &quick[0], &quick[1]].map(|m| find(m, "bootfb"));
     for e in &rows {
         let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
         assert_eq!(served, ["main"]);
@@ -374,9 +382,47 @@ fn the_display_drivers_row() {
         // Whoever has it must stop with the devices, and holds no boot.
         assert_eq!((e.stops, e.critical), (StopPhase::Device, false));
     }
-    let [production, test] = rows;
+    let [production, test, quick, hold] = rows;
     assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
     assert_eq!(waits(&test), [""; 0]);
+    // A test that draws has production's row but for the waits and the share.
+    for e in [&quick, &hold] {
+        assert_eq!((e.thread.budget_us, e.thread.period_us), (3_000, 10_000));
+        let (jobs, shares) = (test.jobs.clone(), e.jobs.shares.clone());
+        let mut same = (*e).clone();
+        same.thread = test.thread.clone();
+        same.jobs = types::Jobs { shares, ..jobs };
+        assert_eq!(same.jobs, e.jobs);
+        same.jobs = test.jobs.clone();
+        assert_eq!(same, test);
+    }
+}
+
+/// The threads that a display client makes itself get what its row leaves
+/// them beside the main thread, on the main thread's core. A client that ends
+/// waits for its turn, and the boot for its end.
+#[test]
+fn the_display_clients_second_threads_have_a_share() {
+    let m = manifest(Table::Display.entries());
+    for name in ["draw", "revoke", "end"] {
+        let e = find(&m, name);
+        assert_eq!((e.class, e.on_late), (Class::Once, types::OnLate::Hold));
+        let share = e.jobs.shares.iter().next().expect("one");
+        assert_eq!(share.core, e.thread.core, "{name}");
+        assert_eq!(share.period_us, e.thread.period_us, "{name}");
+        let left = share.budget_us - e.thread.budget_us;
+        let file = programs_dir().join(format!("test-display/src/{name}.rs"));
+        let text = std::fs::read_to_string(file).expect("read");
+        let digits = |n: u32| format!("{}_{:03}", n / 1_000, n % 1_000);
+        let asks = format!(
+            "const SHARE: Share = Share {{\n    core: {},\n    budget_us: {},\n    period_us: {},\n}};",
+            share.core,
+            digits(left),
+            digits(share.period_us),
+        );
+        assert_eq!(text.contains(&asks), left > 0, "{name}: {asks}");
+        assert_eq!(text.contains("thread::start("), left > 0, "{name}");
+    }
 }
 
 fn test_entry() -> PathBuf {
