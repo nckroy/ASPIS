@@ -4,7 +4,7 @@
 # 0080. The display driver interface and the console handoff
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -118,7 +118,7 @@ sequenceDiagram
 - **Import is local.** A capability to a mutable memory object can't cross nodes ([0066](0066-capability-parameters-and-server-streams.md), rule 4), so `import_buffer` is a local method. A remote client draws through a surface on Display SVG ([0010](0010-svg-core-primitive.md), rule 8), never through the driver.
 - **Releases come in frame order.** An eventcount only goes up, so the release eventcount can name only the last frame released. A buffer presented as frame n is free once the count reaches n.
 - **A restart doesn't give the console back.** `bootfb` and the drivers restart under supervision ([0082](0082-supervision-of-system-servers.md), rule 2). A restart ends its claims and imports, so clients claim and import again. The kernel object's state doesn't go back, so the kernel never resumes drawing after a claim.
-- **Settled in C24's part 1** (December 2026). This record left some details to C24. These are built and tested, in the kernel or in a driver's logic on the host (`crates/display`). They are Claude's defaults:
+- **Settled in C24** (December 2026). This record left some details to C24. These are built and tested, in the kernel, in a driver's logic on the host (`crates/display`) and with `bootfb` on QEMU. They are Claude's defaults:
   - **A second `claim()`** of the kernel object changes nothing (rule 7). So `bootfb` and its client can each restart without knowing what an earlier run did.
   - **The console's state** has the same fields in `aspis.kernel.boot_framebuffer` and in `aspis.display/1`, but for the last: `aspis.display/1` leaves the whole state out when the call didn't stop the drawing.
   - **Whose claim it is.** A claim and its buffers belong to the session that made it, and end with it. A newer session of the same grant takes the output over, and the older one's buffers end. The older session is refused while the newer one has the output, so a hung client can't take the screen back from its replacement. A session of another grant is refused.
@@ -128,9 +128,11 @@ sequenceDiagram
   - **Formats and bounds.** An output offers one format, the framebuffer's own. A buffer has at most 128 MiB and is as large as the output, a frame has at most 16 damage rectangles, and their areas add up to at most the output's. The errors' names are in the interface's file.
   - **The eventcounts** come from a method, `points`, as read-only capabilities.
   - **A buffer's memory that goes away during the copy** makes `present` answer `buffer_lost`. Part of the damage may be on the screen, and no frame is counted. The same goes for a page that was never written.
-- **Chosen for `bootfb`, and still to be built** (the rest of C24; Claude's defaults too):
-  - `bootfb` reads a client's buffer through a kernel call that returns an error where a plain load would fault, so revoking or destroying the memory can't stop it. The mapping derives from the client's capability ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4), so a revocation takes it away. The read never waits for a page.
-  - On a node with no linear framebuffer, or one in a format it doesn't know, `bootfb` runs and lists no output, so the boot's order and clients' grants are the same on every machine.
+  - **How `bootfb` reads a buffer.** It asks the kernel for the octets, at most 512 at a time, by a call that returns an error where a plain load would fault, so revoking or destroying the memory can't stop it. The mapping derives from the client's capability ([0049](0049-capability-spaces-rights-and-revocation.md), rule 4), so a revocation takes it away. The read never waits for a page.
+  - **No output.** On a node with no linear framebuffer, or one in a format it doesn't know, `bootfb` runs and lists no output, so the boot's order and clients' grants are the same on every machine ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5).
+  - **When a claim ends.** `bootfb` looks after each message whether the session that has the output still lives. The root server has the sessions of a client that died ended ([0066](0066-capability-parameters-and-server-streams.md), rule 5), and that end is a message too. So a dead client's claim and buffers end then, and the next run of the same grant gets the output.
+  - **One thread.** `present` returns once the damage is on the screen, and every other call waits meanwhile.
+- **A copy is slow with a small share of the processor.** With the 1% of a core that `bootfb` has in production, one whole frame of 800 × 600 pixels takes about 30 seconds on QEMU on the development machine, longer than a client's usual deadline of 20 seconds. The tests that draw give it 30%. Nothing draws in production before C45, which must give the display driver the share that its frames need.
 - **Open for C48.** On QEMU the boot framebuffer is `ramfb`, and virtio-gpu is a second display, not a new scan-out of the same memory. Whether C48 retires `ramfb` anyway is C48's.
 - **C24 renames the interface.** `aspis.kernel.boot_framebuffer` is unpublished, so `adopt()` and `adopted` become `claim()` and `claimed` at no cost, before C24 publishes it at 1.0.
 
