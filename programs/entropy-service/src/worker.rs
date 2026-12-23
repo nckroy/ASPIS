@@ -15,7 +15,7 @@ use aspis_call::grants::Groups;
 use aspis_call::limits::{Bound, Limits, Table, Timing};
 use aspis_call::server::Issue;
 use aspis_call::session::Object;
-use aspis_driver::now_ms;
+use aspis_driver::{Log, now_ms, say};
 use aspis_entropy::limits::{OUTPUT, SUBMISSION};
 use aspis_entropy::{Entropy, Kind};
 use aspis_rt::handoff::Handoff;
@@ -94,6 +94,9 @@ pub struct Work {
     pub started: CSlot,
     pub slots: Slots,
     pub timing: Timing,
+    /// The root server reads the message of the main thread's panic alone, so
+    /// the worker says here why it stops.
+    pub log: Log,
     pub run: u16,
     pub points: Points,
     /// The same, to give to clients.
@@ -146,7 +149,10 @@ pub extern "C" fn worker(_: u64) -> ! {
     let mut server: Tables<'_> = match Server::start_passive(parts, &caller, Binds::NEW, w.started)
     {
         Ok(s) => s,
-        Err(e) => panic!("the server doesn't start: {e:?}"),
+        Err(e) => {
+            say!(w.log, "the server doesn't start: {e:?}");
+            panic!("the server doesn't start");
+        }
     };
     give(&mut server, &caller, w.made);
 
@@ -170,7 +176,8 @@ pub extern "C" fn worker(_: u64) -> ! {
     }
     let mut service = Randomness::new(entropy, out, w.to_read);
     let stop = server.run(&mut service, &mut [0; MAX_INLINE]);
-    panic!("the server stopped: {stop:?}")
+    say!(w.log, "the server stopped: {stop:?}");
+    panic!("the server stopped")
 }
 
 /// Makes the grant minter and the sampler's sessions, and moves them where

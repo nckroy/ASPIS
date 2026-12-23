@@ -197,6 +197,7 @@ fn set_up(p: &mut Process<'_, '_>) -> Ready {
         started,
         slots: slots(p, worker::SLOTS),
         timing: p.caller.timing,
+        log: p.log(),
         run: p.run,
         points,
         to_read,
