@@ -60,7 +60,13 @@ jobs:
     name: QEMU matrix
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    # Estimated at 71 min: 35 for the matrix and 36 for the boot test's
+    # nightly rows. A run in December 2026 took 26 for the matrix here, and the
+    # kernel's tests of passive servers (C21) made each of its 26 runs about 21 s
+    # longer since. The nightly rows take 24 on the development Mac, and 1.4 to
+    # 1.6 times that here. A runner of the slower kind would take about 100, so
+    # a third of the limit stays free there too.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
