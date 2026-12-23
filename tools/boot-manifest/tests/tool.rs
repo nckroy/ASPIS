@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use aspis_boot::check::{Flavor, MAX_PAGES};
+use aspis_boot::check::{Cores, Flavor, Inputs, MAX_PAGES, Reason, check};
 use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
@@ -105,6 +105,53 @@ fn the_production_table_passes() {
         assert_eq!(decode(&octets).expect("decodes"), m);
         assert!(sums.pages <= MAX_PAGES);
     }
+}
+
+/// What M3's entries that aren't in the table yet take of core 0, in tenths of
+/// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
+const NOT_LANDED: [(&str, u32); 5] = [
+    ("entropy", 40),    // C21
+    ("virtio-rng", 10), // C21
+    ("storage", 80),    // C22
+    ("bootfb", 10),     // C24
+    ("names", 2),       // C23
+];
+
+/// All of M3 fits on one core, by the real check, in a test build's image,
+/// which takes the most. What other tests can't see is the entries of the
+/// branches built beside each other, so they stand here until they land.
+#[test]
+fn m3_fits_one_core() {
+    let table = manifest(entries::production());
+    for (name, _) in NOT_LANDED {
+        let landed = table.entries.iter().any(|e| &*e.name == name);
+        assert!(!landed, "{name} is in the table: take it out of NOT_LANDED");
+    }
+    // Whether it fits with `rest` more.
+    let fits = |rest: u32| {
+        let more = NOT_LANDED.into_iter().chain([("rest", rest)]);
+        let stand_in = |(name, share)| {
+            Entry::server(name, "server").thread(Thread::on(0).budget_us(share * 1_000, 1_000_000))
+        };
+        let more = more.filter(|&(_, share)| share > 0).map(stand_in);
+        let m = manifest(entries::production().into_iter().chain(more).collect());
+        let one = Inputs {
+            executable: &|_| true,
+            cores: Cores::Online(1),
+            flavor: Flavor::Test,
+            spawn: None,
+        };
+        check(&m, &one).map(drop).map_err(|r| r.reason)
+    };
+    assert_eq!(fits(0), Ok(()));
+    // What is left, in tenths of a percent. It is told, not held to: 78.2%
+    // is taken when all goes by the plans.
+    let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
+    let left = left.last().unwrap_or(0);
+    let past = fits(left + 1).expect_err("a core has an end");
+    assert_eq!(past, Reason::CoreFull { core: 0, cores: 1 });
+    let taken = 1_000 - left;
+    println!("M3 takes {}.{}% of one core", taken / 10, taken % 10);
 }
 
 /// The boot test's tables pass for every number of cores. `short` alone
