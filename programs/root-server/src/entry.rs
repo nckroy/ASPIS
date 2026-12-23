@@ -16,7 +16,7 @@ use core::cell::Cell;
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::{Offers, Work};
 use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, KEEP, KEEP_MEMORY};
-use aspis_boot::manifest::types::{Entry, Manifest, Resource};
+use aspis_boot::manifest::types::{self as manifest, Entry, Manifest, Resource};
 use aspis_boot::plan::{Outcome, Step};
 use aspis_boot::{ENTRIES, env};
 use aspis_rt::exit::{Ending, PANIC, START_FAILED, ending};
@@ -32,14 +32,14 @@ use aspis_rt::time;
 use aspis_rt::untyped::Piece;
 use aspis_rt::window::Area;
 use aspis_spawn::{
-    Begin, Executable, Process, Sched, SpawnError, Spawner, Start,
+    Begin, Executable, Prefix, Process, Sched, SpawnError, Spawner, Start,
     pages::{self, Pages},
 };
-use aspis_startup_block::MAX_CAPS;
+use aspis_startup_block::{MAX_CAPS, MAX_PREFIXES, Systype};
 #[cfg(aspis_test_build)]
 use idl_rt::error::CallError;
 use idl_rt::kernel::Slot;
-use idl_rt::view::Str;
+use idl_rt::view::{Bytes, Str};
 
 use crate::cores::Cores;
 use crate::lending::{self, Lender, Lent};
@@ -133,6 +133,35 @@ fn then(first: Outcome, next: impl FnOnce() -> Outcome) -> Outcome {
 pub fn text(s: Str<'static>) -> &'static str {
     let Str::Borrowed(s) = s;
     s
+}
+
+/// The prefixes of an entry's namespace (ADR 0078, rule 10), and how many
+/// there are. Each names a grant, so its capability is a bind grant.
+fn prefixes(e: &Entry<'static>) -> ([Prefix<'static, 'static>; MAX_PREFIXES], usize) {
+    let none = Prefix {
+        path: &[],
+        cap: "",
+        grant: true,
+    };
+    let mut all = [none; MAX_PREFIXES];
+    for (p, to) in e.namespace.iter().zip(&mut all) {
+        let Bytes::Borrowed(path) = p.path;
+        *to = Prefix {
+            path,
+            cap: text(p.grant),
+            grant: true,
+        };
+    }
+    // The manifest's checks take no more than fit.
+    (all, e.namespace.len().min(MAX_PREFIXES))
+}
+
+/// The value of `SYSTYPE` in the entry's variant links.
+fn systype(e: &Entry<'_>) -> Option<Systype> {
+    e.systype.map(|s| match s {
+        manifest::Systype::Native => Systype::Native,
+        manifest::Systype::Posix => Systype::Posix,
+    })
 }
 
 /// The entries' names, for the threads that have no manifest.
@@ -517,6 +546,7 @@ impl<'b> Starts<'b> {
             id: None,
             request_prefix,
         };
+        let (prefixes, count) = prefixes(e);
         let before = used_pages(&own);
         watch::starting(run.entry, true);
         let spawned = self.with_spawner(run.entry, |spawner| -> Result<Process, SpawnError> {
@@ -524,6 +554,8 @@ impl<'b> Starts<'b> {
             let mut s = spawner.begin(begin)?;
             s.set_table_bits(e.jobs.table_bits)?;
             s.add(given.named())?;
+            // Its prefixes go by the names of what it was just given.
+            s.namespace(systype(e), prefixes.get(..count).unwrap_or(&[]))?;
             s.environment(environment)?;
             s.start(start)
         });
