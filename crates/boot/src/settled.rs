@@ -17,8 +17,12 @@
 //! an entry may stay quiet and still be on its way to a failure: the time it
 //! has to be ready, after which it is ended at [`GIVE_UP_TIMES`] times that,
 //! the time it may go without an answer, and the longest wait before one of
-//! its restarts. So a boot that fails
-//! slowly never looks settled. All of it is multiplied by the deadline scale.
+//! its restarts. All of it is multiplied by the deadline scale.
+//!
+//! **A critical entry that isn't up yet puts it off** ([`Settling::tries`]).
+//! Its time begins anew when it says that it doesn't wait any more, of which
+//! there is no line, and it may be late in a boot that went on without it. So
+//! a boot that fails slowly never looks settled.
 
 use crate::manifest::types::{Class, Entry, Manifest};
 use crate::plan::{GIVE_UP_TIMES, Line};
@@ -77,6 +81,15 @@ impl Settling {
                 self.since = self.since.map(|_| now);
             }
             _ => {}
+        }
+    }
+
+    /// When a critical entry that may still fail last began to try, if there is
+    /// one ([`crate::plan::Plan::tries_since`]). Tell it before each
+    /// [`Settling::at`] and [`Settling::settles`].
+    pub fn tries(&mut self, since: Option<u64>) {
+        if let (Some(at), Some(since)) = (&mut self.since, since) {
+            *at = since.max(*at);
         }
     }
 

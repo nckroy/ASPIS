@@ -483,6 +483,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
                 log::line(level, format_args!("{}", line.text(m)));
             }
             Action::Wait { until } => {
+                settling.tries(plan.tries_since());
                 if settling.settles(now_ms()) {
                     last_boot::settled(region);
                 }

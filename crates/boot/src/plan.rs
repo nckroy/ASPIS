@@ -95,6 +95,11 @@
 //!   `restart_with`. When the manager isn't up any more on the run that the
 //!   client was started with, the client's run ends, and it starts again. Its
 //!   end doesn't count, whatever it ended of ([`End::with_manager`]).
+//!   **The same goes for a client that has an offered session of a server, and
+//!   no grant of it:** the next run answers `session_ended`, and nothing lets
+//!   the client bind again. Only an entry of class restart ends for it, since
+//!   no other would be started again. One that has a grant of the server
+//!   without `restart_with` binds again on that.
 //! - **An entry that wasn't started for want of something waits for it.** The
 //!   boot goes on without it, as for any that is stopped. Once what it lacked
 //!   is there, it gets its turn again.
@@ -119,14 +124,24 @@
 //! ([`Step::Alive`]; ADR 0082, rule 7), once it is up: every quarter of that
 //! time, and again as soon as an ask went unanswered. The run ends as
 //! [`How::Unanswering`] when the first of a row of unanswered asks was given
-//! `liveness_ms` ago and [`ASKS`] of them failed.
+//! `liveness_ms` ago and [`ASKS`] of them failed, or when the asks without an
+//! answer in between, of however many rows, come to [`SILENT_TIMES`] times
+//! `liveness_ms`.
 //!
 //! - **A boot thread that was itself held up blames nobody.** A server that
 //!   takes turns of a second leaves some asks unanswered, and answers one
 //!   that comes as the last one ends. So the next ask of a row goes before
 //!   any other server's, and when more than [`HELD_MS`] pass before it, the
-//!   row begins anew. What holds the thread up so long is a start, an end or
-//!   a call to a server, and those have bounds of their own.
+//!   row begins anew.
+//! - **A server that hangs is ended all the same,** however often the thread
+//!   is held up. Each hold has a bound, but they can come without end: a
+//!   server that crashes now and then, or one that leaves the root server's own
+//!   calls unanswered. So the asks of all rows are counted until an answer
+//!   comes. The end comes once the thread has asked for [`SILENT_TIMES`] times
+//!   `liveness_ms` in all, and what held it up comes on top.
+//! - A server that works would have to end each of its turns in one of the
+//!   holds, all that time. With turns under half of `liveness_ms`, those are
+//!   more than twice [`SILENT_TIMES`] turns in a row.
 //! - Of several servers that hang, one is asked until it is ended, and then
 //!   the next.
 //! - An ask comes after everything else that can be done now. An entry that
@@ -184,6 +199,10 @@ pub const ASK_MS: u64 = 1_000;
 pub const HELD_MS: u64 = ASK_MS / 4;
 /// How many asks in a row must fail, at the least, before a run ends for it.
 pub const ASKS: u32 = 3;
+/// A run that leaves every ask unanswered ends when the asks come to this many
+/// times its `liveness_ms`, however often the boot thread was held up between
+/// them.
+pub const SILENT_TIMES: u64 = 4;
 
 const WAITS: usize = MAX_WAITS as usize;
 const GRANTS: usize = MAX_GRANTS as usize;
@@ -953,6 +972,8 @@ struct Fixed {
     grants: [Option<Grant>; GRANTS],
     /// Who offers each offered route's session.
     offers: [Option<u8>; ROUTES],
+    /// The offered sessions that its runs don't outlive, as a set of routes.
+    tied: u16,
     /// Whether it gets something for good: the seed or the pool.
     given: bool,
 }
@@ -1010,13 +1031,16 @@ enum Stop {
     Ungranted(usize),
 }
 
-/// A row of asks that a server left unanswered.
+/// The asks that a server left unanswered since its last answer.
 #[derive(Clone, Copy, Debug)]
 struct Unanswered {
-    /// When the first was given.
+    /// When the first of the row was given: of those since the boot thread was
+    /// last held up.
     since: u64,
-    /// How many they are.
+    /// How many the row has.
     failed: NonZeroU32,
+    /// How many they are in all.
+    in_all: NonZeroU32,
 }
 
 /// What an entry that wasn't started waits for, to get its turn again.
@@ -1083,8 +1107,10 @@ struct Live {
     lasting: bool,
     made: Made,
     grants: [Granted; GRANTS],
-    /// The run of the server that gave each duplicate, or 0 for none.
+    /// The run of the server that gave each duplicate, or 0 before the first.
     duplicates: [u16; ROUTES],
+    /// The duplicates that are closed, or gone with their server, as a set.
+    closed: u16,
     /// The grants whose sessions are to be ended, as a set.
     to_end: u16,
     /// The grants and the duplicates whose end is owed, as sets.
@@ -1145,6 +1171,7 @@ impl Live {
             refused: 0,
         }; GRANTS],
         duplicates: [0; ROUTES],
+        closed: 0,
         to_end: 0,
         owed_grants: 0,
         owed_duplicates: 0,
@@ -1158,6 +1185,13 @@ impl Live {
     /// Whether the process runs, and nothing has asked it to end.
     fn is_running(&self) -> bool {
         self.state == State::Running && self.ended.is_none() && self.stop.is_none()
+    }
+
+    /// The run of the server that gave the duplicate for this route, if there
+    /// is one that isn't closed.
+    fn duplicate(&self, route: usize) -> Option<u16> {
+        let run = self.duplicates.get(route).copied()?;
+        (run != 0 && !has(self.closed, route)).then_some(run)
     }
 
     /// Whether a call at its last end is still to be made again.
@@ -1319,6 +1353,7 @@ impl<P: Policy> Plan<P> {
                 waits: [None; WAITS],
                 grants: [None; GRANTS],
                 offers: [None; ROUTES],
+                tied: 0,
                 given: false,
             };
             for (w, place) in e.waits.iter().zip(&mut fixed.waits) {
@@ -1336,10 +1371,13 @@ impl<P: Policy> Plan<P> {
                     restart_with: g.restart_with,
                 });
             }
-            for (r, place) in e.routes.iter().zip(&mut fixed.offers) {
+            for (n, (r, place)) in e.routes.iter().zip(&mut fixed.offers).enumerate() {
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
                 if let Some(o) = r.offer {
                     *place = Some(small(&o.by)?);
+                    let binds_again = e.grants.iter().any(|g| g.manager == o.by);
+                    let tied = e.class == Class::Restart && !binds_again;
+                    set(&mut fixed.tied, n, tied);
                 }
             }
             plan.fixed[i] = Some(fixed);
@@ -1568,6 +1606,7 @@ impl<P: Policy> Plan<P> {
             Step::Lend(_) => live.made.lent = true,
             Step::Issue(_) => live.made.issued = true,
             Step::Duplicate { route, .. } => {
+                set(&mut live.closed, route, false);
                 if let Some(d) = live.duplicates.get_mut(route) {
                     *d = by_run;
                 }
@@ -1644,7 +1683,8 @@ impl<P: Policy> Plan<P> {
         let live = &mut self.live[i];
         // The next ask of a row is due as soon as the last one is over.
         let held = asked_at.saturating_sub(live.ask_at);
-        let row = live.unanswered.filter(|_| held <= ask / (ASK_MS / HELD_MS));
+        let before = live.unanswered;
+        let row = before.filter(|_| held <= ask / (ASK_MS / HELD_MS));
         let since = row.map_or(asked_at, |u| u.since);
         let for_ms = now.saturating_sub(since);
         if outcome == Outcome::Done {
@@ -1663,11 +1703,20 @@ impl<P: Policy> Plan<P> {
             }
             return;
         }
-        let failed = row.map_or(NonZeroU32::MIN, |u| u.failed.saturating_add(1));
-        live.unanswered = Some(Unanswered { since, failed });
+        let one_more = |n: Option<NonZeroU32>| n.map_or(NonZeroU32::MIN, |n| n.saturating_add(1));
+        let failed = one_more(row.map(|u| u.failed));
+        let in_all = one_more(before.map(|u| u.in_all));
+        live.unanswered = Some(Unanswered {
+            since,
+            failed,
+            in_all,
+        });
         // At once, unless it failed at once.
         live.ask_at = asked_at.saturating_add(ask);
-        if for_ms >= liveness && failed.get() >= ASKS {
+        // One that failed at once stands for the time until the next.
+        let asked_ms = u64::from(in_all.get()).saturating_mul(ask);
+        let silent = asked_ms >= liveness.saturating_mul(SILENT_TIMES);
+        if silent || for_ms >= liveness && failed.get() >= ASKS {
             self.unanswering(i);
         }
     }
@@ -1680,9 +1729,7 @@ impl<P: Policy> Plan<P> {
         match step {
             Step::CloseSession { route, .. } => {
                 set(&mut live.owed_duplicates, route, owe);
-                if !owe && let Some(d) = live.duplicates.get_mut(route) {
-                    *d = 0;
-                }
+                set(&mut live.closed, route, !owe);
             }
             Step::EndSessionsAt { grant, .. } => {
                 set(&mut live.owed_grants, grant, owe);
@@ -1936,6 +1983,23 @@ impl<P: Policy> Plan<P> {
         self.live[i].is_running() && self.live[i].run == run
     }
 
+    /// When a critical entry last began to try to be ready, or is to begin, if
+    /// one may still fail at it: its run isn't up, and is given up in time, or
+    /// it starts again. One that says that it waits doesn't try.
+    /// [`crate::settled`] asks.
+    pub fn tries_since(&self) -> Option<u64> {
+        let since = |i: usize| {
+            let fixed = self.fixed(i).filter(|f| f.critical)?;
+            let live = &self.live[i];
+            if live.is_running() && !self.is_up(i) {
+                fixed.gives_up_at(live).map(|_| live.trying_since)
+            } else {
+                live.restart_at
+            }
+        };
+        (0..self.count).filter_map(since).max()
+    }
+
     /// Whether the entropy service's gate is open: the condition that the
     /// entry with its role makes holds, as long as its run lasts. Of several,
     /// the first is the gate.
@@ -1958,18 +2022,26 @@ impl<P: Policy> Plan<P> {
     /// Whether the entry's run can't go on because a manager isn't up any
     /// more on the run that this one was started with. The client's grant
     /// names that run: one with `restart_with` isn't minted again while the
-    /// client runs.
+    /// client runs. So does its duplicate of an offered session, also once it
+    /// is closed.
     fn outlived(&self, i: usize) -> bool {
         let Some(fixed) = self.fixed(i) else {
             return false;
         };
-        let grants = fixed.grants.iter().zip(&self.live[i].grants);
-        grants
-            .filter_map(|(g, had)| Some(((*g).filter(|g| g.restart_with)?, had)))
-            .any(|(g, had)| {
-                let m = usize::from(g.manager);
-                !self.is_up(m) || self.live[m].run != had.run
-            })
+        let live = &self.live[i];
+        let grants = fixed.grants.iter().zip(&live.grants);
+        let grants = grants.filter_map(|(g, had)| {
+            let g = (*g).filter(|g| g.restart_with)?;
+            Some((g.manager, had.run))
+        });
+        let offers = fixed.offers.iter().zip(&live.duplicates).enumerate();
+        let offers = offers
+            .filter(|(route, _)| has(fixed.tied, *route))
+            .filter_map(|(_, (by, run))| Some(((*by)?, *run)));
+        grants.chain(offers).any(|(m, run)| {
+            let m = usize::from(m);
+            !self.is_up(m) || self.live[m].run != run
+        })
     }
 
     /// Has the runs end that say they can't work, that the memory server cut
@@ -2057,8 +2129,8 @@ impl<P: Policy> Plan<P> {
         for route in 0..ROUTES {
             let by = self.fixed(client)?.offers.get(route).copied().flatten();
             let by = by.map(usize::from);
-            let run = self.live[client].duplicates.get(route).copied()?;
-            let (Some(by), true) = (by, run != 0 && has(which, route)) else {
+            let run = self.live[client].duplicate(route);
+            let (Some(by), Some(run), true) = (by, run, has(which, route)) else {
                 continue;
             };
             if self.answers(by, run) {
@@ -2069,9 +2141,7 @@ impl<P: Policy> Plan<P> {
                     within_ms: self.end_call,
                 });
             }
-            if let Some(d) = self.live[client].duplicates.get_mut(route) {
-                *d = 0;
-            }
+            set(&mut self.live[client].closed, route, true);
         }
         None
     }
@@ -2367,10 +2437,10 @@ impl<P: Policy> Plan<P> {
 
     /// The next session to have duplicated for the client's run.
     fn duplicate_step(&self, client: usize) -> Option<Step> {
-        let offers = self.fixed(client)?.offers.iter();
-        let mut had = offers.zip(&self.live[client].duplicates).enumerate();
-        had.find_map(|(route, (by, had))| {
-            let by = usize::from(by.filter(|_| *had == 0)?);
+        let mut offers = self.fixed(client)?.offers.iter().enumerate();
+        offers.find_map(|(route, by)| {
+            let had = self.live[client].duplicate(route);
+            let by = usize::from(by.filter(|_| had.is_none())?);
             Some(Step::Duplicate {
                 client,
                 route,

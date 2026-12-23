@@ -9,6 +9,7 @@ use aspis_boot::badge::Run;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
 use aspis_boot::settled::*;
+use aspis_interfaces::aspis::manager::v1::types::Status;
 use common::boot::*;
 use common::*;
 
@@ -116,6 +117,11 @@ fn slow_entries_and_long_waits_take_their_time() {
 /// Returns when the boot settled.
 fn beside(b: &mut Boot, scale: u32, ms: u64) -> Option<u64> {
     let mut s = Settling::new(&b.m, scale, b.now);
+    beside_with(b, &mut s, ms)
+}
+
+/// The same, with a rule that has run for a while.
+fn beside_with(b: &mut Boot, s: &mut Settling, ms: u64) -> Option<u64> {
     let end = b.now + ms;
     for _ in 0..MOST {
         b.plan.read(b.now, &b.table);
@@ -132,14 +138,12 @@ fn beside(b: &mut Boot, scale: u32, ms: u64) -> Option<u64> {
                 b.log.push(line.text(&b.m).to_string());
             }
             Action::Wait { until } => {
+                s.tries(b.plan.tries_since());
                 if s.settles(b.now) {
                     return Some(b.now);
                 }
-                let at = until.into_iter().chain(s.at()).min()?;
-                if at > end {
-                    return None;
-                }
-                b.now = at;
+                let at = until.into_iter().chain(s.at()).min();
+                b.now = at.filter(|&at| at <= end)?;
             }
         }
     }
@@ -176,4 +180,58 @@ fn a_boot_that_fails_slowly_never_settles() {
         assert!(b.now >= 4 * 400_000 * u64::from(scale));
         assert_eq!(b.run_of("a"), 4);
     }
+}
+
+/// A critical entry that reports `waiting` for a while in each run, and hangs
+/// after that. Its time to be ready begins anew then, and no line says so.
+#[test]
+fn a_boot_whose_entry_waits_first_and_then_hangs_never_settles() {
+    for (go_on, scale) in [(false, 1), (true, 1), (false, 3)] {
+        let mut slow = critical(after("slow", &[]));
+        slow.ready_within_ms = 60_000;
+        if go_on {
+            // The boot is complete without it.
+            slow.on_late = OnLate::GoOn;
+        }
+        let mut b = Boot::scaled(manifest_of(vec![slow]), scale);
+        let ms = |ms: u64| ms * u64::from(scale);
+        let mut s = Settling::new(&b.m, scale, 0);
+        let mut settles = |b: &mut Boot, ms: u64| {
+            let end = b.now + ms;
+            let settled = beside_with(b, &mut s, ms);
+            b.now = end;
+            assert_eq!(settled, None, "{:?}", b.log);
+        };
+        for run in 1..5 {
+            settles(&mut b, 1_000);
+            assert_eq!(b.run_of("slow"), run, "{:?}", b.log);
+            b.report("slow", Status::WAITING, 7);
+            settles(&mut b, ms(100_000));
+            b.report("slow", Status::RUNNING, 7);
+            // Four times its deadline from there.
+            settles(&mut b, ms(240_000) - 1);
+            assert!(b.state("slow") == State::Running);
+            settles(&mut b, 5_000);
+        }
+        assert!(b.log.iter().any(|l| l.starts_with("boot stopped")));
+        settles(&mut b, ms(10_000_000));
+        let complete = b.log.iter().any(|l| l.starts_with("boot complete"));
+        assert_eq!(complete, go_on);
+    }
+}
+
+/// One that goes on waiting is as settled as it will get. One that isn't
+/// critical fails without a reboot.
+#[test]
+fn who_waits_or_isnt_critical_puts_nothing_off() {
+    let mut waits = critical(after("waits", &[]));
+    waits.ready_within_ms = 60_000;
+    let mut b = Boot::new(vec![waits]);
+    b.go();
+    b.report("waits", Status::WAITING, 7);
+    assert_eq!(beside(&mut b, 1, 1_000_000), Some(SETTLES_MS));
+
+    let mut b = Boot::new(vec![go_on(after("a", &[]))]);
+    b.go();
+    assert_eq!(b.plan.tries_since(), None);
 }

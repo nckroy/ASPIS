@@ -270,6 +270,9 @@ interface manifest {
     }
 
     /// Which session of another entry's a route gives.
+    /// A session doesn't outlive the run that offered it. So an entry of
+    /// class `restart` that has no grant of the offering one, and couldn't
+    /// bind again, ends with that run as one with `restart_with` does.
     [closed]
     struct offer {
         /// The entry that offers it.

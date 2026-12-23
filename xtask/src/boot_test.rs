@@ -599,9 +599,11 @@ const MONITOR: Run = Run {
 /// 0082, rules 3 and 4). `store` comes back in its old service job: its
 /// grants are minted again, a client that ran on is refused its old session,
 /// and binds again with the grant that it held all along. A session that
-/// `offer` offered outlives the runs of its client. What the root server
-/// moved into `offer`'s keep node, and what `offer` wrote in its keep
-/// memory, outlive `offer`'s. No page is lost on the way.
+/// `offer` offered outlives the runs of its client. No grant lets `client-a`
+/// bind to `offer` again, so its run ends with `offer`'s, and it starts again
+/// by itself. What the root server moved into `offer`'s keep node, and what
+/// `offer` wrote in its keep memory, outlive `offer`'s. No page is lost on the
+/// way.
 const RESTARTS: Run = Run {
     name: "restarts",
     config: "max-v3",
@@ -621,6 +623,17 @@ const RESTARTS: Run = Run {
         ("ended client-a run 1: stopped", "started client-a run 2"),
         ("ended client-a run 2: stopped", "started client-a run 3"),
         ("ended offer run 1: stopped", "started offer run 2"),
+        (
+            "ended offer run 1: stopped",
+            "ended client-a run 3: stopped",
+        ),
+        ("ended client-a run 3: stopped", "started client-a run 4"),
+        ("ready offer run 2", "started client-a run 4"),
+        // It is another session: this one's count is new.
+        (
+            "started client-a run 4",
+            "client-a: the offered session counts 1",
+        ),
     ],
     reject: &["hungry: past its limit", "more messages of ", "PANIC"],
     script: &[
@@ -631,10 +644,9 @@ const RESTARTS: Run = Run {
         ("ready client-a run 2", "restart client-a"),
         ("ready client-a run 3", "jobs"),
         ("jobs of done: ", "restart offer"),
-        ("ready offer run 2", "jobs"),
-        // The offers of the new run are for the clients' next runs.
-        ("jobs of done: ", "restart client-a"),
-        ("ready client-a run 4", "reboot"),
+        // Nobody asks for this one.
+        ("ready client-a run 4", "jobs"),
+        ("jobs of done: ", "reboot"),
     ],
     steady: &[
         "jobs of the root server: ",

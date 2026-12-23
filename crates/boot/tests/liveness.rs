@@ -54,14 +54,14 @@ fn at_once(_: u64, _: Run, _: u64) -> (Outcome, u64) {
 
 /// Runs the boot until `end`, or until it settles, as the root server does.
 /// Each process that starts is ready at once, but for the entry `hangs`.
-/// `held` says how long the boot thread is held up before each step.
+/// `held` says how long the boot thread is held up after each step.
 /// Returns when it settled.
 fn drive(
     b: &mut Boot,
     end: u64,
     hangs: Option<usize>,
     answers: Answers<'_>,
-    held: &mut dyn FnMut() -> u64,
+    held: &mut dyn FnMut(&Step) -> u64,
 ) -> Option<u64> {
     let mut settling = Settling::new(&b.m, 1, b.now);
     for _ in 0..100_000 {
@@ -93,13 +93,14 @@ fn drive(
                 }
                 b.steps.push(step);
                 b.plan.done(b.now, outcome);
-                b.now += held();
+                b.now += held(&step);
             }
             Action::Log(line) => {
                 settling.line(b.now, &line);
                 b.log.push(format!("{} {}", b.now, line.text(&b.m)));
             }
             Action::Wait { until } => {
+                settling.tries(b.plan.tries_since());
                 if settling.settles(b.now) {
                     return Some(b.now);
                 }
@@ -116,7 +117,7 @@ fn drive(
     panic!("it never comes to rest: {:?}", b.log);
 }
 
-fn never_held() -> u64 {
+fn never_held(_: &Step) -> u64 {
     0
 }
 
@@ -243,7 +244,7 @@ fn turns_under_half_of_the_limit_are_never_ended() {
             missed += 1;
             (Outcome::NoAnswer, within)
         };
-        let mut held = || match rng.below(3) {
+        let mut held = |_: &Step| match rng.below(3) {
             0 => rng.below(20_000),
             1 => rng.below(20),
             _ => 0,
@@ -253,6 +254,141 @@ fn turns_under_half_of_the_limit_are_never_ended() {
         assert_eq!((b.run_of("a"), b.run_of("b")), (1, 1));
     }
     // Else the test shows nothing.
+    assert!(missed > 1_000, "only {missed} asks went unanswered");
+}
+
+/// What holds the boot thread up again and again: for how long, and how long
+/// after it the next time.
+#[derive(Clone, Copy, Debug)]
+struct Holds {
+    long: u64,
+    after: u64,
+}
+
+/// A service that gives no random bits holds it for 2 s, and is asked again
+/// 5 s later, for good. A server that crashes within its bound takes a few
+/// hundred ms at each start.
+const HOLDS: [Holds; 4] = [
+    Holds {
+        long: 2_000,
+        after: 5_000,
+    },
+    Holds {
+        long: 300,
+        after: 20_700,
+    },
+    Holds {
+        long: 300,
+        after: 2_000,
+    },
+    // One ask between two of them.
+    Holds {
+        long: 4_000,
+        after: 1,
+    },
+];
+
+/// After each step, the hold that is due by then. The asks are the only steps.
+fn again_and_again(h: Holds) -> impl FnMut(&Step) -> u64 {
+    let mut clock = 0;
+    move |step| match step {
+        Step::Alive { .. } => {
+            clock += ASK_MS;
+            if clock < h.after {
+                return 0;
+            }
+            clock = 0;
+            h.long
+        }
+        _ => 0,
+    }
+}
+
+/// How long a server that hangs is there at the most: it is asked for so many
+/// times its limit, and the holds come on top.
+fn longest(liveness: u64, h: Holds) -> u64 {
+    let asked = liveness * SILENT_TIMES + ASK_MS;
+    let holds = asked.div_ceil(h.after.max(ASK_MS)) + 1;
+    // An ask after the last answer, and the last one.
+    asked + holds * h.long + liveness / 4 + 2 * ASK_MS
+}
+
+/// A server that hangs is ended, however often the boot thread is held up.
+#[test]
+fn one_that_hangs_is_ended_between_the_holds() {
+    for h in HOLDS {
+        for liveness in [4_000, 6_000, 20_000, 40_000, 100_000] {
+            let mut e = critical(asked(after("a", &[])));
+            e.liveness_ms = Some(liveness);
+            let liveness = u64::from(liveness);
+            let mut b = Boot::new(vec![e]);
+            let stops = liveness;
+            let mut answers = stops_at(stops);
+            let end = stops + longest(liveness, h) + 1;
+            drive(&mut b, end, None, &mut answers, &mut again_and_again(h));
+            let at = said(&b, NO_ANSWER, stops);
+            let at = at.unwrap_or_else(|| panic!("{h:?}, {liveness}: never ended"));
+            assert!(at >= stops + liveness - ASK_MS, "{h:?}, {liveness}: {at}");
+        }
+    }
+}
+
+/// The same with a real one: another server crashes every 25 s or more, never
+/// too often, and each of its starts takes 300 ms.
+#[test]
+fn one_that_hangs_is_ended_beside_a_slow_crash_loop() {
+    for every in [25_000, 90_000, 110_000] {
+        let mut a = critical(asked(after("a", &[])));
+        a.liveness_ms = Some(100_000);
+        let mut b = Boot::new(vec![a, after("b", &[])]);
+        let mut answers = stops_at(10_000);
+        let mut held = |step: &Step| match step {
+            Step::Spawn { .. } => 300,
+            _ => 0,
+        };
+        while b.now < 10_000 + 450_000 && said(&b, NO_ANSWER, 0).is_none() {
+            let end = b.now + every;
+            drive(&mut b, end, None, &mut answers, &mut held);
+            let row = b.table.row(1).unwrap();
+            row.end(b.run_of("b"), FAULT);
+        }
+        let at = said(&b, NO_ANSWER, 0);
+        assert!(at.is_some(), "every {every}: {:?}", b.log);
+        assert!(b.run_of("b") > 1 && !b.log.iter().any(|l| l.contains("b ended")));
+    }
+}
+
+/// And one that works isn't, with turns under half of its limit, in ten
+/// minutes in which something holds the boot thread up all the time.
+#[test]
+fn turns_under_half_of_the_limit_outlast_the_holds() {
+    let mut missed = 0;
+    for seed in 0..400 {
+        let mut rng = Rng(seed);
+        let liveness = [4_000, 20_000, 100_000][rng.below(3) as usize];
+        // The last one leaves an ask alone between two holds. Then chance
+        // decides, and no rule could tell the two apart for sure.
+        let h = HOLDS[rng.below(3) as usize];
+        let mut e = asked(after("a", &[]));
+        e.liveness_ms = Some(liveness);
+        let mut b = Boot::new(vec![e]);
+        let mut turn = 0;
+        let longest = u64::from(liveness) / 2 - 1;
+        let mut answers = |now: u64, _: Run, within: u64| {
+            while turn <= now {
+                // Long ones, for the most part.
+                turn += 1 + longest / 2 + rng.below(longest / 2);
+            }
+            if turn - now <= within {
+                return (Outcome::Done, turn - now);
+            }
+            missed += 1;
+            (Outcome::NoAnswer, within)
+        };
+        drive(&mut b, 600_000, None, &mut answers, &mut again_and_again(h));
+        assert_eq!(said(&b, "ending it", 0), None, "seed {seed}: {:?}", b.log);
+        assert_eq!(b.run_of("a"), 1);
+    }
     assert!(missed > 1_000, "only {missed} asks went unanswered");
 }
 
@@ -272,7 +408,7 @@ fn a_boot_thread_that_was_held_up_blames_nobody() {
         }
     };
     let mut steps = 0;
-    let mut held = || {
+    let mut held = |_: &Step| {
         steps += 1;
         if steps > 8 { 5_000 } else { 0 }
     };

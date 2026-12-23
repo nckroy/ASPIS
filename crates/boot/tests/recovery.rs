@@ -744,3 +744,76 @@ fn a_crash_loop_ends_at_the_bound() {
         assert_eq!((b.runs("a"), b.run_of("a")), (false, 4));
     }
 }
+
+/// A client that has an offered session of the store, and no grant of it.
+fn offered_alone(class: Class) -> Vec<Entry<'static>> {
+    let mut e = pair(false);
+    e[CLIENT].grants = Seq::default();
+    e[CLIENT].class = class;
+    e
+}
+
+/// The next run of the server doesn't know the session, and nothing lets the
+/// client bind again: only a start gives it another.
+#[test]
+fn a_client_with_an_offered_session_alone_starts_again_with_its_server() {
+    let mut b = Boot::new(offered_alone(Class::Restart));
+    b.live(200);
+    for run in 2..5 {
+        // Apart enough for the store's own bound.
+        b.live(70_000);
+        b.took();
+        b.lines();
+        b.fault("store");
+        b.live(2_000);
+        assert_eq!((b.run_of("store"), b.run_of("client")), (run, run));
+        assert!(b.runs("store") && b.runs("client"));
+        let steps = b.took();
+        let ends = steps
+            .iter()
+            .position(|s| *s == Step::EndJob(r_client(run - 1)));
+        let asks = steps.iter().position(|s| is(s, Call::Duplicate));
+        assert!(ends.expect("it ends") < asks.expect("it gets another"));
+        // The old one went with the store's run.
+        let closed = |s: &Step| matches!(s, Step::CloseSession { .. });
+        assert!(!steps.iter().any(closed));
+        assert!(!b.said("client ended"), "it isn't blamed: {:?}", b.log);
+    }
+}
+
+/// Its own end is one like any other, and the session is closed once.
+#[test]
+fn a_client_with_an_offered_session_alone_is_blamed_for_its_own_end() {
+    let mut b = Boot::new(offered_alone(Class::Restart));
+    b.live(200);
+    b.took();
+    for _ in 0..4 {
+        b.fault("client");
+        b.live(2_000);
+    }
+    assert!(b.said("client ended 4 times in 60 s, and stays stopped"));
+    assert_eq!((b.run_of("store"), b.run_of("client")), (1, 4));
+    let closed = |s: &&Step| matches!(s, Step::CloseSession { .. });
+    assert_eq!(b.took().iter().filter(closed).count(), 4);
+}
+
+/// One with a grant that isn't `restart_with` binds again on it. And of a task,
+/// or of an entry whose every end is a reboot, nothing would be started again.
+#[test]
+fn who_binds_again_or_isnt_started_again_outlives_an_offered_session() {
+    let others = [Class::Once, Class::Reboot].map(|class| {
+        let mut e = offered_alone(class);
+        for e in e.iter_mut().filter(|_| class == Class::Reboot) {
+            e.critical = true;
+        }
+        e
+    });
+    for entries in [pair(false)].into_iter().chain(others) {
+        let mut b = Boot::new(entries);
+        b.live(200);
+        b.fault("store");
+        b.live(5_000);
+        assert_eq!((b.run_of("store"), b.run_of("client")), (2, 1));
+        assert!(b.runs("store") && b.runs("client"));
+    }
+}

@@ -17,7 +17,8 @@
 //! running client its grants again; entries report that they failed or that
 //! they wait, and the memory server cuts their jobs off. In one boot of ten
 //! the root server asks some of them whether they still answer, and one of
-//! those stops answering.
+//! those stops answering. In half of these boots something else holds the
+//! root server up every few seconds, for good.
 //!
 //! After every step of the plan the model checks what it says at each
 //! check. It keeps its own account of what happened, and shares no code
@@ -27,7 +28,8 @@
 //!
 //! - no entry has more counted restarts within a window than its bound;
 //! - a client with `restart_with` never runs with an old run of its manager
-//!   once B has caught up;
+//!   once B has caught up, nor one that has an offered session of a server and
+//!   can't bind again;
 //! - every critical end leads to a restart or a reboot, unless somebody asked
 //!   for it, or the entry waits for one that is critical too;
 //! - no manager is ended more often for leaving one running client without its
@@ -35,6 +37,8 @@
 //! - a run that said that it failed never counts as a success;
 //! - a server that went on without an answer for its `liveness_ms` is ended
 //!   before anything else is asked of it, and none is ended sooner;
+//! - no server goes without an answer for longer than four times its
+//!   `liveness_ms`, but for the time in which B did something else;
 //! - once nothing happens any more, the plan comes to rest. If every process
 //!   that starts from then on is well, all that isn't given up is up.
 
@@ -338,6 +342,8 @@ struct Instance {
     /// The asks in a row that it left unanswered: when the first was given,
     /// how many they are, and when the last was over.
     silent: Option<(u64, u32, u64)>,
+    /// All that it left unanswered since its last answer.
+    silence: Option<Silence>,
     /// The longest that it took to answer.
     longest: u64,
     /// The grants it refused, for this run.
@@ -351,6 +357,16 @@ struct Instance {
     undone: u8,
     /// What B saw of it at its last look.
     seen: Seen,
+}
+
+/// The asks that a server left unanswered since its last answer.
+#[derive(Clone, Copy, Debug)]
+struct Silence {
+    asks: u64,
+    /// When the first was given, and how long B had been busy by then.
+    since: (u64, u64),
+    /// How long B was busy with these asks themselves.
+    own: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -519,6 +535,13 @@ struct World {
     /// The entry that stops answering whether it still does, and from when on,
     /// if there is one like that.
     mute: Option<(usize, u64)>,
+    /// How long something holds B up, and how long after that the next time,
+    /// if anything does.
+    holds: Option<(u64, u64)>,
+    /// When it next does.
+    held_next: u64,
+    /// How long B was busy so far, with its steps or held up.
+    busy: u64,
     /// Whether the last run of an entry had said that it failed.
     said_failed: HashMap<usize, bool>,
     /// What the run that has just ended was started with ([`Instance::with`]),
@@ -567,6 +590,9 @@ impl World {
             complete: false,
             hangs: None,
             mute: None,
+            holds: None,
+            held_next: 0,
+            busy: 0,
             said_failed: HashMap::new(),
             outlived: HashMap::new(),
             must_end: Vec::new(),
@@ -984,19 +1010,61 @@ impl World {
         }
         let now = self.now;
         let liveness = self.liveness(i).expect("nobody asks it");
+        let busy = self.busy;
         let p = self.instance(i);
         let since = p.silent.filter(|&(_, _, over)| from <= over + 250);
         let (since, silent) = since.map_or((from, 0), |(since, n, _)| (since, n));
         if outcome == Outcome::Done {
-            p.silent = None;
+            (p.silent, p.silence) = (None, None);
             p.ask_due = Some(from + liveness / 4);
             return outcome;
         }
         let over = now.max(from + within);
         p.silent = Some((since, silent + 1, over));
         p.ask_due = Some(over);
-        p.failed = silent + 1 >= 3 && now - since >= liveness;
+        let all = p.silence.get_or_insert(Silence {
+            asks: 0,
+            since: (from, busy),
+            own: 0,
+        });
+        all.asks += 1;
+        all.own += now - from;
+        let in_a_row = silent + 1 >= 3 && now - since >= liveness;
+        let in_all = all.asks * within >= 4 * liveness;
+        p.failed = in_a_row || in_all;
+        if in_all && !in_a_row {
+            *self.kinds.entry("silent between the holds").or_default() += 1;
+        }
         outcome
+    }
+
+    /// Something holds B up, if it is time.
+    fn hold(&mut self) {
+        let Some((long, after)) = self.holds.filter(|_| !self.quiet) else {
+            return;
+        };
+        if self.now >= self.held_next {
+            self.pass(self.now + long);
+            self.busy += long;
+            self.held_next = self.now + after;
+        }
+    }
+
+    /// No server that is up has been silent for too long, whatever else B did.
+    fn check_silence(&self) {
+        for i in (0..self.e.len()).filter(|&i| self.is_up(i)) {
+            let silence = self.e[i].now.as_ref().and_then(|p| p.silence);
+            let (Some(all), Some(liveness)) = (silence, self.liveness(i)) else {
+                continue;
+            };
+            let (at, busy) = all.since;
+            let elsewhere = self.busy - busy - all.own;
+            let silent = self.now - at - elsewhere;
+            assert!(
+                silent < 4 * liveness + 1_000,
+                "e{i} is silent for {silent} ms, and lives"
+            );
+        }
     }
 
     fn liveness(&self, i: usize) -> Option<u64> {
@@ -1385,9 +1453,13 @@ impl World {
     fn with(&self, i: usize) -> Vec<(usize, u16)> {
         let e = self.entry(i);
         let with = e.grants.iter().filter(|g| g.restart_with);
-        with.map(|g| self.place(&g.manager))
-            .map(|m| (m, self.e[m].run))
-            .collect()
+        let with = with.map(|g| self.place(&g.manager));
+        // An offered session can't be bound again without a grant.
+        let offers = e.routes.iter().filter_map(|r| Some(r.offer?.by));
+        let alone = offers.filter(|by| !e.grants.iter().any(|g| g.manager == *by));
+        let alone = alone.map(|by| self.place(&by));
+        let alone = alone.filter(|_| e.class == Class::Restart);
+        with.chain(alone).map(|m| (m, self.e[m].run)).collect()
     }
 
     /// Whether a manager that `with` names isn't up on its run any more.
@@ -1661,6 +1733,7 @@ impl World {
         assert!(self.starting.is_none() && self.ending.is_none());
         assert!(until.is_none_or(|u| u > self.now), "a wait that is over");
         self.check_policy(until);
+        self.check_silence();
         // What an ended client owes a server that still runs is asked again,
         // whether the client starts again or not.
         for (i, r) in self.e.iter().enumerate().filter(|(_, r)| r.now.is_none()) {
@@ -1865,7 +1938,8 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 41] = [
+const KINDS: [&str; 42] = [
+    "silent between the holds",
     "answered",
     "mute, and ended",
     "ungranted",
@@ -2017,6 +2091,14 @@ fn mute_one(w: &mut World, seed: u64) {
     w.expected = expected.collect();
     let from = rng.below(120_000);
     w.mute = Some((mute, from));
+    if rng.percent(50) {
+        let often = [
+            (2_000, 5_000),
+            (300, 3_700),
+            (260 + rng.below(3_000), 1_500),
+        ];
+        w.holds = Some(often[rng.below(3) as usize]);
+    }
     w.note(format_args!("e{mute} answers no more, from {from} on"));
 }
 
@@ -2039,6 +2121,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
         if n == STEPS && w.rest == Rest::NotYet && !w.quiet {
             w.settle();
         }
+        w.hold();
         w.look();
         w.count_grants(false);
         plan.read(w.now, &w.table);
@@ -2048,7 +2131,10 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
         match action {
             Action::Step(step) => {
                 w.starts = plan.view(step.entry()).unwrap().state == State::Starting;
+                let before = w.now;
                 let outcome = w.step(step);
+                w.busy += w.now - before;
+                w.check_silence();
                 plan.done(w.now, outcome);
                 if !matches!(step, Step::Alive { .. }) {
                     w.stepped = w.now;
