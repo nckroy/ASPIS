@@ -25,6 +25,14 @@
 //! **It rests only with an empty hand:** when a `receive` gave nothing and
 //! every receive slot is the driver's again. It asks how the link is then,
 //! since a change of that may be why the driver advanced.
+//!
+//! **After a restore of the node** its random octets may be another machine's
+//! too. So each wake and each request asks for that first
+//! ([`Machine::fresh`]). Without new octets the stack hears that the link is
+//! down, and nothing goes out. With them it hears that the link is up again,
+//! and checks every address anew. A copy of a machine also gets another
+//! secret for its addresses, a new stack, and no flows. A flow whose port is
+//! random opens only once there are new octets.
 
 use core::net::Ipv6Addr;
 
@@ -61,7 +69,7 @@ use idl_rt::{
 use crate::{
     clients::{BATCH, Came, Clients, EACH_WAY, Error},
     link::{self, FRAME, Frame, Link, TOUCHES},
-    machine::{Flow, Machine, Note},
+    machine::{Flow, Fresh, Machine, Note},
     serving::Itself,
     small::{Chain, List},
 };
@@ -80,6 +88,8 @@ pub const TICKS: u32 = 20;
 /// How often the stack may hear news after one call. Each sends a few
 /// frames, during which the driver can be lost, and once more is enough.
 const NEWS: u32 = 4;
+/// How long the worker waits before it asks again for new random octets.
+pub const ASK_MS: u64 = 1_000;
 /// The most answers of the driver's that hold frames from before a change of
 /// the link.
 const STALE: usize = (link::SLOTS_MAX as usize).div_ceil(link::BATCH);
@@ -201,14 +211,23 @@ const HEAD: usize = 4;
 /// The worker (module docs).
 pub struct Worker<'c, K: Kernel, M: Machine> {
     stack: Stack,
+    config: Config,
+    /// The operator's name servers, for a stack that takes this one's place.
+    set: [Option<Ipv6Addr>; DNS_SERVERS],
     side: Side<'c, K, M>,
-    chain: Chain,
+    /// None after a restore, until there are new octets.
+    chain: Option<Chain>,
+    /// When to ask for them again.
+    ask_at: u64,
     /// The driver may have something.
     flag: bool,
     /// Advances since the last message or timeout.
     advances: u32,
-    /// The generation that the clients heard of.
+    /// The generation that the clients heard of, and what comes on top of
+    /// this stack's. So it never goes back when a stack takes another's
+    /// place.
     generation: u64,
+    before: u64,
     usable: bool,
     /// The role of the session whose request is served.
     role: Option<u32>,
@@ -227,7 +246,8 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     ///
     /// `grant` is the bind grant on the driver, and stays the caller's.
     /// `keep` is the record that the last run left. `random` is 32 octets
-    /// from the entropy service, which are drawn once.
+    /// from the entropy service. The next come from [`Machine::fresh`], when
+    /// the node was restored since these were drawn.
     pub fn new(
         caller: &Caller<'c, K>,
         grant: CSlot,
@@ -244,7 +264,10 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
         }
         Worker {
             generation: stack.generation(),
+            before: 0,
             stack,
+            config,
+            set: [None; DNS_SERVERS],
             side: Side {
                 machine,
                 link: Link::new(caller, grant),
@@ -252,7 +275,8 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
                 data: [0; FRAME],
                 frame: [0; FRAME],
             },
-            chain,
+            chain: Some(chain),
+            ask_at: 0,
             flag: false,
             advances: 0,
             usable: false,
@@ -269,6 +293,7 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     /// Sets the operator's name servers ([`Stack::name_servers`]). A program
     /// calls it before its first turn.
     pub fn name_servers(&mut self, servers: [Option<Ipv6Addr>; DNS_SERVERS]) {
+        self.set = servers;
         self.stack.name_servers(servers);
     }
 
@@ -278,8 +303,13 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
         if self.flag {
             return 0;
         }
+        // The stack does nothing without random octets, not even what is due.
+        let own = match self.chain {
+            Some(_) => self.stack.next(),
+            None => Some(self.ask_at),
+        };
         let link = self.side.link.due();
-        self.stack.next().map_or(link, |at| at.min(link))
+        own.map_or(link, |at| at.min(link))
     }
 
     /// Does what a turn's end asks for.
@@ -295,6 +325,9 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
             }
             Woken::Message | Woken::TimedOut => self.advances = 0,
         }
+        // Before the driver's time begins: it isn't the driver's fault when
+        // this takes long.
+        self.refresh();
         self.side.link.wakes(false);
         if self.advances >= FLOOD * ADVANCES {
             self.advances = 0;
@@ -368,6 +401,62 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
         self.side.link.caller.kernel.now()
     }
 
+    // ---- A restore -----------------------------------------------------
+
+    /// Asks whether the node was restored, and does what follows. Afterwards
+    /// there is a chain, or nothing goes out.
+    fn refresh(&mut self) {
+        if self.chain.is_none() && self.now() < self.ask_at {
+            return;
+        }
+        match self.side.machine.fresh() {
+            // After "not yet" this would say nothing about the old octets, so
+            // they stay away.
+            Fresh::Same if self.chain.is_some() => {}
+            Fresh::Same | Fresh::NotYet => {
+                let wait = self.side.link.caller.timing.counts(ASK_MS * 1_000_000);
+                self.ask_at = self.now().saturating_add(wait);
+                if self.chain.take().is_some() {
+                    self.falls();
+                    self.side.machine.log(Note::NoRandom);
+                }
+            }
+            Fresh::Drawn { octets, copied } => {
+                let mut chain = Chain::new(&octets);
+                self.falls();
+                if copied {
+                    self.starts_over(&mut chain);
+                }
+                self.chain = Some(chain);
+                self.side.machine.log(Note::Restored { copied });
+                // The stack hears of it at the turn's end, as of all news.
+                self.side.link.again();
+            }
+        }
+    }
+
+    /// The stack hears that the link is down. So it forgets what it has asked
+    /// the network, and with that every random number.
+    fn falls(&mut self) {
+        let now = self.now();
+        self.stack.link(false, Mac([0; 6]), 0, now, &mut self.side);
+    }
+
+    /// Another stack takes the place of this one, with a secret of its own.
+    /// No client has a flow then.
+    fn starts_over(&mut self, chain: &mut Chain) {
+        self.drop_ended(|_| false);
+        self.before = self.reached().saturating_add(1);
+        self.stack = Stack::new(self.config, None, &chain.draw());
+        self.stack.name_servers(self.set);
+        self.side.machine.keep(self.stack.keep());
+    }
+
+    /// The generation, as clients see it.
+    fn reached(&self) -> u64 {
+        self.before.saturating_add(self.stack.generation())
+    }
+
     // ---- The stack -----------------------------------------------------
 
     /// Serves the stack's timers that are due.
@@ -377,7 +466,11 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
             if self.stack.next().is_none_or(|at| at > now) {
                 return;
             }
-            let random = self.chain.draw();
+            self.refresh();
+            let Some(chain) = &mut self.chain else {
+                return;
+            };
+            let random = chain.draw();
             let more = self.stack.tick(now, &random, &mut self.side);
             self.hear();
             if !more {
@@ -409,7 +502,11 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
             if news.fell || news.now.is_none() {
                 self.stack.link(false, Mac([0; 6]), 0, now, &mut self.side);
             }
-            if let Some(f) = news.now {
+            // Without random octets the link stays down, and `refresh` says
+            // later how it is.
+            if let Some(f) = news.now
+                && self.chain.is_some()
+            {
                 self.stack
                     .link(f.up, f.mac, f.max_frame, now, &mut self.side);
             }
@@ -479,7 +576,7 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     fn ends(&mut self) {
         self.side.link.flush(&mut self.side.machine);
         self.hear();
-        let generation = self.stack.generation();
+        let generation = self.reached();
         if core::mem::replace(&mut self.generation, generation) != generation {
             self.side.clients.changed();
         }
@@ -548,6 +645,7 @@ impl<K: Kernel, M: Machine> Service<CSlot> for Worker<'_, K, M> {
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
         self.role = host.session().role;
+        self.refresh();
         self.side.link.wakes(true);
         // The client may be the first to see that a timer is due.
         self.tick();
@@ -693,7 +791,7 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
             |r, cx| Array::<_, 16>::decode(r, cx, |r, _| r.u8()),
         );
         Ok(state::Reply {
-            generation: self.stack.generation(),
+            generation: self.reached(),
             link_up: self.stack.is_up(),
             max_payload: u16::try_from(self.stack.max_payload()).unwrap_or(u16::MAX),
             addresses: addresses.unwrap_or_default(),
@@ -710,7 +808,14 @@ impl<K: Kernel, M: Machine> udp::Server for Worker<'_, K, M> {
         // The chain gives octets only where they are needed.
         let is_random = self.role.and_then(row).is_some_and(Row::is_random);
         let opened = if is_random {
-            let random = self.chain.draw();
+            let Some(chain) = &mut self.chain else {
+                // Any port now would be one that a copy of this machine has.
+                let e = RpcError::Overloaded(rpc::Overloaded {
+                    unknown_: Unknown::default(),
+                });
+                return Err(Fail::rpc(e).after(ASK_MS * 1_000_000));
+            };
+            let random = chain.draw();
             self.stack.open_random(self.role, cx.badge, &random)
         } else {
             self.stack.open(self.role, cx.badge)

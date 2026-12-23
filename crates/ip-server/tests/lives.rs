@@ -3,7 +3,7 @@
 
 //! Whole lives of the worker, by seed: clients that ask for anything, a
 //! driver that ends, hangs and lies, a cable that is pulled, frames of every
-//! kind, and a worker that gets no time. After each event every slot is in
+//! kind, a node that is restored, and a worker that gets no time. After each event every slot is in
 //! one place. At the end everybody is honest again. Then every flow has all
 //! of its slots, and datagrams cross.
 //!
@@ -405,9 +405,43 @@ impl Life {
         }
     }
 
+    /// The node is restored, at any time, or the entropy service gets new
+    /// octets, or loses them.
+    fn restore(&mut self) {
+        let mut entropy = self.w.entropy.borrow_mut();
+        if self.rng.once_in(3) {
+            entropy.quiet = !entropy.quiet;
+            return;
+        }
+        // While there are no octets nobody can say when a copy's flows end.
+        let ready = !entropy.quiet && !entropy.waits && entropy.meanwhile == 0;
+        let copied = ready && self.rng.once_in(3);
+        entropy.copied |= copied;
+        if !copied && self.rng.once_in(3) {
+            entropy.meanwhile = 1;
+        }
+        drop(entropy);
+        let n = self.rng.below(6) as u32;
+        if copied || n == 0 {
+            self.w.entropy.borrow_mut().restore();
+        } else {
+            self.w.restore_at(n);
+        }
+        note(&mut self.came, "restores", 1);
+        if copied {
+            note(&mut self.came, "copies", 1);
+            // Any request notices it.
+            self.all[0].c.state();
+            for s in &mut self.all {
+                (s.has, s.left) = (false, false);
+            }
+        }
+    }
+
     fn event(&mut self) {
-        match self.rng.below(40) {
+        match self.rng.below(41) {
             n if n < self.rough => self.driver(),
+            40 => self.restore(),
             6..24 => self.client(),
             24..32 => self.cable(),
             _ => self.time(),
@@ -432,6 +466,7 @@ impl Life {
             }
         }
         self.w.peer.routes = true;
+        self.w.entropy.borrow_mut().quiet = false;
         // What was armed for later calls goes wrong first.
         for _ in 0..1_000 {
             if self.w.armed.get() == 0 {
@@ -519,6 +554,11 @@ fn life(seed: u64) -> (Came, u64) {
         &mut came,
         "datagrams without a slot",
         counts.undelivered.into(),
+    );
+    note(
+        &mut came,
+        "draws after a restore",
+        l.w.entropy.borrow().draws.into(),
     );
     note(&mut came, "lines held", counts.link.lines_held.into());
     note(&mut came, "lies", l.w.card.borrow().lied.into());

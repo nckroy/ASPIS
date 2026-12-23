@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What only the process can do: map memory, bind an eventcount to its
-//! thread, keep a record, and write to the log. The program has one
-//! [`Machine`], and the tests have another.
+//! thread, keep a record, draw random octets, and write to the log. The
+//! program has one [`Machine`], and the tests have another.
 
 use core::fmt;
 
@@ -41,6 +41,15 @@ pub trait Machine {
     /// Writes this over the record that the last run left.
     fn keep(&mut self, keep: &Keep);
 
+    /// Whether the random octets that the worker got last are still its own.
+    /// It is asked at the start of each wake and of each client's request,
+    /// and before the octets are used, so it costs little while nothing
+    /// happened. While it says [`Fresh::NotYet`], it is asked about once in
+    /// a second.
+    ///
+    /// **It is over in a second or less,** since a client may wait for it.
+    fn fresh(&mut self) -> Fresh;
+
     /// Writes a line to the log. The worker holds back all but 10 of its own
     /// in a minute, and so does the stack.
     fn log(&mut self, note: Note);
@@ -48,6 +57,37 @@ pub trait Machine {
     /// The network can be used from now on, or no longer. It is told of each
     /// change, and begins as unusable.
     fn usable(&mut self, is: bool);
+}
+
+/// What became of the random octets that the worker has (ADR 0076, rule 8).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fresh {
+    /// They are as good as before: the node wasn't restored since they were
+    /// drawn.
+    Same,
+    /// The node was restored, and these are 32 new octets. They were drawn
+    /// after the last restore.
+    Drawn {
+        /// The octets.
+        octets: [u8; 32],
+        /// This machine is a copy of another one, which has the old octets
+        /// and the old addresses too.
+        copied: bool,
+    },
+    /// The node was restored, or may have been, and there are no new octets
+    /// yet. The next answer but this one is [`Fresh::Drawn`].
+    NotYet,
+}
+
+/// Without its octets.
+impl fmt::Debug for Fresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fresh::Same => f.write_str("Same"),
+            Fresh::Drawn { copied, .. } => write!(f, "Drawn {{ copied: {copied} }}"),
+            Fresh::NotYet => f.write_str("NotYet"),
+        }
+    }
 }
 
 /// The driver's memory. The worker reaches it only right after a call that
@@ -94,6 +134,15 @@ pub enum Note {
     /// The driver's session is gone, or didn't come about. The worker tries
     /// again, and says nothing more while the reason stays the same.
     NoDriver(Why),
+    /// The node was restored, and there are no new random octets yet. Nothing
+    /// is sent until there are.
+    NoRandom,
+    /// The node was restored, and every address is checked again. A copy of
+    /// another machine has new addresses, and its clients' flows are over.
+    Restored {
+        /// It is a copy.
+        copied: bool,
+    },
 }
 
 impl fmt::Display for Note {
@@ -105,6 +154,13 @@ impl fmt::Display for Note {
                 write!(f, "has the link, with {receive} and {send} slots")
             }
             Note::NoDriver(why) => write!(f, "no driver: {why}"),
+            Note::NoRandom => f.write_str("restored: no network without new random octets"),
+            Note::Restored { copied: false } => {
+                f.write_str("restored: every address is checked again")
+            }
+            Note::Restored { copied: true } => {
+                f.write_str("a copy of another machine: it takes new addresses")
+            }
         }
     }
 }

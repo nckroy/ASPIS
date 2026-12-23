@@ -23,6 +23,10 @@
 //! first that is wrong its session is dropped. A client can harm only its
 //! own flow.
 //!
+//! **No random octet outlives a restore** of the node (ADR 0076, rule 8).
+//! After one the link counts as down until there are new octets, and then
+//! every address is checked again.
+//!
 //! **Nothing waits for ever.** A call to the driver has a second. No method
 //! of a client's waits for the wire.
 //!
@@ -51,5 +55,5 @@ pub mod serving;
 mod small;
 pub mod worker;
 
-pub use machine::{Flow, Machine, Note, Slots};
+pub use machine::{Flow, Fresh, Machine, Note, Slots};
 pub use worker::{Woken, Worker, once, serve};

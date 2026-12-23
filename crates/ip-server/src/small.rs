@@ -61,16 +61,17 @@ impl<T: Copy + Default, const N: usize> List<T, N> {
     }
 }
 
-/// Fresh random octets from one draw of the entropy service's.
+/// Random octets from one draw of the entropy service's.
 ///
 /// A draw for each timer would let a slow entropy service hold the network
 /// up. So each 32 octets are SHA3-256 of a state, and another hash gives the
 /// next state. Who learns some of them learns neither the others nor the
 /// state.
 ///
-/// **It doesn't look for a restore yet.** Two copies of one machine go on with
-/// the same chain, until their programs start again. ADR 0076, rule 8 asks
-/// more of a process's own generator.
+/// **It is over at a restore,** since two copies of one machine would go on
+/// with the same octets (ADR 0076, rule 8). The worker looks for one before
+/// each draw, and begins another chain with new octets
+/// ([`Machine::fresh`](crate::Machine::fresh)).
 pub(crate) struct Chain([u8; 32]);
 
 impl Chain {

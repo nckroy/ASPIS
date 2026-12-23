@@ -240,6 +240,12 @@ fn all(slots: u16) -> u64 {
     }
 }
 
+/// How many answers of a driver with so many slots to receive may hold what
+/// waits.
+fn stale(receive: u16) -> u16 {
+    receive.div_ceil(BATCH as u16)
+}
+
 /// The numbers of a mask's bits, the lowest first.
 fn bits(mask: u64) -> impl Iterator<Item = u16> {
     (0..64).filter(move |n| mask & 1 << n != 0)
@@ -359,6 +365,15 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         self.news.take()
     }
 
+    /// The stack must hear of the link anew: it was down, and is as before.
+    /// What waits in the slots is from before that.
+    pub(crate) fn again(&mut self) {
+        let Some(o) = &self.open else { return };
+        let facts = o.facts;
+        self.stale = stale(o.receive);
+        self.tell(true, Some(facts));
+    }
+
     /// Whether frames that came may be from before a change of the link.
     pub(crate) fn is_stale(&self) -> bool {
         self.stale > 0
@@ -455,7 +470,7 @@ impl<'c, K: Kernel, M: Machine> Link<'c, K, M> {
         let fell = before != Some(changes);
         if fell && before.is_some() {
             // One answer may not name all that waits.
-            self.stale = o.receive.div_ceil(BATCH as u16);
+            self.stale = stale(o.receive);
         }
         self.tell(fell, Some(facts));
     }

@@ -33,7 +33,7 @@ use aspis_interfaces::aspis::{
     },
 };
 use aspis_ip_server::{
-    Flow, Machine, Note, Slots, Woken, Worker, clients, serve,
+    Flow, Fresh, Machine, Note, Slots, Woken, Worker, clients, serve,
     serving::{LIMITS, SERVED, Tables},
 };
 use aspis_net::{
@@ -108,7 +108,58 @@ pub struct Told {
     pub read: u64,
 }
 
+/// The entropy service, as the worker's process sees it.
+#[derive(Default)]
+pub struct Entropy {
+    /// How often the node was restored, and how often when the worker's
+    /// octets were drawn.
+    pub restores: u64,
+    pub seen: u64,
+    /// It has no new octets, as before its reseed.
+    pub quiet: bool,
+    /// The next restore that is noticed makes this machine a copy.
+    pub copied: bool,
+    /// So many restores come while the next octets are drawn.
+    pub meanwhile: u32,
+    /// The last answer was "not yet".
+    pub waits: bool,
+    /// Draws, each of which gives other octets, and when each was asked for.
+    pub draws: u32,
+    pub asked: Vec<u64>,
+}
+
+impl Entropy {
+    /// The node was restored.
+    pub fn restore(&mut self) {
+        self.restores += 1;
+    }
+
+    fn fresh(&mut self, now: u64) -> Fresh {
+        if !self.waits && self.restores == self.seen {
+            return Fresh::Same;
+        }
+        self.asked.push(now);
+        self.waits = self.quiet || self.meanwhile > 0;
+        if self.meanwhile > 0 {
+            self.meanwhile -= 1;
+            self.restores += 1;
+        }
+        if self.waits {
+            return Fresh::NotYet;
+        }
+        self.draws += 1;
+        self.seen = self.restores;
+        let mut octets = [0xC7; 32];
+        octets[..4].copy_from_slice(&self.draws.to_be_bytes());
+        Fresh::Drawn {
+            octets,
+            copied: std::mem::take(&mut self.copied),
+        }
+    }
+}
+
 pub struct Host {
+    entropy: Rc<RefCell<Entropy>>,
     k: Thread,
     space: &'static Space,
     card: Shared,
@@ -259,6 +310,10 @@ impl Machine for Host {
         self.told.borrow_mut().keeps.push(keep.clone());
     }
 
+    fn fresh(&mut self) -> Fresh {
+        self.entropy.borrow_mut().fresh(self.k.now())
+    }
+
     fn log(&mut self, note: Note) {
         let _ = note.to_string();
         self.told.borrow_mut().notes.push((self.k.now(), note));
@@ -317,6 +372,8 @@ pub struct Datagram {
 pub struct Peer {
     /// It answers those that look for a router.
     pub routes: bool,
+    /// It says that there is a DHCPv6 server.
+    pub manages: bool,
     /// It says nothing at all.
     pub silent: bool,
     /// Addresses for which nobody answers.
@@ -326,7 +383,12 @@ pub struct Peer {
     /// Frames of each kind: solicitations for a router and for a neighbor.
     pub searches: u64,
     pub solicitations: u64,
-    /// A hash of all frames.
+    /// The nonce of each probe for an address, and the number of each
+    /// question to a DHCPv6 server.
+    pub nonces: Vec<(u64, Vec<u8>)>,
+    pub transactions: Vec<(u64, Vec<u8>)>,
+    /// How many frames came, and a hash of all.
+    pub frames: u64,
     pub digest: u64,
 }
 
@@ -338,6 +400,7 @@ pub struct World {
     pub space: &'static Space,
     pub inside: Rc<RefCell<Inside>>,
     pub told: Rc<RefCell<Told>>,
+    pub entropy: Rc<RefCell<Entropy>>,
     pub peer: Peer,
     root: Thread,
     minter: grants::Client<Session<'static, Thread>>,
@@ -396,7 +459,9 @@ impl World {
             Server::start(parts, &of, Bootstrap).expect("it starts");
         let watch = card.borrow().watch.clone();
         let told: Rc<RefCell<Told>> = Rc::default();
+        let entropy: Rc<RefCell<Entropy>> = Rc::default();
         let host = Host {
+            entropy: entropy.clone(),
             k: k.clone(),
             space,
             card: card.clone(),
@@ -433,13 +498,18 @@ impl World {
             space,
             inside,
             told,
+            entropy,
             peer: Peer {
                 routes: true,
+                manages: false,
                 silent: false,
                 dead: [DEAD].into(),
                 got: Vec::new(),
                 searches: 0,
                 solicitations: 0,
+                nonces: Vec::new(),
+                transactions: Vec::new(),
+                frames: 0,
                 digest: 0,
             },
             root,
@@ -610,6 +680,7 @@ impl World {
     }
 
     fn look_at(&mut self, f: &[u8]) {
+        self.peer.frames += 1;
         for o in f {
             self.peer.digest = (self.peer.digest ^ u64::from(*o)).wrapping_mul(0x100_0000_01b3);
         }
@@ -621,6 +692,18 @@ impl World {
             o.into()
         };
         let (source, to) = (ip(22), ip(38));
+        let now = self.now();
+        match (f[20], f.get(54), source.is_unspecified()) {
+            // Its only option.
+            (58, Some(135), true) => {
+                assert_eq!(f[78..80], [14, 1]);
+                self.peer.nonces.push((now, f[80..86].to_vec()));
+            }
+            (17, _, _) if f[56..58] == 547u16.to_be_bytes() => {
+                self.peer.transactions.push((now, f[63..66].to_vec()));
+            }
+            _ => {}
+        }
         if self.peer.silent {
             return;
         }
@@ -671,7 +754,8 @@ impl World {
     pub fn announce(&self) {
         let mut options = testing::link_option(1, testing::PEER_MAC);
         options.extend(prefix_option(NET, 64, 0xc0, 86_400, 14_400));
-        let packet = announcement(0, &options);
+        let flags = if self.peer.manages { 0xc0 } else { 0 };
+        let packet = announcement(flags, &options);
         self.arrive(&Frame::new(testing::NODES, 255, 58, packet));
     }
 
@@ -688,6 +772,18 @@ impl World {
         let (watch, faults) = (self.watch.clone(), self.faults.clone());
         self.armed.set(self.armed.get() + 1);
         arm(self.k.clone(), n, fault, watch, faults, self.armed.clone());
+    }
+
+    /// The node is restored just before the worker's `n`th call to the driver
+    /// from now.
+    pub fn restore_at(&self, n: u32) {
+        let (entropy, armed) = (self.entropy.clone(), self.armed.clone());
+        armed.set(armed.get() + 1);
+        after(self.k.clone(), n, move || {
+            armed.set(armed.get() - 1);
+            entropy.borrow_mut().restore();
+            None
+        });
     }
 
     /// The driver's run ends, just before it gets the worker's `n`th call

@@ -65,6 +65,10 @@ name = "worker"
 path = "tests/worker.rs"
 
 [[test]]
+name = "restore"
+path = "tests/restore.rs"
+
+[[test]]
 name = "lives"
 path = "tests/lives.rs"
 
