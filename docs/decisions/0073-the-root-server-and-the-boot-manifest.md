@@ -97,7 +97,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
    - **An entry waits for the managers of its grants and of its offered sessions** ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), whether or not the manifest lists the wait. If one of them never comes up, the entry isn't started. All that one start asks of such a manager shares the manager's own deadline. One that doesn't answer within it has failed: the root server ends it, and doesn't start the entry.
    - **Deadlines** are 5 seconds for an entry and 30 seconds for a condition, unless the manifest says otherwise. The kernel argument `root.deadline-scale` multiplies them, for a slow machine. Each entry says what a missed deadline means: `hold` keeps waiting, with a warning, and starts nothing more until the entry is ready; `go_on` starts the next entry.
    - **A late `go_on` entry is given up on by what needs it.** An entry that has a grant on it, expects a session from it, or waits for a condition that it makes isn't started, and a log line says why. It stays unstarted even if the late entry is ready, or the condition holds, a moment later. An entry that only waits for the late one to be ready starts without it. So `go_on` suits an entry that nothing else depends on, not a manager that is merely slow: that one needs a longer deadline.
-   - **Driver entries** start when the device manager asks for them (rule 7), not by their place in the list. The manifest marks them "on request", and the next entry that isn't a driver lists them among its waits, so steps 4 and 7 of rule 4 are waits. C20b, which builds the asking, confirms this.
+   - **Driver entries** start when the device manager asks for them (rule 7), not by their place in the list. The manifest marks them "on request". A later entry that isn't a driver waits for the drivers that its place in rule 4 needs, each with a boot deadline, so steps 4 and 7 of rule 4 are waits. The boot disk's driver holds the boot of an entry that waits for it, if it is late. The other drivers don't. A driver has 20 seconds to get ready, since its share of a core is small and it calls the PCIe driver on the way.
 4. **The M3 boot order:**
    1. the entropy service;
    2. the memory server;
@@ -121,7 +121,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 6. **The root server serves three interfaces**, each on its own badged endpoint:
    - `aspis.manager/1` to the processes it starts ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5);
    - `aspis.root/1` (`0x0205`) to the holders the manifest names, for shutdown: the entries with a route for it, at most 4 routes in all (C72's default; [0081](0081-shutdown-reboot-and-power.md), rule 3);
-   - `aspis.device_authority/1` (`0x0208`) to the device manager, to make interrupt handlers, give device pieces and start a driver entry.
+   - `aspis.device_authority/1` (`0x0208`) to the device manager. Its one method, `start`, names a driver entry, with the device pieces and the interrupts that it needs, or the requester IDs that the PCIe driver has device control over. The root server makes the capabilities, and gives them to the driver at each of its starts.
 
    Until the memory server runs, the root server also answers memory requests on the existing interfaces ([0058](0058-jobs-and-budgets.md), rule 4).
 7. **The root server spawns only manifest entries.** This holds until the process manager runs. Drivers are manifest entries, which the device manager asks it to start. The child-job request and the badged handle are C49's ([kernel specification K62](../design/kernel-specification.md#k62-how-a-spawner-knows-the-job)).
@@ -170,18 +170,17 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - the panic on a root-server thread fault ([0082](0082-supervision-of-system-servers.md), rule 6).
 
   C19 built the root server, `programs/root-server`, and the manifest, and needed C09, C17b, C18 and C19a.
-  - The manifest's record is `aspis.boot.manifest/1` (`interfaces/aspis/boot/manifest/v1.idl`), which stays unpublished through M3, since an image and its root server are built together. `tools/boot-manifest` holds the typed table, one file for each chunk's servers. The production table is empty until those chunks fill it.
-  - The root server has three threads. One runs the boot, one serves `aspis.manager/1`, and one takes the kernel's faults and memory requests. The last two wait for nobody, so a server that is slow, or that the boot thread is calling, can't stop them. A test build's monitor is a fourth.
-  - `aspis.root/1` and `aspis.device_authority/1` (rule 6) come with their first methods, in C72 and C20b.
+  - The manifest's record is `aspis.boot.manifest/1` (`interfaces/aspis/boot/manifest/v1.idl`), which stays unpublished through M3, since an image and its root server are built together. `tools/boot-manifest` holds the typed table, one file for each chunk's servers. Production's table starts with C20b's: the device manager, the PCIe driver and the drivers. The later chunks add theirs.
+  - The root server has four threads. One runs the boot, one serves `aspis.manager/1`, one takes the kernel's faults and memory requests, and one serves `aspis.device_authority/1` (C20b). The last three wait for nobody, so a server that is slow, or that the boot thread is calling, can't stop them. The boot thread alone makes a driver's capabilities. A test build's monitor is a fifth.
+  - At the boot the root server gives the SMMUv3 a piece of its own memory for its tables, once: 8 MiB, which QEMU's need, or as much as the kernel asks for. The kernel keeps the piece for good, and nothing else is ever made from it. If the machine has no SMMUv3, the piece stays unused. If the SMMUv3 already has its tables, that is no failure, and the root server doesn't ask again. If they can't be made, the boot goes on, and a device behind the SMMUv3 is refused.
+  - `aspis.root/1` (rule 6) comes with its first method, in C72.
 - **In M4** the manifest gains the key service, the network driver and the network server after the name service (C25, C75).
 - **Still open, each with its owner:**
-  - whether driver entries fit the manifest order as rule 3 has them (C20b);
   - who creates the cache job (rule 2; C22), and who registers each job (C83);
   - how the memory server takes over the job of an entry started before it, such as the entropy service ([0074](0074-the-memory-server.md), Consequences; C83);
   - the environment's lasting format ([design backlog, D107](../design/design-backlog.md#m7-workloads-and-discovery)). Until then it is `NAME=value` with a zero octet after each, one page at most, and names that start with `ASPIS_` are the root server's;
   - the headroom's measured value ([0074](0074-the-memory-server.md), C83);
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
-  - whether the PCIe driver or the device manager mints device capabilities, from device control narrowed from the root server's (C20b; [0075](0075-the-device-manager-the-smmuv3-and-dma.md), Consequences);
   - priorities of callers the process manager starts (C49).
 
 ## References
