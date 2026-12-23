@@ -1,0 +1,30 @@
+WARNING: Failed to find function "__sanitizer_acquire_crash_state".
+WARNING: Failed to find function "__sanitizer_print_stack_trace".
+WARNING: Failed to find function "__sanitizer_set_death_callback".
+Dictionary: 58 entries
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 135
+INFO: Loaded 1 modules   (194239 inline 8-bit counters): 194239 [0xaaf4a8be1f90, 0xaaf4a8c1164f), 
+INFO: Loaded 1 PC tables (194239 PCs): 194239 [0xaaf4a8c11650,0xaaf4a8f08240), 
+INFO:     1135 files found in /home/runner/work/ASPIS/ASPIS/build/fuzz/corpus/idl-generated
+INFO:     2062 files found in /home/runner/work/ASPIS/ASPIS/build/fuzz/seeds/idl-generated
+INFO:        0 files found in /home/runner/work/ASPIS/ASPIS/build/fuzz/regressions/idl-generated
+INFO: seed corpus: files: 3197 min: 1b max: 204b total: 187127b rss: 36Mb
+#3198	INITED cov: 12102 ft: 20566 corp: 2214/122Kb exec/s: 1599 rss: 50Mb
+#3571	NEW    cov: 12103 ft: 20567 corp: 2215/122Kb lim: 211 exec/s: 1785 rss: 51Mb L: 53/204 MS: 3 ManualDict-ChangeBinInt-CMP- DE: "aspis.kernel.pager/1.0\012"-"\377\377\377\377\377\377\377\377"-
+#3777	REDUCE cov: 12103 ft: 20567 corp: 2215/122Kb lim: 211 exec/s: 1888 rss: 51Mb L: 38/204 MS: 1 EraseBytes-
+#3808	REDUCE cov: 12103 ft: 20567 corp: 2215/122Kb lim: 211 exec/s: 1904 rss: 51Mb L: 40/204 MS: 1 EraseBytes-
+#58077	NEW    cov: 12195 ft: 20733 corp: 2289/129Kb lim: 324 exec/s: 4467 rss: 53Mb L: 308/308 MS: 4 CopyPart-InsertRepeatedBytes-ShuffleBytes-InsertRepeatedBytes-
+#58128	REDUCE cov: 12195 ft: 20733 corp: 2289/129Kb lim: 324 exec/s: 4471 rss: 53Mb L: 87/308 MS: 1 EraseBytes-
+#58399	REDUCE cov: 12195 ft: 20733 corp: 2289/129Kb lim: 324 exec/s: 4492 rss: 53Mb L: 64/308 MS: 1 EraseBytes-
+#58401	NEW    cov: 12196 ft: 20734 corp: 2290/129Kb lim: 324 exec/s: 4492 rss: 53Mb L: 54/308 MS: 2 ChangeByte-InsertByte-
+#59028	REDUCE cov: 12196 ft: 20734 corp: 2290/129Kb lim: 324 exec/s: 4216 rss: 53Mb L: 108/308 MS: 2 ManualDict-EraseBytes- DE: "aspis.display/1.0\012"-
+#59824	NEW    cov: 12197 ft: 20735 corp: 2291/129Kb lim: 324 exec/s: 4273 rss: 53Mb L: 88/308 MS: 1 ManualDict- DE: "org.example.kinds/1.1\012"-
+==7673== libFuzzer: run interrupted; exiting
+stat::number_of_executed_units: 60020
+stat::average_exec_per_sec:     4287
+stat::new_units_added:          218
+stat::slowest_unit_time_sec:    0
+stat::peak_rss_mb:              53
+ALARM: working on the last Unit for 1 seconds
+       and the timeout value is 1 (use -timeout=N to change)

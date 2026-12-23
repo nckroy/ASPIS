@@ -432,6 +432,9 @@ fn measured_cpu_time() {
     let (cpu, wall) = harness::time_p(FORK).unwrap();
     assert!((cpu - 12.17).abs() < 1e-9 && (wall - 6.12).abs() < 1e-9);
     assert_eq!(harness::time_p("real 1.0\n"), None);
+    // Neither a line that only ends in the word nor one without a number.
+    let words = "real 4.0\nuser 3.0\nsys 1.0\nunreal\nMS: 1 real x\n";
+    assert_eq!(harness::time_p(words), Some((4.0, 4.0)));
 }
 
 fn names(paths: &[&str]) -> Vec<&'static str> {
@@ -1092,6 +1095,7 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     ] {
         assert!(harness::killed_after_stop_cleanly(
             true,
+            true,
             InnerLog::Absent,
             log,
             &jobs
@@ -1104,12 +1108,14 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     assert!(!harness::job_log_is_finding(&stopped));
     assert!(!harness::killed_after_stop_cleanly(
         true,
+        true,
         InnerLog::Absent,
         log,
         &[stopped.clone(), crashed]
     ));
     let summary = "SUMMARY: libFuzzer: timeout\n".to_string();
     assert!(!harness::killed_after_stop_cleanly(
+        true,
         true,
         InnerLog::Absent,
         log,
@@ -1120,11 +1126,13 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     // Not without the harness's stop, nor without the parent's line.
     assert!(!harness::killed_after_stop_cleanly(
         false,
+        true,
         InnerLog::Absent,
         log,
         &[]
     ));
     assert!(!harness::killed_after_stop_cleanly(
+        true,
         true,
         InnerLog::Absent,
         FORK,
@@ -1132,6 +1140,7 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     ));
     // A finding's inner log before the stop stays a finding.
     assert!(!harness::killed_after_stop_cleanly(
+        true,
         true,
         InnerLog::BeforeStop,
         log,
@@ -1141,8 +1150,185 @@ fn a_fork_mode_run_killed_after_it_said_it_was_exiting_is_clean() {
     let in_inner = format!("{}\n{}", harness::INNER_LOG, log);
     assert!(!harness::killed_after_stop_cleanly(
         true,
+        true,
         InnerLog::Absent,
         &in_inner,
+        &[]
+    ));
+}
+
+/// The hang CI saw on 2026-12-23: idl-generated in the smoke step, with
+/// one worker, stopped after its 12 s. The log is the real one, abridged
+/// to its first status lines and its last ones, up to where it ended:
+/// 17 minutes later the step's time was over.
+const WORKER_HUNG: &str = include_str!("data/worker-hung.log");
+
+/// What ends the log when the harness kills libFuzzer: the alarm's
+/// handler had begun a line and hung in the middle of it, and GNU time's
+/// first line goes on from there. The shape is that of the same hang,
+/// killed by the harness in a Linux container.
+const KILLED: &str = "MS: 1 ManualDict-real 26.10
+user 14.01
+sys 0.10
+";
+
+/// The line in [`WORKER_HUNG`] with which libFuzzer said that it was
+/// exiting on the stop.
+const WORKER_EXIT: &str = "==7673== libFuzzer: run interrupted; exiting\n";
+
+/// Whether the harness takes this log of a run with one worker as a clean
+/// end after its stop. It says the same of a run that hung in its exit,
+/// which it killed, and of one that did exit, with 72: how the exit went
+/// says nothing of the input before it.
+fn worker_clean(log: &str) -> bool {
+    let killed = harness::killed_after_stop_cleanly(true, false, InnerLog::Absent, log, &[]);
+    let code = Some(harness::INTERRUPTED);
+    let exited = harness::ended_cleanly(code, true, false, InnerLog::Absent, log);
+    assert_eq!(killed, exited, "{log}");
+    killed
+}
+
+#[test]
+fn a_run_with_one_worker_killed_after_it_said_it_was_exiting_is_clean() {
+    let log = format!("{WORKER_HUNG}{KILLED}");
+    // The run had fuzzed, so the harness's timer ran, and the exit line
+    // starts the grace: seconds, where a fork-mode parent has minutes.
+    assert_eq!(harness::fuzz_execs(&log), 60_020 - 3198);
+    let exits: Vec<(usize, u64)> = log
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| Some((i, harness::stop_grace_s(l, false)?)))
+        .collect();
+    let exit = line_of(&log, "==7673== libFuzzer: run interrupted");
+    assert_eq!(exits, [(exit, harness::WORKER_STOP_GRACE_S)]);
+    const { assert!(harness::WORKER_STOP_GRACE_S * 4 <= harness::STOP_GRACE_S) };
+    // The kill leaves no exit status that is clean by itself.
+    for code in [Some(137), Some(1), None] {
+        assert!(!harness::ended_cleanly(
+            code,
+            true,
+            false,
+            InnerLog::Absent,
+            &log
+        ));
+    }
+    // The alarm went off after the exit line, for the input that the stop
+    // had interrupted: no finding.
+    assert!(line_of(&log, "ALARM: working on the last Unit") > exit);
+    assert!(worker_clean(&log));
+    assert_eq!(harness::time_p(&log), Some((14.01 + 0.10, 26.10)));
+    // Nor is its full report there, had libFuzzer got that far. (It would
+    // have saved the input first, and an artifact is a finding.)
+    let reported = format!(
+        "{WORKER_HUNG}==7673== ERROR: libFuzzer: timeout after 1 seconds\nSUMMARY: libFuzzer: timeout\n"
+    );
+    assert!(worker_clean(&reported));
+    // A hang with no alarm, as with a longer timeout.
+    let (quiet, _) = log.split_once("ALARM:").unwrap();
+    assert!(worker_clean(quiet));
+}
+
+#[test]
+fn a_run_with_one_worker_stopped_with_a_finding_in_its_log_is_a_finding() {
+    let exit = WORKER_EXIT;
+    let (before, after) = WORKER_HUNG.split_once(exit).unwrap();
+    let alarm = "ALARM: working on the last Unit for 1 seconds\n       and the timeout value is 1 (use -timeout=N to change)\n";
+    assert!(after.ends_with(alarm));
+    // The same alarm before the exit line: an input was over its timeout
+    // when the stop came, whether or not libFuzzer had reported it.
+    let timeout = "==7673== ERROR: libFuzzer: timeout after 1 seconds\n";
+    for early in [
+        alarm.to_string(),
+        format!("{alarm}MS: 2 CopyPart-EraseBytes-; base unit: 0beec7b5\n{timeout}"),
+        "SUMMARY: libFuzzer: timeout\n".into(),
+    ] {
+        assert!(!worker_clean(&format!("{before}{early}{exit}{after}")));
+    }
+    // The stop may have cut the alarm's handler short in the middle of a
+    // line.
+    let glued = format!("{before}{alarm}MS: 1 ManualDict-{exit}{after}");
+    assert_eq!(
+        glued
+            .lines()
+            .filter_map(|l| harness::stop_grace_s(l, false))
+            .count(),
+        1
+    );
+    assert!(!worker_clean(&glued));
+    // A crash is a finding on either side of the exit line, from the
+    // first line that tells of it on.
+    for crash in [
+        "==7673== ERROR: libFuzzer: deadly signal\n",
+        "SUMMARY: libFuzzer: deadly signal\n",
+        "==7673== ERROR: libFuzzer: out-of-memory (used: 2100Mb; limit: 2048Mb)\n",
+        "SUMMARY: libFuzzer: out-of-memory\n",
+        "==7673== ERROR: AddressSanitizer: heap-buffer-overflow\n",
+        "thread '<unnamed>' (7673) panicked at crates/idl-rt/src/lib.rs:7:5:\nattempt to add with overflow\n",
+        "fuzz-alloc: a request of 900 bytes, with 134217000 live, is over the limit of 128 MiB\n",
+    ] {
+        assert!(!worker_clean(&format!("{before}{crash}{exit}{after}")));
+        assert!(!worker_clean(&format!("{before}{exit}{after}{crash}")));
+    }
+    // A status line only quotes the dictionary, also when the SIGINT cut
+    // it short and the exit line stands at its end.
+    let quoted = "#59900\tNEW    cov: 12197 ft: 20736 corp: 2292/129Kb lim: 324 exec/s: 4273 rss: 53Mb L: 88/308 MS: 1 CMP- DE: \"ERROR: \"-";
+    assert!(worker_clean(&format!("{before}{quoted}\n{exit}{after}")));
+    let starts = ["#59900\tNEW", "#59900\tNEW    cov: 12197 ft: 20736", quoted];
+    for cut in starts {
+        assert!(worker_clean(&format!("{before}{cut}{exit}{after}")));
+        // The finding before it, or one that the thread which watches the
+        // memory began to report in the middle of it, still counts.
+        assert!(!worker_clean(&format!("{before}{alarm}{cut}{exit}{after}")));
+        let oom = "==7673== ERROR: libFuzzer: out-of-memory (used: 2100Mb; limit: 2048Mb)";
+        assert!(!worker_clean(&format!("{before}{cut}{oom}\n{exit}{after}")));
+        assert!(!worker_clean(&format!("{before}{cut}{oom}{exit}{after}")));
+    }
+    // A killed run isn't clean without the exit line, nor without the
+    // harness's stop, which alone makes the line the harness's doing.
+    for unsaid in [before.to_string(), format!("{before}{after}")] {
+        assert!(!harness::killed_after_stop_cleanly(
+            true,
+            false,
+            InnerLog::Absent,
+            &unsaid,
+            &[]
+        ));
+    }
+    assert!(!harness::ended_cleanly(
+        Some(harness::INTERRUPTED),
+        false,
+        false,
+        InnerLog::Absent,
+        WORKER_HUNG
+    ));
+    assert!(!harness::killed_after_stop_cleanly(
+        false,
+        false,
+        InnerLog::Absent,
+        WORKER_HUNG,
+        &[]
+    ));
+    // Each mode has its own line: a single worker's says nothing of a
+    // fork-mode parent, nor the other way round.
+    assert_eq!(harness::stop_grace_s(exit, true), None);
+    let child = "==7337== libFuzzer: a child was interrupted; exiting";
+    assert_eq!(
+        harness::stop_grace_s(child, true),
+        Some(harness::STOP_GRACE_S)
+    );
+    assert_eq!(harness::stop_grace_s(child, false), None);
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        false,
+        InnerLog::Absent,
+        FORK_HUNG,
+        &[]
+    ));
+    assert!(!harness::killed_after_stop_cleanly(
+        true,
+        true,
+        InnerLog::Absent,
+        WORKER_HUNG,
         &[]
     ));
 }

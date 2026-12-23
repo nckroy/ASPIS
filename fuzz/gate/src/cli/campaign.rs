@@ -17,12 +17,12 @@
 //! `-max_total_time` as a backstop and stops it with SIGINT `--time`
 //! seconds after the corpus load ends ([`harness::fuzzing_starts`]).
 //! `/usr/bin/time` ignores SIGINT, so it still reports. Two watchdogs
-//! kill libFuzzer's processes, sparing `/usr/bin/time`: one
-//! [`harness::STOP_GRACE_S`] after a fork-mode parent says it is exiting
-//! ([`harness::CHILD_INTERRUPTED`]), which CI has seen hang, and one
-//! [`harness::BACKSTOP_GRACE_S`] past the backstop. Each record
-//! names the target binary's build, and `report` counts only the runs of
-//! the binary built now.
+//! kill libFuzzer's processes, sparing `/usr/bin/time`: one some time
+//! after libFuzzer says it is exiting on the stop
+//! ([`harness::stop_grace_s`]), since CI has seen it hang there, in fork
+//! mode and with one worker, and one [`harness::BACKSTOP_GRACE_S`] past
+//! the backstop. Each record names the target binary's build, and
+//! `report` counts only the runs of the binary built now.
 
 use std::{
     collections::BTreeSet,
@@ -192,7 +192,10 @@ pub struct Outcome {
 /// (`-ignore_timeouts=0 -ignore_ooms=0`), and any new file in the
 /// artifacts directory fails the run. In fork mode, a job's log that the
 /// parent prints fails it too, whatever the exit status, unless it began
-/// after the stop and is a stopped job's ([`harness::ended_cleanly`]).
+/// after the stop and is a stopped job's. With one worker, a run that the
+/// stop ended passes only if its log reports no finding
+/// ([`harness::ended_cleanly`]). So does one that hangs in its exit after
+/// the stop, and is killed ([`harness::killed_after_stop_cleanly`]).
 pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let bin = binary(t.name);
     if !bin.is_file() {
@@ -274,7 +277,7 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let group = child.id();
     let done = Arc::new(AtomicBool::new(false));
     let interrupted = Arc::new(AtomicBool::new(false));
-    // Set when a watchdog kills libFuzzer: after the parent said it was
+    // Set when a watchdog kills libFuzzer: after it said it was
     // exiting (`stop_killed`), or past the backstop (`overran`).
     let stop_killed = Arc::new(AtomicBool::new(false));
     let overran = Arc::new(AtomicBool::new(false));
@@ -319,24 +322,22 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
         {
             fork_dir = Some(PathBuf::from(d));
         }
-        // The parent says it is exiting after the stop: if it hasn't
-        // exited STOP_GRACE_S later, it hangs (harness::CHILD_INTERRUPTED).
-        if fork_mode
-            && !stop_watch
+        // libFuzzer says it is exiting after the stop: if it hasn't exited
+        // a while later, it hangs (harness::stop_grace_s).
+        if !stop_watch
             && inner == harness::InnerLog::Absent
             && interrupted.load(Ordering::SeqCst)
-            && line.trim_end().ends_with(harness::CHILD_INTERRUPTED)
+            && let Some(grace) = harness::stop_grace_s(&line, fork_mode)
         {
             stop_watch = true;
             let (done, stop_killed) = (done.clone(), stop_killed.clone());
             let name = t.name;
             thread::spawn(move || {
-                thread::sleep(Duration::from_secs(harness::STOP_GRACE_S));
+                thread::sleep(Duration::from_secs(grace));
                 if !done.load(Ordering::SeqCst) {
                     stop_killed.store(true, Ordering::SeqCst);
                     eprintln!(
-                        "xtask fuzz: run {name}: libFuzzer said it was exiting but hadn't {} s later: killed",
-                        harness::STOP_GRACE_S
+                        "xtask fuzz: run {name}: libFuzzer said it was exiting but hadn't {grace} s later: killed"
                     );
                     kill_libfuzzer(group);
                 }
@@ -380,7 +381,7 @@ pub fn run_target(t: &Target, opts: &RunOpts) -> Outcome {
     let clean = harness::ended_cleanly(exit.code(), interrupted, fork, inner, &text)
         || (stop_killed.load(Ordering::SeqCst)
             && !overran.load(Ordering::SeqCst)
-            && harness::killed_after_stop_cleanly(interrupted, inner, &text, &job_logs));
+            && harness::killed_after_stop_cleanly(interrupted, fork, inner, &text, &job_logs));
 
     let status = harness::last_status(&text);
     let (cpu_s, wall_s) = harness::time_p(&text).unwrap_or((0.0, 0.0));

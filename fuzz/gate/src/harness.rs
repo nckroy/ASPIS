@@ -225,6 +225,17 @@ pub const INNER_LOG: &str = "INFO: log from the inner process:";
 
 /// The end of the line a libFuzzer process prints when SIGINT stops it,
 /// after its `==PID== ` (`InterruptCallback` in `FuzzerLoop.cpp`).
+///
+/// With one worker this process is the run, and CI has once seen it print
+/// this and its final `stat::` lines and then never exit, until the
+/// step's timeout 17 minutes later. libFuzzer does all of it in the signal
+/// handler, and next makes the name of a directory to remove, which
+/// allocates. A SIGINT that lands while the input under way is inside the
+/// C library's allocator finds the allocator's lock held by the very
+/// thread that now waits for it. In a Linux container it hung so in 6 of
+/// 500 stops of `idl-generated`, each waiting for that lock. So the
+/// harness kills the process [`WORKER_STOP_GRACE_S`] seconds after this
+/// line.
 pub const RUN_INTERRUPTED: &str = "libFuzzer: run interrupted; exiting";
 
 /// The end of the line libFuzzer's fork-mode parent prints when a job
@@ -245,6 +256,27 @@ pub const CHILD_INTERRUPTED: &str = "libFuzzer: a child was interrupted; exiting
 /// job's raw wait status, never 72, and prints the job's log instead
 /// ([`INNER_LOG`]).
 pub const STOP_GRACE_S: u64 = 120;
+
+/// The same for a run with one worker, once it has said that it is
+/// exiting ([`RUN_INTERRUPTED`]). It has no job to wait for: all that is
+/// left is to write a few lines and end the process. The ten runs of CI's
+/// smoke step that did exit took 3 to 6 ms from the line to the end, and
+/// 32 to 34 ms with 400 MB to give back.
+pub const WORKER_STOP_GRACE_S: u64 = 10;
+
+/// How long after `line` the harness lets libFuzzer go on before it kills
+/// it, if `line`, one of the run's own ([`own_lines`]), says that it is
+/// exiting on the harness's stop: a fork-mode parent's
+/// [`CHILD_INTERRUPTED`] or a single worker's [`RUN_INTERRUPTED`]. `None`
+/// for any other line.
+pub fn stop_grace_s(line: &str, fork: bool) -> Option<u64> {
+    let (says, grace) = if fork {
+        (CHILD_INTERRUPTED, STOP_GRACE_S)
+    } else {
+        (RUN_INTERRUPTED, WORKER_STOP_GRACE_S)
+    };
+    line.trim_end().ends_with(says).then_some(grace)
+}
 
 /// How long past its `-max_total_time` backstop the harness lets a run
 /// go before it kills libFuzzer's processes and counts the run as
@@ -337,8 +369,15 @@ pub fn inner_log_is_finding(inner: InnerLog, log: &str) -> bool {
 
 /// Whether a run ended cleanly. libFuzzer exited 0, or exited 72
 /// ([`INTERRUPTED`]) when the harness had stopped it (`interrupted`);
-/// and, in fork mode, the parent's inner log, if it printed one, is no
-/// finding ([`inner_log_is_finding`]).
+/// and its log shows no finding that the exit status hides: in fork mode
+/// an inner log that is one ([`inner_log_is_finding`]), and with one worker
+/// a report before the 72 ([`worker_log_is_finding`]).
+///
+/// With one worker, a SIGINT that lands while libFuzzer reports a crash or
+/// a timeout runs its interrupt handler inside the report's, and that
+/// ends the process with 72, perhaps before the input is saved. Then only
+/// the log tells of the finding. An exit with 0 cuts nothing short, so
+/// there the log plays no part, nor does `inner` ever.
 ///
 /// The inner log matters because on macOS libFuzzer's fork-mode parent
 /// takes a job's raw wait status as its exit code and ends with
@@ -349,8 +388,7 @@ pub fn inner_log_is_finding(inner: InnerLog, log: &str) -> bool {
 /// whatever the exit status, and so is one after it that reports a
 /// finding rather than the stop. A stopped job's log after the stop is
 /// the macOS stop, and stays clean. On Linux a finding exits nonzero, so
-/// the exit status alone already records it. In normal mode `inner` and
-/// `log` play no part.
+/// the exit status alone already records it.
 pub fn ended_cleanly(
     exit: Option<i32>,
     interrupted: bool,
@@ -358,32 +396,92 @@ pub fn ended_cleanly(
     inner: InnerLog,
     log: &str,
 ) -> bool {
-    let exited = exit == Some(0) || (interrupted && exit == Some(INTERRUPTED));
-    exited && !(fork && inner_log_is_finding(inner, log))
+    let stopped = interrupted && exit == Some(INTERRUPTED);
+    if fork {
+        (exit == Some(0) || stopped) && !inner_log_is_finding(inner, log)
+    } else {
+        exit == Some(0) || (stopped && !worker_log_is_finding(log))
+    }
 }
 
-/// Whether a fork-mode run that the harness killed after its stop still
-/// ended cleanly. The harness had stopped it (`interrupted`); the parent
-/// then said, in its own lines, that a job ended on the SIGINT and that it
-/// was exiting ([`CHILD_INTERRUPTED`]), but didn't exit within
-/// [`STOP_GRACE_S`]; its inner log, if any, is no finding
-/// ([`inner_log_is_finding`]); and no log of a job still in its temporary
-/// directory reports one ([`job_log_is_finding`]). Those are the jobs it
-/// was still waiting for, one of which hung. A job that hangs in its own
-/// crash handler, deadlocked on an allocator lock, leaves no artifact,
-/// but its log already says `ERROR: libFuzzer`. A finding a job reached
-/// and wrote just before the stop leaves an artifact, which counts on
-/// its own ([`RunRecord::finding`]).
+/// Whether a run that the harness killed after its stop still ended
+/// cleanly. The harness had stopped it (`interrupted`), and it then said
+/// that it was exiting, but didn't exit within its grace
+/// ([`stop_grace_s`]).
+///
+/// With one worker, its log has the exit line ([`RUN_INTERRUPTED`]) and
+/// reports no finding ([`worker_log_is_finding`]).
+///
+/// In fork mode (`fork`), the parent said so, in its own lines, because a
+/// job ended on the SIGINT ([`CHILD_INTERRUPTED`]); its inner log, if any,
+/// is no finding ([`inner_log_is_finding`]); and no log of a job still in
+/// its temporary directory reports one ([`job_log_is_finding`]). Those are
+/// the jobs it was still waiting for, one of which hung. A job that hangs
+/// in its own crash handler, deadlocked on an allocator lock, leaves no
+/// artifact, but its log already says `ERROR: libFuzzer`. A finding a job
+/// reached and wrote just before the stop leaves an artifact, which counts
+/// on its own ([`RunRecord::finding`]), as it does with one worker.
 pub fn killed_after_stop_cleanly(
     interrupted: bool,
+    fork: bool,
     inner: InnerLog,
     log: &str,
     job_logs: &[String],
 ) -> bool {
+    if !fork {
+        return interrupted
+            && log.lines().any(|l| l.trim_end().ends_with(RUN_INTERRUPTED))
+            && !worker_log_is_finding(log);
+    }
     interrupted
         && own_lines(log).any(|l| l.trim_end().ends_with(CHILD_INTERRUPTED))
         && !inner_log_is_finding(inner, log)
         && !job_logs.iter().any(|j| job_log_is_finding(j))
+}
+
+/// Whether the log of a run with one worker, which the harness stopped,
+/// reports a finding.
+///
+/// A crash's report is one wherever it is: libFuzzer's or a sanitizer's
+/// `ERROR:` or `SUMMARY:`, and what comes before it, a panic's message or
+/// the memory bound's, since the SIGINT may have landed before libFuzzer
+/// could report the crash. A timeout's is one only before the exit line
+/// ([`RUN_INTERRUPTED`]). It is `ALARM: working on the last Unit ...`
+/// first, and libFuzzer's `ERROR:` and `SUMMARY:` once it has saved the
+/// input. After the exit line the input makes no more progress, since the
+/// handler that printed the line never gives the thread back to it. The
+/// alarm still counts against that input, so with a timeout of 1 s it goes
+/// off in a process that hangs in its exit, as it did on CI.
+///
+/// A status line quotes the target's dictionary, so in one only
+/// libFuzzer's own `ERROR: libFuzzer` counts, which the thread that
+/// watches the memory can print in the middle of it. libFuzzer writes a
+/// status line in parts, so the exit line may stand at the end of one that
+/// the SIGINT cut short. What stands before it there is read as a line of
+/// its own.
+pub fn worker_log_is_finding(log: &str) -> bool {
+    const TIMEOUT: [&str; 2] = ["ALARM: working on the last Unit", "libFuzzer: timeout"];
+    const CRASH: [&str; 4] = ["ERROR: ", "SUMMARY: ", "panicked at ", "fuzz-alloc: "];
+    let mut stopped = false;
+    for line in log.lines().map(str::trim_end) {
+        let (l, exits) = match line.strip_suffix(RUN_INTERRUPTED) {
+            Some(before) => (before, true),
+            None => (line, false),
+        };
+        let says = |what: &[&str]| what.iter().any(|w| l.contains(w));
+        let finding = if status_line(l).is_some() {
+            says(&["ERROR: libFuzzer"])
+        } else if says(&TIMEOUT) {
+            !stopped
+        } else {
+            says(&CRASH)
+        };
+        if finding {
+            return true;
+        }
+        stopped |= exits;
+    }
+    false
 }
 
 /// Whether one job's own log, from the fork-mode parent's temporary
@@ -462,19 +560,26 @@ pub fn fuzz_execs(log: &str) -> u64 {
 
 /// The CPU seconds `/usr/bin/time -p` reports (user plus sys), which
 /// include the fork-mode children libFuzzer waits for, and the wall
-/// seconds (`real`). It writes them last, so the last of each counts.
+/// seconds (`real`). It writes them last, so the last of each counts. A
+/// libFuzzer that was killed may have left a line unfinished, and then
+/// `real` stands at its end: `MS: 2 ChangeBinInt-ShuffleBytes-real 12.22`.
 pub fn time_p(log: &str) -> Option<(f64, f64)> {
     let mut real = None;
     let mut user = None;
     let mut sys = None;
     for line in log.lines() {
+        if let Some((_, v)) = line.rsplit_once("real ")
+            && let Ok(v) = v.trim().parse::<f64>()
+        {
+            real = Some(v);
+            continue;
+        }
         let mut w = line.split_whitespace();
         let (Some(k), Some(v), None) = (w.next(), w.next(), w.next()) else {
             continue;
         };
         let Ok(v) = v.parse::<f64>() else { continue };
         match k {
-            "real" => real = Some(v),
             "user" => user = Some(v),
             "sys" => sys = Some(v),
             _ => {}
@@ -578,11 +683,11 @@ pub struct RunRecord {
     pub artifacts: u64,
     /// Whether libFuzzer ended cleanly ([`ended_cleanly`]): it exited 0,
     /// or it stopped when the harness interrupted it at the end of its
-    /// time, and in fork mode printed no job's log but a stopped job's
-    /// after that. A crash on
-    /// an input whose artifact is already on disk writes no new file, and
-    /// an in-process run prints no crash count, so this is what records
-    /// it.
+    /// time, with no finding in its log with one worker; and in fork mode
+    /// it printed no job's log but a stopped job's after that; or it hung in its exit after that stop, and the harness
+    /// killed it ([`killed_after_stop_cleanly`]). A crash on an input whose
+    /// artifact is already on disk writes no new file, and an in-process
+    /// run prints no crash count, so this is what records it.
     pub clean: bool,
 }
 
