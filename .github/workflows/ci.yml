@@ -86,15 +86,18 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/mermaid" mermaid@latest puppeteer-core@25
           git ls-files -z '*.md' | NODE_PATH="$RUNNER_TEMP/mermaid/node_modules" xargs -0 node tools/ci/check-mermaid.js
 
-  # Each job's timeout is sized on PR #43's times on this runner, with C17b's
-  # additions, and at least a third left free, so a cold cache still fits:
-  # lint 3 min (about 4 with C17b), the two reproducible builds 4 min (about
-  # 5). The host tests are estimated at 21 min here, from a run in December
-  # 2026 that ended before their end, and the tests in QEMU but the root
-  # server's boot test at 5. Its boots take 16 min on the development Mac:
-  # about 42 min in all if this runner is as fast at them, as it is at
-  # booting QEMU, and 58 at half the speed. No run here has shown it yet. A
-  # timeout catches a hang.
+  # Each job's timeout but the test job's is sized on PR #43's times on this
+  # runner, with C17b's additions, and at least a third left free, so a cold
+  # cache still fits: lint 3 min (about 4 with C17b), the two reproducible
+  # builds 4 min (about 5). A timeout catches a hang.
+  #
+  # The test job doesn't have a third of its limit free. Its host tests are
+  # estimated at 21 min here, from a run in December 2026 that ended before
+  # their end, and the tests in QEMU but the root server's boot test at 5.
+  # The boot test's 41 runs take 14.4 min on the development Mac. That makes
+  # about 40 min in all if this runner is as fast at them, as it is at
+  # booting QEMU, 55 at half the speed, and 69 at a third, which is over the
+  # limit. No run here has shown it yet.
   lint:
     name: rustfmt and clippy
     needs: changes
@@ -113,8 +116,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    # Estimated above. The boots of the memory server (C83) are 5 of the 14
-    # minutes.
+    # Estimated above. The four boots with the memory server (C83) are about 4
+    # of the boot test's 14.4 minutes.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,10 +132,10 @@ jobs:
       # attach, a boot whose root-server entry's digest doesn't match, and
       # the root server's boot test (C19, C72, C20b, C83, C21, C73): 41 runs of the
       # production root server's code on test manifests, or of the kernel
-      # alone, about 16 min on the development Mac. Most of that is the
+      # alone, about 14 min on the development Mac. Most of that is the
       # drivers' and the memory server's: four boots for the device runs, of
       # 40 to 55 s, and two fault runs of 30 to 75 s, each with a limit of
-      # 180 s, and four boots of 60 to 90 s with the memory server, each with
+      # 180 s, and four boots of 50 to 85 s with the memory server, each with
       # a limit of 300 s. The entropy service's five boots take 11 to 24 s
       # each (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2; ADR 0073).
       - run: mkdir -p build && cargo xtask test 2>&1 | tee build/test.log
