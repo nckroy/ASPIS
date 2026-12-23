@@ -934,6 +934,16 @@ fn a_change_selects_its_targets() {
     for file in ["grammars/authzen.abnf", "grammars/authzen.vectors"] {
         assert_eq!(names(&[file]), with(&["authzen-answer"]), "{file}");
     }
+    // C26a's limits on policies, the versions beside them, and the policies
+    // that ship. Not the programs that use the crate.
+    for file in [
+        "std-programs/policy-load/src/lib.rs",
+        "std-programs/Cargo.toml",
+        "crates/ceremony/policies/token-ceiling.cedar",
+    ] {
+        assert_eq!(names(&[file]), ["policy-text"], "{file}");
+    }
+    assert!(names(&["std-programs/pdp/src/main.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
     let all: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
@@ -1108,16 +1118,17 @@ fn nightly_shards() {
     // 39, 8 or 7 each; and C20a's device row to 40, 8 each. C22's three
     // took it to 43, and the shards to 6, 8 or 7 each; C20b's two rows to
     // 45, C19's boot manifest to 46, 8 or 7 each; C23's two to 48, 8 each;
-    // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50,
-    // 8 or 7 each; C28's five to 55, 8 or 7 each; C27's three to 58, and
-    // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
-    // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
-    // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
-    // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
-    // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
-    // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each.
-    // At 81 targets a shard would hold 9 (466 s), and an eleventh comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // C21's to 49, and the shards to 7, 7 each; C18's `call-reader` to 50, 8
+    // or 7 each;C28's five to 55, 8 or 7 each; C27's three to 58, and the
+    // shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one to 60,
+    // 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66, and the
+    // shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each; C75's
+    // `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7 each;
+    // C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the shards to
+    // 10, 8 or 7 each; C75's `net-settings` to 74 and C26a's
+    // `policy-text` to 75, 8 or 7 each. At 81 targets a shard would hold 9
+    // (466 s), and an eleventh comes (docs/design/call-language.md, "Seams for
+    // later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1247,6 +1258,8 @@ fn coverage_is_counted_on_the_parsers() {
     for name in ["rpc-frame", "rpc-translate", "rpc-peer"] {
         assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
     }
+    // The one that is no crate of the product's first workspace.
+    assert_eq!(dirs("policy-text"), ["std-programs/policy-load/src"]);
     // C17a's kernel rows: their modules are generated into
     // aspis-interfaces' OUT_DIR, so they count idl-decode's crates.
     let kernel: Vec<_> = TARGETS

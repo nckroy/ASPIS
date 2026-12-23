@@ -363,6 +363,15 @@ name = "aspis-pci"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-policy-load"
+version = "0.1.0"
+dependencies = [
+ "cedar-policy",
+ "cedar-policy-core",
+ "serde_json",
+]
+
+[[package]]
 name = "aspis-public-cert"
 version = "0.1.0"
 dependencies = [
@@ -1377,6 +1386,7 @@ dependencies = [
  "aspis-nts",
  "aspis-object-id",
  "aspis-pci",
+ "aspis-policy-load",
  "aspis-public-cert",
  "aspis-quic",
  "aspis-rpc",
@@ -1388,6 +1398,7 @@ dependencies = [
  "aspis-virtio",
  "aspis-x509",
  "bytes",
+ "cedar-policy",
  "der",
  "fuzz-alloc",
  "idl",

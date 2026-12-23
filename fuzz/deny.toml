@@ -21,9 +21,9 @@ targets = [
 
 [licenses]
 confidence-threshold = 0.9
-# Dev-dependencies too, which cargo-deny leaves out unless told: here Cedar
-# and all it brings are dependencies of fuzz/cedar's tests alone, and certval and
-# what it brings are x509-oracle's, whose only target is its test.
+# Dev-dependencies too, which cargo-deny leaves out unless told: certval
+# and what it brings are x509-oracle's, whose only target is its test, and
+# parts of what Cedar brings are used by fuzz/cedar's tests alone.
 include-dev = true
 # The permissive licenses ADR 0008, rule 4 allows. NCSA is libFuzzer's,
 # in libfuzzer-sys: it runs only in CI and on developers' machines, and is
@@ -47,15 +47,16 @@ unused-allowed-license = "allow"
 private = { ignore = true }
 
 # ar_archive_writer comes with Cedar, the test oracle of fuzz/cedar (ADR
-# 0085, rule 12), and only while its own build runs: stacker, which
-# cedar-policy-core uses, builds psm, whose build script uses this to write
-# an archive of its assembly. Its license is Apache-2.0 with the LLVM
+# 0085, rule 12) and what `policy-text` has behind ASPIS's limits, and only
+# while its own build runs: stacker, which cedar-policy-core uses, builds psm,
+# whose build script uses this to write an archive of its assembly. Its license is Apache-2.0 with the LLVM
 # exception, which only adds permissions. A build dependency runs on the
 # build host, in CI and on developers' machines, and is never linked into a
 # test, a target or anything that ships, so it is outside ADR 0008, rule 4.
 # The exception names one version of the crate, so an update that brings the
 # license in any other way fails here. It is Claude's default: the project
-# owner hasn't been asked about it. Dropping fuzz/cedar drops it.
+# owner hasn't been asked about it. Dropping fuzz/cedar and
+# `policy-text` drops it.
 [[licenses.exceptions]]
 crate = "ar_archive_writer@=0.5.5"
 allow = ["Apache-2.0 WITH LLVM-exception"]

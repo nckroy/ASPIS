@@ -41,8 +41,10 @@ pub const CRYPTO_SHIPPED_BACKENDS: &str = "--cfg sha2_backend=\"soft\" --cfg kec
 /// The oracles' crates: Cedar's three, which `fuzz/cedar` judges the
 /// generated schemas with (ADR 0085, rule 12), and the crypto differential's
 /// libcrux, with the family's internal crates that its eleven crates bring
-/// (ADR 0069, rule 8). They are the fuzz workspace's only, like the engine,
-/// so none may appear in the product `Cargo.lock` either (ADR 0068, rule
+/// (ADR 0069, rule 8). Cedar is more than an oracle: `policy-text` fuzzes
+/// ASPIS's limits with it behind them, and it ships in the programs with
+/// `std`, whose lock file is their own (C26a). No other product program has
+/// it, or anything of the rest, so none may appear in the product `Cargo.lock` either (ADR 0068, rule
 /// 3); `tests/targets.rs` checks that this list is every `cedar` and
 /// `libcrux` crate in `fuzz/Cargo.lock`.
 pub const ORACLE_CRATES: &[&str] = &[
@@ -955,16 +957,18 @@ pub fn in_shard(index: usize, (i, n): (usize, usize)) -> bool {
 }
 
 /// The source directories a target's coverage is reported on: the
-/// `src/` of each crate in its `paths` (`crates/<name>`, or
-/// `third_party/<name>` for one that is vendored). Grammar files,
+/// `src/` of each crate in its `paths` (`crates/<name>`,
+/// `third_party/<name>` for one that is vendored, or `std-programs/<name>`
+/// for one of the programs with `std`). Grammar files,
 /// `extra_paths` and the harness's own code aren't counted.
 pub fn coverage_dirs(t: &Target) -> Vec<String> {
     t.paths
         .iter()
         .filter(|p| {
-            let name = p.strip_prefix("crates/");
-            let name = name.or_else(|| p.strip_prefix("third_party/"));
-            name.is_some_and(|c| !c.contains('/'))
+            ["crates/", "third_party/", "std-programs/"]
+                .iter()
+                .find_map(|folder| p.strip_prefix(folder))
+                .is_some_and(|c| !c.contains('/') && !c.contains('.'))
         })
         .map(|p| format!("{p}/src"))
         .collect()

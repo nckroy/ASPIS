@@ -297,6 +297,66 @@ pub fn object_id_text() -> Vec<Vec<u8>> {
     d
 }
 
+/// `policy-text`: the words and signs of Cedar's language, and pieces of
+/// JSON.
+pub fn policy_text() -> Vec<Vec<u8>> {
+    words(&[
+        "permit(",
+        "forbid(",
+        "principal",
+        "action",
+        "resource",
+        "context",
+        "when {",
+        "unless {",
+        "?principal",
+        "?resource",
+        "@id(\"a\")",
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "&&",
+        "||",
+        "::",
+        " in ",
+        " like \"*",
+        " has ",
+        " is ",
+        "if ",
+        " then ",
+        " else ",
+        "true",
+        "false",
+        ".contains(",
+        ".containsAll(",
+        ".containsAny(",
+        ".isEmpty()",
+        ".getTag(",
+        ".hasTag(",
+        "A::\"a\"",
+        "context.a",
+        "[context,",
+        "{a:",
+        "};",
+        "//",
+        "\\*",
+        "\\u{61}",
+        "((((",
+        "))))",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "{\"a\":",
+        "[{\"",
+        "\"}]",
+        "\\u0061",
+        "\"__entity\":{\"type\":\"A\",\"id\":\"b\"}",
+        "\"__extn\":{\"fn\":\"ip\",\"arg\":\"",
+        "null",
+        "1e9",
+    ])
+}
+
 /// `authzen-answer`: its grammar's literals and those of the grammars it
 /// uses; the members' names, whole and escaped; whole small answers; a
 /// path; and the ends of the numbers it reads.

@@ -140,11 +140,13 @@ fn paths_exist_and_parsers_forbid_unsafe() {
             // boundary (ADR 0068, rule 2). Only a crate's root counts, as
             // in `harness::coverage_dirs`: `crates/idl/tests/data/...`
             // is data.
-            if let Some(name) = p.strip_prefix("crates/").filter(|c| !c.contains('/')) {
+            let crates = ["crates/", "std-programs/"];
+            let name = crates.iter().find_map(|folder| p.strip_prefix(folder));
+            if name.is_some_and(|c| !c.contains('/') && !c.contains('.')) {
                 let lib = std::fs::read_to_string(root().join(p).join("src/lib.rs")).unwrap();
                 assert!(
                     lib.lines().any(|l| l.trim() == "#![forbid(unsafe_code)]"),
-                    "crates/{name} doesn't forbid unsafe code"
+                    "{p} doesn't forbid unsafe code"
                 );
             }
         }
@@ -203,9 +205,9 @@ fn registry_versions(lock: &str) -> BTreeMap<String, BTreeSet<String>> {
 /// Versions of crates the product lock also has that only the fuzz lock
 /// may hold, each with the crate that needs it there. No `cargo update
 /// --precise` can bring them to the product's, which semver counts as
-/// incompatible. Only the oracles bring them, Cedar for `fuzz/cedar`'s
-/// tests and certval for `x509-oracle`'s, so no product crate is ever
-/// fuzzed with one.
+/// incompatible. Cedar brings two, which the programs with `std` have too
+/// (C26a), and the oracles the others, so no product crate is ever fuzzed
+/// with a version that it doesn't ship with.
 const FUZZ_ONLY_VERSIONS: &[(&str, &str)] = &[
     // cedar-policy-formatter's `pretty`.
     ("arrayvec", "0.5.2"),

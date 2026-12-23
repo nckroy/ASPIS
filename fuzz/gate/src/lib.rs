@@ -92,6 +92,7 @@ pub mod net_targets;
 pub mod nts_targets;
 pub mod object_id_targets;
 pub mod oracle;
+pub mod policy_targets;
 pub mod public_cert_targets;
 pub mod quic_handshake_target;
 pub mod quic_targets;
@@ -2102,6 +2103,31 @@ pub const NET_SETTINGS: Target = Target {
     dict: dict::net_settings,
 };
 
+/// The text of a policy, and the context of a request, on their way to Cedar
+/// (C26a; [`policy_targets`]). Cedar's language is another project's, and a
+/// policy's text is no protocol, so `grammar` is None.
+pub const POLICY_TEXT: Target = Target {
+    name: "policy-text",
+    chunk: "C26a",
+    adr: "0090, rule 9; 0068, rules 2, 4 and 5",
+    paths: &["std-programs/policy-load"],
+    // The versions that it is built with there, and the policies that ship.
+    extra_paths: &["std-programs/Cargo.toml", "crates/ceremony/policies"],
+    max_len: policy_targets::TEXT_MAX,
+    // The slowest seed, `worst-open-then-numbers`, is read twice: 126 ms in
+    // the test build and 221 ms in the fuzz binary, on the development Mac.
+    timeout_s: 2,
+    rss_limit_mb: RSS_LIMIT_MB,
+    // The most is 6.1 MiB, for `worst-heap`.
+    malloc_limit_mb: policy_targets::HEAP_MIB,
+    grammar: None,
+    run: policy_targets::text,
+    kinds: policy_targets::TEXT_KINDS,
+    kinds_of: policy_targets::text_kinds,
+    seeds: policy_targets::text_seeds,
+    dict: dict::policy_text,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2135,12 +2161,12 @@ pub const NET_SETTINGS: Target = Target {
 /// [`authz_targets`]), the crash copies' `crash-copy` (C85;
 /// [`crash_targets`]), C34c's `public-cert` ([`public_cert_targets`]),
 /// `nts-wire` and `tcp-client` ([`nts_targets`]), C29's `rpc-peer`
-/// ([`rpc_peer_target`]), and C75's `net-settings` ([`net_settings_target`]),
-/// which is last. The order matters: the nightly deals
-/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
-/// inserted mid-table moves the rows after it to other shards. Each
-/// shard restores every shard's corpus cache and keeps its own targets'
-/// directories, so a moved target keeps its corpus.
+/// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]), and
+/// C26a's `policy-text` ([`policy_targets`]), which is last. The order
+/// matters: the nightly deals the rows out to its shards in turn
+/// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
+/// it to other shards. Each shard restores every shard's corpus cache and
+/// keeps its own targets' directories, so a moved target keeps its corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2216,13 +2242,15 @@ pub const TARGETS: &[Target] = &[
     TCP_CLIENT,
     RPC_PEER,
     NET_SETTINGS,
+    POLICY_TEXT,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
 /// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
-/// of the 74 targets, so each gets 525 s or the full 600 s inside its shard's
+/// of the 75 targets, so each gets 525 s
+/// or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
 /// eleventh comes (docs/design/call-language.md, "Seams for later",
 /// `--shard`).

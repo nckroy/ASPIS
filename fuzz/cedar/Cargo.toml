@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-# Cedar as a test oracle (ADR 0085, rule 12), a crate of its own so that
-# Cedar isn't built into every fuzz target. It runs on the build host only.
+# Cedar as a test oracle (ADR 0085, rule 12), a crate of its own since it has
+# only tests. The fuzz target `policy-text` has Cedar too, behind ASPIS's
+# limits (C26a; gate/Cargo.toml). It runs on the build host only.
 # Nothing here ships. The Cedar that ships is std-programs/'s, with a lock
 # file of its own, and the product's first lock file never names Cedar
 # (ADR 0068, rule 3; ADR 0090, proposed).
