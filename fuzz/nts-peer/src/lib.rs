@@ -5,6 +5,7 @@
 //! `Cargo.toml` says what it can't show.
 //!
 //! - [`tls`]: its side of a TLS connection, and how it may go wrong;
+//! - [`says`]: the same, saying anything under its keys;
 //! - [`server`]: all of it, over IPv6 packets, with smoltcp's TCP;
 //! - [`names`]: a name server;
 //! - [`issue`]: certificates for servers of any name;
@@ -15,5 +16,6 @@ pub mod data;
 pub mod halves;
 pub mod issue;
 pub mod names;
+pub mod says;
 pub mod server;
 pub mod tls;
