@@ -29,18 +29,45 @@ use aspis_boot::check::{
     TABLE_BITS, check,
 };
 use aspis_boot::env;
-use aspis_boot::manifest::types::{Entry, Manifest};
+use aspis_boot::manifest::types::{Entry, Manifest, Wait};
 use aspis_spawn::{pages, skeleton};
 
-/// The image's executables, by their names: what a spawn of each takes.
+use crate::entries::entropy::GATE;
+use crate::table::role;
+
+/// In every program with ASPIS's build of Rust's `std`
+/// (`third_party/rust-std/aspis/pal.rs`), and in nothing else, which `cargo
+/// xtask` checks.
+pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
+/// In a test build whose hash maps have a key that everybody knows
+/// (`std-programs/pdp/src/main.rs`), and in no production image.
+pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
+
+/// An executable of the image.
+#[derive(Clone, Copy, Debug)]
+struct Program {
+    /// What a spawn of it takes.
+    spawn: Spawn,
+    /// Whether it has Rust's `std`, whose hash maps need a secret key.
+    std: bool,
+    fixed_key: bool,
+}
+
+/// The image's executables, by their names.
 #[derive(Clone, Debug, Default)]
-pub struct Programs(BTreeMap<String, Spawn>);
+pub struct Programs(BTreeMap<String, Program>);
 
 impl Programs {
     /// Adds the executable `name`, from its ELF file.
     pub fn add(&mut self, name: &str, file: &[u8]) -> Result<(), String> {
         let spawn = spawn_of(file).map_err(|e| format!("{name}: {e}"))?;
-        if self.0.insert(name.to_owned(), spawn).is_some() {
+        let has = |marker: &[u8]| file.windows(marker.len()).any(|w| w == marker);
+        let program = Program {
+            spawn,
+            std: has(STD_MARKER),
+            fixed_key: has(FIXED_KEY_MARKER),
+        };
+        if self.0.insert(name.to_owned(), program).is_some() {
             return Err(format!("{name}: given twice"));
         }
         Ok(())
@@ -94,7 +121,7 @@ pub fn record_but(
     short: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<u8>, Sums), String> {
     let spawn = |e: &Entry<'_>| {
-        let spawn = programs.0.get(&*e.executable).copied();
+        let spawn = programs.0.get(&*e.executable).map(|p| p.spawn);
         spawn.filter(|_| !short(&e.name))
     };
     let sums = check(
@@ -108,6 +135,7 @@ pub fn record_but(
     )
     .map_err(|r| refused(m, r))?;
     asked_for_somebody(m, programs)?;
+    std_waits_for_the_gate(m, flavor, programs)?;
     Ok((encoded(m)?, sums))
 }
 
@@ -122,6 +150,44 @@ fn asked_for_somebody(m: &Manifest<'_>, programs: &Programs) -> Result<(), Strin
         return Err(format!(
             "the image has {DISK_KEY_PROGRAM}, and no entry that gets the page with the disk's key"
         ));
+    }
+    Ok(())
+}
+
+/// Whether each entry whose program has Rust's `std` waits for the entropy
+/// service's gate (ADR 0090, rule 3). Its hash maps have a secret key, which
+/// it draws at its start, and before the gate there is nothing to draw. The
+/// root server can't check this: it sees names and digests, not what is in a
+/// program.
+///
+/// One may start without it: a test build whose key everybody knows, in a
+/// manifest without the entropy service. That is the trial of the policy
+/// decision point.
+fn std_waits_for_the_gate(
+    m: &Manifest<'_>,
+    flavor: Flavor,
+    programs: &Programs,
+) -> Result<(), String> {
+    let service = m.entries.iter().find(|e| e.role == Some(role::ENTROPY));
+    // The gate is the service's condition of this name, not another entry's.
+    let gate = service.as_ref().is_some_and(|s| {
+        let mut all = m.conditions.iter();
+        all.any(|c| *c.name == *GATE && *c.entry == *s.name)
+    });
+    for e in m.entries.iter() {
+        let Some(p) = programs.0.get(&*e.executable).filter(|p| p.std) else {
+            continue;
+        };
+        let mut waits = e.waits.iter();
+        let waits = waits.any(|w| matches!(w, Wait::Condition(c) if *c == *GATE));
+        let trial = flavor == Flavor::Test && p.fixed_key && service.is_none();
+        if !(gate && waits || trial) {
+            return Err(format!(
+                "the entry {} has Rust's std, and doesn't wait for the condition {GATE} of the \
+                 entropy service",
+                &*e.name
+            ));
+        }
     }
     Ok(())
 }
