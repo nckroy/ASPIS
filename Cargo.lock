@@ -1136,6 +1136,7 @@ dependencies = [
  "aspis-driver",
  "aspis-elf",
  "aspis-interfaces",
+ "aspis-ip-server",
  "aspis-memory",
  "aspis-names",
  "aspis-object-id",

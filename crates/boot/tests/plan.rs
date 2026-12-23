@@ -923,6 +923,93 @@ fn a_client_whose_manager_isnt_up_isnt_started() {
     assert_eq!(b.lines()[2], line);
 }
 
+/// The end of a production table with the IP server in it (C75): `pcie`, the
+/// card's driver, which starts on request and may be late, with the time that
+/// it has there, the IP server, whose grant is the driver's, and a client of
+/// the IP server.
+fn with_the_ip_server() -> Boot {
+    let mut card = go_on(on_request(after("virtio-net", &["pcie"])));
+    card.ready_within_ms = 20_000;
+    card.serves = seq(vec![served("main", 100)]);
+    let mut ip = go_on(after("ip-server", &["pcie"]));
+    ip.ready_within_ms = 10_000;
+    ip.grants = seq(vec![grant("net", "virtio-net", "main")]);
+    ip.serves = seq(vec![served("udp", 100)]);
+    let mut client = go_on(entry("client"));
+    client.grants = seq(vec![grant("udp", "ip-server", "udp")]);
+    let mut b = Boot::new(vec![after("pcie", &[]), card, ip, client]);
+    b.go();
+    b
+}
+
+const NO_CARD: &str = "not started ip-server: it needs virtio-net, which isn't ready";
+
+/// The card's driver has its 20 s, however late it is asked for, and the IP
+/// server starts when it is ready.
+#[test]
+fn the_ip_server_waits_for_the_cards_driver() {
+    for ms in [4_000, 19_000] {
+        let mut b = with_the_ip_server();
+        b.ask("virtio-net", Want::Start);
+        b.ready("pcie");
+        b.pass(ms);
+        assert_eq!(b.state("ip-server"), State::Waiting, "after {ms} ms");
+        b.ready("virtio-net");
+        assert_eq!(b.state("ip-server"), State::Running, "after {ms} ms");
+        b.ready("ip-server");
+        b.ready("client");
+        let lines = b.lines();
+        assert!(!lines.iter().any(|l| l.starts_with("late ")), "{lines:?}");
+        assert_eq!(lines.last().unwrap(), "boot complete: 3 entries");
+    }
+}
+
+/// A card that comes too late, or that nobody has, or whose driver ends,
+/// costs the boot the IP server and its clients, and nothing else. The log
+/// says so, and once the card is there the IP server starts by hand.
+#[test]
+fn the_boot_goes_on_without_a_network_card() {
+    type Case = (&'static str, fn(&mut Boot));
+    let cases: [Case; 3] = [
+        ("ready after 21 s", |b| {
+            b.ask("virtio-net", Want::Start);
+            b.ready("pcie");
+            b.pass(21_000);
+        }),
+        ("never asked for", |b| {
+            b.ready("pcie");
+            b.pass(21_000);
+        }),
+        ("ended before it was ready", |b| {
+            b.ask("virtio-net", Want::Start);
+            b.ready("pcie");
+            b.pass(1_000);
+            b.fault("virtio-net");
+            b.pass(20_000);
+        }),
+    ];
+    for (what, card) in cases {
+        let mut b = with_the_ip_server();
+        card(&mut b);
+        b.pass(20_000);
+        let lines = b.lines();
+        for line in [
+            NO_CARD,
+            "not started client: it needs ip-server, which isn't ready",
+        ] {
+            assert!(lines.contains(&line.into()), "{what}: {lines:?}");
+        }
+        let last = lines.last().unwrap();
+        assert!(last.starts_with("boot complete: "), "{what}: {lines:?}");
+
+        b.ask("virtio-net", Want::Restart);
+        b.ready("virtio-net");
+        b.ask("ip-server", Want::Restart);
+        let lines = b.lines();
+        assert_eq!(b.state("ip-server"), State::Running, "{what}: {lines:?}");
+    }
+}
+
 /// A client that starts on request, of a manager that is late, with the entry
 /// `last` that needs the client.
 fn late_manager_and_driver(last: Entry<'static>) -> Vec<Entry<'static>> {
