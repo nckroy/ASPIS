@@ -3759,7 +3759,13 @@ impl store::Server for Storage {
         req: store::methods::commit::Request<'a>,
     ) -> Result<store::methods::commit::Reply<'a>, SFail<'a>> {
         let ids: Vec<ObjectId> = req.objects.iter().map(ObjectId::from_octets).collect();
-        self.volume.commit(&ids).map_err(|e| {
+        // The store commits whatever it is told, so this asks whose each
+        // is, before anything is written.
+        let whose = ids.iter().try_for_each(|id| match self.volume.owner(*id)? {
+            Some(OWNER) => Ok(()),
+            _ => Err(StoreError::NoSuchObject),
+        });
+        whose.and_then(|()| self.volume.commit(&ids)).map_err(|e| {
             let invalid = store::errors::detail::InvalidSet { unknown_: u() };
             let invalid = store::errors::Error::InvalidSet(invalid);
             store_error(&self.volume, e, invalid)
@@ -3977,7 +3983,7 @@ fn a_manager_keeps_an_object() {
     let (refused, none) = (Outcome::Refused, Disposition::NONE);
     let mut l = Loop::new(Storage::new(), 0);
     l.badge = STORE;
-    for _ in 0..5 {
+    for _ in 0..6 {
         let all = Rights(Rights::READ.0 | Rights::WRITE.0);
         let pair = (l.world.make(memory(all, false)), l.world.make(session()));
         l.server.ready.push(pair);
@@ -4057,6 +4063,23 @@ fn a_manager_keeps_an_object() {
         app_error!(c.commit(&OPTS, commit(&one_of_two))).0,
         "no_such_object"
     );
+    // Another manager's object is none, and the caller's beside it isn't
+    // committed either.
+    let theirs = ObjectId::from_octets(object(4));
+    let volume = &mut c.channel.server.volume;
+    volume.create(theirs, OWNER + 1, 0).unwrap();
+    let _ = c.create(&OPTS, create(5, 0, 0)).unwrap();
+    let both = [object(5), object(4)];
+    for set in [&both[1..], &both] {
+        assert_eq!(app_error!(c.commit(&OPTS, commit(set))).0, "no_such_object");
+    }
+    let volume = &mut c.channel.server.volume;
+    for id in [theirs, ObjectId::from_octets(object(5))] {
+        // Never committed, so nothing is left of it.
+        volume.revert(id).unwrap();
+        assert_eq!(volume.owner(id), Ok(None));
+    }
+    c.channel.server.open.remove(&object(5));
     assert_eq!(
         app_error!(c.set_attribute(&OPTS, set(1, &[]))).0,
         "invalid_attribute"
