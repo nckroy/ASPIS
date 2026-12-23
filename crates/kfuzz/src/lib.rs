@@ -58,6 +58,7 @@ pub mod exec;
 pub mod fill;
 pub mod generate;
 pub mod hostile;
+pub mod layout;
 pub mod plan;
 pub mod pool;
 pub mod program;

@@ -102,7 +102,7 @@ impl Before {
     pub fn after(&self, t: Tcb) {
         // The state a planted bug would leave goes in first, for the checks
         // to find (`super::plant`).
-        super::plant::after(t, self.number, self.ended_ok(t), self.copy);
+        let _ = super::plant::after(t, self.number, self.ended_ok(t), &self.x, self.copy);
         for (n, made) in CHECKED.iter().zip(self.check(t)) {
             n.fetch_add(u64::from(made), Relaxed);
         }

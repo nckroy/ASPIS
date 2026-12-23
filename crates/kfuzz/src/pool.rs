@@ -28,35 +28,9 @@
 //! A pool slot's address is its index in the pool CNode too, at depth
 //! [`RADIX`]. So one operand serves as either.
 
+pub use crate::layout::*;
 use crate::table::kind::*;
 
-/// The pool CNode's radix.
-pub const RADIX: u32 = 10;
-/// The pool's slots.
-pub const SLOTS: u64 = 1 << RADIX;
-
-/// The root CNode's radix: the pool at index 0, the handles at index 1.
-pub const ROOT_RADIX: u32 = 1;
-/// The root CNode's guard, of zeros, which leaves [`RADIX`] bits for the
-/// CNodes under it.
-pub const ROOT_GUARD_SIZE: u32 = 64 - ROOT_RADIX - RADIX;
-/// The pool's entry in the root CNode.
-pub const ROOT_POOL: u64 = 0;
-/// The handles CNode's entry in the root CNode.
-pub const ROOT_HANDLES: u64 = 1;
-/// The handles CNode's radix.
-pub const HANDLES_RADIX: u32 = 1;
-/// The handles CNode's guard, of zeros.
-pub const HANDLES_GUARD_SIZE: u32 = RADIX - HANDLES_RADIX;
-/// The pool CNode's capability in the handles CNode.
-pub const HANDLE_POOL: u64 = 0;
-/// The address of the pool CNode's capability.
-pub const POOL_CNODE: u64 = ROOT_HANDLES << RADIX | HANDLE_POOL;
-
-/// The slots of one record.
-pub const PER_RECORD: u64 = 8;
-/// The first record's first slot.
-pub const FIRST_MADE: u64 = 256;
 /// The runs for calls that fill a run of slots.
 pub const WINDOWS: u64 = 16;
 /// The slots of one run: `job/list_threads` fills 16.

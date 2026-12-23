@@ -118,6 +118,14 @@ pub fn is_executor(t: Tcb) -> bool {
     executor(t).is_some()
 }
 
+/// Runs `f` with `t` this program's one executor, for a test of the planted
+/// bugs.
+pub fn with_executor(t: Tcb, f: impl FnOnce()) {
+    THREADS[0].store(t.0, Relaxed);
+    f();
+    THREADS[0].store(0, Relaxed);
+}
+
 /// Takes `t`'s `svc` with immediate `imm`, before the dispatch: the test
 /// trap's call, if it is one `t` may make, or a call a planted bug makes
 /// itself (`super::plant`). Returns whether it took the call.
