@@ -539,6 +539,20 @@ impl Node {
         }
     }
 
+    /// Another thread of a process, which has the same slots.
+    pub fn thread(&self, of: &Thread) -> Thread {
+        let mut s = self.0.borrow_mut();
+        let process = s.threads[of.id].process;
+        s.threads.push(ThreadState {
+            process,
+            ..ThreadState::default()
+        });
+        Thread {
+            node: self.clone(),
+            id: s.threads.len() - 1,
+        }
+    }
+
     pub fn now(&self) -> u64 {
         self.0.borrow().now
     }

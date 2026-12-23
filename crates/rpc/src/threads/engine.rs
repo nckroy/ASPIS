@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! [`Engine`]: one turn of the engine's thread, and [`Hands`], what it does
+//! to its own node.
+
+use alloc::vec::Vec;
+use core::net::SocketAddr;
+
+use aspis_call::limits::Timing;
+use aspis_net::locator::Locator;
+use aspis_rt::{ipc::Delivered, slots::CSlot};
+use aspis_session::{Buffer, Kernel, Space, kernel::ReplyError};
+use idl_rt::{cap::Rights, error::LocalError, meta::Kind};
+
+use super::{ASKS, Ask, ask::Told, turn};
+use crate::calls::limits::{WAITING, WORKERS};
+use crate::calls::{self, Arrival, Calls, End, FIRST_BADGE, Job, Lent, Local, Served};
+use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn};
+
+/// A nanosecond's parts of a second.
+const NANOSECONDS: u128 = 1_000_000_000;
+
+const NO_CAPS: [Option<CSlot>; 3] = [None; 3];
+
+/// What [`Peers`] and [`Calls`] get for one step.
+macro_rules! a_turn {
+    ($now:expr, $locator:expr, $outside:expr) => {
+        &mut Turn {
+            now: $now,
+            random: &mut |out: &mut [u8]| $outside.random(out),
+            locator: &mut $locator,
+        }
+    };
+}
+
+/// What the engine reaches beside its endpoint. **None of it waits.**
+/// Whoever leaves something there for the engine wakes it.
+pub trait Outside {
+    /// Octets of the entropy service's ([`Turn::random`]).
+    fn random(&mut self, out: &mut [u8]);
+    /// The next datagram that came, in the place of what `buffer` holds, and
+    /// where it is from.
+    fn receive(&mut self, buffer: &mut Vec<u8>) -> Option<SocketAddr>;
+    fn transmit(&mut self, to: &Outgoing, datagram: &[u8]);
+    /// Something that takes a while to answer: a signature, the date, or
+    /// what the tree says.
+    fn ask(&mut self, question: Question);
+    /// An answer, under its question's number.
+    fn answer(&mut self) -> Option<(u64, Answer)>;
+    /// Gives a job to its worker, which has none.
+    fn assign(&mut self, job: Job<CSlot>);
+    /// What came of a job, under its number.
+    fn result(&mut self) -> Option<(u64, End<CSlot>)>;
+}
+
+/// The rooms of the workers' long answers.
+pub trait Rooms {
+    /// Copies octets of the last long answer of a worker's. The worker
+    /// doesn't touch it before its next job. False when they aren't there.
+    fn read(&self, worker: usize, offset: usize, out: &mut [u8]) -> bool;
+}
+
+/// What the engine's thread has of its own node. All of it is there before
+/// the first message.
+#[derive(Debug)]
+pub struct Parts<'a, K: Kernel, R> {
+    pub kernel: K,
+    /// The thread's slots: one for each badge, export, waiting body and
+    /// session that is to be closed.
+    pub space: &'a Space,
+    pub timing: Timing,
+    /// The endpoint, unbadged and with every right.
+    pub endpoint: CSlot,
+    /// Three empty slots to receive in.
+    pub receive: [CSlot; 3],
+    /// Reply objects: one for each call that waits, and one to receive with.
+    pub replies: Vec<CSlot>,
+    /// Copies as much as [`calls::limits::PIECE`] at once.
+    pub copier: K::Copier,
+    /// Memory for the long answers of local clients, which they share.
+    pub answers: Vec<Buffer<'a, K>>,
+    /// Memory for the long requests of other nodes: one for each worker.
+    pub requests: Vec<Buffer<'a, K>>,
+    pub rooms: R,
+    /// The eventcount of `aspis.rpc.peers/1.wait_points`.
+    pub changed: CSlot,
+}
+
+/// How many reply objects the engine needs.
+pub const REPLIES: usize = WAITING + 1;
+
+/// The engine's [`Local`].
+#[derive(Debug)]
+pub struct Hands<'a, K: Kernel, R> {
+    has: Parts<'a, K, R>,
+    /// Until when each of the buffers for answers is lent.
+    loans: Vec<u64>,
+}
+
+impl<K: Kernel, R> Hands<'_, K, R> {
+    fn now(&self) -> u64 {
+        self.time(self.has.kernel.now())
+    }
+
+    fn hz(&self) -> u128 {
+        self.has.timing.hz.max(1).into()
+    }
+
+    fn time(&self, count: u64) -> u64 {
+        let ns = u128::from(count) * NANOSECONDS / self.hz();
+        u64::try_from(ns).unwrap_or(u64::MAX)
+    }
+
+    fn discard(&self, slot: CSlot) {
+        self.has.space.discard(&self.has.kernel, slot);
+    }
+
+    /// Has `f` put a capability into a slot of the thread's.
+    fn with_slot(&self, f: impl FnOnce(&K, CSlot) -> Result<(), LocalError>) -> Option<CSlot> {
+        let to = self.has.space.alloc()?;
+        if f(&self.has.kernel, to).is_ok() {
+            return Some(to);
+        }
+        self.discard(to);
+        None
+    }
+
+    /// Answers a call. True: whoever waited has it.
+    fn reply(&mut self, to: CSlot, message: &[u8], cap: Option<CSlot>) -> bool {
+        let r = self.has.kernel.reply(to, message, &[cap, None, None]);
+        if r == Err(ReplyError::Other) {
+            // It still holds the call, so nothing is received with it again.
+            debug_assert!(false, "the kernel didn't take an answer");
+            return false;
+        }
+        self.has.replies.push(to);
+        r.is_ok()
+    }
+}
+
+impl<K: Kernel, R: Rooms> Local for Hands<'_, K, R> {
+    type Cap = CSlot;
+    type Reply = CSlot;
+
+    fn count_of(&self, now: u64) -> u64 {
+        let count = u128::from(now) * self.hz() / NANOSECONDS;
+        u64::try_from(count).unwrap_or(u64::MAX)
+    }
+
+    fn time_of(&self, count: u64) -> u64 {
+        self.time(count)
+    }
+
+    fn mint(&mut self, badge: u64) -> Option<CSlot> {
+        self.with_slot(|k, to| k.mint(self.has.endpoint, to, badge))
+    }
+
+    fn copy(&mut self, cap: CSlot, rights: Rights) -> Option<CSlot> {
+        self.with_slot(|k, to| k.copy(cap, to, rights))
+    }
+
+    fn release(&mut self, kept: CSlot) {
+        let k = &self.has.kernel;
+        // In this order: nobody can send under the badge any more when what
+        // is queued under it goes.
+        let done = k.revoke(kept) && k.cancel_badged_sends(kept);
+        debug_assert!(done, "the kernel didn't take back a badge");
+        self.discard(kept);
+    }
+
+    fn delete(&mut self, cap: CSlot) {
+        self.discard(cap);
+    }
+
+    fn adopt(&mut self, brought: CSlot) -> Option<CSlot> {
+        self.has.space.keep(&self.has.kernel, brought).ok()
+    }
+
+    fn rights(&mut self, cap: CSlot) -> Option<Rights> {
+        let is = self.has.kernel.identify(cap)?;
+        (is.kind == Kind::Endpoint).then_some(is.rights)
+    }
+
+    fn answer(&mut self, to: CSlot, message: &[u8], cap: Option<CSlot>) -> bool {
+        self.reply(to, message, cap)
+    }
+
+    fn forget(&mut self, reply: CSlot) {
+        // One who sent this as a call reads an answer that is none.
+        self.reply(reply, &[], None);
+    }
+
+    fn send(&mut self, on: CSlot, message: &[u8]) {
+        self.has.kernel.nb_send(on, message);
+    }
+
+    fn fetch(&mut self, from: CSlot, offset: u64, out: &mut [u8]) -> bool {
+        let (k, copier) = (&self.has.kernel, &mut self.has.copier);
+        k.copy_out(copier, from, offset, out, &mut || true).is_ok()
+    }
+
+    fn lend(&mut self, body: &[u8], now: u64) -> Lent<CSlot> {
+        let octets = u32::try_from(body.len()).unwrap_or(u32::MAX);
+        let timing = &self.has.timing;
+        let until = now.saturating_add(timing.nanoseconds(timing.loan(octets)));
+        for (buffer, loan) in self.has.answers.iter().zip(&mut self.loans) {
+            if *loan > now {
+                continue;
+            }
+            if !buffer.take_back() {
+                // Somebody may read it for good, so it holds nothing more.
+                *loan = u64::MAX;
+                continue;
+            }
+            let Ok(cap) = buffer.put(body) else {
+                return Lent::Never;
+            };
+            *loan = until;
+            return Lent::Here(cap);
+        }
+        let first = self.loans.iter().filter(|t| **t != u64::MAX).min();
+        first.map_or(Lent::Never, |t| Lent::Until(*t))
+    }
+
+    fn fill(&mut self, worker: usize, body: &[u8]) -> Option<CSlot> {
+        self.has.requests.get(worker)?.put(body).ok()
+    }
+
+    fn read(&mut self, worker: usize, offset: usize, out: &mut [u8]) -> bool {
+        self.has.rooms.read(worker, offset, out)
+    }
+}
+
+/// The engine: every table is its own, and one thread's.
+pub struct Engine<'a, K: Kernel, R: Rooms, T: Tls> {
+    /// The connections. Whoever changes the credentials, or hears that the
+    /// tree or the date changed, tells them here.
+    pub peers: Peers<T>,
+    /// Where the other nodes are.
+    pub locator: Locator,
+    calls: Calls<Hands<'a, K, R>>,
+    hands: Hands<'a, K, R>,
+    /// A datagram's octets.
+    octets: Vec<u8>,
+}
+
+impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
+    /// `served` has the grants for other nodes, whose capabilities stay
+    /// where they are. None: a part is missing.
+    pub fn new(
+        has: Parts<'a, K, R>,
+        mut peers: Peers<T>,
+        locator: Locator,
+        served: Vec<Served<CSlot>>,
+    ) -> Option<Self> {
+        if has.replies.len() < REPLIES || has.requests.len() < WORKERS {
+            return None;
+        }
+        let loans = has.answers.iter().map(|_| 0).collect();
+        Some(Engine {
+            calls: Calls::new(&mut peers, served),
+            peers,
+            locator,
+            hands: Hands { has, loans },
+            octets: Vec::new(),
+        })
+    }
+
+    /// What the thread receives with next: the endpoint, a reply object
+    /// that is free, and three slots that are empty. None once the kernel
+    /// has kept every reply object, which it never does.
+    pub fn receives(&self) -> Option<(CSlot, CSlot, [CSlot; 3])> {
+        let has = &self.hands.has;
+        has.replies.last().map(|r| (has.endpoint, *r, has.receive))
+    }
+
+    /// How many of each thing it holds.
+    pub fn held(&self) -> calls::Held {
+        self.calls.held()
+    }
+
+    /// One turn, with what [`Engine::receives`]'s receive brought, if it
+    /// brought anything. It returns the count at which the next turn is due
+    /// at the latest. One that has passed says that something was left.
+    pub fn turn(&mut self, got: Option<&Delivered>, outside: &mut impl Outside) -> Option<u64> {
+        let now = self.hands.now();
+        // An advance only wakes it.
+        if let Some(d) = got.filter(|d| !d.advance) {
+            self.message(now, d, outside);
+        }
+        let Engine {
+            peers,
+            locator,
+            calls,
+            hands,
+            octets,
+        } = self;
+        let mut left = false;
+        let mut n = 0;
+        while n < turn::IN
+            && let Some(from) = outside.receive(octets)
+        {
+            n += 1;
+            let turn = a_turn!(now, *locator, outside);
+            peers.receive(turn, from, octets);
+        }
+        left |= n == turn::IN;
+        let mut n = 0;
+        while n < turn::ANSWERS
+            && let Some((number, answer)) = outside.answer()
+        {
+            n += 1;
+            let turn = a_turn!(now, *locator, outside);
+            peers.answer(turn, number, answer);
+        }
+        left |= n == turn::ANSWERS;
+        let mut n = 0;
+        while n < turn::RESULTS
+            && let Some((number, end)) = outside.result()
+        {
+            n += 1;
+            let turn = a_turn!(now, *locator, outside);
+            calls.done(turn, hands, number, end);
+        }
+        left |= n == turn::RESULTS;
+        while let Some(event) = peers.event() {
+            calls.event(event);
+        }
+        let turn = a_turn!(now, *locator, outside);
+        calls.run(peers, turn, hands);
+        peers.run(turn);
+        // What these bring about is for the next turn, which is due at once.
+        while let Some(event) = peers.event() {
+            calls.event(event);
+        }
+        while let Some(question) = peers.question() {
+            outside.ask(question);
+        }
+        while let Some(job) = calls.job() {
+            outside.assign(job);
+        }
+        if calls.take_changed() {
+            let advanced = hands.has.kernel.advance(hands.has.changed);
+            debug_assert!(advanced, "the eventcount is gone");
+        }
+        let mut n = 0;
+        while n < turn::OUT
+            && let Some(to) = peers.transmit(now, octets)
+        {
+            n += 1;
+            outside.transmit(&to, octets);
+        }
+        left |= n == turn::OUT;
+        if left {
+            return Some(hands.has.kernel.now());
+        }
+        let due = [calls.wake(now), peers.wake(now)];
+        let due = due.into_iter().flatten().min()?;
+        Some(hands.has.timing.counts(due))
+    }
+
+    fn message(&mut self, now: u64, d: &Delivered, outside: &mut impl Outside) {
+        let has = &mut self.hands.has;
+        let Some(reply) = has.replies.pop() else {
+            return;
+        };
+        let octets = d.data.as_slice();
+        // What came is moved out of the slots, which the next message needs.
+        let mut caps = NO_CAPS;
+        let mut there = true;
+        let mut slots = has.receive.iter();
+        let count = usize::from(d.transferred).min(caps.len());
+        for (i, cap) in caps.iter_mut().enumerate().take(count) {
+            if d.unwrapped & (1 << i) != 0 {
+                continue;
+            }
+            // The kernel fills the slots in order.
+            let Some(slot) = slots.next() else { break };
+            *cap = has.space.keep(&has.kernel, *slot).ok();
+            if cap.is_none() {
+                has.kernel.delete(*slot);
+                there = false;
+            }
+        }
+        if d.badge < FIRST_BADGE || !there {
+            caps.iter().flatten().for_each(|c| self.hands.discard(*c));
+            if d.badge >= FIRST_BADGE {
+                let no = calls::no_room_for(octets);
+                self.hands.reply(reply, &no, None);
+            } else if d.badge == ASKS {
+                self.asked(now, octets, reply, outside);
+            } else {
+                self.hands.forget(reply);
+            }
+            return;
+        }
+        let m = Arrival {
+            badge: d.badge,
+            octets,
+            caps: caps.get(..count).unwrap_or(&[]),
+            reply,
+        };
+        self.calls.message(now, &mut self.hands, m);
+    }
+
+    /// Answers the main thread.
+    fn asked(&mut self, now: u64, octets: &[u8], reply: CSlot, outside: &mut impl Outside) {
+        let (peers, hands) = (&self.peers, &mut self.hands);
+        let mut given = None;
+        let told = match Ask::decode(octets) {
+            Some(Ask::Node { grant, node }) => match self.calls.node(peers, hands, grant, node) {
+                Ok(cap) => {
+                    given = Some(cap);
+                    Told::Here
+                }
+                Err(no) => Told::No(no),
+            },
+            Some(Ask::State { node }) if calls::is_other(peers, &node) => {
+                let turn = a_turn!(now, self.locator, outside);
+                Told::Is(self.calls.state(peers, turn, &node))
+            }
+            Some(Ask::State { .. }) => Told::No(calls::NoNode::NotANode),
+            Some(Ask::EndGrant { grant }) => {
+                self.calls.end_grant(now, hands, grant);
+                Told::Done
+            }
+            None => return hands.forget(reply),
+        };
+        hands.reply(reply, &told.encode(), given);
+        if let Some(cap) = given {
+            hands.delete(cap);
+        }
+    }
+}

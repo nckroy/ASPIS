@@ -254,6 +254,12 @@ static CALLS: InterfaceMeta = InterfaceMeta {
     ..COUNTER
 };
 
+/// The same, for other nodes too.
+static FAR: InterfaceMeta = InterfaceMeta {
+    local: false,
+    ..WIDE
+};
+
 static KERNEL: InterfaceMeta = InterfaceMeta {
     name: "org.example.kernel",
     id: [0xFA; 32],
@@ -282,6 +288,11 @@ pub static SERVED_WIDE: [Served; 1] = [Served {
 
 pub static SERVED_CALLS: [Served; 1] = [Served {
     meta: &CALLS,
+    highest_minor: 0,
+}];
+
+static SERVED_FAR: [Served; 1] = [Served {
+    meta: &FAR,
     highest_minor: 0,
 }];
 
@@ -985,15 +996,22 @@ fn guardian(node: &Node, to: (&Thread, CSlot), starts: Rc<RefCell<Vec<u64>>>) {
 
 impl Desk {
     pub fn new(node: &Node, how: Loop) -> Desk {
-        Desk::make(node, how, None)
+        Desk::make(node, how, &SERVED, None)
     }
 
     /// One with long messages, and as many buffers as this says.
     pub fn wide(node: &Node, how: Loop, shares: Table) -> Desk {
-        Desk::make(node, how, Some(shares))
+        Desk::make(node, how, &SERVED_WIDE, Some(shares))
     }
 
-    fn make(node: &Node, how: Loop, wide: Option<Table>) -> Desk {
+    /// A wide one that takes grants for other nodes.
+    pub fn far(node: &Node) -> Desk {
+        let d = Desk::make(node, Loop::Turn, &SERVED_FAR, Some(SHARES));
+        d.server.borrow_mut().split().0.take_remote();
+        d
+    }
+
+    fn make(node: &Node, how: Loop, served: &'static [Served], wide: Option<Table>) -> Desk {
         let mut process = Process::new(node);
         let [endpoint, reply, memory] = [1, 2, 3].map(|i| process.fix(i));
         let k = process.k.clone();
@@ -1001,8 +1019,8 @@ impl Desk {
         k.reply_object(reply);
         k.object(memory, MEMORY, Rights::READ.union(Rights::WRITE), true);
         let mut p = parts(endpoint, reply);
+        p.served = served;
         if let Some(shares) = wide {
-            p.served = &SERVED_WIDE;
             p.long = Some(long_parts(&mut process, shares));
         }
         let rescues: &'static AtomicU64 = Box::leak(Box::default());

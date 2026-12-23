@@ -24,6 +24,10 @@ aspis-call.workspace = true
 # The binding of aspis.rpc.node, which the engine serves to other nodes, and
 # of aspis.rpc.peers, which this node's programs call.
 aspis-interfaces.workspace = true
+# The kernel's operations, and what a program calls and serves with, for the
+# network server's threads.
+aspis-rt.workspace = true
+aspis-session.workspace = true
 # Request IDs that stay on this node.
 aspis-startup-block.workspace = true
 # The wire codecs and the system errors.
@@ -43,6 +47,8 @@ zeroize = { workspace = true, features = ["alloc"] }
 [dev-dependencies]
 # The managers and the clients that the engine's calls are tested between.
 aspis-call = { workspace = true, features = ["testing"] }
+# A kernel for the threads' tests.
+aspis-session = { workspace = true, features = ["testing"] }
 # The reference matcher, for grammars/call-header.abnf.
 abnf.workspace = true
 
@@ -88,3 +94,11 @@ path = "tests/calls.rs"
 [[test]]
 name = "calls_random"
 path = "tests/calls_random.rs"
+
+[[test]]
+name = "threads"
+path = "tests/threads.rs"
+
+[[test]]
+name = "worker"
+path = "tests/worker.rs"

@@ -285,6 +285,25 @@ impl<S: Sort> Identity for Key<'_, S> {
     }
 }
 
+/// The key alone, of a node without a [`Host`].
+struct Only(&'static Who);
+
+impl Identity for Only {
+    fn credentials(&mut self) -> Option<Credentials> {
+        Some(self.0.credentials.clone())
+    }
+    fn sign(&mut self, digest: &[u8; PREHASH_LEN]) -> Option<Vec<u8>> {
+        Some(StandIn::sign(self.0, digest))
+    }
+}
+
+/// What a node whose tree lists everybody answers its engine.
+pub fn answer(who: &'static Who, now: u64, ask: &ask::Ask) -> Answer {
+    let mut tree = Directory::default();
+    let clock = &mut Watch(Some(DATE), now);
+    ask::answer(ask, &mut Only(who), &mut Trees(&mut tree, now), clock)
+}
+
 struct Trees<'a>(&'a mut Directory, u64);
 
 impl Tree for Trees<'_> {

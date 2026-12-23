@@ -19,10 +19,10 @@ use idl_rt::{
 
 /// An error, before it is written.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct No {
-    pub(super) outcome: Outcome,
-    pub(super) error: RpcError<'static>,
-    pub(super) retry_after: Option<u64>,
+pub(crate) struct No {
+    pub(crate) outcome: Outcome,
+    pub(crate) error: RpcError<'static>,
+    pub(crate) retry_after: Option<u64>,
 }
 
 fn unknown_() -> Unknown<'static> {
@@ -30,7 +30,7 @@ fn unknown_() -> Unknown<'static> {
 }
 
 impl No {
-    pub(super) fn new(outcome: Outcome, error: RpcError<'static>) -> No {
+    pub(crate) fn new(outcome: Outcome, error: RpcError<'static>) -> No {
         No {
             outcome,
             error,
@@ -39,18 +39,18 @@ impl No {
     }
 
     /// Nothing has run, and it was refused here.
-    pub(super) fn refused(error: RpcError<'static>) -> No {
+    pub(crate) fn refused(error: RpcError<'static>) -> No {
         No::new(Outcome::Refused, error)
     }
 
-    pub(super) fn malformed() -> No {
+    pub(crate) fn malformed() -> No {
         No::refused(RpcError::Malformed(detail::Malformed {
             unknown_: unknown_(),
         }))
     }
 
     /// There is no place for it now.
-    pub(super) fn overloaded(retry_after: u64) -> No {
+    pub(crate) fn overloaded(retry_after: u64) -> No {
         No {
             retry_after: Some(retry_after),
             ..No::refused(RpcError::Overloaded(detail::Overloaded {
@@ -59,7 +59,7 @@ impl No {
         }
     }
 
-    pub(super) fn no_such_method(method: u16) -> No {
+    pub(crate) fn no_such_method(method: u16) -> No {
         No::refused(RpcError::NoSuchMethod(detail::NoSuchMethod {
             method,
             session_minor: 0,
@@ -68,19 +68,19 @@ impl No {
         }))
     }
 
-    pub(super) fn no_such_object() -> No {
+    pub(crate) fn no_such_object() -> No {
         No::refused(RpcError::NoSuchObject(detail::NoSuchObject {
             unknown_: unknown_(),
         }))
     }
 
-    pub(super) fn no_such_stream() -> No {
+    pub(crate) fn no_such_stream() -> No {
         No::refused(RpcError::NoSuchStream(detail::NoSuchStream {
             unknown_: unknown_(),
         }))
     }
 
-    pub(super) fn session_ended(outcome: Outcome) -> No {
+    pub(crate) fn session_ended(outcome: Outcome) -> No {
         let error = detail::SessionEnded {
             reason: SessionEnd::UNKNOWN,
             unknown_: unknown_(),
@@ -88,7 +88,7 @@ impl No {
         No::new(outcome, RpcError::SessionEnded(error))
     }
 
-    pub(super) fn limit(limit: LimitKind, maximum: usize) -> No {
+    pub(crate) fn limit(limit: LimitKind, maximum: usize) -> No {
         No::refused(RpcError::ResourceLimit(detail::ResourceLimit {
             limit,
             maximum: u32::try_from(maximum).unwrap_or(u32::MAX),
@@ -96,14 +96,14 @@ impl No {
         }))
     }
 
-    pub(super) fn no_memory(outcome: Outcome) -> No {
+    pub(crate) fn no_memory(outcome: Outcome) -> No {
         let error = detail::NoMemory {
             unknown_: unknown_(),
         };
         No::new(outcome, RpcError::NoMemory(error))
     }
 
-    pub(super) fn internal(outcome: Outcome) -> No {
+    pub(crate) fn internal(outcome: Outcome) -> No {
         let error = detail::Internal {
             unknown_: unknown_(),
         };
@@ -111,25 +111,25 @@ impl No {
     }
 
     /// The first capability can't go to another node.
-    pub(super) fn not_remotable(outcome: Outcome) -> No {
+    pub(crate) fn not_remotable(outcome: Outcome) -> No {
         No::new(outcome, not_remotable())
     }
 
-    pub(super) fn deadline_passed(outcome: Outcome) -> No {
+    pub(crate) fn deadline_passed(outcome: Outcome) -> No {
         let error = detail::DeadlinePassed {
             unknown_: unknown_(),
         };
         No::new(outcome, RpcError::DeadlinePassed(error))
     }
 
-    pub(super) fn canceled(outcome: Outcome) -> No {
+    pub(crate) fn canceled(outcome: Outcome) -> No {
         let error = detail::Canceled {
             unknown_: unknown_(),
         };
         No::new(outcome, RpcError::Canceled(error))
     }
 
-    pub(super) fn unreachable(cause: UnreachableCause) -> No {
+    pub(crate) fn unreachable(cause: UnreachableCause) -> No {
         let error = detail::Unreachable {
             cause,
             unknown_: unknown_(),
@@ -137,12 +137,12 @@ impl No {
         No::new(Outcome::Unreachable, RpcError::Unreachable(error))
     }
 
-    pub(super) fn indeterminate(cause: IndeterminateCause) -> No {
+    pub(crate) fn indeterminate(cause: IndeterminateCause) -> No {
         No::new(Outcome::Indeterminate, indeterminate(cause))
     }
 
     /// Its envelope, which is the body of an error reply.
-    pub(super) fn envelope(&self) -> Vec<u8> {
+    pub(crate) fn envelope(&self) -> Vec<u8> {
         let ran = matches!(self.outcome, Outcome::Failed | Outcome::Indeterminate);
         let fields = Fields {
             outcome: self.outcome,
@@ -184,7 +184,7 @@ pub(crate) fn indeterminate(cause: IndeterminateCause) -> RpcError<'static> {
 }
 
 /// The head of an error reply to this method.
-pub(super) fn error_to(method: u16) -> ResponseHead {
+pub(crate) fn error_to(method: u16) -> ResponseHead {
     ResponseHead {
         answer: Answer::Error,
         info: Info::NONE,
@@ -193,7 +193,7 @@ pub(super) fn error_to(method: u16) -> ResponseHead {
 }
 
 /// An answer that fits a message of kernel IPC.
-pub(super) fn message(head: &ResponseHead, body: &[u8]) -> Vec<u8> {
+pub(crate) fn message(head: &ResponseHead, body: &[u8]) -> Vec<u8> {
     let mut octets = [0; ResponseHead::OCTETS];
     let mut w = Writer::new(&mut octets);
     // It has room, and nothing spilled.

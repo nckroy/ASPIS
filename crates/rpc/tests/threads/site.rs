@@ -1,0 +1,551 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! [`Site`], a network server's process with all of its threads, and
+//! [`Town`], two of them and the network between.
+//!
+//! **Time is the fake kernel's count,** a millisecond each. A datagram, an
+//! answer to the engine and the engine's own next turn are events at a
+//! count, and each ends in a one-way message that wakes the engine, as in
+//! the program. A job runs as an event of its own, so a worker may wait
+//! while everything else goes on.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::rc::{Rc, Weak};
+
+use aspis_call::authorize::Bootstrap;
+use aspis_call::limits::{Bound, Limits, Served as Serves, Table};
+use aspis_interfaces::aspis::bind::grants::v1 as grants;
+use aspis_interfaces::aspis::rpc::peers::v1 as peers;
+use aspis_net::locator::Locator;
+use aspis_object_id::ObjectId;
+use aspis_rpc::calls::limits::WORKERS;
+use aspis_rpc::calls::{End, Held, Job, Served};
+use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn as EngineTurn};
+use aspis_rpc::threads::{ASKS, Engine, Nodes, Outside, Parts, REPLIES, Rooms, WAKES, Worker};
+use aspis_rt::slots::CSlot;
+use aspis_session::kernel::RecvError;
+use aspis_session::testing::{Node, Thread};
+use aspis_session::{Buffer, Kernel, Parts as ServerParts, Server, Session, Space, Stop, Turn};
+use idl_rt::cap::Rights;
+use idl_rt::channel::{CallOptions, Deadline};
+use idl_rt::view::Unknown;
+
+use super::desk::{self, COUNTER, Client, Desk, T};
+use super::nodes::stand_in::StandIn;
+use super::nodes::{NODE, PEER, Rng, Who, address, answer, location};
+
+/// Nanoseconds of one count.
+pub const MS: u64 = 1_000_000;
+/// How long a datagram takes.
+const FAR: u64 = 5;
+/// The pages of each buffer and room.
+const PAGES: usize = 4;
+
+const NOW: CallOptions = CallOptions {
+    deadline: Deadline::Inherit,
+    again: None,
+};
+
+type Core = Server<'static, Thread, Bootstrap, 3, 4, 32, 0, 24, 0>;
+type E = Engine<'static, Thread, Room, StandIn>;
+
+static PEERS: [Serves; 1] = Nodes::<Thread>::SERVED;
+
+const LIMITS: Limits = Limits {
+    slots: 60,
+    grants: 3,
+    issued: 0,
+    streams: Bound { floor: 0, max: 0 },
+    streams_per_session: 0,
+    marks: Table {
+        total: 0,
+        floor: 0,
+        max: 0,
+    },
+    marks_per_badge: 0,
+    ..desk::LIMITS
+};
+
+/// The workers' rooms.
+#[derive(Clone)]
+pub struct Room(Rc<[RefCell<Vec<u8>>; WORKERS]>);
+
+impl Rooms for Room {
+    fn read(&self, worker: usize, offset: usize, out: &mut [u8]) -> bool {
+        let room = self.0[worker].borrow();
+        out.copy_from_slice(&room[offset..offset + out.len()]);
+        true
+    }
+}
+
+/// What waits for an engine, and the way out.
+struct Out {
+    site: Weak<Site>,
+    town: Weak<Net>,
+    rng: Rng,
+    came: VecDeque<(SocketAddr, Vec<u8>)>,
+    answers: VecDeque<(u64, Answer)>,
+    results: VecDeque<(u64, End<CSlot>)>,
+}
+
+impl Outside for Out {
+    fn random(&mut self, out: &mut [u8]) {
+        self.rng.fill(out);
+    }
+    fn receive(&mut self, buffer: &mut Vec<u8>) -> Option<SocketAddr> {
+        let (from, octets) = self.came.pop_front()?;
+        *buffer = octets;
+        Some(from)
+    }
+    fn transmit(&mut self, to: &Outgoing, datagram: &[u8]) {
+        let (town, from) = (self.town.clone(), self.site.upgrade().unwrap().at);
+        let (to, octets) = (to.to, datagram.to_vec());
+        let node = self.town.upgrade().unwrap().node.clone();
+        node.at(node.now() + FAR, move || {
+            let Some(town) = town.upgrade() else { return };
+            let sites = town.sites.borrow();
+            let to = sites.iter().find(|s| s.at == to).cloned();
+            drop(sites);
+            let Some(to) = to.filter(|_| !town.cut.get()) else {
+                return;
+            };
+            to.out.borrow_mut().came.push_back((from, octets));
+            to.wake();
+        });
+    }
+    fn ask(&mut self, question: Question) {
+        let site = self.site.upgrade().unwrap();
+        let node = site.node.clone();
+        node.at(node.now() + 1, move || {
+            let a = answer(site.who, site.node.now() * MS, &question.ask);
+            let answers = &mut site.out.borrow_mut().answers;
+            answers.push_back((question.number, a));
+            // It is borrowed no more.
+            let site = site.clone();
+            site.node.clone().at(site.node.now(), move || site.wake());
+        });
+    }
+    fn answer(&mut self) -> Option<(u64, Answer)> {
+        self.answers.pop_front()
+    }
+    fn assign(&mut self, job: Job<CSlot>) {
+        let site = self.site.upgrade().unwrap();
+        let node = site.node.clone();
+        node.at(node.now(), move || site.work(&job));
+    }
+    fn result(&mut self) -> Option<(u64, End<CSlot>)> {
+        self.results.pop_front()
+    }
+}
+
+/// A network server.
+pub struct Site {
+    pub who: &'static Who,
+    pub at: SocketAddr,
+    node: Node,
+    /// The engine's thread, and that of whoever only wakes it.
+    k: Thread,
+    bell: Thread,
+    wakes: CSlot,
+    engine: RefCell<E>,
+    /// The engine's slots, and how many were free at first.
+    pub space: &'static Space,
+    free: u64,
+    out: RefCell<Out>,
+    workers: [RefCell<(Worker<'static, Thread>, &'static Space, u64)>; WORKERS],
+    /// Their threads.
+    threads: Vec<Thread>,
+    room: Room,
+    /// The next wake that is on its way.
+    due: Cell<u64>,
+    /// The main thread's service.
+    pub main: Thread,
+    server: RefCell<Core>,
+    pub service: RefCell<Nodes<'static, Thread>>,
+}
+
+impl Site {
+    /// The engine's part of a bind's or a message's way, up to where nothing
+    /// is left for now.
+    fn turns(&self) {
+        let mut due: Option<u64> = None;
+        loop {
+            let engine = &mut *self.engine.borrow_mut();
+            let out = &mut *self.out.borrow_mut();
+            let (on, reply, receive) = engine.receives().unwrap();
+            let got = match self.k.recv(on, reply, &receive, None) {
+                Ok(d) => Some(d),
+                Err(RecvError::Canceled) if due.is_some_and(|t| t <= self.node.now()) => None,
+                Err(RecvError::Canceled) => break,
+                Err(e) => panic!("{e:?}"),
+            };
+            due = engine.turn(got.as_ref(), out);
+        }
+        let Some(due) = due else { return };
+        let next = self.due.get();
+        if next > self.node.now() && next <= due {
+            return;
+        }
+        self.due.set(due);
+        let site = self.out.borrow().site.clone();
+        self.node.at(due, move || {
+            if let Some(site) = site.upgrade() {
+                site.wake();
+            }
+        });
+    }
+
+    fn wake(&self) {
+        self.bell.nb_send(self.wakes, &[]);
+    }
+
+    fn work(&self, job: &Job<CSlot>) {
+        let end = {
+            let mut worker = self.workers[job.worker].borrow_mut();
+            // The engine reads the room only once the result is there.
+            let room = &mut *self.room.0[job.worker].borrow_mut();
+            worker.0.run(&job.what, room)
+        };
+        self.out.borrow_mut().results.push_back((job.number, end));
+        self.wake();
+    }
+
+    pub fn held(&self) -> Held {
+        self.engine.borrow().held()
+    }
+
+    pub fn worker_threads(&self) -> &[Thread] {
+        &self.threads
+    }
+
+    /// Slots of the engine's that are taken.
+    pub fn slots(&self) -> u64 {
+        self.free - self.space.available()
+    }
+
+    /// Gives a client a session of `aspis.rpc.peers/1`, under a grant with
+    /// this number, for one node or for all.
+    pub fn peers(
+        &self,
+        client: &mut Client,
+        number: u32,
+        only: Option<[u8; 32]>,
+    ) -> peers::Client<Session<'static, Thread>> {
+        let (made, k) = {
+            let mut server = self.server.borrow_mut();
+            let (core, port) = server.split();
+            (core.issue_minter(port).unwrap().cap, self.main.clone())
+        };
+        let (ck, space) = (&client.k, client.process.space);
+        let minter = space.alloc().unwrap();
+        self.node.give((&k, made), (ck, minter), Rights(15), 0);
+        assert!(k.delete(made));
+        let grant = mint(ck, space, minter, (number, &peers::META.id, only), false);
+        let caller = desk::caller(ck, space, desk::PREFIXES[2]);
+        let mut b = aspis_session::Binder::new(&caller, grant);
+        let want = aspis_session::Want {
+            object: only,
+            ..aspis_session::Want::all(&peers::META, "client")
+        };
+        let until = aspis_session::Until::At(self.node.now() + 1_000);
+        let channel = b.bind(&want, until).unwrap();
+        drop(b);
+        space.discard(ck, grant);
+        peers::Client { channel }
+    }
+
+    /// Has a client ask for the bind capability of a node.
+    pub fn node(&self, client: &mut Client, id: ObjectId) -> Option<CSlot> {
+        let mut peers = self.peers(client, 1, None);
+        let node = id.octets();
+        let unknown_ = Unknown::default();
+        let req = peers::methods::node::Request { node, unknown_ };
+        let mut got = peers.node(&NOW, req).ok()?;
+        got.caps.take(got.reply.bind)
+    }
+
+    /// The client that has the sessions of the first grant has ended.
+    pub fn client_ends(&self) {
+        let payer = {
+            let mut server = self.server.borrow_mut();
+            let (core, _) = server.split();
+            let grant = core.registry().grant_of(1).unwrap();
+            core.registry().payer_of(grant)
+        };
+        assert!(self.service.borrow_mut().grant_ended(payer));
+    }
+}
+
+/// Mints a grant that allows all of an interface, as a spawner does. It is
+/// in a slot of `space`'s.
+fn mint(
+    k: &Thread,
+    space: &'static Space,
+    minter: CSlot,
+    (number, interface, object): (u32, &[u8; 32], Option<[u8; 32]>),
+    remote: bool,
+) -> CSlot {
+    let caller = desk::caller(k, space, desk::PREFIXES[1]);
+    let mut to = grants::Client {
+        channel: Session::<Thread>::new(&caller, minter, 0),
+    };
+    let req = grants::methods::mint::Request {
+        number,
+        object,
+        role: None,
+        label: "client".into(),
+        remote,
+        unknown_: Unknown::default(),
+    };
+    let mut got = to.mint(&NOW, req).unwrap();
+    let cap = got.caps.take(got.reply.grant).unwrap();
+    let req = grants::methods::allow::Request {
+        number,
+        allows: grants::types::Allowed {
+            interface: *interface,
+            major: 1,
+            groups: None,
+            unknown_: Unknown::default(),
+        },
+        unknown_: Unknown::default(),
+    };
+    to.allow(&NOW, req).unwrap();
+    cap
+}
+
+/// What the sites share.
+pub struct Net {
+    pub node: Node,
+    pub sites: RefCell<Vec<Rc<Site>>>,
+    /// Nothing gets through.
+    pub cut: Cell<bool>,
+}
+
+pub struct Town {
+    pub net: Rc<Net>,
+    pub node: Node,
+    pub sides: Vec<Rc<Site>>,
+    /// The manager at each node.
+    pub managers: Vec<Desk>,
+}
+
+impl Town {
+    /// Two nodes that know where the other is.
+    pub fn new() -> Town {
+        let node = Node::new();
+        let net = Rc::new(Net {
+            node: node.clone(),
+            sites: RefCell::default(),
+            cut: Cell::new(false),
+        });
+        let both: [&'static Who; 2] = [&NODE, &PEER];
+        let mut town = Town {
+            net,
+            node: node.clone(),
+            sides: Vec::new(),
+            managers: Vec::new(),
+        };
+        for (i, who) in both.into_iter().enumerate() {
+            let mut locator = Locator::new(MS * 1_000);
+            let other = both[1 - i].id.authority();
+            let there = address(1 - i as u16);
+            locator.configure(other, location(there)).unwrap();
+            let manager = Desk::far(&node);
+            let site = town.site(who, address(i as u16), locator, &manager);
+            town.net.sites.borrow_mut().push(site.clone());
+            town.sides.push(site);
+            town.managers.push(manager);
+        }
+        town
+    }
+
+    fn site(
+        &self,
+        who: &'static Who,
+        at: SocketAddr,
+        locator: Locator,
+        manager: &Desk,
+    ) -> Rc<Site> {
+        let node = &self.node;
+        let k = node.process();
+        let mut slots = k.slots();
+        let mut part = |n| -> &'static Space {
+            Box::leak(Box::new(Space::new(&mut slots.split_off(n).unwrap())))
+        };
+        let mine = part(40);
+        let theirs: [_; WORKERS] = std::array::from_fn(|_| part(4));
+        let mains = part(70);
+
+        // The slots below are what the program has from the start.
+        let mut last = 0;
+        let mut fixed = || {
+            last += 1;
+            k.slot(last)
+        };
+        let [endpoint, desk, wakes, asks, changed, seen, reply] = std::array::from_fn(|_| fixed());
+        k.endpoint(endpoint);
+        k.endpoint(desk);
+        k.mint(endpoint, wakes, WAKES).unwrap();
+        k.mint(endpoint, asks, ASKS).unwrap();
+        k.eventcount(changed);
+        k.copy(changed, seen, Rights::READ).unwrap();
+        k.reply_object(reply);
+        let replies: Vec<CSlot> = (0..REPLIES).map(|_| fixed()).collect();
+        replies.iter().for_each(|r| k.reply_object(*r));
+        let mut buffer = || {
+            let at = fixed();
+            k.memory(at, PAGES);
+            let w = k.map(at, 0, PAGES as u64, true).unwrap();
+            Buffer::new(&k, mine, at, w).unwrap()
+        };
+        let answers = (0..2).map(|_| buffer()).collect();
+        let requests = (0..WORKERS).map(|_| buffer()).collect();
+        let (receive, takes) = ([(); 3].map(|()| fixed()), [(); 3].map(|()| fixed()));
+
+        // The manager's grant for the one peer there is.
+        let grant = {
+            let mut server = manager.server.borrow_mut();
+            let (core, port) = server.split();
+            let made = core.issue_minter(port).unwrap().cap;
+            let minter = mine.alloc().unwrap();
+            node.give((&manager.k, made), (&k, minter), Rights(15), 0);
+            manager.process.space.discard(&manager.k, made);
+            minter
+        };
+        let grant = mint(&k, mine, grant, (1, &COUNTER.id, None), true);
+        let mut to = [None; 8];
+        to[0] = Some(grant);
+        let served = Served {
+            interface: COUNTER.id,
+            grants: to,
+        };
+
+        let room = Room(Rc::new(std::array::from_fn(|_| {
+            RefCell::new(vec![0; PAGES * 4_096])
+        })));
+        let mut rng = Rng::new(at.to_string().len() as u64 + u64::from(who.id.octets()[31]));
+        let mut locator = locator;
+        let mut turn = EngineTurn {
+            now: node.now() * MS,
+            random: &mut |out| rng.fill(out),
+            locator: &mut locator,
+        };
+        let mut quic = Peers::new(StandIn, &mut turn);
+        quic.set_credentials(Some(&who.credentials)).unwrap();
+        let has = Parts {
+            kernel: k.clone(),
+            space: mine,
+            timing: T,
+            endpoint,
+            receive,
+            replies,
+            copier: k.copier(PAGES as u64 + 1),
+            answers,
+            requests,
+            rooms: room.clone(),
+            changed,
+        };
+        let engine = Engine::new(has, quic, locator, vec![served]).unwrap();
+        let threads: Vec<Thread> = (0..WORKERS).map(|_| node.thread(&k)).collect();
+        let workers = std::array::from_fn(|i| {
+            let caller = desk::caller(&threads[i], theirs[i], desk::PREFIXES[0]);
+            let worker = Worker::new(caller, k.copier(PAGES as u64 + 1));
+            RefCell::new((worker, theirs[i], theirs[i].available()))
+        });
+
+        let main = node.thread(&k);
+        let caller = desk::caller(&main, mains, desk::PREFIXES[1]);
+        let service = Nodes::new(caller.clone(), asks, takes, seen);
+        let parts = ServerParts {
+            endpoint: desk,
+            reply,
+            limits: LIMITS,
+            epoch: 0,
+            served: &PEERS,
+            long: None,
+        };
+        let server = Core::start(parts, &caller, Bootstrap).unwrap();
+        let net = Rc::downgrade(&self.net);
+        let site = Rc::new_cyclic(|site| Site {
+            who,
+            at,
+            node: node.clone(),
+            bell: node.thread(&k),
+            k,
+            wakes,
+            engine: RefCell::new(engine),
+            space: mine,
+            free: mine.available(),
+            out: RefCell::new(Out {
+                site: site.clone(),
+                town: net,
+                rng,
+                came: VecDeque::new(),
+                answers: VecDeque::new(),
+                results: VecDeque::new(),
+            }),
+            workers,
+            threads,
+            room,
+            due: Cell::new(0),
+            main,
+            server: RefCell::new(server),
+            service: RefCell::new(service),
+        });
+        let of = Rc::downgrade(&site);
+        node.serve(&site.k, endpoint, move || of.upgrade().unwrap().turns());
+        let of = Rc::downgrade(&site);
+        node.serve(&site.main, desk, move || {
+            let site = of.upgrade().unwrap();
+            let mut service = site.service.borrow_mut();
+            let mut server = site.server.borrow_mut();
+            loop {
+                match server.turn(&mut *service, &mut [0; 960]) {
+                    Turn::Message => {}
+                    Turn::Stop(Stop::Canceled) => return,
+                    t => panic!("{t:?}"),
+                }
+            }
+        });
+        site
+    }
+
+    pub fn id(&self, side: usize) -> ObjectId {
+        self.sides[side].who.id
+    }
+
+    /// Whether the manager at a node has a session for the other one.
+    pub fn has_session(&self, side: usize) -> bool {
+        let mut server = self.managers[side].server.borrow_mut();
+        let registry = server.split().0.registry();
+        let grant = registry.grant_of(1).unwrap();
+        registry.has_session(registry.payer_of(grant), 0)
+    }
+
+    pub fn run_for(&self, counts: u64) {
+        self.node.pass(counts);
+    }
+
+    /// Nothing is left of any call. Each engine has this many bind
+    /// capabilities out, and that is all that it has.
+    pub fn rest(&self, binds: [usize; 2]) {
+        self.run_for(5_000);
+        for (i, (s, binds)) in self.sides.iter().zip(binds).enumerate() {
+            let held = s.held();
+            let expected = Held {
+                binds,
+                ..Held::default()
+            };
+            assert_eq!(held, expected, "node {i}");
+            assert_eq!(s.slots(), binds as u64, "node {i}");
+            for w in &s.workers {
+                let (_, space, free) = &*w.borrow();
+                assert_eq!(space.available(), *free, "a worker's slots");
+            }
+        }
+        assert_eq!(self.node.lost(), 0, "a capability was dropped");
+    }
+}

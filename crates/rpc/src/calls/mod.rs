@@ -112,6 +112,19 @@ pub enum NoNode {
     NoRoom,
 }
 
+/// Whether this is the ID of a node, and not this one's.
+pub fn is_other<T: Tls>(peers: &Peers<T>, node: &ObjectId) -> bool {
+    let is_node = well_known::node_object(node.authority()).as_ref() == Some(node);
+    is_node && peers.own().as_ref() != Some(node)
+}
+
+/// The octets that refuse a message for which there is no room.
+pub(crate) fn no_room_for(message: &[u8]) -> Vec<u8> {
+    let method = aspis_call::header::peek(message).map_or(0, |p| p.method);
+    let no = No::no_memory(idl_rt::error::Outcome::Refused);
+    say::message(&say::error_to(method), &no.envelope())
+}
+
 /// How this node stands with another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -165,10 +178,12 @@ struct Note {
 
 /// A worker's job.
 #[derive(Clone, Copy, Debug)]
-struct Busy {
+struct Busy<C> {
     number: u64,
     /// For whom.
     peer: Option<ObjectId>,
+    /// What is deleted when the job is done.
+    uses: Option<C>,
 }
 
 /// The engine's calls.
@@ -185,7 +200,7 @@ pub struct Calls<L: Local> {
     exports: BTreeMap<(ObjectId, u64), Export<L::Cap>>,
     came: Vec<Came<L::Cap>>,
     seats: [Seat; PEERS],
-    workers: [Option<Busy>; WORKERS],
+    workers: [Option<Busy<L::Cap>>; WORKERS],
     /// Sessions whose peer has gone or given them up.
     closing: VecDeque<L::Cap>,
     jobs: VecDeque<Job<L::Cap>>,
@@ -229,7 +244,7 @@ impl<L: Local> Calls<L> {
             exports: BTreeMap::new(),
             came: Vec::new(),
             seats: [Seat::default(); PEERS],
-            workers: [None; WORKERS],
+            workers: core::array::from_fn(|_| None),
             closing: VecDeque::new(),
             jobs: VecDeque::new(),
             notes: Vec::new(),
@@ -322,8 +337,7 @@ impl<L: Local> Calls<L> {
         grant: u32,
         node: ObjectId,
     ) -> Result<L::Cap, NoNode> {
-        let is_node = well_known::node_object(node.authority()) == Some(node);
-        if !is_node || peers.own() == Some(node) {
+        if !is_other(peers, &node) {
             return Err(NoNode::NotANode);
         }
         let binds = || self.proxies.values().filter(|p| p.session == 0);
