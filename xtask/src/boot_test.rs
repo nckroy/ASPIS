@@ -2192,10 +2192,12 @@ const WATCHDOG_LOOP: Run = Run {
 /// next run of the watchdog's driver finds it armed.
 ///
 /// The end of the memory server's and the entropy service's run is the node's,
-/// so nobody asks for that here.
+/// so nobody asks for that here. It takes 90 s, so it is the night's. With
+/// every change, the `faults` runs start the same drivers again.
 const SERVERS: Run = Run {
     name: "servers",
     images: Images::Servers,
+    when: When::Nightly,
     require: &[
         "the watchdog is armed for 60000 ms, by watchdog run 1",
         "watchdog: ready: the watchdog is armed already",
@@ -2601,14 +2603,12 @@ const RUNS: &[Run] = &[
     Run {
         name: "servers-1-core",
         smp: 1,
-        when: When::Nightly,
         ..SERVERS
     },
     Run {
         name: "servers-8-cores",
         config: "max-v3",
         smp: 8,
-        when: When::Nightly,
         ..SERVERS
     },
     QUIET,

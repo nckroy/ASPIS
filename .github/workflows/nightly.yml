@@ -12,10 +12,10 @@
 # nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, with the
 # panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
-# restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in
+# the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in
 # each boot (C73), six runs of 14 to 80 s, with production's own table under
-# load (C73), with faults on 1 and 8 cores and without any for a minute on 1
-# and 4, four runs of 40 to 90 s, with the storage server (C22), its
+# load (C73), with faults on 1, 4 and 8 cores and without any for a minute
+# on 1 and 4, five runs of about 100 s each, with the storage server (C22), its
 # clients on 1 and 8 cores and on the second configuration, an object larger
 # than its cache with the memory server, a partition that isn't its own, a
 # need for memory in the middle of a commit on 4 cores and on 1, and a loss of
