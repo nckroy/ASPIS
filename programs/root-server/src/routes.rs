@@ -8,11 +8,9 @@ use core::cell::Cell;
 
 use aspis_boot::badge::{Run, Writer};
 use aspis_boot::manifest::types::{Resource, Route};
-use aspis_rt::interfaces::cnode::v1::{self as cnode, types::Rights};
-use aspis_rt::kernel::CNode;
+use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
-use idl_rt::kernel::Slot;
 
 use crate::entry::Starts;
 use crate::{devices, display, entropy, memory, shutdown, slots};
@@ -24,27 +22,25 @@ pub struct Boot {
     pub seed: Cell<Option<CSlot>>,
     pub device_tree: Option<CSlot>,
     pub information: Option<CSlot>,
+    /// Its memory, and the kernel's object that says who draws there (ADR
+    /// 0042, rule 6).
     pub framebuffer: Option<CSlot>,
+    pub boot_framebuffer: Option<CSlot>,
     /// B's own ([`entropy::make_restore`]).
     pub restore: CSlot,
 }
 
 impl Boot {
-    /// What the boot gave. It names every object, and leaves the slot of one
-    /// that it hasn't empty.
+    /// What the boot gave. The kernel leaves out the name of an object that
+    /// it hasn't, and a slot that is empty all the same holds none either
+    /// ([`Start::object`]).
     pub fn of(start: &Start<'_>, restore: CSlot) -> Boot {
-        let root = CNode::from(Slot(start.block.self_.root_cnode));
-        let there = |name| {
-            let slot = start.slot(start.cap(name)?)?;
-            cnode::Calls::identify(&root, slot.index, slot.depth)
-                .is_ok()
-                .then_some(slot)
-        };
         Boot {
-            seed: Cell::new(there("seed")),
-            device_tree: there("device_tree"),
-            information: there("boot_info"),
-            framebuffer: there("framebuffer"),
+            seed: Cell::new(start.object("seed")),
+            device_tree: start.object("device_tree"),
+            information: start.object("boot_info"),
+            framebuffer: start.object("framebuffer"),
+            boot_framebuffer: start.object("boot_framebuffer"),
             restore,
         }
     }
@@ -92,7 +88,7 @@ pub fn find(on: &Starts<'_>, route: &Route<'_>, run: Run) -> Answer {
         Resource::DeviceControl => devices::control(on, run),
         Resource::DeviceAuthority => devices::authority(),
         Resource::Framebuffer => display::framebuffer(&on.boot),
-        Resource::BootFramebuffer => display::boot_framebuffer(),
+        Resource::BootFramebuffer => display::boot_framebuffer(&on.boot),
         Resource::RootInterface | Resource::PowerKey => shutdown::session(run),
         Resource::Pool => memory::route(on),
         // To write, and not to read what others wrote. The badge says whose

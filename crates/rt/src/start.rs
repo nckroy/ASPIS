@@ -44,10 +44,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use aspis_interfaces::aspis::kernel::cnode::v1 as cnode;
 use aspis_startup_block::{Block, MAX_PIECES, Prefix, Systype, layout};
 
 use crate::cspace::{self, RecordError};
-use crate::kernel::{AddressSpace, Endpoint};
+use crate::kernel::{AddressSpace, CNode, Endpoint};
 use crate::library::InstallError;
 use crate::slots::{CSlot, Slots};
 use crate::untyped::Pool;
@@ -88,6 +89,18 @@ impl<'a> Start<'a> {
     /// The named capability `name`, from CAPS.
     pub fn cap(&self, name: &str) -> Option<u64> {
         self.block.cap(name)
+    }
+
+    /// The slot of the object that CAPS names `name`, if there is one. A name
+    /// alone doesn't say so: its slot may be empty by now, and the kernel's
+    /// `cnode/identify` succeeds there too, with the kind `none`.
+    pub fn object(&self, name: &str) -> Option<CSlot> {
+        let slot = self.slot(self.cap(name)?)?;
+        let root = CNode::from(idl_rt::kernel::Slot(slot.root));
+        let there = cnode::Calls::identify(&root, slot.index, slot.depth);
+        there
+            .is_ok_and(|r| r.kind != cnode::types::Kind::NONE)
+            .then_some(slot)
     }
 
     /// The process's session with its manager (ADR 0072, rule 5), from

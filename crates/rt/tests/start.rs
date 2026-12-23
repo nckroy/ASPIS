@@ -5,6 +5,8 @@
 //! CNode recorded, the slot and untyped allocators made from it, every
 //! failure before `main` and its code (K65, K81).
 
+mod common;
+
 use aspis_rt::cspace;
 use aspis_rt::library::InstallError;
 use aspis_rt::slots::Slots;
@@ -14,6 +16,7 @@ use aspis_startup_block::{
     Block, Cap, Error, Id, Image, Library, MainThread, MemoryRange, PAGE, Piece, Prefix,
     SelfRecord, Systype, Writer, layout, spawn_prefix,
 };
+use common::{Answer, recorder};
 
 /// A 1.0 block: none of 1.1's records.
 fn block(s: &SelfRecord) -> Vec<u8> {
@@ -138,6 +141,56 @@ fn an_address_of_the_block_names_its_slot() {
         // A slot of a CNode in root slot 6 is none of the root's.
         assert_eq!(start.slot((6 << 7) | 1), None);
     });
+}
+
+/// A name says nothing of its slot. The root server asks whether the machine
+/// has a framebuffer this way (C24): an empty slot is no object, though the
+/// kernel's answer about it is no error.
+#[test]
+fn an_empty_slot_is_no_object() {
+    const NONE: u64 = 0;
+    const LOG_RING: u64 = 0x0110;
+    let answers = [
+        (0, LOG_RING, true),
+        // It is there, whatever may be done with it.
+        (0, 0x0111, true),
+        (0, NONE, false),
+        // No such slot.
+        (aspis_kil_format::word::Error::own(4).word(), 0, false),
+    ];
+    for (word, kind, there) in answers {
+        let seen = recorder(move |_| Answer {
+            word,
+            output: if word == 0 { vec![kind, 0] } else { vec![] },
+        });
+        let s = root_self();
+        let copy = copy_of(&block(&s));
+        let block = Block::decode(&copy).unwrap();
+        let slots = Slots::from_self(&block.self_).unwrap();
+        let untyped = &mut Box::new(Pool::new());
+        let start = Start {
+            block,
+            slots,
+            untyped,
+        };
+        let slot = start.slot(6 << 7);
+        assert!(slot.is_some());
+        let found = start.object("log_ring");
+        assert_eq!(found, slot.filter(|_| there), "{word:#x} {kind:#x}");
+        // It asked for the root's slot 6, at that slot's own depth.
+        {
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1);
+            assert_eq!((seen[0].interface, seen[0].method), (0x0107, 7));
+            assert_eq!(
+                (seen[0].target, &seen[0].input[..]),
+                (s.root_cnode, &[6, 57][..])
+            );
+        }
+        // One that the block doesn't name needs no call.
+        assert_eq!(start.object("framebuffer"), None);
+        assert_eq!(seen.borrow().len(), 1);
+    }
 }
 
 #[test]
