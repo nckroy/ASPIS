@@ -12,7 +12,7 @@ mod common;
 use std::collections::VecDeque;
 
 use aspis_seal::prompt::{
-    ConsoleError, Key, Machine, New, Start, Stop, Stored, Tried, first_start, start,
+    ConsoleError, Key, Machine, New, Start, Stop, Stored, Tried, first_start, start, unlock,
 };
 use aspis_seal::{Salt, Step};
 use common::{Random, salt, step};
@@ -240,6 +240,34 @@ fn a_character_that_is_not_allowed() {
         let line = format!("Passphrase: ****{refused}Passphrase: {}\r\n", stars(RIGHT));
         assert_eq!(fake.shown, format!("{TYPE}{line}{CHECKING}"));
     }
+}
+
+/// With a disk and no slot: `change` isn't offered, and is a line like any
+/// other that is too short. No random number is drawn.
+#[test]
+fn a_disk_alone() {
+    let wrong = "not the right words\r";
+    let typed = format!("junkchange\r{}{RIGHT}\r", wrong.repeat(3));
+    let mut fake = Fake::new(&typed).random(&[]);
+    fake.early = 4;
+    assert_eq!(unlock(&mut fake), Ok("opened"));
+    assert_eq!(fake.tried.len(), 4);
+    let ask = "Type this node's passphrase to start it.\r\nPassphrase: ";
+    let mut expected = format!("{ask}******\r\nA passphrase has 15 to 128 characters.\r\n");
+    for n in 1..=3 {
+        let stars = stars(wrong.trim_end());
+        expected += &format!(
+            "{ask}{stars}\r\n{CHECKING}That isn't it (try {n}). You can try as often as you like.\r\n"
+        );
+    }
+    expected += "If it is lost, see \"A forgotten passphrase\" in the documentation.\r\n";
+    expected += &format!("{ask}{}\r\n{CHECKING}", stars(RIGHT));
+    assert_eq!(fake.shown, expected);
+
+    let mut fake = Fake::new(&format!("{RIGHT}\r"));
+    fake.memory = false;
+    assert_eq!(unlock(&mut fake), Err(Stop::OutOfMemory));
+    assert_eq!(unlock(&mut Fake::new("")), Err(Stop::Console));
 }
 
 #[test]

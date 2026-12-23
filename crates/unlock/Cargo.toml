@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-unlock"
+description = "What the boot stub does about the disk's passphrase: which disk, which question, and what goes into the page for the storage server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The partition table, the volume's own reader of what it says in the open,
+# and the lock, the prompt and the page.
+# And the initial image, which says whether there is a storage server.
+aspis-gpt.workspace = true
+initfs.workspace = true
+aspis-store.workspace = true
+aspis-seal = { workspace = true, features = ["passphrase"] }
+# The memory of a derivation, which a cost comes with.
+aspis-crypto = { workspace = true, features = ["argon2"] }
+
+[dev-dependencies]
+# Volumes that a real format made.
+aspis-store = { workspace = true, features = ["testing"] }
+
+[[test]]
+name = "disks"
+path = "tests/disks.rs"

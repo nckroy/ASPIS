@@ -160,6 +160,26 @@ pub fn records<D: BlockDevice>(
     })
 }
 
+/// Whether a root record has a second lock. This version knows none, so
+/// [`records`] says `Unsupported` for such a volume, and this tells whoever
+/// is to open a lock why. It writes nothing.
+///
+/// `Invalid` and `Media` as [`records`] says them.
+pub fn has_second_lock<D: BlockDevice>(device: &mut D, work: &mut Work) -> Result<bool, Error> {
+    if device.blocks() < MIN_BLOCKS {
+        return Err(Error::Invalid);
+    }
+    let work = &mut work.open;
+    let mut found = false;
+    for slot in [0, 1] {
+        let read = read_root(device, &mut work.io, slot, &mut work.other);
+        found |= read.is_ok() && work.other.has_second_lock();
+        work.other.octets_mut().fill(0);
+        read?;
+    }
+    Ok(found)
+}
+
 /// Makes an empty volume, with this UUID, on a device that is
 /// [`Probe::Empty`]. `Exists` if there is a volume, and `Invalid` if there
 /// is something else, if the UUID is Nil or Max, or if the key or the lock

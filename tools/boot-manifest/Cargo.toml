@@ -38,6 +38,9 @@ aspis-elf = { workspace = true, features = ["writer"] }
 # one's turns may be.
 aspis-names = { workspace = true, features = ["server"] }
 aspis-storage.workspace = true
+# Whether the boot stub asks for a passphrase, from the initial image.
+aspis-unlock.workspace = true
+initfs = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

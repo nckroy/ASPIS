@@ -4,10 +4,11 @@
 //! How a node's stored keys are sealed under a passphrase that a person
 //! types at each start.
 //!
-//! **Nothing on a node uses this crate yet.** It is the host part of the
-//! work (C25): no node asks for a passphrase or seals a key so far. The boot
-//! stub and the key service take it up in later steps. The design has no
-//! decision record yet, so this page holds the exact format.
+//! The boot stub asks for the passphrase and opens the disk's [`lock`]
+//! (`aspis-unlock`), and the storage server makes one for a new volume. **No
+//! node has a key service yet,** so nothing on a node seals the slot below so
+//! far (C25). The design has no decision record yet, so this page holds the
+//! exact format.
 //!
 //! What is sealed is one record, the genesis slot of the store, which holds
 //! the wrapping keys of all other stored keys. The boot stub asks for the

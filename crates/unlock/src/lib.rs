@@ -1,0 +1,622 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the boot stub does about the disk's passphrase: which disk has the
+//! store, whether somebody is asked, for what, and what goes into the page
+//! for the storage server.
+//!
+//! The stub calls [`unlock`], if the initial image has a storage server
+//! ([`asks`]).
+//! It gives the firmware's disks, console and random numbers as a
+//! [`Machine`], so all of this runs on the host too, over model disks.
+//!
+//! | What is found | What happens |
+//! |---|---|
+//! | No store partition on any disk | [`Note::NoPartition`]: no prompt, no page |
+//! | Two or more | [`Halt::Two`] |
+//! | One that is empty by the store's own `probe` | A new passphrase, twice. The page gets what the next lock is made with. **The storage server makes the key and formats** |
+//! | A volume whose lock this version knows | The passphrase. The page gets the volume's key alone |
+//! | A lock of a format, method or cost that isn't known, or a second lock | [`Halt::Lock`], [`Halt::Cost`], [`Halt::SecondLock`] |
+//! | A volume of another version | [`Note::OtherVersion`]: no prompt, no page |
+//! | Something else, or a volume that is damaged | [`Note::Foreign`]: no prompt, no page |
+//! | A place that three tries can't read | [`Halt::Unreadable`] |
+//!
+//! - **Nothing here can write to a disk.** [`Disks`] has no write, and the
+//!   store's own code gets a device that refuses each one.
+//! - **A note goes on with the boot.** The storage server then finds the same
+//!   thing, says it in the log, and ends the boot without writing. It has the
+//!   last word on what is formatted, and formats only what is empty.
+//! - **A halt doesn't enter the kernel.** Each says what a person does next.
+//! - **Both root records count.** If their locks differ, a passphrase is
+//!   tried on the newer one first and then on the older one, with one
+//!   derivation if salt and cost are the same.
+//!
+//! # What is left in memory
+//!
+//! The phrase, the keys and Argon2's memory are on the heap, and are cleared
+//! when they go, on every way out. The key goes straight into the page. What
+//! the work leaves on the stack is the caller's to overwrite
+//! (`aspis_crypto::stack::wiped`), since only he knows how deep it goes on his
+//! target.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use aspis_crypto::argon2::Memory;
+use aspis_gpt::{Guid, Partition, ReadError, SECTOR_SIZE, Scratch, Sector, SectorReader};
+use aspis_seal::disk::DiskPage;
+use aspis_seal::lock::{self, Lock};
+use aspis_seal::prompt::{self, ConsoleError, Key, Tried};
+use aspis_seal::{Error as Seal, Salt, SealCost, UnlockKey, page};
+use aspis_store::format::MIN_BLOCKS;
+use aspis_store::mount::{Probe, Shown, has_second_lock, probe, records};
+use aspis_store::{BLOCK_SIZE, Block, BlockDevice, Error as Store, IoError, Work};
+
+/// The most disks that are looked at.
+pub const MOST_DISKS: usize = 16;
+/// How often a place is read before it counts as one that can't be read.
+pub const TRIES: usize = 3;
+const BLOCK_SECTORS: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
+
+/// The disks. **There is no call that writes.**
+pub trait Disks {
+    /// How many there are, those that can't have a store left out.
+    fn count(&self) -> usize;
+    /// How many sectors of 512 octets a disk has.
+    fn sectors(&self, disk: usize) -> u64;
+    /// Reads whole sectors, from `sector` on. After an error `into` holds
+    /// anything.
+    fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError>;
+}
+
+/// The console.
+pub trait Console {
+    /// Whether anybody can type: whether there is a keyboard or a serial
+    /// line.
+    fn can_type(&self) -> bool;
+    /// Forgets the keys that were pressed so far.
+    fn drop_keys(&mut self) -> Result<(), ConsoleError>;
+    /// Waits for a key, for as long as it takes.
+    fn key(&mut self) -> Result<Key, ConsoleError>;
+    /// Shows `text`. A new line is `\r\n`.
+    fn show(&mut self, text: &str) -> Result<(), ConsoleError>;
+}
+
+/// Random numbers.
+pub trait Random {
+    /// 16 random octets, or `None` if the machine has none to give.
+    fn random(&mut self) -> Option<[u8; 16]>;
+}
+
+/// Which costs of a derivation are accepted, and what a new one is.
+///
+/// [`RealCosts`] is the only one a product has. A test build's stub has one
+/// that takes the weak cost of tests too.
+pub trait Costs {
+    /// Reads a lock and judges its cost, before anything is reserved for it.
+    fn judge(&self, lock: &[u8; lock::LEN]) -> Result<(Lock, SealCost), Seal>;
+    /// The cost of a new passphrase, and its memory.
+    fn for_new(&self) -> Result<(SealCost, Memory), Seal>;
+}
+
+/// The costs of a product: `aspis_seal::cost`.
+#[derive(Clone, Copy, Debug)]
+pub struct RealCosts;
+
+impl Costs for RealCosts {
+    fn judge(&self, lock: &[u8; lock::LEN]) -> Result<(Lock, SealCost), Seal> {
+        Lock::judge(lock)
+    }
+
+    fn for_new(&self) -> Result<(SealCost, Memory), Seal> {
+        aspis_seal::cost::reserve_for_new()
+    }
+}
+
+/// What the stub runs on.
+#[derive(Debug)]
+pub struct Machine<D, C, R, P> {
+    /// The disks.
+    pub disks: D,
+    /// The console.
+    pub console: C,
+    /// The random numbers.
+    pub random: R,
+    /// The costs.
+    pub costs: P,
+}
+
+/// Why nobody is asked, and the boot goes on without a page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Note {
+    /// No disk has a partition for the store.
+    NoPartition,
+    /// The partition can't hold a volume, by its size or its place.
+    Unfit,
+    /// The volume is of another version of the format, or of the one before
+    /// volumes were encrypted.
+    OtherVersion,
+    /// Something else is there, or both root records are damaged.
+    Foreign,
+}
+
+/// Why the boot stops.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Halt {
+    /// Two or more partitions for the store. Each was named.
+    Two,
+    /// A place that can't be read. It was named.
+    Unreadable,
+    /// The lock has a format or a method that this version doesn't know, or
+    /// a field that no lock has.
+    Lock,
+    /// The lock asks for a cost that is out of bounds.
+    Cost,
+    /// The disk has a second lock.
+    SecondLock,
+    /// Nobody can type.
+    NoKeyboard,
+    /// The prompt ended without a passphrase, and has said why.
+    Prompt(prompt::Stop),
+    /// A key that was derived is of no use. It can't happen with a hash.
+    NoKey,
+}
+
+/// **All texts are in these two functions,** apart from the prompt's own and
+/// the lines that name a disk. Each says what happens next, or what to do.
+impl Note {
+    /// Every note, for tests.
+    pub const ALL: [Self; 4] = [
+        Self::NoPartition,
+        Self::Unfit,
+        Self::OtherVersion,
+        Self::Foreign,
+    ];
+
+    /// The one line that is shown.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::NoPartition => {
+                "No disk has a partition for what this node stores. Storage will say so and stop.\r\n"
+            }
+            Self::Unfit => {
+                "The store's partition is too small or not at a 4 KiB boundary. Make it again.\r\n"
+            }
+            Self::OtherVersion => {
+                "This disk was written by another version. Start it with that version of ASPIS.\r\n"
+            }
+            Self::Foreign => {
+                "The store's partition holds something else, or is damaged. It stays as it is.\r\n"
+            }
+        }
+    }
+}
+
+impl Halt {
+    /// Every halt whose text is here, for tests.
+    pub const ALL: [Self; 7] = [
+        Self::Two,
+        Self::Unreadable,
+        Self::Lock,
+        Self::Cost,
+        Self::SecondLock,
+        Self::NoKeyboard,
+        Self::NoKey,
+    ];
+
+    /// What is shown. Nothing for [`Halt::Prompt`], which has said it.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Two => {
+                "More than one partition is for what a node stores. Take all but one of these disks\r\n\
+                 out, and start the node again. Nothing was changed.\r\n"
+            }
+            Self::Unreadable => {
+                "The node can't start without it. Check the disk and its cable, and start again.\r\n"
+            }
+            Self::Lock => {
+                "This version doesn't know the way this disk is locked. Start the node with the\r\n\
+                 version of ASPIS that locked it. Nothing was changed.\r\n"
+            }
+            Self::Cost => {
+                "The lock of this disk asks for more or less work than this version accepts. Start\r\n\
+                 the node with the version of ASPIS that locked it. Nothing was changed.\r\n"
+            }
+            Self::SecondLock => {
+                "This disk has a second lock, which this version doesn't know. Start the node with\r\n\
+                 the version of ASPIS that made it. Nothing was changed.\r\n"
+            }
+            Self::NoKeyboard => {
+                "This disk is locked with a passphrase, and there is no keyboard and no serial line\r\n\
+                 to type it on. Attach one, and start the node again.\r\n"
+            }
+            Self::NoKey => "The key can't be made. Start the node again.\r\n",
+            Self::Prompt(_) => "",
+        }
+    }
+}
+
+/// Whether anybody is asked at all: only if the initial image has a storage
+/// server, whatever is on the disks. The build refuses an image that has the
+/// program and no entry of it, and the other way round.
+pub fn asks(image: &initfs::Image<'_>) -> bool {
+    image.has_executable(initfs::STORAGE_SERVER_NAME)
+}
+
+/// How it ended, if the boot goes on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ready {
+    /// The page has the volume's key, or what a new volume's lock is made
+    /// with. Hand it on.
+    Page,
+    /// There is nothing to hand on. The page is as it was.
+    Nothing(Note),
+}
+
+/// What the store's partition asks for.
+enum Ask {
+    /// A new passphrase.
+    New,
+    /// The passphrase of one of these, the first one first.
+    Old(Vec<Locked>),
+}
+
+/// A root record's lock, which was judged.
+struct Locked {
+    shown: Shown,
+    lock: Lock,
+    cost: SealCost,
+}
+
+/// Finds the store's disk, asks for its passphrase and fills `page`, which is
+/// zeros. All texts are shown before this returns.
+///
+/// After an error the page is zeros.
+pub fn unlock<D: Disks, C: Console, R: Random, P: Costs>(
+    on: &mut Machine<D, C, R, P>,
+    page: &mut [u8; page::LEN],
+) -> Result<Ready, Halt> {
+    let done = find(on).and_then(|ask| match ask {
+        Ok(ask) => fill(on, page, ask).map(|()| Ready::Page),
+        Err(note) => Ok(Ready::Nothing(note)),
+    });
+    let text = match done {
+        Ok(Ready::Page) => return done,
+        Ok(Ready::Nothing(note)) => note.text(),
+        Err(halt) => {
+            wipe(page);
+            halt.text()
+        }
+    };
+    // Nothing is left to do if this fails.
+    let _ = on.console.show(text);
+    done
+}
+
+/// What is asked for, or why nobody is.
+fn find<D: Disks, C: Console, R, P: Costs>(
+    on: &mut Machine<D, C, R, P>,
+) -> Result<Result<Ask, Note>, Halt> {
+    let (disk, partition) = match partition(&mut on.disks, &mut on.console)? {
+        Ok(found) => found,
+        Err(note) => return Ok(Err(note)),
+    };
+    // As the storage server judges it (`aspis_storage::disk::Disk::volume`).
+    let blocks = partition.sectors() / BLOCK_SECTORS;
+    if !partition.first.is_multiple_of(BLOCK_SECTORS)
+        || blocks < MIN_BLOCKS
+        || partition.last >= on.disks.sectors(disk)
+    {
+        return Ok(Err(Note::Unfit));
+    }
+    let mut part = Part {
+        at: Place {
+            disks: &mut on.disks,
+            disk,
+            failed: 0,
+        },
+        first: partition.first,
+        blocks,
+    };
+    let mut work = Box::new(Work::NEW);
+    let seen = look(&mut part, &mut work);
+    let failed = part.at.failed;
+    let shown = match seen {
+        Ok(None) => return Ok(Ok(Ask::New)),
+        Ok(Some(shown)) => shown,
+        Err(Seen::Note(note)) => return Ok(Err(note)),
+        Err(Seen::SecondLock) => return Err(Halt::SecondLock),
+        Err(Seen::Unreadable) => return Err(unreadable(&on.disks, &mut on.console, disk, failed)),
+    };
+    let mut locks = Vec::new();
+    // One that isn't known stops the start, even beside one that is: a newer
+    // version may have written it.
+    for shown in shown.into_iter().flatten() {
+        let (lock, cost) = on.costs.judge(&shown.lock).map_err(|e| match e {
+            Seal::Cost => Halt::Cost,
+            _ => Halt::Lock,
+        })?;
+        locks.push(Locked { shown, lock, cost });
+    }
+    Ok(Ok(Ask::Old(locks)))
+}
+
+/// Why there is no lock to open.
+enum Seen {
+    Note(Note),
+    SecondLock,
+    Unreadable,
+}
+
+/// The root records of the volume, or `None` for a partition that is empty.
+fn look(part: &mut impl BlockDevice, work: &mut Work) -> Result<Option<[Option<Shown>; 2]>, Seen> {
+    let failed = |_| Seen::Unreadable;
+    match probe(part, work).map_err(failed)? {
+        Probe::Empty => return Ok(None),
+        Probe::Foreign => return Err(Seen::Note(Note::Foreign)),
+        Probe::Formatted => {}
+    }
+    match records(part, work) {
+        // A disk that says something else than a moment ago.
+        Ok([None, None]) => Err(Seen::Note(Note::Foreign)),
+        Ok(shown) => Ok(Some(shown)),
+        Err(Store::Unsupported) => Err(match has_second_lock(part, work).map_err(failed)? {
+            true => Seen::SecondLock,
+            false => Seen::Note(Note::OtherVersion),
+        }),
+        Err(_) => Err(Seen::Unreadable),
+    }
+}
+
+/// The one partition for the store on all disks, and which disk it is on.
+fn partition(
+    disks: &mut impl Disks,
+    console: &mut impl Console,
+) -> Result<Result<(usize, Partition), Note>, Halt> {
+    let mut scratch = Box::new(Scratch::new());
+    let mut found = Vec::new();
+    // A disk that has two of them itself.
+    let mut two = Vec::new();
+    let count = disks.count();
+    if count > MOST_DISKS {
+        say(
+            console,
+            &format!("This machine has {count} disks. Only the first {MOST_DISKS} are looked at."),
+        )?;
+    }
+    for disk in 0..count.min(MOST_DISKS) {
+        let mut place = Place {
+            disks,
+            disk,
+            failed: 0,
+        };
+        let looked = aspis_gpt::find(&mut place, &mut scratch, Guid::ASPIS_STORE);
+        let failed = place.failed;
+        match looked {
+            Ok(there) => found.push((disk, there.partition)),
+            Err(aspis_gpt::Error::Ambiguous) => two.push(disk),
+            Err(aspis_gpt::Error::Read) => return Err(unreadable(disks, console, disk, failed)),
+            // No partition table at all, or one without the partition.
+            Err(
+                aspis_gpt::Error::NotFound
+                | aspis_gpt::Error::ProtectiveMbr
+                | aspis_gpt::Error::TooSmall,
+            ) => {}
+            Err(why) => {
+                let name = name(disks, disk);
+                say(
+                    console,
+                    &format!("The partition table of {name} is damaged ({why}). It isn't used."),
+                )?;
+            }
+        }
+    }
+    if two.is_empty() && found.len() < 2 {
+        return Ok(found.pop().ok_or(Note::NoPartition));
+    }
+    for (disk, partition) in &found {
+        let line = format!("{}: partition {}.", name(disks, *disk), partition.unique);
+        say(console, &line)?;
+    }
+    for disk in two {
+        let line = format!("{}: more than one partition.", name(disks, disk));
+        say(console, &line)?;
+    }
+    Err(Halt::Two)
+}
+
+/// A disk, as a person may tell it from another one.
+fn name(disks: &impl Disks, disk: usize) -> String {
+    let mib = disks.sectors(disk) / 2048;
+    format!("disk {} of {mib} MiB", disk + 1)
+}
+
+fn say(console: &mut impl Console, line: &str) -> Result<(), Halt> {
+    let shown = console.show(line).and_then(|()| console.show("\r\n"));
+    shown.map_err(|_| Halt::Prompt(prompt::Stop::Console))
+}
+
+/// Names a sector that can't be read.
+fn unreadable(disks: &impl Disks, console: &mut impl Console, disk: usize, sector: u64) -> Halt {
+    let name = name(disks, disk);
+    let line = format!("Sector {sector} of {name} can't be read, after {TRIES} tries.");
+    match say(console, &line) {
+        Ok(()) => Halt::Unreadable,
+        Err(halt) => halt,
+    }
+}
+
+/// A disk whose reads are tried again.
+struct Place<'d, D> {
+    disks: &'d mut D,
+    disk: usize,
+    /// The first sector of the last read that failed.
+    failed: u64,
+}
+
+impl<D: Disks> Place<'_, D> {
+    fn sectors(&mut self, sector: u64, into: &mut [u8]) -> Result<(), ReadError> {
+        for _ in 0..TRIES {
+            if self.disks.read(self.disk, sector, into).is_ok() {
+                return Ok(());
+            }
+        }
+        self.failed = sector;
+        Err(ReadError)
+    }
+}
+
+impl<D: Disks> SectorReader for Place<'_, D> {
+    fn sectors(&self) -> u64 {
+        self.disks.sectors(self.disk)
+    }
+
+    fn read(&mut self, lba: u64, into: &mut Sector) -> Result<(), ReadError> {
+        Place::sectors(self, lba, into)
+    }
+}
+
+/// The store's partition, for the store's own code. It refuses every write.
+struct Part<'d, D> {
+    at: Place<'d, D>,
+    first: u64,
+    blocks: u64,
+}
+
+impl<D: Disks> BlockDevice for Part<'_, D> {
+    fn blocks(&self) -> u64 {
+        self.blocks
+    }
+
+    fn read(&mut self, block: u64, into: &mut Block) -> Result<(), IoError> {
+        if block >= self.blocks {
+            return Err(IoError::OutOfRange);
+        }
+        let sector = self.first + block * BLOCK_SECTORS;
+        let read = Place::sectors(&mut self.at, sector, &mut into.0);
+        read.map_err(|_| IoError::Device)
+    }
+
+    fn write(&mut self, _: u64, _: &Block) -> Result<(), IoError> {
+        Err(IoError::Device)
+    }
+
+    fn flush(&mut self) -> Result<(), IoError> {
+        Err(IoError::Device)
+    }
+}
+
+/// Asks, and fills the page.
+fn fill<D, C: Console, R: Random, P: Costs>(
+    on: &mut Machine<D, C, R, P>,
+    page: &mut [u8; page::LEN],
+    ask: Ask,
+) -> Result<(), Halt> {
+    if !on.console.can_type() {
+        return Err(Halt::NoKeyboard);
+    }
+    let mut talk = Talk {
+        console: &mut on.console,
+        random: &mut on.random,
+        costs: &on.costs,
+        page: DiskPage::make(page),
+        locks: Vec::new(),
+    };
+    match ask {
+        Ask::Old(locks) => {
+            talk.locks = locks;
+            prompt::unlock(&mut talk).map_err(Halt::Prompt)
+        }
+        Ask::New => {
+            let new = prompt::first_start(&mut talk).map_err(Halt::Prompt)?;
+            let (key, cost) = new.made;
+            let key = key.disk_wrapping_key(&new.step);
+            talk.page.put_next(&key.next(cost, new.salt));
+            // What the storage server will read, zeros counting as nothing.
+            match talk.page.next() {
+                Ok(Some(_)) => Ok(()),
+                _ => Err(Halt::NoKey),
+            }
+        }
+    }
+}
+
+/// What the conversation runs on.
+struct Talk<'a, C, R, P> {
+    console: &'a mut C,
+    random: &'a mut R,
+    costs: &'a P,
+    page: DiskPage<'a>,
+    locks: Vec<Locked>,
+}
+
+impl<C: Console, R: Random, P: Costs> prompt::Machine for Talk<'_, C, R, P> {
+    /// The key is in the page.
+    type Opened = ();
+    type Made = (UnlockKey, SealCost);
+
+    fn drop_keys(&mut self) -> Result<(), ConsoleError> {
+        self.console.drop_keys()
+    }
+
+    fn key(&mut self) -> Result<Key, ConsoleError> {
+        self.console.key()
+    }
+
+    fn show(&mut self, text: &str) -> Result<(), ConsoleError> {
+        self.console.show(text)
+    }
+
+    fn random(&mut self) -> Option<[u8; 16]> {
+        self.random.random()
+    }
+
+    fn open(&mut self, passphrase: &[u8]) -> Tried<()> {
+        let mut last: Option<(Salt, SealCost, UnlockKey)> = None;
+        for of in &self.locks {
+            let salt = *of.lock.salt();
+            let known = last.take().filter(|(s, c, _)| (*s, *c) == (salt, of.cost));
+            let key = match known {
+                Some((.., key)) => key,
+                None => match derive(passphrase, &salt, of.cost) {
+                    Ok(key) => key,
+                    Err(Seal::OutOfMemory) => return Tried::OutOfMemory,
+                    Err(_) => return Tried::Wrong,
+                },
+            };
+            let wrapping = key.disk_wrapping_key(of.lock.step());
+            let uuid = of.shown.uuid.as_octets();
+            let is_right = |key: lock::VolumeKey<'_>| of.shown.is_of(key.octets());
+            let opened = self.page.unlock(&of.lock, wrapping.key(), uuid, is_right);
+            if opened.is_ok() {
+                return Tried::Right(());
+            }
+            last = Some((salt, of.cost, key));
+        }
+        Tried::Wrong
+    }
+
+    fn make(&mut self, passphrase: &[u8], salt: &Salt) -> Option<Self::Made> {
+        let (cost, mut memory) = self.costs.for_new().ok()?;
+        let key = UnlockKey::derive(passphrase, salt, cost, &mut memory).ok()?;
+        Some((key, cost))
+    }
+}
+
+/// Derives, with memory that is cleared and given back right after.
+fn derive(passphrase: &[u8], salt: &Salt, cost: SealCost) -> Result<UnlockKey, Seal> {
+    UnlockKey::derive(passphrase, salt, cost, &mut cost.reserve()?)
+}
+
+/// Zeros over the whole page, its header too.
+fn wipe(octets: &mut [u8; page::LEN]) {
+    page::clear(octets);
+    octets.fill(0);
+}

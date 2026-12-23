@@ -1,0 +1,573 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the stub does with each disk, over model disks, which have no way to
+//! be written to, and a scripted console.
+//!
+//! The volumes are real ones, and so is each derivation, at the least cost
+//! that a product accepts: 64 MiB and one pass.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use aspis_crypto::argon2::Memory;
+use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, ReadError, SECTOR_SIZE, write};
+use aspis_seal::disk::DiskPage;
+use aspis_seal::lock::{LEN as LOCK, Lock, VolumeKey};
+use aspis_seal::prompt::{ConsoleError, Key, Stop};
+use aspis_seal::{Error, Nonce, Salt, SealCost, Step, UnlockKey, page};
+use aspis_store::format::{DATA_START, MIN_BLOCKS, root::SLOTS};
+use aspis_store::testing::{Image, KEY, SimDisk, numbers, plant::forge, samples::UUID};
+use aspis_store::{BLOCK_SIZE, Work, mount};
+use aspis_unlock::{
+    Console, Costs, Disks, Halt, MOST_DISKS, Machine, Note, Random, Ready, RealCosts, TRIES, unlock,
+};
+
+const RIGHT: &str = "the right words are these";
+const OTHER: &str = "some other words: 1, 2, 3";
+/// The store's partition begins here.
+const FIRST: u64 = 2048;
+/// Where a root record has its lock.
+const AT_LOCK: usize = 10_040;
+const SECOND_LOCK: usize = AT_LOCK + LOCK;
+
+/// A disk: its partition table, and what is in the store's partition.
+#[derive(Clone)]
+struct Model {
+    sectors: u64,
+    front: Vec<u8>,
+    back: Vec<u8>,
+    image: Image,
+    first: u64,
+    /// The sectors whose reads fail, and how often.
+    bad: BTreeMap<u64, usize>,
+    reads: usize,
+}
+
+impl Model {
+    fn with(image: Image, partitions: &[(Guid, u64, u64)], sectors: u64) -> Self {
+        let mut front = Box::new([0; FRONT_SECTORS * SECTOR_SIZE]);
+        let mut back = Box::new([0; BACK_SECTORS * SECTOR_SIZE]);
+        let guid = |n: usize| Guid::new(0x4000_8000_0000_0000_0000 + n as u128);
+        let parts: Vec<_> = partitions
+            .iter()
+            .enumerate()
+            .map(|(n, (kind, first, last))| NewPartition {
+                kind: *kind,
+                unique: guid(n + 1),
+                first: *first,
+                last: *last,
+                attributes: 0,
+                name: "",
+            })
+            .collect();
+        write(sectors, guid(77), &parts, &mut front, &mut back).unwrap();
+        Self {
+            sectors,
+            front: front.to_vec(),
+            back: back.to_vec(),
+            image,
+            first: FIRST,
+            bad: BTreeMap::new(),
+            reads: 0,
+        }
+    }
+
+    /// One with a store partition that holds `image`.
+    fn new(image: Image) -> Self {
+        let last = FIRST + image.blocks() * 8 - 1;
+        Self::with(image, &[(Guid::ASPIS_STORE, FIRST, last)], last + 2049)
+    }
+
+    /// One with a partition table and nothing for the store.
+    fn other() -> Self {
+        let kind = Guid::new(0xc12a_7328_f81f_11d2_ba4b_00a0_c93e_c93b);
+        Self::with(Image::new(MIN_BLOCKS), &[(kind, FIRST, 4095)], 8192)
+    }
+
+    /// One without a partition table.
+    fn bare() -> Self {
+        let mut disk = Self::other();
+        disk.front.fill(0);
+        disk.back.fill(0);
+        disk
+    }
+
+    fn sector(&self, at: u64) -> [u8; SECTOR_SIZE] {
+        let of = |octets: &[u8], n: u64| {
+            let n = n as usize * SECTOR_SIZE;
+            octets[n..n + SECTOR_SIZE].try_into().unwrap()
+        };
+        let back = self.sectors - BACK_SECTORS as u64;
+        if at < FRONT_SECTORS as u64 {
+            of(&self.front, at)
+        } else if at >= back {
+            of(&self.back, at - back)
+        } else if (self.first..self.first + self.image.blocks() * 8).contains(&at) {
+            let at = at - self.first;
+            of(self.image.block(at / 8), at % 8)
+        } else {
+            [0; SECTOR_SIZE]
+        }
+    }
+}
+
+struct Computer(Vec<Model>);
+
+impl Disks for Computer {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn sectors(&self, disk: usize) -> u64 {
+        self.0[disk].sectors
+    }
+
+    fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError> {
+        let disk = &mut self.0[disk];
+        disk.reads += 1;
+        for (n, part) in into.chunks_mut(SECTOR_SIZE).enumerate() {
+            let at = sector + n as u64;
+            assert!(at < disk.sectors);
+            if let Some(left) = disk.bad.get_mut(&at).filter(|left| **left > 0) {
+                *left -= 1;
+                return Err(ReadError);
+            }
+            part.copy_from_slice(&disk.sector(at));
+        }
+        Ok(())
+    }
+}
+
+struct Typed {
+    keys: VecDeque<char>,
+    shown: String,
+    there: bool,
+}
+
+impl Console for Typed {
+    fn can_type(&self) -> bool {
+        self.there
+    }
+
+    fn drop_keys(&mut self) -> Result<(), ConsoleError> {
+        Ok(())
+    }
+
+    fn key(&mut self) -> Result<Key, ConsoleError> {
+        assert!(self.there, "nobody can type");
+        self.keys.pop_front().map(Key::Char).ok_or(ConsoleError)
+    }
+
+    fn show(&mut self, text: &str) -> Result<(), ConsoleError> {
+        self.shown.push_str(text);
+        Ok(())
+    }
+}
+
+struct Drawn(Vec<[u8; 16]>);
+
+impl Random for Drawn {
+    fn random(&mut self) -> Option<[u8; 16]> {
+        self.0.pop()
+    }
+}
+
+/// A product's costs, but for the memory of a new passphrase. It counts the
+/// locks that it judges.
+struct Least;
+
+impl Costs for Least {
+    fn judge(&self, lock: &[u8; LOCK]) -> Result<(Lock, SealCost), Error> {
+        RealCosts.judge(lock)
+    }
+
+    fn for_new(&self) -> Result<(SealCost, Memory), Error> {
+        Ok((least(), least().reserve()?))
+    }
+}
+
+fn least() -> SealCost {
+    SealCost::check(64 << 10, 1).unwrap()
+}
+
+/// Runs it, and gives how it ended, the page and all that was shown.
+fn run(disks: Vec<Model>, typed: &str) -> (Result<Ready, Halt>, [u8; page::LEN], String) {
+    let mut on = Machine {
+        disks: Computer(disks),
+        console: Typed {
+            keys: typed.chars().collect(),
+            shown: String::new(),
+            there: true,
+        },
+        random: Drawn(vec![[2; 16], [1; 16]]),
+        costs: Least,
+    };
+    let mut page = [0; page::LEN];
+    let done = unlock(&mut on, &mut page);
+    for disk in &on.disks.0 {
+        assert!(disk.reads <= 67 + 132 + 8 + 8 + TRIES, "{}", disk.reads);
+    }
+    for phrase in [RIGHT, OTHER] {
+        assert!(!on.console.shown.contains(phrase));
+    }
+    if done != Ok(Ready::Page) {
+        assert_eq!(page, [0; page::LEN]);
+    }
+    (done, page, on.console.shown)
+}
+
+/// The lock of the test's volume, under `phrase`.
+fn lock(phrase: &str, salt: u8, step: u8) -> [u8; LOCK] {
+    let salt = Salt::new([salt; 16]).unwrap();
+    let mut memory = least().reserve().unwrap();
+    let key = UnlockKey::derive(phrase.as_bytes(), &salt, least(), &mut memory).unwrap();
+    let wrapping = key.disk_wrapping_key(&Step::new([step; 16]).unwrap());
+    let next = wrapping.next(least(), salt);
+    let volume = VolumeKey::new(&KEY).unwrap();
+    let lock = next.wrap(volume, UUID.as_octets(), Nonce::new([5; 12]).unwrap());
+    lock.unwrap().octets()
+}
+
+fn formatted(lock: &[u8; LOCK]) -> Image {
+    let mut disk = SimDisk::new(MIN_BLOCKS);
+    let mut work = Box::new(Work::NEW);
+    mount::format(&mut disk, &mut work, UUID, &KEY, lock, &mut numbers()).unwrap();
+    disk.image().clone()
+}
+
+/// A volume under the passphrase [`RIGHT`].
+fn volume() -> Image {
+    formatted(&lock(RIGHT, 7, 8))
+}
+
+fn has_the_key(page: &mut [u8; page::LEN]) {
+    let page = DiskPage::open(page).unwrap();
+    assert_eq!(page.key().unwrap().unwrap().octets(), &KEY);
+    assert!(!page.has_next());
+}
+
+const ASK: &str = "Type this node's passphrase to start it.\r\n";
+const NEW: &str = "This disk is new.";
+
+#[test]
+fn an_empty_partition_gets_a_passphrase_and_no_key() {
+    let empty = Model::new(Image::new(MIN_BLOCKS));
+    let typed = format!("{RIGHT}\r{RIGHT}\r");
+    let (done, mut page, shown) = run(vec![Model::bare(), empty, Model::other()], &typed);
+    assert_eq!(done, Ok(Ready::Page));
+    assert!(shown.starts_with(NEW), "{shown}");
+    let view = DiskPage::open(&mut page).unwrap();
+    assert!(!view.has_key());
+    // What storage makes of it opens with the passphrase at the next start.
+    let next = view.next().unwrap().unwrap();
+    let key = VolumeKey::new(&KEY).unwrap();
+    let nonce = Nonce::new([5; 12]).unwrap();
+    let lock = next.wrap(key, UUID.as_octets(), nonce).unwrap().octets();
+    let disk = Model::new(formatted(&lock));
+    let (done, mut page, shown) = run(vec![disk], &format!("{OTHER}\r{RIGHT}\n"));
+    assert_eq!(done, Ok(Ready::Page));
+    has_the_key(&mut page);
+    assert!(
+        shown.starts_with(ASK) && shown.contains("(try 1)"),
+        "{shown}"
+    );
+}
+
+/// Of an empty partition every octet in front of the volume's data is zero,
+/// as the storage server sees it, but for a torn first record. One that isn't
+/// zero is somebody's.
+#[test]
+fn one_octet_anywhere_makes_it_foreign() {
+    let torn = SLOTS[1]..SLOTS[1] + 4;
+    for block in 0..DATA_START {
+        let mut image = Image::new(MIN_BLOCKS);
+        image.flip(block, (block as usize * 1013) % BLOCK_SIZE, 1);
+        let mut work = Box::new(Work::NEW);
+        let storage = mount::probe(&mut SimDisk::from_image(image.clone()), &mut work).unwrap();
+        let (done, _, shown) = run(vec![Model::new(image)], "");
+        if torn.contains(&block) {
+            assert_eq!(storage, mount::Probe::Empty, "block {block}");
+            assert_eq!(done, Err(Halt::Prompt(Stop::Console)));
+            assert!(shown.starts_with(NEW));
+        } else {
+            assert_eq!(storage, mount::Probe::Foreign, "block {block}");
+            assert_eq!(done, Ok(Ready::Nothing(Note::Foreign)));
+            assert_eq!(shown, Note::Foreign.text());
+        }
+    }
+}
+
+/// None of these asks for anything, and each has its text.
+#[test]
+fn disks_that_nobody_is_asked_about() {
+    let base = volume();
+    let both = |change: &dyn Fn(&mut [u8; 16_384])| {
+        let mut image = base.clone();
+        forge(&mut image, 0, change);
+        forge(&mut image, 1, change);
+        image
+    };
+    let one = |slot: usize, change: &dyn Fn(&mut [u8; 16_384])| {
+        let mut image = base.clone();
+        forge(&mut image, slot, change);
+        image
+    };
+    let mut damaged = base.clone();
+    damaged.flip(SLOTS[0], 60, 1);
+    damaged.flip(SLOTS[1], 60, 1);
+    let version = Ok(Ready::Nothing(Note::OtherVersion));
+    for (what, image, expected) in [
+        ("damaged", damaged, Ok(Ready::Nothing(Note::Foreign))),
+        ("no encryption", both(&|o| o[13] = 1), version),
+        ("another major", both(&|o| o[9] = 2), version),
+        ("a newer record", one(0, &|o| o[9] = 2), version),
+        ("a feature", one(1, &|o| o[23] = 1), version),
+        (
+            "a second lock",
+            both(&|o| o[SECOND_LOCK] = 1),
+            Err(Halt::SecondLock),
+        ),
+        (
+            "one second lock",
+            one(1, &|o| o[SECOND_LOCK + 127] = 1),
+            Err(Halt::SecondLock),
+        ),
+        (
+            "a lock's format",
+            both(&|o| o[AT_LOCK + 1] = 2),
+            Err(Halt::Lock),
+        ),
+        (
+            "a lock's method",
+            both(&|o| o[AT_LOCK + 2] = 2),
+            Err(Halt::Lock),
+        ),
+        (
+            "a newer lock",
+            one(0, &|o| o[AT_LOCK + 2] = 2),
+            Err(Halt::Lock),
+        ),
+        (
+            "an older lock",
+            one(1, &|o| o[AT_LOCK + 2] = 2),
+            Err(Halt::Lock),
+        ),
+        (
+            "a lock's rest",
+            both(&|o| o[AT_LOCK + 127] = 1),
+            Err(Halt::Lock),
+        ),
+        (
+            "no salt",
+            both(&|o| o[AT_LOCK + 12..][..16].fill(0)),
+            Err(Halt::Lock),
+        ),
+        // 1 GiB and one KiB, and the weak cost that tests have.
+        (
+            "much memory",
+            both(&|o| o[AT_LOCK + 4..][..4].copy_from_slice(&[0, 16, 0, 1])),
+            Err(Halt::Cost),
+        ),
+        (
+            "the weak cost",
+            both(&|o| o[AT_LOCK + 4..][..4].copy_from_slice(&[0, 0, 1, 0])),
+            Err(Halt::Cost),
+        ),
+        (
+            "many passes",
+            one(0, &|o| o[AT_LOCK + 11] = 11),
+            Err(Halt::Cost),
+        ),
+    ] {
+        let (done, _, shown) = run(vec![Model::new(image)], "");
+        assert_eq!(done, expected, "{what}");
+        let text = match expected {
+            Ok(Ready::Nothing(note)) => note.text(),
+            Err(halt) => halt.text(),
+            Ok(Ready::Page) => unreachable!(),
+        };
+        assert_eq!(shown, text, "{what}");
+    }
+}
+
+#[test]
+fn machines_without_a_partition_for_the_store() {
+    let nothing = Ok(Ready::Nothing(Note::NoPartition));
+    for disks in [
+        vec![],
+        vec![Model::bare()],
+        vec![Model::other(), Model::bare()],
+    ] {
+        let (done, _, shown) = run(disks, "");
+        assert_eq!((done, &*shown), (nothing, Note::NoPartition.text()));
+    }
+    // Both tables damaged: that is said.
+    let mut disk = Model::new(volume());
+    disk.front[SECTOR_SIZE + 20] ^= 1;
+    let (done, ..) = run(vec![disk.clone()], &format!("{RIGHT}\r"));
+    assert_eq!(done, Ok(Ready::Page), "the backup counts");
+    let end = disk.back.len() - SECTOR_SIZE + 20;
+    disk.back[end] ^= 1;
+    let (done, _, shown) = run(vec![Model::bare(), disk], "");
+    assert_eq!(done, nothing);
+    assert!(
+        shown.starts_with("The partition table of disk 2 of "),
+        "{shown}"
+    );
+
+    // A partition that no volume fits in, or that isn't aligned.
+    let store = Guid::ASPIS_STORE;
+    for (first, last) in [(2048, 2048 + 16_383 - 8), (2049, 2049 + 16_383)] {
+        let disk = Model::with(Image::new(MIN_BLOCKS), &[(store, first, last)], 40_960);
+        let (done, _, shown) = run(vec![disk], "");
+        assert_eq!(done, Ok(Ready::Nothing(Note::Unfit)));
+        assert_eq!(shown, Note::Unfit.text());
+    }
+}
+
+#[test]
+fn two_partitions_for_the_store_are_both_named() {
+    let empty = || Model::new(Image::new(MIN_BLOCKS));
+    let (done, _, shown) = run(vec![empty(), Model::other(), Model::new(volume())], "");
+    assert_eq!(done, Err(Halt::Two));
+    let unique = "partition 00000000-0000-4000-8000-000000000001.";
+    let named = format!("disk 1 of 10 MiB: {unique}\r\ndisk 3 of 10 MiB: {unique}\r\n");
+    assert_eq!(shown, format!("{named}{}", Halt::Two.text()));
+
+    let store = Guid::ASPIS_STORE;
+    let parts = [(store, 2048, 20_479), (store, 20_480, 40_959)];
+    let disk = Model::with(Image::new(MIN_BLOCKS), &parts, 45_056);
+    let (done, _, shown) = run(vec![disk], "");
+    assert_eq!(done, Err(Halt::Two));
+    let named = "disk 1 of 22 MiB: more than one partition.\r\n";
+    assert_eq!(shown, format!("{named}{}", Halt::Two.text()));
+}
+
+#[test]
+fn only_so_many_disks_are_looked_at() {
+    let mut disks = vec![Model::bare(); MOST_DISKS];
+    disks.push(Model::new(Image::new(MIN_BLOCKS)));
+    let (done, _, shown) = run(disks.clone(), "");
+    assert_eq!(done, Ok(Ready::Nothing(Note::NoPartition)));
+    assert!(shown.starts_with("This machine has 17 disks. Only the first 16 are looked at.\r\n"));
+    disks.remove(0);
+    let (done, _, shown) = run(disks, "");
+    assert_eq!(done, Err(Halt::Prompt(Stop::Console)));
+    assert!(shown.starts_with(NEW));
+}
+
+/// A place is read three times. The table, each root record and an empty
+/// partition's blocks: a place that fails for good is named, and nobody
+/// types anything.
+#[test]
+fn a_place_that_cannot_be_read() {
+    let typed = format!("{RIGHT}\r{RIGHT}\r");
+    let places = [
+        (0, true),
+        (FIRST, true),
+        (FIRST + SLOTS[1] * 8 + 9, true),
+        (FIRST + 100 * 8, false),
+    ];
+    for (sector, volumes_too) in places {
+        for image in [volume(), Image::new(MIN_BLOCKS)] {
+            let formatted = image.written().next().is_some();
+            if formatted && !volumes_too {
+                continue;
+            }
+            let mut disk = Model::new(image);
+            disk.bad.insert(sector, TRIES - 1);
+            let (done, ..) = run(vec![disk.clone()], &typed);
+            assert_eq!(done, Ok(Ready::Page), "sector {sector}");
+            disk.bad.insert(sector, usize::MAX);
+            let (done, _, shown) = run(vec![Model::bare(), disk], &typed);
+            assert_eq!(done, Err(Halt::Unreadable), "sector {sector}");
+            // A block is read as a whole.
+            let said = if sector < 40 { sector } else { sector / 8 * 8 };
+            let named = format!("Sector {said} of disk 2 of 10 MiB can't be read, after 3 tries.");
+            assert_eq!(shown, format!("{named}\r\n{}", Halt::Unreadable.text()));
+        }
+    }
+}
+
+/// Both root records are whole and have different locks: either passphrase
+/// opens the disk, and one derivation is enough for both if it can be.
+#[test]
+fn two_root_records_with_different_locks() {
+    let newer = lock(RIGHT, 7, 8);
+    for older in [lock(OTHER, 9, 8), lock(OTHER, 7, 9)] {
+        // Format's newer record is in slot 0.
+        let mut image = formatted(&newer);
+        forge(&mut image, 1, |o| {
+            o[AT_LOCK..][..LOCK].copy_from_slice(&older);
+        });
+        for phrase in [RIGHT, OTHER] {
+            let typed = format!("neither of these two\r{phrase}\r");
+            let (done, mut page, _) = run(vec![Model::new(image.clone())], &typed);
+            assert_eq!(done, Ok(Ready::Page));
+            has_the_key(&mut page);
+        }
+    }
+    // One whose lock opens and has another volume's key: it isn't believed.
+    let mut image = formatted(&newer);
+    for slot in [0, 1] {
+        forge(&mut image, slot, |o| o[80] ^= 1);
+    }
+    let (done, _, shown) = run(vec![Model::new(image)], &format!("{RIGHT}\r"));
+    assert_eq!(done, Err(Halt::Prompt(Stop::Console)));
+    assert!(shown.contains("(try 1)"));
+}
+
+#[test]
+fn nobody_can_type_or_there_are_no_random_numbers() {
+    let disk = |image| Computer(vec![Model::new(image)]);
+    let on = |disks, there, random| Machine {
+        disks,
+        console: Typed {
+            keys: format!("{RIGHT}\r").chars().collect(),
+            shown: String::new(),
+            there,
+        },
+        random: Drawn(random),
+        costs: Least,
+    };
+    for image in [volume(), Image::new(MIN_BLOCKS)] {
+        let mut on = on(disk(image), false, vec![[2; 16], [1; 16]]);
+        let mut page = [0; page::LEN];
+        assert_eq!(unlock(&mut on, &mut page), Err(Halt::NoKeyboard));
+        assert_eq!(on.console.shown, Halt::NoKeyboard.text());
+        assert_eq!(page, [0; page::LEN]);
+    }
+    // Only a first start needs them.
+    let mut later = on(disk(volume()), true, vec![]);
+    assert_eq!(unlock(&mut later, &mut [0; page::LEN]), Ok(Ready::Page));
+    let mut first = on(disk(Image::new(MIN_BLOCKS)), true, vec![]);
+    let done = unlock(&mut first, &mut [0; page::LEN]);
+    assert_eq!(done, Err(Halt::Prompt(Stop::NoRandom)));
+    assert!(first.console.shown.contains("no random numbers"));
+    // Nor is a disk that nobody is asked about a reason to want a keyboard.
+    let mut none = on(Computer(vec![]), false, vec![]);
+    let done = unlock(&mut none, &mut [0; page::LEN]);
+    assert_eq!(done, Ok(Ready::Nothing(Note::NoPartition)));
+}
+
+/// Every text is a different one, fits a screen of 80 columns or a little
+/// more, ends its line, and says what comes next.
+#[test]
+fn each_text_says_what_to_do() {
+    let notes = Note::ALL.map(Note::text);
+    let halts = Halt::ALL.map(Halt::text);
+    let next = ["Storage will", "Make it again", "Start it with", "It stays"];
+    for text in notes {
+        assert_eq!(text.matches("\r\n").count(), 1, "{text}");
+        assert!(next.iter().any(|n| text.contains(n)), "{text}");
+    }
+    for text in halts {
+        assert!(text.to_lowercase().contains("start"), "{text}");
+    }
+    let all: BTreeSet<_> = notes.into_iter().chain(halts).collect();
+    assert_eq!(all.len(), notes.len() + halts.len());
+    for text in all {
+        assert!(text.is_ascii() && text.ends_with("\r\n"));
+        assert!(text.lines().all(|l| l.len() <= 86), "{text}");
+    }
+}

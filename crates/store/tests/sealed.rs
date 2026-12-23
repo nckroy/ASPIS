@@ -19,7 +19,7 @@ use aspis_store::{
         root::{MAX_GENESIS, ROOT_BLOCKS, ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::{self, MountReport, Probe, probe},
+    mount::{self, MountReport, Probe, has_second_lock, probe, records},
     testing::{
         Committed, Image, KEY, LOCK, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload,
         ledger, mount, numbers,
@@ -254,8 +254,26 @@ fn a_root_record_of_somebody_elses_making() {
             forge(&mut one, slot, |o| o[at] = octet);
             let (report, wrote) = mounted(&one, &mut room);
             assert_eq!((report.err(), wrote), (Some(Error::Unsupported), false));
+            let mut disk = SimDisk::from_image(one.clone());
+            assert_eq!(
+                records(&mut disk, room.work()),
+                Err(Error::Unsupported),
+                "{at}"
+            );
+            let second = has_second_lock(&mut disk, room.work());
+            assert_eq!(second, Ok(at == 10168), "{at}");
+            // One that is torn as well says nothing.
+            one.flip(SLOTS[slot], 60, 1);
+            let second = has_second_lock(&mut SimDisk::from_image(one), room.work());
+            assert_eq!(second, Ok(false), "{at}");
         }
     }
+    let mut disk = SimDisk::from_image(image);
+    assert_eq!(has_second_lock(&mut disk, room.work()), Ok(false));
+    disk.break_block(SLOTS[1]);
+    assert_eq!(has_second_lock(&mut disk, room.work()), Err(Error::Media));
+    let events = disk.events();
+    assert_eq!(events, 0);
 }
 
 /// Somebody puts old blocks back. An old root record beside a newer one

@@ -549,6 +549,38 @@ fn the_storage_servers_program_and_its_entry_go_together() {
     record(&m, Flavor::Test, &all).expect("passes");
 }
 
+/// Whether a production image asks for a passphrase follows from its table
+/// alone. Today's has no storage row, so nobody is asked. With the row, the
+/// build's check passes, and the stub's own decision on the image that the
+/// build would make is to ask.
+#[test]
+fn a_production_image_asks_if_its_table_has_the_storage_row() {
+    let storage = entries::storage::PROGRAM;
+    let asks = |table: Vec<Entry>| {
+        let m = manifest(table);
+        let names = m.entries.iter().map(|e| e.executable.to_string());
+        let names: std::collections::BTreeSet<String> = names.collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (octets, _) = record(&m, Flavor::Production, &programs(names.clone())).expect("passes");
+        let mut image = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        image.manifest(octets);
+        for name in names.iter().copied().chain([initfs::ROOT_SERVER_NAME]) {
+            let program = Writer::program().build();
+            let added = image.add(name, initfs::Kind::Executable, program);
+            added.expect("a program");
+        }
+        let octets = image.build().expect("an image");
+        let image = initfs::Image::parse(&octets).expect("parses");
+        (names.contains(&storage), aspis_unlock::asks(&image))
+    };
+    assert_eq!(asks(entries::production()), (false, false));
+
+    // What the server needs is in the table already.
+    let table = entries::production().into_iter();
+    let table = table.chain([entries::storage::server()]);
+    assert_eq!(asks(table.collect()), (true, true));
+}
+
 /// The display driver looks for what its row gives by the row's names. Two of
 /// its routes may be absent, so it never takes them for granted. Production
 /// has it wait for the drivers that are asked for, and the boot test, which

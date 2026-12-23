@@ -50,6 +50,7 @@ members = [
     "crates/gpt",
     "crates/storage",
     "crates/seal",
+    "crates/unlock",
     "crates/idl-rt",
     "crates/call",
     "crates/session",
@@ -185,6 +186,8 @@ aspis-object-id = { path = "crates/object-id", default-features = false }
 # How a node's keys are sealed (C25). Without its default feature it has the
 # disk's lock alone and needs no heap, as the storage server takes it.
 aspis-seal = { path = "crates/seal", default-features = false }
+# What the boot stub does about the disk's passphrase (C22).
+aspis-unlock = { path = "crates/unlock" }
 # The object store's format and logic (ADR 0077).
 aspis-store = { path = "crates/store" }
 # The storage server's logic, over traits (ADR 0077).

@@ -342,6 +342,17 @@ impl Root {
         self.check_private()
     }
 
+    /// Whether the record is whole, of this version, and has something in the
+    /// place of a second lock, which this code doesn't know. [`Self::check`]
+    /// says [`Refusal::Unsupported`] for it, as it does for much else.
+    pub fn has_second_lock(&self) -> bool {
+        let o = &self.0;
+        part(o, 0, 8) == MAGIC
+            && self.is_ours()
+            && !is_zero(o, AT_SECOND_LOCK, AT_UNUSED)
+            && self.checksum() == self.compute(part(o, 0, BLOCK_SIZE))
+    }
+
     /// Whether the record says that it is of this version of the format.
     fn is_ours(&self) -> bool {
         let o = &self.0;

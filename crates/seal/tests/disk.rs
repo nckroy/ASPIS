@@ -214,7 +214,18 @@ fn what_is_refused_first_at_a_weak_cost() {
         let judged = Lock::judge(&lock).map(|(_, cost)| (cost.memory_kib(), cost.passes()));
         let want = right.then_some((memory, passes)).ok_or(Error::Cost);
         assert_eq!(judged, want);
+        // The tests' own judge takes one cost more, and no other.
+        let judged = Lock::judge_allowing_the_weak_cost_for_tests(&lock);
+        let judged = judged.map(|(_, cost)| (cost.memory_kib(), cost.passes()));
+        assert_eq!(judged, want);
     }
+    // The weak one, which a product refuses.
+    let mut lock: [u8; LEN] = array("lock");
+    lock[4..8].copy_from_slice(&256u32.to_be_bytes());
+    lock[8..12].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(Lock::judge(&lock).err(), Some(Error::Cost));
+    let (_, cost) = Lock::judge_allowing_the_weak_cost_for_tests(&lock).unwrap();
+    assert_eq!(cost, SealCost::weak_for_tests());
 }
 
 /// Zeros are no key, wherever they come from.

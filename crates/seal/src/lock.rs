@@ -192,6 +192,20 @@ impl Lock {
         Ok((Self::fields(octets)?, cost))
     }
 
+    /// As [`Self::judge`], and it takes the weak cost of tests too. For the
+    /// boot stub of a test build and for the tools that look at its disks.
+    #[cfg(feature = "testing")]
+    pub fn judge_allowing_the_weak_cost_for_tests(
+        octets: &[u8; LEN],
+    ) -> Result<(Self, crate::SealCost), Error> {
+        let weak = crate::SealCost::weak_for_tests();
+        Self::known(octets)?;
+        if Self::cost(octets) == [weak.memory_kib(), weak.passes()] {
+            return Ok((Self::fields(octets)?, weak));
+        }
+        Self::judge(octets)
+    }
+
     fn known(octets: &[u8; LEN]) -> Result<(), Error> {
         if octets[..2] != FORMAT.to_be_bytes() {
             return Err(Error::Format);

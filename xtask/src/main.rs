@@ -1319,6 +1319,8 @@ fn host_tests() {
                 "-p",
                 "aspis-seal",
                 "-p",
+                "aspis-unlock",
+                "-p",
                 "aspis-gpt",
                 "-p",
                 "xtask",
@@ -2313,24 +2315,24 @@ fn turns_on(manifest: &str, package: &str, feature: &str) -> bool {
     names_package && names_feature
 }
 
-/// The manifest that names aspis-seal, and has a `testing` feature of other
-/// crates beside it, with each line of its that names aspis-seal. None of
+/// The manifests that name aspis-seal, and have a `testing` feature of other
+/// crates beside it, with each line of theirs that names aspis-seal. None of
 /// them turns on aspis-seal's.
-const SEAL_BESIDE_TESTING: (&str, &[&str]) = (
-    "crates/storage/Cargo.toml",
+const SEAL_BESIDE_TESTING: (&[&str], &[&str]) = (
+    &["crates/storage/Cargo.toml", "crates/unlock/Cargo.toml"],
     &[
         "aspis-seal.workspace = true",
         "aspis-seal = { workspace = true, features = [\"passphrase\"] }",
     ],
 );
 
-/// Whether this manifest is [`SEAL_BESIDE_TESTING`]'s, and says of
+/// Whether this manifest is one of [`SEAL_BESIDE_TESTING`]'s, and says of
 /// aspis-seal only what that one may.
 fn names_seal_harmlessly(path: &str, manifest: &str) -> bool {
     let (beside, lines) = SEAL_BESIDE_TESTING;
     let names = |line: &&str| !line.trim_start().starts_with('#') && line.contains("aspis-seal");
     let mut named = manifest.lines().filter(names);
-    path == beside && named.all(|line| lines.contains(&line.trim()))
+    beside.contains(&path) && named.all(|line| lines.contains(&line.trim()))
 }
 
 /// Whether the manifest `path` may turn on aspis-seal's `testing` feature.
@@ -2582,6 +2584,8 @@ fn lint() {
         "-p",
         "aspis-seal",
         "-p",
+        "aspis-unlock",
+        "-p",
         "aspis-gpt",
         "-p",
         "xtask",
@@ -2719,7 +2723,8 @@ fn lint() {
     // entropy service's logic, with the seed hook that test builds turn on,
     // aspis-random, its clients' (C21), aspis-display, a display driver's
     // (C24), aspis-seal, how a node's keys are sealed, without its `testing`
-    // feature (C25), and aspis-panic-record, what the kernel's panic path
+    // feature (C25), aspis-unlock, what the stub does with the disk's
+    // passphrase (C22), and aspis-panic-record, what the kernel's panic path
     // writes with (C73).
     run_cmd(
         cargo()
@@ -2743,6 +2748,7 @@ fn lint() {
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
+            .args(["-p", "aspis-unlock"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
@@ -3481,27 +3487,30 @@ mod tests {
         assert!(manifests_naming("aspis-seal", "testing").contains("crates/seal/Cargo.toml"));
     }
 
-    /// The storage server's manifest names aspis-seal beside other crates'
-    /// `testing`. As it is that is no harm, and with one more word it is.
+    /// Two manifests name aspis-seal beside other crates' `testing`. As they
+    /// are that is no harm, and with one more word it is.
     #[test]
-    fn the_storage_servers_manifest_may_name_aspis_seal() {
-        let (path, lines) = SEAL_BESIDE_TESTING;
-        let real = fs::read_to_string(root().join(path)).unwrap();
-        assert!(manifests_naming("aspis-seal", "testing").contains(path));
-        assert!(names_seal_harmlessly(path, &real));
-        assert!(!names_seal_harmlessly("crates/keys/Cargo.toml", &real));
+    fn some_manifests_may_name_aspis_seal() {
+        let (paths, lines) = SEAL_BESIDE_TESTING;
+        let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
         for line in lines {
-            assert!(real.contains(line), "{line}");
+            assert!(paths.iter().any(|p| read(p).contains(line)), "{line}");
         }
-        for more in [
-            "aspis-seal = { workspace = true, features = [\"testing\"] }",
-            "aspis-seal = { workspace = true, features = [\"passphrase\", \"testing\"] }",
-            "tests = [\"aspis-seal/testing\"]",
-            "tests = [\"aspis-seal?/testing\"]",
-            "[dependencies.aspis-seal]\nfeatures = [\"testing\"]",
-        ] {
-            let text = format!("{real}\n{more}\n");
-            assert!(!names_seal_harmlessly(path, &text), "{more}");
+        for path in paths {
+            let real = read(path);
+            assert!(manifests_naming("aspis-seal", "testing").contains(*path));
+            assert!(names_seal_harmlessly(path, &real));
+            assert!(!names_seal_harmlessly("crates/keys/Cargo.toml", &real));
+            for more in [
+                "aspis-seal = { workspace = true, features = [\"testing\"] }",
+                "aspis-seal = { workspace = true, features = [\"passphrase\", \"testing\"] }",
+                "tests = [\"aspis-seal/testing\"]",
+                "tests = [\"aspis-seal?/testing\"]",
+                "[dependencies.aspis-seal]\nfeatures = [\"testing\"]",
+            ] {
+                let text = format!("{real}\n{more}\n");
+                assert!(!names_seal_harmlessly(path, &text), "{path}: {more}");
+            }
         }
     }
 

@@ -23,6 +23,16 @@ pub const NEW_PASSES: u32 = 3;
 /// 128 or 64 MiB.
 pub const NEW_KIB: [u32; 3] = [256 << 10, 128 << 10, 64 << 10];
 
+/// What a program has that can take the weak cost of tests. `cargo xtask
+/// check-production` looks for it in every image.
+#[cfg(feature = "testing")]
+pub const WEAK_COST_MARKER: &[u8; 20] = b"ASPIS-TEST-WEAK-COST";
+
+/// Kept in a loaded section of every program that links the weak cost.
+#[cfg(feature = "testing")]
+#[used]
+static WEAK_COST_KEPT: [u8; 20] = *WEAK_COST_MARKER;
+
 /// A cost within the bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealCost(Cost);
@@ -40,6 +50,8 @@ impl SealCost {
     /// derivation takes a fraction of a millisecond.
     #[cfg(feature = "testing")]
     pub fn weak_for_tests() -> Self {
+        // Whoever calls this has the marker, whatever its linker drops.
+        core::hint::black_box(&WEAK_COST_KEPT);
         Self(Cost::new(256, 1).expect("at least 8 KiB and a pass"))
     }
 

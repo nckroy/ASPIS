@@ -130,6 +130,7 @@ const OLD_ONE: &str = "\
 If somebody else knows the old passphrase, a new one may not keep them out of\r
 this disk. Erase the disk instead.\r\n";
 const TYPE: &str = "Type this node's passphrase to start it, or the word change to replace it.\r\n";
+const TYPE_ALONE: &str = "Type this node's passphrase to start it.\r\n";
 const PASSPHRASE: &str = "Passphrase: ";
 const PRESENT: &str = "Present passphrase: ";
 const NEW: &str = "New passphrase: ";
@@ -176,6 +177,23 @@ pub fn first_start<M: Machine>(on: &mut M) -> Result<New<M::Made>, Stop> {
     talk.on.show(FIRST)?;
     talk.on.show(CHOOSE)?;
     talk.new_one(salt, step)
+}
+
+/// Every later start of a node that has a disk's lock and no slot: asks for
+/// the passphrase until it is right. The word `change` isn't offered, and no
+/// random numbers are drawn, since nothing here writes a new lock without a
+/// key service.
+pub fn unlock<M: Machine>(on: &mut M) -> Result<M::Opened, Stop> {
+    let mut talk = Talk::new(on);
+    talk.on.drop_keys()?;
+    let mut tries = 0u32;
+    loop {
+        talk.on.show(TYPE_ALONE)?;
+        let phrase = talk.line(PASSPHRASE)?;
+        if let Some(opened) = talk.try_it(&phrase, &mut tries)? {
+            return Ok(opened);
+        }
+    }
 }
 
 /// Every later start: asks for the passphrase of the stored record until it

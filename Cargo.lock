@@ -734,6 +734,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-unlock"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-gpt",
+ "aspis-seal",
+ "aspis-store",
+ "initfs",
+]
+
+[[package]]
 name = "aspis-virtio"
 version = "0.1.0"
 
@@ -856,7 +867,9 @@ dependencies = [
  "aspis-object-id",
  "aspis-spawn",
  "aspis-storage",
+ "aspis-unlock",
  "idl-rt",
+ "initfs",
 ]
 
 [[package]]
