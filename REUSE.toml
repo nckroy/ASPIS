@@ -246,14 +246,6 @@ precedence = "override"
 SPDX-FileCopyrightText = "The Rust Project Developers"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
 
-# The licenses of compiler_builtins, which is linked into every Rust program:
-# parts of it are under the Apache license with LLVM's exception.
-[[annotations]]
-path = ["third_party/rust-std/LICENSE-compiler-builtins"]
-precedence = "override"
-SPDX-FileCopyrightText = "The Rust Project Developers"
-SPDX-License-Identifier = "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)"
-
 # Lists that the build compares, and std-programs/'s lock file.
 [[annotations]]
 path = [
