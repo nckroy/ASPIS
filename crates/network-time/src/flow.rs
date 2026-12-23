@@ -54,8 +54,9 @@ pub(crate) enum Went {
     Out,
     /// There was no room for it.
     Nowhere,
-    /// The network is at fault: there is no route or no address, or the next
-    /// node on the way is silent.
+    /// There is no route or no address, or the next node on the way is
+    /// silent. That is the network's fault, unless somebody named a name
+    /// server's address (`Network::is_named`).
     NoWay,
     /// That destination is at fault, or the packet's length.
     Refused,

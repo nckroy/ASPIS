@@ -171,6 +171,8 @@ pub trait Outside {
     fn name_server(&self, n: usize) -> Option<Ipv6Addr>;
 
     fn open_datagrams(&mut self) -> Result<(), NoWay>;
+    /// If this fails for port 53 of a name server, a name was asked for: no
+    /// time is ever asked for there.
     fn send_datagram(&mut self, to: Ipv6Addr, port: u16, data: &[u8]) -> Result<(), NoWay>;
     /// The next datagram, with its sender, the port and its length. One that
     /// is longer than `into` has a longer length, and is of no use.

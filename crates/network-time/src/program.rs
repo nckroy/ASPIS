@@ -9,7 +9,7 @@
 //! makes calls to servers of the node, each with a limit of [`CALL`], and
 //! all of a turn end [`TURN`] after its start. A call past that fails, and
 //! its server counts as gone. Only the entropy service has [`SEED_MS`]
-//! of its own.
+//! of its own, and the close of a session that is dropped has a second.
 //!
 //! **A wait has an end.** A thread can wait on one eventcount at a time, and
 //! there are several. So it waits on the one that matters most, and looks at
@@ -40,7 +40,8 @@ use crate::tls::{Connection, SEED_LEN};
 /// How long one call of the network's server or the time service may take,
 /// in nanoseconds.
 pub const CALL: u64 = 5 * SECOND;
-/// How long all calls of one turn may take together.
+/// How long all calls of one turn may take together, but for those that the
+/// module docs name.
 pub const TURN: u64 = 15 * SECOND;
 /// How often a round looks at what it doesn't wait on.
 pub const LOOK_ASKING: u64 = SECOND;
