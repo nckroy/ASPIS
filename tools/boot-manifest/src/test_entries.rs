@@ -24,14 +24,19 @@
 //!   entries that it lends to.
 //! - [`Table::Attack`]: the memory server with little to lend, entries that
 //!   attack it, and honest ones beside them.
+//! - [`Table::Entropy`]: the entropy service, as a production image has it,
+//!   with its clients (C21). There is no PCI bus, and so no other source than
+//!   the processor's and the one that a client plays.
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::Manifest;
+use aspis_interfaces::aspis::entropy::{source::v1 as source, v1 as randomness};
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
 use crate::entries;
+use crate::entries::entropy as service;
 use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
 };
@@ -69,6 +74,7 @@ pub enum Table {
     Due,
     Memory,
     Attack,
+    Entropy,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -78,7 +84,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 11] = [
+    pub const ALL: [Table; 12] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -90,6 +96,7 @@ impl Table {
         Table::Due,
         Table::Memory,
         Table::Attack,
+        Table::Entropy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -105,11 +112,12 @@ impl Table {
             Table::Due => "due",
             Table::Memory => "memory",
             Table::Attack => "attack",
+            Table::Entropy => "entropy",
         }
     }
 
     /// Every entry of it that `programs/test-entry` or `programs/test-device`
-    /// is, by its name.
+    /// is, by its name. The other entries are production's.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
             Table::Main => main(),
@@ -123,6 +131,7 @@ impl Table {
             Table::Due => due(),
             Table::Memory => memory(),
             Table::Attack => attack(),
+            Table::Entropy => entropy(),
         }
     }
 
@@ -137,6 +146,12 @@ impl Table {
     /// The entries that go into an image.
     pub fn entries(self) -> Vec<Entry> {
         match self {
+            // The service, and then its clients, each of which knows its
+            // place in this list ([`CLIENTS_FROM`]).
+            Table::Entropy => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                [service::entropy()].into_iter().chain(clients).collect()
+            }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
@@ -158,7 +173,8 @@ impl Table {
             | Table::Devices
             | Table::Faults
             | Table::Memory
-            | Table::Attack => PHASES_MS,
+            | Table::Attack
+            | Table::Entropy => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -479,6 +495,55 @@ fn press() -> Vec<(&'static str, Entry)> {
                 .route("power", Resource::PowerKey)
                 .stops(StopPhase::Last)
         }),
+    ]
+}
+
+/// The place of the first client in `entropy`'s table: the service is before
+/// it.
+const CLIENTS_FROM: usize = 1;
+
+/// The entropy service's clients (C21). By the order of the table, `sources`
+/// sees the service before anything has opened its gate, on a processor
+/// without RNDRRS. It is ready once it has seen it all, and then the others
+/// start.
+fn entropy() -> Vec<(&'static str, Entry)> {
+    let of = |groups: &[&str]| vec![allows(randomness::ID, randomness::META.major, Some(groups))];
+    let source = || vec![allows(source::ID, source::META.major, None)];
+    let grant = |e: Entry, name: &str, role, what| {
+        e.grant(name, service::ENTROPY, service::MAIN, role, what)
+    };
+    // A request for physical entropy takes at most 1 ms on a slow machine, so
+    // that a budget of 2 ms has room for it.
+    let client = |name, does| {
+        doing(name, does, 0).with(|e| e.thread(Thread::on(0).budget_us(2_000, 40_000)))
+    };
+    // They wait for the gate, as every client in production will. Which of
+    // the table's entries it is, since the number of its grant
+    // follows from that, and the octets that the seed hook gives it from the
+    // number.
+    let draws = |name, at: usize| {
+        client(name, "draws").with(|e| {
+            let e = grant(e, "entropy", None, of(&["draw", "keys"]));
+            e.waits_for(condition(service::GATE))
+                .ready_within_ms(60_000)
+                .env("ENTRY", (CLIENTS_FROM + at).to_string())
+        })
+    };
+    vec![
+        client("sources", "sources").with(|e| {
+            let e = grant(e, "entropy", None, of(&["draw", "keys"]));
+            // The role of a virtio random number generator, and of none.
+            let e = grant(e, "source", Some(1), source());
+            let e = grant(e, "unfit", Some(4), source());
+            // A longer budget, as a source has, so that few of its requests
+            // are cut (`programs/test-entry/src/sources.rs`).
+            e.thread(Thread::on(0).budget_us(10_000, 100_000))
+                .route("restore", Resource::RestoreSignal)
+                .ready_within_ms(60_000)
+        }),
+        draws("draws", 1),
+        // At the same time.
+        draws("draws-too", 2).with(Entry::without_previous),
     ]
 }
 

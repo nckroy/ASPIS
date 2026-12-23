@@ -12,8 +12,9 @@
 //!
 //! **The images** go in `build/boot-test/<images>/`: the test build's
 //! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], for the
-//! devices' of [`programs::DEVICE_TEST`], or for the memory server's of
-//! [`programs::BOOT_TEST_MEMORY`], with a manifest of its own. A test
+//! devices' of [`programs::DEVICE_TEST`], for the memory server's of
+//! [`programs::BOOT_TEST_MEMORY`], or for the entropy service's of
+//! [`programs::ENTROPY_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
@@ -61,6 +62,8 @@ enum Images {
     Memory,
     /// The same, with less to lend, and entries that attack it.
     Attack,
+    /// The entropy service and its clients (C21).
+    Entropy,
 }
 
 /// The name of the copy in the tool's table.
@@ -84,6 +87,7 @@ impl Images {
             Images::Due => "due",
             Images::Memory => "memory",
             Images::Attack => "attack",
+            Images::Entropy => "entropy",
         }
     }
 
@@ -92,6 +96,7 @@ impl Images {
         match self {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
+            Images::Entropy => programs::ENTROPY_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -267,6 +272,10 @@ struct Run {
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
     linger_ms: u64,
+    /// The text that comes before a word which no two boots may share, such as
+    /// a digest of random octets. It is compared among the runs that are made
+    /// together.
+    unlike: Option<&'static str>,
 }
 
 /// What no run may show, whatever it is for: each is the root server's own
@@ -330,6 +339,7 @@ const EMPTY: Run = Run {
     limit_s: LIMIT,
     off_within_s: 0,
     linger_ms: 500,
+    unlike: None,
 };
 
 /// What the entries of `main` do, on any machine. `crash` ends by a fault,
@@ -1600,7 +1610,126 @@ const RUNS: &[Run] = &[
         end: End::Panic,
         ..EMPTY
     },
+    // The entropy service, with its gate and a restore (C21). One core shows
+    // a guardian or a worker that starves.
+    Run {
+        name: "entropy-a72-v2",
+        ..ENTROPY_PLAYED
+    },
+    Run {
+        name: "entropy-max-v3",
+        ..ENTROPY_REGISTER
+    },
+    Run {
+        name: "entropy-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..ENTROPY_PLAYED
+    },
+    Run {
+        name: "entropy-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..ENTROPY_PLAYED
+    },
+    Run {
+        name: "entropy-1-core-max-v3",
+        smp: 1,
+        when: When::Nightly,
+        ..ENTROPY_REGISTER
+    },
+    Run {
+        name: "entropy-8-cores-max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..ENTROPY_REGISTER
+    },
+    // The same octets on both platforms, on any number of cores.
+    Run {
+        name: "entropy-seed-a72-v2",
+        ..ENTROPY_SEED
+    },
+    Run {
+        name: "entropy-seed-max-v3",
+        config: "max-v3",
+        ..ENTROPY_SEED
+    },
+    Run {
+        name: "entropy-seed-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..ENTROPY_SEED
+    },
+    Run {
+        name: "entropy-seed-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..ENTROPY_SEED
+    },
 ];
+
+/// The entropy service and its clients: `sources`, which is ready once it has
+/// seen all that it is there for, and two that draw.
+const ENTROPY: Run = Run {
+    images: Images::Entropy,
+    reject: &[
+        " panicked: ",
+        "ended entropy ",
+        "ended sources ",
+        "ended draws",
+        "late ",
+    ],
+    end: End::Line("boot complete: 4 entries"),
+    ..EMPTY
+};
+
+/// Without RNDRRS, and so without any source: nobody gets anything until
+/// `sources` plays a device.
+const ENTROPY_PLAYED: Run = Run {
+    require: &[
+        "sources: the gate stayed closed for 3000 ms",
+        "sources: two alarms, and no credit",
+        "sources: 100 short submissions, and one cut and repeated: no alarm",
+        "sources: the gate opened at the submission that it should",
+        "sources: a restore: no output, and the generation changed at once",
+        "sources: the output is back after the restore",
+        "sources: stopped at the third alarm",
+        "draws-too: its first draw is ",
+    ],
+    order: &[("sources: the gate stayed closed", "entropy run 1 reports ")],
+    unlike: Some("draws: its first draw is "),
+    ..ENTROPY
+};
+
+/// With it, which alone opens the gate.
+const ENTROPY_REGISTER: Run = Run {
+    config: "max-v3",
+    require: &[
+        "entropy run 1 reports ",
+        "sources: RNDRRS alone opened the gate",
+        "sources: RNDRRS gave physical entropy",
+        "sources: the output is back after the restore",
+        "draws-too: its first draw is ",
+    ],
+    unlike: Some("draws: its first draw is "),
+    ..ENTROPY
+};
+
+/// With the seed hook. The digests are those of what the two clients draw,
+/// each its own.
+const ENTROPY_SEED: Run = Run {
+    args: "root.entropy.seed=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
+           root.draws.seed=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
+           root.draws-too.seed=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
+           root.sources.hook=1",
+    require: &[
+        "entropy: all output comes from the seed on the command line",
+        "draws: 1000 octets of the hook's, d6655b40fc3aa79040a15733ff370a20",
+        "draws-too: 1000 octets of the hook's, 6431f7917d792eca89b0274970dbe0f3",
+    ],
+    ..ENTROPY
+};
 
 /// The reason that `test.power` gives.
 const TEST_POWER: u32 = 0xc72;
@@ -1662,10 +1791,20 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
         make(i, &programs::build(Flavor::Test, i.programs()));
     }
     let mut failed = Vec::new();
+    let mut unlike: Vec<(&str, String)> = Vec::new();
     for r in runs {
         eprintln!("xtask: boot test {}", r.name);
         let start = Instant::now();
-        match boot(r) {
+        let passed = boot(r).and_then(|seen| match r.unlike {
+            Some(before) => {
+                let word = word_after(&seen, before).ok_or(format!("no word after {before}"))?;
+                let shared = unlike.iter().find(|(_, w)| *w == word).map(|(of, _)| *of);
+                unlike.push((r.name, word));
+                shared.map_or(Ok(()), |of| Err(format!("{before}what it was in {of}")))
+            }
+            None => Ok(()),
+        });
+        match passed {
             Ok(()) => eprintln!(
                 "xtask: boot test {} passed in {:.1} s",
                 r.name,
@@ -1683,9 +1822,17 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
 /// The initial image of a boot with no entries, whose root server is every
 /// row's, after a test build.
 pub fn empty_image() -> Vec<u8> {
-    let built = programs::build(Flavor::Test, programs::BOOT_TEST);
-    make(Images::Empty, &built);
-    let file = out().join(Images::Empty.name()).join("initfs.img");
+    image(Images::Empty)
+}
+
+/// That of a boot with the entropy service.
+pub fn entropy_image() -> Vec<u8> {
+    image(Images::Entropy)
+}
+
+fn image(images: Images) -> Vec<u8> {
+    make(images, &programs::build(Flavor::Test, images.programs()));
+    let file = out().join(images.name()).join("initfs.img");
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
@@ -1717,7 +1864,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Press
         | Images::Due
         | Images::Memory
-        | Images::Attack => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Attack
+        | Images::Entropy => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -1847,8 +1995,15 @@ fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
     of.iter().map(|&(a, b)| (a.into(), b.into())).collect()
 }
 
-/// Boots one run.
-fn boot(r: &Run) -> Result<(), String> {
+/// The word that follows the first `before` in `seen`.
+fn word_after(seen: &str, before: &str) -> Option<String> {
+    let (_, rest) = seen.split_once(before)?;
+    let word = rest.split_whitespace().next()?;
+    Some(word.to_string())
+}
+
+/// Boots one run, and returns what it showed.
+fn boot(r: &Run) -> Result<String, String> {
     let mut r = *r;
     if let Some(restarts) = &mut r.restarts {
         if let Ok(seed) = env::var(SEED) {
@@ -1857,7 +2012,7 @@ fn boot(r: &Run) -> Result<(), String> {
         eprintln!("xtask: {}", restarts.said());
     }
     let (status, seen) = qemu::run_capturing(&options(&r));
-    judge(&r, status, &seen)
+    judge(&r, status, &seen).map(|()| seen)
 }
 
 /// Whether a run that ended with `status` and showed `seen` passed.
@@ -2012,6 +2167,15 @@ mod tests {
             lines::any_of("started store run 1", &options(&MAIN).reject),
             None
         );
+    }
+
+    #[test]
+    fn the_word_after_a_text() {
+        let seen = "user:4: draws: its first draw is 0f1e\r\nuser:4: ready draws run 1\r\n";
+        let word = |before| word_after(seen, before);
+        assert_eq!(word("draws: its first draw is ").as_deref(), Some("0f1e"));
+        assert_eq!(word("draws-too: its first draw is "), None);
+        assert_eq!(word("run 1"), None);
     }
 
     #[test]

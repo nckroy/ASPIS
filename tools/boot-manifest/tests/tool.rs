@@ -226,7 +226,9 @@ fn each_entry_has_a_behavior() {
     let main = std::fs::read_to_string(main).expect("read");
     let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
     for m in tables.map(Table::manifest) {
-        let is_other = |e: &types::Entry<'_>| *e.executable == *entries::memory::PROGRAM;
+        // Production's entries are other programs.
+        let others = [entries::memory::PROGRAM, entries::entropy::ENTROPY_SERVICE];
+        let is_other = |e: &types::Entry<'_>| others.contains(&&*e.executable);
         for e in m.entries.iter().filter(|e| !is_other(e)) {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
@@ -237,6 +239,22 @@ fn each_entry_has_a_behavior() {
             );
         }
     }
+}
+
+/// An entry that is told its place in the table is told the right one: its
+/// grant's number follows from it.
+#[test]
+fn a_place_in_the_table_is_the_real_one() {
+    let mut seen = 0;
+    for m in Table::ALL.into_iter().map(Table::manifest) {
+        for (n, e) in m.entries.iter().enumerate() {
+            if let Some(place) = env::get(&e.environment, "ENTRY") {
+                assert_eq!(place, n.to_string().as_bytes(), "{}", &*e.name);
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 2);
 }
 
 fn programs_dir() -> PathBuf {

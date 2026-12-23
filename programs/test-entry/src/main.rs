@@ -41,6 +41,7 @@ mod crowd;
 mod deaf;
 mod deaf_client;
 mod done;
+mod draws;
 mod driver;
 mod early;
 mod flaky;
@@ -61,9 +62,11 @@ mod offer;
 mod paged;
 mod panics;
 mod pieces;
+mod randomness;
 mod server;
 mod short;
 mod silent;
+mod sources;
 mod stopping;
 mod store;
 mod threads;
@@ -354,6 +357,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"deaf" => deaf::run(p),
         b"deaf-client" => deaf_client::run(p),
         b"done" => done::run(p),
+        b"draws" => draws::run(p),
         b"driver" => driver::run(p),
         b"early" => early::run(p),
         b"flaky" => flaky::run(p),
@@ -374,6 +378,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"pieces" => pieces::run(p),
         b"short" => short::run(p),
         b"silent" => silent::run(p),
+        b"sources" => sources::run(p),
         b"stopping" => stopping::run(p),
         b"store" => store::run(p),
         b"threads" => threads::run(p),

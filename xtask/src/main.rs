@@ -642,22 +642,30 @@ const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 /// a loaded segment.
 const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
 
+/// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
+/// rule 13; `aspis_entropy::hook::MARKER`), which the service's test build
+/// carries in a loaded segment: with the hook, all "randomness" comes from a
+/// seed that somebody chose.
+const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 4] = [
+const PROGRAM_MARKERS: [&[u8]; 5] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
     DISK_KEY_MARKER,
+    SEED_HOOK_MARKER,
 ];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
 /// programs' (C12), fuzz mode's (C71), the kernel argument `test.power`'s
 /// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]), the boot
 /// monitor's ([`MONITOR_MARKER`]), the early shutdown's
-/// ([`EARLY_OFF_MARKER`]) and the known disk key's ([`DISK_KEY_MARKER`]):
+/// ([`EARLY_OFF_MARKER`]), the known disk key's ([`DISK_KEY_MARKER`]) and
+/// the seed hook's ([`SEED_HOOK_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 9] = [
+const TEST_MARKERS: [&[u8]; 10] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -667,14 +675,8 @@ const TEST_MARKERS: [&[u8]; 9] = [
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
     DISK_KEY_MARKER,
+    SEED_HOOK_MARKER,
 ];
-
-/// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
-/// rule 13; `aspis_entropy::hook::MARKER`): with it, all "randomness" comes
-/// from a seed that somebody chose. No production image holds it. It isn't
-/// one of the [`TEST_MARKERS`], since no test image holds it either until
-/// C21's step 4 builds the service.
-const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
 /// offset.
@@ -889,6 +891,25 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that the entropy service of a boot test's image has the seed hook,
+/// as [`check_production`] would find it in a production image: its marker.
+/// The test entries hold it too, so the service's own program is looked at.
+fn check_seed_hook(bytes: &[u8]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let e = image
+        .entry("entropy-service")
+        .ok_or("the boot test's initfs.img has no entropy service")?;
+    let loaded = program_loaded(e.data);
+    if loaded.iter().any(|l| has_marker(l, SEED_HOOK_MARKER)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the boot test's entropy service lacks {} in a loaded segment: check-production can't \
+         see it",
+        String::from_utf8_lossy(SEED_HOOK_MARKER)
+    ))
+}
+
 /// Checks that the test images hold what [`check_production`] looks for,
 /// so a change in the images' format can't make that check pass unseen.
 fn check_test_markers() {
@@ -918,15 +939,14 @@ fn check_test_markers() {
     // The test images' root server is another program, so the monitor is in
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
+    check_seed_hook(&boot_test::entropy_image()).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
 /// Fails if a production image holds test-only code (ADR 0036, rule 8):
-/// any of the [`TEST_MARKERS`] or the seed hook's ([`SEED_HOOK_MARKER`])
-/// anywhere in it, or the test trap's
+/// any of the [`TEST_MARKERS`] anywhere in it, or the test trap's
 /// `svc #0x7e57`, the UART read's `svc #0x1f01` or a semihosting call
-/// (`hlt #0xf000`) in what it loads
-/// ([`loaded`], and for `initfs.img`, [`initfs_loaded`]). Fails too if
+/// (`hlt #0xf000`) in what it loads ([`loaded`], and for `initfs.img`, [`initfs_loaded`]). Fails too if
 /// `initfs.img` has no root server (ADR 0073, rule 10).
 fn check_production() {
     let out = Flavor::Production.out();
@@ -940,7 +960,7 @@ fn check_production() {
 /// [`check_production`]'s check of one image.
 fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     let hlt_f000 = 0xd45e_0000u32.to_le_bytes();
-    for marker in TEST_MARKERS.into_iter().chain([SEED_HOOK_MARKER]) {
+    for marker in TEST_MARKERS {
         if has_marker(bytes, marker) {
             return Err(format!(
                 "{name} holds the test marker {}",
@@ -2598,10 +2618,13 @@ fn lint() {
             let more = programs::KERNEL_FUZZ
                 .iter()
                 .chain(programs::BOOT_TEST_MEMORY)
-                .chain(programs::DEVICE_TEST);
+                .chain(programs::DEVICE_TEST)
+                .chain(programs::ENTROPY_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
+            let hook = programs::features(flavor, programs::ENTROPY_TEST);
+            c.args(["--features", hook.expect("the seed hook")]);
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
     }
@@ -2996,6 +3019,30 @@ mod tests {
         assert!(e.contains("lacks the UART read's svc"), "{e}");
         let e = check_monitor(&image("test-entry", program(rodata, text))).unwrap_err();
         assert!(e.contains("no root server"), "{e}");
+    }
+
+    /// The boot test's image with the entropy service: the service itself
+    /// carries the seed hook's marker in what it loads.
+    #[test]
+    fn the_seed_hooks_check() {
+        let program = |marker_at: u64| {
+            let mut w = Writer::program();
+            w.patch(marker_at, SEED_HOOK_MARKER);
+            w.build()
+        };
+        let image = |name: &str, program: Vec<u8>| {
+            let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+            b.manifest(Vec::new());
+            b.add(name, initfs::Kind::Executable, program).unwrap();
+            b.build().unwrap()
+        };
+        let (rodata, unloaded) = (layout::RELRO + 0x40, layout::DATA + 0x800);
+        let check = |name, at| check_seed_hook(&image(name, program(at)));
+        assert_eq!(check("entropy-service", rodata), Ok(()));
+        let e = check("entropy-service", unloaded).unwrap_err();
+        assert!(e.contains("lacks ASPIS-ENTROPY-HOOK"), "{e}");
+        let e = check("test-entry", rodata).unwrap_err();
+        assert!(e.contains("no entropy service"), "{e}");
     }
 
     /// The image with no root server keeps every other entry, and an image
