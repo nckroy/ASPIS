@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# Cedar's functions that parse text or JSON without a limit on its depth or
+# its size (C26a). `aspis_policy_load::Policies::load` is the one way in for a
+# policy's text.
+disallowed-methods = [
+    { path = "cedar_policy::Policy::parse", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Policy::parse_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Policy::from_json", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Policy::from_json_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Policy::from_pst", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Template::parse", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Template::parse_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Template::from_json", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Template::from_json_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Template::from_pst", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_str_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_str", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_str_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_value", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_value_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_file", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::PolicySet::from_json_file_with_depth_limit", reason = "has no limit on depth or size: use aspis_policy_load::Policies::load" },
+    { path = "cedar_policy::Expression::parse_with_depth_limit", reason = "reads policy text past the limits of aspis_policy_load" },
+    { path = "cedar_policy::RestrictedExpression::parse_with_depth_limit", reason = "reads policy text past the limits of aspis_policy_load" },
+    { path = "core::str::FromStr::from_str", reason = "Cedar's parsers by this trait have no limit: name another function, or say why at the call" },
+    { path = "str::parse", reason = "Cedar's parsers by this trait have no limit: name another function, or say why at the call" },
+    { path = "cedar_policy::Context::from_json_value", reason = "has no limit on values: use aspis_policy_load::context" },
+    { path = "cedar_policy::Context::from_json_str", reason = "has no limit on values: use aspis_policy_load::context" },
+    { path = "cedar_policy::Context::from_json_file", reason = "has no limit on values: use aspis_policy_load::context" },
+]

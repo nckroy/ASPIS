@@ -109,8 +109,10 @@ members = [
 # The fuzz targets are a separate workspace with their own lock file, so
 # fuzz dependencies never enter this one (ADR 0068, rule 3). third_party/
 # holds other projects' code with ASPIS's patches (C29): not a member, so
-# it isn't formatted, linted or tested as ours.
-exclude = ["fuzz", "third_party"]
+# it isn't formatted, linted or tested as ours. std-programs/ is the
+# workspace of the programs with `std` and Cedar (C26a), with a lock file of
+# its own too.
+exclude = ["fuzz", "std-programs", "third_party"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-policy-load"
+description = "The one way a policy's text gets to Cedar: with limits on its octets, its words and signs, and its depth (C26a)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered (iCloud's conflict copies).
+autotests = false
+
+[dependencies]
+cedar-policy.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# ASPIS's own heap, in which tests/worst.rs measures Cedar.
+aspis-rt = { workspace = true, features = ["heap"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "load"
+path = "tests/load.rs"
+
+# A process of its own, since it records where its one stack is.
+[[test]]
+name = "cedar_alone"
+path = "tests/cedar_alone.rs"
+
+# A program of its own, without the test harness: the heap takes two threads,
+# and each case has a process, with a stack as small as the program's.
+[[test]]
+name = "worst"
+path = "tests/worst.rs"
+harness = false

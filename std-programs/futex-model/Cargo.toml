@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "futex-model"
+description = "Rust's own locks, as ASPIS's std has them, run against a model of the kernel's word waits (C26a): tests only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

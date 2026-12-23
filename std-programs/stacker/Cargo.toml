@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "stacker"
+description = "ASPIS's stand-in for the crate of this name, with the two functions that Cedar uses (C26a)"
+# The version that it stands in for, which Cargo's `[patch]` compares.
+version = "0.1.25"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+autotests = false
+
+[dependencies]
+aspis-rt.workspace = true
+
+[lints]
+workspace = true

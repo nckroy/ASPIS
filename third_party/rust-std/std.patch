@@ -1,0 +1,244 @@
+diff --git a/std/build.rs b/std/build.rs
+index 98856b5..987f74f 100644
+--- a/std/build.rs
++++ b/std/build.rs
+@@ -58,6 +58,7 @@ fn main() {
+         || target_os == "nuttx"
+         || target_os == "cygwin"
+         || target_os == "vexos"
++        || target_os == "none" // ASPIS
+ 
+         // See src/bootstrap/src/core/build_steps/synthetic_targets.rs
+         || env::var("RUSTC_BOOTSTRAP_SYNTHETIC_TARGET").is_ok()
+diff --git a/std/src/sys/alloc/mod.rs b/std/src/sys/alloc/mod.rs
+index 66a2c3b..a8c1736 100644
+--- a/std/src/sys/alloc/mod.rs
++++ b/std/src/sys/alloc/mod.rs
+@@ -64,6 +64,10 @@ unsafe fn realloc_fallback(ptr: *mut u8, old_layout: Layout, new_size: usize) ->
+ }
+ 
+ cfg_select! {
++    target_os = "none" => {
++        mod aspis;
++        use aspis as imp;
++    }
+     any(target_family = "unix", target_os = "wasi", target_os = "teeos", target_os = "trusty") => {
+         mod unix;
+         use unix as imp;
+diff --git a/std/src/sys/exit.rs b/std/src/sys/exit.rs
+index b9ebe2d..0321fa8 100644
+--- a/std/src/sys/exit.rs
++++ b/std/src/sys/exit.rs
+@@ -98,6 +98,7 @@ pub fn exit(code: i32) -> ! {
+             unique_thread_exit();
+             libc::exit(code)
+         },
++        target_os = "none" => crate::sys::pal::glue::__aspis_std_exit(code),
+         target_os = "motor" => moto_rt::process::exit(code),
+         all(target_vendor = "fortanix", target_env = "sgx") => {
+             crate::sys::pal::abi::exit_with_code(code as _)
+diff --git a/std/src/sys/io/error/mod.rs b/std/src/sys/io/error/mod.rs
+index a56030f..2ea2b7b 100644
+--- a/std/src/sys/io/error/mod.rs
++++ b/std/src/sys/io/error/mod.rs
+@@ -31,7 +31,7 @@ cfg_select! {
+         mod xous;
+         pub use xous::*;
+     }
+-    any(target_os = "vexos", target_family = "wasm", target_os = "zkvm", target_os = "trusty") => {
++    any(target_os = "none", target_os = "vexos", target_family = "wasm", target_os = "zkvm", target_os = "trusty") => {
+         mod generic;
+         pub use generic::*;
+     }
+diff --git a/std/src/sys/pal/mod.rs b/std/src/sys/pal/mod.rs
+index 88d9d42..4c0013d 100644
+--- a/std/src/sys/pal/mod.rs
++++ b/std/src/sys/pal/mod.rs
+@@ -4,6 +4,10 @@
+ #![allow(missing_debug_implementations)]
+ 
+ cfg_select! {
++    target_os = "none" => {
++        mod aspis;
++        pub use self::aspis::*;
++    }
+     unix => {
+         mod unix;
+         pub use self::unix::*;
+diff --git a/std/src/sys/random/mod.rs b/std/src/sys/random/mod.rs
+index bc3dd50..355c5e0 100644
+--- a/std/src/sys/random/mod.rs
++++ b/std/src/sys/random/mod.rs
+@@ -97,6 +97,10 @@ cfg_select! {
+         mod zkvm;
+         pub use zkvm::fill_bytes;
+     }
++    target_os = "none" => {
++        mod aspis;
++        pub use aspis::{fill_bytes, hashmap_random_keys};
++    }
+     any(
+         all(target_family = "wasm", target_os = "unknown"),
+         target_os = "xous",
+@@ -112,6 +116,7 @@ cfg_select! {
+ }
+ 
+ #[cfg(not(any(
++    target_os = "none",
+     target_os = "linux",
+     target_os = "android",
+     all(target_family = "wasm", target_os = "unknown"),
+diff --git a/std/src/sys/sync/condvar/mod.rs b/std/src/sys/sync/condvar/mod.rs
+index 615781e..65c2986 100644
+--- a/std/src/sys/sync/condvar/mod.rs
++++ b/std/src/sys/sync/condvar/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "none", // ASPIS
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/futex/mod.rs b/std/src/sys/sync/futex/mod.rs
+index 0edb46c..d3bd3a8 100644
+--- a/std/src/sys/sync/futex/mod.rs
++++ b/std/src/sys/sync/futex/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "none" => {
++        mod aspis;
++        pub use aspis::*;
++    }
+     any(
+         target_os = "linux",
+         target_os = "android",
+diff --git a/std/src/sys/sync/mutex/mod.rs b/std/src/sys/sync/mutex/mod.rs
+index 895ab9c..a487606 100644
+--- a/std/src/sys/sync/mutex/mod.rs
++++ b/std/src/sys/sync/mutex/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "none", // ASPIS
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/once/mod.rs b/std/src/sys/sync/once/mod.rs
+index eee7edf..44b8bb7 100644
+--- a/std/src/sys/sync/once/mod.rs
++++ b/std/src/sys/sync/once/mod.rs
+@@ -10,6 +10,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "none", // ASPIS
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/sync/rwlock/mod.rs b/std/src/sys/sync/rwlock/mod.rs
+index 9991f29..18fbd1f 100644
+--- a/std/src/sys/sync/rwlock/mod.rs
++++ b/std/src/sys/sync/rwlock/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "none", // ASPIS
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/thread_parking/mod.rs b/std/src/sys/sync/thread_parking/mod.rs
+index f1385ef..406fedf 100644
+--- a/std/src/sys/sync/thread_parking/mod.rs
++++ b/std/src/sys/sync/thread_parking/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "none", // ASPIS
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/thread/mod.rs b/std/src/sys/thread/mod.rs
+index dfbfc2b..7533590 100644
+--- a/std/src/sys/thread/mod.rs
++++ b/std/src/sys/thread/mod.rs
+@@ -1,4 +1,14 @@
+ cfg_select! {
++    target_os = "none" => {
++        mod aspis;
++        pub use aspis::sleep;
++        #[expect(dead_code)]
++        mod unsupported;
++        pub use unsupported::{
++            DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, current_os_id, set_name,
++            yield_now,
++        };
++    }
+     target_os = "hermit" => {
+         mod hermit;
+         pub use hermit::{DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, sleep, yield_now};
+diff --git a/std/src/sys/thread_local/mod.rs b/std/src/sys/thread_local/mod.rs
+index f86d25e..25527fb 100644
+--- a/std/src/sys/thread_local/mod.rs
++++ b/std/src/sys/thread_local/mod.rs
+@@ -45,7 +45,7 @@ cfg_select! {
+         pub use no_threads::{EagerStorage, LazyStorage, thread_local_inner};
+         pub(crate) use no_threads::{LocalPointer, local_pointer};
+     }
+-    target_thread_local => {
++    any(target_thread_local, target_os = "none") => {
+         mod native;
+         pub use native::{EagerStorage, LazyStorage, thread_local_inner};
+         pub(crate) use native::{LocalPointer, local_pointer};
+@@ -65,7 +65,7 @@ cfg_select! {
+ /// destructors ourselves and register (through the [`guard`] module) only a
+ /// single callback that runs all of the destructors in the list.
+ #[cfg(all(
+-    target_thread_local,
++    any(target_thread_local, target_os = "none"),
+     not(all(target_family = "wasm", not(target_feature = "atomics"), not(target_os = "wasi")))
+ ))]
+ pub(crate) mod destructors {
+@@ -126,6 +126,13 @@ pub(crate) mod guard {
+                 use crate::rt::thread_cleanup;
+             }
+         }
++        target_os = "none" => {
++            // ASPIS: nothing runs at a thread's end. `aspis-rt` makes threads,
++            // and those of a program with `std` live as long as the process.
++            #[allow(unused)]
++            use super::destructors::run;
++            pub(crate) fn enable() {}
++        }
+         any(target_os = "hermit", target_os = "xous") => {
+             // `std` is the only runtime, so it just calls the destructor functions
+             // itself when the time comes.
+diff --git a/std/src/sys/time/mod.rs b/std/src/sys/time/mod.rs
+index 179c968..62c92d0 100644
+--- a/std/src/sys/time/mod.rs
++++ b/std/src/sys/time/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "none" => {
++        mod aspis;
++        use aspis as imp;
++    }
+     target_os = "motor" => {
+         use moto_rt::time as imp;
+     }
+diff --git a/std/src/thread/current.rs b/std/src/thread/current.rs
+index 3512f04..5658489 100644
+--- a/std/src/thread/current.rs
++++ b/std/src/thread/current.rs
+@@ -22,7 +22,7 @@ pub(super) mod id {
+     use super::*;
+ 
+     cfg_select! {
+-        target_thread_local => {
++        any(target_thread_local, target_os = "none") => {
+             use crate::cell::Cell;
+ 
+             #[thread_local]
