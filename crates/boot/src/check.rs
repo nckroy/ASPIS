@@ -25,7 +25,7 @@
 //! | 13 | An entry whose end reboots the node is critical |
 //! | 14 | Nothing is asked for that isn't built yet |
 //! | 15 | No deadline is 0: nothing could meet it |
-//! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time |
+//! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time. Nor is one that others have a grant or an offered session of: after its clean exit nothing starts it again, and they could never start |
 //! | 17 | In a shutdown, no entry stops after one that it has a grant or an offered session of. One with `last` never stops |
 //! | 18 | At most 4 routes give the root server's interface for shutdown: `root_interface` and `power_key` count together |
 //! | 19 | A shutdown's phases end, and those that no request shortens have some time |
@@ -43,7 +43,7 @@
 //! | 31 | `liveness_ms` is at least 4 s, and its entry has `lifecycle`, in whatever phase it stops: the question comes on that session |
 //! | 32 | What a critical entry can't start without is critical: its managers, those that offer it a session, and the makers of the conditions it waits for. So one that stays away reboots the node by its own class |
 //! | 33 | An entry with a `restart_with` grant is of class `restart` |
-//! | 34 | A `restart_bound` allows 1 to 8 restarts, in a window of at least 1 s, after a first wait from 10 ms to the window |
+//! | 34 | A `restart_bound` allows 1 to 8 restarts, in a window of at least 1 s, after a first wait from 10 ms to the window. The waits together take at most half of the window: else a server that ends as soon as it is up never ends too often, and is started again until its run numbers are used up |
 //! | 35 | The watchdog's entry is critical, since nobody else could pet an armed one. Its timeout is at least every manager's `ready_within_ms`: the root server pets it, and waits as long for a manager |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
@@ -69,7 +69,7 @@ use crate::manifest::types::{
     StopPhase, Wait,
 };
 use crate::shutdown::{self, Phase};
-use crate::supervise::MAX_RESTARTS;
+use crate::supervise::{MAX_RESTARTS, waits_ms};
 use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::memory::manage::v1 as manage;
 use aspis_interfaces::aspis::watchdog::v1 as watchdog;
@@ -420,6 +420,8 @@ pub enum Reason {
     // Rule 16.
     /// The entry makes a condition, and is of class `once`.
     ConditionOfOnce,
+    /// The entry is a manager, and is of class `once`.
+    ManagerOfOnce,
     // Rule 17.
     /// A shutdown stops the entry after one that it uses.
     StopsAfter,
@@ -511,7 +513,10 @@ pub enum Reason {
     /// The entry has a `restart_with` grant, and isn't of class `restart`.
     RestartWithClass,
     // Rule 34.
+    /// Its numbers aren't ones there can be.
     BadRestartBound,
+    /// Its waits take more than half of its window.
+    LongRestartWaits,
     // Rule 35.
     /// The watchdog's entry isn't critical.
     WatchdogNotCritical,
@@ -593,6 +598,7 @@ impl fmt::Display for Reason {
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
             NoTime => "has a deadline of 0 ms, which nothing can meet",
             ConditionOfOnce => "makes a condition, and is a task that ends",
+            ManagerOfOnce => "is a manager, and a task that ends",
             StopsAfter => "stops after an entry that it uses, in a shutdown",
             TooManyRootHolders => "is past the 4 routes for the root server's interface",
             LongPhase => "has a phase of a shutdown over 120 s, or over 300 s of them",
@@ -633,6 +639,7 @@ impl fmt::Display for Reason {
             BadRestartBound => {
                 "has a restart bound that isn't 1 to 8 restarts, 1 s or more, and 10 ms or more"
             }
+            LongRestartWaits => "has a restart bound whose waits take more than half of its window",
             WatchdogNotCritical => "drives the watchdog, and isn't critical",
             ShortWatchdog => "has a watchdog that a slow manager could set off",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
@@ -1100,19 +1107,23 @@ fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
     if e.class != Class::Restart && e.grants.iter().any(|g| g.restart_with) {
         return Err(Reason::RestartWithClass);
     }
-    let good = e.restart_bound.as_ref().is_none_or(|b| {
-        (1..=MAX_RESTARTS).contains(&b.restarts)
-            && b.window_ms >= MIN_WINDOW_MS
-            && (MIN_BACKOFF_MS..=b.window_ms).contains(&b.backoff_ms)
-    });
-    if good {
-        Ok(())
-    } else {
-        Err(Reason::BadRestartBound)
+    let Some(b) = &e.restart_bound else {
+        return Ok(());
+    };
+    if !(1..=MAX_RESTARTS).contains(&b.restarts)
+        || b.window_ms < MIN_WINDOW_MS
+        || !(MIN_BACKOFF_MS..=b.window_ms).contains(&b.backoff_ms)
+    {
+        return Err(Reason::BadRestartBound);
     }
+    // The other half is for the starts themselves.
+    if waits_ms(b) > u64::from(b.window_ms / 2) {
+        return Err(Reason::LongRestartWaits);
+    }
+    Ok(())
 }
 
-/// Rules 32 and 35. Every name is an entry's by now ([`order`]), but for the
+/// Rules 32 and 35, and rule 16 for managers. Every name is an entry's by now ([`order`]), but for the
 /// watchdog's.
 fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     let watchdog = match &m.watchdog {
@@ -1132,6 +1143,9 @@ fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         for used in grants.chain(offers) {
             let (j, r) = rows.find(&used).ok_or(at(i, Reason::UnknownEntry))?;
             managers |= bit(j);
+            if r.once {
+                return Err(at(j, Reason::ManagerOfOnce));
+            }
             if e.critical && !r.critical {
                 return Err(at(i, Reason::NeedsUncritical));
             }

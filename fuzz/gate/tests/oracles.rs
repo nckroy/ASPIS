@@ -1355,6 +1355,8 @@ fn a_manifest_let_by_is_caught() {
         "needs-an-uncritical-condition": Reason::NeedsUncritical,
         "restart-with-class": Reason::RestartWithClass,
         "bad-restart-bound": Reason::BadRestartBound,
+        "long-restart-waits": Reason::LongRestartWaits,
+        "manager-of-once": Reason::ManagerOfOnce,
         "no-watchdog-time": Reason::NoTime,
         "unknown-watchdog": Reason::UnknownEntry,
         "watchdog-not-critical": Reason::WatchdogNotCritical,

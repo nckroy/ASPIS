@@ -51,6 +51,8 @@ pub enum Now {
     SaidFailed(u32),
     /// The memory server cut its job off, and it was ended.
     CutOff,
+    /// This manager of its never gave its grants again, and it was ended.
+    Ungranted(usize),
 }
 
 /// An entry, as B last showed it.
@@ -82,6 +84,7 @@ impl From<View> for Shown {
                 How::Unanswering => Now::Unanswering,
                 How::Failed(detail) => Now::SaidFailed(detail),
                 How::CutOff => Now::CutOff,
+                How::Ungranted(m) => Now::Ungranted(m),
                 How::NotStarted(why) => match why {
                     Why::Manager(m) => Now::Without(On::Ready(m)),
                     Why::Condition(c) => Now::Without(On::Condition(c)),
@@ -121,6 +124,7 @@ impl Shown {
             Now::NoMoreStarts => (19, 0),
             Now::SaidFailed(detail) => (20, detail),
             Now::CutOff => (21, 0),
+            Now::Ungranted(m) => (22, place(m)),
         };
         u64::from(n) << 32 | u64::from(kind) << 16 | u64::from(self.run)
     }
@@ -151,6 +155,7 @@ impl Shown {
             19 => Now::NoMoreStarts,
             20 => Now::SaidFailed(n),
             21 => Now::CutOff,
+            22 => Now::Ungranted(n as usize),
             _ => return None,
         };
         Some(Shown {
@@ -226,6 +231,10 @@ impl fmt::Display for Text<'_> {
             Now::NoMoreStarts => f.write_str("not started: nothing starts any more"),
             Now::SaidFailed(detail) => write!(f, "ended: it failed, detail {detail}"),
             Now::CutOff => f.write_str("ended: the memory server cut it off"),
+            Now::Ungranted(m) => {
+                let name = self.entries.get(m).copied().unwrap_or("?");
+                write!(f, "ended: {name} never gave it its grants again")
+            }
         }
     }
 }

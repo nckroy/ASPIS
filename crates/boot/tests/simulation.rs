@@ -13,8 +13,9 @@
 //! exit, some before their start returns; the driver entries are asked for
 //! or not; conditions are met, and the next report no longer meets them;
 //! someone stops and restarts entries; steps fail; managers stop
-//! answering, and the answer to a `mint` is lost; entries report that they
-//! failed or that they wait, and the memory server cuts their jobs off.
+//! answering, and the answer to a `mint` is lost, and some never give one
+//! running client its grants again; entries report that they failed or that
+//! they wait, and the memory server cuts their jobs off.
 //!
 //! After every step of the plan the model checks what it says at each
 //! check. It keeps its own account of what happened, and shares no code
@@ -29,6 +30,9 @@
 //!   once B has caught up;
 //! - every critical end leads to a restart or a reboot, unless somebody asked
 //!   for it, or the entry waits for one that is critical too;
+//! - no manager is ended more often for leaving one running client without its
+//!   grants than the client's bound says, before one run serves all of them;
+//! - a run that said that it failed never counts as a success;
 //! - once nothing happens any more, the plan comes to rest. If every process
 //!   that starts from then on is well, all that isn't given up is up.
 
@@ -130,10 +134,15 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
             _ => Class::Restart,
         };
         if rng.percent(30) {
+            let restarts = 1 + rng.below(8) as u32;
+            // From the shortest that its waits leave half of.
+            let least = 2 * 10 * ((1 << restarts) - 1);
+            let window_ms = least.max(1_000) + rng.below(100_000) as u32;
+            let longest = window_ms / 2 / ((1 << restarts) - 1);
             e.restart_bound = Some(RestartBound {
-                restarts: 1 + rng.below(8) as u32,
-                window_ms: 1_000 + rng.below(100_000) as u32,
-                backoff_ms: 10 + rng.below(900) as u32,
+                restarts,
+                window_ms,
+                backoff_ms: longest.min(10 + rng.below(900) as u32),
             });
         }
         e.critical = e.class == Class::Reboot || rng.percent(5);
@@ -157,7 +166,8 @@ fn random_manifest(rng: &mut Rng) -> Manifest<'static> {
         e.waits = seq(waits);
         let mut routes = Vec::new();
         let mut grants = Vec::new();
-        for by in 0..i {
+        // A task that ends manages nobody.
+        for by in (0..i).filter(|&by| entries[by].class != Class::Once) {
             if rng.percent(20) {
                 let mut g = grant(&format!("g{by}"), &name(by), "main");
                 if rng.percent(50) {
@@ -373,6 +383,11 @@ struct Record {
     given_up: bool,
     /// It waits for what it lacked.
     lacks: bool,
+    /// How many calls in a row that were to give it its grants again, while
+    /// it ran, had no answer: since a run of its managers served all clients,
+    /// and since B last waited with that so. The plan's own count lies between.
+    ungranted: u32,
+    ungranted_most: u32,
 }
 
 /// When the policy starts each entry again.
@@ -460,6 +475,10 @@ impl Policy for Watched {
     fn past(&self) -> Option<Past> {
         self.policy.past()
     }
+
+    fn on_grants(&mut self, client: usize, answered: bool) -> bool {
+        self.policy.on_grants(client, answered)
+    }
 }
 
 /// What the rest of a run is like, once nobody meddles any more.
@@ -504,6 +523,11 @@ struct World {
     torn_down: HashMap<(usize, u16), u32>,
     jobs_ended: HashMap<(usize, u16), u32>,
     complete: bool,
+    /// The manager and the running client that it never gives its grants again,
+    /// if there is one like that.
+    hangs: Option<(usize, usize)>,
+    /// Whether the last run of an entry had said that it failed.
+    said_failed: HashMap<usize, bool>,
     /// What the run that has just ended was started with ([`Instance::with`]),
     /// and whether one of those was gone, as B knew when it was undone.
     outlived: HashMap<usize, (Vec<(usize, u16)>, bool)>,
@@ -549,6 +573,8 @@ impl World {
             torn_down: HashMap::new(),
             jobs_ended: HashMap::new(),
             complete: false,
+            hangs: None,
+            said_failed: HashMap::new(),
             outlived: HashMap::new(),
             must_end: Vec::new(),
             stepped: 0,
@@ -714,6 +740,12 @@ impl World {
         }
         if rng.percent(5) {
             deeds.push((rng.below(20_000), Deed::Fail(rng.below(5) as u32)));
+        }
+        if rng.percent(2) {
+            // Both before B can look.
+            let at = rng.below(20_000);
+            deeds.push((at, Deed::Fail(rng.below(5) as u32)));
+            deeds.push((at, Deed::End(Some(0))));
         }
         if rng.percent(3) {
             deeds.push((rng.below(20_000), Deed::CutOff));
@@ -911,7 +943,8 @@ impl World {
             self.meddle();
         }
         let before = self.now;
-        let (took, late) = self.within(step, took);
+        let hangs = self.hangs_at(step);
+        let (took, late) = self.within(step, if hangs { u64::MAX } else { took });
         if !matches!(step, Step::Spawn { .. }) {
             self.pass(before + took);
         }
@@ -923,12 +956,81 @@ impl World {
             }
             None => self.take(step),
         };
+        if outcome == Outcome::NoAnswer && self.gives_again(step).is_some() {
+            let r = &mut self.e[step.entry()];
+            r.ungranted += 1;
+            r.ungranted_most += 1;
+        }
         if matches!(step, Step::Spawn { .. }) {
             // The process runs before the step returns.
             self.pass(before + took);
         }
         self.note(format_args!("  -> {outcome:?}"));
         outcome
+    }
+
+    /// The manager that a step asks to give a running client its grants again.
+    fn gives_again(&self, step: Step) -> Option<usize> {
+        match step {
+            Step::Mint {
+                client, manager, ..
+            }
+            | Step::Allow {
+                client, manager, ..
+            } if self.starting != Some(client) => Some(manager),
+            _ => None,
+        }
+    }
+
+    /// Whether it is the one that never gets its answer.
+    fn hangs_at(&self, step: Step) -> bool {
+        let asked = self.gives_again(step).map(|m| (m, step.entry()));
+        asked.is_some() && asked == self.hangs && !self.quiet
+    }
+
+    /// Whether every running client has its answers from every manager that is
+    /// up.
+    fn all_granted(&self) -> bool {
+        (0..self.e.len()).all(|i| {
+            let running = self.e[i].now.as_ref().is_some_and(|p| p.spawned);
+            let ended = self.e[i].now.as_ref().is_some_and(|p| p.seen.ended);
+            let e = self.entry(i);
+            !running
+                || ended
+                || e.grants.iter().enumerate().all(|(n, g)| {
+                    let m = self.place(&g.manager);
+                    let number = aspis_boot::badge::grant_number(i, n).unwrap();
+                    let manager = self.e[m].now.as_ref().filter(|_| self.is_up(m));
+                    manager.is_none_or(|p| {
+                        let allowed = p.table.get(&number).map(HashSet::len);
+                        allowed == Some(g.allows.len()) || p.refused.contains(&number)
+                    })
+                })
+        })
+    }
+
+    /// Ends the rows of the running clients whose managers are all up, if
+    /// every client has its answers. `waits` says that B waits.
+    fn count_grants(&mut self, waits: bool) {
+        if !self.supervised || !self.all_granted() {
+            return;
+        }
+        for i in 0..self.e.len() {
+            let e = self.entry(i);
+            let up = e.grants.iter().all(|g| self.is_up(self.place(&g.manager)));
+            if up && self.e[i].now.as_ref().is_some_and(|p| p.spawned) {
+                self.e[i].ungranted = 0;
+                if waits {
+                    self.e[i].ungranted_most = 0;
+                }
+            }
+        }
+    }
+
+    /// How many restarts the entry's bound allows.
+    fn restarts_of(&self, i: usize) -> u32 {
+        let bound = self.entry(i).restart_bound;
+        bound.unwrap_or(DEFAULT_BOUND).restarts
     }
 
     /// How long a step takes that would take `took`: a call to a server that
@@ -1202,6 +1304,11 @@ impl World {
                 let p = self.instance(i);
                 assert!(p.stopped && !p.spawned && !p.adopted && !p.issued);
                 let with = std::mem::take(&mut p.with);
+                let (failed, exit) = (p.says_failed.is_some(), p.ended);
+                self.said_failed.insert(i, failed);
+                if failed && exit == Some(Some(0)) {
+                    *self.kinds.entry("said failed, exit 0").or_default() += 1;
+                }
                 let outlived = self.is_outlived(&with);
                 self.outlived.insert(i, (with, outlived));
                 *self.jobs_ended.entry((i, run.run)).or_default() += 1;
@@ -1392,6 +1499,14 @@ impl World {
         r.succeeded = class == Class::Once && how == How::Exit(0);
         r.given_up = false;
         if self.supervised {
+            let failed = self.said_failed.remove(&i) == Some(true);
+            assert!(!failed || how != How::Exit(0), "e{i} said that it failed");
+            if let How::Ungranted(m) = how {
+                assert!(self.needs(i).contains(&m));
+                let most = self.e[i].ungranted_most;
+                assert!(most > self.restarts_of(i), "e{i} is ended after {most}");
+            }
+            (self.e[i].ungranted, self.e[i].ungranted_most) = (0, 0);
             self.judged(run, how);
             return;
         }
@@ -1400,7 +1515,10 @@ impl World {
         if critical && !r.succeeded && how != How::Stopped {
             self.halted = true;
         }
-        assert!(!matches!(how, How::Failed(_) | How::CutOff));
+        assert!(!matches!(
+            how,
+            How::Failed(_) | How::CutOff | How::Ungranted(_)
+        ));
     }
 
     /// What the supervising policy was told of an end, and what it said.
@@ -1601,6 +1719,9 @@ impl World {
                 continue;
             }
             assert!(p.seen.says_failed.is_none(), "e{i} failed, and runs");
+            let ungranted = r.ungranted;
+            let most = self.restarts_of(i);
+            assert!(ungranted <= most, "e{i} has had {ungranted} hung managers");
             let task = self.entry(i).class == Class::Once;
             if !self.is_up(i) && !task && !p.seen.waits {
                 let within = 4 * u64::from(self.entry(i).ready_within_ms);
@@ -1690,7 +1811,9 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 37] = [
+const KINDS: [&str; 39] = [
+    "ungranted",
+    "said failed, exit 0",
     "at rest",
     "at rest, and all is well",
     "back, after what it lacked",
@@ -1751,6 +1874,7 @@ fn kind(line: Line) -> &'static str {
             How::Unanswering => "unanswering",
             How::Failed(_) => "failed",
             How::CutOff => "cut off",
+            How::Ungranted(_) => "ungranted",
             How::NotStarted(why) => match why {
                 Why::Manager(_) => "not started: manager",
                 Why::Condition(_) => "not started: condition",
@@ -1779,6 +1903,33 @@ fn kind(line: Line) -> &'static str {
     }
 }
 
+/// In some runs, picks a manager that never gives one of its running clients
+/// its grants again. Its own bound forgets fast, so that the client's counts.
+fn hang_for_one(w: &mut World) {
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    let mut pairs = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let plain = e.grants.iter().filter(|g| !g.restart_with);
+        pairs.extend(plain.map(|g| (w.place(&g.manager), i)));
+    }
+    if pairs.is_empty() || !w.rng.percent(40) {
+        return;
+    }
+    let (manager, client) = pairs[w.rng.below(pairs.len() as u64) as usize];
+    let bound = |restarts, window_ms, backoff_ms| {
+        Some(RestartBound {
+            restarts,
+            window_ms,
+            backoff_ms,
+        })
+    };
+    entries[manager].restart_bound = bound(8, 5_100, 10);
+    entries[client].restart_bound = bound(1 + w.rng.below(3) as u32, 60_000, 100);
+    w.m.entries = seq(entries);
+    w.hangs = Some((manager, client));
+    w.note(format_args!("e{manager} never grants to e{client} again"));
+}
+
 /// One run of the simulation. Returns the world as it ended.
 fn simulate(seed: u64, m: Manifest<'static>) -> World {
     assert!(passes(&m), "the manifest passes the checks");
@@ -1786,6 +1937,8 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     let mut w = Guard(World::new(m.clone(), Rng::new(seed), supervised), seed);
     let w = &mut w.0;
     if supervised {
+        hang_for_one(w);
+        let m = w.m.clone();
         let policy = Watched::new(&m, w);
         run(w, Plan::new(&m, 1, policy).expect("every name is one"))
     } else {
@@ -1810,6 +1963,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
             w.quiet = true;
         }
         w.look();
+        w.count_grants(false);
         plan.read(w.now, &w.table);
         w.follow(&plan);
         let action = plan.next(w.now);
@@ -1828,6 +1982,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
             }
             Action::Wait { until } => {
                 w.check_wait(&plan, until);
+                w.count_grants(true);
                 w.must_end.clear();
                 waits_in_a_row += 1;
                 if w.rest != Rest::NotYet {

@@ -15,6 +15,9 @@
 //!   not in a cache that a reset empties.
 //! - **The panic path** writes the message, then the backtrace ([`write`]).
 //!   It takes no lock and allocates nothing, and the record's size bounds it.
+//!   Once the other cores have stopped it says so again
+//!   ([`Written::once_more`]), in case the root server was just clearing the
+//!   last report.
 //! - **At boot** the kernel says whether there is a whole report ([`log`]).
 //!   It doesn't clear it: that is the root server's, once it has logged the
 //!   text (C73's step 3). Until then every boot finds the same report, up to
@@ -149,16 +152,30 @@ pub fn log(at: Result<Option<u64>, &'static str>) {
 /// Writes a panic's report: `lines` calls its argument with each line after
 /// the message. The message is whole on its own before the first of them, so
 /// a fault in between leaves it. Runs in the panic path: no lock and no
-/// allocation, and what doesn't fit the record is left out.
-pub fn write(message: &str, lines: impl FnOnce(&mut dyn FnMut(&str))) {
-    let Some(region) = Region::get() else { return };
-    let mut w = Writer::begin(region, Owner::Kernel, 0);
+/// allocation, and what doesn't fit the record is left out. `None` if there is
+/// no region.
+pub fn write(message: &str, lines: impl FnOnce(&mut dyn FnMut(&str))) -> Option<Written> {
+    let region = Region::get()?;
+    let mut w = Writer::begin(region, Owner::Kernel);
     w.line(&["KERNEL PANIC: ", message]);
     w.commit();
     lines(&mut |l| {
         w.line(&[l]);
     });
     w.commit();
+    Some(Written(w))
+}
+
+/// A report that is in the region.
+pub struct Written(Writer<Region>);
+
+impl Written {
+    /// Makes the record whole again if somebody has cleared it. For when the
+    /// other cores have stopped: the root server, which takes the last boot's
+    /// report away, may have run on one of them while this one was written.
+    pub fn once_more(mut self) {
+        self.0.commit();
+    }
 }
 
 /// `test.panic=reset`, for `cargo xtask boot-test`'s rows `region`: the
@@ -219,7 +236,12 @@ pub mod testing {
         };
         let before = first(&region);
         let lines = ["kernel build 00", "  #0  +0x0001a2c4 kernel_main+0x44"];
-        write("only a test", |f| lines.iter().for_each(|l| f(l)));
+        let written = write("only a test", |f| lines.iter().for_each(|l| f(l)));
+        assert!(matches!(found(), Some(Ok(_))));
+        // The root server clears what it takes for the last boot's report.
+        record::clear(&mut Region::get().expect("mapped"), Owner::Kernel);
+        assert_eq!(found(), Some(Err(Refused::Nothing)));
+        written.expect("mapped").once_more();
         let report = found().expect("mapped").expect("whole");
         let want = ["KERNEL PANIC: only a test", lines[0], lines[1]];
         assert!(
@@ -230,7 +252,7 @@ pub mod testing {
         );
         assert_eq!(report.lines(&region).count(), 3);
         // More than the record holds: it is cut, and whole.
-        write("long", |f| (0..1000).for_each(|_| f("0123456789abcdef")));
+        let _ = write("long", |f| (0..1000).for_each(|_| f("0123456789abcdef")));
         let report = found().expect("mapped").expect("whole");
         assert!(report.len() <= Owner::Kernel.capacity() && report.len() > 12_000);
         assert_eq!(first(&region), before);

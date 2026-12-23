@@ -581,7 +581,8 @@ pub fn panicked() -> bool {
 /// panic region, which the next boot finds (ADR 0082, rule 8; C73;
 /// `panic_region`). Then the panic path stops every
 /// other core with the stop SGI (ADR 0052, rule 4), one precomputed
-/// write, and doesn't wait for them. A test build then prints each core's
+/// write, and gives them a bounded time to stop. After that it makes sure
+/// of the report in the region. A test build then prints each core's
 /// recent system calls on the UART (C71; `testing::ring`), and first
 /// returns to a test that expects this panic (`testing::catch`).
 #[panic_handler]
@@ -641,7 +642,7 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     });
     // The same report for the next boot, before the stop too: once it is
     // there, a reset may come at any time (C73; ADR 0082, rule 8).
-    panic_region::write(line.as_str(), |f| report.lines(|l| f(l)));
+    let written = panic_region::write(line.as_str(), |f| report.lines(|l| f(l)));
     // The UART lines first, then the stop: the report is out whatever the
     // stop does. The flag first, so a core that spins for the kernel lock,
     // or idles, stops too (kernel specification, "Cross-core signals and
@@ -650,6 +651,11 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     smp::remote::stop();
     irq::send_stop_to_others();
     stop_report();
+    // Until they stopped, the root server may have been clearing the last
+    // boot's report on one of them, and so this one.
+    if let Some(w) = written {
+        w.once_more();
+    }
     // The calls' ring, which the other cores no longer write (C71).
     #[cfg(aspis_test_build)]
     testing::ring::lines(|l| {

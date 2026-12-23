@@ -5,6 +5,8 @@
 //! what was cut off or changed isn't, and nothing in the region makes the
 //! reader panic.
 
+use std::cell::{Cell, RefCell};
+
 use aspis_panic_record::*;
 
 const OWNERS: [Owner; 2] = [Owner::RootServer, Owner::Kernel];
@@ -23,20 +25,20 @@ fn region(fill: u8) -> Vec<u8> {
 }
 
 /// Writes the message, commits, and does the same with the report.
-fn write_report<M: Memory>(mem: M, owner: Owner, count: u32) {
-    let mut w = Writer::begin(mem, owner, count);
+fn write_report<M: Memory>(mem: M, owner: Owner) -> Writer<M> {
+    let mut w = Writer::begin(mem, owner);
     assert!(w.line(&MESSAGE));
     w.commit();
     for l in REPORT {
         assert!(w.line(&[l]));
     }
     w.commit();
+    w
 }
 
-fn text(mem: &impl Memory, owner: Owner) -> Result<(u32, Vec<String>), Refused> {
+fn text(mem: &impl Memory, owner: Owner) -> Result<Vec<String>, Refused> {
     let r = read(mem, owner)?;
-    let lines = r.lines(mem).map(|l| l.as_str().to_string()).collect();
-    Ok((r.count(), lines))
+    Ok(r.lines(mem).map(|l| l.as_str().to_string()).collect())
 }
 
 fn report() -> Vec<String> {
@@ -84,17 +86,25 @@ fn the_format_is_as_written_down() {
     assert_eq!((end, REGION_BYTES), (16384, 16384));
 
     let mut b = region(0xff);
-    let mut w = Writer::begin(Buffer(&mut b), Owner::RootServer, 3);
+    let mut w = Writer::begin(Buffer(&mut b), Owner::RootServer);
     assert!(w.line(&["ab", "c"]));
     w.commit();
+    set_count(&mut Buffer(&mut b), 3);
     assert_eq!(b[..8], *b"ASPISRB1");
-    assert_eq!(b[8..20], [1, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
+    assert_eq!(b[8..20], [1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0]);
+    let number = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
     // Python: zlib.crc32(b[0:20] + b"abc\n").
-    let sum = u32::from_le_bytes(b[20..24].try_into().unwrap());
-    assert_eq!(sum, 0x3101_a2a8);
-    assert_eq!(b[24..36], *b"\0\0\0\0\0\0\0\0abc\n");
+    assert_eq!(number(20), 0x469f_7058);
+    // Python: zlib.crc32(b[0:12] + b[24:28]).
+    assert_eq!((number(24), number(28)), (3, 0xf877_b2ce));
+    assert_eq!(b[32..36], *b"abc\n");
     // Nothing past the word that the text ends in.
     assert!(b[40..].iter().all(|&o| o == 0xff));
+    // The kernel's has no count.
+    write_report(Buffer(&mut b), Owner::Kernel);
+    let at = Owner::Kernel.offset();
+    assert_eq!(b[at..at + 16], *b"ASPISPN1\x01\0\0\0\0\0\0\0");
+    assert_eq!(b[at + 24..at + 32], [0; 8]);
 }
 
 #[test]
@@ -103,8 +113,8 @@ fn what_is_written_is_read() {
         for fill in [0, 0xff, b'\n'] {
             let mut b = region(fill);
             assert_eq!(text(&Buffer(&mut b), owner), Err(Refused::Nothing));
-            write_report(Buffer(&mut b), owner, 2);
-            assert_eq!(text(&Buffer(&mut b), owner), Ok((2, report())));
+            write_report(Buffer(&mut b), owner);
+            assert_eq!(text(&Buffer(&mut b), owner), Ok(report()));
             // The other's record is still not there, and its pages are as
             // they were.
             let other = OWNERS[usize::from(owner == OWNERS[0])];
@@ -117,31 +127,38 @@ fn what_is_written_is_read() {
     }
 }
 
-/// The root server's count needs no text.
+/// The root server's count needs no record, and no record changes it.
 #[test]
-fn a_count_alone_is_a_record() {
-    let mut b = region(0x5a);
-    let mut w = Writer::begin(Buffer(&mut b), Owner::RootServer, u32::MAX);
-    w.commit();
-    let r = read(&Buffer(&mut b), Owner::RootServer).unwrap();
-    assert!(r.is_empty() && r.count() == u32::MAX);
-    assert_eq!(r.lines(&Buffer(&mut b)).count(), 0);
+fn the_count_stands_alone() {
+    for fill in [0, 0x5a, 0xff] {
+        let mut b = region(fill);
+        assert_eq!(count(&Buffer(&mut b)), None);
+        for n in [0, 1, 3, u32::MAX] {
+            set_count(&mut Buffer(&mut b), n);
+            assert_eq!(count(&Buffer(&mut b)), Some(n));
+            for owner in OWNERS {
+                write_report(Buffer(&mut b), owner);
+                assert_eq!(text(&Buffer(&mut b), owner), Ok(report()));
+                assert_eq!(count(&Buffer(&mut b)), Some(n));
+                clear(&mut Buffer(&mut b), owner);
+                assert_eq!(count(&Buffer(&mut b)), Some(n));
+            }
+        }
+    }
 }
 
 /// A new record takes the old one away at once, a longer one too.
 #[test]
 fn a_new_record_replaces_the_old_one() {
     let mut b = region(0);
-    write_report(Buffer(&mut b), Owner::Kernel, 0);
-    let mut w = Writer::begin(Buffer(&mut b), Owner::Kernel, 0);
+    write_report(Buffer(&mut b), Owner::Kernel);
+    let mut w = Writer::begin(Buffer(&mut b), Owner::Kernel);
     assert!(w.line(&["short"]));
     w.commit();
-    assert_eq!(
-        text(&Buffer(&mut b), Owner::Kernel),
-        Ok((0, vec!["short".into()]))
-    );
-    let _ = Writer::begin(Buffer(&mut b), Owner::Kernel, 0);
-    assert_eq!(text(&Buffer(&mut b), Owner::Kernel), Err(Refused::Checksum));
+    let short = Ok(vec!["short".into()]);
+    assert_eq!(text(&Buffer(&mut b), Owner::Kernel), short);
+    let _ = Writer::begin(Buffer(&mut b), Owner::Kernel);
+    assert_eq!(text(&Buffer(&mut b), Owner::Kernel), Err(Refused::Nothing));
 }
 
 /// Text that doesn't fit is cut, and every length up to the end is whole.
@@ -151,7 +168,7 @@ fn a_record_never_grows_past_its_pages() {
         let most = owner.capacity();
         for len in (0..20).chain(most - 12..most + 12) {
             let mut b = region(0xee);
-            let mut w = Writer::begin(Buffer(&mut b), owner, 0);
+            let mut w = Writer::begin(Buffer(&mut b), owner);
             let long = "x".repeat(len);
             assert_eq!(w.line(&[&long]), len < most, "{len}");
             let more = w.line(&["y"]);
@@ -174,31 +191,35 @@ fn a_record_never_grows_past_its_pages() {
 fn a_line_is_printable_and_bounded() {
     let mut b = region(0);
     let long = "z".repeat(LINE + 1);
-    let mut w = Writer::begin(Buffer(&mut b), Owner::Kernel, 0);
+    let mut w = Writer::begin(Buffer(&mut b), Owner::Kernel);
     for l in ["a\x1b[2Jb\r", "gr\u{fc}n", "", "one\ntwo", &long, "after"] {
         assert!(w.line(&[l]));
     }
     w.commit();
-    let (_, lines) = text(&Buffer(&mut b), Owner::Kernel).unwrap();
+    let lines = text(&Buffer(&mut b), Owner::Kernel).unwrap();
     let want = ["a?[2Jb?", "gr??n", "", "one", "two", &long[1..], "after"];
     assert_eq!(lines, want);
 }
 
 /// Any octet of a whole record that changes makes it no record. One past the
-/// text changes nothing.
+/// text changes nothing, and one of the count only the count.
 #[test]
 fn every_changed_octet_is_refused_or_harmless() {
     for owner in OWNERS {
         let mut b = region(0);
-        write_report(Buffer(&mut b), owner, 1);
+        write_report(Buffer(&mut b), owner);
+        set_count(&mut Buffer(&mut b), 1);
         let end = HEADER + read(&Buffer(&mut b), owner).unwrap().len();
         for at in 0..end + 64 {
             for flip in [1, 0x20, 0x80, 0xff] {
                 b[owner.offset() + at] ^= flip;
+                let of_count = owner == Owner::RootServer && (24..32).contains(&at);
                 match text(&Buffer(&mut b), owner) {
-                    Err(_) => assert!(at < end, "{at}"),
-                    Ok(t) => assert!(at >= end && t == (1, report()), "{at}"),
+                    Err(_) => assert!(at < end && !of_count, "{at}"),
+                    Ok(t) => assert!((at >= end || of_count) && t == report(), "{at}"),
                 }
+                let count = count(&Buffer(&mut b));
+                assert_eq!(count, (!of_count).then_some(1), "{at}");
                 b[owner.offset() + at] ^= flip;
             }
         }
@@ -214,10 +235,17 @@ fn every_changed_octet_is_refused_or_harmless() {
     }
 }
 
-/// Memory that keeps every store, in order.
+/// What reached the memory's interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    Store(usize, u64),
+    Order,
+}
+
+/// Memory that keeps every store and every barrier, in order.
 struct Recorded<'a> {
     now: &'a mut [u8],
-    stores: &'a mut Vec<(usize, u64)>,
+    events: &'a mut Vec<Event>,
 }
 
 impl Memory for Recorded<'_> {
@@ -228,56 +256,252 @@ impl Memory for Recorded<'_> {
     fn store(&mut self, at: usize, word: u64) {
         assert!(at.is_multiple_of(8));
         self.now[at..at + 8].copy_from_slice(&word.to_le_bytes());
-        self.stores.push((at, word));
+        self.events.push(Event::Store(at, word));
     }
 
-    fn order(&mut self) {}
+    fn order(&mut self) {
+        self.events.push(Event::Order);
+    }
 }
 
-/// The machine stops at any moment: after each store, and for a store of
-/// text after each of its octets. Then the message is there, or the whole
-/// report, or nothing. What was there before is there until the first store.
+/// What `f` does to a memory that holds `start`.
+fn recorded(start: &[u8], f: impl FnOnce(Recorded<'_>)) -> Vec<Event> {
+    let (mut now, mut events) = (start.to_vec(), Vec::new());
+    f(Recorded {
+        now: &mut now,
+        events: &mut events,
+    });
+    // The last store is in RAM when the writer is done.
+    assert_eq!(events.last(), Some(&Event::Order));
+    events
+}
+
+/// How many of a stretch's subsets are tried when they are too many for all.
+const SUBSETS: usize = 400;
+
+/// Every way in which the machine may stop while it does `events` to `start`.
+/// The memory keeps to barriers and to nothing else: all of the stores before
+/// the last barrier have reached the RAM, and any of those after it. A store
+/// that `tears` says so of may also have got there in part. `look` is given
+/// what is in RAM, the number of barriers before, and how many stores of the
+/// stretch are there.
+fn stops(
+    start: &[u8],
+    events: &[Event],
+    tears: impl Fn(usize) -> bool,
+    mut look: impl FnMut(&[u8], usize, usize),
+) {
+    let mut random = Random(82);
+    let mut ram = start.to_vec();
+    for (n, stretch) in events.split(|e| *e == Event::Order).enumerate() {
+        let stores: Vec<(usize, u64)> = stretch
+            .iter()
+            .map(|e| match e {
+                Event::Store(at, word) => (*at, *word),
+                Event::Order => unreachable!(),
+            })
+            .collect();
+        let few = stores.len() < 10;
+        let len = stores.len();
+        // All of them where they are few. Else each start of the stretch,
+        // each store alone and each one left out, and some at random.
+        let tries = if few { 1 << len } else { 3 * len + SUBSETS };
+        for t in 0..tries {
+            let mut there: Vec<bool> = (0..len)
+                .map(|i| match t {
+                    _ if few => t >> i & 1 != 0,
+                    t if t < len => i < t,
+                    t if t < 2 * len => i == t - len,
+                    t if t < 3 * len => i != t - 2 * len,
+                    _ => random.below(2) == 0,
+                })
+                .collect();
+            for torn in [false, true] {
+                let mut b = ram.clone();
+                for (&(at, word), there) in stores.iter().zip(&mut there) {
+                    let cut = match torn && tears(at) {
+                        true => 1 + random.below(8),
+                        false => 8,
+                    };
+                    if *there {
+                        b[at..at + cut].copy_from_slice(&word.to_le_bytes()[..cut]);
+                    }
+                }
+                look(&b, n, there.iter().filter(|t| **t).count());
+            }
+        }
+        for (at, word) in stores {
+            ram[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        }
+    }
+}
+
+/// What a region may hold when the kernel panics: nothing, anything, another
+/// report, and three that begin as the new one does. One of these is, with
+/// the message's last word filled up, still whole when the message is in.
+fn before() -> Vec<Vec<u8>> {
+    let of = |lines: &[&str]| {
+        let mut b = region(0);
+        let mut w = Writer::begin(Buffer(&mut b), Owner::Kernel);
+        lines.iter().for_each(|l| assert!(w.line(&[l])));
+        w.commit();
+        b
+    };
+    let message = MESSAGE.concat();
+    let len = message.len() + 1;
+    let filled = "\0".repeat(len.next_multiple_of(8) - len) + "another backtrace";
+    vec![
+        region(0),
+        region(0xa5),
+        of(&["what the boot before had to say"; 40]),
+        of(&[&message, "kernel build 00112233", "another backtrace"]),
+        of(&[&message, &filled]),
+        of(&[&message]),
+    ]
+}
+
+/// The machine stops at any moment of a write, whatever of it is in RAM by
+/// then. Then the message is there, or the whole report, or nothing, and what
+/// was there stays. What the region held before is there until the first store
+/// alone.
 #[test]
 fn a_write_that_is_cut_off_gives_the_message_or_nothing() {
     let owner = Owner::Kernel;
-    let mut old = region(0);
-    let mut w = Writer::begin(Buffer(&mut old), owner, 0);
-    for _ in 0..40 {
-        w.line(&["what the boot before had to say"]);
-    }
-    w.commit();
-    let was = text(&Buffer(&mut old), owner);
-    assert!(was.is_ok());
-
-    for start in [region(0), region(0xa5), old] {
-        let (mut b, mut stores) = (start.clone(), Vec::new());
-        let recorded = Recorded {
-            now: &mut b,
-            stores: &mut stores,
-        };
-        write_report(recorded, owner, 0);
-
-        let before = text(&Buffer(&mut start.clone()), owner);
-        let mut b = start;
+    for start in before() {
+        let old = text(&Buffer(&mut start.clone()), owner);
+        let events = recorded(&start, |mem| {
+            write_report(mem, owner);
+        });
         // Nothing, the message, the report: it never goes back.
-        let mut stage = 0;
-        for (n, (at, word)) in stores.iter().enumerate() {
-            let octets = word.to_le_bytes();
-            let is_text = *at >= owner.offset() + HEADER;
-            for cut in if is_text { 0..=8 } else { 8..=8 } {
-                b[*at..at + cut].copy_from_slice(&octets[..cut]);
-                let now = match text(&Buffer(&mut b), owner) {
-                    Err(_) => 0,
-                    Ok((0, t)) if t == report()[..1] => 1,
-                    Ok((0, t)) if t == report() => 2,
-                    other => panic!("store {n}, octet {cut}: {other:?}, not {before:?}"),
-                };
-                assert!(now >= stage, "store {n}, octet {cut}: {stage}, then {now}");
-                stage = now;
+        let (mut floor, mut reached) = (0, 0);
+        let mut last = 0;
+        let is_text = |at| at >= owner.offset() + HEADER;
+        stops(&start, &events, is_text, |b, n, stores| {
+            if n != last {
+                (last, floor) = (n, reached);
             }
-        }
-        assert_eq!(stage, 2);
+            let now = text(&Buffer(&mut b.to_vec()), owner);
+            let stage = match &now {
+                now if *now == old && (n, stores) == (0, 0) => return,
+                Err(_) => 0,
+                Ok(t) if *t == report()[..1] => 1,
+                Ok(t) if *t == report() => 2,
+                other => panic!("after {n} barriers and {stores} stores: {other:?}"),
+            };
+            assert!(
+                stage >= floor,
+                "after {n} barriers and {stores} stores: {floor}, then {stage}"
+            );
+            reached = reached.max(stage);
+        });
+        assert_eq!(reached, 2);
     }
+}
+
+/// The count changes in one step, whatever else is written around it, and the
+/// record beside it stays whole.
+#[test]
+fn a_reset_leaves_the_old_count_or_the_new_one() {
+    let owner = Owner::RootServer;
+    for old in [None, Some(0), Some(2), Some(u32::MAX)] {
+        let mut start = region(0x5a);
+        write_report(Buffer(&mut start), owner);
+        if let Some(old) = old {
+            set_count(&mut Buffer(&mut start), old);
+        }
+        for new in [0, 1, 3, 0x5a5a_5a5a] {
+            let events = recorded(&start, |mut mem| set_count(&mut mem, new));
+            stops(
+                &start,
+                &events,
+                |_| false,
+                |b, n, stores| {
+                    let b = &mut b.to_vec();
+                    let want = if (n, stores) == (0, 0) {
+                        old
+                    } else {
+                        Some(new)
+                    };
+                    assert_eq!(count(&Buffer(b)), want);
+                    assert_eq!(text(&Buffer(b), owner), Ok(report()));
+                },
+            );
+        }
+        // The reason for a reboot: a new record beside the count.
+        let events = recorded(&start, |mem| {
+            write_report(mem, owner);
+        });
+        stops(
+            &start,
+            &events,
+            |at| at >= HEADER,
+            |b, _, _| {
+                assert_eq!(count(&Buffer(&mut b.to_vec())), old);
+            },
+        );
+    }
+}
+
+/// Memory in which somebody else clears the kernel's record just before the
+/// store or barrier numbered `at`.
+struct Cleared<'a> {
+    mem: &'a RefCell<Vec<u8>>,
+    at: usize,
+    count: &'a Cell<usize>,
+}
+
+impl Cleared<'_> {
+    fn step(&self) {
+        let n = self.count.replace(self.count.get() + 1);
+        if n == self.at {
+            clear(&mut Buffer(&mut self.mem.borrow_mut()), Owner::Kernel);
+        }
+    }
+}
+
+impl Memory for Cleared<'_> {
+    fn load(&self, at: usize) -> u64 {
+        Buffer(&mut self.mem.borrow_mut()).load(at)
+    }
+
+    fn store(&mut self, at: usize, word: u64) {
+        self.step();
+        Buffer(&mut self.mem.borrow_mut()).store(at, word);
+    }
+
+    fn order(&mut self) {
+        self.step();
+    }
+}
+
+/// The root server clears the last report while the kernel panics on another
+/// core, so its store lands anywhere among the kernel's, or right behind them.
+/// The panic path commits once more when the other cores have stopped.
+#[test]
+fn a_clearing_that_comes_too_late_loses_no_report() {
+    let owner = Owner::Kernel;
+    let mut lost = 0;
+    for at in 0..1_000 {
+        let mut b = region(0);
+        write_report(Buffer(&mut b), owner);
+        let (b, count) = (RefCell::new(b), Cell::new(0));
+        let mem = Cleared {
+            mem: &b,
+            at,
+            count: &count,
+        };
+        let mut w = write_report(mem, owner);
+        let steps = count.get();
+        // What a reset right now would leave.
+        lost += usize::from(text(&Buffer(&mut b.borrow_mut()), owner).is_err());
+        w.commit();
+        assert_eq!(text(&Buffer(&mut b.borrow_mut()), owner), Ok(report()));
+        if at == steps {
+            assert!(lost > 0, "the last commit has something to do");
+            return;
+        }
+    }
+    panic!("the report has no end");
 }
 
 /// 100,000 records with up to 8 changes each, most of them in the header:
@@ -288,7 +512,7 @@ fn no_change_makes_the_reader_panic() {
     let (mut b, mut refused) = (region(0), 0);
     for n in 0..100_000 {
         let owner = OWNERS[n % 2];
-        let mut w = Writer::begin(Buffer(&mut b), owner, n as u32);
+        let mut w = Writer::begin(Buffer(&mut b), owner);
         for _ in 0..r.below(6) {
             let len = r.below(80);
             w.line(&[&"abcdefgh".repeat(10)[..len]]);

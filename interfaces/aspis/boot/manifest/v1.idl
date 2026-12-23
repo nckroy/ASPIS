@@ -320,7 +320,7 @@ interface manifest {
         restarts: u32,
         window_ms: u32,
         /// The first wait before a restart. Each later one is twice as
-        /// long.
+        /// long. Together they take at most half of the window.
         backoff_ms: u32,
     }
 

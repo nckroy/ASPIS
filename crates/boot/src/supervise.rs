@@ -13,6 +13,7 @@
 //! | Somebody asked for a restart, or it starts again with its manager | [`Verdict::Restart`] at once | No |
 //! | It wasn't started, because a manager or a condition isn't there | [`Verdict::GoOn`], and it waits | No |
 //! | It wasn't started, because a manager didn't answer, or ended in the middle of a call | [`Verdict::GoOn`], and it waits. Past its bound, as the last row | Only as a failed start in a row |
+//! | Its manager never gave it its grants again ([`Policy::on_grants`]) | As past its bound, the last row | |
 //! | Class once, exit status 0 | [`Verdict::GoOn`] | No |
 //! | Class once, any other end | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
 //! | Class reboot | [`Verdict::Reboot`] | |
@@ -29,8 +30,17 @@
 //! the window, and would be tried for ever. A start fails when its run ends
 //! without having been up.
 //!
+//! The same goes for the grants of a client that runs: more than `restarts`
+//! runs of its managers in a row that didn't answer when they were to give
+//! them again. Each such run is ended, so without a bound a manager that hangs
+//! for one client would be ended for ever, slower than its own window counts.
+//! These are no failed starts of the client's, and no ends either, so they
+//! have a row of their own.
+//!
 //! **The backoff** is `backoff_ms`, twice that for the second end within the
-//! window, and so on, but at most the window.
+//! window, and so on, but at most the window. [`waits_ms`] is what they come
+//! to. The manifest's check holds it to half of the window: a server that ends
+//! as soon as it is up would never get past a bound whose waits fill it.
 //!
 //! The window is multiplied by the deadline scale (`root.deadline-scale`),
 //! since crashes come further apart on a slow machine, and are one loop all
@@ -54,6 +64,14 @@ pub const DEFAULT_BOUND: RestartBound = RestartBound {
 pub const MAX_RESTARTS: u32 = 8;
 const MOST: usize = MAX_RESTARTS as usize;
 
+/// The waits before the `restarts` restarts that a bound allows, together. So
+/// long after the first end comes the one that is too many, if the starts take
+/// no time.
+pub fn waits_ms(b: &RestartBound) -> u64 {
+    let record = Record::new(b, 1);
+    (1..=record.restarts).map(|n| record.wait(n)).sum()
+}
+
 /// What is remembered of an entry.
 #[derive(Clone, Copy, Debug)]
 struct Record {
@@ -67,6 +85,8 @@ struct Record {
     kept: u32,
     /// How many of its starts failed since it was last up.
     failed: u32,
+    /// How many runs of its managers in a row left it without its grants.
+    ungranted: u32,
 }
 
 impl Record {
@@ -78,16 +98,15 @@ impl Record {
             ends: [0; MOST],
             kept: 0,
             failed: 0,
+            ungranted: 0,
         }
     }
 
     /// A start failed. How it is past its bound, if it is.
     fn fail(&mut self) -> Option<Past> {
         self.failed = self.failed.saturating_add(1);
-        (self.failed > self.restarts).then_some(Past {
-            ends: self.failed,
-            within_ms: None,
-        })
+        let times = self.failed;
+        (times > self.restarts).then_some(Past::NotStarted { times })
     }
 
     /// An end at `now` that counts: how many there are within the window,
@@ -149,7 +168,8 @@ impl Supervisor {
     fn give_up(&mut self, end: &End, past: Past) -> Verdict {
         // Who starts it by hand lets it try anew. What it ended of within
         // the window still counts.
-        self.of[end.run.entry].failed = 0;
+        let record = &mut self.of[end.run.entry];
+        (record.failed, record.ungranted) = (0, 0);
         self.past = Some(past);
         lost(end)
     }
@@ -188,6 +208,10 @@ impl Policy for Supervisor {
                 Some(past) => self.give_up(end, past),
             };
         }
+        if let How::Ungranted(_) = end.how {
+            let times = record.ungranted;
+            return self.give_up(end, Past::NotGranted { times });
+        }
         match end.class {
             Class::Once if end.is_success() => return Verdict::GoOn,
             Class::Once => return lost(end),
@@ -197,9 +221,9 @@ impl Policy for Supervisor {
         }
         let ends = record.count(now);
         let failed = if end.was_up { None } else { record.fail() };
-        let past = (ends > record.restarts).then_some(Past {
-            ends,
-            within_ms: Some(record.window),
+        let past = (ends > record.restarts).then_some(Past::Ended {
+            times: ends,
+            within_ms: record.window,
         });
         match past.or(failed) {
             None => Verdict::Restart {
@@ -207,6 +231,15 @@ impl Policy for Supervisor {
             },
             Some(past) => self.give_up(end, past),
         }
+    }
+
+    fn on_grants(&mut self, client: usize, answered: bool) -> bool {
+        let record = &mut self.of[client];
+        record.ungranted = match answered {
+            true => 0,
+            false => record.ungranted.saturating_add(1),
+        };
+        record.ungranted > record.restarts
     }
 
     fn past(&self) -> Option<Past> {

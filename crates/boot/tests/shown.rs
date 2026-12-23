@@ -47,6 +47,10 @@ fn all() -> Vec<(Now, &'static str)> {
         (Now::NoMoreStarts, "not started: nothing starts any more"),
         (Now::SaidFailed(3), "ended: it failed, detail 3"),
         (Now::CutOff, "ended: the memory server cut it off"),
+        (
+            Now::Ungranted(1),
+            "ended: store never gave it its grants again",
+        ),
     ]
 }
 
@@ -149,6 +153,7 @@ fn a_view_of_the_plan_is_shown() {
         esr: 2,
     };
     assert_eq!(stopped(How::Fault(fault)), Now::Faulted(5));
+    assert_eq!(stopped(How::Ungranted(2)), Now::Ungranted(2));
     assert_eq!(
         stopped(How::NotStarted(Why::Manager(2))),
         Now::Without(On::Ready(2))

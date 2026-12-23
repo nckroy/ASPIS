@@ -107,6 +107,7 @@ kinds! {
         Reason::CacheNotBuilt => "cache-not-built",
         Reason::NoTime => "no-time",
         Reason::ConditionOfOnce => "condition-of-once",
+        Reason::ManagerOfOnce => "manager-of-once",
         Reason::StopsAfter => "stops-after",
         Reason::TooManyRootHolders => "too-many-root-holders",
         Reason::LongPhase => "long-phase",
@@ -131,6 +132,7 @@ kinds! {
         Reason::NeedsUncritical => "needs-uncritical",
         Reason::RestartWithClass => "restart-with-class",
         Reason::BadRestartBound => "bad-restart-bound",
+        Reason::LongRestartWaits => "long-restart-waits",
         Reason::WatchdogNotCritical => "watchdog-not-critical",
         Reason::ShortWatchdog => "short-watchdog",
         Reason::BadTable => "bad-table",
@@ -445,6 +447,7 @@ fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> u
         let mut needs: Vec<usize> = managers.map(|n| find(&n)).collect();
         for &n in &needs {
             slowest = slowest.max(entries[n].ready_within_ms);
+            assert!(entries[n].class != Class::Once, "it ends, and is needed");
         }
         for w in e.waits.iter() {
             let Wait::Condition(name) = w else { continue };
@@ -468,6 +471,13 @@ fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> u
         if let Some(b) = &e.restart_bound {
             assert!(b.restarts > 0 && b.restarts < 9, "more than is remembered");
             assert!(b.window_ms > 999 && b.backoff_ms > 9 && b.backoff_ms <= b.window_ms);
+            // A crash loop with starts that take no time: every end is still
+            // in the window at the last one, with as much time again to spare.
+            let (mut at, mut wait) = (0, u64::from(b.backoff_ms));
+            for _ in 0..b.restarts {
+                (at, wait) = (at + wait, wait * 2);
+            }
+            assert!(at * 2 <= u64::from(b.window_ms), "a crash loop without end");
         }
     }
     if let Some(w) = &m.watchdog {
@@ -710,6 +720,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         }),
         ("no-time", DRIVER, |e| e.ready_within_ms = 0),
         ("condition-of-once", GATE, |e| e.class = Class::Once),
+        ("manager-of-once", STORE, |e| e.class = Class::Once),
         ("bad-table", DRIVER, |e| e.jobs.table_bits = 13),
         ("stops-after", CLIENT, |e| e.stops = StopPhase::Device),
         ("too-many-root-holders", DRIVER, |e| {
@@ -828,6 +839,12 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("bad-restart-bound", DRIVER, |e| {
             e.restart_bound = Some(RestartBound {
                 restarts: 9,
+                ..aspis_boot::supervise::DEFAULT_BOUND
+            });
+        }),
+        ("long-restart-waits", DRIVER, |e| {
+            e.restart_bound = Some(RestartBound {
+                backoff_ms: 10_000,
                 ..aspis_boot::supervise::DEFAULT_BOUND
             });
         }),

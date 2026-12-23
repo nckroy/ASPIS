@@ -243,6 +243,133 @@ fn r_client(run: u16) -> Run {
     r(CLIENT, run)
 }
 
+/// A client that runs, and has a plain grant of a store that takes long to
+/// start: its ends are too far apart for its own window.
+fn slow_store(both_critical: bool) -> Vec<Entry<'static>> {
+    let mut e = pair(both_critical);
+    e[STORE].ready_within_ms = 30_000;
+    e[CLIENT].routes = Seq::default();
+    e
+}
+
+impl Boot<Supervisor> {
+    /// For an hour, the store is ready 29 s after each of its starts.
+    fn an_hour_of_slow_starts(&mut self) {
+        for _ in 0..3_600 / 29 {
+            self.pass(29_000);
+            if self.runs("store") {
+                self.ready("store");
+            }
+        }
+    }
+}
+
+/// The store ends once, and none of its later runs gives the running client
+/// its grant again. Nothing is wrong with the client, and yet the store can't
+/// be ended for that for ever.
+#[test]
+fn a_manager_that_never_grants_again_is_ended_as_often_as_the_bound_says() {
+    for call in [Call::Mint, Call::Allow] {
+        for (critical, restarts) in [(false, 3), (true, 3), (false, 1), (true, 5)] {
+            let case = format!("{call:?} {critical} {restarts}");
+            let mut e = slow_store(critical);
+            e[CLIENT].restart_bound = Some(RestartBound {
+                restarts,
+                window_ms: 60_000,
+                backoff_ms: 100,
+            });
+            let mut b = supervised(e);
+            b.live(200);
+            assert!(b.runs("client"), "{case}");
+            b.answer = Box::new(move |s| match is(s, call) {
+                true => Outcome::NoAnswer,
+                false => well(s),
+            });
+            b.fault("store");
+            b.lines();
+            b.an_hour_of_slow_starts();
+            let hung = b.times("no answer from store");
+            assert_eq!(hung, restarts as usize + 1, "{case}: {:?}", b.log);
+            // The client is ended for it, once.
+            assert_eq!(b.state("client"), State::Stopped(How::Ungranted(STORE)));
+            assert_eq!(b.run_of("client"), 1, "{case}");
+            assert!(b.said("ended client run 1: store never gave it its grants again"));
+            let end = ["stays stopped", "is critical"][usize::from(critical)];
+            let times = restarts + 1;
+            let line =
+                format!("client was left without its grants {times} times in a row, and {end}");
+            assert_eq!(b.times(&line), 1, "{case}: {:?}", b.log);
+            assert_eq!(b.said(HALTED), critical, "{case}");
+            // And the store serves the others.
+            assert_eq!(b.runs("store"), !critical, "{case}");
+            if critical {
+                continue;
+            }
+            b.answer = Box::new(well);
+            b.ask("client", Want::Restart);
+            b.live(200);
+            assert!(b.runs("client"), "{case}");
+        }
+    }
+}
+
+/// Each run of the store answers one of its two clients, and hangs for the
+/// other. So neither is without its grants twice in a row, and still no run
+/// has served both.
+#[test]
+fn a_manager_that_hangs_for_one_client_after_the_other_is_no_way_out() {
+    let mut e = slow_store(false);
+    let mut second = e[CLIENT].clone();
+    second.name = s("second");
+    e.push(second);
+    let mut b = supervised(e);
+    b.live(200);
+    assert!(b.runs("client") && b.runs("second"));
+    let table = b.table.clone();
+    b.answer = Box::new(move |s| {
+        let Step::Mint { client, .. } = s else {
+            return well(s);
+        };
+        // `client` is asked first. Runs with an odd number answer it.
+        let run = (1..100).find(|&r| table.row(STORE).unwrap().latched(r).is_some());
+        let odd = run.expect("a run of the store") % 2 == 1;
+        match (*client == CLIENT) != odd {
+            true => Outcome::NoAnswer,
+            false => well(s),
+        }
+    });
+    b.fault("store");
+    b.an_hour_of_slow_starts();
+    let hung = b.times("no answer from store");
+    assert!((4..=8).contains(&hung), "{hung}: {:?}", b.log);
+    assert!(b.runs("store"));
+    assert!(!b.runs("client") || !b.runs("second"));
+}
+
+/// A run of the store that gives everything again ends the row.
+#[test]
+fn a_manager_that_grants_again_now_and_then_costs_no_client() {
+    let mut b = supervised(slow_store(true));
+    b.live(200);
+    for _ in 0..20 {
+        for hangs in [true, true, true, false] {
+            b.answer = Box::new(move |s| match hangs && is(s, Call::Mint) {
+                true => Outcome::NoAnswer,
+                false => well(s),
+            });
+            if b.runs("store") && b.plan.view(STORE).unwrap().up {
+                b.fault("store");
+            }
+            b.pass(29_000);
+            b.ready("store");
+        }
+        assert!(b.runs("store") && b.runs("client"), "{:?}", b.log);
+        // Its own window forgets.
+        b.pass(100_000);
+    }
+    assert_eq!(b.run_of("client"), 1);
+}
+
 /// One that is up and says no is no other run's matter: the client's starts
 /// fail, and count.
 #[test]
@@ -492,6 +619,43 @@ fn a_run_that_says_it_failed_is_ended() {
     b.report("a", Status::FAILED, 7);
     b.fault("a");
     assert!(matches!(b.state("a"), State::Stopped(How::Fault(_))));
+}
+
+/// A task says that it failed, and exits with 0. Whether B looks in between or
+/// only after both, it has failed.
+#[test]
+fn a_task_that_says_it_failed_hasnt_succeeded_by_its_exit() {
+    for critical_one in [false, true] {
+        for looks in [true, false] {
+            let mut task = after("task", &[]);
+            (task.class, task.critical) = (Class::Once, critical_one);
+            let mut b = supervised(vec![task, after("next", &["task"])]);
+            b.go();
+            assert!(b.runs("task") && !b.runs("next"));
+            b.report("task", Status::FAILED, 7);
+            if looks {
+                b.go();
+            }
+            b.exit("task", 0);
+            assert_eq!(b.state("task"), State::Stopped(How::Failed(7)));
+            assert!(b.said("ended task run 1: it reported that it failed, detail 7"));
+            assert_eq!(b.said(HALTED), critical_one, "{looks}: {:?}", b.log);
+            assert_eq!(b.runs("next"), !critical_one);
+        }
+        // An exit that says more stays, and one without a report is a success.
+        for (failed, status) in [(true, 9), (false, 0)] {
+            let mut task = after("task", &[]);
+            (task.class, task.critical) = (Class::Once, critical_one);
+            let mut b = supervised(vec![task]);
+            b.go();
+            if failed {
+                b.report("task", Status::FAILED, 7);
+            }
+            b.exit("task", status);
+            assert_eq!(b.state("task"), State::Stopped(How::Exit(status)));
+            assert_eq!(b.said(HALTED), critical_one && failed);
+        }
+    }
 }
 
 #[test]

@@ -109,6 +109,17 @@
 //! It can't loop by itself: each new try needs its manager to come up again,
 //! and the policy counts the starts that a manager left unanswered.
 //!
+//! **A manager that never gives a running client its grants again isn't ended
+//! for ever.** The client runs on, and each new run of the manager is asked,
+//! and ended if it doesn't answer. The policy counts these runs for each
+//! client ([`Policy::on_grants`]), and past its bound the client ends
+//! ([`How::Ungranted`]). A row of them is over when a run has answered every
+//! running client.
+//!
+//! **A run that said that it failed has failed.** If it then exits with status
+//! 0, its end is [`How::Failed`] all the same, whichever of the two the boot
+//! thread sees first.
+//!
 //! **A [`Want::Fault`] makes a running process fault** ([`Step::Fault`]),
 //! for the test build's monitor. Nothing else follows from it here: the
 //! kernel reports the fault as any other, and the run ends by it.
@@ -279,6 +290,9 @@ pub enum How {
     Failed(u32),
     /// The memory server cut its job off.
     CutOff,
+    /// This manager of its never answered when it was to give its grants
+    /// again ([`Policy::on_grants`]).
+    Ungranted(usize),
     /// Its process never ran.
     NotStarted(Why),
 }
@@ -332,12 +346,13 @@ pub enum AskedFor {
 
 /// How an entry is past the bound of its restarts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Past {
-    /// So many ends.
-    pub ends: u32,
-    /// They came within so many milliseconds. None if they are starts that
-    /// failed in a row.
-    pub within_ms: Option<u64>,
+pub enum Past {
+    /// It ended so many times within so many milliseconds.
+    Ended { times: u32, within_ms: u64 },
+    /// So many of its starts failed in a row.
+    NotStarted { times: u32 },
+    /// So many runs of its managers in a row left it without its grants.
+    NotGranted { times: u32 },
 }
 
 impl End {
@@ -375,6 +390,16 @@ pub trait Policy {
     /// supervise isn't asked about a [`Want::Restart`] that found the entry
     /// running either.
     fn on_end(&mut self, now: u64, end: &End) -> Verdict;
+
+    /// A manager has a new run, and was asked to give the running client at
+    /// `client` its grants again. `answered` is false if it left a call
+    /// unanswered, and is ended for that. It is true once every running client
+    /// has its answers. Returns whether the client is to end, as
+    /// [`How::Ungranted`].
+    fn on_grants(&mut self, client: usize, answered: bool) -> bool {
+        let _ = (client, answered);
+        false
+    }
 
     /// How the entry of the last [`Policy::on_end`] is past its bound, if
     /// the verdict was for that.
@@ -739,6 +764,9 @@ impl fmt::Display for Text<'_> {
                         write!(f, "it reported that it failed, detail {detail}")
                     }
                     How::CutOff => f.write_str("the memory server cut it off"),
+                    How::Ungranted(m) => {
+                        write!(f, "{} never gave it its grants again", self.entry(m))
+                    }
                     How::Stopped | How::NotStarted(_) => f.write_str("stopped"),
                 }
             }
@@ -773,13 +801,23 @@ impl fmt::Display for Text<'_> {
                 past,
                 critical,
             } => {
-                let (name, n) = (self.entry(entry), past.ends);
-                match past.within_ms {
-                    None => write!(f, "{name} failed to start {n} times in a row")?,
-                    Some(ms) if ms % 1_000 == 0 => {
-                        write!(f, "{name} ended {n} times in {} s", ms / 1_000)?;
+                let name = self.entry(entry);
+                match past {
+                    Past::NotStarted { times } => {
+                        write!(f, "{name} failed to start {times} times in a row")?;
                     }
-                    Some(ms) => write!(f, "{name} ended {n} times in {ms} ms")?,
+                    Past::NotGranted { times } => {
+                        write!(
+                            f,
+                            "{name} was left without its grants {times} times in a row"
+                        )?;
+                    }
+                    Past::Ended { times, within_ms } if within_ms % 1_000 == 0 => {
+                        write!(f, "{name} ended {times} times in {} s", within_ms / 1_000)?;
+                    }
+                    Past::Ended { times, within_ms } => {
+                        write!(f, "{name} ended {times} times in {within_ms} ms")?;
+                    }
                 }
                 f.write_str(if critical {
                     ", and is critical"
@@ -930,6 +968,8 @@ enum Stop {
     WithManager,
     Failed(u32),
     CutOff,
+    /// It is past its bound of new grants that this manager didn't give.
+    Ungranted(usize),
 }
 
 /// What an entry that wasn't started waits for, to get its turn again.
@@ -1513,8 +1553,17 @@ impl<P: Policy> Plan<P> {
         }
         if starts {
             self.fail_start(i, why(step, outcome));
-        } else {
-            self.trouble(step, outcome);
+            return;
+        }
+        self.trouble(step, outcome);
+        // Nothing would replace the manager, or the client, once nothing
+        // starts any more.
+        if outcome == Outcome::NoAnswer
+            && !self.no_more
+            && self.policy.on_grants(i, false)
+            && self.live[i].is_running()
+        {
+            self.live[i].stop = Some(Stop::Ungranted(manager));
         }
     }
 
@@ -1551,7 +1600,11 @@ impl<P: Policy> Plan<P> {
             Step::ReadExit(_) => {
                 live.made.read = true;
                 if let (How::Fault(_), Outcome::Exit(Some(status))) = (live.how, outcome) {
-                    live.how = How::Exit(status);
+                    live.how = match live.failed {
+                        // It said so itself, before it exited.
+                        Some(detail) if P::SUPERVISES && status == 0 => How::Failed(detail),
+                        _ => How::Exit(status),
+                    };
                 }
             }
             Step::EndSessions(_) => live.made.issued = false,
@@ -1714,6 +1767,7 @@ impl<P: Policy> Plan<P> {
             if let Some(step) = self.grant_again() {
                 return Some(step);
             }
+            self.all_granted();
             self.pass_turn(now);
             if self.pick_start(now) {
                 continue;
@@ -1821,6 +1875,7 @@ impl<P: Policy> Plan<P> {
                 (State::Running, None, Some(Stop::Unanswering)) => How::Unanswering,
                 (State::Running, None, Some(Stop::Failed(detail))) => How::Failed(detail),
                 (State::Running, None, Some(Stop::CutOff)) => How::CutOff,
+                (State::Running, None, Some(Stop::Ungranted(m))) => How::Ungranted(m),
                 (State::Running | State::Waiting, None, Some(_)) => How::Stopped,
                 _ => continue,
             };
@@ -2166,6 +2221,21 @@ impl<P: Policy> Plan<P> {
         (0..self.count)
             .filter(|&i| self.live[i].is_running())
             .find_map(|i| self.grant_step(i))
+    }
+
+    /// No manager that is up has a grant to give again. So the running clients
+    /// whose managers are all up have what they had. Those of a manager that
+    /// answered one client, and then not another, don't: it is down.
+    fn all_granted(&mut self) {
+        for i in 0..self.count {
+            let Some(fixed) = self.fixed(i).filter(|_| self.live[i].is_running()) else {
+                continue;
+            };
+            let mut managers = fixed.grants.iter().flatten().map(|g| g.manager.into());
+            if managers.all(|m| self.is_up(m)) {
+                self.policy.on_grants(i, true);
+            }
+        }
     }
 
     /// The next session to have duplicated for the client's run.

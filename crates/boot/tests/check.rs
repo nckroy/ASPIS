@@ -1101,7 +1101,27 @@ fn rule_16_a_task_that_ends_makes_no_condition() {
     let once = |e: &mut Entry<'static>| e.class = Class::Once;
     assert_eq!(changed(GATE, once), at(GATE, Reason::ConditionOfOnce));
     // It may still be waited for.
-    passes(&with(STORE, once));
+    passes(&with(DRIVER, once));
+}
+
+/// After its clean exit nothing starts it again, and who needs it waits for
+/// good.
+#[test]
+fn rule_16_a_task_that_ends_is_no_manager() {
+    let once = |e: &mut Entry<'static>| e.class = Class::Once;
+    let not = at(STORE, Reason::ManagerOfOnce);
+    assert_eq!(changed(STORE, once), not);
+    // By a grant alone, and by an offered session alone.
+    let mut e = entries();
+    once(&mut e[STORE]);
+    let grants = std::mem::take(&mut e[CLIENT].grants);
+    e[CLIENT].namespace = Seq::default();
+    e[CLIENT].systype = None;
+    assert_eq!(refusal(&manifest_of(e.clone())), not);
+    e[CLIENT].routes = Seq::default();
+    passes(&manifest_of(e.clone()));
+    e[CLIENT].grants = grants;
+    assert_eq!(refusal(&manifest_of(e)), not);
 }
 
 // Rules 17 to 22, a shutdown's.
@@ -1798,8 +1818,9 @@ fn rule_34_a_restart_bound() {
     };
     for (restarts, window, backoff, good) in [
         (1, 1_000, 10, true),
-        (8, u32::MAX, u32::MAX, true),
-        (3, 60_000, 60_000, true),
+        (1, 60_000, 30_000, true),
+        (3, 60_000, 4_285, true),
+        (8, 5_100, 10, true),
         (0, 60_000, 100, false),
         (9, 60_000, 100, false),
         (3, 999, 100, false),
@@ -1813,6 +1834,20 @@ fn rule_34_a_restart_bound() {
             let bad = at(DRIVER, Reason::BadRestartBound);
             assert_eq!(changed(DRIVER, f), bad, "{restarts} {window} {backoff}");
         }
+    }
+    // Its waits take more than half of the window.
+    for (restarts, window, backoff) in [
+        (1, 60_000, 30_001),
+        (3, 60_000, 4_286),
+        (3, 60_000, 60_000),
+        (5, 60_000, 2_000),
+        (8, 60_000, 250),
+        (8, 5_099, 10),
+        (8, u32::MAX, u32::MAX),
+    ] {
+        let long = at(DRIVER, Reason::LongRestartWaits);
+        let f = bound(restarts, window, backoff);
+        assert_eq!(changed(DRIVER, f), long, "{restarts} {window} {backoff}");
     }
     let b = &aspis_boot::supervise::DEFAULT_BOUND;
     passes(&with(DRIVER, bound(b.restarts, b.window_ms, b.backoff_ms)));
@@ -1920,6 +1955,7 @@ fn reasons_read_as_sentences() {
         Reason::BadEnvironment(env::Error::Unended),
         Reason::NoTime,
         Reason::ConditionOfOnce,
+        Reason::ManagerOfOnce,
         Reason::StopsAfter,
         Reason::TooManyRootHolders,
         Reason::LongPhase,
@@ -1946,6 +1982,7 @@ fn reasons_read_as_sentences() {
         Reason::NeedsUncritical,
         Reason::RestartWithClass,
         Reason::BadRestartBound,
+        Reason::LongRestartWaits,
         Reason::WatchdogNotCritical,
         Reason::ShortWatchdog,
     ] {

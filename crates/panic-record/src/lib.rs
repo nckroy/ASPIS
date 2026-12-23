@@ -10,8 +10,11 @@
 //!   a place that moves couldn't be found again. The boot stub takes it from
 //!   the firmware before every other allocation, and never zeroes or reads
 //!   it.
-//! - **Two records,** each with one writer ([`Owner`]): the first page is the
-//!   root server's, and the three after it the kernel's.
+//! - **Two records** ([`Owner`]): the first page is the root server's, and the
+//!   three after it the kernel's. Each owner alone writes its record. The root
+//!   server also takes the kernel's away once it has logged it ([`clear`]).
+//! - **One count** ([`count`]), in the root server's header, that needs no
+//!   record around it.
 //! - **The text** of the kernel's record is its panic report, line by line as
 //!   on the UART, so that `cargo xtask symbolize` reads it from the next
 //!   boot's log.
@@ -22,16 +25,33 @@
 //! |---|---|
 //! | 0 to 7 | The magic number, another for each owner |
 //! | 8 to 11 | The format's version, 1 |
-//! | 12 to 15 | How many boots in a row didn't settle. 0 in the kernel's record |
+//! | 12 to 15 | 0 |
 //! | 16 to 19 | The text's length in octets |
 //! | 20 to 23 | The CRC-32 of octets 0 to 19 and of the text |
-//! | 24 to 31 | 0 |
+//! | 24 to 27 | In the root server's page, how many boots in a row didn't settle. 0 in the kernel's |
+//! | 28 to 31 | In the root server's page, the CRC-32 of its magic number, the version and that count. 0 in the kernel's |
 //! | 32 on | The text: lines that each end in a newline |
 //!
 //! **A record is whole or it isn't there.** The machine may stop between any
-//! two stores. So [`Writer`] puts text in behind the old length first, and
-//! then writes the length and the checksum with one store of eight octets.
-//! Until then the record is the old one.
+//! two stores, and of the stores since the last [`Memory::order`] any may have
+//! reached the RAM, in any order. So:
+//!
+//! - [`Writer::begin`] takes the old record away before anything of the new
+//!   one is written. From there to the first [`Writer::commit`] there is no
+//!   record.
+//! - A commit writes the text, then the length and the checksum with one store
+//!   of eight octets, then the magic number, each after the one before is in
+//!   RAM. Until the length is there, the record is what the last commit had,
+//!   and the text behind it is nobody's.
+//!
+//! **The count is the old one or the new one, never none:** [`set_count`] is
+//! one store of eight octets, which carry their own checksum. No writing of a
+//! record touches them.
+//!
+//! **A clearing that comes too late** loses no report. The kernel may panic on
+//! one core while the root server takes the last report away on another. The
+//! panic path commits once more after the other cores have stopped, and every
+//! commit writes the magic number.
 //!
 //! **The reader trusts nothing.** RAM holds anything after a power cut, and
 //! other software may have run in between. [`read`] checks the length before
@@ -56,6 +76,8 @@ pub const RAM_ALIGN: u64 = 1 << 30;
 
 /// The header's length in octets, where the text begins.
 pub const HEADER: usize = 32;
+/// Where the root server's header has the count.
+const COUNT: usize = 24;
 /// The format's version.
 pub const VERSION: u32 = 1;
 /// The most octets of a line that a reader gives. The rest is left out.
@@ -67,11 +89,10 @@ pub const fn place(lowest_ram: u64) -> Option<u64> {
     (lowest_ram & !(RAM_ALIGN - 1)).checked_add(ABOVE_RAM)
 }
 
-/// Whose record it is. Each has one writer.
+/// Whose record it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
-    /// The root server's: why it had the node reset, and how many boots in a
-    /// row have failed.
+    /// The root server's: why it had the node reset.
     RootServer,
     /// The kernel's: its last panic report.
     Kernel,
@@ -173,6 +194,15 @@ impl Crc {
         }
     }
 
+    /// Of `owner`'s magic number and these numbers.
+    fn header(owner: Owner, numbers: &[u32]) -> Self {
+        let mut crc = Crc::new();
+        owner.magic().iter().for_each(|&o| crc.add(o));
+        let octets = numbers.iter().flat_map(|n| n.to_le_bytes());
+        octets.for_each(|o| crc.add(o));
+        crc
+    }
+
     const fn value(&self) -> u32 {
         !self.0
     }
@@ -194,14 +224,10 @@ const fn word(low: u32, high: u32) -> u64 {
     low as u64 | (high as u64) << 32
 }
 
-/// The checksum of `owner`'s record with this count and the text of `len`
-/// octets that the memory holds. The caller has checked `len`.
-fn checksum(mem: &impl Memory, owner: Owner, count: u32, len: usize) -> u32 {
-    let mut crc = Crc::new();
-    owner.magic().iter().for_each(|&o| crc.add(o));
-    for number in [VERSION, count, len as u32] {
-        number.to_le_bytes().iter().for_each(|&o| crc.add(o));
-    }
+/// The checksum of `owner`'s record with the text of `len` octets that the
+/// memory holds. The caller has checked `len`.
+fn checksum(mem: &impl Memory, owner: Owner, len: usize) -> u32 {
+    let mut crc = Crc::header(owner, &[VERSION, 0, len as u32]);
     let mut at = 0;
     while at < len {
         let octets = mem.load(owner.offset() + HEADER + at).to_le_bytes();
@@ -211,13 +237,31 @@ fn checksum(mem: &impl Memory, owner: Owner, count: u32, len: usize) -> u32 {
     crc.value()
 }
 
+/// How many boots in a row didn't settle, or `None` if nobody has said, as
+/// after a power cut.
+pub fn count(mem: &impl Memory) -> Option<u32> {
+    let (count, sum) = pair(mem, Owner::RootServer, COUNT);
+    (sum == count_sum(count)).then_some(count)
+}
+
+/// Says how many boots in a row didn't settle. A reset leaves the old count
+/// or this one.
+pub fn set_count(mem: &mut impl Memory, count: u32) {
+    let at = Owner::RootServer.offset() + COUNT;
+    mem.store(at, word(count, count_sum(count)));
+    mem.order();
+}
+
+fn count_sum(count: u32) -> u32 {
+    Crc::header(Owner::RootServer, &[VERSION, count]).value()
+}
+
 /// Writes one record, a line at a time. Nothing of it is there for a reader
 /// before the first [`Writer::commit`], and after it what the last commit
 /// had.
 pub struct Writer<M> {
     mem: M,
     owner: Owner,
-    count: u32,
     len: usize,
     /// The word that the text ends in, so far.
     last: [u8; 8],
@@ -227,22 +271,16 @@ pub struct Writer<M> {
 
 impl<M: Memory> Writer<M> {
     /// Begins `owner`'s record anew, and so takes away what it held.
-    pub fn begin(mut mem: M, owner: Owner, count: u32) -> Self {
+    pub fn begin(mut mem: M, owner: Owner) -> Self {
+        clear(&mut mem, owner);
         let at = owner.offset();
-        mem.store(at, 0);
-        mem.order();
-        mem.store(at + 8, word(VERSION, count));
-        // No text yet, and a checksum that is wrong on purpose.
-        let wrong = !checksum(&mem, owner, count, 0);
-        mem.store(at + 16, word(0, wrong));
-        mem.store(at + 24, 0);
-        mem.order();
-        mem.store(at, u64::from_le_bytes(owner.magic()));
-        mem.order();
+        mem.store(at + 8, word(VERSION, 0));
+        if owner == Owner::Kernel {
+            mem.store(at + COUNT, 0);
+        }
         Self {
             mem,
             owner,
-            count,
             len: 0,
             last: [0; 8],
             full: false,
@@ -284,16 +322,21 @@ impl<M: Memory> Writer<M> {
         !self.full
     }
 
-    /// Makes the record whole with the lines so far.
+    /// Makes the record whole with the lines so far. Also if somebody took it
+    /// away since the last time.
     pub fn commit(&mut self) {
         if self.len & 7 != 0 {
             self.flush(self.len & !7);
         }
         // The text is in memory before the header that vouches for it.
         self.mem.order();
-        let sum = checksum(&self.mem, self.owner, self.count, self.len);
-        self.mem
-            .store(self.owner.offset() + 16, word(self.len as u32, sum));
+        let sum = checksum(&self.mem, self.owner, self.len);
+        let at = self.owner.offset();
+        self.mem.store(at + 16, word(self.len as u32, sum));
+        // And that one before the number by which it is found: an old length
+        // may fit the new text.
+        self.mem.order();
+        self.mem.store(at, u64::from_le_bytes(self.owner.magic()));
         self.mem.order();
     }
 }
@@ -313,7 +356,7 @@ pub enum Refused {
     Version(u32),
     /// The text is said to be longer than the record can hold.
     TooLong(u32),
-    /// Octets 24 to 31 aren't 0.
+    /// Octets that are to be 0 aren't: 12 to 15, or 24 to 31 of the kernel's.
     Reserved,
     /// The checksum doesn't match: the writer was cut off, or something
     /// wrote over the record.
@@ -324,7 +367,6 @@ pub enum Refused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     owner: Owner,
-    count: u32,
     len: usize,
 }
 
@@ -334,7 +376,7 @@ pub fn read(mem: &impl Memory, owner: Owner) -> Result<Record, Refused> {
     if mem.load(at).to_le_bytes() != owner.magic() {
         return Err(Refused::Nothing);
     }
-    let (version, count) = pair(mem, owner, 8);
+    let (version, zero) = pair(mem, owner, 8);
     if version != VERSION {
         return Err(Refused::Version(version));
     }
@@ -343,21 +385,16 @@ pub fn read(mem: &impl Memory, owner: Owner) -> Result<Record, Refused> {
     if len > owner.capacity() {
         return Err(Refused::TooLong(length));
     }
-    if mem.load(at + 24) != 0 {
+    if zero != 0 || owner == Owner::Kernel && mem.load(at + COUNT) != 0 {
         return Err(Refused::Reserved);
     }
-    if checksum(mem, owner, count, len) != sum {
+    if checksum(mem, owner, len) != sum {
         return Err(Refused::Checksum);
     }
-    Ok(Record { owner, count, len })
+    Ok(Record { owner, len })
 }
 
 impl Record {
-    /// How many boots in a row had failed.
-    pub fn count(&self) -> u32 {
-        self.count
-    }
-
     /// The text's length in octets.
     pub fn len(&self) -> usize {
         self.len
