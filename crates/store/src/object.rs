@@ -117,6 +117,16 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
             .ok_or(Error::NoSuchObject)
     }
 
+    /// The number of the manager whose object this is, for a commit or a
+    /// revert: both take an object whose deletion nobody committed, and
+    /// [`stat`](Self::stat) says nothing of one. `None` if there is no such
+    /// object, or if its deletion is committed.
+    pub fn owner(&mut self, id: ObjectId) -> Result<Option<u32>, Error> {
+        let versions = self.versions(id)?;
+        let header = versions.uncommitted().or(versions.live());
+        Ok(header.map(|h| h.manager))
+    }
+
     /// The first object after `after`, or the first of all, in the order of
     /// their IDs, whoever made it. After a mount, that shows the server
     /// what there is.

@@ -362,6 +362,66 @@ fn another_managers_number_gets_nothing() {
     }
 }
 
+/// Whose object it is: an uncommitted deletion hides an object from `stat`,
+/// and a commit and a revert still take it.
+#[test]
+fn an_uncommitted_deletion_has_an_owner() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!(store.owner(a()), Ok(None));
+    store.create(a(), 9, 2 * PAGE).unwrap();
+    assert_eq!(store.owner(a()), Ok(Some(9)));
+    assert_eq!(store.owner(b()), Ok(None));
+
+    // One that was never committed, and is deleted.
+    store.delete(a()).unwrap();
+    assert_eq!(store.owner(a()), Ok(Some(9)));
+    store.commit(&[a()]).unwrap();
+    assert_eq!(store.owner(a()), Ok(None));
+    assert_eq!(store.commit(&[a()]), Err(Error::NoSuchObject));
+
+    // The ID is free, and its next object is another manager's.
+    store.create(a(), 8, 2 * PAGE).unwrap();
+    write(&mut store, a(), 0, 1);
+    store.commit(&[a()]).unwrap();
+    // Before the promotion, and after it.
+    assert_eq!(store.info().promoting, 1);
+    assert_eq!(store.owner(a()), Ok(Some(8)));
+    finish(&mut store);
+    assert_eq!(store.owner(a()), Ok(Some(8)));
+
+    // A deletion of a committed one: a revert undoes it.
+    store.delete(a()).unwrap();
+    assert_eq!(store.stat(a(), 8), Err(Error::NoSuchObject));
+    assert_eq!(store.owner(a()), Ok(Some(8)));
+    store.revert(a()).unwrap();
+    assert_eq!(store.owner(a()), Ok(Some(8)));
+    assert_eq!(store.stat(a(), 8).unwrap().size, 2 * PAGE);
+
+    // Once a commit has it, nobody owns it: not while it waits for its
+    // promotion, nor after.
+    store.delete(a()).unwrap();
+    store.commit(&[a()]).unwrap();
+    assert_eq!(store.info().promoting, 1);
+    assert_eq!(store.owner(a()), Ok(None));
+    assert_eq!(store.revert(a()), Err(Error::NoSuchObject));
+    finish(&mut store);
+    assert_eq!(store.owner(a()), Ok(None));
+
+    // An uncommitted deletion is gone after a mount.
+    store.create(b(), 7, PAGE).unwrap();
+    store.commit(&[b()]).unwrap();
+    store.delete(b()).unwrap();
+    store.checkpoint().unwrap();
+    assert_eq!(store.owner(b()), Ok(Some(7)));
+    drop(store);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!(store.owner(b()), Ok(Some(7)));
+    assert_eq!(store.stat(b(), 7).unwrap().size, PAGE);
+    assert_eq!(store.owner(a()), Ok(None));
+}
+
 #[test]
 fn arguments_out_of_range_change_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
