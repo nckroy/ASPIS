@@ -39,6 +39,8 @@ pub struct Raw<S: Sort> {
     rng: Rng,
     pub connection: Option<(ConnectionHandle, Connection)>,
     pub connected: bool,
+    /// How many connections it has had.
+    pub times: u32,
     /// Why the connection is over, in quinn's words.
     pub lost: Option<String>,
     /// Whether it answers its own TLS session's questions.
@@ -82,6 +84,7 @@ impl<S: Sort> Raw<S> {
             rng,
             connection: None,
             connected: false,
+            times: 0,
             lost: None,
             answers: true,
             heeds: true,
@@ -101,6 +104,7 @@ impl<S: Sort> Raw<S> {
             .endpoint
             .connect(instant(now), config, to, "node.invalid");
         self.connection = Some(connection.unwrap());
+        self.times += 1;
         (self.connected, self.lost) = (false, None);
     }
 
@@ -124,6 +128,7 @@ impl<S: Sort> Raw<S> {
                 let config = Some(Arc::new(config));
                 if let Ok(new) = self.endpoint.accept(incoming, at, &mut out, config) {
                     self.connection = Some(new);
+                    self.times += 1;
                     (self.connected, self.lost) = (false, None);
                 }
             }

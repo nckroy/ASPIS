@@ -568,6 +568,22 @@ fn parsers_scale_linearly() {
             &input(most),
             rpc::translate,
         );
+        // Its calls: a peer that calls twice, and one that calls 48 times,
+        // each refused by the manager, so that nothing is kept.
+        use fuzz_gate::rpc_peer_target::{how, peer, step};
+        let input = |n: usize| {
+            let call = |session: u8, method: u8| {
+                let head = [step::CALL, how::ENDS, session, 0, method, 0];
+                [&head[..], &[0, u8::from(session != 0)]].concat()
+            };
+            let mut b = [&[0][..], &call(0, 1)].concat();
+            for _ in 0..n {
+                b.extend(call(1, 6));
+                b.push(0);
+            }
+            b
+        };
+        scales_linearly("rpc-peer", &input(2), &input(48), peer);
         // C18's runtime: a server with 16 requests, and with 256, under
         // the same few sessions, IDs and answers kept.
         use fuzz_gate::call_server_target::{RECORDS, Script, op, server};

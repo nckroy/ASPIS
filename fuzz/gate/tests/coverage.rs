@@ -77,6 +77,8 @@ fn rows_count_the_generated_code_they_fuzz() {
     assert_eq!(parts("authz-state"), [Part::Whole(interfaces)]);
     // A crash copy's head has an interface of its own.
     assert_eq!(parts("crash-copy"), [Part::Whole(interfaces)]);
+    // The other network server binds, and so do the managers behind it.
+    assert_eq!(parts("rpc-peer"), [Part::Whole(interfaces)]);
     for name in ["call-envelope", "call-text", "idl-bind"] {
         assert_eq!(parts(name), parts("idl-decode"), "{name}");
     }
@@ -95,6 +97,7 @@ fn rows_count_the_generated_code_they_fuzz() {
         "key-record",
         "authz-state",
         "crash-copy",
+        "rpc-peer",
     ];
     for t in TARGETS {
         if !t.name.starts_with("idl-kernel-") && !some.contains(&t.name) {

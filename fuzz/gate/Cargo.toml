@@ -148,12 +148,12 @@ zeroize = "1.9.2"
 bytes = { version = "1.12.2", default-features = false }
 # C29's wire format between nodes, for the `rpc-` targets.
 aspis-rpc = { path = "../../crates/rpc" }
+# And what its engine is given in the tests whose files `rpc-peer` includes,
+# as `tests/peers.rs` and `tests/peers_heap.rs` do.
+aspis-time = { path = "../../crates/time" }
 fuzz-alloc = { path = "../alloc" }
 
 [dev-dependencies]
-# What C29's engine of the network server is given in its tests
-# (`tests/peers.rs`, `tests/peers_heap.rs`).
-aspis-time = { path = "../../crates/time" }
 # What a block takes in the allocator of the network server's process
 # (`tests/peers_heap.rs`).
 aspis-rt = { path = "../../crates/rt", features = ["heap"] }

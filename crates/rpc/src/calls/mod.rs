@@ -585,6 +585,13 @@ impl<L: Local> Calls<L> {
 
     /// Sends what network servers tell each other.
     fn send_notes<T: Tls>(&mut self, peers: &mut Peers<T>, turn: &mut Turn<'_>) {
+        // A node that has gone knows nothing of what was made for it since,
+        // such as by a manager that was slow. It may never come again. One
+        // that a call waits for hears of what goes with that.
+        let outs = &self.outs;
+        self.notes.retain(|note| {
+            peers.numbers(&note.node).is_some() || outs.iter().any(|o| o.node == note.node)
+        });
         self.notes.retain_mut(|note| {
             if let Some((link, stream)) = note.on {
                 let Some(quic) = peers.quic(link) else {

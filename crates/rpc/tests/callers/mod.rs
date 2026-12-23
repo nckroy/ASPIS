@@ -114,6 +114,9 @@ pub struct Desk {
     long: [Vec<u8>; WORKERS],
     /// No more capabilities can be made.
     pub full: bool,
+    /// An error may be one that no client can read: a network server reads
+    /// no more of it than its outcome.
+    pub any_errors: bool,
     /// Clients' memory that is gone.
     pub no_memory: bool,
     /// The longest body that was lent, for a look at what came.
@@ -209,6 +212,19 @@ impl Desk {
 
 const SEND: Rights = Rights(14);
 
+/// Whether this isn't an error, or one that a client can read.
+fn is_readable(message: &[u8]) -> bool {
+    let Ok(Message::Response(r)) = Message::decode(message) else {
+        return true;
+    };
+    r.head.answer != Answer::Error
+        || idl_rt::envelope::decode(r.body.inline()).is_ok_and(|e| {
+            let mut cx = idl_rt::wire::DecodeCx::new(0, idl_rt::wire::Mode::Tolerant, 0);
+            let mut own = || RpcError::decode(e.key.code, e.detail, &mut cx);
+            e.key.interface != idl_rt::rpc::v1::ID || own().is_ok_and(|e| e.name().is_some())
+        })
+}
+
 impl Local for Desk {
     type Cap = Cap;
     type Reply = u32;
@@ -298,7 +314,19 @@ impl Local for Desk {
                 }
             }
         }
-        let got = Got::read(message, names, body);
+        let got = match body {
+            None if self.any_errors && !is_readable(message) => Got {
+                method: u16::from_be_bytes([message[4], message[5]]),
+                answer: Answer::Error,
+                replayed: message[2] & 1 != 0,
+                octets: message.to_vec(),
+                body: Vec::new(),
+                caps: Vec::new(),
+                object: None,
+                error: None,
+            },
+            body => Got::read(message, names, body),
+        };
         let at = self.now;
         self.answers.insert(
             to,
@@ -752,7 +780,7 @@ fn no_such_method(method: u16) -> Vec<u8> {
     )
 }
 
-fn error(method: u16, outcome: Outcome, e: &RpcError<'_>) -> Vec<u8> {
+pub fn error(method: u16, outcome: Outcome, e: &RpcError<'_>) -> Vec<u8> {
     use idl_rt::error::AppError;
     let head = ResponseHead {
         answer: Answer::Error,
@@ -1341,7 +1369,11 @@ impl Town {
 
     /// Gives a client's grant the bind capability for another node.
     pub fn node(&mut self, side: usize, grant: u32, other: usize) -> On {
-        let id = self.id(other);
+        self.node_of(side, grant, self.id(other))
+    }
+
+    /// The same, for one that may have no engine.
+    pub fn node_of(&mut self, side: usize, grant: u32, id: aspis_object_id::ObjectId) -> On {
         let s = &mut self.sides[side];
         let peers = &self.net.hosts[side].peers;
         let cap = s.calls.node(peers, &mut s.desk, grant, id).unwrap();

@@ -665,3 +665,20 @@ fn it_starts_again_and_again() {
     assert!(b.hub.borrow().badges.contains_key(&session.0));
     b.rest();
 }
+
+/// It goes while a manager still works for it. What that gives nobody hears
+/// of, and no message about it is kept.
+#[test]
+fn it_goes_while_a_manager_works() {
+    let mut b = Bad::new(15);
+    let own = b.bind();
+    b.hub.borrow_mut().takes = SECOND;
+    for _ in 0..2 {
+        b.send(own, does::NEW, &[], &[3]);
+    }
+    b.town.run_for(SECOND / 2);
+    b.town.net.raw(RAW, |r, now| r.close(now));
+    b.town.run_for(5 * SECOND);
+    assert_eq!(b.town.held()[A].notes, 0);
+    b.rest();
+}

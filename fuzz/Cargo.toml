@@ -574,3 +574,10 @@ path = "fuzz_targets/tcp-client.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rpc-peer"
+path = "fuzz_targets/rpc-peer.rs"
+test = false
+doc = false
+bench = false

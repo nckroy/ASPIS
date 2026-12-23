@@ -34,7 +34,7 @@
 # and on 8 cores, two boots of 19 to 26 s each. Two jobs share all of it.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
-# corpus, in nine shards, and the ABNF differential on 20,000 generated
+# corpus, in ten shards, and the ABNF differential on 20,000 generated
 # cases; the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
 # self-test, then four seeds of 10 minutes each, which must reach every
 # method and fault kind together; and TLC with the nightly constants (C12,
@@ -53,8 +53,8 @@
 # third after crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
 # crates/manager's, crates/names's and crates/display's at 20 times and
 # crates/store's at 5 times, crates/rpc's runs of two network servers at 20
-# times (C29), and crates/authz's and crates/tree-replica's lives at 10 times
-# (C30a).
+# times and those of their calls at 10 times (C29), and crates/authz's and
+# crates/tree-replica's lives at 10 times (C30a).
 
 name: Nightly
 
@@ -104,23 +104,24 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # nine shards: `--shard i/9` runs every ninth target from the i-th, 8 of the
-  # 72 in each (C17a's 13 kernel interface rows took the table from 15, and
-  # the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
-  # from 31; C20a's device row is the 40th; C22's three rows from 40, and the
-  # shards to 6; C20b's two from 43; C19's boot manifest is the 46th; C23's
-  # two from 46; C21's is the 49th, and took the shards to 7; C18's
+  # ten shards: `--shard i/10` runs every tenth target from the i-th, 8 or 7
+  # of the 73 in each (C17a's 13 kernel interface rows took the table from 15,
+  # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
+  # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
+  # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
+  # C23's two from 46; C21's is the 49th, and took the shards to 7; C18's
   # `call-reader` is the 50th; C28's five from 50; C27's three from 55, and
   # the shards to 8; C31's one from 58; C25's one from 59; C75's two from 60;
   # C29's four from 62, and the shards to 9; C30a's one from 66; C75's
-  # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's three from 69).
+  # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's three from 69;
+  # C29's `rpc-peer` from 72, and the shards to 10).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
   # `--budget 4200` caps a shard's fuzzing at 70 minutes: up to 7 targets
   # a shard get 10 minutes each, and each one more shortens the others'
-  # share. Corpus loads, merges, the builds and coverage come on top. A
-  # tenth shard comes when a shard's share gets too short
+  # share. Corpus loads, merges, the builds and coverage come on top. An
+  # eleventh shard comes when a shard's share gets too short
   # (docs/design/call-language.md, "Seams for later", `--shard`;
   # `tests/harness.rs`'s `nightly_shards` fails then). The shard count is
   # `fuzz_gate::NIGHTLY_SHARDS`, and `workflows_have_every_nightly_shard`
@@ -139,14 +140,14 @@ jobs:
   # The in-QEMU kernel-call fuzzer is a job of its own, `kernel-calls`,
   # below.
   fuzz:
-    name: Fuzz targets (shard ${{ matrix.shard }}/9)
+    name: Fuzz targets (shard ${{ matrix.shard }}/10)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'fuzz' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -224,11 +225,17 @@ jobs:
           path: build/fuzz/corpus
           key: fuzz-corpus-v2-s9-none
           restore-keys: fuzz-corpus-v2-s9-
+      - name: Fuzz corpus (shard 10)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/fuzz/corpus
+          key: fuzz-corpus-v2-s10-none
+          restore-keys: fuzz-corpus-v2-s10-
       - name: Keep the shard's own corpora
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          keep="$(cargo xtask fuzz list --shard "$SHARD/9" --names)"
+          keep="$(cargo xtask fuzz list --shard "$SHARD/10" --names)"
           mkdir -p build/fuzz/corpus
           for d in build/fuzz/corpus/*/; do
             [ -d "$d" ] || continue
@@ -247,7 +254,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends time; }
-          cargo xtask fuzz nightly --shard "$SHARD/9" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
+          cargo xtask fuzz nightly --shard "$SHARD/10" --time 600 --budget 4200 --jobs "$(nproc)" --seed "$SEED"
       - name: Save the fuzz corpus
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -393,7 +400,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 105
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
@@ -469,7 +476,7 @@ jobs:
       # every block is encrypted. That makes 225 seconds in all, and beside
       # other work the whole step took 261, with 24 for the build. Unmeasured
       # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
-      # TLC's 65 its 15 stay within the job's 105.
+      # TLC's 65 its 15 stay within the job's 110.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 15
@@ -490,7 +497,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 202 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
-      # minutes. With TLC's 65 that stays within the job's 105.
+      # minutes. With TLC's 65 that stays within the job's 110.
       - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 14
@@ -571,6 +578,19 @@ jobs:
         run: cargo test --locked --release -p aspis-rpc --test peers_random
         env:
           KSCHED_RUNS_SCALE: "20"
+      # The calls between two such nodes, with the sessions that they pass,
+      # over connections that are lost (C29). 20,000 runs took 28 seconds on
+      # eight threads of a developer's machine, or 222 seconds of processor
+      # time: about 2.5 minutes on four cores that are 2.5 times slower. The
+      # step before has built all but the test. At 20 times it would take 5,
+      # and with TLC's 65 minutes and the 35 of the other steps the job has
+      # 5 left, its own preparations among them. Unmeasured on CI.
+      - name: Seeded runs of calls between two nodes, 10 times the per-change count
+        if: matrix.shard == 3
+        timeout-minutes: 5
+        run: cargo test --locked --release -p aspis-rpc --test calls_random
+        env:
+          KSCHED_RUNS_SCALE: "10"
       # In shard 3 only, outside its TLC budget, and in a step of their own,
       # since they don't fit in shard 2's: the lives of the authorization
       # service against a model of its disk and its key service, and of a
