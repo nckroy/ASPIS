@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod boot;
+
 use aspis_boot::manifest::types::*;
 use aspis_object_id::well_known;
 use idl_rt::view::{Array, Bytes, Seq, Str};
@@ -68,6 +70,7 @@ pub fn grant(name: &str, manager: &str, endpoint: &str) -> Grant<'static> {
         role: None,
         label: s("a client"),
         allows: seq(vec![allowed(1, 1, None)]),
+        restart_with: false,
     }
 }
 
@@ -178,7 +181,10 @@ pub fn entries() -> Vec<Entry<'static>> {
     gate.class = Class::Reboot;
     gate.critical = true;
     gate.never_debug = true;
-    gate.liveness_ms = Some(1_000);
+    gate.serves = seq(vec![served("life", 100)]);
+    gate.lifecycle = true;
+    gate.stop_within_ms = 1_000;
+    gate.liveness_ms = Some(4_000);
 
     let mut client = entry("client");
     client.waits = seq(vec![
@@ -244,18 +250,28 @@ pub fn manifest_of(entries: Vec<Entry<'static>>) -> Manifest<'static> {
         shutdown: Shutdown {
             phase_ms: Array(seq((1..=9).map(|n| n * 1_000).collect())),
         },
-        watchdog_ms: Some(10_000),
+        watchdog: None,
         trusted_core: Some(3),
     }
 }
 
+/// The manifest of [`entries`], whose `gate` drives the watchdog too.
 pub fn manifest() -> Manifest<'static> {
-    manifest_of(entries())
+    Manifest {
+        watchdog: watchdog("gate", 10_000),
+        ..manifest_of(entries())
+    }
+}
+
+pub fn watchdog(by: &str, timeout_ms: u32) -> Option<Watchdog<'static>> {
+    let by = s(by);
+    Some(Watchdog { by, timeout_ms })
 }
 
 /// A manifest whose entries stop as M3's and M4's servers will (C72): each
 /// phase of a shutdown has some, with grants and offers between them, and
-/// the times are the tool's.
+/// the times are the tool's. The classes, and which of them are critical, are
+/// C73's.
 pub fn servers() -> Vec<Entry<'static>> {
     let server = |name: &str, stops: StopPhase| {
         let mut e = entry(name);
@@ -274,6 +290,9 @@ pub fn servers() -> Vec<Entry<'static>> {
 
     let mut entropy = asked("entropy", StopPhase::Secrets, 1_000);
     entropy.never_debug = true;
+    entropy.class = Class::Reboot;
+    entropy.critical = true;
+    entropy.liveness_ms = Some(20_000);
     // The memory server's row, as C73 has it.
     let mut memory = asked("memory", StopPhase::Last, 5_000);
     memory.role = Some(well_known::MEMORY_SERVER);
@@ -281,17 +300,26 @@ pub fn servers() -> Vec<Entry<'static>> {
     memory.critical = true;
     memory.liveness_ms = Some(20_000);
     memory.routes = seq(vec![route("pool", Resource::Pool)]);
-    let devices = server("devices", StopPhase::Device);
+    let mut devices = server("devices", StopPhase::Device);
+    devices.critical = true;
     // It outlives the device manager, which it has a grant of.
     let mut watchdog = asked("watchdog", StopPhase::Last, 1_000);
+    watchdog.critical = true;
     watchdog.grants = uses(&["devices"]);
     let mut pcie = asked("pcie", StopPhase::Device, 2_000);
+    pcie.critical = true;
+    pcie.liveness_ms = Some(20_000);
     pcie.grants = uses(&["devices"]);
     let mut disk = asked("disk", StopPhase::Device, 1_000);
     disk.never_debug = true;
+    disk.critical = true;
+    disk.liveness_ms = Some(40_000);
     disk.grants = uses(&["pcie"]);
     let mut storage = asked("storage", StopPhase::Storage, 60_000);
     storage.never_debug = true;
+    storage.critical = true;
+    storage.liveness_ms = Some(100_000);
+    storage.ready_within_ms = 60_000;
     storage.grants = uses(&["entropy", "memory", "disk"]);
     let mut names = server("names", StopPhase::Server);
     names.role = Some(well_known::NAME_SERVICE);
@@ -301,6 +329,12 @@ pub fn servers() -> Vec<Entry<'static>> {
     keys.critical = true;
     keys.never_debug = true;
     keys.grants = uses(&["storage", "entropy"]);
+    if let Seq::Slice(all) = keys.grants {
+        // It maps its objects.
+        let mut all = all.to_vec();
+        all[0].restart_with = true;
+        keys.grants = seq(all);
+    }
     keys.routes = seq(vec![offered("sequence", "storage", 1, 3)]);
     // It says a second press as long as the shutdown takes.
     let mut power_key = entry("power-key");
@@ -318,6 +352,15 @@ pub fn servers() -> Vec<Entry<'static>> {
     vec![
         entropy, memory, devices, watchdog, pcie, disk, storage, names, keys, power_key, asker,
     ]
+}
+
+/// The manifest of [`servers`], with the tool's times and with the watchdog
+/// that C73 plans.
+pub fn node_of(entries: Vec<Entry<'static>>) -> Manifest<'static> {
+    Manifest {
+        watchdog: watchdog("watchdog", 60_000),
+        ..with_phases(manifest_of(entries), PHASES_MS)
+    }
 }
 
 /// The place of the entry `name` in [`servers`].

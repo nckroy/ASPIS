@@ -261,6 +261,12 @@ interface manifest {
         /// What names the entry in the manager's logs.
         label: string<max_label>,
         allows: seq<allowed, max_allows>,
+        /// Whether the entry can't outlive the run of the manager that it
+        /// was started with, as one that maps the manager's objects. When
+        /// that run ends, the entry's run ends too, and starts again once
+        /// the manager is up. Such an end doesn't count against the entry's
+        /// `restart_bound`.
+        restart_with: bool,
     }
 
     /// Which session of another entry's a route gives.
@@ -350,7 +356,11 @@ interface manifest {
         critical: bool,
         /// Left out, the root server's own bound.
         restart_bound: restart_bound?,
-        /// How often its liveness is checked. Left out, never.
+        /// The longest that it may leave the root server's question whether
+        /// it still takes calls without an answer. Then its run ends. It
+        /// must be more than twice the entry's longest turn. The question
+        /// comes on its session of [aspis.lifecycle/1], so the entry has
+        /// `lifecycle`. Left out, it is never asked.
         liveness_ms: u32?,
         /// When an orderly shutdown stops it.
         stops: stop_phase,
@@ -413,6 +423,18 @@ interface manifest {
         phase_ms: array<u32, phases>,
     }
 
+    /// The watchdog that resets a node whose root server hangs (ADR 0082,
+    /// rule 7).
+    [closed]
+    struct watchdog {
+        /// The entry of its driver, which offers a session of
+        /// [aspis.watchdog/1] as its offer number 1, before it is ready.
+        by: name,
+        /// How long it waits for a sign of life before it warns. After the
+        /// same time again it resets the node.
+        timeout_ms: u32,
+    }
+
     /// The whole manifest.
     [closed]
     struct manifest {
@@ -424,8 +446,8 @@ interface manifest {
         store_headroom_pages: u32,
         memory: memory,
         shutdown: shutdown,
-        /// The watchdog's timeout. Left out, no watchdog.
-        watchdog_ms: u32?,
+        /// Left out, no watchdog.
+        watchdog: watchdog?,
         /// The core on which no untrusted program gets a share, so that no
         /// such program can time what a server does there. It isn't taken
         /// modulo the number of cores: a node without this core has no

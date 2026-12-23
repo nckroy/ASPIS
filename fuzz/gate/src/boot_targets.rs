@@ -29,8 +29,8 @@ use aspis_boot::badge::grant_number;
 use aspis_boot::check::{
     BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MANAGE_OFFER,
     MAX_CORES, MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
-    MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, check, is_segment,
-    reserved_pages, share_on,
+    MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, WATCHDOG_OFFER,
+    check, is_segment, reserved_pages, share_on,
 };
 use aspis_boot::manifest::types::{Class, Entry, Manifest, Resource, Start, StopPhase, Wait};
 use aspis_boot::plan::{Interim, Plan};
@@ -126,6 +126,13 @@ kinds! {
         Reason::CacheLimitUnderPages => "cache-limit-under-pages",
         Reason::BadCachePiece => "bad-cache-piece",
         Reason::TooManyLentJobs => "too-many-lent-jobs",
+        Reason::ShortLiveness => "short-liveness",
+        Reason::LivenessNotAsked => "liveness-not-asked",
+        Reason::NeedsUncritical => "needs-uncritical",
+        Reason::RestartWithClass => "restart-with-class",
+        Reason::BadRestartBound => "bad-restart-bound",
+        Reason::WatchdogNotCritical => "watchdog-not-critical",
+        Reason::ShortWatchdog => "short-watchdog",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
         Reason::RestoreWithoutService => "restore-without-service",
@@ -265,6 +272,13 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
             mine.insert(number, (interface, major));
         }
     }
+    if let Some(w) = &m.watchdog {
+        let i = find(&w.by);
+        assert!(!entries[i].serves.is_empty(), "no endpoint for the pets");
+        let (number, interface, major) = WATCHDOG_OFFER;
+        let twice = offers[i].insert(number, (interface, major)).is_some();
+        assert!(!twice, "the memory server's too");
+    }
     for (i, e) in entries.iter().enumerate() {
         let mut mine = BTreeSet::new();
         for w in e.waits.iter() {
@@ -335,6 +349,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     assert!(done.iter().all(|&d| d), "an entry that never starts");
     restore(&entries);
     shutdown(m, &entries, find);
+    supervision(m, &entries, find);
 
     // The memory.
     let pages: u64 = entries.iter().map(reserved_pages).sum();
@@ -419,6 +434,49 @@ fn namespace(e: &Entry<'_>) {
     }
     assert!(paths.len() <= 8, "more prefixes than fit");
     assert!(e.systype.is_none() || !paths.is_empty(), "no link to read");
+}
+
+/// What the supervision relies on (ADR 0082, rules 1, 2, 3 and 8; C73).
+fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> usize) {
+    let mut slowest = 0;
+    for e in entries {
+        let managers = e.grants.iter().map(|g| g.manager);
+        let managers = managers.chain(e.routes.iter().filter_map(|r| Some(r.offer?.by)));
+        let mut needs: Vec<usize> = managers.map(|n| find(&n)).collect();
+        for &n in &needs {
+            slowest = slowest.max(entries[n].ready_within_ms);
+        }
+        for w in e.waits.iter() {
+            let Wait::Condition(name) = w else { continue };
+            let made = m.conditions.iter().filter(|c| c.name == name);
+            needs.extend(made.map(|c| find(&c.entry)));
+        }
+        // One that stays away reboots the node by its own class.
+        assert!(
+            !e.critical || needs.iter().all(|&n| entries[n].critical),
+            "left behind"
+        );
+        if let Some(ms) = e.liveness_ms {
+            // A quarter of it is a second, and there is a session to ask on.
+            assert!(ms / 4 >= 1_000 && e.lifecycle, "never asked");
+        }
+        let mut tied = e.grants.iter().filter(|g| g.restart_with);
+        assert!(
+            tied.next().is_none() || e.class == Class::Restart,
+            "it won't come back"
+        );
+        if let Some(b) = &e.restart_bound {
+            assert!(b.restarts > 0 && b.restarts < 9, "more than is remembered");
+            assert!(b.window_ms > 999 && b.backoff_ms > 9 && b.backoff_ms <= b.window_ms);
+        }
+    }
+    if let Some(w) = &m.watchdog {
+        assert!(entries[find(&w.by)].critical, "nobody else pets");
+        assert!(
+            w.timeout_ms > 0 && w.timeout_ms >= slowest,
+            "it goes off in a call"
+        );
+    }
 }
 
 /// What an orderly shutdown relies on (ADR 0081, rule 4; C72).
@@ -512,7 +570,7 @@ mod common;
 /// the record, one with no entries, and for each reason one that is refused
 /// for it, as in the crate's own tests.
 pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
-    use aspis_boot::manifest::types::Served;
+    use aspis_boot::manifest::types::{Grant, RestartBound, Served};
     use common::*;
     use idl_rt::view::Bytes;
 
@@ -530,11 +588,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     add("no-entries", 0, &manifest_of(Vec::new()));
     add("repeated", 0x80, &manifest());
     add("spawns", 0x20, &manifest());
-    add(
-        "servers",
-        TEST,
-        &with_phases(manifest_of(servers()), PHASES_MS),
-    );
+    add("servers", TEST, &node_of(servers()));
 
     /// A passive server, with room for its guardian's spare context.
     fn passive(e: &mut Entry<'static>) {
@@ -614,7 +668,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         }),
         ("allowed-twice", CLIENT, |e| {
             let allows = seq(vec![allowed(1, 1, None), allowed(1, 1, None)]);
-            e.grants = seq(vec![aspis_boot::manifest::types::Grant {
+            e.grants = seq(vec![Grant {
                 allows,
                 ..grant("files", "store", "main")
             }]);
@@ -622,11 +676,12 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("second-seed", CLIENT, |e| {
             e.routes = seq(vec![route("mine", Resource::Seed)]);
         }),
-        ("pool-not-reboot", CLIENT, |e| {
+        ("pool-not-reboot", STORE, |e| {
             e.routes = seq(vec![route("mine", Resource::Pool)]);
         }),
         ("pool-serves-nothing", GATE, |e| {
             e.routes = seq(vec![route("mine", Resource::Pool)]);
+            (e.serves, e.lifecycle, e.liveness_ms) = (Seq::default(), false, None);
         }),
         ("unknown-role", DRIVER, |e| {
             e.role = Some(aspis_object_id::well_known::MANAGER);
@@ -682,7 +737,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         }),
         ("stops-too-long", GATE, |e| {
             e.serves = seq(vec![served("main", 100)]);
-            e.lifecycle = true;
+            e.stop_within_ms = 120_000;
         }),
         ("secrets-not-cleared", DRIVER, |e| {
             e.stops = StopPhase::Secrets;
@@ -699,7 +754,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         ("grants-lifecycle", CLIENT, |e| {
             let mut stop = allowed(1, 1, None);
             stop.interface = LIFECYCLE_OFFER.1;
-            e.grants = seq(vec![aspis_boot::manifest::types::Grant {
+            e.grants = seq(vec![Grant {
                 allows: seq(vec![stop]),
                 ..grant("files", "store", "main")
             }]);
@@ -746,6 +801,35 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             passive(e);
             e.role = Some(aspis_object_id::well_known::ENTROPY_SERVICE);
             e.routes = seq(vec![route("restore", Resource::RestoreSignal)]);
+        }),
+        ("short-liveness", GATE, |e| e.liveness_ms = Some(3_999)),
+        ("liveness-not-asked", GATE, |e| e.lifecycle = false),
+        ("needs-an-uncritical-manager", CLIENT, |e| {
+            e.critical = true;
+            e.waits = Seq::default();
+        }),
+        ("restart-with", CLIENT, |e| {
+            e.class = Class::Restart;
+            e.grants = seq(vec![Grant {
+                restart_with: true,
+                ..grant("files", "store", "main")
+            }]);
+        }),
+        ("restart-with-class", CLIENT, |e| {
+            e.class = Class::Once;
+            e.grants = seq(vec![Grant {
+                restart_with: true,
+                ..grant("files", "store", "main")
+            }]);
+        }),
+        ("restart-bound", DRIVER, |e| {
+            e.restart_bound = Some(aspis_boot::supervise::DEFAULT_BOUND);
+        }),
+        ("bad-restart-bound", DRIVER, |e| {
+            e.restart_bound = Some(RestartBound {
+                restarts: 9,
+                ..aspis_boot::supervise::DEFAULT_BOUND
+            });
         }),
     ];
     for (name, i, change) in changes {
@@ -795,10 +879,31 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         "no-watchdog-time",
         0,
         &Manifest {
-            watchdog_ms: Some(0),
+            watchdog: watchdog("gate", 0),
             ..manifest()
         },
     );
+    for (name, by, ms) in [
+        ("unknown-watchdog", "nobody", 10_000),
+        ("watchdog-not-critical", "store", 10_000),
+        ("short-watchdog", "gate", 4_999),
+    ] {
+        let m = Manifest {
+            watchdog: watchdog(by, ms),
+            ..manifest()
+        };
+        add(name, 0, &m);
+    }
+    // A critical entry waits for a condition that one that isn't critical
+    // makes.
+    let mut e = entries();
+    (e[GATE].class, e[GATE].critical) = (Class::Restart, false);
+    e[CLIENT].critical = true;
+    e[CLIENT].grants = Seq::default();
+    e[CLIENT].routes = Seq::default();
+    e[CLIENT].namespace = Seq::default();
+    e[CLIENT].systype = None;
+    add("needs-an-uncritical-condition", TEST, &manifest_of(e));
     add(
         "bad-trusted-core",
         0,
@@ -831,6 +936,9 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     add("low-watermark", 0, &m);
     m.memory.low_watermark_pages = m.store_headroom_pages + 1;
     add("headroom-under-watermark", 0, &m);
+    let mut m = node(servers());
+    m.watchdog = watchdog("memory", 60_000);
+    add("pool-watches", 0, &m);
 
     let mut ms = PHASES_MS;
     ms[8] = 120_001;

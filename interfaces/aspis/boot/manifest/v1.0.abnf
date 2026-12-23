@@ -59,7 +59,7 @@ t-allowed--groups---value---count = count32
     ; constraint: at most 8
 
 ; grant
-t-grant = t-name t-name t-name t-grant--object t-grant--role t-grant--label t-grant--allows
+t-grant = t-name t-name t-name t-grant--object t-grant--role t-grant--label t-grant--allows bool
 t-grant--object = %x00 / %x01 object-id
 t-grant--role = %x00 / %x01 u32
 t-grant--label = t-grant--label---len *64text-char
@@ -139,8 +139,11 @@ t-memory = u32 u32 u32 u32 u32
 t-shutdown = t-shutdown--phase-ms
 t-shutdown--phase-ms = 9u32
 
+; watchdog
+t-watchdog = t-name u32
+
 ; manifest
-t-manifest = t-manifest--entries t-manifest--conditions u32 t-memory t-shutdown t-manifest--watchdog-ms t-manifest--trusted-core
+t-manifest = t-manifest--entries t-manifest--conditions u32 t-memory t-shutdown t-manifest--watchdog t-manifest--trusted-core
 t-manifest--entries = t-manifest--entries---count *32t-entry
     ; constraint: exactly t-manifest--entries---count t-entry elements
 t-manifest--entries---count = count32
@@ -149,5 +152,5 @@ t-manifest--conditions = t-manifest--conditions---count *8t-condition
     ; constraint: exactly t-manifest--conditions---count t-condition elements
 t-manifest--conditions---count = count32
     ; constraint: at most 8
-t-manifest--watchdog-ms = %x00 / %x01 u32
+t-manifest--watchdog = %x00 / %x01 t-watchdog
 t-manifest--trusted-core = %x00 / %x01 u16

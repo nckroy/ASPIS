@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The policy of restarts: what an entry's end means (ADR 0082, rules 1 and
+//! 2; C73).
+//!
+//! [`Supervisor`] says it for the plan ([`crate::plan`]). The first row that
+//! fits decides:
+//!
+//! | The end | Verdict | Counts |
+//! |---|---|---|
+//! | Somebody asked for a stop | [`Verdict::GoOn`] | No |
+//! | Somebody asked for a restart, or it starts again with its manager | [`Verdict::Restart`] at once | No |
+//! | It wasn't started, because a manager or a condition isn't there | [`Verdict::GoOn`], and it waits | No |
+//! | It wasn't started, because a manager didn't answer, or ended in the middle of a call | [`Verdict::GoOn`], and it waits. Past its bound, as the last row | Only as a failed start in a row |
+//! | Class once, exit status 0 | [`Verdict::GoOn`] | No |
+//! | Class once, any other end | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
+//! | Class reboot | [`Verdict::Reboot`] | |
+//! | Class restart, all of its run numbers used | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
+//! | Class restart, within its bound | [`Verdict::Restart`] after the backoff | Yes |
+//! | Class restart, past its bound | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`], and it stays stopped | |
+//!
+//! An exit with status 0 of an entry of class restart is an end like any
+//! other: a server doesn't finish.
+//!
+//! **The bound.** An entry is past it when, this end included, more than
+//! `restarts` ends lie within `window_ms`, or more than `restarts` starts
+//! failed in a row, whatever time they took: a start may take longer than
+//! the window, and would be tried for ever. A start fails when its run ends
+//! without having been up.
+//!
+//! **The backoff** is `backoff_ms`, twice that for the second end within the
+//! window, and so on, but at most the window.
+//!
+//! The window is multiplied by the deadline scale (`root.deadline-scale`),
+//! since crashes come further apart on a slow machine, and are one loop all
+//! the same. The backoff isn't: a longer wait helps nobody.
+
+use crate::env::MAX_RUN;
+use crate::manifest::types::{Class, Manifest, RestartBound};
+use crate::plan::{AskedFor, End, How, Past, Policy, Verdict, Why};
+use crate::{ENTRIES, PerEntry};
+
+/// The bound of an entry whose row in the manifest has none (ADR 0082,
+/// rule 1).
+pub const DEFAULT_BOUND: RestartBound = RestartBound {
+    restarts: 3,
+    window_ms: 60_000,
+    backoff_ms: 100,
+};
+
+/// The most restarts that a bound may allow within its window, and so the
+/// most ends that are remembered of an entry.
+pub const MAX_RESTARTS: u32 = 8;
+const MOST: usize = MAX_RESTARTS as usize;
+
+/// What is remembered of an entry.
+#[derive(Clone, Copy, Debug)]
+struct Record {
+    /// The bound: at most [`MAX_RESTARTS`], and the window scaled.
+    restarts: u32,
+    window: u64,
+    backoff: u64,
+    /// The times of its last ends that count. The first `kept` are there,
+    /// the oldest first.
+    ends: [u64; MOST],
+    kept: u32,
+    /// How many of its starts failed since it was last up.
+    failed: u32,
+}
+
+impl Record {
+    fn new(bound: &RestartBound, scale: u32) -> Record {
+        Record {
+            restarts: bound.restarts.min(MAX_RESTARTS),
+            window: u64::from(bound.window_ms) * u64::from(scale.max(1)),
+            backoff: bound.backoff_ms.into(),
+            ends: [0; MOST],
+            kept: 0,
+            failed: 0,
+        }
+    }
+
+    /// A start failed. How it is past its bound, if it is.
+    fn fail(&mut self) -> Option<Past> {
+        self.failed = self.failed.saturating_add(1);
+        (self.failed > self.restarts).then_some(Past {
+            ends: self.failed,
+            within_ms: None,
+        })
+    }
+
+    /// An end at `now` that counts: how many there are within the window,
+    /// with it.
+    fn count(&mut self, now: u64) -> u32 {
+        // Those that lie within the window go to the front.
+        let mut kept = 0;
+        for n in 0..self.ends.len().min(self.kept as usize) {
+            let Some(&at) = self.ends.get(n) else { break };
+            if now.saturating_sub(at) <= self.window
+                && let Some(place) = self.ends.get_mut(kept)
+            {
+                *place = at;
+                kept += 1;
+            }
+        }
+        let ends = kept as u32 + 1;
+        if kept == MOST {
+            // The oldest makes room. It isn't missed: the entry is past any
+            // bound there is.
+            self.ends.rotate_left(1);
+            kept -= 1;
+        }
+        if let Some(place) = self.ends.get_mut(kept) {
+            *place = now;
+        }
+        self.kept = kept as u32 + 1;
+        ends
+    }
+
+    /// The wait before the restart after the `n`th end, from 1.
+    fn wait(&self, n: u32) -> u64 {
+        let twice = 1u64.checked_shl(n.saturating_sub(1)).unwrap_or(u64::MAX);
+        self.backoff.saturating_mul(twice).min(self.window)
+    }
+}
+
+/// The policy (module docs). It takes some 3 KiB.
+#[derive(Clone, Debug)]
+pub struct Supervisor {
+    of: PerEntry<Record>,
+    past: Option<Past>,
+}
+
+impl Supervisor {
+    /// The policy for `m`, whose windows are multiplied by `scale`
+    /// (`root.deadline-scale`, from 1).
+    pub fn new(m: &Manifest<'_>, scale: u32) -> Supervisor {
+        let mut of = PerEntry([Record::new(&DEFAULT_BOUND, scale); ENTRIES]);
+        for (e, record) in m.entries.iter().zip(&mut of.0) {
+            if let Some(bound) = &e.restart_bound {
+                *record = Record::new(bound, scale);
+            }
+        }
+        Supervisor { of, past: None }
+    }
+
+    /// The entry is past its bound.
+    fn give_up(&mut self, end: &End, past: Past) -> Verdict {
+        // Who starts it by hand lets it try anew. What it ended of within
+        // the window still counts.
+        self.of[end.run.entry].failed = 0;
+        self.past = Some(past);
+        lost(end)
+    }
+}
+
+/// The verdict on an entry that can't be kept running.
+fn lost(end: &End) -> Verdict {
+    if end.critical {
+        Verdict::Reboot
+    } else {
+        Verdict::GoOn
+    }
+}
+
+impl Policy for Supervisor {
+    const SUPERVISES: bool = true;
+
+    fn on_end(&mut self, now: u64, end: &End) -> Verdict {
+        self.past = None;
+        let record = &mut self.of[end.run.entry];
+        if end.was_up {
+            record.failed = 0;
+        }
+        match end.asked {
+            AskedFor::Stop => return Verdict::GoOn,
+            AskedFor::Restart => return Verdict::Restart { after_ms: 0 },
+            AskedFor::Nothing if end.with_manager => return Verdict::Restart { after_ms: 0 },
+            AskedFor::Nothing => {}
+        }
+        if let How::NotStarted(Why::Manager(_) | Why::Condition(_)) = end.how {
+            return Verdict::GoOn;
+        }
+        if end.unanswered {
+            return match record.fail() {
+                None => Verdict::GoOn,
+                Some(past) => self.give_up(end, past),
+            };
+        }
+        match end.class {
+            Class::Once if end.is_success() => return Verdict::GoOn,
+            Class::Once => return lost(end),
+            Class::Reboot => return Verdict::Reboot,
+            Class::Restart if end.run.run >= MAX_RUN => return lost(end),
+            Class::Restart => {}
+        }
+        let ends = record.count(now);
+        let failed = if end.was_up { None } else { record.fail() };
+        let past = (ends > record.restarts).then_some(Past {
+            ends,
+            within_ms: Some(record.window),
+        });
+        match past.or(failed) {
+            None => Verdict::Restart {
+                after_ms: record.wait(ends),
+            },
+            Some(past) => self.give_up(end, past),
+        }
+    }
+
+    fn past(&self) -> Option<Past> {
+        self.past
+    }
+}

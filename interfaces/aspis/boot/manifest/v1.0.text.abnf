@@ -127,10 +127,11 @@ t-grant--role---value = json-uint
 t-grant--label = %x22 %s"label" %x22 ":" json-string
 t-grant--allows = %x22 %s"allows" %x22 ":" t-grant--allows---value
 t-grant--allows---value = "[" [ t-allowed *3( "," t-allowed ) ] "]"
+t-grant--restart-with = %x22 %s"restart_with" %x22 ":" json-bool
 t-grant---a1 = "," t-grant--manager t-grant---a2
 t-grant---a2 = "," t-grant--endpoint t-grant---a3
 t-grant---a3 = [ "," t-grant--object ] t-grant---a4
-t-grant---a4 = [ "," t-grant--role ] "," t-grant--label "," t-grant--allows
+t-grant---a4 = [ "," t-grant--role ] "," t-grant--label "," t-grant--allows "," t-grant--restart-with
 
 ; offer
 t-offer = "{" t-offer--by "," t-offer--number "," t-offer--interface "," t-offer--major "}"
@@ -271,6 +272,13 @@ t-shutdown--phase-ms---value = "[" t-shutdown--phase-ms---value---elem 8( "," t-
 t-shutdown--phase-ms---value---elem = json-uint
     ; constraint: at most 4294967295
 
+; watchdog
+t-watchdog = "{" t-watchdog--by "," t-watchdog--timeout-ms "}"
+t-watchdog--by = %x22 %s"by" %x22 ":" t-name
+t-watchdog--timeout-ms = %x22 %s"timeout_ms" %x22 ":" t-watchdog--timeout-ms---value
+t-watchdog--timeout-ms---value = json-uint
+    ; constraint: at most 4294967295
+
 ; manifest
 t-manifest = "{" t-manifest--entries t-manifest---a1 "}"
 t-manifest--entries = %x22 %s"entries" %x22 ":" t-manifest--entries---value
@@ -282,9 +290,7 @@ t-manifest--store-headroom-pages---value = json-uint
     ; constraint: at most 4294967295
 t-manifest--memory = %x22 %s"memory" %x22 ":" t-memory
 t-manifest--shutdown = %x22 %s"shutdown" %x22 ":" t-shutdown
-t-manifest--watchdog-ms = %x22 %s"watchdog_ms" %x22 ":" t-manifest--watchdog-ms---value
-t-manifest--watchdog-ms---value = json-uint
-    ; constraint: at most 4294967295
+t-manifest--watchdog = %x22 %s"watchdog" %x22 ":" t-watchdog
 t-manifest--trusted-core = %x22 %s"trusted_core" %x22 ":" t-manifest--trusted-core---value
 t-manifest--trusted-core---value = json-uint
     ; constraint: at most 65535
@@ -292,5 +298,5 @@ t-manifest---a1 = "," t-manifest--conditions t-manifest---a2
 t-manifest---a2 = "," t-manifest--store-headroom-pages t-manifest---a3
 t-manifest---a3 = "," t-manifest--memory t-manifest---a4
 t-manifest---a4 = "," t-manifest--shutdown t-manifest---a5
-t-manifest---a5 = [ "," t-manifest--watchdog-ms ] t-manifest---a6
+t-manifest---a5 = [ "," t-manifest--watchdog ] t-manifest---a6
 t-manifest---a6 = [ "," t-manifest--trusted-core ]

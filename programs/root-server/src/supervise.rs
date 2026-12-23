@@ -4,9 +4,12 @@
 //! What an entry's end means for the boot (ADR 0082), and what the
 //! supervision does when the node shuts down.
 //!
-//! C73 owns this file, and replaces the interim policy with its
-//! supervision: restarts within bounds, and a reboot when a critical entry
-//! can't be kept running, which it asks for with [`crate::shutdown::request`].
+//! C73 owns this file. Its supervision is built, in
+//! `aspis_boot::supervise`: restarts within bounds, and a reboot when a
+//! critical entry can't be kept running. This file still has the interim
+//! policy, so nothing starts again by itself and nothing reboots. C73's step
+//! 3 replaces the policy, and its step 5 carries a reboot out, with
+//! [`crate::shutdown::request`].
 
 use aspis_boot::shutdown::{Kind, Reason};
 
@@ -50,8 +53,8 @@ mod testing {
     use crate::shutdown;
 
     /// Restarts every entry that ends, critical or not, this many
-    /// milliseconds after its end: C73's supervision isn't here yet, and a
-    /// shutdown has to find a restart that is due.
+    /// milliseconds after its end: the policy here doesn't supervise yet,
+    /// and a shutdown has to find a restart that is due.
     const RESTART: &str = "root.restart-after-ms";
     /// Asks for a shutdown before any entry has started.
     const EARLY_OFF: &str = "root.early-off";

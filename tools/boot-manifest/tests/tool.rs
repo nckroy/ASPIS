@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use aspis_boot::check::{Cores, Flavor, Inputs, MAX_PAGES, Reason, check};
+use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, check};
 use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
@@ -61,6 +61,7 @@ fn table() -> Vec<Entry> {
             .waits_for(ready("driver"))
             .waits_for(condition("open"))
             .grant("files", "store", "main", Some(7), vec![allowed(1)])
+            .restart_with()
             .namespace("/", "files")
             .namespace("/tmp", "files")
             .systype(Systype::Posix)
@@ -72,7 +73,9 @@ fn table() -> Vec<Entry> {
             .ready_within_ms(9_000)
             .stop_within_ms(1_500)
             .restart_bound(3, 60_000, 100)
-            .liveness_ms(1_000)
+            .serves("life", 90)
+            .lifecycle()
+            .liveness_ms(4_000)
             .may_be_late(),
         Entry::server("gate", "other")
             .without_previous()
@@ -81,6 +84,8 @@ fn table() -> Vec<Entry> {
             .never_debug(),
         Entry::server("last", "other")
             .thread(Thread::on(2))
+            .serves("dog", 127)
+            .watches(60_000)
             .critical(),
     ]
 }
@@ -104,6 +109,16 @@ fn the_production_table_passes() {
         let (octets, sums) = record(&m, flavor, &p).expect("passes");
         assert_eq!(decode(&octets).expect("decodes"), m);
         assert!(sums.pages <= MAX_PAGES);
+        // As the root server checks it, on each number of cores.
+        for n in 1..=MAX_CORES {
+            let inputs = Inputs {
+                executable: &|name| names.iter().any(|n| n == name),
+                cores: Cores::Online(n),
+                flavor,
+                spawn: None,
+            };
+            check(&m, &inputs).unwrap_or_else(|e| panic!("{n} cores: {e:?}"));
+        }
     }
 }
 
@@ -377,6 +392,19 @@ fn defaults_are_written_out() {
     let files = |path: &str| (path.as_bytes().to_vec(), "files".to_owned());
     assert_eq!(prefixes, [files("/"), files("/tmp")]);
     assert_eq!(client.systype, Some(Systype::Posix));
+    let grants = |e: types::Entry<'_>| -> Vec<bool> {
+        let grants = e.grants.iter();
+        grants.map(|g| g.restart_with).collect()
+    };
+    assert_eq!(grants(client.clone()), [true]);
+    let bound = client.restart_bound.expect("its own bound");
+    assert_eq!(
+        (bound.restarts, bound.window_ms, bound.backoff_ms),
+        (3, 60_000, 100)
+    );
+    assert_eq!((client.lifecycle, client.liveness_ms), (true, Some(4_000)));
+    let watchdog = m.watchdog.expect("a watchdog");
+    assert_eq!((&*watchdog.by, watchdog.timeout_ms), ("last", 60_000));
     assert!(gate.namespace.is_empty() && gate.systype.is_none());
 }
 
@@ -517,6 +545,9 @@ fn a_shutdowns_part_is_written_out() {
     assert_eq!((disk.stops, disk.lifecycle), (StopPhase::Device, true));
     let names = find(&m, "names");
     assert_eq!((names.stops, names.lifecycle), (StopPhase::Server, false));
+    // Nothing is supervised in a way that the table doesn't say.
+    assert!(m.watchdog.is_none());
+    assert!(names.restart_bound.is_none() && names.liveness_ms.is_none());
     let ms: Vec<u32> = m.shutdown.phase_ms.iter().collect();
     assert_eq!(ms, PHASES_MS);
     assert_eq!(ms.iter().sum::<u32>(), 80_000);

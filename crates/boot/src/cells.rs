@@ -14,12 +14,16 @@
 //! |---|---|---|
 //! | latched | S | the run, and what it has said: ready, announced, each offer, each condition |
 //! | last | S | the run, and its last report |
+//! | failed | S | the run's first report that it failed, by its detail, and the run |
+//! | job | B | the number that the memory server gave the run's job, and the run |
+//! | cut off | S | the run whose job the memory server cut off |
 //! | ended | K | the run's first fault, then the run |
 //! | wanted | each [`Asker`] its own | what is asked of B |
 //!
-//! One cell of the row goes the other way: **shown**, which B writes and M
+//! Two cells of the row go the other way. **Shown**, which B writes and M
 //! reads, holds what the plan knows of the entry ([`Shown`]). The plan is
-//! B's alone.
+//! B's alone. And S finds the run of a job that was cut off by the number
+//! that B wrote into **job** ([`Table::job`]).
 //!
 //! There is no queue, so nothing overflows.
 //!
@@ -34,6 +38,8 @@
 //!   and gets nothing for another. A run's number is never used again.
 //! - **What a run has said stays said until it ends.** A later report
 //!   doesn't take a condition back, so B can't miss one while it is busy.
+//!   Nor does it take back that the run failed: B may be away for a minute in
+//!   one call, and the last report is all that **last** holds.
 //!
 //! # Work for S and K: a [`Mailbox`] each
 //!
@@ -72,6 +78,8 @@ use crate::{ENTRIES, PerEntry};
 
 /// The bits of a word that hold its run: the lowest.
 const RUN: u64 = 0xffff;
+/// Where a cell has a number of 32 bits beside its run.
+const NUMBER: u32 = 32;
 const READY: u64 = 1 << 16;
 const ANNOUNCED: u64 = 1 << 17;
 /// Where the offers' bits start.
@@ -158,7 +166,8 @@ impl Latched {
 }
 
 /// What an entry must hand over before it is ready: its grant minter if
-/// another entry has a grant of it, and each session that a route expects.
+/// another entry has a grant of it, and each session that a route or the root
+/// server expects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Expected(u64);
 
@@ -183,15 +192,14 @@ impl Expected {
 /// those that the manifest's routes name, in the order of the routes.
 fn offers<'m>(m: &'m Manifest<'_>, by: &'m str) -> impl Iterator<Item = (u16, Id, u16)> + 'm {
     let all = move || {
-        let own = m.entries.iter().find(|e| *e.name == *by);
-        let own = own.map(|e| crate::check::own_offers(&e));
+        let own = crate::check::own_offers(m, by);
         let routed = m
             .entries
             .iter()
             .flat_map(|e| (0..e.routes.len()).filter_map(move |r| e.routes.iter().nth(r)?.offer))
             .filter(move |o| *o.by == *by)
             .map(|o| (o.number, o.interface, o.major));
-        own.into_iter().flatten().chain(routed)
+        own.chain(routed)
     };
     all()
         .enumerate()
@@ -205,7 +213,7 @@ fn offers<'m>(m: &'m Manifest<'_>, by: &'m str) -> impl Iterator<Item = (u16, Id
 pub struct Offers([Option<(u16, Id, u16)>; MAX_OFFERS]);
 
 impl Offers {
-    /// Those that the manifest's routes name for the entry named `by`.
+    /// Those that the manifest names for the entry named `by`.
     pub fn of(m: &Manifest<'_>, by: &str) -> Offers {
         let mut all = Offers::default();
         for (offer, place) in offers(m, by).zip(&mut all.0) {
@@ -371,6 +379,9 @@ const COUNT_SHIFT: u32 = 32;
 pub struct Row {
     latched: AtomicU64,
     last: AtomicU64,
+    failed: AtomicU64,
+    job: AtomicU64,
+    cut_off: AtomicU64,
     fault: [AtomicU64; 3],
     ended: AtomicU64,
     wanted: [AtomicU64; ASKERS.len()],
@@ -383,6 +394,9 @@ impl Row {
         Row {
             latched: AtomicU64::new(0),
             last: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+            job: AtomicU64::new(0),
+            cut_off: AtomicU64::new(0),
             fault: [const { AtomicU64::new(0) }; 3],
             ended: AtomicU64::new(0),
             wanted: [const { AtomicU64::new(0) }; ASKERS.len()],
@@ -423,10 +437,32 @@ impl Row {
     /// Records a report. S then latches the conditions it meets, with
     /// [`Row::meet`].
     pub fn report(&self, run: u16, report: Report) {
+        self.latch_failed(run, report);
+        self.keep_last(run, report);
+    }
+
+    /// The first half of [`Row::report`]: the run's first report that it
+    /// failed stays, whatever it reports after that.
+    pub fn latch_failed(&self, run: u16, report: Report) {
+        let first = self.latched(run).is_some() && self.failed(run).is_none();
+        if first && report.status == Status::FAILED {
+            let word = u64::from(report.detail) << NUMBER | u64::from(run);
+            self.failed.store(word, Release);
+        }
+    }
+
+    /// The second half of [`Row::report`].
+    pub fn keep_last(&self, run: u16, report: Report) {
         if self.latched(run).is_some() {
             let word = report.word() | u64::from(run);
             self.last.store(word, Release);
         }
+    }
+
+    /// Records that the memory server cut the job of `run` off
+    /// ([`Table::job`]).
+    pub fn cut_off(&self, run: u16) {
+        self.cut_off.store(run.into(), Release);
     }
 
     /// Latches the conditions of a set ([`Conditions::met`]).
@@ -513,6 +549,26 @@ impl Row {
         Report::of(word).filter(|_| run_of(word) == run)
     }
 
+    /// The detail of the first report of `run` that it failed, if there is
+    /// one.
+    pub fn failed(&self, run: u16) -> Option<u32> {
+        let word = self.failed.load(Acquire);
+        (run != 0 && run_of(word) == run).then_some((word >> NUMBER) as u32)
+    }
+
+    /// Whether the memory server cut the job of `run` off.
+    pub fn is_cut_off(&self, run: u16) -> bool {
+        run != 0 && self.cut_off.load(Acquire) == u64::from(run)
+    }
+
+    /// Notes the number that the memory server gave the job of `run`. It
+    /// gives none twice, and never 0. B does this before the run's process
+    /// starts.
+    pub fn register(&self, run: u16, number: u32) {
+        let word = u64::from(number) << NUMBER | u64::from(run);
+        self.job.store(word, Release);
+    }
+
     /// The first fault of `run`, if K saw one.
     pub fn ended(&self, run: u16) -> Option<Fault> {
         (self.has_ended(run)).then(|| self.read_fault())
@@ -559,6 +615,9 @@ impl Row {
         [
             &self.latched,
             &self.last,
+            &self.failed,
+            &self.job,
+            &self.cut_off,
             a,
             b,
             c,
@@ -571,10 +630,27 @@ impl Row {
     }
 
     /// The row with these words ([`Row::words`]).
-    pub fn of_words([latched, last, a, b, c, ended, m, d, shown]: [u64; ROW_WORDS]) -> Row {
+    pub fn of_words(words: [u64; ROW_WORDS]) -> Row {
+        let [
+            latched,
+            last,
+            failed,
+            job,
+            cut_off,
+            a,
+            b,
+            c,
+            ended,
+            m,
+            d,
+            shown,
+        ] = words;
         Row {
             latched: latched.into(),
             last: last.into(),
+            failed: failed.into(),
+            job: job.into(),
+            cut_off: cut_off.into(),
             fault: [a.into(), b.into(), c.into()],
             ended: ended.into(),
             wanted: [m.into(), d.into()],
@@ -584,7 +660,7 @@ impl Row {
 }
 
 /// The words of a [`Row`].
-pub const ROW_WORDS: usize = 7 + ASKERS.len();
+pub const ROW_WORDS: usize = 10 + ASKERS.len();
 
 /// M's half.
 impl Row {
@@ -609,6 +685,20 @@ impl Table {
     /// The cells of the entry at `entry`.
     pub fn row(&self, entry: usize) -> Option<&Row> {
         self.0.get(entry)
+    }
+
+    /// S: the run whose job has the memory server's `number`, for
+    /// [`Row::cut_off`]. None for a number that no entry's last job has: it
+    /// is of an ended run, or of no entry.
+    pub fn job(&self, number: u32) -> Option<Run> {
+        if number == 0 {
+            return None;
+        }
+        self.0.iter().enumerate().find_map(|(entry, row)| {
+            let word = row.job.load(Acquire);
+            let run = run_of(word);
+            ((word >> NUMBER) as u32 == number).then_some(Run { entry, run })
+        })
     }
 }
 

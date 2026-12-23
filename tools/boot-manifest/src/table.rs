@@ -203,6 +203,8 @@ pub struct Entry {
     shares: Vec<types::Share>,
     environment: Vec<(String, Vec<u8>)>,
     conditions: Vec<Condition>,
+    /// The timeout of the watchdog that it drives.
+    watches: Option<u32>,
 }
 
 impl Entry {
@@ -260,6 +262,7 @@ impl Entry {
             shares: Vec::new(),
             environment: Vec::new(),
             conditions: Vec::new(),
+            watches: None,
         }
     }
 
@@ -402,7 +405,18 @@ impl Entry {
             role,
             label: self.record.name.clone(),
             allows: seq(allows),
+            restart_with: false,
         });
+        self
+    }
+
+    /// When the run of the last grant's manager ends, its run ends too, and
+    /// starts again once the manager is up.
+    pub fn restart_with(mut self) -> Entry {
+        let name = &self.record.name;
+        let last = self.grants.last_mut();
+        last.unwrap_or_else(|| panic!("{}: no grant before restart_with", &**name))
+            .restart_with = true;
         self
     }
 
@@ -490,6 +504,8 @@ impl Entry {
         self
     }
 
+    /// The longest that it may leave the question whether it still takes calls
+    /// without an answer. It needs [`Entry::lifecycle`].
     pub fn liveness_ms(mut self, ms: u32) -> Entry {
         self.record.liveness_ms = Some(ms);
         self
@@ -504,6 +520,13 @@ impl Entry {
     /// It offers a session of `aspis.lifecycle`, as its offer number 0.
     pub fn lifecycle(mut self) -> Entry {
         self.record.lifecycle = true;
+        self
+    }
+
+    /// It drives the node's watchdog, which warns after `timeout_ms` without a
+    /// pet, and offers a session of `aspis.watchdog` as its offer number 1.
+    pub fn watches(mut self, timeout_ms: u32) -> Entry {
+        self.watches = Some(timeout_ms);
         self
     }
 
@@ -599,7 +622,13 @@ pub fn manifest_with(
     let mut conditions = Vec::new();
     let mut previous = None;
     let mut records = Vec::new();
+    let mut watchdog = None;
     for e in entries {
+        if let Some(timeout_ms) = e.watches {
+            let by = e.record.name.clone();
+            let other = watchdog.replace(types::Watchdog { by, timeout_ms });
+            assert!(other.is_none(), "two entries drive the watchdog");
+        }
         for c in &e.conditions {
             conditions.push(types::Condition {
                 name: str(&c.name),
@@ -622,7 +651,7 @@ pub fn manifest_with(
         shutdown: types::Shutdown {
             phase_ms: Array(seq(phases_ms.to_vec())),
         },
-        watchdog_ms: None,
+        watchdog,
         trusted_core: None,
     }
 }

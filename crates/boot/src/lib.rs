@@ -11,6 +11,8 @@
 //!   0073, rule 8);
 //! - [`env`](mod@env): an entry's environment, its writer and its reader;
 //! - [`plan`]: the boot's state machine, which says what to do next;
+//! - [`supervise`]: what an entry's end means: a restart, a reboot, or
+//!   nothing;
 //! - [`cells`]: how the root server's threads tell each other things;
 //! - [`shown`]: what B shows the boot monitor of each entry;
 //! - [`badge`]: the badges the root server chooses;
@@ -43,6 +45,7 @@ pub mod plan;
 pub mod prefixes;
 pub mod shown;
 pub mod shutdown;
+pub mod supervise;
 
 pub use aspis_interfaces::aspis::boot::manifest::v1 as manifest;
 

@@ -6,7 +6,8 @@
 //! The model below runs the crate's own cells, mailboxes and [`Keeper`]
 //! through **every interleaving** of B, S and K over two runs of one
 //! entry, with a process that faults twice, asks for memory, reports a
-//! condition and then takes the report back, at any moment. A step is one
+//! condition, or that it failed, and then takes the report back, at any
+//! moment. A step is one
 //! access of a shared word, or one call of the kernel. Every state is
 //! reached once.
 //!
@@ -33,6 +34,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::*;
+use aspis_boot::manifest::types::Manifest;
 use aspis_boot::plan::On;
 use aspis_boot::shown::{Now, Shown};
 use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
@@ -74,6 +76,7 @@ enum B {
     /// Read the eventcount.
     Count,
     ReadLatched,
+    ReadFailed,
     ReadEnded,
     ReadFault,
     /// Wait for the count to pass what was read, or end the run unasked,
@@ -111,6 +114,8 @@ enum K {
 enum S {
     Idle,
     Answer,
+    /// The second half of a report that the run failed.
+    KeepLast(u16),
     /// Latch the conditions a report meets.
     Meet(u16, u8),
     Latch(u16),
@@ -121,13 +126,19 @@ enum S {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Say {
     Running,
+    Failed,
     Degraded,
     Ready,
 }
 
 /// What a process does, in order, as far as it gets. Its faults come from
 /// two threads, at any moment.
-const SAYS: [Say; 3] = [Say::Running, Say::Degraded, Say::Ready];
+type Says = &'static [Say];
+const MEETS: Says = &[Say::Running, Say::Degraded, Say::Ready];
+const FAILS: Says = &[Say::Failed, Say::Degraded];
+
+/// The report that the run failed.
+const FAILED: Report = Report::new(Status::FAILED, 3);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct World {
@@ -154,6 +165,7 @@ struct World {
     run: u16,
     read: u8,
     saw: Latched,
+    saw_failed: bool,
 
     // The process of B's run: whether it runs, what it has said, and how
     // often it has faulted and asked for memory.
@@ -164,6 +176,7 @@ struct World {
 
     // What really happened in B's run.
     met: bool,
+    failed: bool,
     ready: bool,
     first_fault: Option<u8>,
 }
@@ -187,11 +200,13 @@ impl World {
             run: 1,
             read: 0,
             saw: Latched::open(1),
+            saw_failed: false,
             runs: false,
             said: 0,
             faults: 0,
             asks: 0,
             met: false,
+            failed: false,
             ready: false,
             first_fault: None,
         }
@@ -222,16 +237,16 @@ impl World {
 type Broken = String;
 
 /// Every state one step after `w`.
-fn steps(w: &World, design: Design) -> Result<Vec<World>, Broken> {
+fn steps(w: &World, design: Design, says: Says) -> Result<Vec<World>, Broken> {
     let mut next = Vec::new();
-    process(w, &mut next);
+    process(w, says, &mut next);
     b(w, design, &mut next)?;
     k(w, design, &mut next)?;
     s(w, &mut next);
     Ok(next)
 }
 
-fn process(w: &World, next: &mut Vec<World>) {
+fn process(w: &World, says: Says, next: &mut Vec<World>) {
     if !w.acts() {
         return;
     }
@@ -249,7 +264,7 @@ fn process(w: &World, next: &mut Vec<World>) {
         n.to_k.push((badge, 0));
         next.push(n);
     }
-    if let Some(&say) = SAYS.get(w.said) {
+    if let Some(&say) = says.get(w.said) {
         let mut n = w.clone();
         n.said += 1;
         n.to_s.push((w.run, say));
@@ -299,6 +314,18 @@ fn b(w: &World, design: Design, next: &mut Vec<World>) -> Result<(), Broken> {
                 return Err("a condition was taken back".into());
             }
             n.saw = l;
+            B::ReadFailed
+        }
+        B::ReadFailed => {
+            let failed = n.row(|row| row.failed(w.run));
+            if failed.is_some() && !w.failed {
+                return Err("it failed, and the run never said so".into());
+            }
+            if failed.is_none() && w.saw_failed {
+                return Err("a failure was taken back".into());
+            }
+            assert!(failed.is_none_or(|detail| detail == FAILED.detail));
+            n.saw_failed = failed.is_some();
             B::ReadEnded
         }
         B::ReadEnded => match n.row(|row| row.has_ended(w.run)) {
@@ -353,6 +380,7 @@ fn b(w: &World, design: Design, next: &mut Vec<World>) -> Result<(), Broken> {
             n.runs = false;
             (n.said, n.faults, n.asks) = (0, 0, 0);
             (n.met, n.ready, n.first_fault) = (false, false, None);
+            (n.failed, n.saw_failed) = (false, false);
             if w.run == RUNS {
                 B::Finished
             } else {
@@ -497,11 +525,20 @@ fn s(w: &World, next: &mut Vec<World>) {
                     n.row(|row| row.report(r, Report::new(Status::RUNNING, 1)));
                     S::Meet(r, OPEN)
                 }
+                Say::Failed => {
+                    n.row(|row| row.latch_failed(r, FAILED));
+                    n.failed |= r == w.run;
+                    S::KeepLast(r)
+                }
                 Say::Degraded => {
                     n.row(|row| row.report(r, Report::new(Status::DEGRADED, 2)));
                     S::Meet(r, 0)
                 }
             }
+        }
+        S::KeepLast(r) => {
+            n.row(|row| row.keep_last(r, FAILED));
+            S::Advance
         }
         S::Meet(r, set) => {
             n.row(|row| row.meet(r, set));
@@ -538,7 +575,7 @@ fn missed(w: &World) -> Option<Broken> {
     if w.first_fault.is_some() {
         return Some("B sleeps through an end".into());
     }
-    if w.met != w.saw.met(2) || w.ready != w.saw.has(Mark::Ready) {
+    if w.met != w.saw.met(2) || w.ready != w.saw.has(Mark::Ready) || w.failed != w.saw_failed {
         return Some("B sleeps through what the run said".into());
     }
     None
@@ -557,7 +594,7 @@ fn print(w: &World) -> [u64; 2] {
 }
 
 /// Goes through every state, and returns how many there are.
-fn explore(design: Design) -> Result<usize, Broken> {
+fn explore(design: Design, says: Says) -> Result<usize, Broken> {
     let start = World::new();
     let mut seen = HashSet::from([print(&start)]);
     let mut open = vec![start];
@@ -568,7 +605,7 @@ fn explore(design: Design) -> Result<usize, Broken> {
         if let Some(broken) = missed(&w) {
             return Err(broken);
         }
-        let next = steps(&w, design)?;
+        let next = steps(&w, design, says)?;
         if next.is_empty() && w.b != B::Finished {
             return Err(format!("stuck at {:?}, {:?}, {:?}", w.b, w.k, w.s));
         }
@@ -586,19 +623,21 @@ fn explore(design: Design) -> Result<usize, Broken> {
 
 #[test]
 fn every_interleaving_of_two_runs_is_right() {
-    let states = explore(Design::OwnCopy).unwrap_or_else(|broken| panic!("{broken}"));
-    println!("{states} states");
-    assert!(
-        states > 100_000,
-        "the model is smaller than it was: {states}"
-    );
+    for says in [MEETS, FAILS] {
+        let states = explore(Design::OwnCopy, says).unwrap_or_else(|broken| panic!("{broken}"));
+        println!("{states} states of {says:?}");
+        assert!(
+            states > 100_000,
+            "the model is smaller than it was: {states}"
+        );
+    }
 }
 
 /// The model finds the fault it is there for: with one slot for B and K,
 /// K, stopped between its check and its call, acts on the next run's job.
 #[test]
 fn the_model_sees_a_shared_slot_go_wrong() {
-    let broken = explore(Design::SharedSlot).expect_err("one slot for both");
+    let broken = explore(Design::SharedSlot, MEETS).expect_err("one slot for both");
     assert!(broken.starts_with("K acts for run 1"), "{broken}");
 }
 
@@ -630,10 +669,10 @@ fn a_run_says_each_thing_once_and_in_order() {
     assert_eq!(row.may(1, Mark::Ready, store), Ok(()));
 
     // Another entry needs none of it.
-    let gate = Expected::of(&m, "gate");
-    assert_eq!(gate, Expected::default());
-    assert!(!Latched::open(1).is_up(gate));
-    assert!(Latched::open(1).with(Mark::Ready).is_up(gate));
+    let driver = Expected::of(&m, "driver");
+    assert_eq!(driver, Expected::default());
+    assert!(!Latched::open(1).is_up(driver));
+    assert!(Latched::open(1).with(Mark::Ready).is_up(driver));
 
     // The next run starts from nothing, and the last one's are refused.
     row.open(2);
@@ -695,6 +734,109 @@ fn a_report_keeps_its_status_with_its_detail() {
     assert_eq!((row.last(3), row.last(4)), (None, None));
 }
 
+/// B may be away for a minute in one call, and a server that failed may say
+/// something milder after that.
+#[test]
+fn a_failure_outlasts_the_reports_after_it() {
+    let row = Row::new();
+    row.open(1);
+    assert_eq!(row.failed(1), None);
+    row.report(1, Report::new(Status::DEGRADED, 7));
+    assert_eq!(row.failed(1), None);
+    row.report(1, Report::new(Status::FAILED, u32::MAX));
+    row.report(1, Report::new(Status::FAILED, 2));
+    row.report(1, Report::new(Status::DEGRADED, 8));
+    // B looks for the first time.
+    assert_eq!(row.failed(1), Some(u32::MAX), "its first");
+    assert_eq!(row.last(1), Some(Report::new(Status::DEGRADED, 8)));
+
+    // A word of another run says nothing, on either side.
+    row.open(2);
+    assert_eq!((row.failed(2), row.failed(0)), (None, None));
+    row.report(1, Report::new(Status::FAILED, 5));
+    assert_eq!(row.failed(2), None);
+    row.report(2, Report::new(Status::FAILED, 0));
+    assert_eq!((row.failed(2), row.failed(1)), (Some(0), None));
+}
+
+/// The memory server names a job by its number, and S finds the run.
+#[test]
+fn a_job_that_was_cut_off_is_found_by_its_number() {
+    let table = Table::new();
+    let row = |entry| table.row(entry).unwrap();
+    // As S does with each report.
+    let report = |number| {
+        let job = table.job(number);
+        if let Some(run) = job {
+            row(run.entry).cut_off(run.run);
+        }
+        job
+    };
+    // No row has a number yet, and 0 is none.
+    assert_eq!((report(0), report(7)), (None, None));
+    let last = aspis_boot::ENTRIES - 1;
+    row(0).register(1, 7);
+    row(3).register(4_095, u32::MAX);
+    row(last).register(2, 9);
+    assert_eq!((report(0), report(8)), (None, None));
+    // Two of them before B looks. Each has its own cell.
+    let run = |entry, run| Some(Run { entry, run });
+    assert_eq!(report(9), run(last, 2));
+    assert_eq!(report(u32::MAX), run(3, 4_095));
+    assert!(row(last).is_cut_off(2) && row(3).is_cut_off(4_095));
+    assert!((0..=last).all(|e| !row(e).is_cut_off(1)), "nobody else");
+    assert!((0..=last).all(|e| !row(e).is_cut_off(0)), "no run is 0");
+
+    // The next run's job has another number. The old one is nobody's.
+    row(last).register(3, 10);
+    assert!(!row(last).is_cut_off(3));
+    assert_eq!(report(9), None);
+    assert!(!row(last).is_cut_off(3));
+    assert_eq!(report(10), run(last, 3));
+    assert!(row(last).is_cut_off(3) && !row(last).is_cut_off(2));
+}
+
+/// S looks the number up and writes the run, while B goes on to the next run:
+/// in every order, the next run isn't cut off, and the first is where S found
+/// it.
+#[test]
+fn a_late_cut_off_never_counts_for_the_next_run() {
+    // Which of the five steps are S's.
+    let orders = (0u32..1 << 5).filter(|set| set.count_ones() == 2);
+    let mut found = 0;
+    for order in orders {
+        let table = Table::new();
+        let row = table.row(ENTRY).unwrap();
+        row.open(1);
+        row.register(1, 7);
+        let (mut job, mut looked) = (None::<Run>, false);
+        let mut b = 0;
+        for step in 0..5 {
+            if order >> step & 1 != 0 {
+                if looked {
+                    if let Some(r) = job {
+                        row.cut_off(r.run);
+                    }
+                } else {
+                    (job, looked) = (table.job(7), true);
+                }
+                continue;
+            }
+            match b {
+                0 => row.register(2, 8),
+                1 => row.open(2),
+                _ => {}
+            }
+            b += 1;
+            assert!(!row.is_cut_off(2), "order {order:#b}");
+        }
+        assert!(!row.is_cut_off(2), "order {order:#b}");
+        assert_eq!(row.is_cut_off(1), job.is_some(), "order {order:#b}");
+        found += usize::from(job.is_some());
+    }
+    assert!(found > 0 && found < 10, "some look in time: {found}");
+}
+
 #[test]
 fn only_a_running_entrys_own_detail_meets_a_condition() {
     let m = manifest();
@@ -724,7 +866,7 @@ fn an_offer_has_the_place_of_its_first_route() {
     e[CLIENT].routes = seq(vec![
         // The same offer to another client.
         offered("a", "store", 7, 3),
-        offered("b", "gate", 7, 3),
+        offered("b", "driver", 7, 3),
         offered("c", "store", 9, 5),
     ]);
     let m = manifest_of(e);
@@ -732,7 +874,7 @@ fn an_offer_has_the_place_of_its_first_route() {
     assert_eq!(place("store", 7, 3), Some(0));
     assert_eq!(place("store", 4, 5), Some(1));
     assert_eq!(place("store", 9, 5), Some(2));
-    assert_eq!(place("gate", 7, 3), Some(0));
+    assert_eq!(place("driver", 7, 3), Some(0));
     // Another number, another interface, another major, another entry.
     assert_eq!(place("store", 8, 3), None);
     assert_eq!(place("store", 7, 4), None);
@@ -760,6 +902,20 @@ fn the_lifecycle_session_is_an_offer() {
     assert_eq!(place("gate", number, &id, major), Some(0));
     assert_eq!(place("gate", 7, &interface(3), 1), Some(1));
     assert_eq!(place("gate", number, &id, major + 1), None);
+    // The watchdog's session comes after it, and before a route's.
+    let (dog, watchdog_id, watchdog_major) = aspis_boot::check::WATCHDOG_OFFER;
+    let watched = Manifest {
+        watchdog: watchdog("gate", 10_000),
+        ..m.clone()
+    };
+    let all = Offers::of(&watched, "gate");
+    assert_eq!(all.place(number, &id, major), Some(0));
+    assert_eq!(all.place(dog, &watchdog_id, watchdog_major), Some(1));
+    assert_eq!(all.place(7, &interface(3), 1), Some(2));
+    assert_eq!(place("gate", dog, &watchdog_id, watchdog_major), None);
+    let gave = |n: u8| (0..n).fold(Latched::open(1), |l, i| l.with(Mark::Offer(i)));
+    let expected = Expected::of(&watched, "gate");
+    assert!(!gave(2).gave(expected) && gave(3).gave(expected));
     // Nobody else's.
     assert_eq!(place("store", number, &id, major), None);
     let expected = Expected::of(&m, "gate");
@@ -830,7 +986,7 @@ fn b_sees_each_wish_once() {
 
     // The count goes round without becoming 0, which is nothing asked.
     let mut words = row.words();
-    words[6] = u64::from(u32::MAX) << 32;
+    words[9] = u64::from(u32::MAX) << 32;
     let row = Row::of_words(words);
     let mut seen = u32::MAX;
     row.ask(Asker::Monitor, Want::Start);

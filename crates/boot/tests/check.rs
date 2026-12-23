@@ -384,7 +384,7 @@ fn rule_4_an_endpoint_there_is() {
     );
     assert_eq!(
         changed(CLIENT, |e| {
-            e.routes = seq(vec![offered("session", "gate", 0, 3)]);
+            e.routes = seq(vec![offered("session", "driver", 0, 3)]);
         }),
         none
     );
@@ -1078,12 +1078,11 @@ fn rule_15_no_deadline_is_zero() {
     passes(&with(DRIVER, |e| {
         e.ready_within_ms = 1;
         e.stop_within_ms = 1;
-        e.liveness_ms = Some(1);
     }));
     let mut m = manifest();
-    m.watchdog_ms = Some(0);
+    m.watchdog = watchdog("nobody", 0);
     assert_eq!(refusal(&m), whole(Reason::NoTime));
-    m.watchdog_ms = None;
+    m.watchdog = None;
     passes(&m);
     let open = |within_ms| Condition {
         within_ms,
@@ -1107,16 +1106,17 @@ fn rule_16_a_task_that_ends_makes_no_condition() {
 
 // Rules 17 to 22, a shutdown's.
 
-/// Changes the entry `name` of [`servers`], with the tool's times.
+/// Changes the entry `name` of [`node_of`]'s manifest.
 fn node(name: &str, f: impl FnOnce(&mut Entry<'static>)) -> Manifest<'static> {
     let mut e = servers();
     f(&mut e[place(name)]);
-    with_phases(manifest_of(e), PHASES_MS)
+    node_of(e)
 }
 
 /// The rows that other chunks plan pass: the key service (C25), a client of
 /// storage and of the entropy service, stops with the servers; and the
-/// memory server (C73) never stops, and has a liveness check.
+/// memory server (C73) never stops, and has a liveness check. Its row passes
+/// a shutdown's rules and supervision's together: 13, 17, 21, 31 and 32.
 #[test]
 fn the_planned_servers_pass() {
     passes(&node("keys", |e| {
@@ -1127,6 +1127,7 @@ fn the_planned_servers_pass() {
     passes(&node("memory", |e| {
         assert_eq!(e.stops, StopPhase::Last);
         assert_eq!((e.lifecycle, e.liveness_ms), (true, Some(20_000)));
+        assert_eq!((e.class, e.critical), (Class::Reboot, true));
     }));
     // The key service can't wait for the phase of the secrets: storage,
     // which it uses, stops before.
@@ -1384,7 +1385,9 @@ fn a_shutdown_takes_the_boot_threads_share() {
 
 #[test]
 fn rule_19_the_phases_times() {
-    let m = |ms: [u32; 9]| with_phases(manifest(), ms);
+    // Nobody is asked to stop.
+    let quiet = with(GATE, |e| (e.lifecycle, e.liveness_ms) = (false, None));
+    let m = |ms: [u32; 9]| with_phases(quiet.clone(), ms);
     passes(&m([0, 0, 0, 0, 0, 0, 500, 500, 0]));
     passes(&m([0, 60_000, 119_000, 120_000, 0, 0, 500, 500, 0]));
     let long = whole(Reason::LongPhase);
@@ -1466,6 +1469,7 @@ fn rule_23_only_the_root_server_stops_a_server() {
             let mut e = entries();
             e[GATE].serves = seq(vec![served("main", 100)]);
             e[GATE].lifecycle = lifecycle;
+            e[GATE].liveness_ms = None;
             let mut r = offered("o", "gate", number, 3);
             let offer = r.offer.as_mut().expect("an offer");
             (offer.interface, offer.major) = (id, major);
@@ -1501,6 +1505,7 @@ fn rule_27_the_memory_server() {
     let quiet = |serves: Vec<Served<'static>>| {
         let mut e = servers();
         e[place("memory")].lifecycle = false;
+        e[place("memory")].liveness_ms = None;
         e[place("memory")].serves = seq(serves);
         e[place("storage")].grants = seq(Vec::new());
         with_phases(manifest_of(e), PHASES_MS)
@@ -1677,6 +1682,203 @@ fn a_namespace_fits_the_startup_block() {
     assert_eq!(MAX_PREFIX as usize, aspis_startup_block::MAX_PREFIX);
 }
 
+// Rules 31 to 35, supervision's.
+
+#[test]
+fn rule_31_a_liveness_check_has_a_session_and_time() {
+    let live = |ms, lifecycle| {
+        move |e: &mut Entry<'static>| {
+            e.serves = seq(vec![served("main", 100)]);
+            (e.liveness_ms, e.lifecycle) = (Some(ms), lifecycle);
+            e.stop_within_ms = 1_000;
+        }
+    };
+    passes(&with(DRIVER, live(4_000, true)));
+    let short = at(DRIVER, Reason::ShortLiveness);
+    assert_eq!(changed(DRIVER, live(3_999, true)), short);
+    let unasked = at(DRIVER, Reason::LivenessNotAsked);
+    assert_eq!(changed(DRIVER, live(4_000, false)), unasked);
+    // Also where no phase of a shutdown asks it.
+    for stops in [StopPhase::Workload, StopPhase::Last] {
+        let of = |lifecycle| {
+            let set = live(4_000, lifecycle);
+            move |e: &mut Entry<'static>| {
+                set(e);
+                e.stops = stops;
+            }
+        };
+        passes(&with(DRIVER, of(true)));
+        assert_eq!(changed(DRIVER, of(false)), unasked);
+    }
+}
+
+#[test]
+fn rule_32_a_critical_entry_needs_critical_ones() {
+    // `keys` has grants of storage and of the entropy service, and a session
+    // that storage offers. All are critical, down to the device manager.
+    let needs = |name: &str| at(place(name), Reason::NeedsUncritical);
+    passes(&node("keys", |e| assert!(e.critical)));
+    for (manager, client) in [
+        ("devices", "watchdog"),
+        ("pcie", "disk"),
+        ("disk", "storage"),
+        ("storage", "keys"),
+    ] {
+        let refused = refusal(&node(manager, |e| e.critical = false));
+        assert_eq!(refused, needs(client), "{manager}");
+    }
+    // By its grants alone, and by its offered session alone.
+    let mut e = servers();
+    e[place("storage")].critical = false;
+    let keys = &mut e[place("keys")];
+    let (grants, routes) = (keys.grants.clone(), keys.routes.clone());
+    keys.routes = Seq::default();
+    assert_eq!(refusal(&node_of(e.clone())), needs("keys"));
+    let keys = &mut e[place("keys")];
+    keys.grants = Seq::default();
+    passes(&node_of(e.clone()));
+    e[place("keys")].routes = routes;
+    assert_eq!(refusal(&node_of(e.clone())), needs("keys"));
+    // One that isn't critical may need anybody.
+    e[place("keys")].grants = grants;
+    e[place("keys")].critical = false;
+    passes(&node_of(e));
+
+    // By a condition: only its maker can meet it.
+    let of = |waits: Wait<'static>, critical: bool| {
+        let mut e = entries();
+        (e[GATE].class, e[GATE].critical) = (Class::Restart, critical);
+        e[DRIVER].critical = true;
+        e[DRIVER].start = Start::InOrder;
+        e[DRIVER].waits = seq(vec![waits]);
+        e[CLIENT].waits = Seq::default();
+        e.swap(DRIVER, GATE);
+        manifest_of(e)
+    };
+    // They changed places.
+    let driver = GATE;
+    let open = || Wait::Condition(s("open"));
+    passes(&of(open(), true));
+    let refused = refusal(&of(open(), false));
+    assert_eq!(refused, at(driver, Reason::NeedsUncritical));
+    // To be ready is another matter: the wait may end without it.
+    passes(&of(Wait::Ready(s("gate")), false));
+}
+
+#[test]
+fn rule_33_only_a_restart_entry_starts_again_with_its_manager() {
+    let class = |c: Class, with: bool| {
+        move |e: &mut Entry<'static>| {
+            let mut g = grant("files", "store", "main");
+            g.restart_with = with;
+            e.grants = seq(vec![g]);
+            e.class = c;
+        }
+    };
+    passes(&with(CLIENT, class(Class::Restart, true)));
+    passes(&with(CLIENT, class(Class::Once, false)));
+    let not = at(CLIENT, Reason::RestartWithClass);
+    assert_eq!(changed(CLIENT, class(Class::Once, true)), not);
+    let mut e = entries();
+    class(Class::Reboot, true)(&mut e[CLIENT]);
+    (e[CLIENT].critical, e[STORE].critical) = (true, true);
+    assert_eq!(refusal(&manifest_of(e)), not);
+}
+
+#[test]
+fn rule_34_a_restart_bound() {
+    let bound = |restarts, window_ms, backoff_ms| {
+        move |e: &mut Entry<'static>| {
+            e.restart_bound = Some(RestartBound {
+                restarts,
+                window_ms,
+                backoff_ms,
+            });
+        }
+    };
+    for (restarts, window, backoff, good) in [
+        (1, 1_000, 10, true),
+        (8, u32::MAX, u32::MAX, true),
+        (3, 60_000, 60_000, true),
+        (0, 60_000, 100, false),
+        (9, 60_000, 100, false),
+        (3, 999, 100, false),
+        (3, 60_000, 9, false),
+        (3, 60_000, 60_001, false),
+    ] {
+        let f = bound(restarts, window, backoff);
+        if good {
+            passes(&with(DRIVER, f));
+        } else {
+            let bad = at(DRIVER, Reason::BadRestartBound);
+            assert_eq!(changed(DRIVER, f), bad, "{restarts} {window} {backoff}");
+        }
+    }
+    let b = &aspis_boot::supervise::DEFAULT_BOUND;
+    passes(&with(DRIVER, bound(b.restarts, b.window_ms, b.backoff_ms)));
+}
+
+#[test]
+fn rule_35_the_watchdogs_entry() {
+    let of = |by: &str, ms: u32, f: &dyn Fn(&mut Vec<Entry<'static>>)| {
+        let mut e = servers();
+        f(&mut e);
+        Manifest {
+            watchdog: watchdog(by, ms),
+            ..node_of(e)
+        }
+    };
+    // Storage has a minute to be ready, and is a manager.
+    passes(&of("watchdog", 60_000, &|_| {}));
+    let short = whole(Reason::ShortWatchdog);
+    assert_eq!(refusal(&of("watchdog", 59_999, &|_| {})), short);
+    // How long one that nobody calls may take doesn't matter, and an offered
+    // session makes a manager as a grant does.
+    let names = place("names");
+    passes(&of("watchdog", 60_000, &|e| {
+        e[names].ready_within_ms = 90_000;
+        e[place("asker")].grants = Seq::default();
+    }));
+    let offers = |e: &mut Vec<Entry<'static>>| {
+        e[names].ready_within_ms = 90_000;
+        e[place("asker")].grants = Seq::default();
+        let route = offered("name", "names", 2, 5);
+        e[place("asker")].routes = seq(vec![route]);
+    };
+    assert_eq!(refusal(&of("watchdog", 60_000, &offers)), short);
+
+    assert_eq!(
+        refusal(&of("nobody", 60_000, &|_| {})),
+        whole(Reason::UnknownEntry)
+    );
+    let dog = place("watchdog");
+    assert_eq!(
+        refusal(&of("watchdog", 60_000, &|e| e[dog].critical = false)),
+        at(dog, Reason::WatchdogNotCritical)
+    );
+    // The memory server has the same number for another session.
+    assert_eq!(
+        refusal(&of("memory", 60_000, &|_| {})),
+        at(place("memory"), Reason::OfferMismatch)
+    );
+    // Its session is an offer: it is served somewhere, and has its number.
+    let dumb = |e: &mut Vec<Entry<'static>>| {
+        e[dog].serves = Seq::default();
+        e[dog].lifecycle = false;
+    };
+    assert_eq!(
+        refusal(&of("watchdog", 60_000, &dumb)),
+        at(dog, Reason::UnknownEndpoint)
+    );
+    let taken = |e: &mut Vec<Entry<'static>>| {
+        e[place("asker")].routes = seq(vec![offered("dog", "watchdog", 1, 3)]);
+    };
+    assert_eq!(
+        refusal(&of("watchdog", 60_000, &taken)),
+        at(dog, Reason::OfferMismatch)
+    );
+}
+
 // The marks of later chunks.
 
 #[test]
@@ -1739,6 +1941,13 @@ fn reasons_read_as_sentences() {
         Reason::PassiveByMain,
         Reason::PassiveTooHigh,
         Reason::NoSpareShare { cores: 2 },
+        Reason::ShortLiveness,
+        Reason::LivenessNotAsked,
+        Reason::NeedsUncritical,
+        Reason::RestartWithClass,
+        Reason::BadRestartBound,
+        Reason::WatchdogNotCritical,
+        Reason::ShortWatchdog,
     ] {
         let t = r.to_string();
         assert!(

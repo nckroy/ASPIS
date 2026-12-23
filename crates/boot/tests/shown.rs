@@ -45,6 +45,8 @@ fn all() -> Vec<(Now, &'static str)> {
             "not started: it has had every run there is",
         ),
         (Now::NoMoreStarts, "not started: nothing starts any more"),
+        (Now::SaidFailed(3), "ended: it failed, detail 3"),
+        (Now::CutOff, "ended: the memory server cut it off"),
     ]
 }
 

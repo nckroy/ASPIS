@@ -47,6 +47,10 @@ pub enum Now {
     RunsUsedUp,
     /// It wasn't started: nothing starts any more.
     NoMoreStarts,
+    /// It reported that it failed, with this detail, and was ended.
+    SaidFailed(u32),
+    /// The memory server cut its job off, and it was ended.
+    CutOff,
 }
 
 /// An entry, as B last showed it.
@@ -76,6 +80,8 @@ impl From<View> for Shown {
                 How::Fault(f) => Now::Faulted(f.kind.into()),
                 How::Stopped => Now::Stopped,
                 How::Unanswering => Now::Unanswering,
+                How::Failed(detail) => Now::SaidFailed(detail),
+                How::CutOff => Now::CutOff,
                 How::NotStarted(why) => match why {
                     Why::Manager(m) => Now::Without(On::Ready(m)),
                     Why::Condition(c) => Now::Without(On::Condition(c)),
@@ -113,6 +119,8 @@ impl Shown {
             Now::Failed => (17, 0),
             Now::RunsUsedUp => (18, 0),
             Now::NoMoreStarts => (19, 0),
+            Now::SaidFailed(detail) => (20, detail),
+            Now::CutOff => (21, 0),
         };
         u64::from(n) << 32 | u64::from(kind) << 16 | u64::from(self.run)
     }
@@ -141,6 +149,8 @@ impl Shown {
             17 => Now::Failed,
             18 => Now::RunsUsedUp,
             19 => Now::NoMoreStarts,
+            20 => Now::SaidFailed(n),
+            21 => Now::CutOff,
             _ => return None,
         };
         Some(Shown {
@@ -214,6 +224,8 @@ impl fmt::Display for Text<'_> {
             Now::Failed => f.write_str("not started: the start failed"),
             Now::RunsUsedUp => f.write_str("not started: it has had every run there is"),
             Now::NoMoreStarts => f.write_str("not started: nothing starts any more"),
+            Now::SaidFailed(detail) => write!(f, "ended: it failed, detail {detail}"),
+            Now::CutOff => f.write_str("ended: the memory server cut it off"),
         }
     }
 }

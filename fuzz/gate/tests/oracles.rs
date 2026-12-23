@@ -1342,19 +1342,37 @@ fn a_manifest_let_by_is_caught() {
         "pool-served-too-low": Reason::ServedTooLow,
         "low-watermark": Reason::LowWatermark,
         "headroom-under-watermark": Reason::HeadroomUnderWatermark,
+        "pool-watches": Reason::OfferMismatch,
         "restore-without-service": Reason::RestoreWithoutService,
         "second-restore": Reason::SecondRestore,
         "passive-by-main": Reason::PassiveByMain,
         "passive-too-high": Reason::PassiveTooHigh,
         "no-spare-share": Reason::NoSpareShare { .. },
         "no-spare-share-on-two": Reason::NoSpareShare { .. },
+        "short-liveness": Reason::ShortLiveness,
+        "liveness-not-asked": Reason::LivenessNotAsked,
+        "needs-an-uncritical-manager": Reason::NeedsUncritical,
+        "needs-an-uncritical-condition": Reason::NeedsUncritical,
+        "restart-with-class": Reason::RestartWithClass,
+        "bad-restart-bound": Reason::BadRestartBound,
+        "no-watchdog-time": Reason::NoTime,
+        "unknown-watchdog": Reason::UnknownEntry,
+        "watchdog-not-critical": Reason::WatchdogNotCritical,
+        "short-watchdog": Reason::ShortWatchdog,
     };
     for (name, broken) in cases {
         let seed = call_seed(boot_manifest_seeds(), name);
         assert_ne!(run(&seed, check), ["passes"], "{name}");
         assert!(panics(|| drop(run(&seed, *broken))), "{name}");
     }
-    for name in ["four-root-holders", "power-key-first", "passive"] {
+    for name in [
+        "four-root-holders",
+        "power-key-first",
+        "passive",
+        "servers",
+        "restart-with",
+        "restart-bound",
+    ] {
         let holders = call_seed(boot_manifest_seeds(), name);
         assert_eq!(run(&holders, check), ["passes"], "{name}");
     }

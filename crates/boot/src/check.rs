@@ -40,10 +40,16 @@
 //! | 28 | With such an entry, the low watermark covers what every job may always borrow, and the headroom covers the low watermark |
 //! | 29 | A cache job's limit, its piece and the memory server's rows fit |
 //! | 30 | A passive endpoint is served by another thread than the main one, which is its guardian: the main thread runs above it, and the entry's share has room for the guardian's spare context |
+//! | 31 | `liveness_ms` is at least 4 s, and its entry has `lifecycle`, in whatever phase it stops: the question comes on that session |
+//! | 32 | What a critical entry can't start without is critical: its managers, those that offer it a session, and the makers of the conditions it waits for. So one that stays away reboots the node by its own class |
+//! | 33 | An entry with a `restart_with` grant is of class `restart` |
+//! | 34 | A `restart_bound` allows 1 to 8 restarts, in a window of at least 1 s, after a first wait from 10 ms to the window |
+//! | 35 | The watchdog's entry is critical, since nobody else could pet an armed one. Its timeout is at least every manager's `ready_within_ms`: the root server pets it, and waits as long for a manager |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
-//! for rules 4 and 10. So does the pool as number 1, of
-//! `aspis.memory.manage` ([`own_offers`]).
+//! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
+//! and being the watchdog's as number 1, of `aspis.watchdog`
+//! ([`own_offers`]). No entry can be both.
 //!
 //! A manifest's bounds are its types', which the decoder holds. The
 //! function also takes one made in memory, whose sequences no decoder
@@ -63,8 +69,10 @@ use crate::manifest::types::{
     StopPhase, Wait,
 };
 use crate::shutdown::{self, Phase};
+use crate::supervise::MAX_RESTARTS;
 use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::memory::manage::v1 as manage;
+use aspis_interfaces::aspis::watchdog::v1 as watchdog;
 use idl_rt::view::Seq;
 use idl_rt::wire::Id;
 
@@ -148,6 +156,8 @@ pub const LIFECYCLE_OFFER: (u16, Id, u16) = (0, lifecycle::ID, lifecycle::MAJOR)
 /// The offer that the entry with the pool makes, to the root server itself:
 /// no route names it.
 pub const MANAGE_OFFER: (u16, Id, u16) = (1, manage::ID, manage::MAJOR);
+/// The same, of the watchdog's entry.
+pub const WATCHDOG_OFFER: (u16, Id, u16) = (1, watchdog::ID, watchdog::MAJOR);
 /// The grants one manager may have: `aspis-call`'s limit for now.
 pub const MAX_MANAGER_GRANTS: usize = 16;
 
@@ -175,6 +185,13 @@ pub const MIN_CACHE_PIECE_BITS: u8 = CACHE_ROW_BITS + CACHE_ROWS.ilog2() as u8;
 /// 32 rows, and one is left for a job that ends while its entry's next run
 /// starts (`aspis-memory`'s table; C83).
 pub const MAX_LENT_JOBS: usize = 31;
+
+/// The least `liveness_ms`: the root server asks four times as often, and
+/// gives each question a second.
+pub const MIN_LIVENESS_MS: u32 = 4_000;
+/// The shortest window and the shortest first wait of a `restart_bound`.
+pub const MIN_WINDOW_MS: u32 = 1_000;
+pub const MIN_BACKOFF_MS: u32 = 10;
 
 /// The capability table's sizes, as a power of two in slots: from what the
 /// spawn engine makes to what the network server may need.
@@ -316,7 +333,7 @@ pub enum Reason {
     ServesRootTooLow,
     /// A grant names an endpoint its manager doesn't serve, or a route an
     /// offer of an entry that serves nothing. Or the entry has `lifecycle`
-    /// or the pool, and serves nothing.
+    /// or the pool, or is the watchdog's, and serves nothing.
     UnknownEndpoint,
     // Rule 5.
     /// The shares of a core pass what the root server leaves of it.
@@ -358,11 +375,11 @@ pub enum Reason {
     /// More than [`MAX_GIVEN`] grants and offered routes in all.
     TooManyGiven,
     TooManyEndpoints,
-    /// The entry offers more than [`MAX_OFFERS`] sessions, that of
-    /// `aspis.lifecycle` among them.
+    /// The entry offers more than [`MAX_OFFERS`] sessions, those for the
+    /// root server among them ([`own_offers`]).
     TooManyOffers,
     /// One offer's number is given different interfaces, by two routes, or
-    /// by a route and `lifecycle`.
+    /// by a route and the root server.
     OfferMismatch,
     // Rule 11.
     /// The entry has more than [`MAX_MANAGER_GRANTS`] grants of it. The
@@ -482,6 +499,24 @@ pub enum Reason {
     NoSpareShare {
         cores: usize,
     },
+    // Rule 31.
+    /// `liveness_ms` is under [`MIN_LIVENESS_MS`].
+    ShortLiveness,
+    /// The entry has `liveness_ms` and not `lifecycle`.
+    LivenessNotAsked,
+    // Rule 32.
+    /// The entry is critical, and can't start without one that isn't.
+    NeedsUncritical,
+    // Rule 33.
+    /// The entry has a `restart_with` grant, and isn't of class `restart`.
+    RestartWithClass,
+    // Rule 34.
+    BadRestartBound,
+    // Rule 35.
+    /// The watchdog's entry isn't critical.
+    WatchdogNotCritical,
+    /// The watchdog's timeout is under a manager's `ready_within_ms`.
+    ShortWatchdog,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -589,6 +624,17 @@ impl fmt::Display for Reason {
                     "has no share left for a passive server's spare context, with {cores} cores"
                 );
             }
+            ShortLiveness => "has under 4 s to answer whether it still takes calls",
+            LivenessNotAsked => {
+                "is to answer whether it still takes calls, and has no session to be asked on"
+            }
+            NeedsUncritical => "is critical, and needs an entry that isn't",
+            RestartWithClass => "starts again with a manager, and isn't of class restart",
+            BadRestartBound => {
+                "has a restart bound that isn't 1 to 8 restarts, 1 s or more, and 10 ms or more"
+            }
+            WatchdogNotCritical => "drives the watchdog, and isn't critical",
+            ShortWatchdog => "has a watchdog that a slow manager could set off",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -617,6 +663,7 @@ struct Row<'a> {
     name: Name<'a>,
     in_order: bool,
     once: bool,
+    critical: bool,
     stops: StopPhase,
     serves: Seq<'a, Served<'a>>,
 }
@@ -635,6 +682,7 @@ impl<'a> Rows<'a> {
                 name: e.name,
                 in_order: e.start == Start::InOrder,
                 once: e.class == Class::Once,
+                critical: e.critical,
                 stops: e.stops,
                 serves: e.serves,
             });
@@ -663,7 +711,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     {
         return Err(whole(Reason::BadTrustedCore));
     }
-    if m.watchdog_ms == Some(0) {
+    if m.watchdog.as_ref().is_some_and(|w| w.timeout_ms == 0) {
         return Err(whole(Reason::NoTime));
     }
     conditions(m, &rows)?;
@@ -693,6 +741,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         is(jobs(&e, inputs, &mut sums))?;
         is(gives(&e, &mut given))?;
         is(namespace(&e))?;
+        is(restarts(&e))?;
         if e.class == Class::Reboot && !e.critical {
             return Err(at(i, Reason::RebootNotCritical));
         }
@@ -701,6 +750,7 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
     order(m, &rows)?;
     managers(m, &rows)?;
     memory_server(m)?;
+    critical(m, &rows)?;
     stops(m, &rows)?;
     phases(m)?;
     let counts = match inputs.cores {
@@ -1037,6 +1087,74 @@ fn namespace(e: &Entry<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
+/// Rules 31, 33 and 34: how an entry is supervised.
+fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
+    if let Some(ms) = e.liveness_ms {
+        if ms < MIN_LIVENESS_MS {
+            return Err(Reason::ShortLiveness);
+        }
+        if !e.lifecycle {
+            return Err(Reason::LivenessNotAsked);
+        }
+    }
+    if e.class != Class::Restart && e.grants.iter().any(|g| g.restart_with) {
+        return Err(Reason::RestartWithClass);
+    }
+    let good = e.restart_bound.as_ref().is_none_or(|b| {
+        (1..=MAX_RESTARTS).contains(&b.restarts)
+            && b.window_ms >= MIN_WINDOW_MS
+            && (MIN_BACKOFF_MS..=b.window_ms).contains(&b.backoff_ms)
+    });
+    if good {
+        Ok(())
+    } else {
+        Err(Reason::BadRestartBound)
+    }
+}
+
+/// Rules 32 and 35. Every name is an entry's by now ([`order`]), but for the
+/// watchdog's.
+fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
+    let watchdog = match &m.watchdog {
+        None => None,
+        Some(w) => {
+            let (i, r) = rows.find(&w.by).ok_or(whole(Reason::UnknownEntry))?;
+            if !r.critical {
+                return Err(at(i, Reason::WatchdogNotCritical));
+            }
+            Some(w.timeout_ms)
+        }
+    };
+    let mut managers = 0u32;
+    for (i, e) in m.entries.iter().enumerate() {
+        let grants = e.grants.iter().map(|g| g.manager);
+        let offers = e.routes.iter().filter_map(|r| Some(r.offer?.by));
+        for used in grants.chain(offers) {
+            let (j, r) = rows.find(&used).ok_or(at(i, Reason::UnknownEntry))?;
+            managers |= bit(j);
+            if e.critical && !r.critical {
+                return Err(at(i, Reason::NeedsUncritical));
+            }
+        }
+        for w in e.waits.iter().filter(|_| e.critical) {
+            let Wait::Condition(name) = w else { continue };
+            let c = m.conditions.iter().find(|c| c.name == name);
+            let c = c.ok_or(at(i, Reason::UnknownCondition))?;
+            let maker = rows.find(&c.entry).ok_or(whole(Reason::UnknownEntry))?;
+            if !maker.1.critical {
+                return Err(at(i, Reason::NeedsUncritical));
+            }
+        }
+    }
+    let mut entries = m.entries.iter().enumerate();
+    let slow =
+        |timeout| entries.any(|(i, e)| managers & bit(i) != 0 && e.ready_within_ms > timeout);
+    if watchdog.is_some_and(slow) {
+        return Err(whole(Reason::ShortWatchdog));
+    }
+    Ok(())
+}
+
 /// Rule 12.
 fn once(m: &Manifest<'_>) -> Result<(), Refusal> {
     let (mut seeds, mut pools, mut others, mut services) = (0, 0, 0, 0);
@@ -1170,7 +1288,7 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
         }
     }
     for (i, e) in m.entries.iter().enumerate() {
-        if e.lifecycle && e.serves.is_empty() {
+        if e.serves.is_empty() && own_offers(m, &e.name).next().is_some() {
             return Err(at(i, Reason::UnknownEndpoint));
         }
     }
@@ -1195,13 +1313,23 @@ pub fn gets_pool(e: &Entry<'_>) -> bool {
     e.routes.iter().any(|r| r.resource == Resource::Pool)
 }
 
-/// The offers that an entry makes to the root server itself, whatever the
-/// routes name: of `aspis.lifecycle`, if the manifest says that it has one,
-/// and of `aspis.memory.manage`, if it gets the pool.
-pub fn own_offers(e: &Entry<'_>) -> impl Iterator<Item = (u16, Id, u16)> + use<> {
-    let stop = e.lifecycle.then_some(LIFECYCLE_OFFER);
-    let manage = gets_pool(e).then_some(MANAGE_OFFER);
-    stop.into_iter().chain(manage)
+/// The offers that the entry named `by` makes to the root server itself,
+/// whatever the routes name: of `aspis.lifecycle`, if the manifest says that
+/// it has one, of `aspis.memory.manage`, if it gets the pool, and of
+/// `aspis.watchdog`, if it is the watchdog's. The last two have one number, so
+/// no entry makes both (rule 10).
+pub fn own_offers(m: &Manifest<'_>, by: &str) -> impl Iterator<Item = (u16, Id, u16)> + use<> {
+    let own = m.entries.iter().find(|e| *e.name == *by);
+    let asked = own.as_ref().is_some_and(|e| e.lifecycle);
+    let lends = own.as_ref().is_some_and(gets_pool);
+    let watches = m.watchdog.as_ref().is_some_and(|w| *w.by == *by);
+    [
+        asked.then_some(LIFECYCLE_OFFER),
+        lends.then_some(MANAGE_OFFER),
+        watches.then_some(WATCHDOG_OFFER),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Rules 27 and 28. There is one such entry at most ([`once`]).
@@ -1236,22 +1364,21 @@ fn memory_server(m: &Manifest<'_>) -> Result<(), Refusal> {
 /// that one number is one interface.
 fn offers(m: &Manifest<'_>, by: &str) -> Result<(), Reason> {
     let mut seen = [const { None }; MAX_OFFERS];
-    let own = m.entries.iter().find(|e| *e.name == *by);
-    for (offer, place) in own.iter().flat_map(own_offers).zip(&mut seen) {
-        *place = Some(offer);
-    }
+    let mut offered = |this: (u16, Id, u16)| {
+        let place = seen
+            .iter_mut()
+            .find(|s| s.is_none_or(|(n, _, _)| n == this.0))
+            .ok_or(Reason::TooManyOffers)?;
+        if *place.get_or_insert(this) != this {
+            return Err(Reason::OfferMismatch);
+        }
+        Ok(())
+    };
+    own_offers(m, by).try_for_each(&mut offered)?;
     for e in m.entries.iter() {
         for o in e.routes.iter().filter_map(|r| r.offer) {
-            if *o.by != *by {
-                continue;
-            }
-            let this = (o.number, o.interface, o.major);
-            let place = seen
-                .iter_mut()
-                .find(|s| s.is_none_or(|(n, _, _)| n == o.number))
-                .ok_or(Reason::TooManyOffers)?;
-            if *place.get_or_insert(this) != this {
-                return Err(Reason::OfferMismatch);
+            if *o.by == *by {
+                offered((o.number, o.interface, o.major))?;
             }
         }
     }
