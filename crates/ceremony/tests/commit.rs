@@ -266,3 +266,62 @@ fn another_node_stops_the_commit() {
     assert_eq!(known, Known::NotMade);
     assert!(!node.calls.contains(&Call::Found));
 }
+
+/// The key service starts again between the end of the root key's session and
+/// `certify_node`, and has lost the emergency key. The run stops before the
+/// node is bound to anything, and the next one makes both keys again.
+#[test]
+fn an_emergency_key_that_is_lost_stops_the_run() {
+    let (mut node, mut person) = ready();
+    let mut is_new = false;
+    node.fates = Box::new(move |_, call| {
+        if call == Call::Certify && !std::mem::replace(&mut is_new, true) {
+            return Fate::Restart(Service::Keys);
+        }
+        Fate::Well
+    });
+    let end = node.run().end();
+    let End::Stopped {
+        step: Step::Node,
+        why: Stop::NoEmergency,
+        realm: Known::NotMade,
+    } = end
+    else {
+        panic!("{end}\n{}", node.told());
+    };
+    assert!(node.logged("has lost the emergency key"));
+    assert!(node.logged("This run made no realm"));
+    assert!(!node.calls.contains(&Call::Found));
+    let slot = node.machine.see().disk.slot().unwrap();
+    assert_eq!((slot.realm, slot.emergency), (None, None));
+    let end = person.attend(&mut node);
+    let End::Founded { realm, .. } = end else {
+        panic!("{end}\n{}", node.told());
+    };
+    is_whole(&mut node, &realm);
+}
+
+/// The node says just before the commit that it has another emergency key than
+/// the one whose secret was saved, or none. There is no realm then: nobody
+/// could open the copies that its node makes.
+#[test]
+fn another_emergency_key_stops_the_commit() {
+    for says in [None, Some([7; 32])] {
+        let (mut node, mut person) = ready();
+        node.before = Box::new(move |node, _, _| {
+            if node.calls.contains(&Call::Certify) {
+                node.says_emergency = Some(says);
+            }
+        });
+        assert_eq!(stopped(&mut node), (Stop::OtherEmergency, Known::NotMade));
+        assert!(node.logged("isn't the one whose secret was saved"));
+        assert!(!node.calls.contains(&Call::Found));
+        assert_eq!(realm(&node), None);
+        node.boot();
+        let end = person.attend(&mut node);
+        let End::Founded { realm, .. } = end else {
+            panic!("{end}\n{}", node.told());
+        };
+        is_whole(&mut node, &realm);
+    }
+}

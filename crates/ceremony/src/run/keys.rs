@@ -20,12 +20,17 @@ use crate::{
     certificates::{self, KeySet, Keys},
     ids::{IDS, Ids, RESERVED},
     questions::{Fate, KeyState, Purpose},
-    world::{EntropyError, KeyError, Point, PublicKey, RootError, SequenceError, World},
+    world::{
+        EmergencyDigest, EntropyError, KeyError, Point, PublicKey, RootError, RootPublic,
+        SequenceError, World,
+    },
 };
 
-/// The realm's IDs and the ones of its keys, each made by this run.
+/// The realm's IDs, the ones of its keys, and which emergency key goes with
+/// its root key, each made by this run.
 pub(super) struct Made {
     pub ids: Ids,
+    pub emergency: EmergencyDigest,
     pub stored: Stored,
 }
 
@@ -93,7 +98,7 @@ pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<(Made, Ke
     }
     let mut public = |key| decoded(&*public_key(cx, Some(key))?);
     let keys = Keys::new(KeySet {
-        root: decoded(&root)?,
+        root: decoded(&root.public_key)?,
         rpc_ca: public(&stored.rpc_ca)?,
         https_ca: public(&stored.https_ca)?,
         tree: public(&stored.tree)?,
@@ -101,7 +106,12 @@ pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<(Made, Ke
         genesis: decoded(&genesis)?,
     })
     .map_err(Stop::Certificate)?;
-    Ok((Made { ids, stored }, keys))
+    let made = Made {
+        ids,
+        emergency: root.emergency,
+        stored,
+    };
+    Ok((made, keys))
 }
 
 pub(super) fn decoded(key: &PublicKey) -> Result<CompositeVerifyingKey, Stop> {
@@ -194,7 +204,7 @@ pub(super) fn draw<W: World, const N: usize, const M: usize>(
 
 /// `make` of `aspis.keys.root`. A repeat for the same realm gives the same
 /// key, so a lost answer does no harm.
-fn root<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<Box<PublicKey>, Stop> {
+fn root<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<RootPublic, Stop> {
     let until = cx.until(cx.limits.key)?;
     let mut told = None;
     let made = cx.wait(Point::Keys, until, |cx| {
@@ -202,7 +212,7 @@ fn root<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<Box<PublicKey>
             w.make(realm, certificates::FIRST, until)
         })?;
         match made {
-            Ok(public) => return Ok(Some(public)),
+            Ok(made) => return Ok(Some(made)),
             // An earlier client's session may not be over yet.
             Err(RootError::NoSpare | RootError::NotNow(_) | RootError::Busy) => {}
             Err(error) => return Err(Stop::Root(error)),
