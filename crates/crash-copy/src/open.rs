@@ -73,7 +73,9 @@ impl core::fmt::Display for OpenError {
 /// `Ok`,** with the length.
 ///
 /// `secret` is the secret key of the pair of `kind`: for the administrator's,
-/// `aspis_seal::crash::secret_key` at the head's salt and cost.
+/// `aspis_seal::crash::secret_key` at the head's salt and cost. Whoever wrote
+/// the disk chose the cost, so check it with `aspis_seal::SealCost::check`
+/// before any memory is set aside for it.
 ///
 /// `buffer` holds plain octets for a time and is zeros afterwards. The stack
 /// isn't overwritten: this runs on a computer whose processes are apart.
