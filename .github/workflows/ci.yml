@@ -96,8 +96,8 @@ jobs:
   # their end, and the tests in QEMU but the root server's boot test at 5.
   # The boot test's 44 runs take 16 min on the development Mac. That makes
   # about 42 min in all if this runner is as fast at them, as it is at
-  # booting QEMU, 58 at half the speed, and 74 at a third, which is over the
-  # limit. No run here has shown it yet.
+  # booting QEMU, 58 at half the speed, and 74 at a third, so the job has 90.
+  # No run here has shown it yet, so look at the first one.
   lint:
     name: rustfmt and clippy
     needs: changes
@@ -117,8 +117,8 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
     # Estimated above. The four boots with the memory server (C83) are about 4
-    # of the boot test's 14.4 minutes.
-    timeout-minutes: 60
+    # of the boot test's 16 minutes.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
