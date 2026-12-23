@@ -3,8 +3,8 @@
 
 //! Replays the fuzz entry points of `aspis_crypto::fuzz` (ADR 0068, rule
 //! 5; ADR 0069, rule 8) over every public key, ciphertext, signature,
-//! QUIC packet and identifier in `tests/data/`, X25519MLKEM768 key shares
-//! built from them, and mutations of each, so they run under `cargo test`
+//! QUIC packet and identifier in `tests/data/`, X-Wing's included,
+//! X25519MLKEM768 key shares built from them, and mutations of each, so they run under `cargo test`
 //! with no fuzz engine. C71's harness seeds its corpora from the same
 //! files.
 //!
@@ -29,14 +29,17 @@ use aspis_crypto::algorithm::{Algorithm, JoseName, TlsCodepoint};
 use aspis_crypto::fuzz::AEAD_128_KEY;
 use aspis_crypto::fuzz::{
     self, AEAD_KEY, DIFFERENTIAL_PRIMITIVES, KEY_SHARE_M, ML_KEM_SEED, Oracle, X25519_SEED,
+    XWING_RANDOMNESS, XWING_SECRET_KEY,
 };
 use aspis_crypto::hybrid::X25519MlKem768DecapsulationKey;
-use common::{Value, base64, field, hex, vectors};
+use aspis_crypto::xwing::{XWingCiphertext, XWingPublicKey, XWingSecretKey};
+use common::{Value, array, base64, field, hex, vectors};
 
 const RFC7748: &str = include_str!("data/rfc7748.json");
 const RFC8032: &str = include_str!("data/rfc8032.json");
 const RFC10073: &str = include_str!("data/rfc10073.json");
 const RFC9001: &str = include_str!("data/rfc9001.json");
+const XWING: &str = include_str!("data/xwing-11.json");
 const KEM_KEYGEN: &str = include_str!("data/acvp/ml-kem-768-keygen.json");
 const KEM_ENCAP_DECAP: &str = include_str!("data/acvp/ml-kem-768-encapdecap.json");
 const DSA_KEYGEN: &str = include_str!("data/acvp/ml-dsa-65-keygen.json");
@@ -183,6 +186,29 @@ fn key_shares() -> Vec<Vec<u8>> {
     out.push(with(1, &[&server]));
     out.push(with(0, &[&share[..1184], &[0; 32]]));
     out.push(with(1, &[&server[..1088], &[0; 32]]));
+    out
+}
+
+/// `fuzz::xwing` inputs: each vector's public key (selector 0) and
+/// ciphertext (1); the fixed key's public key, and a ciphertext made for it;
+/// and, last, each of those with an X25519 half of zeros, which gives
+/// `NonContributory`, and a public key that fails the modulus check.
+fn xwing_inputs() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for t in rfc(XWING) {
+        out.push(with(0, &[&field(&t, "pk")]));
+        out.push(with(1, &[&field(&t, "ct")]));
+    }
+    let public = XWingSecretKey::from_bytes(&XWING_SECRET_KEY)
+        .unwrap()
+        .public_key();
+    let (ct, _) = public.encapsulate(&XWING_RANDOMNESS).unwrap();
+    let (public, ct) = (public.to_bytes(), ct.to_bytes());
+    out.push(with(0, &[&public]));
+    out.push(with(1, &[&ct]));
+    out.push(with(0, &[&public[..1184], &[0; 32]]));
+    out.push(with(1, &[&ct[..1088], &[0; 32]]));
+    out.push(with(0, &[&[0xff; 3], &public[3..]]));
     out
 }
 
@@ -446,6 +472,7 @@ fn replay_vectors_and_error_kinds() {
     replay(fuzz::public_key, &public_keys(), &mut kinds);
     replay(fuzz::ciphertext, &ciphertexts(), &mut kinds);
     replay(fuzz::key_share, &key_shares(), &mut kinds);
+    replay(fuzz::xwing, &xwing_inputs(), &mut kinds);
     replay(fuzz::signature, &signatures(), &mut kinds);
     let verify: Vec<Vec<u8>> = verify_inputs().into_iter().map(|(v, _)| v).collect();
     replay(fuzz::verify, &verify, &mut kinds);
@@ -499,6 +526,19 @@ fn vectors_accepted() {
     assert_eq!(modulus, 5);
     for s in &shares[shares.len() - 2..] {
         assert_eq!(fuzz::key_share(s), Err(Error::NonContributory));
+    }
+    let inputs = xwing_inputs();
+    let (taken, refused) = inputs.split_at(inputs.len() - 3);
+    for x in taken {
+        assert_eq!(fuzz::xwing(x), Ok(()));
+    }
+    let expect = [
+        Error::NonContributory,
+        Error::NonContributory,
+        Error::Modulus,
+    ];
+    for (x, e) in refused.iter().zip(expect) {
+        assert_eq!(fuzz::xwing(x), Err(e));
     }
     for s in signatures() {
         let r = fuzz::signature(&s);
@@ -655,6 +695,26 @@ fn differential_inputs() -> Vec<Vec<u8>> {
         out.push(with(25, &[n, n, &mp]));
     }
     out.extend(wycheproof().into_iter().map(|(input, _)| input));
+    // X-Wing: each vector, alone, to the next one's public key and with the
+    // next one's ciphertext; X25519 halves of zeros; a public key that fails
+    // the modulus check; and zeros as the secret key or a half of the
+    // random octets.
+    let xwing = rfc(XWING);
+    for (i, t) in xwing.iter().enumerate() {
+        let next = &xwing[(i + 1) % xwing.len()];
+        let (sk, eseed) = (field(t, "sk"), field(t, "eseed"));
+        let (pk, ct) = (field(next, "pk"), field(next, "ct"));
+        let zero = [0; 64];
+        out.push(with(26, &[&sk, &eseed]));
+        out.push(with(26, &[&sk, &eseed, &[1], &pk]));
+        out.push(with(26, &[&sk, &eseed, &[2], &ct]));
+        out.push(with(26, &[&sk, &eseed, &[1], &pk[..1184], &zero[..32]]));
+        out.push(with(26, &[&sk, &eseed, &[2], &ct[..1088], &zero[..32]]));
+        out.push(with(26, &[&sk, &eseed, &[1], &[0xff; 3], &pk[3..]]));
+        out.push(with(26, &[&zero[..32], &eseed]));
+        out.push(with(26, &[&sk, &zero[..32], &eseed[32..]]));
+        out.push(with(26, &[&sk, &eseed[..32], &zero[..32]]));
+    }
     // RFC 9001's AES-128-GCM payloads and AES-128 header protection,
     // which are skipped without `quic`.
     for t in rfc9001() {
@@ -916,6 +976,30 @@ impl Oracle for Raw {
     fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
         Some(pss::verify(n, m, sig))
     }
+    // aspis-crypto's own again, so it answers no all-zero X25519 secret.
+    fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]> {
+        Some(XWingSecretKey::from_bytes(sk).ok()?.public_key().to_bytes())
+    }
+    fn xwing_encapsulate(
+        &self,
+        pk: &[u8; 1216],
+        randomness: &[u8; 64],
+        ct: &mut [u8; 1120],
+        ss: &mut [u8; 32],
+    ) -> Option<bool> {
+        let Ok(pk) = XWingPublicKey::from_bytes(pk) else {
+            return Some(false);
+        };
+        let (c, s) = pk.encapsulate(randomness).ok()?;
+        *ct = c.to_bytes();
+        *ss = *s.as_bytes();
+        Some(true)
+    }
+    fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
+        let ct = XWingCiphertext::from_bytes(ct).ok()?;
+        let sk = XWingSecretKey::from_bytes(sk).ok()?;
+        Some(*sk.decapsulate(&ct).ok()?.as_bytes())
+    }
 }
 
 /// The RSA oracle gives Wycheproof's verdicts, so agreeing with it means
@@ -994,7 +1078,7 @@ fn quic_selectors_skipped() {
             panic!("AES-256 header protection reached without quic")
         }
     }
-    assert_eq!(DIFFERENTIAL_PRIMITIVES, 26);
+    assert_eq!(DIFFERENTIAL_PRIMITIVES, 27);
     for sel in 21..24 {
         fuzz::differential(&Loud, &with(sel, &[&[7; 64]]));
     }
@@ -1158,5 +1242,66 @@ fn aead_open_refusals_follow_the_length() {
             };
             assert_eq!(r, Err(want), "AEAD {which}, {n} octets");
         }
+    }
+}
+
+/// X-Wing's comparison sees a wrong answer of each method, and an oracle
+/// whose X25519 says that a secret is all zeros when it isn't.
+#[test]
+fn differential_detects_a_wrong_xwing() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wrong {
+        Public,
+        Secret,
+        Verdict,
+        Decapsulated,
+        Zero,
+    }
+    impl Oracle for Wrong {
+        fn x25519(&self, k: &[u8; 32], u: &[u8; 32]) -> Option<[u8; 32]> {
+            match self {
+                Wrong::Zero => Some([0; 32]),
+                _ => Raw.x25519(k, u),
+            }
+        }
+        fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]> {
+            let mut pk = Raw.xwing_public(sk)?;
+            pk[1215] ^= u8::from(*self == Wrong::Public);
+            Some(pk)
+        }
+        fn xwing_encapsulate(
+            &self,
+            pk: &[u8; 1216],
+            randomness: &[u8; 64],
+            ct: &mut [u8; 1120],
+            ss: &mut [u8; 32],
+        ) -> Option<bool> {
+            let ok = Raw.xwing_encapsulate(pk, randomness, ct, ss)?;
+            ss[31] ^= u8::from(*self == Wrong::Secret);
+            Some(ok ^ (*self == Wrong::Verdict))
+        }
+        fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
+            let mut ss = Raw.xwing_decapsulate(sk, ct)?;
+            ss[0] ^= u8::from(*self == Wrong::Decapsulated);
+            Some(ss)
+        }
+    }
+    let t = &rfc(XWING)[0];
+    let input = with(26, &[&array::<32>(t, "sk"), &array::<64>(t, "eseed")]);
+    fuzz::differential(&Raw, &input);
+    for (wrong, says) in [
+        (Wrong::Public, "X-Wing public key differs"),
+        (Wrong::Secret, "X-Wing encapsulation differs"),
+        (Wrong::Verdict, "X-Wing encapsulation differs"),
+        (Wrong::Decapsulated, "X-Wing decapsulation differs"),
+        (Wrong::Zero, "X-Wing took an all-zero X25519 secret"),
+    ] {
+        let caught = std::panic::catch_unwind(|| fuzz::differential(&wrong, &input)).unwrap_err();
+        let message = caught
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| caught.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap();
+        assert!(message.contains(says), "{wrong:?}: {message}");
     }
 }

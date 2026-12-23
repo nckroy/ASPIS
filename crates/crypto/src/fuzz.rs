@@ -26,6 +26,8 @@
 //!   ChaCha20-Poly1305 or AES-256-GCM, and with the `quic` feature also
 //!   AES-128-GCM.
 //! - [`algorithm`] decodes an OID, a TLS codepoint or a JOSE name.
+//! - [`xwing`] decodes X-Wing's public keys and ciphertexts, of any length,
+//!   and uses each.
 //! - [`differential`] compares `aspis-crypto` with an [`Oracle`], which C71
 //!   implements with libcrux (rule 8).
 //!
@@ -45,8 +47,8 @@
 //! Each target's `max_len` is its format's limit plus 1 KiB (call-language
 //! "The gate for each target", item 1): for [`public_key`], 1 + 2,350 + 1
 //! KiB; for [`ciphertext`], 1,088 + 1 KiB; for [`signature`], 1 + 3,693 + 1
-//! KiB; for [`key_share`], 1 + 1,216 + 1 KiB; for [`verify`], 1 + 2,350 +
-//! 3,693 + 2 + 300 + 1 KiB of message;
+//! KiB; for [`key_share`] and [`xwing`], 1 + 1,216 + 1 KiB; for
+//! [`verify`], 1 + 2,350 + 3,693 + 2 + 300 + 1 KiB of message;
 //! for [`aead_open`], 1 + 12 + 1 + 255 + [`MAX_CIPHERTEXT`] + 1 KiB; for
 //! [`algorithm`], 1 + 64 + 1 KiB; for [`differential`], 1 + 1,952 + 3,309
 //! + 2 + 300 + 1 KiB.
@@ -63,6 +65,10 @@ pub const ML_KEM_SEED: [u8; 64] = [0x4b; 64];
 /// and the fixed client key is that of [`ML_KEM_SEED`] and
 /// [`X25519_SEED`].
 pub const KEY_SHARE_M: [u8; 32] = [0x6d; 32];
+/// The fixed X-Wing secret key with which [`xwing`] decapsulates.
+pub const XWING_SECRET_KEY: [u8; 32] = [0x57; 32];
+/// The random octets with which [`xwing`] encapsulates to a public key.
+pub const XWING_RANDOMNESS: [u8; 64] = [0x77; 64];
 /// The fixed key [`aead_open`] opens with, for ChaCha20-Poly1305 and
 /// AES-256-GCM. AES-128-GCM, with the `quic` feature, takes its first 16
 /// octets, `AEAD_128_KEY`. The replay tests seal their seeds with them.
@@ -84,7 +90,7 @@ pub const MAX_FUZZ_CONTEXT: usize = 300;
 /// The longest SHAKE256 output [`differential`] compares.
 pub const MAX_XOF: usize = 1024;
 /// How many primitives [`differential`] selects among, by octet 0.
-pub const DIFFERENTIAL_PRIMITIVES: u8 = 26;
+pub const DIFFERENTIAL_PRIMITIVES: u8 = 27;
 
 /// The seeds of [`RSA_KEYS`], for RSA's key search.
 #[cfg(feature = "composite")]
@@ -641,6 +647,54 @@ pub fn algorithm(data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// X-Wing's decoders (draft-connolly-cfrg-xwing-kem-11). Octet 0 picks what
+/// follows, mod 2: a public key (0) or a ciphertext (1). The rest is it, of
+/// any length.
+///
+/// Properties: an accepted input re-encodes to itself.
+///
+/// - A public key's refusals are `Length` and `Modulus`. An accepted one is
+///   encapsulated to with [`XWING_RANDOMNESS`], twice: both give the same
+///   ciphertext, which decodes back to itself, and the same secret, or both
+///   give `NonContributory`.
+/// - A ciphertext's only refusal at decoding is `Length`. An accepted one is
+///   decapsulated twice with [`XWING_SECRET_KEY`]: both give the same
+///   secret, or both `NonContributory`.
+#[cfg(feature = "sealed")]
+pub fn xwing(data: &[u8]) -> Result<(), Error> {
+    use crate::xwing::{XWingCiphertext, XWingPublicKey, XWingSecretKey};
+    use Error::{Length, Modulus, NonContributory};
+
+    let Some((&which, octets)) = data.split_first() else {
+        return Ok(());
+    };
+    if which % 2 == 0 {
+        let key = XWingPublicKey::from_bytes(octets).map_err(|e| refused(e, &[Length, Modulus]))?;
+        assert!(key.to_bytes() == octets, "public key doesn't re-encode");
+        let first = key.encapsulate(&XWING_RANDOMNESS);
+        assert!(
+            first == key.encapsulate(&XWING_RANDOMNESS),
+            "encapsulation isn't deterministic"
+        );
+        let (ct, _) = first.map_err(|e| refused(e, &[NonContributory]))?;
+        assert!(
+            XWingCiphertext::from_bytes(&ct.to_bytes()) == Ok(ct),
+            "ciphertext doesn't decode back"
+        );
+    } else {
+        let ct = XWingCiphertext::from_bytes(octets).map_err(|e| refused(e, &[Length]))?;
+        assert!(ct.to_bytes() == octets, "ciphertext doesn't re-encode");
+        let key = XWingSecretKey::from_bytes(&XWING_SECRET_KEY).expect("not zeros");
+        let first = key.decapsulate(&ct);
+        assert!(
+            first == key.decapsulate(&ct),
+            "decapsulation isn't deterministic"
+        );
+        first.map_err(|e| refused(e, &[NonContributory]))?;
+    }
+    Ok(())
+}
+
 /// An independent implementation that [`differential`] compares
 /// `aspis-crypto` with (ADR 0069, rule 8). C71's `fuzz/` workspace
 /// implements it with libcrux, which never enters the product's lock file.
@@ -834,6 +888,28 @@ pub trait Oracle {
     fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
         None
     }
+    /// The X-Wing public key of the secret key `sk`.
+    fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]> {
+        None
+    }
+    /// Encapsulates to `pk` with the random octets `randomness`, writing the
+    /// ciphertext and secret: `Some(true)`. `Some(false)` means the oracle
+    /// refused `pk`, which must agree with [`Error::Modulus`]. An all-zero
+    /// X25519 secret is hashed like any other, as the draft has it.
+    fn xwing_encapsulate(
+        &self,
+        pk: &[u8; 1216],
+        randomness: &[u8; 64],
+        ct: &mut [u8; 1120],
+        ss: &mut [u8; 32],
+    ) -> Option<bool> {
+        None
+    }
+    /// Decapsulates `ct` with the secret key `sk`, an all-zero X25519 secret
+    /// included.
+    fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 /// The differential target (ADR 0069, rule 8). Octet 0 picks a primitive,
@@ -861,6 +937,7 @@ pub trait Oracle {
 /// | 22, 23 | QUIC's AES-128 and AES-256 header-protection masks (feature `quic`) | a 16- or 32-octet key, the 16-octet sample |
 /// | 24 | RSA-3072 PSS signing (feature `composite`) | an octet that picks one of [`RSA_KEYS`] (mod 2), the 32-octet salt, the 48-octet blinding seed, the message |
 /// | 25 | RSA-3072 PSS verification (feature `composite`) | the 384-octet modulus, the signature, the message |
+/// | 26 | X-Wing key, encapsulation, decapsulation (feature `sealed`) | the 32-octet secret key, the 64 random octets, an octet that picks what follows (mod 3): nothing, a public key to encapsulate to, or a ciphertext to decapsulate |
 ///
 /// Properties, wherever the oracle returns `Some`:
 ///
@@ -894,6 +971,12 @@ pub trait Oracle {
 ///   output is 32 zero octets, and the same octets otherwise;
 /// - an ML-KEM-768 encapsulation key is refused with [`Error::Modulus`]
 ///   exactly when the oracle refuses it;
+/// - X-Wing's public keys, ciphertexts and secrets are the oracle's. A
+///   public key is refused with [`Error::Modulus`] exactly when the oracle
+///   refuses it; [`Error::NonContributory`] comes exactly when the oracle's
+///   X25519 gives 32 zero octets, and [`Error::KeyGeneration`] exactly when
+///   the secret key or a half of the random octets is zeros, which ends the
+///   comparison;
 /// - `aspis-crypto`'s verifiers are never laxer: when one accepts, the
 ///   oracle accepts. `aspis-crypto` also refuses what the oracle may take:
 ///   non-canonical and small-order Ed25519 encodings (rule 5), and
@@ -906,7 +989,7 @@ pub trait Oracle {
 /// A primitive whose family isn't built is skipped: the entry returns
 /// without comparing anything. Primitives 21 to 23 are built only with the
 /// `quic` feature, and the selectors keep their numbers without it, so
-/// [`DIFFERENTIAL_PRIMITIVES`] is 26 in every build. Nothing secret is
+/// [`DIFFERENTIAL_PRIMITIVES`] is 27 in every build. Nothing secret is
 /// printed when a property breaks.
 pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
     let Some(&which) = data.first() else {
@@ -953,6 +1036,8 @@ pub fn differential(oracle: &dyn Oracle, data: &[u8]) {
         24 => diff::rsa_sign(oracle, input),
         #[cfg(feature = "composite")]
         25 => diff::rsa_verify(oracle, input),
+        #[cfg(feature = "sealed")]
+        26 => diff::xwing(oracle, input),
         _ => {}
     }
 }
@@ -1318,6 +1403,103 @@ mod diff {
                 oracle.ml_dsa_65_verify(&pk, m, ctx, &sig) != Some(false),
                 "ML-DSA verification laxer than the oracle"
             );
+        }
+    }
+
+    #[cfg(feature = "sealed")]
+    pub(super) fn xwing(oracle: &dyn Oracle, mut input: Input<'_>) {
+        use crate::xwing::{XWingCiphertext, XWingPublicKey, XWingSecretKey};
+        let zeros = |octets: &[u8]| octets.iter().all(|&o| o == 0);
+        let (sk, randomness): ([u8; 32], [u8; 64]) = (input.array(), input.array());
+        let which = input.byte() % 3;
+        let key = match XWingSecretKey::from_bytes(&sk) {
+            Ok(key) => key,
+            Err(e) => {
+                assert!(e == Error::KeyGeneration && zeros(&sk), "X-Wing key: {e}");
+                return;
+            }
+        };
+        assert!(!zeros(&sk), "zeros taken as an X-Wing key");
+        let own = key.public_key();
+        same(
+            oracle.xwing_public(&sk),
+            &own.to_bytes(),
+            "X-Wing public key",
+        );
+        let (own_ct, own_ss) = match own.encapsulate(&randomness) {
+            Ok(both) => both,
+            Err(e) => {
+                assert!(
+                    e == Error::KeyGeneration
+                        && (zeros(&randomness[..32]) || zeros(&randomness[32..])),
+                    "X-Wing encapsulation to its own key: {e}"
+                );
+                return;
+            }
+        };
+        assert!(
+            !zeros(&randomness[..32]) && !zeros(&randomness[32..]),
+            "X-Wing encapsulated with zeros"
+        );
+        assert!(key.decapsulate(&own_ct) == Ok(own_ss), "X-Wing round trip");
+
+        // Whether the oracle's X25519 gives an all-zero secret, which it
+        // must exactly when ours was refused.
+        let flat = |k: &[u8], u: &[u8]| {
+            let (k, u) = (k.try_into().expect("32"), u.try_into().expect("32"));
+            oracle.x25519(k, u).map(|s| zeros(&s))
+        };
+        let to: [u8; 1216] = if which == 1 {
+            input.array()
+        } else {
+            own.to_bytes()
+        };
+        let (mut their_ct, mut their_ss) = ([0; 1120], [0; 32]);
+        let took = oracle.xwing_encapsulate(&to, &randomness, &mut their_ct, &mut their_ss);
+        match XWingPublicKey::from_bytes(&to).map(|k| k.encapsulate(&randomness)) {
+            Err(e) => assert!(
+                e == Error::Modulus && took != Some(true),
+                "an X-Wing key failed the modulus check that the oracle took"
+            ),
+            Ok(Err(e)) => assert!(
+                e == Error::NonContributory
+                    && took != Some(false)
+                    && flat(&randomness[32..], &to[1184..]) != Some(false),
+                "X-Wing encapsulation refused: {e}"
+            ),
+            Ok(Ok((ct, ss))) => {
+                assert!(
+                    flat(&randomness[32..], &to[1184..]) != Some(true),
+                    "X-Wing took an all-zero X25519 secret"
+                );
+                if let Some(took) = took {
+                    assert!(
+                        took && their_ct == ct.to_bytes() && &their_ss == ss.as_bytes(),
+                        "X-Wing encapsulation differs from the oracle"
+                    );
+                }
+            }
+        }
+
+        let ct: [u8; 1120] = if which == 2 {
+            input.array()
+        } else {
+            own_ct.to_bytes()
+        };
+        let mut expanded = [0; 96];
+        crate::hash::shake256(&sk, &mut expanded);
+        let theirs = oracle.xwing_decapsulate(&sk, &ct);
+        let flat = flat(&expanded[64..], &ct[1088..]);
+        let ct = XWingCiphertext::from_bytes(&ct).expect("every 1,120 octets");
+        match key.decapsulate(&ct) {
+            Ok(ss) => {
+                assert!(flat != Some(true), "X-Wing took an all-zero X25519 secret");
+                same(theirs, ss.as_bytes(), "X-Wing decapsulation");
+            }
+            Err(e) => assert!(
+                e == Error::NonContributory && flat != Some(false),
+                "X-Wing decapsulation refused: {e}"
+            ),
         }
     }
 

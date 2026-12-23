@@ -27,7 +27,8 @@
 //!   values;
 //! - `x25519` and `ml-kem`: X25519 (RFC 7748) and ML-KEM-768 ([`ml_kem`],
 //!   FIPS 203), the halves of the hybrid key exchange (ADR 0003, rule 1).
-//!   X25519 is crate-private: only the hybrid uses it (ADR 0069, rule 2);
+//!   X25519 is crate-private: only the hybrid and X-Wing use it (ADR 0069,
+//!   rule 2);
 //! - `hybrid`, which needs `x25519` and `ml-kem`: the hybrid itself, TLS
 //!   1.3's group X25519MLKEM768 ([`hybrid`], RFC 10024), with its shares,
 //!   their checks and the 64-octet shared secret;
@@ -43,7 +44,11 @@
 //!   `alloc`, since rsa can't be built without it, so a program that signs
 //!   or verifies a composite needs a heap;
 //! - `argon2`: Argon2id ([`argon2`], RFC 9106), which turns a passphrase
-//!   into a key. It needs `alloc`, for the memory that a guess must cost.
+//!   into a key. It needs `alloc`, for the memory that a guess must cost;
+//! - `sealed`, which needs `x25519`, `ml-kem` and `sha3`: X-Wing
+//!   ([`xwing`]), which seals a key to a public key outside TLS. It joins the
+//!   pair of ADR 0003, rule 1 with a combiner of its own, as ADR 0069, rule 2
+//!   asks of a protocol other than TLS.
 //!
 //! Every family is a default feature but `quic`, and AES-128 is reachable
 //! only through `quic`. A crate that doesn't name it can't reach AES-128
@@ -128,6 +133,8 @@ pub(crate) mod rsa;
 pub mod stack;
 #[cfg(feature = "x25519")]
 pub(crate) mod x25519;
+#[cfg(feature = "sealed")]
+pub mod xwing;
 
 // Known-answer tests that need the crate-private signing keys, RSA or
 // X25519, the libraries' expanded key forms, which the public API never

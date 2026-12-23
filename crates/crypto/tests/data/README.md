@@ -123,6 +123,17 @@ openssl kdf -keylen 32 -kdfopt hexpass:PASSPHRASE -kdfopt hexsalt:SALT \
 - **The last is the cost of a node's passphrase:** 256 MiB and 3 passes.
 - **License:** `MPL-2.0`. The inputs are ours, and a program's output carries no notice of its authors.
 
+## `xwing-11.json`: X-Wing
+
+- **Source:** draft-connolly-cfrg-xwing-kem-11, "X-Wing: general-purpose hybrid post-quantum KEM", D. Connolly, P. Schwabe and B. E. Westerbaan, 23 September 2026, Appendix C: all three test vectors. **It is a draft**, submitted to the Independent Submission stream, a work in progress and not an RFC. When it becomes one, compare the vectors, and rename this file.
+- **Kept as published:** `seed` and `sk` are the same 32 octets in each vector, since an X-Wing secret key is its seed.
+- **License:** `LicenseRef-IETF-BCP78`. The draft's notice has no sentence on Code Components, which the Revised BSD License would cover.
+- **The draft's notice:**
+
+  > Copyright (c) 2026 IETF Trust and the persons identified as the document authors. All rights reserved.
+  >
+  > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document.
+
 ## `wycheproof/`: RSASSA-PSS
 
 `rsa_pss_3072_sha256_mgf1_32.json` is for RSASSA-PSS verification with a 3,072-bit modulus, SHA-256, MGF1 with SHA-256 and a 32-octet salt, the parameters RFC 10073 gives the composite's RSA half (section 6.1). It holds one key and 108 signatures, 63 of them valid.

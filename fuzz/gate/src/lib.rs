@@ -645,9 +645,10 @@ pub const IDL_GENERATED: Target = Target {
     dict: dict::idl_frames,
 };
 
-/// C08's six decoding entries (`aspis_crypto::fuzz`): public keys, the
-/// ML-KEM-768 ciphertext, X25519MLKEM768's key shares, signatures,
-/// decoding with verification, and algorithm identifiers. Octet 0 picks
+/// `aspis-crypto`'s seven decoding entries (`aspis_crypto::fuzz`): public
+/// keys, the ML-KEM-768 ciphertext, X25519MLKEM768's key shares, signatures,
+/// decoding with verification, algorithm identifiers, and X-Wing's public
+/// keys and ciphertexts. Octet 0 picks
 /// the entry; the rest is the entry's own input
 /// ([`crypto_targets`]).
 pub const CRYPTO_DECODE: Target = Target {
@@ -660,7 +661,7 @@ pub const CRYPTO_DECODE: Target = Target {
     // aspis-crypto's primitives: their versions and features. A change
     // to features alone changes neither lock.
     extra_paths: &["Cargo.toml"],
-    // The entry's octet and `verify`'s limit, the largest of the six
+    // The entry's octet and `verify`'s limit, the largest of the seven
     // (aspis_crypto::fuzz's module doc).
     max_len: crypto_targets::DECODE_MAX,
     // The slowest seeds, composite verification (twice in the entry and
@@ -705,7 +706,7 @@ pub const CRYPTO_AEAD: Target = Target {
     dict: dict::crypto_aead,
 };
 
-/// C08's differential (`aspis_crypto::fuzz::differential`): its 26
+/// C08's differential (`aspis_crypto::fuzz::differential`): its 27
 /// primitives against libcrux ([`crypto_oracle::Libcrux`]; ADR 0069,
 /// rule 8).
 pub const CRYPTO_DIFFERENTIAL: Target = Target {

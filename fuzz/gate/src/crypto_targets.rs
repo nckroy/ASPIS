@@ -5,9 +5,9 @@
 //! docs/design/call-language.md, "Trust-boundary parsers" and "Fuzz entry
 //! points"), wrapping C08's own entry functions in `aspis_crypto::fuzz`:
 //!
-//! - `crypto-decode`: the six decoding entries, `public_key`,
-//!   `ciphertext`, `key_share`, `signature`, `verify` and `algorithm`.
-//!   Octet 0 modulo 6 picks the entry, in that order, and the rest is the
+//! - `crypto-decode`: the seven decoding entries, `public_key`,
+//!   `ciphertext`, `key_share`, `signature`, `verify`, `algorithm` and
+//!   `xwing`. Octet 0 modulo 7 picks the entry, in that order, and the rest is the
 //!   entry's own input, unchanged. Each entry checks its properties with
 //!   `assert!` (re-encoding, documented refusals, determinism inside), and
 //!   the target calls it twice, which must give the same result.
@@ -15,8 +15,8 @@
 //! - `crypto-differential`: `differential`, with libcrux as the oracle
 //!   ([`crate::crypto_oracle::Libcrux`]).
 //!
-//! Why eight entries are three targets is recorded in call-language.md,
-//! "The harness" ("C08's eight entries are three targets"): the six
+//! Why these entries are three targets is recorded in call-language.md,
+//! "The harness" ("C08's eight entries are three targets"): the
 //! decoding entries share a shape and a cost, `aead_open`'s input runs to
 //! 17 KiB, and the differential's oracle and cost differ.
 //!
@@ -42,10 +42,10 @@ use aspis_crypto::{
     Error, aead, composite, ed25519,
     fuzz::{
         self, AEAD_128_KEY, AEAD_KEY, KEY_SHARE_M, MAX_CIPHERTEXT, MAX_FUZZ_CONTEXT, ML_KEM_SEED,
-        Oracle, X25519_SEED,
+        Oracle, X25519_SEED, XWING_RANDOMNESS, XWING_SECRET_KEY,
     },
     hybrid::{self, X25519MlKem768DecapsulationKey},
-    ml_dsa, ml_kem,
+    ml_dsa, ml_kem, xwing,
 };
 
 use crate::crypto_oracle::{COMPARED, Libcrux, Recording};
@@ -76,6 +76,8 @@ pub const SIGNATURE_MAX: usize = 1 + composite::SIGNATURE_LEN + KIB;
 /// message.
 pub const VERIFY_MAX: usize =
     1 + composite::PUBLIC_KEY_LEN + composite::SIGNATURE_LEN + 2 + MAX_FUZZ_CONTEXT + KIB;
+/// `xwing`: a selector, the longer input (a public key) and 1 KiB.
+pub const XWING_MAX: usize = 1 + xwing::PUBLIC_KEY_LEN + KIB;
 /// The module doc's figure for an OID's DER content octets.
 pub const OID_MAX: usize = 64;
 /// `algorithm`: a selector, an OID's content octets and 1 KiB.
@@ -105,8 +107,8 @@ pub struct Entry {
 /// The schemes `signature` and `verify` pick among, mod 3.
 const SIGNATURE_SCHEMES: &[&str] = &["ed25519", "ml-dsa", "composite"];
 
-/// `crypto-decode`'s entries, in the order octet 0 modulo 6 picks them.
-pub const ENTRIES: [Entry; 6] = [
+/// `crypto-decode`'s entries, in the order octet 0 modulo 7 picks them.
+pub const ENTRIES: [Entry; 7] = [
     Entry {
         name: "public-key",
         run: fuzz::public_key,
@@ -136,6 +138,11 @@ pub const ENTRIES: [Entry; 6] = [
         name: "algorithm",
         run: fuzz::algorithm,
         schemes: &["oid", "tls", "jose"],
+    },
+    Entry {
+        name: "x-wing",
+        run: fuzz::xwing,
+        schemes: &["public-key", "ciphertext"],
     },
 ];
 
@@ -266,6 +273,14 @@ pub const DECODE_KINDS: &[&str] = &[
     "algorithm-tls-unknown-algorithm",
     "algorithm-jose-ok",
     "algorithm-jose-unknown-algorithm",
+    // xwing: as key_share's.
+    "x-wing-public-key-ok",
+    "x-wing-public-key-length",
+    "x-wing-public-key-modulus",
+    "x-wing-public-key-non-contributory",
+    "x-wing-ciphertext-ok",
+    "x-wing-ciphertext-length",
+    "x-wing-ciphertext-non-contributory",
 ];
 
 /// The kind of an entry's input and result: `empty`, or
@@ -356,8 +371,8 @@ pub fn differential(data: &[u8]) {
 /// 3), likewise; and `not-compared` for
 /// any other input where an oracle method its row lists wasn't asked: an
 /// Ed25519 or ML-DSA-65 verification `aspis-crypto` refuses (the oracle
-/// is asked only when it accepts), or, in a build without `quic`, 21 to
-/// 23. RSA verification always asks the oracle, so it never skips. Nor
+/// is asked only when it accepts), X-Wing with zeros as its secret key or as
+/// half of its random octets, or, in a build without `quic`, 21 to 23. RSA verification always asks the oracle, so it never skips. Nor
 /// does signing: ML-DSA-65's and RSA's, and the composite's under nonzero
 /// randomness and a short context, must succeed, or the entry panics.
 /// So the kinds test asks for a seed that runs every comparison of each
@@ -393,6 +408,7 @@ pub const DIFFERENTIAL_KINDS: &[&str] = &[
     "aes-256-mask",
     "rsa-3072-pss-sign",
     "rsa-3072-pss-verify",
+    "x-wing",
 ];
 
 /// The composite's selector in the differential.
@@ -488,6 +504,7 @@ const KEY_SHARE: u8 = 2;
 const SIGNATURE: u8 = 3;
 const VERIFY: u8 = 4;
 const ALGORITHM: u8 = 5;
+const XWING: u8 = 6;
 
 /// `input`, cut to `max`, with `-cut` added to its name if it was longer.
 pub fn cut(name: String, mut input: Vec<u8>, max: usize) -> (String, Vec<u8>) {
@@ -1052,6 +1069,39 @@ pub fn decode_seeds() -> Vec<(String, Vec<u8>)> {
             &[&[1, reg], &[0xfe, 0xfe]],
         );
     }
+
+    // xwing (6): each of the draft's public keys and ciphertexts; the fixed
+    // key's and a ciphertext made for it, each also with an all-zero X25519
+    // half; a public key that fails the modulus check; and lengths one short
+    // and one long.
+    for (i, t) in rfc("xwing-11.json").iter().enumerate() {
+        let i = i + 1;
+        let (pk, ct) = (field(t, "pk"), field(t, "ct"));
+        push(format!("x-wing-public-key-draft-{i}"), XWING, &[&[0], &pk]);
+        push(format!("x-wing-ciphertext-draft-{i}"), XWING, &[&[1], &ct]);
+    }
+    let public = xwing::XWingSecretKey::from_bytes(&XWING_SECRET_KEY)
+        .expect("not zeros")
+        .public_key();
+    let (ct, _) = public
+        .encapsulate(&XWING_RANDOMNESS)
+        .expect("a contributory exchange");
+    let (public, ct) = (public.to_bytes(), ct.to_bytes());
+    for (scheme, sel, b) in [("public-key", 0u8, &public[..]), ("ciphertext", 1, &ct[..])] {
+        let (short, half) = (&b[..b.len() - 1], &b[..b.len() - 32]);
+        let mut push = |what: &str, parts: &[&[u8]]| {
+            push(format!("x-wing-{scheme}-{what}"), XWING, parts);
+        };
+        push("fixed", &[&[sel], b]);
+        push("zero-x25519", &[&[sel], half, &[0; 32]]);
+        push("short", &[&[sel], short]);
+        push("long", &[&[sel], b, &[0]]);
+    }
+    push(
+        "x-wing-public-key-modulus".into(),
+        XWING,
+        &[&[0], &[0xff; 3], &public[3..]],
+    );
     out
 }
 

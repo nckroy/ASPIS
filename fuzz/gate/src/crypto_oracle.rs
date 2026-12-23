@@ -47,7 +47,7 @@ use libcrux_ml_kem::mlkem768;
 
 /// The methods `aspis_crypto::fuzz::Oracle` has that [`Libcrux`] can't
 /// answer: none. With libcrux-aes's `acvp` feature, which `fuzz/gate`
-/// turns on, libcrux answers all 27 (docs/design/call-language.md,
+/// turns on, libcrux answers all 30 (docs/design/call-language.md,
 /// "Engine and tools", for why `acvp` is accepted in fuzz/ only).
 ///
 /// One comparison has no method at all: QUIC's ChaCha20 header-protection
@@ -121,6 +121,11 @@ pub const COMPARED: &[(u8, &str, &[&str])] = &[
     (23, "aes-256-mask", &["aes256_ecb"]),
     (24, "rsa-3072-pss-sign", &["rsa_3072_sign"]),
     (25, "rsa-3072-pss-verify", &["rsa_3072_verify"]),
+    (
+        26,
+        "x-wing",
+        &["xwing_public", "xwing_encapsulate", "xwing_decapsulate"],
+    ),
 ];
 
 // One row per selector: a selector C08 adds fails the build until it has
@@ -387,6 +392,88 @@ impl Oracle for Libcrux {
         let alg = libcrux_rsa::DigestAlgorithm::Sha2_256;
         Some(libcrux_rsa::verify_3072(alg, &key, m, 32, sig).is_ok())
     }
+
+    fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]> {
+        let (kem, _, x25519_public) = xwing_expand(sk);
+        Some(xwing_join(kem.pk(), &x25519_public))
+    }
+
+    fn xwing_encapsulate(
+        &self,
+        pk: &[u8; 1216],
+        randomness: &[u8; 64],
+        ct: &mut [u8; 1120],
+        ss: &mut [u8; 32],
+    ) -> Option<bool> {
+        let (kem, recipient) = pk.split_first_chunk().expect("1,216 octets");
+        let recipient = recipient.try_into().expect("32 octets");
+        let (m, ephemeral) = randomness.split_first_chunk().expect("64 octets");
+        let ephemeral = ephemeral.try_into().expect("32 octets");
+        let (mut kem_ct, mut kem_ss) = ([0; 1088], [0; 32]);
+        if !self.ml_kem_768_encapsulate(kem, m, &mut kem_ct, &mut kem_ss)? {
+            return Some(false);
+        }
+        let sent = xwing_x25519(ephemeral, &X25519_BASE);
+        *ct = xwing_join(&kem_ct, &sent);
+        *ss = xwing_combine(
+            &kem_ss,
+            &xwing_x25519(ephemeral, recipient),
+            &sent,
+            recipient,
+        );
+        Some(true)
+    }
+
+    fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
+        let (kem, x25519_secret, x25519_public) = xwing_expand(sk);
+        let (kem_ct, sent) = ct.split_first_chunk::<1088>().expect("1,120 octets");
+        let sent = sent.try_into().expect("32 octets");
+        let kem_ct = mlkem768::MlKem768Ciphertext::from(kem_ct);
+        Some(xwing_combine(
+            &mlkem768::decapsulate(kem.private_key(), &kem_ct),
+            &xwing_x25519(&x25519_secret, sent),
+            sent,
+            &x25519_public,
+        ))
+    }
+}
+
+// X-Wing (draft-connolly-cfrg-xwing-kem-11, sections 5.2 to 5.5), over
+// libcrux's parts. libcrux has an X-Wing of its own in `libcrux-kem`, which
+// isn't used: it would be one crate more, and may follow another revision.
+// So the few lines that join the parts were written here, from the draft and
+// not from aspis-crypto.
+
+/// The u-coordinate 9.
+const X25519_BASE: [u8; 32] = {
+    let mut u = [0; 32];
+    u[0] = 9;
+    u
+};
+
+fn xwing_x25519(k: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0; 32];
+    libcrux_curve25519::hacl::scalarmult(&mut out, k, u);
+    out
+}
+
+/// expandDecapsulationKey: ML-KEM's key pair, then X25519's secret and public
+/// keys.
+fn xwing_expand(sk: &[u8; 32]) -> (mlkem768::MlKem768KeyPair, [u8; 32], [u8; 32]) {
+    let expanded: [u8; 96] = libcrux_sha3::shake256(sk);
+    let kem = mlkem768::generate_key_pair(*expanded.first_chunk().expect("96 octets"));
+    let secret = *expanded.last_chunk().expect("96 octets");
+    (kem, secret, xwing_x25519(&secret, &X25519_BASE))
+}
+
+/// `a` then `b`, which together have `N` octets.
+fn xwing_join<const N: usize>(a: &[u8], b: &[u8; 32]) -> [u8; N] {
+    [a, b].concat().try_into().expect("the lengths add up")
+}
+
+/// Combiner.
+fn xwing_combine(ss_m: &[u8; 32], ss_x: &[u8; 32], ct_x: &[u8; 32], pk_x: &[u8; 32]) -> [u8; 32] {
+    libcrux_sha3::sha256(&[&ss_m[..], ss_x, ct_x, pk_x, b"\\.//^\\"].concat())
 }
 
 /// An oracle that forwards every method to another and notes the name of
@@ -518,4 +605,13 @@ forward! {
         m: &[u8]
     ) -> Option<[u8; 384]>;
     fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool>;
+    fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]>;
+    fn xwing_encapsulate(
+        &self,
+        pk: &[u8; 1216],
+        randomness: &[u8; 64],
+        ct: &mut [u8; 1120],
+        ss: &mut [u8; 32]
+    ) -> Option<bool>;
+    fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]>;
 }
