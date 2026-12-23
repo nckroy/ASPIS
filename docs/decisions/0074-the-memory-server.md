@@ -4,7 +4,7 @@
 # 0074. The memory server
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -140,6 +140,7 @@ Claude drafted this record from the project owner's decisions.
 - **Still open, each with its owner:**
   - publishing `aspis.memory/1`, `aspis.memory.manage/1`, `aspis.memory.pager/1` and `aspis.memory.reclaim/1`, which stay unpublished while only the root server and tests use them. The chunk with the first other user of each publishes it;
   - whether two turns of the pager library's sweep (rule 8) suit C22's storage server, which is the first pager (C22);
+  - whether a pager's 5 s (rule 10) suit that storage server, which may take up to 45 s for one turn. A client's fault at the cache job's limit would be refused in the middle of one ([the object store note](../design/object-store.md#what-the-memory-server-and-the-manifest-ask-of-it); C22);
   - the tuning values of rules 2 and 10 on the Raspberry Pi 4, where nothing of ASPIS runs yet, and how long to wait after the pressure eventcount, which no program acts on yet. The first chunk whose runtime gives memory back on that signal measures the second;
   - classes for memory objects and jobs (C22 and C49);
   - restarting the memory server instead of rebooting (C73);
