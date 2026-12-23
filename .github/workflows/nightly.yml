@@ -45,13 +45,13 @@
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
 # of the key service at 3 times (C25), the second after crates/memory-server's,
 # crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
-# and  crates/storage's at 5 times (C22), and crates/tree's, crates/time's and
-# crates/net's at 20 times, and crates/keys' root-key sessions (C35), at 20
-# times too, and the third after crates/devices's, crates/pci's,
-# crates/virtio's, crates/driver's, crates/manager's, crates/names's and
-# crates/display's at 20 times and crates/store's at 5 times, crates/rpc's runs
-# of two network servers at 20 times (C29), and crates/authz's and
-# crates/tree-replica's lives at 10 times (C30a).
+# and  crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
+# crates/net's and crates/ip-server's at 20 times, and crates/keys' root-key
+# sessions (C35), at 20 times too, and the third after crates/devices's,
+# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
+# crates/names's and crates/display's at 20 times and crates/store's at 5
+# times, crates/rpc's runs of two network servers at 20 times (C29), and
+# crates/authz's and crates/tree-replica's lives at 10 times (C30a).
 
 name: Nightly
 
@@ -502,12 +502,13 @@ jobs:
       # aspis-time's clock, lying drivers and keeper (C34a) 18 seconds, and
       # aspis-net's link with an attacker (C75) 15 seconds, or 110 seconds of
       # processor time on up to 16 threads, so about half a minute on four
-      # such cores. Unmeasured on CI, and estimated at about 3 minutes with
-      # the builds.
+      # such cores, and aspis-ip-server's lying drivers and whole lives (C75)
+      # 43 seconds, on 4 threads. Unmeasured on CI, and estimated at about 4
+      # minutes with the builds.
       - name: Seeded authorization-tree, clock and network runs, 20 times the per-change count
         if: matrix.shard == 2
         timeout-minutes: 8
-        run: cargo test --locked --release -p aspis-tree -p aspis-time -p aspis-net
+        run: cargo test --locked --release -p aspis-tree -p aspis-time -p aspis-net -p aspis-ip-server
         env:
           KSCHED_RUNS_SCALE: "20"
       # The key service's lives against models of its disk, its entropy and

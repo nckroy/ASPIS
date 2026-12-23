@@ -1485,6 +1485,8 @@ fn services_tests() {
                 "aspis-tree-replica",
                 "-p",
                 "aspis-net",
+                "-p",
+                "aspis-ip-server",
             ]),
     );
     names_tests();
@@ -2962,6 +2964,8 @@ fn lint() {
         "-p",
         "aspis-net",
         "-p",
+        "aspis-ip-server",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -3165,7 +3169,8 @@ fn lint() {
     // (C25), aspis-ceremony, how a node founds a realm (C35), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), and aspis-net, a node's IPv6 and UDP, without its
-    // `testing` feature (C75).
+    // `testing` feature (C75), and aspis-ip-server, the network server's logic
+    // (C75), without its `testing` feature too.
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -3195,6 +3200,7 @@ fn lint() {
             .args(["-p", "aspis-tree-replica"])
             .args(["-p", "aspis-time"])
             .args(["-p", "aspis-net"])
+            .args(["-p", "aspis-ip-server"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
