@@ -772,9 +772,14 @@ const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 /// loaded segment. `programs::build` checks that, and that no other has it.
 pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 
+/// The marker of the flows of the IP server's test clients (ADR 0089, rule
+/// 13; `aspis_net::policy::TEST_FLOWS`), which the server's test build says
+/// at its start.
+const TEST_FLOWS_MARKER: &[u8] = b"ASPIS-TEST-FLOWS";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 10] = [
+const PROGRAM_MARKERS: [&[u8]; 11] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -785,6 +790,7 @@ const PROGRAM_MARKERS: [&[u8]; 10] = [
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
     FIXED_KEY_MARKER,
+    TEST_FLOWS_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -798,10 +804,11 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
-/// authority's ([`AUTHORITY_MARKER`]), the weak cost's ([`WEAK_COST_MARKER`])
-/// and the fixed hash key's ([`FIXED_KEY_MARKER`]): production images hold
-/// none of them.
-const TEST_MARKERS: [&[u8]; 17] = [
+/// authority's ([`AUTHORITY_MARKER`]), the weak cost's
+/// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]) and
+/// the test flows' ([`TEST_FLOWS_MARKER`]): production images hold none of
+/// them.
+const TEST_MARKERS: [&[u8]; 18] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -819,6 +826,7 @@ const TEST_MARKERS: [&[u8]; 17] = [
     AUTHORITY_MARKER,
     WEAK_COST_MARKER,
     FIXED_KEY_MARKER,
+    TEST_FLOWS_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -1044,35 +1052,21 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks that the entropy service of a boot test's image has the seed hook,
-/// as [`check_production`] would find it in a production image: its marker.
-/// The test entries hold it too, so the service's own program is looked at.
-fn check_seed_hook(bytes: &[u8]) -> Result<(), String> {
-    check_marker(
-        bytes,
-        "entropy-service",
-        "entropy service",
-        SEED_HOOK_MARKER,
-    )
-}
-
-/// The same for the policy decision point of its trial's image, and the hash
-/// key that everybody knows (C26a).
-fn check_fixed_key(bytes: &[u8]) -> Result<(), String> {
-    check_marker(bytes, "pdp", "policy decision point", FIXED_KEY_MARKER)
-}
-
-/// Checks that the program `entry` of an image, `what`, loads `marker`.
-fn check_marker(bytes: &[u8], entry: &str, what: &str, marker: &[u8]) -> Result<(), String> {
+/// Checks that the program `name` of a boot test's image holds `marker`, as
+/// [`check_production`] would find it in a production image: the seed hook's
+/// in the entropy service, the test flows' in the IP server, and the fixed
+/// hash key's in the policy decision point (C26a). The test entries may hold
+/// one too, so the program itself is looked at.
+fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let e = image
-        .entry(entry)
-        .ok_or_else(|| format!("the boot test's initfs.img has no {what}"))?;
+        .entry(name)
+        .ok_or_else(|| format!("the boot test's initfs.img has no {name}"))?;
     if program_loaded(e.data).iter().any(|l| has_marker(l, marker)) {
         return Ok(());
     }
     Err(format!(
-        "the boot test's {what} lacks {} in a loaded segment: check-production can't see it",
+        "the boot test's {name} lacks {} in a loaded segment: check-production can't see it",
         String::from_utf8_lossy(marker)
     ))
 }
@@ -1159,11 +1153,13 @@ fn check_test_markers() {
     // The test images' root server is another program, so the monitor is in
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
-    check_seed_hook(&boot_test::entropy_image()).unwrap_or_else(|e| fail(e));
+    let entropy = boot_test::entropy_image();
+    check_marked(&entropy, "entropy-service", SEED_HOOK_MARKER).unwrap_or_else(|e| fail(e));
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
-    check_fixed_key(&boot_test::pdp_image()).unwrap_or_else(|e| fail(e));
+    let pdp = boot_test::pdp_image();
+    check_marked(&pdp, "pdp", FIXED_KEY_MARKER).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -1357,9 +1353,10 @@ fn crypto_tests() {
     );
 }
 
-/// What the drivers say in every production boot, before the boot is complete
-/// or after it, and what the root server says once it has armed the watchdog.
-const DRIVERS_READY: [&str; 7] = [
+/// What the drivers and the IP server say in every production boot, before
+/// the boot is complete or after it, and what the root server says once it has
+/// armed the watchdog.
+const DRIVERS_READY: [&str; 8] = [
     "pcie: ready: 4 functions, scanned in ",
     "virtio-blk: ready: ",
     "virtio-net: ready: the link is up, behind an IOMMU",
@@ -1371,6 +1368,8 @@ const DRIVERS_READY: [&str; 7] = [
     // its start included.
     "bootfb: ready: output 0 is 800x600, the kernel draws",
     "the watchdog is armed for 60000 ms, by watchdog run 1",
+    // From QEMU's user network, which announces this prefix.
+    "ip-server: has the address fec0::",
 ];
 
 /// The two halves of `cargo xtask test`. CI runs each in a job of its own, at
@@ -1818,6 +1817,7 @@ fn qemu_tests(shard: Option<usize>) {
                 "ready bootfb run 1".into(),
                 // The last to start, once the entropy gate is open.
                 "ready names run 1".into(),
+                "ready ip-server run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             // The display driver has the framebuffer mapped by now, and has
@@ -3708,8 +3708,9 @@ fn lint() {
             for p in more {
                 c.args(["-p", p.package]);
             }
-            let hook = programs::features(flavor, programs::ENTROPY_TEST);
-            c.args(["--features", hook.expect("the seed hook")]);
+            for f in programs::features(flavor, programs::ENTROPY_TEST) {
+                c.args(["--features", f]);
+            }
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
     }
@@ -4223,6 +4224,13 @@ mod tests {
         assert!(e.contains("ASPIS-ENTROPY-HOOK"), "{e}");
         let hook = include_str!("../../crates/entropy/src/hook.rs");
         assert!(hook.contains("*b\"ASPIS-ENTROPY-HOOK\""));
+        // And the test flows', by theirs.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, TEST_FLOWS_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-TEST-FLOWS"), "{e}");
+        let policy = include_str!("../../crates/net/src/policy.rs");
+        assert!(policy.contains("Some(\"ASPIS-TEST-FLOWS\")"));
 
         // The policy decision point's fixed hash key, the same way.
         let mut w = Writer::program();
@@ -4394,36 +4402,34 @@ mod tests {
         assert!(e.contains("no root server"), "{e}");
     }
 
-    /// The boot test's image with the entropy service: the service itself
-    /// carries the seed hook's marker in what it loads. And that of the
-    /// trial, the policy decision point's fixed key.
+    /// The boot test's image with the IP server: the entropy service itself
+    /// carries the seed hook's marker in what it loads, and the IP server the
+    /// test flows'. And that of the trial, the policy decision point's fixed
+    /// key.
     #[test]
-    fn the_checks_of_one_programs_marker() {
-        let program = |marker: &[u8], marker_at: u64| {
+    fn the_check_of_a_programs_marker() {
+        let image = |name: &str, marker_at: u64, marker: &[u8]| {
             let mut w = Writer::program();
             w.patch(marker_at, marker);
-            w.build()
-        };
-        let image = |name: &str, program: Vec<u8>| {
             let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
             b.manifest(Vec::new());
-            b.add(name, initfs::Kind::Executable, program).unwrap();
+            b.add(name, initfs::Kind::Executable, w.build()).unwrap();
             b.build().unwrap()
         };
         let (rodata, unloaded) = (layout::RELRO + 0x40, layout::DATA + 0x800);
-        let check = |name, at| check_seed_hook(&image(name, program(SEED_HOOK_MARKER, at)));
-        assert_eq!(check("entropy-service", rodata), Ok(()));
-        let e = check("entropy-service", unloaded).unwrap_err();
-        assert!(e.contains("lacks ASPIS-ENTROPY-HOOK"), "{e}");
-        let e = check("test-entry", rodata).unwrap_err();
-        assert!(e.contains("no entropy service"), "{e}");
-
-        let check = |name, at| check_fixed_key(&image(name, program(FIXED_KEY_MARKER, at)));
-        assert_eq!(check("pdp", rodata), Ok(()));
-        let e = check("pdp", unloaded).unwrap_err();
-        assert!(e.contains("lacks ASPIS-PDP-FIXED-KEY"), "{e}");
-        let e = check("entropy-service", rodata).unwrap_err();
-        assert!(e.contains("no policy decision point"), "{e}");
+        for (name, marker) in [
+            ("entropy-service", SEED_HOOK_MARKER),
+            ("ip-server", TEST_FLOWS_MARKER),
+            ("pdp", FIXED_KEY_MARKER),
+        ] {
+            let check = |n, at| check_marked(&image(n, at, marker), name, marker);
+            assert_eq!(check(name, rodata), Ok(()));
+            let e = check(name, unloaded).unwrap_err();
+            let lacks = format!("lacks {}", String::from_utf8_lossy(marker));
+            assert!(e.contains(&lacks), "{e}");
+            let e = check("test-entry", rodata).unwrap_err();
+            assert!(e.contains(&format!("has no {name}")), "{e}");
+        }
     }
 
     /// The image with no root server keeps every other entry, and an image

@@ -10,11 +10,13 @@ pub mod devices;
 pub mod entropy;
 pub mod memory;
 pub mod names;
+pub mod net;
 pub mod storage;
 
 use crate::table::Entry;
 
-/// Every entry of a production image, in M3's order (ADR 0073, rule 3).
+/// Every entry of a production image, in M3's order (ADR 0073, rule 3), and
+/// then what needs a network.
 pub fn production() -> Vec<Entry> {
     [
         entropy::entries(),
@@ -24,6 +26,7 @@ pub fn production() -> Vec<Entry> {
         bootfb::entries(),
         storage::entries(),
         names::entries(),
+        net::entries(),
     ]
     .into_iter()
     .flatten()

@@ -2773,9 +2773,10 @@ const DISK_ERASE: Run = Run {
 const BOOTED: &str = "boot complete: 0 entries";
 
 /// The same of a production boot: the entropy service (C21), the memory
-/// server (C83), the device manager (C20b), the display driver (C24) and the
-/// name service (C23). An entry counts only if it is ready in time.
-pub const PRODUCTION_BOOTED: &str = "boot complete: 5 entries";
+/// server (C83), the device manager (C20b), the display driver (C24), the
+/// name service (C23) and the IP server (C75). An entry counts only if it is
+/// ready in time.
+pub const PRODUCTION_BOOTED: &str = "boot complete: 6 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
