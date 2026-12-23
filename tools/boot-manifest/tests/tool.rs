@@ -109,11 +109,10 @@ fn the_production_table_passes() {
 
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
 /// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
-const NOT_LANDED: [(&str, u32); 4] = [
-    ("virtio-rng", 10), // C21
-    ("storage", 80),    // C22
-    ("bootfb", 10),     // C24
-    ("names", 2),       // C23
+const NOT_LANDED: [(&str, u32); 3] = [
+    ("storage", 80), // C22
+    ("bootfb", 10),  // C24
+    ("names", 2),    // C23
 ];
 
 /// All of M3 fits on one core, by the real check, in a test build's image,
@@ -225,11 +224,14 @@ fn each_entry_has_a_behavior() {
     let main = programs_dir().join("test-entry/src/main.rs");
     let main = std::fs::read_to_string(main).expect("read");
     let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
+    let production = manifest(entries::production());
+    let is_production = |program: &str| {
+        let mut all = production.entries.iter();
+        all.any(|e| &*e.executable == program)
+    };
     for m in tables.map(Table::manifest) {
         // Production's entries are other programs.
-        let others = [entries::memory::PROGRAM, entries::entropy::ENTROPY_SERVICE];
-        let is_other = |e: &types::Entry<'_>| others.contains(&&*e.executable);
-        for e in m.entries.iter().filter(|e| !is_other(e)) {
+        for e in m.entries.iter().filter(|e| !is_production(&e.executable)) {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
             assert!(known("test-entry", does) || does == "forged", "{does}");

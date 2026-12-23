@@ -5,10 +5,13 @@
 //! a source of the entropy service, and serves nobody (ADR 0076, rules 3 to
 //! 5; `aspis.entropy.source`).
 //!
-//! It waits until the service wants entropy, has the device fill one buffer,
-//! hands in what came, exactly as it came, and clears both copies. It judges
-//! nothing, and says nothing of the quality: the service tests the samples,
-//! and knows from the grant what kind of source this is.
+//! It has the device fill one buffer after the other for as long as the
+//! service wants more, hands in what came, exactly as it came, and clears
+//! both copies. When the service wants no more, it waits until it does again.
+//! How often it submits, and how long it waits, is the loop that every source
+//! has (`aspis_entropy::Feeder`). It judges nothing, and says nothing of the
+//! quality: the service tests the samples, and knows from the grant what kind
+//! of source this is.
 //!
 //! **When the service goes,** the wait or the call fails. The driver then
 //! binds again until the new service answers, and leaves its device as it
@@ -23,15 +26,17 @@
 
 use aspis_driver::pci::Function;
 use aspis_driver::rng::{OCTETS, Rng};
+use aspis_driver::virtio::Virtio;
 use aspis_driver::{Device as _, Process, limit, opts, say, sleep_ms, stay, with};
+use aspis_entropy::{Answer, Feeder, Next};
 use aspis_interfaces::aspis::entropy::source::v1 as source;
-use aspis_rt::interfaces::eventcount::v1 as eventcount;
-use aspis_rt::kernel::Eventcount;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
-use aspis_session::{Binder, Rt, Session, Want};
-use idl_rt::channel::WithCaps;
-use idl_rt::kernel::Slot;
+use aspis_rt::time;
+use aspis_session::kernel::WaitError;
+use aspis_session::{Binder, Kernel, Rt, Session, Until, Want};
+use idl_rt::channel::{CallOptions, WithCaps};
+use idl_rt::error::RpcError;
 use idl_rt::view::{Bytes, Unknown};
 use zeroize::Zeroize;
 
@@ -45,8 +50,12 @@ const _: () = assert!(OCTETS == source::consts::MAX_SAMPLES as usize);
 const RETRY_MS: u64 = 200;
 const RETRIES: u32 = 150;
 
-/// The entropy service: the session, its demand, and how much of that the
-/// driver has seen.
+/// The time limit of a submission. The service keeps its answer for a second
+/// longer, for a call that is sent again.
+const SUBMIT_MS: u64 = 2_000;
+
+/// The entropy service: the session, its demand, and that demand's count
+/// before the last round.
 struct Service<'c> {
     client: source::Client<Session<'c, Rt>>,
     /// The slot of the eventcount that the service advances.
@@ -56,14 +65,6 @@ struct Service<'c> {
 
 /// The service is gone.
 struct Gone;
-
-/// What the service said to a submission.
-enum Said {
-    /// It took the samples, or didn't want them.
-    Heard,
-    /// It takes no more from this source in this boot.
-    Stopped,
-}
 
 impl<'c> Service<'c> {
     /// `None` when there is none now.
@@ -75,12 +76,10 @@ impl<'c> Service<'c> {
         let WithCaps { reply, mut caps } =
             client.demand(&opts(), demand::Request { unknown_ }).ok()?;
         let wanted = caps.take(reply.wanted)?;
-        // A demand from before the bind is still a demand.
-        let seen = 0;
         Some(Service {
             client,
             wanted,
-            seen,
+            seen: 0,
         })
     }
 
@@ -103,27 +102,90 @@ impl<'c> Service<'c> {
         panic!("no entropy service");
     }
 
-    /// Waits until the service wants entropy, for as long as it takes.
-    fn wait(&mut self) -> Result<(), Gone> {
-        let wanted = Eventcount::from(Slot(self.wanted.address));
-        let r = eventcount::Calls::wait(&wanted, self.seen + 1, None);
-        self.seen = r.map_err(|_| Gone)?;
+    /// Reads the demand's count. A round begins with it.
+    fn look(&mut self, kernel: &Rt) -> Result<(), Gone> {
+        self.seen = kernel.count(self.wanted).ok_or(Gone)?;
         Ok(())
     }
 
-    fn submit(&mut self, samples: &[u8]) -> Result<Said, Gone> {
+    /// Waits until the service begins to want entropy after the last
+    /// [`look`](Service::look), and for no longer than this.
+    fn wait(&self, kernel: &Rt, at_most_ms: Option<u32>) -> Result<(), Gone> {
+        let deadline = at_most_ms.map(|ms| until(ms.into()));
+        match kernel.wait_count(self.wanted, self.seen + 1, deadline) {
+            Ok(_) | Err(WaitError::TimedOut) => Ok(()),
+            Err(_) => Err(Gone),
+        }
+    }
+
+    fn submit(&mut self, samples: &[u8]) -> Result<Answer, Gone> {
         let request = submit::Request {
             samples: Bytes::Borrowed(samples),
             unknown_: Unknown::default(),
         };
-        match self.client.submit(&opts(), request) {
-            Ok(_) => Ok(Said::Heard),
-            Err(e) => match e.app() {
-                // An earlier demand was met meanwhile. The samples are gone.
-                Some(Error::NotWanted(_)) => Ok(Said::Heard),
-                Some(Error::Stopped(_)) => Ok(Said::Stopped),
+        let opts = CallOptions::new(Until::At(until(SUBMIT_MS)).deadline());
+        match self.client.submit(&opts, request) {
+            Ok(r) => Ok(Answer::Taken { more: r.more }),
+            Err(e) => match (e.app(), e.rpc()) {
+                (Some(Error::NotWanted(_)), _) => Ok(Answer::NotWanted),
+                (Some(Error::Stopped(_)), _) => Ok(Answer::Stopped),
+                // Whether the service took them isn't known. They are
+                // dropped, and never handed in again.
+                (_, Some(RpcError::DeadlinePassed(_) | RpcError::Indeterminate(_))) => {
+                    Ok(Answer::Lost)
+                }
                 _ => Err(Gone),
             },
+        }
+    }
+}
+
+/// The clock's count, `ms` milliseconds from now.
+fn until(ms: u64) -> u64 {
+    match time::Deadline::after(ms.saturating_mul(1_000_000)) {
+        Ok(d) => d.counts(),
+        Err(e) => panic!("no clock: {e:?}"),
+    }
+}
+
+/// The device, and what the driver says of it.
+struct Source<'c> {
+    rng: Rng<Virtio<'c, 1>>,
+    feeder: Feeder,
+    samples: [u8; OCTETS],
+    given: u64,
+}
+
+impl Source<'_> {
+    /// Submits for as long as the service wants more, and for one round at
+    /// most. Then it waits. False once the service has stopped this source.
+    fn round(&mut self, p: &Process<'_, '_>, service: &mut Service<'_>) -> Result<bool, Gone> {
+        service.look(&p.caller.kernel)?;
+        self.feeder.begin();
+        loop {
+            let n = self.rng.read_or_end(&mut self.samples);
+            let answer = service.submit(self.samples.get(..n).unwrap_or(&[]));
+            self.samples.zeroize();
+            self.count(p);
+            match self.feeder.answered(answer?) {
+                Next::Submit => {}
+                Next::Wait { at_most_ms } => {
+                    return service.wait(&p.caller.kernel, at_most_ms).map(|()| true);
+                }
+                Next::Stop => return Ok(false),
+            }
+        }
+    }
+
+    /// Logs how often it gave samples, at most 64 times in a run.
+    fn count(&mut self, p: &Process<'_, '_>) {
+        self.given += 1;
+        if self.given.is_power_of_two() {
+            let (given, interrupts) = (self.given, self.rng.interrupts());
+            say!(
+                p,
+                "gave samples {given} times, with {interrupts} interrupts"
+            );
         }
     }
 }
@@ -145,28 +207,16 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
             "not behind an IOMMU"
         }
     );
-    let mut samples = [0; OCTETS];
-    let mut given = 0u64;
+    let mut source = Source {
+        rng,
+        feeder: Feeder::default(),
+        samples: [0; OCTETS],
+        given: 0,
+    };
     loop {
-        if service.wait().is_err() {
-            service = service.again(p, &mut binder);
-            continue;
-        }
-        let n = rng.read_or_end(&mut samples);
-        let sent = service.submit(samples.get(..n).unwrap_or(&[]));
-        samples.zeroize();
-        given += 1;
-        // At most 64 such lines in a run.
-        if given.is_power_of_two() {
-            let interrupts = rng.interrupts();
-            say!(
-                p,
-                "gave samples {given} times, with {interrupts} interrupts"
-            );
-        }
-        match sent {
-            Ok(Said::Heard) => {}
-            Ok(Said::Stopped) => {
+        match source.round(p, &mut service) {
+            Ok(true) => {}
+            Ok(false) => {
                 say!(p, "the entropy service takes no more from this device");
                 stay();
             }

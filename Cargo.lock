@@ -698,6 +698,7 @@ name = "aspis-virtio-rng"
 version = "0.1.0"
 dependencies = [
  "aspis-driver",
+ "aspis-entropy",
  "aspis-interfaces",
  "aspis-rt",
  "aspis-session",

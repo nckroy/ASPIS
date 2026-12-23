@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The entropy service's place, taken by a server that only looks at what it
-//! gets (`aspis.entropy.source`). It wants [`WANTED`] octets, one submission
-//! after the other, and then one submission from each new session. After
-//! [`SESSIONS`] of those it asks once more, answers `stopped`, and lets
+//! gets (`aspis.entropy.source`). It wants [`WANTED`] octets, and says `more`
+//! until it has them. Then it wants one submission from each new session.
+//! After [`SESSIONS`] of those it asks once more, answers `stopped`, and lets
 //! nobody submit again.
+//!
+//! As the interface has it, the demand advances when the service begins to
+//! want entropy, and a source that gives some when nothing is wanted hears
+//! `not_wanted`.
 
 use aspis_call::authorize::Objects;
 use aspis_call::limits::Served;
@@ -41,11 +45,10 @@ static SERVED: [Served; 1] = [Served {
 
 struct Entropy<'c, 'p, 's> {
     p: &'c Process<'p, 's>,
-    /// The eventcount that says how often it wanted samples, how often that
-    /// was, and how often it got some.
+    /// The eventcount that says how often it began to want samples, and
+    /// whether it wants some now.
     wanted: CSlot,
-    asked: u64,
-    met: u64,
+    wants: bool,
     /// Whether it goes on for good, [`WANTED`] octets at a time.
     load: Option<Passes>,
     /// What came, up to [`WANTED`].
@@ -76,11 +79,12 @@ impl Service<CSlot> for Entropy<'_, '_, '_> {
 }
 
 impl Entropy<'_, '_, '_> {
+    /// Begins to want samples.
     fn ask(&mut self) {
+        self.wants = true;
         let count = Eventcount::from(Slot(self.wanted.address));
-        match eventcount::Calls::advance(&count) {
-            Ok(n) => self.asked = n,
-            Err(e) => panic!("can't ask for entropy: {e:?}"),
+        if let Err(e) = eventcount::Calls::advance(&count) {
+            panic!("can't ask for entropy: {e:?}");
         }
     }
 
@@ -115,10 +119,9 @@ impl source::Server for Entropy<'_, '_, '_> {
             self.stopped = true;
             return Err(Fail::app(Error::Stopped(detail::Stopped { unknown_ })));
         }
-        if self.met == self.asked {
+        if !self.wants {
             return Err(Fail::app(Error::NotWanted(detail::NotWanted { unknown_ })));
         }
-        self.met = self.asked;
         let samples: &[u8] = &req.samples;
         assert!((1..=OCTETS).contains(&samples.len()), "no samples");
         let zeros = samples.iter().filter(|&&o| o == 0).count();
@@ -126,6 +129,7 @@ impl source::Server for Entropy<'_, '_, '_> {
         if self.len == WANTED {
             say!(self.p, "a new session gave {} octets", samples.len());
             self.sessions += 1;
+            self.wants = false;
             if self.sessions == SESSIONS {
                 self.ask();
             }
@@ -138,19 +142,19 @@ impl source::Server for Entropy<'_, '_, '_> {
         let n = samples.len().min(room.len());
         room[..n].copy_from_slice(&samples[..n]);
         self.len += n;
-        if self.len == WANTED {
+        let more = self.len < WANTED;
+        if !more {
             self.look();
+            self.wants = false;
             match &mut self.load {
                 None => say!(self.p, "{WANTED} octets came, and no word twice"),
                 Some(passes) => {
                     passes.one(self.p, format_args!("{WANTED} octets, and no word twice"));
                     self.len = 0;
+                    // At once, so that the source never waits.
+                    self.ask();
                 }
             }
-        }
-        let more = self.len < WANTED;
-        if more {
-            self.ask();
         }
         Ok(submit::Reply { more, unknown_ })
     }
@@ -178,8 +182,7 @@ pub fn serve(p: &mut Process<'_, '_>, load: Option<Passes>) -> u64 {
     let mut entropy = Entropy {
         p,
         wanted,
-        asked: 0,
-        met: 0,
+        wants: false,
         load,
         octets: [0; WANTED],
         len: 0,

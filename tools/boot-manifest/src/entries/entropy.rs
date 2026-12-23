@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the entropy service, which gets the seed (ADR 0076; C21).
+//! The entry of the entropy service, which gets the seed, and that of the
+//! driver that is its source (ADR 0076; C21).
 //!
-//! It is the first, since everybody needs randomness, and the node starts
+//! The service is the first, since everybody needs randomness, and the node starts
 //! again when it ends. It gives the condition `gate` once its generator has
 //! its first full seed.
 //!
@@ -16,6 +17,9 @@
 //! **A shutdown** ends it with whoever holds secrets, before the storage is
 //! gone, and it has nothing to save.
 
+use aspis_devices::roles::role as device;
+
+use super::devices;
 use crate::table::{Class, Entry, Resource, StopPhase, Thread, role};
 
 /// The entry, its executable, and the endpoint that serves both of its
@@ -42,6 +46,25 @@ const READY_WITHIN_MS: u32 = 20_000;
 
 pub fn entries() -> Vec<Entry> {
     vec![entropy()]
+}
+
+/// The service's sources that are drivers. They come after the device
+/// manager and the PCIe driver, which they call, so not with [`entries`].
+pub fn sources() -> Vec<Entry> {
+    vec![virtio_rng()]
+}
+
+/// The driver of the first virtio random number generator. The device
+/// manager asks for it, and a machine without the device never starts it. It
+/// gets 1% of core 0, as every driver, in one piece of 5 ms: a submission runs
+/// on its budget, and one that is cut has to be sent again.
+///
+/// On a processor without the register RNDRRS it is the one source that can
+/// open the gate, or end the pause after a restore.
+pub fn virtio_rng() -> Entry {
+    let thread = Thread::on(0).priority(devices::DRIVERS_AT);
+    devices::virtio_rng(devices::VIRTIO_RNG, device::RNG, ENTROPY, MAIN)
+        .thread(thread.budget_us(5_000, 500_000))
 }
 
 /// The entropy service.

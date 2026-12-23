@@ -28,6 +28,7 @@ bench = false
 [dependencies]
 # The process, the function and the device.
 aspis-driver.workspace = true
+aspis-entropy.workspace = true
 # What it calls.
 aspis-session.workspace = true
 aspis-interfaces.workspace = true

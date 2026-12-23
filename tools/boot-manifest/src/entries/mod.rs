@@ -20,6 +20,7 @@ pub fn production() -> Vec<Entry> {
         entropy::entries(),
         memory::entries(),
         devices::entries(),
+        entropy::sources(),
         bootfb::entries(),
         storage::entries(),
         names::entries(),

@@ -16,7 +16,9 @@ use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
 use aspis_devices::roles::role;
 use aspis_driver::{blk, net};
 use aspis_interfaces::aspis::{
-    devices::v1 as devices, entropy::source::v1 as source, pci::v1 as pci,
+    devices::v1 as devices,
+    entropy::{source::v1 as source, v1::types::SourceKind},
+    pci::v1 as pci,
 };
 
 use crate::table::{Entry, Resource, StopPhase, Thread, allows};
@@ -41,7 +43,7 @@ pub const LINK: &str = "link";
 /// The priorities: each above its callers'.
 const MANAGER_AT: u8 = 170;
 const PCIE_AT: u8 = 160;
-const DRIVERS_AT: u8 = 150;
+pub const DRIVERS_AT: u8 = 150;
 
 pub fn entries() -> Vec<Entry> {
     vec![
@@ -177,15 +179,16 @@ const _: () = assert!(net::PRIORITY == DRIVERS_AT);
 
 /// The driver of the random number generator of this role, a source of the
 /// entropy service: the entry `service`, at its endpoint `endpoint`, which
-/// must run at the drivers' priority or above.
+/// must run at the drivers' priority or above. The role of its grant there
+/// says what kind of source it is (ADR 0076, rule 3).
 ///
-/// Production has no such entry until that service is there (C21).
+/// Production's is [`crate::entries::entropy::virtio_rng`].
 pub fn virtio_rng(name: &str, role: u32, service: &str, endpoint: &str) -> Entry {
     function_driver(name, role, 2).executable(VIRTIO_RNG).grant(
         "source",
         service,
         endpoint,
-        None,
+        Some(SourceKind::VIRTIO_RNG.0.into()),
         vec![allows(source::ID, source::META.major, None)],
     )
 }
