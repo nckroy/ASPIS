@@ -139,7 +139,8 @@ const SEED: &str = "ASPIS_BOOT_TEST_SEED";
 
 /// From the first of these texts to the second the PCIe driver is being
 /// started again. A function's driver may then fault, or panic, since its
-/// device goes away.
+/// device goes away. A start of one that is under way is given up, and the
+/// new PCIe driver has it start again.
 const BUS_GOES: (&str, &str) = ("asking for restart pcie", "ready pcie run 2");
 
 impl Restarts {
@@ -834,7 +835,12 @@ const FAULTS: Run = Run {
         "power-key panicked",
         " isn't started: ",
         "a device is left out",
-        "not started ",
+        // Of the functions' drivers, `lines::fell` says when.
+        "not started device-manager",
+        "not started pcie",
+        "not started watchdog",
+        "not started power-key",
+        "not started t-load",
         "late ",
     ],
     script: &[
@@ -1847,6 +1853,22 @@ mod tests {
         ] {
             let why = judge(&r, 0, &seen).unwrap_err();
             assert!(why.contains("virtio-blk panicked"), "{why}");
+        }
+        // A start under way when the bus goes, recorded (seed 2).
+        let lost = "user:1: not started virtio-rng: it needs pcie, which isn't ready\r\n";
+        assert_eq!(judge(&r, 0, &[goes, lost, back, end].concat()), Ok(()));
+        for seen in [
+            [lost, goes, back, end].concat(),
+            [goes, back, lost, end].concat(),
+        ] {
+            let why = judge(&r, 0, &seen).unwrap_err();
+            assert!(why.contains("not started virtio-rng"), "{why}");
+        }
+        // The rows leave it to this rule for those drivers alone.
+        let named = |e: &str| FAULTS.reject.contains(&format!("not started {e}").as_str());
+        let drivers = FAULTS.restarts.unwrap();
+        for e in drivers.entries {
+            assert_ne!(named(e), drivers.under_pcie.contains(e), "{e}");
         }
         // The rows' own texts are what the monitor and the plan say.
         assert!(FAULTS.require.contains(&"ended pcie run 1: "));

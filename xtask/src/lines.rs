@@ -78,7 +78,8 @@ pub fn last(seen: &str, of: &[&str], text: &str) -> Option<String> {
 }
 
 /// The first line that says that one of the entries `names` ended by itself:
-/// it panicked, or its run ended by anything but a stop. What `seen` has from
+/// it panicked, its run ended by anything but a stop, or its start was given
+/// up. What `seen` has from
 /// the text `from` until the text `to` after it doesn't count, nor what it
 /// has after `from` if `to` never comes.
 pub fn fell<'s>(seen: &'s str, names: &[&str], from: &str, to: &str) -> Option<&'s str> {
@@ -89,7 +90,9 @@ pub fn fell<'s>(seen: &'s str, names: &[&str], from: &str, to: &str) -> Option<&
         let end = line.split_once(&format!("ended {name} run "));
         let how = end.and_then(|(_, run)| run.split_once(": "));
         let stopped = how.is_none_or(|(_, how)| how.trim_end() == "stopped");
-        line.contains(&format!("{name} panicked")) || !stopped
+        line.contains(&format!("{name} panicked"))
+            || line.contains(&format!("not started {name}: "))
+            || !stopped
     };
     let mut lines = before.lines().chain(after.lines());
     lines.find(|l| names.iter().any(|n| of_one(l, n)))
