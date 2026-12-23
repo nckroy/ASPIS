@@ -8,8 +8,8 @@
 //! bound to it advances ([`aspis_session::Turn::Advance`]). Only who may
 //! write a thread's state binds one to it, and a process may not do that to
 //! its main thread, whose capability it gets with no rights (ADR 0060). So
-//! the main thread makes another one, a worker, gives it everything it has,
-//! and does nothing more.
+//! the main thread makes another one, a worker, and gives it everything it
+//! has. Then it does nothing more, or what little a [`Beside`] says.
 //!
 //! ```ignore
 //! fn main(start: &mut Start<'_>) -> u64 {
@@ -21,11 +21,13 @@
 //! **The share.** The kernel holds a process's contexts together to its
 //! entry's share, which the main thread's has at the start. So the main
 //! thread first gives up half, which the worker gets. The worker then leaves
-//! the main thread [`IDLE`], and takes [`Share::rest`]. In this order each
-//! of them has a fair share for as long as it has something to do: with
-//! [`IDLE`], a few milliseconds of work would take as many seconds. The
-//! entry's row in the manifest says `serves_on_another_thread`.
+//! the main thread what it is to keep, [`IDLE`] if it only sleeps, and takes
+//! [`Share::rest_beside`]. In this order each of them has a fair share for as
+//! long as it has something to do: with [`IDLE`], a few milliseconds of work
+//! would take as many seconds. The entry's row in the manifest says
+//! `serves_on_another_thread`.
 
+use aspis_interfaces::aspis::manager::v1::errors::Error as Refused;
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::thread::v1 as thread;
 use aspis_rt::slots::CSlot;
@@ -51,7 +53,7 @@ pub struct Budget {
     pub period_us: u64,
 }
 
-/// What the main thread keeps: it only sleeps.
+/// What a main thread keeps that only sleeps.
 pub const IDLE: Budget = Budget {
     budget_us: 1_000,
     period_us: 1_000_000,
@@ -76,16 +78,21 @@ impl Share {
         }
     }
 
-    /// What is left for the worker beside [`IDLE`]: the same budget, in a
-    /// period that is longer by so much. Rounded up, so the two together are
-    /// never more than the whole.
+    /// What is left for the worker beside [`IDLE`].
     pub const fn rest(&self) -> Budget {
+        self.rest_beside(IDLE)
+    }
+
+    /// What is left for the worker beside what the main thread keeps: the
+    /// same budget as the whole, in a period that is longer by so much.
+    /// Rounded up, so the two together are never more than the whole.
+    pub const fn rest_beside(&self, kept: Budget) -> Budget {
         let Budget {
             budget_us: b,
             period_us: t,
         } = self.whole;
         // b/t' = b/t - i/j, so t' = b*t*j / (b*j - i*t).
-        let (i, j) = (IDLE.budget_us, IDLE.period_us);
+        let (i, j) = (kept.budget_us, kept.period_us);
         let left = (b * j).saturating_sub(i * t);
         assert!(left > 0, "a share that leaves nothing for a worker");
         Budget {
@@ -99,6 +106,20 @@ impl Share {
 /// count [`aspis_session::Turn::Advance`] tells.
 pub type Work = fn(&mut Process<'_, '_>, CSlot) -> !;
 
+/// What the main thread does once the worker runs. It has no [`Process`], and
+/// no capability slots either: the worker gives it what it needs.
+#[derive(Clone, Copy, Debug)]
+pub struct Beside {
+    pub budget: Budget,
+    pub work: fn() -> !,
+}
+
+/// It sleeps.
+pub const NOTHING: Beside = Beside {
+    budget: IDLE,
+    work: stay,
+};
+
 struct Given {
     start: &'static mut Start<'static>,
     area: Option<Area>,
@@ -106,6 +127,8 @@ struct Given {
     bell: CSlot,
     contexts: Contexts,
     share: Share,
+    /// What the main thread keeps.
+    kept: Budget,
     work: Work,
 }
 
@@ -123,8 +146,9 @@ extern "C" fn worker(_: u64) -> ! {
         panic!("a worker with nothing to do");
     };
     with_area(g.start, g.name, g.area, |p| {
-        configure(p, g.share.core, g.contexts.main, IDLE);
-        configure(p, g.share.core, g.contexts.worker, g.share.rest());
+        configure(p, g.share.core, g.contexts.main, g.kept);
+        let rest = g.share.rest_beside(g.kept);
+        configure(p, g.share.core, g.contexts.worker, rest);
         (g.work)(p, g.bell)
     })
 }
@@ -132,6 +156,18 @@ extern "C" fn worker(_: u64) -> ! {
 /// Has a worker do `work`, as the process whose lines of the log begin with
 /// `name`. The calling thread is the main one, and sleeps for good.
 pub fn run(start: &mut Start<'_>, name: &'static str, share: Share, work: Work) -> ! {
+    run_beside(start, name, share, NOTHING, work)
+}
+
+/// The same, with something for the main thread to do. It does it at the
+/// priority that it has from its entry.
+pub fn run_beside(
+    start: &mut Start<'_>,
+    name: &'static str,
+    share: Share,
+    beside: Beside,
+    work: Work,
+) -> ! {
     for_good(start, |start| {
         let area = start.area();
         let (made, bell, contexts, area) = with_area(start, name, area, |p| {
@@ -145,27 +181,34 @@ pub fn run(start: &mut Start<'_>, name: &'static str, share: Share, work: Work) 
             bell,
             contexts,
             share,
+            kept: beside.budget,
             work,
         };
         assert!(GIVEN.put(given).is_ok(), "one worker for each process");
         if let Err(e) = made.bind_and_resume() {
             panic!("can't start the worker: {e:?}");
         }
-        stay()
+        (beside.work)()
     })
 }
 
-/// Has the root server give a context this budget.
+/// Has the root server give a context this budget. A node has one core,
+/// whatever the manifest names, or all that it names.
 fn configure(p: &Process<'_, '_>, core: u16, context: CSlot, b: Budget) {
-    let c = Configure {
+    let on = |core| Configure {
         core,
         budget: b.budget_us,
         period: b.period_us,
         extra_refills: 0,
         badge: 0,
     };
-    if let Err(e) = p.manager().configure(&context, c, limit()) {
-        panic!("no share of {b:?}: {e:?}");
+    let mut manager = p.manager();
+    for core in [core, 0] {
+        match manager.configure(&context, on(core), limit()) {
+            Ok(_) => return,
+            Err(e) if core != 0 && matches!(e.app(), Some(Refused::InvalidArgument(_))) => {}
+            Err(e) => panic!("no share of {b:?}: {e:?}"),
+        }
     }
 }
 

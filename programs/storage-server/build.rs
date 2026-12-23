@@ -12,12 +12,12 @@ fn main() {
     stack();
 }
 
-/// Asks for a main stack of 512 KiB, twice the default: the server's tables
-/// take some 100 KiB and are returned by value, so while it starts there are
-/// two or three of them for a moment.
+/// Asks for a main stack of 128 KiB, half the default. The main thread makes
+/// the server's thread and then hears the memory server. The server has a
+/// stack of its own (`aspis_driver::worker`).
 fn stack() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        println!("cargo:rustc-link-arg-bins=-zstack-size=0x80000");
+        println!("cargo:rustc-link-arg-bins=-zstack-size=0x20000");
     }
 }
 

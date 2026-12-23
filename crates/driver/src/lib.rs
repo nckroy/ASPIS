@@ -23,6 +23,8 @@
 //! - [`lent`]: the memory and the eventcount that a client has for a while;
 //! - [`worker`](mod@worker): the thread that a server needs which an
 //!   eventcount wakes too;
+//! - [`storage`]: the storage server's share, since its program is set up as
+//!   a driver is;
 //! - [`gwdt`] and [`pl061`]: the register logic of the watchdog and of the
 //!   general-purpose I/O (GPIO) controller that the power key is on, tested
 //!   on the host against models.
@@ -49,6 +51,7 @@ pub mod process;
 pub mod reporter;
 pub mod rng;
 pub mod server;
+pub mod storage;
 pub mod virtio;
 pub mod worker;
 

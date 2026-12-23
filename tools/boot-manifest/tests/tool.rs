@@ -127,7 +127,7 @@ fn the_production_table_passes() {
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
 /// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
 const NOT_LANDED: [(&str, u32); 1] = [
-    ("storage", 80), // C22
+    ("storage", 100), // C22
 ];
 
 /// All of M3 fits on one core, by the real check, in a test build's image,
@@ -157,7 +157,7 @@ fn m3_fits_one_core() {
         check(&m, &one).map(drop).map_err(|r| r.reason)
     };
     assert_eq!(fits(0), Ok(()));
-    // What is left, in tenths of a percent. It is told, not held to: 79.0%
+    // What is left, in tenths of a percent. It is told, not held to: 81.0%
     // is taken when all goes by the plans.
     let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
     let left = left.last().unwrap_or(0);

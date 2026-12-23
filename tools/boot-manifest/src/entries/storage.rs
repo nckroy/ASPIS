@@ -10,6 +10,7 @@
 //! (`crate::test_store`).
 
 use aspis_devices::roles::role;
+use aspis_driver::storage::{PRIORITY, SHARE};
 use aspis_interfaces::aspis::block::v1 as block;
 
 use super::devices::{BLOCK, VIRTIO_BLK, device_manager, pcie, virtio_blk};
@@ -25,7 +26,7 @@ pub const STORE: &str = "store";
 pub const DISK: &str = "disk";
 
 /// Its priority: above its clients', and below the disk's driver.
-const STORAGE_AT: u8 = 140;
+const STORAGE_AT: u8 = PRIORITY;
 /// The memory of a run, all of which the server takes at its start.
 const PAGES: u32 = 1_024;
 /// The pages of the job that pays for the open objects, reserved and at the
@@ -66,16 +67,22 @@ pub fn needs() -> Vec<Entry> {
     ]
 }
 
-/// The storage server on the boot disk. It gets 8% of core 2. Nothing that
+/// The storage server on the boot disk. It gets 10% of core 2: 8% for the
+/// server, which is a worker (`aspis_driver::worker`), and 2% for the main
+/// thread, which hears the memory server meanwhile. Nothing that
 /// needs the store can go on without it, so the boot waits for it. A start
 /// that fails is tried again within the entry's bound, and then the boot stops.
 pub fn server() -> Entry {
+    let whole = SHARE.whole;
+    let main = Thread::on(SHARE.core)
+        .priority(STORAGE_AT)
+        .budget_us(whole.budget_us as u32, whole.period_us as u32);
     Entry::server(STORAGE, PROGRAM)
-        .thread(Thread::on(2).priority(STORAGE_AT).budget_us(2_000, 25_000))
+        .thread(main)
         .pages(PAGES, PAGES)
         .cache(CACHE_PAGES, CACHE_LIMIT_PAGES, CACHE_PIECE_BITS)
         .table_bits(9)
-        .serves(STORE, STORAGE_AT)
+        .serves_on_another_thread(STORE, STORAGE_AT)
         .waits_for(ready(VIRTIO_BLK))
         .grant(
             DISK,

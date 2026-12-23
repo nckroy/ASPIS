@@ -3,8 +3,8 @@
 
 //! The two shares of an entry with a worker.
 
-use aspis_driver::net;
 use aspis_driver::worker::{Budget, IDLE, Share};
+use aspis_driver::{net, storage};
 
 /// Together they are at most the whole, and less by under a part in 10,000.
 #[test]
@@ -32,4 +32,15 @@ fn the_shares_add_up() {
         }
     }
     assert_eq!(net::SHARE.rest().period_us, 52_632);
+}
+
+/// The storage server's main thread keeps 2 of its 10 parts in a hundred.
+#[test]
+fn a_share_for_a_main_thread_that_works() {
+    let rest = storage::SHARE.rest_beside(storage::EAR);
+    let eight = Budget {
+        budget_us: 2_500,
+        period_us: 31_250,
+    };
+    assert_eq!(rest, eight);
 }
