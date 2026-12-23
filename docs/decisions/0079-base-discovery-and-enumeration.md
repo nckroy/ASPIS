@@ -24,7 +24,7 @@ Accepted records constrain the answers:
 - **Watches are server streams** ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8). Every stream method takes `after: u64?`. Positions strictly increase. A lossless stream ends `expired` when history is gone, and sends progress bookmarks past items a filter skips. Locally a client pulls with credit and waits on a readiness eventcount ([0053](0053-eventcounts.md)). Pulls are idempotent, so the server keeps no buffer per client.
 - **List, then watch.** The catalog's client lists at a sequence number and then watches from it, "so it misses no change and sees none twice" ([0028](0028-discovery-and-realm-catalog.md), rule 6).
 - **The interface definition language (IDL) has no inheritance.** An object implements several interfaces instead ([0067](0067-the-aspis-idl.md), rule 3).
-- **Protocol methods aren't Cedar actions.** They ride any session, and `0xFF09` and `0xFF0B` to `0xFFFF` are reserved ([0064](0064-the-call-header-and-wire-encoding.md), rule 8).
+- **Protocol methods aren't Cedar actions.** They ride any session, and `0xFF0B` to `0xFFFF` are reserved ([0064](0064-the-call-header-and-wire-encoding.md), rule 8).
 
 Milestone M3 has no node authority. The genesis key comes in M4 (C25), so in M3 only reserved-authority objects have IDs. The node's root directory exists, but has no ID and is reached only by capability ([0050](0050-ids-for-kernel-objects.md), rule 6). M3's name service serves volatile entries and reserved IDs, and named objects are tested on the host with synthetic IDs ([0078](0078-the-realm-namespace-and-path-resolution.md), rule 11).
 
