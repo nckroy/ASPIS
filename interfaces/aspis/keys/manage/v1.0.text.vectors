@@ -352,6 +352,37 @@ err@m-destroy-row--reply	OK {}
 err@m-destroy-row--results	{ "@1":"AQI"}
 err@m-destroy-row--reply	ok { "@1":"AQI"}
 err@m-destroy-row--reply	OK {"@1":"AQI"}
+ok@m-public-key--args	{}
+ok@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
+ok@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-public-key--args	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@m-public-key--args	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+ok@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+err@m-public-key--args	{ }
+err@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { }
+err@m-public-key--args	{ "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+err@m-public-key--call	aspis.keys.manage/1/public_key 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@m-public-key--results	{"public_key":""}
+ok@m-public-key--reply	ok {"public_key":""}
+ok@m-public-key--reply	ok
+ok@m-public-key--reply	failed aspis.keys.manage/1!not_now
+ok@m-public-key--reply	failed aspis.keys.manage/1!stopped
+ok@m-public-key--reply	failed aspis.keys.manage/1!no_such_key
+ok@m-public-key--reply	refused aspis.rpc/1!malformed
+ok@m-public-key--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-public-key--results	{"public_key":"AP9B"}
+ok@m-public-key--reply	ok {"public_key":"AP9B"}
+ok@m-public-key--results	{"public_key":"","@2":"AQI"}
+ok@m-public-key--reply	ok {"public_key":"","@2":"AQI"}
+ok@m-public-key--results	{"public_key":"AP9B","@2":"AQI"}
+ok@m-public-key--reply	ok {"public_key":"AP9B","@2":"AQI"}
+err@m-public-key--results	{ "public_key":""}
+err@m-public-key--reply	ok { "public_key":""}
+err@m-public-key--reply	OK {"public_key":""}
+err@m-public-key--results	{ "public_key":"AP9B"}
+err@m-public-key--reply	ok { "public_key":"AP9B"}
+err@m-public-key--reply	OK {"public_key":"AP9B"}
 ok@e-not-now	{"waits_for":"deciding"}
 ok@e-not-now	{"waits_for":"root_key"}
 ok@e-not-now	{"waits_for":"renewing"}

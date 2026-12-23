@@ -11,7 +11,7 @@ use aspis_keys::job::{Job, Outcome};
 use aspis_keys::service::{KeyState, ManageError, Phase, Problem, SignError, WaitsFor};
 use aspis_keys::world::{Note, Piece, SECOND, STORAGE_LIMIT};
 use aspis_keys::{Page, Purpose, ROWS, Row, WrappingKey};
-use aspis_object_id::ObjectId;
+use aspis_object_id::{ObjectId, authority};
 use common::model::*;
 
 const NOW: i64 = 1_800_000_000;
@@ -1324,6 +1324,69 @@ fn a_stopped_service_does_not_say_that_a_key_is_gone() {
     until(&mut keys, "failure", |k| k.phase() == Phase::Failed);
     assert_eq!(keys.public_key(&tree), Err(SignError::Stopped));
     assert_eq!(keys.info(&tree), Err(SignError::Stopped));
+}
+
+/// `public_key` of `aspis.keys.manage`: the genesis key's and every row's,
+/// also a locked one's, and never a session that signs. Each answer is what
+/// the disk has.
+#[test]
+fn the_public_keys_need_no_session_that_signs() {
+    let (world, mut keys, tree) = with_tree(41);
+    let genesis = world.see().disk.slot().unwrap().public_key().to_vec();
+    assert_eq!(keys.public_key_of(None), Ok(&genesis[..]));
+    let public: &[u8; 2350] = genesis.as_slice().try_into().unwrap();
+    assert_eq!(keys.status().node, Some(authority::node(public)));
+    let operational = keys.bind(Purpose::Operational).unwrap();
+    let on_disk = world.see().disk.keys();
+    assert_eq!(on_disk.len(), 2);
+    for (_, row) in &on_disk {
+        let key = row.about().key;
+        assert!([operational, tree].contains(&key));
+        assert_eq!(keys.public_key_of(Some(&key)), Ok(row.public_key()));
+    }
+    // It asks nobody outside, and changes nothing.
+    let (ops, changes) = (world.see().ops, world.see().changes);
+    keys.public_key_of(None).unwrap();
+    assert_eq!((world.see().ops, world.see().changes), (ops, changes));
+    // A key that is gone, and one that never was.
+    keys.destroy(&tree).unwrap();
+    let nobody = ObjectId::from_octets([1; 32]);
+    for key in [tree, nobody] {
+        let answer = keys.public_key_of(Some(&key));
+        assert_eq!(answer, Err(ManageError::NoSuchKey));
+    }
+    // In another machine the genesis key is a new one, and a realm's keys are
+    // locked.
+    let ca = keys.create(Purpose::RpcCa).unwrap();
+    settle(&mut keys);
+    let public = keys.public_key_of(Some(&ca)).unwrap().to_vec();
+    let keys = moved(&world, keys);
+    assert_eq!(state(&keys, &ca), Some(KeyState::Locked));
+    assert_eq!(keys.public_key_of(Some(&ca)), Ok(&public[..]));
+    assert_ne!(keys.public_key_of(None), Ok(&genesis[..]));
+}
+
+/// Before the table is read, a key isn't said to be gone, and once the
+/// service has stopped nothing is said of any.
+#[test]
+fn a_public_key_waits_for_the_table() {
+    let (world, keys, tree) = with_tree(42);
+    drop(keys);
+    world.reboot();
+    let mut keys = world.start(true);
+    let mut bound = Bound::new(500, 20);
+    while keys.phase() != Phase::Serving {
+        bound.step();
+        let waits = Err(ManageError::NotNow(WaitsFor::Deciding));
+        assert_eq!(keys.public_key_of(Some(&tree)), waits);
+        assert_eq!(keys.public_key_of(None), waits);
+        turn(&mut keys);
+    }
+    keys.public_key_of(Some(&tree)).unwrap();
+    keys.public_key_of(None).unwrap();
+    keys.clear();
+    assert_eq!(keys.public_key_of(Some(&tree)), Err(ManageError::Stopped));
+    assert_eq!(keys.public_key_of(None), Err(ManageError::Stopped));
 }
 
 /// The eventcount advances when `status` or `list` changes, and only then.

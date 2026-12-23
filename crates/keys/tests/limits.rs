@@ -70,6 +70,7 @@ fn a_dropped_mark_keeps_the_server_from_starting() {
         "public_key",
         // aspis.keys.manage
         "certify_node",
+        "public_key",
         // aspis.keys.root
         "make",
         "open",
