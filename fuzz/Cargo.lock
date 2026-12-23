@@ -366,9 +366,11 @@ version = "0.1.0"
 dependencies = [
  "aspis-call",
  "aspis-crypto",
+ "aspis-interfaces",
  "aspis-net",
  "aspis-object-id",
  "aspis-quic",
+ "aspis-startup-block",
  "aspis-time",
  "aspis-x509",
  "bytes",

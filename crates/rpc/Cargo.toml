@@ -21,6 +21,11 @@ autotests = false
 [dependencies]
 # The messages of kernel IPC, whose types this crate shares.
 aspis-call.workspace = true
+# The binding of aspis.rpc.node, which the engine serves to other nodes, and
+# of aspis.rpc.peers, which this node's programs call.
+aspis-interfaces.workspace = true
+# Request IDs that stay on this node.
+aspis-startup-block.workspace = true
 # The wire codecs and the system errors.
 idl-rt = { workspace = true, features = ["rpc"] }
 # The connections of `peers`: TLS and QUIC, certificates, where nodes are,
@@ -36,6 +41,8 @@ bytes.workspace = true
 zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
+# The managers and the clients that the engine's calls are tested between.
+aspis-call = { workspace = true, features = ["testing"] }
 # The reference matcher, for grammars/call-header.abnf.
 abnf.workspace = true
 
@@ -73,3 +80,11 @@ path = "tests/peers.rs"
 [[test]]
 name = "peers_random"
 path = "tests/peers_random.rs"
+
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
+
+[[test]]
+name = "calls_random"
+path = "tests/calls_random.rs"

@@ -27,12 +27,12 @@
 //! the same octets.
 //!
 //! These are pure functions, for one frame or one message, and allocate
-//! nothing. Which session ID belongs to whom, which capabilities a node has
-//! exported, and what a repeated request gets, are for the network server's
-//! engine (C29, later).
+//! nothing. The network server's engine does, in two parts:
 //!
-//! - [`peers`]: the engine's first part, which does allocate: who the other
-//!   nodes are, and one QUIC connection to each.
+//! - [`peers`]: who the other nodes are, and one QUIC connection to each.
+//! - [`calls`]: the calls on those connections: which session ID belongs to
+//!   whom, which capabilities this node has exported, and what a repeated
+//!   request gets.
 //!
 //! The crate is `no_std`, has no `unsafe` code and never panics on its input
 //! (ADR 0068, rules 1 and 2).
@@ -47,6 +47,7 @@
     clippy::unreachable
 )]
 
+pub mod calls;
 pub mod cap;
 pub mod codes;
 pub mod deadline;

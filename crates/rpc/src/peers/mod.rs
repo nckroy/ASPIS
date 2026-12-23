@@ -56,10 +56,12 @@
 //! has at the address, of which each has one at a time. One signature is
 //! made at a time.
 //!
-//! # What isn't here yet
+//! # Calls
 //!
-//! Calls. A stream that isn't a hello is reset with `ASPIS_REJECTED`, which
-//! says that no manager has seen it.
+//! They are [`crate::calls`]'s, which reads and writes the streams of the
+//! confirmed connections here. Until it says that it is there
+//! ([`Peers::take_calls`]), a stream that isn't a hello is reset with
+//! `ASPIS_REJECTED`, which says that no manager has seen it.
 
 pub mod ask;
 pub mod limits;
@@ -300,6 +302,8 @@ pub struct Peers<T: Tls> {
     stateless: VecDeque<(SocketAddr, Vec<u8>)>,
     /// The connection that sent last.
     sent: usize,
+    /// Somebody else reads the streams that aren't a hello.
+    calls: bool,
 }
 
 impl<T: Tls> Peers<T> {
@@ -334,6 +338,7 @@ impl<T: Tls> Peers<T> {
             events: VecDeque::new(),
             stateless: VecDeque::new(),
             sent: 0,
+            calls: false,
         }
     }
 
@@ -463,6 +468,42 @@ impl<T: Tls> Peers<T> {
     pub fn numbers(&self, node: &ObjectId) -> Option<([u8; 16], [u8; 16])> {
         let peer = self.peers.get(node)?;
         peer.ours.zip(peer.theirs)
+    }
+
+    // ---- What calls need ------------------------------------------------------
+
+    /// Leaves every stream but a hello to [`crate::calls`], from now on.
+    pub fn take_calls(&mut self) {
+        self.calls = true;
+    }
+
+    /// The connections that carry calls, with whom, the ones that are
+    /// leaving among them.
+    pub(crate) fn roads(&self) -> Vec<(LinkId, ObjectId)> {
+        let open = self.links.values().filter(|l| l.stage.is_confirmed());
+        open.filter_map(|l| Some((l.id, l.node?))).collect()
+    }
+
+    /// The connection of this name, though it may be over: what came before
+    /// it was can still be read.
+    pub(crate) fn quic(&mut self, link: LinkId) -> Option<&mut Connection> {
+        let mut all = self.links.values_mut();
+        all.find(|l| l.id == link).map(|l| &mut l.quic)
+    }
+
+    /// The peer broke a rule that a working one can't.
+    pub(crate) fn broke_a_rule(&mut self, turn: &mut Turn<'_>, link: LinkId) {
+        let at = self.links.iter().find(|(_, l)| l.id == link);
+        if let Some(at) = at.map(|(at, _)| *at) {
+            self.close(turn, at, Close::Protocol, Why::Protocol);
+        }
+    }
+
+    /// Whether this node tries to have a connection to `node`, or would if
+    /// it had none.
+    pub fn is_wanted(&self, node: &ObjectId, now: u64) -> bool {
+        let dial = self.wanted.get(node);
+        dial.is_some_and(|d| d.held || d.until > now)
     }
 
     // ---- What comes in -------------------------------------------------------
@@ -959,7 +1000,7 @@ impl<T: Tls> Peers<T> {
         let Some(link) = self.links.get_mut(&at) else {
             return;
         };
-        if link.stage.is_confirmed() && link.turn_away() {
+        if link.stage.is_confirmed() && !self.calls && link.turn_away() {
             self.close(turn, at, Close::Protocol, Why::Protocol);
         }
     }
