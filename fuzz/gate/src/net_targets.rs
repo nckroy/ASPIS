@@ -79,8 +79,8 @@ kinds! {
         Message::Router(_) => "announcement",
         Message::Query(_) => "query",
         Message::Echo(_) => "echo",
-        Message::Datagram(_) => "datagram",
-        Message::Segment(_) => panic!("TCP comes in only with `time-flows`"),
+        // `again` ends the run at a segment.
+        Message::Datagram(_) | Message::Segment(_) => "datagram",
     }
     fn difference(d: Difference) {
         Difference::PortZero => "differs-port-zero",
@@ -316,7 +316,8 @@ fn again(got: &Received<'_>) {
             data: d.data,
             hop_limit: 64,
         },
-        Message::Router(_) | Message::Query(_) | Message::Echo(_) | Message::Segment(_) => return,
+        Message::Segment(_) => panic!("TCP comes in only with `time-flows`"),
+        Message::Router(_) | Message::Query(_) | Message::Echo(_) => return,
     };
     let path = Path {
         from: got.mac,
