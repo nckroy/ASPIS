@@ -35,6 +35,8 @@ aspis-call.workspace = true
 # builder and the exit trap (K65, K81).
 aspis-rt.workspace = true
 aspis-interfaces.workspace = true
+# The IDs of the objects that the storage server's clients create (C22).
+aspis-object-id.workspace = true
 aspis-startup-block.workspace = true
 # What a pager evicts when the memory server asks (C83).
 aspis-pager.workspace = true

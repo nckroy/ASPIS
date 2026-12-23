@@ -29,7 +29,8 @@
 //!   the processor's and the one that a client plays.
 //! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
 //!   generator, and what that needs, as a production image has them.
-//! - [`Table::StoreStart`]: the storage server and the disk's drivers
+//! - [`Table::StoreStart`], [`Table::Store`] and [`Table::StoreMemory`]: the
+//!   storage server, the disk's drivers and the server's clients
 //!   (`crate::test_store`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
@@ -83,6 +84,8 @@ pub enum Table {
     Entropy,
     EntropyBus,
     StoreStart,
+    Store,
+    StoreMemory,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -92,7 +95,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 14] = [
+    pub const ALL: [Table; 16] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -107,6 +110,8 @@ impl Table {
         Table::Entropy,
         Table::EntropyBus,
         Table::StoreStart,
+        Table::Store,
+        Table::StoreMemory,
     ];
 
     pub fn name(self) -> &'static str {
@@ -125,6 +130,8 @@ impl Table {
             Table::Entropy => "entropy",
             Table::EntropyBus => "entropy-bus",
             Table::StoreStart => "store-start",
+            Table::Store => "store",
+            Table::StoreMemory => "store-memory",
         }
     }
 
@@ -145,7 +152,9 @@ impl Table {
             Table::Attack => attack(),
             Table::Entropy => entropy(),
             Table::EntropyBus => entropy_bus(),
-            Table::StoreStart => Vec::new(),
+            Table::StoreStart => test_store::first(),
+            Table::Store => test_store::clients(),
+            Table::StoreMemory => test_store::large(),
         }
     }
 
@@ -181,7 +190,8 @@ impl Table {
             }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
-            Table::StoreStart => test_store::start(),
+            Table::StoreStart | Table::Store => test_store::table(self.whole()),
+            Table::StoreMemory => test_store::with_memory(self.whole()),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -204,7 +214,9 @@ impl Table {
             | Table::Attack
             | Table::Entropy
             | Table::EntropyBus
-            | Table::StoreStart => PHASES_MS,
+            | Table::StoreStart
+            | Table::Store
+            | Table::StoreMemory => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

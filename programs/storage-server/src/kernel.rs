@@ -4,10 +4,6 @@
 //! The kernel's calls that the server's logic wants done: the driver's
 //! buffer, the open objects' pages, and the server's own sight of them.
 //! Nothing is decided here.
-//!
-//! **Not run yet:** an object's memory comes from the cache job, which the
-//! root server doesn't make so far. Its slots are empty, so
-//! [`Pager::make`] answers that it can't, and no object is ever open.
 
 use aspis_call::badge::Badge;
 use aspis_driver::{Calls, Process};

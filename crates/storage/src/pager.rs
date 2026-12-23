@@ -146,6 +146,8 @@ pub struct Storage<'m, M: Machine> {
     page: &'m mut Block,
     /// When this turn began.
     began: u64,
+    /// Whether nobody has asked yet how long it took ([`Storage::took`]).
+    timed: bool,
     stopped: bool,
     /// Whether the process was asked to finish ([`Storage::finish`]).
     pub(crate) finishing: bool,
@@ -176,6 +178,7 @@ impl<'m, M: Machine> Storage<'m, M> {
             line,
             page,
             began: 0,
+            timed: false,
             stopped: false,
             finishing: false,
             finished: false,
@@ -226,6 +229,16 @@ impl<'m, M: Machine> Storage<'m, M> {
     pub(crate) fn begin(&mut self) {
         self.line.turn();
         self.began = self.process.now_ms();
+        self.timed = true;
+    }
+
+    /// How long the turn took that ends at `now`. 0 if none began since the
+    /// last question.
+    pub(crate) fn took(&mut self, now: u64) -> u64 {
+        match core::mem::take(&mut self.timed) {
+            true => now.saturating_sub(self.began),
+            false => 0,
+        }
     }
 
     fn is_late(&mut self) -> bool {

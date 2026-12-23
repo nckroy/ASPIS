@@ -28,6 +28,14 @@ pub const DISK: &str = "disk";
 const STORAGE_AT: u8 = 140;
 /// The memory of a run, all of which the server takes at its start.
 const PAGES: u32 = 1_024;
+/// The pages of the job that pays for the open objects, reserved and at the
+/// most. Past the first the memory server lends, and has the storage server
+/// give pages back. So this entry comes after the memory server's.
+const CACHE_PAGES: u32 = 256;
+const CACHE_LIMIT_PAGES: u32 = 1_024;
+/// That job's piece, a power of two in octets: 4 KiB for each object that may
+/// be open.
+pub const CACHE_PIECE_BITS: u8 = aspis_boot::check::MIN_CACHE_PIECE_BITS;
 /// How long it may take to get ready, and to finish: a mount replays the log
 /// of the last run, and the end is one of its longest turns, the seed and
 /// the checkpoint (ADR 0081, rule 4).
@@ -61,6 +69,7 @@ pub fn server() -> Entry {
     Entry::server(STORAGE, PROGRAM)
         .thread(Thread::on(2).priority(STORAGE_AT).budget_us(2_000, 25_000))
         .pages(PAGES, PAGES)
+        .cache(CACHE_PAGES, CACHE_LIMIT_PAGES, CACHE_PIECE_BITS)
         .table_bits(9)
         .serves(STORE, STORAGE_AT)
         .waits_for(ready(VIRTIO_BLK))

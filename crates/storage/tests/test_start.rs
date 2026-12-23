@@ -11,7 +11,7 @@ use aspis_storage::{
     disk::Line,
     handed::PAGE_LEN,
     start::{End, Random, begin, exchange_seed},
-    test_start::{MARKER, NoLock, Stream, Values, page},
+    test_start::{AUTHORITY, AUTHORITY_MARKER, MARKER, NoLock, Stream, Values, page},
     testing::{Outside, Rooms},
 };
 use aspis_store::{
@@ -180,4 +180,18 @@ fn without_values_nothing_is_written() {
 #[test]
 fn the_marker_is_the_one_that_is_looked_for() {
     assert_eq!(MARKER, b"ASPIS-TEST-DISKKEY");
+    assert_eq!(AUTHORITY_MARKER, b"ASPIS-TEST-AUTHORITY");
+}
+
+/// The boot test's clients mint under the authority that the server has a row
+/// for. Nothing in the store asks for that so far, so only this says when one
+/// of the two is changed.
+#[test]
+fn the_clients_have_the_servers_authority() {
+    let clients = include_str!("../../../programs/test-entry/src/stored/mod.rs");
+    let server = include_str!("../src/test_start.rs");
+    let octets = "Uuid::from_octets(*b\"aspis-\\x80t\\x80est-aut\")";
+    assert!(clients.contains(octets) && server.contains(octets));
+    assert_eq!(AUTHORITY.octets(), *b"aspis-\x80t\x80est-aut");
+    assert!(AUTHORITY.is_v8());
 }

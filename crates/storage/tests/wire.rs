@@ -29,6 +29,7 @@ use aspis_session::{
     testing::{Fault, MEMORY, Thread},
 };
 use aspis_storage::{
+    calls::LONGEST_TURN_MS,
     disk::Line,
     open::{MOST_EACH, ROWS, Slots, Table},
     pager::{Machine, Pager, Storage, Window},
@@ -253,6 +254,8 @@ struct World {
     lines: Rc<RefCell<Vec<String>>>,
     /// How often the server reported that it has failed.
     reports: Rc<Cell<u32>>,
+    /// The server's longest turn.
+    longest: Rc<Cell<u64>>,
     run: Cell<Option<(&'static Volume, Key)>>,
     runs: Cell<u16>,
 }
@@ -269,6 +272,7 @@ impl World {
             done: Rc::default(),
             lines: Rc::default(),
             reports: Rc::default(),
+            longest: Rc::default(),
             run: Cell::new(None),
             runs: Cell::new(0),
         };
@@ -295,6 +299,7 @@ impl World {
         };
         let (done, server_now) = (self.done.clone(), self.node.clone());
         let (random, reports) = (self.around.outside.clone(), self.reports.clone());
+        let longest = self.longest.clone();
         let run = &self.run;
         let cache = self.around.cache.clone();
         self.site.start_as::<4, 7, 50, 1, 40, 0, _>(
@@ -317,6 +322,7 @@ impl World {
                 let now = || server_now.now();
                 server.message();
                 for _ in 0..10_000 {
+                    longest.set(server.longest());
                     match server.step() {
                         // Something is due, and no message was there.
                         Step::Receive { until: Some(at) } if at <= now() => server.nothing(),
@@ -924,9 +930,19 @@ fn a_client_that_gives_up() {
     // 60 pages at 400 ms are 24 s.
     fill(2);
     w.takes.set(400);
+    let before = w.longest.get();
+    assert!(before < 2_000, "{before}");
     c.c.commit(&now(), req()).unwrap();
     w.takes.set(0);
+    let turn = 60 * 400..LONGEST_TURN_MS;
+    assert!(turn.contains(&w.longest.get()), "{}", w.longest.get());
     assert!(committed(2));
+    // The time between two turns is none.
+    w.longest.set(0);
+    w.node.pass(100_000);
+    assert!(committed(2));
+    c.close(1).unwrap();
+    assert!(turn.contains(&w.longest.get()), "{}", w.longest.get());
     assert!(w.volume().borrow().takes_changes());
 }
 

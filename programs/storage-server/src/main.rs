@@ -11,7 +11,12 @@
 //!    small shows now and not in the middle of a commit.
 //! 2. It opens the disk, finds the store's partition, and formats or mounts
 //!    the volume. It keeps a new seed for the next start.
-//! 3. It offers the root server the session that it is stopped with, as
+//! 3. It cuts the memory for the objects that may be open out of
+//!    `cache_memory`, which is the cache job's. If the root server gave it a
+//!    `cache_pager`, it registers its endpoint with the memory server, which
+//!    can then ask it for pages of that job. Without, or when that fails,
+//!    nobody asks.
+//! 4. It offers the root server the session that it is stopped with, as
 //!    number 0, and with `SEQUENCE=1` in its environment one of
 //!    `aspis.sequence/1`, as number 1. It hands over its grant minter, and
 //!    is ready.
@@ -24,9 +29,7 @@
 //! `root.storage.test-random` (`aspis_storage::test_start`): the server
 //! doesn't draw from the entropy service before C22's step 6, and no boot stub
 //! hands over the disk's key yet.
-//!
-//! **No object can be opened yet:** the memory for their pages is the cache
-//! job's, which comes with the clients.
+//! The authority of the test's objects gets its row here for the same reason.
 
 #![no_std]
 #![no_main]
@@ -47,10 +50,11 @@ use core::fmt;
 use core::hint::black_box;
 use core::marker::PhantomData;
 
-use aspis_boot::check::LIFECYCLE_OFFER;
+use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, CACHE_ROW_BITS, LIFECYCLE_OFFER};
 use aspis_boot::env;
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Bootstrap;
+use aspis_call::badge::Badge;
 use aspis_call::grants::Groups;
 use aspis_call::server::Issue;
 use aspis_call::session::Object;
@@ -61,9 +65,10 @@ use aspis_rt::exit::exit;
 use aspis_rt::handoff::InPlace;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
-use aspis_rt::untyped::Object as Kind;
-use aspis_session::{Parts, Rt, Turn, Until};
-use aspis_storage::calls::{self, Driver, Limit, ROOT_MS};
+use aspis_rt::untyped::{Object as Kind, Pool};
+use aspis_session::memory::{Lock, Pager};
+use aspis_session::{Kernel as _, Parts, Rt, Turn, Until};
+use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
 use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::handed::PAGE_LEN;
 use aspis_storage::open::{ROWS, Slots, Table};
@@ -75,7 +80,7 @@ use aspis_storage::test_start::{self, Stream, Values};
 use aspis_storage::volume::{self, MAX_BLOCKS, Room};
 use aspis_storage::wire::{LIFECYCLE, LIMITS, SEQUENCE, SERVED, Sessions};
 use aspis_store::cache::Tag;
-use aspis_store::{Block, Memory, Work};
+use aspis_store::{Block, Error, Memory, Work};
 use idl_rt::cap::CapArg;
 
 use kernel::{Buffer, Cache};
@@ -90,6 +95,11 @@ const BITMAPS: usize = Memory::bitmap_words(MAX_BLOCKS);
 const STACK: usize = 480 << 10;
 /// The number under which the root server is offered `aspis.sequence/1`.
 const SEQUENCE_OFFER: u16 = 1;
+/// How long the memory server has to hear a `done`. Clients wait for pages
+/// meanwhile, and it looks at the job's accounts without one.
+const DONE_MS: u64 = 200;
+/// A turn that takes longer than this is logged, if none was longer before.
+const LONG_TURN_MS: u64 = 500;
 
 // All of the memory that is large (module docs, 1).
 static FRAME: InPlace<[Block; FRAMES]> = InPlace::new([const { Block::ZERO }; FRAMES]);
@@ -139,11 +149,78 @@ impl<'p> Machine for Node<'p> {
     type Random = Stream<'p>;
 }
 
-/// Makes `call` to the root server, with a time of its own.
-fn root<R>(p: &Process<'_, '_>, call: impl FnOnce(Until) -> R) -> R {
+/// Makes `call`, which may take so many milliseconds, apart from whatever
+/// client is served.
+fn within<R>(p: &Process<'_, '_>, ms: u64, call: impl FnOnce(Limit) -> R) -> R {
     let kernel = &p.caller.kernel;
-    let limit = Limit::after(kernel, &p.caller.timing, ROOT_MS);
-    calls::apart(kernel, limit, call)
+    let limit = Limit::after(kernel, &p.caller.timing, ms);
+    calls::apart(kernel, limit, |_| call(limit))
+}
+
+/// Makes `call` to the root server.
+fn root<R>(p: &Process<'_, '_>, call: impl FnOnce(Until) -> R) -> R {
+    within(p, ROOT_MS, |limit| call(Until::At(limit.count())))
+}
+
+/// The memory of the objects that may be open, one piece of the cache job's
+/// for each.
+fn rows(p: &Process<'_, '_>) -> [Slots; ROWS] {
+    let mut pool = Pool::<1>::new();
+    let bits = CACHE_ROW_BITS + ROWS.ilog2() as u8;
+    let found = p.start.cap(CACHE_MEMORY);
+    if !found.is_some_and(|piece| pool.add(piece, bits, false)) {
+        say!(p, "no {CACHE_MEMORY}: its entry has no cache job");
+        end();
+    }
+    core::array::from_fn(|n| {
+        let untyped = p.slot();
+        if let Err(e) = pool.retype(Kind::Untyped(CACHE_ROW_BITS), 1, &untyped) {
+            say!(p, "{CACHE_MEMORY} is too small for {n} objects: {e:?}");
+            end();
+        }
+        Slots {
+            untyped,
+            pager: p.slot(),
+            memory: p.slot(),
+            read_only: p.slot(),
+        }
+    })
+}
+
+/// The memory server, if it lends to the cache job.
+type Lender<'p> = Option<Pager<'p, Rt>>;
+
+/// When the cache job may call the memory server again. Nobody else has a
+/// session for that job.
+static LOCK: Lock = Lock::new();
+
+/// Registers the endpoint as the cache job's pager, with the memory server.
+/// The store works without it, so a failure is only logged. Then the job
+/// never gets more than its reservation, once it has to give pages back.
+fn lender<'p>(
+    p: &Process<'p, '_>,
+    endpoint: CSlot,
+    server: &mut Server<'_, '_, Node<'_>>,
+) -> Lender<'p> {
+    let registration = p.start.cap(CACHE_PAGER).and_then(|a| p.start.slot(a))?;
+    let badge = Badge::kernel(server.key().value())?;
+    let badged = p.slot();
+    if let Err(e) = p.caller.kernel.mint(endpoint, badged, badge.0) {
+        say!(p, "no endpoint for the memory server: {e:?}");
+        return None;
+    }
+    let mut pager = Pager::new(p.caller, registration, &LOCK);
+    match within(p, MEMORY_MS, |limit| pager.register(badged, limit.count())) {
+        Ok(number) => {
+            server.registered(number);
+            say!(p, "the memory server has it as pager {number}");
+            Some(pager)
+        }
+        Err(e) => {
+            say!(p, "the memory server didn't take it as a pager: {e:?}");
+            None
+        }
+    }
 }
 
 /// Offers the root server a session of the interface at the place `served`.
@@ -256,14 +333,18 @@ fn run<'a, 'p: 'a>(
         end();
     }
 
+    match store.add_authority(&test_start::AUTHORITY) {
+        // It has its row since the first start.
+        Ok(()) | Err(Error::Exists) => {}
+        Err(e) => {
+            say!(p, "the test's authority has no row: {e:?}");
+            end();
+        }
+    }
+    line.turn();
+
     let endpoint = p.named("store");
-    let slots: [Slots; ROWS] = core::array::from_fn(|_| Slots {
-        untyped: p.slot(),
-        pager: p.slot(),
-        memory: p.slot(),
-        read_only: p.slot(),
-    });
-    let Some(table) = Table::new(p.run, slots) else {
+    let Some(table) = Table::new(p.run, rows(p)) else {
         panic!("no table for run {}", p.run);
     };
     let cache = Cache::new(p, endpoint);
@@ -272,6 +353,7 @@ fn run<'a, 'p: 'a>(
     let Some(mut server) = Server::new(&storage, p.caller.timing.hz) else {
         panic!("the server doesn't start");
     };
+    let lender = lender(p, endpoint, &mut server);
     let parts = Parts {
         endpoint,
         reply: p.make(Kind::Reply),
@@ -303,7 +385,7 @@ fn run<'a, 'p: 'a>(
     if let Err(e) = root(p, |until| manager.ready(until)) {
         panic!("ready: {e:?}");
     }
-    serve(p, &mut server, &mut sessions)
+    serve(p, &mut server, &mut sessions, lender)
 }
 
 /// The server's loop, for good.
@@ -311,9 +393,17 @@ fn serve(
     p: &Process<'_, '_>,
     server: &mut Server<'_, '_, Node<'_>>,
     sessions: &mut Sessions<'_>,
+    mut lender: Lender<'_>,
 ) -> ! {
     let mut buf = [0; MAX_INLINE];
+    let mut longest = LONG_TURN_MS;
+    // Whether the memory server has had pages back.
+    let mut evicts = false;
     loop {
+        if server.longest() > longest {
+            longest = server.longest();
+            say!(p, "the longest turn so far took {longest} ms");
+        }
         match server.step() {
             Step::Receive { until } => {
                 // The first count of that millisecond, or one after it.
@@ -325,8 +415,17 @@ fn serve(
                 }
             }
             Step::Do(piece) => {
-                // Nobody asks for pages yet, so there is nobody to tell.
-                let _ = server.work(piece);
+                let done = server.work(piece);
+                if let (Some(done), Some(pager)) = (done, &mut lender) {
+                    // One that isn't heard is no loss (`DONE_MS`).
+                    let heard = within(p, DONE_MS, |limit| {
+                        pager.done(done.ask, done.evicted, limit.count())
+                    });
+                    let n = done.evicted;
+                    if heard && n > 0 && !core::mem::replace(&mut evicts, true) {
+                        say!(p, "the first {n} pages went back to the memory server");
+                    }
+                }
             }
             Step::Report => {
                 say!(p, "the volume has stopped: it takes no more changes");

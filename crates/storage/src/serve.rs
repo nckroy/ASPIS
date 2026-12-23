@@ -449,6 +449,8 @@ pub struct Server<'c, 'm, M: Machine> {
     /// The volume's generation after the last turn.
     generation: u64,
     reported: bool,
+    /// How long the longest turn took, in milliseconds.
+    longest: Ms,
     /// Counts of the node's virtual timer in a second.
     hz: u64,
 }
@@ -474,6 +476,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             registry,
             key,
             reported: false,
+            longest: 0,
             hz,
         })
     }
@@ -482,6 +485,12 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// value goes into the badge of the endpoint that is registered.
     pub fn key(&self) -> Key {
         self.key
+    }
+
+    /// The memory server registered the endpoint with that key, under this
+    /// number.
+    pub fn registered(&mut self, number: u32) {
+        self.registry.registered(self.key, number);
     }
 
     /// The storage behind the server, for as long as nothing else has it.
@@ -587,12 +596,19 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         None
     }
 
+    /// How long the longest turn so far took, in milliseconds. While it runs,
+    /// every client waits, and each fault on an object.
+    pub fn longest(&self) -> Ms {
+        self.longest
+    }
+
     /// Tells the clock what the turn did to the volume.
     fn settle(&mut self) {
         let Some(mut s) = self.storage() else {
             return;
         };
         let now = s.process.now_ms();
+        self.longest = self.longest.max(s.took(now));
         let generation = s.store.info().generation;
         if generation != self.generation {
             self.generation = generation;

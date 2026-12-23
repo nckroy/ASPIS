@@ -225,6 +225,17 @@ pub const STORE_TEST: &[Program] = &[
     STORAGE_SERVER,
 ];
 
+/// The same with the memory server (C22).
+pub const STORE_TEST_MEMORY: &[Program] = &[
+    ROOT_SERVER,
+    TEST_ENTRY,
+    MEMORY_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    STORAGE_SERVER,
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {

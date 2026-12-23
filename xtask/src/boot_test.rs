@@ -74,8 +74,14 @@ enum Images {
     /// The same with a driver as its source (C21).
     EntropyBus,
     /// The table of `tools/boot-manifest/src/test_store.rs`: the storage
-    /// server on the boot disk (C22).
+    /// server on the boot disk, and one client that finds its object again in
+    /// the next boot (C22).
     StoreStart,
+    /// The same with every client.
+    Store,
+    /// The same with the memory server, and an object that is larger than
+    /// what the storage server's cache job may have.
+    StoreMemory,
 }
 
 /// The name of the copy in the tool's table.
@@ -102,6 +108,8 @@ impl Images {
             Images::Entropy => "entropy",
             Images::EntropyBus => "entropy-bus",
             Images::StoreStart => "store-start",
+            Images::Store => "store",
+            Images::StoreMemory => "store-memory",
         }
     }
 
@@ -112,7 +120,8 @@ impl Images {
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
-            Images::StoreStart => programs::STORE_TEST,
+            Images::StoreStart | Images::Store => programs::STORE_TEST,
+            Images::StoreMemory => programs::STORE_TEST_MEMORY,
             _ => programs::BOOT_TEST,
         }
     }
@@ -249,6 +258,9 @@ enum Store {
     /// there, and then the next one boots the same disk, with other random
     /// numbers. It must find the same volume, and leave something newer.
     Again(&'static Run),
+    /// The store's partition is empty at first, and this one boot must leave a
+    /// volume there.
+    Once,
     /// Octets are there that are no volume, and they must stay as they are.
     SomethingElse,
 }
@@ -1390,14 +1402,16 @@ const REGION: Run = Run {
 };
 
 /// The storage server makes a volume on an empty partition, and finishes it
-/// when the node shuts down. What `jobs` says of it shows how many pages it
-/// has left: all that it needs, it has taken by then.
+/// when the node shuts down. `kept` commits an object, and finds it in the
+/// second boot. What `jobs` says of the server shows how many pages it has
+/// left: all that it needs, it has taken by then.
 const STORE_START: Run = Run {
     name: STORE,
     images: Images::StoreStart,
     require: &[
         "storage: formatted a new volume of 16384 blocks, generation ",
         "storage: the start took ",
+        "kept: committed its object",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
         "1 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
@@ -1427,6 +1441,7 @@ const STORE_MOUNTS: Run = Run {
     require: &[
         "storage: mounted the volume of 16384 blocks, generation ",
         "storage: the start took ",
+        "kept: found what the last boot committed",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
     ],
@@ -1438,6 +1453,131 @@ const STORE_MOUNTS: Run = Run {
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
     off_within_s: 60,
+    ..EMPTY
+};
+
+/// The storage server's clients (`programs/test-entry/src/stored/`), and what
+/// a restart does to them.
+///
+/// - `virtio-blk` is started again while the volume has nothing to write.
+///   The server goes on over the new driver, and `worker`'s new run commits.
+/// - Then the server is started again. The clients that have nothing mapped
+///   bind again and find what they committed. `mapped` ends by a fault, a read
+///   of nothing (2), and nobody starts it again until C73 does.
+/// - `past-end` ends by a fault too: a page that its pager can't supply (3).
+/// - Each job of the server and of the drivers holds the same afterwards.
+const STORED: Run = Run {
+    name: "store",
+    images: Images::Store,
+    require: &[
+        "worker: did basic, set and many",
+        "worker: did shrink and revert",
+        " commits were given up, and the volume goes on",
+        " pages: written in ",
+        "worker: run 2 has committed all of its objects",
+        "owner: another manager's objects aren't there for it",
+        "ended past-end run 1: fault 3 at ",
+        "mapped: its object is gone, and it reads it",
+        "storage: the volume is finished, generation ",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("storage: formatted ", "ready storage run 1"),
+        ("past-end: reads past the end", "ended past-end run 1: "),
+        ("ready virtio-blk run 2", "started worker run 2"),
+        ("ended storage run 1: ", "storage: mounted "),
+        ("storage: mounted ", "ready storage run 2"),
+        ("ready storage run 2", "worker: found its objects"),
+    ],
+    reject: &[
+        "a thread panics: ",
+        "storage: the volume has stopped",
+        "stays registered",
+        "started storage run 3",
+    ],
+    script: &[
+        ("mapped: the volume has nothing more to write", "jobs"),
+        ("jobs of mapped: ", "restart virtio-blk"),
+        ("ready virtio-blk run 2", "restart worker"),
+        ("ready worker run 2", "restart storage"),
+        ("worker: found its objects after the restart", ""),
+        ("ever:owner: found its object after the restart", ""),
+        ("ever:ended mapped run 1: fault 2 at ", "jobs"),
+        ("jobs of mapped: ", "entries"),
+        ("entry mapped: ", "poweroff"),
+    ],
+    times: &[("storage: formatted ", 1), ("storage: mounted ", 1)],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of device-manager: ",
+        "jobs of pcie: ",
+        "jobs of virtio-blk: ",
+        "jobs of storage: ",
+    ],
+    healthy: &[
+        "entry virtio-blk: ",
+        "entry storage: ",
+        "entry worker: ",
+        "entry owner: ",
+    ],
+    // The first step waits for all of the clients' work.
+    script_step: LONG - 10,
+    limit_s: LONG,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Once),
+    ..EMPTY
+};
+
+/// A row of that, on another machine, and with a large object that takes most
+/// of the cache job. Its line says how long the server takes for each part.
+const fn stored(name: &'static str, config: &'static str, smp: u32) -> Run {
+    Run {
+        name,
+        config,
+        smp,
+        when: When::Nightly,
+        args: "root.worker.pages=900",
+        ..STORED
+    }
+}
+
+/// With the memory server: the cache job is registered beside the run's. It
+/// borrows for an object that is larger than it may be, so the memory server
+/// has the storage server write pages back and give them up. What `big` reads
+/// afterwards is what it wrote.
+const STORE_MEMORY: Run = Run {
+    name: "store-memory",
+    images: Images::StoreMemory,
+    when: When::Nightly,
+    require: &[
+        "storage is registered after ",
+        "storage's cache is registered after ",
+        "storage: the memory server has it as pager ",
+        " pages went back to the memory server",
+        "big: 1100 pages: written in ",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("ready memory run 1", "storage's cache is registered after "),
+        (
+            "storage's cache is registered after ",
+            "ready storage run 1",
+        ),
+        (" pages went back to the memory server", "big: 1100 pages: "),
+    ],
+    reject: &[
+        "a thread panics: ",
+        "storage: the volume has stopped",
+        "stays registered",
+        "memory run 1 reports ",
+    ],
+    script: &[(COMPLETE, "jobs"), ("jobs of big: ", "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    limit_s: LONG,
+    script_step: LONG - 10,
+    store: Some(Store::Once),
     ..EMPTY
 };
 
@@ -1863,6 +2003,13 @@ const RUNS: &[Run] = &[
         ..EMPTY
     },
     STORE_START,
+    STORED,
+    // On one core the server and its clients share one, whose time is mostly
+    // given out. On eight, more of them really run at once.
+    stored("store-1-core", "a72-v2", 1),
+    stored("store-max-v3", "max-v3", 4),
+    stored("store-8-cores", "a72-v2", 8),
+    STORE_MEMORY,
     STORE_FOREIGN,
 ];
 
@@ -2140,7 +2287,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Attack
         | Images::Entropy
         | Images::EntropyBus
-        | Images::StoreStart => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::StoreStart
+        | Images::Store
+        | Images::StoreMemory => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -2343,14 +2492,19 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
         let passed = judge(r, status, &seen).map_err(|e| format!("boot {n}: {e}"));
         passed.map(|()| seen)
     };
+    let look = |n| {
+        let is = store_disk::look(&disk, &test_value(r.name, KEY));
+        let is = is.map_err(|e| format!("the disk after boot {n}: {e}"))?;
+        eprintln!("xtask: after boot {n}: {is:?}");
+        Ok::<_, String>(is)
+    };
     match store {
+        Store::Once => {
+            let seen = boot(r, 1)?;
+            look(1)?;
+            Ok(seen)
+        }
         Store::Again(next) => {
-            let look = |n| {
-                let is = store_disk::look(&disk, &test_value(r.name, KEY));
-                let is = is.map_err(|e| format!("the disk after boot {n}: {e}"))?;
-                eprintln!("xtask: after boot {n}: {is:?}");
-                Ok::<_, String>(is)
-            };
             boot(r, 1)?;
             let first = look(1)?;
             let seen = boot(next, 2)?;
@@ -2581,10 +2735,12 @@ mod tests {
                 assert!(next.store.is_none());
             }
         }
-        let all = seen.len();
+        let disks = RUNS.iter().filter(|r| r.store.is_some()).count();
+        assert_eq!(disks, 7);
+        assert_eq!(seen.len(), 3 * disks);
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!((all, seen.len()), (6, 6));
+        assert_eq!(seen.len(), 3 * disks, "two of one value");
     }
 
     /// Each entry is started again once, in the order that the seed gives,

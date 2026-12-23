@@ -15,6 +15,8 @@
 //!   would draw the last run's prefix once more. Then it would seal
 //!   different blocks under one number, and no test would notice. The value
 //!   itself is another one at each start of the computer.
+//! - **The authority** of the objects' IDs is [`AUTHORITY`], which no node
+//!   has. The program gives it a row in the store at each start.
 //! - **The lock** has a format that no lock has, so nothing takes such a
 //!   disk for a real one.
 
@@ -42,6 +44,20 @@ pub const MARKER: &[u8; 18] = b"ASPIS-TEST-DISKKEY";
 /// or not the program can reach it.
 #[used]
 static KEPT: [u8; 18] = *MARKER;
+
+/// The authority that a test's objects are minted by. A node's own comes from
+/// its key (ADR 0070), which it has only once it is enrolled. The test
+/// programs have the same number (`programs/test-entry/src/stored/`).
+pub const AUTHORITY: Uuid = Uuid::from_octets(*b"aspis-\x80t\x80est-aut");
+
+const _: () = assert!(AUTHORITY.is_v8());
+
+/// What an image has that this authority is in. It is a marker of its own,
+/// since a build could have one of the two and not the other.
+pub const AUTHORITY_MARKER: &[u8; 20] = b"ASPIS-TEST-AUTHORITY";
+
+#[used]
+static AUTHORITY_KEPT: [u8; 20] = *AUTHORITY_MARKER;
 
 /// The two values (module docs).
 #[derive(Debug)]

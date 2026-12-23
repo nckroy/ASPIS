@@ -646,6 +646,9 @@ const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 /// `aspis_storage::test_start`), which the server carries in a loaded segment
 /// in the boot test's images. There is no other build of it so far.
 const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
+/// The same of a build whose store takes a test's authority for the IDs of
+/// its objects (`aspis_storage::test_start::AUTHORITY`).
+const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
 
 /// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
 /// rule 13; `aspis_entropy::hook::MARKER`), which the service's test build
@@ -655,12 +658,13 @@ const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 5] = [
+const PROGRAM_MARKERS: [&[u8]; 6] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
+    AUTHORITY_MARKER,
 ];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
@@ -668,9 +672,10 @@ const PROGRAM_MARKERS: [&[u8]; 5] = [
 /// (C72) and `test.panic=reset`'s (C73), `aspis-rt`'s test trap module's
 /// ([`RT_TEST_MARKER`]), the boot monitor's ([`MONITOR_MARKER`]), the early
 /// shutdown's ([`EARLY_OFF_MARKER`]), the known disk key's
-/// ([`DISK_KEY_MARKER`]) and the seed hook's ([`SEED_HOOK_MARKER`]):
-/// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 11] = [
+/// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]) and the
+/// test authority's ([`AUTHORITY_MARKER`]): production images hold none of
+/// them.
+const TEST_MARKERS: [&[u8]; 12] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -682,6 +687,7 @@ const TEST_MARKERS: [&[u8]; 11] = [
     EARLY_OFF_MARKER,
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
+    AUTHORITY_MARKER,
 ];
 
 /// `svc #n` as the images hold it: little-endian, at a 4-byte-aligned
@@ -917,9 +923,9 @@ fn check_seed_hook(bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Checks that the storage server of the boot test's image holds
-/// [`DISK_KEY_MARKER`], where [`check_production`] would find it in a
-/// production image.
-fn check_disk_key(bytes: &[u8]) -> Result<(), String> {
+/// [`DISK_KEY_MARKER`] and [`AUTHORITY_MARKER`], where [`check_production`]
+/// would find them in a production image.
+fn check_storage(bytes: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let name = programs::STORAGE_SERVER.entry;
     let e = image
@@ -927,11 +933,13 @@ fn check_disk_key(bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| format!("the store test's initfs.img has no {name}"))?;
     aspis_elf::plan(e.data).map_err(|err| format!("{name}: aspis-elf refuses it: {err}"))?;
     let loaded = program_loaded(e.data);
-    if !loaded.iter().any(|l| has_marker(l, DISK_KEY_MARKER)) {
-        return Err(format!(
-            "the test {name} lacks {} in a loaded segment: check-production can't see it",
-            String::from_utf8_lossy(DISK_KEY_MARKER)
-        ));
+    for marker in [DISK_KEY_MARKER, AUTHORITY_MARKER] {
+        if !loaded.iter().any(|l| has_marker(l, marker)) {
+            return Err(format!(
+                "the test {name} lacks {} in a loaded segment: check-production can't see it",
+                String::from_utf8_lossy(marker)
+            ));
+        }
     }
     Ok(())
 }
@@ -966,7 +974,7 @@ fn check_test_markers() {
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
     check_seed_hook(&boot_test::entropy_image()).unwrap_or_else(|e| fail(e));
-    check_disk_key(&boot_test::store_image()).unwrap_or_else(|e| fail(e));
+    check_storage(&boot_test::store_image()).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 

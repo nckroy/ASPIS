@@ -230,8 +230,7 @@ fn a_driver_has_time_to_get_ready_under_load() {
 /// module says for it.
 #[test]
 fn each_entry_has_a_behavior() {
-    // The storage server's table has none of the two programs either.
-    let devices = [Table::Devices, Table::Faults, Table::StoreStart];
+    let devices = [Table::Devices, Table::Faults];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
         programs_dir().join(program).join("src").join(file).exists()
@@ -242,14 +241,10 @@ fn each_entry_has_a_behavior() {
     let main = programs_dir().join("test-entry/src/main.rs");
     let main = std::fs::read_to_string(main).expect("read");
     let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
-    let production = manifest(entries::production());
-    let is_production = |program: &str| {
-        let mut all = production.entries.iter();
-        all.any(|e| &*e.executable == program)
-    };
     for m in tables.map(Table::manifest) {
-        // Production's entries are other programs.
-        for e in m.entries.iter().filter(|e| !is_production(&e.executable)) {
+        // The servers and drivers that some of the tables have too.
+        let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");
+        for e in m.entries.iter().filter(|e| !is_other(e)) {
             let does = env::get(&e.environment, "BEHAVIOR").expect("a behavior");
             let does = std::str::from_utf8(does).expect("text");
             assert!(known("test-entry", does) || does == "forged", "{does}");

@@ -72,6 +72,7 @@ mod silent;
 mod sources;
 mod stopping;
 mod store;
+mod stored;
 mod threads;
 mod throng;
 mod waits;
@@ -387,6 +388,12 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"sources" => sources::run(p),
         b"stopping" => stopping::run(p),
         b"store" => store::run(p),
+        b"stored/big" => stored::big::run(p),
+        b"stored/kept" => stored::kept::run(p),
+        b"stored/mapped" => stored::mapped::run(p),
+        b"stored/owner" => stored::owner::run(p),
+        b"stored/past-end" => stored::past_end::run(p),
+        b"stored/worker" => stored::worker::run(p),
         b"threads" => threads::run(p),
         b"throng" => throng::run(p),
         _ => panic!("an unknown behavior: {}", p.name),
