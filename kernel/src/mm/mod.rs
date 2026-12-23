@@ -384,7 +384,7 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
     // The panic region, non-cacheable too, so that a reset, which empties
     // the caches, loses nothing of it (C73).
     let panic_va = panic_at.map(|pa| {
-        let r = (pa, crate::panic_region::BYTES);
+        let r = (pa, crate::panic_region::MAPPED);
         window
             .map(&t, &mut src, r, MemType::NonCacheable)
             .unwrap_or_else(|e| map_failed("the panic region", e))
@@ -478,8 +478,8 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
     // hold lines of it, though it never wrote there. Then it is the panic
     // path's.
     if let Some(va) = panic_va {
-        // SAFETY: the device window maps all of `BYTES`.
-        unsafe { arch::clean_invalidate(va, crate::panic_region::BYTES) };
+        // SAFETY: the device window maps all of `MAPPED`.
+        unsafe { arch::clean_invalidate(va, crate::panic_region::MAPPED) };
         crate::panic_region::mapped(va);
     }
 

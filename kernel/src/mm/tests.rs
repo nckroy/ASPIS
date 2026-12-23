@@ -317,11 +317,15 @@ crate::kernel_test!(panic_region_is_only_in_the_device_window, {
     let given = info().panic_region().expect("no panic region");
     let (pa, va) = state().panic_region.expect("the panic region isn't used");
     assert_eq!(pa, given.address);
-    assert!(given.size >= crate::panic_region::BYTES);
+    // This build's stub takes 8 MiB more, for `crate::testing::keeps`, and
+    // the kernel maps them as the rest.
+    let mapped = crate::panic_region::MAPPED;
+    assert_eq!(mapped, crate::panic_region::BYTES + (8 << 20));
+    assert!(given.size >= mapped);
     // 128 MiB above the start of RAM, on `virt`: the same in every boot.
     assert_eq!(pa, 0x4800_0000);
     let all = (pa, pa + given.size);
-    let used = (pa, pa + crate::panic_region::BYTES);
+    let used = (pa, pa + mapped);
     let c = classified();
     assert!(c.panic_region.contains(all.0, all.1));
     assert_eq!(c.panic_region.total(), given.size);
@@ -341,8 +345,10 @@ crate::kernel_test!(panic_region_is_only_in_the_device_window, {
         assert_eq!(leaf.attr_index, MAIR_NC);
         assert!(leaf.el1_write && leaf.pxn && leaf.uxn && leaf.device_bit);
     });
-    assert_eq!(found, crate::panic_region::BYTES);
-    assert_eq!(kernel_tables().walk(va).pa(va), Some(pa));
+    assert_eq!(found, mapped);
+    for at in [0, crate::panic_region::BYTES, mapped - PAGE_SIZE] {
+        assert_eq!(kernel_tables().walk(va + at).pa(va + at), Some(pa + at));
+    }
     // Neither RAM nor device untyped memory has any of it.
     each_piece(|u| {
         let piece = (u.base(), u.base() + u.size());

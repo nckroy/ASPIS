@@ -257,6 +257,7 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     #[cfg(aspis_test_build)]
     if s.test_panic_reset {
         s.test_panic = panic_region::testing::asked();
+        testing::keeps::check(s.test_panic);
     }
     #[cfg(aspis_test_build)]
     if s.test_on_panic_halt {

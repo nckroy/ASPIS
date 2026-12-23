@@ -1709,12 +1709,14 @@ const ATTACK_ENDED: Run = Run {
 
 /// The panic region survives a reset (C73; ADR 0082, rule 8): the first boot
 /// panics and resets by PSCI, and the second, in the same QEMU, finds the
-/// whole report. Its root server logs it once and clears it, and then boots
-/// to its end.
+/// whole report. Its root server logs it once and clears it, and then boots to
+/// its end. So do the 8 MiB behind it, which only test builds take, for the
+/// crash copies to come (C85; ADR 0098, rule 9;
+/// `kernel/src/testing/keeps.rs`).
 const REGION: Run = Run {
     name: "region",
     args: "test.panic=reset",
-    require: &["KERNEL PANIC: forced by test.panic"],
+    require: &["KERNEL PANIC: forced by test.panic", KEPT],
     end: End::PanicRebooted,
     ..EMPTY
 };
@@ -3656,6 +3658,8 @@ const LAST_BOOT: &str = "user:3: last boot: ";
 const SILENT: &str = "user:3: last boot: ended without a word";
 /// Its line once it has read the region again and the report is gone.
 const CLEARED: &str = "user:1: last boot: its report is cleared";
+/// What it says of the 8 MiB behind the panic region.
+const KEPT: &str = "keeps: all 2048 pages behind the panic region are as the last boot wrote them";
 /// The most seconds from that reset to the end of the second boot.
 const SECOND_BOOT: u64 = 90;
 
@@ -5324,6 +5328,7 @@ mod tests {
         panic: on the screen\n\
         panic: resetting, as test.panic=reset asks\n\
         aspis stub 0.1 at EL1\n\
+        keeps: all 2048 pages behind the panic region are as the last boot wrote them, in 9 us\n\
         panic region at 0x48000000: an earlier boot's panic report, whole, 166 bytes\n\
         user:3: last boot: KERNEL PANIC: forced by test.panic, to show the panic path (main.rs:3)\n\
         user:3: last boot: kernel build 0011\n\
@@ -5351,6 +5356,10 @@ mod tests {
         assert!(judge(r, 0, &SURVIVED.replace("panic: resetting", "")).is_err());
         let none = SURVIVED.replace("an earlier boot's panic report, whole", "no");
         assert!(judge(r, 0, &none).is_err());
+        // The 8 MiB behind the report changed, or nobody looked at them.
+        let changed = "keeps: 1 of 2048 pages behind the panic region changed, page 7 first";
+        assert!(judge(r, 0, &SURVIVED.replace(KEPT, changed)).is_err());
+        assert!(judge(r, 0, &SURVIVED.replace(KEPT, "")).is_err());
         // Every line of the report must be there, as it was, and no more.
         let lines: Vec<&str> = SURVIVED.lines().collect();
         for n in (0..lines.len()).filter(|&n| lines[n].starts_with(LAST_BOOT)) {
