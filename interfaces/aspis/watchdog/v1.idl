@@ -11,7 +11,8 @@ edition 2026;
 //! The watchdog runs on when its driver ends, and the driver's next run
 //! adopts it as it is. So a driver's end never stops the watch.
 //!
-//! C20b writes it, and publishes 1.0 once C73's root server has used it.
+//! 1.0 is published. C20b wrote it, and C73 published it, once its root server
+//! had armed and petted a watchdog with it.
 //!
 //! Its object ID is `reserved(0x0227)`, its number in ADR 0070's
 //! well-known table (rule 5).
