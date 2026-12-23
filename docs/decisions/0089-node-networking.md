@@ -4,7 +4,7 @@
 # 0089. Node networking
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22, updated 2026-12-23
 
 ## Context
 
