@@ -18,7 +18,7 @@ const ROUNDS: u32 = 3;
 const MOST: u64 = PAGES << (ROUNDS - 1);
 /// How long it waits for each commit. With the shortest alone, the server
 /// would mostly refuse the call before it begins.
-const WAITS_MS: [u64; 4] = [1, 20, 100, 300];
+const WAITS_MS: [u64; 2] = [1, 100];
 
 /// The most pages it maps.
 pub const MAPS: u64 = MOST;
