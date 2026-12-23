@@ -1667,6 +1667,17 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..ENTROPY_SEED
     },
+    // A seed that is too short ends the service, which doesn't go on with
+    // randomness of another kind than the run asked for.
+    Run {
+        name: "entropy-bad-seed",
+        args: "root.entropy.seed=0001",
+        when: When::Nightly,
+        require: &["root.entropy.seed isn't 32 to 64 octets in hexadecimal"],
+        reject: &["entropy: ready", "started sources"],
+        end: End::Line("boot stopped: entropy is critical"),
+        ..ENTROPY
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
