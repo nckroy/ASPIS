@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 
 use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey};
 use aspis_keys::{
-    About, AboutRoot, EmergencyKey, EmergencySecret, PrivateKey, Purpose, RecoveryKey, RootFile,
-    RootSecrets, Row, Signs, Slot, WrappingKey, row::Date,
+    About, AboutRoot, Emergency, EmergencyKey, EmergencySecret, PrivateKey, Purpose, RecoveryKey,
+    RootFile, RootSecrets, Row, Signs, Slot, WrappingKey, row::Date,
 };
 use aspis_object_id::{ObjectId, Uuid, authority};
 use aspis_x509::RealmDomain;
@@ -194,7 +194,7 @@ pub fn full_slot(realm: &str) -> Slot {
 /// The same with an emergency key.
 pub fn emergency_slot(realm: &str) -> Slot {
     let mut slot = full_slot(realm);
-    slot.emergency = Some(emergency_key());
+    slot.emergency = Some(emergency(realm));
     slot
 }
 
@@ -249,6 +249,14 @@ pub fn emergency_octets() -> ([u8; 32], Vec<u8>) {
 
 pub fn emergency_key() -> EmergencyKey {
     EmergencyKey::new(&emergency_octets().1).unwrap()
+}
+
+/// The same key, given for a realm.
+pub fn emergency(realm: &str) -> Emergency {
+    Emergency {
+        realm: RealmDomain::parse(realm).unwrap(),
+        key: emergency_key(),
+    }
 }
 
 /// The two secrets of the root key that is this test key.

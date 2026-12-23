@@ -223,7 +223,7 @@ fn opens_copies(node: &mut Node, realm: &ObjectId) {
     let slot = node.machine.see().disk.slot().expect("a node's identity");
     let has = slot.emergency.expect("the node has no emergency key");
     let of_the_file = emergency.public_key().unwrap();
-    assert_eq!(has.digest(), of_the_file.digest(), "it opens no copy");
+    assert_eq!(has.key.digest(), of_the_file.digest(), "it opens no copy");
     node.secrets.push(emergency.octets().to_vec());
 }
 

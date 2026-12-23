@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     Purpose, Row, Scheme, Slot,
-    emergency::{EmergencyDigest, EmergencyKey},
+    emergency::{Emergency, EmergencyDigest, EmergencyKey},
     row::About,
     scheme::{Signature, Statement},
     world::World,
@@ -350,8 +350,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
     ///
     /// With `emergency`, the slot also gets the emergency public key of that
     /// digest, in the same write as the realm. **It must be here already:** in
-    /// the slot, or left by the root key's session that ended last. Without
-    /// it, the slot keeps what it has.
+    /// the slot for this realm, or left by the root key's session that ended
+    /// last. Without it, the slot keeps the key that it has for this realm. A
+    /// key that a former identity had for another realm never stays.
     pub fn certify_node(
         &mut self,
         realm: &str,
@@ -412,7 +413,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
             return Err(ManageError::OtherRealm);
         }
         let is_it = |key: &&EmergencyKey| Some(key.digest()) == emergency;
-        let stored = slot.emergency.as_ref();
+        // A key of another realm's, which a former identity left, isn't this
+        // one's: that realm's file opens what is encrypted to it.
+        let stored = slot.emergency.as_ref().filter(|e| e.realm == *realm);
+        let stored = stored.map(|e| &e.key);
         let key = if emergency.is_none() || stored.filter(is_it).is_some() {
             stored
         } else {
@@ -420,13 +424,16 @@ impl<W: World, S: Scheme> Keys<W, S> {
             let left = self.emergency.as_ref().filter(is_it);
             Some(left.ok_or(ManageError::NoEmergency)?)
         };
-        if slot.realm.is_some() && key == stored {
+        let emergency = key.map(|key| Emergency {
+            realm: realm.clone(),
+            key: key.clone(),
+        });
+        if slot.realm.is_some() && emergency == slot.emergency {
             return Ok(None);
         }
-        let key = key.cloned();
         let mut new = Box::new(slot.again());
         new.realm = Some(realm.clone());
-        new.emergency = key;
+        new.emergency = emergency;
         Ok(Some(new))
     }
 

@@ -12,7 +12,7 @@
 
 use aspis_object_id::{ObjectId, Uuid};
 
-use crate::{job::Job, row::PAGE};
+use crate::{emergency::EmergencyDigest, job::Job, row::PAGE};
 
 /// A time of the monotonic clock, in nanoseconds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -238,6 +238,15 @@ pub enum Note {
     /// The slot couldn't be marked, so the next start may not know that this
     /// machine is a copy.
     MarkNotStored,
+    /// The slot has another emergency key than before, or none any more. So
+    /// from the next start on, the file of the root key that gave the former
+    /// one opens no new copy of a crashed server's memory.
+    OtherEmergency {
+        /// The digest of the key that it had.
+        was: EmergencyDigest,
+        /// The digest of the one that it has.
+        is: Option<EmergencyDigest>,
+    },
 }
 
 /// Whoever wants to know what the service is doing.

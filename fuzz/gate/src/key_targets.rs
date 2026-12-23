@@ -502,7 +502,7 @@ pub fn record_seeds() -> Seeds {
     push("slot-former", slot(&put(&full, 3_080, &[0; 16])));
     push("slot-domain", slot(&put(&full, full.len() - 5, b"-")));
     // The emergency key is the slot's last 1,216 octets, and the last of its
-    // numbers of 12 bits ends 64 octets before them.
+    // numbers of 12 bits ends 64 octets before them. Its realm is before it.
     let emergency = golden("slot-emergency");
     let key = emergency.len() - 1_216;
     push("slot-emergency", slot(&emergency));
@@ -510,7 +510,8 @@ pub fn record_seeds() -> Seeds {
         "slot-emergency-cut",
         slot(&emergency[..emergency.len() - 1]),
     );
-    let changes: [(&str, usize, &[u8]); 6] = [
+    let changes: [(&str, usize, &[u8]); 7] = [
+        ("realm", key - 5, b"-"),
         // 3,328 and 3,329, first and last.
         ("first", key, &[0x00, 0x0d]),
         ("first-over", key, &[0x01, 0x0d]),
@@ -524,7 +525,7 @@ pub fn record_seeds() -> Seeds {
         push(&name, slot(&put(&emergency, at, with)));
     }
     // One octet less, and all the lengths say so.
-    let short = put(&emergency, key - 8, &1_219u32.to_be_bytes());
+    let short = put(&emergency, key - 22, &1_233u32.to_be_bytes());
     let short = put(&short, key - 4, &1_215u32.to_be_bytes());
     push("slot-emergency-short", slot(&short[..short.len() - 1]));
 

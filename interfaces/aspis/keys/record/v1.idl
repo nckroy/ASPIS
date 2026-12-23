@@ -121,6 +121,18 @@ interface record {
         [sensitive] key: array<u8, 32>,
     }
 
+    /// The emergency public key, with the realm it was given for. Whoever has
+    /// that realm's root key file and recovery key opens what is encrypted to
+    /// it, so another realm's node must not use it.
+    [closed]
+    struct emergency {
+        /// The domain name of the realm.
+        realm: string<max_realm>,
+        /// X-Wing's public key, whose private half is in the realm's root key
+        /// file.
+        key: bytes<emergency_key_len>,
+    }
+
     /// The node's genesis identity, and what goes with it.
     struct genesis_record {
         /// The format's version: 1.
@@ -154,10 +166,10 @@ interface record {
         /// The realm that this identity was first certified for.
         realm: string<max_realm>?,
         /// The emergency public key, to which copies of crashed servers'
-        /// memory are encrypted. Its private half is in the realm's root key
-        /// file. **Nothing in this version protects it from whoever writes
-        /// the disk.**
-        emergency: bytes<emergency_key_len>?,
+        /// memory are encrypted. A new identity takes it over, and loses it if
+        /// it is certified for another realm. **Nothing in this version
+        /// protects it from whoever writes the disk.**
+        emergency: emergency?,
     }
 
     /// A key, in the key table. Everything but `wrapped` is the associated

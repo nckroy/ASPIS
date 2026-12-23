@@ -88,10 +88,11 @@ struct Judge {
     unreadable: BTreeMap<usize, Vec<u8>>,
     /// The wrapping key of each row that has a key in it.
     secrets: BTreeMap<usize, [u8; 32]>,
-    /// Each emergency key that `certify_node` was asked to store.
-    named: BTreeSet<EmergencyDigest>,
-    /// Whether the slot has one.
-    has_emergency: bool,
+    /// Each emergency key that `certify_node` was asked to store, with its
+    /// realm.
+    named: BTreeSet<(EmergencyDigest, String)>,
+    /// The one that the slot had when it was last looked at.
+    emergency: Option<(EmergencyDigest, String)>,
     /// The random octets of every signature.
     used: BTreeSet<Vec<u8>>,
     signatures: u64,
@@ -109,7 +110,7 @@ impl Judge {
             unreadable: BTreeMap::new(),
             secrets: BTreeMap::new(),
             named: BTreeSet::new(),
-            has_emergency: false,
+            emergency: None,
             used: BTreeSet::new(),
             signatures: 0,
         };
@@ -193,13 +194,20 @@ impl Judge {
         if self.expected == Expected::Fail {
             assert_eq!(sim.disk.slot[0], self.found, "a damaged slot was changed");
         }
-        // Whatever crashes and whatever the machine becomes, no slot loses the
-        // emergency key, and none has one that nobody named.
+        // Whatever crashes and whatever the machine becomes, no slot has an
+        // emergency key that nobody named for its realm, and none loses it but
+        // to another realm.
         if let Some(slot) = sim.disk.slot() {
-            let digest = slot.emergency.as_ref().map(|e| *e.digest());
-            assert!(digest.is_none_or(|d| self.named.contains(&d)));
-            assert!(digest.is_some() || !self.has_emergency, "it is lost");
-            self.has_emergency = digest.is_some();
+            let realm = slot.realm.as_ref().map(|r| r.as_str());
+            let is = |e: &aspis_keys::Emergency| (*e.key.digest(), e.realm.as_str().to_string());
+            let has = slot.emergency.as_ref().map(is);
+            if let Some(has) = &has {
+                assert!(self.named.contains(has));
+                assert!(realm.is_none_or(|r| r == has.1), "another realm's");
+            } else if let Some((_, was)) = &self.emergency {
+                assert!(realm.is_some_and(|r| r != was), "it is lost");
+            }
+            self.emergency = has;
         }
         if let Some(named) = sim.disk.slot().and_then(|s| s.key_table) {
             let there = sim.disk.objects.contains_key(&named);
@@ -262,11 +270,14 @@ impl Judge {
             keys.root_client_left(us);
         }
         let digest = saved?.emergency;
-        self.named.insert(digest);
+        self.named.insert((digest, realm.to_string()));
         let certificate = keys.certify_node(realm, 1_800_000_000, Some(&digest));
         certificate.map_err(|e| format!("{e:?}"))?;
         let stored = self.world.see().disk.slot().unwrap().emergency.unwrap();
-        assert_eq!(*stored.digest(), digest);
+        assert_eq!(
+            (*stored.key.digest(), stored.realm.as_str()),
+            (digest, realm)
+        );
         Ok(())
     }
 
@@ -431,7 +442,7 @@ fn live_with_a_crash(n: usize, op: usize, when: When, same_boot: bool) -> bool {
     assert!(judge.signatures > 20);
     // The later identities have the emergency key, unless the crash was in
     // the part that names it.
-    assert!(judge.has_emergency || n == 2);
+    assert!(judge.emergency.is_some() || n == 2);
     true
 }
 
@@ -611,7 +622,7 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
         5 => sim.generation = None,
         6 => {
             sim.disk.set_slot(Vec::new());
-            judge.has_emergency = false;
+            judge.emergency = None;
             judge.damaged.clear();
             judge.unreadable.clear();
             judge.secrets.clear();

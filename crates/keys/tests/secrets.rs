@@ -63,7 +63,7 @@ fn no_type_prints_a_secret() {
     assert_eq!(format!("{:?}", wrapping_key(3)), "WrappingKey(..)");
     assert_eq!(format!("{:?}", both.emergency), "EmergencySecret(..)");
     // The public key shows the first octets of its digest.
-    let shown = format!("{:?}", slot.emergency.as_ref().unwrap());
+    let shown = format!("{:?}", slot.emergency.as_ref().unwrap().key);
     let digest = to_hex(emergency_key().digest());
     assert_eq!(shown, format!("EmergencyKey({}..)", &digest[..16]));
     assert_eq!(format!("{private:?}"), "PrivateKey(..)");
@@ -128,5 +128,5 @@ fn the_emergency_secret_is_in_no_place_but_the_file() {
         assert!(!disk.objects.values().flatten().any(|page| has(page)));
     }
     let slot = disks[2].slot().unwrap();
-    assert_eq!(*slot.emergency.unwrap().digest(), saved.emergency);
+    assert_eq!(*slot.emergency.unwrap().key.digest(), saved.emergency);
 }

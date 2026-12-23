@@ -99,7 +99,7 @@ def main():
             (13, long(bytes([0x77] * 16))),
             (14, object_id(0x10001, 0x0005)),
             (15, long(b"realm.test")),
-            (16, long(emergency)),
+            (16, long(b"realm.test") + long(emergency)),
         ]
     )
 
