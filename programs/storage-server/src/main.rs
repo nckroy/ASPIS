@@ -26,8 +26,9 @@
 //! server's endpoint, also while the server is in a long commit, and wakes
 //! the server if that waits.
 //!
-//! A start that fails says why and ends. The root server starts the entry
-//! again within its bound. Storage is critical, so past that the boot stops.
+//! A start that fails says why, and has the main thread end the process with
+//! status 1 ([`ear::end`]). The root server starts the entry again within its
+//! bound. Storage is critical, so past that the boot stops.
 //!
 //! **Only a test build has it so far.** The volume's key and its random
 //! numbers are the kernel arguments `root.storage.test-key` and
@@ -70,7 +71,6 @@ use aspis_driver::{Calls, Log, Process, now_ms, say, sleep_ms};
 use aspis_gpt::Scratch;
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_pager::registry::Done;
-use aspis_rt::exit::exit;
 use aspis_rt::handoff::InPlace;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
@@ -93,6 +93,7 @@ use aspis_store::cache::Tag;
 use aspis_store::{Block, Error, Memory, Work};
 use idl_rt::cap::CapArg;
 
+use ear::end;
 use kernel::{Buffer, Cache};
 
 /// Frames for the volume's tree.
@@ -303,11 +304,6 @@ fn offer(p: &Process<'_, '_>, sessions: &mut Sessions<'_>, served: u8, number: u
     if let Err(e) = offered {
         panic!("offer {number}: {e:?}");
     }
-}
-
-/// Ends the process. The log says why already.
-fn end() -> ! {
-    exit(1)
 }
 
 /// Writes one octet of each page of its frame.

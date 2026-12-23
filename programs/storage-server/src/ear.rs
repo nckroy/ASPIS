@@ -7,13 +7,17 @@
 //!
 //! The server gives it what it needs, before the memory server learns of the
 //! endpoint. Without a memory server it gets nothing, and sleeps for good.
+//!
+//! **It also ends the process when the start fails** ([`end`]): the root
+//! server can read an exit status only from the main thread.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Bootstrap;
 use aspis_call::limits::Timing;
-use aspis_driver::{Process, now_ms};
+use aspis_driver::{Process, now_ms, stay};
+use aspis_rt::exit::exit;
 use aspis_rt::handoff::Handoff;
 use aspis_rt::id;
 use aspis_rt::interfaces::address_space::v1 as space;
@@ -37,8 +41,29 @@ struct Given {
 }
 
 static GIVEN: Handoff<Given> = Handoff::new();
-/// 1 once something is in [`GIVEN`].
-static READY: AtomicU64 = AtomicU64::new(0);
+/// What the main thread is to do: 0 while nobody knows, and then one of these.
+static TOLD: AtomicU64 = AtomicU64::new(0);
+/// To listen: something is in [`GIVEN`].
+const LISTEN: u64 = 1;
+/// To end the process.
+const END: u64 = 2;
+
+/// Tells the main thread what to do. False: it knows something else already.
+fn tell(what: u64) -> bool {
+    let told = TOLD.compare_exchange(0, what, Ordering::Release, Ordering::Relaxed);
+    let _ = <AddressSpace as space::Calls>::word_wake(TOLD.as_ptr() as u64, 1);
+    told.is_ok()
+}
+
+/// Ends the process, whose start failed. The log says why already. The main
+/// thread does it, unless it listens. Then the root server learns only that
+/// the process ended.
+pub fn end() -> ! {
+    if !tell(END) {
+        exit(1);
+    }
+    stay()
+}
 
 /// Has the main thread listen on this endpoint, for good.
 pub fn listen(p: &mut Process<'_, '_>, endpoint: CSlot, bell: CSlot) {
@@ -55,15 +80,20 @@ pub fn listen(p: &mut Process<'_, '_>, endpoint: CSlot, bell: CSlot) {
         epoch: p.run,
     };
     assert!(GIVEN.put(given).is_ok(), "the main thread listens already");
-    READY.store(1, Ordering::Release);
-    let _ = <AddressSpace as space::Calls>::word_wake(READY.as_ptr() as u64, 1);
+    assert!(tell(LISTEN), "the main thread listens already");
 }
 
 /// The main thread's work.
 pub fn run() -> ! {
-    while READY.load(Ordering::Acquire) == 0 {
-        // It returns at once if the word has changed.
-        let _ = <AddressSpace as space::Calls>::word_wait(READY.as_ptr() as u64, 8, 0, None);
+    let told = loop {
+        match TOLD.load(Ordering::Acquire) {
+            // It returns at once if the word has changed.
+            0 => _ = <AddressSpace as space::Calls>::word_wait(TOLD.as_ptr() as u64, 8, 0, None),
+            told => break told,
+        }
+    };
+    if told == END {
+        exit(1);
     }
     let Some(mut g) = GIVEN.take() else {
         panic!("the main thread was given nothing");
