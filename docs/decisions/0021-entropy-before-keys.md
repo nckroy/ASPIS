@@ -4,7 +4,7 @@
 # 0021. Entropy: no key before the generator is seeded
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-23
 
 ## Context
 
@@ -49,10 +49,11 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - **CPU timing jitter** is a non-physical source. It is credited only at a rate measured on that platform.
    - **A persisted seed, and entropy an operator supplies,** are mixed in but never credited.
 5. **Long-lived keys need a physical source and prediction resistance.**
-   - This covers genesis keys ([0001](0001-object-identifiers.md)), CA (certificate authority) keys ([0020](0020-realm-certificate-authority.md)), federation keys ([0017](0017-openid-federation-membership.md)) and the tree-signing key ([0016](0016-authorization-sparse-merkle-tree.md)).
+   - This covers genesis keys ([0001](0001-object-identifiers.md)), CA (certificate authority) keys ([0020](0020-realm-certificate-authority.md)), federation keys ([0017](0017-openid-federation-membership.md)) and the tree-signing key ([0016](0016-authorization-sparse-merkle-tree.md)). It also covers the key of an encrypted volume, which lives as long as the volume ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10).
    - They are generated only when a physical source has contributed to the DRBG's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P): its sources aren't validated ([0076](0076-the-entropy-service.md), rule 7).
    - If no physical source is healthy, the request is refused at once with the eventcount to wait on, the caller's runtime waits, and the service reports what it is waiting for.
    - A long-lived RSA key takes 48 octets from the root for its seed, under this rule's conditions. `aspis-crypto` expands them with rule 8's DRBG to search for primes ([0069](0069-cryptography-libraries.md), rule 3). The search can fail, and the caller then asks for a fresh seed.
+   - The random values beside a volume's key aren't long-lived keys: the prefixes of its blocks' numbers and the nonce of its lock. They come from the generator as any other output does, after the gate (rule 2).
    - On a first boot the key service mints the genesis key as soon as this rule allows.
    - The genesis key is stored durably before any ID under its authority is written durably, and before enrollment. A crash between minting and storing loses only a key that nothing references, and the next boot mints again.
 6. **Creating a realm is a ceremony.**
