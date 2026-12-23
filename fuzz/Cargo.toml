@@ -30,7 +30,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = [".", "gate", "alloc", "cedar", "x509-oracle", "quinn-oracle"]
+members = [".", "gate", "alloc", "cedar", "x509-oracle", "quinn-oracle", "nts-peer"]
 
 # As the product workspace's, with cargo-fuzz's `--cfg fuzzing`.
 [workspace.lints.rust]
