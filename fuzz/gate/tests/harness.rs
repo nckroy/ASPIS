@@ -484,8 +484,9 @@ fn a_change_selects_its_targets() {
     // authzen-answer, whose one-way check matches against authzen.abnf,
     // key-record, whose oracle matches against its records', the rpc-
     // targets, whose oracles match against call-header.abnf, authz-state,
-    // whose oracle matches against the audit log's, and crash-copy, whose
-    // oracle matches against its head's.
+    // whose oracle matches against the audit log's, crash-copy, whose oracle
+    // matches against its head's, and net-settings, whose oracle matches
+    // against net-settings.abnf.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -519,7 +520,8 @@ fn a_change_selects_its_targets() {
             "rpc-frame",
             "rpc-translate",
             "authz-state",
-            "crash-copy"
+            "crash-copy",
+            "net-settings"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -867,8 +869,14 @@ fn a_change_selects_its_targets() {
     let net = ["net-frame", "net-stack", "net-dhcp"];
     assert_eq!(
         names(&["crates/net/src/receive.rs"]),
-        and(&net, &["rpc-peer"])
+        and(&net, &["rpc-peer", "net-settings"])
     );
+    for file in [
+        "grammars/net-settings.abnf",
+        "grammars/net-settings.vectors",
+    ] {
+        assert_eq!(names(&[file]), with(&["net-settings"]), "{file}");
+    }
     // C18's crate, its grammar and its vectors, which are the seeds of the
     // stream reader's target too, and C29's, which builds on the crate and
     // shares the files.
@@ -894,7 +902,8 @@ fn a_change_selects_its_targets() {
             "idl-front-end",
             "object-id-text",
             "x509-certificate",
-            "authzen-answer"
+            "authzen-answer",
+            "net-settings"
         ])
     );
     assert_eq!(
@@ -905,7 +914,8 @@ fn a_change_selects_its_targets() {
     // C18's targets that read a binding's names and numbers, C28's, whose
     // identities hold an ID, the tree- targets, whose keys are made of
     // them, key-record, whose keys have one each, authz-state, whose files
-    // do, and rpc-peer, whose nodes are called by theirs.
+    // do, rpc-peer, whose nodes are called by theirs, and net-settings, whose
+    // peers are.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -914,7 +924,8 @@ fn a_change_selects_its_targets() {
     id.extend(store);
     id.extend(x509);
     id.extend(tree);
-    id.extend(["authzen-answer", "key-record", "authz-state", "rpc-peer"]);
+    id.extend(["authzen-answer", "key-record", "authz-state"]);
+    id.extend(["rpc-peer", "net-settings"]);
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -1104,9 +1115,9 @@ fn nightly_shards() {
     // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
     // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
     // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
-    // shards to 10, 8 or 7 each. At 81 targets a shard would hold 9 (466
-    // s), and an eleventh comes (docs/design/call-language.md, "Seams for
-    // later", `--shard`).
+    // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each.
+    // At 81 targets a shard would hold 9 (466 s), and an eleventh comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1225,7 +1236,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
     assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
     assert_eq!(dirs("crash-copy"), ["crates/crash-copy/src"]);
-    for name in ["net-frame", "net-stack", "net-dhcp"] {
+    for name in ["net-frame", "net-stack", "net-dhcp", "net-settings"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }
     assert_eq!(
