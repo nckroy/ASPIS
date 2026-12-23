@@ -16,8 +16,9 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
-# The composite keys, and the cipher that wraps them (ADR 0069, rule 2).
-aspis-crypto = { workspace = true, features = ["composite", "aead"] }
+# The composite keys, the cipher that wraps them (ADR 0069, rule 2), and
+# X-Wing, for the emergency key (ADR 0098, rule 3).
+aspis-crypto = { workspace = true, features = ["composite", "aead", "sealed"] }
 # The records' bindings, and the runtime that decodes them.
 aspis-interfaces.workspace = true
 idl-rt.workspace = true
@@ -72,6 +73,10 @@ path = "tests/root_file.rs"
 [[test]]
 name = "root"
 path = "tests/root.rs"
+
+[[test]]
+name = "emergency"
+path = "tests/emergency.rs"
 
 [[test]]
 name = "limits"

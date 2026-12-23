@@ -119,6 +119,11 @@ fn before(seed: u64) -> Before {
     let operational = keys.bind(Purpose::Operational).unwrap();
     drop(keys);
     world.reboot();
+    // Every one of these starts has an emergency key to keep.
+    let mut slot = world.see().disk.slot().unwrap();
+    slot.emergency = Some(common::emergency_key());
+    let record = slot.encode().unwrap().octets().to_vec();
+    world.sim().disk.set_slot(record);
     Before {
         world,
         node,
@@ -151,7 +156,7 @@ fn quietly(before: &Before, keys: &mut Service) {
             assert_eq!(keys.confirm(key), Err(ManageError::NotNow(waits_for)));
             assert_eq!(keys.destroy(key), Err(ManageError::NotNow(waits_for)));
             assert_eq!(
-                keys.certify_node("realm.test", 1_800_000_000),
+                keys.certify_node("realm.test", 1_800_000_000, None),
                 Err(ManageError::NotNow(waits_for))
             );
         }
@@ -183,6 +188,7 @@ fn goes_on(before: &Before, boots: u64) {
     assert_eq!(slot.signs.disk_serial, before.world.see().serial);
     assert_eq!(slot.signs.vm_generation, before.world.see().generation);
     assert_eq!(slot.authority(), before.node);
+    assert_eq!(slot.emergency, Some(common::emergency_key()));
 }
 
 /// The node got a new identity, and its realm keys are locked.
@@ -200,6 +206,9 @@ fn renews(before: &Before, why: Why) {
     assert_eq!((slot.boots, slot.must_renew), (1, false));
     assert_eq!(slot.realm, None);
     assert_eq!(slot.key_table, old.key_table);
+    assert_eq!(slot.emergency, Some(common::emergency_key()));
+    let digest = *common::emergency_key().digest();
+    assert_eq!(keys.status().emergency, Some(digest));
     assert_eq!(slot.signs.disk_serial, before.world.see().serial);
     assert_eq!(slot.signs.vm_generation, before.world.see().generation);
     // The mark came before the search.

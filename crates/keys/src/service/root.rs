@@ -17,17 +17,23 @@
 //! the genesis key. More might not fit the process's heap, and running out of
 //! it ends the node. So `certify_node` waits while a root key is there, and
 //! what is compared with a root key that is there is compared as octets.
+//!
+//! **The emergency secret goes with the root key** (ADR 0098, rule 3): it is
+//! made with it, is in the same file, and is erased with it. After `end` of a
+//! saved key the emergency public key alone stays in memory, for
+//! [`Keys::certify_node`]. No other way to end a session leaves it.
 
 use alloc::{boxed::Box, vec::Vec};
 
-use aspis_crypto::{Zeroizing, aead, composite};
+use aspis_crypto::{Zeroizing, aead, composite, xwing};
 
 use super::{Keys, Phase, Trouble, WaitsFor};
 use crate::{
     Scheme,
-    root::{AboutRoot, FileError, RootFile},
+    emergency::{EmergencyDigest, EmergencyKey},
+    root::{AboutRoot, FileError, RootFile, RootSecrets},
     scheme::Signature,
-    secret::{PrivateKey, Record, RecoveryKey},
+    secret::{EmergencySecret, Record, RecoveryKey},
     world::{SECOND, Time, World},
 };
 
@@ -92,6 +98,15 @@ impl From<FileError> for RootError {
     }
 }
 
+/// What `make` and `open` return.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RootPublic<'a> {
+    /// The root's public key.
+    pub public_key: &'a [u8],
+    /// The digest of the emergency public key that goes with it.
+    pub emergency: &'a EmergencyDigest,
+}
+
 /// Everything of one client's session with a root key.
 pub(super) struct Session<K> {
     client: Client,
@@ -110,9 +125,11 @@ struct Staging {
 struct RootKey<K> {
     about: AboutRoot,
     open: Box<K>,
-    /// The octets again, to compare a file with without opening it.
-    private: PrivateKey,
+    /// The octets again, to compare a file with without opening it, and the
+    /// emergency secret.
+    secrets: RootSecrets,
     public: Vec<u8>,
+    emergency: EmergencyKey,
     /// Whether it was made here, and isn't one from a file.
     made: bool,
     /// Whether a file of it is known to be kept outside.
@@ -128,10 +145,18 @@ struct Sealed {
 }
 
 impl<K> RootKey<K> {
-    /// Whether a file that this recovery key opens is this key's. The file's
-    /// halves are a pair then, since the key's are.
-    fn is_in(&self, file: &RootFile, private: &PrivateKey) -> bool {
-        *file.about() == self.about && file.public_key() == self.public && private.is(&self.private)
+    /// Whether a file that this recovery key opens is this key's, with the
+    /// same emergency secret. The file's halves are a pair then, since the
+    /// key's are.
+    fn is_in(&self, file: &RootFile, secrets: &RootSecrets) -> bool {
+        *file.about() == self.about && file.public_key() == self.public && secrets.is(&self.secrets)
+    }
+
+    fn public(&self) -> RootPublic<'_> {
+        RootPublic {
+            public_key: &self.public,
+            emergency: self.emergency.digest(),
+        }
     }
 }
 
@@ -203,13 +228,17 @@ impl<W: World, S: Scheme> Keys<W, S> {
             .ok_or(RootError::NoRoot)
     }
 
-    /// `make`: the spare key becomes the realm's root key. Returns its public
-    /// key.
-    pub fn make_root(&mut self, client: Client, about: AboutRoot) -> Result<&[u8], RootError> {
+    /// `make`: the spare key becomes the realm's root key, and an emergency
+    /// secret is drawn.
+    pub fn make_root(
+        &mut self,
+        client: Client,
+        about: AboutRoot,
+    ) -> Result<RootPublic<'_>, RootError> {
         let made = self.try_make_root(client, about);
         self.tell();
         made?;
-        Ok(&self.root_key()?.public)
+        Ok(self.root_key()?.public())
     }
 
     fn try_make_root(&mut self, client: Client, about: AboutRoot) -> Result<(), RootError> {
@@ -227,8 +256,14 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if self.spare.is_none() {
             return Err(RootError::NoSpare);
         }
-        // A copy of this machine has the same spare.
-        self.look()?;
+        // The entropy service looks whether this machine is a copy before it
+        // answers: a copy has the same spare. The secret outlasts every key
+        // of a session, so its entropy is physical, as the recovery key's is.
+        let mut secret = Zeroizing::new([0; xwing::SECRET_KEY_LEN]);
+        self.fresh(&mut secret[..], true, &[xwing::SECRET_KEY_LEN])?;
+        let no_secret = RootError::NotNow(WaitsFor::Entropy);
+        let secret = EmergencySecret::new(&secret).ok_or(no_secret)?;
+        let emergency = secret.public_key().ok_or(no_secret)?;
         let spare = self.spare.take().ok_or(RootError::NoSpare)?;
         // The next one is searched for.
         self.due = self.rest;
@@ -238,8 +273,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
             RootKey {
                 about,
                 open,
-                private: spare.private,
+                secrets: RootSecrets {
+                    private_key: spare.private,
+                    emergency: secret,
+                },
                 public: spare.public.to_vec(),
+                emergency,
                 made: true,
                 saved: false,
                 sealed: None,
@@ -323,12 +362,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
         staging.area.octets().get(..staging.filled)
     }
 
-    /// The staged file, and the private key's octets in it.
+    /// The staged file, and the secrets in it.
     fn staged_key(
         &self,
         length: u16,
         recovery: &[u8; aead::KEY_LEN],
-    ) -> Result<(RootFile, PrivateKey), RootError> {
+    ) -> Result<(RootFile, RootSecrets), RootError> {
         let staged = self.staged().unwrap_or(&[]);
         if staged.len() != usize::from(length) {
             return Err(RootError::OutOfOrder {
@@ -337,22 +376,22 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
         let file = RootFile::read(staged)?;
         let recovery = RecoveryKey::new(recovery).ok_or(RootError::BadFile)?;
-        let private = file.open(&recovery)?;
-        Ok((file, private))
+        let secrets = file.open(&recovery)?;
+        Ok((file, secrets))
     }
 
-    /// `open`: the root key that is saved in the staged file. Returns its
-    /// public key.
+    /// `open`: the root key that is saved in the staged file, with its
+    /// emergency secret.
     pub fn open_root(
         &mut self,
         client: Client,
         length: u16,
         recovery: &[u8; aead::KEY_LEN],
-    ) -> Result<&[u8], RootError> {
+    ) -> Result<RootPublic<'_>, RootError> {
         let opened = self.try_open_root(client, length, recovery);
         self.tell();
         opened?;
-        Ok(&self.root_key()?.public)
+        Ok(self.root_key()?.public())
     }
 
     fn try_open_root(
@@ -362,23 +401,25 @@ impl<W: World, S: Scheme> Keys<W, S> {
         recovery: &[u8; aead::KEY_LEN],
     ) -> Result<(), RootError> {
         self.root_call(client)?;
-        let (file, private) = self.staged_key(length, recovery)?;
+        let (file, secrets) = self.staged_key(length, recovery)?;
         if let Ok(key) = self.root_key() {
-            return if key.is_in(&file, &private) {
+            return if key.is_in(&file, &secrets) {
                 Ok(())
             } else {
                 Err(RootError::Busy)
             };
         }
         self.look()?;
-        let open = S::open(&private, file.public_key()).ok_or(RootError::BadFile)?;
+        let open = S::open(&secrets.private_key, file.public_key()).ok_or(RootError::BadFile)?;
+        let emergency = secrets.emergency.public_key().ok_or(RootError::BadFile)?;
         self.hold(
             client,
             RootKey {
                 about: *file.about(),
                 open,
-                private,
+                secrets,
                 public: file.public_key().to_vec(),
+                emergency,
                 made: false,
                 saved: true,
                 sealed: None,
@@ -442,7 +483,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let sealed = recovery
             .zip(octets.last_chunk())
             .and_then(|(recovery, nonce)| {
-                let file = RootFile::seal(key.about, &key.private, &key.public, &recovery, nonce)?;
+                let file = RootFile::seal(key.about, &key.secrets, &key.public, &recovery, nonce)?;
                 let file = file.octets()?;
                 Some(Sealed { file, recovery })
             });
@@ -476,7 +517,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// `check`: whether what is staged is a file of this root key, which this
-    /// recovery key opens. Then the key may end.
+    /// recovery key opens, with both of its secrets. Then the key may end.
     pub fn check_root(
         &mut self,
         client: Client,
@@ -499,8 +540,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if !key.saved && key.sealed.is_none() {
             return Err(RootError::NotSealed);
         }
-        let (file, private) = self.staged_key(length, recovery)?;
-        if !key.is_in(&file, &private) {
+        let (file, secrets) = self.staged_key(length, recovery)?;
+        if !key.is_in(&file, &secrets) {
             return Err(RootError::BadFile);
         }
         let key = self.root_key_mut()?;
@@ -510,7 +551,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// `end`: erases the root key and all that goes with it, if it is saved.
-    /// It waits for nobody, and works whatever the service is doing.
+    /// It waits for nobody, and works whatever the service is doing. The
+    /// emergency public key stays. A repeat, whose first answer may have been
+    /// lost, finds no key and changes nothing.
     pub fn end_root(&mut self, client: Client) -> Result<(), RootError> {
         self.expire_root();
         if self.phase() == Phase::Serving {
@@ -524,7 +567,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 Err(RootError::Unchecked)
             }
             Some(_) => {
-                self.root = None;
+                if let Some(key) = self.root.take().and_then(|s| s.key) {
+                    self.emergency = Some(key.emergency);
+                }
                 Ok(())
             }
         };

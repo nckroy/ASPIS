@@ -11,14 +11,15 @@ use std::num::NonZeroU32;
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_keys::root::MAX_FILE;
 use aspis_keys::{
-    AboutRoot, Composite, FileError, PrivateKey, RecoveryKey, RootFile, Scheme, Unknown,
+    AboutRoot, Composite, EmergencySecret, FileError, RecoveryKey, RootFile, RootSecrets, Scheme,
+    Unknown,
 };
 use aspis_object_id::ObjectId;
 use common::*;
 
 /// Where the encrypted key's octets begin and end.
 fn wrapped_at(file: &[u8]) -> std::ops::Range<usize> {
-    file.len() - 4 - 432..file.len() - 4
+    file.len() - 4 - 464..file.len() - 4
 }
 
 /// The golden file, field by field.
@@ -45,31 +46,38 @@ fn recovery() -> RecoveryKey {
 
 /// Reads a file and opens it: what the service does with one, down to the
 /// pair.
-fn load(file: &[u8]) -> Result<(RootFile, PrivateKey), FileError> {
+fn load(file: &[u8]) -> Result<(RootFile, RootSecrets), FileError> {
     let file = RootFile::read(file)?;
-    let private = file.open(&recovery())?;
-    Composite::open(&private, file.public_key()).ok_or(FileError::Damaged)?;
-    Ok((file, private))
+    let secrets = file.open(&recovery())?;
+    Composite::open(&secrets.private_key, file.public_key()).ok_or(FileError::Damaged)?;
+    Ok((file, secrets))
 }
 
 #[test]
 fn the_golden_file_opens() {
     let golden = golden("root-file");
     println!("the file is {} octets", golden.len());
+    assert_eq!(golden.len(), 2_879);
     assert!(golden.len() < MAX_FILE);
     assert!(root_file().octets().unwrap().octets() == golden);
-    let (file, private) = load(&golden).unwrap();
+    let (file, secrets) = load(&golden).unwrap();
     assert_eq!(*file.about(), about_root());
     assert_eq!(file.public_key(), key("root").public);
-    assert!(private.octets()[..] == key("root").private);
+    assert!(secrets.private_key.octets()[..] == key("root").private);
+    let (secret, public) = emergency_octets();
+    assert!(*secrets.emergency.octets() == secret);
+    assert_eq!(secrets.emergency.public_key().unwrap().octets(), public);
+    let opens = secrets.emergency.secret_key().unwrap();
+    assert!(opens.public_key().to_bytes()[..] == public);
     assert!(file.octets().unwrap().octets() == golden);
 
     // The encryption by hand: the associated data is the file with `wrapped`
-    // empty.
+    // empty, and one tag covers both secrets.
     let covered = fields().with("wrapped", &[0; 4]);
-    let mut wrapped = vec![0; 432];
+    let plain = [&key("root").private[..], &secret].concat();
+    let mut wrapped = vec![0; 464];
     ChaCha20Poly1305Key::from_bytes(&RECOVERY)
-        .seal(&[0xb0; 12], &covered, &key("root").private, &mut wrapped)
+        .seal(&[0xb0; 12], &covered, &plain, &mut wrapped)
         .unwrap();
     assert!(wrapped == golden[wrapped_at(&golden)]);
 }
@@ -79,9 +87,9 @@ fn the_golden_file_opens() {
 fn no_other_length_is_a_file() {
     let golden = golden("root-file");
     let mut long = golden.clone();
-    long.resize(2_901, 0);
+    long.resize(2_933, 0);
     assert!(long.len() > golden.len());
-    for len in 0..=2_900 {
+    for len in 0..=2_932 {
         let read = RootFile::read(&long[..len]);
         if len == golden.len() {
             assert!(read.is_ok());
@@ -95,16 +103,18 @@ fn no_other_length_is_a_file() {
     }
 }
 
-/// One bit of every octet.
+/// One bit of every octet, and each octet turned over.
 #[test]
 fn a_flipped_bit_anywhere_is_refused() {
     let golden = golden("root-file");
     for at in 0..golden.len() {
-        let mut changed = golden.clone();
-        changed[at] ^= 1 << (at % 8);
-        // The tag covers the public key, so no pair is needed for this.
-        let read = RootFile::read(&changed).and_then(|file| file.open(&recovery()));
-        assert!(read.is_err(), "octet {at}");
+        for change in [1 << (at % 8), 0xff] {
+            let mut changed = golden.clone();
+            changed[at] ^= change;
+            // The tag covers the public key, so no pair is needed for this.
+            let read = RootFile::read(&changed).and_then(|file| file.open(&recovery()));
+            assert!(read.is_err(), "octet {at}");
+        }
     }
     assert!(golden.len() > 2_800);
 }
@@ -138,8 +148,11 @@ fn each_field_is_bound_to_the_key() {
         ("nonce", vec![0; 12], None),
         ("nonce", vec![0xb1; 12], None),
         ("wrapped", long(&[]), None),
-        ("wrapped", long(&[1; 431]), None),
+        // The length without an emergency secret, and those next to its own.
         ("wrapped", long(&[1; 432]), None),
+        ("wrapped", long(&[1; 463]), None),
+        ("wrapped", long(&[1; 464]), None),
+        ("wrapped", long(&[1; 465]), None),
         ("tail", tail(&[(9, vec![1])]), None),
     ]
     .into_iter()
@@ -189,9 +202,9 @@ fn a_wrong_recovery_key_opens_nothing() {
 #[test]
 fn a_pair_that_is_not_one_is_refused() {
     let seal = |private: &str, public: &str| {
-        let private = PrivateKey::copied(&key(private).private).unwrap();
+        let secrets = root_secrets(private);
         let public = &key(public).public;
-        let file = RootFile::seal(about_root(), &private, public, &recovery(), &[1; 12]);
+        let file = RootFile::seal(about_root(), &secrets, public, &recovery(), &[1; 12]);
         file.unwrap().octets().unwrap().octets().to_vec()
     };
     load(&seal("node", "node")).unwrap();
@@ -202,17 +215,40 @@ fn a_pair_that_is_not_one_is_refused() {
     }
 }
 
+/// A file whose emergency secret is zeros was made by nobody's service, though
+/// its tag is right, and one that is as long as a file without that secret
+/// isn't read, right tag or not.
+#[test]
+fn a_file_without_an_emergency_secret_is_refused() {
+    let fields = fields();
+    let covered = fields.with("wrapped", &[0; 4]);
+    let sealed = |plain: &[u8]| {
+        let mut wrapped = vec![0; plain.len() + 16];
+        ChaCha20Poly1305Key::from_bytes(&RECOVERY)
+            .seal(&[0xb0; 12], &covered, plain, &mut wrapped)
+            .unwrap();
+        load(&fields.with("wrapped", &long(&wrapped))).map(|_| ())
+    };
+    let (private, secret) = (&key("root").private[..], emergency_octets().0);
+    assert_eq!(sealed(&[private, &secret].concat()), Ok(()));
+    let refused = Err(FileError::Damaged);
+    assert_eq!(sealed(&[private, &[0; 32]].concat()), refused);
+    assert_eq!(sealed(private), refused);
+    assert_eq!(sealed(&[private, &secret, &[1]].concat()), refused);
+    assert!(EmergencySecret::new(&[0; 32]).is_none());
+}
+
 /// What this version wouldn't read isn't written.
 #[test]
 fn what_is_out_of_bounds_is_not_sealed() {
     let root = key("root");
-    let private = PrivateKey::copied(&root.private).unwrap();
+    let secrets = root_secrets("root");
     let seal = |realm: ObjectId, public: &[u8], nonce: &[u8; 12]| {
         let about = AboutRoot {
             realm,
             generation: NonZeroU32::MAX,
         };
-        RootFile::seal(about, &private, public, &recovery(), nonce).is_some()
+        RootFile::seal(about, &secrets, public, &recovery(), nonce).is_some()
     };
     let realm = about_root().realm;
     assert!(seal(realm, &root.public, &[1; 12]));
@@ -226,12 +262,13 @@ fn what_is_out_of_bounds_is_not_sealed() {
 fn nothing_shows_a_secret() {
     let golden = golden("root-file");
     let sealed = golden[wrapped_at(&golden)].to_vec();
-    let secrets: [&[u8]; 3] = [&key("root").private, &RECOVERY, &sealed];
-    let (file, private) = load(&golden).unwrap();
+    let emergency = emergency_octets().0;
+    let secrets: [&[u8]; 4] = [&key("root").private, &RECOVERY, &sealed, &emergency];
+    let (file, opened) = load(&golden).unwrap();
     let record = file.octets().unwrap();
     for text in [
         format!("{file:?} {file:#?}"),
-        format!("{private:?} {:?} {record:?}", recovery()),
+        format!("{opened:?} {opened:#?} {:?} {record:?}", recovery()),
         format!("{:?}", load(&golden[1..]).map(|_| ())),
         format!("{:?}", Some(FileError::Damaged)),
     ] {

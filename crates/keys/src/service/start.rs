@@ -315,6 +315,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 .take(MAX_FORMER)
                 .collect::<Vec<_>>();
             new.key_table = old.key_table;
+            // The realm's administrators have its secret still, and nobody
+            // would give the key again.
+            new.emergency = old.emergency.clone();
         } else {
             new.incarnation = NonZeroU32::MIN;
         }
