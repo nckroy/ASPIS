@@ -99,6 +99,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-bootfb"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-display",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-call"
 version = "0.1.0"
 dependencies = [

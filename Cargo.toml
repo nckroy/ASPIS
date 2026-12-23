@@ -64,6 +64,7 @@ members = [
     "programs/virtio-blk",
     "programs/virtio-net",
     "programs/virtio-rng",
+    "programs/bootfb",
     "programs/entropy-service",
     "programs/watchdog",
     "programs/power-key",
@@ -137,6 +138,8 @@ aspis-spawn = { path = "crates/spawn" }
 aspis-boot = { path = "crates/boot" }
 # What the driver programs share (ADR 0075; C20b).
 aspis-driver = { path = "crates/driver" }
+# What a display driver that copies shares with its tests (ADR 0080; C24).
+aspis-display = { path = "crates/display" }
 # The device manager's logic (ADR 0075; C20b).
 aspis-devices = { path = "crates/devices" }
 # The PCIe driver's logic, and the virtio drivers' library (ADR 0075; C20b).
