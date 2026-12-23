@@ -22,7 +22,9 @@
 //!
 //! **A run may keep a disk** ([`Store`]): the storage server's runs boot a
 //! disk image with a store partition, and what the server writes stays there
-//! for a second boot. The disk is looked at after each (`store_disk`).
+//! for a second boot. The disk is looked at after each (`store_disk`). One of
+//! them loses its power, and what that leaves is made from a log of its writes
+//! (`power`).
 //!
 //! `cargo xtask test` runs the rows of every change, and `cargo xtask
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
@@ -33,11 +35,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
+use aspis_gpt::Guid;
+
 use crate::lines::{self, Script};
 use crate::ppm::Ppm;
 use crate::{
-    Flavor, build, build_dir, esp, fail, image, initfs, programs, qemu, read_boot_manifest, root,
-    store_disk, symbolize, untouched_screen, whole_screen_report,
+    Flavor, build, build_dir, esp, fail, image, initfs, power, programs, qemu, read_boot_manifest,
+    root, store_disk, symbolize, untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -81,6 +85,8 @@ enum Images {
     StoreStart,
     /// The same with every client.
     Store,
+    /// The same with one client, which commits without end.
+    StorePower,
     /// The same with the memory server, and an object that is larger than
     /// what the storage server's cache job may have.
     StoreMemory,
@@ -128,6 +134,7 @@ impl Images {
             Images::EntropyBus => "entropy-bus",
             Images::StoreStart => "store-start",
             Images::Store => "store",
+            Images::StorePower => "store-power",
             Images::StoreMemory => "store-memory",
             Images::StorePressure => "store-pressure",
             Images::DisplayNone => "display-none",
@@ -147,7 +154,7 @@ impl Images {
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
-            Images::StoreStart | Images::Store => programs::STORE_TEST,
+            Images::StoreStart | Images::Store | Images::StorePower => programs::STORE_TEST,
             Images::StoreMemory | Images::StorePressure => programs::STORE_TEST_MEMORY,
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
                 programs::DISPLAY_TEST
@@ -294,10 +301,27 @@ enum Store {
     Once,
     /// Octets are there that are no volume, and they must stay as they are.
     SomethingElse,
+    /// The power goes when the run has seen its last line. Many disks that
+    /// this could leave are judged ([`power::replay`]). Two of them boot again
+    /// with this run, if there is one.
+    LosesPower(Option<&'static Run>),
+}
+
+impl Store {
+    /// The size of the store's partition, in MiB.
+    fn mib(self) -> u64 {
+        match self {
+            Store::LosesPower(_) => POWER_MIB,
+            _ => STORE_MIB,
+        }
+    }
 }
 
 /// The size of the store's partition of such a disk, in MiB.
 const STORE_MIB: u64 = image::DEFAULT_STORE_MIB;
+/// And of the one that loses its power: the least that a volume can have,
+/// since all of it is copied and mounted for each loss.
+const POWER_MIB: u64 = 8;
 
 /// Says what is wrong with a picture of the screen (`qemu::Picture`).
 type Check = fn(&Ppm) -> Result<(), String>;
@@ -1752,6 +1776,64 @@ const STORED: Run = Run {
     ..EMPTY
 };
 
+/// A loss of power at many places of a commit. `power` commits a set of
+/// objects again and again, and from commit 41 to 44 there is a large one in
+/// it. Its line about the last of these ends QEMU. QEMU has logged every write
+/// and flush of the disk, and [`power::replay`] says what is judged of that.
+const STORE_POWER: Run = Run {
+    name: "store-power",
+    images: Images::StorePower,
+    order: &[
+        ("storage: formatted ", "power: found commit 0"),
+        ("power: found commit 0", "power: commit 1"),
+    ],
+    reject: &["storage: the volume has stopped", " panicked: ", TWICE],
+    // The number of the last large one (`power::SET`).
+    end: End::Line("power: commit 44"),
+    linger_ms: 0,
+    limit_s: LONG,
+    store: Some(Store::LosesPower(None)),
+    ..EMPTY
+};
+
+/// The same, and then two of the disks boot again: as the last flush left it,
+/// and with the second large commit cut in the middle of its pages. The storage
+/// server mounts each, and `power` finds the commit that the host found, and
+/// makes ten more. Each boot takes nearly as long as the first one, so this is
+/// for the nightly.
+const STORE_POWER_BOOTS: Run = Run {
+    name: "store-power-boots",
+    when: When::Nightly,
+    store: Some(Store::LosesPower(Some(&STORE_CAME_BACK))),
+    ..STORE_POWER
+};
+
+/// How many commits a boot of [`STORE_CAME_BACK`] makes.
+const MORE: u32 = 10;
+
+const STORE_CAME_BACK: Run = Run {
+    name: "store-power-boots",
+    images: Images::StorePower,
+    args: "root.power.commits=10",
+    require: &["shutdown: storage: finished, after "],
+    order: &[
+        ("storage: mounted ", "ready storage run 1"),
+        ("ready storage run 1", "power: found commit "),
+    ],
+    reject: &[
+        "storage: formatted ",
+        "storage: the volume has stopped",
+        " panicked: ",
+        TWICE,
+    ],
+    script: &[(COMPLETE, "poweroff")],
+    script_step: LONG - 10,
+    limit_s: LONG,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
 /// The limit of the storage rows that write a large object, in seconds. Most
 /// of their time is the server's, at 8% of a core, so it grows with a slower
 /// machine: the longest took 128 s on a developer's, and 336 s when that one
@@ -2391,6 +2473,8 @@ const RUNS: &[Run] = &[
     },
     STORE_START,
     STORED,
+    STORE_POWER,
+    STORE_POWER_BOOTS,
     // On one core the server and its clients share one, whose time is mostly
     // given out. On eight, more of them really run at once.
     stored("store-1-core", "a72-v2", 1),
@@ -2906,6 +2990,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::EntropyBus
         | Images::StoreStart
         | Images::Store
+        | Images::StorePower
         | Images::StoreMemory
         | Images::StorePressure
         | Images::DisplayNone
@@ -3116,7 +3201,7 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
     let disk = out().join(format!("run-{}", r.name)).join("store.img");
     fs::create_dir_all(disk.parent().unwrap()).unwrap();
     let images = out().join(r.images.name());
-    image::write(&disk, &images, &esp::Boot::default(), STORE_MIB);
+    image::write(&disk, &images, &esp::Boot::default(), store.mib());
     let boot = |r: &Run, n: u32| {
         let (status, seen) = qemu::run_capturing(&on_disk(options(r), &disk, r.name, n));
         let passed = judge(r, status, &seen).map_err(|e| format!("boot {n}: {e}"));
@@ -3151,7 +3236,76 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             eprintln!("xtask: the store's partition is as it was");
             Ok(seen)
         }
+        Store::LosesPower(next) => lose_power(r, next, &disk),
     }
+}
+
+/// The seed of the places where the power goes, unless [`SEED`] is set.
+const CUTS: u64 = 0xc22;
+
+/// Boots `disk` until the run's last line, ends that QEMU, and judges what a
+/// loss of power would have left there. Then `next`, if there is one, boots
+/// from two of these disks. The first boot's log and its disk as it was before are kept in the
+/// run's directory.
+fn lose_power(r: &Run, next: Option<&Run>, disk: &Path) -> Result<String, String> {
+    let key = test_value(r.name, KEY);
+    let seed = match env::var(SEED) {
+        Ok(seed) => seed.parse().map_err(|e| format!("{SEED}: {e}"))?,
+        Err(_) => CUTS,
+    };
+    let before = disk.with_file_name("before.img");
+    let copy = |from: &Path, to: &Path| {
+        let done = fs::copy(from, to).map(drop);
+        done.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
+    };
+    copy(disk, &before)?;
+    let log = disk.with_file_name("writes.log");
+    let o = qemu::Options {
+        write_log: Some(log.clone()),
+        ..on_disk(options(r), disk, r.name, 1)
+    };
+    let (status, seen) = qemu::run_capturing(&o);
+    judge(r, status, &seen).map_err(|e| format!("boot 1: {e}"))?;
+    let told = last_number(&seen, "power: commit ").ok_or("no commit is done")?;
+    eprintln!("xtask: the power goes after commit {told}");
+
+    let began = Instant::now();
+    let place = image::partition(&before, Guid::ASPIS_STORE)?;
+    let writes = power::Log::read(&log, &place)?;
+    let was = store_disk::partition(&before)?;
+    let found = power::replay(&writes, was, &key, &power::SET, told, seed)?;
+    let s = began.elapsed().as_secs_f32();
+    eprintln!("xtask: {}, judged in {s:.1} s", found.said);
+
+    let Some(next) = next else {
+        return Ok(seen);
+    };
+    for (n, (what, partition, commit)) in (2..).zip(found.images) {
+        eprintln!("xtask: boots again after {what}, at commit {commit}");
+        copy(&before, disk)?;
+        store_disk::put(disk, &partition)?;
+        let (status, seen) = qemu::run_capturing(&on_disk(options(next), disk, r.name, n));
+        let end = commit + MORE;
+        let finds = [
+            format!("power: found commit {commit}"),
+            format!("power: commit {end}"),
+        ];
+        let passed = judge(next, status, &seen)
+            .and_then(|()| lines::missing(&seen, &finds, &[]).map_or(Ok(()), Err))
+            .and_then(|()| power::look(store_disk::partition(disk)?, &key, &power::SET));
+        match passed.map_err(|e| format!("boot {n}, after {what}: {e}"))? {
+            is if is == power::Stage::commit(end) => {}
+            is => return Err(format!("boot {n}, after {what}, left {is}, not {end}")),
+        }
+    }
+    Ok(seen)
+}
+
+/// The number after the last `before` in `seen`.
+fn last_number(seen: &str, before: &str) -> Option<u32> {
+    let (_, rest) = seen.rsplit_once(before)?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 /// The options of a run for boot `n` of its disk, with the disk's key and
@@ -3376,13 +3530,13 @@ mod tests {
             let (same, second) = args(r, 2);
             assert_eq!(key, same);
             seen.extend([key, first, second]);
-            if let Some(Store::Again(next)) = r.store {
+            if let Some(Store::Again(next) | Store::LosesPower(Some(next))) = r.store {
                 assert_eq!((next.name, next.images), (r.name, r.images));
                 assert!(next.store.is_none());
             }
         }
         let disks = RUNS.iter().filter(|r| r.store.is_some()).count();
-        assert_eq!(disks, 9);
+        assert_eq!(disks, 11);
         assert_eq!(seen.len(), 3 * disks);
         seen.sort_unstable();
         seen.dedup();
@@ -3439,6 +3593,23 @@ mod tests {
                 assert!(before.contains(&(wait.as_str(), "")), "{}: {wait}", r.name);
             }
         }
+    }
+
+    /// The line that ends the first boot is of the last large commit, and the
+    /// arguments of the others say how many more they make.
+    #[test]
+    fn a_loss_of_power_comes_after_the_large_commits() {
+        let End::Line(last) = STORE_POWER.end else {
+            panic!("it ends with a line");
+        };
+        let (from, to) = power::SET.large;
+        assert_eq!(last, format!("power: commit {to}"));
+        assert_eq!(STORE_CAME_BACK.args, format!("root.power.commits={MORE}"));
+        assert!(to - from >= 3 && to - from < MORE);
+        let seen = format!("a\n{last}\r\npower: commits {to}5\r\n");
+        assert_eq!(last_number(&seen, "power: commit "), Some(to));
+        assert_eq!(last_number("power: commit \n", "power: commit "), None);
+        assert_eq!(last_number("", "power: commit "), None);
     }
 
     /// What the root server couldn't say may have been that it failed.

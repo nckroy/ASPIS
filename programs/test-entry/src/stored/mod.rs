@@ -20,6 +20,7 @@ pub mod late;
 pub mod mapped;
 pub mod owner;
 pub mod past_end;
+pub mod power;
 pub mod revert;
 pub mod set;
 pub mod shrink;
@@ -318,6 +319,20 @@ impl<'p> Stored<'p> {
         };
         let r = self.client.attribute(&opts(), req);
         r.map(|r| &*r.value == value).map_err(|e| why(&e))
+    }
+
+    /// The number that an attribute of the object holds.
+    pub fn number(&mut self, id: Id, attribute: u32) -> Result<u32, Refusal> {
+        let req = m::attribute::Request {
+            object: id,
+            attribute,
+            unknown_: unknown(),
+        };
+        let r = self.client.attribute(&opts(), req).map_err(|e| why(&e))?;
+        match <[u8; 4]>::try_from(&*r.value) {
+            Ok(octets) => Ok(u32::from_be_bytes(octets)),
+            Err(e) => panic!("attribute {attribute} is no number: {e}"),
+        }
     }
 
     /// Maps the first `pages` pages of an object for as long as `look`

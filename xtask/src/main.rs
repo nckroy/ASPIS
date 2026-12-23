@@ -111,6 +111,7 @@ mod image;
 mod ksyms;
 mod library;
 mod lines;
+mod power;
 mod ppm;
 mod programs;
 mod qemu;

@@ -102,6 +102,10 @@ pub struct Options {
     /// are those in its ESP, and `images` only has the kernel for a
     /// debugger. What the guest writes to it stays (C22).
     pub disk: Option<PathBuf>,
+    /// Have QEMU log every write to that disk, and every flush, in this new
+    /// file, in their order: what a loss of power leaves is made from it (the
+    /// `power` module). QEMU's block driver `blklogwrites` does it.
+    pub write_log: Option<PathBuf>,
     /// Start QEMU stopped, with its gdbstub listening on this port of
     /// 127.0.0.1, and write the debuggers' attach files (ADR 0061, rule 1;
     /// the `gdb` module).
@@ -159,6 +163,7 @@ impl Default for Options {
             window: false,
             gpt: None,
             disk: None,
+            write_log: None,
             gdb: None,
             log: None,
             work: None,
@@ -303,6 +308,39 @@ fn firmware_dir() -> PathBuf {
         fail(format!("no edk2-aarch64-code.fd in {}", share.display()));
     }
     share
+}
+
+/// The `-drive` of a disk whose writes go into a new log too
+/// ([`Options::write_log`]). Fails if this QEMU can't do that.
+fn logged(disk: &Path, log: &Path) -> String {
+    let known = Command::new("qemu-system-aarch64")
+        .args(["-machine", "none", "-drive", "format=help"])
+        .output()
+        .unwrap_or_else(|e| fail(format!("qemu-system-aarch64: {e}")));
+    if !has_format(&String::from_utf8_lossy(&known.stdout), WRITE_LOG) {
+        fail(format!(
+            "this QEMU has no block driver {WRITE_LOG}, which logs what a loss of power is made from"
+        ));
+    }
+    // QEMU wants a file, and runs in another directory.
+    fs::File::create(log).unwrap_or_else(|e| fail(format!("{}: {e}", log.display())));
+    let log = std::path::absolute(log).unwrap_or_else(|_| log.into());
+    format!(
+        "if=none,id=esp,driver={WRITE_LOG},log-sector-size={},\
+         file.driver=raw,file.file.driver=file,file.file.filename={},\
+         log.driver=file,log.filename={}",
+        aspis_gpt::SECTOR_SIZE,
+        disk.display(),
+        log.display()
+    )
+}
+
+/// QEMU's block driver that logs writes.
+const WRITE_LOG: &str = "blklogwrites";
+
+/// Whether QEMU's answer to `format=help` names this block driver.
+fn has_format(help: &str, name: &str) -> bool {
+    help.split_whitespace().any(|word| word == name)
 }
 
 /// A QEMU that [`start`] launched. Dropping it kills QEMU, so no exit
@@ -510,7 +548,10 @@ pub fn start(o: &Options) -> Qemu {
         vars.display()
     ))
     .arg("-drive")
-    .arg(format!("if=none,id=esp,format=raw,file={}", disk.display()))
+    .arg(match &o.write_log {
+        Some(log) => logged(&disk, log),
+        None => format!("if=none,id=esp,format=raw,file={}", disk.display()),
+    })
     // Each virtio device sits behind the SMMUv3 (ADR 0036, rule 2): without
     // `iommu_platform=on` QEMU's devices bypass it. QEMU refuses that on a
     // device with the legacy interface, which these have on the root bus
@@ -968,5 +1009,17 @@ mod tests {
             }
         }
         assert!(parse("--disk").is_err());
+    }
+
+    #[test]
+    fn a_block_driver_is_there_by_its_whole_name() {
+        let help = "Supported formats: blkdebug blklogwrites blkverify\nSupported formats \
+                    (read-only): bochs\n";
+        assert!(has_format(help, WRITE_LOG));
+        assert!(!has_format(
+            "Supported formats: blkdebug xblklogwrites\n",
+            WRITE_LOG
+        ));
+        assert!(!has_format("", WRITE_LOG));
     }
 }

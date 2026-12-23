@@ -103,6 +103,14 @@ pub fn large() -> Vec<(&'static str, Entry)> {
     vec![(big, e.env(PAGES, LARGER.to_string()))]
 }
 
+/// One client, which commits a set of objects again and again
+/// (`xtask/src/power.rs`). A run's kernel arguments may say after how many it
+/// ends, `root.power.commits`.
+pub fn power() -> Vec<(&'static str, Entry)> {
+    let (power, e) = client("power", WORKER, 1, 8_000);
+    vec![(power, e.env("commits", "0"))]
+}
+
 /// The pages of `squeeze`'s two objects. Together they are more than the
 /// cache job may have. The first takes over 6 s to commit, which is longer
 /// than the memory server waits for a pager, and shall stay so.

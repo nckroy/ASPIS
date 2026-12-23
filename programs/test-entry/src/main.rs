@@ -416,6 +416,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"stored/mapped" => stored::mapped::run(p),
         b"stored/owner" => stored::owner::run(p),
         b"stored/past-end" => stored::past_end::run(p),
+        b"stored/power" => stored::power::run(p),
         b"stored/squeeze" => stored::squeeze::run(p),
         b"stored/worker" => stored::worker::run(p),
         b"threads" => threads::run(p),

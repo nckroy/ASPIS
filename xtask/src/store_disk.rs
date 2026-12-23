@@ -4,7 +4,7 @@
 //! A look at the store's partition of a disk image, for the boot test's runs
 //! of the storage server (C22). It needs the disk's key, which nobody knows of
 //! a disk that isn't a test's. It only reads, except for
-//! [`put_something_else`].
+//! [`put_something_else`] and [`put`].
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -104,6 +104,19 @@ pub fn put_something_else(disk: &Path) -> Result<(), String> {
         Ok(())
     };
     write().map_err(|e: std::io::Error| format!("{}: {e}", disk.display()))
+}
+
+/// Puts `octets` in the place of the whole partition.
+pub fn put(disk: &Path, octets: &[u8]) -> Result<(), String> {
+    let p = image::partition(disk, Guid::ASPIS_STORE)?;
+    if octets.len() as u64 != p.sectors() * SECTOR_SIZE as u64 {
+        return Err(format!("{} octets aren't the partition's", octets.len()));
+    }
+    File::options()
+        .write(true)
+        .open(disk)
+        .and_then(|f| f.write_all_at(octets, p.first * SECTOR_SIZE as u64))
+        .map_err(|e| format!("{}: {e}", disk.display()))
 }
 
 #[cfg(test)]

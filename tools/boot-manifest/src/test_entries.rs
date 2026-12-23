@@ -29,9 +29,9 @@
 //!   the processor's and the one that a client plays.
 //! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
 //!   generator, and what that needs, as a production image has them.
-//! - [`Table::StoreStart`], [`Table::Store`], [`Table::StoreMemory`] and
-//!   [`Table::StorePressure`]: the storage server, the disk's drivers and the
-//!   server's clients (`crate::test_store`).
+//! - [`Table::StoreStart`], [`Table::Store`], [`Table::StorePower`],
+//!   [`Table::StoreMemory`] and [`Table::StorePressure`]: the storage server,
+//!   the disk's drivers and the server's clients (`crate::test_store`).
 //! - [`Table::DisplayNone`]: the display driver on a machine without a
 //!   framebuffer, and a client, which is another program's
 //!   (`crate::test_display`; C24).
@@ -100,6 +100,7 @@ pub enum Table {
     EntropyBus,
     StoreStart,
     Store,
+    StorePower,
     StoreMemory,
     StorePressure,
     DisplayNone,
@@ -118,7 +119,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 24] = [
+    pub const ALL: [Table; 25] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -134,6 +135,7 @@ impl Table {
         Table::EntropyBus,
         Table::StoreStart,
         Table::Store,
+        Table::StorePower,
         Table::StoreMemory,
         Table::StorePressure,
         Table::DisplayNone,
@@ -162,6 +164,7 @@ impl Table {
             Table::EntropyBus => "entropy-bus",
             Table::StoreStart => "store-start",
             Table::Store => "store",
+            Table::StorePower => "store-power",
             Table::StoreMemory => "store-memory",
             Table::StorePressure => "store-pressure",
             Table::DisplayNone => "display-none",
@@ -193,6 +196,7 @@ impl Table {
             Table::EntropyBus => entropy_bus(),
             Table::StoreStart => test_store::first(),
             Table::Store => test_store::clients(),
+            Table::StorePower => test_store::power(),
             Table::StoreMemory => test_store::large(),
             Table::StorePressure => test_store::pressed(),
             Table::DisplayNone => test_display::none(),
@@ -237,7 +241,7 @@ impl Table {
             }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
-            Table::StoreStart | Table::Store => test_store::table(self.whole()),
+            Table::StoreStart | Table::Store | Table::StorePower => test_store::table(self.whole()),
             Table::StoreMemory => test_store::with_memory(self.whole()),
             Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),
@@ -272,6 +276,7 @@ impl Table {
             | Table::EntropyBus
             | Table::StoreStart
             | Table::Store
+            | Table::StorePower
             | Table::StoreMemory
             | Table::StorePressure
             | Table::DisplayNone
