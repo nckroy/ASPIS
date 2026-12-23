@@ -14,6 +14,7 @@ use aspis_object_id::Uuid;
 
 use crate::{
     addr::{Prefix, is_node},
+    addresses::DNS_SERVERS,
     locator::{Location, NODES},
 };
 
@@ -29,6 +30,9 @@ pub enum Setting {
     },
     /// `gateway`: the router to try first.
     Gateway(Ipv6Addr),
+    /// `dns`: name servers to ask before those that the network announces
+    /// ([`Stack::name_servers`](crate::stack::Stack::name_servers)).
+    Dns([Option<Ipv6Addr>; DNS_SERVERS]),
     /// `peer-1` to `peer-64`: where another node may be
     /// ([`Locator::configure`](crate::locator::Locator::configure)).
     Peer {
@@ -55,6 +59,7 @@ impl Setting {
         let read = match name {
             "address" => address,
             "gateway" => gateway,
+            "dns" => dns,
             _ => {
                 let number = name.strip_prefix("peer-")?;
                 match decimal(number, NODES as u16) {
@@ -90,6 +95,23 @@ fn gateway(value: &str) -> Result<Setting, SettingError> {
         (ip, "") if is_node(&ip) => Ok(Setting::Gateway(ip)),
         (_, "") => Err(SettingError::Address),
         _ => Err(SettingError::Form),
+    }
+}
+
+fn dns(value: &str) -> Result<Setting, SettingError> {
+    let mut servers = [None; DNS_SERVERS];
+    let mut places = servers.iter_mut();
+    for one in value.split(',') {
+        let place = places.next().ok_or(SettingError::Form)?;
+        match literal(one)? {
+            (ip, "") => *place = Some(ip),
+            _ => return Err(SettingError::Form),
+        }
+    }
+    if servers.iter().flatten().all(is_node) {
+        Ok(Setting::Dns(servers))
+    } else {
+        Err(SettingError::Address)
     }
 }
 
