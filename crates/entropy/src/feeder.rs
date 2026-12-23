@@ -9,7 +9,10 @@
 //!     count = demand's count
 //!     feeder.begin()
 //!     next = Submit
-//!     while next is Submit { next = feeder.answered(submit(samples)) }
+//!     while next is Submit {
+//!         next = feeder.answered(submit(samples)), or feeder.nothing() when
+//!                it has no samples
+//!     }
 //!     Wait { at_most_ms }: wait until demand's count passes `count`
 //!     Stop: submit no more in this boot
 //! }
@@ -48,6 +51,13 @@ pub enum Next {
     Stop,
 }
 
+/// How long a source waits at most that has something else to do every `ms`
+/// milliseconds. `again` is when its wait for demand ends, if that has a
+/// limit. When that time has passed, the source doesn't wait.
+pub fn until_next(ms: u64, again: Option<u64>, now: u64) -> u64 {
+    again.map_or(ms, |at| ms.min(at.saturating_sub(now)))
+}
+
 /// A source's place in its round.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Feeder {
@@ -59,6 +69,15 @@ impl Feeder {
     /// Begins a round. The source has just read demand's count.
     pub fn begin(&mut self) {
         self.made = 0;
+    }
+
+    /// The source has nothing to submit now, though the round isn't over. The
+    /// service may still want entropy, and then demand's count doesn't move
+    /// again. So the source tries again after a second.
+    pub fn nothing(&self) -> Next {
+        Next::Wait {
+            at_most_ms: Some(AGAIN),
+        }
     }
 
     /// Takes the answer to a submission.

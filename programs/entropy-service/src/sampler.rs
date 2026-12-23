@@ -17,7 +17,7 @@ use aspis_call::limits::Timing;
 use aspis_driver::{Log, now_ms, say, sleep_ms};
 use aspis_entropy::limits::SUBMISSION;
 use aspis_entropy::service::interval;
-use aspis_entropy::{Answer, Feeder, Kind, Next};
+use aspis_entropy::{Answer, Feeder, Kind, Next, feeder};
 use aspis_interfaces::aspis::entropy::source::v1 as source;
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_rt::exit::exit;
@@ -119,6 +119,8 @@ struct Register<'c> {
     seen: u64,
     /// When the next round begins at the latest.
     again: Option<u64>,
+    /// It gave nothing once in this boot, and the log says so.
+    failed: bool,
 }
 
 impl Register<'_> {
@@ -135,16 +137,20 @@ impl Register<'_> {
 
     /// Submits for as long as the service wants more, and for one round at
     /// most. False once the service has stopped this source.
-    fn round(&mut self, kernel: &Rt, samples: &mut [u8; SUBMISSION]) -> bool {
+    fn round(&mut self, kernel: &Rt, samples: &mut [u8; SUBMISSION], log: &Log) -> bool {
         self.seen = self.count(kernel);
         self.feeder.begin();
         loop {
-            if !self.read(samples) {
-                // The generator has nothing now. The next tick tries again.
-                self.again = Some(0);
-                return true;
-            }
-            match self.feeder.answered(self.source.submit(samples)) {
+            let next = if self.read(samples) {
+                self.feeder.answered(self.source.submit(samples))
+            } else {
+                if !self.failed {
+                    say!(log, "RNDRRS gives nothing for now");
+                    self.failed = true;
+                }
+                self.feeder.nothing()
+            };
+            match next {
                 Next::Submit => {}
                 Next::Wait { at_most_ms } => {
                     self.again = at_most_ms.map(|ms| now_ms().saturating_add(ms.into()));
@@ -252,6 +258,7 @@ pub extern "C" fn sampler(_: u64) -> ! {
         wanted,
         seen: 0,
         again: Some(0),
+        failed: false,
     });
     let mut clock = Source::new(&caller, g.sessions.jitter);
     let mut clock_stopped = false;
@@ -260,7 +267,7 @@ pub extern "C" fn sampler(_: u64) -> ! {
     loop {
         if let Some(r) = &mut register
             && r.is_due(&kernel)
-            && !r.round(&kernel, &mut samples)
+            && !r.round(&kernel, &mut samples, &g.log)
         {
             say!(g.log, "RNDRRS failed its tests for good");
             register = None;
@@ -287,10 +294,7 @@ fn wait(kernel: &Rt, gate: &Gate, points: &Points, register: Option<&Register<'_
     if let Some(r) = register {
         // Behind a closed gate a round follows each tick by itself.
         on = on.or(Some((r.wanted, r.seen + 1)));
-        ms = match r.again {
-            Some(at) if at > now => ms.min(at - now),
-            _ => ms,
-        };
+        ms = feeder::until_next(ms, r.again, now);
     }
     let Some((count, target)) = on else {
         return sleep_ms(ms);

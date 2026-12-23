@@ -7,6 +7,8 @@
 
 mod common;
 
+use aspis_entropy::feeder::until_next;
+use aspis_entropy::service::interval;
 use aspis_entropy::{Answer, Feeder, Kind, Next, Refused, Signal, limits::ROUND};
 use common::Bench;
 
@@ -184,6 +186,75 @@ fn a_lost_answer_is_as_more() {
     assert!(b.now <= 7_000, "{}", b.now);
 }
 
+/// The sampler's register gives nothing in the first `fails` rounds after a
+/// restore, ten minutes into the boot, when the sampler's tick is a minute.
+/// Its demand has moved once, and doesn't again. Output is back a second
+/// after each failure, and not at the next tick.
+#[test]
+fn a_register_that_gives_nothing_is_tried_again() {
+    for fails in 0..5 {
+        for tick_took in [0, 400, 2_500] {
+            let mut b = Bench::new();
+            b.opens();
+            b.now = 600_000;
+            assert_eq!(interval(b.now), 60_000);
+            // So that no due reseed is in the way.
+            while b.fresh(Kind::Rndrrs, 512) != Err(Refused::NotWanted) {}
+            b.signals();
+            b.world.restores += 1;
+            assert!(b.draw().is_err());
+            let demand = |b: &mut Bench| b.signals().contains(&Signal::Demand(Kind::Rndrrs));
+            assert!(demand(&mut b), "the register is wanted");
+            let restored = b.now;
+            let mut feeder = Feeder::default();
+            let mut failed = 0;
+            for _ in 0..100 {
+                feeder.begin();
+                let next = loop {
+                    let next = if failed < fails {
+                        failed += 1;
+                        feeder.nothing()
+                    } else {
+                        match b.fresh(Kind::Rndrrs, 512) {
+                            Ok(more) => feeder.answered(Answer::Taken { more }),
+                            Err(_) => feeder.answered(Answer::NotWanted),
+                        }
+                    };
+                    if next != Next::Submit {
+                        break next;
+                    }
+                };
+                if b.draw().is_ok() {
+                    break;
+                }
+                assert!(!demand(&mut b), "demand moved again");
+                let Next::Wait { at_most_ms } = next else {
+                    panic!("{next:?}");
+                };
+                let again = at_most_ms.map(|ms| b.now + u64::from(ms));
+                // The jitter's submission, and a report, may take longer than
+                // what is left.
+                b.now += tick_took;
+                b.now += until_next(interval(b.now), again, b.now);
+            }
+            assert!(b.draw().is_ok(), "no output after {fails} failures");
+            let most = fails * tick_took.max(1_000);
+            assert!(b.now - restored <= most, "{} ms", b.now - restored);
+        }
+    }
+}
+
+/// A source that also has a tick waits for whichever comes first, and not at
+/// all when its time has passed.
+#[test]
+fn a_tick_and_a_limit() {
+    assert_eq!(until_next(60_000, None, 5_000), 60_000);
+    assert_eq!(until_next(60_000, Some(6_000), 5_000), 1_000);
+    assert_eq!(until_next(100, Some(6_000), 5_000), 100);
+    assert_eq!(until_next(60_000, Some(5_000), 5_000), 0);
+    assert_eq!(until_next(60_000, Some(4_000), 5_000), 0);
+}
+
 /// A round has 32 submissions, a wait has a limit only after `more`, and a
 /// stopped source submits no more.
 #[test]
@@ -204,5 +275,7 @@ fn a_round() {
         f.begin();
         assert_eq!(f.answered(enough), Next::Wait { at_most_ms: None });
     }
+    let limit = Some(1_000);
+    assert_eq!(f.nothing(), Next::Wait { at_most_ms: limit });
     assert_eq!(f.answered(Answer::Stopped), Next::Stop);
 }
