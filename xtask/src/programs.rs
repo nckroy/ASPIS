@@ -43,12 +43,23 @@
 //! (decision 20; K79). `compiler_builtins` never takes part in LTO; its
 //! few absolute addresses, in rare `f16` and `f128` routines, would fail
 //! the link with a clear error.
+//!
+//! **The programs with `std`** ([`STD_PROGRAMS`]; C26a) are in a workspace of
+//! their own, `std-programs/`, with its own lock file. They are built the
+//! same way, with the same profile and link, in a target directory of their
+//! own, and with a private sysroot that holds ASPIS's `std` ([`std_lib`]). No
+//! other program gets it.
 
-use std::{env, fs, path::PathBuf, process::Command};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
 
 use aspis_elf::{PAGE, Plan, page_up};
 
-use super::{Code, Flavor, build_dir, fail, root, run_cmd, rustflags, source_date_epoch};
+use super::{
+    Code, FIXED_KEY_MARKER, Flavor, build_dir, fail, has_marker, program_loaded, root, run_cmd,
+    rustflags, source_date_epoch, std_lib,
+};
 
 /// The link flags every program's `build.rs` gives, one argument each,
 /// none with a space (ADR 0035, rule 5; K79): a static PIE with no dynamic
@@ -69,7 +80,7 @@ const LINK_ARGS: [&str; 6] = [
 pub struct Program {
     /// The Cargo package, whose one binary has the same name.
     pub package: &'static str,
-    /// Its name: its directory is `programs/<name>`, and its file
+    /// Its name: its directory is [`Program::dir`], and its file
     /// `build/<flavor>/programs/<name>.elf`.
     pub name: &'static str,
     /// Its entry's name in the initial image (module docs).
@@ -77,6 +88,24 @@ pub struct Program {
     /// The entry name of a copy with a dirty tail ([`dirty_tail`]), if the
     /// image carries one.
     pub dirty_tail: Option<&'static str>,
+}
+
+impl Program {
+    /// Whether it is one of the [`STD_PROGRAMS`].
+    fn has_std(&self) -> bool {
+        STD_PROGRAMS.iter().any(|p| p.package == self.package)
+    }
+
+    /// Its directory in the repository.
+    #[cfg(test)]
+    fn dir(&self) -> String {
+        let above = if self.has_std() {
+            STD_WORKSPACE
+        } else {
+            "programs"
+        };
+        format!("{above}/{}", self.name)
+    }
 }
 
 /// The root server (C19).
@@ -122,6 +151,27 @@ const BOOTFB: Program = program("aspis-bootfb", "bootfb");
 
 /// The name service (C23).
 const NAME_SERVICE: Program = program("aspis-name-service", "name-service");
+
+/// The policy decision point (C26a).
+const PDP: Program = program("aspis-pdp", "pdp");
+/// Its hash maps with a key that everybody knows, which a test build alone
+/// has ([`features`]).
+const FIXED_KEY: &str = "aspis-pdp/fixed-key";
+
+/// **The only programs with Rust's `std`,** which is built with the
+/// compiler's unstable features: the policy decision point, and from C33 on
+/// the policy service (ADR 0035, rule 1). No image has one yet.
+pub const STD_PROGRAMS: &[Program] = &[PDP];
+
+/// The Cargo workspace that they are in.
+pub const STD_WORKSPACE: &str = "std-programs";
+
+/// The most octets of such a program's file in an image. The root server
+/// reads it whole.
+const STD_FILE_MOST: usize = 6 << 20;
+
+/// The most relocations of such a program, which each start of it applies.
+const STD_RELOCATIONS_MOST: u64 = 65_536;
 
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
@@ -303,15 +353,23 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(DISPLAY_TEST)
         .chain(NAMES_TEST)
         .chain(SERVERS_TEST)
+        .chain(STD_PROGRAMS)
 }
 
-/// The Cargo features that a build of `list` for `flavor` turns on. There is
-/// one, and no production image may have it: the entropy service's seed hook,
-/// with which all "randomness" comes from the kernel's command line (ADR
-/// 0036, rule 7).
+/// The Cargo features that a build of `list` for `flavor` turns on. There are
+/// two, and no production image may have either: the entropy service's seed
+/// hook, with which all "randomness" comes from the kernel's command line (ADR
+/// 0036, rule 7), and the policy decision point's fixed hash key.
+///
+/// A list has programs with `std` or without it, never both ([`build`]).
 pub fn features(flavor: Flavor, list: &[Program]) -> Option<&'static str> {
-    let has = list.iter().any(|p| p.package == ENTROPY_SERVICE.package);
-    (flavor == Flavor::Test && has).then_some(SEED_HOOK)
+    let has = |program: Program| list.iter().any(|p| p.package == program.package);
+    match flavor {
+        Flavor::Production => None,
+        Flavor::Test if has(ENTROPY_SERVICE) => Some(SEED_HOOK),
+        Flavor::Test if has(PDP) => Some(FIXED_KEY),
+        Flavor::Test => None,
+    }
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,
@@ -321,6 +379,11 @@ pub fn target_dir(flavor: Flavor) -> PathBuf {
         Flavor::Production => root().join("target/programs"),
         Flavor::Test => build_dir().join("target-test-programs"),
     }
+}
+
+/// The same for the programs with `std`.
+pub fn std_target_dir(flavor: Flavor) -> PathBuf {
+    build_dir().join(format!("target-std-programs-{}", flavor.name()))
 }
 
 /// A built program file and its entry name in the initial image.
@@ -340,35 +403,43 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
     if list.is_empty() {
         return Vec::new();
     }
-    let target = target_dir(flavor);
-    let mut cmd = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cmd.current_dir(root())
-        .env("SOURCE_DATE_EPOCH", source_date_epoch())
-        .env("CARGO_TARGET_DIR", &target)
-        // `Code::Other`: no second `-Crelocation-model=pie`, which the
-        // config's target flags already give (module docs).
-        .env(
-            "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
-            rustflags(flavor, Code::Other),
-        )
-        .args(["build", "--locked", "--profile", "user"])
-        .args(["--target", "aarch64-unknown-none"]);
-    for p in list {
-        cmd.args(["-p", p.package]);
+    let (with_std, without): (Vec<Program>, Vec<Program>) =
+        list.iter().copied().partition(Program::has_std);
+    if !without.is_empty() {
+        let mut cmd = cargo(
+            &root(),
+            &target_dir(flavor),
+            &rustflags(flavor, Code::Other),
+        );
+        run_cmd(packages(cmd.arg("build"), flavor, &without));
     }
-    if let Some(f) = features(flavor, list) {
-        cmd.args(["--features", f]);
+    if !with_std.is_empty() {
+        let mut cmd = std_cargo(flavor);
+        run_cmd(packages(cmd.arg("build"), flavor, &with_std));
     }
-    run_cmd(&mut cmd);
 
     let mut files = Vec::new();
     for p in list {
+        let target = if p.has_std() {
+            std_target_dir(flavor)
+        } else {
+            target_dir(flavor)
+        };
         let elf = target.join("aarch64-unknown-none/user").join(p.package);
         let dst = out.join(format!("{}.elf", p.name));
-        fs::copy(&elf, &dst).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+        if p.has_std() {
+            let whole = fs::read(&elf).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+            let file = std_program(flavor, &whole)
+                .unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+            // For a debugger.
+            fs::write(out.join(format!("{}.debug.elf", p.name)), &whole).unwrap();
+            fs::write(&dst, file).unwrap();
+        } else {
+            fs::copy(&elf, &dst).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+        }
         let file = fs::read(&dst).unwrap();
         match check(&file) {
-            Ok(c) => eprintln!("xtask: {}: {c}", p.name),
+            Ok(c) => eprintln!("xtask: {}: {c}, {} KiB file", p.name, file.len() / 1024),
             Err(e) => fail(format!("{}: {e}", dst.display())),
         }
         if p.entry == initfs::ROOT_SERVER_NAME
@@ -395,6 +466,232 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
         out.display()
     );
     files
+}
+
+/// A cargo for programs in the workspace `dir`.
+fn cargo(dir: &Path, target: &Path, flags: &str) -> Command {
+    let mut cmd = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(dir)
+        .env("SOURCE_DATE_EPOCH", source_date_epoch())
+        .env("CARGO_TARGET_DIR", target)
+        // `Code::Other`: no second `-Crelocation-model=pie`, which the
+        // config's target flags already give (module docs).
+        .env("CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS", flags);
+    cmd
+}
+
+/// The arguments after the subcommand, the same for every program.
+fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &'c mut Command {
+    cmd.args(["--locked", "--profile", "user"])
+        .args(["--target", "aarch64-unknown-none"]);
+    for p in list {
+        cmd.args(["-p", p.package]);
+    }
+    if let Some(f) = features(flavor, list) {
+        cmd.args(["--features", f]);
+    }
+    cmd
+}
+
+/// A cargo in the workspace of the programs with `std`, which it finds in the
+/// private sysroot. What the lock file names is fetched first, with its
+/// hashes checked, and everything after that is offline.
+pub fn std_cargo(flavor: Flavor) -> Command {
+    let dir = root().join(STD_WORKSPACE);
+    let mut fetch = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    run_cmd(fetch.current_dir(&dir).args(["fetch", "--locked"]));
+    let flags = format!(
+        "{} {}",
+        rustflags(flavor, Code::Other),
+        std_lib::flag(&std_lib::sysroot(false))
+    );
+    let mut cmd = cargo(&dir, &std_target_dir(flavor), &flags);
+    cmd.env("CARGO_NET_OFFLINE", "true");
+    cmd
+}
+
+/// Formats, lints and checks the workspace of the programs with `std`: on the
+/// host, and as the programs are built, in both flavors.
+pub fn std_lint() {
+    std_dependencies();
+    let mut fmt = std_host_cargo();
+    run_cmd(fmt.args(["fmt", "--all", "--check"]));
+    let deny = ["--", "-D", "warnings"];
+    let mut clippy = std_host_cargo();
+    run_cmd(
+        clippy
+            // Not the programs themselves, which don't build for a host.
+            .args(["clippy", "--locked", "--workspace", "--lib", "--tests"])
+            .args(deny),
+    );
+    for flavor in [Flavor::Production, Flavor::Test] {
+        let mut clippy = std_cargo(flavor);
+        clippy.env(
+            "CARGO_TARGET_DIR",
+            build_dir().join(format!("target-clippy-std-programs-{}", flavor.name())),
+        );
+        clippy.args(["clippy", "-p", "stacker", "-p", "aspis-std-glue"]);
+        clippy.args(["-p", "aspis-policy-load"]);
+        run_cmd(packages(&mut clippy, flavor, STD_PROGRAMS).args(deny));
+    }
+}
+
+/// Runs that workspace's tests, on the host's own `std`.
+pub fn std_test() {
+    std_dependencies();
+    run_cmd(std_host_cargo().args(["test", "--locked", "--quiet", "--workspace"]));
+}
+
+/// A cargo for the host in that workspace.
+fn std_host_cargo() -> Command {
+    let mut cmd = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(root().join(STD_WORKSPACE)).env(
+        "CARGO_TARGET_DIR",
+        build_dir().join("target-std-programs-host"),
+    );
+    cmd
+}
+
+/// Checks what the programs with `std` are linked with ([`dependencies`]).
+fn std_dependencies() {
+    let out = std_host_cargo()
+        .args(["tree", "--locked", "--target", "aarch64-unknown-none"])
+        .args(["--workspace", "--edges", "normal", "--prefix", "depth"])
+        .args(["--no-dedupe", "--format", " {p} [{f}]"])
+        .output()
+        .unwrap_or_else(|e| fail(format!("cargo tree: {e}")));
+    if !out.status.success() {
+        fail(String::from_utf8_lossy(&out.stderr));
+    }
+    if let Err(e) = dependencies(&String::from_utf8_lossy(&out.stdout)) {
+        fail(format!("{STD_WORKSPACE}: {e}"));
+    }
+}
+
+/// From `cargo tree`'s lines, `<depth> <package> v<version> [<features>]`:
+///
+/// - `serde_json` has its feature `std`. Without it its maps take a hash that
+///   whoever writes a request can make collide.
+/// - Nothing but the listed programs depends on the glue, which has the
+///   entry point and the names that `std` looks for.
+/// - Cedar has none of the features that change what a policy means.
+fn dependencies(tree: &str) -> Result<(), String> {
+    let mut root = "";
+    let (mut json, mut cedar) = (false, false);
+    for line in tree.lines().filter(|l| !l.is_empty()) {
+        let bad = || format!("cargo tree: `{line}`");
+        let (depth, rest) = line.split_once(' ').ok_or_else(bad)?;
+        let name = rest.split(' ').next().ok_or_else(bad)?;
+        let features = rest
+            .rsplit_once('[')
+            .ok_or_else(bad)?
+            .1
+            .trim_end_matches(']');
+        let has = |f: &str| features.split(',').any(|g| g == f);
+        if depth == "0" {
+            root = name;
+        }
+        match name {
+            "aspis-std-glue" if depth != "0" => {
+                if !STD_PROGRAMS.iter().any(|p| p.package == root) {
+                    return Err(format!("{root} depends on the glue, and isn't listed"));
+                }
+            }
+            "serde_json" => {
+                json = true;
+                if !has("std") {
+                    return Err("serde_json lacks its feature `std`".into());
+                }
+            }
+            "cedar-policy" => {
+                cedar = true;
+                for f in [
+                    "partial-eval",
+                    "permissive-validate",
+                    "partial-validate",
+                    "entity-manifest",
+                ] {
+                    if has(f) {
+                        return Err(format!("cedar-policy has the feature `{f}`"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if json && cedar {
+        Ok(())
+    } else {
+        Err("no Cedar in the tree, or no serde_json".into())
+    }
+}
+
+/// The file for an image of a program with `std`, from the linked one: what
+/// is loaded, and nothing after it. Its debugging information is several
+/// times as long, since `std` and Cedar are large.
+///
+/// Refuses one over its limits, one that names a folder of this machine, and
+/// one whose hash key isn't as `flavor` has it.
+fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
+    for folder in folders() {
+        if has_marker(whole, folder.as_bytes()) {
+            return Err(format!("it names {folder}, a folder of the build machine"));
+        }
+    }
+    let file = loaded_alone(whole)?;
+    if file.len() > STD_FILE_MOST {
+        return Err(format!("{} octets, more than {STD_FILE_MOST}", file.len()));
+    }
+    let relocations = check(&file)?.relocations;
+    if relocations > STD_RELOCATIONS_MOST {
+        return Err(format!(
+            "{relocations} relocations, more than {STD_RELOCATIONS_MOST}"
+        ));
+    }
+    let fixed = program_loaded(&file)
+        .iter()
+        .any(|l| has_marker(l, FIXED_KEY_MARKER));
+    if fixed != (flavor == Flavor::Test) {
+        return Err(format!(
+            "a {} build {} the hash key that everybody knows",
+            flavor.name(),
+            if fixed { "has" } else { "lacks" }
+        ));
+    }
+    Ok(file)
+}
+
+/// What no program may name: where this machine keeps the repository, the
+/// build and people's files.
+fn folders() -> Vec<String> {
+    let mut all = vec!["/Users/".to_string(), "/private/".to_string()];
+    let build = fs::canonicalize(build_dir()).ok();
+    let home = env::var_os("HOME").map(PathBuf::from);
+    // A short one, such as `/`, would be in every program.
+    let known = [Some(root()), build, home].into_iter().flatten();
+    all.extend(
+        known
+            .map(|p| p.display().to_string())
+            .filter(|p| p.len() > 5),
+    );
+    all
+}
+
+/// An ELF file up to the end of its last segment, without section headers,
+/// which nothing that loads it reads.
+fn loaded_alone(whole: &[u8]) -> Result<Vec<u8>, String> {
+    let plan = aspis_elf::plan(whole).map_err(|e| format!("aspis-elf refuses it: {e}"))?;
+    let end = plan.segments().iter().map(|s| s.offset + s.filesz).max();
+    let end = end.ok_or("it has no segment")? as usize;
+    let mut file = whole.get(..end).ok_or("it is cut off")?.to_vec();
+    // e_shoff, then e_shnum and e_shstrndx.
+    for range in [0x28..0x30, 0x3c..0x40] {
+        file.get_mut(range).ok_or("it has no header")?.fill(0);
+    }
+    match aspis_elf::plan(&file) {
+        Ok(p) if p == plan => Ok(file),
+        _ => Err("it doesn't load the same without its section headers".into()),
+    }
 }
 
 /// What [`check`] found in a program it passed.
@@ -535,13 +832,178 @@ mod tests {
         }
     }
 
+    /// The two programs that may have `std`, and so the unstable features that
+    /// it is built with (ADR 0035, rule 1). A third needs the project owner's
+    /// word, not a change of this test.
+    #[test]
+    fn only_cedars_programs_have_std() {
+        const MAY: [&str; 2] = ["aspis-pdp", "aspis-policy-service"];
+        assert!(!STD_PROGRAMS.is_empty());
+        for p in STD_PROGRAMS {
+            assert!(MAY.contains(&p.package), "{}", p.package);
+            assert_eq!(p.dir(), format!("std-programs/{}", p.name));
+        }
+        for p in all() {
+            assert_eq!(p.has_std(), MAY.contains(&p.package), "{}", p.package);
+        }
+        assert_eq!(ROOT_SERVER.dir(), "programs/root-server");
+        // Not one of the workspace's programs is missing from the list.
+        let members = fs::read_dir(root().join(STD_WORKSPACE)).unwrap();
+        for m in members.map(|m| m.unwrap().path()) {
+            if m.join("src/main.rs").exists() {
+                let name = m.file_name().unwrap().to_str().unwrap();
+                assert!(STD_PROGRAMS.iter().any(|p| p.name == name), "{name}");
+            }
+        }
+    }
+
+    /// Only a test build has the hash key that everybody knows.
+    #[test]
+    fn only_a_test_build_has_the_fixed_key() {
+        assert_eq!(features(Flavor::Production, STD_PROGRAMS), None);
+        assert_eq!(features(Flavor::Test, STD_PROGRAMS), Some(FIXED_KEY));
+    }
+
+    #[test]
+    fn what_programs_with_std_may_depend_on() {
+        let good = "0 aspis-pdp v0.1.0 (/x) []\n1 aspis-std-glue v0.1.0 (/x) []\n\
+                    1 cedar-policy v4.16.0 []\n2 serde_json v1.0.157 [preserve_order,std]\n\n\
+                    0 aspis-std-glue v0.1.0 (/x) []\n";
+        assert_eq!(dependencies(good), Ok(()));
+        for (from, to, says) in [
+            (",std]", "]", "lacks its feature"),
+            ("0 aspis-pdp", "0 aspis-policy-load", "isn't listed"),
+            ("4.16.0 []", "4.16.0 [partial-eval]", "partial-eval"),
+            ("cedar-policy", "cedar", "no Cedar"),
+            ("[]", "", "cargo tree"),
+        ] {
+            let e = dependencies(&good.replace(from, to)).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        }
+    }
+
+    /// The path dependencies in a manifest that lead out of its workspace.
+    /// Cargo hashes their whole path into the names of symbols.
+    fn outside(manifest: &str) -> Vec<&str> {
+        manifest
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("path = \"../"))
+            .collect()
+    }
+
+    #[test]
+    fn no_path_leads_out_of_the_workspace_with_std() {
+        let dir = root().join(STD_WORKSPACE);
+        assert_eq!(
+            fs::read_link(dir.join("product")).unwrap(),
+            std::path::Path::new("..")
+        );
+        let mut manifests = vec![dir.join("Cargo.toml")];
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            // The link isn't followed.
+            if entry.file_type().unwrap().is_dir() {
+                manifests.push(entry.path().join("Cargo.toml"));
+            }
+        }
+        assert!(manifests.len() > 5);
+        for m in manifests {
+            let text = fs::read_to_string(&m).unwrap();
+            assert_eq!(outside(&text), Vec::<&str>::new(), "{}", m.display());
+        }
+        assert_eq!(outside("a = { path = \"../crates/a\" }").len(), 1);
+    }
+
+    /// The lines of a profile in a workspace's manifest, without comments.
+    fn profile<'m>(manifest: &'m str, name: &str) -> Vec<&'m str> {
+        let mut lines: Vec<&str> = manifest
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| *l != format!("[profile.{name}]"))
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .map(|l| l.split('#').next().unwrap().trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    /// Cargo takes profiles from a workspace's own manifest alone, so the
+    /// programs with `std` have copies.
+    #[test]
+    fn both_workspaces_have_the_same_profiles() {
+        let read = |file: &str| fs::read_to_string(root().join(file)).unwrap();
+        let ours = read("Cargo.toml");
+        let copy = read("std-programs/Cargo.toml");
+        let lock = read("std-programs/Cargo.lock");
+        for name in ["release", "user"] {
+            let want = profile(&ours, name);
+            assert!(want.len() > 1, "{name}: {want:?}");
+            assert_eq!(profile(&copy, name), want, "{name}");
+            // A package's own settings would need a copy too, if a program
+            // with `std` had the package. Only the boot stub has Argon2id.
+            let own = format!("[profile.{name}.");
+            assert!(!copy.contains(&own), "{name}");
+            for l in ours.lines().filter_map(|l| l.strip_prefix(&*own)) {
+                let package = l.strip_prefix("package.").and_then(|p| p.strip_suffix(']'));
+                let package = package.unwrap_or_else(|| panic!("{own}{l}"));
+                let there = lock.contains(&format!("name = \"{package}\"\n"));
+                assert!(!there, "{name}: {package}");
+            }
+        }
+        assert!(lock.contains("name = \"aspis-std-glue\"\n"));
+        // The comparison sees a difference.
+        let other = copy.replace("lto = \"fat\"", "lto = \"thin\"");
+        assert_ne!(profile(&other, "user"), profile(&ours, "user"));
+        let other = copy.replace("debug = 1", "# debug = 1");
+        assert_ne!(profile(&other, "release"), profile(&ours, "release"));
+    }
+
+    /// A program with `std` is refused with a folder of this machine in it,
+    /// or with the other flavor's hash key.
+    #[test]
+    fn what_a_program_with_std_may_hold() {
+        use aspis_elf::writer::Writer;
+
+        let plain = Writer::program().build();
+        let cut = std_program(Flavor::Production, &plain).unwrap();
+        assert!(cut.len() <= plain.len());
+        assert_eq!(check(&cut), check(&plain));
+        let e = std_program(Flavor::Test, &plain).unwrap_err();
+        assert!(e.contains("lacks the hash key"), "{e}");
+
+        // In the text segment, whose octets nobody reads here.
+        let with = |text: &[u8]| {
+            let at = plain.len() - 0x10 - text.len();
+            let text_segment = aspis_elf::plan(&plain).unwrap().segments()[1];
+            let at = at.min(text_segment.offset as usize);
+            let mut file = plain.clone();
+            file[at..at + text.len()].copy_from_slice(text);
+            file
+        };
+        let keyed = with(FIXED_KEY_MARKER);
+        assert!(std_program(Flavor::Test, &keyed).is_ok());
+        let e = std_program(Flavor::Production, &keyed).unwrap_err();
+        assert!(e.contains("has the hash key"), "{e}");
+        let mut named = plain.clone();
+        // After what is loaded, where debugging information is.
+        named.extend_from_slice(b"\0/Users/x\0");
+        let e = std_program(Flavor::Production, &named).unwrap_err();
+        assert!(e.contains("/Users/"), "{e}");
+        named = plain.clone();
+        named.extend_from_slice(root().display().to_string().as_bytes());
+        assert!(std_program(Flavor::Production, &named).is_err());
+        assert!(std_program(Flavor::Production, b"not an ELF file").is_err());
+    }
+
     /// Every program's `build.rs` holds the same link block, and it gives
     /// exactly [`LINK_ARGS`], in order (module docs).
     #[test]
     fn every_program_links_the_same_way() {
         let mut first: Option<(String, String)> = None;
         for p in all() {
-            let dir = format!("programs/{}", p.name);
+            let dir = p.dir();
             let path = root().join(&dir).join("build.rs");
             let text =
                 fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -717,13 +1179,17 @@ mod tests {
     /// Every program is a workspace member, built for the target only.
     #[test]
     fn programs_are_workspace_members() {
-        let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+        let read = |file: &str| fs::read_to_string(root().join(file)).unwrap();
+        let manifest = read("Cargo.toml");
+        let with_std = read("std-programs/Cargo.toml");
         for p in all() {
-            let dir = format!("programs/{}", p.name);
-            assert!(
-                manifest.contains(&format!("\"{dir}\",")),
-                "{dir} isn't a workspace member"
-            );
+            let dir = p.dir();
+            let member = if p.has_std() {
+                with_std.contains(&format!("\"{}\"", p.name))
+            } else {
+                manifest.contains(&format!("\"{dir}\","))
+            };
+            assert!(member, "{dir} isn't a workspace member");
             let own = fs::read_to_string(root().join(&dir).join("Cargo.toml")).unwrap();
             assert!(
                 own.contains(&format!("name = \"{}\"", p.package)),

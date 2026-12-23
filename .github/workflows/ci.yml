@@ -128,7 +128,8 @@ jobs:
   # Three jobs share them (`host_tests` in `xtask/src/main.rs`): shard 1 has
   # those of the kernel's crates, the runtime, the calls, the IDL, the boot, the
   # drivers and the tools, shard 2 the product workspace's others, and shard 3
-  # those of the fuzz workspace, which build in a folder of their own.
+  # those of the fuzz workspace and of the programs with `std`, which build in
+  # folders of their own.
   #
   # With M4's first part, shard 1 took 10 min on the busy development Mac,
   # shard 2 took 6 and shard 3 took 7. This runner may need 4 times that, and 3

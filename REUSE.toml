@@ -232,3 +232,36 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "2018 The quinn Developers"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# Rust's `std` with ASPIS's patch (C26a). The patch changes Rust's own files,
+# so it is under their two licenses. The new files in aspis/, the lists and
+# PATCHES.md have their own notices or are ASPIS's.
+[[annotations]]
+path = [
+    "third_party/rust-std/std.patch",
+    "third_party/rust-std/LICENSE-APACHE",
+    "third_party/rust-std/LICENSE-MIT",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "The Rust Project Developers"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# The licenses of compiler_builtins, which is linked into every Rust program:
+# parts of it are under the Apache license with LLVM's exception.
+[[annotations]]
+path = ["third_party/rust-std/LICENSE-compiler-builtins"]
+precedence = "override"
+SPDX-FileCopyrightText = "The Rust Project Developers"
+SPDX-License-Identifier = "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)"
+
+# Lists that the build compares, and std-programs/'s lock file.
+[[annotations]]
+path = [
+    "std-programs/Cargo.lock",
+    "third_party/rust-std/PIN",
+    "third_party/rust-std/choices.txt",
+    "third_party/rust-std/crates.txt",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
