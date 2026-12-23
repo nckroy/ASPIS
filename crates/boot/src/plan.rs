@@ -3081,7 +3081,7 @@ impl<P: Policy> Plan<P> {
             }
         }
         self.complete = true;
-        self.watch_from = Some(now).filter(|_| self.watchdog.is_some());
+        self.watch_from = self.watchdog.is_some().then_some(now);
         self.lines.push(Line::Complete { entries });
     }
 
