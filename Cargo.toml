@@ -96,6 +96,7 @@ members = [
     "programs/fuzz-worker",
     "tools/atlas",
     "tools/boot-manifest",
+    "tools/crash-copies",
     "tools/idlc",
     "tools/logo",
     "xtask",

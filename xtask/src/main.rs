@@ -62,6 +62,10 @@
 //!                                           would run)
 //! cargo xtask grub                          GRUB 2.14 arm64-efi, in Docker
 //! cargo xtask fuzz <command>                the fuzz targets (fuzz/README.md)
+//! cargo xtask crash-copies <command>        the encrypted copies of crashed
+//!                                           servers' memory, on a disk or an
+//!                                           image: list, open or erase
+//!                                           (`tools/crash-copies`)
 //! cargo xtask symbolize [--elf <file>]      a kernel panic's frames, from a
 //!     [<log> | -]                           log, by the build ID it names;
 //!                                           or, with --elf and addresses,
@@ -202,7 +206,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|symbolize [options]"
+            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize [options]"
         );
         exit(2)
     };
@@ -256,6 +260,7 @@ fn main() {
         "fuzz" if rest.first().is_some_and(|a| a == "kernel") => fuzz_kernel::run(&rest[1..]),
         "fuzz" => fuzz::run(rest),
         "tlc" => tlc::run(rest),
+        "crash-copies" => crash_copies(rest),
         "symbolize" => symbolize::run(rest),
         other => fail(format!("unknown command {other}")),
     }
@@ -463,6 +468,21 @@ fn verify_fonts(dir: &Path) {
 
 /// The boot manifest's record in a flavor's output directory.
 const BOOT_MANIFEST: &str = "boot-manifest.bin";
+
+/// Runs `tools/crash-copies`, in a release build, since it works a passphrase
+/// through Argon2id. It is a program of its own because `xtask` builds no
+/// cryptography but SHA-3 (ADR 0069, rule 2). It runs in the caller's
+/// directory, where the files are that its arguments name.
+fn crash_copies(args: &[String]) -> ! {
+    let status = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["run", "--locked", "--quiet", "--release", "--manifest-path"])
+        .arg(root().join("Cargo.toml"))
+        .args(["-p", "crash-copies", "--"])
+        .args(args)
+        .status()
+        .unwrap_or_else(|e| fail(format!("crash-copies: {e}")));
+    exit(status.code().unwrap_or(1))
+}
 
 /// Runs `tools/boot-manifest` (ADR 0073, rule 1) on a flavor's built
 /// `programs`, which its checks read, and returns the record it wrote to
@@ -1485,6 +1505,8 @@ fn services_tests() {
                 "aspis-tree-replica",
                 "-p",
                 "aspis-crash-copy",
+                "-p",
+                "crash-copies",
                 "-p",
                 "aspis-net",
                 "-p",
@@ -2966,6 +2988,8 @@ fn lint() {
         "aspis-tree-replica",
         "-p",
         "aspis-crash-copy",
+        "-p",
+        "crash-copies",
         "-p",
         "aspis-net",
         "-p",

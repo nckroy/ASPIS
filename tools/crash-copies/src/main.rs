@@ -1,0 +1,443 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The encrypted copies of crashed servers' memory, on a computer that isn't
+//! the node (the proposed record 0098): `cargo xtask crash-copies` runs it.
+//!
+//! ```text
+//! crash-copies list <disk>
+//! crash-copies open <disk> <number> <file>
+//! crash-copies erase <disk> <number> | --all
+//! ```
+//!
+//! `<disk>` is an image of a node's disk, or a disk whose size this system
+//! tells. `--region <file>` in its place is a file with one copy by itself,
+//! which has the number 1.
+//!
+//! - `list` needs no secret. It shows each copy's number, server, time, how
+//!   the server ended, the size, and which keys open it.
+//! - `open` asks for the passphrase that was in force when the copy was made,
+//!   checks the whole copy, and writes the core file that is in it to `<file>`,
+//!   which only its owner may read. It never writes over a file, and one that
+//!   fails leaves nothing.
+//! - `erase` asks for the word `erase`. It takes away the key first, then
+//!   writes zeros over the whole place.
+//!
+//! **Input from outside.** Whoever wrote the disk chose every octet of it. So
+//! what is shown of it is cleaned of control characters, and the memory that
+//! it asks for is judged before any is set aside.
+//!
+//! **What isn't here yet:** the emergency way, by the root key's file and its
+//! recovery key.
+
+#![forbid(unsafe_code)]
+
+mod disk;
+mod show;
+mod terminal;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use aspis_crash_copy::page;
+use aspis_crash_copy::types::{CrashHead, KeyKind};
+use aspis_crash_copy::{OpenError, PAGE, PLACES, Place, SEALED, open};
+use aspis_seal::{Salt, SealCost, UnlockKey, crash};
+use zeroize::Zeroizing;
+
+use disk::Disk;
+
+const USAGE: &str = "usage: cargo xtask crash-copies list <disk>
+       cargo xtask crash-copies open <disk> <number> <file>
+       cargo xtask crash-copies erase <disk> <number> | --all
+       with --region <file> in place of <disk>: one copy by itself, number 1";
+
+/// What to do, to which disk.
+#[derive(Debug, PartialEq, Eq)]
+struct Job {
+    medium: PathBuf,
+    /// Whether the file is one place by itself.
+    region: bool,
+    what: What,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum What {
+    List,
+    Open { number: usize, file: PathBuf },
+    Erase { number: usize },
+    EraseAll,
+}
+
+/// Reads the arguments. The error is the usage, or says what is wrong.
+fn parse(args: &[String]) -> Result<Job, String> {
+    let usage = || USAGE.to_string();
+    let (command, rest) = args.split_first().ok_or_else(usage)?;
+    let (region, rest) = match rest {
+        [first, rest @ ..] if first == "--region" => (true, rest),
+        _ => (false, rest),
+    };
+    let (medium, rest) = rest.split_first().ok_or_else(usage)?;
+    let places = if region { 1 } else { PLACES };
+    let number = |text: &String| {
+        let number = text.parse().ok().filter(|n| (1..=places).contains(n));
+        number.ok_or(format!(
+            "a copy's number is from 1 to {places}, not {text:?}"
+        ))
+    };
+    let what = match (command.as_str(), rest) {
+        ("list", []) => What::List,
+        ("open", [_, _, option, ..]) if option == "--root-key" => {
+            return Err("the emergency way, by the root key's file, isn't built yet".into());
+        }
+        ("open", [n, file]) => What::Open {
+            number: number(n)?,
+            file: file.into(),
+        },
+        ("erase", [all]) if all == "--all" => What::EraseAll,
+        ("erase", [n]) => What::Erase { number: number(n)? },
+        _ => return Err(usage()),
+    };
+    if medium.starts_with("--") {
+        return Err(usage());
+    }
+    Ok(Job {
+        medium: medium.into(),
+        region,
+        what,
+    })
+}
+
+fn run(job: &Job) -> Result<(), String> {
+    let writes = matches!(job.what, What::Erase { .. } | What::EraseAll);
+    let mut disk = if job.region {
+        Disk::region(&job.medium, writes)
+    } else {
+        Disk::find(&job.medium, writes)
+    }?;
+    match &job.what {
+        What::List => list(&mut disk),
+        What::Open { number, file } => open_copy(&mut disk, *number, file),
+        What::Erase { number } => erase(&mut disk, Some(*number)),
+        What::EraseAll => erase(&mut disk, None),
+    }
+}
+
+/// The head's page of the copy with this number.
+fn head_page(disk: &mut Disk, number: usize) -> Result<[u8; PAGE], String> {
+    let mut octets = [0; PAGE];
+    place(disk, number)?
+        .read(0, &mut octets)
+        .map_err(|_| disk.failed("read"))?;
+    Ok(octets)
+}
+
+fn place(disk: &mut Disk, number: usize) -> Result<Place<'_, Disk>, String> {
+    number
+        .checked_sub(1)
+        .and_then(|index| Place::of_disk(disk, index))
+        .ok_or(format!("there is no place {number}"))
+}
+
+fn list(disk: &mut Disk) -> Result<(), String> {
+    let mut lines = Vec::new();
+    for number in 1..=disk.places() {
+        let octets = head_page(disk, number)?;
+        match page::read(&octets) {
+            Ok(None) => {}
+            Ok(Some(head)) => lines.push(show::line(number, &head)),
+            Err(e) => lines.push(format!("{number:>3}  {}", OpenError::Head(e))),
+        }
+    }
+    if lines.is_empty() {
+        println!("There are no copies.");
+        return Ok(());
+    }
+    println!("{}", show::HEADING);
+    lines.iter().for_each(|line| println!("{line}"));
+    Ok(())
+}
+
+fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(file).is_ok() {
+        return Err(exists(file));
+    }
+    let octets = head_page(disk, number)?;
+    let head = page::read(&octets)
+        .map_err(|e| OpenError::Head(e).to_string())?
+        .ok_or(format!("there is no copy with the number {number}"))?;
+    let has = |kind| head.keys.iter().any(|key| key.kind == kind);
+    if has(KeyKind::Emergency) {
+        eprintln!(
+            "This copy has an emergency key too. To open it with the root key's file isn't \
+             built yet."
+        );
+    }
+    if !has(KeyKind::Administrator) {
+        return Err("no passphrase opens this copy, only its emergency key".into());
+    }
+    // Whoever wrote the disk chose the cost: judge it before any memory is
+    // set aside.
+    let cost = SealCost::check(head.memory_kib, head.passes).map_err(|_| {
+        format!(
+            "the copy asks for {} KiB of memory and {} passes to test a passphrase, which no \
+             node does",
+            head.memory_kib, head.passes
+        )
+    })?;
+    let salt: Vec<u8> = head.salt.iter().collect();
+    let salt = salt.try_into().ok().and_then(|salt| Salt::new(salt).ok());
+    let salt = salt.ok_or("the copy's salt is zeros, which no node has")?;
+
+    eprintln!("{}", show::which_passphrase(head.time.as_ref()));
+    let phrase = terminal::passphrase()?;
+    let text = phrase.as_bytes().ok_or(format!(
+        "a node's passphrase has {} to {} characters",
+        aspis_seal::phrase::LEAST,
+        aspis_seal::phrase::MOST
+    ))?;
+    let mut memory = cost
+        .reserve()
+        .map_err(|e| format!("{} KiB of memory: {e}", cost.memory_kib()))?;
+    let unlock = UnlockKey::derive(text, &salt, cost, &mut memory).map_err(|e| e.to_string())?;
+    drop((phrase, memory));
+    let secret = crash::secret_key(&unlock).map_err(|e| e.to_string())?;
+    drop(unlock);
+
+    // The whole file is in memory until every piece is checked. It is never
+    // longer than a place.
+    let mut core = Zeroizing::new(Vec::with_capacity(head.core_length as usize));
+    let mut buffer = Box::new([0; SEALED]);
+    let mut place = place(disk, number)?;
+    open(
+        &mut place,
+        KeyKind::Administrator,
+        &secret,
+        &mut buffer,
+        &mut |octets| {
+            core.extend_from_slice(octets);
+            Ok(())
+        },
+    )
+    .map_err(|e| match e {
+        OpenError::Refused => "the passphrase is wrong, or the copy's head was changed".into(),
+        e => e.to_string(),
+    })?;
+    write_new(file, &core)?;
+    print!("{}", report(&head, file));
+    Ok(())
+}
+
+fn exists(file: &Path) -> String {
+    format!("{} is there already: name a new file", file.display())
+}
+
+/// Writes a file that only its owner may read. It has its name only once all
+/// of it is there, and takes no other's. If it fails, nothing is left.
+fn write_new(file: &Path, octets: &[u8]) -> Result<(), String> {
+    let name = file.file_name().ok_or("name a file to write")?;
+    let mut unfinished = name.to_os_string();
+    unfinished.push(format!(".unfinished-{}", std::process::id()));
+    let unfinished = Unfinished(file.with_file_name(unfinished));
+    let says = |e: std::io::Error| format!("{}: {e}", file.display());
+    let mut to = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&unfinished.0)
+        .map_err(says)?;
+    let mode = to.metadata().map_err(says)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "{}: this file system doesn't keep a file to its owner: choose another place",
+            file.display()
+        ));
+    }
+    to.write_all(octets).map_err(says)?;
+    to.sync_all().map_err(says)?;
+    drop(to);
+    // A second name for the same file, which fails if the name is taken. To
+    // rename it would write over what is there.
+    fs::hard_link(&unfinished.0, file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => exists(file),
+        _ => says(e),
+    })
+}
+
+/// A file that goes away.
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        // It may never have been made.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// What to know of a copy that was opened.
+fn report(head: &CrashHead<'_>, file: &Path) -> String {
+    let mut out = format!(
+        "{}: {} octets, the memory of {} (run {}), which {}.\n",
+        file.display(),
+        show::grouped(head.core_length.into()),
+        show::clean(&head.server),
+        head.run,
+        show::ended(head.ended),
+    );
+    let left_out = [
+        (head.pages_left_out, "pages, for want of room"),
+        (head.holes, "pages that couldn't be read, and are zeros"),
+        (head.threads_left_out.into(), "threads"),
+    ];
+    for (count, what) in left_out.iter().filter(|(count, _)| *count != 0) {
+        out += &format!("Left out: {} {what}.\n", show::grouped(*count));
+    }
+    let hex = |octets: Vec<u8>| -> String { octets.iter().map(|o| format!("{o:02x}")).collect() };
+    out += &format!(
+        "The build that it belongs to has these SHA3-256 digests:\n  \
+         the server's program  {}\n  the initial image     {}\n\
+         To read it: lldb --core {} <the server's program from that build>\n\
+         A copy proves nothing about who made it: anybody who can write the disk can.\n\
+         Delete the file when you are done. It has everything that the server had in memory, \
+         keys too.\n",
+        hex(head.program.iter().collect()),
+        hex(head.image.iter().collect()),
+        file.display(),
+    );
+    out
+}
+
+fn erase(disk: &mut Disk, number: Option<usize>) -> Result<(), String> {
+    let all = 1..=disk.places();
+    let numbers = number.map_or(all, |number| number..=number);
+    match number {
+        Some(number) => {
+            let octets = head_page(disk, number)?;
+            let what = match page::read(&octets) {
+                Ok(Some(head)) => show::line(number, &head),
+                Ok(None) => format!("{number:>3}  no copy"),
+                Err(e) => format!("{number:>3}  {}", OpenError::Head(e)),
+            };
+            eprintln!("This erases for good:\n{what}");
+        }
+        None => {
+            list(disk)?;
+            eprintln!("This erases all of them for good.");
+        }
+    }
+    eprintln!("Type the word erase to go on:");
+    if terminal::line()?.trim() != "erase" {
+        return Err("nothing was erased".into());
+    }
+    // Every key goes before any body.
+    for number in numbers.clone() {
+        let cleared = place(disk, number)?.clear();
+        cleared.map_err(|_| disk.failed("written"))?;
+    }
+    for number in numbers {
+        disk.wipe(number - 1)?;
+    }
+    if number.is_none() {
+        disk.wipe_rest()?;
+    }
+    println!("Erased.");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = match std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect()
+    {
+        Ok(args) => args,
+        Err(arg) => {
+            eprintln!("crash-copies: {arg:?} isn't UTF-8");
+            return ExitCode::from(2);
+        }
+    };
+    let job = match parse(&args) {
+        Ok(job) => job,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&job) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("crash-copies: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Opens a file, to write as well if `writes`.
+fn open_file(path: &Path, writes: bool) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .write(writes)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(line: &str) -> Result<Job, String> {
+        let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+        parse(&args)
+    }
+
+    #[test]
+    fn arguments() {
+        let job = |medium: &str, region, what| {
+            Ok(Job {
+                medium: medium.into(),
+                region,
+                what,
+            })
+        };
+        let open = |number| What::Open {
+            number,
+            file: "out".into(),
+        };
+        assert_eq!(parsed("list a.img"), job("a.img", false, What::List));
+        assert_eq!(parsed("list --region r"), job("r", true, What::List));
+        assert_eq!(parsed("open a.img 16 out"), job("a.img", false, open(16)));
+        assert_eq!(parsed("open --region r 1 out"), job("r", true, open(1)));
+        let erase = |number| What::Erase { number };
+        assert_eq!(parsed("erase a.img 3"), job("a.img", false, erase(3)));
+        assert_eq!(
+            parsed("erase a.img --all"),
+            job("a.img", false, What::EraseAll)
+        );
+        for wrong in [
+            "",
+            "list",
+            "list --region",
+            "list --all",
+            "list a b",
+            "open a",
+            "open a 1",
+            "open a 1 b c",
+            "erase a",
+            "erase a 1 2",
+            "erase --all",
+            "burn a",
+        ] {
+            assert_eq!(parsed(wrong), Err(USAGE.into()), "{wrong}");
+        }
+        for number in ["0", "17", "-1", "x", "1x", "99999999999999999999"] {
+            let e = parsed(&format!("open a {number} b")).unwrap_err();
+            assert!(e.contains("from 1 to 16"), "{e}");
+        }
+        assert!(parsed("erase --region r 2").unwrap_err().contains("1 to 1"));
+        let e = parsed("open a 1 b --root-key k").unwrap_err();
+        assert!(e.contains("isn't built yet"));
+    }
+}

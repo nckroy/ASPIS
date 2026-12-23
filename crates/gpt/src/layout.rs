@@ -69,6 +69,9 @@ impl Guid {
     /// The type of a partition that holds an ASPIS object store (ADR 0077,
     /// rule 9).
     pub const ASPIS_STORE: Self = Self(0xa591b5ed_951b_4b8d_b631_926a1281e4ea);
+    /// The type of a partition that holds the encrypted copies of crashed
+    /// servers' memory (`aspis-crash-copy`). No node writes one yet.
+    pub const ASPIS_CRASH_COPIES: Self = Self(0xc3c59457_7723_4ba4_9878_d60ac2fc5e41);
 
     /// The GUID whose text form's digits are these.
     pub const fn new(digits: u128) -> Self {
