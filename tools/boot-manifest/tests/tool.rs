@@ -11,6 +11,7 @@ use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, che
 use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
+use boot_manifest::entries::devices;
 use boot_manifest::table::{
     Allowed, Class, Entry, Memory, PHASES_MS, Resource, StopPhase, Systype, Thread, Wait, allows,
     condition, manifest, ready, role,
@@ -184,6 +185,7 @@ fn the_boot_tests_tables_pass() {
         "power-key",
         entries::memory::PROGRAM,
         "entropy-service",
+        entries::storage::PROGRAM,
     ]);
     for t in Table::ALL {
         let m = t.manifest();
@@ -228,7 +230,8 @@ fn a_driver_has_time_to_get_ready_under_load() {
 /// module says for it.
 #[test]
 fn each_entry_has_a_behavior() {
-    let devices = [Table::Devices, Table::Faults];
+    // The storage server's table has none of the two programs either.
+    let devices = [Table::Devices, Table::Faults, Table::StoreStart];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
         programs_dir().join(program).join("src").join(file).exists()
@@ -299,6 +302,31 @@ fn the_memory_servers_row() {
     let share = e.jobs.shares.iter().next().expect("one");
     let (budget, period) = (u64::from(share.budget_us), u64::from(share.period_us));
     assert_eq!(budget * 100, period * (3 * 5 + 2));
+}
+
+/// The storage server looks for what its row gives by the row's names. No
+/// production image has it, whose key would be a test's.
+#[test]
+fn the_storage_servers_row() {
+    let m = manifest(entries::production());
+    let program = entries::storage::PROGRAM;
+    assert!(m.entries.iter().all(|e| *e.executable != *program));
+
+    let m = Table::StoreStart.manifest();
+    let e = find(&m, "storage");
+    assert_eq!(*e.executable, *program);
+    let main = programs_dir().join(program).join("src/main.rs");
+    let text = std::fs::read_to_string(main).expect("read");
+    let grants = e.grants.iter().map(|g| g.name.to_string());
+    let served = e.serves.iter().map(|s| s.name.to_string());
+    let names: Vec<String> = grants.chain(served).collect();
+    assert_eq!(names, ["disk", "store"]);
+    for name in names {
+        assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+    }
+    assert!(e.critical && e.lifecycle);
+    // It has all that it may hold from the start.
+    assert_eq!((e.jobs.pages, e.jobs.limit_pages), (1_024, 1_024));
 }
 
 fn test_entry() -> PathBuf {
@@ -588,4 +616,39 @@ fn bad_arguments_fail() {
         assert!(said.contains(why), "{args:?}: {said}");
     }
     assert!(!out.exists(), "a failed run writes nothing");
+}
+
+/// The storage server is critical (ADR 0082, rule 2), and so is what it can't
+/// start without: the check refuses it behind any driver that isn't critical, and so
+/// behind production's as they are.
+#[test]
+fn what_the_storage_server_needs_is_critical() {
+    let inputs = Inputs {
+        executable: &|_| true,
+        cores: Cores::Online(4),
+        flavor: Flavor::Test,
+        spawn: None,
+    };
+    let passes = |entries: Vec<Entry>| {
+        let m = manifest(entries);
+        check(&m, &inputs).map(drop).map_err(|r| r.reason)
+    };
+    let behind = |mut needs: Vec<Entry>| {
+        needs.push(entries::storage::server());
+        needs
+    };
+    assert_eq!(passes(behind(entries::storage::needs())), Ok(()));
+    let refused = Err(Reason::NeedsUncritical);
+    let unmarked = [
+        devices::device_manager(),
+        devices::pcie(),
+        devices::virtio_blk(devices::VIRTIO_BLK, aspis_devices::roles::role::BLK),
+    ];
+    for (n, driver) in unmarked.into_iter().enumerate() {
+        let mut needs = entries::storage::needs();
+        needs[n] = driver;
+        assert_eq!(passes(behind(needs)), refused, "{n}");
+    }
+    assert_eq!(passes(entries::production()), Ok(()));
+    assert_eq!(passes(behind(entries::production())), refused);
 }

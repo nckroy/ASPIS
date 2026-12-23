@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-storage-server"
+description = "The storage server: the object store on the node's disk (ADR 0077). Test builds only so far"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask test` and `cargo xtask boot-test` with the `user` profile and
+# linked with the flags its build.rs gives (ADR 0035, rule 5). It doesn't
+# build for the host, so the host test and clippy lists leave it out, and
+# what can be tested there is in `aspis-storage`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-storage-server"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# What the server does.
+aspis-storage.workspace = true
+# The volume's memory, and the partition reader's.
+aspis-store.workspace = true
+aspis-gpt.workspace = true
+aspis-pager.workspace = true
+# The process, and its calls.
+aspis-driver.workspace = true
+aspis-boot.workspace = true
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+# The entry point, the slots, the windows and the kernel's calls.
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+# The disk's key and every random number come from the kernel's arguments
+# with this, so only a test build has it, and the program is nothing else
+# until it draws from the entropy service (C22's step 6) and a boot stub
+# hands over the key (`src/main.rs`).
+[target.'cfg(aspis_test_build)'.dependencies]
+aspis-storage = { workspace = true, features = ["test-start"] }
+
+[lints]
+workspace = true

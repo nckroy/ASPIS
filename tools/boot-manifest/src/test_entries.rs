@@ -29,6 +29,8 @@
 //!   the processor's and the one that a client plays.
 //! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
 //!   generator, and what that needs, as a production image has them.
+//! - [`Table::StoreStart`]: the storage server and the disk's drivers
+//!   (`crate::test_store`).
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -44,7 +46,7 @@ use crate::entries::{self, devices, entropy as service};
 use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
 };
-use crate::test_devices;
+use crate::{test_devices, test_store};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -80,6 +82,7 @@ pub enum Table {
     Attack,
     Entropy,
     EntropyBus,
+    StoreStart,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -89,7 +92,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 13] = [
+    pub const ALL: [Table; 14] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -103,6 +106,7 @@ impl Table {
         Table::Attack,
         Table::Entropy,
         Table::EntropyBus,
+        Table::StoreStart,
     ];
 
     pub fn name(self) -> &'static str {
@@ -120,6 +124,7 @@ impl Table {
             Table::Attack => "attack",
             Table::Entropy => "entropy",
             Table::EntropyBus => "entropy-bus",
+            Table::StoreStart => "store-start",
         }
     }
 
@@ -140,6 +145,7 @@ impl Table {
             Table::Attack => attack(),
             Table::Entropy => entropy(),
             Table::EntropyBus => entropy_bus(),
+            Table::StoreStart => Vec::new(),
         }
     }
 
@@ -175,6 +181,7 @@ impl Table {
             }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
+            Table::StoreStart => test_store::start(),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -196,7 +203,8 @@ impl Table {
             | Table::Memory
             | Table::Attack
             | Table::Entropy
-            | Table::EntropyBus => PHASES_MS,
+            | Table::EntropyBus
+            | Table::StoreStart => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),

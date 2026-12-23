@@ -10,7 +10,7 @@ pub mod devices;
 pub mod entropy;
 pub mod memory;
 mod names;
-mod storage;
+pub mod storage;
 
 use crate::table::Entry;
 

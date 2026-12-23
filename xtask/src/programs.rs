@@ -114,6 +114,9 @@ const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-servi
 /// Its seed hook, which a test build alone has ([`features`]).
 const SEED_HOOK: &str = "aspis-entropy-service/hook";
 
+/// The storage server (C22).
+pub const STORAGE_SERVER: Program = program("aspis-storage-server", "storage-server");
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -211,6 +214,17 @@ pub const DEVICE_TEST: &[Program] = &[
     program("aspis-test-device", "test-device"),
 ];
 
+/// Those of the boot test's runs of the storage server (C22), which only
+/// builds for a test so far.
+pub const STORE_TEST: &[Program] = &[
+    ROOT_SERVER,
+    TEST_ENTRY,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    STORAGE_SERVER,
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -230,6 +244,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(DEVICE_TEST)
         .chain(ENTROPY_TEST)
         .chain(ENTROPY_BUS_TEST)
+        .chain(STORE_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There is

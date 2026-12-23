@@ -2,10 +2,84 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The entries of the storage server (C22).
+//!
+//! **A production image has none yet.** The server's key and random numbers
+//! are a test's until it draws from the entropy service (C22's step 6) and a
+//! boot stub hands over the disk's key, and it doesn't build for production
+//! before that. So only the boot test's tables call [`server`]
+//! (`crate::test_store`).
 
-use crate::table::Entry;
+use aspis_devices::roles::role;
+use aspis_interfaces::aspis::block::v1 as block;
 
-/// None until that chunk adds them.
+use super::devices::{BLOCK, VIRTIO_BLK, device_manager, pcie, virtio_blk};
+use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
+
+/// The storage server's entry. The arguments `root.storage.` are its own.
+pub const STORAGE: &str = "storage";
+/// Its executable's name.
+pub const PROGRAM: &str = "storage-server";
+/// Its endpoint, and the name of its grant on the disk
+/// (`programs/storage-server/src/main.rs`).
+pub const STORE: &str = "store";
+pub const DISK: &str = "disk";
+
+/// Its priority: above its clients', and below the disk's driver.
+const STORAGE_AT: u8 = 140;
+/// The memory of a run, all of which the server takes at its start.
+const PAGES: u32 = 1_024;
+/// How long it may take to get ready, and to finish: a mount replays the log
+/// of the last run, and the end is one of its longest turns, the seed and
+/// the checkpoint (ADR 0081, rule 4).
+const WITHIN_MS: u32 = 60_000;
+
+/// None until the server can run without a test's key (module docs).
 pub fn entries() -> Vec<Entry> {
     Vec::new()
+}
+
+/// What [`server`] can't start without, in start order: the device manager,
+/// the PCIe driver and the boot disk's.
+///
+/// **They are critical here, since the server is** (ADR 0082, rules 1 and 2;
+/// the manifest's check 32): a node that can't get them back has no disk, and
+/// starts again. [`super::devices`] doesn't mark them. A production image has
+/// no store yet, and goes on without its drivers. C73 sets their classes
+/// there, and once it has, this is that table's own.
+pub fn needs() -> Vec<Entry> {
+    vec![
+        device_manager().critical(),
+        pcie().critical(),
+        virtio_blk(VIRTIO_BLK, role::BLK).critical(),
+    ]
+}
+
+/// The storage server on the boot disk. It gets 8% of core 2. Nothing that
+/// needs the store can go on without it, so the boot waits for it, and a
+/// start that fails stops the boot.
+pub fn server() -> Entry {
+    Entry::server(STORAGE, PROGRAM)
+        .thread(Thread::on(2).priority(STORAGE_AT).budget_us(2_000, 25_000))
+        .pages(PAGES, PAGES)
+        .table_bits(9)
+        .serves(STORE, STORAGE_AT)
+        .waits_for(ready(VIRTIO_BLK))
+        .grant(
+            DISK,
+            VIRTIO_BLK,
+            BLOCK,
+            None,
+            vec![allows(
+                block::ID,
+                block::META.major,
+                Some(&["read", "write"]),
+            )],
+        )
+        .route("log", Resource::LogWrite)
+        .ready_within_ms(WITHIN_MS)
+        .must_be_ready()
+        .critical()
+        .stops(StopPhase::Storage)
+        .lifecycle()
+        .stop_within_ms(WITHIN_MS)
 }

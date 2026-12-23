@@ -19,6 +19,10 @@
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
 //!
+//! **A run may keep a disk** ([`Store`]): the storage server's runs boot a
+//! disk image with a store partition, and what the server writes stays there
+//! for a second boot. The disk is looked at after each (`store_disk`).
+//!
 //! `cargo xtask test` runs the rows of every change, and `cargo xtask
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
 //! and runs the rows named, or all of them.
@@ -29,8 +33,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use crate::lines::{self, Script};
-use crate::symbolize;
-use crate::{Flavor, build, build_dir, fail, initfs, programs, qemu, read_boot_manifest, root};
+use crate::{
+    Flavor, build, build_dir, esp, fail, image, initfs, programs, qemu, read_boot_manifest, root,
+    store_disk, symbolize,
+};
 
 /// The images of a run, by what their boot manifest is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +73,9 @@ enum Images {
     Entropy,
     /// The same with a driver as its source (C21).
     EntropyBus,
+    /// The table of `tools/boot-manifest/src/test_store.rs`: the storage
+    /// server on the boot disk (C22).
+    StoreStart,
 }
 
 /// The name of the copy in the tool's table.
@@ -92,6 +101,7 @@ impl Images {
             Images::Attack => "attack",
             Images::Entropy => "entropy",
             Images::EntropyBus => "entropy-bus",
+            Images::StoreStart => "store-start",
         }
     }
 
@@ -102,6 +112,7 @@ impl Images {
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
+            Images::StoreStart => programs::STORE_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -230,6 +241,21 @@ impl Restarts {
     }
 }
 
+/// The disk of a run whose storage server is to find it again (C22). It is
+/// `cargo xtask image`'s, with a key that this run's disk alone has.
+#[derive(Clone, Copy, Debug)]
+enum Store {
+    /// The store's partition is empty at first. This boot must leave a volume
+    /// there, and then the next one boots the same disk, with other random
+    /// numbers. It must find the same volume, and leave something newer.
+    Again(&'static Run),
+    /// Octets are there that are no volume, and they must stay as they are.
+    SomethingElse,
+}
+
+/// The size of the store's partition of such a disk, in MiB.
+const STORE_MIB: u64 = image::DEFAULT_STORE_MIB;
+
 /// One boot.
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -277,6 +303,9 @@ struct Run {
     qemu: &'static [&'static str],
     /// Whether there is a second disk to write to (`qemu::Options`).
     scratch: bool,
+    /// A disk that the storage server writes to. Without one, a run boots the
+    /// ESP alone.
+    store: Option<Store>,
     /// The most seconds that the whole run may take.
     limit_s: u64,
     /// The most seconds from [`REQUEST`] to the end of QEMU, for a run that
@@ -351,6 +380,7 @@ const EMPTY: Run = Run {
     end: End::Line(BOOTED),
     qemu: &[],
     scratch: false,
+    store: None,
     limit_s: LIMIT,
     off_within_s: 0,
     linger_ms: 500,
@@ -1359,6 +1389,80 @@ const REGION: Run = Run {
     ..EMPTY
 };
 
+/// The storage server makes a volume on an empty partition, and finishes it
+/// when the node shuts down. What `jobs` says of it shows how many pages it
+/// has left: all that it needs, it has taken by then.
+const STORE_START: Run = Run {
+    name: STORE,
+    images: Images::StoreStart,
+    require: &[
+        "storage: formatted a new volume of 16384 blocks, generation ",
+        "storage: the start took ",
+        "storage: the volume is finished, generation ",
+        "shutdown: storage: finished, after ",
+        "1 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    ],
+    order: &[
+        ("storage: formatted ", "ready storage run 1"),
+        ("ready storage run 1", COMPLETE),
+    ],
+    reject: &["storage: mounted ", "storage: the volume has stopped"],
+    script: STORE_SCRIPT,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Again(&STORE_MOUNTS)),
+    ..EMPTY
+};
+
+/// The name of both boots.
+const STORE: &str = "store-start";
+
+/// Looks at the storage server's pages, and shuts the node down.
+const STORE_SCRIPT: &[(&str, &str)] = &[(COMPLETE, "jobs"), ("jobs of storage: ", "poweroff")];
+
+/// The second boot of [`STORE_START`]'s disk.
+const STORE_MOUNTS: Run = Run {
+    name: STORE,
+    images: Images::StoreStart,
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "storage: the start took ",
+        "storage: the volume is finished, generation ",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("storage: mounted ", "ready storage run 1"),
+        ("ready storage run 1", COMPLETE),
+    ],
+    reject: &["storage: formatted ", "storage: the volume has stopped"],
+    script: STORE_SCRIPT,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// A partition of the store's type with something else in it. The server
+/// says so and ends, which stops the boot, and nothing is written to it.
+const STORE_FOREIGN: Run = Run {
+    name: "store-foreign",
+    images: Images::StoreStart,
+    when: When::Nightly,
+    require: &[
+        "storage: the store's partition holds something else, or a damaged volume",
+        "ended storage run 1: exit status 1",
+    ],
+    reject: &[
+        "storage: formatted ",
+        "storage: mounted ",
+        "ready storage",
+        COMPLETE,
+    ],
+    end: End::Line("boot stopped: storage is critical, and nothing more starts"),
+    store: Some(Store::SomethingElse),
+    linger_ms: 5_000,
+    ..EMPTY
+};
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -1758,6 +1862,8 @@ const RUNS: &[Run] = &[
         end: End::PanicHalted,
         ..EMPTY
     },
+    STORE_START,
+    STORE_FOREIGN,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -1995,6 +2101,14 @@ fn image(images: Images) -> Vec<u8> {
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
+/// The initial image of the storage server's runs, after a test build.
+pub fn store_image() -> Vec<u8> {
+    let images = Images::StoreStart;
+    make(images, &programs::build(Flavor::Test, images.programs()));
+    let file = out().join(images.name()).join("initfs.img");
+    fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
+}
+
 /// Puts one set of images in its directory, with its programs, `built`.
 fn make(images: Images, built: &[programs::Built]) {
     let dir = out().join(images.name());
@@ -2025,7 +2139,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Memory
         | Images::Attack
         | Images::Entropy
-        | Images::EntropyBus => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::EntropyBus
+        | Images::StoreStart => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -2190,6 +2305,9 @@ fn boot(r: &Run) -> Result<String, String> {
         }
         eprintln!("xtask: {}", restarts.said());
     }
+    if let Some(store) = r.store {
+        return boot_store(&r, store);
+    }
     let (status, seen) = qemu::run_capturing(&options(&r));
     judge(&r, status, &seen)?;
     if matches!(r.end, End::PanicRebooted) {
@@ -2211,6 +2329,80 @@ fn named(report: &str) -> Result<(), String> {
         Some(_) => Ok(()),
         None => Err(format!("symbolize names no kernel_main in\n{}", out.text)),
     }
+}
+
+/// Makes the disk of a run, boots it, and looks at it after each boot. Gives
+/// what the last one showed.
+fn boot_store(r: &Run, store: Store) -> Result<String, String> {
+    let disk = out().join(format!("run-{}", r.name)).join("store.img");
+    fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    let images = out().join(r.images.name());
+    image::write(&disk, &images, &esp::Boot::default(), STORE_MIB);
+    let boot = |r: &Run, n: u32| {
+        let (status, seen) = qemu::run_capturing(&on_disk(options(r), &disk, r.name, n));
+        let passed = judge(r, status, &seen).map_err(|e| format!("boot {n}: {e}"));
+        passed.map(|()| seen)
+    };
+    match store {
+        Store::Again(next) => {
+            let look = |n| {
+                let is = store_disk::look(&disk, &test_value(r.name, KEY));
+                let is = is.map_err(|e| format!("the disk after boot {n}: {e}"))?;
+                eprintln!("xtask: after boot {n}: {is:?}");
+                Ok::<_, String>(is)
+            };
+            boot(r, 1)?;
+            let first = look(1)?;
+            let seen = boot(next, 2)?;
+            store_disk::went_on(&first, &look(2)?)?;
+            Ok(seen)
+        }
+        Store::SomethingElse => {
+            store_disk::put_something_else(&disk)?;
+            let before = store_disk::partition(&disk)?;
+            let seen = boot(r, 1)?;
+            if store_disk::partition(&disk)? != before {
+                return Err("the store's partition was written to".into());
+            }
+            eprintln!("xtask: the store's partition is as it was");
+            Ok(seen)
+        }
+    }
+}
+
+/// The options of a run for boot `n` of its disk, with the disk's key and
+/// this boot's random numbers. The kernel logs its arguments, so both show
+/// in a test's log (`aspis_storage::test_start`).
+fn on_disk(o: qemu::Options, disk: &Path, run: &str, n: u32) -> qemu::Options {
+    let hex = |of: u32| -> String {
+        let octets = test_value(run, of);
+        octets.iter().map(|o| format!("{o:02x}")).collect()
+    };
+    qemu::Options {
+        args: format!(
+            "{} root.storage.test-key={} root.storage.test-random={}",
+            o.args,
+            hex(KEY),
+            hex(n)
+        ),
+        disk: Some(disk.into()),
+        ..o
+    }
+}
+
+/// What [`test_value`] gives for 0: the key of a run's disk. For the number
+/// of a boot, it gives the start of that boot's random numbers.
+const KEY: u32 = 0;
+
+/// A value of a run's own, the same each time, so that a run can be made
+/// again. No two of them are the same.
+fn test_value(run: &str, of: u32) -> [u8; 32] {
+    use aspis_crypto::hash::Sha3_256;
+    let mut hash = Sha3_256::new();
+    hash.update(b"ASPIS boot test\0");
+    hash.update(&of.to_be_bytes());
+    hash.update(run.as_bytes());
+    hash.finalize()
 }
 
 /// Whether a run that ended with `status` and showed `seen` passed.
@@ -2356,6 +2548,43 @@ mod tests {
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
         }
+    }
+
+    /// The two boots of a disk have one key and other random numbers, and no
+    /// two disks have one key. The second boot has no disk of its own.
+    #[test]
+    fn every_disk_has_a_key_and_every_boot_its_numbers() {
+        let disk = Path::new("d");
+        let args = |r: &Run, n| {
+            let o = on_disk(options(r), disk, r.name, n);
+            assert_eq!(o.disk.as_deref(), Some(disk));
+            let value = |name: &str| {
+                let of = o.args.split(' ').find_map(|a| a.strip_prefix(name));
+                of.expect("the value").to_string()
+            };
+            let values = ["root.storage.test-key=", "root.storage.test-random="];
+            let [key, random] = values.map(value);
+            for v in [&key, &random] {
+                assert_eq!(v.len(), 64, "{v}");
+                assert!(v.bytes().all(|o| o.is_ascii_hexdigit()), "{v}");
+            }
+            (key, random)
+        };
+        let mut seen = Vec::new();
+        for r in RUNS.iter().filter(|r| r.store.is_some()) {
+            let (key, first) = args(r, 1);
+            let (same, second) = args(r, 2);
+            assert_eq!(key, same);
+            seen.extend([key, first, second]);
+            if let Some(Store::Again(next)) = r.store {
+                assert_eq!((next.name, next.images), (r.name, r.images));
+                assert!(next.store.is_none());
+            }
+        }
+        let all = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!((all, seen.len()), (6, 6));
     }
 
     /// Each entry is started again once, in the order that the seed gives,

@@ -576,6 +576,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-storage-server"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-gpt",
+ "aspis-interfaces",
+ "aspis-pager",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-storage",
+ "aspis-store",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-store"
 version = "0.1.0"
 dependencies = [
@@ -1937,6 +1954,7 @@ dependencies = [
  "aspis-kil-format",
  "aspis-ksyms",
  "aspis-object-id",
+ "aspis-store",
  "bootinfo",
  "idl",
  "initfs",

@@ -111,6 +111,7 @@ mod lines;
 mod ppm;
 mod programs;
 mod qemu;
+mod store_disk;
 mod symbolize;
 mod tlc;
 
@@ -642,8 +643,8 @@ const MONITOR_MARKER: &[u8] = b"ASPIS-BOOT-MONITOR";
 const EARLY_OFF_MARKER: &[u8] = b"ASPIS-EARLY-OFF";
 
 /// The marker of the storage server's start with a known disk key (C22;
-/// `aspis_storage::test_start`), which a test build of the server carries in
-/// a loaded segment.
+/// `aspis_storage::test_start`), which the server carries in a loaded segment
+/// in the boot test's images. There is no other build of it so far.
 const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
 
 /// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
@@ -915,6 +916,26 @@ fn check_seed_hook(bytes: &[u8]) -> Result<(), String> {
     ))
 }
 
+/// Checks that the storage server of the boot test's image holds
+/// [`DISK_KEY_MARKER`], where [`check_production`] would find it in a
+/// production image.
+fn check_disk_key(bytes: &[u8]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let name = programs::STORAGE_SERVER.entry;
+    let e = image
+        .entry(name)
+        .ok_or_else(|| format!("the store test's initfs.img has no {name}"))?;
+    aspis_elf::plan(e.data).map_err(|err| format!("{name}: aspis-elf refuses it: {err}"))?;
+    let loaded = program_loaded(e.data);
+    if !loaded.iter().any(|l| has_marker(l, DISK_KEY_MARKER)) {
+        return Err(format!(
+            "the test {name} lacks {} in a loaded segment: check-production can't see it",
+            String::from_utf8_lossy(DISK_KEY_MARKER)
+        ));
+    }
+    Ok(())
+}
+
 /// Checks that the test images hold what [`check_production`] looks for,
 /// so a change in the images' format can't make that check pass unseen.
 fn check_test_markers() {
@@ -945,6 +966,7 @@ fn check_test_markers() {
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
     check_seed_hook(&boot_test::entropy_image()).unwrap_or_else(|e| fail(e));
+    check_disk_key(&boot_test::store_image()).unwrap_or_else(|e| fail(e));
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -2030,11 +2052,14 @@ fn store_testing_refused(path: &str, manifest: &str) -> Option<&'static str> {
 }
 
 /// The manifests that may turn on aspis-storage's feature `test-start`
-/// outside their tests: none yet. The storage server's test build will.
-const TEST_START_USERS: &[&str] = &[];
+/// outside their tests, and only under [`TEST_START_ONLY_IN`].
+const TEST_START_USERS: &[&str] = &["programs/storage-server/Cargo.toml"];
 
-/// Fails if a manifest that [`TEST_START_USERS`] doesn't name turns on
-/// aspis-storage's `test-start`: the disk's key and every random number
+/// The table of a manifest whose dependencies only a test build has.
+const TEST_START_ONLY_IN: &str = "[target.'cfg(aspis_test_build)'.dependencies]";
+
+/// Fails if a manifest turns on aspis-storage's `test-start`, but for those
+/// of [`TEST_START_USERS`] in a test build: the disk's key and every random number
 /// follow from the kernel's arguments with it.
 fn check_test_start_users() {
     for path in grammars::tracked(&["*Cargo.toml"]) {
@@ -2050,7 +2075,7 @@ fn check_test_start_users() {
             fail(format!(
                 "{path} may turn on aspis-storage's `test-start` feature outside its tests, \
                  with which the disk's key is known; only the manifests in xtask's \
-                 TEST_START_USERS may"
+                 TEST_START_USERS may, for a test build alone"
             ));
         }
     }
@@ -2063,7 +2088,21 @@ fn check_test_start_users() {
 fn test_start_refused(path: &str, manifest: &str) -> bool {
     let own = path == "crates/storage/Cargo.toml";
     let package = if own { "" } else { "aspis-storage" };
-    !TEST_START_USERS.contains(&path) && turns_on(manifest, package, "test-start")
+    if !TEST_START_USERS.contains(&path) {
+        return turns_on(manifest, package, "test-start");
+    }
+    let mut in_a_test = false;
+    let others: String = manifest
+        .lines()
+        .filter(|line| {
+            if line.trim_start().starts_with('[') {
+                in_a_test = line.trim() == TEST_START_ONLY_IN;
+            }
+            !in_a_test
+        })
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    turns_on(&others, package, "test-start")
 }
 
 /// Whether a manifest may turn on this feature of this package for
@@ -2635,7 +2674,8 @@ fn lint() {
                 .iter()
                 .chain(programs::BOOT_TEST_MEMORY)
                 .chain(programs::DEVICE_TEST)
-                .chain(programs::ENTROPY_TEST);
+                .chain(programs::ENTROPY_TEST)
+                .chain(programs::STORE_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
@@ -3155,13 +3195,30 @@ mod tests {
         assert!(real.contains("\"test-start\"]"));
         assert!(!test_start_refused(own, &real));
         let server = "programs/storage-server/Cargo.toml";
+        let other = "programs/root-server/Cargo.toml";
         for refused in [
             "[dependencies]\naspis-storage = { workspace = true, features = [\"test-start\"] }",
             "[features]\ntest = [\"aspis-storage/test-start\"]",
             "[features]\ntest = [\"aspis-storage?/test-start\"]",
             "[dependencies.aspis-storage]\nworkspace = true\nfeatures = [\"test-start\"]",
         ] {
-            assert!(test_start_refused(server, refused), "{refused}");
+            for path in [server, other] {
+                assert!(test_start_refused(path, refused), "{path}: {refused}");
+            }
+        }
+        // The storage server has it in a test build alone, and nobody else
+        // has it even there.
+        let real_server = fs::read_to_string(root().join(server)).unwrap();
+        assert_eq!(real_server.matches(TEST_START_ONLY_IN).count(), 1);
+        assert!(!test_start_refused(server, &real_server));
+        assert!(test_start_refused(other, &real_server));
+        for table in [
+            "[dependencies.x]",
+            "[target.'cfg(not(aspis_test_build))'.dependencies]",
+            "[target.'cfg(target_os = \"none\")'.dependencies]",
+        ] {
+            let changed = real_server.replacen(TEST_START_ONLY_IN, table, 1);
+            assert!(test_start_refused(server, &changed), "{table}");
         }
         // Nor may the crate turn it on for whoever takes it, by default or
         // through another feature of its own.

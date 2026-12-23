@@ -68,6 +68,7 @@ members = [
     "programs/watchdog",
     "programs/power-key",
     "programs/memory-server",
+    "programs/storage-server",
     "programs/test-root",
     "programs/test-child",
     "programs/test-call",
@@ -181,6 +182,8 @@ aspis-object-id = { path = "crates/object-id", default-features = false }
 aspis-seal = { path = "crates/seal", default-features = false }
 # The object store's format and logic (ADR 0077).
 aspis-store = { path = "crates/store" }
+# The storage server's logic, over traits (ADR 0077).
+aspis-storage = { path = "crates/storage" }
 # The disk's partition table (ADR 0077, rule 9).
 aspis-gpt = { path = "crates/gpt" }
 # The cryptographic primitives (ADR 0069, rule 1): one version of each,
