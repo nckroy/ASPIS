@@ -57,7 +57,7 @@ C25's work has six steps. The first two and the interface files of the third are
 | 4 | The program: its threads, its memory, its place in the boot manifest (rules 1, 8, 14, 15 and 16) | Waits |
 | 5 | Restores and a real search, on a node in QEMU | Waits |
 | 6 | The gates of rule 18, and the edits of accepted records | Waits |
-| C35 | The realm's root key for one session: its file, its logic and its interface file (rule 11) | Built, unpublished |
+| C35 | The realm's root key for one session: its file, its logic and its interface file (rule 11). `public_key` of `aspis.keys.manage` (rule 11) | Built, unpublished. The ceremony's run uses both, on the host |
 
 ## Decision
 
@@ -141,12 +141,13 @@ C25's work has six steps. The first two and the interface files of the third are
 
     | Group | Methods | For |
     |---|---|---|
-    | `watch` | `status`, `wait_points`, `list` | Whoever waits for a key or for the node's UUID. They always answer, and change nothing |
+    | `watch` | `status`, `wait_points`, `list`, `public_key` | Whoever waits for a key or for the node's UUID, or needs a public key. They change nothing. The first three always answer |
     | `make` | `create`, `destroy`, `destroy_row` | The ceremony and renewals (C35, C36), and clearing a damaged row |
     | `confirm` | `confirm` | The person who unlocks a realm's keys ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6) |
     | `certify` | `certify_node` | The ceremony |
 
     - `wait_points` gives an eventcount ([0053](0053-eventcounts.md)) that advances whenever `status` or `list` would say something else.
+    - **`public_key` gives the public half of a key in the table, also a locked one's, and without an ID the genesis key's,** which no other method gives. Whoever writes a certificate or a record about a key needs it, and must not need a session of `aspis.keys`, which can also sign. A public key is no secret. Until the service is `serving` the method refuses with `not_now`, since a key would otherwise look as if it were gone. A damaged row shows no key, so its key is `no_such_key`. This is Claude's default (C35).
     - A damaged key doesn't hold its purpose: `create` makes another. If two live keys have one purpose, because a row couldn't be read for a while, the newer one counts, and the other shows as damaged. A key made under the present authority is newer than a confirmed one from an earlier authority. Sequence numbers are compared within one authority alone, since each authority has a counter of its own.
     - `destroy_row` takes a row that shows as damaged, and no other.
     - **`aspis.keys.root/1`** (`0x022d`, C35) holds the realm's root key for one session. The root is offline ([0020](0020-realm-certificate-authority.md), rule 1), so no node stores it. Its nine methods have no groups: whoever may call one may call all, and the ceremony alone gets the interface.
