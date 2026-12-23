@@ -8,11 +8,11 @@
 (* same TraceNext.  Each instantiates this module with its own Traces and  *)
 (* Raw: JobTrace with the generated JobTraces', JobTraceReject with its    *)
 (* hand-made trace.  Traces[k] is a trace of Job's states, and Raw[k][n]   *)
-(* says whether a raw revoke by a holder of a giver made its n-th state.   *)
-(* A raw revoke's step must be RawRevoke, and every other step             *)
-(* KernelNext's or a stutter, so a kjob step that only a raw revoke may    *)
-(* take, such as a take-back of a piece in use, isn't excused as one.  A   *)
-(* step that isn't the spec's leaves TraceNext disabled.                   *)
+(* says whether a raw revoke's unbind of a piece made its n-th state.      *)
+(* Such a step must be RawRevoke, and every other step KernelNext's or a   *)
+(* stutter, so a kjob step that only a raw revoke may take, such as a      *)
+(* take-back of a piece in use, isn't excused as one.  A step that isn't   *)
+(* the spec's leaves TraceNext disabled.                                   *)
 (***************************************************************************)
 EXTENDS Job, Sequences
 

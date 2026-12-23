@@ -39,8 +39,11 @@
 //! after each unit that unbinds a piece, each the spec's `RawRevoke`: the
 //! units that delete objects fold into the next unbind's step. So the
 //! harness revokes only givers whose pieces hold no thread and no charged
-//! frame, and at most one object in a borrowed piece. The module labels
-//! the raw revoke's states (`Raw`), so the spec holds them to `RawRevoke`
+//! frame, and at most one object in a borrowed piece, but in a job whose
+//! own end has begun: there each unit that frees frames, kills a thread or
+//! empties a borrowed piece does the end's work for it, and is recorded as
+//! the spec's `Teardown`, a kernel step. The module labels the raw
+//! revoke's unbinds (`Raw`), so the spec holds them to `RawRevoke`
 //! and every other step to its kernel actions, `KernelNext`: a kjob step
 //! that only a raw revoke may take fails. A take-back started, then
 //! overtaken by a raw revoke of its piece's giver, ends with success: its
@@ -83,6 +86,21 @@ enum Th {
     Dead,
 }
 
+/// What a revoke the harness may make does, by [`Harness::revocable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Revoke {
+    /// Unbinds pieces, with at most what `RawRevoke` itself empties.
+    Plain,
+    /// The same, and a piece is of a job whose own end has begun, with
+    /// nothing left in any piece below the giver.
+    EmptyUnderEnd,
+    /// Takes over what an end has begun: it kills a thread, frees frames
+    /// or deletes a borrowed piece's several objects, in a job whose own end
+    /// has begun, or finds the process's copy of every piece below the giver
+    /// deleted, which an end does first.
+    TakesOver,
+}
+
 struct Harness {
     w: World,
     jobs: [Job; 3],
@@ -93,10 +111,8 @@ struct Harness {
     givers: Vec<SlotRef>,
     /// Each piece's giver, by the process's copy.
     from: BTreeMap<SlotRef, SlotRef>,
-    /// What was made from each process copy: threads and objects.
-    made: BTreeMap<SlotRef, Vec<u64>>,
     /// States recorded inside a step, before its own, each with whether a
-    /// raw revoke made it.
+    /// raw revoke's unbind made it.
     extra: Vec<(String, bool)>,
     th: [Th; NT],
     flag: [bool; NT],
@@ -104,7 +120,7 @@ struct Harness {
     /// A take-back left removing its piece: its job and the piece's
     /// process copy.
     removing: Option<(Job, SlotRef)>,
-    /// The states recorded so far, for the scripted trace.
+    /// The states recorded so far, for the scripted traces.
     trace: Vec<(String, bool)>,
     seen: BTreeMap<&'static str, u64>,
 }
@@ -123,7 +139,6 @@ impl Harness {
             pieces: BTreeMap::new(),
             givers,
             from: BTreeMap::new(),
-            made: BTreeMap::new(),
             extra: vec![],
             th: [Th::Unborn; NT],
             flag: [false; NT],
@@ -378,49 +393,91 @@ impl Harness {
         (!free.is_empty()).then(|| free[rng.below(free.len() as u64) as usize])
     }
 
-    /// The process copies of the pieces a revoke of `g` unbinds, with
-    /// whether each is borrowed: the piece made from it, and those made
-    /// from that piece's copy.
-    fn covered(&self, g: SlotRef) -> Vec<(SlotRef, bool)> {
+    /// Every capability derived from `g`, in the derivation tree's order:
+    /// what a revoke of `g` deletes. Read from the tree, not from the
+    /// pieces' process copies: a job's end deletes a piece's copy first, so
+    /// until its next units come, threads and objects may lie in a piece
+    /// that has no copy.
+    fn below(&self, g: SlotRef) -> Vec<Cap> {
+        let top = slot::read(&self.w, g);
         let mut out = vec![];
-        let mut at = vec![g];
-        while let Some(x) = at.pop() {
-            for (&c, &f) in &self.from {
-                if f == x && !slot::is_empty(&self.w, c) {
-                    let borrowed = self.pieces.values().flatten().any(|&(p, b)| p == c && b);
-                    out.push((c, borrowed));
-                    at.push(c);
-                }
+        let mut at = top.next;
+        while let Some(n) = at {
+            let s = slot::read(&self.w, n);
+            if !kcap::mdb::derives_from(&top, &s) {
+                break;
             }
+            out.push(s.cap);
+            at = s.next;
         }
         out
     }
 
-    /// Whether a revoke of `g` is a run of the spec's `RawRevoke` steps:
-    /// it binds at least one piece, and the pieces it unbinds hold no
-    /// thread and no charged frame, and at most one object each if
-    /// borrowed.
-    fn revocable(&self, g: SlotRef) -> bool {
-        let covered = self.covered(g);
+    /// Whether a revoke of `g` is a run of the spec's steps, and which
+    /// kind. It unbinds at least one piece, each by `RawRevoke`, and what
+    /// it deletes in the pieces first is one of the spec's steps too. In a
+    /// job whose own end has begun, any deletion is, as the end's
+    /// `Teardown`. In any other job there may be no thread and no charged
+    /// frame, and at most one object in a borrowed piece, which its
+    /// `RawRevoke` empties.
+    fn revocable(&self, g: SlotRef) -> Option<Revoke> {
+        let below = self.below(g);
         let b = self.w.0.borrow();
-        !covered.is_empty()
-            && covered.iter().all(|&(c, borrowed)| {
-                let live: Vec<u64> = self
-                    .made
-                    .get(&c)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|o| b.threads.contains_key(o) || b.objects.contains_key(o))
-                    .collect();
-                live.iter().all(|o| {
-                    !b.threads.contains_key(o) && b.objects.get(o).is_some_and(|x| x.1.is_empty())
-                }) && (!borrowed || live.len() <= 1)
-            })
+        let ending = |j: Job| self.flags(j) & OWN_END != 0;
+        let (mut pieces, mut of_ending) = (0, false);
+        let mut borrowed = false;
+        // Objects of jobs whose own end hasn't begun, and of the others.
+        let (mut objects, mut ending_objects) = (0, 0);
+        let (mut copies, mut takes_over) = (0, false);
+        for cap in &below {
+            // An object may start where the untyped memory it is in does,
+            // so untyped capabilities aren't looked up as objects.
+            if let Cap::Untyped { piece, job, .. } = *cap {
+                if piece.is_some() {
+                    pieces += 1;
+                    of_ending |= ending(Job(job));
+                } else {
+                    copies += 1;
+                }
+                borrowed |= piece == Some(Piece::Borrowed);
+                continue;
+            }
+            let Some((ptr, _)) = cap.object() else {
+                continue;
+            };
+            if b.threads.contains_key(&ptr) {
+                if !ending(object::thread_job(&self.w, ptr)) {
+                    return None;
+                }
+                takes_over = true;
+            } else if let Some((j, frames)) = b.objects.get(&ptr) {
+                if ending(*j) {
+                    ending_objects += 1;
+                    takes_over |= !frames.is_empty();
+                } else if frames.is_empty() {
+                    objects += 1;
+                } else {
+                    return None;
+                }
+            }
+        }
+        // A borrowed piece's giver has no other piece below it.
+        if pieces == 0 || borrowed && objects > 1 {
+            return None;
+        }
+        takes_over |= copies == 0 || borrowed && ending_objects > 1;
+        Some(if takes_over {
+            Revoke::TakesOver
+        } else if of_ending && objects + ending_objects == 0 {
+            Revoke::EmptyUnderEnd
+        } else {
+            Revoke::Plain
+        })
     }
 
     /// A holder of a giver revokes it, one deletion unit at a time,
-    /// recording a state after each unit that unbinds a piece.
+    /// recording a state after each unit that unbinds a piece, and after
+    /// each that tears down part of a job whose own end has begun.
     fn raw_revoke(&mut self, rng: &mut Lcg) -> bool {
         let j1 = self.jobs[0];
         let mut cands: Vec<SlotRef> = self.givers.clone();
@@ -432,37 +489,83 @@ impl Harness {
                 .filter(|&&(_, b)| !b)
                 .map(|&(c, _)| c),
         );
-        cands.retain(|&g| !slot::is_empty(&self.w, g) && self.revocable(g));
+        cands.retain(|&g| !slot::is_empty(&self.w, g) && self.revocable(g).is_some());
         if cands.is_empty() {
             return false;
         }
         let g = cands[rng.below(cands.len() as u64) as usize];
+        match self.revocable(g) {
+            // One in 64 of these, and every other revoke: an end takes many
+            // steps, so with all of these almost no end tore down a thread
+            // or a frame, or returned a piece, itself.
+            Some(Revoke::TakesOver) if rng.below(64) != 0 => return false,
+            Some(Revoke::EmptyUnderEnd) => {
+                self.see("raw revoke of an ending job's empty piece");
+            }
+            _ => {}
+        }
         self.revoke_recording(g);
         true
     }
 
     /// Revokes `g` unit by unit into `extra`, noting the cases it reaches.
+    ///
+    /// A unit that unbinds a piece is the spec's `RawRevoke`, and labeled
+    /// so. One that frees a frame, kills a thread or empties a borrowed
+    /// piece of a job whose own end has begun does what that end would do
+    /// next, so it is the end's `Teardown`, a kernel step, and isn't
+    /// labeled. The other units, which [`Harness::revocable`] keeps to
+    /// deletions the counts don't show, or to a borrowed piece's one
+    /// object, fold into the unbind's step.
     fn revoke_recording(&mut self, g: SlotRef) {
         let mut states = vec![];
-        let mut seen = vec![];
+        let mut unbound = 0;
         let mut last = self.w.0.borrow().unbinds;
         let mut before: Vec<(u64, u64, u64)> = self.raw_counts();
+        let mut held = self.held();
         let w = self.w.clone();
         w.revoke_units(g, |w| {
             w.check();
             let n = w.0.borrow().unbinds;
+            let killed = self.update();
+            let now_held = self.held();
             if n == last {
+                let ended = (0..3)
+                    .any(|i| held[i] != now_held[i] && self.flags(self.jobs[i]) & OWN_END != 0);
+                if ended {
+                    if killed > 0 {
+                        self.see("raw revoke kills an ending job's thread");
+                    }
+                    if (0..3).any(|i| now_held[i].0 < held[i].0) {
+                        self.see("raw revoke frees an ending job's frames");
+                    }
+                    held = now_held;
+                    before = self.raw_counts();
+                    states.push((self.project(), false));
+                }
                 return;
             }
             assert_eq!(n, last + 1, "one unit unbound two pieces");
             last = n;
+            unbound += 1;
+            // `RawRevoke` moves no frame and kills no thread, and TLC sees
+            // it only if a trace is long enough to meet one.
+            for (b, a) in held.iter().zip(&now_held) {
+                assert_eq!(
+                    (b.0, b.1),
+                    (a.0, a.1),
+                    "a raw revoke's unbind with frames or threads gone: {}",
+                    self.project()
+                );
+            }
+            held = now_held;
             let now = self.raw_counts();
             for (b, a) in before.iter().zip(&now) {
                 if a.0 < b.0 {
-                    seen.push("raw revoke of a reserved piece");
+                    self.see("raw revoke of a reserved piece");
                 }
                 if a.1 < b.1 {
-                    seen.push(if a.2 < b.2 {
+                    self.see(if a.2 < b.2 {
                         "raw revoke of a borrowed piece with an object"
                     } else {
                         "raw revoke of a borrowed piece"
@@ -472,13 +575,25 @@ impl Harness {
             before = now;
             states.push((self.project(), true));
         });
-        if states.len() > 1 {
-            seen.push("a nested piece unbound before its parent's");
-        }
-        for c in seen {
-            self.see(c);
+        if unbound > 1 {
+            self.see("a nested piece unbound before its parent's");
         }
         self.extra.extend(states);
+    }
+
+    /// Each job's charged pages, live threads and borrowed pieces in use:
+    /// what a teardown lowers.
+    fn held(&self) -> Vec<(u64, u64, u64)> {
+        self.jobs
+            .iter()
+            .map(|&j| {
+                (
+                    acc(&self.w, j).charged(),
+                    object::get(&self.w, j, object::THREAD_COUNT),
+                    self.pbu(j),
+                )
+            })
+            .collect()
     }
 
     /// Each job's net reserved and borrowed piece pages, and its borrowed
@@ -520,7 +635,7 @@ impl Harness {
         }
         let copy = cands[rng.below(cands.len() as u64) as usize];
         let g = self.from[&copy];
-        if !self.revocable(g) {
+        if self.revocable(g).is_none() {
             return false;
         }
         let Some((base, _)) = slot::cap(&self.w, copy).object() else {
@@ -698,7 +813,6 @@ impl Harness {
             Ok(s) => {
                 let o = self.w.ptr(s);
                 self.w.0.borrow_mut().objects.insert(o, (j, vec![]));
-                self.made.entry(copy).or_default().push(o);
                 true
             }
             Err(kjob::Error::Dying) => {
@@ -730,7 +844,6 @@ impl Harness {
         let copy = live[rng.below(live.len() as u64) as usize];
         match self.w.thread(j, copy) {
             Ok(tcb) => {
-                self.made.entry(copy).or_default().push(tcb);
                 self.th[t] = Th::Live(tcb);
                 if object::thread_stopped(&self.w, tcb) {
                     self.see("thread made stopped");
@@ -741,19 +854,21 @@ impl Harness {
         }
     }
 
-    /// Notes threads that died since the last step, and each live one's
-    /// flag.
-    fn update(&mut self) {
+    /// Notes threads that died since the last state, and each live one's
+    /// flag. Returns how many died.
+    fn update(&mut self) -> usize {
+        let mut died = 0;
         for t in 0..NT {
             if let Th::Live(tcb) = self.th[t] {
                 if self.w.0.borrow().threads.contains_key(&tcb) {
                     self.flag[t] = object::thread_stopped(&self.w, tcb);
                 } else {
                     self.th[t] = Th::Dead;
-                    self.see("teardown kills a thread");
+                    died += 1;
                 }
             }
         }
+        died
     }
 
     fn pbu(&self, j: Job) -> u64 {
@@ -894,8 +1009,9 @@ fn shape() -> (u64, usize) {
 
 /// Writes traces as the TLA+ module `name`, to the path in `env`, if it is
 /// set: a build artifact, never committed, so it carries no copyright tags.
-/// `Traces` holds the states and `Raw` whether a raw revoke made each, so
-/// `specs/JobTrace.tla` holds every other step to the kernel's actions.
+/// `Traces` holds the states and `Raw` whether a raw revoke's unbind made
+/// each, so `specs/JobTrace.tla` holds every other step to the kernel's
+/// actions.
 fn write_traces(env: &str, name: &str, traces: &[Vec<(String, bool)>]) {
     let Ok(path) = std::env::var(env) else {
         return;
@@ -927,10 +1043,20 @@ fn write_traces(env: &str, name: &str, traces: &[Vec<(String, bool)>]) {
 
 /// Records the state after a harness step, and the states inside it.
 fn record(h: &mut Harness, trace: &mut Vec<(String, bool)>) {
-    h.update();
+    if h.update() > 0 {
+        h.see("teardown kills a thread");
+    }
     h.w.check();
     trace.append(&mut h.extra);
     trace.push((h.project(), false));
+}
+
+/// Records a scripted trace's step, which must have applied.
+fn done(h: &mut Harness, ok: bool, what: &str) {
+    assert!(ok, "the scripted trace's {what}");
+    let mut t = std::mem::take(&mut h.trace);
+    record(h, &mut t);
+    h.trace = t;
 }
 
 /// A trace written step by step, so the traces reach the end of a parent
@@ -943,12 +1069,6 @@ fn scripted() -> Harness {
     let mut rng = Lcg(0x10b5_5c21);
     let mut h = Harness::new();
     h.trace = vec![(h.project(), false)];
-    let done = |h: &mut Harness, ok: bool, what: &str| {
-        assert!(ok, "the scripted trace's {what}");
-        let mut t = std::mem::take(&mut h.trace);
-        record(h, &mut t);
-        h.trace = t;
-    };
     let ok = h.give(0, Source::Carve, &mut rng);
     done(&mut h, ok, "reserved piece of J1's");
     let ok = h.give(1, Source::Carve, &mut rng);
@@ -971,14 +1091,98 @@ fn scripted() -> Harness {
     h
 }
 
+/// A second trace written step by step: a raw revoke that finishes what an
+/// end had begun. J2's reserved piece, made from J1's, holds a thread and a
+/// memory object with two charged frames. J2's end runs until it has
+/// deleted the process's copy of the piece, and nothing made from it. Then
+/// the root server revokes J1's giver, which reaches J2's piece: it frees
+/// the frames and kills the thread, each the end's `Teardown` in the spec,
+/// and unbinds J2's piece and then J1's, each a `RawRevoke`. J2's end goes
+/// on from there. In a nightly run a seeded trace met this when the harness
+/// chose what to revoke by the pieces' process copies: it took J2's piece
+/// for one already gone, and recorded the frames as freed by the unbind,
+/// which no step of the spec allows. Last, J1 gets a lent piece with a
+/// thread in it and ends, so an end that no one overtakes kills a thread
+/// too.
+fn scripted_revoke_under_an_end() -> Harness {
+    let mut rng = Lcg(0x10b5_5c22);
+    let mut h = Harness::new();
+    h.trace = vec![(h.project(), false)];
+    let (j1, j2) = (h.jobs[0], h.jobs[1]);
+    let ok = h.give(0, Source::Carve, &mut rng);
+    done(&mut h, ok, "reserved piece of J1's");
+    let ok = h.give(1, Source::Carve, &mut rng);
+    done(&mut h, ok, "reserved piece of J2's");
+    let copy = h.pieces[&j2][0].0;
+    let g = h.from[&h.pieces[&j1][0].0];
+    let ok = h.make_thread(2, &mut rng);
+    done(&mut h, ok, "thread of J2's");
+    let ok = h.retype(j2, &mut rng);
+    done(&mut h, ok, "memory object of J2's");
+    for _ in 0..2 {
+        let ok = accounts::lend_pages(&mut h.w.clone(), ROOT, j2, 1).is_ok();
+        done(&mut h, ok, "page lent to J2");
+        let ok = h.charge(j2, true);
+        done(&mut h, ok, "frame of J2's");
+    }
+    assert_eq!(h.revocable(g), None, "J2 runs, with a thread and frames");
+    let ok = op::run(&mut h.w.clone(), ROOT, j2, Want::End).is_ok();
+    done(&mut h, ok, "end of J2");
+    let mut units = 0;
+    while !slot::is_empty(&h.w, copy) {
+        let ok = h.unit(j2);
+        done(&mut h, ok, "unit of J2's end");
+        units += 1;
+        assert!(units < 1_000, "J2's end left its copy: {}", h.project());
+    }
+    let a = acc(&h.w, j2);
+    assert_eq!(
+        (a.charged(), a.piece_reserved, h.th[2] == Th::Dead),
+        (2, 1, false),
+        "J2's end has deleted only the piece's copy"
+    );
+    assert_eq!(
+        h.revocable(g),
+        Some(Revoke::TakesOver),
+        "J2's own end has begun"
+    );
+    let from = h.trace.len();
+    h.revoke_recording(g);
+    done(&mut h, true, "raw revoke");
+    let raw: Vec<bool> = h.trace[from..].iter().map(|&(_, r)| r).collect();
+    // The thread, the object's frames, J2's piece, J1's, and the step's own
+    // state, which changes nothing.
+    assert_eq!(raw, [false, false, true, true, false]);
+    while h.flags(j2) & ENDED == 0 {
+        let ok = h.unit(j2);
+        done(&mut h, ok, "unit of J2's end");
+        units += 1;
+        assert!(units < 1_000, "J2's end didn't end: {}", h.project());
+    }
+    assert!(!h.seen.contains_key("teardown kills a thread"));
+    let ok = h.give(0, Source::Lend, &mut rng);
+    done(&mut h, ok, "lent piece of J1's");
+    let ok = h.make_thread(0, &mut rng);
+    done(&mut h, ok, "thread of J1's");
+    let ok = op::run(&mut h.w.clone(), ROOT, j1, Want::End).is_ok();
+    done(&mut h, ok, "end of J1");
+    while h.flags(j1) & ENDED == 0 {
+        let ok = h.unit(j1);
+        done(&mut h, ok, "unit of J1's end");
+        units += 1;
+        assert!(units < 1_000, "J1's end didn't end: {}", h.project());
+    }
+    h
+}
+
 #[test]
 fn write_job_traces() {
     let (count, steps) = shape();
     let mut out = vec![];
     let mut seen = BTreeMap::new();
-    // `count` traces in all, the last the scripted one, as `cargo xtask
-    // tlc` checks.
-    for seed in 0..count.saturating_sub(1) {
+    // `count` traces in all, the last two the scripted ones, as `cargo
+    // xtask tlc` checks.
+    for seed in 0..count.saturating_sub(2) {
         let mut rng = Lcg(0x10b5 + seed);
         let mut h = Harness::new();
         let mut trace = vec![(h.project(), false)];
@@ -993,11 +1197,12 @@ fn write_job_traces() {
         }
         out.push(trace);
     }
-    let mut h = scripted();
-    for (k, v) in std::mem::take(&mut h.seen) {
-        *seen.entry(k).or_insert(0u64) += v;
+    for mut h in [scripted(), scripted_revoke_under_an_end()] {
+        for (k, v) in std::mem::take(&mut h.seen) {
+            *seen.entry(k).or_insert(0u64) += v;
+        }
+        out.push(std::mem::take(&mut h.trace));
     }
-    out.push(std::mem::take(&mut h.trace));
     // The cases the traces must reach (kernel specification, "Model
     // checking"): a change to the harness that loses one fails here.
     for case in [
@@ -1016,6 +1221,9 @@ fn write_job_traces() {
         "raw revoke of a borrowed piece",
         "raw revoke of a borrowed piece with an object",
         "a nested piece unbound before its parent's",
+        "raw revoke of an ending job's empty piece",
+        "raw revoke kills an ending job's thread",
+        "raw revoke frees an ending job's frames",
         "take-back overtaken by a raw revoke",
         "take-back left removing its piece",
         "take-back finished by its job's call",
