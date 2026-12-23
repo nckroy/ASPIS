@@ -12,6 +12,20 @@ use aspis_call::{
 use aspis_interfaces::aspis::net::udp::v1 as udp;
 use aspis_session::Server;
 
+/// The endpoint that it serves on, as the boot manifest names it.
+pub const ENDPOINT: &str = "udp";
+
+/// The entry's share in the manifest, for both of its threads: 3.4% of core
+/// 3, modulo the cores online. The program divides it.
+pub const CORE: u16 = 3;
+/// See [`CORE`].
+pub const BUDGET_US: u32 = 1_200;
+/// See [`CORE`].
+pub const PERIOD_US: u32 = 35_000;
+/// Above every client, and below the driver, which it calls (ADR 0051, rule
+/// 3).
+pub const PRIORITY: u8 = 140;
+
 /// Clients, each with a grant of its own. A production build has one flow, or
 /// three with `time-flows`. The tests' have two more, and never open more than
 /// four.
