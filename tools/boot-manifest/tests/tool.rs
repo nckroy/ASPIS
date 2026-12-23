@@ -377,6 +377,46 @@ fn a_client_of_the_name_service_costs_six_calls() {
     }
 }
 
+/// The checks let a manager have 16 grants, but these two servers have room for
+/// fewer. A grant too many would be refused at the boot, and its client never
+/// started.
+#[test]
+fn a_server_has_room_for_its_grants() {
+    let names = aspis_names::server::LIMITS.grants;
+    let storage = aspis_storage::wire::LIMITS.grants;
+    let tables = Table::ALL.map(|t| (t.name(), t.manifest()));
+    let production = [("production", manifest(entries::production()))];
+    for (table, m) in production.into_iter().chain(tables) {
+        for e in m.entries.iter() {
+            let room = match &*e.executable {
+                entries::names::PROGRAM => names,
+                entries::storage::PROGRAM => storage,
+                _ => continue,
+            };
+            let clients = m.entries.iter();
+            let of = |c: types::Entry<'_>| c.grants.iter().filter(|g| g.manager == e.name).count();
+            let grants: usize = clients.map(of).sum();
+            assert!(
+                grants <= usize::from(room),
+                "{table}: {} has {grants} grants, and room for {room}",
+                &*e.name
+            );
+        }
+    }
+}
+
+/// The name service, the manifest's checks and the boot test's table mean the
+/// same grant by the role that leads to `//`.
+#[test]
+fn the_role_of_the_network_root() {
+    let role = aspis_boot::check::NETWORK_ROLE;
+    assert_eq!(role, aspis_names::server::NETWORK_ROLE);
+    let m = Table::Names.manifest();
+    let e = find(&m, "names-b");
+    let g = e.grants.iter().find(|g| &*g.name == "network");
+    assert_eq!(g.expect("a grant").role, Some(role));
+}
+
 /// The storage server looks for what its row gives by the row's names. No
 /// production image has it, whose key would be a test's.
 #[test]

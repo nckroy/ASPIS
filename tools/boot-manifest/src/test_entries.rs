@@ -45,7 +45,7 @@
 //!   clients (C23), with 5% of a core and with the share that a production
 //!   image would give it.
 
-use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
+use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
 use aspis_interfaces::aspis::base::v1 as base;
@@ -790,9 +790,6 @@ fn names_clients(repeat: Repeats) -> Vec<(&'static str, Entry)> {
         }),
     ]
 }
-
-/// The role of a grant for `//` (`aspis_names::server::NETWORK_ROLE`).
-const NETWORK_ROLE: u32 = 1;
 
 /// The most that `due`'s `slow` may take.
 const SLOW_MS: u32 = 15_000;

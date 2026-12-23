@@ -45,6 +45,11 @@ pub fn entries() -> Vec<Entry> {
 /// - **A larger share before a program of a production image names anything
 ///   through it.** One client can use all of this one, and then every other
 ///   waits.
+/// - **At most 8 grants on it in a manifest,** which is what it has room for
+///   (`aspis_names::server::LIMITS`). The checks would let it have 16, and the
+///   ninth would be refused at the boot. A test holds production's table and
+///   the boot test's to it. A client that reaches `/`, `//` and the service
+///   itself has three.
 /// - A shutdown doesn't ask it, since it has nothing to save (ADR 0081, rule
 ///   4).
 pub fn server() -> Entry {

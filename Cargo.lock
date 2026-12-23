@@ -848,6 +848,7 @@ dependencies = [
  "aspis-driver",
  "aspis-elf",
  "aspis-interfaces",
+ "aspis-names",
  "aspis-object-id",
  "aspis-spawn",
  "aspis-storage",
