@@ -94,9 +94,37 @@ fn free_borrowed_pages_come_back_first() {
     let (answer, took) = fault(&mut w, b);
     assert_eq!(answer, Answer::Lent);
     assert!(took <= SLACK, "{took}");
-    // Only as many as were missing, and no pager was asked.
-    assert_eq!(w.jobs[rich].borrowed, 499);
+    // A batch, though one was missing, and no pager was asked.
+    assert_eq!(w.jobs[rich].borrowed, 436);
     assert_eq!((w.jobs[a].pagers[0].count, w.seen.signals), (0, 0));
+}
+
+/// Page by page, a job takes all that another has free above its floor. A pass
+/// for each page would be a wait for each.
+#[test]
+fn free_pages_come_back_in_few_passes() {
+    let words = Words::default();
+    let mut w = world(&words, 500 - 64);
+    let rich = job(&mut w, 500, NO_LIMIT);
+    let b = needy(&mut w);
+    let mut asked = 0;
+    for _ in 0..1_000 {
+        if w.jobs[b].free > 0 {
+            touch(&mut w, b);
+            continue;
+        }
+        asked += 1;
+        if fault(&mut w, b).0 == Answer::Refused {
+            break;
+        }
+    }
+    assert_eq!(w.jobs[rich].borrowed, FLOOR_PAGES);
+    assert_eq!((w.jobs[b].anonymous, w.jobs[b].free), (500, 0));
+    assert!(
+        asked <= 80,
+        "{asked} requests for {} pages",
+        500 - FLOOR_PAGES
+    );
 }
 
 #[test]
@@ -119,8 +147,9 @@ fn clean_pages_go_before_pressure_and_dirty_ones_after() {
     assert_eq!((answer, w.seen.signals), (Answer::Lent, 0));
     assert!(took <= SLACK, "{took}");
     assert_eq!(w.evicts[0].phase, Phase::Clean);
-    // What the pager evicted beyond that waits in its job for the next one.
-    assert_eq!((w.evicts[0].pages, w.jobs[a].free), (64, 63));
+    // What the pager evicted beyond that comes back too, for the next one.
+    assert_eq!((w.evicts[0].pages, w.jobs[a].free), (64, 0));
+    assert_eq!(w.jobs[a].borrowed, 1_000 - 64);
 
     let words = Words::default();
     let mut w = world(&words, 1_000 - 64);
@@ -149,7 +178,8 @@ fn what_runtimes_free_under_pressure_is_found() {
     w.jobs[a].anonymous -= 100;
     w.jobs[a].free += 100;
     assert_eq!(w.wait(b, 200), Some(Answer::Lent));
-    assert_eq!(w.jobs[a].borrowed, 499);
+    // A batch of the 100.
+    assert_eq!(w.jobs[a].borrowed, 436);
 }
 
 #[test]
@@ -404,7 +434,7 @@ fn a_limit_that_the_kernel_names_has_a_scope_too() {
     w.register(a, 0).unwrap();
     let (answer, took) = fault(&mut w, a);
     assert!(answer == Answer::Lent && took <= SLACK, "{took}");
-    assert_eq!(w.jobs[top].borrowed, 299);
+    assert_eq!(w.jobs[top].borrowed, 300 - 64);
 }
 
 /// What is in the way changes again and again, before any pass has failed.

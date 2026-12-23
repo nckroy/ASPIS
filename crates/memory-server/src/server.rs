@@ -1470,7 +1470,10 @@ impl<'w> Server<'w> {
                 break;
             };
             let is = self.is(row);
-            let pages = is.free.min(self.excess(scope, row)).min(short);
+            // Up to a batch, as from a pager: each pass is a wait for those
+            // that ask, and more of them come while memory is short.
+            let most = short.max(self.settings.batch());
+            let pages = is.free.min(self.excess(scope, row)).min(most);
             let takes = pages > 0 && !self.waits(row);
             if takes {
                 self.looks = self.looks.checked_sub(1)?;

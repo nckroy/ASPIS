@@ -80,15 +80,19 @@ impl Pool<'_> {
         self.free.saturating_sub(self.borrowed.kept(row))
     }
 
-    /// What to lend for `asked` when nothing is in the way: a whole batch
-    /// while pages are plenty, so that a job which grows page by page
-    /// doesn't ask for each. What was too much is the first that reclaim
-    /// takes back.
-    fn wanted(&self, asked: u64) -> u64 {
+    /// What to lend for `asked`, of `most` that the row's job may have: a
+    /// whole batch, so that a job which grows page by page doesn't ask for
+    /// each. What was too much is the first that reclaim takes back.
+    ///
+    /// Below the low watermark it is no more than half of `most`. So a job
+    /// gets the last pages in a few requests, each time a smaller part, and
+    /// doesn't wait for a request with each page.
+    fn wanted(&self, asked: u64, most: u64) -> u64 {
+        let batch = self.settings.batch();
         if self.free > self.settings.low_watermark() {
-            asked.max(self.settings.batch())
+            asked.max(batch)
         } else {
-            asked
+            asked.max(batch.min(most / 2))
         }
     }
 
@@ -103,7 +107,7 @@ impl Pool<'_> {
         if asked > most {
             return Err(Refusal::Short);
         }
-        Ok(self.wanted(asked).min(room).min(most))
+        Ok(self.wanted(asked, most).min(room).min(most))
     }
 
     /// What to lend a runtime that asked for `asked` pages. It stops at the
@@ -119,7 +123,7 @@ impl Pool<'_> {
         let most = self.most(row);
         let plenty = self.free.saturating_sub(self.settings.low_watermark());
         if asked <= plenty.min(most) {
-            return Ok(self.wanted(asked).min(room).min(plenty).min(most));
+            return Ok(self.wanted(asked, most).min(room).min(plenty).min(most));
         }
         let floor = FLOOR_PAGES.saturating_sub(self.borrowed.of(row));
         if asked <= floor.min(most) {

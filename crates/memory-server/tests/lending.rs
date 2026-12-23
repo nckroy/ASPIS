@@ -103,13 +103,17 @@ fn a_piece_past_the_eighth_needs_one_page() {
 }
 
 #[test]
-fn a_whole_batch_only_above_the_low_watermark() {
+fn a_whole_batch_while_pages_are_plenty() {
     let s = settings();
     let b = Borrowed::default();
     let fault = |free, asked| pool(free, &b, &s).for_fault(0, asked, NO_LIMIT);
     assert_eq!(fault(4_097, 1), Ok(64));
     assert_eq!(fault(4_097, 100), Ok(100));
-    assert_eq!(fault(4_096, 1), Ok(1));
+    // Not much less at the low watermark, where 1,088 are left for it.
+    assert_eq!(fault(4_096, 1), Ok(64));
+    assert_eq!(fault(OTHERS + 80, 1), Ok(40));
+    assert_eq!(fault(OTHERS + 80, 41), Ok(41));
+    assert_eq!(fault(OTHERS + 3, 1), Ok(1));
     // Not past the job's limit.
     let p = pool(10_000, &b, &s);
     assert_eq!(p.for_fault(0, 1, 10), Ok(10));
@@ -117,6 +121,23 @@ fn a_whole_batch_only_above_the_low_watermark() {
     assert_eq!(p.for_fault(0, 11, 10), Err(Refusal::AtLimit));
     assert_eq!(p.for_runtime(0, 11, 10), Err(Refusal::AtLimit));
     assert_eq!(p.for_runtime(0, 0, 0), Ok(0));
+}
+
+/// A job that touches one page after the other gets all it may have below the
+/// low watermark with few requests: each is a wait. The most is the default
+/// batch, and near the end each request takes half.
+#[test]
+fn the_last_pages_take_few_requests() {
+    let s = settings();
+    let mut b = Borrowed::default();
+    let (mut free, mut has, mut requests) = (4_096, 0, 0);
+    while let Ok(n) = pool(free, &b, &s).for_fault(0, 1, NO_LIMIT) {
+        assert!(n >= 1);
+        (free, has, requests) = (free - n, has + n, requests + 1);
+        b.set(0, has, 0);
+    }
+    assert_eq!((free, has), (OTHERS, 4_096 - OTHERS));
+    assert!(requests <= 30, "{requests} requests for {has} pages");
 }
 
 /// Past its floor, a runtime stops at the low watermark, where a fault goes
@@ -134,7 +155,7 @@ fn a_runtime_leaves_the_rest_to_faults() {
     assert_eq!(runtime(OTHERS + 4, 4), Ok(4));
     assert_eq!(runtime(OTHERS + 3, 4), Err(Refusal::Short));
     let fault = pool(4_096, &b, &s).for_fault(0, 5, NO_LIMIT);
-    assert_eq!(fault, Ok(5));
+    assert_eq!(fault, Ok(64));
     assert_eq!(runtime(5_000, 900), Ok(900));
     assert_eq!(runtime(5_000, 905), Err(Refusal::Short));
 }
