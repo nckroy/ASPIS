@@ -6,7 +6,7 @@
 //!
 //! `build.rs` generates one module per interface major under
 //! `interfaces/`, nested by name: `aspis_interfaces::aspis::catalog::v1`.
-//! `aspis::rpc` is idl-rt's binding of the system errors. The crate is
+//! `aspis::rpc::v1` is idl-rt's binding of the system errors. The crate is
 //! `no_std` and forbids `unsafe`, because its decoders read input from
 //! across a trust boundary (ADR 0068, rule 2). The `alloc` feature adds
 //! owned values (`idl_rt::view::IntoOwned`).
@@ -33,24 +33,26 @@
 //! (`aspis.collection`; ADR 0079) and directories (`aspis.directory`; ADR
 //! 0078), with `aspis.directory.record`, the types of a stored directory; the
 //! `[local]` interface of a node's UDP (`aspis.net.udp`), which C75 writes;
-//! `aspis.catalog`, the design note's example, which C51 replaces;
-//! `aspis.pdp`, the policy decision point, which C31 writes and C32 serves
-//! (ADR 0085); the time service's (ADR 0088, C34a), `aspis.time` for whoever
-//! needs a date, `aspis.time.control`, which sets the clock, and
-//! `aspis.time.date`, the type of a date and no methods; `aspis.tree.record`,
-//! the records of the authorization tree (ADR 0084), which has no methods;
-//! C30a's `[local]` interfaces of the authorization service, `aspis.authz` for
-//! whoever changes the tree, `aspis.tree` for its readers and `aspis.audit`
-//! for the audit log's; C25's `[local]` interfaces of the key service,
-//! `aspis.keys` and `aspis.keys.manage`, C35's third one for a realm's root
-//! key, `aspis.keys.root`, their records `aspis.keys.record`, which have no
-//! methods, and `aspis.store.genesis`, through which it reaches the storage
-//! server's genesis slot; `aspis.ceremony.record`, what the realm ceremony
-//! reads and writes on its disk, which has no methods (ADR 0029, C35);
-//! `aspis.crash.record`, the head of an encrypted copy of a crashed server's
-//! memory, which has none either (ADR 0061, rule 5); the `[local]` interfaces
-//! of messages the kernel sends (`aspis.kernel.fault`, `aspis.kernel.pager`
-//! and
+//! C29's two for calls between nodes, `aspis.rpc.node`, which one node's
+//! network server speaks to another's, and `aspis.rpc.peers`, `[local]`,
+//! through which a program reaches another node; `aspis.catalog`, the design
+//! note's example, which C51 replaces; `aspis.pdp`, the policy decision point,
+//! which C31 writes and C32 serves (ADR 0085); the time service's (ADR 0088,
+//! C34a), `aspis.time` for whoever needs a date, `aspis.time.control`, which
+//! sets the clock, and `aspis.time.date`, the type of a date and no methods;
+//! `aspis.tree.record`, the records of the authorization tree (ADR 0084),
+//! which has no methods; C30a's `[local]` interfaces of the authorization
+//! service, `aspis.authz` for whoever changes the tree, `aspis.tree` for its
+//! readers and `aspis.audit` for the audit log's; C25's `[local]` interfaces
+//! of the key service, `aspis.keys` and `aspis.keys.manage`, C35's third one
+//! for a realm's root key, `aspis.keys.root`, their records
+//! `aspis.keys.record`, which have no methods, and `aspis.store.genesis`,
+//! through which it reaches the storage server's genesis slot;
+//! `aspis.ceremony.record`, what the realm ceremony reads and writes on its
+//! disk, which has no methods (ADR 0029, C35); `aspis.crash.record`, the head
+//! of an encrypted copy of a crashed server's memory, which has none either
+//! (ADR 0061, rule 5); the `[local]` interfaces of messages the kernel sends
+//! (`aspis.kernel.fault`, `aspis.kernel.pager` and
 //! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,

@@ -4,7 +4,8 @@
 //! Generates the Rust bindings of every interface under `interfaces/`
 //! (ADR 0067, rule 10; docs/design/call-language.md, "Crates"), through
 //! crates/idl, deterministically (ADR 0038). `aspis.rpc`'s binding is
-//! idl-rt's, and is re-exported as `aspis::rpc`.
+//! idl-rt's, and is re-exported as `aspis::rpc::v1`, beside the interfaces
+//! whose names begin with `aspis.rpc`.
 //!
 //! A path with a space in any component is one of iCloud's conflict
 //! copies, and is skipped.
@@ -52,8 +53,8 @@ fn main() {
         tree.add(&unit.name, &module, code);
     }
     tree.add_line(
-        "aspis",
-        "/// The system errors: idl-rt's binding of `aspis.rpc`.\npub use ::idl_rt::rpc;",
+        "aspis.rpc",
+        "/// The system errors: idl-rt's binding of `aspis.rpc`.\npub use ::idl_rt::rpc::v1;",
     );
     tree.register("::idl_rt::rpc::v1");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("interfaces.rs");

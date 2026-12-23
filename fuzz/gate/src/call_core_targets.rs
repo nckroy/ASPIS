@@ -200,6 +200,9 @@ tables![
     aspis_interfaces::aspis::authz::v1,
     aspis_interfaces::aspis::tree::v1,
     aspis_interfaces::aspis::audit::v1,
+    // And C29's.
+    aspis_interfaces::aspis::rpc::node::v1,
+    aspis_interfaces::aspis::rpc::peers::v1,
 ];
 
 /// A channel whose every call an error reply answers.

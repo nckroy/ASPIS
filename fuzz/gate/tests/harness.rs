@@ -585,7 +585,10 @@ fn a_change_selects_its_targets() {
         names(&["crates/idl-fixtures/build.rs"]),
         and(&["idl-decode", "idl-generated"], judged)
     );
-    assert_eq!(names(&["interfaces/aspis/rpc/v1.idl"]), and(&idl3, judged));
+    for rpc in ["rpc", "rpc/node", "rpc/peers"] {
+        let file = format!("interfaces/aspis/{rpc}/v1.idl");
+        assert_eq!(names(&[&file]), and(&idl3, judged), "{file}");
+    }
     assert_eq!(
         names(&["interfaces/aspis/tree/record/v1.idl"]),
         and(&and(&idl3, judged), &["tree-record"])
