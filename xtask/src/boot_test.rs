@@ -557,8 +557,9 @@ const DEVICES: Run = Run {
         (GAVE, "help"),
         ("ever:t-block: the data is right after", "help"),
         ("ever:t-link: 10.0.2.2 answers again", "restart pcie"),
-        // The other drivers get new runs before this one.
-        ("started virtio-rng run 7", "help"),
+        // The five drivers' new runs share the PCIe driver, so what `soon`
+        // allows for the octets counts from this one's readiness.
+        ("virtio-rng: ready: ", "help"),
         (GAVE, "help"),
         ("ever:ready virtio-blk run 2", "help"),
         ("ever:t-link: 10.0.2.2 answers the next run", "jobs"),
