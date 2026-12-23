@@ -7,7 +7,8 @@
 //! server ends the job's sessions, and with them every copy. The kernel's
 //! requests for the job are served as before.
 //!
-//! `copier` is the same, with a thread that copies its copies all the time.
+//! `copier` is the same, with a thread that copies its copies all the time,
+//! and it begins with sessions that it closes.
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -22,7 +23,7 @@ use aspis_session::{Caller, Kernel, Rt, Session as Channel};
 use idl_rt::kernel::Slot;
 use idl_rt::view::Unknown;
 
-use super::FLOOR;
+use super::{FLOOR, copier};
 use crate::lent::{self, ONE, Session, Threads, by};
 use crate::waits::{Waits, now_us};
 use crate::{Process, opts, touch};
@@ -66,6 +67,13 @@ fn node() -> CNode {
 fn copy(n: u64, from: SlotName) -> bool {
     let all = cnode::types::Rights(aspis_call::port::ALL_RIGHTS.bits());
     cnode::Calls::copy(&node(), n, NODE_BITS, from, all).is_ok()
+}
+
+/// Puts `count` copies of a session in the places from `first` on.
+pub fn copy_all(first: u64, count: u64, session: &CSlot) {
+    for n in first..first + count {
+        assert!(copy(n, session.name()), "no copy {n}");
+    }
 }
 
 /// Makes the copies, with the other threads. All have more processor time
@@ -146,6 +154,12 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     let count = p.number("COPIES");
     assert!(count <= 1 << NODE_BITS);
     COPIES.store(count, Relaxed);
+    if copy_ms > 0 {
+        copier::closes(p, &session);
+        // The next copies take the first places again.
+        let used = 0..copier::SESSIONS * copier::COPIES;
+        used.for_each(|n| _ = cnode::Calls::delete(&self::node(), n, NODE_BITS));
+    }
     for to in &OBJECTS {
         let o = p.memory(LARGE_PAGES);
         let there = p.map(o, LARGE_PAGES);

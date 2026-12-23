@@ -13,7 +13,7 @@
 //! 3. **the rest**, which stay untouched, for the memory server's pool
 //!    (ADR 0074, rule 2).
 
-use crate::check::BANK_BITS;
+use crate::check::{BANK_BITS, BATCH_PAGES, FLOOR_PAGES, MIN_LOW_WATERMARK_PAGES};
 
 /// The least size of the bank, as a power of two in octets: two halves of
 /// 2^[`BANK_BITS`].
@@ -106,6 +106,26 @@ impl<const N: usize> Originals<N> {
         let largest = self.iter().map(|(_, b)| b).max()?;
         self.take(bits.min(largest))
     }
+}
+
+/// The free pages that the root server's own lending leaves the root job (ADR
+/// 0074, rule 10). `served`: whether the memory server serves, which has
+/// promised [`BATCH_PAGES`] of those to each job that it knows, and to each
+/// that comes later.
+pub const fn floor(served: bool) -> u64 {
+    if served {
+        MIN_LOW_WATERMARK_PAGES as u64
+    } else {
+        FLOOR_PAGES
+    }
+}
+
+/// The same for a job that is about to start and asks for `asked` pages. The
+/// memory server's promise is for it too, so its first pages may come from
+/// there.
+pub fn floor_of_new(served: bool, asked: u64) -> u64 {
+    let promised = if served { asked.min(BATCH_PAGES) } else { 0 };
+    floor(served) - promised
 }
 
 /// The pages of an original of `2^bits` octets.

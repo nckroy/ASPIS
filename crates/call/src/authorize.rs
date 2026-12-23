@@ -218,7 +218,7 @@ impl<P: Port, U: Authorizer, const G: usize, const A: usize, const N: usize> Ser
             label: Label::new(&req.label),
         };
         let payer = Payer::of_grant(self.grant.0);
-        match self.registry.open(payer, o, self.port) {
+        match self.registry.open(payer, Some(payer), o, self.port) {
             Ok(opened) => Ok(bind::Reply {
                 session: CapArg::Move(opened.cap),
                 minor: d.minor,

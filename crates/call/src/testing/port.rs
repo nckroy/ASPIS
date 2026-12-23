@@ -32,6 +32,7 @@ use idl_rt::{
 };
 
 use crate::{
+    accounts::Payer,
     badge::Badge,
     port::{ALL_RIGHTS, Port, Unread},
     spill::SpillRef,
@@ -544,7 +545,7 @@ impl Port for Ledger {
         now
     }
 
-    fn mint(&self, badge: Badge) -> Result<Cap, LocalError> {
+    fn mint(&self, badge: Badge, _: Option<Payer>) -> Result<Cap, LocalError> {
         let mut s = self.state.borrow_mut();
         s.make()?;
         s.ops.push(Op::Mint(badge));
@@ -564,7 +565,7 @@ impl Port for Ledger {
         }))
     }
 
-    fn release_badge(&self, kept: Cap) {
+    fn release_badge(&self, kept: Cap, _: Payer) {
         let mut s = self.state.borrow_mut();
         let e = s.held(kept, true);
         assert_eq!(e.rights, ALL_RIGHTS, "canceling a badge's sends needs all");

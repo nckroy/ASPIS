@@ -12,6 +12,7 @@ mod desk;
 use std::{cell::RefCell, rc::Rc};
 
 use aspis_call::{
+    accounts::Payer,
     authorize::Bootstrap,
     badge::{Badge, MAX_EPOCH},
     client::Stopped,
@@ -1487,10 +1488,10 @@ fn a_release_that_fails_loses_the_slot() {
         };
         let mut server = Small::start(s.parts(), &caller, Bootstrap).unwrap();
         let port = server.split().1;
-        let kept = port.mint(Badge::grant(1)).unwrap();
+        let kept = port.mint(Badge::grant(1), None).unwrap();
         let sent = port.copy(&kept, Rights(14)).unwrap();
         s.process.k.fault_at(n, Fault::Refuse);
-        let release = std::panic::AssertUnwindSafe(|| port.release_badge(kept));
+        let release = std::panic::AssertUnwindSafe(|| port.release_badge(kept, Payer::SERVER));
         let r = std::panic::catch_unwind(release);
         assert_eq!(r.is_err(), cfg!(debug_assertions));
         assert_eq!(s.process.k.holds(sent).is_none(), n > 0);

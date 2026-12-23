@@ -11,7 +11,7 @@
 
 use idl_rt::{cap::Rights, error::LocalError, meta::Identity};
 
-use crate::{badge::Badge, spill::SpillRef};
+use crate::{accounts::Payer, badge::Badge, spill::SpillRef};
 
 /// All four rights: those of the copy of a badge that a manager keeps.
 /// `cancel_badged_sends` needs them all. A client never gets them, since
@@ -46,13 +46,19 @@ pub trait Port {
 
     /// Makes a badged copy of the server's endpoint capability, with
     /// [`ALL_RIGHTS`]: the copy the manager keeps.
-    fn mint(&self, badge: Badge) -> Result<Self::Cap, LocalError>;
+    ///
+    /// `asked_by` is the account of the client that asked for it, or None
+    /// for a badge that the server makes unasked. A
+    /// port may refuse a client whose badges are still being released, and
+    /// have room for the server's own.
+    fn mint(&self, badge: Badge, asked_by: Option<Payer>) -> Result<Self::Cap, LocalError>;
 
     /// A copy with exactly these rights, derived from `kept`, so that
     /// revoking `kept` deletes it wherever it went.
     fn copy(&self, kept: &Self::Cap, rights: Rights) -> Result<Self::Cap, LocalError>;
 
-    /// Releases a badge, by the copy kept of it, in this order (docs/
+    /// Releases a badge that `payer` paid for, by the copy kept of it, in this
+    /// order (docs/
     /// design/kernel-specification.md, "Sessions and badges"):
     ///
     /// 1. revokes the kept copy, which deletes every copy made from it;
@@ -67,7 +73,7 @@ pub trait Port {
     /// It frees no slot but the kept copy's: the slot of another copy that
     /// the server holds is empty once the first is done, and still its
     /// holder's to free, with [`delete`](Port::delete).
-    fn release_badge(&self, kept: Self::Cap);
+    fn release_badge(&self, kept: Self::Cap, payer: Payer);
 
     /// Deletes a capability the server holds, and frees its slot. A revoke
     /// may have emptied the slot before.

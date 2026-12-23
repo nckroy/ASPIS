@@ -1233,11 +1233,17 @@ const MEMORY: Run = Run {
     // Most of it is `throng`'s wait for its share of the server's time, 1 ms
     // a second, of which each of its 32 calls takes about one, and four on
     // the slowest machine that was seen.
-    script_step: 170,
+    script_step: LONG - 10,
+    limit_s: LONG,
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY
 };
+
+/// The limit of the tables `memory` and `attack`, in seconds: over three times
+/// the 88 s that the longest took on a developer's machine. CI's runners take
+/// two to three times as long as that.
+const LONG: u64 = 300;
 
 /// Entries that take what they can of the memory server's time and of the
 /// node's memory. Each honest one gets its reservation and 64 pages more, and
@@ -1259,6 +1265,8 @@ const ATTACK: Run = Run {
         "copier: still borrows: ",
         "copier's ended job borrows nothing",
         "late: had an answer after ",
+        "copier: closed 8 sessions with ",
+        "late: has a pager's session after ",
         "cache: was asked ",
         "cache: each of 500 pages holds what was written: ",
         "last: boot-test: passed",
@@ -1267,6 +1275,7 @@ const ATTACK: Run = Run {
     ],
     order: &[
         ("started copier run 1", "started late run 1"),
+        ("copier: closed 8 sessions with ", "started late run 1"),
         ("reuse: used 2^26 octets", ": gave the store Original("),
         // The one that `reuse` had, before it can go to the store.
         ("a piece was cleared in ", "greedy: was refused a page"),
@@ -1305,7 +1314,10 @@ const ATTACK: Run = Run {
         ("greedy's ended job borrows nothing", "jobs"),
         ("jobs of last: ", "reboot"),
     ],
-    script_step: 170,
+    script_step: LONG - 10,
+    limit_s: LONG,
+    // `flood` and `copier` are cut off, and the root server hears of both.
+    times: &[("memory run 1 reports degraded, detail ", 2)],
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY

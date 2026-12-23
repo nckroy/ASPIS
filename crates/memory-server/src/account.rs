@@ -36,6 +36,34 @@ use crate::settings::{CALLS_BURST_US, CALLS_US_PER_S, EARLY_CALLS, ROWS};
 /// Milliseconds since boot.
 pub type Ms = u64;
 
+/// C's clock: the time that its processor time is charged by.
+///
+/// Each reading takes what was used since the one before. So what C does
+/// between two messages must be read too, or the next message's job pays for
+/// it. C does such work through [`Meter::for_nobody`]: it ends the sessions of
+/// jobs that are gone, and makes new ones.
+#[derive(Clone, Debug)]
+pub struct Meter<F>(F);
+
+impl<F: FnMut() -> u64> Meter<F> {
+    /// `used` gives the processor time since it was last called.
+    pub fn new(used: F) -> Meter<F> {
+        Meter(used)
+    }
+
+    /// What the message that C is done with took, for its job's account.
+    pub fn message(&mut self) -> u64 {
+        (self.0)()
+    }
+
+    /// Does what no job pays for.
+    pub fn for_nobody<R>(&mut self, work: impl FnOnce() -> R) -> R {
+        let r = work();
+        let _ = (self.0)();
+        r
+    }
+}
+
 /// What becomes of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {

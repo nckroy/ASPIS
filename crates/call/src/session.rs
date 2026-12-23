@@ -457,16 +457,19 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         .unwrap_or(SessionEnd::UNKNOWN)
     }
 
-    /// Opens a session, and makes its first badge.
+    /// Opens a session, and makes its first badge. `asked_by`: as in
+    /// [`Port::mint`].
     pub fn open<P: Port<Cap = C>>(
         &mut self,
         payer: Payer,
+        asked_by: Option<Payer>,
         o: Opening,
         port: &P,
     ) -> Result<Opened<C>, NotMade> {
         let meta = self.meta(o.of).ok_or(NotMade::NotServed)?;
         let opened = self.add_badge(
             payer,
+            asked_by,
             None,
             meta.rights_at(o.minor),
             LimitKind::SESSIONS,
@@ -492,10 +495,12 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
     /// to its manager (ADR 0072, rule 4). It speaks the highest minor the
     /// server serves, since no bind fixed one: a client may send a newer
     /// field, which is refused with nothing run (rule 1; ADR 0065, rule 11).
+    /// `asked_by`: as in [`Port::mint`].
     #[allow(clippy::too_many_arguments)]
     pub fn issue<P: Port<Cap = C>>(
         &mut self,
         payer: Payer,
+        asked_by: Option<Payer>,
         served: u8,
         groups: Groups,
         object: Object,
@@ -521,7 +526,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             role: None,
             label: Label::new(label),
         };
-        self.open(payer, o, port)
+        self.open(payer, asked_by, o, port)
     }
 
     /// Makes the session that mints this server's grants, for the server's
@@ -537,7 +542,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             role: None,
             label: Label::new("grant minter"),
         };
-        self.open(Payer::SERVER, o, port)
+        self.open(Payer::SERVER, None, o, port)
     }
 
     /// `session_dup`: another badge of the same session, with the rights of
@@ -555,6 +560,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         }
         let opened = self.add_badge(
             payer,
+            Some(payer),
             Some(session),
             rights,
             LimitKind::BADGES_PER_SESSION,
@@ -589,6 +595,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
     fn add_badge<P: Port<Cap = C>>(
         &mut self,
         payer: Payer,
+        asked_by: Option<Payer>,
         session: Option<SessionId>,
         rights: Rights,
         kind: LimitKind,
@@ -607,7 +614,14 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         let made = match session.and_then(|s| Some((s, self.indexes.take()?))) {
             None => Err(limit(N as u32)),
             Some((session, (i, badge))) => {
-                let made = self.make(usize::from(i), badge, session, rights, port);
+                let made = self.make(
+                    usize::from(i),
+                    badge,
+                    session,
+                    rights,
+                    (payer, asked_by),
+                    port,
+                );
                 if made.is_err() {
                     self.indexes.release(badge);
                 }
@@ -626,13 +640,14 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         badge: Badge,
         session: SessionId,
         rights: Rights,
+        (payer, asked_by): (Payer, Option<Payer>),
         port: &P,
     ) -> Result<Opened<C>, NotMade> {
-        let kept = port.mint(badge).map_err(NotMade::Port)?;
+        let kept = port.mint(badge, asked_by).map_err(NotMade::Port)?;
         let cap = match port.copy(&kept, rights) {
             Ok(c) => c,
             Err(e) => {
-                port.release_badge(kept);
+                port.release_badge(kept, payer);
                 return Err(NotMade::Port(e));
             }
         };
@@ -764,7 +779,7 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         let Some(badge) = self.indexes.live_at(index) else {
             return;
         };
-        port.release_badge(r.kept);
+        port.release_badge(r.kept, payer);
         attached.drop_badge(badge, payer, &mut self.accounts, port);
         self.indexes.release(badge);
         if let Some(e) = self.ended.get_mut(index) {

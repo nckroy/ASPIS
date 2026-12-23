@@ -12,8 +12,6 @@
 //! bound to.** A process has no capability to its main thread that binds
 //! one. W only waits for its bell.
 
-use core::sync::atomic::Ordering;
-
 use aspis_boot::check::{KEEP, KEEP_MEMORY};
 use aspis_call::limits::Timing;
 use aspis_interfaces::aspis::manager::v1::types::Status;
@@ -387,10 +385,10 @@ impl Helper<'_> {
                     panic!("a task has two ends");
                 }
                 state::advance(&self.kernel, &self.bells.state);
-            } else if let n @ 1.. = calls::CUT_OFF.swap(0, Ordering::Relaxed) {
+            } else if let Some(job) = SHARED.cut_off.take() {
                 // The log has it already, so a report that fails isn't tried
                 // again.
-                let _ = self.manager.report(Status::DEGRADED, n, None, limit());
+                let _ = self.manager.report(Status::DEGRADED, job.0, None, limit());
             } else {
                 self.wait_for(seen + 1);
             }

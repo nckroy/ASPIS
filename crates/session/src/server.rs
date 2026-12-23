@@ -111,7 +111,7 @@ use crate::{
     buffer::Buffer,
     kernel::{Kernel, RecvError, ReplyError},
     port::ServerPort,
-    release::Releases,
+    release::{Bounds, Releases},
     transport::Caller,
 };
 
@@ -446,19 +446,24 @@ impl<
     /// The ring has more places than the server's `N` badges. As many as it
     /// has more may wait before the server refuses to make a new badge, and
     /// each keeps its slot meanwhile, so the thread has that many free slots
-    /// besides those of the limits. It is called before the server issues or
+    /// besides those of the limits. Those that the ring keeps for the server's
+    /// own badges ([`Bounds`]) are among them, and not all. It is called before the server issues or
     /// serves anything.
-    pub fn hand_releases(&mut self, mut releases: Releases<'s>) -> Result<(), NotServing> {
+    pub fn hand_releases(
+        &mut self,
+        mut releases: Releases<'s>,
+        bounds: Bounds,
+    ) -> Result<(), NotServing> {
         let places = releases.places();
         let most = match places.checked_sub(N) {
-            Some(n) if n > 0 => n as u64,
+            Some(n) if n as u64 > bounds.own => n as u64,
             _ => return Err(NotServing::Releases { places, badges: N }),
         };
         let (need, have) = (self.slots.saturating_add(most), self.port.free_slots());
         if have < need {
             return Err(NotServing::Slots { need, have });
         }
-        releases.set_most(most);
+        releases.bound(most, bounds);
         self.port.hand_releases(releases);
         Ok(())
     }

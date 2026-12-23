@@ -40,12 +40,14 @@
 //! no badge to close.
 //!
 //! **Badges that end** are released here, or by another thread
-//! ([`crate::release`]). Then a new badge is refused while too many wait.
+//! ([`crate::release`]). Then a new badge is refused while too many wait: of
+//! all, or of the client that asks.
 
 use core::cell::{Cell, RefCell};
 
 use aspis_call::{
     MAX_INLINE,
+    accounts::Payer,
     badge::Badge,
     client::ClientChannel,
     limits::Timing,
@@ -145,6 +147,14 @@ impl<'a, K: Kernel> ServerPort<'a, K> {
         self.releases.borrow().as_ref().map_or(0, Releases::lost)
     }
 
+    /// The client with this account is gone, and another may have the account
+    /// now ([`Releases::forget`]). The server has ended its sessions.
+    pub fn forget_releases(&self, payer: Payer) {
+        if let Some(r) = &*self.releases.borrow() {
+            r.forget(payer);
+        }
+    }
+
     pub(crate) fn hand_releases(&self, r: Releases<'a>) {
         self.releases.replace(Some(r));
     }
@@ -237,14 +247,11 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
     }
 
     /// Refuses `overloaded` while as many badges as the ring is for wait to be
-    /// released.
-    fn mint(&self, badge: Badge) -> Result<CSlot, LocalError> {
+    /// released, or as many as a client may have there.
+    fn mint(&self, badge: Badge, asked_by: Option<Payer>) -> Result<CSlot, LocalError> {
         self.take_back();
-        if self
-            .releases
-            .borrow()
-            .as_ref()
-            .is_some_and(Releases::is_full)
+        if let Some(r) = &*self.releases.borrow()
+            && asked_by.map_or_else(|| r.is_full(), |p| r.is_full_for(p))
         {
             return Err(overloaded());
         }
@@ -261,11 +268,11 @@ impl<K: Kernel> Port for ServerPort<'_, K> {
         self.space().fill(k, |to| k.copy(*kept, to, rights))
     }
 
-    fn release_badge(&self, kept: CSlot) {
+    fn release_badge(&self, kept: CSlot, payer: Payer) {
         let k = self.kernel();
         self.take_back();
         let given = match &mut *self.releases.borrow_mut() {
-            Some(r) => r.give(k, kept),
+            Some(r) => r.give(k, kept, payer),
             None => Given::Full,
         };
         match given {

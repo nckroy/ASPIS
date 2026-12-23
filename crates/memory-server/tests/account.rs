@@ -3,7 +3,9 @@
 
 //! What a job's calls may take, and when it is cut off.
 
-use aspis_memory::account::{Calls, Ms, Verdict};
+use std::cell::Cell;
+
+use aspis_memory::account::{Calls, Meter, Ms, Verdict};
 use aspis_memory::rows::Number;
 use aspis_memory::settings::*;
 
@@ -128,4 +130,29 @@ fn a_job_of_many_processes_is_early_as_one() {
         assert!(matches!(calls.arrives(JOB, 2), Verdict::Exhausted { .. }));
     }
     assert_eq!(calls.arrives(JOB, 2), Verdict::CutOff);
+}
+
+/// What C does for rows whose jobs have ended is charged to no job: not to
+/// the next that calls, however long it took.
+#[test]
+fn work_for_an_ended_row_is_charged_to_nobody() {
+    let used = Cell::new(0);
+    let work = |us| used.set(used.get() + us);
+    let mut meter = Meter::new(|| used.replace(0));
+    let mut calls = Calls::new();
+    // The start, which made every row's sessions.
+    let made = meter.for_nobody(|| {
+        work(500_000);
+        64
+    });
+    assert_eq!(made, 64);
+    for now in 0..200 {
+        assert_eq!(calls.arrives(JOB, now), Verdict::Serve, "{now}");
+        // As much as comes back each millisecond.
+        work(1_000 * u64::from(now == 0) + 1);
+        let took = meter.message();
+        assert_eq!(took, 1_000 * u64::from(now == 0) + 1);
+        calls.took(JOB, took, now);
+        meter.for_nobody(|| work(700_000));
+    }
 }

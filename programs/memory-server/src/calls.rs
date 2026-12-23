@@ -13,8 +13,6 @@
 //! them ([`aspis_memory::rows`]). When a row's job has ended, C ends its
 //! sessions, gives their badges to E, and makes the next two at once.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use aspis_call::MAX_INLINE;
 use aspis_call::accounts::Payer;
 use aspis_call::authorize::{Bootstrap, Objects};
@@ -26,7 +24,7 @@ use aspis_call::stream::BatchWriter;
 use aspis_call::streams::{Pulled, Source};
 use aspis_interfaces::aspis::memory::pager::v1 as pager;
 use aspis_interfaces::aspis::memory::v1 as memory;
-use aspis_memory::account::{Calls, Verdict};
+use aspis_memory::account::{Calls, Meter, Verdict};
 use aspis_memory::rows::{Number, Part};
 use aspis_memory::server::{Call, Level, Reply};
 use aspis_memory::settings::ROWS;
@@ -45,7 +43,7 @@ use idl_rt::view::Unknown;
 use memory::errors as mem;
 use pager::errors as pag;
 
-use crate::release::WAITING;
+use crate::release::{BOUNDS, WAITING};
 use crate::state::advance;
 use crate::table::{self, SESSIONS, Table};
 use crate::{Bells, SHARED, counts, ms};
@@ -118,11 +116,11 @@ static SERVED: [Served; SESSIONS] = [
 const RETRY_MS: u64 = 10;
 /// How long that may take before C says so.
 const LATE_MS: u64 = 10_000;
+/// When a job may ask again for a session that it can't have yet, in
+/// nanoseconds. E has the time for a badge that nobody copied by then.
+const SESSION_NS: u64 = 100_000_000;
 /// How often C says that it waits for S.
 const SAY_MS: u64 = 5_000;
-
-/// The number of a job that was cut off, or 0, for W to report.
-pub static CUT_OFF: AtomicU32 = AtomicU32::new(0);
 
 /// What C starts with.
 pub struct Start {
@@ -171,7 +169,7 @@ pub extern "C" fn entry(_: u64) -> ! {
         long: None,
     };
     let started = Port::start(parts, &caller, Bootstrap);
-    let mut port = match started.and_then(|mut p| p.hand_releases(releases).map(|()| p)) {
+    let mut port = match started.and_then(|mut p| p.hand_releases(releases, BOUNDS).map(|()| p)) {
         Ok(p) => p,
         Err(e) => panic!("the calls' server doesn't start: {e:?}"),
     };
@@ -180,7 +178,6 @@ pub extern "C" fn entry(_: u64) -> ! {
         space: &space,
         table,
         bells,
-        context,
         hz,
         calls: Calls::new(),
         payers: core::array::from_fn(|_| port.split().0.open_account()),
@@ -189,25 +186,24 @@ pub extern "C" fn entry(_: u64) -> ! {
         cut: None,
         by_state: 0,
     };
-    jobs.renew(&mut port);
+    let mut meter = Meter::new(|| context.consumed().unwrap_or(0));
+    meter.for_nobody(|| jobs.renew(&mut port));
     advance(&kernel, &bells.helper);
-    // The first job doesn't pay for the start.
-    let _ = context.consumed();
     let mut buf = [0; MAX_INLINE];
     let mut again = None;
     loop {
         match port.turn_until(&mut jobs, &mut buf, again) {
             Turn::Message => {
                 let payer = port.last_payer();
-                jobs.charge(payer);
+                jobs.charge(payer, meter.message());
             }
             Turn::Advance(_) | Turn::TimedOut => {}
             Turn::Stop(why) => panic!("the calls' thread stopped: {why:?}"),
         }
-        jobs.cut_off(&mut port);
-        again = jobs.renew(&mut port);
-        // Nobody pays for that.
-        let _ = jobs.context.consumed();
+        again = meter.for_nobody(|| {
+            jobs.cut_off(&mut port);
+            jobs.renew(&mut port)
+        });
     }
 }
 
@@ -229,7 +225,6 @@ struct Jobs<'s> {
     space: &'s Space,
     table: Table,
     bells: Bells,
-    context: SchedContext,
     hz: u64,
     calls: Calls,
     /// Whose account each row's sessions are on, for all its jobs.
@@ -272,10 +267,9 @@ impl Jobs<'_> {
         verdict
     }
 
-    /// Charges the last message to the job that sent it: C's own time since
-    /// the last one, and S's.
-    fn charge(&mut self, payer: Option<Payer>) {
-        let took = self.context.consumed().unwrap_or(0);
+    /// Charges the last message to the job that sent it: what C took for it,
+    /// in counts, and S.
+    fn charge(&mut self, payer: Option<Payer>, took: u64) {
         let took = took.saturating_add(core::mem::take(&mut self.by_state));
         let counted = core::mem::take(&mut self.counted);
         let Some(row) = payer.and_then(|p| self.row_of(p)) else {
@@ -304,7 +298,7 @@ impl Jobs<'_> {
             job.0
         );
         self.end_sessions(port, row);
-        CUT_OFF.store(job.0, Ordering::Relaxed);
+        SHARED.cut_off.put(job);
         advance(&self.kernel, &self.bells.helper);
     }
 
@@ -312,6 +306,9 @@ impl Jobs<'_> {
         if let Some(payer) = self.payers.get(row).copied().flatten() {
             let (core, port) = port.split();
             core.end_sessions_of(payer, self, port);
+            // Nobody can ask for a new one here before the row's next job,
+            // which has nothing to do with what this one leaves to E.
+            port.forget_releases(payer);
         }
     }
 
@@ -675,11 +672,11 @@ impl memory::Server for One<'_, '_> {
             object: Object::Unnamed,
             label: "job",
         };
-        // The job has one such at a time, which it closes to get another.
+        // The job has one such at a time, which it closes to get another. It
+        // waits for that while E has too many of its old ones.
         let made = self.host.issue(issue).map_err(|_| {
-            Fail::rpc(RpcError::Overloaded(rpc::Overloaded {
-                unknown_: unknown(),
-            }))
+            let unknown_ = unknown();
+            Fail::rpc(RpcError::Overloaded(rpc::Overloaded { unknown_ })).after(SESSION_NS)
         })?;
         Ok(memory::methods::registration::Reply {
             registration: CapArg::Move(made),

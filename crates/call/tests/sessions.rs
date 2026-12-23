@@ -755,7 +755,7 @@ fn every_session_has_room_in_its_tables() {
     let mut total = 0;
     let mut grow = |r: &mut Exact, p| loop {
         let all = Groups::All;
-        match r.issue(p, 0, all, Object::Unnamed, false, "", &port) {
+        match r.issue(p, None, 0, all, Object::Unnamed, false, "", &port) {
             Ok(o) => {
                 port.send(o.cap);
                 total += 1;
@@ -1022,7 +1022,16 @@ fn session_rights_follow_the_minor() {
     for served in &AT {
         let mut reg = Reg::new(&LIMITS, &T, TABLES, 0, served).unwrap();
         let all = Groups::All;
-        let o = reg.issue(Payer::SERVER, 0, all, Object::Unnamed, false, "", &port);
+        let o = reg.issue(
+            Payer::SERVER,
+            None,
+            0,
+            all,
+            Object::Unnamed,
+            false,
+            "",
+            &port,
+        );
         let o = o.unwrap();
         let minor = reg.session(o.session).unwrap().minor;
         got.push((minor, port.rights(o.cap).unwrap()));
@@ -1053,17 +1062,19 @@ fn a_session_no_bind_made() {
     let object = Object::Id([4; 32]);
     let o = w
         .reg
-        .issue(p, 0, read, object, true, "job 7", &w.port)
+        .issue(p, None, 0, read, object, true, "job 7", &w.port)
         .unwrap();
     // What the server doesn't serve, and a session with no method: `late`
     // has none at the minor that an older server speaks.
     let late = Groups::named(&STORE, ["late"]).unwrap();
     let mut old = Reg::new(&limits, &T, TABLES, 0, &OLD).unwrap();
     let q = old.accounts.open_issued().unwrap();
-    let e = w.reg.issue(p, 3, Groups::All, object, false, "", &w.port);
+    let e = w
+        .reg
+        .issue(p, None, 3, Groups::All, object, false, "", &w.port);
     assert_eq!(e, Err(NotMade::NotServed));
     for (served, groups) in [(1, Groups::All), (0, late)] {
-        let e = old.issue(q, served, groups, object, false, "", &w.port);
+        let e = old.issue(q, None, served, groups, object, false, "", &w.port);
         assert_eq!(e, Err(NotMade::NotServed));
     }
     let s = *w.reg.session(o.session).unwrap();
@@ -1455,6 +1466,7 @@ fn no_bind_names_a_local_object() {
         .reg
         .issue(
             Payer::SERVER,
+            None,
             0,
             Groups::All,
             Object::Local(7),
@@ -1530,7 +1542,7 @@ fn the_ledger_stops_at_a_misuse() {
     let stops = |f: &dyn Fn(&Ledger, Cap)| {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let port = Ledger::new();
-            let kept = port.mint(Badge::grant(1)).unwrap();
+            let kept = port.mint(Badge::grant(1), None).unwrap();
             f(&port, kept);
         }));
         assert!(r.is_err());
@@ -1540,7 +1552,7 @@ fn the_ledger_stops_at_a_misuse() {
         p.delete(c);
     });
     stops(&|p, c| {
-        p.release_badge(c);
+        p.release_badge(c, Payer::SERVER);
         p.copy(&c, Rights::WRITE).unwrap();
     });
     stops(&|p, c| {
@@ -1549,7 +1561,7 @@ fn the_ledger_stops_at_a_misuse() {
     });
     stops(&|p, c| {
         let narrow = p.copy(&c, FLOOR).unwrap();
-        p.release_badge(narrow);
+        p.release_badge(narrow, Payer::SERVER);
     });
     stops(&|p, c| p.delete(p.send(p.copy(&c, FLOOR).unwrap())));
 }

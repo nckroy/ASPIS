@@ -10,11 +10,12 @@ mod desk;
 #[path = "common/threads.rs"]
 mod threads;
 
+use aspis_call::accounts::Payer;
 use aspis_rt::slots::CSlot;
 use aspis_session::{
     Kernel, NotServing, Releaser, Ring, Space,
     kernel::WaitError,
-    release::Given,
+    release::{Bounds, Given},
     server::RUNTIME_SLOTS,
     testing::{Node, Op, Thread},
 };
@@ -53,7 +54,7 @@ fn a_badge_goes_through_the_ring() {
     assert_eq!((server.places(), server.waiting()), (4, 0));
     let a = space.alloc().unwrap();
     assert!(!helper.step(&k), "nothing waits");
-    assert_eq!(server.give(&k, a), Given::Given);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Given);
     assert_eq!((k.count(wake), server.waiting()), (Some(1), 1));
     // The slot is the ring's until the helper is done with it, and then until
     // the server takes it back.
@@ -78,11 +79,11 @@ fn a_badge_given_twice_is_released_once() {
     let ring = Ring::<4>::new();
     let (mut server, mut helper) = ring.split(wake).unwrap();
     let [a, b] = [(); 2].map(|()| space.alloc().unwrap());
-    assert_eq!(server.give(&k, a), Given::Given);
-    assert_eq!(server.give(&k, b), Given::Given);
-    assert_eq!(server.give(&k, a), Given::Twice);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Given);
+    assert_eq!(server.give(&k, b, Payer::SERVER), Given::Given);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Twice);
     assert!(helper.step(&k));
-    assert_eq!(server.give(&k, a), Given::Twice);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Twice);
     assert!(helper.step(&k));
     assert!(!helper.step(&k));
     assert_eq!(k.released(), [a.address, b.address]);
@@ -90,7 +91,7 @@ fn a_badge_given_twice_is_released_once() {
     assert_eq!(space.available(), 128);
     // The slot is free, and holds another badge later.
     let again = space.alloc().unwrap();
-    assert_eq!(server.give(&k, again), Given::Given);
+    assert_eq!(server.give(&k, again, Payer::SERVER), Given::Given);
     assert!(helper.step(&k));
     assert_eq!(k.released().len(), 3);
 }
@@ -109,17 +110,25 @@ fn a_full_ring_takes_no_more() {
     for round in 0..50 {
         while server.waiting() < 3 {
             let s = slots.pop().unwrap_or_else(|| space.alloc().unwrap());
-            assert_eq!(server.give(&k, s), Given::Given, "round {round}");
+            assert_eq!(
+                server.give(&k, s, Payer::SERVER),
+                Given::Given,
+                "round {round}"
+            );
             given.push(s.address);
         }
         assert!(server.is_full());
         let one = space.alloc().unwrap();
-        assert_eq!(server.give(&k, one), Given::Full);
+        assert_eq!(server.give(&k, one, Payer::SERVER), Given::Full);
         assert!(helper.step(&k));
         assert!(!server.is_full());
-        assert_eq!(server.give(&k, one), Given::Full, "not taken back yet");
+        assert_eq!(
+            server.give(&k, one, Payer::SERVER),
+            Given::Full,
+            "not taken back yet"
+        );
         server.take_back(&space);
-        assert_eq!(server.give(&k, one), Given::Given);
+        assert_eq!(server.give(&k, one, Payer::SERVER), Given::Given);
         given.push(one.address);
         for _ in 0..=round % 3 {
             assert!(helper.step(&k));
@@ -141,8 +150,8 @@ fn a_badge_that_cant_be_released_loses_its_slot() {
     let (mut server, mut helper) = ring.split(wake).unwrap();
     let [a, b] = [(); 2].map(|()| space.alloc().unwrap());
     k.stick(a);
-    assert_eq!(server.give(&k, a), Given::Given);
-    assert_eq!(server.give(&k, b), Given::Given);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Given);
+    assert_eq!(server.give(&k, b, Payer::SERVER), Given::Given);
     assert!(helper.step(&k) && helper.step(&k));
     server.take_back(&space);
     assert_eq!((server.lost(), server.waiting()), (1, 0));
@@ -157,13 +166,13 @@ fn a_ring_without_places_takes_nothing() {
     let ring = Ring::<0>::new();
     let (mut server, mut helper) = ring.split(wake).unwrap();
     assert!(server.is_full());
-    assert_eq!(server.give(&k, a), Given::Full);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Full);
     assert!(!helper.step(&k));
     server.take_back(&space);
     let ring = Ring::<1>::default();
     let (mut server, mut helper) = ring.split(wake).unwrap();
-    assert_eq!(server.give(&k, a), Given::Given);
-    assert_eq!(server.give(&k, a), Given::Twice);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Given);
+    assert_eq!(server.give(&k, a, Payer::SERVER), Given::Twice);
     assert!(helper.step(&k));
 }
 
@@ -179,7 +188,7 @@ fn the_helper_runs_until_its_wait_ends() {
     let mut give = |n: usize| {
         for _ in 0..n {
             let s = space.alloc().unwrap();
-            assert_eq!(server.give(&k, s), Given::Given);
+            assert_eq!(server.give(&k, s, Payer::SERVER), Given::Given);
         }
     };
     give(3);
@@ -218,7 +227,7 @@ fn two_threads_share_it_without_a_lock() {
             std::thread::yield_now();
             continue;
         };
-        match server.give(&k, s) {
+        match server.give(&k, s, Payer::SERVER) {
             Given::Given => given.push(s.address),
             Given::Full => {
                 space.free(s);
@@ -239,7 +248,7 @@ fn two_threads_share_it_without_a_lock() {
         server.take_back(&space);
         if n < 200 {
             let s = space.alloc().unwrap();
-            assert_eq!(server.give(&k, s), Given::Given);
+            assert_eq!(server.give(&k, s, Payer::SERVER), Given::Given);
             given.push(s.address);
         }
     }
@@ -255,13 +264,23 @@ fn two_threads_share_it_without_a_lock() {
 /// A desk whose server hands its releases to another thread, with so many
 /// places past its badges.
 fn world<const P: usize>(how: Loop) -> (Desk, Client, Thread, Releaser<'static>, CSlot) {
+    bounded_world::<P>(how, Bounds::NONE)
+}
+
+/// The same with bounds.
+fn bounded_world<const P: usize>(
+    how: Loop,
+    bounds: Bounds,
+) -> (Desk, Client, Thread, Releaser<'static>, CSlot) {
     let node = Node::new();
     let mut desk = Desk::new(&node, how);
     let wake = desk.process.fix(6);
     desk.k.eventcount(wake);
     let ring: &'static Ring<P> = Box::leak(Box::new(Ring::new()));
     let (server, helper) = ring.split(wake).unwrap();
-    desk.server.borrow_mut().hand_releases(server).unwrap();
+    let mut of_desk = desk.server.borrow_mut();
+    of_desk.hand_releases(server, bounds).unwrap();
+    drop(of_desk);
     let client = Client::new(&node, 0);
     let e = desk.k.another();
     desk.did();
@@ -382,6 +401,99 @@ fn a_dup_is_refused_while_the_ring_is_full() {
     client.check();
 }
 
+/// A client that opens sessions, or badges, and closes them faster than the
+/// helper releases them is refused once it has its part of the places. Others
+/// go on, and so does the server, which has places that no client gets.
+#[test]
+fn one_client_cant_take_all_the_places() {
+    const EACH: u64 = 2;
+    const OWN: u64 = 3;
+    const MOST: usize = 6;
+    let (desk, client, e, mut helper, _) = bounded_world::<{ N + MOST }>(
+        Loop::Turn,
+        Bounds {
+            each: EACH,
+            own: OWN,
+        },
+    );
+    let refused = |s: &mut aspis_session::Session<'static, Thread>| {
+        let cap = *s.cap();
+        let r = s.dup(&cap, Deadline::Inherit).unwrap_err();
+        assert_eq!(r.error.name(), Some("overloaded"));
+        assert_eq!(r.outcome, Outcome::Refused);
+        // Nor a session that a method opens for it.
+        let r = call(s, OPEN, &NOW, ask(1), &[]).unwrap_err();
+        r.is("own", Outcome::Failed);
+        call(s, RUN, &NOW, ask(1), &[]).unwrap();
+    };
+    let dup = |s: &mut aspis_session::Session<'static, Thread>| {
+        let cap = *s.cap();
+        let d = s.dup(&cap, Deadline::Inherit).unwrap();
+        s.close(d);
+    };
+    let mut s = client.session(&desk, 0);
+    let b = Client::new(&desk.node, 1);
+    let mut bs = b.session(&desk, 1);
+    for _ in 0..3 {
+        (0..EACH).for_each(|_| dup(&mut s));
+        assert_eq!(waiting(&desk), EACH);
+        refused(&mut s);
+        // The other one still can, until all that clients may have is used.
+        dup(&mut bs);
+        assert_eq!(waiting(&desk), MOST as u64 - OWN);
+        refused(&mut bs);
+        // The server makes its own, however many of the clients' wait.
+        let own: Vec<_> = (0..4).map(|_| client.cap(&desk, 0)).collect();
+        assert!(own.iter().all(|c| client.is_session(*c)));
+        for c in own {
+            drop(client.open(c));
+        }
+        // Four more wait, so the ring is full for the server too.
+        assert_eq!(waiting(&desk), 7);
+        let mut server = desk.server.borrow_mut();
+        let (core, port) = server.split();
+        let i = desk::session("client");
+        assert!(core.issue(desk.accounts[2], i, port).is_err());
+        drop(server);
+        while helper.step(&e) {}
+    }
+    // The helper is done with one of its two, and it may have one more.
+    (0..EACH).for_each(|_| dup(&mut s));
+    assert!(helper.step(&e));
+    dup(&mut s);
+    refused(&mut s);
+    // The client is gone, and another has its account now.
+    let server = desk.server.borrow_mut().split().1.releases_waiting();
+    assert_eq!(server, Some(EACH));
+    let payer = desk.accounts[0];
+    desk.server.borrow_mut().split().1.forget_releases(payer);
+    assert_eq!(waiting(&desk), EACH, "they are released all the same");
+    dup(&mut s);
+    while helper.step(&e) {}
+    drop((s, bs));
+    while helper.step(&e) {}
+    desk.server.borrow_mut().split().1.forget_releases(payer);
+    assert_eq!(waiting(&desk), 0);
+    client.check();
+    b.check();
+}
+
+/// Bounds that leave the clients nothing are refused.
+#[test]
+fn a_ring_that_is_all_the_servers_is_refused() {
+    let node = Node::new();
+    let desk = Desk::new(&node, Loop::Turn);
+    for (own, ok) in [(6, false), (5, true)] {
+        let ring: &'static Ring<{ N + 6 }> = Box::leak(Box::new(Ring::new()));
+        let (server, _) = ring.split(desk.k.slot(6)).unwrap();
+        let r = desk
+            .server
+            .borrow_mut()
+            .hand_releases(server, Bounds { each: 1, own });
+        assert_eq!(r.is_ok(), ok, "{r:?}");
+    }
+}
+
 /// A server whose helper isn't given enough room doesn't take it, and
 /// releases its own badges.
 #[test]
@@ -389,7 +501,7 @@ fn a_ring_too_small_or_too_large_is_refused() {
     fn hand<const P: usize>(desk: &Desk) -> Result<(), NotServing> {
         let ring: &'static Ring<P> = Box::leak(Box::new(Ring::new()));
         let (server, _) = ring.split(desk.k.slot(6)).unwrap();
-        desk.server.borrow_mut().hand_releases(server)
+        desk.server.borrow_mut().hand_releases(server, Bounds::NONE)
     }
     let node = Node::new();
     let desk = Desk::new(&node, Loop::Turn);
@@ -425,18 +537,19 @@ fn a_server_that_goes_takes_back_what_is_done() {
     let ring: &'static Ring<{ N + 4 }> = Box::leak(Box::new(Ring::new()));
     let (mine, mut helper) = ring.split(wake).unwrap();
     let mut server = desk::start(desk::parts(endpoint, reply), &process).unwrap();
-    server.hand_releases(mine).unwrap();
+    server.hand_releases(mine, Bounds::NONE).unwrap();
     let (core, port) = server.split();
     use aspis_call::{badge::Badge, port::Port};
     core.open_account().unwrap();
     let badge = |n: u64| Badge(1 << 63 | n);
     let free = process.space.available();
-    let kept: Vec<CSlot> = (1..4).map(|n| port.mint(badge(n)).unwrap()).collect();
-    kept.iter().for_each(|c| port.release_badge(*c));
+    let kept: Vec<CSlot> = (1..4).map(|n| port.mint(badge(n), None).unwrap()).collect();
+    kept.iter()
+        .for_each(|c| port.release_badge(*c, Payer::SERVER));
     assert!(helper.step(&process.k));
-    let new = port.mint(badge(4)).unwrap();
+    let new = port.mint(badge(4), None).unwrap();
     assert_eq!(process.space.available(), free - 3, "two wait, one is new");
-    port.release_badge(new);
+    port.release_badge(new, Payer::SERVER);
     assert!(helper.step(&process.k));
     assert!(helper.step(&process.k));
     drop(server);

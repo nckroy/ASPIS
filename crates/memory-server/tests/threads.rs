@@ -24,10 +24,11 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use aspis_call::accounts::Payer;
 use aspis_memory::pieces::{Ended, Task};
 use aspis_memory::rows::{Fixed, NotRegistered, Number, PAGERS, Part, Rows, State, Words};
 use aspis_memory::server::{Call, Reply};
-use aspis_memory::shared::{Answered, News, Shared};
+use aspis_memory::shared::{Answered, CutOffs, News, Shared};
 use aspis_rt::slots::CSlot;
 use aspis_session::release::{Given, Releaser, Releases, Ring};
 use aspis_session::testing::{Node, Thread};
@@ -428,7 +429,7 @@ impl<'w> World<'w> {
             // slots hold is deleted.
             2 => match self.kept.pop() {
                 Some((kept, _)) => {
-                    assert_eq!(self.releases.give(&k, kept), Given::Given);
+                    assert_eq!(self.releases.give(&k, kept, Payer::SERVER), Given::Given);
                     2
                 }
                 None => 3,
@@ -769,6 +770,29 @@ fn what_is_wrong_is_found() {
         let why = why.downcast_ref::<String>().cloned();
         println!("{wrong:?}: {why:?}");
     }
+}
+
+/// Jobs that are cut off while W is busy are all reported, each once.
+#[test]
+fn every_job_that_is_cut_off_is_reported() {
+    let c = CutOffs::new();
+    assert_eq!(c.take(), None);
+    // Row 0's first job has the number 0.
+    let jobs = [0, 31, 5 | 7 << 8, 6 | 7 << 8].map(Number);
+    jobs.iter().for_each(|&j| c.put(j));
+    let mut seen: Vec<Number> = std::iter::from_fn(|| c.take()).collect();
+    seen.sort_by_key(|j| j.0);
+    let mut all = jobs;
+    all.sort_by_key(|j| j.0);
+    assert_eq!(seen, all);
+    // Once a row's job has ended, its next one is the news.
+    c.put(Number(5 | 8 << 8));
+    c.put(Number(5 | 9 << 8));
+    assert_eq!(c.take(), Some(Number(5 | 9 << 8)));
+    assert_eq!(c.take(), None);
+    // A row that there isn't.
+    c.put(Number(u32::MAX));
+    assert_eq!(c.take(), None);
 }
 
 const _: () = assert!(PAGERS == 2);

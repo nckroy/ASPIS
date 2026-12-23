@@ -25,9 +25,9 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::ENTRIES;
-use aspis_boot::check::{BATCH_PAGES, MIN_LOW_WATERMARK_PAGES};
+use aspis_boot::check::BATCH_PAGES;
 use aspis_boot::manifest::types::{Entry, Manifest};
-use aspis_boot::originals::{Originals, pages};
+use aspis_boot::originals::{self, Originals, pages};
 use aspis_memory::handover::{self, Kept};
 use aspis_memory::pieces::ORIGINALS;
 use aspis_memory::settings::Wanted;
@@ -46,10 +46,8 @@ use crate::entry::Starts;
 use crate::routes::Answer;
 use crate::slots::{Place, move_into};
 
-pub use aspis_boot::check::FLOOR_PAGES;
-
-/// The same, while the entry that asks is starting. Then only B can be
-/// asking, as it writes the new process's pages, and a refusal would be a
+/// What K leaves the root job, in place of [`floor`], while the entry that asks
+/// is starting. Then only B can be asking, as it writes the new process's pages, and a refusal would be a
 /// fault of B's, which stops the node.
 pub const STARTING_FLOOR_PAGES: u64 = 64;
 
@@ -323,25 +321,14 @@ pub fn served(is: bool) {
     SERVED.store(is, Release);
 }
 
-/// The pages that B and K leave the root job. While the memory server serves,
-/// each job that it knows can still borrow [`BATCH_PAGES`] of those.
+/// The pages that B and K leave the root job (`aspis_boot::originals`).
 pub fn floor() -> u64 {
-    if SERVED.load(Acquire) {
-        MIN_LOW_WATERMARK_PAGES.into()
-    } else {
-        FLOOR_PAGES
-    }
+    originals::floor(SERVED.load(Acquire))
 }
 
-/// The same for a job that is about to start and asks for `asked` pages. The
-/// memory server's promise is for it too, so its first pages may come from
-/// there.
+/// The same for a job that is about to start and asks for `asked` pages.
 pub fn floor_of_new(asked: u64) -> u64 {
-    if SERVED.load(Acquire) {
-        floor() - asked.min(BATCH_PAGES)
-    } else {
-        floor()
-    }
+    originals::floor_of_new(SERVED.load(Acquire), asked)
 }
 
 /// Lends the job at `to` `asked` pages from the root job's, or a batch if

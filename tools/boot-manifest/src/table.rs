@@ -67,11 +67,12 @@ impl Default for Memory {
     /// ADR 0074, rule 10, has what was measured for each, on QEMU:
     ///
     /// - **The headroom and the low watermark.** An untouched original is in
-    ///   the store in under 1 ms, a used one in 0.27 s at most. The 1,024
-    ///   pages above the least low watermark last a job that takes all it can
-    ///   get 0.4 s.
-    /// - **Reclaim, 1 s, and a pager, 5 s.** A pager with a fortieth of a core
-    ///   took up to 2.7 s for a batch, and a page waited up to 1.2 s.
+    ///   the store in under 1 ms, a used one in 0.3 s as a rule, and in 0.73 s
+    ///   at most. The 1,024 pages above the least low watermark last a job
+    ///   that takes all it can get 0.4 s. So requests may have to wait for a
+    ///   used one.
+    /// - **Reclaim, 1 s, and a pager, 5 s.** With a pager that has a fortieth
+    ///   of a core, the longest wait for a page was 0.5 to 3.7 s.
     /// - **The batch.** A job took 34,388 pages in 56 s with 16 pages at once,
     ///   in 18 s with 64, and in 15 s with 128 or 256.
     /// - **The wait after the pressure signal** isn't measured: no program

@@ -3,7 +3,7 @@
 
 //! Which originals become the bank, the store's and the rest.
 
-use aspis_boot::originals::{BANK_MIN_BITS, Originals, pages};
+use aspis_boot::originals::{BANK_MIN_BITS, Originals, floor, floor_of_new, pages};
 
 fn of(pieces: &[(u8, bool)]) -> Originals<16> {
     Originals::of(pieces.iter().copied())
@@ -112,4 +112,17 @@ fn the_largest_stay() {
     assert_eq!(left(2), [(1, 26), (3, 26)]);
     assert_eq!(left(4), [(1, 26), (2, 17), (3, 26), (4, 26)]);
     assert_eq!(left(100).len(), 6);
+}
+
+/// Without a memory server the root server keeps what its own threads need.
+/// With one it also keeps 64 pages for each of 32 jobs, and a job that starts
+/// may have its own 64 of those.
+#[test]
+fn what_the_root_servers_lending_leaves() {
+    assert_eq!((floor(false), floor(true)), (1_024, 1_024 + 32 * 64));
+    for asked in [0, 1, 63, 64, 65, 500, u64::MAX] {
+        assert_eq!(floor_of_new(false, asked), 1_024, "{asked}");
+        let of_its_own = asked.min(64);
+        assert_eq!(floor_of_new(true, asked), 3_072 - of_its_own, "{asked}");
+    }
 }

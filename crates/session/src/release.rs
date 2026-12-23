@@ -28,12 +28,20 @@
 //! sessions faster than the helper can release them slows down the making of
 //! new ones, and nothing else.
 //!
+//! **One client can't take all the places** when the server bounds them
+//! ([`Bounds`]). A client that has as many badges waiting as one
+//! may is refused, and no other is. And while the clients' badges have used
+//! up their part of the places, the server can still make badges of its own.
+//! The server says so when a client is gone for good ([`Releases::forget`]),
+//! if another is to have its account at once.
+//!
 //! A badge that finds no place is released by the server itself, and one that
 //! waits already isn't put in again. With a core over the ring neither
 //! happens.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use aspis_call::accounts::Payer;
 use aspis_rt::slots::CSlot;
 
 use crate::{
@@ -53,6 +61,9 @@ struct Place {
     depths: AtomicU64,
     /// The helper couldn't release it, so its slot isn't empty.
     lost: AtomicBool,
+    /// Who paid for the badge: one more than its account's number, or 0 once
+    /// that is forgotten. Only the server's half reads and writes it.
+    payer: AtomicU32,
 }
 
 impl Place {
@@ -65,13 +76,15 @@ impl Place {
             offset: AtomicU64::new(0),
             depths: AtomicU64::new(0),
             lost: AtomicBool::new(false),
+            payer: AtomicU32::new(0),
         }
     }
 
     // Relaxed throughout: `given` and `done` order what is read here after
     // what was written.
 
-    fn put(&self, s: &CSlot) {
+    fn put(&self, s: &CSlot, payer: Payer) {
+        self.payer.store(by(payer), Ordering::Relaxed);
         self.root.store(s.root, Ordering::Relaxed);
         self.address.store(s.address, Ordering::Relaxed);
         self.index.store(s.index, Ordering::Relaxed);
@@ -94,6 +107,11 @@ impl Place {
             node_depth,
         }
     }
+}
+
+/// How a place names an account.
+fn by(payer: Payer) -> u32 {
+    u32::from(payer.number()) + 1
 }
 
 /// The memory of a ring of `N` places, such as a `static`. Its two halves
@@ -132,6 +150,7 @@ impl<const N: usize> Ring<N> {
             put: 0,
             taken_back: 0,
             most: N as u64,
+            bounds: Bounds::NONE,
             lost: 0,
             wake,
         };
@@ -168,6 +187,25 @@ pub enum Given {
     Twice,
 }
 
+/// What clients may have of a ring's places. A server that needs no such
+/// bounds says so with [`Bounds::NONE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// A client gets no new badge while so many of its badges wait.
+    pub each: u64,
+    /// The last places, of [`Releases::most`], that only badges which the
+    /// server makes unasked may count on. No client gets a badge while all
+    /// the others are taken.
+    pub own: u64,
+}
+
+impl Bounds {
+    pub const NONE: Bounds = Bounds {
+        each: u64::MAX,
+        own: 0,
+    };
+}
+
 /// The server's half of a [`Ring`].
 #[derive(Debug)]
 pub struct Releases<'r> {
@@ -180,6 +218,7 @@ pub struct Releases<'r> {
     taken_back: u64,
     /// [`Releases::most`].
     most: u64,
+    bounds: Bounds,
     /// [`Releases::lost`].
     lost: u64,
     wake: CSlot,
@@ -197,8 +236,8 @@ impl Releases<'_> {
         self.most
     }
 
-    pub(crate) fn set_most(&mut self, most: u64) {
-        self.most = most;
+    pub(crate) fn bound(&mut self, most: u64, bounds: Bounds) {
+        (self.most, self.bounds) = (most, bounds);
     }
 
     /// How many badges wait for the helper, with the one that it releases
@@ -214,14 +253,46 @@ impl Releases<'_> {
         self.lost
     }
 
-    /// Whether no new badge may be made now ([`Releases::most`]).
+    /// Whether no new badge may be made now ([`Releases::most`]), not even one
+    /// of the server's own.
     pub fn is_full(&self) -> bool {
         self.waiting() >= self.most
     }
 
-    /// Has the helper release the badge whose kept copy is in this slot. The
-    /// slot is the ring's then, until [`Releases::take_back`].
-    pub fn give(&mut self, kernel: &impl Kernel, kept: CSlot) -> Given {
+    /// The same of a badge that this client asks for
+    /// ([`Bounds`]).
+    pub fn is_full_for(&self, client: Payer) -> bool {
+        let Bounds { each, own } = self.bounds;
+        self.waiting() >= self.most.saturating_sub(own) || self.waiting_of(client) >= each
+    }
+
+    /// The places of the badges that wait for the helper.
+    fn waits(&self) -> impl Iterator<Item = &Place> {
+        let done = self.done.load(Ordering::Relaxed);
+        (done..self.put).filter_map(|n| place(self.places, n))
+    }
+
+    /// How many of the badges that this account paid for wait.
+    pub fn waiting_of(&self, payer: Payer) -> u64 {
+        let of_it = |p: &&Place| p.payer.load(Ordering::Relaxed) == by(payer);
+        self.waits().filter(of_it).count() as u64
+    }
+
+    /// The client whose account this was is gone. What still waits of its
+    /// badges no longer counts against the account, which another client may
+    /// have now.
+    pub fn forget(&self, payer: Payer) {
+        for p in self.waits() {
+            if p.payer.load(Ordering::Relaxed) == by(payer) {
+                p.payer.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Has the helper release the badge whose kept copy is in this slot, and
+    /// that `payer` paid for. The slot is the ring's then, until
+    /// [`Releases::take_back`].
+    pub fn give(&mut self, kernel: &impl Kernel, kept: CSlot, payer: Payer) -> Given {
         for n in self.taken_back..self.put {
             if place(self.places, n).is_some_and(|p| p.slot() == kept) {
                 return Given::Twice;
@@ -233,7 +304,7 @@ impl Releases<'_> {
         let Some(p) = place(self.places, self.put) else {
             return Given::Full;
         };
-        p.put(&kept);
+        p.put(&kept, payer);
         self.put = self.put.wrapping_add(1);
         // The helper reads the place after it has seen this.
         self.given.store(self.put, Ordering::Release);

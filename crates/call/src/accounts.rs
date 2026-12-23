@@ -25,6 +25,11 @@ impl Payer {
         Payer(1 + u16::from(row))
     }
 
+    /// Its number, which no other account of the server has.
+    pub fn number(self) -> u16 {
+        self.0
+    }
+
     /// Its place among the clients' accounts, from 0. None of the server's
     /// own.
     pub(crate) fn client(self) -> Option<u16> {

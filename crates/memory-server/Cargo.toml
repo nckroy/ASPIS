@@ -22,6 +22,7 @@ aspis-rt.workspace = true
 
 [dev-dependencies]
 # The ring of badges to release, and a kernel for host tests.
+aspis-call.workspace = true
 aspis-session = { workspace = true, features = ["testing"] }
 idl-rt.workspace = true
 

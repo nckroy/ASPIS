@@ -328,6 +328,7 @@ dependencies = [
 name = "aspis-memory"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-rt",
  "aspis-session",
  "idl-rt",

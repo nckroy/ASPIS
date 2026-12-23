@@ -101,7 +101,7 @@ pub use kernel::{Kernel, Rt};
 pub use manager::Manager;
 pub use memory::Memory;
 pub use port::ServerPort;
-pub use release::{Releaser, Releases, Ring};
+pub use release::{Bounds, Releaser, Releases, Ring};
 pub use server::{LongParts, NotServing, Parts, Passive, Server, Stop, Turn};
 pub use session::{Session, Until};
 pub use space::Space;

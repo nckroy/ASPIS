@@ -33,7 +33,7 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Releases, Server,
+    Bounds, Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Releases, Server,
     ServerPort, Session, Space, Stop, Turn,
     guardian::STARTED,
     ids::Prefix,
@@ -377,9 +377,13 @@ impl Either {
         }
     }
 
-    pub fn hand_releases(&mut self, r: Releases<'static>) -> Result<(), NotServing> {
+    pub fn hand_releases(
+        &mut self,
+        r: Releases<'static>,
+        bounds: Bounds,
+    ) -> Result<(), NotServing> {
         match self {
-            Either::Active(s) => s.hand_releases(r),
+            Either::Active(s) => s.hand_releases(r, bounds),
             Either::Passive(_) => panic!("a passive server releases its own badges"),
         }
     }
@@ -790,7 +794,7 @@ impl Service<CSlot> for Shop {
     }
 }
 
-fn session(label: &str) -> Issue<'_> {
+pub fn session(label: &str) -> Issue<'_> {
     Issue {
         served: 0,
         groups: Groups::All,

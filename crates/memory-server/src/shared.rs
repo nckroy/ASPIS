@@ -7,6 +7,7 @@
 //! - **S asks W**, one task at a time ([`Shared::work`]).
 //! - **S and C** share a word for each job's row ([`crate::rows::Words`]).
 //! - **C gives E** the badges to release: that ring is `aspis-session`'s.
+//! - **C tells W** which jobs it cut off ([`CutOffs`]).
 //!
 //! **Every change is followed by an advance** of the eventcount that the
 //! other thread waits for. That thread reads the count first, then looks at
@@ -19,6 +20,8 @@
 //!
 //! `tests/threads.rs` runs S, C, W and E through every order of their steps,
 //! over two jobs of one row.
+
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use aspis_rt::handoff::Handoff;
 
@@ -84,12 +87,48 @@ pub struct Answered {
     pub took: u64,
 }
 
+/// The jobs that C cut off, until W has reported them to the root server.
+///
+/// W may be at a task for a while, and more jobs may be cut off meanwhile. So
+/// each row has a place of its own. A row is cut off a second time only for
+/// its next job, whose number then takes the place of one that has ended.
+#[derive(Debug)]
+pub struct CutOffs([AtomicU32; ROWS]);
+
+impl Default for CutOffs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CutOffs {
+    pub const fn new() -> CutOffs {
+        CutOffs([const { AtomicU32::new(0) }; ROWS])
+    }
+
+    /// C: leaves the number of a job, and then advances W's eventcount.
+    pub fn put(&self, job: Number) {
+        if let Some(at) = self.0.get(job.row()) {
+            // One more, so that no number is 0. None is the largest: its row
+            // would be past the last.
+            at.store(job.0.wrapping_add(1), Ordering::Relaxed);
+        }
+    }
+
+    /// W: takes a job that wasn't reported yet.
+    pub fn take(&self) -> Option<Number> {
+        let mut all = self.0.iter().map(|at| at.swap(0, Ordering::Relaxed));
+        all.find(|&n| n != 0).map(|n| Number(n - 1))
+    }
+}
+
 /// What S, C and W share, such as in a `static`.
 #[derive(Debug)]
 pub struct Shared {
     pub words: Words,
     pub calls: Exchange<(Number, Call), Answered>,
     pub work: Exchange<Task, Ended>,
+    pub cut_off: CutOffs,
 }
 
 impl Default for Shared {
@@ -104,6 +143,7 @@ impl Shared {
             words: Words::new(),
             calls: Exchange::new(),
             work: Exchange::new(),
+            cut_off: CutOffs::new(),
         }
     }
 }

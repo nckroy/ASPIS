@@ -514,7 +514,7 @@ impl<
             label,
         } = i;
         self.registry
-            .issue(payer, served, groups, object, false, label, port)
+            .issue(payer, None, served, groups, object, false, label, port)
     }
 
     /// Ends every session bound through a grant ([`Registry::end_grant`]).
@@ -1813,6 +1813,7 @@ impl<
         }
         let s = self.registry.issue(
             self.session.payer,
+            Some(self.session.payer),
             i.served,
             i.groups,
             i.object,

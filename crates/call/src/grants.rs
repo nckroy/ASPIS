@@ -20,6 +20,7 @@ use idl_rt::{
 };
 
 use crate::{
+    accounts::Payer,
     badge::Badge,
     limits::{MAX_MAJORS, Served},
     port::Port,
@@ -204,12 +205,12 @@ impl<P: Port, T: Attached<P, A>, const G: usize, const A: usize, const N: usize>
         };
         let port = self.port;
         let kept = port
-            .mint(Badge::grant(req.number))
+            .mint(Badge::grant(req.number), None)
             .map_err(|e| Fail::rpc(e.error))?;
         let grant = match port.copy(&kept, grant_rights()) {
             Ok(c) => c,
             Err(e) => {
-                port.release_badge(kept);
+                port.release_badge(kept, Payer::SERVER);
                 return Err(Fail::rpc(e.error));
             }
         };
