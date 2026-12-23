@@ -204,3 +204,7 @@ path = "tests/crash_stack.rs"
 [[test]]
 name = "root_key_stack"
 path = "tests/root_key_stack.rs"
+
+[[test]]
+name = "word"
+path = "tests/word.rs"

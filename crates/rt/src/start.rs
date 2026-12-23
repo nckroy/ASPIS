@@ -447,6 +447,8 @@ pub unsafe fn run(block: *const u8, main: fn(&mut Start<'_>) -> u64) -> ! {
         Ok(s) => s,
         Err(f) => start_failed(f.code()),
     };
+    let m = &start.block.main_thread;
+    crate::thread::install_main_stack(m.stack_base, m.stack_size);
     if let Some(e) = start.block.environment {
         // SAFETY: the caller's promise that this is the block its creator
         // made: ENVIRONMENT names a mapping for the process's life, which
@@ -466,6 +468,8 @@ pub unsafe fn run(block: *const u8, main: fn(&mut Start<'_>) -> u64) -> ! {
 /// aspis_rt::entry!(main);
 /// // or, with a panic function of type fn(&PanicInfo<'_>) -> !:
 /// aspis_rt::entry!(main, panic = aspis_rt::testing::fail);
+/// // or, in a program with `std`, which has a panic handler of its own:
+/// aspis_rt::entry!(main, no_panic_handler);
 /// ```
 ///
 /// `main` returns the process's exit status. A panic calls the panic
@@ -478,6 +482,15 @@ macro_rules! entry {
         $crate::entry!($main, panic = $crate::exit::panic);
     };
     ($main:path, panic = $panic:path $(,)?) => {
+        $crate::entry!($main, no_panic_handler);
+
+        #[cfg(target_os = "none")]
+        #[panic_handler]
+        fn __aspis_rt_panic(info: &::core::panic::PanicInfo<'_>) -> ! {
+            $panic(info)
+        }
+    };
+    ($main:path, no_panic_handler $(,)?) => {
         /// The entry point's Rust half: the start, with the block's
         /// address from `x0`. Only `_start` calls it.
         ///
@@ -508,11 +521,5 @@ macro_rules! entry {
             ".size _start, . - _start",
             start = sym __aspis_rt_start,
         );
-
-        #[cfg(target_os = "none")]
-        #[panic_handler]
-        fn __aspis_rt_panic(info: &::core::panic::PanicInfo<'_>) -> ! {
-            $panic(info)
-        }
     };
 }

@@ -34,6 +34,8 @@
 //! page, the IPC buffer, a guard page, the thread-pointer area, a guard
 //! page ([`Builder::span`]).
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use aspis_interfaces::aspis::kernel::{memory::v1 as memory, thread::v1 as thread};
 use aspis_startup_block::layout::{TCB_IPC_BUFFER, TCB_LEN, tp_pages};
 use aspis_startup_block::{MainThread, SelfRecord};
@@ -54,6 +56,30 @@ pub const DEFAULT_STACK: u64 = 64 << 10;
 /// The default scheduling context's size, as a power of two: 256 octets,
 /// the smallest (K15).
 pub const DEFAULT_SC_BITS: u8 = 8;
+
+/// Where the main thread's stack is: its lowest address, and its length,
+/// which is written last. 0 octets until [`install_main_stack`].
+static MAIN_STACK: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
+
+/// Records where the main thread's stack is, for [`stack_left`].
+/// [`crate::start::run`] does it, from the startup block.
+pub fn install_main_stack(base: u64, size: u64) {
+    MAIN_STACK.0.store(base, Ordering::Relaxed);
+    MAIN_STACK.1.store(size, Ordering::Release);
+}
+
+/// The octets left of the calling thread's stack, down to its guard page.
+/// None if it isn't the main thread, whose stack is the only one that the
+/// runtime keeps in mind.
+pub fn stack_left() -> Option<u64> {
+    let here = 0u8;
+    // A local variable is about where the stack pointer is.
+    let here = core::hint::black_box(&here);
+    let size = MAIN_STACK.1.load(Ordering::Acquire);
+    let base = MAIN_STACK.0.load(Ordering::Relaxed);
+    let left = (core::ptr::from_ref(here).addr() as u64).checked_sub(base)?;
+    (left < size).then_some(left)
+}
 
 /// A `PT_TLS` template, as the startup block's MAIN_THREAD record gives
 /// it.
