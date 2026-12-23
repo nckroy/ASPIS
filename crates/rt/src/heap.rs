@@ -377,6 +377,64 @@ unsafe impl<T: Threads, const MAIN: usize, const SECOND: usize> GlobalAlloc
     }
 }
 
+/// Counts what the live blocks of `A` take ([`takes`]), and the most that
+/// they took at once: to measure a program's heap (C26a). It goes between
+/// [`Clearing`], which makes each resized block anew, and `A`.
+pub struct Counted<A> {
+    inner: A,
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl<A> Counted<A> {
+    /// Counts what `inner` gives out.
+    pub const fn new(inner: A) -> Self {
+        Self {
+            inner,
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        }
+    }
+
+    /// The octets in use, with each block's header and rounding.
+    pub fn now(&self) -> usize {
+        self.now.load(Ordering::Relaxed)
+    }
+
+    /// The most octets in use at once, since the last [`Self::start`].
+    pub fn most(&self) -> usize {
+        self.most.load(Ordering::Relaxed)
+    }
+
+    /// Forgets the most so far, and gives what is in use now.
+    pub fn start(&self) -> usize {
+        let now = self.now();
+        self.most.store(now, Ordering::Relaxed);
+        now
+    }
+}
+
+// SAFETY: every block comes from `A` and goes back to it, with its layout.
+// Resizing is `GlobalAlloc`'s own, by these two. Counting doesn't unwind.
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Counted<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's promise, passed on.
+        let p = unsafe { self.inner.alloc(layout) };
+        if !p.is_null() {
+            let more = takes(layout);
+            let now = self.now.fetch_add(more, Ordering::Relaxed) + more;
+            self.most.fetch_max(now, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's promise, passed on.
+        unsafe { self.inner.dealloc(ptr, layout) };
+        self.now.fetch_sub(takes(layout), Ordering::Relaxed);
+    }
+}
+
 /// Ends the process: a thread freed a block that isn't its own. Going on
 /// would corrupt the other thread's arena, and leaking the block would hide
 /// the bug.
