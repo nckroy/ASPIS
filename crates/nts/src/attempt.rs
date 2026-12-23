@@ -510,6 +510,13 @@ impl Asking {
         questions: usize,
         out: &mut impl Outside,
     ) -> Result<Asking, NoWay> {
+        // There a name server gives names. If it can't be reached there,
+        // that looks like the network's fault, and it is the fault of
+        // whoever named it.
+        let mut names = (0..NAME_SERVERS).filter_map(|n| out.name_server(n));
+        if granted.port == dns::PORT && names.any(|n| n == address) {
+            return Err(NoWay);
+        }
         out.open_datagrams()?;
         Ok(Asking {
             // Each has a cookie of its own.

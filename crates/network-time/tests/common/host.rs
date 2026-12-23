@@ -4,7 +4,7 @@
 //! A server's process on the fake kernel, behind the real server's loop,
 //! for a service that a test wrote. Whoever tests it gets grants.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aspis_call::authorize::{Bootstrap, Objects};
@@ -114,6 +114,8 @@ pub struct Hosted<S> {
     pub process: Process,
     pub service: Rc<RefCell<S>>,
     server: Rc<RefCell<Loop>>,
+    /// How long it takes over each call, in counts.
+    pub slow: Rc<Cell<u64>>,
     root: Process,
     minted: u32,
 }
@@ -149,6 +151,7 @@ impl<S: Serves<CSlot> + 'static> Hosted<S> {
             service: Rc::new(RefCell::new(make(&process))),
             process,
             server: Rc::new(RefCell::new(server)),
+            slow: Rc::default(),
             root,
             minted: 0,
         };
@@ -159,9 +162,12 @@ impl<S: Serves<CSlot> + 'static> Hosted<S> {
     /// It serves from now on.
     pub fn answers(&self) {
         let (server, service) = (self.server.clone(), self.service.clone());
+        let slow = self.slow.clone();
         let mut buf = vec![0; 4_096];
         let k = &self.process.k;
+        let node = k.node().clone();
         k.node().serve(k, k.slot(ENDPOINT), move || {
+            node.pass(slow.get());
             let stop = server
                 .borrow_mut()
                 .run(&mut *service.borrow_mut(), &mut buf);

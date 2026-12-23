@@ -9,12 +9,13 @@ mod common;
 #[path = "common/net.rs"]
 mod net;
 
+use aspis_call::protocol::ProtocolMethod;
 use aspis_interfaces::aspis::net::udp::v1 as udp;
 use aspis_interfaces::aspis::time::control::v1::types::NetworkState as N;
-use aspis_network_time::{CALL, LEAST_WAIT, LONGEST_WAIT, LOOK_ASKING, LOOK_IDLE, SEED_MS, TURN};
+use aspis_network_time::{LEAST_WAIT, LONGEST_WAIT, LOOK_ASKING, LOOK_IDLE, SEED_MS, TURN};
 use aspis_nts::round::{FIRST_DELAY, FRESH_AGAIN};
 use aspis_public_cert::servers::SERVERS;
-use aspis_session::testing::Node;
+use aspis_session::testing::{Node, Op};
 use common::clocks::{MS, S};
 use common::host::Hosted;
 use common::{Real, Rig, entropy, keeper};
@@ -25,6 +26,9 @@ struct World {
     net: Hosted<Net>,
     /// How many turns there were.
     turns: u32,
+    /// Each call's own end is looked at too. The entropy service must not be
+    /// asked then: it has time of its own.
+    strict: bool,
 }
 
 /// In counts.
@@ -41,7 +45,12 @@ impl World {
                 net.grant(udp::ID, (k, slot));
             }
         });
-        World { rig, net, turns: 0 }
+        World {
+            rig,
+            net,
+            turns: 0,
+            strict: false,
+        }
     }
 
     fn program(&self) -> Real {
@@ -54,8 +63,13 @@ impl World {
         let wait = program.turn();
         self.turns += 1;
         let took = self.rig.now() - start;
-        // The call that comes last may begin just before the end.
-        assert!(took <= counts(TURN + CALL) + SEED_MS, "a turn of {took}");
+        if self.strict {
+            // The model of a slow server goes on with a call that was given
+            // up, so here the time that a turn took says little.
+            self.check_calls(start + counts(TURN));
+        } else {
+            assert!(took <= counts(TURN) + SEED_MS, "a turn of {took}");
+        }
         let now = self.rig.now();
         let look = if program.asks() {
             LOOK_ASKING
@@ -66,6 +80,18 @@ impl World {
         assert!(wait.until <= now + counts(look), "it waits too long");
         assert!(program.wait(wait));
         assert!(self.rig.now() <= wait.until);
+    }
+
+    /// No call of this turn may be answered after `end`, but for the closes
+    /// of sessions, which have a second of their own.
+    fn check_calls(&self, end: u64) {
+        for op in self.rig.own.k.take_ops() {
+            let Op::Call(sent) = op else { continue };
+            if sent.method() != ProtocolMethod::SessionClose as u16 {
+                let deadline = sent.deadline.expect("an end");
+                assert!(deadline <= end, "{} after its turn", deadline - end);
+            }
+        }
     }
 
     fn run(&mut self, program: &mut Real, time: u64) {
@@ -269,6 +295,28 @@ fn a_restore_ends_the_round() {
     }
 }
 
+/// A restore in the middle of a turn, between the round's seed and its first
+/// packet, which doesn't go out.
+#[test]
+fn a_restore_before_the_first_packet() {
+    let mut w = World::new();
+    let mut p = w.program();
+    // The first flow is there before a round is.
+    let c = w.rig.entropy.c.clone();
+    let act = Box::new(move || c.restore());
+    *w.rig.did.at_map.borrow_mut() = Some((2, act));
+    w.until(&mut p, |w| w.rig.did.maps.get() == 2);
+    assert_eq!(w.rig.entropy.c.drawn.get(), 1, "the round had its seed");
+    assert_eq!((w.sent(), p.asks()), (0, false));
+    assert_eq!(w.has_line("the machine was restored"), 1);
+    // The service notices at its next request, and has to reseed.
+    w.run(&mut p, 20 * S);
+    assert_eq!(w.sent(), 0);
+    w.rig.entropy.c.reseed();
+    w.until(&mut p, |w| w.sent() > 0);
+    w.end(p);
+}
+
 /// The network server starts again in the middle of a round. The round is
 /// dropped, and that isn't any time server's fault.
 #[test]
@@ -398,6 +446,52 @@ fn packets_without_end() {
         assert!(w.turns - turns < 10, "it rests again");
         w.end(p);
     }
+}
+
+/// Servers that answer each call just before the program would drop them.
+/// One turn makes dozens of calls, and all of them end with the turn.
+#[test]
+fn servers_that_are_slow() {
+    const SLOW: u64 = 4_000;
+    // Packets that keep coming, to somebody who waits for one.
+    let mut w = World::new();
+    let mut p = w.program();
+    w.until(&mut p, |w| w.sent() > 0);
+    w.net.service.borrow_mut().lie = Some(Lie::Came(&[0], 100));
+    w.net.slow.set(SLOW);
+    w.rig.own.k.take_ops();
+    w.strict = true;
+    // Each such turn loses its sessions. The server has room for few, and hears
+    // of their close once it is quick again, when it refuses a new one.
+    let receives = w.count("receive");
+    let gone = "no session with the network's server";
+    w.until(&mut p, |w| w.has_line(gone) == 1);
+    assert!(w.count("receive") - receives >= 2);
+    w.run(&mut p, 600 * S);
+    w.net.service.borrow_mut().lie = None;
+    w.net.slow.set(0);
+    w.strict = false;
+    let sent = w.sent();
+    w.until(&mut p, |w| w.sent() > sent);
+    w.end(p);
+
+    // The time service, which is to be told something once it is back.
+    let mut w = World::new();
+    w.net.service.borrow_mut().usable = false;
+    let mut p = w.program();
+    w.run(&mut p, 10 * S);
+    assert_eq!(w.said(), [N::NO_ADDRESS]);
+    keeper::restart(&w.rig.time, false);
+    w.rig.time.slow.set(SLOW);
+    w.rig.own.k.take_ops();
+    w.strict = true;
+    let gone = "no session with the time service";
+    w.until(&mut p, |w| w.has_line(gone) == 1);
+    w.step(&mut p);
+    w.rig.time.slow.set(0);
+    let said = w.said().len();
+    w.until(&mut p, |w| w.said().len() > said);
+    w.end(p);
 }
 
 /// The flow's memory can't be mapped, as when the process has no room.

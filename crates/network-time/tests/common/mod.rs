@@ -43,6 +43,9 @@ pub struct Did {
     pub maps: Cell<u32>,
     /// The next maps fail.
     pub no_maps: Cell<bool>,
+    /// What happens in the middle of a turn, once the `n`th flow ever is
+    /// mapped. The next packet goes into that flow.
+    pub at_map: RefCell<Option<(u32, Box<dyn FnOnce()>)>>,
 }
 
 pub struct Own {
@@ -78,6 +81,11 @@ impl Machine for Own {
         let pages = octets.div_ceil(4096) as u64;
         let window = self.k.map(object, 0, pages, true)?;
         self.did.maps.set(self.did.maps.get() + 1);
+        let now = |at: &mut (u32, _)| at.0 == self.did.maps.get();
+        let act = self.did.at_map.borrow_mut().take_if(now);
+        if let Some((_, act)) = act {
+            act();
+        }
         self.did.mapped.set(self.did.mapped.get() + 1);
         assert!(self.did.mapped.get() <= 2, "it has room for two");
         Some(Mapped {
@@ -209,9 +217,13 @@ impl Rig {
         there || self.now() >= wait.until
     }
 
-    /// The program is gone, and gave back all that it had.
+    /// The program is gone, and gave back all that it had. The sessions that a
+    /// slow server didn't hear the close of are kept for the next bind, each in
+    /// its slot.
     pub fn check(&self) {
-        assert_eq!(self.own.space.available(), self.own.all, "a slot is lost");
+        let space = &self.own.space;
+        let kept = space.unclosed() as u64;
+        assert_eq!(space.available() + kept, self.own.all, "a slot is lost");
         assert_eq!(self.own.k.mappings(), 0, "a mapping is left");
         assert_eq!(self.did.mapped.get(), 0);
         assert_eq!(self.node.lost(), 0, "a capability was dropped");
