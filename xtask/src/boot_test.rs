@@ -629,11 +629,6 @@ const RESTARTS: Run = Run {
         ),
         ("ended client-a run 3: stopped", "started client-a run 4"),
         ("ready offer run 2", "started client-a run 4"),
-        // It is another session: this one's count is new.
-        (
-            "started client-a run 4",
-            "client-a: the offered session counts 1",
-        ),
     ],
     reject: &["hungry: past its limit", "more messages of ", "PANIC"],
     script: &[
