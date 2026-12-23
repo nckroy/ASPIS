@@ -2712,6 +2712,43 @@ fn check_crypto_outside_users() {
             ));
         }
     }
+    let users = outside_dependents();
+    if let Some(user) = users.iter().find(|user| !may_depend_on_outside(user)) {
+        fail(format!(
+            "{user} depends on {}, and so turns on aspis-crypto's `outside` feature, which is \
+             weaker than ADR 0003 asks for; only the packages in xtask's OUTSIDE_DEPENDENTS may",
+            OUTSIDE_LIBRARIES.join(" or "),
+        ));
+    }
+    eprintln!(
+        "xtask: {} turn on aspis-crypto's `outside`, and no other package does",
+        users.join(", ")
+    );
+}
+
+/// The libraries that turn on aspis-crypto's `outside`. Whatever depends on
+/// one of them turns it on too, without naming it.
+const OUTSIDE_LIBRARIES: [&str; 2] = ["aspis-public-cert", "aspis-nts"];
+
+/// The packages that may do so: the two themselves, and the tool behind
+/// `cargo xtask time-servers`. `network-time`, the program, comes later
+/// (C34c). The fuzz workspace is a build of its own, and isn't looked at.
+const OUTSIDE_DEPENDENTS: [&str; 3] = ["aspis-public-cert", "aspis-nts", "time-servers"];
+
+fn may_depend_on_outside(package: &str) -> bool {
+    OUTSIDE_DEPENDENTS.contains(&package)
+}
+
+/// The workspace's packages that depend on one of [`OUTSIDE_LIBRARIES`], by
+/// way of others too, in any kind of dependency and with every feature on.
+/// It asks cargo, so a new way to write a manifest changes nothing.
+fn outside_dependents() -> Vec<String> {
+    let mut args = vec!["--workspace", "--all-features", "--target", "all"];
+    args.extend(["-e", "normal,build,dev"]);
+    for library in OUTSIDE_LIBRARIES {
+        args.extend(["-i", library]);
+    }
+    cargo_tree(&args)
 }
 
 /// Whether the manifest `path` may turn on aspis-public-cert's `test-chains`
@@ -4417,6 +4454,13 @@ mod tests {
             "tools/time-servers/Cargo.toml",
         ] {
             assert!(!may_use_outside(refused), "{refused}");
+        }
+        // Whoever depends on one of the two needs no name for it.
+        let list = OUTSIDE_DEPENDENTS.map(String::from);
+        let found: BTreeSet<_> = outside_dependents().into_iter().collect();
+        assert_eq!(found, list.into(), "the check sees each of them");
+        for refused in ["aspis-keys", "aspis-x509", "network-server", "xtask"] {
+            assert!(!may_depend_on_outside(refused), "{refused}");
         }
         // The check sees each manifest on the list, so it isn't blind.
         let found = manifests_naming("aspis-crypto", "outside");
