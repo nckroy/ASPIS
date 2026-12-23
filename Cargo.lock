@@ -316,6 +316,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-ip-server"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-ip-server",
+ "aspis-net",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-kdebug"
 version = "0.1.0"
 
