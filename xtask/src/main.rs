@@ -778,6 +778,12 @@ pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 /// at its start.
 const TEST_FLOWS_MARKER: &[u8] = b"ASPIS-TEST-FLOWS";
 
+/// The marker in ASPIS's build of Rust's `std` itself (C26a; ADR 0090, rule 3;
+/// `third_party/rust-std/aspis/pal.rs`): in what each of
+/// [`programs::STD_PROGRAMS`] loads, and in nothing else. It isn't one of the
+/// [`TEST_MARKERS`], since a production image may hold those programs.
+pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
 const PROGRAM_MARKERS: [&[u8]; 11] = [
@@ -1056,8 +1062,9 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
 /// Checks that the program `name` of a boot test's image holds `marker`, as
 /// [`check_production`] would find it in a production image: the seed hook's
 /// in the entropy service, the test flows' in the IP server, and the fixed
-/// hash key's in the policy decision point (C26a). The test entries may hold
-/// one too, so the program itself is looked at.
+/// hash key's in the policy decision point (C26a), whose `std` must be where
+/// the check of an image sees it, too ([`only_listed_programs_have_std`]).
+/// The test entries may hold one too, so the program itself is looked at.
 fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let e = image
@@ -1165,7 +1172,9 @@ fn check_test_markers() {
     check_storage(&store).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
     let pdp = boot_test::pdp_image();
-    check_marked(&pdp, "pdp", FIXED_KEY_MARKER).unwrap_or_else(|e| fail(e));
+    for marker in [FIXED_KEY_MARKER, STD_MARKER] {
+        check_marked(&pdp, "pdp", marker).unwrap_or_else(|e| fail(e));
+    }
     eprintln!("xtask: the test images hold what check-production looks for");
 }
 
@@ -1219,6 +1228,36 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     if name == "initfs.img" {
         let image = initfs::Image::parse(bytes).map_err(|e| format!("{name}: {e}"))?;
         check_root_server(&image)?;
+        only_listed_programs_have_std(&image)?;
+    } else if has_marker(bytes, STD_MARKER) {
+        return Err(format!(
+            "{name} has Rust's std, which only Cedar's two programs may"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether each of [`programs::STD_PROGRAMS`] in an image has ASPIS's build of
+/// `std`, and nothing else does (ADR 0090, rule 3). A listed program without
+/// it fails too, or this check could see nothing and nobody would know. It
+/// must load the marker, and in every other entry the marker is refused
+/// wherever it is.
+fn only_listed_programs_have_std(image: &initfs::Image<'_>) -> Result<(), String> {
+    for e in image.entries() {
+        let program = e.kind == initfs::Kind::Executable;
+        if program && programs::STD_PROGRAMS.iter().any(|p| p.entry == e.name) {
+            if !program_loaded(e.data)
+                .iter()
+                .any(|l| has_marker(l, STD_MARKER))
+            {
+                return Err(format!("{} lacks the marker of ASPIS's std", e.name));
+            }
+        } else if has_marker(e.data, STD_MARKER) {
+            return Err(format!(
+                "{} has Rust's std, and isn't one of Cedar's programs",
+                e.name
+            ));
+        }
     }
     Ok(())
 }
@@ -4138,6 +4177,11 @@ mod tests {
         let pdp = include_str!("../../std-programs/pdp/src/main.rs");
         assert!(pdp.contains("*b\"ASPIS-PDP-FIXED-KEY\""));
 
+        // ASPIS's `std`, by the marker it really has, isn't a test's marker.
+        let pal = include_str!("../../third_party/rust-std/aspis/pal.rs");
+        assert!(pal.contains("*b\"ASPIS-STD-1\""));
+        assert!(!TEST_MARKERS.contains(&STD_MARKER));
+
         // The enterprise number for documentation, inside a certificate
         // policy, say, or as a constant of a program's.
         let mut w = Writer::program();
@@ -4158,6 +4202,64 @@ mod tests {
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
         assert!(e.starts_with("initfs.img: "), "{e}");
+    }
+
+    /// Cedar's programs have ASPIS's `std`, and nothing else does (ADR 0090,
+    /// rule 3).
+    #[test]
+    fn an_image_has_std_in_cedars_programs_alone() {
+        let program = |at: Option<u64>| {
+            let mut w = Writer::program();
+            if let Some(at) = at {
+                w.patch(at, STD_MARKER);
+            }
+            w.build()
+        };
+        let (loaded, unloaded) = (Some(layout::RELRO + 0x40), Some(layout::DATA + 0x900));
+        let image = |root, other: Option<(&str, Vec<u8>)>| {
+            let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+            b.manifest(b"manifest".to_vec());
+            b.add(
+                initfs::ROOT_SERVER_NAME,
+                initfs::Kind::Executable,
+                program(root),
+            )
+            .unwrap();
+            if let Some((name, data)) = other {
+                b.add(name, initfs::Kind::Executable, data).unwrap();
+            }
+            production_image("initfs.img", &b.build().unwrap())
+        };
+        assert_eq!(image(None, None), Ok(()));
+        assert_eq!(image(None, Some(("pdp", program(loaded)))), Ok(()));
+        // A listed one without it, or with it where nothing loads it.
+        for at in [None, unloaded] {
+            let e = image(None, Some(("pdp", program(at)))).unwrap_err();
+            assert_eq!(e, "pdp lacks the marker of ASPIS's std");
+        }
+        // A stray one, loaded or not.
+        for at in [loaded, unloaded] {
+            let e = image(None, Some(("pdp-2", program(at)))).unwrap_err();
+            assert!(e.starts_with("pdp-2 has Rust's std"), "{e}");
+            let e = image(at, Some(("pdp", program(loaded)))).unwrap_err();
+            assert!(e.starts_with("root-server has Rust's std"), "{e}");
+        }
+        // Data isn't one of Cedar's programs, whatever its name.
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(STD_MARKER.to_vec());
+        b.add(
+            initfs::ROOT_SERVER_NAME,
+            initfs::Kind::Executable,
+            program(None),
+        )
+        .unwrap();
+        let e = production_image("initfs.img", &b.build().unwrap()).unwrap_err();
+        assert!(e.contains("has Rust's std"), "{e}");
+        // The kernel and the stub.
+        for name in ["kernel.elf", "aspis.efi"] {
+            let e = production_image(name, STD_MARKER).unwrap_err();
+            assert!(e.starts_with(&format!("{name} has Rust's std")), "{e}");
+        }
     }
 
     /// A production image must have a root server, an executable of the
@@ -4319,6 +4421,7 @@ mod tests {
             ("entropy-service", SEED_HOOK_MARKER),
             ("ip-server", TEST_FLOWS_MARKER),
             ("pdp", FIXED_KEY_MARKER),
+            ("pdp", STD_MARKER),
         ] {
             let check = |n, at| check_marked(&image(n, at, marker), name, marker);
             assert_eq!(check(name, rodata), Ok(()));

@@ -55,6 +55,17 @@ pub(crate) mod glue {
     }
 }
 
+/// In every program that has this `std`, and in nothing else (ADR 0090, rule
+/// 3): `xtask` looks for it in each program that it builds and in each image,
+/// and `tools/boot-manifest` in each program that a manifest starts.
+///
+/// `#[used]` alone wouldn't bring it through the linker's removal of unused
+/// parts. So it is tied to the end of a panic that nothing stopped, which
+/// every program with this `std` keeps, since the handler of panics leads
+/// there.
+static MARKER: [u8; 11] = *b"ASPIS-STD-1";
+
 pub fn abort_internal() -> ! {
+    crate::hint::black_box(&MARKER);
     glue::__aspis_std_abort()
 }
