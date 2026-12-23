@@ -49,7 +49,7 @@ use alloc::boxed::Box;
 use aspis_object_id::ObjectId;
 use aspis_x509::{Certificate, Crl, EnterpriseNumber, fingerprint::Fingerprint};
 
-pub use end::{Awaited, End, Known, Service, Step, Stop};
+pub use end::{Awaited, End, Known, Saved, Service, Step, Stop};
 pub use limits::Limits;
 
 use crate::{
@@ -304,7 +304,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
                 let Some(newest) = standing::newest(cx, &looked).map_err(there)? else {
                     return Ok(State::Over(End::Unsigned { realm }));
                 };
-                standing::results(cx, &looked, &realm, &newest).map_err(there)?;
+                standing::results(cx, &looked, &realm, newest).map_err(there)?;
             } else {
                 look::results_of_no_realm(cx, &looked)?;
             }
@@ -367,7 +367,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
             })
         }
         State::Save(so_far) => {
-            let erased = save::save(cx)?;
+            let erased = save::save(cx, &so_far.looked)?;
             State::Node(so_far.with(|(made, signed)| Ready {
                 made,
                 signed,
@@ -382,8 +382,7 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
         State::Commit(so_far) => State::Tell(Box::new(commit(cx, so_far)?)),
         State::Tell(stored) => State::Over(tell(cx, &stored)?),
         State::Open(looked, realm, confirmed) => {
-            let epoch = standing::status(cx, &realm)?.epoch;
-            let standing = Box::new(standing::read(cx, &realm, epoch)?);
+            let standing = Box::new(standing::read(cx, &realm)?);
             crl::open(cx, &standing)?;
             State::Renew(Renewal {
                 looked,
@@ -414,17 +413,12 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
         }
         State::TellCrl(so_far) => {
             let realm = so_far.standing.realm;
-            let (crl, number) = &so_far.made;
+            let number = so_far.made.1;
             let Some(newest) = commit::signed(cx)? else {
                 return Ok(State::Over(End::Unsigned { realm }));
             };
-            let epoch = standing::status(cx, &realm)?.epoch;
-            let (looked, standing) = (&so_far.looked, &so_far.standing);
-            standing::write(cx, looked, standing, epoch, &newest, Some(crl))?;
-            State::Over(End::Renewed {
-                realm,
-                number: *number,
-            })
+            standing::write(cx, &so_far.looked, &realm, newest)?;
+            State::Over(End::Renewed { realm, number })
         }
         State::Over(end) => State::Over(end),
     })

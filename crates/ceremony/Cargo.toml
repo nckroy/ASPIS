@@ -81,3 +81,11 @@ path = "tests/standing.rs"
 [[test]]
 name = "lives"
 path = "tests/lives.rs"
+
+[[test]]
+name = "swaps"
+path = "tests/swaps.rs"
+
+[[test]]
+name = "commit"
+path = "tests/commit.rs"

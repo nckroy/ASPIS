@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     genesis::Genesis,
-    world::{Newest, Point, SetError, Time, World},
+    world::{AuthzStatus, Newest, Point, SetError, Time, World},
 };
 
 /// Something that a run stopped at, with what it knows of the realm.
@@ -101,15 +101,27 @@ pub(super) fn found<W: World>(
         }
         let became = became(cx, |status| match (status.phase, status.realm) {
             (authz::Phase::NO_REALM, _) => Ok(Became::NotStored),
-            (authz::Phase::SERVING | authz::Phase::UNSIGNED, Some(there)) if there == *realm => {
-                Ok(Became::Stored)
+            (authz::Phase::SERVING | authz::Phase::UNSIGNED, Some(there)) => {
+                if there == *realm {
+                    Ok(Became::Stored)
+                } else {
+                    Err(Stop::OtherRealm(Some(there)))
+                }
             }
-            (_, there) => Err(Stop::OtherRealm(there)),
+            _ => Err(not_known(status)),
         });
         match became {
             Ok(Became::Stored) => return Ok(()),
             Ok(Became::NotStored) => cx.rest(Point::Authz),
+            // Only a service that serves another realm says that this one
+            // isn't there.
             Err(why @ Stop::OtherRealm(_)) => return Err(not_made(why)),
+            Err(why) if why == Stop::Restored(Some(*realm)) => {
+                return Err(Halt {
+                    why,
+                    realm: Known::There(*realm),
+                });
+            }
             Err(why) => return Err(in_doubt(why)),
         }
     }
@@ -131,13 +143,14 @@ pub(super) fn set_crl<W: World>(cx: &mut Cx<'_, W>, crl: &[u8], number: u64) -> 
             }) => {}
             Err(error) => return Err(Stop::Refused(error)),
         }
-        let became = became(cx, |status| {
+        let became = became(cx, |status| match status.phase {
             // Exactly this one: a higher number is no list of this run's.
-            Ok(if status.crl_number == number {
-                Became::Stored
-            } else {
-                Became::NotStored
-            })
+            authz::Phase::SERVING | authz::Phase::UNSIGNED if status.crl_number == number => {
+                Ok(Became::Stored)
+            }
+            authz::Phase::SERVING | authz::Phase::UNSIGNED => Ok(Became::NotStored),
+            // Its numbers count for nothing then.
+            _ => Err(not_known(status)),
         })?;
         if became == Became::Stored {
             return Ok(());
@@ -147,10 +160,20 @@ pub(super) fn set_crl<W: World>(cx: &mut Cx<'_, W>, crl: &[u8], number: u64) -> 
     Err(Stop::NotStored)
 }
 
+/// Why this status says nothing of what became of a call: what is on the disk
+/// can't be read, or isn't used.
+fn not_known(status: &AuthzStatus) -> Stop {
+    match status.phase {
+        authz::Phase::DAMAGED => Stop::Damaged,
+        authz::Phase::RESTORED => Stop::Restored(status.realm),
+        phase => Stop::Phase(phase.0),
+    }
+}
+
 /// Waits until the service knows what became of the last call, and says it.
 fn became<W: World>(
     cx: &mut Cx<'_, W>,
-    says: impl Fn(&crate::world::AuthzStatus) -> Result<Became, Stop>,
+    says: impl Fn(&AuthzStatus) -> Result<Became, Stop>,
 ) -> Result<Became, Stop> {
     let until = cx.until(cx.limits.call)?;
     let mut last = None;

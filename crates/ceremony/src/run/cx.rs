@@ -184,7 +184,8 @@ impl<W: World> Cx<'_, W> {
 
     // ---- The disk --------------------------------------------------------
 
-    fn drive(&mut self) -> Result<Sectors<'_, W>, Stop> {
+    /// The disk, for as long as one call may take.
+    pub fn drive(&mut self) -> Result<Sectors<'_, W>, Stop> {
         let until = self.until(self.limits.call)?;
         Ok(Sectors { w: self.w, until })
     }
@@ -222,7 +223,7 @@ impl<W: World> Cx<'_, W> {
 }
 
 /// The disk, with the time by which its calls must return.
-struct Sectors<'a, W> {
+pub(super) struct Sectors<'a, W> {
     w: &'a mut W,
     until: Time,
 }

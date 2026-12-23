@@ -5,8 +5,8 @@
 //! which are written again if they are missing or old.
 //!
 //! The run reads a small part of the tree, and no more than it needs. In a
-//! realm that has grown, nothing says which of many people was the first
-//! administrator. Then it says so, and writes nothing.
+//! realm that has grown, the first administrator may be one of many, or an
+//! administrator no more. Then it says so, and writes nothing.
 
 use alloc::vec::Vec;
 
@@ -33,6 +33,7 @@ use super::{
 use crate::{
     disk::{Area, Body, DiskError},
     genesis::{ADMINISTRATORS, File, FileKind, MAX_CERTIFICATE, MAX_CRL},
+    ids::Ids,
     types::SessionKind,
     world::{AuthzStatus, Newest, Point, ReadError, World},
 };
@@ -54,7 +55,7 @@ pub(super) struct Standing {
 
 /// Why something of the realm isn't there.
 enum Unread {
-    /// The tree is at another epoch than at the start.
+    /// Something was stored meanwhile.
     Moved,
     /// The run stops.
     Stop(Stop),
@@ -91,22 +92,21 @@ pub(super) fn status<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<A
     status.ok_or(Stop::Late(Awaited::Authz))
 }
 
-/// Reads the realm, whose newest epoch is `epoch`. If something changes
-/// meanwhile, it begins again, 3 times in all.
-pub(super) fn read<W: World>(
-    cx: &mut Cx<'_, W>,
-    realm: &ObjectId,
-    epoch: u64,
-) -> Result<Standing, Stop> {
-    again(cx, |cx| standing(cx, realm, epoch))
+/// Reads the realm.
+pub(super) fn read<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<Standing, Stop> {
+    again(cx, realm, |cx, epoch| standing(cx, realm, epoch))
 }
 
+/// Reads something at the realm's newest epoch. If something was stored
+/// meanwhile, it begins again at the epoch of then, 3 times in all.
 fn again<W: World, T>(
     cx: &mut Cx<'_, W>,
-    mut read: impl FnMut(&mut Cx<'_, W>) -> Result<T, Unread>,
+    realm: &ObjectId,
+    mut read: impl FnMut(&mut Cx<'_, W>, u64) -> Result<T, Unread>,
 ) -> Result<T, Stop> {
     for _ in 0..TRIES {
-        match read(cx) {
+        let epoch = status(cx, realm)?.epoch;
+        match read(cx, epoch) {
             Ok(done) => return Ok(done),
             Err(Unread::Moved) => {}
             Err(Unread::Stop(stop)) => return Err(stop),
@@ -207,7 +207,7 @@ pub(super) fn results<W: World>(
     cx: &mut Cx<'_, W>,
     looked: &Looked,
     realm: &ObjectId,
-    newest: &Newest,
+    newest: Newest,
 ) -> Result<(), Stop> {
     let is_good = match cx.read(Area::Results)? {
         Ok(body) => body
@@ -225,40 +225,58 @@ pub(super) fn results<W: World>(
     cx.log(format_args!(
         "the results are missing or old, and are written again"
     ));
-    let status = status(cx, realm)?;
-    let standing = read(cx, realm, status.epoch)?;
-    write(cx, looked, &standing, status.epoch, newest, None)
+    write(cx, looked, realm, newest)
 }
 
-/// Writes the results of a realm that is there. A CRL that was just made is
-/// given with its number.
+/// Writes the results of a realm that is there, all of them as the service
+/// has them. If something is stored meanwhile, even by the service itself, it
+/// begins again.
 pub(super) fn write<W: World>(
     cx: &mut Cx<'_, W>,
     looked: &Looked,
-    standing: &Standing,
+    realm: &ObjectId,
+    mut newest: Newest,
+) -> Result<(), Stop> {
+    let mut is_first = true;
+    again(cx, realm, |cx, epoch| {
+        if !core::mem::take(&mut is_first) {
+            // Without a newer root the last one is still good.
+            newest = commit::signed(cx)?.unwrap_or_else(|| newest.clone());
+        }
+        write_at(cx, looked, realm, epoch, &newest)
+    })
+}
+
+fn write_at<W: World>(
+    cx: &mut Cx<'_, W>,
+    looked: &Looked,
+    realm: &ObjectId,
     epoch: u64,
     newest: &Newest,
-    renewed: Option<&Crl>,
-) -> Result<(), Stop> {
+) -> Result<(), Unread> {
     let Some(root) = &newest.root else {
-        return Err(Stop::Read(ReadError::NotNow));
+        return Err(Stop::Read(ReadError::NotNow).into());
     };
-    let crl = renewed.unwrap_or(&standing.crl);
+    let standing = &standing(cx, realm, epoch)?;
     let papers = Papers {
         anchor: &standing.anchor,
         tree: &standing.tree,
-        crl,
+        crl: &standing.crl,
     };
-    let verified = papers.verify(root, &standing.realm, cx.number, None)?;
-    let Some(objects) = again(cx, |cx| objects(cx, looked, &standing.realm, epoch))? else {
+    let verified = papers.verify(root, realm, cx.number, None)?;
+    // The results name the list by its number, so it must be that one.
+    let crl = standing.crl.clone().verify(&standing.anchor);
+    if crl.map_err(|_| wrong())?.number() != newest.crl_number {
+        return Err(Unread::Moved);
+    }
+    let Some(objects) = objects(cx, looked, realm, epoch)? else {
         cx.log(format_args!(
-            "the realm {} has grown, so nothing says who its first administrator was. The \
-             results aren't written",
-            standing.realm
+            "the realm {realm} has grown, so its records don't say who its first administrator \
+             was. The results aren't written"
         ));
         return Ok(());
     };
-    let (files, octets) = again(cx, |cx| files(cx, standing, crl))?;
+    let (files, octets) = files(cx, standing)?;
     let fingerprint = Fingerprint::of(&standing.anchor);
     let kind = if newest.crl_number > 1 {
         SessionKind::Crl
@@ -278,7 +296,8 @@ pub(super) fn write<W: World>(
             files: &files,
             octets: &octets,
         },
-    )
+    )?;
+    Ok(())
 }
 
 /// All of the realm's public files, in order. The three that are here
@@ -286,7 +305,6 @@ pub(super) fn write<W: World>(
 fn files<W: World>(
     cx: &mut Cx<'_, W>,
     standing: &Standing,
-    crl: &Crl,
 ) -> Result<(Vec<File>, Vec<u8>), Unread> {
     let (mut files, mut all) = (Vec::new(), Vec::new());
     for kind in FileKind::ROOT_CERTIFICATE.0..=FileKind::HTTPS_CA_REQUEST.0 {
@@ -294,7 +312,7 @@ fn files<W: World>(
         let octets = match kind {
             FileKind::ROOT_CERTIFICATE => standing.root.as_der().to_vec(),
             FileKind::TREE_CERTIFICATE => standing.tree.as_der().to_vec(),
-            FileKind::CRL => crl.as_der().to_vec(),
+            FileKind::CRL => standing.crl.as_der().to_vec(),
             _ => file(cx, kind)?,
         };
         files.push(File {
@@ -308,7 +326,7 @@ fn files<W: World>(
 
 /// The realm's first objects, from the records of its principals and groups:
 /// the administrators' group by its name, the one person in it, and the one
-/// service. None if they aren't clear.
+/// service. None if they aren't clear, or if that person came later.
 fn objects<W: World>(
     cx: &mut Cx<'_, W>,
     looked: &Looked,
@@ -391,12 +409,16 @@ fn objects<W: World>(
     let (Some((administrator, _)), None) = (members.next(), members.next()) else {
         return Ok(None);
     };
+    let administrators = &ObjectId::from_octets(*administrators);
+    if !Ids::are_of_one_founding(realm, administrator, administrators, service) {
+        return Ok(None);
+    }
     let node = well_known::node_object(looked.node).filter(|node| nodes.contains(node));
     Ok(node.map(|node| Objects {
         realm: *realm,
         node,
         administrator: *administrator,
-        administrators: ObjectId::from_octets(*administrators),
+        administrators: *administrators,
         service: *service,
     }))
 }

@@ -17,12 +17,13 @@ use aspis_ceremony::{
     disk::{Area, Body, read},
     genesis::Genesis,
     questions::{self, KeyState, Look, Outcome, Said, Standing},
+    run::{End, Known},
 };
 use aspis_keys::RootFile;
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
 
-use super::{Call, Node, rows, scheme};
+use super::{Call, Node, Usb, rows, scheme};
 
 /// The most keys that the key service may have open.
 const MOST_OPEN: usize = 5;
@@ -41,6 +42,8 @@ pub struct Watch {
     pub tree: Vec<(Vec<u8>, Vec<u8>)>,
     /// Whether something was changed after the clock's step.
     is_past_the_clock: bool,
+    /// Whether the clock's trust was on the disk at some call of the run.
+    was_stored: bool,
     /// The octets of its call.
     pub message: usize,
 }
@@ -49,6 +52,12 @@ impl Watch {
     pub fn begin(&mut self) {
         self.changed = false;
         self.is_past_the_clock = false;
+        self.was_stored = false;
+    }
+
+    /// At each call.
+    pub fn sees(&mut self, clock: &aspis_ceremony::world::Shown) {
+        self.was_stored |= clock.trust_stored;
     }
 
     /// What is confirmed for a moment of which this is the truth.
@@ -76,7 +85,7 @@ pub fn before_change(node: &mut Node, call: Call) {
     let is_first = !std::mem::replace(&mut node.watch.changed, true);
     if is_first && serves {
         node.watch.answers = {
-            let mut usb = node.usb.clone();
+            let mut usb = node.ceremonys_disk().clone();
             read(&mut usb, Area::Answers).ok().flatten()
         };
         let is_asked = asks(node);
@@ -119,9 +128,10 @@ fn asks(node: &Node) -> bool {
         _ => Standing::NotKnown,
     };
     let shown = node.time.borrow().shown(node.now());
+    // They may have agreed once more just now.
     let vouched = node.settings.network_time
-        && (shown.trusted && shown.trust_stored && shown.confirmed > 0 && shown.by_person == 0);
-    let mut usb = node.usb.clone();
+        && (shown.trusted && node.watch.was_stored && shown.confirmed > 0 && shown.by_person == 0);
+    let mut usb = node.ceremonys_disk().clone();
     let look = Look {
         node: status.node.expect("a node"),
         former: status.former,
@@ -162,10 +172,51 @@ pub fn before_found(node: &mut Node, realm: &ObjectId, genesis: &Genesis) {
     node.watch.message = 33 * genesis.changes.len() + genesis.records.len() + genesis.octets.len();
 }
 
+/// What a run said of the realm is what the disk has.
+#[track_caller]
+pub fn says_the_truth(node: &Node, outcome: &super::Outcome) {
+    let there = realm(node);
+    use super::Outcome;
+    match outcome {
+        Outcome::Crashed => {}
+        Outcome::Over(End::Open(_)) => assert_eq!(there, None),
+        Outcome::Over(
+            End::Founded { realm, .. }
+            | End::Stands { realm, .. }
+            | End::Renewed { realm, .. }
+            | End::Unsigned { realm },
+        ) => assert_eq!(there, Some(*realm)),
+        Outcome::Over(End::Stopped { realm, why, .. }) => match realm {
+            Known::NotMade => assert_eq!(there, None, "{why}"),
+            Known::There(realm) => assert_eq!(there, Some(*realm), "{why}"),
+            Known::InDoubt(realm) => assert!(there.is_none_or(|there| there == *realm)),
+        },
+    }
+}
+
+/// Whether this disk has a root key of the realm's, with the recovery key that
+/// opens it.
+pub fn has_root_key(usb: &Usb, realm: &ObjectId) -> bool {
+    let mut usb = usb.clone();
+    let mut body = |area| read(&mut usb, area).ok().flatten();
+    let (Some(file), Some(recovery)) = (body(Area::RootFile), body(Area::RecoveryKey)) else {
+        return false;
+    };
+    let recovery = recovery.as_recovery_key().unwrap();
+    let recovery = aspis_keys::RecoveryKey::new(recovery.octets()).unwrap();
+    RootFile::read(file.octets())
+        .is_ok_and(|file| file.about().realm == *realm && file.open(&recovery).is_ok())
+}
+
 /// The root key's file on the ceremony's disk opens with the recovery key
 /// beside it, and is this realm's. It gives the root's public key.
 pub fn opens(node: &Node, realm: &ObjectId) -> Vec<u8> {
-    let mut usb = node.usb.clone();
+    // It may have been written to the disk that took the other's place.
+    let mut usb = if has_root_key(&node.usb, realm) {
+        node.usb.clone()
+    } else {
+        node.ceremonys_disk().clone()
+    };
     let mut body = |area| read(&mut usb, area).unwrap().expect("it is there");
     let file = RootFile::read(body(Area::RootFile).octets()).expect("a root key's file");
     let recovery = body(Area::RecoveryKey);

@@ -55,6 +55,23 @@ impl Ids {
         })
     }
 
+    /// Whether these four come from one founding, by the places of their
+    /// sequence numbers. The storage server gives no number twice, so nobody
+    /// who came to the realm later can have the first administrator's.
+    pub fn are_of_one_founding(
+        realm: &ObjectId,
+        administrator: &ObjectId,
+        administrators: &ObjectId,
+        service: &ObjectId,
+    ) -> bool {
+        // The places in which `make` uses the numbers.
+        let first = |id: &ObjectId, place| (id.authority(), id.sequence().checked_sub(place));
+        let of_realm = first(realm, 0);
+        [(administrator, 3), (administrators, 4), (service, 5)]
+            .into_iter()
+            .all(|(id, place)| first(id, place) == of_realm)
+    }
+
     /// The realm's root: **it has the realm's own ID.** Every signed root of
     /// the tree names the realm, so a node that has its trust anchor has the
     /// root's ID too, and needs no other rule to find what the root issued.
