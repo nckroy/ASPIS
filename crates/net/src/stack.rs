@@ -1683,8 +1683,8 @@ impl Stack {
             .and_then(|i| Some((i, self.neighbors.router(i)?)));
         if let Some((i, r)) = router
             && self.shows(i, r)
-            && !self.is_shown(Some(i))
         {
+            // If another router shows it too, this is taken back at once.
             self.dhcp.loses_its_network(true);
         }
         let down = match router {
@@ -1804,21 +1804,19 @@ impl Stack {
     }
 
     /// Whether a router shows the network that the last name for DHCPv6 was made
-    /// for.
+    /// for. One that failed doesn't: its card and its prefixes are forgotten.
     fn shows(&self, at: usize, r: &Router) -> bool {
         let kept = self.keep.network();
         let mut on_link = self.on_link.iter().flatten();
         kept.is_some()
-            && !r.failed
             && (kept == r.neighbor.mac.map(Network::Router)
                 || on_link
                     .any(|x| x.origin.is_from(at) && kept == Some(Network::of_prefix(&x.prefix))))
     }
 
-    /// Whether any router does, but for the one at `other`.
-    fn is_shown(&self, other: Option<usize>) -> bool {
-        let mut routers = self.neighbors.routers();
-        routers.any(|(at, r)| Some(at) != other && self.shows(at, r))
+    /// Whether any router does.
+    fn is_shown(&self) -> bool {
+        self.neighbors.routers().any(|(at, r)| self.shows(at, r))
     }
 
     /// Whether the node was moved to another network, and its link never went
@@ -1845,7 +1843,7 @@ impl Stack {
             self.lease_over(now, out);
         }
         if self.dhcp.has_lost_its_network() {
-            if self.is_shown(None) {
+            if self.is_shown() {
                 self.dhcp.loses_its_network(false);
             } else if self.is_elsewhere() {
                 self.dhcp.moves(now);

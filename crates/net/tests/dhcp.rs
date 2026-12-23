@@ -1977,6 +1977,42 @@ fn a_leased_address_does_not_hide_a_peer() {
     }
 }
 
+/// The server that gave a peer's address has failed. So another one's offer is
+/// taken before its next, which has a higher preference.
+#[test]
+fn a_server_that_hid_a_peer_is_passed_over() {
+    let mut w = settled(config());
+    w.frame(&flagged(1, 0, &prefix("2001:db8:1::")), w.now);
+    let end = w.now + 3 * SECOND;
+    live(&mut w, end, &[1], nobody);
+    w.frame(&flagged(3, 0x80, &[]), w.now);
+    let end = w.now + 10 * SECOND;
+    live(&mut w, end, &[1, 3], |w, q| thief().answer(w, q));
+    assert!(w.uses(ip(PEER)));
+    w.call(ip(PEER), w.now);
+    assert_eq!(w.stack.leased(), None);
+
+    let asked = w.questions.len();
+    let end = w.now + MINUTE;
+    while w.questions.len() == asked && w.now < end {
+        let next = w.stack.next().unwrap().max(w.now);
+        live(&mut w, next, &[1, 3], nobody);
+    }
+    let (_, q) = w.questions[asked].clone();
+    assert_eq!(q.kind, SOLICIT);
+    let liar = Server::new(lease(1)).with(|s| s.preference = 1);
+    let honest = Server::other(lease(2));
+    for server in [&liar, &honest] {
+        w.frame(&server.answer(&w, &q).unwrap(), w.now);
+    }
+    let end = w.now + 10 * SECOND;
+    live(&mut w, end, &[1, 3], |w, q| match &q.server {
+        Some(id) if *id == liar.id => liar.answer(w, q),
+        _ => honest.answer(w, q),
+    });
+    assert!(w.uses(lease(2)));
+}
+
 /// Where the leased address is the only one that others can reach, it stays:
 /// without it the node would reach nobody.
 #[test]
@@ -1989,7 +2025,7 @@ fn the_only_address_stays() {
     assert!(w.uses(ip(PEER)));
 }
 
-/// No server can give a name server's address that a router named, or that of
+/// No server can give a name server's address, the fixed gateway's, or that of
 /// somebody for whom a datagram waits.
 #[test]
 fn an_address_that_somebody_has_is_not_taken() {
@@ -2008,6 +2044,24 @@ fn an_address_that_somebody_has_is_not_taken() {
     live(&mut w, end, &[1], |w, q| server.answer(w, q));
     assert_eq!(kinds(&w, 0), [SOLICIT, REQUEST]);
     assert_eq!(w.questions[1].1.address, Some(lease(1)));
+
+    // A name server that DHCPv6 named itself, when a renewal gives another
+    // address.
+    let first = Server::new(lease(1)).with(|s| {
+        s.times = (30, 60);
+        s.names = vec![lease(0x53)];
+    });
+    let then = first.clone().with(|s| {
+        s.grants = [0x53, 2].map(|n| (lease(n), 900, 900)).to_vec();
+    });
+    let mut w = managed(config());
+    let end = w.now + 40 * SECOND;
+    live(&mut w, end, &[1], |w, q| match q.kind {
+        RENEW => then.answer(w, q),
+        _ => first.answer(w, q),
+    });
+    assert_eq!(kinds(&w, 0), [SOLICIT, REQUEST, RENEW]);
+    assert_eq!(w.stack.leased().map(|(ip, _)| ip), Some(lease(2)));
 
     // The fixed gateway, while the fixed address is another node's.
     let gateway = "2001:db8:f::1";
@@ -2055,11 +2109,22 @@ fn a_server_whose_leases_do_not_last_is_passed_over() {
         s.times = (1, 0);
         s.grants[0] = (lease(1), 60, 60);
     });
-    let extends = short.clone().with(|s| s.grants[0] = (lease(1), 1, 1));
+    // The time that a renewal gives: a second more, or none.
+    let extends = |t| short.clone().with(|s| s.grants[0] = (lease(1), t, t));
     let honest = Server::other(lease(2));
     // How many failures come before the other server is there. After three
     // collisions the rest is as long as a failure counts.
-    for (collides, failures) in [(true, 1), (true, 3), (false, 1), (false, 6)] {
+    let cases = [
+        (None, 1),
+        (None, 3),
+        (Some(1), 1),
+        (Some(1), 6),
+        (Some(0), 1),
+        (Some(0), 6),
+    ];
+    for (more, failures) in cases {
+        let collides = more.is_none();
+        let extends = extends(more.unwrap_or(0));
         let mut w = managed(config());
         let mut again = w.now + 10 * MINUTE;
         let mut heard = 0;
@@ -2097,8 +2162,8 @@ fn a_server_whose_leases_do_not_last_is_passed_over() {
                 w.frame(&claim(lease(1), mac(9)), w.now);
             }
         }
-        assert!(w.uses(lease(2)), "{collides} {failures}");
-        assert_eq!(failed, failures, "{collides}: it was asked once more");
+        assert!(w.uses(lease(2)), "{more:?} {failures}");
+        assert_eq!(failed, failures, "{more:?}: it was asked once more");
     }
 }
 
@@ -2162,19 +2227,19 @@ fn a_late_renewal_makes_the_address_preferred_again() {
 
 /// Another node takes the link-local address in the middle of each kind of
 /// question. It starts again as soon as the next address is in use, whatever
-/// its wait was.
+/// its wait was: after 4 and 8 s, a Request's next one is 3 and 7 s away.
 #[test]
 fn every_exchange_starts_again_from_the_next_link_local_address() {
     let honest = Server::new(lease(1)).with(|s| s.times = (100, 2000));
     for (kind, after) in [
-        (REQUEST, 1),
-        (REQUEST, 6),
+        (REQUEST, 4),
+        (REQUEST, 8),
         (RENEW, 1),
         (RENEW, 1500),
         (REBIND, 1),
         (REBIND, 1000),
-        (DECLINE, 1),
-        (DECLINE, 6),
+        (DECLINE, 4),
+        (DECLINE, 8),
     ] {
         let mut w = managed(config());
         let start = w.now;
@@ -2324,32 +2389,87 @@ fn a_lease_is_not_ended_by_an_announcement() {
     let other = flagged(2, 0x80, &on_link(NET_2));
     let same = flagged(2, 0, &on_link(NET));
     let goodbye = announce(1, 0, &[]);
-    // What comes, and the routers that answer after that.
-    type Case<'a> = (&'a str, &'a [&'a Vec<u8>], &'a [u8]);
-    let cases: [Case<'_>; 5] = [
-        ("beside it", &[&other], &[1, 2]),
-        ("a goodbye", &[&other, &goodbye], &[1, 2]),
-        ("silence", &[], &[]),
-        ("the same network", &[&same], &[2]),
+    let (with, without) = (has_leases(), flagged(1, 0x80, &[]));
+    // What router 1 says, what comes every 3 s after that, and the routers that
+    // answer then.
+    type Case<'a> = (&'a str, &'a Vec<u8>, &'a [&'a Vec<u8>], &'a [u8]);
+    let cases: [Case<'_>; 6] = [
+        ("beside it", &with, &[&other], &[1, 2]),
+        ("a goodbye", &with, &[&other, &goodbye], &[1, 2]),
+        ("silence", &with, &[], &[]),
+        ("the same network", &with, &[&same], &[2]),
+        // The name was made for router 1, and the lease is in router 2's prefix.
+        ("the lease's network", &without, &[&same], &[2]),
         // It was made up, and never answers.
-        ("nobody new", &[&other], &[]),
+        ("nobody new", &with, &[&other], &[]),
     ];
-    for (name, frames, alive) in cases {
-        let mut w = leased(&server);
+    for (name, first, frames, alive) in cases {
+        let mut w = settled(config());
+        w.frame(first, w.now);
+        let end = w.now + 8 * SECOND;
+        live(&mut w, end, &[1], |w, q| server.answer(w, q));
         let from = w.questions.len();
-        for frame in frames {
-            w.frame(frame, w.now);
+        for _ in 0..100 {
+            for frame in frames {
+                w.frame(frame, w.now);
+            }
+            let end = w.now + 3 * SECOND;
+            live(&mut w, end, alive, |w, q| server.answer(w, q));
         }
-        let end = w.now + 5 * MINUTE;
-        live(&mut w, end, alive, |w, q| server.answer(w, q));
         assert!(w.uses(lease(1)), "{name}");
         // The old name goes on, too.
-        w.frame(&has_leases(), w.now);
+        w.frame(first, w.now);
         let end = w.now + 12 * HOUR;
         live(&mut w, end, &[1], |w, q| server.answer(w, q));
         assert_eq!(kinds(&w, from), [RENEW], "{name}");
         assert_eq!(w.questions[from].1.client, Some(name_of(&w)), "{name}");
     }
+}
+
+/// The old router failed to answer for a while, and came back. A goodbye in its
+/// name is no more than an announcement again.
+#[test]
+fn a_router_that_comes_back_ends_the_doubt() {
+    let server = Server::new(lease(1)).with(|s| {
+        s.times = (0, 0);
+        s.grants[0] = (lease(1), 86_400, 86_400);
+    });
+    let mut w = leased(&server);
+    let end = w.now + 2 * MINUTE;
+    live(&mut w, end, &[], nobody);
+    assert_eq!(lines(&w, |l| *l == Line::RouterGone(near(1))), 1);
+    w.frame(&has_leases(), w.now);
+    let end = w.now + MINUTE;
+    live(&mut w, end, &[1], nobody);
+    w.frame(&flagged(2, 0x80, &on_link(NET_2)), w.now);
+    w.frame(&announce(1, 0, &[]), w.now);
+    let end = w.now + 5 * MINUTE;
+    live(&mut w, end, &[1, 2], nobody);
+    assert!(w.uses(lease(1)));
+}
+
+/// The old router is the fixed gateway, which stays in the table when it fails.
+/// It shows its network no longer.
+#[test]
+fn a_gateway_that_failed_shows_no_network() {
+    let own = "2001:db8:f::7";
+    let day = Server::new(lease(1)).with(|s| {
+        s.times = (0, 0);
+        s.grants[0] = (lease(1), 86_400, 86_400);
+    });
+    let mut w = settled(fixed(own, 64, Some("fe80::1")));
+    // Another node has the fixed address.
+    for _ in 0..2 {
+        w.frame(&claim(ip(own), mac(9)), w.now);
+    }
+    w.frame(&flagged(1, 0x80, &[]), w.now);
+    let end = w.now + 8 * SECOND;
+    live(&mut w, end, &[1], |w, q| day.answer(w, q));
+    assert!(w.uses(lease(1)));
+    w.frame(&flagged(2, 0, &prefix(NET_2)), w.now);
+    let end = w.now + 2 * MINUTE;
+    live(&mut w, end, &[2], nobody);
+    assert_eq!(w.stack.leased(), None);
 }
 
 // ---- Name servers that are withdrawn ---------------------------------------
