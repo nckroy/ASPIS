@@ -53,6 +53,7 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     assert_eq!(state(&seen), [0; RECORD], "the old state is still there");
     say!(p, "a fill within {SHORT_MS} ms got nothing in the pause");
 
+    let refused = kernel.now();
     let by = random.service().within(LONG_MS);
     assert_eq!(random.fill(&mut second, Some(by)), Ok(()));
     let mut would = [0; 64];
@@ -64,7 +65,8 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     // The seed's generation and the count of restores are at the end.
     let (new, old) = (state(&seen), old);
     assert_ne!(new.last_chunk::<16>(), old.last_chunk::<16>());
-    say!(p, "the output is back, from a new seed");
+    let ms = (kernel.now() - refused) * 1_000 / p.caller.timing.hz;
+    say!(p, "the output is back, from a new seed, {ms} ms later");
     p.ready();
     stay()
 }
