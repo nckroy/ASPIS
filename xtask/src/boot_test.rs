@@ -1539,7 +1539,7 @@ const STORED: Run = Run {
 
 /// The limit of the storage rows that write a large object, in seconds. Most
 /// of their time is the server's, at 8% of a core, so it grows with a slower
-/// machine: the longest took 128 s on a developer's, and 193 s when that one
+/// machine: the longest took 128 s on a developer's, and 336 s when that one
 /// ran slowly. CI's runners take two to three times as long as that.
 const LONGER: u64 = 900;
 
