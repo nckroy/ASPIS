@@ -1420,7 +1420,11 @@ const STORE_START: Run = Run {
         ("storage: formatted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
     ],
-    reject: &["storage: mounted ", "storage: the volume has stopped"],
+    reject: &[
+        "storage: mounted ",
+        "storage: the volume has stopped",
+        " panicked: ",
+    ],
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
     off_within_s: 60,
@@ -1449,7 +1453,11 @@ const STORE_MOUNTS: Run = Run {
         ("storage: mounted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
     ],
-    reject: &["storage: formatted ", "storage: the volume has stopped"],
+    reject: &[
+        "storage: formatted ",
+        "storage: the volume has stopped",
+        " panicked: ",
+    ],
     script: STORE_SCRIPT,
     end: End::Off(OPERATOR),
     off_within_s: 60,
@@ -1490,7 +1498,7 @@ const STORED: Run = Run {
         ("ready storage run 2", "worker: found its objects"),
     ],
     reject: &[
-        "a thread panics: ",
+        " panicked: ",
         "storage: the volume has stopped",
         "stays registered",
         "started storage run 3",
@@ -1567,7 +1575,7 @@ const STORE_MEMORY: Run = Run {
         (" pages went back to the memory server", "big: 1100 pages: "),
     ],
     reject: &[
-        "a thread panics: ",
+        " panicked: ",
         "storage: the volume has stopped",
         "stays registered",
         "memory run 1 reports ",
