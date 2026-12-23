@@ -3344,6 +3344,13 @@ const RUNS: &[Run] = &[
     DISK_DEAD,
     DISK_ERASE,
     PDP,
+    Run {
+        name: "pdp-1-core",
+        config: "max-v3",
+        smp: 1,
+        when: When::Nightly,
+        ..PDP
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -4997,7 +5004,7 @@ mod tests {
     #[test]
     fn a_run_may_have_a_shorter_limit_at_home() {
         assert_eq!((limit(&PDP, true), limit(&PDP, false)), (180, 60));
-        for r in RUNS.iter().filter(|r| r.name != PDP.name) {
+        for r in RUNS.iter().filter(|r| !r.name.starts_with(PDP.name)) {
             assert_eq!(limit(r, false), limit(r, true), "{}", r.name);
         }
     }
