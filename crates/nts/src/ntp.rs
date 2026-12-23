@@ -207,9 +207,21 @@ pub enum NotUsed {
     Unfit(Unfit),
 }
 
+/// A "kiss of death" (RFC 5905, section 7.4), of the kinds that a client has
+/// to obey: the server wants fewer questions, or none. It has a tag, so it is
+/// the server's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kiss {
+    /// `DENY` or `RSTR`: no more questions.
+    Deny,
+    /// `RATE`: they come too often.
+    Rate,
+}
+
 /// Why a server's own answer is no good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unfit {
+    Kiss(Kiss),
     /// The server says that its clock isn't set.
     NotSet,
     /// It is too many steps from a clock, or gives no number of them.
@@ -298,6 +310,15 @@ fn fit(first: u8, stratum: u8, header: &[u8; HEADER]) -> Result<Told, Unfit> {
         let octets = header.get(at..).and_then(<[u8]>::first_chunk::<4>);
         octets.map_or(0, |o| u32::from_be_bytes(*o))
     };
+    if stratum == 0 {
+        // The code is where others name their source. Whatever else is in
+        // such an answer means nothing.
+        match &word(12).to_be_bytes() {
+            b"DENY" | b"RSTR" => return Err(Unfit::Kiss(Kiss::Deny)),
+            b"RATE" => return Err(Unfit::Kiss(Kiss::Rate)),
+            _ => {}
+        }
+    }
     let (high, low) = (word(40), word(44));
     if first >> 6 == 3 || (high, low) == (0, 0) {
         return Err(Unfit::NotSet);

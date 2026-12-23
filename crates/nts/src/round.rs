@@ -19,10 +19,17 @@
 //! time, up to [`LAST_DELAY`]. A server that failed has one of its own, which
 //! only an answer of that server ends (RFC 8915, section 4.2). So a round
 //! waits until enough servers may be asked. When the network changes and the
-//! node has no date, or when it gets one from elsewhere, the delays start
-//! again, but for those of servers that showed themselves, and once in
-//! [`LAST_DELAY`] at most. **No server is asked twice in
-//! [`FIRST_DELAY`],** whatever happens.
+//! node has no date, or when it gets one from elsewhere, each server that
+//! didn't show itself the last time is asked once before its time. Its delay
+//! stays as long as it had grown. That happens once in [`LAST_DELAY`] at
+//! most, and never for a server whose certificates were good then. **No server is asked
+//! twice in [`FIRST_DELAY`],** whatever happens.
+//!
+//! **A server that wants no questions gets none** (RFC 5905, section 7.4).
+//! After `DENY` or `RSTR` it isn't asked again in this run. After `RATE` it
+//! is asked after [`RATE_DELAY`], and with one question for the time from
+//! then on. Both count only with the server's tag, so nobody else can say
+//! them.
 //!
 //! **`loading` is no failure.** The time service reads its stored record for
 //! up to two minutes. The result is kept, and handed in again when the
@@ -43,11 +50,11 @@ use aspis_public_cert::{Error as BadCertificate, Span};
 use aspis_time::clock::{NotAgreed, OLDEST_AGREED};
 use aspis_time::{Date, SECOND};
 
-use crate::attempt::{Attempt, Step, Stop};
+use crate::attempt::{Attempt, Step};
 use crate::choice::{Agreed, Answer, choose, enough, without_roots};
 use crate::dns::NoAddress;
 use crate::ke::BadAnswer;
-use crate::ntp::Unfit;
+use crate::ntp::{Kiss, Unfit};
 use crate::tcp::End;
 
 /// The longest that a round takes.
@@ -60,6 +67,9 @@ pub const AGAIN: u64 = 6 * 3_600 * SECOND;
 pub const FIRST_DELAY: u64 = 10 * SECOND;
 /// The longest delay.
 pub const LAST_DELAY: u64 = 3_600 * SECOND;
+/// The time to the next try after a server said that it is asked too often:
+/// two hours, the longest that RFC 8633, section 5.4 has for it.
+pub const RATE_DELAY: u64 = 2 * 3_600 * SECOND;
 /// When to look again if the network can't be used and says nothing.
 pub const LOOK_AGAIN: u64 = 30 * SECOND;
 /// How often a result is handed in again while the time service can't take
@@ -82,8 +92,13 @@ pub const MAX_TRIP: u64 = SECOND;
 /// How many packets of a kind are taken in one step.
 pub const TURN: usize = 32;
 
-/// There is no way out: no address, no route, or no session with the
-/// network's server.
+/// Nothing can be sent there: the node has no address or no route, or there
+/// is no session with the network's server. Or that one address can't be
+/// reached, as when it is the node's own.
+///
+/// **It doesn't say which.** A server names the address that is asked for
+/// the time, and a name server all the others, so any of them can bring this
+/// about for itself. [`Outside::addressed`] says whether the network is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoWay;
 
@@ -134,7 +149,8 @@ pub trait Outside {
 
     /// Moves when the node's addresses, routes or name servers change.
     fn changes(&mut self) -> u64;
-    /// Whether the node has an address that reaches the world.
+    /// Whether the node reaches the world: it has an address and a route, and
+    /// a session with the network's server.
     fn addressed(&mut self) -> bool;
     /// The name servers, from 0 without a gap.
     fn name_server(&self, n: usize) -> Option<Ipv6Addr>;
@@ -185,6 +201,9 @@ pub enum NotTaken {
 pub enum Why {
     NoAddress(NoAddress),
     Tcp(End),
+    /// There is no way to an address that it named, or that was named for
+    /// it.
+    NoWay,
     Tls(Broken),
     Keys(BadAnswer),
     Unfit(Unfit),
@@ -200,6 +219,11 @@ pub enum Note {
     Failed {
         server: usize,
         why: Why,
+    },
+    /// It gave the time, and asked for fewer questions or none.
+    Kissed {
+        server: usize,
+        kiss: Kiss,
     },
     /// Its answer has nothing of what the others agree on.
     Wrong {
@@ -240,8 +264,25 @@ impl Delay {
 struct Row {
     due: u64,
     delay: Delay,
-    /// Whether the last try ended before the server showed itself.
+    /// Whether the last try ended before the server showed itself, with good
+    /// certificates.
     unseen: bool,
+    /// How many questions for the time it gets.
+    questions: usize,
+}
+
+impl Row {
+    /// Does what the server asked for.
+    fn obey(&mut self, kiss: Kiss, now: u64) {
+        match kiss {
+            Kiss::Deny => self.due = u64::MAX,
+            Kiss::Rate => {
+                self.due = now.saturating_add(RATE_DELAY);
+                self.delay = Delay(LAST_DELAY);
+                self.questions = 1;
+            }
+        }
+    }
 }
 
 struct Round<T> {
@@ -296,6 +337,7 @@ impl<'a, T: Tls> Asker<'a, T> {
             due: 0,
             delay: Delay::FIRST,
             unseen: false,
+            questions: QUESTIONS,
         };
         // More than these could agree on two times at once (`choice`).
         let servers = servers.get(..COUNT).unwrap_or(servers);
@@ -373,21 +415,23 @@ impl<'a, T: Tls> Asker<'a, T> {
         }
     }
 
-    /// Starts the delays again, since something changed. The servers that
-    /// showed themselves keep theirs. Once in [`LAST_DELAY`], so that nobody
-    /// can make the node ask without end.
+    /// Asks once before the time, since something changed. The servers that
+    /// showed themselves aren't asked, and the others keep the length of
+    /// their delays. Once in [`LAST_DELAY`], so that nobody can make the node
+    /// ask without end. **A change that shortens nothing doesn't count:** what
+    /// is there when the program starts, or an address that came late.
     fn hurry(&mut self, now: u64) {
         let lately = |t: u64| now.saturating_sub(t) < LAST_DELAY;
-        if self.hurried.is_some_and(lately) {
+        let soon = now.saturating_add(FIRST_DELAY);
+        let waits = self.early > soon || self.rows.iter().any(|r| r.unseen && r.due > soon);
+        if !waits || self.hurried.is_some_and(lately) {
             return;
         }
         self.hurried = Some(now);
         self.delay = Delay::FIRST;
-        let soon = now.saturating_add(FIRST_DELAY);
         self.early = self.early.min(soon);
         for row in self.rows.iter_mut().filter(|r| r.unseen) {
             row.due = row.due.min(soon);
-            row.delay = Delay::FIRST;
         }
     }
 
@@ -482,8 +526,10 @@ impl<'a, T: Tls> Asker<'a, T> {
                     return None;
                 }
                 let next = round.left.pop();
-                let server = next.and_then(|i| Some((i, self.servers.get(i)?)));
-                let attempt = server.and_then(|(i, s)| Attempt::new(i, s));
+                let attempt = next.and_then(|i| {
+                    let (server, row) = (self.servers.get(i)?, self.rows.get(i)?);
+                    Attempt::new(i, server, row.questions)
+                });
                 match attempt {
                     Some(attempt) => round.now = Some((Box::new(attempt), now)),
                     // It has no name, and was never asked.
@@ -494,9 +540,9 @@ impl<'a, T: Tls> Asker<'a, T> {
             let place = attempt.server();
             let until = since.saturating_add(SERVER).min(end);
             let step = match self.servers.get(place) {
-                _ if now >= until => Err(Stop::Failed(Why::Slow)),
+                _ if now >= until => Err(Why::Slow),
                 Some(server) => attempt.step(server, self.build, out),
-                None => Err(Stop::Failed(Why::NoTime)),
+                None => Err(Why::NoTime),
             };
             let step = match step {
                 Ok(Step::Waits(t)) => {
@@ -506,6 +552,7 @@ impl<'a, T: Tls> Asker<'a, T> {
                 step => step,
             };
             attempt.stop(out);
+            let (reached, kiss) = (attempt.reached(), attempt.kiss());
             round.now = None;
             let now = out.now();
             // Whatever came of it, not again at once.
@@ -516,6 +563,13 @@ impl<'a, T: Tls> Asker<'a, T> {
                         row.delay = Delay::FIRST;
                         row.due = now.saturating_add(FIRST_DELAY);
                         row.unseen = false;
+                        if let Some(kiss) = kiss {
+                            row.obey(kiss, now);
+                            out.note(Note::Kissed {
+                                server: place,
+                                kiss,
+                            });
+                        }
                     }
                     round.answers.push(answer);
                     if let Some(agreed) = choose(&round.answers, self.servers) {
@@ -526,23 +580,25 @@ impl<'a, T: Tls> Asker<'a, T> {
                         return None;
                     }
                 }
-                Err(Stop::Failed(why)) => {
+                Err(why) => {
+                    // If nobody can be reached, it isn't the server's fault.
+                    let gone = Self::hindrance(out).filter(|_| why == Why::NoWay);
                     if let Some(row) = row {
-                        row.due = now.saturating_add(row.delay.take());
-                        row.unseen = matches!(
-                            why,
-                            Why::NoAddress(_) | Why::Tcp(End::TimedOut | End::Refused)
-                        );
+                        let delay = match gone {
+                            Some(_) => FIRST_DELAY,
+                            None => row.delay.take(),
+                        };
+                        row.due = now.saturating_add(delay);
+                        row.unseen = !reached;
+                        if let Some(kiss) = kiss {
+                            row.obey(kiss, now);
+                        }
+                    }
+                    if let Some(what) = gone {
+                        self.block(now, what, time);
+                        return None;
                     }
                     out.note(Note::Failed { server: place, why });
-                }
-                Err(Stop::NoWay) => {
-                    if let Some(row) = row {
-                        row.due = now.saturating_add(FIRST_DELAY);
-                    }
-                    let what = Self::hindrance(out).unwrap_or(NetworkState::NO_ADDRESS);
-                    self.block(now, what, time);
-                    return None;
                 }
                 Ok(Step::Waits(_)) => {}
             }

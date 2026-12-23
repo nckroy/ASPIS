@@ -12,7 +12,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::rc::Rc;
 
@@ -70,13 +70,22 @@ pub enum Trick {
     Tag,
     /// It says that it has no time.
     Kiss,
+    /// It wants no questions at all.
+    Deny,
+    /// It wants fewer questions: none at all now, or no second one.
+    Rate,
+    RateLater,
+    /// It answers from another address, or another port.
+    Stray,
+    /// It has the time at an address that the node has no way to.
+    Nowhere,
     /// It sends each answer many times.
     Repeats,
     /// It sends the node to an address on its own link.
     Link,
 }
 
-pub const TRICKS: [Trick; 9] = [
+pub const TRICKS: [Trick; 14] = [
     Trick::Certificate,
     Trick::Rubbish,
     Trick::Flood,
@@ -84,6 +93,11 @@ pub const TRICKS: [Trick; 9] = [
     Trick::Error,
     Trick::Tag,
     Trick::Kiss,
+    Trick::Deny,
+    Trick::Rate,
+    Trick::RateLater,
+    Trick::Stray,
+    Trick::Nowhere,
     Trick::Repeats,
     Trick::Link,
 ];
@@ -105,6 +119,10 @@ pub struct Model {
     pub late: u64,
     /// It has the time at another address: a name, or an address.
     pub elsewhere: u8,
+    /// Its name's first address is one that the node has no way to.
+    pub detour: bool,
+    /// How much longer each of its answers for the time takes, by turns.
+    pub slow: [u64; 3],
 }
 
 impl Model {
@@ -118,6 +136,8 @@ impl Model {
             aead: Aead::Siv256,
             late: 100 * MS,
             elsewhere: 0,
+            detour: false,
+            slow: [0; 3],
         }
     }
 
@@ -141,6 +161,14 @@ pub fn list(models: &[Model]) -> Vec<Server<'static>> {
 fn address(server: usize, n: u16) -> Ipv6Addr {
     Ipv6Addr::new(0x2001, 0xdb8, server as u16, 0, 0, 0, 0, n)
 }
+
+/// An address of this server that the node has no way to.
+fn nowhere(server: usize) -> Ipv6Addr {
+    Ipv6Addr::new(0x2001, 0xdb8, server as u16, 0xdead, 0, 0, 0, 1)
+}
+
+/// The last part of the address that somebody else names for a server.
+const FALSE: u16 = 0xbad;
 
 pub const RESOLVERS: [Ipv6Addr; 2] = [
     Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x53),
@@ -361,6 +389,12 @@ pub struct Net {
     connected: bool,
     last: Vec<Option<u64>>,
     pub asked: Vec<Vec<u64>>,
+    /// How many questions for the time each server got, and how many this
+    /// flow brought.
+    pub questions: Vec<u64>,
+    turn: (u64, usize),
+    /// The cookies that were handed in.
+    cookies: BTreeSet<Vec<u8>>,
 }
 
 impl Net {
@@ -383,6 +417,9 @@ impl Net {
             connected: false,
             last: vec![None; models.len()],
             asked: vec![Vec::new(); models.len()],
+            questions: vec![0; models.len()],
+            turn: (0, 0),
+            cookies: BTreeSet::new(),
         }
     }
 
@@ -397,10 +434,14 @@ impl Net {
 
     /// Puts a packet on its way, unless it gets lost.
     fn put(&mut self, server: Option<usize>, event: Event) {
+        self.put_later(server, event, 0);
+    }
+
+    fn put_later(&mut self, server: Option<usize>, event: Event, more: u64) {
         let late = server.map_or(20 * MS, |i| self.models[i].late);
         let mut s = self.s.borrow_mut();
         if s.rng.below(100) >= self.loses {
-            let at = s.now() + MS + s.rng.below(late);
+            let at = s.now() + MS + more + s.rng.below(late);
             self.way.push((at, event));
         }
     }
@@ -437,7 +478,14 @@ impl Net {
     fn answer(&mut self, flow: u64, to: Ipv6Addr, port: u16, data: &[u8]) {
         if RESOLVERS.contains(&to) {
             assert_eq!(port, dns::PORT);
-            if let Some(answer) = self.resolve(data) {
+            if self.s.borrow_mut().rng.one_in(4) {
+                // Somebody else is quicker, and knows the question's number.
+                let (from, port) = self.stranger(to, port);
+                if let Some(answer) = self.resolve(data, true) {
+                    self.put(None, Event::Datagram(flow, from, port, answer));
+                }
+            }
+            if let Some(answer) = self.resolve(data, false) {
                 self.put(None, Event::Datagram(flow, to, port, answer));
             }
             return;
@@ -448,6 +496,13 @@ impl Net {
             return;
         }
         let asked = Asked::read(data);
+        assert!(self.cookies.insert(asked.cookie.clone()), "a cookie twice");
+        self.questions[server] += 1;
+        if self.turn.0 != flow {
+            self.turn = (flow, 0);
+        }
+        let turn = self.turn.1;
+        self.turn.1 += 1;
         let secret = u64::from_be_bytes(asked.cookie[..8].try_into().unwrap());
         let aead = model.aead;
         let out = key(secret, &context(aead, Way::Out), aead.key_len());
@@ -462,6 +517,7 @@ impl Net {
                 stratum: 2,
                 delay: 0x0400,
                 dispersion: 0x0600,
+                source: *b"GPS\0",
                 origin: asked.transmit,
                 transmit: ntp_time(s.bench.world.truth + model.wrong + off),
             }
@@ -469,19 +525,50 @@ impl Net {
         match model.trick {
             Trick::Tag => back[0] ^= 1,
             Trick::Kiss => header.stratum = 0,
+            Trick::Deny | Trick::Rate => (header.stratum, header.first) = (0, 0xe4),
+            Trick::RateLater if turn > 0 => header.stratum = 0,
             _ => {}
+        }
+        match model.trick {
+            Trick::Deny => header.source = if server % 2 == 0 { *b"DENY" } else { *b"RSTR" },
+            Trick::Rate | Trick::RateLater if header.stratum == 0 => header.source = *b"RATE",
+            _ => {}
+        }
+        let stray = model.trick == Trick::Stray;
+        if stray || self.s.borrow_mut().rng.one_in(8) {
+            // From somewhere else it is worth nothing, even with a good tag.
+            let (from, port) = self.stranger(to, port);
+            let day = 86_400 << 32;
+            let transmit = header.transmit.wrapping_add(if stray { 0 } else { day });
+            let other = Header { transmit, ..header };
+            let other = ntp_answer(aead, &back, &other, &asked.unique);
+            self.put(Some(server), Event::Datagram(flow, from, port, other));
+            if stray {
+                return;
+            }
         }
         let answer = ntp_answer(aead, &back, &header, &asked.unique);
         let times = if model.trick == Trick::Repeats { 40 } else { 1 };
         for _ in 0..times {
-            self.put(
+            self.put_later(
                 Some(server),
                 Event::Datagram(flow, to, port, answer.clone()),
+                model.slow[turn % 3],
             );
         }
     }
 
-    fn resolve(&mut self, question: &[u8]) -> Option<Vec<u8>> {
+    /// Another address with the same port, or the same with another port.
+    fn stranger(&mut self, to: Ipv6Addr, port: u16) -> (Ipv6Addr, u16) {
+        if self.s.borrow_mut().rng.one_in(2) {
+            (Ipv6Addr::from(u128::from(to) ^ 0x100), port)
+        } else {
+            (to, port ^ 1)
+        }
+    }
+
+    /// What a name server says, or a stranger in its place.
+    fn resolve(&mut self, question: &[u8], stranger: bool) -> Option<Vec<u8>> {
         let id = u16::from_be_bytes([question[0], question[1]]);
         let mut name = String::new();
         let mut at = 12;
@@ -495,6 +582,9 @@ impl Net {
         let time = name.strip_prefix("time.");
         let server = NAMES.iter().position(|n| *n == time.unwrap_or(name))?;
         let model = self.models[server];
+        if stranger {
+            return Some(dns_addresses(id, name, &[address(server, FALSE)]));
+        }
         if model.stops == Stops::Name {
             return Some(dns_answer(id, 0x8183, name, &[]));
         }
@@ -508,8 +598,12 @@ impl Net {
             let own = dns_record(&other, 28, &address(server, 1).octets());
             return Some(dns_answer(id, 0x8180, name, &[own, alias]));
         }
-        let two = [address(server, 1), address(server, 2)];
-        Some(dns_addresses(id, name, &two))
+        let first = if model.detour {
+            nowhere(server)
+        } else {
+            address(server, 1)
+        };
+        Some(dns_addresses(id, name, &[first, address(server, 2)]))
     }
 
     /// A server takes a segment.
@@ -570,8 +664,16 @@ impl Net {
                     if conn.asked != ke::REQUEST || model.stops == Stops::Keys {
                         continue;
                     }
-                    let cookie = [&conn.secret.to_be_bytes()[..], &[7; 92]].concat();
+                    // Each is another one.
+                    let secret = conn.secret.to_be_bytes();
+                    let cookies: Vec<_> = (0..8)
+                        .map(|n| [&secret[..], &[n], &[7; 91]].concat())
+                        .collect();
                     let more = match (model.elsewhere, model.trick) {
+                        (_, Trick::Nowhere) => {
+                            let address = nowhere(conn.server).to_string();
+                            vec![ke_record(record::SERVER, address.as_bytes())]
+                        }
                         (_, Trick::Link) => vec![ke_record(record::SERVER, b"fe80::1")],
                         (1, _) => {
                             let name = format!("time.{}", NAMES[conn.server]);
@@ -589,7 +691,7 @@ impl Net {
                     let answer = match model.trick {
                         Trick::Cipher => ke_record(record::AEAD, &[0, 30]),
                         Trick::Error => ke_record(0x8002, &[0, 2]),
-                        _ => ke_answer(model.aead, &vec![cookie; 8], &more),
+                        _ => ke_answer(model.aead, &cookies, &more),
                     };
                     conn.peer.write(&frame(DATA, &answer));
                     conn.peer.write(&frame(CLOSE, &[]));
@@ -684,7 +786,11 @@ impl Outside for Net {
         } else {
             let server = usize::from(to.segments()[2]);
             assert!(data.len() <= ntp::MAX_QUESTION);
+            assert_ne!(to.segments()[7], FALSE, "a stranger's answer");
             self.to(server);
+            if to == nowhere(server) {
+                return Err(NoWay);
+            }
             Some(server)
         };
         self.put(server, Event::DatagramOut(flow, to, port, data.to_vec()));
@@ -698,6 +804,10 @@ impl Outside for Net {
     }
 
     fn open_segments(&mut self, to: Ipv6Addr) -> Result<(), NoWay> {
+        assert_ne!(to.segments()[7], FALSE, "a stranger's answer");
+        if to == nowhere(usize::from(to.segments()[2])) {
+            return Err(NoWay);
+        }
         self.flows += 1;
         self.segments = self.addressed.then_some(self.flows);
         self.connected = true;

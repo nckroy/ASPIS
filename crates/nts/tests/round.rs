@@ -18,10 +18,10 @@ use std::rc::Rc;
 use aspis_interfaces::aspis::time::control::v1::types::NetworkState as N;
 use aspis_nts::dns::NoAddress;
 use aspis_nts::ke::BadAnswer;
-use aspis_nts::ntp::Unfit;
+use aspis_nts::ntp::{Kiss, Unfit};
 use aspis_nts::round::{
     AGAIN, Asker, Broken, FIRST_DELAY, HAND_IN_AGAIN, LAST_DELAY, LOOK_AGAIN, NotTaken, Note,
-    SERVER, Why,
+    RATE_DELAY, SERVER, Why,
 };
 use aspis_nts::tcp::End;
 use aspis_public_cert::Error as BadCertificate;
@@ -219,6 +219,11 @@ fn why_there_is_no_time() {
     // Without a good tag it is as if nothing came.
     assert_eq!(trick(Trick::Tag), [Why::NoTime; 3]);
     assert_eq!(trick(Trick::Kiss), [Why::Unfit(Unfit::Stratum(0)); 3]);
+    assert_eq!(trick(Trick::Deny), [Why::Unfit(Unfit::Kiss(Kiss::Deny)); 3]);
+    assert_eq!(trick(Trick::Rate), [Why::Unfit(Unfit::Kiss(Kiss::Rate)); 3]);
+    // Good answers from somewhere else are nobody's.
+    assert_eq!(trick(Trick::Stray), [Why::NoTime; 3]);
+    assert_eq!(trick(Trick::Nowhere), [Why::NoWay; 3]);
     // A time that is outside the server's own certificates.
     let month = 30 * i128::from(DAY);
     let certificate = [Why::Unfit(Unfit::Certificate); 3];
@@ -386,6 +391,195 @@ fn a_change_of_the_network_starts_the_delays_again() {
         sim.pass(FIRST_DELAY + S);
         assert_eq!(sim.asked(), asked);
     });
+}
+
+/// A portal, or anybody else on the path, can't pass for the server. So when
+/// the node comes to a good network, it asks again soon.
+#[test]
+fn a_forged_server_hasnt_shown_itself() {
+    for trick in [Trick::Certificate, Trick::Rubbish, Trick::Flood] {
+        let mut models = honest();
+        models.iter_mut().for_each(|m| m.trick = trick);
+        sim(&models, |sim| {
+            sim.pass(DAY);
+            assert_eq!(sim.off(), None);
+            for m in &mut sim.net.models {
+                m.trick = Trick::None;
+            }
+            sim.net.changes += 1;
+            assert!(sim.run(MINUTE, |sim| sim.off().is_some()), "{trick:?}");
+        });
+    }
+}
+
+/// What is there when the program starts is no change, so the first real one
+/// counts, also in the first hour.
+#[test]
+fn a_change_in_the_first_hour_counts() {
+    for (after, hidden) in [(32 * MINUTE, false), (40 * MINUTE, true)] {
+        let mut models = honest();
+        models.iter_mut().for_each(|m| m.stops = Stops::Tcp);
+        sim(&models, |sim| {
+            if hidden {
+                // The address comes late, which is a change that shortens
+                // nothing.
+                sim.net.addressed = false;
+                sim.pass(MINUTE);
+                sim.net.addressed = true;
+                sim.net.changes += 1;
+            }
+            sim.pass(after);
+            for m in &mut sim.net.models {
+                m.stops = Stops::Never;
+            }
+            let asked = sim.asked();
+            sim.net.changes += 1;
+            sim.pass(FIRST_DELAY + S);
+            assert!(sim.asked() > asked);
+            assert!(sim.run(MINUTE, |sim| sim.off().is_some()));
+        });
+    }
+}
+
+/// RFC 8915, section 4.2: only the server's own answer makes its interval
+/// short again.
+#[test]
+fn a_change_of_the_network_doesnt_shorten_the_delay() {
+    let mut models = honest();
+    models.iter_mut().for_each(|m| m.stops = Stops::Refuses);
+    sim(&models, |sim| {
+        sim.pass(DAY);
+        let before: Vec<_> = sim.net.asked.iter().map(Vec::len).collect();
+        sim.net.changes += 1;
+        sim.pass(HOUR - MINUTE);
+        // At most one try that came early, and none after it yet.
+        let after = sim.net.asked.iter().map(Vec::len);
+        let more: Vec<_> = after.zip(before).map(|(a, b)| a - b).collect();
+        assert!(more.iter().all(|m| *m <= 1), "{more:?}");
+        assert!(more.iter().sum::<usize>() >= 3, "{more:?}");
+    });
+}
+
+/// A server that names an address to which there is no way hurts itself
+/// alone.
+#[test]
+fn an_address_without_a_way_is_the_servers_fault() {
+    for liars in [1, 2] {
+        let mut models = honest();
+        for m in models.iter_mut().take(liars) {
+            m.trick = Trick::Nowhere;
+        }
+        let list = list(&models);
+        for seed in 0..40 {
+            let mut sim = Sim::new(&models, &list, world(), Disk::new());
+            sim.s.borrow_mut().rng = Rng::seeded(seed);
+            assert!(sim.run(MINUTE, |sim| sim.off().is_some()), "seed {seed}");
+            // One round was enough.
+            assert_eq!(sim.states(), [N::TRYING]);
+            assert_eq!(sim.handed(), [Ok(1)]);
+        }
+    }
+    // It waits longer each time.
+    let mut models = honest();
+    models.iter_mut().for_each(|m| m.trick = Trick::Nowhere);
+    sim(&models, |sim| {
+        sim.pass(DAY);
+        assert!(!sim.states().contains(&N::NO_ADDRESS));
+        assert!(sim.net.asked.iter().all(|a| (10..50).contains(&a.len())));
+        assert!(sim.net.questions.iter().all(|n| *n == 0));
+    });
+    // A name with one such address and a good one.
+    let mut models = honest();
+    models.iter_mut().for_each(|m| m.detour = true);
+    sim(&models, |sim| {
+        assert!(sim.run(MINUTE, |sim| sim.off().is_some()));
+        assert_eq!((sim.states(), sim.asked()), (vec![N::TRYING], 3));
+    });
+}
+
+/// RFC 5905, section 7.4: no question follows a kiss of death, and the next
+/// ones are few, or none.
+#[test]
+fn a_server_that_wants_fewer_questions() {
+    let all = |trick| {
+        let mut models = honest();
+        models.iter_mut().for_each(|m| m.trick = trick);
+        models
+    };
+    sim(&all(Trick::Deny), |sim| {
+        sim.pass(30 * DAY);
+        // Three were asked once, with one question each, and then the other
+        // two aren't enough.
+        assert_eq!(sim.asked(), 3);
+        assert_eq!(sim.net.questions.iter().sum::<u64>(), 3);
+        assert!(sim.net.questions.iter().all(|n| *n <= 1));
+        assert_eq!(sim.due, u64::MAX);
+        assert_eq!(sim.states(), [N::TRYING, N::NO_ANSWER]);
+        // No change outside alters that.
+        sim.net.changes += 1;
+        sim.pass(DAY);
+        assert_eq!(sim.asked(), 3);
+    });
+    sim(&all(Trick::Rate), |sim| {
+        sim.pass(DAY);
+        for (asked, questions) in sim.net.asked.iter().zip(&sim.net.questions) {
+            assert!(asked.windows(2).all(|w| w[1] - w[0] >= RATE_DELAY));
+            assert_eq!(asked.len() as u64, *questions);
+            assert!((5..=12).contains(questions), "{questions}");
+        }
+    });
+    // An answer from before the kiss is used, and from then on there is one
+    // question each time.
+    sim(&all(Trick::RateLater), |sim| {
+        assert!(sim.run(MINUTE, |sim| sim.off().is_some()));
+        assert_eq!(sim.handed(), [Ok(1)]);
+        assert_eq!(sim.net.questions.iter().sum::<u64>(), 6);
+        let kissed = |n: &&Note| {
+            let rate = Kiss::Rate;
+            matches!(n, Note::Kissed { kiss, .. } if *kiss == rate)
+        };
+        assert_eq!(sim.s.borrow().notes.iter().filter(kissed).count(), 3);
+        sim.pass(10 * DAY);
+        let handed = sim.handed();
+        assert!(handed.len() > 30 && handed.iter().all(Result::is_ok));
+        for (asked, questions) in sim.net.asked.iter().zip(&sim.net.questions) {
+            assert!(asked.windows(2).all(|w| w[1] - w[0] >= RATE_DELAY));
+            assert_eq!(asked.len() as u64 + 1, *questions);
+        }
+    });
+    // One that denies is left out, and the others are enough.
+    let mut models = honest();
+    models[0].trick = Trick::Deny;
+    sim(&models, |sim| {
+        sim.pass(10 * DAY);
+        assert!(sim.handed().len() > 30);
+        assert!(sim.net.asked[0].len() <= 1);
+    });
+}
+
+/// Of a server's three answers, the one that was under way for the shortest
+/// time counts, whichever it is.
+#[test]
+fn the_quickest_answer_counts() {
+    for quick in 0..3 {
+        let mut models = honest();
+        for m in &mut models {
+            m.late = 1;
+            m.slow = [600 * MS; 3];
+            m.slow[quick] = 10 * MS;
+        }
+        sim(&models, |sim| {
+            assert!(sim.run(MINUTE, |sim| sim.off().is_some()));
+            let s = sim.s.borrow();
+            let taken = s.notes.iter().find_map(|n| match n {
+                Note::Taken { agreed, .. } => Some(agreed.uncertainty()),
+                _ => None,
+            });
+            // Half of the way, 31 ms of the server's own, 50 ms of margin.
+            let taken = taken.unwrap();
+            assert!(taken < 120 * MS, "answer {quick}: {taken}");
+        });
+    }
 }
 
 #[test]
