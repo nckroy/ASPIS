@@ -105,7 +105,6 @@ Everything else in those edits is Claude's default, the details of the second pr
 - **Still open, each with its owner:**
   - `pressed`'s first real caller, the power key's driver, which C20b builds and C72 then connects ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6);
   - the phases' default times, which are guesses until C72 measures them with the real servers, on the CI runner with 4 virtual CPUs (central processing units) too;
-  - `aspis.lifecycle/1`'s liveness method (C73);
   - the exchange between storage and the entropy service that rewrites the seed (C72, with C21 and C22);
   - what the hardware watchdog and its driver do while a shutdown runs (C73);
   - a warm reset, if the Raspberry Pi 4 doesn't keep RAM across `SYSTEM_RESET` (MH; rule 2);

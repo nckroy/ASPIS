@@ -144,7 +144,7 @@ Claude drafted this record from the project owner's decisions.
   - the tuning values of rules 2 and 10 on the Raspberry Pi 4, where nothing of ASPIS runs yet, and how long to wait after the pressure eventcount, which no program acts on yet. The first chunk whose runtime gives memory back on that signal measures the second;
   - classes for memory objects and jobs (C22 and C49);
   - restarting the memory server instead of rebooting (C73);
-  - what a manager does with a job that the memory server has cut off. The memory server reports it to its own manager as `degraded`, with the job's number, and the root server logs that and does no more (C73, C49).
+  - what a manager does with a job that the memory server has cut off. The memory server reports it to its own manager as `degraded`, with the job's number. The root server ends that entry's run, which counts as any other end ([0082](0082-supervision-of-system-servers.md), rule 1; C73). What the process manager does with one of its jobs is C49's.
 
 ## References
 
