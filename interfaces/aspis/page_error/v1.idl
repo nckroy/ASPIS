@@ -36,8 +36,8 @@ interface page_error {
     /// The object was deleted.
     error object_deleted = 3;
 
-    /// The volume has stopped, and serves no page until it is mounted
-    /// again.
+    /// The volume's disk can't be reached, so no page of it can be read now.
+    /// A volume that has stopped taking changes still supplies its pages.
     [retry(later)]
     error volume_offline = 4;
 

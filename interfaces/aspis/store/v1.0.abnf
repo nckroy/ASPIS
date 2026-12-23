@@ -159,6 +159,19 @@ m-info--rep---tail = tail-count *m-info--rep---opt
     ; constraint: exactly tail-count m-info--rep---opt elements
 m-info--rep---opt = m-info--rep---unknown
 
+; method 12 "revert": the request, strict
+m-revert--req = object-id %x00.00.00.00
+
+; method 12 "revert": the reply
+m-revert--rep = m-revert--rep---tail
+m-revert--rep---unknown = m-revert--rep---unknown-tag octets
+m-revert--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-revert--rep---tail = tail-count *m-revert--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-revert--rep---opt elements
+m-revert--rep---opt = m-revert--rep---unknown
+
 ; error "object_exists": its detail
 e-object-exists = e-object-exists---tail
 e-object-exists---unknown = e-object-exists---unknown-tag octets
@@ -268,3 +281,23 @@ e-media-error---tail = tail-count *e-media-error---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-media-error---opt elements
 e-media-error---opt = e-media-error---unknown
+
+; error "too_many_open": its detail
+e-too-many-open = e-too-many-open---tail
+e-too-many-open---unknown = e-too-many-open---unknown-tag octets
+e-too-many-open---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-too-many-open---tail = tail-count *e-too-many-open---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-too-many-open---opt elements
+e-too-many-open---opt = e-too-many-open---unknown
+
+; error "write_back_unfinished": its detail
+e-write-back-unfinished = e-write-back-unfinished---tail
+e-write-back-unfinished---unknown = e-write-back-unfinished---unknown-tag octets
+e-write-back-unfinished---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-write-back-unfinished---tail = tail-count *e-write-back-unfinished---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-write-back-unfinished---opt elements
+e-write-back-unfinished---opt = e-write-back-unfinished---unknown

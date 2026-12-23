@@ -42,6 +42,7 @@ ok@m-create--reply	failed aspis.store/1!too_large
 ok@m-create--reply	failed aspis.store/1!no_space
 ok@m-create--reply	failed aspis.store/1!volume_offline
 ok@m-create--reply	failed aspis.store/1!media_error
+ok@m-create--reply	failed aspis.store/1!too_many_open
 ok@m-create--reply	refused aspis.rpc/1!malformed
 ok@m-create--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-create--results	{"memory":{"cap":0},"errors":{"cap":1},"@3":"AQI"}
@@ -91,6 +92,7 @@ ok@m-open--reply	failed aspis.store/1!too_large
 ok@m-open--reply	failed aspis.store/1!over_maximum
 ok@m-open--reply	failed aspis.store/1!volume_offline
 ok@m-open--reply	failed aspis.store/1!media_error
+ok@m-open--reply	failed aspis.store/1!too_many_open
 ok@m-open--reply	refused aspis.rpc/1!malformed
 ok@m-open--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-open--results	{"memory":{"cap":0},"errors":{"cap":1},"size":"1"}
@@ -134,6 +136,7 @@ ok@m-open-read-only--reply	ok
 ok@m-open-read-only--reply	failed aspis.store/1!no_such_object
 ok@m-open-read-only--reply	failed aspis.store/1!volume_offline
 ok@m-open-read-only--reply	failed aspis.store/1!media_error
+ok@m-open-read-only--reply	failed aspis.store/1!too_many_open
 ok@m-open-read-only--reply	refused aspis.rpc/1!malformed
 ok@m-open-read-only--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-open-read-only--results	{"memory":{"cap":0},"errors":{"cap":1},"size":"1"}
@@ -224,6 +227,7 @@ ok@m-commit--reply	failed aspis.store/1!invalid_set
 ok@m-commit--reply	failed aspis.store/1!no_such_object
 ok@m-commit--reply	failed aspis.store/1!volume_offline
 ok@m-commit--reply	failed aspis.store/1!media_error
+ok@m-commit--reply	failed aspis.store/1!write_back_unfinished
 ok@m-commit--reply	refused aspis.rpc/1!malformed
 ok@m-commit--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-commit--results	{"@1":"AQI"}
@@ -403,6 +407,7 @@ ok@m-close--reply	ok
 ok@m-close--reply	failed aspis.store/1!no_such_object
 ok@m-close--reply	failed aspis.store/1!volume_offline
 ok@m-close--reply	failed aspis.store/1!media_error
+ok@m-close--reply	failed aspis.store/1!write_back_unfinished
 ok@m-close--reply	refused aspis.rpc/1!malformed
 ok@m-close--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-close--results	{"@1":"AQI"}
@@ -459,6 +464,31 @@ err@m-info--reply	OK {"block_size":1,"blocks":"1","available":"1"}
 err@m-info--reply	ok {"block_size":1,"blocks":1,"available":"1"}
 errc@m-info--reply	ok {"block_size":99999999999999999999,"blocks":"1","available":"1"}
 err@m-info--reply	ok {"blocks":"1","block_size":1,"available":"1"}
+ok@m-revert--args	{"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+ok@m-revert--call	aspis.store/1/revert 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+ok@m-revert--call	aspis.store/1/revert 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-revert--args	{"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@m-revert--call	aspis.store/1/revert 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+err@m-revert--args	{ "object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+err@m-revert--call	aspis.store/1/revert 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "object":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000"}
+err@m-revert--args	{ "object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+err@m-revert--call	aspis.store/1/revert 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "object":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
+ok@m-revert--results	{}
+ok@m-revert--reply	ok {}
+ok@m-revert--reply	ok
+ok@m-revert--reply	failed aspis.store/1!no_such_object
+ok@m-revert--reply	failed aspis.store/1!volume_offline
+ok@m-revert--reply	failed aspis.store/1!media_error
+ok@m-revert--reply	refused aspis.rpc/1!malformed
+ok@m-revert--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-revert--results	{"@1":"AQI"}
+ok@m-revert--reply	ok {"@1":"AQI"}
+err@m-revert--results	{ }
+err@m-revert--reply	ok { }
+err@m-revert--reply	OK {}
+err@m-revert--results	{ "@1":"AQI"}
+err@m-revert--reply	ok { "@1":"AQI"}
+err@m-revert--reply	OK {"@1":"AQI"}
 ok@e-object-exists	{}
 ok@e-object-exists	{"@1":"AQI"}
 err@e-object-exists	{ }
@@ -518,3 +548,11 @@ ok@e-media-error	{}
 ok@e-media-error	{"@1":"AQI"}
 err@e-media-error	{ }
 err@e-media-error	{ "@1":"AQI"}
+ok@e-too-many-open	{}
+ok@e-too-many-open	{"@1":"AQI"}
+err@e-too-many-open	{ }
+err@e-too-many-open	{ "@1":"AQI"}
+ok@e-write-back-unfinished	{}
+ok@e-write-back-unfinished	{"@1":"AQI"}
+err@e-write-back-unfinished	{ }
+err@e-write-back-unfinished	{ "@1":"AQI"}

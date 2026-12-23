@@ -3840,6 +3840,24 @@ impl store::Server for Storage {
         Ok(store::methods::close::Reply { unknown_: u() })
     }
 
+    fn revert<'a>(
+        &'a mut self,
+        _: &Ctx<'a, Cap>,
+        req: store::methods::revert::Request<'a>,
+    ) -> Result<store::methods::revert::Reply<'a>, SFail<'a>> {
+        let id = ObjectId::from_octets(req.object);
+        // `stat` says nothing of an object whose deletion isn't committed.
+        let owner = self.volume.owner(id);
+        owner
+            .and_then(|o| match o {
+                Some(OWNER) => self.volume.revert(id),
+                _ => Err(StoreError::NoSuchObject),
+            })
+            .map_err(|e| store_error(&self.volume, e, too_large()))?;
+        self.open.remove(&req.object);
+        Ok(store::methods::revert::Reply { unknown_: u() })
+    }
+
     fn info<'a>(
         &'a mut self,
         _: &Ctx<'a, Cap>,
@@ -3959,7 +3977,7 @@ fn a_manager_keeps_an_object() {
     let (refused, none) = (Outcome::Refused, Disposition::NONE);
     let mut l = Loop::new(Storage::new(), 0);
     l.badge = STORE;
-    for _ in 0..3 {
+    for _ in 0..5 {
         let all = Rights(Rights::READ.0 | Rights::WRITE.0);
         let pair = (l.world.make(memory(all, false)), l.world.make(session()));
         l.server.ready.push(pair);
@@ -4057,7 +4075,7 @@ fn a_manager_keeps_an_object() {
     assert_eq!(got.reply.size, 9000);
     let reader = got.caps.take(got.reply.memory).unwrap();
     assert_eq!(c.channel.world.ids[&reader.0].rights, Rights::READ);
-    assert_eq!(c.channel.server.ready.len(), 2);
+    assert_eq!(c.channel.server.ready.len(), 4);
 
     // An attribute of the longest value comes back whole.
     let ask = |attribute| m::attribute::Request {
@@ -4094,12 +4112,29 @@ fn a_manager_keeps_an_object() {
     let before = c.info(&OPTS, info()).unwrap();
     assert_eq!((before.block_size, before.blocks), (4096, 2048));
 
-    // A deletion counts once it is committed.
-    let delete = m::delete::Request {
+    // A revert goes back to the last commit, and closes the object. It
+    // undoes a deletion that nobody committed too.
+    let revert = |n| m::revert::Request {
+        object: object(n),
+        unknown_: u(),
+    };
+    c.revert(&OPTS, revert(1)).unwrap();
+    assert!(c.channel.server.open.is_empty());
+    let got = c.open(&OPTS, open(1, 0)).unwrap();
+    assert_eq!(got.reply.size, 5000);
+    assert_eq!(app_error!(c.revert(&OPTS, revert(3))).0, "no_such_object");
+    let delete = || m::delete::Request {
         object: object(1),
         unknown_: u(),
     };
-    c.delete(&OPTS, delete).unwrap();
+    c.delete(&OPTS, delete()).unwrap();
+    assert_eq!(app_error!(c.open(&OPTS, open(1, 0))).0, "no_such_object");
+    c.revert(&OPTS, revert(1)).unwrap();
+    let got = c.open(&OPTS, open(1, 0)).unwrap();
+    assert_eq!(got.reply.size, 5000);
+
+    // A deletion counts once it is committed.
+    c.delete(&OPTS, delete()).unwrap();
     assert_eq!(app_error!(c.open(&OPTS, open(1, 0))).0, "no_such_object");
     assert_eq!(
         app_error!(c.create(&OPTS, create(1, 0, 0))).0,

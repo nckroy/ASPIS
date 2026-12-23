@@ -85,6 +85,18 @@ interface store {
     /// ends so is durable shows once the volume is mounted again.
     error media_error = 11;
 
+    /// As many objects are open as the server has room for, or as one
+    /// manager may have. Close one first.
+    [refused]
+    error too_many_open = 12;
+
+    /// The object's changes, or the set's, couldn't all be written back in
+    /// the time that one call may take. Nothing is committed, and an object
+    /// that was to be closed is still open. What was written stays, so the
+    /// next try has only the rest to do.
+    [refused, retry(later)]
+    error write_back_unfinished = 13;
+
     /// Creates an object of `size` octets, all zero, and opens it.
     ///
     /// - `memory` is the object's octets, as `open` gives it.
@@ -94,7 +106,8 @@ interface store {
     /// The object exists for good once a commit names it.
     @1 create(object: id, size: u64, maximum: u64)
         -> (memory: cap<aspis.kernel.memory/1, read, write>, errors: cap<aspis.page_error/1>)
-        error(object_exists, invalid_object, too_large, no_space, volume_offline, media_error);
+        error(object_exists, invalid_object, too_large, no_space, volume_offline, media_error,
+              too_many_open);
 
     /// Opens an object to read and write it.
     ///
@@ -108,13 +121,13 @@ interface store {
     /// however. A larger maximum than it was made for is `over_maximum`.
     @2 open(object: id, maximum: u64)
         -> (memory: cap<aspis.kernel.memory/1, read, write>, errors: cap<aspis.page_error/1>, size: u64)
-        error(no_such_object, too_large, over_maximum, volume_offline, media_error);
+        error(no_such_object, too_large, over_maximum, volume_offline, media_error, too_many_open);
 
     /// Opens an object only to read it. If it isn't open yet, its memory is
     /// made for its size.
     @3 open_read_only(object: id)
         -> (memory: cap<aspis.kernel.memory/1, read>, errors: cap<aspis.page_error/1>, size: u64)
-        error(no_such_object, volume_offline, media_error);
+        error(no_such_object, volume_offline, media_error, too_many_open);
 
     /// Makes an object `size` octets long. Octets it gains are zero.
     @4 resize(object: id, size: u64)
@@ -127,9 +140,9 @@ interface store {
     /// A write that runs beside the commit may be in it or not. An object
     /// without changes may be in the set.
     @5 commit(objects: seq<id, max_set>)
-        error(invalid_set, no_such_object, volume_offline, media_error);
+        error(invalid_set, no_such_object, volume_offline, media_error, write_back_unfinished);
 
-    /// Deletes an object. Every call but `commit` then says
+    /// Deletes an object. Every call but `commit` and `revert` then says
     /// `no_such_object`, and its pages can't be used any more. The deletion
     /// is durable, and the ID free, once a commit names the object.
     @6 delete(object: id) error(no_such_object, volume_offline, media_error);
@@ -151,10 +164,20 @@ interface store {
     /// Changes that nobody committed stay, and a later open shows them, but
     /// they are lost if the volume is mounted again first. Closing an object
     /// that isn't open does nothing.
-    @10 close(object: id) error(no_such_object, volume_offline, media_error);
+    @10 close(object: id)
+        error(no_such_object, volume_offline, media_error, write_back_unfinished);
 
     /// The volume: its block's size in octets, how many blocks it has, and
     /// how many octets more its objects can grow by, all together.
     [readonly]
     @11 info() -> (block_size: u32, blocks: u64, available: u64);
+
+    /// Drops every change of an object since its last commit, its deletion
+    /// too, and closes it: its memory object goes, and every mapping of it.
+    /// An object that was never committed is gone.
+    ///
+    /// A manager that starts again after a crash finds the changes of its
+    /// last run, since only the storage server's own restart drops them.
+    /// This is its way back to what it committed.
+    @12 revert(object: id) error(no_such_object, volume_offline, media_error);
 }

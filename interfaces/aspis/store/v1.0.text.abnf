@@ -224,6 +224,20 @@ m-info--results---a3 = *1( "," m-info--results---unknowns )
     ; constraint: ascending m-info--results---unknown-tag
 m-info--reply = %s"ok" [ SP m-info--results ] / outcome-word SP error-ref
 
+; method 12 "revert": the request, strict
+m-revert--args = "{" m-revert--args--object "}"
+m-revert--args--object = %x22 %s"object" %x22 ":" json-id
+m-revert--call = %s"aspis.store/1/revert" SP object-id-text [ SP m-revert--args ]
+
+; method 12 "revert": the reply
+m-revert--results = "{" *1( m-revert--results---unknowns ) "}"
+    ; constraint: ascending m-revert--results---unknown-tag
+m-revert--results---unknown = %x22 "@" m-revert--results---unknown-tag %x22 ":" json-bytes
+m-revert--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-revert--results---unknowns = m-revert--results---unknown *( "," m-revert--results---unknown )
+m-revert--reply = %s"ok" [ SP m-revert--results ] / outcome-word SP error-ref
+
 ; error "object_exists": its detail
 e-object-exists = "{" *1( e-object-exists---unknowns ) "}"
     ; constraint: ascending e-object-exists---unknown-tag
@@ -326,3 +340,19 @@ e-media-error---unknown = %x22 "@" e-media-error---unknown-tag %x22 ":" json-byt
 e-media-error---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-media-error---unknowns = e-media-error---unknown *( "," e-media-error---unknown )
+
+; error "too_many_open": its detail
+e-too-many-open = "{" *1( e-too-many-open---unknowns ) "}"
+    ; constraint: ascending e-too-many-open---unknown-tag
+e-too-many-open---unknown = %x22 "@" e-too-many-open---unknown-tag %x22 ":" json-bytes
+e-too-many-open---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-too-many-open---unknowns = e-too-many-open---unknown *( "," e-too-many-open---unknown )
+
+; error "write_back_unfinished": its detail
+e-write-back-unfinished = "{" *1( e-write-back-unfinished---unknowns ) "}"
+    ; constraint: ascending e-write-back-unfinished---unknown-tag
+e-write-back-unfinished---unknown = %x22 "@" e-write-back-unfinished---unknown-tag %x22 ":" json-bytes
+e-write-back-unfinished---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-write-back-unfinished---unknowns = e-write-back-unfinished---unknown *( "," e-write-back-unfinished---unknown )
