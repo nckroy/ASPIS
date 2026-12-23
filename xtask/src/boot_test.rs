@@ -604,11 +604,19 @@ const DEVICES: Run = Run {
         // A new device manager asks for them, and leaves them running.
         "started watchdog run 3",
         "started power-key run 3",
-        // Not ready within the 5 s, or 10 s, that they have.
+        // Not ready within the 20 s, or 10 s, that they have.
         "late virtio-",
         "late pcie",
     ],
     script: &[
+        // A job that has no run yet says something else (`steady`).
+        ("ever:started device-manager run 1 ", ""),
+        ("ever:started watchdog run 1 ", ""),
+        ("ever:started power-key run 1 ", ""),
+        ("ever:started t-watchdog run 1 ", ""),
+        ("ever:started pcie run 1 ", ""),
+        ("ever:started t-no-role run 1 ", ""),
+        ("ever:started t-entropy run 1 ", ""),
         ("the watchdog is armed, and its driver may end", "jobs"),
         ("jobs of t-watchdog: ", "restart watchdog"),
         ("the new run found it armed, and disarmed it", "entries"),
@@ -734,6 +742,14 @@ const FAULTS: Run = Run {
         "late ",
     ],
     script: &[
+        ("ever:started device-manager run 1 ", ""),
+        ("ever:started watchdog run 1 ", ""),
+        ("ever:started power-key run 1 ", ""),
+        ("ever:started pcie run 1 ", ""),
+        ("ever:started virtio-rng run 1 ", ""),
+        ("ever:started virtio-blk run 1 ", ""),
+        ("ever:started virtio-blk-1 run 1 ", ""),
+        ("ever:started virtio-net run 1 ", ""),
         ("ever:t-load-disk: pass ", ""),
         ("ever:t-load-boot-disk: pass ", ""),
         ("ever:t-load-link: pass ", ""),
@@ -1330,6 +1346,21 @@ mod tests {
         }
         assert_eq!(orders.len(), 6);
         assert!((1..6).all(|n| !orders[..n].contains(&orders[n])));
+    }
+
+    /// What `jobs` says of an entry must be the same each time, and it isn't
+    /// before the entry has a run. So a script asks only once each one has.
+    #[test]
+    fn jobs_are_asked_for_once_all_have_a_run() {
+        for r in [&DEVICES, &FAULTS] {
+            let first = r.script.iter().position(|(_, send)| *send == "jobs");
+            let before = &r.script[..first.expect("it asks")];
+            for of in &r.steady[1..] {
+                let name = of.strip_prefix("jobs of ").and_then(|n| n.split_once(':'));
+                let wait = format!("ever:started {} run 1 ", name.expect("a name").0);
+                assert!(before.contains(&(wait.as_str(), "")), "{}: {wait}", r.name);
+            }
+        }
     }
 
     /// What the root server couldn't say may have been that it failed.
