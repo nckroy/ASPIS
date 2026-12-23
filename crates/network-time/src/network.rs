@@ -15,8 +15,8 @@
 
 use core::net::Ipv6Addr;
 
-use aspis_nts::ke;
 use aspis_nts::round::NoWay;
+use aspis_nts::{dns, ke};
 use aspis_rt::slots::CSlot;
 use aspis_session::{Caller, Kernel};
 
@@ -197,9 +197,10 @@ impl<'a, K: Kernel, M: Machine> Network<'a, K, M> {
         self.changes
     }
 
-    /// Whether the node reaches the world, as far as is known. **A server's
-    /// address that can't be reached doesn't change it.** A packet that found
-    /// no route does, until the next turn.
+    /// Whether the node reaches the world, as far as is known. **An address
+    /// that somebody named doesn't change it** ([`Network::is_named`]). A
+    /// packet that found no route for another reason does, until the next
+    /// turn.
     pub(crate) fn is_addressed(&self) -> bool {
         self.flows.is_some() && self.place.is_usable() && !self.no_way
     }
@@ -232,10 +233,21 @@ impl<'a, K: Kernel, M: Machine> Network<'a, K, M> {
         self.kept(r, machine).ok_or(NoWay)
     }
 
-    fn went(&mut self, r: Result<Went, Lost>, machine: &mut M) -> Result<(), NoWay> {
+    /// Whether a packet goes to a name server of the node's and asks it for
+    /// no name. Then a time server or a DNS answer named that address.
+    ///
+    /// **Whoever named it is at fault if it can't be reached.** These flows
+    /// reach nobody else on the node's own link (ADR 0089, rule 1). So only
+    /// here can one address be silent while the way out is there.
+    fn is_named(&self, to: Ipv6Addr, asks_a_name: bool) -> bool {
+        !asks_a_name && self.place.name_servers.contains(&to)
+    }
+
+    fn went(&mut self, r: Result<Went, Lost>, named: bool, machine: &mut M) -> Result<(), NoWay> {
         match self.kept(r, machine).ok_or(NoWay)? {
             Went::Out => self.no_way = false,
             Went::Nowhere => {}
+            Went::NoWay if named => return Err(NoWay),
             Went::NoWay => {
                 self.no_way = true;
                 return Err(NoWay);
@@ -255,7 +267,9 @@ impl<'a, K: Kernel, M: Machine> Network<'a, K, M> {
     ) -> Result<(), NoWay> {
         let flows = self.flows.as_mut().ok_or(NoWay)?;
         let r = flows.datagrams.send(to, None, data, by);
-        self.went(r, machine)
+        // `aspis-nts` asks nobody for the time at a name server's port 53.
+        let named = self.is_named(to.0, to.1 == dns::PORT);
+        self.went(r, named, machine)
     }
 
     pub(crate) fn send_segment(
@@ -271,7 +285,8 @@ impl<'a, K: Kernel, M: Machine> Network<'a, K, M> {
         }
         let to = (peer, ke::PORT);
         let r = flows.segments.send(to, self.ends.local, segment, by);
-        self.went(r, machine)
+        let named = self.is_named(peer, false);
+        self.went(r, named, machine)
     }
 
     pub(crate) fn receive_datagram(

@@ -167,6 +167,83 @@ fn a_name_server_that_lies() {
     }
 }
 
+/// The operator's name servers, of which one is on the link and answers
+/// nothing.
+fn one_is_dead(w: &World, dead_first: bool) {
+    let mut both = [Some(common::RESOLVER), Some(ip::DEAD), None];
+    if dead_first {
+        both.swap(0, 1);
+    }
+    w.ip.inside.borrow_mut().worker.name_servers(both);
+}
+
+/// Somebody names the address of a name server on the link, which is silent.
+/// The network server lets packets go there, and finds nobody. That is the
+/// fault of whoever named it, and not the network's: the round goes on.
+#[test]
+fn a_silent_name_server_on_the_link() {
+    let _turn = turn();
+    let ways: [(&str, fn(&mut Plan)); 3] = [
+        ("time", |p| p.elsewhere = Some((ip::DEAD, 123))),
+        // Where names are asked for.
+        ("names", |p| p.elsewhere = Some((ip::DEAD, 53))),
+        ("keys", |_| ()),
+    ];
+    for (what, names_it) in ways {
+        for dead_first in [false, true] {
+            let mut w = World::new(1);
+            one_is_dead(&w, dead_first);
+            w.fates = vec![names_it; 2];
+            if what == "keys" {
+                // Whoever gives the names lies about two of them.
+                w.names[..2].fill(vec![ip::DEAD]);
+            }
+            let mut p = w.program();
+            let case = format!("{what}, {dead_first}");
+            assert!(w.go_for_a_date(&mut p, ROUND), "{case}");
+            w.is_right();
+            // One round was enough, and the log has who was at fault.
+            assert_eq!(w.said(), [N::NO_ADDRESS, N::TRYING], "{case}");
+            let named = w.lines("there is no way to its address");
+            let all = w.order.len();
+            assert_eq!(named, all - 3, "{case}: {:?}", w.rig.lines());
+            assert!(named >= 1, "{case}");
+            w.end(p);
+        }
+    }
+}
+
+/// Three servers give no time, and one of those names the silent name server.
+/// Nobody is asked more often for that.
+#[test]
+fn the_delays_grow_though_a_name_server_is_silent() {
+    let _turn = turn();
+    let mut asked = Vec::new();
+    for names_it in [dead, |p: &mut Plan| p.elsewhere = Some((ip::DEAD, 123))] {
+        let mut w = World::new(1);
+        one_is_dead(&w, false);
+        w.fates = vec![names_it, |p| p.stops = Stops::Time, |p| {
+            p.stops = Stops::Time
+        }];
+        let mut p = w.program();
+        assert!(!w.go_for_a_date(&mut p, 1_800_000));
+        w.has_no_date();
+        let told = w.said().iter().filter(|s| **s == N::NO_ADDRESS).count();
+        assert_eq!(told, 1, "before it had an address");
+        asked.push(
+            w.order
+                .iter()
+                .map(|n| w.servers[*n].did)
+                .collect::<Vec<_>>(),
+        );
+        w.end(p);
+    }
+    println!("{asked:?}");
+    for did in asked.iter().flatten() {
+        assert!(did.connections <= 16, "{asked:?}");
+    }
+}
+
 /// Two servers break off, at each stage there is, or are wrong in some other
 /// way. The other three do.
 #[test]
@@ -317,6 +394,31 @@ fn a_restore() {
         assert!(w.now() - now >= 10_000);
         w.is_right();
         assert_eq!(w.lines("the machine was restored"), 1);
+        w.end(p);
+    }
+}
+
+/// A restore in the middle of a turn, just before the first packet to the
+/// name server, or before the first segment to a time server. It doesn't go
+/// out.
+#[test]
+fn a_restore_in_the_middle_of_a_turn() {
+    let _turn = turn();
+    // The flow for names is mapped twice, and then the one for segments.
+    for (flow, asked) in [(2, 0), (3, 1)] {
+        let mut w = World::new(1);
+        let mut p = w.program();
+        let c = w.rig.entropy.c.clone();
+        *w.rig.did.at_map.borrow_mut() = Some((flow, Box::new(move || c.restore())));
+        assert!(w.go(&mut p, ROUND, |w| w.rig.did.maps.get() == flow));
+        // The entropy service notices at its next request.
+        w.go(&mut p, 14_000, |_| false);
+        assert!(!p.asks());
+        assert_eq!((w.order.len(), w.connections()), (asked, 0));
+        assert_eq!(w.lines("the machine was restored"), 1);
+        w.rig.entropy.c.reseed();
+        assert!(w.go_for_a_date(&mut p, ROUND));
+        w.is_right();
         w.end(p);
     }
 }
