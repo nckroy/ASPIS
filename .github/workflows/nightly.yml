@@ -7,8 +7,9 @@
 # that a change doesn't run: with 8 cores, and with 1 core on the second
 # configuration (C19), and with the drivers (C20b), the device runs on 1 core
 # and the fault runs on 1 and 8, six boots of 40 to 90 s each on the
-# development Mac, and with the memory server (C83), its two manifests on 8
-# cores and the first on the second configuration.
+# development Mac, with the memory server (C83), its two manifests on 8 cores
+# and the first on the second configuration, and with the entropy service
+# (C21), nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in seven shards, and the ABNF differential on 20,000 generated
@@ -20,11 +21,11 @@
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, the second after
-# crates/memory-server's, crates/pager's (C83) and crates/entropy's (C21) at
-# 20 times and crates/storage's at 5 times (C22), and the third after
-# crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
-# crates/manager's, crates/names's and crates/display's at 20 times and
-# crates/store's at 5 times.
+# crates/memory-server's, crates/pager's (C83), crates/entropy's and
+# crates/random's (C21) at 20 times and crates/storage's at 5 times (C22), and
+# the third after crates/devices's, crates/pci's, crates/virtio's,
+# crates/driver's, crates/manager's, crates/names's and crates/display's at 20
+# times and crates/store's at 5 times.
 
 name: Nightly
 
@@ -418,20 +419,21 @@ jobs:
       # In shard 2 only, outside its TLC budget, since shard 1's step above
       # is estimated to be near its timeout already: aspis-memory's simulated memory
       # server, its allocator and its lending rule (C83) take 85 seconds at
-      # 20 times on a developer's machine, aspis-pager's sweeps 5, and
-      # aspis-entropy's sequences against its model (C21) 11.
+      # 20 times on a developer's machine, aspis-pager's sweeps 5,
+      # aspis-entropy's sequences against its model (C21) 11, and
+      # aspis-random's clients of a service that fails (C21) 12.
       # aspis-storage's clients of the storage server, with crashes and
       # faults, its disk and its model of the kernel's memory objects beside
       # kvm (C22) take 60 to 90 seconds at 5 times there, on the store that
       # encrypts, and shard 3's step, which has aspis-store, has no room for
-      # them. That makes 190 seconds in all, and 20 more for the build.
-      # Unmeasured on CI, whose runners are 2 to 3 times slower: 7 to 10.5
+      # them. That makes 202 seconds in all, and 20 more for the build.
+      # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
       # minutes. With TLC's 65 that stays within the job's 85.
-      - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count, and storage-server runs, 5 times
+      - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
-        timeout-minutes: 12
+        timeout-minutes: 14
         run: |
-          cargo test --locked --release -p aspis-memory -p aspis-pager -p aspis-entropy
+          cargo test --locked --release -p aspis-memory -p aspis-pager -p aspis-entropy -p aspis-random
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-storage
         env:
           KSCHED_RUNS_SCALE: "20"
