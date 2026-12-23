@@ -11,7 +11,7 @@ use aspis_ceremony::{
     run::{Awaited, End, Known, Service, Step, Stop},
     world::SECOND,
 };
-use node::{Call, Fate, MINUTE, Node, person::Person, sim, watch::is_whole};
+use node::{Call, Fate, MINUTE, Node, Outcome, person::Person, sim, watch::is_whole};
 
 /// A new node whose person has answered everything, and which has no key
 /// ready yet.
@@ -251,4 +251,24 @@ fn a_node_without_a_clock_founds_nothing() {
     node.time.borrow_mut().ahead = None;
     let (step, why) = stopped(&mut node);
     assert_eq!((step, why), (Step::Clock, Stop::NoClock));
+}
+
+/// The power fails before the first key is made. The node trusts its clock at
+/// the next start, since the run has waited until that was stored.
+#[test]
+fn the_clocks_trust_is_stored_before_a_key_is_made() {
+    let mut node = Node::new(7);
+    let mut person = Person::new();
+    person.prepare(&mut node);
+    assert!(!node.time.borrow().is_shown(node.now()));
+    node.fates = Box::new(|_, call| match call {
+        Call::Make => Fate::Crash {
+            done: false,
+            power: true,
+        },
+        _ => Fate::Well,
+    });
+    assert_eq!(node.run(), Outcome::Crashed);
+    node.idle(node.now() + 60 * SECOND, |_| false);
+    assert!(node.time.borrow().is_shown(node.now()));
 }

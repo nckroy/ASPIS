@@ -7,6 +7,7 @@
 //! - There is no realm, or there is a whole one whose root key's file opens
 //!   with the recovery key on the ceremony's disk.
 //! - Nothing is changed while a question is open for what is there now.
+//! - The node will trust its clock after its next start before a key is made.
 //! - No key is destroyed that question 6 didn't show.
 //! - A person's time is confirmed as they meant it.
 //! - No line of the log has a private key or a recovery key.
@@ -38,6 +39,8 @@ pub struct Watch {
     pub is_time_wrong: bool,
     /// The last tree that was handed in: each path with its record.
     pub tree: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Whether something was changed after the clock's step.
+    is_past_the_clock: bool,
     /// The octets of its call.
     pub message: usize,
 }
@@ -45,6 +48,7 @@ pub struct Watch {
 impl Watch {
     pub fn begin(&mut self) {
         self.changed = false;
+        self.is_past_the_clock = false;
     }
 
     /// What is confirmed for a moment of which this is the truth.
@@ -80,6 +84,17 @@ pub fn before_change(node: &mut Node, call: Call) {
             !is_asked,
             "{call:?} while a question is open:\n{}",
             node.told()
+        );
+    }
+    let is_before = matches!(call, Call::Confirm | Call::Write(_));
+    if !is_before && !std::mem::replace(&mut node.watch.is_past_the_clock, true) {
+        // Otherwise a node with a realm could start without a time. What
+        // becomes of the clock later is another matter, as when public time
+        // servers confirm the time again.
+        let clock = node.time.borrow().shown(node.now());
+        assert!(
+            clock.trust_stored || clock.confirmed > clock.by_person,
+            "{call:?} before the clock's trust is stored"
         );
     }
     let shown = |line: String| {

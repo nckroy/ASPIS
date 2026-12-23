@@ -44,16 +44,17 @@
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
 # of the key service (C25) and crates/crash-copy's lives of a disk's places
-# (C85) at 3 times, the second after crates/memory-server's, crates/pager's
-# (C83), crates/entropy's and crates/random's (C21) at 20 times and
-# crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
-# crates/net's and crates/ip-server's at 20 times, and crates/nts's time from
-# public servers (C34c) and crates/keys' root-key sessions (C35), at 20 times
-# too, and the third after crates/devices's, crates/pci's, crates/virtio's,
-# crates/driver's, crates/manager's, crates/names's and crates/display's at 20
-# times and crates/store's at 5
-# times, crates/rpc's runs of two network servers at 20 times (C29), and
-# crates/authz's and crates/tree-replica's lives at 10 times (C30a).
+# (C85) at 3 times and crates/ceremony's runs of a realm's founding at 15 times
+# (C35), the second after crates/memory-server's, crates/pager's (C83),
+# crates/entropy's and crates/random's (C21) at 20 times and crates/storage's
+# at 5 times (C22), and crates/tree's, crates/time's, crates/net's and
+# crates/ip-server's at 20 times, and crates/nts's time from public servers
+# (C34c) and crates/keys' root-key sessions (C35), at 20 times too, and the
+# third after crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
+# crates/manager's, crates/names's and crates/display's at 20 times and
+# crates/store's at 5 times, crates/rpc's runs of two network servers at 20
+# times (C29), and crates/authz's and crates/tree-replica's lives at 10 times
+# (C30a).
 
 name: Nightly
 
@@ -536,6 +537,19 @@ jobs:
         run: cargo test --locked --release -p aspis-nts
         env:
           KSCHED_RUNS_SCALE: "20"
+      # The realm ceremony's runs on nodes where many things go wrong (C35),
+      # with a variable of their own too. In shard 1, whose other two steps
+      # take the least time together. 4,000 took 55 seconds on four threads
+      # of a developer's busy machine, or 270 seconds of processor time, and
+      # the build 30. So 3,000 are about 2 minutes on four cores that are 2.5
+      # times slower, and 3 to 4 with the build. Unmeasured on CI. Each of the
+      # four tests stops itself after 200 seconds.
+      - name: Seeded ceremonies, 15 times the per-change count
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: cargo test --locked --release -p aspis-ceremony --test lives
+        env:
+          CEREMONY_RUNS_SCALE: "15"
       # The root key's sessions in the key service (C35). In shard 2, since
       # the key service's step in shard 1 is close to its limit. They are
       # short: 10,000 took 5 seconds on one thread of a developer's machine,
