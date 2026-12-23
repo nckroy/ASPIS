@@ -456,6 +456,105 @@ fn what_fails_leaves_nothing() {
     assert!(e.contains("No such file"), "{e}");
 }
 
+/// A region's file with one copy, for its passphrase.
+fn region(dir: &Dir) -> PathBuf {
+    let region = dir.path("region.bin");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&region)
+        .unwrap();
+    file.set_len(PLACE_LEN).unwrap();
+    put(&file, 0, "key-service", &mut cores::minimal(), USUAL);
+    region
+}
+
+/// On a terminal, with a passphrase that comes all at once with the first word
+/// that is shown: no part of it is shown, and none is left for the shell to
+/// read, whatever ends the line.
+#[test]
+fn nothing_of_a_passphrase_is_shown_or_left() {
+    let dir = Dir::new("terminal");
+    let region = region(&dir);
+    let ascii = "ASCII";
+    for (n, (typed, ends, says)) in [
+        ("correct horse battery\r", 0, "To read it"),
+        // Two lines are pasted, and the second isn't for the shell either.
+        ("correct horse battery\r\nhorse again\r", 0, "To read it"),
+        ("corr\x1b[Dect horse battery\r", 1, ascii),
+        ("corréct horse battery\r", 1, ascii),
+        ("correct\thorse battery\r", 1, ascii),
+        ("correct\x03 horse battery\r", 1, "canceled"),
+        ("correct\x04 horse battery", 1, "canceled"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hex: String = typed.bytes().map(|o| format!("{o:02x}")).collect();
+        let python = std::env::var("ASPIS_PYTHON").unwrap_or_else(|_| "python3".into());
+        let out = dir.path(&format!("{n}.core"));
+        let done = Command::new(python)
+            .arg("-I")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/terminal.py"))
+            .args([&hex, env!("CARGO_BIN_EXE_crash-copies"), "open"])
+            .arg("--region")
+            .arg(&region)
+            .arg("1")
+            .arg(&out)
+            .output()
+            .expect("python3, for a terminal");
+        assert!(done.status.success(), "{}", text(&done.stderr));
+        let lines = text(&done.stdout);
+        let lines: Vec<&str> = lines.lines().collect();
+        let [ended, shown, left, before, after] = lines[..] else {
+            panic!("{lines:?}");
+        };
+        let octets = |hex: &str| -> Vec<u8> {
+            let octet = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+            (0..hex.len()).step_by(2).map(octet).collect()
+        };
+        let shown = String::from_utf8_lossy(&octets(shown)).into_owned();
+        assert_eq!(ended, ends.to_string(), "{typed:?}: {shown}");
+        assert!(shown.contains(says), "{typed:?}: {shown}");
+        for part in ["corr", "horse", "battery"] {
+            assert!(!shown.contains(part), "{typed:?}: {shown}");
+        }
+        assert_eq!(text(&octets(left)), "", "{typed:?}: left in the terminal");
+        assert_eq!(before, after, "{typed:?}: the terminal's settings");
+        assert_eq!(out.exists(), ends == 0);
+    }
+}
+
+/// On a Mac, a folder can give each new file in it to everybody, whatever the
+/// file's mode says. The core file isn't given to anybody.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_that_gives_its_files_to_everybody() {
+    let dir = Dir::new("shared");
+    let region = region(&dir);
+    let gives = "everyone allow read,readattr,readextattr,readsecurity,\
+                 file_inherit,directory_inherit";
+    let list = |path: &Path| {
+        let done = Command::new("/bin/ls").arg("-led").arg(path).output();
+        text(&done.unwrap().stdout)
+    };
+    let mut chmod = Command::new("/bin/chmod");
+    let done = chmod.args(["+a", gives]).arg(&dir.0).status();
+    assert!(done.unwrap().success());
+    // The control: another new file is everybody's.
+    let other = dir.path("other");
+    fs::write(&other, "").unwrap();
+    assert!(list(&other).contains("everyone"), "{}", list(&other));
+
+    let out = dir.path("core");
+    let args = ["open", "--region", region.to_str().unwrap(), "1"];
+    works(&[&args[..], &[out.to_str().unwrap()]].concat(), PHRASE);
+    assert!(fs::read(&out).unwrap() == golden("minimal.core"));
+    assert!(!list(&out).contains("everyone"), "{}", list(&out));
+    assert_eq!(dir.names(), ["core", "other", "region.bin"]);
+}
+
 #[test]
 fn a_disk_that_has_no_copies_to_show() {
     let dir = Dir::new("disks");

@@ -18,8 +18,8 @@
 //!   the server ended, the size, and which keys open it.
 //! - `open` asks for the passphrase that was in force when the copy was made,
 //!   checks the whole copy, and writes the core file that is in it to `<file>`,
-//!   which only its owner may read. It never writes over a file, and one that
-//!   fails leaves nothing.
+//!   which only its owner may read, whatever the folder gives to others. It
+//!   never writes over a file, and one that fails leaves nothing.
 //! - `erase` asks for the word `erase`. It takes away the key first, then
 //!   writes zeros over the whole place.
 //!
@@ -36,9 +36,9 @@ mod disk;
 mod show;
 mod terminal;
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -192,8 +192,7 @@ fn open_copy(disk: &mut Disk, number: usize, file: &Path) -> Result<(), String> 
     let salt = salt.try_into().ok().and_then(|salt| Salt::new(salt).ok());
     let salt = salt.ok_or("the copy's salt is zeros, which no node has")?;
 
-    eprintln!("{}", show::which_passphrase(head.time.as_ref()));
-    let phrase = terminal::passphrase()?;
+    let phrase = terminal::passphrase(&show::which_passphrase(head.time.as_ref()))?;
     let text = phrase.as_bytes().ok_or(format!(
         "a node's passphrase has {} to {} characters",
         aspis_seal::phrase::LEAST,
@@ -237,17 +236,31 @@ fn exists(file: &Path) -> String {
 
 /// Writes a file that only its owner may read. It has its name only once all
 /// of it is there, and takes no other's. If it fails, nothing is left.
+///
+/// Until then it lies in a folder of its own beside it. On a Mac a folder can
+/// give everything in it to others, whatever the file's mode says: a new file
+/// gets the folder's access control list. The folder made here has none.
 fn write_new(file: &Path, octets: &[u8]) -> Result<(), String> {
     let name = file.file_name().ok_or("name a file to write")?;
-    let mut unfinished = name.to_os_string();
-    unfinished.push(format!(".unfinished-{}", std::process::id()));
-    let unfinished = Unfinished(file.with_file_name(unfinished));
+    let mut folder = name.to_os_string();
+    folder.push(format!(".unfinished-{}", std::process::id()));
+    let folder = file.with_file_name(folder);
     let says = |e: std::io::Error| format!("{}: {e}", file.display());
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    // It is this program's from here on, so it goes away again.
+    let unfinished = Unfinished {
+        file: folder.join("core"),
+        folder,
+    };
+    for_the_owner_alone(&unfinished.folder)?;
     let mut to = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&unfinished.0)
+        .open(&unfinished.file)
         .map_err(says)?;
     let mode = to.metadata().map_err(says)?.permissions().mode();
     if mode & 0o077 != 0 {
@@ -261,19 +274,51 @@ fn write_new(file: &Path, octets: &[u8]) -> Result<(), String> {
     drop(to);
     // A second name for the same file, which fails if the name is taken. To
     // rename it would write over what is there.
-    fs::hard_link(&unfinished.0, file).map_err(|e| match e.kind() {
+    fs::hard_link(&unfinished.file, file).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => exists(file),
         _ => says(e),
     })
 }
 
-/// A file that goes away.
-struct Unfinished(PathBuf);
+/// Takes a new folder's access control list away. Asking the system itself
+/// takes `unsafe`, or one more dependency.
+#[cfg(target_os = "macos")]
+fn for_the_owner_alone(folder: &Path) -> Result<(), String> {
+    // By its path: another `chmod` may not know the option.
+    let done = std::process::Command::new("/bin/chmod")
+        .arg("-N")
+        .arg(folder)
+        .output();
+    let why = match done {
+        Ok(done) if done.status.success() => return Ok(()),
+        Ok(done) => String::from_utf8_lossy(&done.stderr).trim().to_string(),
+        Err(e) => format!("/bin/chmod: {e}"),
+    };
+    Err(format!(
+        "a file here can't be kept from others ({why}): choose another place"
+    ))
+}
+
+/// On Linux a new file's mode also bounds what an inherited list gives: 0600
+/// gives nobody else anything.
+#[cfg(not(target_os = "macos"))]
+fn for_the_owner_alone(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// A file and its folder, both of which this program made, that go away.
+struct Unfinished {
+    folder: PathBuf,
+    file: PathBuf,
+}
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        // It may never have been made.
-        let _ = fs::remove_file(&self.0);
+        // The file may never have been made.
+        let _ = fs::remove_file(&self.file);
+        if let Err(e) = fs::remove_dir(&self.folder) {
+            eprintln!("{}: {e}: delete it", self.folder.display());
+        }
     }
 }
 
@@ -439,5 +484,41 @@ mod tests {
         assert!(parsed("erase --region r 2").unwrap_err().contains("1 to 1"));
         let e = parsed("open a 1 b --root-key k").unwrap_err();
         assert!(e.contains("isn't built yet"));
+    }
+
+    /// Something that has the unfinished file's name stays, whatever it is,
+    /// and the error names it.
+    #[test]
+    fn what_has_the_unfinished_files_name_stays() {
+        let name = |what: &str| format!("aspis-{what}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name("unfinished"));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("core");
+        let other = dir.join(format!("core.unfinished-{}", std::process::id()));
+        fs::write(&other, "mine").unwrap();
+        let as_file = write_new(&file, b"new").unwrap_err();
+        let kept = fs::read(&other).unwrap();
+        fs::remove_file(&other).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("core"), "mine").unwrap();
+        let as_folder = write_new(&file, b"new").unwrap_err();
+        let kept_too = fs::read(other.join("core")).unwrap();
+        let made = file.exists();
+        fs::remove_dir_all(&other).unwrap();
+        let works = write_new(&file, b"new");
+        let written = fs::read(&file);
+        let left = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        for e in [as_file, as_folder] {
+            assert!(e.contains(".unfinished-") && e.contains("exists"), "{e}");
+        }
+        assert_eq!(
+            (kept, kept_too, made),
+            (b"mine".to_vec(), b"mine".to_vec(), false)
+        );
+        assert_eq!(
+            (works, written.unwrap(), left),
+            (Ok(()), b"new".to_vec(), 1)
+        );
     }
 }
