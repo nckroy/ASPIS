@@ -6,8 +6,8 @@
 //! **Nothing on a node uses this crate yet.** It is the host part of the work:
 //! no node makes a copy so far. When a server crashes, a program of its own,
 //! the *copier*, is to write its registers and memory into a region of RAM that
-//! survives a reset, and from there into a partition of the disk. The design
-//! has no decision record yet, so this page holds the exact format.
+//! survives a reset, and from there into a partition of the disk. ADR 0098
+//! (Proposed) has the design, and this page the exact format.
 //!
 //! A copy is encrypted to public keys alone, so nothing on the node can open
 //! it. There can be two: the *administrator's*, whose secret key follows from

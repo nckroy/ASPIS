@@ -4,7 +4,7 @@
 # 0086. Key records and the key service
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22, updated 2026-12-23
 
 ## Context
 
@@ -197,7 +197,7 @@ C25's work has six steps. The first two and the interface files of the third are
     - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it. It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
 16. **Its place on the node.** All of this waits for the program:
     - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. If the storage server ends while the service reads or writes the key table, the service ends too, so C73 restarts the two together. Until C73 nothing restarts by itself.
-    - It is never dumped and never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory.
+    - It is never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
     - The search runs on a core where no untrusted program has a share, core 3 if there are four. Nothing untrusted runs before C49. On a node with one core C49 must pause such programs while a search runs. The cache that the Raspberry Pi 4's cores share is a known gap.
 17. **Not here yet.**
     - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **Whether that is final is open** (Q8). C49 builds it. Nothing in the rules above depends on the answer.
