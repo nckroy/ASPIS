@@ -27,8 +27,8 @@ err@m-make--args	{"generation":1,"realm":"01122334-4556-6778-899a-abbccddeef00-1
 err@m-make--call	aspis.keys.root/1/make 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","generation":1}
 errc@m-make--call	aspis.keys.root/1/make 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","generation":99999999999999999999}
 err@m-make--call	aspis.keys.root/1/make 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"generation":1,"realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
-ok@m-make--results	{"public_key":""}
-ok@m-make--reply	ok {"public_key":""}
+ok@m-make--results	{"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-make--reply	ok {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ok@m-make--reply	ok
 ok@m-make--reply	failed aspis.keys.root/1!not_now
 ok@m-make--reply	failed aspis.keys.root/1!stopped
@@ -37,18 +37,30 @@ ok@m-make--reply	failed aspis.keys.root/1!busy
 ok@m-make--reply	failed aspis.keys.root/1!bad_file
 ok@m-make--reply	refused aspis.rpc/1!malformed
 ok@m-make--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-make--results	{"public_key":"AP9B"}
-ok@m-make--reply	ok {"public_key":"AP9B"}
-ok@m-make--results	{"public_key":"","@2":"AQI"}
-ok@m-make--reply	ok {"public_key":"","@2":"AQI"}
-ok@m-make--results	{"public_key":"AP9B","@2":"AQI"}
-ok@m-make--reply	ok {"public_key":"AP9B","@2":"AQI"}
-err@m-make--results	{ "public_key":""}
-err@m-make--reply	ok { "public_key":""}
-err@m-make--reply	OK {"public_key":""}
-err@m-make--results	{ "public_key":"AP9B"}
-err@m-make--reply	ok { "public_key":"AP9B"}
-err@m-make--reply	OK {"public_key":"AP9B"}
+ok@m-make--results	{"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-make--reply	ok {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-make--results	{"public_key":"AP9B","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-make--reply	ok {"public_key":"AP9B","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-make--results	{"public_key":"","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-make--reply	ok {"public_key":"","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-make--results	{"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"@3":"AQI"}
+ok@m-make--reply	ok {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"@3":"AQI"}
+ok@m-make--results	{"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@3":"AQI"}
+ok@m-make--reply	ok {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@3":"AQI"}
+err@m-make--results	{ "public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+errc@m-make--results	{"public_key":"","emergency":[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-make--results	{"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"public_key":""}
+err@m-make--reply	ok { "public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-make--reply	OK {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+errc@m-make--reply	ok {"public_key":"","emergency":[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-make--reply	ok {"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"public_key":""}
+err@m-make--results	{ "public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-make--results	{"public_key":"AP9B","emergency":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-make--results	{"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"public_key":"AP9B"}
+err@m-make--reply	ok { "public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-make--reply	OK {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-make--reply	ok {"public_key":"AP9B","emergency":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-make--reply	ok {"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"public_key":"AP9B"}
 ok@m-fill--args	{"offset":0,"piece":""}
 ok@m-fill--call	aspis.keys.root/1/fill 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"offset":0,"piece":""}
 ok@m-fill--call	aspis.keys.root/1/fill 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -114,8 +126,8 @@ err@m-open--call	aspis.keys.root/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-000
 err@m-open--call	aspis.keys.root/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"length":1,"recovery":Null}
 err@m-open--call	aspis.keys.root/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"length":1,"recovery":"x"}
 err@m-open--call	aspis.keys.root/1/open 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"recovery":null,"length":1}
-ok@m-open--results	{"public_key":""}
-ok@m-open--reply	ok {"public_key":""}
+ok@m-open--results	{"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-open--reply	ok {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ok@m-open--reply	ok
 ok@m-open--reply	failed aspis.keys.root/1!not_now
 ok@m-open--reply	failed aspis.keys.root/1!stopped
@@ -124,18 +136,30 @@ ok@m-open--reply	failed aspis.keys.root/1!out_of_order
 ok@m-open--reply	failed aspis.keys.root/1!bad_file
 ok@m-open--reply	refused aspis.rpc/1!malformed
 ok@m-open--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-open--results	{"public_key":"AP9B"}
-ok@m-open--reply	ok {"public_key":"AP9B"}
-ok@m-open--results	{"public_key":"","@2":"AQI"}
-ok@m-open--reply	ok {"public_key":"","@2":"AQI"}
-ok@m-open--results	{"public_key":"AP9B","@2":"AQI"}
-ok@m-open--reply	ok {"public_key":"AP9B","@2":"AQI"}
-err@m-open--results	{ "public_key":""}
-err@m-open--reply	ok { "public_key":""}
-err@m-open--reply	OK {"public_key":""}
-err@m-open--results	{ "public_key":"AP9B"}
-err@m-open--reply	ok { "public_key":"AP9B"}
-err@m-open--reply	OK {"public_key":"AP9B"}
+ok@m-open--results	{"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-open--reply	ok {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-open--results	{"public_key":"AP9B","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-open--reply	ok {"public_key":"AP9B","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-open--results	{"public_key":"","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-open--reply	ok {"public_key":"","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-open--results	{"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"@3":"AQI"}
+ok@m-open--reply	ok {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"@3":"AQI"}
+ok@m-open--results	{"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@3":"AQI"}
+ok@m-open--reply	ok {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@3":"AQI"}
+err@m-open--results	{ "public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+errc@m-open--results	{"public_key":"","emergency":[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-open--results	{"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"public_key":""}
+err@m-open--reply	ok { "public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-open--reply	OK {"public_key":"","emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+errc@m-open--reply	ok {"public_key":"","emergency":[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+err@m-open--reply	ok {"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"public_key":""}
+err@m-open--results	{ "public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-open--results	{"public_key":"AP9B","emergency":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-open--results	{"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"public_key":"AP9B"}
+err@m-open--reply	ok { "public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-open--reply	OK {"public_key":"AP9B","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-open--reply	ok {"public_key":"AP9B","emergency":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-open--reply	ok {"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"public_key":"AP9B"}
 ok@m-sign--args	{"digest":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ok@m-sign--call	aspis.keys.root/1/sign 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"digest":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
 ok@m-sign--call	aspis.keys.root/1/sign 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405

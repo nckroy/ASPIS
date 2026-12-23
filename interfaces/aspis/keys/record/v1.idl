@@ -35,7 +35,10 @@ edition 2026;
 //! **The root key's file** is one [aspis.keys.record/1.root_file], encrypted
 //! under a recovery key that is shown once and kept elsewhere. It must be
 //! readable for as long as a root lasts, 20 years, so version 1 is never
-//! dropped.
+//! dropped. **It holds two secrets:** the root's private key, and the
+//! emergency secret, from which the emergency key pair for the encrypted
+//! copies of crashed servers' memory comes (ADR 0098, rule 3). The slot has
+//! that pair's public key.
 //!
 //! Its object ID is `reserved(0x022a)`, its number in ADR 0070's well-known
 //! table (rule 5).
@@ -51,8 +54,14 @@ interface record {
     const private_key_len: u32 = 416;
     /// The same, encrypted, with its tag of 16 octets.
     const wrapped_key_len: u32 = 432;
+    /// What a root key's file encrypts, with its tag of 16 octets: a private
+    /// key, then the emergency secret of 32 octets.
+    const wrapped_root_len: u32 = 464;
     /// A public key's length in octets.
     const public_key_len: u32 = 2350;
+    /// The emergency public key's length in octets. It is X-Wing's
+    /// (draft-connolly-cfrg-xwing-kem-11).
+    const emergency_key_len: u32 = 1216;
     /// The longest domain name of a realm, in octets (ADR 0083).
     const max_realm: u32 = 249;
 
@@ -144,6 +153,11 @@ interface record {
         key_table: id?,
         /// The realm that this identity was first certified for.
         realm: string<max_realm>?,
+        /// The emergency public key, to which copies of crashed servers'
+        /// memory are encrypted. Its private half is in the realm's root key
+        /// file. **Nothing in this version protects it from whoever writes
+        /// the disk.**
+        emergency: bytes<emergency_key_len>?,
     }
 
     /// A key, in the key table. Everything but `wrapped` is the associated
@@ -193,8 +207,10 @@ interface record {
         /// Fresh random octets for each file, and so is the recovery key. Never
         /// zeros.
         nonce: array<u8, 12>,
-        /// The private key under ChaCha20-Poly1305 (RFC 8439) and the recovery
-        /// key, then the tag.
-        [sensitive] wrapped: bytes<wrapped_key_len>,
+        /// The private key and then the emergency secret, as one plaintext
+        /// under ChaCha20-Poly1305 (RFC 8439) and the recovery key, then the
+        /// tag. The emergency secret is 32 octets from the entropy service,
+        /// never zeros, and is X-Wing's secret key as it is.
+        [sensitive] wrapped: bytes<wrapped_root_len>,
     }
 }
