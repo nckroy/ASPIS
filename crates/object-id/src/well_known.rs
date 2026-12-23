@@ -34,7 +34,8 @@ pub const RPC: u16 = 0x0001;
 pub const BASE: u16 = 0x0002;
 /// `aspis.bind`, the bind interface (ADR 0072, rule 1). C18 names it.
 pub const BIND: u16 = 0x0003;
-/// Held for the interface of RPC session 0, whose methods C29 defines.
+/// `aspis.rpc.node`, the interface of RPC session 0, between the network
+/// servers of two nodes (ADR 0072, rule 6). C29 names it.
 pub const RPC_SESSION: u16 = 0x0004;
 /// `aspis.kernel.endpoint`, the endpoint's kernel interface (C17a confirms
 /// the kernel interfaces, one per kind of kernel object; ADR 0059, rule 1).
@@ -205,6 +206,9 @@ pub const TIME_CONTROL: u16 = 0x0228;
 pub const TIME_DATE: u16 = 0x0229;
 /// `aspis.keys.record`, what the key service stores. C25 names it.
 pub const KEYS_RECORD: u16 = 0x022a;
+/// `aspis.rpc.peers`, through which a program reaches another node. C29 names
+/// it.
+pub const RPC_PEERS: u16 = 0x022c;
 /// `aspis.keys.root`, the realm's root key for one session of the key service
 /// (ADR 0086). C35 names it.
 pub const KEYS_ROOT: u16 = 0x022d;
@@ -335,11 +339,6 @@ const N: Option<Authority> = Some(Authority::Node);
 const IFACE: Option<Class> = Some(Class::INTERFACE);
 const SERVICE: Option<Class> = Some(Class::NODE_SERVICE);
 
-/// A held interface number.
-const fn held(n: u16) -> Assignment {
-    row(n, n, R, IFACE, Use::Held, None)
-}
-
 /// A bound interface number.
 const fn bound(n: u16, name: &'static str) -> Assignment {
     row(n, n, R, IFACE, Use::Interface, Some(name))
@@ -372,7 +371,7 @@ pub const TABLE: &[Assignment] = &[
     bound(RPC, "aspis.rpc"),
     bound(BASE, "aspis.base"),
     bound(BIND, "aspis.bind"),
-    held(RPC_SESSION),
+    bound(RPC_SESSION, "aspis.rpc.node"),
     spare(0x0005, 0x00ff),
     bound(KERNEL_ENDPOINT, "aspis.kernel.endpoint"),
     bound(KERNEL_REPLY, "aspis.kernel.reply"),
@@ -442,7 +441,7 @@ pub const TABLE: &[Assignment] = &[
     bound(TIME_DATE, "aspis.time.date"),
     bound(KEYS_RECORD, "aspis.keys.record"),
     bound(DIRECTORY_RECORD, "aspis.directory.record"),
-    spare(0x022c, 0x022c),
+    bound(RPC_PEERS, "aspis.rpc.peers"),
     bound(KEYS_ROOT, "aspis.keys.root"),
     bound(CEREMONY_RECORD, "aspis.ceremony.record"),
     bound(CRASH_RECORD, "aspis.crash.record"),
