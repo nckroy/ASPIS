@@ -41,8 +41,9 @@ const PAGES: &str = "pages";
 const LARGE: u32 = 64;
 const LARGER: u32 = 1_100;
 /// How long a client may take: it does all of its work before it is ready,
-/// and on one core it has a fifth of the time at the most.
-const WITHIN_MS: u32 = 280_000;
+/// and on one core it has a fifth of the time at the most. It is what the
+/// longest runs may take in all, less 20 s (`xtask/src/boot_test.rs`).
+const WITHIN_MS: u32 = 880_000;
 
 /// The module `name` of `stored/`, with this role and so many microseconds in
 /// 40 ms.

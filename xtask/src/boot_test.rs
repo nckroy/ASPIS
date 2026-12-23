@@ -1537,6 +1537,12 @@ const STORED: Run = Run {
     ..EMPTY
 };
 
+/// The limit of the storage rows that write a large object, in seconds. Most
+/// of their time is the server's, at 8% of a core, so it grows with a slower
+/// machine: the longest took 128 s on a developer's, and 193 s when that one
+/// ran slowly. CI's runners take two to three times as long as that.
+const LONGER: u64 = 900;
+
 /// A row of that, on another machine, and with a large object that takes most
 /// of the cache job. Its line says how long the server takes for each part.
 const fn stored(name: &'static str, config: &'static str, smp: u32) -> Run {
@@ -1546,6 +1552,8 @@ const fn stored(name: &'static str, config: &'static str, smp: u32) -> Run {
         smp,
         when: When::Nightly,
         args: "root.worker.pages=900",
+        script_step: LONGER - 10,
+        limit_s: LONGER,
         ..STORED
     }
 }
@@ -1554,6 +1562,12 @@ const fn stored(name: &'static str, config: &'static str, smp: u32) -> Run {
 /// borrows for an object that is larger than it may be, so the memory server
 /// has the storage server write pages back and give them up. What `big` reads
 /// afterwards is what it wrote.
+///
+/// Then the storage server is started again, while its cache job holds the
+/// borrowed pages. The old cache job goes off the memory server's list once
+/// it has ended, and what it borrowed comes back ([`NEVER`]). The new run's is
+/// registered, with the server as its pager, and `big` has pages evicted once
+/// more.
 const STORE_MEMORY: Run = Run {
     name: "store-memory",
     images: Images::StoreMemory,
@@ -1561,9 +1575,8 @@ const STORE_MEMORY: Run = Run {
     require: &[
         "storage is registered after ",
         "storage's cache is registered after ",
-        "storage: the memory server has it as pager ",
-        " pages went back to the memory server",
         "big: 1100 pages: written in ",
+        "storage is off the memory server's list",
         "shutdown: storage: finished, after ",
     ],
     order: &[
@@ -1573,18 +1586,48 @@ const STORE_MEMORY: Run = Run {
             "ready storage run 1",
         ),
         (" pages went back to the memory server", "big: 1100 pages: "),
+        (
+            "storage's cache is off the memory server's list",
+            "storage: mounted ",
+        ),
+        ("storage: mounted ", "ready storage run 2"),
+        ("ready storage run 2", "started big run 2"),
     ],
     reject: &[
         " panicked: ",
         "storage: the volume has stopped",
         "stays registered",
         "memory run 1 reports ",
+        "started storage run 3",
+        // As it does when the storage server gives no pages back in time.
+        "ended big run 1: fault",
+        "ended big run 2: fault",
     ],
-    script: &[(COMPLETE, "jobs"), ("jobs of big: ", "poweroff")],
+    script: &[
+        (COMPLETE, "jobs"),
+        ("jobs of big: ", "restart storage"),
+        ("ready storage run 2", "restart big"),
+        ("ready big run 2", "jobs"),
+        ("jobs of big: ", "poweroff"),
+    ],
+    times: &[
+        ("storage's cache is registered after ", 2),
+        ("storage: the memory server has it as pager ", 2),
+        ("storage: the first ", 2),
+        (" pages went back to the memory server", 2),
+        ("big: 1100 pages: written in ", 2),
+    ],
+    steady: &[
+        "jobs of device-manager: ",
+        "jobs of pcie: ",
+        "jobs of virtio-blk: ",
+        "jobs of storage: ",
+        "jobs of big: ",
+    ],
     end: End::Off(OPERATOR),
     off_within_s: 60,
-    limit_s: LONG,
-    script_step: LONG - 10,
+    limit_s: LONGER,
+    script_step: LONGER - 10,
     store: Some(Store::Once),
     ..EMPTY
 };

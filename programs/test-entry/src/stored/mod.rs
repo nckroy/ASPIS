@@ -228,14 +228,20 @@ impl<'p> Stored<'p> {
         r.map(drop).map_err(|e| why(&e))
     }
 
-    /// One commit, for which the client waits until then.
+    /// One commit, for which the client waits until then. The runtime sends
+    /// it once: it would try again by itself after `write_back_unfinished`,
+    /// and nobody here would know that the server took more than one turn.
     pub fn try_commit(&mut self, ids: &[Id], until: Deadline) -> Result<(), Refusal> {
         let req = m::commit::Request {
             objects: Seq::Slice(ids),
             unknown_: unknown(),
         };
+        self.client.channel.set_auto_retries(0);
         let r = self.client.commit(&CallOptions::new(until), req);
-        r.map(drop).map_err(|e| why(&e))
+        let r = r.map(drop).map_err(|e| why(&e));
+        // As many as there may be, for every other call.
+        self.client.channel.set_auto_retries(u8::MAX);
+        r
     }
 
     /// Commits with no deadline, and again for as long as the write-back
