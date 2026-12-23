@@ -183,7 +183,8 @@ fn one_is_dead(w: &World, dead_first: bool) {
 #[test]
 fn a_silent_name_server_on_the_link() {
     let _turn = turn();
-    let ways: [(&str, fn(&mut Plan)); 3] = [
+    type NamesIt = fn(&mut Plan);
+    let ways: [(&str, NamesIt); 3] = [
         ("time", |p| p.elsewhere = Some((ip::DEAD, 123))),
         // Where names are asked for.
         ("names", |p| p.elsewhere = Some((ip::DEAD, 53))),
