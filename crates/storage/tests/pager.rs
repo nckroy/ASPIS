@@ -1264,7 +1264,7 @@ fn a_request_to_evict_arrives_while_a_commit_leaves_work() {
         }
         asks_after += 1;
     }
-    assert!(asks_after >= PAGES / WORK as u64, "{asks_after} pieces");
+    assert!(asks_after >= PAGES / WORK, "{asks_after} pieces");
 }
 
 /// Messages that never end can't put off an eviction, a checkpoint or the

@@ -264,7 +264,7 @@ impl<'m, M: Machine> Storage<'m, M> {
         timed.then(|| now.saturating_sub(self.began))
     }
 
-    fn is_late(&mut self) -> bool {
+    pub(crate) fn is_late(&mut self) -> bool {
         self.process.now_ms().saturating_sub(self.began) >= WRITE_BACK_MS
     }
 

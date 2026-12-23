@@ -27,7 +27,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// A request of which every part tells the number.
 fn asked(n: u64) -> Asked {
     Asked {
-        key: Key::from_value(Key::MARK | n % 1_000).unwrap(),
+        key: Key::from_value(Key::MARK | (n % 1_000)).unwrap(),
         ask: n,
         wanted: Wanted {
             pages: n as u32,

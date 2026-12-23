@@ -21,7 +21,9 @@ use aspis_storage::{
         whole::Around,
     },
 };
-use aspis_store::testing::{Loss, Rng, Room, SimDisk, mount, runs, samples};
+use aspis_store::testing::{
+    Loss, Rng, Room, SimDisk, mount, objects::engine, rig::forget_frames, runs, samples,
+};
 
 const PAGE: u64 = 4096;
 const BLOCKS: u64 = 4096;
@@ -173,6 +175,55 @@ fn an_ask_in_other_calls() {
             }
         });
     }
+}
+
+/// The commit of an object that takes all that the volume has leaves more work
+/// than fits between two looks, and the next change of the object has to have
+/// it done. It is done in pieces. What is left between two looks is the
+/// store's own commit, and the shrink of an object that isn't in memory.
+#[test]
+fn what_a_commit_leaves_is_done_in_pieces() {
+    /// The most calls of the disk's between two looks: 1.6 s at 20 ms each.
+    const MOST: u64 = 80;
+    around(16_384, 1_024).run(|w| {
+        let free = w.server.storage().unwrap().store().info().available;
+        let pages = free - 100;
+        assert!(pages > 5_000, "{pages} pages");
+        dirty(w, 1, pages, 3);
+        let calls = |disk: &Disk| {
+            let (reads, writes, flushes) = disk.sim(|d| d.calls());
+            reads + writes + flushes
+        };
+        let mut all = [0; 4];
+        for (n, size) in [None, Some(pages * PAGE / 2), Some(0), None]
+            .into_iter()
+            .enumerate()
+        {
+            // Nothing of the tree is in memory, as after a long rest.
+            forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+            let (disk, most) = (w.disk.clone(), Rc::new(Cell::new(0)));
+            let (first, longest) = (calls(&disk), most.clone());
+            let last = Rc::new(Cell::new(first));
+            let looked = last.clone();
+            w.asks.at_looks(move |_| {
+                let now = calls(&disk);
+                longest.set(longest.get().max(now - looked.replace(now)));
+            });
+            let disk = w.disk.clone();
+            all[n] = w.turn(|s| {
+                match size {
+                    None => s.commit(&[id(1)], A).unwrap(),
+                    Some(size) => s.resize(id(1), A, size).unwrap(),
+                }
+                most.set(most.get().max(calls(&disk) - last.get()));
+                calls(&disk) - first
+            });
+            w.asks.no_looks();
+            println!("{size:?}: {} calls, {} between looks", all[n], most.get());
+            assert!(most.get() <= MOST, "{} calls, no look", most.get());
+        }
+        assert!(all[1] > 4 * MOST, "the first shrink had little to do");
+    });
 }
 
 /// The objects of a set, all with one octet and an attribute that says it.

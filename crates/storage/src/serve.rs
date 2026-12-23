@@ -29,7 +29,8 @@
 //! evicts some ([`HEAR_MS`]). The same goes for a close, and before and after
 //! every other change. Whoever asked gets the answer at once, and the pages
 //! are free before that. What isn't cut is the store's own commit, one
-//! object's shrink, and a step of an eviction.
+//! object's shrink, and a step of an eviction. What the last commit left over
+//! can be more than any of these, so it is done in pieces before them.
 //!
 //! **What a commit promises is as if it were one piece.** The answer is
 //! given after the store's own commit has returned, which is after its
@@ -52,7 +53,9 @@ use aspis_pager::{
     clock::{Ms, Wanted},
     registry::{Done, Key, Registry},
 };
-use aspis_store::{BLOCK_SIZE, Error, format::log::MAX_SET, format::record::MAX_ATTRIBUTE};
+use aspis_store::{
+    BLOCK_SIZE, Error, MAX_PROMOTING, format::log::MAX_SET, format::record::MAX_ATTRIBUTE,
+};
 
 use crate::{
     clock::{Clock, Next, Piece, WORK, Wants},
@@ -219,7 +222,12 @@ impl<M: Machine> Storage<'_, M> {
 
     /// Opens an object to write it, and to grow to `maximum` octets. A
     /// volume that has stopped would keep none of it, so it refuses.
-    pub(crate) fn open(&mut self, id: ObjectId, manager: u32, maximum: u64) -> Result<Opened, Refused> {
+    pub(crate) fn open(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        maximum: u64,
+    ) -> Result<Opened, Refused> {
         if maximum > LARGEST {
             return Err(Refused::TooLarge);
         }
@@ -269,12 +277,7 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Makes an object so many octets long.
-    pub(crate) fn resize(
-        &mut self,
-        id: ObjectId,
-        manager: u32,
-        size: u64,
-    ) -> Result<(), Refused> {
+    pub(crate) fn resize(&mut self, id: ObjectId, manager: u32, size: u64) -> Result<(), Refused> {
         let old = self.size_of(id, manager)?;
         if size > LARGEST {
             return Err(Refused::TooLarge);
@@ -329,6 +332,28 @@ impl<M: Machine> Storage<'_, M> {
         // The answer is true from here on, and not before.
         let committed = self.changing().commit(ids);
         committed.map_err(|e| self.refused(e))
+    }
+
+    /// Does a piece of what an earlier commit of this object left over, which
+    /// its next change or commit would have to finish first. False: there is
+    /// no more, or no time.
+    fn promote(&mut self, id: ObjectId) -> Result<bool, Refused> {
+        if !self.takes_changes() || self.is_late() {
+            return Ok(false);
+        }
+        let more = self.changing().work_on(id, WORK);
+        more.map_err(|e| self.refused(e))
+    }
+
+    /// The same for whichever object is the oldest, if a commit of `count`
+    /// objects would find too many that wait.
+    fn make_way(&mut self, count: usize) -> Result<bool, Refused> {
+        let is_full = self.store.info().promoting + count > MAX_PROMOTING;
+        if !is_full || !self.takes_changes() || self.is_late() {
+            return Ok(false);
+        }
+        let more = self.changing().work(WORK);
+        more.map_err(|e| self.refused(e))
     }
 
     /// Whether every change of a page is safe that was to be written back
@@ -669,13 +694,27 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         }
     }
 
-    /// Does this with the storage, and hears the memory server before and
-    /// after it.
-    fn around<R>(
+    /// Has what earlier commits of this object left over done in pieces, and
+    /// hears the memory server after each. A large commit leaves more work
+    /// than fits between two looks.
+    fn promote(&mut self, id: ObjectId) -> Result<(), Refused> {
+        self.hear();
+        while self.with(|s| s.promote(id))? {
+            self.hear();
+        }
+        Ok(())
+    }
+
+    /// Changes this object with `f`, and hears the memory server before and
+    /// after that.
+    fn change<R>(
         &mut self,
+        id: ObjectId,
         f: impl FnOnce(&mut Storage<'m, M>) -> Result<R, Refused>,
     ) -> Result<R, Refused> {
-        self.hear();
+        // If this fails, `f` says why: it checks whose the object is, and
+        // has to do the same work.
+        let _ = self.promote(id);
         let r = self.with(f);
         self.hear();
         r
@@ -698,6 +737,18 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
                 return Ok(());
             }
         }
+    }
+
+    /// All of a commit that comes before the store's own, in parts.
+    fn write_back_all(&mut self, ids: &[ObjectId]) -> Result<(), Refused> {
+        for id in ids {
+            self.promote(*id)?;
+            self.write_back(id)?;
+        }
+        while self.with(|s| s.make_way(ids.len()))? {
+            self.hear();
+        }
+        Ok(())
     }
 
     /// Makes an object of zeros and opens it, to grow to `maximum` octets.
@@ -743,8 +794,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     pub fn commit(&mut self, ids: &[ObjectId], manager: u32) -> Result<(), Refused> {
         self.with(|s| s.can_commit(ids, manager))?;
         self.back = Some(Back::default());
-        self.hear();
-        let written = ids.iter().try_for_each(|id| self.write_back(id));
+        let written = self.write_back_all(ids);
         if let Some(back) = self.back.take().filter(|b| b.pages > 0)
             && let Some(mut s) = self.storage()
         {
@@ -766,17 +816,17 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
 
     /// Makes an object so many octets long.
     pub fn resize(&mut self, id: ObjectId, manager: u32, size: u64) -> Result<(), Refused> {
-        self.around(|s| s.resize(id, manager, size))
+        self.change(id, |s| s.resize(id, manager, size))
     }
 
     /// Deletes an object, and closes it.
     pub fn delete(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
-        self.around(|s| s.delete(id, manager))
+        self.change(id, |s| s.delete(id, manager))
     }
 
     /// Drops every change of an object since its last commit, and closes it.
     pub fn revert(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
-        self.around(|s| s.revert(id, manager))
+        self.change(id, |s| s.revert(id, manager))
     }
 
     /// Gives an object an attribute.
@@ -787,7 +837,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         attribute: u32,
         value: &[u8],
     ) -> Result<(), Refused> {
-        self.around(|s| s.set_attribute(id, manager, attribute, value))
+        self.change(id, |s| s.set_attribute(id, manager, attribute, value))
     }
 
     /// Takes an attribute from an object.
@@ -797,7 +847,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         manager: u32,
         attribute: u32,
     ) -> Result<(), Refused> {
-        self.around(|s| s.remove_attribute(id, manager, attribute))
+        self.change(id, |s| s.remove_attribute(id, manager, attribute))
     }
 
     /// What to do now.

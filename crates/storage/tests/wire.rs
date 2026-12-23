@@ -1178,10 +1178,7 @@ fn an_ask_in_the_middle_of_a_commit() {
     let ask = move || memory_server.evict(9, 8, Phase::DIRTY, 5_000);
     *w.at_disk.borrow_mut() = Some(Box::new(ask));
     c.commit(&[1]).unwrap();
-    let done = [Done {
-        ask: 9,
-        evicted: 8,
-    }];
+    let done = [Done { ask: 9, evicted: 8 }];
     assert_eq!(w.done.take(), done);
     let line = "8 pages went back during a commit, the first after ";
     let lines = w.lines.take();

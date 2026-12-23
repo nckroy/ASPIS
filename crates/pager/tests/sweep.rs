@@ -99,7 +99,9 @@ impl Object for Fake {
         self.now
             .set(self.now.get() + self.write_ms * u64::from(count));
         let range = self.range(first, count);
-        let fails = self.fails_at.is_some_and(|at| range.contains(&(at as usize)));
+        let fails = self
+            .fails_at
+            .is_some_and(|at| range.contains(&(at as usize)));
         let broken = self.broken || fails;
         self.fails_at = self.fails_at.filter(|_| !fails);
         for at in range {

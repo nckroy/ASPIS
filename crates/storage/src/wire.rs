@@ -296,7 +296,10 @@ impl<M: Machine> On<'_, '_, '_, M> {
     /// A session of an object's page errors. One that no reply gives ends
     /// with the call, so it is made before anything is changed.
     fn errors<'a>(&mut self, object: [u8; 32], manager: u32) -> Answer<'a, CSlot> {
-        let noted = self.server.managers.note(self.host.session().payer, manager);
+        let noted = self
+            .server
+            .managers
+            .note(self.host.session().payer, manager);
         noted.ok_or_else(|| Fail::rpc(internal()))?;
         let label = self.host.session().label;
         let session = self.host.issue(Issue {
