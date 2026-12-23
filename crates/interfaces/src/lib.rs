@@ -29,11 +29,11 @@
 //! for its sources;
 //! C72's two `[local]` interfaces for a shutdown (ADR 0081), `aspis.root`,
 //! through which it is asked for and the power key is reported, and
-//! `aspis.lifecycle`, through which the root server stops its servers; what
-//! the name service serves, which C23 writes: base discovery (`aspis.base`)
-//! and collections (`aspis.collection`; ADR 0079) and directories
-//! (`aspis.directory`; ADR 0078), with `aspis.directory.record`, the types
-//! of a stored directory;
+//! `aspis.lifecycle`, through which the root server stops its servers and
+//! asks whether they still answer (C73); what the name service serves, which
+//! C23 writes: base discovery (`aspis.base`) and collections
+//! (`aspis.collection`; ADR 0079) and directories (`aspis.directory`; ADR
+//! 0078), with `aspis.directory.record`, the types of a stored directory;
 //! `aspis.catalog`, the design note's example, which C51 replaces; the
 //! `[local]` interfaces of messages the kernel sends
 //! (`aspis.kernel.fault`, `aspis.kernel.pager` and

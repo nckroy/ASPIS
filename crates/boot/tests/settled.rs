@@ -98,6 +98,8 @@ fn slow_entries_and_long_waits_take_their_time() {
     assert_eq!(quiet(&|_| {}, 3), 3 * SETTLES_MS);
     assert_eq!(quiet(&|e| e.ready_within_ms = 90_000, 1), 450_000);
     assert_eq!(quiet(&|e| e.ready_within_ms = 90_000, 2), 900_000);
+    // One that hangs once it is ready is ended only after this long.
+    assert_eq!(quiet(&|e| e.liveness_ms = Some(100_000), 1), 500_000);
     // 200, 400 and 800 s: nothing happens before the last restart for longer
     // than five minutes.
     let slow = |e: &mut Entry<'static>| e.restart_bound = bound(6_000_000, 200_000);

@@ -1097,6 +1097,12 @@ impl Root {
             kind => panic!("{kind:?}"),
         })
     }
+
+    /// Whether the server still takes calls.
+    fn alive(&mut self) {
+        let req = lifecycle::methods::alive::Request { unknown_: u() };
+        assert!(self.0.alive(&now(), req).is_ok());
+    }
 }
 
 /// The volume's seed for the next start, and its generation.
@@ -1113,6 +1119,7 @@ fn seed_of(w: &World) -> (Option<[u8; 64]>, u64) {
 fn an_orderly_end() {
     let w = World::new();
     let (mut c, mut root) = (Client::new(&w, FIRST), Root::new(&w));
+    root.alive();
     c.create(1, PAGE, 2 * PAGE).unwrap();
     c.set_attribute(1, 0x100, b"committed").unwrap();
     c.commit(&[1]).unwrap();
@@ -1134,7 +1141,8 @@ fn an_orderly_end() {
     assert_eq!(*w.lines.borrow(), [said]);
     assert_eq!(w.around.outside.asked().len(), 1);
 
-    // It answers once more, and draws nothing for it.
+    // It answers once more, and draws nothing for it. It doesn't hang either.
+    root.alive();
     assert_eq!(root.stop(), Ok(()));
     assert_eq!(seed_of(&w), (seed, last));
     assert!(w.around.outside.asked().is_empty());

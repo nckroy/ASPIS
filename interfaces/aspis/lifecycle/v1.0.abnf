@@ -17,6 +17,19 @@ m-stop--rep---tail = tail-count *m-stop--rep---opt
     ; constraint: exactly tail-count m-stop--rep---opt elements
 m-stop--rep---opt = m-stop--rep---unknown
 
+; method 2 "alive": the request, strict
+m-alive--req = %x00.00.00.00
+
+; method 2 "alive": the reply
+m-alive--rep = m-alive--rep---tail
+m-alive--rep---unknown = m-alive--rep---unknown-tag octets
+m-alive--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-alive--rep---tail = tail-count *m-alive--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-alive--rep---opt elements
+m-alive--rep---opt = m-alive--rep---unknown
+
 ; error "unfinished": its detail
 e-unfinished = u32 e-unfinished---tail
 e-unfinished---unknown = e-unfinished---unknown-tag octets

@@ -115,6 +115,27 @@
 //! ([`How::Ungranted`]). A row of them is over when a run has answered every
 //! running client.
 //!
+//! **A server that has `liveness_ms` is asked whether it still answers**
+//! ([`Step::Alive`]; ADR 0082, rule 7), once it is up: every quarter of that
+//! time, and again as soon as an ask went unanswered. The run ends as
+//! [`How::Unanswering`] when the first of a row of unanswered asks was given
+//! `liveness_ms` ago and [`ASKS`] of them failed.
+//!
+//! - **A boot thread that was itself held up blames nobody.** A server that
+//!   takes turns of a second leaves some asks unanswered, and answers one
+//!   that comes as the last one ends. So the next ask of a row goes before
+//!   any other server's, and when more than [`HELD_MS`] pass before it, the
+//!   row begins anew. What holds the thread up so long is a start, an end or
+//!   a call to a server, and those have bounds of their own.
+//! - Of several servers that hang, one is asked until it is ended, and then
+//!   the next.
+//! - An ask comes after everything else that can be done now. An entry that
+//!   only waits is nothing that can be done, so a held boot asks too.
+//! - After a [`Verdict::Reboot`] the asks go on, so that the log says who
+//!   hangs. An end then starts nothing.
+//! - An ask that fails at once, as on a closed session, is one that went
+//!   unanswered. The next one comes no sooner than after [`ASK_MS`].
+//!
 //! **A run that said that it failed has failed.** If it then exits with status
 //! 0, its end is [`How::Failed`] all the same, whichever of the two the boot
 //! thread sees first.
@@ -124,6 +145,7 @@
 //! kernel reports the fault as any other, and the run ends by it.
 
 use core::fmt;
+use core::num::{NonZeroU32, NonZeroU64};
 
 use aspis_object_id::well_known;
 
@@ -153,6 +175,15 @@ pub const SLOW_ANSWER_MS: u64 = 5_000;
 /// slow machine gets four times what a start should need, and an entry that
 /// hangs in its start doesn't stay so for good.
 pub const GIVE_UP_TIMES: u64 = 4;
+
+/// How long an ask whether a server still answers may take, before the
+/// deadline scale. The boot thread does nothing else meanwhile.
+pub const ASK_MS: u64 = 1_000;
+/// How long after an unanswered ask the next one may come and still belong to
+/// the same row, before the deadline scale.
+pub const HELD_MS: u64 = ASK_MS / 4;
+/// How many asks in a row must fail, at the least, before a run ends for it.
+pub const ASKS: u32 = 3;
 
 const WAITS: usize = MAX_WAITS as usize;
 const GRANTS: usize = MAX_GRANTS as usize;
@@ -248,6 +279,11 @@ pub enum Step {
     EndJob(Run),
 
     // Neither: of a process that runs.
+    /// Ask it whether it still takes calls (`alive` of `aspis.lifecycle`).
+    Alive {
+        run: Run,
+        within_ms: u64,
+    },
     /// Make its main thread fault ([`Want::Fault`]).
     Fault(Run),
 }
@@ -283,7 +319,8 @@ pub enum How {
     Fault(Fault),
     /// It was asked for ([`Want`]).
     Stopped,
-    /// The entry is a manager, and didn't answer in time. Or it wasn't
+    /// The entry is a manager, and didn't answer in time. Or it went on for
+    /// its `liveness_ms` without an answer to [`Step::Alive`]. Or it wasn't
     /// ready at [`GIVE_UP_TIMES`] times its deadline.
     Unanswering,
     /// It reported that it failed, with this detail.
@@ -459,8 +496,12 @@ pub enum Line {
     Without { entry: usize, needs: usize },
     /// The run is over, and all of it is undone.
     Ended { run: Run, how: How },
-    /// The manager didn't answer in time, and is ended.
+    /// The server didn't answer in time, and is ended.
     Unanswering { run: Run },
+    /// It said that it still takes calls, so long after it was first asked.
+    /// No answer of this run took longer before. `slow` if that was more than
+    /// half of what it has.
+    Answered { run: Run, after_ms: u64, slow: bool },
     /// It isn't ready after this long, [`GIVE_UP_TIMES`] times its
     /// deadline, and is ended.
     NeverReady { run: Run, for_ms: u64 },
@@ -503,12 +544,14 @@ impl Line {
             | Line::Lacks { .. }
             | Line::Trouble { .. }
             | Line::Refused { .. }
+            | Line::Answered { slow: true, .. }
             | Line::Lost { .. } => Level::Warning,
             Line::Ended { how, .. } if !matches!(how, How::Exit(0) | How::Stopped) => {
                 Level::Warning
             }
             Line::Started { .. }
             | Line::Ready { .. }
+            | Line::Answered { .. }
             | Line::Ended { .. }
             | Line::Complete { .. } => Level::Info,
         }
@@ -576,6 +619,7 @@ impl<'m> Text<'m> {
             Step::Teardown(_) => "taking its process down",
             Step::EndJob(_) => "ending its job",
             Step::Fault(_) => "making it fault",
+            Step::Alive { .. } => "asking whether it still answers",
             Step::Mint {
                 client,
                 grant,
@@ -646,6 +690,7 @@ impl Step {
             Step::Check { entry } | Step::DropGiven { entry } => entry,
             Step::MakeJob { run, .. }
             | Step::Spawn { run, .. }
+            | Step::Alive { run, .. }
             | Step::Adopt(run)
             | Step::Lend(run)
             | Step::Issue(run)
@@ -755,6 +800,19 @@ impl fmt::Display for Text<'_> {
                     "no answer from {name} run {} in time, ending it",
                     run.run
                 )
+            }
+            Line::Answered {
+                run,
+                after_ms,
+                slow,
+            } => {
+                let name = self.entry(run.entry);
+                write!(f, "{name} run {} answered after {after_ms} ms", run.run)?;
+                f.write_str(if slow {
+                    ", more than half of what it has"
+                } else {
+                    ", its longest yet"
+                })
             }
             Line::NeverReady { run, for_ms } => {
                 let name = self.entry(run.entry);
@@ -888,6 +946,8 @@ struct Fixed {
     go_on: bool,
     /// Scaled.
     ready_within: u64,
+    /// The longest that it may go without an answer, scaled, if it is asked.
+    liveness: Option<NonZeroU64>,
     expected: Expected,
     waits: [Option<On>; WAITS],
     grants: [Option<Grant>; GRANTS],
@@ -950,6 +1010,15 @@ enum Stop {
     Ungranted(usize),
 }
 
+/// A row of asks that a server left unanswered.
+#[derive(Clone, Copy, Debug)]
+struct Unanswered {
+    /// When the first was given.
+    since: u64,
+    /// How many they are.
+    failed: NonZeroU32,
+}
+
 /// What an entry that wasn't started waits for, to get its turn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lack {
@@ -1003,6 +1072,12 @@ struct Live {
     late: bool,
     /// Its being ready was logged.
     said_ready: bool,
+    /// When it is next asked whether it still answers, once it is ready.
+    ask_at: u64,
+    /// The asks that it left unanswered, if it did the last one.
+    unanswered: Option<Unanswered>,
+    /// The longest that the run took to answer.
+    longest: u32,
     checked: bool,
     /// Its lasting objects are made.
     lasting: bool,
@@ -1049,6 +1124,9 @@ impl Live {
         line_at: 0,
         late: false,
         said_ready: false,
+        ask_at: 0,
+        unanswered: None,
+        longest: 0,
         checked: false,
         lasting: false,
         made: Made {
@@ -1166,6 +1244,8 @@ pub struct Plan<P = Supervisor> {
     count: usize,
     /// The deadline of a call that can be asked again.
     end_call: u64,
+    /// The deadline of an ask whether a server still answers.
+    ask: u64,
     /// The entry whose turn it is, or an earlier one.
     turn: usize,
     starting: Option<usize>,
@@ -1202,6 +1282,7 @@ impl<P: Policy> Plan<P> {
             gate: None,
             count: m.entries.len(),
             end_call: END_CALL_MS * u64::from(scale.max(1)),
+            ask: ASK_MS * u64::from(scale.max(1)),
             turn: 0,
             starting: None,
             ending: None,
@@ -1233,6 +1314,7 @@ impl<P: Policy> Plan<P> {
                 critical: e.critical,
                 go_on: e.on_late == OnLate::GoOn,
                 ready_within: scaled(e.ready_within_ms),
+                liveness: e.liveness_ms.and_then(|ms| NonZeroU64::new(scaled(ms))),
                 expected: Expected::of(m, &e.name),
                 waits: [None; WAITS],
                 grants: [None; GRANTS],
@@ -1450,6 +1532,7 @@ impl<P: Policy> Plan<P> {
             // The end that comes of it is news of K's.
             Step::Fault(_) if outcome == Outcome::Done => {}
             Step::Fault(_) => self.trouble(step, outcome),
+            Step::Alive { run, .. } => self.was_asked(now, run.entry, outcome),
         }
     }
 
@@ -1549,6 +1632,46 @@ impl<P: Policy> Plan<P> {
         }
     }
 
+    /// Whether the entry still answers. The ask was given at
+    /// [`Plan::given_at`].
+    fn was_asked(&mut self, now: u64, i: usize, outcome: Outcome) {
+        let Some(liveness) = self.fixed(i).and_then(|f| f.liveness) else {
+            return;
+        };
+        let liveness = liveness.get();
+        let (asked_at, ask) = (self.given_at, self.ask);
+        let run = self.run(i);
+        let live = &mut self.live[i];
+        // The next ask of a row is due as soon as the last one is over.
+        let held = asked_at.saturating_sub(live.ask_at);
+        let row = live.unanswered.filter(|_| held <= ask / (ASK_MS / HELD_MS));
+        let since = row.map_or(asked_at, |u| u.since);
+        let for_ms = now.saturating_sub(since);
+        if outcome == Outcome::Done {
+            live.unanswered = None;
+            live.ask_at = asked_at.saturating_add(liveness / 4);
+            // A part of a millisecond is one, so the first answer is always
+            // the longest yet.
+            let for_ms = for_ms.max(1);
+            if for_ms > live.longest.into() {
+                live.longest = u32::try_from(for_ms).unwrap_or(u32::MAX);
+                self.lines.push(Line::Answered {
+                    run,
+                    after_ms: for_ms,
+                    slow: for_ms > liveness / 2,
+                });
+            }
+            return;
+        }
+        let failed = row.map_or(NonZeroU32::MIN, |u| u.failed.saturating_add(1));
+        live.unanswered = Some(Unanswered { since, failed });
+        // At once, unless it failed at once.
+        live.ask_at = asked_at.saturating_add(ask);
+        if for_ms >= liveness && failed.get() >= ASKS {
+            self.unanswering(i);
+        }
+    }
+
     /// `session_close` or `end_sessions`, at an end, or owed from the last.
     fn closed(&mut self, step: Step, i: usize, outcome: Outcome) {
         // Owed once at the most: the second time it is let go.
@@ -1610,7 +1733,7 @@ impl<P: Policy> Plan<P> {
         self.lines.push(Line::Trouble { step, error });
     }
 
-    /// The manager at `m` didn't answer in time, so it is to end.
+    /// The server at `m` didn't answer in time, so it is to end.
     fn unanswering(&mut self, m: usize) {
         if self.live[m].is_running() {
             self.live[m].stop = Some(Stop::Unanswering);
@@ -1760,9 +1883,35 @@ impl<P: Policy> Plan<P> {
             {
                 return Some(step);
             }
+            if self.lines.is_empty() {
+                return self.alive_step(now);
+            }
             break;
         }
         None
+    }
+
+    /// The next ask that is due, whether a server still answers: that of a
+    /// server that left the last one unanswered, and else the one that is due
+    /// the longest.
+    fn alive_step(&self, now: u64) -> Option<Step> {
+        let next = |i| Some((self.live[i].unanswered.is_none(), self.next_ask(i)?, i));
+        let due = (0..self.count)
+            .filter_map(next)
+            .filter(|&(_, at, _)| now >= at);
+        let (_, _, i) = due.min()?;
+        Some(Step::Alive {
+            run: self.run(i),
+            within_ms: self.ask,
+        })
+    }
+
+    /// When the entry is next asked whether it still answers. None if it has
+    /// no `liveness_ms`, or isn't up.
+    fn next_ask(&self, i: usize) -> Option<u64> {
+        self.fixed(i)?.liveness?;
+        let live = &self.live[i];
+        (self.is_up(i) && live.said_ready).then_some(live.ask_at)
     }
 
     fn fixed(&self, i: usize) -> Option<&Fixed> {
@@ -2245,6 +2394,7 @@ impl<P: Policy> Plan<P> {
                 if !live.said_ready {
                     live.said_ready = true;
                     live.late = false;
+                    live.ask_at = now.saturating_add(fixed.liveness.map_or(0, NonZeroU64::get) / 4);
                     self.lines.push(Line::Ready { run });
                 }
                 continue;
@@ -2514,6 +2664,7 @@ impl<P: Policy> Plan<P> {
             let Some(fixed) = self.fixed(i) else { continue };
             let live = &self.live[i];
             at = earliest(at, live.restart_at);
+            at = earliest(at, self.next_ask(i));
             if live.owes() && !live.made.job {
                 at = earliest(at, Some(live.owed_at));
             }
@@ -2595,6 +2746,8 @@ impl Live {
         self.waiting = false;
         self.late = false;
         self.said_ready = false;
+        self.unanswered = None;
+        self.longest = 0;
         for g in &mut self.grants {
             g.refused = 0;
         }

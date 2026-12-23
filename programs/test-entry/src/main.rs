@@ -65,6 +65,7 @@ mod objects;
 mod offer;
 mod paged;
 mod panics;
+mod passive;
 mod pause;
 mod pieces;
 mod prefix;
@@ -396,6 +397,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"objects" => objects::run(p),
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
+        b"passive" => passive::run(p),
         b"pause" => pause::run(p),
         b"pieces" => pieces::run(p),
         b"prefix" => prefix::run(p),

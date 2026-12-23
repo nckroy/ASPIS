@@ -46,7 +46,7 @@ use crate::lending::{self, Lender, Lent};
 use crate::memory::{Rest, used_pages};
 use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
-use crate::{cells, devices, entropy, grants, jobs, manager, watch};
+use crate::{ask, cells, devices, entropy, grants, jobs, manager, watch};
 
 /// What a step gets that a later chunk builds. The plan logs the number as
 /// an error's.
@@ -246,6 +246,7 @@ impl<'b> Starts<'b> {
                 devices::ended(self, run);
                 ended
             }
+            Step::Alive { run, within_ms } => ask::alive(self, run, within_ms),
             #[cfg(aspis_test_build)]
             Step::Fault(run) => self.make_fault(run),
             // Only the monitor asks for one.

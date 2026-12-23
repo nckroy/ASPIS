@@ -837,6 +837,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-object-id",
  "aspis-spawn",
+ "aspis-storage",
  "idl-rt",
 ]
 

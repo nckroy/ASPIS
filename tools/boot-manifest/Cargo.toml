@@ -32,6 +32,8 @@ aspis-spawn.workspace = true
 [dev-dependencies]
 # Executables to give the tool.
 aspis-elf = { workspace = true, features = ["writer"] }
+# How long the storage server's turns may be.
+aspis-storage.workspace = true
 
 [lints]
 workspace = true

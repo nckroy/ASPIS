@@ -141,8 +141,8 @@ impl<const N: usize> Indexes<N> {
     ///
     /// Two runs that serve on one endpoint must have different epochs, or
     /// an old client's capability would act as a new client's session (ADR
-    /// 0082, rule 4). So there is no default. Nothing restarts a server on
-    /// its endpoint before C73, which will say where the epoch comes from.
+    /// 0082, rule 4). So there is no default. A server that the root server
+    /// starts takes its run's number, `ASPIS_RUN`.
     pub fn new(epoch: u16) -> Result<Self, EpochSpent> {
         const { assert!(N <= MAX_INDEXES) };
         if epoch > MAX_EPOCH {

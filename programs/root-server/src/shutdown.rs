@@ -48,10 +48,8 @@ use core::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Release};
 
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::Run;
-use aspis_boot::cells::{Offers, Work};
-use aspis_boot::check::{
-    BOOT_LEFT, LIFECYCLE_OFFER, MAX_ROOT_HOLDERS, RUNNER_SHARE, SHUTDOWN_SHARE,
-};
+use aspis_boot::cells::Work;
+use aspis_boot::check::{BOOT_LEFT, MAX_ROOT_HOLDERS, RUNNER_SHARE, SHUTDOWN_SHARE};
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::shutdown::{
     How, Inside, Kind, Order, Pressed, Question, Reason, Request as Asked, Requests, Step, Stops,
@@ -59,7 +57,7 @@ use aspis_boot::shutdown::{
 use aspis_call::accounts::Payer;
 use aspis_call::authorize::Objects;
 use aspis_call::grants::Groups;
-use aspis_call::limits::{Bound, Limits, Served, Table, Timing};
+use aspis_call::limits::{Bound, Limits, Served, Table};
 use aspis_call::port::Port;
 use aspis_call::server::{Host, Issue, Service};
 use aspis_call::session::Object as Named;
@@ -78,13 +76,14 @@ use aspis_rt::kernel::{Job, Power, SchedContext, SchedControl, Thread};
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::time::Deadline;
 use aspis_rt::untyped::{Object, Pool};
-use aspis_rt::{cspace, id, time};
-use aspis_session::{Caller, Rt, Session, Space, Until};
-use idl_rt::channel::{CallOptions, Ctx, Fail, Request, Responder};
+use aspis_rt::{cspace, time};
+use aspis_session::Space;
+use idl_rt::channel::{Ctx, Fail, Request, Responder};
 use idl_rt::error::{CallError, RpcError};
 use idl_rt::kernel::Slot;
 use idl_rt::view::Unknown;
 
+use crate::ask::{self, Ask, Asker};
 use crate::boot::{after_ms, now, now_ms};
 use crate::entry::{Names, names};
 use crate::routes::Answer;
@@ -169,12 +168,7 @@ pub fn know(m: &Manifest<'static>, scale: u32) {
     let mut groups = [None; ENTRIES];
     let all = m.entries.iter().zip(&mut entries).zip(&mut groups);
     for ((e, ask), groups) in all {
-        let (number, interface, major) = LIFECYCLE_OFFER;
-        *ask = Ask {
-            offer: Offers::of(m, &e.name).place(number, &interface, major),
-            // The manifest doesn't say which endpoint serves the session.
-            at: e.serves.iter().map(|s| s.serves_at).max().unwrap_or(HIGH),
-        };
+        *ask = Ask::of(m, &e);
         *groups = groups_of(&e);
     }
     let known = Known {
@@ -663,17 +657,6 @@ const RUNNER: Idle = Idle {
     entry: run,
 };
 
-/// How to ask an entry to finish.
-#[derive(Clone, Copy, Default)]
-struct Ask {
-    /// Where among the sessions that it offers the one to ask on is.
-    offer: Option<u8>,
-    /// The priority to ask at: the highest that it serves at. So the
-    /// question waits for the turn under way, and for nothing else that a
-    /// client sent. A stopped client's calls stay in the queue.
-    at: u8,
-}
-
 /// What W has to know of the manifest.
 #[derive(Clone, Copy)]
 struct Known {
@@ -830,10 +813,7 @@ impl Shutdown {
         let how = if row.has_ended(run.run) {
             How::NoAnswer
         } else {
-            self.at(ask.at);
-            let how = self.call(self.rows.offer(entry, offer.into()), deadline);
-            self.at(HIGH);
-            how
+            self.call(self.rows.offer(entry, offer.into()), ask.at, deadline)
         };
         // K is above every entry, and in one call of the kernel's.
         for _ in 0..CUT_TRIES {
@@ -849,36 +829,21 @@ impl Shutdown {
         }
     }
 
-    /// Goes on at this priority.
-    fn at(&self, priority: u8) {
-        if let Err(e) = thread::Calls::set_priority(&self.me, self.me.slot(), priority) {
-            log!(ERROR, "shutdown: no priority {priority}: {e:?}");
-        }
-    }
-
-    /// `stop` on the session, until the count `deadline`.
-    fn call(&self, session: CSlot, deadline: u64) -> How {
-        let (Some(kernel), Ok(hz)) = (Rt::new(), time::frequency()) else {
-            panic!("the shutdown's thread has no IPC buffer, or no clock");
-        };
-        let caller = Caller {
-            kernel,
+    /// `stop` on the session, at the priority `at` and until the count
+    /// `deadline`.
+    fn call(&self, session: CSlot, at: u8, deadline: u64) -> How {
+        let by = Asker {
+            me: &self.me,
             space: &self.space,
-            prefix: id::request_prefix,
-            timing: Timing::at(hz),
+            own: HIGH,
         };
-        let mut channel: Session<'_, Rt> = Session::borrowed(&caller, session, lifecycle::MINOR);
-        // `stop` gives nothing. A capability that comes all the same is the
-        // server's choice, and must cost no time.
-        channel.take_nothing();
-        let mut server = lifecycle::Client { channel };
-        let opts = CallOptions::new(Until::At(deadline).deadline());
-        let unknown_ = Unknown::default();
-        let req = lifecycle::methods::stop::Request { unknown_ };
-        match server.stop(&opts, req) {
-            Ok(_) => How::Finished,
-            Err(e) => how(&e),
-        }
+        ask::call(&by, session, at, deadline, |server, opts| {
+            let unknown_ = Unknown::default();
+            match server.stop(opts, lifecycle::methods::stop::Request { unknown_ }) {
+                Ok(_) => How::Finished,
+                Err(e) => how(&e),
+            }
+        })
     }
 
     /// Stops every thread of the entry's service job, which holds each of its

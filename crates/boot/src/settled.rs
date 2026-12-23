@@ -16,7 +16,8 @@
 //! "So long" is [`SETTLES_MS`], and at least [`TIMES`] times the longest that
 //! an entry may stay quiet and still be on its way to a failure: the time it
 //! has to be ready, after which it is ended at [`GIVE_UP_TIMES`] times that,
-//! and the longest wait before one of its restarts. So a boot that fails
+//! the time it may go without an answer, and the longest wait before one of
+//! its restarts. So a boot that fails
 //! slowly never looks settled. All of it is multiplied by the deadline scale.
 
 use crate::manifest::types::{Class, Entry, Manifest};
@@ -50,7 +51,8 @@ impl Settling {
                 }
                 _ => 0,
             };
-            u64::from(e.ready_within_ms).max(wait)
+            let answers = e.liveness_ms.unwrap_or(0);
+            u64::from(e.ready_within_ms.max(answers)).max(wait)
         };
         let longest = m.entries.iter().map(of).max().unwrap_or(0);
         let quiet_ms = SETTLES_MS.max(longest.saturating_mul(TIMES));

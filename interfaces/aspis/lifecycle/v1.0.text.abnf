@@ -17,6 +17,19 @@ m-stop--results---unknown-tag = json-uint
 m-stop--results---unknowns = m-stop--results---unknown *( "," m-stop--results---unknown )
 m-stop--reply = %s"ok" [ SP m-stop--results ] / outcome-word SP error-ref
 
+; method 2 "alive": the request, strict
+m-alive--args = "{" "}"
+m-alive--call = %s"aspis.lifecycle/1/alive" SP object-id-text [ SP m-alive--args ]
+
+; method 2 "alive": the reply
+m-alive--results = "{" *1( m-alive--results---unknowns ) "}"
+    ; constraint: ascending m-alive--results---unknown-tag
+m-alive--results---unknown = %x22 "@" m-alive--results---unknown-tag %x22 ":" json-bytes
+m-alive--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-alive--results---unknowns = m-alive--results---unknown *( "," m-alive--results---unknown )
+m-alive--reply = %s"ok" [ SP m-alive--results ] / outcome-word SP error-ref
+
 ; error "unfinished": its detail
 e-unfinished = "{" e-unfinished--detail e-unfinished---a1 "}"
 e-unfinished--detail = %x22 %s"detail" %x22 ":" e-unfinished--detail---value

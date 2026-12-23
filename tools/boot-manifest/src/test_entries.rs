@@ -688,6 +688,10 @@ fn due() -> Vec<(&'static str, Entry)> {
     ]
 }
 
+/// How long an entry of `supervise` may go without an answer: the least that
+/// a manifest may say.
+const LIVENESS_MS: u32 = 4_000;
+
 /// What the root server does by itself when an entry ends (C73; ADR 0082,
 /// rules 1 to 4).
 ///
@@ -697,6 +701,10 @@ fn due() -> Vec<(&'static str, Entry)> {
 /// - `follows` and `stays` hold a grant on `one` too. Only `follows` has it
 ///   with `restart_with`, so its run ends with `one`'s, and the other goes on.
 /// - `fails` says that it failed, and `loops` ends in each run.
+/// - The first runs of `mute` and `hollow` hang, and are ended for that (rule
+///   7). `busy` works all the time, and is never ended, although its queue is
+///   never empty: at the boot thread's own priority, no question would come
+///   to its turn.
 fn supervise() -> Vec<(&'static str, Entry)> {
     let on = |e: Entry, manager| {
         e.grant(manager, manager, "main", None, {
@@ -714,6 +722,34 @@ fn supervise() -> Vec<(&'static str, Entry)> {
         doing("between", "last", 1).with(|e| on(on(e, "one"), "two")),
         entry("fails", 2),
         doing("loops", "flaky", 3).with(|e| e.env("AFTER_MS", "300")),
+        // It stops taking calls after its first answer.
+        stopping("mute", 2, "finishes", 0, 500).with(|e| {
+            e.liveness_ms(LIVENESS_MS)
+                .env("TURN_MS", "0")
+                .env("DEAF_AFTER", "1")
+        }),
+        // Its worker loops, in the boot thread's second question.
+        doing("hollow", "passive", 0).with(|e| {
+            e.thread(Thread::on(0).priority(130).budget_us(1_000, 40_000))
+                .share(0, 2_000, 40_000)
+                .serves_passively("main", 120)
+                .lifecycle()
+                .liveness_ms(LIVENESS_MS)
+                .env("SPINS_AT", "2")
+        }),
+        // It works, and ten threads at 127 wait for its turns at any moment.
+        stopping_at(200, "busy", 0, "finishes", 0, 2_000).with(|e| {
+            e.liveness_ms(LIVENESS_MS)
+                .env("TURN_MS", "300")
+                .env("MINTS", "1")
+        }),
+        doing("callers", "callers", 0).with(|e| {
+            on(e, "busy")
+                .share(0, 2_000, 40_000)
+                .sched_control("control", 0)
+                .env("PRIORITY", "127")
+                .env("PERIOD_US", "1000000")
+        }),
         doing("last", "last", 0),
     ]
 }

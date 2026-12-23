@@ -91,6 +91,10 @@ name = "recovery"
 path = "tests/recovery.rs"
 
 [[test]]
+name = "liveness"
+path = "tests/liveness.rs"
+
+[[test]]
 name = "settled"
 path = "tests/settled.rs"
 

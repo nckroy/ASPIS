@@ -27,7 +27,7 @@ use aspis_boot::cells::Work;
 use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, check};
 use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
 use aspis_boot::manifest::types::Manifest;
-use aspis_boot::plan::{Action, Level, Plan};
+use aspis_boot::plan::{Action, Level, Line, Plan};
 use aspis_boot::settled::Settling;
 use aspis_boot::supervise::Supervisor;
 use aspis_rt::interfaces::memory::v1 as memory_object;
@@ -42,6 +42,8 @@ use aspis_spawn::{Config, Library, Spawner};
 use bootinfo::BootInfo;
 use idl_rt::kernel::Slot;
 
+#[cfg(aspis_test_build)]
+use crate::ask;
 use crate::cores::{Controls, Cores};
 use crate::devices::Devices;
 use crate::entry::{PROCESSES, Starts};
@@ -456,6 +458,8 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
         plan.read(now_ms(), &cells::TABLE);
         lending::look(starts);
         let refill = entropy::look(starts, plan.gate());
+        #[cfg(aspis_test_build)]
+        ask::check_own();
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
         monitor::serve(plan, starts);
@@ -466,6 +470,11 @@ fn boot(starts: &mut Starts<'_>, scale: u32, region: &mut Option<Region>) -> ! {
             }
             Action::Log(line) => {
                 settling.line(now_ms(), &line);
+                // How long a server takes to answer is for the tests, unless
+                // it is long.
+                if matches!(line, Line::Answered { slow: false, .. }) && !cfg!(aspis_test_build) {
+                    continue;
+                }
                 let level = match line.level() {
                     Level::Info => log::Level::INFO,
                     Level::Warning => log::Level::WARNING,

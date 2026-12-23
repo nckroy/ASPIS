@@ -11,6 +11,7 @@ use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, che
 use aspis_boot::manifest::types::{self, Manifest};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::Writer;
+use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::devices;
 use boot_manifest::table::{
     Allowed, Class, Entry, Memory, PHASES_MS, Resource, StopPhase, Systype, Thread, Wait, allows,
@@ -766,6 +767,11 @@ fn what_the_storage_server_needs_is_critical() {
         needs
     };
     assert_eq!(passes(behind(entries::storage::needs())), Ok(()));
+    // It is asked whether it hangs, and its longest turn is no reason to end
+    // it.
+    let m = manifest(behind(entries::storage::needs()));
+    let limit = find(&m, entries::storage::STORAGE).liveness_ms;
+    assert!(limit.is_some_and(|ms| u64::from(ms) > 2 * LONGEST_TURN_MS));
     let refused = Err(Reason::NeedsUncritical);
     let unmarked = [
         devices::device_manager(),

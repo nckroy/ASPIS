@@ -40,6 +40,10 @@ pub const CACHE_PIECE_BITS: u8 = aspis_boot::check::MIN_CACHE_PIECE_BITS;
 /// of the last run, and the end is one of its longest turns, the seed and
 /// the checkpoint (ADR 0081, rule 4).
 const WITHIN_MS: u32 = 60_000;
+/// How long it may leave the question whether it hangs without an answer. The
+/// question waits for the turn under way, which takes 45 s at the most, and
+/// the limit has to be more than twice that (ADR 0082, rule 7).
+const LIVENESS_MS: u32 = 100_000;
 
 /// None until the server can run without a test's key (module docs).
 pub fn entries() -> Vec<Entry> {
@@ -90,5 +94,6 @@ pub fn server() -> Entry {
         .critical()
         .stops(StopPhase::Storage)
         .lifecycle()
+        .liveness_ms(LIVENESS_MS)
         .stop_within_ms(WITHIN_MS)
 }

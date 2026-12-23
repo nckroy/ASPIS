@@ -3,7 +3,8 @@
 edition 2026;
 
 //! What the root server asks of a server it started (ADR 0081, rule 4; ADR
-//! 0082, rule 1): to finish its work, so that it can be ended.
+//! 0082, rules 1 and 7): to finish its work, so that it can be ended, and
+//! whether it still takes calls.
 //!
 //! A server that would lose something by its end offers a session of this
 //! interface, with [aspis.manager/1]'s `offer`, as number 0 and before it
@@ -11,12 +12,14 @@ edition 2026;
 //! ([aspis.boot.manifest/1.entry], `lifecycle`). Any other server has no
 //! such session, and is ended without being asked.
 //!
-//! Only the root server calls it, and never from two threads at once. It
-//! calls at the highest priority the server serves at, so its call waits
-//! for the turn under way and for nothing else that a client sent.
+//! Only the root server calls it, and never from two threads at once: a
+//! shutdown suspends the thread that asks `alive` before another asks
+//! `stop`. It calls at the highest priority the server serves at, so its
+//! call waits for the turn under way and for nothing else that a client
+//! sent.
 //!
-//! C72 writes it. C73 adds the liveness check as method 2. Whichever of
-//! the two lands later publishes 1.0, once its own use has passed in QEMU.
+//! C72 wrote it, and C73 added the liveness check as method 2. C73
+//! publishes 1.0, once ASPIS's own servers answer both in QEMU.
 //!
 //! Its object ID is `reserved(0x0211)`, its number in ADR 0070's
 //! well-known table (rule 5).
@@ -46,5 +49,13 @@ interface lifecycle {
     [idempotent]
     @1 stop() error(unfinished);
 
-    // Method 2 is C73's: whether the server still answers.
+    /// Answers at once. An answer says that the server still takes calls.
+    /// A server with several threads answers only if the others make
+    /// progress.
+    ///
+    /// The root server asks an entry whose row in the boot manifest has
+    /// `liveness_ms` four times in that time. A server that leaves the
+    /// question alone for all of it is ended.
+    [idempotent, readonly]
+    @2 alive();
 }

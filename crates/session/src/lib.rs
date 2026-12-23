@@ -18,6 +18,8 @@
 //!   it is dropped.
 //! - [`bind`]: [`Binder`], which asks an object's manager for a session.
 //! - [`manager`]: [`Manager`], the process's session with whoever started it.
+//! - [`lifecycle`]: what every server answers the root server that asks
+//!   whether it still takes calls.
 //! - [`memory`]: [`Memory`], how a process asks the memory server for more.
 //! - [`stream`]: [`Pull`], a client's end of a stream.
 //! - [`port`]: [`ServerPort`], the [`Port`](aspis_call::port::Port) under a
@@ -82,6 +84,7 @@ pub mod buffer;
 pub mod guardian;
 pub mod ids;
 pub mod kernel;
+pub mod lifecycle;
 pub mod manager;
 pub mod memory;
 pub mod port;

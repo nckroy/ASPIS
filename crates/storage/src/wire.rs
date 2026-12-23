@@ -4,8 +4,8 @@
 //! What clients, the kernel and the memory server call: `aspis.store/1`,
 //! `aspis.sequence/1`, `aspis.page_error/1`, `aspis.kernel.pager/1` and
 //! `aspis.memory.reclaim/1`, over [`Server`]. And what the root server calls
-//! before it ends the process: `aspis.lifecycle/1`, on a session that the
-//! program offers it.
+//! before it ends the process, and to see whether it hangs:
+//! `aspis.lifecycle/1`, on a session that the program offers it.
 //!
 //! **A session of the store is a manager.** Its role is the number that the
 //! store keeps with each of its objects. A session without a role has no
@@ -621,5 +621,15 @@ impl<M: Machine> lifecycle::Server for On<'_, '_, '_, M> {
                 unknown_: u(),
             }))),
         }
+    }
+
+    /// The server's one thread answers between two turns, so an answer says
+    /// that clients are served too, whatever the volume's state.
+    fn alive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::alive::Request<'a>,
+    ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        aspis_session::lifecycle::alive()
     }
 }

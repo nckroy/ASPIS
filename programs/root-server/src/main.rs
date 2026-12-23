@@ -9,7 +9,7 @@
 //!
 //! | Thread | Module | Does | Never does |
 //! |---|---|---|---|
-//! | **B**, the first | [`boot`] | Runs the boot's plan: starts entries, waits, ends them | Serves anybody |
+//! | **B**, the first | [`boot`] | Runs the boot's plan: starts entries, waits, asks them whether they still answer, ends them | Serves anybody |
 //! | **S** | [`manager`], [`serve`] | Serves `aspis.manager` | Calls a server, or waits for B |
 //! | **K** | [`watch`] | Takes the kernel's messages: faults, memory requests | Calls a server, or waits for B |
 //! | **D** | [`devices`], [`serve`] | Serves `aspis.device_authority` to the device manager | Makes a capability, or waits for B |
@@ -46,6 +46,7 @@
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
 //! | [`entropy`] | the seed, the restore eventcount, request-ID prefixes and the root server's own grant for them | |
 //! | [`display`] | the framebuffers | C24 |
+//! | [`ask`] | the questions to a server: whether it still answers, and whether it finishes | |
 //! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
 //! | [`supervise`] | the bridge to the policy for what an end means | C73: the reboot |
 //! | [`last_boot`] | the panic region: the last boot's report, and the count of failed boots | C73: the reason for a reboot |
@@ -67,6 +68,7 @@
 #[macro_use]
 mod log;
 
+mod ask;
 mod boot;
 mod cells;
 mod cores;

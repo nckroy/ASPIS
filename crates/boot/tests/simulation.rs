@@ -15,7 +15,9 @@
 //! someone stops and restarts entries; steps fail; managers stop
 //! answering, and the answer to a `mint` is lost, and some never give one
 //! running client its grants again; entries report that they failed or that
-//! they wait, and the memory server cuts their jobs off.
+//! they wait, and the memory server cuts their jobs off. In one boot of ten
+//! the root server asks some of them whether they still answer, and one of
+//! those stops answering.
 //!
 //! After every step of the plan the model checks what it says at each
 //! check. It keeps its own account of what happened, and shares no code
@@ -31,6 +33,8 @@
 //! - no manager is ended more often for leaving one running client without its
 //!   grants than the client's bound says, before one run serves all of them;
 //! - a run that said that it failed never counts as a success;
+//! - a server that went on without an answer for its `liveness_ms` is ended
+//!   before anything else is asked of it, and none is ended sooner;
 //! - once nothing happens any more, the plan comes to rest. If every process
 //!   that starts from then on is well, all that isn't given up is up.
 
@@ -328,6 +332,14 @@ struct Instance {
     calls_left: u32,
     /// It didn't answer a call that can't be asked again.
     failed: bool,
+    /// When the root server is to ask next whether it still answers, from
+    /// when it said that the run is ready.
+    ask_due: Option<u64>,
+    /// The asks in a row that it left unanswered: when the first was given,
+    /// how many they are, and when the last was over.
+    silent: Option<(u64, u32, u64)>,
+    /// The longest that it took to answer.
+    longest: u64,
     /// The grants it refused, for this run.
     refused: HashSet<u32>,
     // The parts of the run that B makes and undoes.
@@ -504,6 +516,9 @@ struct World {
     /// The manager and the running client that it never gives its grants again,
     /// if there is one like that.
     hangs: Option<(usize, usize)>,
+    /// The entry that stops answering whether it still does, and from when on,
+    /// if there is one like that.
+    mute: Option<(usize, u64)>,
     /// Whether the last run of an entry had said that it failed.
     said_failed: HashMap<usize, bool>,
     /// What the run that has just ended was started with ([`Instance::with`]),
@@ -551,6 +566,7 @@ impl World {
             jobs_ended: HashMap::new(),
             complete: false,
             hangs: None,
+            mute: None,
             said_failed: HashMap::new(),
             outlived: HashMap::new(),
             must_end: Vec::new(),
@@ -905,6 +921,11 @@ impl World {
     fn step(&mut self, step: Step) -> Outcome {
         self.note(format_args!("step {step:?}"));
         self.check_step(step);
+        if let Step::Alive { run, .. } = step {
+            let outcome = self.alive(run.entry);
+            self.note(format_args!("  -> {outcome:?}"));
+            return outcome;
+        }
         // The step takes its time, and things happen in it.
         let took = match self.rng.below(20) {
             0 => self.rng.below(4_000),
@@ -939,6 +960,47 @@ impl World {
         }
         self.note(format_args!("  -> {outcome:?}"));
         outcome
+    }
+
+    /// The entry is asked whether it still answers. Most do at once.
+    fn alive(&mut self, i: usize) -> Outcome {
+        let from = self.now;
+        let within = 1_000;
+        let mute = self.mute.is_some_and(|(m, at)| m == i && from >= at);
+        let (mut outcome, took) = match self.rng.below(50) {
+            _ if self.quiet => (Outcome::Done, 0),
+            _ if mute => (Outcome::NoAnswer, within),
+            // One long turn, and a session that is closed for once.
+            0 => (Outcome::NoAnswer, within),
+            1 => (Outcome::Failed(5), 0),
+            2..=9 => (Outcome::Done, self.rng.below(within)),
+            _ => (Outcome::Done, 0),
+        };
+        self.pass(from + took);
+        if self.instance(i).stopped {
+            // Nobody is left to answer.
+            outcome = Outcome::NoAnswer;
+            self.pass(from + within);
+        }
+        let now = self.now;
+        let liveness = self.liveness(i).expect("nobody asks it");
+        let p = self.instance(i);
+        let since = p.silent.filter(|&(_, _, over)| from <= over + 250);
+        let (since, silent) = since.map_or((from, 0), |(since, n, _)| (since, n));
+        if outcome == Outcome::Done {
+            p.silent = None;
+            p.ask_due = Some(from + liveness / 4);
+            return outcome;
+        }
+        let over = now.max(from + within);
+        p.silent = Some((since, silent + 1, over));
+        p.ask_due = Some(over);
+        p.failed = silent + 1 >= 3 && now - since >= liveness;
+        outcome
+    }
+
+    fn liveness(&self, i: usize) -> Option<u64> {
+        self.entry(i).liveness_ms.map(u64::from)
     }
 
     /// The manager that a step asks to give a running client its grants again.
@@ -1088,6 +1150,21 @@ impl World {
                 assert_eq!(run.run, self.e[i].run);
                 assert!(self.ending.is_none(), "another end is under way");
             }
+            Step::Alive { run, within_ms } => {
+                assert!(self.starting.is_none() && self.ending.is_none());
+                assert!(self.is_up(i) && run.run == self.e[i].run && within_ms == 1_000);
+                let p = self.e[i].now.as_ref().expect("it runs");
+                assert!(!p.failed, "e{i} didn't answer in time, and isn't ended");
+                let due = p.ask_due.expect("it isn't ready, for the log");
+                assert!(self.now >= due, "it is asked before {due}");
+                // No other is, while one leaves its asks unanswered.
+                let first = |r: &Record| {
+                    let p = r.now.as_ref();
+                    p.is_some_and(|p| p.silent.is_some() && p.ask_due <= Some(self.now))
+                };
+                let waits = (0..self.e.len()).any(|j| self.is_up(j) && first(&self.e[j]));
+                assert!(!waits || p.silent.is_some(), "another one goes before");
+            }
             // The client of what is owed hasn't started again.
             Step::CloseSession { .. } | Step::EndSessionsAt { .. } if !self.starts => {
                 assert!(self.starting.is_none() && self.ending.is_none());
@@ -1214,6 +1291,7 @@ impl World {
                 self.e[i].said = now;
             }
             Step::DropGiven { .. } => {}
+            Step::Alive { .. } => unreachable!("it takes its own time"),
             Step::Fault(_) => {
                 *self.kinds.entry("made to fault").or_default() += 1;
                 if fails {
@@ -1438,10 +1516,24 @@ impl World {
                 self.e[entry].given_up = true;
             }
             Line::Lost { .. } => panic!("a line was lost"),
+            Line::Ready { run } => {
+                let liveness = self.liveness(run.entry);
+                self.instance(run.entry).ask_due = liveness.map(|ms| now + ms / 4);
+            }
+            Line::Unanswering { run } => {
+                let p = self.instance(run.entry);
+                assert!(p.failed, "it answered, or has more time");
+                if p.silent.is_some_and(|(_, n, _)| n >= 3) {
+                    *self.kinds.entry("mute, and ended").or_default() += 1;
+                }
+            }
+            Line::Answered { run, after_ms, .. } => {
+                let p = self.instance(run.entry);
+                assert!(after_ms > p.longest, "it took longer before");
+                p.longest = after_ms;
+            }
             Line::Started { .. }
-            | Line::Ready { .. }
             | Line::Without { .. }
-            | Line::Unanswering { .. }
             | Line::Trouble { .. }
             | Line::Refused { .. } => {}
         }
@@ -1587,6 +1679,10 @@ impl World {
             let Some(p) = &r.now else { continue };
             assert!(!p.seen.ended, "B sleeps through the end of e{i}");
             assert!(!p.failed, "e{i} didn't answer, and B leaves it be");
+            if let Some(due) = p.ask_due.filter(|_| self.is_up(i)) {
+                let wakes = until.is_some_and(|u| u <= due);
+                assert!(wakes, "e{i} is to be asked at {due}, not {until:?}");
+            }
             // What a running client holds works at every manager that is up.
             for (n, g) in self.entry(i).grants.iter().enumerate() {
                 let m = self.place(&g.manager);
@@ -1769,7 +1865,9 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 39] = [
+const KINDS: [&str; 41] = [
+    "answered",
+    "mute, and ended",
     "ungranted",
     "said failed, exit 0",
     "at rest",
@@ -1845,6 +1943,7 @@ fn kind(line: Line) -> &'static str {
         },
         Line::Unanswering { .. } => "no answer",
         Line::NeverReady { .. } => "never ready",
+        Line::Answered { .. } => "answered",
         Line::Lacks { on, .. } => match on {
             On::Ready(_) => "lacks a manager",
             On::Condition(_) => "lacks a condition",
@@ -1888,12 +1987,46 @@ fn hang_for_one(w: &mut World) {
     w.note(format_args!("e{manager} never grants to e{client} again"));
 }
 
+/// In one run of ten, has the root server ask some entries whether they still
+/// answer. From some time on one of them doesn't, in any of its runs.
+fn mute_one(w: &mut World, seed: u64) {
+    // A generator of its own, so that the other boots stay what they were.
+    let mut rng = Rng::new(seed ^ 0xa11e);
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    // The question comes on the entry's offer number 0, which another entry
+    // may have here.
+    let routes = entries.iter().flat_map(|e| e.routes.iter());
+    let taken = routes.filter_map(|r| r.offer).filter(|o| o.number == 0);
+    let taken: HashSet<usize> = taken.map(|o| w.place(&o.by)).collect();
+    let free: Vec<usize> = (0..entries.len()).filter(|i| !taken.contains(i)).collect();
+    if free.is_empty() || !rng.percent(10) {
+        return;
+    }
+    let mute = free[rng.below(free.len() as u64) as usize];
+    for i in free {
+        let e = &mut entries[i];
+        if i == mute || rng.percent(50) {
+            e.lifecycle = true;
+            e.stop_within_ms = 100;
+            e.liveness_ms = Some(4_000 + rng.below(12_000) as u32);
+        }
+    }
+    w.m.entries = seq(entries);
+    assert!(passes(&w.m), "the manifest passes the checks");
+    let expected = w.m.entries.iter().map(|e| Expected::of(&w.m, &e.name));
+    w.expected = expected.collect();
+    let from = rng.below(120_000);
+    w.mute = Some((mute, from));
+    w.note(format_args!("e{mute} answers no more, from {from} on"));
+}
+
 /// One run of the simulation. Returns the world as it ended.
 fn simulate(seed: u64, m: Manifest<'static>) -> World {
     assert!(passes(&m), "the manifest passes the checks");
     let mut w = Guard(World::new(m.clone(), Rng::new(seed)), seed);
     let w = &mut w.0;
     hang_for_one(w);
+    mute_one(w, seed);
     let m = w.m.clone();
     let policy = Watched::new(&m, w);
     run(w, Plan::new(&m, 1, policy).expect("every name is one"))
@@ -1917,7 +2050,9 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                 w.starts = plan.view(step.entry()).unwrap().state == State::Starting;
                 let outcome = w.step(step);
                 plan.done(w.now, outcome);
-                w.stepped = w.now;
+                if !matches!(step, Step::Alive { .. }) {
+                    w.stepped = w.now;
+                }
                 waits_in_a_row = 0;
             }
             Action::Log(line) => {
