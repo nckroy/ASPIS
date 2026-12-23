@@ -27,12 +27,14 @@ use crate::{CORE_LIMIT, MAX_SEQUENCE, Name, PAGE, RUNS, SEALED, TAG, WRAPPED};
 pub const STACK: usize = 160 << 10;
 
 /// The memory that a copy is made in, which holds the server's octets for a
-/// time: about 240 KiB. The copier has one, for good.
+/// time: 228 KiB. The copier has one, for good.
 pub struct Room {
     pub(crate) buffers: [[u8; SEALED]; 3],
     pub(crate) page: [u8; PAGE],
     runs: [Run; RUNS],
 }
+
+const _: () = assert!(size_of::<Room>() <= 229 << 10);
 
 impl Room {
     /// Zeros.
