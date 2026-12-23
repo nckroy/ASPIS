@@ -5,8 +5,8 @@
 # at 1, 4 and 8 cores and 1 and 3 GiB, plus a run with the firmware at EL2
 # and one with no IOMMU (C20a), and the rows of the root server's boot test
 # that a change doesn't run: with 8 cores, and with 1 core on the second
-# configuration (C19), and with the drivers (C20b), the device run on 1 core
-# and the fault runs on 1 and 8, five boots of 45 to 90 s each on the
+# configuration (C19), and with the drivers (C20b), the device runs on 1 core
+# and the fault runs on 1 and 8, six boots of 40 to 90 s each on the
 # development Mac.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached

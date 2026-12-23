@@ -518,9 +518,7 @@ const UP: &str = "qemu:set_link {\"name\": \"net0\", \"up\": true}";
 ///   again. The report must start anew and go through, and the drivers keep
 ///   their runs.
 /// - The PCIe driver finds QEMU's functions, and `virtio-rng` gives
-///   `t-entropy` 4,096 octets. Five more runs of it do so again.
-/// - `virtio-rng-1` misbehaves in one run after the other, and its next run
-///   always works (`programs/test-device/src/virtio_rng_1.rs`).
+///   `t-entropy` 4,096 octets.
 /// - `virtio-blk` has the boot disk, whose first sector `t-block-read` reads
 ///   through a grant to read. `virtio-blk-1` has the scratch disk, and
 ///   `t-block` writes, flushes and reads back 256 runs of sectors there
@@ -531,10 +529,10 @@ const UP: &str = "qemu:set_link {\"name\": \"net0\", \"up\": true}";
 /// - `virtio-net` serves `t-link`, which asks for 10.0.2.2 by ARP (Address
 ///   Resolution Protocol). QEMU takes the link down and up, and the client
 ///   hears of both.
-/// - A new run of the PCIe driver, which nobody calls at that time, brings
-///   new runs of its functions' drivers.
 /// - What the root server's jobs hold is the same after all of that: a run's
 ///   devices went back.
+///
+/// [`DEVICES_PCI`] has the rest.
 const DEVICES: Run = Run {
     name: "devices",
     images: Images::Devices,
@@ -559,22 +557,16 @@ const DEVICES: Run = Run {
         "pcie: function 4.0, 1af4:1044, has role 5",
         "pcie: function 5.0, 1af4:1042, has role 3",
         "pcie: ready: 6 functions, scanned in ",
-        "pcie: ready: 6 functions, scanned again in ",
         "t-no-role: the role 99 has no function",
         "t-entropy: 4096 octets came, and no word twice",
         "virtio-rng: ready: the device 0x0010 is behind an IOMMU",
         "virtio-rng: gave samples 8 times, with ",
         "has the table, and stays with pcie",
-        "virtio-rng-1: run 2: the device lost its memory: ",
-        "virtio-rng-1: run 3: the device has room for ",
-        "ended virtio-rng-1 run 3: exit status 0",
         "virtio-net: ready: the link is up, behind an IOMMU",
         "t-link: 10.0.2.2 is at [52, 55, 0a, 00, 02, 02], by the try ",
         "t-link: the link is up again",
         "t-link: 10.0.2.2 answers again, by the try ",
-        "t-link: 10.0.2.2 answers the next run, by the try ",
         "entry t-link: run 1, running and ready",
-        "entry virtio-net: run 2, running and ready",
         "t-block-read: the boot disk has ",
         "t-block: the disk goes to who opens it, and the reader can't write",
         "t-block: 256 runs were written, flushed and read back in ",
@@ -584,11 +576,8 @@ const DEVICES: Run = Run {
         "entry t-block: run 1, running and ready",
         "entry t-block-read: run 1, running and ready",
         "entry t-pages: run ",
-        "entry virtio-blk: run 2, running and ready",
-        "entry pcie: run 2, running and ready",
         "entry t-no-role: run 1, running and ready",
         "entry t-entropy: run 1, running and ready",
-        "entry virtio-rng-1: run 5, running and ready",
     ],
     order: &[
         ("ready device-manager run 1", "started power-key run 1"),
@@ -643,27 +632,13 @@ const DEVICES: Run = Run {
         }),
         ("t-report: the repeated report went through whole", "jobs"),
         ("jobs of t-watchdog: ", "entries"),
-        ("entry t-report: run 1, running and ready", {
-            "restart virtio-rng-1"
-        }),
-        ("virtio-rng-1: run 2 is done", "restart virtio-rng-1"),
-        ("ended virtio-rng-1 run 3: ", "start virtio-rng-1"),
-        ("virtio-rng-1: run 4 is done", "restart virtio-rng"),
-        (GAVE, "restart virtio-rng"),
-        (GAVE, "restart virtio-rng"),
-        (GAVE, "restart virtio-rng"),
-        (GAVE, "restart virtio-rng"),
-        (GAVE, "help"),
+        // The rest is for the disk and the network to end, which went on
+        // all the while.
+        ("entry t-report: run 1, running and ready", "help"),
         ("ever:t-block: the data is right after", "help"),
-        ("ever:t-link: 10.0.2.2 answers again", "restart pcie"),
-        // The five drivers' new runs share the PCIe driver, so what `soon`
-        // allows for the octets counts from this one's readiness.
-        ("virtio-rng: ready: ", "help"),
-        (GAVE, "help"),
-        ("ever:ready virtio-blk run 2", "help"),
-        ("ever:t-link: 10.0.2.2 answers the next run", "jobs"),
+        ("ever:t-link: 10.0.2.2 answers again", "jobs"),
         ("jobs of t-entropy: ", "entries"),
-        ("entry virtio-rng: run 7, running and ready", "reboot"),
+        ("entry virtio-rng: run 1, running and ready", "reboot"),
     ],
     whenever: &[
         ("t-link: the link may go down", DOWN, 1),
@@ -675,8 +650,8 @@ const DEVICES: Run = Run {
         ("t-pages: looked ", FAST, 3),
         ("t-pages: the new pages stayed", "start virtio-blk-1", 3),
     ],
-    soon: &[(PRESSED, 10), (GAVE, 10)],
-    times: &[(PRESSED, 2), (GAVE, 6)],
+    soon: &[(PRESSED, 10)],
+    times: &[(PRESSED, 2)],
     steady: &[
         "jobs of the root server: ",
         "jobs of device-manager: ",
@@ -697,6 +672,89 @@ const DEVICES: Run = Run {
     ],
     scratch: true,
     ..EMPTY
+};
+
+/// The rest of the drivers' work, in a boot of its own, so that each of the
+/// two takes less than a quarter of the limit on a quiet machine: new runs of
+/// the drivers on the PCIe bus, and then of the bus's own.
+///
+/// - `virtio-rng-1` misbehaves in one run after the other, and its next run
+///   always works (`programs/test-device/src/virtio_rng_1.rs`).
+/// - Five more runs of `virtio-rng` give `t-entropy` octets again.
+/// - A new run of the PCIe driver, which nobody calls at that time, brings
+///   new runs of its functions' drivers, and `t-link` has its answers again.
+/// - What the root server's jobs hold is the same after all of that.
+///
+/// The clients that want something else of the script are stopped first.
+const DEVICES_PCI: Run = Run {
+    name: "devices-pci",
+    require: &[
+        "the SMMUv3 has its tables",
+        "pcie: ready: 6 functions, scanned in ",
+        "pcie: ready: 6 functions, scanned again in ",
+        "t-entropy: 4096 octets came, and no word twice",
+        "has the table, and stays with pcie",
+        "virtio-rng-1: run 2: the device lost its memory: ",
+        "virtio-rng-1: run 3: the device has room for ",
+        "ended virtio-rng-1 run 3: exit status 0",
+        "t-link: 10.0.2.2 answers the next run, by the try ",
+        "entry device-manager: run 1, running and ready",
+        "entry t-link: run 1, running and ready",
+        "entry t-block-read: run 1, running and ready",
+        "entry t-entropy: run 1, running and ready",
+        "entry virtio-net: run 2, running and ready",
+        "entry virtio-blk: run 2, running and ready",
+        "entry virtio-blk-1: run 2, running and ready",
+        "entry pcie: run 2, running and ready",
+        "entry virtio-rng-1: run 5, running and ready",
+    ],
+    order: &[],
+    script: &[
+        ("ever:ready t-watchdog run 1", "stop t-watchdog"),
+        ("ever:ready t-block run 1", "stop t-block"),
+        // A job that has no run yet says something else (`steady`).
+        ("ever:started device-manager run 1 ", ""),
+        ("ever:started pcie run 1 ", ""),
+        ("ever:started t-no-role run 1 ", ""),
+        ("ever:started t-entropy run 1 ", ""),
+        ("ever:ready virtio-blk run 1", ""),
+        ("ever:ready virtio-blk-1 run 1", ""),
+        ("ever:t-entropy: 4096 octets came", ""),
+        ("ever:virtio-rng-1: run 1 is done", "jobs"),
+        ("jobs of t-entropy: ", "restart virtio-rng-1"),
+        ("virtio-rng-1: run 2 is done", "restart virtio-rng-1"),
+        ("ended virtio-rng-1 run 3: ", "start virtio-rng-1"),
+        ("virtio-rng-1: run 4 is done", "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "restart virtio-rng"),
+        (GAVE, "help"),
+        ("ever:t-link: 10.0.2.2 answers again", "restart pcie"),
+        // The five drivers' new runs share the PCIe driver, so what `soon`
+        // allows for the octets counts from this one's readiness.
+        ("virtio-rng: ready: ", "help"),
+        (GAVE, "help"),
+        ("ever:ready virtio-blk run 2", "help"),
+        ("ever:ready virtio-blk-1 run 2", "help"),
+        ("ever:t-link: 10.0.2.2 answers the next run", "jobs"),
+        ("jobs of t-entropy: ", "entries"),
+        ("entry virtio-rng: run 7, running and ready", "reboot"),
+    ],
+    whenever: &[
+        ("t-link: the link may go down", DOWN, 1),
+        ("t-link: the link went down", UP, 1),
+    ],
+    soon: &[(GAVE, 10)],
+    times: &[(GAVE, 6)],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of device-manager: ",
+        "jobs of pcie: ",
+        "jobs of t-no-role: ",
+        "jobs of t-entropy: ",
+    ],
+    ..DEVICES
 };
 
 /// Every driver, the PCIe driver and the device manager are started again
@@ -954,6 +1012,21 @@ const RUNS: &[Run] = &[
         smp: 1,
         when: When::Nightly,
         ..DEVICES
+    },
+    Run {
+        name: "devices-pci-a72-v2",
+        ..DEVICES_PCI
+    },
+    Run {
+        name: "devices-pci-max-v3",
+        config: "max-v3",
+        ..DEVICES_PCI
+    },
+    Run {
+        name: "devices-pci-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..DEVICES_PCI
     },
     faults("faults-a72-v2", "a72-v2", 4, When::Change, 1),
     faults("faults-max-v3", "max-v3", 4, When::Change, 2),
@@ -1276,8 +1349,9 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)?;
         Some(format!("a driver ended by itself: \"{}\"", line.trim_end()))
     };
-    let all = missing.or_else(counted).or_else(changed).or_else(sick);
-    match all.or_else(fell) {
+    // A crash first: the rest may only follow from it.
+    let bad = fell().or(missing).or_else(counted);
+    match bad.or_else(changed).or_else(sick) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -1365,7 +1439,7 @@ mod tests {
     /// before the entry has a run. So a script asks only once each one has.
     #[test]
     fn jobs_are_asked_for_once_all_have_a_run() {
-        for r in [&DEVICES, &FAULTS] {
+        for r in [&DEVICES, &DEVICES_PCI, &FAULTS] {
             let first = r.script.iter().position(|(_, send)| *send == "jobs");
             let before = &r.script[..first.expect("it asks")];
             for of in &r.steady[1..] {
