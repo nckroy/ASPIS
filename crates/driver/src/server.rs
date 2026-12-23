@@ -294,8 +294,9 @@ pub fn start<'s>(p: &mut Process<'s, '_>, endpoint: &str, served: &'static [Serv
 }
 
 /// A server of these limits and tables, whose grant minter the root server
-/// has.
-fn announced<
+/// has. It leaves it to the program to say that it is ready. [`start`] and
+/// [`giving::start`] are for a server that takes the limits here.
+pub fn announced<
     's,
     const G: usize,
     const A: usize,

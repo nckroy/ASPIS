@@ -18,6 +18,10 @@
 //! fn serve(p: &mut Process<'_, '_>, bell: CSlot) -> ! { ... }
 //! ```
 //!
+//! A thread has one eventcount at a time. A server that another server's has
+//! to wake can't have a bell too, so [`run_unbound`] binds none, and gives
+//! the worker its own thread, to bind what comes.
+//!
 //! **The share.** The kernel holds a process's contexts together to its
 //! entry's share, which the main thread's has at the start. So the main
 //! thread first gives up half, which the worker gets. The worker then leaves
@@ -27,7 +31,7 @@
 //! would take as many seconds. The entry's row in the manifest says
 //! `serves_on_another_thread`.
 
-use aspis_interfaces::aspis::manager::v1::errors::Error as Refused;
+use aspis_interfaces::aspis::manager::v1::errors::Error;
 use aspis_rt::handoff::Handoff;
 use aspis_rt::interfaces::thread::v1 as thread;
 use aspis_rt::slots::CSlot;
@@ -62,6 +66,7 @@ pub const IDLE: Budget = Budget {
 /// An entry's share, and where it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Share {
+    /// As in the manifest, so modulo the number of cores online.
     pub core: u16,
     /// The entry's budget in the manifest.
     pub whole: Budget,
@@ -120,11 +125,21 @@ pub const NOTHING: Beside = Beside {
     work: stay,
 };
 
+/// What the worker gets to be woken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wakes {
+    /// An eventcount of the process's own, which is bound to it.
+    Bell,
+    /// Its own thread, with every right, to which nothing is bound.
+    Itself,
+}
+
 struct Given {
     start: &'static mut Start<'static>,
     area: Option<Area>,
     name: &'static str,
-    bell: CSlot,
+    /// The bell, or the thread ([`Wakes`]).
+    cap: CSlot,
     contexts: Contexts,
     share: Share,
     /// What the main thread keeps.
@@ -149,7 +164,7 @@ extern "C" fn worker(_: u64) -> ! {
         configure(p, g.share.core, g.contexts.main, g.kept);
         let rest = g.share.rest_beside(g.kept);
         configure(p, g.share.core, g.contexts.worker, rest);
-        (g.work)(p, g.bell)
+        (g.work)(p, g.cap)
     })
 }
 
@@ -168,19 +183,37 @@ pub fn run_beside(
     beside: Beside,
     work: Work,
 ) -> ! {
+    run_with(start, name, share, beside, Wakes::Bell, work)
+}
+
+/// As [`run`], but no eventcount is bound to the worker, and `work` gets the
+/// capability of the worker's own thread in place of the bell. So it can
+/// bind another server's eventcount to itself, and unbind it again.
+pub fn run_unbound(start: &mut Start<'_>, name: &'static str, share: Share, work: Work) -> ! {
+    run_with(start, name, share, NOTHING, Wakes::Itself, work)
+}
+
+fn run_with(
+    start: &mut Start<'_>,
+    name: &'static str,
+    share: Share,
+    beside: Beside,
+    wakes: Wakes,
+    work: Work,
+) -> ! {
     for_good(start, |start| {
         let area = start.area();
-        let (made, bell, contexts, area) = with_area(start, name, area, |p| {
-            let (made, bell, contexts) = make(p, share);
-            (made, bell, contexts, p.rest())
+        let (made, cap, contexts, core, area) = with_area(start, name, area, |p| {
+            let (made, cap, contexts, core) = make(p, share, wakes);
+            (made, cap, contexts, core, p.rest())
         });
         let given = Given {
             start,
             area,
             name,
-            bell,
+            cap,
             contexts,
-            share,
+            share: Share { core, ..share },
             kept: beside.budget,
             work,
         };
@@ -192,31 +225,73 @@ pub fn run_beside(
     })
 }
 
-/// Has the root server give a context this budget. A node has one core,
-/// whatever the manifest names, or all that it names.
-fn configure(p: &Process<'_, '_>, core: u16, context: CSlot, b: Budget) {
-    let on = |core| Configure {
+/// What the root server says to a share of a core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It is given.
+    Given,
+    /// The core isn't online, or the numbers can't be.
+    Invalid,
+    /// The process has no such share there, so the core is online.
+    TooMuch,
+}
+
+/// Which core the manifest's `core` is on this machine: that number modulo
+/// the cores online. Nothing tells a process how many there are, but `ask`
+/// says [`Said::Invalid`] for a core that isn't. When this is done, `ask`
+/// has given the share on the core that it returns. None if it gives none.
+pub fn core_of(core: u16, mut ask: impl FnMut(u16) -> Said) -> Option<u16> {
+    for last in (0..=core).rev() {
+        let said = ask(last);
+        if said == Said::Invalid {
+            continue;
+        }
+        let place = core % (last + 1);
+        let said = if place == last { said } else { ask(place) };
+        return (said == Said::Given).then_some(place);
+    }
+    None
+}
+
+fn share_of(core: u16, b: Budget) -> Configure {
+    Configure {
         core,
         budget: b.budget_us,
         period: b.period_us,
         extra_refills: 0,
         badge: 0,
-    };
-    let mut manager = p.manager();
-    for core in [core, 0] {
-        match manager.configure(&context, on(core), limit()) {
-            Ok(_) => return,
-            Err(e) if core != 0 && matches!(e.app(), Some(Refused::InvalidArgument(_))) => {}
-            Err(e) => panic!("no share of {b:?}: {e:?}"),
-        }
     }
 }
 
-/// Makes the worker and its eventcount, and shares the budget between the
-/// two threads.
+/// Has the root server give a context this budget.
+fn configure(p: &Process<'_, '_>, core: u16, context: CSlot, b: Budget) {
+    if let Err(e) = p.manager().configure(&context, share_of(core, b), limit()) {
+        panic!("no share of {b:?}: {e:?}");
+    }
+}
+
+/// The same for the main thread's context, the first of all. It returns the
+/// entry's core ([`core_of`]).
+fn configure_first(p: &Process<'_, '_>, core: u16, context: CSlot, b: Budget) -> u16 {
+    let ask = |core| match p.manager().configure(&context, share_of(core, b), limit()) {
+        Ok(()) => Said::Given,
+        Err(e) => match e.app() {
+            Some(Error::InvalidArgument(_)) => Said::Invalid,
+            Some(Error::OverShare(_)) => Said::TooMuch,
+            _ => panic!("no share of {b:?}: {e:?}"),
+        },
+    };
+    match core_of(core, ask) {
+        Some(core) => core,
+        None => panic!("no share of {b:?} on core {core}"),
+    }
+}
+
+/// Makes the worker and what wakes it, and shares the budget between the two
+/// threads. The last is the entry's core.
 // An error is returned by value: there is no allocator to box it in.
 #[allow(clippy::result_large_err)]
-fn make(p: &mut Process<'_, '_>, share: Share) -> (Made, CSlot, Contexts) {
+fn make(p: &mut Process<'_, '_>, share: Share, wakes: Wakes) -> (Made, CSlot, Contexts, u16) {
     let block = &p.start.block;
     let builder = Builder::new(block.self_, 0)
         .stack(STACK)
@@ -233,21 +308,26 @@ fn make(p: &mut Process<'_, '_>, share: Share) -> (Made, CSlot, Contexts) {
         Ok(m) => m,
         Err(e) => panic!("can't make a worker: {e:?}"),
     };
-    let bell = p.make(Object::Eventcount);
-    if let Err(e) = thread::Calls::bind_eventcount(&made.thread, Slot(bell.address)) {
-        panic!("a worker takes no eventcount: {e:?}");
-    }
-    let context = |address| match p.start.slot(address) {
+    let in_slot = |p: &Process<'_, '_>, address| match p.start.slot(address) {
         Some(s) => s,
-        None => panic!("a context is in no slot"),
+        None => panic!("a thread or a context is in no slot"),
+    };
+    let cap = match wakes {
+        Wakes::Bell => {
+            let bell = p.make(Object::Eventcount);
+            if let Err(e) = thread::Calls::bind_eventcount(&made.thread, Slot(bell.address)) {
+                panic!("a worker takes no eventcount: {e:?}");
+            }
+            bell
+        }
+        Wakes::Itself => in_slot(p, made.thread.address()),
     };
     let contexts = Contexts {
-        main: context(own),
-        worker: context(made.sc.address()),
+        main: in_slot(p, own),
+        worker: in_slot(p, made.sc.address()),
     };
     // The main thread gives up first what the worker gets.
-    for c in [contexts.main, contexts.worker] {
-        configure(p, share.core, c, share.half());
-    }
-    (made, bell, contexts)
+    let core = configure_first(p, share.core, contexts.main, share.half());
+    configure(p, core, contexts.worker, share.half());
+    (made, cap, contexts, core)
 }
