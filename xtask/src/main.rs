@@ -142,6 +142,8 @@ mod power;
 mod ppm;
 mod programs;
 mod qemu;
+mod std_choices;
+mod std_lib;
 mod store_disk;
 mod symbolize;
 mod tlc;
@@ -207,10 +209,11 @@ pub fn run_cmd(cmd: &mut Command) {
 }
 
 fn main() {
+    std_lib::refuse_switch();
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize|time-servers [options]"
+            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|std-programs|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize|time-servers [options]"
         );
         exit(2)
     };
@@ -250,6 +253,13 @@ fn main() {
             check_test_programs(&image, "fuzz-worker", false).unwrap_or_else(|e| fail(e));
         }
         "boot-test" => boot_test::run(rest),
+        "std-programs" => {
+            // The lists first, if they are to be written anew.
+            if rest.iter().any(|a| a == "--write") {
+                std_lib::sysroot(true);
+            }
+            programs::build(flavor, programs::STD_PROGRAMS);
+        }
         "grub" => {
             grub();
         }
@@ -754,9 +764,14 @@ const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
 /// seed that somebody chose.
 const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
+/// The marker of the policy decision point's hash key that everybody knows
+/// (C26a; `std-programs/pdp/src/main.rs`), which its test build carries in a
+/// loaded segment. `programs::build` checks that, and that no other has it.
+pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
+
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 9] = [
+const PROGRAM_MARKERS: [&[u8]; 10] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -766,6 +781,7 @@ const PROGRAM_MARKERS: [&[u8]; 9] = [
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
+    FIXED_KEY_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -779,10 +795,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
-/// authority's ([`AUTHORITY_MARKER`]) and the weak cost's
-/// ([`WEAK_COST_MARKER`]): production images hold none of
-/// them.
-const TEST_MARKERS: [&[u8]; 16] = [
+/// authority's ([`AUTHORITY_MARKER`]), the weak cost's ([`WEAK_COST_MARKER`])
+/// and the fixed hash key's ([`FIXED_KEY_MARKER`]): production images hold
+/// none of them.
+const TEST_MARKERS: [&[u8]; 17] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -799,6 +815,7 @@ const TEST_MARKERS: [&[u8]; 16] = [
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
     WEAK_COST_MARKER,
+    FIXED_KEY_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -1619,7 +1636,7 @@ fn services_tests() {
     );
 }
 
-/// The host tests of the fuzz workspace.
+/// The host tests of the fuzz workspace, and of the programs with `std`.
 fn other_workspaces_tests() {
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
@@ -1639,6 +1656,9 @@ fn other_workspaces_tests() {
             .arg("--target-dir")
             .arg(fuzz::host_target_dir()),
     );
+    // The programs with `std`, and what they share: the policy engine with
+    // its limits, and `std`'s locks (C26a).
+    programs::std_test();
     // The path validator against a second one, certval (ADR 0083). It is a
     // command of its own because certval turns on features of crates that
     // the tests above check as ASPIS ships them, and Cargo unites the
@@ -3571,6 +3591,7 @@ fn lint() {
             .arg(fuzz::host_target_dir())
             .args(["--", "-D", "warnings"]),
     );
+    programs::std_lint();
     crypto_dependencies();
     x509_dependencies();
     quic_dependencies();

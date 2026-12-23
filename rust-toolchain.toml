@@ -5,7 +5,8 @@
 [toolchain]
 channel = "1.100.0"
 targets = ["aarch64-unknown-uefi", "aarch64-unknown-none"]
-# rust-analyzer and rust-src serve editors' language servers; the build
-# uses neither.
+# rust-analyzer serves editors' language servers, and the build doesn't use
+# it. rust-src serves them too, and holds the sources of `std` for the two
+# programs with Cedar (C26a; third_party/rust-std).
 components = ["rustfmt", "clippy", "llvm-tools", "rust-analyzer", "rust-src"]
 profile = "minimal"

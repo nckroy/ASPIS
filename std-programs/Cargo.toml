@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+# The programs with Rust's `std`, for Cedar (C26a): the policy decision point
+# and, from C33 on, the policy service. No others: `STD_PROGRAMS` in
+# xtask/src/programs.rs is the list, and `cargo xtask std-programs` builds
+# them, with a `std` of its own making (xtask/src/std_lib.rs).
+#
+# It is a separate Cargo workspace with its own Cargo.lock, so Cedar and what
+# it brings never enter the lock file that every other program is built from.
+# fuzz/gate's tests hold the crates in several lock files to one version.
+
+[workspace]
+resolver = "3"
+members = ["futex-model", "pdp", "policy-load", "stacker", "std-glue"]
+# `product` is a link to the folder above, the product workspace. Cargo puts a
+# crate's path into the names of its symbols: from this folder on if the crate
+# is below it, and otherwise the whole path. Through the link they are below
+# it, so a build in another folder gives the same program (ADR 0038, rule 1).
+exclude = ["product"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+authors = ["Nicole Roy"]
+publish = false
+rust-version = "1.100"
+
+[workspace.dependencies]
+aspis-std-glue = { path = "std-glue" }
+aspis-policy-load = { path = "policy-load" }
+aspis-rt = { path = "product/crates/rt" }
+idl-rt = { path = "product/crates/idl-rt" }
+# The policy engine (ADR 0018), unmodified and pinned exactly, without default
+# features: ASPIS uses none of its extension types. Never turn on
+# `partial-eval`, `permissive-validate`, `partial-validate` or
+# `entity-manifest`, which 4.16.0 deprecates.
+cedar-policy = { version = "=4.16.0", default-features = false }
+# ADR 0085, rule 12. Its feature `std` stays on: without it, its maps have
+# hashes that whoever writes a request can make collide.
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+
+# Cedar asks this crate how much stack is left. The published one doesn't know
+# ASPIS's stacks and would say "don't know", which Cedar takes for "enough".
+# It also needs a C compiler. stacker/src/lib.rs says more.
+[patch.crates-io]
+stacker = { path = "stacker" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(aspis_test_build)", "cfg(aspis_rt_glue)"] }
+
+[workspace.lints.clippy]
+# This `std` drops what is printed: there is no log for programs before C76.
+print_stdout = "deny"
+print_stderr = "deny"
+
+# The tests' profile: as the product workspace's, so far as it matters here.
+[profile.dev]
+panic = "abort"
+codegen-units = 1
+opt-level = 1
+
+# These two are copies of the product workspace's, since Cargo takes profiles
+# from a workspace's root file alone. xtask's `programs` tests compare them.
+[profile.release]
+panic = "abort"
+codegen-units = 1
+opt-level = "s"
+debug = 1
+
+[profile.user]
+inherits = "release"
+lto = "fat"

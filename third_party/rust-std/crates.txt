@@ -1,0 +1,20 @@
+# What the build of `std` compiles (C26a): each crate, its folder in the
+# toolchain's library/, and its license as its manifest says it. The build ends
+# if it compiles any other. xtask/src/std_lib.rs compares both.
+#
+# compiler_builtins has parts under the Apache license with LLVM's exception.
+# It is in every Rust program, the kernel included, ready-made or not.
+
+alloc | alloc | MIT OR Apache-2.0
+cfg-if | vendor/cfg-if-1.0.4 | MIT OR Apache-2.0
+compiler_builtins | compiler-builtins/compiler-builtins | MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)
+core | core | MIT OR Apache-2.0
+hashbrown | vendor/hashbrown-0.17.1 | MIT OR Apache-2.0
+libc | vendor/libc-0.2.189 | MIT OR Apache-2.0
+panic_abort | panic_abort | MIT OR Apache-2.0
+rustc-demangle | vendor/rustc-demangle-0.1.28 | MIT/Apache-2.0
+rustc-std-workspace-alloc | rustc-std-workspace-alloc | MIT OR Apache-2.0
+rustc-std-workspace-core | rustc-std-workspace-core | MIT OR Apache-2.0
+std | std | MIT OR Apache-2.0
+std_detect | std_detect | MIT OR Apache-2.0
+unwind | unwind | MIT OR Apache-2.0

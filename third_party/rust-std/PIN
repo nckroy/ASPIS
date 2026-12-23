@@ -1,0 +1,7 @@
+# The toolchain whose `std` the patch is for (C26a), and one hash over its
+# lib/rustlib/src/rust/library/, from the component rust-src. How it is made:
+# `hash_of` in xtask/src/std_lib.rs. How to move it: PATCHES.md.
+release: 1.100.0
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+files: 3658
+sha3-256: 879973ca610a7ae3a0c720da868d19bb06fac3cb93f0dfd50e54acacc9f2cb0d
