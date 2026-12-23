@@ -4,7 +4,7 @@
 # 0081. Shutdown, reboot and power
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -57,7 +57,7 @@ Everything else in those edits is Claude's default, the details of the second pr
    4. calls `SYSTEM_OFF` or `SYSTEM_RESET`;
    5. halts, with a log line, if the call returns.
 
-   Without usable PSCI, K21's halt stands. A reset is a cold reset. A warm reset, PSCI's `SYSTEM_RESET2`, comes later, if C73 needs RAM (random-access memory) kept across a reset. How a stopped core tells a shutdown from a panic is the kernel specification's.
+   Without usable PSCI, K21's halt stands. A reset is a cold reset. C73 needs RAM (random-access memory) kept across a reset, for the persistent panic region ([0082](0082-supervision-of-system-servers.md), rule 8). On QEMU, `SYSTEM_RESET` keeps it, which a boot test shows on every change, so nothing there needs a warm reset, PSCI's `SYSTEM_RESET2`. If the Raspberry Pi 4's firmware doesn't keep it, a warm reset comes then (MH). How a stopped core tells a shutdown from a panic is the kernel specification's.
 3. **A shutdown is asked of the root server, and only by the holders its manifest names.**
    - The request is `shutdown(kind, reason, within_ms)` on `aspis.root/1` (`0x0205`; [0073](0073-the-root-server-and-the-boot-manifest.md), rule 6). The kind is off or reset. The reason is one of a short open list, for the log. `within_ms` is the most time the shutdown may take; left out, it is the manifest's.
    - An answer means that the shutdown has begun, and nothing takes it back. The first request wins. A later one changes nothing: its answer is the error `under_way`, with the kind and the reason of the shutdown that runs.
@@ -108,7 +108,7 @@ Everything else in those edits is Claude's default, the details of the second pr
   - `aspis.lifecycle/1`'s liveness method (C73);
   - the exchange between storage and the entropy service that rewrites the seed (C72, with C21 and C22);
   - what the hardware watchdog and its driver do while a shutdown runs (C73);
-  - a warm reset that keeps RAM (C73);
+  - a warm reset, if the Raspberry Pi 4 doesn't keep RAM across `SYSTEM_RESET` (MH; rule 2);
   - the PDP's check on shutdown requests (not yet assigned to a chunk);
   - everything D164 holds (MH).
 
