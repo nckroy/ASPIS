@@ -235,6 +235,9 @@ fn installed(sub: &str) -> Option<String> {
 
 const TOOLS: [&str; 2] = ["fuzz", "deny"];
 
+/// The workspace of the programs with `std`.
+const STD_PROGRAMS: &str = "std-programs/Cargo.toml";
+
 fn install() {
     for sub in TOOLS {
         let tool = format!("cargo-{sub}");
@@ -383,6 +386,22 @@ pub fn build() {
         "deny",
         "--manifest-path",
         "Cargo.toml",
+        "--workspace",
+        "--config",
+        "deny.toml",
+        "check",
+        "licenses",
+        "bans",
+        "sources",
+    ]));
+
+    //    And that of the programs with `std`, which are linked with Cedar
+    //    (C26a).
+    run_cmd(cargo().args(["fetch", "--locked", "--manifest-path", STD_PROGRAMS]));
+    run_cmd(cargo().args([
+        "deny",
+        "--manifest-path",
+        STD_PROGRAMS,
         "--workspace",
         "--config",
         "deny.toml",

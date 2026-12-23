@@ -261,6 +261,53 @@ fn shared_registry_crates_keep_one_version_set() {
     assert!(product.contains_key("sha2") && fuzz.contains_key("sha2"));
 }
 
+/// The versions that only the programs with `std` have, of crates that the
+/// product's lock file has too: `arrayvec` is `pretty`'s, in Cedar.
+const STD_ONLY_VERSIONS: &[(&str, &str)] = &[("arrayvec", "0.5.2")];
+
+/// Whatever the policy decision point is linked with (C26a;
+/// `std-programs/Cargo.lock`), the other two lock files have in the same
+/// version, if they have it: the product's, but for [`STD_ONLY_VERSIONS`], and
+/// the fuzz workspace's, whose Cedar is so the one that ships.
+#[test]
+fn the_programs_with_std_have_the_same_versions() {
+    let read = |p: &str| registry_versions(&std::fs::read_to_string(root().join(p)).unwrap());
+    let with_std = read("std-programs/Cargo.lock");
+    let (product, fuzz) = (read("Cargo.lock"), read("fuzz/Cargo.lock"));
+    assert_eq!(
+        differing(&with_std, &product, STD_ONLY_VERSIONS),
+        Vec::<String>::new()
+    );
+    assert_eq!(differing(&with_std, &fuzz, &[]), Vec::<String>::new());
+    for (n, v) in STD_ONLY_VERSIONS {
+        assert!(with_std[*n].contains(*v), "{n} {v}: an exception too many");
+    }
+    assert!(with_std.contains_key("cedar-policy") && fuzz.contains_key("cedar-policy"));
+
+    // It sees a difference.
+    let mut other = product.clone();
+    other.insert("memchr".into(), ["0.0.1".to_string()].into());
+    assert_eq!(differing(&with_std, &other, STD_ONLY_VERSIONS).len(), 1);
+}
+
+/// The crates of `a` with a version that `b` lacks, though it has the crate.
+fn differing(
+    a: &BTreeMap<String, BTreeSet<String>>,
+    b: &BTreeMap<String, BTreeSet<String>>,
+    exceptions: &[(&str, &str)],
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (name, versions) in a {
+        for v in versions {
+            let excepted = exceptions.contains(&(name, v));
+            if !excepted && b.get(name).is_some_and(|theirs| !theirs.contains(v)) {
+                wrong.push(format!("{name} {v}"));
+            }
+        }
+    }
+    wrong
+}
+
 /// [`harness::ORACLE_CRATES`] is every Cedar and libcrux crate in the fuzz
 /// lock, so the product-lock check catches any of them.
 #[test]
