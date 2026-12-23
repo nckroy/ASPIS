@@ -5,10 +5,11 @@
 //! volume key, and what the next [`lock`](crate::lock) is made with. Its
 //! layout is [`page`](crate::page)'s, and it begins with `ASPISDSK`.
 //!
-//! **The volume key is in this page and nowhere else** for as long as the
-//! storage server runs. So this is a view of the page where it lies. The key
-//! comes out as a reference, a lock is opened into its place, and a new key
-//! is drawn there.
+//! **The page is the only place where the volume key is kept** for as long as
+//! the storage server runs. So this is a view of the page where it lies. The
+//! key comes out as a reference, a lock is opened into its place, and a new
+//! key is drawn there. What this module does with it leaves no copy on the
+//! stack. What the store does with it does (`aspis_store::seal`).
 //!
 //! [`DiskPage::split`] takes the view apart. The volume borrows the key for
 //! as long as it is mounted, and what comes next can still be cleared.
@@ -21,7 +22,7 @@ use crate::page::{
     After, Fields, HEAD_LEN, Kind, LEN, MEMORY, NEXT, NEXT_LEN, PASSES, PRESENT, Parts, SALT, STEP,
     WRAPPING_KEY, clear_next_of, field, has, key, set_flag, stage,
 };
-use crate::shared::{KEY_LEN, Salt, Step};
+use crate::shared::{KEY_LEN, Salt, Step, wiped};
 
 /// A view of the page, which knows that it is one.
 pub struct DiskPage<'p>(Parts<'p>);
@@ -120,6 +121,9 @@ impl<'p> DiskPage<'p> {
     /// Opens a lock into the key's place, and says that the key is there if
     /// `is_right` finds that it is this volume's. `key` opens the lock: the
     /// stub has it from the passphrase.
+    ///
+    /// `is_right` will hash the key. What that leaves on the stack is
+    /// overwritten too, down to [`STACK`](crate::STACK) octets.
     ///
     /// [`Error::Refused`] if the lock doesn't open, or `is_right` says no.
     /// Then the page has no key, and its place is zeros.
@@ -226,7 +230,8 @@ fn unlock_into(
 ) -> Result<(), Error> {
     take_away(head);
     lock.unwrap(with, uuid, place)?;
-    if !VolumeKey::new(place).is_ok_and(is_right) {
+    // A hash leaves the key that it was given on the stack.
+    if !wiped(|| VolumeKey::new(place).is_ok_and(is_right)) {
         place.zeroize();
         return Err(Error::Refused);
     }

@@ -86,6 +86,13 @@ impl Seen {
     }
 }
 
+/// Whether a run of the store can have left these octets, or none has, and
+/// they are zeros. A mount refuses others as `Invalid`, and says that of too
+/// little memory as well. So who has to tell the two apart asks first.
+pub fn is_witness(octets: &[u8; WITNESS_LEN]) -> bool {
+    matches!(u8_at(octets, 0), 0 | 1 | 2 | 5 | 6)
+}
+
 /// The witness's octets.
 pub(crate) struct Witness<'m>(&'m mut [u8; WITNESS_LEN]);
 
@@ -262,6 +269,7 @@ mod tests {
             octets[0] = state;
             let read = Witness::new(&mut octets).read();
             assert_eq!(read.is_ok(), [0, 1, 2, 5, 6].contains(&state), "{state}");
+            assert_eq!(read.is_ok(), is_witness(&octets), "{state}");
         }
     }
 

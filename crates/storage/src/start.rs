@@ -16,6 +16,8 @@
 //! | Empty | No | Yes | Makes a key, wraps it, formats, says in the page that the key is there, clears the fields, and mounts |
 //! | Anything else | Or anything else | Or anything else | **Writes nothing,** says why, and ends |
 //!
+//! A witness in the page that is none ends every one of these starts.
+//!
 //! - **An empty partition with a key in the page is refused.** The stub saw
 //!   a volume there a moment ago, so the disk is lying.
 //! - **A volume with the fields alone** is what a run leaves that ended
@@ -154,9 +156,14 @@ pub trait Process {
     fn log(&mut self, line: fmt::Arguments<'_>);
 }
 
-/// Why a start ended. Nothing was written, but after
+/// Why a start ended. Nothing was written to the disk, but after
 /// [`End::Format`] and [`End::AfterFormat`], and by a mount that failed
 /// after it had begun to put things in place.
+///
+/// The page says what it said before, but for these: the key that came out of
+/// the volume's own lock stays in it, whatever went wrong after that. So does
+/// that of a new volume, once the volume is there. What the lock was made with
+/// is gone then. And a mount that had begun to write has moved the witness.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum End {
     /// The disk has no partition for the store, or none that is certain.
@@ -175,6 +182,9 @@ pub enum End {
     WrongKey,
     /// The volume is older than the last run in this boot left it.
     Older,
+    /// The witness in the page is none, so nobody can say how new the volume
+    /// has to be.
+    Witness,
     /// The volume is of a version that this code doesn't know.
     Unsupported,
     /// No random octets came in time.
@@ -192,7 +202,8 @@ pub enum End {
 }
 
 impl End {
-    /// Why a mount of a volume that was there failed.
+    /// Why a mount of a volume that was there failed. A start has looked at
+    /// the key and the witness before, so `Invalid` is about the memory.
     pub const fn of_mount(e: Error) -> Self {
         match e {
             Error::WrongKey => Self::WrongKey,
@@ -216,6 +227,9 @@ impl fmt::Display for End {
             Self::NoKey => f.write_str("no key was handed over"),
             Self::WrongKey => f.write_str("the disk's key doesn't fit"),
             Self::Older => f.write_str("the disk went back to an older state"),
+            Self::Witness => {
+                f.write_str("what the last run of the server left in memory is damaged")
+            }
             Self::Unsupported => f.write_str("the disk was written by another version"),
             Self::NoEntropy(e) => write!(f, "no random numbers: {e}"),
             Self::NotWrapped => f.write_str("the new key couldn't be wrapped"),
@@ -394,15 +408,17 @@ where
 {
     let found = volume::probe(&mut device, &mut room).map_err(End::Probe)?;
     let formatted = match (found, page.has_key(), page.has_next()) {
+        (Probe::Foreign, ..) => return Err(End::Foreign),
+        (Probe::Empty, true, _) => return Err(End::WrongKey),
+        (Probe::Empty | Probe::Formatted, false, false) => return Err(End::NoKey),
+        // Before the page changes, and before there is a volume.
+        _ if !page.has_whole_witness() => return Err(End::Witness),
         (Probe::Formatted, true, _) => false,
         (Probe::Formatted, false, true) => {
             unlock(&mut device, &mut room, &mut page)?;
             false
         }
         (Probe::Empty, false, true) => true,
-        (Probe::Foreign, ..) => return Err(End::Foreign),
-        (Probe::Empty, true, _) => return Err(End::WrongKey),
-        (Probe::Empty | Probe::Formatted, false, false) => return Err(End::NoKey),
     };
     let mut patience = Patience::new(process);
     let (numbers, nonce) = if formatted {

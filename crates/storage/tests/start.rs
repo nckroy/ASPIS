@@ -515,7 +515,14 @@ fn no_entropy_changes_nothing() {
     let (volume, page, _) = made();
     let key = page.key();
     let empty = Image::new(MIN_BLOCKS);
-    for (image, key, next) in [(&volume, key, false), (&empty, None, true)] {
+    // The last one takes the key out of the volume's own lock before it asks
+    // for anything. The page keeps that key, and what its lock was made with
+    // is gone.
+    for (image, key, next, left) in [
+        (&volume, key, false, (key, false)),
+        (&empty, None, true, (None, true)),
+        (&volume, None, true, (key, false)),
+    ] {
         for why in REASONS {
             for takes in [0, 1, 700, 9_999, 10_000, 1 << 40] {
                 let mut page = Page::new(key, next);
@@ -544,11 +551,20 @@ fn no_entropy_changes_nothing() {
                 assert_eq!(out.lines().len(), 1);
                 assert_eq!(disk.events(), 0);
                 assert!(same(disk.image(), image));
-                assert_eq!((page.key(), page.has_next()), (key, next));
-                assert_eq!(page.field(), key.unwrap_or([0; 32]));
+                assert_eq!((page.key(), page.has_next()), left);
+                assert_eq!(page.field(), left.0.unwrap_or([0; 32]));
             }
         }
     }
+    // The next run finds that key, and mounts.
+    let mut page = Page::new(None, true);
+    let out = Outside::new(6);
+    out.fail(0, TRIES as usize, Unanswered::Gone);
+    let mut disk = SimDisk::from_image(volume.clone());
+    let r = start(&mut disk, &mut page, &out);
+    assert_eq!(r, Err(End::NoEntropy(Unanswered::Gone)));
+    let up = start(&mut disk, &mut page, &out).unwrap();
+    assert_eq!((up.formatted, page.key()), (false, key));
     // Zeros are no numbers, in none of the draws.
     let out = Outside::new(5);
     out.gives_zeros(true);
@@ -791,6 +807,56 @@ fn a_volume_that_doesnt_fit() {
     disk.break_block(70);
     let r = start(&mut disk, &mut Page::new(None, true), &Outside::new(11));
     assert_eq!(r, Err(End::Probe(Error::Media)));
+}
+
+/// A witness that is none stops a start, with a reason of its own, whatever
+/// else the page has. Neither the disk nor the page is written, and no random
+/// number is asked for. A new start of the computer makes a new one.
+#[test]
+fn a_damaged_witness() {
+    const STATE: usize = 128;
+    let (volume, page, _) = made();
+    let key = page.key();
+    let empty = Image::new(MIN_BLOCKS);
+    // No two starts of one volume have the same numbers.
+    let mut seed = 1_400;
+    let mut another = || {
+        seed += 1;
+        Outside::new(seed)
+    };
+    for (image, key, next) in [
+        (&volume, key, false),
+        (&volume, key, true),
+        (&volume, None, true),
+        (&empty, None, true),
+    ] {
+        let mut disk = SimDisk::from_image(image.clone());
+        let mut page = Page::new(key, next);
+        if key.is_some() {
+            // A run of this boot has left a witness.
+            start(&mut disk, &mut page, &another()).unwrap();
+            assert_ne!(page.octets()[STATE], 0);
+        }
+        let there = disk.image().clone();
+        for state in [3, 4, 7, 0x11, 0xff] {
+            let case = format!("state {state}, key: {}, next: {next}", key.is_some());
+            let mut page = page.clone();
+            page.octets()[STATE] = state;
+            let before = *page.octets();
+            let out = another();
+            let mut disk = SimDisk::from_image(there.clone());
+            let r = start(&mut disk, &mut page, &out);
+            assert_eq!(r, Err(End::Witness), "{case}");
+            one_line(
+                &out,
+                "what the last run of the server left in memory is damaged",
+            );
+            assert_eq!((disk.events(), out.asked().len()), (0, 0), "{case}");
+            assert!(*page.octets() == before, "{case}: the page changed");
+            page.reboot(&mut disk);
+            start(&mut disk, &mut page, &another()).expect(&case);
+        }
+    }
 }
 
 /// What the store's other answers mean, and what the log says of each.

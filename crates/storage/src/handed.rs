@@ -12,11 +12,15 @@
 //! | 120–127 | Nothing | |
 //! | 128–311 | The store's witness | `aspis_store` |
 //!
-//! **The volume's key is in this page and nowhere else.** A new one is drawn
-//! into its field, one from a lock is opened into it, and the store borrows
-//! it from there for as long as the volume is mounted. So the page is taken
-//! apart once ([`Page::split`]), and what is left of it is only the part
-//! that the next lock is made with.
+//! **This page is the only place where the volume's key is kept.** A new one
+//! is drawn into its field, one from a lock is opened into it, and the store
+//! borrows it from there for as long as the volume is mounted. So the page is
+//! taken apart once ([`Page::split`]), and what is left of it is only the
+//! part that the next lock is made with.
+//!
+//! **The server's stack isn't free of it.** The store hashes the key for each
+//! block, and that leaves pieces of it below. So a copy of the server's memory
+//! counts as the key, even one without this page.
 //!
 //! # The next lock
 //!
@@ -37,7 +41,7 @@ use aspis_seal::{
     page,
 };
 use aspis_store::{
-    BlockDevice, Error, KEY_LEN, LOCK_LEN, Source, Store, WITNESS_LEN, mount::Shown,
+    BlockDevice, Error, KEY_LEN, LOCK_LEN, Source, Store, WITNESS_LEN, is_witness, mount::Shown,
 };
 use zeroize::Zeroize;
 
@@ -137,6 +141,11 @@ impl<'p, L: Locks> Page<'p, L> {
         self.parts.as_ref().is_some_and(|(disk, _)| disk.has_next())
     }
 
+    /// Whether the witness is one, or zeros.
+    pub(crate) fn has_whole_witness(&self) -> bool {
+        self.parts.as_ref().is_some_and(|(_, w)| is_witness(w))
+    }
+
     /// Draws a new key into its field, where nobody but the caller knows of
     /// it yet. None if the page has a key already, or nothing to wrap one
     /// with: **the key of a volume is never made again.**
@@ -186,7 +195,8 @@ impl<'p, L: Locks> Page<'p, L> {
     /// if it ended after the format and before [`Self::keep_drawn`].
     ///
     /// `records` are the root records, the newer one first. After an error
-    /// the page is as it was.
+    /// the page says what it said, and the key's field is zeros if a lock was
+    /// tried.
     pub(crate) fn unlock(&mut self, records: &[Option<Shown>; 2]) -> Result<(), Locked> {
         let disk = self.disk().ok_or(Locked::NotMade)?;
         let mut why = Locked::NotMade;

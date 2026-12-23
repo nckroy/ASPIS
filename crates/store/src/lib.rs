@@ -82,6 +82,7 @@ pub use object::Stat;
 pub use seal::numbers::{self, Answer, Numbers, Source};
 pub use store::{Info, MAX_PROMOTING, Store};
 pub use system::MAX_SEQUENCE_BLOCK;
+pub use witness::is_witness;
 
 /// A block's length in octets, which is a page's.
 pub const BLOCK_SIZE: usize = 4096;

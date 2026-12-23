@@ -2027,9 +2027,14 @@ fn check_test_start_users() {
     }
 }
 
-/// Whether this manifest may turn on `test-start`, and must not.
+/// Whether this manifest may turn on `test-start`, and must not. The crate's
+/// own manifest never names the crate. So there the feature's name in quotes
+/// is enough, outside its tests: another feature that turns it on, such as
+/// `default`.
 fn test_start_refused(path: &str, manifest: &str) -> bool {
-    !TEST_START_USERS.contains(&path) && turns_on(manifest, "aspis-storage", "test-start")
+    let own = path == "crates/storage/Cargo.toml";
+    let package = if own { "" } else { "aspis-storage" };
+    !TEST_START_USERS.contains(&path) && turns_on(manifest, package, "test-start")
 }
 
 /// Whether a manifest may turn on this feature of this package for
@@ -2042,6 +2047,8 @@ fn turns_on(manifest: &str, package: &str, feature: &str) -> bool {
     let (mut names_package, mut names_feature) = (false, false);
     for line in manifest.lines() {
         let line = line.split_once('#').map_or(line, |(code, _)| code);
+        // TOML takes either quote.
+        let line = line.replace('\'', "\"");
         if line.trim_start().starts_with('[') {
             for_tests = line.contains("dev-dependencies");
         }
@@ -3092,6 +3099,18 @@ mod tests {
             "[dependencies.aspis-storage]\nworkspace = true\nfeatures = [\"test-start\"]",
         ] {
             assert!(test_start_refused(server, refused), "{refused}");
+        }
+        // Nor may the crate turn it on for whoever takes it, by default or
+        // through another feature of its own.
+        for more in [
+            "default = [\"test-start\"]",
+            "default = ['test-start']",
+            "models = [\"test-start\"]",
+            "models = [\n    \"test-start\",\n]",
+        ] {
+            let changed = real.replacen("[features]\n", &format!("[features]\n{more}\n"), 1);
+            assert_ne!(changed, real);
+            assert!(test_start_refused(own, &changed), "{more}");
         }
         for allowed in [
             "[dependencies]\naspis-storage.workspace = true # not \"test-start\"",

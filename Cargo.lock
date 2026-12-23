@@ -456,6 +456,7 @@ dependencies = [
  "aspis-object-id",
  "aspis-seal",
  "aspis-startup-block",
+ "aspis-store",
  "blake2",
  "idl",
  "idl-fixtures",

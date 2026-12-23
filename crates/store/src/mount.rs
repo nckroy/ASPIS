@@ -108,6 +108,9 @@ impl Shown {
     /// Whether the record says that it is of a volume with this key. So it
     /// tells the right key from another one, for whoever has just opened a
     /// lock.
+    ///
+    /// This hashes the key, and leaves it on the stack. `aspis_seal`'s
+    /// `DiskPage::unlock` runs it where that is overwritten.
     pub fn is_of(&self, key: &[u8; KEY_LEN]) -> bool {
         self.key_id == key_id(key)
     }

@@ -24,6 +24,10 @@
 //! - **The address of a block is in its key too.** If a number were ever
 //!   given twice after all, that would do harm only where both blocks went
 //!   to one address.
+//! - **The stack below keeps traces of the volume's key.** SHA3-256 leaves the
+//!   key that it hashed there, and nothing here overwrites it: that would be
+//!   16 KiB for each block. The store relies on its process isolation (ADR
+//!   0069, rule 5), so a copy of its memory counts as the key.
 //!
 //! What is bound to each kind of block, as its associated data:
 //!

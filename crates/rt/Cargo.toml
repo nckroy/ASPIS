@@ -62,6 +62,8 @@ blake2 = { workspace = true, features = ["zeroize"] }
 # `seal_secrets` searches. Without its weak cost, which only its own tests
 # may have.
 aspis-seal = { path = "../seal" }
+# How a root record tells the volume's key, which hashes that key.
+aspis-store.workspace = true
 
 [lints]
 workspace = true
