@@ -3,8 +3,8 @@
 
 //! The panic region: a few pages of RAM at a fixed place that no program
 //! clears at boot, so that what a dying node wrote there is still there
-//! after a reset (ADR 0082, rule 8; kernel specification K93, "The panic
-//! region").
+//! after a reset (ADR 0082, rule 8; kernel specification, "The persistent
+//! panic region").
 //!
 //! - **The place** is [`ABOVE_RAM`] above the start of RAM ([`place`]), since
 //!   a place that moves couldn't be found again. The boot stub takes it from
@@ -22,7 +22,7 @@
 //! |---|---|
 //! | 0 to 7 | The magic number, another for each owner |
 //! | 8 to 11 | The format's version, 1 |
-//! | 12 to 15 | How many boots in a row have failed. 0 in the kernel's record |
+//! | 12 to 15 | How many boots in a row didn't settle. 0 in the kernel's record |
 //! | 16 to 19 | The text's length in octets |
 //! | 20 to 23 | The CRC-32 of octets 0 to 19 and of the text |
 //! | 24 to 31 | 0 |
