@@ -14,7 +14,10 @@ use aspis_rt::start::Start;
 #[cfg(all(feature = "fixed-key", not(aspis_test_build)))]
 compile_error!("the fixed hash key is for test builds: `cargo xtask std-programs --test-build`");
 
+#[cfg(not(feature = "fixed-key"))]
 aspis_std_glue::entry!(main, heap = HEAP);
+#[cfg(feature = "fixed-key")]
+aspis_std_glue::entry!(main, heap = HEAP, counted = COUNTED);
 
 /// Octets of the heap. No policies within the limits of `aspis-policy-load`
 /// need more, with one request or one load: `policy-load/tests/worst.rs`.
@@ -40,6 +43,7 @@ mod fixed {
     use aspis_rt::kernel::LogRing;
     use aspis_rt::start::Start;
     use idl_rt::kernel::Slot;
+    use std::time::{Duration, Instant};
 
     /// In every program whose hash maps have the key that everybody knows.
     /// `check-production` refuses an image that holds it.
@@ -49,20 +53,47 @@ mod fixed {
         core::hint::black_box(&MARKER);
         aspis_std_glue::set_hash_key([1, 2]).expect("the first key");
         let ring = LogRing::from(Slot(start.cap("log").expect("no log")));
-        for line in aspis_pdp::trial().expect("the trial") {
+        let began = Instant::now();
+        for line in aspis_pdp::trial().unwrap_or_else(|e| panic!("the trial: {e}")) {
             log(&ring, &line);
         }
+        let all = began.elapsed().as_micros();
+        measure(&ring, all);
         0
+    }
+
+    /// Says how long it took and how much of the heap, for information. The
+    /// other threads of the machine are in these times, so that of one
+    /// decision is the shortest of many, each of them after all that a
+    /// decision needs was made once.
+    fn measure(ring: &LogRing, all: u128) {
+        const TIMES: u32 = 50;
+        let most = super::COUNTED.inner().most();
+        let engine = aspis_pdp::Engine::fixed().expect("the fixed policies");
+        let shortest = (0..TIMES).map(|_| {
+            let began = Instant::now();
+            assert!(engine.decide("ada", "read", "plans").permit);
+            began.elapsed()
+        });
+        let shortest = shortest.min().unwrap_or_default().as_micros();
+        log(
+            ring,
+            &format!(
+                "all of it took {all} us; one decision {shortest} us, the shortest of {TIMES}"
+            ),
+        );
+        log(ring, &format!("at most {most} octets of the heap in use"));
     }
 
     /// The ring takes few lines at once from one writer, so this waits when
     /// it is refused, for a second at most.
     fn log(ring: &LogRing, line: &str) {
+        let line = format!("pdp: {line}");
         for _ in 0..50 {
-            if ring.write(Level::INFO, line).is_ok() {
+            if ring.write(Level::INFO, &line).is_ok() {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
         panic!("the log takes nothing");
     }

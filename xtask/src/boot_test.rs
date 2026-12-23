@@ -15,8 +15,9 @@
 //! devices' of [`programs::DEVICE_TEST`], for the memory server's of
 //! [`programs::BOOT_TEST_MEMORY`], for the watchdog's of
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
-//! [`programs::ENTROPY_TEST`], or for the display driver's of
-//! [`programs::DISPLAY_TEST`], with a manifest of its own. A test
+//! [`programs::ENTROPY_TEST`], for the display driver's of
+//! [`programs::DISPLAY_TEST`], or for the policy decision point's of
+//! [`programs::PDP_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
@@ -121,6 +122,8 @@ enum Images {
     Unwatched,
     /// Production's own table, and clients of its servers (C73).
     Servers,
+    /// The policy decision point, which asks itself (C26a).
+    Pdp,
 }
 
 /// The jobs that CI gives the rows, of a change and of the night alike, to run
@@ -189,6 +192,7 @@ impl Images {
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
             Images::Servers => "servers",
+            Images::Pdp => "pdp",
         }
     }
 
@@ -207,6 +211,7 @@ impl Images {
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
+            Images::Pdp => programs::PDP_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -466,6 +471,9 @@ struct Run {
     picture: Option<Check>,
     /// The most seconds that the whole run may take.
     limit_s: u64,
+    /// The same on a developer's machine, where `CI` isn't set, if that is
+    /// less.
+    here_s: u64,
     /// The most seconds from [`REQUEST`] to the end of QEMU, for a run that
     /// shuts the node down in order (C72); or 0. It holds for a machine 3
     /// times slower than a laptop.
@@ -555,6 +563,7 @@ const EMPTY: Run = Run {
     framebuffer: true,
     picture: None,
     limit_s: LIMIT,
+    here_s: u64::MAX,
     off_within_s: 0,
     linger_ms: 500,
     unlike: None,
@@ -3334,6 +3343,7 @@ const RUNS: &[Run] = &[
     DISK_TWO,
     DISK_DEAD,
     DISK_ERASE,
+    PDP,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -3647,6 +3657,29 @@ const DISPLAY_BUSY: Run = Run {
     ..EMPTY
 };
 
+/// The policy decision point, with Rust's `std` and with Cedar (C26a): an
+/// allow, a deny, and a policy that is too deep. Its two last lines are for
+/// information, and nothing is said about how large their numbers may be.
+const PDP: Run = Run {
+    name: "pdp",
+    images: Images::Pdp,
+    require: &[
+        "pdp: ada read plans: allow, by readers",
+        "pdp: bob read plans: deny, by plans",
+        "pdp: too deep: refused, expression depth 130 exceeds the configured limit of 64",
+        "ended pdp run 1: exit status 0",
+    ],
+    reject: &[
+        " panicked: ",
+        "started pdp run 2",
+        "not started pdp",
+        "late ",
+    ],
+    end: End::Line("boot complete: 1 entries"),
+    here_s: 60,
+    ..EMPTY
+};
+
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
@@ -3925,6 +3958,11 @@ pub fn empty_image() -> Vec<u8> {
     image(Images::Empty)
 }
 
+/// That of the policy decision point's trial.
+pub fn pdp_image() -> Vec<u8> {
+    image(Images::Pdp)
+}
+
 /// That of a boot with the entropy service.
 pub fn entropy_image() -> Vec<u8> {
     image(Images::Entropy)
@@ -3990,7 +4028,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Loop
         | Images::Watched
         | Images::Unwatched
-        | Images::Servers => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Servers
+        | Images::Pdp => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -4049,6 +4088,15 @@ fn flip_digest(img: &mut [u8], of: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// The most seconds that a run may take on this machine.
+fn limit(r: &Run, on_ci: bool) -> u64 {
+    if on_ci {
+        r.limit_s
+    } else {
+        r.limit_s.min(r.here_s)
+    }
+}
+
 /// What [`qemu`] is asked for a run.
 fn options(r: &Run) -> qemu::Options {
     let o = qemu::Options {
@@ -4059,7 +4107,7 @@ fn options(r: &Run) -> qemu::Options {
         args: format!("test.boot {}", r.args).trim_end().into(),
         images: Some(out().join(r.images.name())),
         work: Some(format!("boot-test/run-{}", r.name)),
-        timeout: Some(r.limit_s),
+        timeout: Some(limit(r, env::var_os("CI").is_some())),
         limit_from: (r.off_within_s > 0)
             .then(|| (REQUEST.into(), Duration::from_secs(r.off_within_s))),
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
@@ -4944,6 +4992,14 @@ mod tests {
         let text = include_str!("../../crates/storage/src/test_start.rs");
         assert!(text.contains(r#"Uuid::from_octets(*b"aspis-\x80t\x80est-aut")"#));
         assert_eq!(AUTHORITY, *b"aspis-\x80t\x80est-aut");
+    }
+
+    #[test]
+    fn a_run_may_have_a_shorter_limit_at_home() {
+        assert_eq!((limit(&PDP, true), limit(&PDP, false)), (180, 60));
+        for r in RUNS.iter().filter(|r| r.name != PDP.name) {
+            assert_eq!(limit(r, false), limit(r, true), "{}", r.name);
+        }
     }
 
     /// Each entry is started again once, in the order that the seed gives,
