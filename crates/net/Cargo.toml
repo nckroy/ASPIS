@@ -125,3 +125,8 @@ required-features = ["time-flows"]
 name = "time_strangers"
 path = "tests/time_strangers.rs"
 required-features = ["time-flows"]
+
+[[test]]
+name = "time_script"
+path = "tests/time_script.rs"
+required-features = ["time-flows"]
