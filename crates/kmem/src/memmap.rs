@@ -11,9 +11,10 @@
 //! - Usable ranges are rounded inward to pages; every other type outward.
 //! - Where ranges overlap, the more restrictive type wins, in this order:
 //!   excluded (firmware-reserved, ACPI, unusable and unknown types); the
-//!   seed; the framebuffer; the panic region (C73); the kept ranges (kernel
-//!   image, initial image and boot information); the kept writable ranges
-//!   (the root server's image, C17b); MMIO; usable.
+//!   seed; the pages with keys (C22); the framebuffer; the panic region
+//!   (C73); the kept ranges (kernel image, initial image and boot
+//!   information); the kept writable ranges (the root server's image, C17b);
+//!   MMIO; usable.
 //! - Kept ranges are kept whole, slack pages included. The panic symbol
 //!   table, which the stub places inside the kernel image's range, is kept
 //!   with it.
@@ -31,7 +32,7 @@ use crate::ranges::{Full, RangeSet};
 use crate::{PAGE_SIZE, align_down, align_up};
 
 /// The most ranges one class may hold. The stub's memory map has at most a
-/// few hundred entries; nine sets of this size take 36 KiB.
+/// few hundred entries; ten sets of this size take 40 KiB.
 pub const CLASS_RANGES: usize = 256;
 
 /// One class of the memory map.
@@ -54,6 +55,9 @@ pub enum RegionKind {
     Framebuffer,
     /// The seed's page, which the kernel never maps (ADR 0041, rule 4).
     Seed,
+    /// The pages with keys that the stub hands over, which the kernel never
+    /// maps (ADR 0041, rule 3; C22).
+    BootKeys,
     /// The panic region, which keeps what it holds across a reset (ADR 0082,
     /// rule 8; C73): never usable, so nothing clears it, and never in the
     /// direct map, since it is mapped non-cacheable.
@@ -113,7 +117,7 @@ impl Region {
 
 /// The memory map, divided. Every set is page-aligned, and the sets
 /// `usable`, `kept`, `kept_writable`, `framebuffer`, `panic_region`, `seed`,
-/// `excluded` and `mmio` are pairwise disjoint.
+/// `boot_keys`, `excluded` and `mmio` are pairwise disjoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classified {
     /// Usable RAM below [`DIRECT_MAP_PA_LIMIT`]: mapped read-write in the
@@ -138,6 +142,9 @@ pub struct Classified {
     /// The seed's page: mapped nowhere in the kernel's map; user space maps
     /// it as its boot memory object, which the kernel never reads (C15).
     pub seed: ClassSet,
+    /// The pages with keys (C22): as the seed's page, mapped nowhere in the
+    /// kernel's map, and never usable memory.
+    pub boot_keys: ClassSet,
     /// Firmware, ACPI, unusable and unknown memory: mapped nowhere, never
     /// given out.
     pub excluded: ClassSet,
@@ -169,6 +176,7 @@ impl Classified {
             framebuffer: RangeSet::new(),
             panic_region: RangeSet::new(),
             seed: RangeSet::new(),
+            boot_keys: RangeSet::new(),
             excluded: RangeSet::new(),
             mmio: RangeSet::new(),
             device: RangeSet::new(),
@@ -207,6 +215,7 @@ impl Classified {
                 RegionKind::Framebuffer => &mut self.framebuffer,
                 RegionKind::PanicRegion => &mut self.panic_region,
                 RegionKind::Seed => &mut self.seed,
+                RegionKind::BootKeys => &mut self.boot_keys,
                 RegionKind::Mmio => &mut self.mmio,
                 RegionKind::Excluded => &mut self.excluded,
             };
@@ -215,14 +224,24 @@ impl Classified {
 
         // Precedence: each class loses what a more restrictive one claims.
         self.seed.remove_set(&self.excluded)?;
-        self.framebuffer.remove_set(&self.excluded)?;
-        self.framebuffer.remove_set(&self.seed)?;
-        for higher in [&self.excluded, &self.seed, &self.framebuffer] {
+        for higher in [&self.excluded, &self.seed] {
+            self.boot_keys.remove_set(higher)?;
+        }
+        for higher in [&self.excluded, &self.seed, &self.boot_keys] {
+            self.framebuffer.remove_set(higher)?;
+        }
+        for higher in [
+            &self.excluded,
+            &self.seed,
+            &self.boot_keys,
+            &self.framebuffer,
+        ] {
             self.panic_region.remove_set(higher)?;
         }
         for higher in [
             &self.excluded,
             &self.seed,
+            &self.boot_keys,
             &self.framebuffer,
             &self.panic_region,
         ] {
@@ -233,6 +252,7 @@ impl Classified {
         for higher in [
             &self.excluded,
             &self.seed,
+            &self.boot_keys,
             &self.framebuffer,
             &self.panic_region,
             &self.kept,
@@ -242,6 +262,7 @@ impl Classified {
         for higher in [
             &self.excluded,
             &self.seed,
+            &self.boot_keys,
             &self.framebuffer,
             &self.panic_region,
             &self.kept,
@@ -252,6 +273,7 @@ impl Classified {
         for higher in [
             &self.excluded,
             &self.seed,
+            &self.boot_keys,
             &self.framebuffer,
             &self.panic_region,
             &self.kept,
@@ -297,7 +319,7 @@ impl Classified {
         Ok(())
     }
 
-    fn sets_mut(&mut self) -> [&mut ClassSet; 9] {
+    fn sets_mut(&mut self) -> [&mut ClassSet; 10] {
         [
             &mut self.usable,
             &mut self.kept,
@@ -305,6 +327,7 @@ impl Classified {
             &mut self.framebuffer,
             &mut self.panic_region,
             &mut self.seed,
+            &mut self.boot_keys,
             &mut self.excluded,
             &mut self.mmio,
             &mut self.device,

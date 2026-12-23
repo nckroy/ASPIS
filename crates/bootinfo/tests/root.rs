@@ -46,10 +46,10 @@ fn round_trip(r: &RootServerImage) -> RootServerImage {
         w.finish()
     };
     let info = BootInfo::parse(&buf[..len]).unwrap();
-    // The record came in 1.1, 1.2 added the kernel symbols record,
-    // and 1.3 the panic region's (ADR 0041, rule 2).
+    // The record came in 1.1, 1.2 added the kernel symbols record, 1.3 the
+    // panic region's, and 1.4 that of the pages with keys (ADR 0041, rule 2).
     assert_eq!(info.minor, bootinfo::VERSION_MINOR);
-    assert_eq!(bootinfo::VERSION_MINOR, 3);
+    assert_eq!(bootinfo::VERSION_MINOR, 4);
     info.root_server_image().unwrap().unwrap()
 }
 

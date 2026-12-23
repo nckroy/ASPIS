@@ -222,6 +222,7 @@ impl Iterator for Regions<'_> {
             Some(MemoryType::Framebuffer) => RegionKind::Framebuffer,
             Some(MemoryType::Seed) => RegionKind::Seed,
             Some(MemoryType::PanicRegion) => RegionKind::PanicRegion,
+            Some(MemoryType::BootKeys) => RegionKind::BootKeys,
             Some(MemoryType::Mmio) => RegionKind::Mmio,
             // The root server's image (K80): the stub's copy, which the
             // root server's image object owns (C17b; `crate::root`):

@@ -216,6 +216,7 @@ crate::kernel_test!(direct_map_leaves_out_firmware_seed_framebuffer_and_mmio, {
         for set in [
             &c.excluded,
             &c.seed,
+            &c.boot_keys,
             &c.framebuffer,
             &c.panic_region,
             &c.mmio,
@@ -260,6 +261,31 @@ crate::kernel_test!(seed_page_is_mapped_nowhere, {
         assert!(
             !overlaps((leaf.pa, leaf.pa + leaf.size()), page),
             "the seed's page is mapped at {va:#x}"
+        );
+    });
+});
+
+crate::kernel_test!(disk_key_page_is_mapped_nowhere, {
+    // C22: the page with the disk's key is there exactly when the run's
+    // initial image has a storage server, which `test.disk-key` says. No
+    // table of the kernel's maps it, and it is a boot object, so
+    // `untyped_memory_is_the_rest_of_ram` checks that no piece holds it.
+    let mut found = 0;
+    boot_objects::for_each(|o| found += u32::from(o.kind == boot_objects::Kind::DiskKey));
+    let keys = info().boot_keys();
+    assert_eq!(keys.slot, None, "nobody makes the key service's page");
+    assert_eq!(keys.disk.is_some(), crate::testing::disk_key());
+    assert_eq!(found, u32::from(crate::testing::disk_key()));
+    let Some(at) = keys.disk else {
+        assert!(classified().boot_keys.is_empty());
+        return;
+    };
+    let page = (at, at + PAGE_SIZE);
+    assert_eq!(classified().boot_keys.as_slice(), &[page]);
+    each_kernel_leaf(|va, leaf| {
+        assert!(
+            !overlaps((leaf.pa, leaf.pa + leaf.size()), page),
+            "the page with the disk's key is mapped at {va:#x}"
         );
     });
 });
@@ -420,6 +446,7 @@ crate::kernel_test!(untyped_memory_is_the_rest_of_ram, {
         for set in [
             &c.kept,
             &c.seed,
+            &c.boot_keys,
             &c.framebuffer,
             &c.panic_region,
             &c.excluded,
@@ -1188,7 +1215,13 @@ crate::kernel_test!(bootstrap_tables_map_only_what_the_kernel_kept, {
     let mut window_pages = 0;
     each_bootstrap_leaf(|_, va, leaf| {
         let pa = (leaf.pa, leaf.pa + leaf.size());
-        for set in [&c.excluded, &c.seed, &c.framebuffer, &c.panic_region] {
+        for set in [
+            &c.excluded,
+            &c.seed,
+            &c.boot_keys,
+            &c.framebuffer,
+            &c.panic_region,
+        ] {
             assert!(
                 !set.overlaps(pa.0, pa.1),
                 "the bootstrap tables map {:#x}, at {va:#x}",

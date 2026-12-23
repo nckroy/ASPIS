@@ -22,8 +22,9 @@
 //! From C12 it also holds the scheduler's boot objects' originals: the
 //! scheduling-control CNode's in slot 17, the first thread's in slot 18 and
 //! its scheduling context's in slot 19 ([`place_scheduling`]). From C15 it
-//! holds the boot memory objects' originals in slots 24 to 28, and from C73
-//! the panic region's in slot 38 ([`place_boot_memory`]), from C16 the root job's in slot 20
+//! holds the boot memory objects' originals in slots 24 to 28, from C73 the
+//! panic region's in slot 38, and from C22 the disk key's in slot 39
+//! ([`place_boot_memory`]). From C16 it holds the root job's in slot 20
 //! ([`place_root_job`]), and from C17a the kernel interface library's in
 //! slot 21 ([`place_library`]) and the log ring's in slot 22
 //! ([`place_log_ring`]). From C24 slot 23 holds the boot framebuffer's
@@ -65,7 +66,8 @@
 //! | 35 | Device control over every PCIe requester ID (C20a): a copy of its original |
 //! | 36 | The power capability (C72), a root of the tree: it doesn't copy |
 //! | 37 | The panic region's memory object (C73; `crate::vm::boot`), with read and write: a copy of its original. Empty if the firmware didn't give the region |
-//! | 38 to 127 | Free: the tests use them now, and later the root server |
+//! | 38 | The memory object of the page with the disk's key (C22; `crate::vm::boot`), with read and write: a copy of its original. Empty if the initial image has no storage server |
+//! | 39 to 127 | Free: the tests use them now, and later the root server |
 //!
 //! Root slots 3 and 32 to 34 are empty when the initial image has no root
 //! server (K80).
@@ -119,7 +121,7 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 38;
+pub const FIRST_FREE: u64 = 39;
 /// The root server's address space (C17b).
 pub const ROOT_SPACE: u64 = 3;
 /// The root server's image object (C17b).
@@ -174,6 +176,8 @@ pub const FRAMEBUFFER: u64 = 11;
 pub const SEED: u64 = 12;
 /// The panic region's (C73).
 pub const PANIC_REGION: u64 = 37;
+/// The page's with the disk's key (C22).
+pub const DISK_KEY: u64 = 38;
 /// The root slot of the root job (C16).
 pub const ROOT_JOB: u64 = 7;
 /// The root job's original (C16).
@@ -202,7 +206,8 @@ const _: () = assert!(
         && ROOT_BRIDGE + 1 == DEVICE_CONTROL
         && DEVICE_CONTROL + 1 == POWER
         && POWER + 1 == PANIC_REGION
-        && PANIC_REGION + 1 == FIRST_FREE
+        && PANIC_REGION + 1 == DISK_KEY
+        && DISK_KEY + 1 == FIRST_FREE
         && FIRST_FREE < SLOTS
 );
 const _: () = assert!(
@@ -218,15 +223,15 @@ const _: () = assert!(
         && ORIGINAL_DEVICE_CONTROL < SLOTS
 );
 // The boot memory objects' slots are nobody else's: their root slots lie
-// between the root job's and the library's or are the panic region's, and
-// their originals between the framebuffer's kernel object's and the root
+// between the root job's and the library's or are the panic region's and the
+// disk key's, and their originals between the framebuffer's kernel object's and the root
 // server's or after device control's, the last.
 const _: () = {
     let rows = crate::vm::boot::OBJECTS;
     let mut i = 0;
     while i < rows.len() {
         let (r, o) = (rows[i].root, rows[i].original);
-        assert!(r > ROOT_JOB && r < LIBRARY || r == PANIC_REGION);
+        assert!(r > ROOT_JOB && r < LIBRARY || r == PANIC_REGION || r == DISK_KEY);
         assert!(
             o > ORIGINAL_BOOT_FRAMEBUFFER && o < ORIGINAL_ROOT_SPACE
                 || o > ORIGINAL_DEVICE_CONTROL && o < SLOTS

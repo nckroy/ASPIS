@@ -11,7 +11,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::{
-    DIGEST_LEN, ENTRY_LEN, HEADER_LEN, Kind, MAGIC, MIN_ALIGNMENT, NAME_MAX, ROOT_SERVER_NAME,
+    DIGEST_LEN, ENTRY_LEN, EXECUTABLES, HEADER_LEN, Kind, MAGIC, MIN_ALIGNMENT, NAME_MAX,
     VERSION_MAJOR, VERSION_MINOR, is_valid_name, sha512,
 };
 
@@ -31,8 +31,8 @@ pub enum BuildError {
     DuplicateName(String),
     /// `add` was given [`Kind::Manifest`]; use [`Builder::manifest`].
     ManifestKind,
-    /// A reserved name with the wrong kind: [`ROOT_SERVER_NAME`] is the
-    /// root server's, an executable (ADR 0037, rule 3).
+    /// A reserved name with the wrong kind: each of [`EXECUTABLES`] is an
+    /// executable's (ADR 0037, rule 3).
     ReservedName(String),
     /// No manifest was given.
     MissingManifest,
@@ -107,7 +107,7 @@ impl Builder {
         if name == MANIFEST_NAME || self.names.contains(name) {
             return Err(BuildError::DuplicateName(name.into()));
         }
-        if name == ROOT_SERVER_NAME && kind != Kind::Executable {
+        if EXECUTABLES.contains(&name) && kind != Kind::Executable {
             return Err(BuildError::ReservedName(name.into()));
         }
         self.names.insert(name.into());

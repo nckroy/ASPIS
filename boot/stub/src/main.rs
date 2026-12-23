@@ -22,9 +22,9 @@ mod handoff;
 
 use alloc::string::String;
 use bootinfo::{
-    Framebuffer, InitialImage, KernelPlacement, KernelSymbols, MemoryRange, MemoryType as Bi,
-    PanicRegion, RootServerImage, Seed, Stub, Writer, build_id_kind, initfs_check, kind,
-    pixel_format, seed_source, start,
+    BootKeys, Framebuffer, InitialImage, KernelPlacement, KernelSymbols, MemoryRange,
+    MemoryType as Bi, PanicRegion, RootServerImage, Seed, Stub, Writer, build_id_kind,
+    initfs_check, kind, pixel_format, seed_source, start,
 };
 use core::fmt::Write as _;
 use sha2::{Digest, Sha512};
@@ -64,6 +64,7 @@ const MT_BOOTINFO: u32 = 0x8000_0003;
 const MT_SEED: u32 = 0x8000_0004;
 const MT_ROOT_IMAGE: u32 = 0x8000_0005;
 const MT_PANIC_REGION: u32 = 0x8000_0006;
+const MT_BOOT_KEYS: u32 = 0x8000_0007;
 
 /// `EFI_DTB_TABLE_GUID`.
 const DTB_GUID: uefi::Guid = uefi::guid!("b1b621d5-f19c-41a5-830b-d9152c69aae0");
@@ -145,6 +146,18 @@ fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u
     Ok(buf)
 }
 
+/// The page for the disk's key, all zeros, if the initial image has a storage
+/// server to read it (C22). An image without one has no page, no record of
+/// one, and an empty slot in the root server's capability space.
+fn disk_key_page(initfs: &[u8]) -> Result<Option<&'static mut [u8]>, &'static str> {
+    // `root::place` has parsed the same octets.
+    let image = initfs::Image::parse(initfs).map_err(|_| "the initial image is malformed")?;
+    if !image.has_executable(initfs::STORAGE_SERVER_NAME) {
+        return Ok(None);
+    }
+    pages(MT_BOOT_KEYS, 4096, 4096).map(Some)
+}
+
 /// Takes the panic region (ADR 0082, rule 8; K93): pages at a fixed place,
 /// whose memory keeps what the last boot wrote there. So nothing here clears
 /// or reads them. It runs before every other allocation, which the firmware
@@ -216,6 +229,7 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
 
     // The root server, from the initial image (K80).
     let root = root::place(initfs)?;
+    let disk_key = disk_key_page(initfs)?;
 
     // The kernel.
     let kernel = elf::Kernel::parse(&KERNEL.0).map_err(|e| {
@@ -309,6 +323,14 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     }
     if let Some(p) = panic_region {
         w.record(kind::PANIC_REGION, &[&p.to_bytes()])
+            .map_err(full)?;
+    }
+    if let Some(page) = &disk_key {
+        let keys = BootKeys {
+            disk: Some(page.as_ptr() as u64),
+            slot: None,
+        };
+        w.record(kind::BOOT_KEYS, &[&keys.to_bytes()])
             .map_err(full)?;
     }
     if let Some(s) = seed {
@@ -426,6 +448,9 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
     .into_iter()
     .chain(device_tree.map(|(a, s)| (a as usize, s as usize)))
     .chain(seed.map(|s| (s.address as usize, 4096)))
+    // Its readers map it non-cacheable, so its zeros must be in memory, and
+    // no line of it in a cache.
+    .chain(disk_key.as_ref().map(|p| (p.as_ptr() as usize, p.len())))
     .chain(
         root.as_ref()
             .map(|r| (r.span.as_ptr() as usize, r.span.len())),
@@ -493,6 +518,7 @@ fn aspis_type(t: u32) -> Bi {
         MT_SEED => Bi::Seed,
         MT_ROOT_IMAGE => Bi::RootServerImage,
         MT_PANIC_REGION => Bi::PanicRegion,
+        MT_BOOT_KEYS => Bi::BootKeys,
         _ => Bi::FirmwareReserved,
     }
 }

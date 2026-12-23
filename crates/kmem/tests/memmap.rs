@@ -39,6 +39,7 @@ fn qemu_like() -> Vec<Region> {
         region(0x7f00_0000, 4 * MIB, InitialImage),
         region(0x7f40_0000, 16 * 1024, BootInformation),
         region(0x7f41_0000, PAGE, Seed),
+        region(0x7f41_2000, PAGE, BootKeys),
         region(0x7f40_4000, 0x7f80_0000 - 0x7f40_4000, Usable),
         region(0x7f80_0000, 8 * MIB, Usable),
         region(0x7fff_0000, 64 * 1024, Excluded),
@@ -52,7 +53,7 @@ fn classify(regions: &[Region], devices: &[(u64, u64)], pa_bits: u8) -> Box<Clas
     c
 }
 
-fn sets(c: &Classified) -> [(&'static str, &ClassSet); 8] {
+fn sets(c: &Classified) -> [(&'static str, &ClassSet); 9] {
     [
         ("usable", &c.usable),
         ("kept", &c.kept),
@@ -60,6 +61,7 @@ fn sets(c: &Classified) -> [(&'static str, &ClassSet); 8] {
         ("framebuffer", &c.framebuffer),
         ("panic_region", &c.panic_region),
         ("seed", &c.seed),
+        ("boot_keys", &c.boot_keys),
         ("excluded", &c.excluded),
         ("mmio", &c.mmio),
     ]
@@ -92,6 +94,8 @@ fn a_qemu_like_map() {
     // The kept ranges: image, initial image and boot information.
     assert_eq!(c.kept.total(), 32 * MIB + 4 * MIB + 16 * 1024);
     assert!(c.seed.contains(0x7f41_0000, 0x7f41_1000));
+    assert!(c.boot_keys.contains(0x7f41_2000, 0x7f41_3000));
+    assert!(!c.usable.overlaps(0x7f41_2000, 0x7f41_3000));
     assert!(!c.usable.overlaps(0x7fff_0000, 0x8000_0000));
     assert!(c.usable.contains(0x7f80_0000, 0x7fff_0000));
 
@@ -213,12 +217,13 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
     let rank = |k: RegionKind| match k {
         Excluded => 0,
         Seed => 1,
-        Framebuffer => 2,
-        PanicRegion => 3,
-        KernelImage | InitialImage | BootInformation => 4,
-        RootServerImage => 5,
-        Mmio => 6,
-        Usable => 7,
+        BootKeys => 2,
+        Framebuffer => 3,
+        PanicRegion => 4,
+        KernelImage | InitialImage | BootInformation => 5,
+        RootServerImage => 6,
+        Mmio => 7,
+        Usable => 8,
     };
     regions
         .iter()
@@ -236,7 +241,7 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
 #[test]
 fn random_maps_divide_exactly() {
     use RegionKind::*;
-    const KINDS: [RegionKind; 10] = [
+    const KINDS: [RegionKind; 11] = [
         Usable,
         Usable,
         Usable,
@@ -247,6 +252,7 @@ fn random_maps_divide_exactly() {
         Seed,
         RootServerImage,
         PanicRegion,
+        BootKeys,
     ];
     const PAGES: u64 = 1024;
     let mut rng = Lcg(0xa5915);
@@ -256,9 +262,9 @@ fn random_maps_divide_exactly() {
         let n = 1 + rng.below(12) as usize;
         let regions: Vec<Region> = (0..n)
             .map(|_| {
-                let kind = match rng.below(12) {
-                    10 => Mmio,
-                    11 => Excluded,
+                let kind = match rng.below(13) {
+                    11 => Mmio,
+                    12 => Excluded,
                     k => KINDS[k as usize],
                 };
                 // Some bases are not page-aligned.
@@ -281,6 +287,7 @@ fn random_maps_divide_exactly() {
                 (Framebuffer, inside(&c.framebuffer)),
                 (PanicRegion, inside(&c.panic_region)),
                 (Seed, inside(&c.seed)),
+                (BootKeys, inside(&c.boot_keys)),
                 (Excluded, inside(&c.excluded)),
                 (Mmio, inside(&c.mmio)),
             ];
@@ -307,12 +314,13 @@ fn random_maps_divide_exactly() {
             );
         }
 
-        // The direct map never reaches excluded, seed, framebuffer, panic
-        // region or MMIO memory, or a gap.
+        // The direct map never reaches excluded, seed, key, framebuffer,
+        // panic region or MMIO memory, or a gap.
         for (s, e) in c.direct_map_rw().chain(c.direct_map_ro()) {
             for bad in [
                 &c.excluded,
                 &c.seed,
+                &c.boot_keys,
                 &c.framebuffer,
                 &c.panic_region,
                 &c.mmio,
@@ -371,8 +379,9 @@ fn the_panic_region_is_never_given_out() {
             }
             map.pop();
         }
-        // It loses to what nobody may touch, and to the seed and the screen.
-        for kind in [Excluded, Seed, Framebuffer] {
+        // It loses to what nobody may touch, and to the seed, the pages
+        // with keys and the screen.
+        for kind in [Excluded, Seed, BootKeys, Framebuffer] {
             map.push(region(AT + PAGE, PAGE, kind));
             let c = classify(&map, &[], 40);
             assert_disjoint(&c);
@@ -381,6 +390,49 @@ fn the_panic_region_is_never_given_out() {
             map.pop();
         }
     }
+}
+
+/// A page with a key is set apart whatever else the map says of it: the
+/// direct map never reaches it, and it is never given out.
+#[test]
+fn a_page_with_a_key_is_never_given_out() {
+    use RegionKind::*;
+    const AT: u64 = 0x4a00_3000;
+    let page = [(AT, AT + PAGE)];
+    let mut map = vec![
+        region(0x4000_0000, 1024 * MIB, Usable),
+        region(AT, PAGE, BootKeys),
+    ];
+    let alone = classify(&map, &[], 40);
+    assert_eq!(alone.boot_keys.as_slice(), &page);
+    assert_eq!(alone.usable.total(), 1024 * MIB - PAGE);
+    for kind in [
+        KernelImage,
+        InitialImage,
+        BootInformation,
+        RootServerImage,
+        Framebuffer,
+        PanicRegion,
+        Mmio,
+    ] {
+        map.push(region(AT - PAGE, 3 * PAGE, kind));
+        let c = classify(&map, &[], 40);
+        assert_disjoint(&c);
+        assert_eq!(c.boot_keys.as_slice(), &page, "{kind:?}");
+        assert!(!c.device.overlaps(AT, AT + PAGE));
+        assert!(!c.direct_map_covers(AT, PAGE, false), "{kind:?}");
+        map.pop();
+    }
+    // It loses to what nobody may touch, and to the seed.
+    for kind in [Excluded, Seed] {
+        map.push(region(AT, PAGE, kind));
+        let c = classify(&map, &[], 40);
+        assert_disjoint(&c);
+        assert!(c.boot_keys.is_empty(), "{kind:?}");
+        map.pop();
+    }
+    // A map with no such page has none.
+    assert!(classify(&map[..1], &[], 40).boot_keys.is_empty());
 }
 
 #[test]

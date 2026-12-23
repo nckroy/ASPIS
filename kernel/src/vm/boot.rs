@@ -21,10 +21,11 @@
 //! | 12 | The seed's page, outside the direct map: the kernel refuses every call that would make it touch the page, so it never reads the seed. Who reads and clears it is D42's |
 //! | 13 | The kernel interface library's image, immutable, with the read right only (C17a; `crate::library`) |
 //! | 37 | The panic region, mapped normal non-cacheable as the kernel maps it, never executable, outside the direct map (C73; `crate::panic_region`) |
+//! | 38 | The page with the disk's key, for the storage server, outside the direct map as the seed's page is (C22). It is mapped normal non-cacheable: no cache then holds the key, and what clears it at a shutdown writes to memory itself, since EL0 can't clean a cache |
 //!
 //! A slot whose object the boot didn't give is empty. The original of each
-//! capability is in the originals page, slots 24 to 28, 38 and the library's
-//! 21, a root of the derivation tree, and the root slot holds a copy, its
+//! capability is in the originals page, slots 24 to 28, 38 and 39 and the
+//! library's 21, a root of the derivation tree, and the root slot holds a copy, its
 //! child, as for the boot CNodes: no delete or revoke through the root
 //! CNode removes its last capability.
 //!
@@ -35,8 +36,8 @@
 //! **The records** are eight to a page, in two pages. The first is full: the
 //! five objects of root slots 8 to 12, the library's, and the root server's
 //! image object and start area (C17b; `crate::root`), whose capabilities are
-//! in root slots 32 and 33. The second has the panic region's, record 8, and
-//! room for seven.
+//! in root slots 32 and 33. The second has the panic region's, record 8, the
+//! disk key's, record 9, and room for six.
 
 use super::pool;
 use super::store::KStore;
@@ -93,7 +94,8 @@ const IMMUTABLE: Flags = Flags {
     immutable: true,
     ..CONTIGUOUS
 };
-/// Mapped as the kernel maps it, in its device window.
+/// Mapped non-cacheable by everybody: as the kernel maps it, in its device
+/// window, or by nobody else at all.
 const NON_CACHEABLE: Flags = Flags {
     non_cacheable: true,
     outside_direct_map: true,
@@ -117,13 +119,14 @@ const fn row(kind: Kind, root: u64, original: u64, record: u64, flags: Flags) ->
 
 /// The boot memory objects. Each capability has the read and write rights:
 /// what is immutable refuses the second itself.
-pub const OBJECTS: [Row; 6] = [
+pub const OBJECTS: [Row; 7] = [
     row(Kind::InitialImage, cboot::INITIAL_IMAGE, 24, 0, IMMUTABLE),
     row(Kind::DeviceTree, cboot::DEVICE_TREE, 25, 1, IMMUTABLE),
     row(Kind::BootInformation, cboot::BOOT_INFO, 26, 2, IMMUTABLE),
     row(Kind::Framebuffer, cboot::FRAMEBUFFER, 27, 3, NON_CACHEABLE),
     row(Kind::Seed, cboot::SEED, 28, 4, OUTSIDE),
     row(Kind::PanicRegion, cboot::PANIC_REGION, 38, 8, NON_CACHEABLE),
+    row(Kind::DiskKey, cboot::DISK_KEY, 39, 9, NON_CACHEABLE),
 ];
 
 // Each row has a root slot, an original and a record of its own, and a

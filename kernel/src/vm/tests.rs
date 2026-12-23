@@ -409,6 +409,40 @@ crate::kernel_test!(vm_panic_region_is_a_boot_object, {
     sc.finish();
 });
 
+crate::kernel_test!(vm_disk_key_page_is_a_boot_object, {
+    // The page with the disk's key (C22), in root slot 38 and record 9: one
+    // resident page of no job, which every user maps non-cacheable. The slot
+    // is empty when the initial image has no storage server.
+    let page = cboot::root_slot(cboot::DISK_KEY);
+    if !crate::testing::disk_key() {
+        assert!(cap::cap(page).is_null(), "root slot 38 is full");
+        assert!(cap::cap(cboot::original(39)).is_null());
+        return;
+    }
+    let mut sc = scratch(18);
+    let s = sc.make(ObjectType::AddressSpace);
+    let Cap::MemoryObject { ptr, rights, .. } = cap::cap(page) else {
+        panic!("root slot 38 has no memory object");
+    };
+    assert!(rights == kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE));
+    let rec = kobject::read(&KStore, Obj(ptr)).expect("the page's object");
+    assert!(rec.flags.boot && rec.flags.non_cacheable && rec.flags.outside_direct_map);
+    assert!(!rec.flags.immutable && rec.job == kvm::Job::NONE);
+    assert_eq!((rec.size, rec.resident), (1, 1));
+    assert_eq!(vm::map(page, s, VA, 0, 1, RX), Err(Status::InvalidArgument));
+    assert!(vm::map(page, s, VA, 0, 2, RW).is_err());
+    vm::map(page, s, VA, 0, 1, RW).unwrap();
+    vm::fault_in(s, VA, Access::Write);
+    let l = leaf(s, VA).expect("mapped");
+    assert_eq!((l.pa, l.attr_index), (rec.param, MAIR_NC));
+    // Never an IPC buffer: the kernel would reach it through the direct map.
+    let (_, m) = idle_thread_in(&mut sc, s, 10);
+    let r = crate::ipc::buffer::set(m, Some(page), VA, &mut cap::budget());
+    assert_eq!(r, Ok(Err(Status::NotRam)));
+    vm::check(s);
+    sc.finish();
+});
+
 crate::kernel_test!(vm_pool_accounts_for_every_page, {
     // The pool's free pages and its charges add up across a test's work,
     // and every page comes back (`Scratch::finish` checks the charges).

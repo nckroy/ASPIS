@@ -356,6 +356,7 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
         "framebuffer",
         "seed",
         "panic_region",
+        "disk_key",
     ]) {
         let r = row.root;
         let filled = !cap::cap(cboot::root_slot(r)).is_null();

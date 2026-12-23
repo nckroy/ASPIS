@@ -201,6 +201,21 @@ pub fn keep_core() -> bool {
     KEEP_CORE.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Set by `test.disk-key`: the run's initial image has a storage server, so
+/// the stub gave a page for the disk's key (C22).
+static DISK_KEY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Records `test.disk-key`, from the kernel's command line.
+pub fn set_disk_key() {
+    DISK_KEY.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the command line had `test.disk-key`: whoever runs the tests says
+/// so, and the tests check that the boot agrees.
+pub fn disk_key() -> bool {
+    DISK_KEY.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The runner's last test, after every other in both phases: no system
 /// call returned a status that no method of the call declares (kernel
 /// specification K30; [`status`]).

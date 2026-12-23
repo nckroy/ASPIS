@@ -33,8 +33,8 @@
 //!
 //! Two kinds of accepted image can't be rebuilt, and the check says
 //! which before it tries: one whose names the builder refuses, which are
-//! a non-manifest entry named [`MANIFEST_NAME`] and a [`ROOT_SERVER_NAME`]
-//! entry that isn't an executable (ADR 0037, rule 3), where the builder
+//! a non-manifest entry named [`MANIFEST_NAME`] and an entry with a name
+//! of [`EXECUTABLES`] that isn't one (ADR 0037, rule 3), where the builder
 //! must refuse with exactly that error; and one whose rebuilt layout,
 //! with every entry at an aligned offset, would pass [`REBUILD_MAX`]
 //! octets, as a large alignment and many short entries make it.
@@ -42,8 +42,8 @@
 use std::vec::Vec;
 
 use crate::{
-    BuildError, Builder, ENTRY_LEN, Error, HEADER_LEN, Image, Kind, MANIFEST_NAME,
-    ROOT_SERVER_NAME, VERSION_MAJOR, is_valid_name,
+    BuildError, Builder, ENTRY_LEN, EXECUTABLES, Error, HEADER_LEN, Image, Kind, MANIFEST_NAME,
+    VERSION_MAJOR, is_valid_name,
 };
 
 /// The largest image the round trip rebuilds: 8 MiB, so the target's
@@ -224,7 +224,7 @@ fn check_image(data: &[u8], image: &Image<'_>) {
         Some(image.manifest()),
         entries.get(image.manifest_index() as usize).copied()
     );
-    for name in [ROOT_SERVER_NAME, MANIFEST_NAME, ""] {
+    for name in EXECUTABLES.into_iter().chain([MANIFEST_NAME, ""]) {
         assert_eq!(
             image.entry(name),
             entries.iter().find(|e| e.name == name).copied(),
@@ -242,7 +242,7 @@ fn predicted_refusal(image: &Image<'_>) -> Option<BuildError> {
         .find_map(|e| {
             if e.name == MANIFEST_NAME {
                 Some(BuildError::DuplicateName(e.name.into()))
-            } else if e.name == ROOT_SERVER_NAME && e.kind != Kind::Executable {
+            } else if EXECUTABLES.contains(&e.name) && e.kind != Kind::Executable {
                 Some(BuildError::ReservedName(e.name.into()))
             } else {
                 None

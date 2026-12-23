@@ -5,8 +5,8 @@ mod common;
 
 use common::*;
 use initfs::{
-    BuildError, Builder, DEFAULT_ALIGNMENT, Image, Kind, MANIFEST_NAME, ROOT_SERVER_NAME, Version,
-    image_digest,
+    BuildError, Builder, DEFAULT_ALIGNMENT, Image, KEY_SERVICE_NAME, Kind, MANIFEST_NAME,
+    ROOT_SERVER_NAME, STORAGE_SERVER_NAME, Version, image_digest,
 };
 use sha2::{Digest, Sha512};
 
@@ -163,6 +163,28 @@ fn builder_errors() {
     let image = Image::parse(&img).unwrap();
     let root = image.entry(ROOT_SERVER_NAME).unwrap();
     assert_eq!((root.kind, root.data), (Kind::Executable, &[1u8][..]));
+
+    // So are the storage server's and the key service's, whose programs get
+    // a page with a key from the stub.
+    assert_eq!(STORAGE_SERVER_NAME, "storage-server");
+    assert_eq!(KEY_SERVICE_NAME, "key-service");
+    for name in [STORAGE_SERVER_NAME, KEY_SERVICE_NAME] {
+        assert!(!image.has_executable(name));
+        let mut b = Builder::new(4096);
+        assert_eq!(
+            b.add(name, Kind::Data, vec![1]),
+            Err(BuildError::ReservedName(name.into()))
+        );
+        b.add(name, Kind::Executable, vec![1]).unwrap();
+        b.add("plain", Kind::Data, vec![1]).unwrap();
+        b.manifest(vec![]);
+        let img = b.build().unwrap();
+        let image = Image::parse(&img).unwrap();
+        assert!(image.has_executable(name));
+        for other in ["plain", MANIFEST_NAME, ROOT_SERVER_NAME, ""] {
+            assert!(!image.has_executable(other), "{other}");
+        }
+    }
 
     for bad in [0, 2048, 4095, 4097, 12288] {
         let mut b = Builder::new(bad);

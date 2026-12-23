@@ -42,8 +42,8 @@
 //! entries' digests: [`Entry::verify`] does, before an entry is used
 //! (ADR 0037, rule 7).
 //!
-//! Two names are reserved: [`ROOT_SERVER_NAME`] for the root server, an
-//! executable, and the builder's `MANIFEST_NAME` for the manifest.
+//! Four names are reserved: [`EXECUTABLES`] for executables, and the
+//! builder's `MANIFEST_NAME` for the manifest.
 //!
 //! The `std` feature adds `Builder`, which writes an image, and
 //! `fuzz`, the fuzz target `initfs-parse`'s entry.
@@ -91,6 +91,15 @@ pub const DEFAULT_ALIGNMENT: u32 = 65536;
 /// stub refuses to boot an image whose entry of this name isn't an
 /// executable.
 pub const ROOT_SERVER_NAME: &str = "root-server";
+/// The storage server's entry (C22). An image with this executable gets a
+/// page for the disk's key from the boot stub ([`Image::has_executable`]),
+/// so the name is reserved for that kind.
+pub const STORAGE_SERVER_NAME: &str = "storage-server";
+/// The key service's entry, which nobody makes yet: it will get a page of
+/// its own in the same way, so its name is reserved now.
+pub const KEY_SERVICE_NAME: &str = "key-service";
+/// The names that the builder refuses for any entry but an executable.
+pub const EXECUTABLES: [&str; 3] = [ROOT_SERVER_NAME, STORAGE_SERVER_NAME, KEY_SERVICE_NAME];
 
 /// The table offset must be a multiple of this.
 const TABLE_ALIGN: u64 = 8;
@@ -467,6 +476,11 @@ impl<'a> Image<'a> {
     /// The entry with this name, if there is one.
     pub fn entry(&self, name: &str) -> Option<Entry<'a>> {
         self.entries().find(|e| e.name == name)
+    }
+
+    /// Whether the image has an executable with this name.
+    pub fn has_executable(&self, name: &str) -> bool {
+        self.entry(name).is_some_and(|e| e.kind == Kind::Executable)
     }
 
     /// The boot manifest's entry.

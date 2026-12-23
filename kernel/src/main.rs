@@ -279,6 +279,10 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     if kargs::lookup(info.command_line(), "test.keep-core").count > 0 {
         testing::set_keep_core();
     }
+    #[cfg(aspis_test_build)]
+    if kargs::lookup(info.command_line(), "test.disk-key").count > 0 {
+        testing::set_disk_key();
+    }
 
     // The console, from the first message (ADR 0009, rule 1).
     // There is a console whenever there is a framebuffer, so a panic can
@@ -513,6 +517,14 @@ fn report_boot(info: &BootInfo<'_>, s: &settings::Settings, have_dt: bool) {
             seed.address
         ),
         None => klog!(Notice, "boot", "no seed from the firmware"),
+    }
+    if info.boot_keys().disk.is_some() {
+        // Nor does it read this page, or say where it is.
+        klog!(
+            Info,
+            "boot",
+            "disk key: one page from the stub, not read; held for the storage server"
+        );
     }
     klog!(
         Info,

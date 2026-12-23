@@ -1378,14 +1378,21 @@ fn qemu_tests(shard: Option<usize>) {
         .unwrap_or_else(|e| fail(format!("the test kernel's build ID: {e}")));
     let build_id = build_id.trim();
     let mut failed = Vec::new();
-    for config in ["a72-v2", "max-v3"] {
+    // The second time the initial image has a storage server, so there is a
+    // page for the disk's key (C22), and the first time there is none.
+    let with_page = with_storage_server();
+    for (config, images, more) in [
+        ("a72-v2", None, ""),
+        ("max-v3", Some(with_page), " test.disk-key"),
+    ] {
         // The in-QEMU tests: they end QEMU through semihosting.
         // Five minutes, as the matrix allows: C12's tests run threads on
         // every core under TCG, beside whatever else the host runs.
         let opts = qemu::Options {
             flavor: Flavor::Test,
             config: config.into(),
-            args: format!("test.build-id={build_id}"),
+            images,
+            args: format!("test.build-id={build_id}{more}"),
             expect: None,
             timeout: Some(300),
             ..qemu::Options::default()
@@ -1403,7 +1410,8 @@ fn qemu_tests(shard: Option<usize>) {
             config: config.into(),
             expect: Some(boot_test::PRODUCTION_BOOTED.into()),
             also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
-            reject: vec!["KERNEL PANIC".into()],
+            // No storage server, so no page for the disk's key.
+            reject: vec!["KERNEL PANIC".into(), "disk key: ".into()],
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
             require: vec![
@@ -1902,6 +1910,39 @@ fn without_root_server() -> PathBuf {
     let img = drop_root_server(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
     fs::write(out.join("initfs.img"), img).unwrap();
     out
+}
+
+/// A copy of the test images in `build/test-disk-key/`, whose initial image
+/// also has an executable named `storage-server` (C22): the boot stub gives
+/// a page for the disk's key when there is one, whatever is in it. Nobody
+/// runs this one, which is the test child. Returns the directory.
+fn with_storage_server() -> PathBuf {
+    let from = Flavor::Test.out();
+    let out = build_dir().join("test-disk-key");
+    fs::create_dir_all(&out).unwrap();
+    fs::copy(from.join("aspis.efi"), out.join("aspis.efi")).unwrap();
+    let img = fs::read(from.join("initfs.img")).unwrap();
+    let img = add_storage_server(&img).unwrap_or_else(|e| fail(format!("initfs.img: {e}")));
+    fs::write(out.join("initfs.img"), img).unwrap();
+    out
+}
+
+/// The initial image `img` with its `test-child` as `storage-server` too.
+fn add_storage_server(img: &[u8]) -> Result<Vec<u8>, String> {
+    let image = initfs::Image::parse(img).map_err(|e| e.to_string())?;
+    let child = image.entry("test-child").ok_or("it has no test-child")?;
+    let mut b = initfs::Builder::new(initfs::DEFAULT_ALIGNMENT);
+    for e in image.entries() {
+        if e.kind == initfs::Kind::Manifest {
+            b.manifest(e.data.to_vec());
+        } else {
+            b.add(e.name, e.kind, e.data.to_vec())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    b.add(initfs::STORAGE_SERVER_NAME, child.kind, child.data.to_vec())
+        .map_err(|e| e.to_string())?;
+    b.build().map_err(|e| e.to_string())
 }
 
 /// The initial image `img` without its `root-server` entry.

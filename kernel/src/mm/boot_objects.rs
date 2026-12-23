@@ -13,7 +13,8 @@
 //! initial image, the device tree and the boot information immutable, the
 //! framebuffer's non-cacheable, and the seed's outside the direct map, so
 //! the kernel never touches its page. C73 adds the panic region's,
-//! non-cacheable too. The root server gets a capability to each, in the root
+//! non-cacheable too, and C22 the page with the disk's key, which is both
+//! non-cacheable and never touched. The root server gets a capability to each, in the root
 //! slot that `crate::vm::boot`'s table names. The kernel interface library's
 //! object (ADR 0059, rule 3) is made apart (`crate::library`).
 
@@ -32,6 +33,9 @@ pub enum Kind {
     Seed,
     /// The first of the panic region (`crate::panic_region`; C73).
     PanicRegion,
+    /// The page with the disk's key, for the storage server (ADR 0041, rule
+    /// 3; C22). The kernel never maps or reads it.
+    DiskKey,
 }
 
 /// One boot object: its physical range, as the boot information gives it.
@@ -112,6 +116,11 @@ pub fn record(
     if let Some(at) = panic_region {
         let size = crate::panic_region::BYTES;
         add(Kind::PanicRegion, at, size, &c.panic_region);
+    }
+    // The other page that the record can name is the key service's, which
+    // nobody makes yet: no object is for it, and it is never untyped memory.
+    if let Some(at) = info.boot_keys().disk {
+        add(Kind::DiskKey, at, PAGE_SIZE, &c.boot_keys);
     }
 }
 

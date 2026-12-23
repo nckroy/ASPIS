@@ -31,8 +31,9 @@ pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
 pub const VERSION_MAJOR: u16 = 1;
 /// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12;
 /// 1.2 (C70) adds record type 12, the kernel symbols; 1.3 (C73) adds record type 13, the
-/// panic region, and memory type 13.
-pub const VERSION_MINOR: u16 = 3;
+/// panic region, and memory type 13; 1.4 (C22) adds record type 14, the pages with keys,
+/// and memory type 14.
+pub const VERSION_MINOR: u16 = 4;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -65,6 +66,10 @@ pub mod kind {
     /// 8; K93). Not critical: a kernel that doesn't know it never uses the
     /// pages, whose memory type it doesn't know either.
     pub const PANIC_REGION: u32 = 13;
+    /// The pages with keys ([`BootKeys`](super::BootKeys)). Not critical: a
+    /// kernel that doesn't know it never uses the pages, whose memory type
+    /// it doesn't know either, and what needs a key doesn't start.
+    pub const BOOT_KEYS: u32 = 14;
 }
 
 /// ASPIS memory types in the memory map (ADR 0041, rule 3).
@@ -90,6 +95,8 @@ pub enum MemoryType {
     RootServerImage = 12,
     /// The panic region: never usable memory, so nothing clears it.
     PanicRegion = 13,
+    /// A page with a key: never usable memory, and the kernel never maps it.
+    BootKeys = 14,
 }
 
 impl MemoryType {
@@ -108,6 +115,7 @@ impl MemoryType {
             11 => Self::Unusable,
             12 => Self::RootServerImage,
             13 => Self::PanicRegion,
+            14 => Self::BootKeys,
             _ => return None,
         })
     }
@@ -321,6 +329,40 @@ impl PanicRegion {
         Some(Self {
             address: u64_at(b, 0)?,
             size: u64_at(b, 8)?,
+        })
+    }
+}
+
+/// The pages with keys that the stub hands over: 16 bytes. Each is one page
+/// of memory of [`MemoryType::BootKeys`], for one server, and the kernel
+/// passes it on unread. What is in it is between the stub and that server
+/// (`aspis_seal::disk`).
+///
+/// In the record an address of 0 says that there is no such page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootKeys {
+    /// The page with the disk's key, for the storage server.
+    pub disk: Option<u64>,
+    /// The place of the page for the key service, which nobody makes yet:
+    /// always absent.
+    pub slot: Option<u64>,
+}
+
+impl BootKeys {
+    pub const LEN: usize = 16;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..8].copy_from_slice(&self.disk.unwrap_or(0).to_le_bytes());
+        b[8..16].copy_from_slice(&self.slot.unwrap_or(0).to_le_bytes());
+        b
+    }
+
+    fn read(b: &[u8]) -> Option<Self> {
+        let address = |at| Some(Some(u64_at(b, at)?).filter(|&a| a != 0));
+        Some(Self {
+            disk: address(0)?,
+            slot: address(8)?,
         })
     }
 }
@@ -1011,6 +1053,30 @@ impl<'a> BootInfo<'a> {
     pub fn panic_region(&self) -> Option<PanicRegion> {
         PanicRegion::read(self.find(kind::PANIC_REGION)?)
     }
+
+    /// The pages with keys. **An address that isn't a page of
+    /// [`MemoryType::BootKeys`] in the memory map counts as absent,** and so
+    /// does the second of two that are the same. All are absent when the stub
+    /// wrote no record, or one that is too short.
+    pub fn boot_keys(&self) -> BootKeys {
+        let given = self.find(kind::BOOT_KEYS).and_then(BootKeys::read);
+        let is_page = |at: &u64| {
+            at.is_multiple_of(4096)
+                && self.memory_map().iter().any(|r| {
+                    MemoryType::from_u32(r.kind) == Some(MemoryType::BootKeys)
+                        && at.checked_sub(r.base).is_some_and(|d| d / 4096 < r.pages)
+                })
+        };
+        let given = given.unwrap_or_default();
+        let disk = given.disk.filter(is_page);
+        BootKeys {
+            disk,
+            slot: given
+                .slot
+                .filter(is_page)
+                .filter(|_| given.slot != given.disk),
+        }
+    }
 }
 
 struct RawRecords<'a> {
@@ -1257,12 +1323,19 @@ mod tests {
         w.record(kind::KERNEL_SYMBOLS, &[&kernel_symbols().to_bytes()])
             .unwrap();
         w.record(kind::PANIC_REGION, &[&PANIC.to_bytes()]).unwrap();
+        w.record(kind::BOOT_KEYS, &[&KEYS.to_bytes()]).unwrap();
         w.finish()
     }
 
     const PANIC: PanicRegion = PanicRegion {
         address: 0x4800_0000,
         size: 16 << 10,
+    };
+
+    /// It names no page of the map, which is all usable.
+    const KEYS: BootKeys = BootKeys {
+        disk: Some(0x4800_4000),
+        slot: None,
     };
 
     /// A table of 70 KiB right after a 1 MiB kernel span.
@@ -1307,8 +1380,9 @@ mod tests {
         assert_eq!(bi.memory_map().len(), 1);
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
-        assert_eq!(bi.records().count(), 7);
-        assert_eq!(bi.minor, 3);
+        assert_eq!(bi.records().count(), 8);
+        assert_eq!(bi.minor, 4);
+        assert_eq!(bi.boot_keys(), BootKeys::default());
         assert_eq!(bi.panic_region(), Some(PANIC));
         assert_eq!(bi.kernel_symbols(), Some(Ok(kernel_symbols())));
         let root = bi.root_server_image().unwrap().unwrap();
@@ -1389,6 +1463,100 @@ mod tests {
         assert_eq!((bi.panic_region(), bi.records().count()), (None, 3));
     }
 
+    /// Boot information with these ranges of memory, each a base, a number
+    /// of pages and a type, and this record of the pages with keys.
+    fn with_keys(map: &[(u64, u64, u32)], keys: &[u8]) -> BootKeys {
+        let mut buf = [0u8; 1024];
+        let n = {
+            let mut w = Writer::new(&mut buf).unwrap();
+            let slot = w.memory_map_slot(map.len()).unwrap();
+            let entries = w.slot(slot.clone());
+            for (out, &(base, pages, kind)) in entries.as_chunks_mut().0.iter_mut().zip(map) {
+                let range = MemoryRange {
+                    base,
+                    pages,
+                    kind,
+                    uefi_type: 0x8000_0007,
+                    uefi_attributes: 0,
+                };
+                range.write(out);
+            }
+            w.set_memory_map_count(slot.start, map.len() as u32);
+            w.record(kind::KERNEL_PLACEMENT, &[&[0u8; 32]]).unwrap();
+            w.record(kind::BOOT_KEYS, &[keys]).unwrap();
+            w.finish()
+        };
+        let bi = BootInfo::parse(&buf[..n]).unwrap();
+        assert_eq!(bi.records().count(), 3);
+        bi.boot_keys()
+    }
+
+    /// The record of the pages with keys (1.4): not critical, as the panic
+    /// region's. A short one is as good as none.
+    #[test]
+    fn boot_keys_record() {
+        assert_eq!(kind::BOOT_KEYS & CRITICAL, 0);
+        const AT: u64 = 0x4800_4000;
+        let both = BootKeys {
+            disk: Some(AT),
+            slot: Some(AT + 4096),
+        };
+        let good = both.to_bytes();
+        assert_eq!(good[..8], AT.to_le_bytes());
+        assert_eq!(good[8..], (AT + 4096).to_le_bytes());
+        assert_eq!(KEYS.to_bytes()[8..], [0; 8]);
+        for n in 0..good.len() {
+            assert_eq!(BootKeys::read(&good[..n]), None);
+        }
+        let kinds = MemoryType::BootKeys as u32;
+        let map = [(AT - 0x4000, 4, 1), (AT, 2, kinds), (AT + 0x2000, 8, 1)];
+        assert_eq!(with_keys(&map, &good), both);
+        assert_eq!(with_keys(&map, &KEYS.to_bytes()), KEYS);
+        // A later minor may add fields.
+        let mut longer = [0xffu8; 24];
+        longer[..16].copy_from_slice(&good);
+        assert_eq!(with_keys(&map, &longer), both);
+        // One that is too short is as good as none.
+        assert_eq!(with_keys(&map, &good[..12]), BootKeys::default());
+        assert_eq!(with_keys(&map, &[0; 16]), BootKeys::default());
+    }
+
+    /// An address counts only if it is a page of the type that nobody else
+    /// gets.
+    #[test]
+    fn a_page_with_a_key_is_one_of_its_type() {
+        const AT: u64 = 0x4800_4000;
+        let kinds = MemoryType::BootKeys as u32;
+        let disk = |at| {
+            BootKeys {
+                disk: Some(at),
+                slot: None,
+            }
+            .to_bytes()
+        };
+        let own = [(AT, 1, kinds), (AT + 4096, 1, MemoryType::Usable as u32)];
+        assert_eq!(with_keys(&own, &disk(AT)).disk, Some(AT));
+        for at in [AT - 4096, AT + 4096, AT + 8, AT + 1, 1, u64::MAX, !4095] {
+            assert_eq!(with_keys(&own, &disk(at)), BootKeys::default(), "{at:#x}");
+        }
+        for t in (0..=20).filter(|&t| t != kinds) {
+            let keys = with_keys(&[(AT, 1, t)], &disk(AT));
+            assert_eq!(keys, BootKeys::default(), "type {t}");
+        }
+        // Ranges at the end of the address space, or without an end.
+        for (base, pages) in [(!4095, 1), (AT, u64::MAX), (0, u64::MAX), (AT, 0)] {
+            let keys = with_keys(&[(base, pages, kinds)], &disk(AT));
+            assert_eq!(keys.disk.is_some(), base <= AT && pages > 1, "{base:#x}");
+        }
+        // One page can't be for two servers.
+        let twice = BootKeys {
+            disk: Some(AT),
+            slot: Some(AT),
+        };
+        let keys = with_keys(&own, &twice.to_bytes());
+        assert_eq!((keys.disk, keys.slot), (Some(AT), None));
+    }
+
     #[test]
     fn no_root_server_record() {
         let mut buf = [0u8; 512];
@@ -1402,14 +1570,15 @@ mod tests {
         assert!(bi.root_server_image().is_none());
         assert!(bi.kernel_symbols().is_none());
         assert!(bi.panic_region().is_none());
+        assert_eq!(bi.boot_keys(), BootKeys::default());
     }
 
     #[test]
     fn memory_types() {
-        for v in 1..=13 {
+        for v in 1..=14 {
             assert_eq!(MemoryType::from_u32(v).map(|t| t as u32), Some(v));
         }
-        assert_eq!(MemoryType::from_u32(14), None);
+        assert_eq!(MemoryType::from_u32(15), None);
         assert_eq!(MemoryType::from_u32(12), Some(MemoryType::RootServerImage));
     }
 
@@ -1455,7 +1624,7 @@ mod tests {
             if let Ok(bi) = BootInfo::parse(&b[..cut]) {
                 let _ = bi.memory_map().iter().count();
                 let _ = (bi.framebuffer(), bi.stub(), bi.seed(), bi.initial_image());
-                let _ = (bi.kernel_symbols(), bi.panic_region());
+                let _ = (bi.kernel_symbols(), bi.panic_region(), bi.boot_keys());
                 if let Some(Ok(r)) = bi.root_server_image() {
                     let _ = (r.check(u64::MAX), r.phys_span(), r.segments().len());
                 }
