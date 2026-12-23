@@ -8,6 +8,9 @@
 //! The boot stub, which has no process isolation, is what this is for. Its
 //! keys would open every stored envelope of a passphrase, older ones too.
 //!
+//! The storage server, whose stack and heap nobody else sees, is held to the
+//! same: the volume key is in the page that it was handed, and nowhere else.
+//!
 //! Everything runs at the least cost that a node accepts, 64 MiB and one
 //! pass.
 
@@ -23,7 +26,10 @@ use aspis_crypto::argon2::{Cost, Memory, derive};
 use aspis_crypto::hash::Sha3_256;
 use aspis_seal::{
     DataKey, Head, Next, Nonce, Phrase, STACK, Salt, SealCost, Step, UnlockKey, WrappingKey,
-    check_mark, mark, open_body, page, seal_body,
+    check_mark,
+    disk::DiskPage,
+    lock::{Lock, LockKey, VolumeKey},
+    mark, open_body, page, seal_body,
 };
 use used_stack::{depth, found, on_own_stack, want};
 
@@ -37,6 +43,10 @@ const DATA: [[u8; 32]; 2] = [
     *b"the stored data key, 32 octets..",
     *b"and here is the next data key...",
 ];
+/// The disk's key, the volume's UUID, and the step of its lock.
+const VOLUME: [u8; 32] = *b"the key of the whole disk, once.";
+const UUID: [u8; 16] = *b"the disk's UUID.";
+const LOCK_STEP: [u8; 16] = *b"the lock's step.";
 const RECORD: &[u8] = b"the record that both tags bind, which is no secret";
 
 // What was freed.
@@ -97,6 +107,8 @@ fn hashed(label: &str, key: &[u8; 32], more: &[u8]) -> [u8; 32] {
 struct Keys {
     unlock: [u8; 32],
     wrapping: [[u8; 32]; 2],
+    /// The key that the volume key is wrapped under.
+    disk: [u8; 32],
     wanted: HashMap<[u8; 16], String>,
 }
 
@@ -117,6 +129,9 @@ fn keys() -> Keys {
         add("a wrapping key", &key);
         key
     });
+    let disk = hashed("disk wrapping key", &unlock, &LOCK_STEP);
+    add("the disk's wrapping key", &disk);
+    add("the volume key", &VOLUME);
     for data in &DATA {
         add("a data key", data);
         add("a body key", &hashed("body key", data, b""));
@@ -126,6 +141,7 @@ fn keys() -> Keys {
     Keys {
         unlock,
         wrapping,
+        disk,
         wanted,
     }
 }
@@ -180,6 +196,35 @@ fn service(head: &Head, body: &[u8], page: &mut [u8; page::LEN]) {
     page::replace_data_key(page, &data).unwrap();
 }
 
+fn volume() -> VolumeKey<'static> {
+    VolumeKey::new(&VOLUME).unwrap()
+}
+
+/// What the boot stub does with the disk's lock, and leaves in the storage
+/// server's page, with the fields of a next lock.
+fn stub_for_the_disk(lock: &[u8; 128], memory: &mut Memory, out: &mut [u8; page::LEN]) {
+    let (lock, cost) = Lock::judge(lock).unwrap();
+    let unlock = UnlockKey::derive(PASSPHRASE, lock.salt(), cost, memory).unwrap();
+    let wrapping = unlock.disk_wrapping_key(lock.step());
+    let mut page = DiskPage::make(out);
+    let right = |key: VolumeKey<'_>| key == volume();
+    page.unlock(&lock, wrapping.key(), &UUID, right).unwrap();
+    page.put_next(&wrapping.next(cost, salt()));
+}
+
+/// What the storage server does: it takes the key out of the lock, wraps it
+/// again, and clears what it was wrapped with.
+fn storage(lock: &Lock, page: &mut [u8; page::LEN]) {
+    let mut page = DiskPage::open(page).unwrap();
+    let right = |key: VolumeKey<'_>| key == volume();
+    page.unlock_with_next(lock, &UUID, right).unwrap();
+    let (key, mut following) = page.split().unwrap();
+    let next = following.get().unwrap().unwrap();
+    let new = next.wrap(key.unwrap(), &UUID, nonce(9)).unwrap();
+    assert!(new != *lock && next.made(&new));
+    following.clear();
+}
+
 const NOTHING: Vec<String> = Vec::new();
 
 /// [`on_own_stack`], for a thread that has used `FREED` already. On macOS a
@@ -200,7 +245,10 @@ const DEEPEST: usize = STACK + (2 << 10);
 #[test]
 fn no_operation_leaves_a_key_on_the_stack() {
     let Keys {
-        wrapping, wanted, ..
+        wrapping,
+        disk,
+        wanted,
+        ..
     } = keys();
     let mut memory = cost().reserve().unwrap();
     let unlock = UnlockKey::derive(PASSPHRASE, &salt(), cost(), &mut memory).unwrap();
@@ -213,7 +261,41 @@ fn no_operation_leaves_a_key_on_the_stack() {
     let mut full = [0; page::LEN];
     page::write(&mut full, Some(&data), Some(&next));
 
-    let operations: [(&str, bool, &dyn Fn()); 11] = [
+    let disk_key = unlock.disk_wrapping_key(&Step::new(LOCK_STEP).unwrap());
+    assert_eq!(disk_key.key(), LockKey::new(&disk).unwrap());
+    let next_lock = disk_key.next(cost(), salt());
+    let lock = next_lock.wrap(volume(), &UUID, nonce(5)).unwrap();
+    // The places that the caller gives are on no stack.
+    let place = std::cell::RefCell::new(Box::new([0; 32]));
+    let disk_page = std::cell::RefCell::new(Box::new([0; page::LEN]));
+    DiskPage::make(&mut disk_page.borrow_mut()).put_next(&next_lock);
+
+    let operations: [(&str, bool, &dyn Fn()); 17] = [
+        ("disk_wrapping_key", true, &|| {
+            let step = Step::new(LOCK_STEP).unwrap();
+            drop(black_box(unlock.disk_wrapping_key(&step)))
+        }),
+        ("NextLock::wrap", true, &|| {
+            assert!(next_lock.wrap(volume(), &UUID, nonce(6)).is_ok())
+        }),
+        ("Lock::unwrap", true, &|| {
+            lock.unwrap(disk_key.key(), &UUID, &mut place.borrow_mut())
+                .unwrap()
+        }),
+        ("Lock::unwrap, refused", true, &|| {
+            let other = LockKey::new(&wrapping[0]).unwrap();
+            assert!(lock.unwrap(other, &UUID, &mut place.borrow_mut()).is_err())
+        }),
+        ("DiskPage::unlock_with_next", true, &|| {
+            let mut page = disk_page.borrow_mut();
+            let mut page = DiskPage::open(&mut page).unwrap();
+            let right = |key: VolumeKey<'_>| key == volume();
+            page.unlock_with_next(&lock, &UUID, right).unwrap()
+        }),
+        ("DiskPage::split", false, &|| {
+            let mut page = disk_page.borrow_mut();
+            drop(black_box(DiskPage::open(&mut page).unwrap().split()))
+        }),
         ("wrapping_key", true, &|| {
             drop(black_box(unlock.wrapping_key(&step(0))))
         }),
@@ -278,6 +360,33 @@ fn neither_program_leaves_a_key_on_the_stack_or_the_heap() {
     let stack = stack_of(|| service(&head, &body, &mut own));
     assert_eq!(found(&stack, &wanted), NOTHING, "the key service's stack");
 
+    // The disk's lock, and the storage server's page, which isn't on the
+    // stack. Nothing that was freed has the volume key either: the server
+    // frees nothing.
+    let lock = {
+        let wrapping = unlock.disk_wrapping_key(&Step::new(LOCK_STEP).unwrap());
+        let next = wrapping.next(cost(), salt());
+        next.wrap(volume(), &UUID, nonce(5)).unwrap()
+    };
+    let mut disk_page = Box::new([0; page::LEN]);
+    let octets = lock.octets();
+    let stack = stack_of(|| stub_for_the_disk(&octets, &mut memory, &mut disk_page));
+    assert_eq!(found(&stack, &wanted), NOTHING, "the stub's stack");
+    let blocks = freed(|| stub_for_the_disk(&octets, &mut memory, &mut [0; page::LEN]));
+    for block in &blocks {
+        assert_eq!(found(block, &wanted), NOTHING, "the stub's freed memory");
+    }
+    let mut own = disk_page.clone();
+    let stack = stack_of(|| storage(&lock, &mut own));
+    assert_eq!(
+        found(&stack, &wanted),
+        NOTHING,
+        "the storage server's stack"
+    );
+    assert_eq!(freed(|| storage(&lock, &mut disk_page)).len(), 0);
+    let key = ["the volume key, piece 0", "the volume key, piece 1"];
+    assert_eq!(found(&*disk_page, &wanted), key, "the page has it alone");
+
     let blocks = [
         freed(|| stub(&head, &mut memory, &mut [0; page::LEN])),
         freed(|| service(&head, &body, &mut full)),
@@ -300,12 +409,23 @@ fn the_same_work_without_the_wipe_leaves_keys_on_the_stack() {
     let Keys {
         unlock,
         wrapping,
+        disk,
         wanted,
     } = keys();
     let long = vec![0x11; 7884];
     let mut out = vec![0; 7900];
     let mut key = Box::new([0; 32]);
-    let works: [(&str, &str, &mut dyn FnMut()); 3] = [
+    let mut place = Box::new([0; 48]);
+    let works: [(&str, &str, &mut dyn FnMut()); 5] = [
+        ("the disk's derivation", "the unlock key", &mut || {
+            assert_eq!(hashed("disk wrapping key", &unlock, &LOCK_STEP), disk);
+        }),
+        ("the disk's cipher", "the disk's wrapping key", &mut || {
+            let cipher = ChaCha20Poly1305Key::from_bytes(&disk);
+            cipher
+                .seal(&[5; 12], RECORD, &VOLUME, &mut place[..])
+                .unwrap();
+        }),
         ("a derivation", "the unlock key", &mut || {
             *key = hashed("wrapping key", &unlock, &STEPS[0]);
         }),
@@ -345,11 +465,13 @@ fn each_secret_type_is_zeros_when_it_is_freed() {
     let body = seal_body(&data, nonce(2), RECORD, &[0x11; 100]).unwrap();
     let inside = open_body(&data, &[2; 12], RECORD, &body).unwrap();
     let wrapping = unlock.wrapping_key(&step(0));
+    let disk = unlock.disk_wrapping_key(&step(0));
 
     let zeros = |len: usize| vec![vec![0; len]];
     assert_eq!(freed(|| drop(phrase)), zeros(128), "Phrase");
     assert_eq!(freed(|| drop(unlock)), zeros(32), "UnlockKey");
     assert_eq!(freed(|| drop(wrapping)), zeros(32), "WrappingKey");
+    assert_eq!(freed(|| drop(disk)), zeros(32), "DiskWrappingKey");
     assert_eq!(freed(|| drop(next)), zeros(32), "Next");
     assert_eq!(freed(|| drop(data)), zeros(32), "DataKey");
     assert_eq!(freed(|| drop(inside)), zeros(100), "an opened body");

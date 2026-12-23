@@ -119,8 +119,10 @@ fn stars(text: &str) -> String {
     "*".repeat(text.len())
 }
 
-const FIRST: &str = "This node keeps its keys under a passphrase, and has none yet.\r\n";
-const CHOOSE: &str = "Choose one of 15 to 128 characters. Five or more random words are good.\r\nLetters and spaces are safest: the keyboard may be read as an American one.\r\nYou need it at every start. NOBODY CAN RECOVER IT.\r\n";
+const FIRST: &str =
+    "This disk is new. A passphrase will lock it, and everything the node stores.\r\n";
+const CHOOSE: &str = "Choose one of 15 to 128 characters. Five or more random words are good.\r\nLetters and spaces are safest: the keyboard may be read as an American one.\r\nYou need it at every start. IF IT IS FORGOTTEN, EVERYTHING ON THIS DISK IS\r\nLOST. NOBODY CAN RESET IT.\r\n";
+const OLD_ONE: &str = "If somebody else knows the old passphrase, a new one may not keep them out of\r\nthis disk. Erase the disk instead.\r\n";
 const TYPE: &str = "Type this node's passphrase to start it, or the word change to replace it.\r\n";
 const CHECKING: &str = "Checking. This takes some seconds.\r\n";
 
@@ -301,7 +303,7 @@ fn a_change() {
         "{TYPE}Passphrase: ******\r\n\
          Present passphrase: {new}\r\n{CHECKING}\
          That isn't it (try 1). You can try as often as you like.\r\n\
-         Present passphrase: {old}\r\n{CHECKING}{CHOOSE}\
+         Present passphrase: {old}\r\n{CHECKING}{OLD_ONE}{CHOOSE}\
          New passphrase: {new}\r\nOnce more: {old}\r\nThe two differ. Choose again.\r\n\
          New passphrase: {new}\r\nOnce more: {new}\r\n\
          Setting it up. This takes some seconds.\r\n\

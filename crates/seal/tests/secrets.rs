@@ -10,7 +10,12 @@
 mod common;
 
 use aspis_seal::prompt::Key;
-use aspis_seal::{DataKey, Phrase, SealCost, UnlockKey, WrappingKey, page};
+use aspis_seal::{
+    DataKey, DiskWrappingKey, Phrase, SealCost, UnlockKey, WrappingKey,
+    disk::DiskPage,
+    lock::{LockKey, VolumeKey},
+    page,
+};
 use common::{data_key, salt, step, weak_next, weak_unlock_key, wrapping_key};
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
@@ -21,10 +26,14 @@ fn secret_types_at_a_weak_cost() {
     fn ct<T: ConstantTimeEq + Eq>() {}
     zod::<UnlockKey>();
     zod::<WrappingKey>();
+    zod::<DiskWrappingKey>();
     zod::<DataKey>();
     zod::<Phrase>();
     ct::<UnlockKey>();
     ct::<WrappingKey>();
+    ct::<DiskWrappingKey>();
+    ct::<VolumeKey<'_>>();
+    ct::<LockKey<'_>>();
     ct::<DataKey>();
     ct::<Phrase>();
     // The memory of a derivation, which SealCost::reserve gives.
@@ -50,12 +59,44 @@ fn debug_prints_no_secret_at_a_weak_cost() {
             format!("{:?}", weak_unlock_key(b"~~~", &salt(1)).unwrap()),
             "UnlockKey(..)",
         ),
+        (
+            format!("{:?}", VolumeKey::new(&[0x5a; 32]).unwrap()),
+            "VolumeKey(..)",
+        ),
+        (
+            format!("{:?}", LockKey::new(&[0x5a; 32]).unwrap()),
+            "LockKey(..)",
+        ),
+        (
+            format!(
+                "{:?}",
+                weak_unlock_key(b"~~~", &salt(1))
+                    .unwrap()
+                    .disk_wrapping_key(&step(2))
+            ),
+            "DiskWrappingKey(..)",
+        ),
     ] {
         assert_eq!(printed, expected);
     }
     let printed = format!("{:?}", page::read(&octets).unwrap());
     assert!(printed.contains("DataKey(..)") && printed.contains("WrappingKey(..)"));
     assert!(!printed.contains("90, 90"), "{printed}");
+
+    // A view of the disk's page says what is there, and none of it.
+    let mut octets = [0; page::LEN];
+    let mut view = DiskPage::make(&mut octets);
+    view.place().fill(0x5a);
+    view.keep_key().unwrap();
+    assert_eq!(
+        format!("{view:?}"),
+        "DiskPage { has_key: true, has_next: false, .. }"
+    );
+    let following = format!("{:?}", view.split().unwrap());
+    assert_eq!(
+        following,
+        "(Some(VolumeKey(..)), Following { is_there: false, .. })"
+    );
 }
 
 #[test]
@@ -65,6 +106,8 @@ fn equality_sees_every_octet_at_a_weak_cost() {
         let mut other = own;
         other[at] ^= 0x80;
         assert_ne!(DataKey::new(&own).unwrap(), DataKey::new(&other).unwrap());
+        assert_ne!(VolumeKey::new(&own), VolumeKey::new(&other));
+        assert_ne!(LockKey::new(&own), LockKey::new(&other));
         let keys = (WrappingKey::new(&own), WrappingKey::new(&other));
         assert_ne!(keys.0.unwrap(), keys.1.unwrap());
     }

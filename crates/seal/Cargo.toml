@@ -18,15 +18,20 @@ autotests = false
 workspace = true
 
 [features]
+default = ["passphrase"]
+# All that needs a heap: the derivation from a passphrase, the slot's
+# envelope and the prompt. Without it the crate has the disk's lock and its
+# page, on octets that the caller has, for the storage server.
+passphrase = ["aspis-crypto/argon2", "zeroize/alloc"]
 # The weak cost of tests, 256 KiB and one pass. A program that ASPIS ships
 # never turns this on: `cargo xtask lint` refuses a manifest that does,
 # apart from this one and the fuzz workspace's.
-testing = []
+testing = ["passphrase"]
 
 [dependencies]
-aspis-crypto = { workspace = true, features = ["argon2", "sha3", "aead"] }
+aspis-crypto = { workspace = true, features = ["sha3", "aead"] }
 subtle.workspace = true
-zeroize = { workspace = true, features = ["alloc"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 # Itself, with the weak cost.
@@ -35,6 +40,10 @@ aspis-seal = { path = ".", features = ["testing"] }
 [[test]]
 name = "cost"
 path = "tests/cost.rs"
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"
 
 [[test]]
 name = "envelope"

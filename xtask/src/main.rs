@@ -2343,6 +2343,18 @@ fn lint() {
             .args(["-p", "aspis-seal", "--", "-D", "warnings"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
+    // Without its default feature too, as the storage server takes it: the
+    // disk's lock and its page alone, which need no heap. It is on its own
+    // here, since Cargo merges the features of all that it builds at once.
+    for (command, more) in [("clippy", &["--", "-D", "warnings"][..]), ("build", &[])] {
+        run_cmd(
+            cargo()
+                .args([command, "--locked", "--target", "aarch64-unknown-none"])
+                .args(["-p", "aspis-seal", "--no-default-features"])
+                .args(more)
+                .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+        );
+    }
     // The crates the catalog and generated bindings run are no_std (ADR
     // 0067, rule 11), and so are ksched, kipc, kvm, kjob, kmsg, kabi and
     // klog, the kernel's: build them for a target without std, so a

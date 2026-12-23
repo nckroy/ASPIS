@@ -117,11 +117,18 @@ pub struct Stored {
     pub step: Step,
 }
 
-const FIRST: &str = "This node keeps its keys under a passphrase, and has none yet.\r\n";
+const FIRST: &str =
+    "This disk is new. A passphrase will lock it, and everything the node stores.\r\n";
 const CHOOSE: &str = "\
 Choose one of 15 to 128 characters. Five or more random words are good.\r
 Letters and spaces are safest: the keyboard may be read as an American one.\r
-You need it at every start. NOBODY CAN RECOVER IT.\r\n";
+You need it at every start. IF IT IS FORGOTTEN, EVERYTHING ON THIS DISK IS\r
+LOST. NOBODY CAN RESET IT.\r\n";
+/// Shown before a new passphrase is asked for in place of an old one. The
+/// disk's key stays the same, so an old copy of the lock still opens it.
+const OLD_ONE: &str = "\
+If somebody else knows the old passphrase, a new one may not keep them out of\r
+this disk. Erase the disk instead.\r\n";
 const TYPE: &str = "Type this node's passphrase to start it, or the word change to replace it.\r\n";
 const PASSPHRASE: &str = "Passphrase: ";
 const PRESENT: &str = "Present passphrase: ";
@@ -201,6 +208,7 @@ pub fn start<M: Machine>(on: &mut M, stored: &Stored) -> Result<Start<M::Opened,
                 break opened;
             }
         };
+        talk.on.show(OLD_ONE)?;
         talk.on.show(CHOOSE)?;
         let new = talk.new_one(salt, step)?;
         talk.on.show(CHANGED)?;

@@ -100,12 +100,33 @@ wrapped = seal(wrapping, KEY_NONCE, bound, DATA_KEY)
 body = seal(sha3(b"body key", DATA_KEY), NONCE, b"aspis-seal/1 body\0" + RECORD_EMPTY, INSIDE)
 mark = sha3(b"mark", sha3(b"mark key", DATA_KEY), RECORD_STORED)
 
+# The disk's lock, from the table in src/lock.rs: the same passphrase and
+# salt, and a step, a nonce and a key of its own.
+LOCK_STEP = bytes(range(0x70, 0x80))
+LOCK_NONCE = bytes(range(0x80, 0x8C))
+VOLUME_KEY = bytes(range(0x90, 0xB0))
+UUID = bytes(range(0xB0, 0xC0))
 
-def page(flags, data_key, following):
-    return b"ASPISKEY" + struct.pack("<HB5x", 1, flags) + data_key + following
+disk_wrapping = sha3(b"disk wrapping key", unlock, LOCK_STEP)
+head = struct.pack(">HBBII", 1, 1, 0, KIB, PASSES)
+disk_bound = b"aspis-seal/1 disk wrapped key\0"
+disk_bound += struct.pack(">HBII", 1, 1, KIB, PASSES) + SALT + LOCK_STEP + UUID
+lock = head + SALT + LOCK_STEP + LOCK_NONCE
+lock += seal(disk_wrapping, LOCK_NONCE, disk_bound, VOLUME_KEY)
+assert len(lock) == 104
+lock += bytes(24)
+
+
+def page(flags, key, following, magic=b"ASPISKEY"):
+    return magic + struct.pack("<HB5x", 1, flags) + key + following
+
+
+def disk_page(flags, key, following):
+    return page(flags, key, following, b"ASPISDSK")
 
 
 following = SALT + struct.pack("<II", KIB, PASSES) + STEP + wrapping
+disk_following = SALT + struct.pack("<II", KIB, PASSES) + LOCK_STEP + disk_wrapping
 print("# SPDX-FileCopyrightText: 2026 Nicole Roy")
 print("# SPDX-License-Identifier: MPL-2.0")
 print("# Made by golden.py, which says how.")
@@ -129,5 +150,15 @@ for name, octets in [
     ("page_present", page(1, DATA_KEY, bytes(72))),
     ("page_next", page(2, bytes(32), following)),
     ("page_both", page(3, DATA_KEY, following)),
+    ("lock_step", LOCK_STEP),
+    ("lock_nonce", LOCK_NONCE),
+    ("volume_key", VOLUME_KEY),
+    ("uuid", UUID),
+    ("disk_wrapping_key", disk_wrapping),
+    ("lock", lock),
+    ("disk_page_neither", disk_page(0, bytes(32), bytes(72))),
+    ("disk_page_present", disk_page(1, VOLUME_KEY, bytes(72))),
+    ("disk_page_next", disk_page(2, bytes(32), disk_following)),
+    ("disk_page_both", disk_page(3, VOLUME_KEY, disk_following)),
 ]:
     print(name, octets.hex())

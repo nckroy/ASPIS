@@ -1,60 +1,233 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The page that the boot stub hands on, so that the key service can open the
-//! stored record and write the next one without the passphrase. Every run of
-//! the key service in one boot gets the same page.
+//! The page that the boot stub hands on, so that a server can open what is
+//! stored and write the next one without the passphrase. Every run of that
+//! server in one boot gets the same page.
 //!
-//! It has [`LEN`] octets at the start of a page that is otherwise zeros.
-//! Numbers are little-endian.
+//! There are two kinds of page, for two servers, and neither ever gets the
+//! other's:
+//!
+//! | Page | For | Its key | What comes next |
+//! |---|---|---|---|
+//! | `ASPISKEY`, this module | the key service | the slot's data key | the next envelope |
+//! | `ASPISDSK`, [`disk`](crate::disk) | the storage server | the disk's volume key | the next lock |
+//!
+//! Both have one layout: [`LEN`] octets at the start of a page. Numbers are
+//! little-endian.
 //!
 //! | Octets | Field |
 //! |---|---|
-//! | 0–7 | `ASPISKEY` |
+//! | 0–7 | which kind of page it is |
 //! | 8–9 | version, 1 |
-//! | 10 | flags: 1, the present data key is there; 2, the next envelope is there |
+//! | 10 | flags: 1, the present key is there; 2, what comes next is there |
 //! | 11–15 | zeros |
-//! | 16–47 | the present data key |
+//! | 16–47 | the present key |
 //! | 48–63 | the next salt |
 //! | 64–71 | the next cost: memory in KiB, then passes |
 //! | 72–87 | the next step |
-//! | 88–119 | the next envelope's wrapping key |
+//! | 88–119 | the next wrapping key |
 //!
-//! At a node's first start only the next envelope is there. At every other
-//! start both are, unless the firmware had no random numbers for a next one.
+//! At a node's first start only what comes next is there. At every other
+//! start the key service's page has both, unless the firmware had no random
+//! numbers for a next one. The storage server's has the key alone, and both
+//! after a change of the passphrase.
 //!
-//! **The order of writes.** A key service can end between any two writes, and
-//! its next run reads what is there. So a field is written before its flag is
+//! **The order of writes.** A server can end between any two writes, and its
+//! next run reads what is there. So a field is written before its flag is
 //! set, and a flag is taken away before its field is cleared. A reader
 //! ignores what a field holds whose flag is absent. While a present data key
 //! is replaced it can be read half written. That does no harm, because the
 //! next envelope is still there then, and it opens the record that was just
-//! stored under the new key.
+//! stored under the new key. A volume key is never replaced.
 
 use core::hint::black_box;
 use core::sync::atomic::{Ordering, compiler_fence};
 
-use crate::keys::KEY_LEN;
-use crate::{DataKey, Error, Next, Salt, Step, WrappingKey};
+use crate::Error;
+use crate::shared::KEY_LEN;
+#[cfg(feature = "passphrase")]
+use crate::{DataKey, Next, Salt, Step, WrappingKey};
 
 /// The octets of the page that are used.
 pub const LEN: usize = 120;
 
-const MAGIC: &[u8; 8] = b"ASPISKEY";
+/// The two kinds of page. Each of the crate's functions writes and takes one
+/// kind alone, that of the key type which it is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The key service's.
+    #[cfg(feature = "passphrase")]
+    Slot,
+    /// The storage server's.
+    Disk,
+}
+
+impl Kind {
+    const fn magic(self) -> &'static [u8; 8] {
+        match self {
+            #[cfg(feature = "passphrase")]
+            Self::Slot => b"ASPISKEY",
+            Self::Disk => b"ASPISDSK",
+        }
+    }
+}
+
 const VERSION: u16 = 1;
 
+/// The page's parts. A volume that is mounted borrows the key for as long as
+/// it lives, so they can be taken apart.
+pub(crate) const HEAD_LEN: usize = 16;
+pub(crate) const NEXT_LEN: usize = LEN - HEAD_LEN - KEY_LEN;
+const KEY_AT: usize = HEAD_LEN;
+const NEXT_AT: usize = HEAD_LEN + KEY_LEN;
+
 const FLAGS: usize = 10;
-const PRESENT: u8 = 1;
-const NEXT: u8 = 2;
+pub(crate) const PRESENT: u8 = 1;
+pub(crate) const NEXT: u8 = 2;
 
-const DATA_KEY: usize = 16;
-const SALT: usize = 48;
-const MEMORY: usize = 64;
-const PASSES: usize = 68;
-const STEP: usize = 72;
-const WRAPPING_KEY: usize = 88;
+// Within what comes next.
+pub(crate) const SALT: usize = 0;
+pub(crate) const MEMORY: usize = 16;
+pub(crate) const PASSES: usize = 20;
+pub(crate) const STEP: usize = 24;
+pub(crate) const WRAPPING_KEY: usize = 40;
 
-/// What a page holds.
+/// Hears of each octet as it is written, with its place in the page. The
+/// tests cut a change off anywhere with it.
+pub(crate) type After<'a> = &'a mut dyn FnMut(usize, u8);
+
+pub(crate) struct Parts<'p> {
+    pub(crate) head: &'p mut [u8; HEAD_LEN],
+    pub(crate) key: &'p mut [u8; KEY_LEN],
+    pub(crate) next: &'p mut [u8; NEXT_LEN],
+}
+
+impl<'p> Parts<'p> {
+    pub(crate) fn of(page: &'p mut [u8; LEN]) -> Self {
+        const FITS: &str = "the parts are the page";
+        let (head, rest) = page.split_first_chunk_mut().expect(FITS);
+        let (key, next) = rest.split_first_chunk_mut().expect(FITS);
+        let next = next.try_into().expect(FITS);
+        Self { head, key, next }
+    }
+
+    /// Makes a page of zeros one of this kind, with no key.
+    pub(crate) fn begin(&mut self, kind: Kind, after: After<'_>) {
+        put(self.head, 0, 0, kind.magic(), after);
+        put(self.head, 0, 8, &VERSION.to_le_bytes(), after);
+    }
+
+    /// Whether it is a page of this kind, whose version and flags are known.
+    pub(crate) fn check(&self, kind: Kind) -> Result<(), Error> {
+        check(self.head, kind)
+    }
+
+    pub(crate) fn has(&self, flag: u8) -> bool {
+        has(self.head, flag)
+    }
+
+    #[cfg(feature = "passphrase")]
+    pub(crate) fn put_key(&mut self, key: &[u8; KEY_LEN], after: After<'_>) {
+        put(self.key, KEY_AT, 0, key, after);
+        set_flag(self.head, PRESENT, true, after);
+    }
+
+    pub(crate) fn put_next(&mut self, next: &Fields<'_>, after: After<'_>) {
+        for (at, octets) in [
+            (SALT, &next.salt[..]),
+            (MEMORY, &next.memory_kib.to_le_bytes()),
+            (PASSES, &next.passes.to_le_bytes()),
+            (STEP, next.step),
+            (WRAPPING_KEY, next.key),
+        ] {
+            put(self.next, NEXT_AT, at, octets, after);
+        }
+        set_flag(self.head, NEXT, true, after);
+    }
+
+    pub(crate) fn clear_key(&mut self, after: After<'_>) {
+        set_flag(self.head, PRESENT, false, after);
+        put(self.key, KEY_AT, 0, &[0; KEY_LEN], after);
+    }
+}
+
+/// What comes next, as octets.
+pub(crate) struct Fields<'a> {
+    pub(crate) salt: &'a [u8; 16],
+    pub(crate) memory_kib: u32,
+    pub(crate) passes: u32,
+    pub(crate) step: &'a [u8; 16],
+    pub(crate) key: &'a [u8; KEY_LEN],
+}
+
+fn check(head: &[u8; HEAD_LEN], kind: Kind) -> Result<(), Error> {
+    let known = head[..8] == kind.magic()[..]
+        && head[8..10] == VERSION.to_le_bytes()
+        && head[FLAGS] & !(PRESENT | NEXT) == 0
+        && head[FLAGS + 1..] == [0; 5];
+    known.then_some(()).ok_or(Error::Format)
+}
+
+pub(crate) fn has(head: &[u8; HEAD_LEN], flag: u8) -> bool {
+    head[FLAGS] & flag != 0
+}
+
+pub(crate) fn clear_next_of(
+    head: &mut [u8; HEAD_LEN],
+    next: &mut [u8; NEXT_LEN],
+    after: After<'_>,
+) {
+    set_flag(head, NEXT, false, after);
+    put(next, NEXT_AT, 0, &[0; NEXT_LEN], after);
+}
+
+/// Writes octets into the part that begins at `part_at` of the page.
+fn put(part: &mut [u8], part_at: usize, at: usize, octets: &[u8], after: After<'_>) {
+    for (i, (to, from)) in part[at..].iter_mut().zip(octets).enumerate() {
+        *to = *from;
+        after(part_at + at + i, *from);
+    }
+    stage(part);
+}
+
+/// Sets a flag, or takes it away. What was written before it is there first.
+pub(crate) fn set_flag(head: &mut [u8; HEAD_LEN], flag: u8, set: bool, after: After<'_>) {
+    if set {
+        head[FLAGS] |= flag;
+    } else {
+        head[FLAGS] &= !flag;
+    }
+    after(FLAGS, head[FLAGS]);
+    stage(head);
+}
+
+/// Keeps the writes before it before those after it. The next reader is
+/// another run of the same program on the same machine, after this one has
+/// ended, so only the compiler could mix them up. A fence alone says nothing
+/// about memory that the compiler believes nobody else sees, so the octets
+/// are shown to `black_box` too.
+pub(crate) fn stage(octets: &mut [u8]) {
+    compiler_fence(Ordering::SeqCst);
+    black_box(octets);
+    compiler_fence(Ordering::SeqCst);
+}
+
+pub(crate) fn field<const N: usize>(part: &[u8], at: usize) -> [u8; N] {
+    let mut out = [0; N];
+    out.copy_from_slice(&part[at..at + N]);
+    out
+}
+
+/// A key where it lies, so that no copy of it is made on the stack.
+pub(crate) fn key(part: &[u8; NEXT_LEN], at: usize) -> &[u8; KEY_LEN] {
+    part[at..]
+        .first_chunk()
+        .expect("the page's keys end before it does")
+}
+
+/// What the key service's page holds.
+#[cfg(feature = "passphrase")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page {
     /// The key of the stored record.
@@ -63,55 +236,60 @@ pub struct Page {
     pub next: Option<Next>,
 }
 
-/// Fills a page of zeros. A flag is set after its field.
+/// Fills a page of zeros for the key service. A flag is set after its field.
+#[cfg(feature = "passphrase")]
 pub fn write(page: &mut [u8; LEN], present: Option<&DataKey>, next: Option<&Next>) {
-    write_with(&mut Writes::new(page, &mut |_| {}), present, next);
+    write_with(page, present, next, &mut |_, _| {});
 }
 
-fn write_with(to: &mut Writes<'_>, present: Option<&DataKey>, next: Option<&Next>) {
-    to.put(0, MAGIC);
-    to.put(8, &VERSION.to_le_bytes());
+#[cfg(feature = "passphrase")]
+fn write_with(
+    page: &mut [u8; LEN],
+    present: Option<&DataKey>,
+    next: Option<&Next>,
+    after: After<'_>,
+) {
+    let mut to = Parts::of(page);
+    to.begin(Kind::Slot, after);
     if let Some(key) = present {
-        to.put(DATA_KEY, key.octets());
-        to.flag(PRESENT, true);
+        to.put_key(key.octets(), after);
     }
     if let Some(next) = next {
-        to.put(SALT, next.salt.as_bytes());
-        to.put(MEMORY, &next.memory_kib.to_le_bytes());
-        to.put(PASSES, &next.passes.to_le_bytes());
-        to.put(STEP, next.step.as_bytes());
-        to.put(WRAPPING_KEY, next.key.octets());
-        to.flag(NEXT, true);
+        let fields = Fields {
+            salt: next.salt.as_bytes(),
+            memory_kib: next.memory_kib,
+            passes: next.passes,
+            step: next.step.as_bytes(),
+            key: next.key.octets(),
+        };
+        to.put_next(&fields, after);
     }
 }
 
-/// Reads a page. [`Error::Format`] if it isn't one, or has a version or a
-/// flag that isn't known, and [`Error::Zero`] if a field is zeros though its
-/// flag is set.
+/// Reads the key service's page. [`Error::Format`] if it isn't one, or has a
+/// version or a flag that isn't known, and [`Error::Zero`] if a field is
+/// zeros though its flag is set.
 ///
 /// The next cost isn't judged: only the stub derives from a passphrase, and
 /// it wrote this.
+#[cfg(feature = "passphrase")]
 pub fn read(page: &[u8; LEN]) -> Result<Page, Error> {
-    let flags = page[FLAGS];
-    if page[..8] != MAGIC[..]
-        || page[8..10] != VERSION.to_le_bytes()
-        || flags & !(PRESENT | NEXT) != 0
-        || page[FLAGS + 1..DATA_KEY] != [0; 5]
-    {
-        return Err(Error::Format);
-    }
-    let present = if flags & PRESENT != 0 {
-        Some(DataKey::new(key(page, DATA_KEY))?)
+    let (head, rest) = page.split_first_chunk().expect("a page has a head");
+    let (present, next) = rest.split_first_chunk().expect("a page has a key");
+    let next: &[u8; NEXT_LEN] = next.try_into().expect("a page has what comes next");
+    check(head, Kind::Slot)?;
+    let present = if has(head, PRESENT) {
+        Some(DataKey::new(present)?)
     } else {
         None
     };
-    let next = if flags & NEXT != 0 {
+    let next = if has(head, NEXT) {
         Some(Next {
-            memory_kib: u32::from_le_bytes(field(page, MEMORY)),
-            passes: u32::from_le_bytes(field(page, PASSES)),
-            salt: Salt::new(field(page, SALT))?,
-            step: Step::new(field(page, STEP))?,
-            key: WrappingKey::new(key(page, WRAPPING_KEY))?,
+            memory_kib: u32::from_le_bytes(field(next, MEMORY)),
+            passes: u32::from_le_bytes(field(next, PASSES)),
+            salt: Salt::new(field(next, SALT))?,
+            step: Step::new(field(next, STEP))?,
+            key: WrappingKey::new(key(next, WRAPPING_KEY))?,
         })
     } else {
         None
@@ -119,104 +297,66 @@ pub fn read(page: &[u8; LEN]) -> Result<Page, Error> {
     Ok(Page { present, next })
 }
 
-fn field<const N: usize>(page: &[u8; LEN], at: usize) -> [u8; N] {
-    let mut out = [0; N];
-    out.copy_from_slice(&page[at..at + N]);
-    out
-}
-
-/// A key where it lies, so that no copy of it is made on the stack.
-fn key(page: &[u8; LEN], at: usize) -> &[u8; KEY_LEN] {
-    page[at..]
-        .first_chunk()
-        .expect("the page's keys end before it does")
-}
-
 /// Makes `data` the present data key and clears the next envelope. For once
 /// the first record of a boot is stored, in the next envelope and under
 /// `data`. [`Error::NoNext`] if there is no next envelope, since a page
 /// without one couldn't bear being cut off halfway.
+#[cfg(feature = "passphrase")]
 pub fn replace_data_key(page: &mut [u8; LEN], data: &DataKey) -> Result<(), Error> {
-    replace_with(&mut Writes::new(page, &mut |_| {}), data)
+    replace_with(page, data, &mut |_, _| {})
 }
 
-fn replace_with(to: &mut Writes<'_>, data: &DataKey) -> Result<(), Error> {
-    if to.page[FLAGS] & NEXT == 0 {
+#[cfg(feature = "passphrase")]
+fn replace_with(page: &mut [u8; LEN], data: &DataKey, after: After<'_>) -> Result<(), Error> {
+    let mut to = Parts::of(page);
+    if !to.has(NEXT) {
         return Err(Error::NoNext);
     }
-    to.put(DATA_KEY, data.octets());
-    to.flag(PRESENT, true);
-    clear_next_with(to);
+    to.put_key(data.octets(), after);
+    clear_next_of(to.head, to.next, after);
     Ok(())
 }
 
-/// Clears the next envelope: at a noticed copy, before the mark is stored.
+/// Clears what comes next: at a noticed copy, before the mark is stored.
 pub fn clear_next(page: &mut [u8; LEN]) {
-    clear_next_with(&mut Writes::new(page, &mut |_| {}));
+    clear_next_with(page, &mut |_, _| {});
 }
 
-fn clear_next_with(to: &mut Writes<'_>) {
-    to.flag(NEXT, false);
-    to.put(SALT, &[0; LEN - SALT]);
+fn clear_next_with(page: &mut [u8; LEN], after: After<'_>) {
+    let to = Parts::of(page);
+    clear_next_of(to.head, to.next, after);
 }
 
-/// Clears both keys: at a noticed copy, once the mark is stored.
+/// Clears both keys of a page of either kind: at a noticed copy, once the
+/// mark is stored, and when the node stops.
 pub fn clear(page: &mut [u8; LEN]) {
-    clear_with(&mut Writes::new(page, &mut |_| {}));
+    clear_with(page, &mut |_, _| {});
 }
 
-fn clear_with(to: &mut Writes<'_>) {
-    clear_next_with(to);
-    to.flag(PRESENT, false);
-    to.put(DATA_KEY, &[0; KEY_LEN]);
+fn clear_with(page: &mut [u8; LEN], after: After<'_>) {
+    clear_next_with(page, after);
+    Parts::of(page).clear_key(after);
 }
 
-/// The writes into a page, in the order they are given. `after` sees the
-/// page after each octet, which the tests use to cut a change off anywhere.
-struct Writes<'a> {
-    page: &'a mut [u8; LEN],
-    after: &'a mut dyn FnMut(&[u8; LEN]),
-}
-
-impl<'a> Writes<'a> {
-    fn new(page: &'a mut [u8; LEN], after: &'a mut dyn FnMut(&[u8; LEN])) -> Self {
-        Self { page, after }
-    }
-
-    fn put(&mut self, at: usize, octets: &[u8]) {
-        for (to, from) in (at..).zip(octets) {
-            self.page[to] = *from;
-            (self.after)(self.page);
-        }
-        self.stage();
-    }
-
-    fn flag(&mut self, flag: u8, set: bool) {
-        if set {
-            self.page[FLAGS] |= flag;
-        } else {
-            self.page[FLAGS] &= !flag;
-        }
-        (self.after)(self.page);
-        self.stage();
-    }
-
-    /// Keeps the writes before it before those after it. The next reader is
-    /// another run of the same program on the same machine, after this one
-    /// has ended, so only the compiler could mix them up. A fence alone says
-    /// nothing about memory that the compiler believes nobody else sees, so
-    /// the page is shown to `black_box` too.
-    fn stage(&mut self) {
-        compiler_fence(Ordering::SeqCst);
-        black_box(&mut *self.page);
-        compiler_fence(Ordering::SeqCst);
-    }
-}
-
+/// Every state that a page goes through in `change`, one for each octet
+/// written, the first before any.
 #[cfg(test)]
-mod tests {
-    use std::vec::Vec;
+pub(crate) fn states(
+    start: [u8; LEN],
+    change: impl FnOnce(&mut [u8; LEN], After<'_>),
+) -> std::vec::Vec<[u8; LEN]> {
+    let mut seen = std::vec![start];
+    let (mut own, mut page) = (start, start);
+    change(&mut page, &mut |at, octet| {
+        own[at] = octet;
+        seen.push(own);
+    });
+    assert_eq!(own, page, "a write that nobody heard of");
+    seen
+}
 
+#[cfg(all(test, feature = "passphrase"))]
+mod tests {
     use super::*;
     use crate::{Head, Nonce};
 
@@ -240,15 +380,6 @@ mod tests {
         page
     }
 
-    /// Every state that the page goes through in `change`, one for each octet
-    /// written, the first before any.
-    fn states(start: [u8; LEN], change: impl FnOnce(&mut Writes<'_>)) -> Vec<[u8; LEN]> {
-        let mut seen = std::vec![start];
-        let mut own = start;
-        change(&mut Writes::new(&mut own, &mut |p| seen.push(*p)));
-        seen
-    }
-
     /// The key that opens a record with `head`, in the order of the key
     /// service: the next envelope first, then the present data key.
     fn opens(page: &Page, head: &Head, right: &DataKey) -> bool {
@@ -266,7 +397,7 @@ mod tests {
         // An ordinary start, and a first one.
         for old in [Some(data(8)), None] {
             let start = page(old.as_ref(), Some(&next));
-            let states = states(start, |to| replace_with(to, &new).unwrap());
+            let states = states(start, |to, after| replace_with(to, &new, after).unwrap());
             assert_eq!(states.len(), 1 + 32 + 1 + 1 + 72);
             for (n, state) in states.iter().enumerate() {
                 let read = read(state).unwrap_or_else(|e| panic!("after {n} octets: {e}"));
@@ -309,7 +440,9 @@ mod tests {
     #[test]
     fn a_first_filling_can_be_cut_anywhere() {
         let (key, next) = (data(8), next(4));
-        let states = states([0; LEN], |to| write_with(to, Some(&key), Some(&next)));
+        let states = states([0; LEN], |to, after| {
+            write_with(to, Some(&key), Some(&next), after);
+        });
         for (n, state) in states.iter().enumerate() {
             // Until magic and version are there it isn't a page.
             let Ok(read) = read(state) else {

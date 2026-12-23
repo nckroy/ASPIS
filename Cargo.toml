@@ -169,6 +169,9 @@ aspis-entropy = { path = "crates/entropy" }
 # `authority` feature: a user that only parses and prints IDs, such as
 # idl-rt, takes no cryptography. One that derives authorities adds it.
 aspis-object-id = { path = "crates/object-id", default-features = false }
+# How a node's keys are sealed (C25). Without its default feature it has the
+# disk's lock alone and needs no heap, as the storage server takes it.
+aspis-seal = { path = "crates/seal", default-features = false }
 # The object store's format and logic (ADR 0077).
 aspis-store = { path = "crates/store" }
 # The disk's partition table (ADR 0077, rule 9).

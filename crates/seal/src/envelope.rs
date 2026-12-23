@@ -11,7 +11,7 @@ use aspis_crypto::aead::{NONCE_LEN, TAG_LEN};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::keys::{KEY_LEN, label, wiped};
+use crate::shared::{KEY_LEN, label, wiped};
 use crate::{DataKey, Error, Nonce, Salt, SealCost, Step, UnlockKey, WrappingKey};
 
 /// The one format there is.

@@ -15,6 +15,17 @@
 //! writes the slot's contents. The stub hands it what it needs in one
 //! [`page`].
 //!
+//! The same passphrase opens the disk's [`lock`], which has the key that the
+//! object store encrypts its whole volume with. The storage server gets that
+//! key in a page of its own ([`disk`]).
+//!
+//! # With and without a heap
+//!
+//! | Feature | Has | For |
+//! |---|---|---|
+//! | `passphrase`, a default | Everything. It needs a heap | The boot stub, the key service |
+//! | None | [`lock`], [`disk`], and what both kinds of [`page`] share. They work on octets that the caller has | The storage server, which has no heap |
+//!
 //! # The keys
 //!
 //! Each has 32 octets.
@@ -23,6 +34,7 @@
 //! |---|---|---|
 //! | [`UnlockKey`] | Argon2id (RFC 9106) of the passphrase, 16 octets of salt and the [`cost`] | The next one |
 //! | [`WrappingKey`], one for each envelope | SHA3-256 of the unlock key, with the envelope's step | `wrapped_key` |
+//! | [`DiskWrappingKey`], one for each lock | SHA3-256 of the unlock key, with the lock's step | The volume key, in the [`lock`] |
 //! | [`DataKey`] | Random octets | The next two |
 //! | Body key | SHA3-256 of the data key | `body` |
 //! | Mark key | SHA3-256 of the data key | `mark` |
@@ -34,6 +46,7 @@
 //! | Derived | SHA3-256 of |
 //! |---|---|
 //! | Wrapping key | `aspis-seal/1 wrapping key`, 0, the unlock key (32 octets), the step (16) |
+//! | Disk wrapping key | `aspis-seal/1 disk wrapping key`, 0, the unlock key (32), the lock's step (16) |
 //! | Body key | `aspis-seal/1 body key`, 0, the data key (32) |
 //! | Mark key | `aspis-seal/1 mark key`, 0, the data key (32) |
 //!
@@ -41,9 +54,8 @@
 //! read as each other.
 //!
 //! No label holds a zero octet before its end, so none is the start of
-//! another. A second wrap of the unlock key, such as one under a recovery
-//! key, or a key for the whole disk would take a new label and change
-//! nothing here. Neither exists.
+//! another. The disk's keys have labels of their own, and so would a second
+//! wrap of the unlock key, such as one under a recovery key. None exists.
 //!
 //! # The envelope
 //!
@@ -92,7 +104,9 @@
 //!
 //! Key types and the typed [`Phrase`] clear themselves on drop, compare in
 //! constant time, and print `..`. They live on the heap, so moving one leaves
-//! no copy on the stack. The unlock key gives its octets to nobody.
+//! no copy on the stack. The unlock key gives its octets to nobody. The keys
+//! of [`lock`] are the exception: they are references to octets that lie in
+//! a page, whose holder clears them.
 //!
 //! The boot stub has no process isolation, so its old stack counts as
 //! readable. Every operation that uses a key therefore overwrites the stack
@@ -117,21 +131,35 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "passphrase")]
 extern crate alloc;
 // The unit tests run on the host, with std.
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "passphrase")]
 pub mod cost;
+pub mod disk;
+#[cfg(feature = "passphrase")]
 pub mod envelope;
 mod error;
+#[cfg(feature = "passphrase")]
 pub mod keys;
+pub mod lock;
 pub mod page;
+#[cfg(feature = "passphrase")]
 pub mod phrase;
+#[cfg(feature = "passphrase")]
 pub mod prompt;
+mod shared;
 
+#[cfg(feature = "passphrase")]
 pub use cost::SealCost;
+#[cfg(feature = "passphrase")]
 pub use envelope::{Head, Judged, Next, check_mark, mark, open_body, seal_body};
 pub use error::Error;
-pub use keys::{DataKey, Nonce, STACK, Salt, Step, UnlockKey, WrappingKey};
+#[cfg(feature = "passphrase")]
+pub use keys::{DataKey, DiskWrappingKey, UnlockKey, WrappingKey};
+#[cfg(feature = "passphrase")]
 pub use phrase::Phrase;
+pub use shared::{KEY_LEN, Nonce, STACK, Salt, Step};

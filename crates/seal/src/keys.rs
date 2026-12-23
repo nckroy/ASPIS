@@ -1,93 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The keys, how each is derived, and the random values beside them.
+//! The slot's keys, and how each is derived. They live on the heap.
 
 use alloc::boxed::Box;
-use core::fmt;
 
 use aspis_crypto::aead::ChaCha20Poly1305Key;
 use aspis_crypto::argon2::{DerivedKey, Memory, derive};
 use aspis_crypto::hash::Sha3_256;
-use aspis_crypto::stack;
-use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::lock::{LockKey, NextLock};
+use crate::shared::{is_zeros, label, unseen, wiped};
 use crate::{Error, SealCost};
 
-/// A key's length in octets.
-pub const KEY_LEN: usize = 32;
-
-/// How much stack below its own frame each operation with a key overwrites,
-/// in octets, and [`UnlockKey::derive`] twice as much. The deepest one, the
-/// cipher, uses about 4 KiB in the host tests' build and in a release build,
-/// and `crates/rt/tests/seal_secrets.rs` checks that it is less than half of
-/// this. A caller's stack needs this much and a little more.
-pub const STACK: usize = 16 << 10;
-
-/// Runs `work` with a key, and overwrites the stack that it used. What it
-/// gives has its secrets on the heap.
-pub(crate) fn wiped<T>(work: impl FnOnce() -> T) -> T {
-    stack::wiped::<STACK, T>(work)
-}
-
-/// The labels. Each ends in its one zero octet, so none is the start of
-/// another.
-pub(crate) mod label {
-    pub(crate) const WRAPPING_KEY: &[u8] = b"aspis-seal/1 wrapping key\0";
-    pub(crate) const BODY_KEY: &[u8] = b"aspis-seal/1 body key\0";
-    pub(crate) const MARK_KEY: &[u8] = b"aspis-seal/1 mark key\0";
-    pub(crate) const MARK: &[u8] = b"aspis-seal/1 mark\0";
-    pub(crate) const WRAPPED_KEY: &[u8] = b"aspis-seal/1 wrapped key\0";
-    pub(crate) const BODY: &[u8] = b"aspis-seal/1 body\0";
-}
-
-/// Defines a random value that is stored in the open.
-macro_rules! public_value {
-    ($(#[$doc:meta])* $name:ident, $len:literal) => {
-        $(#[$doc])*
-        ///
-        /// It isn't secret. Zeros are refused, since they mean that nobody
-        /// drew it.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct $name([u8; $len]);
-
-        impl $name {
-            /// Its length in octets.
-            pub const LEN: usize = $len;
-
-            /// The value from its octets. [`Error::Zero`] for zeros.
-            pub fn new(octets: [u8; $len]) -> Result<Self, Error> {
-                if octets == [0; $len] {
-                    return Err(Error::Zero);
-                }
-                Ok(Self(octets))
-            }
-
-            /// Its octets.
-            pub fn as_bytes(&self) -> &[u8; $len] {
-                &self.0
-            }
-        }
-    };
-}
-
-public_value!(
-    /// What makes the unlock key of one passphrase differ between nodes. It
-    /// changes only with the passphrase.
-    Salt,
-    16
-);
-public_value!(
-    /// What makes the wrapping key of one envelope differ from the next.
-    Step,
-    16
-);
-public_value!(
-    /// A nonce of ChaCha20-Poly1305, drawn at random for each use.
-    Nonce,
-    12
-);
+pub use crate::shared::{KEY_LEN, Nonce, STACK, Salt, Step};
 
 /// 32 secret octets on the heap, cleared on drop.
 struct Octets(Box<[u8; KEY_LEN]>);
@@ -99,7 +26,7 @@ impl Octets {
 
     /// A copy of `octets`. [`Error::Zero`] for zeros.
     fn new(octets: &[u8; KEY_LEN]) -> Result<Self, Error> {
-        if bool::from(octets[..].ct_eq(&[0; KEY_LEN])) {
+        if is_zeros(octets) {
             return Err(Error::Zero);
         }
         let mut own = Self::zeros();
@@ -132,26 +59,7 @@ fn derived(label: &[u8], key: &[u8; KEY_LEN], more: &[u8]) -> Octets {
 macro_rules! secret {
     ($name:ident) => {
         impl ZeroizeOnDrop for $name {}
-
-        impl ConstantTimeEq for $name {
-            fn ct_eq(&self, other: &Self) -> Choice {
-                self.octets()[..].ct_eq(&other.octets()[..])
-            }
-        }
-
-        impl PartialEq for $name {
-            fn eq(&self, other: &Self) -> bool {
-                self.ct_eq(other).into()
-            }
-        }
-
-        impl Eq for $name {}
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(concat!(stringify!($name), "(..)"))
-            }
-        }
+        unseen!($name);
     };
 }
 
@@ -179,6 +87,16 @@ impl UnlockKey {
         WrappingKey(wiped(|| {
             derived(label::WRAPPING_KEY, self.octets(), step.as_bytes())
         }))
+    }
+
+    /// The wrapping key of the disk's lock with this step. Its label is
+    /// another one, so it opens no envelope, even one of the same step.
+    pub fn disk_wrapping_key(&self, step: &Step) -> DiskWrappingKey {
+        let label = label::DISK_WRAPPING_KEY;
+        DiskWrappingKey {
+            octets: wiped(|| derived(label, self.octets(), step.as_bytes())),
+            step: *step,
+        }
     }
 
     fn octets(&self) -> &[u8; KEY_LEN] {
@@ -209,6 +127,39 @@ impl WrappingKey {
 }
 
 secret!(WrappingKey);
+
+/// The key that the volume key is wrapped under, in the lock with one step
+/// ([`lock`](crate::lock)). The boot stub derives it. It is no
+/// [`WrappingKey`], so no data key can be wrapped under it.
+pub struct DiskWrappingKey {
+    octets: Octets,
+    step: Step,
+}
+
+impl DiskWrappingKey {
+    /// The key, for [`Lock::unwrap`](crate::lock::Lock::unwrap).
+    pub fn key(&self) -> LockKey<'_> {
+        LockKey::of(&self.octets.0)
+    }
+
+    /// The fields of the lock that this key is for. The unlock key that it
+    /// is from was derived with `cost` and `salt`.
+    pub fn next(&self, cost: SealCost, salt: Salt) -> NextLock<'_> {
+        NextLock {
+            memory_kib: cost.memory_kib(),
+            passes: cost.passes(),
+            salt,
+            step: self.step,
+            key: self.key(),
+        }
+    }
+
+    fn octets(&self) -> &[u8; KEY_LEN] {
+        &self.octets.0
+    }
+}
+
+secret!(DiskWrappingKey);
 
 /// The random key of one boot's records.
 pub struct DataKey(Octets);
@@ -249,27 +200,3 @@ impl DataKey {
 }
 
 secret!(DataKey);
-
-#[cfg(test)]
-mod tests {
-    use super::label;
-
-    #[test]
-    fn no_label_starts_another() {
-        let labels = [
-            label::WRAPPING_KEY,
-            label::BODY_KEY,
-            label::MARK_KEY,
-            label::MARK,
-            label::WRAPPED_KEY,
-            label::BODY,
-        ];
-        for (i, a) in labels.iter().enumerate() {
-            assert_eq!(a.iter().position(|o| *o == 0), Some(a.len() - 1));
-            assert!(a.is_ascii());
-            for b in &labels[i + 1..] {
-                assert!(!a.starts_with(b) && !b.starts_with(a));
-            }
-        }
-    }
-}
