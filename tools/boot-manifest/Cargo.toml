@@ -27,8 +27,9 @@ aspis-devices.workspace = true
 aspis-driver.workspace = true
 # In how long the memory server must answer.
 aspis-memory.workspace = true
-# The IP server's share and its endpoint.
+# The IP server's share and its endpoint, and the roles of its clients.
 aspis-ip-server.workspace = true
+aspis-net = { workspace = true, features = ["test-flows"] }
 # What a spawn of each executable writes and makes.
 aspis-elf.workspace = true
 aspis-spawn.workspace = true

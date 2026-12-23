@@ -8,8 +8,8 @@
 //! (`aspis_boot::check`), encodes it, and decodes what it wrote. The same
 //! table and programs give the same octets on every run (ADR 0038).
 //!
-//! The boot test's tables are in [`test_entries`], [`test_devices`] and
-//! [`test_store`].
+//! The boot test's tables are in [`test_entries`], [`test_devices`],
+//! [`test_store`] and [`test_net`].
 //!
 //! `cargo xtask build` runs the tool as a process, after it builds the
 //! programs, since the checks read them.
@@ -19,6 +19,7 @@ pub mod table;
 pub mod test_devices;
 pub mod test_display;
 pub mod test_entries;
+pub mod test_net;
 pub mod test_store;
 
 use std::collections::BTreeMap;

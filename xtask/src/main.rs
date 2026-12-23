@@ -99,6 +99,7 @@
 //! --memory <size>         memory (default 1G)
 //! --virtualization        the firmware runs at EL2
 //! --no-iommu              a machine without the SMMUv3
+//! --network user|none     QEMU's user network, or no network card
 //! --resolution <w>x<h>    GRUB sets this video mode (ramfb: up to 1024x768)
 //! --window                show the screen in a window, with a USB keyboard:
 //!                         the firmware reads it, for the disk's passphrase,
@@ -128,6 +129,7 @@
 //! ```
 
 mod boot_test;
+mod echo;
 mod erase_node;
 mod esp;
 mod fuzz;
@@ -1153,8 +1155,13 @@ fn check_test_markers() {
     // The test images' root server is another program, so the monitor is in
     // the boot test's.
     check_monitor(&boot_test::empty_image()).unwrap_or_else(|e| fail(e));
-    let entropy = boot_test::entropy_image();
-    check_marked(&entropy, "entropy-service", SEED_HOOK_MARKER).unwrap_or_else(|e| fail(e));
+    let net = boot_test::net_image();
+    for (name, marker) in [
+        ("entropy-service", SEED_HOOK_MARKER),
+        ("ip-server", TEST_FLOWS_MARKER),
+    ] {
+        check_marked(&net, name, marker).unwrap_or_else(|e| fail(e));
+    }
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
@@ -3704,11 +3711,12 @@ fn lint() {
                 .chain(programs::ENTROPY_TEST)
                 .chain(programs::STORE_TEST)
                 .chain(programs::DISPLAY_TEST)
-                .chain(programs::NAMES_TEST);
+                .chain(programs::NAMES_TEST)
+                .chain(programs::NET_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
-            for f in programs::features(flavor, programs::ENTROPY_TEST) {
+            for f in programs::features(flavor, programs::NET_TEST) {
                 c.args(["--features", f]);
             }
         }
