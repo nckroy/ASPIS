@@ -87,7 +87,7 @@ impl Tree {
     }
 
     /// For how many seconds after a confirmation the realm lets a node decide
-    /// from it (Q12: the default of 600 is Claude's).
+    /// from it (Q12: 600 by default, as the project owner decided).
     pub const fn staleness_s(&self) -> u32 {
         self.staleness_s
     }

@@ -162,10 +162,15 @@ Revocation replaces the subtree at a prefix with a marker node:
 - **The catalog's keys** in tree 5 (C51).
 - **The principal in an HTTPS server's certificate record** (C36, C52).
 
+The project owner decided two questions on 2026-12-22:
+
+- **The staleness bound** (D68). A node that is cut off may grant new access for 10 minutes. Each realm may choose from 2 minutes to 24 hours.
+- **What a node may hold** (D69). Every node may hold the whole tree for now. This is to be looked at again before nodes stand in places that the realm doesn't control.
+
 C30a's part 1 answers the rest with Claude's defaults, which are proposed and not settled. Their record comes with its part 2, and the [design backlog](design-backlog.md) has them under D68 to D72:
 
 - **The tree certificate and the root's CRL,** and what a node keeps of them (D68). The tree-signing certificate's record names the realm as its principal.
-- **Root distribution** on the service's own node, and the staleness bound (D68). Between nodes it is C30b's.
+- **Root distribution** on the service's own node (D68). Between nodes it is C30b's.
 - **The authorization service's availability,** and who may read which branches (D69). One service for a realm, until after M5. How it is replicated is open.
 - **Garbage collection** of expired grants and certificate records (D71).
 - **The audit log,** and the hash of it that each root holds (D72).

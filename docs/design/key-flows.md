@@ -303,7 +303,7 @@ sequenceDiagram
 - **Open.**
   - The token profile: the claims each token carries, and how an access token travels with the WPT-form proof. [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4, fixes only the proof's form and its `aud`.
   - How servers bind before the node's first PDP runs, when authority comes only from the root server's capabilities ([0018](../decisions/0018-cedar-policy-language.md), rule 5). Decided: [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 4. The root server hands each client one bind grant per manager its manifest allows. The client binds with no credentials, and the manager authorizes by the grant's badge, with no PDP and no token.
-  - The staleness bound, and how signed roots are distributed ([the authorization tree note](authorization-tree.md#6-open-questions)).
+  - How signed roots are distributed ([the authorization tree note](authorization-tree.md#6-open-questions)).
   - The ASPIS AuthZEN profile ([0019](../decisions/0019-authzen-decision-protocol.md), Consequences). Settled by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 6 to 11.
 
 ## 5. Binding and calling across nodes
@@ -530,7 +530,7 @@ sequenceDiagram
         NR->>CR: epoch n+1
         CR->>CR: withdraw<br/>revoked entries
     end
-    Note over NR,K: In a partition the PDP decides from the replica.<br/>Past the staleness bound, managers refuse new binds they can't confirm.<br/>Existing sessions end no later than their tokens. The bound's value is open.
+    Note over NR,K: In a partition the PDP decides from the replica.<br/>Past the staleness bound, managers refuse new binds they can't confirm.<br/>Existing sessions end no later than their tokens. The bound is<br/>10 minutes, or what the realm chose, from 2 minutes to 24 hours.
 ```
 
 **Notes**
@@ -543,10 +543,10 @@ sequenceDiagram
 - **Steps 12–13.** Connections that use a revoked certificate close. Revoking a principal's branch or a CA's branch revokes every certificate under it ([0020](../decisions/0020-realm-certificate-authority.md), rule 7).
 - **Steps 14–15.** Revoking a publisher's branch withdraws all its catalog entries in one epoch ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 4).
 - **Not drawn.** Revoking a workload's branch also stops the realm issuing its Subordinate Statement, and marks its keys revoked in the realm's historical-keys endpoint ([0017](../decisions/0017-openid-federation-membership.md), rule 11).
-- **Partitions.** The PDP keeps deciding from the node's replica, within the staleness bound ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3). Past the bound, managers refuse any new bind they can't confirm, and existing sessions last no longer than their tokens ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 7). Catalog lookups keep answering, marked with their epoch ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 6).
+- **Partitions.** The PDP keeps deciding from the node's replica, within the staleness bound ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3). The bound is 10 minutes by default, and each realm may choose from 2 minutes to 24 hours. The project owner decided this on 2026-12-22 ([design backlog](design-backlog.md), D68). Past the bound, managers refuse any new bind they can't confirm, and existing sessions last no longer than their tokens ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 7). Catalog lookups keep answering, marked with their epoch ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 6).
 - **Open.**
   - The write path from each writer into the authorization service. C30a proposes one ([design backlog](design-backlog.md), D70).
-  - The staleness bound's value and the distribution protocol ([the authorization tree note](authorization-tree.md#6-open-questions)). C30a proposes 10 minutes, set in the realm's record, and an epoch for each set of changes (D68).
+  - The distribution protocol ([the authorization tree note](authorization-tree.md#6-open-questions)). C30a proposes an epoch for each set of changes (D68).
   - The audit log: no decision yet says where it lives or how it is read. C30a proposes the authorization service (D72).
 
 ## 9. Deploying a change

@@ -130,7 +130,7 @@ External identity providers sit at the edge, as in conflict 5.
 - The schema for authorization claims (objects, interfaces, versions, methods) and its ABNF.
 - Token lifetimes, clock-skew tolerance and refresh policy.
 - How to authenticate time synchronization with post-quantum security, without depending on certificates a node can't validate before its clock is set ([0020](../decisions/0020-realm-certificate-authority.md)).
-- How signed authorization-tree roots are distributed, and the staleness bound ([0016](../decisions/0016-authorization-sparse-merkle-tree.md)).
+- How signed authorization-tree roots are distributed ([0016](../decisions/0016-authorization-sparse-merkle-tree.md)).
 - Where workloads keep their keys (TPM, TrustZone, or memory only). The direction is that the key service makes and holds them, and signs for each workload ([D58](design-backlog.md#m4-a-founding-node-with-an-identity)).
 - How POSIX credentials ([0012](../decisions/0012-posix-compatibility-layer.md)'s uid mapping) derive from tokens.
 

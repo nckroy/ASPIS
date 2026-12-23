@@ -2710,7 +2710,7 @@ What are the base discovery interface (`aspis.base`) and the enumeration interfa
 What is the tree-staleness bound behind `tree_too_stale`, and its `retry_after`?
 
 - **Owner:** the authorization tree's open questions (C30a).
-- **Meanwhile:** a working default of Claude's, built in C30a's part 1 and not decided: 10 minutes, a setting of the realm's record from 2 minutes to 24 hours (`staleness_s`). It counts from when the request went out whose answer last confirmed the newest epoch, and at the bound itself the tree is stale already. `retry_after` is the time to the replica's next try, from 1 to 30 s, which doubles after each failure, with some of it random (`crates/tree-replica`; [design backlog](design-backlog.md), D68). A bound of the project owner's choice (Q12) changes a constant.
+- **Settled in part:** the project owner decided the bound on 2026-12-22 (Q12): 10 minutes, a setting of the realm's record from 2 minutes to 24 hours (`staleness_s`). C30a's part 1 has it. The rest is a working default of Claude's, built there and not decided. The bound counts from when the request went out whose answer last confirmed the newest epoch, and at the bound itself the tree is stale already. `retry_after` is the time to the replica's next try, from 1 to 30 s, which doubles after each failure, with some of it random (`crates/tree-replica`; [design backlog](design-backlog.md), D68).
 - **From:** [The system errors](#the-system-errors).
 
 ### L21. Older majors of the interfaces the kernel calls
