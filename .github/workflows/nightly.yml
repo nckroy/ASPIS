@@ -12,26 +12,27 @@
 # nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, with the
 # panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
-# the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in
-# each boot (C73), six runs of 13 to 95 s, with production's own table under
-# load (C73), with faults on 1, 4 and 8 cores and without any for a minute
-# on 1 and 4, five runs of 40 to 105 s each, with a memory server that
-# ends (C73), two runs of about 30 s, with the storage server (C22), its
-# clients on 1 and 8 cores and on the second configuration, an object larger
-# than its cache with the memory server, a partition that isn't its own, a
-# need for memory in the middle of a commit on 4 cores and on 1, and a loss of
-# power after which two of the disks boot again, ten boots of 20 to 225 s and
-# about 16 minutes together on the development Mac, and more when it runs
-# slowly, with the disk's passphrase (C22; ADR 0097), a first and a later start
-# on 1 and 8
+# the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
+# boot (C73), six runs of 13 to 95 s, with production's own table under load
+# (C73), with faults on 1, 4 and 8 cores and without any for a minute on 1 and
+# 4, five runs of 40 to 105 s each, with a memory server that ends (C73), two
+# runs of about 30 s, with the storage server (C22), its clients on 1 and 8
+# cores and on the second configuration, an object larger than its cache with
+# the memory server, a partition that isn't its own, a need for memory in the
+# middle of a commit on 4 cores and on 1, and a loss of power after which two
+# of the disks boot again, ten boots of 20 to 225 s and about 16 minutes
+# together on the development Mac, and more when it runs slowly, with the
+# disk's passphrase (C22; ADR 0097), a first and a later start on 1 and 8
 # cores, a power cut in the first format, disks that are old, newer, damaged,
 # erased, two at once or beside a dead one, and a production build with the
 # storage server, ten rows of 25 to 125 s and about 9 minutes together there,
-# and with clients that draw through the display driver (C24), on 1 and
-# 8 cores, with a panic on 8, with one after the framebuffer is retired, and
-# with a client that starts while another draws, five boots of 12 to 30 s each,
-# and with the name service and its clients (C23), on the second configuration
-# and on 8 cores, two boots of 19 to 26 s each. Two jobs share all of it.
+# and with clients that draw through the display driver (C24), on 1 and 8
+# cores, with a panic on 8, with one after the framebuffer is retired, and with
+# a client that starts while another draws, five boots of 12 to 30 s each, and
+# with the name service and its clients (C23), on the second configuration and
+# on 8 cores, two boots of 19 to 26 s each, and with the policy decision point
+# (C26a), on 1 core of the second configuration, one boot of 8 s.  Two jobs
+# share all of it.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in ten shards, and the ABNF differential on 20,000 generated
