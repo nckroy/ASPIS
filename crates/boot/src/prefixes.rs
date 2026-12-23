@@ -9,9 +9,11 @@
 //! a stock:
 //!
 //! - **The stock holds [`STOCK`] prefixes**, one request of the service. It
-//!   is filled when the gate opens. A start that finds [`LOW`] or fewer asks
-//!   for [`STOCK`] - [`LOW`] more, and goes on with what is there when none
-//!   come.
+//!   is filled when the gate opens. With [`LOW`] or fewer left, the root
+//!   server asks for [`STOCK`] - [`LOW`] more, and goes on with what is there
+//!   when none come.
+//! - **What failed is tried again**, [`RETRY_MS`] later, also when nothing
+//!   starts meanwhile. A start that finds the stock empty tries at once.
 //! - **So a service that gives nothing for a while stops no start.** After a
 //!   restore it gives nothing until it has reseeded, and on a machine whose
 //!   processor has no random number register, a driver may have to start
@@ -34,6 +36,10 @@ pub type Prefix = [u8; 8];
 pub const STOCK: usize = 64;
 /// With so many or fewer left, a start asks for more.
 pub const LOW: usize = 32;
+/// How long the root server rests after a request that brought too few, in
+/// ms. A request to a service that says nothing takes it seconds, in which it
+/// does nothing else.
+pub const RETRY_MS: u64 = 5_000;
 /// The most octets of one request.
 pub const OCTETS: usize = 8 * STOCK;
 
@@ -42,6 +48,8 @@ pub trait Draw {
     /// Fills `out` with random octets. False when none came. What `out`
     /// holds then is never used.
     fn draw(&mut self, out: &mut [u8]) -> bool;
+    /// The time, in ms.
+    fn now_ms(&self) -> u64;
 }
 
 /// The entropy service's gate.
@@ -62,6 +70,8 @@ pub struct Prefixes {
     left: usize,
     /// The gate was open once.
     opened: bool,
+    /// When the last request is made again, if it brought too few.
+    retry: Option<u64>,
 }
 
 impl Prefixes {
@@ -69,6 +79,7 @@ impl Prefixes {
         stock: [[0; 8]; STOCK],
         left: 0,
         opened: false,
+        retry: None,
     };
 
     /// How many random prefixes are there.
@@ -76,13 +87,21 @@ impl Prefixes {
         self.left
     }
 
-    /// Fills the stock when the gate has just opened, and does nothing at any
-    /// other time. Call it before each step of the boot. So the stock is full
-    /// before a restore can stop the service, whether or not anything has
-    /// started since.
+    /// When [`look`](Prefixes::look) has something to do next, in ms: 0 for
+    /// now, and None for never, as things are.
+    pub fn due(&self, gate: Gate) -> Option<u64> {
+        let short = gate == Gate::Open && self.left <= LOW;
+        short.then(|| self.retry.unwrap_or(0))
+    }
+
+    /// Fills the stock when the gate is open and [`LOW`] or fewer are left,
+    /// unless that was just tried in vain. Call it before each step of the
+    /// boot, and at the time that [`due`](Prefixes::due) says. So the stock
+    /// is full before a restore can stop the service, whether or not anything
+    /// has started since.
     pub fn look(&mut self, gate: Gate, service: &mut impl Draw) {
-        if gate == Gate::Open && !self.opened {
-            self.opened = true;
+        self.opened |= gate == Gate::Open;
+        if self.due(gate).is_some_and(|at| service.now_ms() >= at) {
             self.fill(service);
         }
     }
@@ -97,7 +116,8 @@ impl Prefixes {
             let n = u32::try_from(spawn).ok().filter(|&n| n > 0)?;
             return Some(spawn_prefix(n));
         }
-        if self.left <= LOW && gate == Gate::Open {
+        if self.left == 0 && gate == Gate::Open {
+            // In vain a moment ago, perhaps. But there is nothing to lose.
             self.fill(service);
         }
         self.left = self.left.checked_sub(1)?;
@@ -109,15 +129,16 @@ impl Prefixes {
     fn fill(&mut self, service: &mut impl Draw) {
         let want = if self.left == 0 { STOCK } else { STOCK - LOW };
         let mut octets = [0; OCTETS];
-        let Some(out) = octets.get_mut(..8 * want) else {
-            return;
-        };
-        if !service.draw(out) {
-            return;
+        if let Some(out) = octets.get_mut(..8 * want)
+            && service.draw(out)
+        {
+            for new in out.as_chunks::<8>().0 {
+                self.add(*new);
+            }
         }
-        for new in out.as_chunks::<8>().0 {
-            self.add(*new);
-        }
+        // From when the answer came, and not from the question.
+        let again = service.now_ms().saturating_add(RETRY_MS);
+        self.retry = (self.left <= LOW).then_some(again);
     }
 
     /// Puts one in, unless it looks like none, like a tagged number, or like

@@ -439,7 +439,7 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
         let seen = cells::seen();
         plan.read(now_ms(), &cells::TABLE);
         lending::look(starts);
-        entropy::look(starts, plan.gate());
+        let refill = entropy::look(starts, plan.gate());
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
         monitor::serve(&plan, starts);
@@ -457,6 +457,8 @@ fn boot(starts: &mut Starts<'_>, scale: u32) -> ! {
                 log::line(level, format_args!("{}", line.text(m)));
             }
             Action::Wait { until } => {
+                // The stock of prefixes may be tried again before that.
+                let until = until.into_iter().chain(refill).min();
                 let until = until.map(|ms| after_ms(ms.saturating_sub(now_ms())));
                 cells::wait(seen, until);
             }

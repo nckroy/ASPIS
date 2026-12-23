@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use aspis_boot::ENTRIES;
 use aspis_boot::badge::{grant_number, own_grant_numbers};
 use aspis_boot::manifest::consts::MAX_GRANTS;
-use aspis_boot::prefixes::{Draw, Gate, LOW, OCTETS, Prefix, Prefixes, STOCK};
+use aspis_boot::prefixes::{Draw, Gate, LOW, OCTETS, Prefix, Prefixes, RETRY_MS, STOCK};
 use aspis_startup_block::{SPAWN_TAG, spawn_prefix};
 
 /// How the service answers.
@@ -28,6 +28,9 @@ struct Service {
     n: u64,
     /// The lengths that it was asked for.
     asked: Vec<usize>,
+    now: u64,
+    /// How long a request takes that brings nothing.
+    takes: u64,
 }
 
 impl Service {
@@ -36,6 +39,8 @@ impl Service {
             is: Is::Well,
             n: 0,
             asked: Vec::new(),
+            now: 1_000,
+            takes: 0,
         }
     }
 }
@@ -46,7 +51,10 @@ impl Draw for Service {
         let all = out.len() / 8;
         let good = match self.is {
             Is::Well => all,
-            Is::Paused => return false,
+            Is::Paused => {
+                self.now += self.takes;
+                return false;
+            }
             Is::Broken => all / 2,
         };
         for p in out.as_chunks_mut::<8>().0.iter_mut().take(good) {
@@ -54,6 +62,10 @@ impl Draw for Service {
             *p = (self.n.wrapping_mul(0x9e37_79b9_7f4a_7c15)).to_be_bytes();
         }
         self.is == Is::Well
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.now
     }
 }
 
@@ -97,13 +109,15 @@ fn the_stock_is_filled_in_time() {
 }
 
 /// 100 starts for each way that the service can change: a pause at each
-/// start, for each length, with a service that fails or refuses. Every start
-/// that the stock can serve goes on. No prefix comes twice, and none after
-/// the gate is a number.
+/// start, for each length, with a service that fails or refuses, and with
+/// starts that come at once or with time between. Every start that the stock
+/// can serve goes on. No prefix comes twice, and none after the gate is a
+/// number.
 #[test]
 fn a_hundred_starts() {
     const STARTS: usize = 100;
-    for bad in [Is::Paused, Is::Broken] {
+    let bad = [Is::Paused, Is::Broken].into_iter();
+    for (bad, apart) in bad.flat_map(|b| [(b, 0), (b, RETRY_MS)]) {
         for from in 0..STARTS {
             for length in [1, LOW, LOW + 1, STOCK, STARTS] {
                 let (mut p, mut s) = (Prefixes::NEW, Service::new());
@@ -112,10 +126,14 @@ fn a_hundred_starts() {
                 for n in 0..STARTS {
                     let is_bad = (from..from + length).contains(&n);
                     s.is = if is_bad { bad } else { Is::Well };
+                    s.now += apart;
                     let before = p.left();
                     let asked = s.asked.len();
                     let got = p.next(n as u64 + 1, Gate::Open, &mut s);
-                    assert!(s.asked.len() - asked <= 1 + usize::from(n == 0));
+                    // Twice only when the first brought nothing, and the
+                    // start has none.
+                    let twice = is_bad && before == 0;
+                    assert!(s.asked.len() - asked <= 1 + usize::from(twice));
                     let Some(got) = got else {
                         assert!(is_bad && before == 0, "start {n} failed");
                         failed += 1;
@@ -157,6 +175,60 @@ fn no_number_after_the_gate() {
     assert_eq!(s.asked.len(), asked);
 }
 
+/// The first request fails, since the service is slow or has stopped for a
+/// moment, and nothing starts for a while. The stock is filled all the same,
+/// before a restore stops the service. So the starts after that go on.
+#[test]
+fn a_first_request_in_vain_is_made_again() {
+    let (mut p, mut s) = (Prefixes::NEW, Service::new());
+    s.is = Is::Paused;
+    s.takes = 2_000;
+    assert_eq!(p.due(Gate::Closed), None);
+    assert_eq!(p.due(Gate::Open), Some(0));
+    p.look(Gate::Open, &mut s);
+    assert_eq!((p.left(), s.asked.len(), s.now), (0, 1, 3_000));
+    // The root server looks at every step. It rests in between.
+    let next = s.now + RETRY_MS;
+    for _ in 0..1_000 {
+        assert_eq!(p.due(Gate::Open), Some(next));
+        p.look(Gate::Open, &mut s);
+    }
+    assert_eq!(s.asked.len(), 1);
+    s.now = next - 1;
+    p.look(Gate::Open, &mut s);
+    assert_eq!(s.asked.len(), 1);
+    // In vain once more, and then the service is well.
+    s.now = next;
+    p.look(Gate::Open, &mut s);
+    assert_eq!((p.left(), s.asked.len()), (0, 2));
+    s.is = Is::Well;
+    s.now = p.due(Gate::Open).unwrap();
+    p.look(Gate::Open, &mut s);
+    assert_eq!((p.left(), s.asked.len()), (STOCK, 3));
+    assert_eq!(p.due(Gate::Open), None);
+    s.is = Is::Paused;
+    for _ in 0..STOCK {
+        assert!(p.next(1, Gate::Open, &mut s).is_some());
+    }
+}
+
+/// A stock that is low is filled without a start, and a start that finds
+/// some there doesn't wait for a service that just failed.
+#[test]
+fn a_low_stock_is_filled_without_a_start() {
+    let (mut p, mut s) = (Prefixes::NEW, Service::new());
+    p.look(Gate::Open, &mut s);
+    s.is = Is::Paused;
+    for _ in 0..STOCK - LOW + 5 {
+        assert!(p.next(1, Gate::Open, &mut s).is_some());
+    }
+    assert_eq!((p.left(), s.asked.len()), (LOW - 5, 2));
+    s.is = Is::Well;
+    s.now = p.due(Gate::Open).unwrap();
+    p.look(Gate::Open, &mut s);
+    assert_eq!((p.left(), s.asked.len()), (STOCK - 5, 3));
+}
+
 /// What looks like no prefix, like a number, or like one that is there
 /// doesn't go into the stock.
 #[test]
@@ -171,6 +243,10 @@ fn odd_octets_are_left_out() {
                 out[at..at + 8].copy_from_slice(b"the same");
             }
             true
+        }
+
+        fn now_ms(&self) -> u64 {
+            0
         }
     }
     let (mut p, mut s) = (Prefixes::NEW, Odd(0));

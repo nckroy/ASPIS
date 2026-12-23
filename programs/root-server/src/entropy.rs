@@ -15,6 +15,7 @@ use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::untyped::{Object, Pool};
 
+use crate::boot::now_ms;
 use crate::entry::Starts;
 use crate::grants::{self, Lost};
 use crate::routes::{Answer, Boot};
@@ -36,6 +37,8 @@ pub struct Supply {
     /// How many of the grant's numbers are gone
     /// ([`own_grant_numbers`]).
     used: usize,
+    /// Why the last request brought nothing, which the log has said.
+    failed: Option<Error>,
 }
 
 impl Supply {
@@ -44,6 +47,7 @@ impl Supply {
         gate: Gate::None,
         grant: None,
         used: 0,
+        failed: None,
     };
 }
 
@@ -59,29 +63,45 @@ fn with<R>(
         gate,
         grant,
         used,
+        failed,
     } = &mut supply;
-    let r = f(prefixes, *gate, &mut Service { on, grant, used });
+    let service = &mut Service {
+        on,
+        grant,
+        used,
+        failed,
+    };
+    let r = f(prefixes, *gate, service);
     on.supply = supply;
     r
 }
 
 /// Takes what the plan says of the gate, before each step. When the gate has
-/// opened, this fills the stock.
-pub fn look(on: &mut Starts<'_>, gate: Gate) {
-    if on.supply.gate == gate {
-        return;
-    }
+/// opened, or the stock is low, this fills the stock. Returns when it is to
+/// be called again at the latest, in ms, if nothing else happens.
+pub fn look(on: &mut Starts<'_>, gate: Gate) -> Option<u64> {
+    let opens = gate == Gate::Open && on.supply.gate != gate;
     on.supply.gate = gate;
-    let left = with(on, |prefixes, gate, service| {
-        prefixes.look(gate, service);
-        prefixes.left()
-    });
-    if gate == Gate::Open {
+    if gate != Gate::Open
+        && let Some(grant) = on.supply.grant.take()
+    {
+        // The service that gave it has ended. The next one knows no grants,
+        // and all numbers are free.
+        delete(&grant);
+        on.slots.own.free(grant);
+        on.supply.used = 0;
+    }
+    if on.supply.prefixes.due(gate).is_some() {
+        with(on, |prefixes, gate, service| prefixes.look(gate, service));
+    }
+    if opens {
+        let left = on.supply.prefixes.left();
         log!(
             INFO,
             "the entropy service's gate is open: {left} random request-ID prefixes are there"
         );
     }
+    on.supply.prefixes.due(gate)
 }
 
 /// The request-ID prefix of this boot's `spawn`th process, counted from 1:
@@ -103,6 +123,7 @@ struct Service<'s, 'b> {
     on: &'s Starts<'b>,
     grant: &'s mut Option<CSlot>,
     used: &'s mut usize,
+    failed: &'s mut Option<Error>,
 }
 
 impl Draw for Service<'_, '_> {
@@ -114,25 +135,26 @@ impl Draw for Service<'_, '_> {
         let mut service = Random::new(&caller, grant, DRAW, "root-server", ());
         let by = service.within(DRAW_MS);
         let Err(e) = service.generate(out, by) else {
+            if self.failed.take().is_some() {
+                log!(INFO, "there are random request-ID prefixes again");
+            }
             return true;
         };
         drop(service);
-        log!(WARNING, "no request-ID prefixes: {e}");
-        if e == Error::Gone {
-            // A service that started again knows no grants.
-            self.forget(grant);
+        // Once for each reason, since it is asked again without end.
+        if self.failed.replace(e) != Some(e) {
+            log!(WARNING, "no request-ID prefixes: {e}");
         }
+        // The grant stays: each number makes one, and there are three.
         false
+    }
+
+    fn now_ms(&self) -> u64 {
+        now_ms()
     }
 }
 
 impl Service<'_, '_> {
-    fn forget(&mut self, grant: CSlot) {
-        delete(&grant);
-        self.on.slots.own.free(grant);
-        *self.grant = None;
-    }
-
     /// The root server's own grant, which it mints for itself at the first
     /// use.
     fn grant(&mut self) -> Option<CSlot> {
