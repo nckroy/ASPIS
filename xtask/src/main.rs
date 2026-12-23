@@ -1266,7 +1266,8 @@ const TIME_FLOWS: [&str; 6] = [
 ];
 
 /// Lints aspis-net and aspis-ip-server with those flows, and builds them
-/// without std.
+/// without std. Then it lints the IP server's program with them, which no
+/// image has yet.
 fn lint_time_flows() {
     let cargo = || {
         let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -1284,6 +1285,21 @@ fn lint_time_flows() {
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(TIME_FLOWS)
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--profile", "user"])
+            .args(["--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-ip-server-program", "--features", "time-flows"])
+            .args(["--", "-D", "warnings"])
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join("target-clippy-programs-production"),
+            )
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(Flavor::Production, Code::Other),
+            ),
     );
 }
 
