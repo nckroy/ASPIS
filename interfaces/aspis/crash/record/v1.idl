@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! What stands in the open before an encrypted copy of a crashed server's
+//! memory (ADR 0061, rule 5). It has one type and no methods, and nobody
+//! serves it. The crate `aspis-crash-copy` reads and writes it, checks what
+//! its fields may hold beyond their types, and documents the whole format: the
+//! page that the head is in, the encrypted body behind it, and how the keys
+//! are made.
+//!
+//! **The format's version and the method come first,** in the same three
+//! octets for good. A reader looks at them before it decodes anything, and
+//! refuses a version or a method that it doesn't know. Every type here is
+//! closed, so a new field is a new version.
+//!
+//! **Everything in it can be read by whoever has the disk:** which server
+//! crashed, when and how. What was in the server's memory, the address of its
+//! fault too, is in the body alone.
+//!
+//! **It proves nothing.** The keys it is encrypted to are public, so anybody
+//! who can write the disk can make one.
+//!
+//! It stays unpublished until a node has written a copy. Its object ID is
+//! `reserved(0x022f)`, its number in ADR 0070's well-known table (rule 5).
+
+use aspis.time.date/1.0.{date};
+
+[id(aspis.crash.record), object_id(reserved(0x022f)), version(1.0), local]
+interface record {
+    /// The longest name of a server, in octets: a boot manifest's longest.
+    const max_name: u32 = 32;
+    /// An X-Wing ciphertext's length in octets.
+    const ciphertext_len: u32 = 1120;
+    /// The copy's key of 32 octets, encrypted, with its tag of 16.
+    const wrapped_len: u32 = 48;
+
+    /// How a copy is encrypted.
+    [closed]
+    enum method: u8 {
+        /// The copy's key goes to each public key with X-Wing
+        /// (draft-connolly-cfrg-xwing-kem-11), and the body is
+        /// ChaCha20-Poly1305 (RFC 8439) in pieces of 64 KiB.
+        x_wing = 1,
+    }
+
+    /// How a server ended.
+    [closed]
+    enum end_kind: u8 {
+        /// One of its threads faulted, as a Rust program's does that panics.
+        fault = 1,
+        /// It didn't answer in time.
+        hang = 2,
+        /// It ended by itself, and wasn't to.
+        exit = 3,
+        /// It never said that it was ready.
+        not_ready = 4,
+    }
+
+    /// Whose key pair opens a copy.
+    [closed]
+    enum key_kind: u8 {
+        /// The pair made from the node's passphrase, with the head's salt and
+        /// cost.
+        administrator = 1,
+        /// The pair whose secret key is in the root key's file.
+        emergency = 2,
+    }
+
+    /// The copy's key, for one key pair.
+    [closed]
+    struct sealed_key {
+        kind: key_kind,
+        /// X-Wing's, which gives the wrapping key to the pair's secret key.
+        ciphertext: array<u8, ciphertext_len>,
+        /// The copy's key under ChaCha20-Poly1305 and the wrapping key, then
+        /// the tag: 48 octets. It has none in the octets that the tag covers,
+        /// which are the whole head's with every `wrapped` empty.
+        [sensitive] wrapped: bytes<wrapped_len>,
+    }
+
+    /// The head of a copy.
+    [closed]
+    struct crash_head {
+        /// The format's version: 1.
+        format: u16,
+        method: method,
+        /// One more than the highest on the disk when the copy was made. 1 or
+        /// more, and below 2^63.
+        [nonzero] sequence: u64,
+        /// The server's name in the boot manifest.
+        server: string<max_name>,
+        /// Which run of the server it was.
+        run: u32,
+        ended: end_kind,
+        /// When the copy was made, if the node had a trusted time.
+        time: date?,
+        /// The length of the core file inside, in octets.
+        core_length: u32,
+        /// The length of the encrypted body, in octets: the core file's, and 16
+        /// for each piece.
+        body_length: u32,
+        /// How many pieces the body has.
+        pieces: u16,
+        /// Resident pages that the core file leaves out, for want of room.
+        pages_left_out: u64,
+        /// Pages in the core file that are zeros, since they couldn't be read.
+        holes: u64,
+        /// Threads that the core file leaves out.
+        threads_left_out: u32,
+        /// The initial image's SHA3-256.
+        image: array<u8, 32>,
+        /// The SHA3-256 of the server's program.
+        program: array<u8, 32>,
+        /// Argon2id's salt, for the administrator's pair.
+        salt: array<u8, 16>,
+        /// Argon2id's memory, in KiB.
+        memory_kib: u32,
+        /// Argon2id's passes.
+        passes: u32,
+        /// One for each key pair that opens the copy, by strictly ascending
+        /// kind.
+        keys: seq<sealed_key, 2>,
+        /// The encrypted body's SHA3-256. It tells a whole copy from a part of
+        /// one.
+        body_hash: array<u8, 32>,
+    }
+}
