@@ -6,7 +6,8 @@ edition 2026;
 //! and confirming keys. What a session may do is its action groups:
 //!
 //! - `watch`, for whoever needs a key or the node's authority, so that it can
-//!   wait for them;
+//!   wait for them. It also gives the public keys, which are no secret, and
+//!   nothing that signs;
 //! - `make`, to create and destroy keys;
 //! - `confirm`, for a person who unlocks the realm's keys after a restore;
 //! - `certify`, to have the genesis key vouch for the operational one.
@@ -221,4 +222,13 @@ interface manage {
     /// then sign again unless it was ended.
     [group(make)]
     @8 destroy_row(row: u8) error(not_now, stopped, no_such_key, storage_offline, unfinished);
+
+    /// A public key: of the key `key`, or of the node's genesis key without
+    /// it. **No other method gives the genesis key's,** whose hash is the
+    /// node's authority. Whoever writes a certificate or a record about a key
+    /// needs its public half, and must not need a session that can also sign.
+    /// A key that is locked has one too. A row that is damaged shows none, so
+    /// its key is `no_such_key`.
+    [group(watch), readonly]
+    @9 public_key(key: id?) -> (public_key: bytes<2350>) error(not_now, stopped, no_such_key);
 }

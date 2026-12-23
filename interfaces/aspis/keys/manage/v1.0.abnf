@@ -133,6 +133,28 @@ m-destroy-row--rep---tail = tail-count *m-destroy-row--rep---opt
     ; constraint: exactly tail-count m-destroy-row--rep---opt elements
 m-destroy-row--rep---opt = m-destroy-row--rep---unknown
 
+; method 9 "public_key": the request, strict
+m-public-key--req = m-public-key--req---tail
+m-public-key--req--key = %x00.01 %x00.00.00.20 object-id
+m-public-key--req---tail = tail-count *1m-public-key--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-public-key--req---opt elements
+m-public-key--req---opt = m-public-key--req--key
+
+; method 9 "public_key": the reply
+m-public-key--rep = m-public-key--rep--public-key m-public-key--rep---tail
+m-public-key--rep--public-key = m-public-key--rep--public-key---len *2350OCTET
+    ; constraint: exactly m-public-key--rep--public-key---len octets
+m-public-key--rep--public-key---len = len32
+    ; constraint: at most 2350
+m-public-key--rep---unknown = m-public-key--rep---unknown-tag octets
+m-public-key--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-public-key--rep---tail = tail-count *m-public-key--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-public-key--rep---opt elements
+m-public-key--rep---opt = m-public-key--rep---unknown
+
 ; error "not_now": its detail
 e-not-now = u1--t-waits-for e-not-now---tail
 e-not-now---unknown = e-not-now---unknown-tag octets

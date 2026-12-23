@@ -194,6 +194,22 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     // ---- aspis.keys.manage -----------------------------------------------
 
+    /// `public_key` of `aspis.keys.manage`: the public key of `key`, or of
+    /// the genesis key without one. It needs no session for the key's
+    /// purpose, and signs nothing.
+    pub fn public_key_of(&self, key: Option<&ObjectId>) -> Result<&[u8], ManageError> {
+        // Before that the table isn't read, and a key would seem to be gone.
+        self.serving()?;
+        let Some(key) = key else {
+            let slot = self.identity().ok_or(ManageError::Stopped)?;
+            return Ok(slot.public_key());
+        };
+        self.public_key(key).map_err(|e| match e {
+            SignError::Stopped => ManageError::Stopped,
+            _ => ManageError::NoSuchKey,
+        })
+    }
+
     /// `create`.
     pub fn create(&mut self, purpose: Purpose) -> Result<ObjectId, ManageError> {
         let made = self.try_create(purpose);

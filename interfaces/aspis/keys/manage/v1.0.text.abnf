@@ -161,6 +161,23 @@ m-destroy-row--results---unknown-tag = json-uint
 m-destroy-row--results---unknowns = m-destroy-row--results---unknown *( "," m-destroy-row--results---unknown )
 m-destroy-row--reply = %s"ok" [ SP m-destroy-row--results ] / outcome-word SP error-ref
 
+; method 9 "public_key": the request, strict
+m-public-key--args = "{" [ m-public-key--args--key ] "}"
+m-public-key--args--key = %x22 %s"key" %x22 ":" json-id
+m-public-key--call = %s"aspis.keys.manage/1/public_key" SP object-id-text [ SP m-public-key--args ]
+
+; method 9 "public_key": the reply
+m-public-key--results = "{" m-public-key--results--public-key m-public-key--results---a1 "}"
+m-public-key--results--public-key = %x22 %s"public_key" %x22 ":" m-public-key--results--public-key---value
+m-public-key--results--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+m-public-key--results---unknown = %x22 "@" m-public-key--results---unknown-tag %x22 ":" json-bytes
+m-public-key--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-public-key--results---unknowns = m-public-key--results---unknown *( "," m-public-key--results---unknown )
+m-public-key--results---a1 = *1( "," m-public-key--results---unknowns )
+    ; constraint: ascending m-public-key--results---unknown-tag
+m-public-key--reply = %s"ok" [ SP m-public-key--results ] / outcome-word SP error-ref
+
 ; error "not_now": its detail
 e-not-now = "{" e-not-now--waits-for e-not-now---a1 "}"
 e-not-now--waits-for = %x22 %s"waits_for" %x22 ":" u1--t-waits-for

@@ -17,4 +17,5 @@ namespace aspis {
   action "aspis.keys.manage/1/confirm" in ["aspis.keys.manage/1/@confirm"];
   action "aspis.keys.manage/1/certify_node" in ["aspis.keys.manage/1/@certify"];
   action "aspis.keys.manage/1/destroy_row" in ["aspis.keys.manage/1/@make"];
+  action "aspis.keys.manage/1/public_key" in ["aspis.keys.manage/1/@watch"];
 }
