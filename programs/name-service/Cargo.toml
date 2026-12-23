@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-name-service"
+description = "The name service: the node's directories (ADR 0078)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-names`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-name-service"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The tree and the server.
+aspis-names = { workspace = true, features = ["server"] }
+# The process, its log and its session with the root server.
+aspis-driver.workspace = true
+aspis-call.workspace = true
+aspis-session.workspace = true
+# The entry point, the tree's place and the kernel's calls.
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[lints]
+workspace = true

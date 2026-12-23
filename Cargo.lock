@@ -392,6 +392,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-name-service"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-names",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-names"
 version = "0.1.0"
 dependencies = [

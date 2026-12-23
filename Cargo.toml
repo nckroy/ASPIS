@@ -70,6 +70,7 @@ members = [
     "programs/power-key",
     "programs/memory-server",
     "programs/storage-server",
+    "programs/name-service",
     "programs/test-root",
     "programs/test-child",
     "programs/test-call",

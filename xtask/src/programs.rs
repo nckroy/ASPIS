@@ -120,6 +120,9 @@ pub const STORAGE_SERVER: Program = program("aspis-storage-server", "storage-ser
 /// The display driver of the firmware's framebuffer (C24).
 const BOOTFB: Program = program("aspis-bootfb", "bootfb");
 
+/// The name service (C23).
+const NAME_SERVICE: Program = program("aspis-name-service", "name-service");
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -248,6 +251,9 @@ pub const DISPLAY_TEST: &[Program] = &[
     program("aspis-test-display", "test-display"),
 ];
 
+/// The programs of the boot test's runs with the name service (C23).
+pub const NAMES_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY, NAME_SERVICE];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -269,6 +275,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(ENTROPY_BUS_TEST)
         .chain(STORE_TEST)
         .chain(DISPLAY_TEST)
+        .chain(NAMES_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There is

@@ -9,7 +9,7 @@ pub mod bootfb;
 pub mod devices;
 pub mod entropy;
 pub mod memory;
-mod names;
+pub mod names;
 pub mod storage;
 
 use crate::table::Entry;
