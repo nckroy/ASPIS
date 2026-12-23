@@ -43,13 +43,15 @@
 # crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
-# of the key service at 3 times (C25), the second after crates/memory-server's,
-# crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
-# and  crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
-# crates/net's and crates/ip-server's at 20 times, and crates/keys' root-key
-# sessions (C35), at 20 times too, and the third after crates/devices's,
-# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
-# crates/names's and crates/display's at 20 times and crates/store's at 5
+# of the key service (C25) and crates/crash-copy's lives of a disk's places
+# (C85) at 3 times, the second after crates/memory-server's, crates/pager's
+# (C83), crates/entropy's and crates/random's (C21) at 20 times and
+# crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
+# crates/net's and crates/ip-server's at 20 times, and crates/nts's time from
+# public servers (C34c) and crates/keys' root-key sessions (C35), at 20 times
+# too, and the third after crates/devices's, crates/pci's, crates/virtio's,
+# crates/driver's, crates/manager's, crates/names's and crates/display's at 20
+# times and crates/store's at 5
 # times, crates/rpc's runs of two network servers at 20 times (C29), and
 # crates/authz's and crates/tree-replica's lives at 10 times (C30a).
 
