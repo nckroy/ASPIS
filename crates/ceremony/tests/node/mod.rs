@@ -573,8 +573,10 @@ impl Node {
     /// The machine is a copy, and the key service sees it. The next start
     /// makes another identity.
     pub fn become_a_copy(&mut self) {
+        self.files.sim().all_well();
         {
             let mut sim = self.machine.sim();
+            sim.trouble = None;
             sim.become_a_copy();
             sim.look();
         }
@@ -1367,7 +1369,7 @@ impl world::Authz for Session<'_> {
             SetError::NoAnswer,
             &SET_ERRORS,
             |node| {
-                watch::before_found(node, realm);
+                watch::before_found(node, realm, genesis);
                 let paths: Vec<_> = genesis
                     .changes
                     .iter()

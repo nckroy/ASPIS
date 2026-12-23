@@ -63,7 +63,12 @@ fn as_shown(rows: &[Row], shown: &[Row]) -> Result<(), Stop> {
 
 /// Goes on only if there is no realm, and it is certain that there was none.
 fn no_realm<W: World>(cx: &mut Cx<'_, W>) -> Result<(), Stop> {
-    let status = cx.authz_status()?;
+    let until = cx.until(cx.limits.call)?;
+    let status = cx.wait(Point::Authz, until, |cx| {
+        let status = cx.authz_status()?;
+        Ok((status.phase != authz::Phase::STARTING).then_some(status))
+    })?;
+    let status = status.ok_or(Stop::Late(Awaited::Authz))?;
     match status.phase {
         authz::Phase::NO_REALM => Ok(()),
         authz::Phase::RESTORED => Err(Stop::Restored(status.realm)),

@@ -19,6 +19,13 @@ and a test of its own compares them with their files.
         --ignored write_the_material
     python3 -I crates/ceremony/tests/data/genesis-golden.py FILE
 
+With --tree it reads a whole run's first tree instead, every record of it, and
+checks the top that the realm's signed root has:
+
+    TREE=FILE cargo test -p aspis-ceremony --test founding -- \\
+        --ignored write_a_whole_tree
+    python3 -I crates/ceremony/tests/data/genesis-golden.py --tree FILE
+
 FILE is an absolute path, best under build/.
 """
 
@@ -142,9 +149,26 @@ def records(m: dict[str, bytes]) -> dict[bytes, bytes]:
     return out
 
 
+def whole_tree(file: str) -> int:
+    """Compares the top of every record of a run with its signed root's."""
+    lines = [line.split() for line in pathlib.Path(file).read_text("utf-8").splitlines()]
+    (_, top), *leaves = lines
+    contents: dict = {}
+    for path, record in leaves:
+        tree.add_item(contents, "leaf", bytes.fromhex(path), bytes.fromhex(record), 0)
+    found = tree.root_of(contents).hex()
+    print(f"{len(leaves)} records, top {found}")
+    if found != top:
+        print(f"but the signed root has {top}")
+        return 1
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--tree":
+        return whole_tree(sys.argv[2])
     if len(sys.argv) != 2:
-        print("usage: genesis-golden.py MATERIAL")
+        print("usage: genesis-golden.py MATERIAL | --tree FILE")
         return 2
     lines = pathlib.Path(sys.argv[1]).read_text("utf-8").splitlines()
     material = {name: bytes.fromhex(octets) for name, octets in map(str.split, lines)}

@@ -363,7 +363,10 @@ fn measure(domain: &str) -> Genesis {
         };
         assert!(file.length as usize <= most);
     }
-    assert!(genesis.changes.len() <= MAX_CHANGES);
+    // Each new interface adds a schema fragment, and so a change. Long before
+    // the service refuses a founding, somebody must decide what to leave out.
+    const MOST: usize = 60;
+    assert!(genesis.changes.len() <= MOST && MOST < MAX_CHANGES);
     assert!(genesis.records.len() <= MAX_RECORDS);
     assert!(genesis.files.len() <= MAX_FILES);
     assert!(genesis.octets.len() <= MAX_FILE_OCTETS);

@@ -75,6 +75,23 @@ fn a_new_node_founds_a_realm() {
     assert_eq!(node.authz.status().epoch, 1);
 }
 
+/// What `tests/data/genesis-golden.py --tree` reads: a whole run's first tree
+/// and the top that its signed root has. All of it is public.
+#[test]
+#[ignore = "writes the file that TREE names"]
+fn write_a_whole_tree() {
+    let mut node = new();
+    founds(&mut node, &mut Person::new());
+    let hex = |octets: &[u8]| -> String { octets.iter().map(|o| format!("{o:02x}")).collect() };
+    let state = node.files.look().durable_state().unwrap();
+    let top = state.realm.unwrap().body.contents().tree;
+    let mut lines = vec![format!("top {}\n", hex(&top.octets()))];
+    let tree = node.watch.tree.iter();
+    lines.extend(tree.map(|(path, record)| format!("{} {}\n", hex(path), hex(record))));
+    let file = std::env::var_os("TREE").expect("TREE names a file");
+    std::fs::write(file, lines.concat()).unwrap();
+}
+
 /// The longest name that a realm can have.
 #[test]
 fn a_realm_with_the_longest_name() {

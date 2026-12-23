@@ -115,7 +115,8 @@ pub enum End {
 /// What a run that stopped knows of a realm on the node's disk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known {
-    /// This run has made none.
+    /// This run has made none. If it stopped in its first step, it doesn't
+    /// know whether there is one.
     NotMade,
     /// There is this one.
     There(ObjectId),
@@ -289,7 +290,7 @@ impl Display for End {
             Self::Stopped { step, why, realm } => {
                 write!(f, "Stopped in {step}. {why}. ")?;
                 match realm {
-                    Known::NotMade => f.write_str("No realm was made"),
+                    Known::NotMade => f.write_str("This run made no realm"),
                     Known::There(realm) => write!(f, "The realm {realm} exists"),
                     Known::InDoubt(realm) => write!(
                         f,

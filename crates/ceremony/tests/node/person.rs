@@ -106,8 +106,10 @@ impl Person {
         }
         self.go_back = self.offset < 0;
         // The two times must be closer together than what is added.
-        let width = self.offset.abs().clamp(20, 1_800);
-        self.window = (width / 4, width / 2);
+        self.window = match self.offset.abs() {
+            0 => WINDOW,
+            offset => (offset.min(1_800) / 8, offset.min(1_800) / 2),
+        };
     }
 
     /// Writes the answers, with a time for now.
@@ -164,6 +166,22 @@ impl Person {
         write(&mut node.usb, Area::Answers, &body).unwrap();
     }
 
+    /// The clock with their correction wasn't in their window. They look
+    /// again.
+    pub fn attend_to_time(&mut self, node: &mut Node) {
+        if self.looks_at_the_clock {
+            self.compare(node);
+        }
+        self.write(node);
+    }
+
+    /// Writes the time anew, if there is one on the disk.
+    pub fn write_time(&self, node: &mut Node) {
+        if read_time(node) {
+            self.write(node);
+        }
+    }
+
     /// Whether a time is among the answers on the disk.
     pub fn told_the_time(&self) -> bool {
         self.facts.contains_key(&3)
@@ -176,8 +194,8 @@ impl Person {
     pub fn attend(&mut self, node: &mut Node) -> End {
         let mut told = String::new();
         for _ in 0..12 {
-            if self.is_there && self.told_the_time() && read_time(node) {
-                self.write(node);
+            if self.is_there && self.told_the_time() {
+                self.write_time(node);
             }
             let outcome = node.run();
             told = node.told();
@@ -191,10 +209,7 @@ impl Person {
                 Outcome::Over(End::Stopped { why, .. }) => {
                     assert!(!matches!(why, Stop::Damaged), "{told}");
                     if let Stop::Outside(_) = why {
-                        if self.looks_at_the_clock {
-                            self.compare(node);
-                        }
-                        self.write(node);
+                        self.attend_to_time(node);
                         continue;
                     }
                     node.boot();

@@ -132,7 +132,8 @@ pub(super) fn set_crl<W: World>(cx: &mut Cx<'_, W>, crl: &[u8], number: u64) -> 
             Err(error) => return Err(Stop::Refused(error)),
         }
         let became = became(cx, |status| {
-            Ok(if status.crl_number >= number {
+            // Exactly this one: a higher number is no list of this run's.
+            Ok(if status.crl_number == number {
                 Became::Stored
             } else {
                 Became::NotStored

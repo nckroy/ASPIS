@@ -77,3 +77,7 @@ path = "tests/network.rs"
 [[test]]
 name = "standing"
 path = "tests/standing.rs"
+
+[[test]]
+name = "lives"
+path = "tests/lives.rs"

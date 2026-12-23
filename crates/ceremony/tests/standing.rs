@@ -276,10 +276,31 @@ fn at_every_call(fate: impl Fn(usize) -> Option<Fate>) {
         for fate in (0..).map_while(&fate) {
             bound.step();
             let (mut node, mut person, realm) = ready();
-            node.run_with(n, fate);
+            let outcome = node.run_with(n, fate);
             assert_eq!(node.calls[n], *call, "the runs are alike");
             if matches!(fate, Fate::Fails(_)) && !node.had_error {
                 break;
+            }
+            match outcome {
+                Outcome::Crashed => {}
+                // It says so only if it is so.
+                Outcome::Over(End::Renewed {
+                    realm: there,
+                    number,
+                }) => {
+                    assert_eq!((there, number), (realm, 2), "{call:?}, {fate:?}");
+                    is_whole(&mut node, &realm);
+                }
+                Outcome::Over(End::Stopped {
+                    step,
+                    why,
+                    realm: known,
+                }) => {
+                    // The first step looks for it.
+                    let is_early = step == Step::Look && known == Known::NotMade;
+                    assert!(is_early || known == Known::There(realm), "{call:?}: {why}");
+                }
+                Outcome::Over(end) => panic!("{call:?}, {fate:?}: {end}"),
             }
             let end = person.attend(&mut node);
             let End::Renewed { number, .. } = end else {

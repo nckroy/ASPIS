@@ -14,6 +14,7 @@
 
 use aspis_ceremony::{
     disk::{Area, Body, read},
+    genesis::Genesis,
     questions::{self, KeyState, Look, Outcome, Said, Standing},
 };
 use aspis_keys::RootFile;
@@ -35,8 +36,8 @@ pub struct Watch {
     pub is_root_elsewhere: bool,
     /// The person is wrong about the time.
     pub is_time_wrong: bool,
-    /// Every realm that was handed in.
-    pub realms: Vec<ObjectId>,
+    /// The last tree that was handed in: each path with its record.
+    pub tree: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Watch {
@@ -127,16 +128,20 @@ fn asks(node: &Node) -> bool {
 }
 
 /// Before the realm is handed in.
-pub fn before_found(node: &mut Node, realm: &ObjectId) {
+pub fn before_found(node: &mut Node, realm: &ObjectId, genesis: &Genesis) {
     assert_eq!(
         node.keys.borrow().root_client(),
         None,
         "the root key is there"
     );
     opens(node, realm);
-    if !node.watch.realms.contains(realm) {
-        node.watch.realms.push(*realm);
-    }
+    let mut rest = &genesis.records[..];
+    let tree = genesis.changes.iter().map(|put| {
+        let (record, later) = rest.split_at(put.length as usize);
+        rest = later;
+        (put.path.octets().to_vec(), record.to_vec())
+    });
+    node.watch.tree = tree.collect();
 }
 
 /// The root key's file on the ceremony's disk opens with the recovery key
@@ -159,6 +164,7 @@ pub fn opens(node: &Node, realm: &ObjectId) -> Vec<u8> {
 pub fn is_whole(node: &mut Node, realm: &ObjectId) {
     node.idle(node.now() + 5 * super::MINUTE, |node| {
         node.authz.phase() == aspis_authz::service::Phase::Serving
+            && node.keys.borrow().phase() == aspis_keys::service::Phase::Serving
     });
     let status = node.authz.status();
     assert_eq!(status.realm, Some(*realm));
