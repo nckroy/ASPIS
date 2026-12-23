@@ -904,6 +904,21 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         })
     }
 
+    /// Whether a stored directory has another entry for the object of `d`: a
+    /// damaged one, since the object names one parent. With both, the
+    /// directory itself would be damaged at the next start.
+    fn has_another(&self, dir: DirId, d: DirId) -> bool {
+        let object = self.id(d);
+        object.is_some()
+            && self.entries.iter().any(|e| {
+                let to = match e.target {
+                    Target::Directory(to) if e.state == State::Live && e.parent == dir => to,
+                    _ => return false,
+                };
+                to != d && self.id(to) == object
+            })
+    }
+
     fn work_out_rename<'c>(
         &self,
         dir: DirId,
@@ -933,6 +948,11 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             && (new == d || self.ancestors(new).any(|a| a == d))
         {
             return Err(Refused::InsideItself);
+        }
+        if let Some(d) = moved
+            && self.has_another(new, d)
+        {
+            return Err(Refused::Damaged);
         }
         let key = Key::new(new, name);
         let room = self.room(&key)?;

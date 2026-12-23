@@ -489,6 +489,26 @@ fn a_damaged_directory_leaves_the_others_theirs() {
     }
 }
 
+/// `/y` names the directory of `/z/y`, which only another manager could have
+/// written. `/z/y` is the right one. It can't move to where the other is:
+/// `/` would have it twice, and be damaged at the next start.
+#[test]
+fn a_shared_directory_doesnt_move_beside_itself() {
+    let mut m = Memory::new();
+    let rows = [("y", 7), ("z", 8)].map(|(n, i)| entry(n, 11 + i, Target::Directory(directory(i))));
+    m.set(directory(0), written(None, 30, 1, &rows));
+    let y = [entry("y", 11, Target::Directory(directory(7)))];
+    m.set(directory(8), written(Some(directory(0)), 30, 1, &y));
+    m.set(directory(7), written(Some(directory(8)), 30, 1, &[]));
+    let mut t = few(&mut m);
+    let r = t.with(&mut m).rename(ROOT, b"z/y", b"x");
+    assert_eq!(few(&mut m).check(ROOT), Ok(()), "after {r:?}");
+    assert_eq!(r, Err(Refused::Damaged));
+    // Anywhere else it does.
+    t.with(&mut m).rename(ROOT, b"z/y", b"z/x").unwrap();
+    agrees(&dump(&t), &dump(&few(&mut m))).unwrap();
+}
+
 /// A store whose `/a`, `/b` and `/c` have so many objects, and after them so
 /// many directories.
 fn three(rows: [(usize, usize); 3]) -> Memory {
