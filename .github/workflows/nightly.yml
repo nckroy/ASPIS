@@ -21,9 +21,10 @@
 # crates/core-dump's, crates/call's, crates/session's and crates/boot's
 # seeded host tests at 20 times their per-change runs, the second after
 # crates/memory-server's, crates/pager's (C83) and crates/entropy's (C21) at
-# 20 times, and the third after crates/devices's, crates/pci's,
-# crates/virtio's, crates/driver's, crates/manager's, crates/names's and
-# crates/display's at 20 times and crates/store's at 5 times.
+# 20 times and crates/storage's at 5 times (C22), and the third after
+# crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
+# crates/manager's, crates/names's and crates/display's at 20 times and
+# crates/store's at 5 times.
 
 name: Nightly
 
@@ -402,8 +403,9 @@ jobs:
       # aspis-display's clients (C24) 4 seconds.
       # aspis-store's crashes, damage and errors (C22) take far longer at 20
       # times, so they run at 5 times, which takes 100 seconds there since
-      # every block is encrypted. That makes 225 seconds in all. Unmeasured
-      # on CI, whose runners are 2 to 3 times slower: 7.5 to 11 minutes.
+      # every block is encrypted. That makes 225 seconds in all, or 235 with
+      # the build. Unmeasured on CI, whose runners are 2 to 3 times slower:
+      # 8 to 12 minutes.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 12
@@ -419,12 +421,14 @@ jobs:
       # aspis-entropy's sequences against its model (C21) 11.
       # aspis-storage's clients of the storage server, with crashes and
       # faults, its disk and its model of the kernel's memory objects beside
-      # kvm (C22) take 64 seconds at 5 times there, and shard 3's step, which
-      # has aspis-store, has no room for them. Not measured on CI, and
-      # estimated at 5.5 to 8 minutes.
+      # kvm (C22) take 60 to 65 seconds at 5 times there, on the store that
+      # encrypts, and shard 3's step, which has aspis-store, has no room for
+      # them. That makes 165 seconds in all, and 20 more for the build.
+      # Unmeasured on CI, whose runners are 2 to 3 times slower: 6 to 9.5
+      # minutes. With TLC's 65 that stays within the job's 80.
       - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: |
           cargo test --locked --release -p aspis-memory -p aspis-pager -p aspis-entropy
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-storage

@@ -623,9 +623,9 @@ All but the last two are the format's or the library's.
 - **Commits.** As the server answers, the test takes the disk as a power cut would leave it, without the writes that no flush covered, and mounts it. The commit is there.
 - **Single cases:** sizes, deletions, the bounds of a turn, a slow disk, a volume that stops at each place where it can, and what a hostile client can try.
 - **The calls,** over the call runtime on a fake kernel, with sessions that were bound with a grant.
-- **Nothing readable:** no block of the disk holds what a client wrote. The test is there and is ignored: it needs a store that encrypts.
+- **Nothing readable:** no block of the whole disk ever holds what a client wrote, nor does any write that a later one covered.
 
-The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: the store's take 100 seconds at 5 times on an Apple M5 Max since every block is encrypted, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
+The nightly runs the store's and the server's seeded tests at 5 times the per-change count, not at the other crates' 20: at 5 times the store's take 100 seconds on an Apple M5 Max since every block is encrypted, and the server's 60, and 20 times would be too long for the nightly's step on CI's (continuous integration's) runners.
 
 ### What a page's encryption costs
 
