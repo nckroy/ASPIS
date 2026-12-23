@@ -137,6 +137,7 @@ const PRODUCTION: &[Program] = &[
     VIRTIO_RNG,
     ENTROPY_SERVICE,
     BOOTFB,
+    NAME_SERVICE,
 ];
 
 /// The test image's programs: the test root program, as the root server;

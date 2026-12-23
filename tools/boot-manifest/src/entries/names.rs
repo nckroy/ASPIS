@@ -3,10 +3,12 @@
 
 //! The entry of the name service (C23; ADR 0078).
 //!
-//! **A production image has none yet.** Only the boot test's tables call
-//! [`server`] (`crate::test_entries`).
+//! In production it comes after storage in the order (ADR 0073, rule 4), and
+//! needs nothing of it: its names aren't stored yet (ADR 0078, rule 11).
+//! Once they are (C23b), the entry waits for storage too.
 
-use crate::table::{Entry, Resource, StopPhase, Thread, role};
+use crate::entries::entropy;
+use crate::table::{Entry, Resource, StopPhase, Thread, condition, role};
 
 /// The name service's entry. The arguments `root.names.` are its own.
 pub const NAMES: &str = "names";
@@ -19,12 +21,17 @@ pub const NAMES_AT: u8 = 130;
 /// Its core.
 pub const CORE: u16 = 2;
 
-/// None until C23's last step.
+/// The name service, once the entropy gate is open: no process presents an ID
+/// before that, and this one describes its own (ADR 0073, rule 4). On a
+/// machine whose gate never opens it isn't started, and since it is the last
+/// entry, the boot is never complete there. The root server says every 30 s
+/// what it waits for.
 pub fn entries() -> Vec<Entry> {
-    Vec::new()
+    vec![server().waits_for(condition(entropy::GATE))]
 }
 
-/// The name service.
+/// The name service, as the boot test's tables have it, which have no gate to
+/// wait for.
 ///
 /// - **1% of core 2,** 1 ms in every 100 ms. A start takes some 20 ms of
 ///   processor time in QEMU, where each piece of code is slow the first time

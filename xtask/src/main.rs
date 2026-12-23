@@ -1377,6 +1377,8 @@ fn qemu_tests() {
                 "ready memory run 1".into(),
                 "ready device-manager run 1".into(),
                 "ready bootfb run 1".into(),
+                // The last to start, once the entropy gate is open.
+                "ready names run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             // The display driver has the framebuffer mapped by now, and has

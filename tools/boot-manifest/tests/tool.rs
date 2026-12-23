@@ -126,9 +126,8 @@ fn the_production_table_passes() {
 
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
 /// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
-const NOT_LANDED: [(&str, u32); 2] = [
+const NOT_LANDED: [(&str, u32); 1] = [
     ("storage", 80), // C22
-    ("names", 10),   // C23
 ];
 
 /// All of M3 fits on one core, by the real check, in a test build's image,
@@ -328,15 +327,27 @@ fn the_memory_servers_row() {
 }
 
 /// The name service looks for its endpoint by the row's name, and has no
-/// other capability of its own. No production image has it yet.
+/// other capability of its own. In production it comes last, once the entropy
+/// gate is open.
 #[test]
 fn the_name_services_row() {
     let program = entries::names::PROGRAM;
     let production = manifest(entries::production());
-    assert!(production.entries.iter().all(|e| *e.executable != *program));
+    let last = production.entries.iter().last().expect("some");
+    assert_eq!(&*last.name, entries::names::NAMES);
+    let gate = condition(entries::entropy::GATE);
+    assert!(last.waits.iter().any(|w| w == gate));
 
+    // The boot test has the same row but for that wait, and one of its tables
+    // the same share.
     let m = Table::NamesSlow.manifest();
     let e = find(&m, entries::names::NAMES);
+    assert!(e.waits.is_empty());
+    let same = types::Entry {
+        waits: last.waits.clone(),
+        ..e.clone()
+    };
+    assert_eq!(same, last);
     assert_eq!(*e.executable, *program);
     let main = programs_dir().join(program).join("src/main.rs");
     let text = std::fs::read_to_string(main).expect("read");
@@ -348,11 +359,22 @@ fn the_name_services_row() {
     assert!(e.grants.is_empty() && e.namespace.is_empty());
     // The boot goes on without it, and so does the node.
     assert!(!e.critical && !e.lifecycle);
+}
 
-    // Its client finds it by a prefix.
-    let client = find(&m, "names-a");
-    let prefix = client.namespace.iter().next().expect("one");
-    assert_eq!((&*prefix.path, &*prefix.grant), (&b"/"[..], "tree"));
+/// The root server's calls for one client's start have the service's
+/// `ready_within_ms` together (`entries::names::server`). A `mint` is one, and
+/// so is an `allow` for each interface.
+#[test]
+fn a_client_of_the_name_service_costs_six_calls() {
+    for t in [Table::Names, Table::NamesSlow] {
+        let m = t.manifest();
+        let calls = |e: types::Entry| {
+            let grants = e.grants.iter();
+            grants.map(|g| 1 + g.allows.iter().count()).sum::<usize>()
+        };
+        let most = m.entries.iter().map(calls).max();
+        assert_eq!(most, Some(6), "{t:?}");
+    }
 }
 
 /// The storage server looks for what its row gives by the row's names. No
