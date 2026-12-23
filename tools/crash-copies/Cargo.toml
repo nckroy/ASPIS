@@ -19,6 +19,10 @@ autotests = false
 aspis-crash-copy.workspace = true
 # Finds the copies' partition.
 aspis-gpt.workspace = true
+# The kind of key that opens a copy.
+aspis-crypto = { workspace = true, features = ["sealed"] }
+# The root key's file, for the emergency key in it.
+aspis-keys = { path = "../../crates/keys" }
 # The administrator's pair, from the passphrase. Not its `testing` feature:
 # the tests here pay for the least cost there is, 64 MiB and one pass.
 aspis-seal = { path = "../../crates/seal", features = ["crash"] }
@@ -27,7 +31,6 @@ zeroize = { workspace = true, features = ["alloc"] }
 [dev-dependencies]
 # Core files to put into copies, from the crate's own fixtures.
 aspis-core-dump.workspace = true
-aspis-crypto = { workspace = true, features = ["sealed"] }
 
 [lints]
 workspace = true

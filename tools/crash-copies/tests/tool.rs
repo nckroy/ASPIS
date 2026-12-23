@@ -22,8 +22,9 @@ use aspis_crash_copy::types::{Date, EndKind};
 use aspis_crash_copy::{
     About, Failed, Medium, Name, PAGE, PLACE_LEN, PLACES, Place, Recipients, Room, Spare, copy,
 };
-use aspis_crypto::xwing::{XWingPublicKey, XWingSecretKey};
+use aspis_crypto::xwing::XWingPublicKey;
 use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, SECTOR_SIZE};
+use aspis_keys::{EmergencySecret, RecoveryKey, RootFile, RootSecrets};
 use aspis_seal::{Salt, SealCost, UnlockKey, crash};
 use cores::Fixture;
 
@@ -42,6 +43,39 @@ static ADMINISTRATOR: LazyLock<XWingPublicKey> = LazyLock::new(|| {
     let unlock = UnlockKey::derive(PHRASE.as_bytes(), &salt, cost, &mut memory).unwrap();
     crash::public_key(&unlock).unwrap()
 });
+
+/// The recovery key of [`root_file`], as a person may type it.
+const RECOVERY: &str =
+    "c0c1 c2c3 c4c5 c6c7 c8c9 cacb cccd cecf d0d1 d2d3 d4d5 d6d7 d8d9 dadb dcdd dedf";
+
+/// `aspis-keys`' golden root key's file. A second encoder made it, which shares
+/// no code with the crate.
+fn root_file() -> Vec<u8> {
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/keys");
+    let golden = fs::read_to_string(keys.join("tests/data/golden.txt")).unwrap();
+    let line = golden.lines().find_map(|l| l.strip_prefix("root-file "));
+    octets(line.unwrap().trim())
+}
+
+fn recovery() -> RecoveryKey {
+    let digits: String = RECOVERY.split(' ').collect();
+    RecoveryKey::new(&octets(&digits).try_into().unwrap()).unwrap()
+}
+
+/// The secrets in it.
+fn root_secrets() -> RootSecrets {
+    let file = RootFile::read(&root_file()).unwrap();
+    file.open(&recovery()).unwrap()
+}
+
+/// The emergency public key whose secret is in it.
+static EMERGENCY: LazyLock<XWingPublicKey> =
+    LazyLock::new(|| root_secrets().emergency.secret_key().unwrap().public_key());
+
+fn octets(hex: &str) -> Vec<u8> {
+    let octet = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+    (0..hex.len()).step_by(2).map(octet).collect()
+}
 
 /// A directory of a test's own, which goes away with it.
 struct Dir(PathBuf);
@@ -110,13 +144,12 @@ const USUAL: Made = Made {
 
 /// Puts a copy of `server` at `at` in a file.
 fn put(file: &File, at: u64, name: &str, server: &mut Fixture, made: Made) {
-    let emergency = || XWingSecretKey::from_bytes(&[9; 32]).unwrap().public_key();
     let recipients = Recipients {
         salt: SALT,
         memory_kib: made.memory_kib,
         passes: COST.1,
         administrator: made.administrator.then(|| ADMINISTRATOR.clone()),
-        emergency: made.emergency.then(emergency),
+        emergency: made.emergency.then(|| EMERGENCY.clone()),
     };
     let about = About {
         server: Name::new(name).unwrap(),
@@ -307,7 +340,7 @@ fn a_disks_copies_are_listed_opened_and_erased() {
         ] {
             assert!(says.contains(part), "{part}: {says}");
         }
-        assert_eq!(says.contains("isn't built yet"), number == "1", "{says}");
+        assert_eq!(says.contains("With --root-key"), number == "1", "{says}");
     }
     let undated = dir.path("undated.core");
     let says = works(&["open", disk, "16", undated.to_str().unwrap()], PHRASE);
@@ -385,6 +418,124 @@ fn a_region_is_one_place_by_itself() {
 
     file.set_len(PLACE_LEN - 1).unwrap();
     assert!(fails(&["list", "--region", region], "").contains("a copy's place has 8388608"));
+}
+
+/// The emergency way: the disk, the root key's file and its recovery key, and
+/// nothing else. The store's partition is zeros, so there is neither a slot nor
+/// a store, and nobody knows a passphrase.
+#[test]
+fn a_root_keys_file_opens_a_copy_without_a_store() {
+    let dir = Dir::new("emergency");
+    let disk = dir.path("aspis.img");
+    let file = image(&disk, 1);
+    let both = Made {
+        emergency: true,
+        ..USUAL
+    };
+    let alone = Made {
+        administrator: false,
+        ..both
+    };
+    put(&file, place(1), "key-service", &mut cores::minimal(), both);
+    let two = &mut cores::two_threads();
+    put(&file, place(2), "storage-server", two, alone);
+    put(&file, place(3), "no-emergency", two, USUAL);
+    let before = fs::read(&disk).unwrap();
+    let store = &before[2 * MIB as usize..COPIES as usize];
+    assert!(store.iter().all(|octet| *octet == 0), "there is a store");
+    let root_key = dir.path("root-key");
+    fs::write(&root_key, root_file()).unwrap();
+    let (disk, key) = (disk.to_str().unwrap(), root_key.to_str().unwrap());
+    let digits = RECOVERY.replace(' ', "");
+    for (number, name, typed) in [
+        ("1", "minimal.core", format!("{RECOVERY}\n")),
+        ("2", "two-threads.core", digits.to_uppercase()),
+    ] {
+        let out = dir.path(name);
+        let args = ["open", disk, number, out.to_str().unwrap(), "--root-key"];
+        let says = works(&[&args[..], &[key]].concat(), &typed);
+        assert!(fs::read(&out).unwrap() == golden(name), "{name}");
+        assert!(says.contains("The recovery key of the root key's file"));
+        for hidden in [&digits[..], RECOVERY, "passphrase"] {
+            assert!(!says.to_lowercase().contains(hidden), "{says}");
+        }
+    }
+
+    // One copy by itself.
+    let region = dir.path("region.bin");
+    let octets = &before[place(2) as usize..place(3) as usize];
+    fs::write(&region, octets).unwrap();
+    let (region, out) = (region.to_str().unwrap(), dir.path("core"));
+    let args = ["open", "--region", region, "1", out.to_str().unwrap()];
+    works(&[&args[..], &["--root-key", key]].concat(), RECOVERY);
+    assert!(fs::read(&out).unwrap() == golden("two-threads.core"));
+    fs::remove_file(&out).unwrap();
+
+    // Another root key's file, with the same recovery key.
+    let was = RootFile::read(&root_file()).unwrap();
+    let other = RootSecrets {
+        emergency: EmergencySecret::new(&[9; 32]).unwrap(),
+        ..root_secrets()
+    };
+    let other = RootFile::seal(
+        *was.about(),
+        &other,
+        was.public_key(),
+        &recovery(),
+        &[7; 12],
+    );
+    let other = other.unwrap().octets().unwrap();
+    fs::write(dir.path("other"), other.octets()).unwrap();
+    // What a later version may have written, one that is cut off, one octet
+    // changed in what is encrypted, and what is no such file.
+    let whole = root_file();
+    let changed = |at: usize| {
+        let mut octets = whole.clone();
+        octets[at] ^= 1;
+        octets
+    };
+    fs::write(dir.path("later"), changed(1)).unwrap();
+    fs::write(dir.path("cut"), &whole[..whole.len() - 1]).unwrap();
+    fs::write(dir.path("changed"), changed(whole.len() - 40)).unwrap();
+    fs::write(dir.path("long"), [&whole[..], &[0; 1 << 20]].concat()).unwrap();
+    fs::write(dir.path("empty"), "").unwrap();
+    let names = dir.names();
+    let damaged = "the recovery key isn't this file's, or the root key's file is damaged\n";
+    let wrong = format!("{}0", &digits[..63]);
+    let form = "a recovery key has 64 hexadecimal digits";
+    for (number, name, typed, says) in [
+        ("1", "root-key", &wrong[..], damaged),
+        ("1", "changed", RECOVERY, damaged),
+        // These are told before anybody types a secret.
+        ("1", "cut", "", damaged),
+        ("1", "long", "", damaged),
+        ("1", "empty", "", damaged),
+        ("1", "later", "", "a later version of ASPIS"),
+        ("1", "missing", "", "No such file"),
+        ("3", "root-key", "", "this copy has no emergency key"),
+        ("1", "root-key", "", form),
+        ("1", "root-key", &digits[..63], form),
+        ("1", "root-key", &digits.replacen(|_| true, "g", 1), form),
+        (
+            "1",
+            "root-key",
+            &digits.replacen(|_| true, "\u{e9}", 1),
+            form,
+        ),
+        ("1", "root-key", PHRASE, form),
+        ("1", "other", RECOVERY, "another root key's file"),
+    ] {
+        let key = dir.path(name);
+        let args = ["open", disk, number, out.to_str().unwrap(), "--root-key"];
+        let e = fails(&[&args[..], &[key.to_str().unwrap()]].concat(), typed);
+        assert!(e.contains(says), "{name}: {e}");
+        assert!(!e.contains(&digits[8..24]), "{e}");
+        assert_eq!(dir.names(), names, "{name}");
+    }
+    assert!(
+        fs::read(disk).unwrap() == before,
+        "nothing is written to it"
+    );
 }
 
 /// Whatever stops it, no file is left: not the one that was asked for, and no
@@ -470,6 +621,33 @@ fn region(dir: &Dir) -> PathBuf {
     region
 }
 
+/// Runs `open --region` on a terminal, types all of `typed` with the first
+/// word that is shown, and gives what the terminal showed. Nothing is left in
+/// it for the shell to read.
+fn on_a_terminal(args: &[&Path], typed: &str, ends: i32) -> String {
+    let hex: String = typed.bytes().map(|o| format!("{o:02x}")).collect();
+    let python = std::env::var("ASPIS_PYTHON").unwrap_or_else(|_| "python3".into());
+    let done = Command::new(python)
+        .arg("-I")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/terminal.py"))
+        .args([&hex, env!("CARGO_BIN_EXE_crash-copies"), "open"])
+        .arg("--region")
+        .args(args)
+        .output()
+        .expect("python3, for a terminal");
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let lines = text(&done.stdout);
+    let lines: Vec<&str> = lines.lines().collect();
+    let [ended, shown, left, before, after] = lines[..] else {
+        panic!("{lines:?}");
+    };
+    let shown = String::from_utf8_lossy(&octets(shown)).into_owned();
+    assert_eq!(ended, ends.to_string(), "{typed:?}: {shown}");
+    assert_eq!(text(&octets(left)), "", "{typed:?}: left in the terminal");
+    assert_eq!(before, after, "{typed:?}: the terminal's settings");
+    shown
+}
+
 /// On a terminal, with a passphrase that comes all at once with the first word
 /// that is shown: no part of it is shown, and none is left for the shell to
 /// read, whatever ends the line.
@@ -491,37 +669,53 @@ fn nothing_of_a_passphrase_is_shown_or_left() {
     .into_iter()
     .enumerate()
     {
-        let hex: String = typed.bytes().map(|o| format!("{o:02x}")).collect();
-        let python = std::env::var("ASPIS_PYTHON").unwrap_or_else(|_| "python3".into());
         let out = dir.path(&format!("{n}.core"));
-        let done = Command::new(python)
-            .arg("-I")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/terminal.py"))
-            .args([&hex, env!("CARGO_BIN_EXE_crash-copies"), "open"])
-            .arg("--region")
-            .arg(&region)
-            .arg("1")
-            .arg(&out)
-            .output()
-            .expect("python3, for a terminal");
-        assert!(done.status.success(), "{}", text(&done.stderr));
-        let lines = text(&done.stdout);
-        let lines: Vec<&str> = lines.lines().collect();
-        let [ended, shown, left, before, after] = lines[..] else {
-            panic!("{lines:?}");
-        };
-        let octets = |hex: &str| -> Vec<u8> {
-            let octet = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
-            (0..hex.len()).step_by(2).map(octet).collect()
-        };
-        let shown = String::from_utf8_lossy(&octets(shown)).into_owned();
-        assert_eq!(ended, ends.to_string(), "{typed:?}: {shown}");
+        let shown = on_a_terminal(&[&region, Path::new("1"), &out], typed, ends);
         assert!(shown.contains(says), "{typed:?}: {shown}");
         for part in ["corr", "horse", "battery"] {
             assert!(!shown.contains(part), "{typed:?}: {shown}");
         }
-        assert_eq!(text(&octets(left)), "", "{typed:?}: left in the terminal");
-        assert_eq!(before, after, "{typed:?}: the terminal's settings");
+        assert_eq!(out.exists(), ends == 0);
+    }
+}
+
+/// The same for a recovery key.
+#[test]
+fn nothing_of_a_recovery_key_is_shown_or_left() {
+    let dir = Dir::new("terminal-recovery");
+    let region = dir.path("region.bin");
+    let file = File::create_new(&region).unwrap();
+    file.set_len(PLACE_LEN).unwrap();
+    let alone = Made {
+        administrator: false,
+        emergency: true,
+        ..USUAL
+    };
+    put(&file, 0, "key-service", &mut cores::minimal(), alone);
+    let root_key = dir.path("root-key");
+    fs::write(&root_key, root_file()).unwrap();
+    let form = "a recovery key has 64 hexadecimal digits";
+    let (first, second) = RECOVERY.split_at(30);
+    for (n, (typed, ends, says)) in [
+        (format!("{RECOVERY}\r"), 0, "To read it"),
+        (format!("{first}xy\x7f\x7f{second}\n"), 0, "To read it"),
+        (format!("{RECOVERY}\r\n{RECOVERY}\r"), 0, "To read it"),
+        (format!("{first}\x1b[D{second}\r"), 1, form),
+        // More than a line can hold.
+        (format!("{RECOVERY}{RECOVERY}\r"), 1, form),
+        (format!("{first}\x03{second}\r"), 1, "canceled"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = dir.path(&format!("{n}.core"));
+        let option = Path::new("--root-key");
+        let args = [&region, Path::new("1"), &out, option, &root_key];
+        let shown = on_a_terminal(&args, &typed, ends);
+        assert!(shown.contains(says), "{typed:?}: {shown}");
+        for part in RECOVERY.split(' ') {
+            assert!(!shown.contains(part), "{typed:?}: {shown}");
+        }
         assert_eq!(out.exists(), ends == 0);
     }
 }
