@@ -532,10 +532,18 @@ dependencies = [
 name = "aspis-network-time"
 version = "0.1.0"
 dependencies = [
+ "aspis-call",
  "aspis-crypto",
+ "aspis-interfaces",
  "aspis-nts",
+ "aspis-object-id",
  "aspis-public-cert",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
  "aspis-tls",
+ "idl-rt",
  "rustls",
  "zeroize",
 ]
