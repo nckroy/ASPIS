@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! A client of the IP server, with the network server's reach (C75). It
-//! talks to `xtask`, which sends each datagram back, over QEMU's user
-//! network: the port there is in the variable `port`.
+//! talks to `xtask`, which sends each datagram back: over QEMU's user
+//! network, or as a node of the link peer's, whose address is then in the
+//! variable `host`. The port there is in the variable `port`.
 //!
 //! 1. A session opens the flow and ends. What it was given must be gone soon
 //!    after, though nobody else opens the flow.
@@ -24,7 +25,7 @@ use crate::disk::until;
 use crate::udp::{Gone, Udp, read};
 
 /// The host, on QEMU's user network.
-pub const HOST: Ipv6Addr = Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 2);
+const HOST: Ipv6Addr = Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 2);
 /// The datagrams of the first round, and of each later one. The server's
 /// share of the processor lets it answer about 4 a second under QEMU.
 const ECHOES: u32 = 20;
@@ -36,6 +37,14 @@ const LONGER: usize = 60;
 const TRY_MS: u64 = 1_000;
 const TRIES: u32 = 30;
 
+/// Whom this run's `t-udp` talks to. The kernel's command line may say it.
+pub fn host(p: &Process<'_, '_>) -> Ipv6Addr {
+    match p.text("host") {
+        "" => HOST,
+        ip => ip.parse().unwrap_or_else(|_| panic!("{ip} is no address")),
+    }
+}
+
 /// What it has to say after all rounds so far.
 #[derive(Default)]
 struct Rounds {
@@ -43,8 +52,8 @@ struct Rounds {
     address: Option<Ipv6Addr>,
 }
 
-/// Sends datagram number `n` until it is back, and gives the tries.
-fn echo(u: &mut Udp<'_>, port: u16, round: u32, n: u32) -> Result<u32, Gone> {
+/// Sends datagram number `n` to `to` until it is back, and gives the tries.
+pub fn echo(u: &mut Udp<'_>, to: (Ipv6Addr, u16), round: u32, n: u32) -> Result<u32, Gone> {
     let mut data = [n as u8; (ECHOES as usize - 1) * LONGER];
     let data = &mut data[..(n as usize * LONGER).max(8)];
     data[..4].copy_from_slice(&round.to_be_bytes());
@@ -52,13 +61,13 @@ fn echo(u: &mut Udp<'_>, port: u16, round: u32, n: u32) -> Result<u32, Gone> {
     for n in 1..=TRIES {
         let start = now_ms();
         let mut count = u.count();
-        let result = u.send(HOST, port, data)?;
+        let result = u.send(to.0, to.1, data)?;
         let accepted = result == SendResult::ACCEPTED;
         let mut back = false;
         while let Some(ms) = TRY_MS.checked_sub(now_ms() - start) {
             u.receive(|ip, from, octets| {
                 // An earlier one may come twice, or late.
-                back |= (ip, from) == (HOST, port) && octets == data;
+                back |= (ip, from) == to && octets == data;
             })?;
             if back {
                 break;
@@ -77,6 +86,7 @@ fn echo(u: &mut Udp<'_>, port: u16, round: u32, n: u32) -> Result<u32, Gone> {
 }
 
 fn rounds(p: &Process<'_, '_>, u: &mut Udp<'_>, r: &mut Rounds, port: u16) -> Result<(), Gone> {
+    let to = (host(p), port);
     loop {
         let network = |n: &crate::udp::Network| n.address.map(|ip| (n.generation, ip));
         let (generation, ip) = u.until("an address", network)?;
@@ -86,13 +96,13 @@ fn rounds(p: &Process<'_, '_>, u: &mut Udp<'_>, r: &mut Rounds, port: u16) -> Re
         let echoes = if round == 1 { ECHOES } else { FEWER };
         let mut again = 0;
         for n in 0..echoes {
-            again += echo(u, port, round, n)? - 1;
+            again += echo(u, to, round, n)? - 1;
         }
         r.done = round;
         let ms = now_ms() - start;
         say!(
             p,
-            "round {round}: {echoes} echoes in {ms} ms, {again} sent again, from {ip}"
+            "round {round}: {echoes} echoes in {ms} ms, {again} sent again, and the node has {ip}"
         );
         // Nothing says when that will be.
         loop {
