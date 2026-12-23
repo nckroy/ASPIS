@@ -11,11 +11,14 @@
 # and the first on the second configuration, with the entropy service (C21),
 # nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, with the
 # panic region (C73) on 1 and 8 cores and with 3 GiB of RAM, and a panic that
-# halts, four boots of 9 to 16 s each, and with the storage
+# halts, four boots of 9 to 16 s each, with the storage
 # server (C22), its clients on 1 and 8 cores and on the second
 # configuration, an object larger than its cache with the memory server, and
 # a partition that isn't its own, five boots of 20 to 130 s and about 8
-# minutes together on the development Mac, and 12 when it runs slowly.
+# minutes together on the development Mac, and 12 when it runs slowly, and
+# with clients that draw through the display driver (C24), on 1 and 8 cores,
+# with a panic on 8, and with one after the framebuffer is retired, four
+# boots of 14 to 30 s each.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in seven shards, and the ABNF differential on 20,000 generated
