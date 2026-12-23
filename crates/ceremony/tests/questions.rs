@@ -9,10 +9,11 @@ use aspis_ceremony::{
     disk::{Area, Body, Disk, RecoveryKey, SECTOR, digest, write},
     ids::{IDS, Ids},
     questions::{
-        Before, Fate, KeyState, Look, Number, Outcome, Outside, Plan, Purpose, Question, Row,
-        Standing, Stop, Time, Why, Wrong, ask, without_time,
+        Before, Fate, KeyState, Look, Number, Outcome, Outside, Plan, Purpose, Question, Row, Said,
+        Standing, Stop, Time, Vouched, Why, Wrong, ask, without_time,
     },
     types,
+    world::Network,
 };
 use aspis_object_id::{Class, Counter, ObjectId, Uuid, authority};
 use aspis_time::Date;
@@ -67,6 +68,7 @@ fn look(rows: &[Row]) -> Look<'_> {
         rows,
         root_file: None,
         recovery_key: None,
+        said: Said::NotAsked,
     }
 }
 
@@ -554,11 +556,15 @@ fn a_question_says_what_was_found() {
     };
     says(&text(&before, Number::Before), &["No authority is known"]);
     let file = "The encrypted root key: not there";
-    says(&text(&before, Number::RootFile), &[file]);
+    // What else is lost with the old one.
+    let locked = ["locked with this root key", "crash copies", "access rules"];
+    says(&text(&before, Number::RootFile), &[file, locked[0]]);
+    says(&text(&before, Number::RootFile), &locked[1..]);
     // One whose facts nobody wrote.
     let odd = Question {
         number: Number::Name,
         facts: vec![1, 2, 3],
+        said: None,
         why: Why::OtherFacts,
     };
     let want = ["can't be read. Don't answer it", "other facts"];
@@ -798,7 +804,10 @@ fn time(trusted: bool, person: &Person) -> Result<Time, Why> {
     };
     answered(&look, person, |answers, _| {
         match ask(&look, Some(answers)).unwrap() {
-            Outcome::Ready(Plan::Found(founding)) => Ok(founding.time),
+            Outcome::Ready(Plan::Found(founding)) => match founding.time {
+                Vouched::Person(time) => Ok(time),
+                Vouched::Servers => panic!("nobody waited for servers"),
+            },
             Outcome::Open(questions) => {
                 assert_eq!(numbers(&questions), [Number::Time]);
                 Err(questions[0].why)
@@ -815,6 +824,99 @@ fn window(earliest: i64, latest: i64, offset: i64) -> Person {
         offset,
         ..Person::new()
     }
+}
+
+/// Public time servers that vouch for the clock spare a person question 3,
+/// and an answer to it isn't used.
+#[test]
+fn servers_that_vouch_answer_the_time() {
+    let rows = [own()];
+    let new = look(&rows);
+    let vouched = Look {
+        said: Said::Vouches,
+        trusted: true,
+        ..new.clone()
+    };
+    assert_eq!(
+        numbers(&open(&vouched, None)),
+        [Number::Session, Number::Name]
+    );
+    answered(&vouched, &Person::new(), |answers, asked| {
+        assert!(!asked.contains(&Number::Time));
+        let mut answers = answers.clone();
+        // One that would be refused changes nothing.
+        answers.time = Some(types::TimeAnswer {
+            facts: Bytes::Borrowed(&[]),
+            earliest: types::Date {
+                seconds: 1,
+                nanos: 0,
+            },
+            latest: types::Date {
+                seconds: 0,
+                nanos: 0,
+            },
+            offset_s: 7,
+            go_back: true,
+        });
+        let Plan::Found(founding) = ready(&vouched, &answers) else {
+            panic!("a founding");
+        };
+        assert_eq!(founding.time, Vouched::Servers);
+    });
+}
+
+/// What public time servers have said stands beside question 3 alone, and
+/// isn't one of its facts.
+#[test]
+fn what_servers_say_is_no_fact() {
+    let rows = [own()];
+    let plain = look(&rows);
+    let asked = open(&plain, None);
+    let time = |questions: &[Question]| {
+        let time = questions.iter().find(|q| q.number == Number::Time);
+        time.unwrap().clone()
+    };
+    assert_eq!(time(&asked).said, None);
+    says(&time(&asked).to_string(), &["What time is it?"]);
+    assert!(!time(&asked).to_string().contains("servers"));
+    let all = [
+        Network::Absent,
+        Network::Off,
+        Network::Trying,
+        Network::NoAddress,
+        Network::NoNameServer,
+        Network::NoAnswer,
+        Network::Disagree,
+        Network::Agreed,
+        Network::Refused,
+    ];
+    let mut texts = Vec::new();
+    for network in all {
+        let look = Look {
+            said: Said::Only(network),
+            ..plain.clone()
+        };
+        let asked_now = open(&look, None);
+        for (now, before) in asked_now.iter().zip(&asked) {
+            assert_eq!(now.facts, before.facts);
+            assert_eq!(now.said.is_some(), now.number == Number::Time);
+        }
+        let text = time(&asked_now).to_string();
+        println!("{text}\n");
+        says(&text, &["Public time servers: ", "isn't one of the facts"]);
+        assert!(!texts.contains(&text));
+        texts.push(text);
+    }
+    // An answer that was given beside one of them counts beside another.
+    answered(&plain, &Person::new(), |answers, _| {
+        for network in all {
+            let look = Look {
+                said: Said::Only(network),
+                ..plain.clone()
+            };
+            ready(&look, answers);
+        }
+    });
 }
 
 #[test]

@@ -21,7 +21,7 @@ use aspis_object_id::{ObjectId, Uuid};
 use idl_rt::view::Array;
 
 use super::{KeyState, Number, Purpose, Question, Stop, Why, Wrong};
-use crate::disk::decode;
+use crate::{disk::decode, world::Network};
 
 impl Number {
     /// The question in one line.
@@ -63,6 +63,9 @@ impl Display for Question {
         };
         // `ask` writes the facts, so they always decode.
         written.unwrap_or_else(|| writeln!(f, "  Its facts can't be read. Don't answer it."))?;
+        if let Some(said) = self.said {
+            network(f, said)?;
+        }
         write!(f, "  {}", self.why)
     }
 }
@@ -135,6 +138,23 @@ fn time(f: &mut Formatter<'_>, facts: &types::TimeFacts) -> fmt::Result {
     )
 }
 
+/// What public time servers have said. It isn't one of the facts.
+fn network(f: &mut Formatter<'_>, said: Network) -> fmt::Result {
+    let said = match said {
+        Network::Absent => "nobody has asked them",
+        Network::Off => "the node was told to ask none",
+        Network::Trying => "the node is still asking them",
+        Network::NoAddress => "the node has no address that reaches them",
+        Network::NoNameServer => "the node knows no name server",
+        Network::NoAnswer => "too few of them answered",
+        Network::Disagree => "they don't agree on a time",
+        Network::Agreed => "they agreed on a time, and it isn't stored yet",
+        Network::Refused => "they agreed on a time, and the node refused it",
+    };
+    writeln!(f, "  Public time servers: {said}.")?;
+    f.write_str("  That isn't one of the facts, so an answer counts whatever they say later.\n")
+}
+
 fn administrator(f: &mut Formatter<'_>, facts: &types::AdministratorFacts<'_>) -> fmt::Result {
     node(f, &facts.node)?;
     writeln!(f, "  The realm: {}", &*facts.domain)?;
@@ -203,6 +223,8 @@ fn file(f: &mut Formatter<'_>, facts: &types::FileFacts<'_>) -> fmt::Result {
         "  Either may be another realm's, and the only copy. A root key can't be opened without\n  \
          its own recovery key, and nobody can make another one for it. If either is lost, that\n  \
          realm can never replace its certificate authorities or renew its revocation list.\n  \
+         Whatever else was locked with this root key and its recovery key can't be opened any\n  \
+         more either, such as the realm's crash copies or a saved copy of its access rules.\n  \
          Only yes lets a realm be founded here. There is no default: if you don't know, stop,\n  \
          and copy the disk.\n",
     )

@@ -167,8 +167,10 @@ dependencies = [
 name = "aspis-ceremony"
 version = "0.1.0"
 dependencies = [
+ "aspis-authz",
  "aspis-crypto",
  "aspis-interfaces",
+ "aspis-keys",
  "aspis-object-id",
  "aspis-time",
  "aspis-tree",

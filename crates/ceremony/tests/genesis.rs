@@ -332,7 +332,9 @@ fn the_files_are_the_certificates_requests_and_list() {
     for (kind, octets) in files {
         match kind {
             FileKind::CRL => drop(Crl::decode(octets).unwrap()),
-            FileKind::RPC_CA_REQUEST | FileKind::HTTPS_CA_REQUEST => drop(Request::decode(octets).unwrap()),
+            FileKind::RPC_CA_REQUEST | FileKind::HTTPS_CA_REQUEST => {
+                drop(Request::decode(octets).unwrap())
+            }
             _ => drop(Certificate::decode(octets).unwrap()),
         }
     }

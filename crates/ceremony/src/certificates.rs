@@ -165,6 +165,11 @@ impl Realm {
         &self.keys
     }
 
+    /// Its name.
+    pub const fn domain(&self) -> &RealmDomain {
+        &self.domain
+    }
+
     fn name(&self, role: Role) -> Result<CaName, Error> {
         Ok(CaName::new(self.domain.clone(), role, FIRST)?)
     }

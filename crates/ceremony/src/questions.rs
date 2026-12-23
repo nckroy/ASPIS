@@ -34,7 +34,7 @@ use idl_rt::{
     wire::{EncodeCx, EncodeError, Writer},
 };
 
-use crate::disk::encode;
+use crate::{disk::encode, world::Network};
 
 /// The rows of the key table.
 pub const ROWS: usize = consts::MAX_ROWS as usize;
@@ -89,6 +89,24 @@ pub struct Look<'a> {
     /// The same of the recovery key's sector. Somebody may have moved the
     /// file elsewhere, and the key that opens it is still here.
     pub recovery_key: Option<[u8; 32]>,
+    /// What public time servers have said of the clock.
+    pub said: Said,
+}
+
+/// What public time servers have said, if the ceremony waited for them.
+///
+/// **It is never one of a question's facts.** It changes from start to start,
+/// so an answer that repeated it would soon count no more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Said {
+    /// Nobody waited for them.
+    NotAsked,
+    /// They don't vouch for the clock, and this has become of asking them. It
+    /// stands beside question 3.
+    Only(Network),
+    /// They vouch for the clock. So question 3 isn't asked, and an answer to
+    /// it isn't used.
+    Vouches,
 }
 
 /// A question, by its number.
@@ -124,6 +142,9 @@ pub struct Question {
     pub number: Number,
     /// The octets of its facts, which the answer must repeat.
     pub facts: Vec<u8>,
+    /// What public time servers have said, for question 3 alone. It is no
+    /// fact.
+    pub said: Option<Network>,
     /// Why there is no answer yet.
     pub why: Why,
 }
@@ -192,7 +213,16 @@ pub enum Plan {
     /// To found a realm.
     Found(Founding),
     /// To make a new revocation list with the saved root key.
-    Crl(Time),
+    Crl(Vouched),
+}
+
+/// Who says what time it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Vouched {
+    /// A person, with question 3's answer.
+    Person(Time),
+    /// Public time servers, to the time service.
+    Servers,
 }
 
 /// How a realm is founded.
@@ -200,8 +230,8 @@ pub enum Plan {
 pub struct Founding {
     /// The realm's name, for good.
     pub domain: RealmDomain,
-    /// The time.
-    pub time: Time,
+    /// Who says what time it is.
+    pub time: Vouched,
     /// The first administrator's name.
     pub administrator: String,
     /// Where the policy numbers come from.
@@ -352,7 +382,12 @@ impl Asking<'_, '_> {
         )
     }
 
-    fn time(&mut self) -> Result<Option<Time>, Stop> {
+    fn time(&mut self) -> Result<Option<Vouched>, Stop> {
+        let said = match self.look.said {
+            Said::Vouches => return Ok(Some(Vouched::Servers)),
+            Said::Only(network) => Some(network),
+            Said::NotAsked => None,
+        };
         let trusted = self.look.trusted;
         let facts = types::TimeFacts {
             node: self.look.node.octets(),
@@ -360,11 +395,15 @@ impl Asking<'_, '_> {
         };
         let facts = written(|w| facts.encode(w, &EncodeCx::ANY))?;
         let given = self.answers.time.as_ref();
-        Ok(
-            self.count(Number::Time, facts, given.map(|a| (&a.facts, a)), |a| {
-                Time::of(a, trusted)
-            }),
-        )
+        let time = self.count(Number::Time, facts, given.map(|a| (&a.facts, a)), |a| {
+            Time::of(a, trusted).map(Vouched::Person)
+        });
+        if time.is_none()
+            && let Some(open) = self.open.last_mut()
+        {
+            open.said = said;
+        }
+        Ok(time)
     }
 
     fn administrator(&mut self, domain: &RealmDomain) -> Result<Option<String>, Stop> {
@@ -474,7 +513,12 @@ impl Asking<'_, '_> {
                 Err(wrong) => Why::Wrong(wrong),
             },
         };
-        self.open.push(Question { number, facts, why });
+        self.open.push(Question {
+            number,
+            facts,
+            said: None,
+            why,
+        });
         None
     }
 }

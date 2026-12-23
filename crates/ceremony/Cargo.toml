@@ -25,13 +25,17 @@ idl-rt.workspace = true
 aspis-object-id = { workspace = true, features = ["authority"] }
 # Dates, which the time service takes.
 aspis-time = { path = "../time" }
-# The first tree's records.
-aspis-tree = { path = "../tree", default-features = false, features = ["record"] }
+# The first tree's records, and its signed root.
+aspis-tree = { path = "../tree" }
 # The certificates. The enterprise number is an argument here, so never one
 # of the features that give the number for documentation.
 aspis-x509 = { path = "../x509" }
 
 [dev-dependencies]
+# The two services that a run talks to. Its tests run the real ones, over
+# their own models of a disk.
+aspis-authz = { path = "../authz" }
+aspis-keys = { path = "../keys" }
 # The number for documentation, which every test realm has.
 aspis-x509 = { path = "../x509", features = ["example-number"] }
 
@@ -53,3 +57,7 @@ path = "tests/certificates.rs"
 [[test]]
 name = "genesis"
 path = "tests/genesis.rs"
+
+[[test]]
+name = "founding"
+path = "tests/founding.rs"
