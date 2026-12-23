@@ -250,6 +250,30 @@ fn three_collisions_end_an_address_for_a_while() {
     assert!(!tried.contains(&ip));
 }
 
+/// Somebody takes every address while a datagram waits for its neighbor's
+/// card. Nobody can be asked for that card any more, so the client gets its
+/// slot back within a second, and not when the next address is tried.
+#[test]
+fn a_datagram_does_not_wait_for_an_address() {
+    let mut w = settled(config());
+    let first = w.link_local().unwrap();
+    let there = Ipv6Addr::from_bits(first.to_bits() ^ 1);
+    assert_eq!(w.call(there, w.now), Sent::Parked);
+    w.frame(&claim(first, PEER_MAC), w.now);
+    w.frame(&claim(first, PEER_MAC), w.now);
+    assert_eq!(state(&w, first), None);
+    // While the next address is checked, the datagram may wait.
+    assert_eq!(w.waiting(), 1);
+    for _ in 0..2 {
+        let ip = w.stack.addresses().next().unwrap().0;
+        w.frame(&claim(ip, PEER_MAC), w.now);
+    }
+    let failed = |(_, state)| state == AddressState::Failed;
+    assert!(w.stack.addresses().all(failed));
+    w.run(w.now + 2 * SECOND);
+    assert_eq!((w.waiting(), w.given_up), (0, 1));
+}
+
 /// The next run of the server has the same addresses.
 #[test]
 fn a_new_run_keeps_the_addresses() {

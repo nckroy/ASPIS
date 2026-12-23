@@ -1760,7 +1760,13 @@ impl Stack {
         let Some(source) = fits.or_else(|| any().map(|o| o.ip)) else {
             // Every address is still being checked.
             let later = now.saturating_add(self.clock.seconds(1));
-            return self.neighbors.put_off(at, later);
+            self.neighbors.put_off(at, later);
+            // Or they all failed. The next is tried minutes later, and no
+            // client's slot is held for so long.
+            if self.own.iter().flatten().all(Own::is_failed) {
+                self.give_up(&target, out);
+            }
+            return;
         };
         self.neighbors.solicited(at, now, &self.times);
         let message = Outgoing::Solicitation {
