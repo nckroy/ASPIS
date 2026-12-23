@@ -353,6 +353,14 @@ pub fn refusals() -> Vec<Refusal> {
             },
         ),
         (
+            "TLS template without file data past the span",
+            Phdr {
+                vaddr: 0x5001,
+                filesz: 0,
+                ..tls
+            },
+        ),
+        (
             "TLS template overflows",
             Phdr {
                 vaddr: u64::MAX,

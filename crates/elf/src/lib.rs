@@ -38,7 +38,9 @@
 //! - `PT_GNU_STACK` not executable and asking for at most [`MAX_STACK`]
 //!   octets; `PT_TLS` aligned to a power of two of at most
 //!   [`MAX_TLS_ALIGN`], of at most [`MAX_TLS`] octets, its template inside
-//!   a loaded segment.
+//!   a loaded segment. A template without file data, for variables that all
+//!   start as zero, only has to be inside the span: lld puts it between two
+//!   segments, and nobody reads it there.
 //! - `PT_GNU_RELRO` inside one writable `PT_LOAD`. Its start is rounded
 //!   down to a page and its end down to a page; those pages are mapped
 //!   read-only once relocated, and a RELRO shorter than a page after
@@ -948,7 +950,9 @@ pub fn plan(file: &[u8]) -> Result<Plan, Error> {
         if p.filesz > p.memsz || p.memsz > MAX_TLS {
             return Err(Error::BadTls);
         }
-        if !plan.segments().iter().any(|s| s.holds(p.vaddr, p.filesz)) {
+        let empty = p.filesz == 0 && (span.start..=span.end).contains(&p.vaddr);
+        let held = |s: &Segment| s.holds(p.vaddr, p.filesz);
+        if !empty && !plan.segments().iter().any(held) {
             return Err(Error::BadTls);
         }
         plan.tls = Some(Tls {
