@@ -37,16 +37,23 @@ impl Irq {
 
     /// The interrupt of this handler, with an eventcount that it may share
     /// with others.
+    ///
+    /// One that came before, such as the last that the driver's previous run
+    /// caused, found no eventcount, so the kernel masked it until it is
+    /// acknowledged. That is done here, or none would ever come. If the device
+    /// still asks, it comes now.
     pub fn on(handler: CSlot, count: CSlot) -> Irq {
         let handler = InterruptHandler::from(Slot(handler.address));
         if let Err(e) = handler::Calls::set_eventcount(&handler, Slot(count.address)) {
             panic!("an interrupt takes no eventcount: {e:?}");
         }
-        Irq {
+        let irq = Irq {
             handler,
             count: Eventcount::from(Slot(count.address)),
             seen: 0,
-        }
+        };
+        irq.done();
+        irq
     }
 
     /// Waits for the next interrupt, for as long as it takes. The device
