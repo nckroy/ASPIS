@@ -546,3 +546,10 @@ path = "fuzz_targets/authz-state.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "crash-copy"
+path = "fuzz_targets/crash-copy.rs"
+test = false
+doc = false
+bench = false

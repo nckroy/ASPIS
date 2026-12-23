@@ -111,6 +111,12 @@ serde_json = "=1.0.153"
 aspis-keys = { path = "../../crates/keys" }
 # C30a's stored forms of the authorization service, for `authz-state`.
 aspis-authz = { path = "../../crates/authz" }
+# C85's crash copies, for `crash-copy`, and the writer of the core files (C70)
+# that lie in them. `tests/core_dump.rs` parses that writer's cores with
+# `object` above, as a second oracle beside the writer's own reader (ADR 0061,
+# rule 5).
+aspis-crash-copy = { path = "../../crates/crash-copy" }
+aspis-core-dump = { path = "../../crates/core-dump" }
 # C75's packet codec and stack, for the `net-` targets. `testing`
 # adds the second writer of frames, whose good and bad frames are the seeds,
 # and what the stack is watched with.
@@ -137,10 +143,6 @@ fuzz-alloc = { path = "../alloc" }
 # What C29's engine of the network server is given in its tests
 # (`tests/peers.rs`, `tests/peers_heap.rs`).
 aspis-time = { path = "../../crates/time" }
-# The core writer (C70), whose cores `tests/core_dump.rs` parses with
-# `object` above, as a second oracle beside the writer's own reader
-# (ADR 0061, rule 5). It has no dependencies of its own.
-aspis-core-dump = { path = "../../crates/core-dump" }
 # A second Argon2id, written apart from RustCrypto's, for `tests/argon2.rs`
 # (ADR 0069, rule 8): libcrux has none. In fuzz/ only (ADR 0068, rule 3), and
 # pinned exactly, as the other oracles are. Its default feature brings in

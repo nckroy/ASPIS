@@ -75,6 +75,8 @@ fn rows_count_the_generated_code_they_fuzz() {
     assert_eq!(parts("key-record"), [Part::Whole(interfaces)]);
     // The authorization service's log is read through the audit log's.
     assert_eq!(parts("authz-state"), [Part::Whole(interfaces)]);
+    // A crash copy's head has an interface of its own.
+    assert_eq!(parts("crash-copy"), [Part::Whole(interfaces)]);
     for name in ["call-envelope", "call-text", "idl-bind"] {
         assert_eq!(parts(name), parts("idl-decode"), "{name}");
     }
@@ -92,6 +94,7 @@ fn rows_count_the_generated_code_they_fuzz() {
         "tree-record",
         "key-record",
         "authz-state",
+        "crash-copy",
     ];
     for t in TARGETS {
         if !t.name.starts_with("idl-kernel-") && !some.contains(&t.name) {

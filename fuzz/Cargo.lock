@@ -171,6 +171,17 @@ name = "aspis-core-dump"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-crash-copy"
+version = "0.1.0"
+dependencies = [
+ "aspis-core-dump",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-crypto"
 version = "0.1.0"
 dependencies = [
@@ -1224,6 +1235,7 @@ dependencies = [
  "aspis-call",
  "aspis-ceremony",
  "aspis-core-dump",
+ "aspis-crash-copy",
  "aspis-crypto",
  "aspis-elf",
  "aspis-entropy",

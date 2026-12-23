@@ -483,8 +483,9 @@ fn a_change_selects_its_targets() {
     // authorization-tree.abnf and the records' generated grammar,
     // authzen-answer, whose one-way check matches against authzen.abnf,
     // key-record, whose oracle matches against its records', the rpc-
-    // targets, whose oracles match against call-header.abnf, and
-    // authz-state, whose oracle matches against the audit log's.
+    // targets, whose oracles match against call-header.abnf, authz-state,
+    // whose oracle matches against the audit log's, and crash-copy, whose
+    // oracle matches against its head's.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -517,7 +518,8 @@ fn a_change_selects_its_targets() {
             "key-record",
             "rpc-frame",
             "rpc-translate",
-            "authz-state"
+            "authz-state",
+            "crash-copy"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -557,16 +559,17 @@ fn a_change_selects_its_targets() {
     idl_rt.extend([DEVICE, "boot-manifest", "call-reader"]);
     // C27's records are read through a generated binding, of their own
     // interface, and hold object IDs. So are C25's, and so do they. C30a's
-    // log is read through the audit log's, whose IDs are octets there.
+    // log is read through the audit log's, whose IDs are octets there. A
+    // crash copy's head (C85) is read through a binding too, and holds none.
     let tree = ["tree-proof", "tree-root", "tree-record"];
-    let records = ["tree-record", "key-record", "authz-state"];
+    let records = ["tree-record", "key-record", "authz-state", "crash-copy"];
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
     idl_rt.extend(["tree-record", "authzen-answer", "key-record"]);
     // C29's frames, whose messages are made with idl-rt and aspis-call.
     let rpc = ["rpc-frame", "rpc-translate"];
     idl_rt.extend(rpc);
-    idl_rt.push("authz-state");
+    idl_rt.extend(["authz-state", "crash-copy"]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -589,10 +592,18 @@ fn a_change_selects_its_targets() {
     );
     // The tree's other interface isn't read by the records' target.
     assert_eq!(names(&["interfaces/aspis/tree/v1.idl"]), and(&idl3, judged));
-    // The records import the type of a date, and so does the audit log.
+    // The records import the type of a date, and so do the audit log and a
+    // crash copy's head.
     assert_eq!(
         names(&["interfaces/aspis/time/date/v1.idl"]),
-        and(&and(&idl3, judged), &["tree-record", "authz-state"])
+        and(
+            &and(&idl3, judged),
+            &["tree-record", "authz-state", "crash-copy"]
+        )
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/crash/record/v1.idl"]),
+        and(&and(&idl3, judged), &["crash-copy"])
     );
     assert_eq!(
         names(&["interfaces/aspis/audit/v1.idl"]),
@@ -640,8 +651,8 @@ fn a_change_selects_its_targets() {
     // targets hash with it, and verify a composite signature. key-record
     // opens keys, `net-stack`'s identifiers and random numbers are its
     // hashes, `quic-handshake`'s TLS has all its cryptography from it, and
-    // `authz-state`'s hashes are too. `net-dhcp`'s names are fixed, so it
-    // isn't among them.
+    // `authz-state`'s hashes are too, and so is all of `crash-copy`'s.
+    // `net-dhcp`'s names are fixed, so it isn't among them.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -657,7 +668,13 @@ fn a_change_selects_its_targets() {
     ];
     let last = and(
         &tree,
-        &["key-record", "net-stack", "quic-handshake", "authz-state"],
+        &[
+            "key-record",
+            "net-stack",
+            "quic-handshake",
+            "authz-state",
+            "crash-copy",
+        ],
     );
     // The object store's encryption is aspis-crypto's too (C22).
     let store = ["store-format", "store-mount"];
@@ -687,7 +704,8 @@ fn a_change_selects_its_targets() {
                 "net-stack",
                 "quic-datagram",
                 "quic-handshake",
-                "authz-state"
+                "authz-state",
+                "crash-copy"
             ]
         )
     );
@@ -780,7 +798,7 @@ fn a_change_selects_its_targets() {
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
     core.extend(rpc);
-    core.push("authz-state");
+    core.extend(["authz-state", "crash-copy"]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -806,6 +824,18 @@ fn a_change_selects_its_targets() {
     for file in ["src/state.rs", "tests/data/golden.txt"] {
         let file = format!("crates/authz/{file}");
         assert_eq!(names(&[&file]), ["authz-state"], "{file}");
+    }
+    // C85's crate, and the writer of the core files that lie in a copy.
+    for file in [
+        "crash-copy/src/open.rs",
+        "crash-copy/tests/data/golden.txt",
+        "core-dump/src/write.rs",
+    ] {
+        assert_eq!(
+            names(&[&format!("crates/{file}")]),
+            ["crash-copy"],
+            "{file}"
+        );
     }
     // C75's crate.
     let net = ["net-frame", "net-stack", "net-dhcp"];
@@ -1038,9 +1068,9 @@ fn nightly_shards() {
     // the shards to 8, 8 or 7 each; C31's one to 59, 8 or 7 each; C25's one
     // to 60, 8 or 7 each; C75's two to 62, 8 or 7 each; C29's four to 66,
     // and the shards to 9, 8 or 7 each; C30a's one to 67, 8 or 7 each;
-    // C75's `net-dhcp` to 68, 8 or 7 each. At 73 targets a shard would hold
-    // 9 (466 s), and a tenth comes (docs/design/call-language.md, "Seams
-    // for later", `--shard`).
+    // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
+    // each. At 73 targets a shard would hold 9 (466 s), and a tenth comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1158,6 +1188,7 @@ fn coverage_is_counted_on_the_parsers() {
     }
     assert_eq!(dirs("key-record"), ["crates/keys/src"]);
     assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
+    assert_eq!(dirs("crash-copy"), ["crates/crash-copy/src"]);
     for name in ["net-frame", "net-stack", "net-dhcp"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }

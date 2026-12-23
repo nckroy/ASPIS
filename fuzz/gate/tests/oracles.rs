@@ -2560,3 +2560,195 @@ fn the_authz_model_stands_alone() {
         }
     }
 }
+
+/// `crash-copy`'s checks (C85) fail on a reader, an opener or a choice of a
+/// place that is wrong, and its seeds end as their names say.
+#[test]
+fn crash_copy_checks_catch_a_wrong_reader() {
+    use aspis_crash_copy::{
+        OpenError, Room,
+        page::PageError,
+        places::{Places, Stored},
+    };
+    use fuzz_gate::{
+        crash_model::{self as model, Place},
+        crash_targets::*,
+    };
+    fn fails<T>(check: impl FnOnce() -> T) -> bool {
+        panics(|| {
+            check();
+        })
+    }
+    common::on_big_stack(|| {
+        // A head: another field, another page, other octets under the tags, a
+        // refusal; and what isn't one.
+        let page: [u8; 4_096] = golden("both", "page").try_into().unwrap();
+        let good = read(&page).unwrap().unwrap();
+        let ok = |read: &Read| check_head(&page, Ok(Some(read.clone())));
+        assert_eq!(ok(&good), "head");
+        assert_eq!(good.covered, golden("both", "associated_data"));
+        let mut other = good.clone();
+        other.head.holes += 1;
+        assert!(fails(|| ok(&other)));
+        let mut other = good.clone();
+        other.again[4_095] ^= 1;
+        assert!(fails(|| ok(&other)));
+        let mut other = good.clone();
+        other.covered.pop();
+        assert!(fails(|| ok(&other)));
+        assert!(fails(|| check_head(&page, Err(PageError::Damaged))));
+        assert!(fails(|| check_head(&page, Ok(None))));
+        let mut bad = page;
+        bad[100] ^= 1;
+        assert!(fails(|| check_head(&bad, Ok(Some(good.clone())))));
+        assert!(!fails(|| check_head(&bad, Err(PageError::Damaged))));
+        let later = model::page(&[0, 2, 1]);
+        for (e, wrong) in [
+            (PageError::Format(2), false),
+            (PageError::Format(3), true),
+            (PageError::Method(1), true),
+            (PageError::Damaged, true),
+        ] {
+            assert_eq!(fails(|| check_head(&later, Err(e))), wrong, "{e:?}");
+        }
+
+        // An opener: a file of other octets, or a part of it, that passes for
+        // the whole; a wrong reason; a wrong piece; octets of a piece that
+        // was changed.
+        let copy = &FIXED[2];
+        let core = &copy.core;
+        let whole = core.len() as u32;
+        let open = |want: Result<(), (&'static str, usize)>, got, out: &[u8]| {
+            let want = want.map(|()| core.clone());
+            fails(|| check_open(core, want, got, out))
+        };
+        assert!(!open(Ok(()), Ok(whole), core));
+        assert!(open(Ok(()), Ok(whole - 1), core));
+        assert!(open(Ok(()), Ok(whole), &core[..core.len() - 1]));
+        assert!(open(Ok(()), Err(OpenError::Refused), &[]));
+        let mut wrong = core.clone();
+        wrong[70_000] ^= 1;
+        assert!(open(Ok(()), Ok(whole), &wrong));
+        let second = Err(("piece", 1));
+        assert!(!open(second, Err(OpenError::Piece(1)), &core[..65_536]));
+        assert!(open(second, Err(OpenError::Piece(2)), &core[..65_536]));
+        assert!(open(second, Err(OpenError::Piece(1)), &core[..65_537]));
+        assert!(open(second, Ok(whole), core));
+        assert!(!open(Err(("refused", 0)), Err(OpenError::Refused), &[]));
+        assert!(open(Err(("refused", 0)), Err(OpenError::NoSuchKey), &[]));
+
+        // The model works on its own: the copy's key opens what the library
+        // sealed, and the pieces are three.
+        assert_eq!(copy.head.pieces, 3);
+
+        // A choice: another place, and other finds.
+        let one = |sequence, seconds| Place::Copy {
+            sequence,
+            server: b"a".to_vec(),
+            seconds,
+        };
+        let mut places = vec![Place::Empty; 16];
+        let mut disk = Disk::default();
+        let mut room = Box::new(Room::new());
+        let found = Places::read(&mut disk, &mut room).unwrap();
+        let choice = |want: &[Place], place| fails(|| check_choice(want, &found, b"a", place));
+        assert!(!choice(&places, 0));
+        assert!(choice(&places, 1));
+        places[3] = one(5, None);
+        assert!(choice(&places, 0));
+        // The rules, one after another.
+        places[4] = one(4, Some(9));
+        assert_eq!(model::choose(&places, b"a"), (4, "own"));
+        assert_eq!(model::choose(&places, b"b"), (0, "free"));
+        assert_eq!(model::next_sequence(&places), 6);
+        let day = 86_400;
+        assert!(model::expired(&places, 9 + 30 * day - 1).is_empty());
+        assert_eq!(model::expired(&places, 9 + 30 * day), [4]);
+
+        // The disk afterwards: a copy that isn't where the answer says, or
+        // not wholly there, and one that is only half erased.
+        let empty = vec![Place::Empty; 16];
+        let after = |octets: &[u8]| {
+            use aspis_crash_copy::Medium;
+            let mut disk = Disk::default();
+            disk.write(0, octets).unwrap();
+            disk
+        };
+        let small = &FIXED[0].place;
+        let stored = |after: &Disk, got| fails(|| check_stored(&empty, &disk, after, got));
+        assert!(!stored(&after(small), Stored::At(0)));
+        assert!(stored(&after(small), Stored::At(1)));
+        assert!(stored(&after(small), Stored::Nothing));
+        assert!(stored(&after(small), Stored::Already(0)));
+        assert!(stored(&after(&small[..4_096]), Stored::At(0)));
+        let after_store = after(small);
+        let old = [one(1, Some(0))];
+        let now = 30 * day;
+        let expired = |after: &Disk, erased| {
+            let before = after_store.clone();
+            fails(|| check_expired(&old, now, &before, after, erased))
+        };
+        assert!(!expired(&Disk::default(), 1));
+        assert!(expired(&Disk::default(), 0));
+        assert!(expired(&after(&[&[0; 4_096], &small[4_096..]].concat()), 1));
+        assert!(expired(&after(small), 1));
+
+        // The seeds that change a copy, or fill a disk, do what they say.
+        let seeds = crash_seeds();
+        for (name, ends) in [
+            ("copy-administrator", "opened"),
+            ("copy-emergency", "opened"),
+            ("copy-both-emergency", "opened"),
+            ("copy-other-key", "refused"),
+            ("copy-no-emergency-key", "no-such-key"),
+            ("copy-body", "body"),
+            ("copy-first-piece", "piece"),
+            ("copy-last-piece", "piece"),
+            ("copy-piece-doubled", "piece"),
+            ("copy-pieces-changed-over", "piece"),
+            ("copy-piece-dropped", "piece"),
+            ("copy-run", "opened"),
+            ("copy-run-tag", "refused"),
+            ("copy-page-hash", "damaged"),
+            ("copy-other-wrapped", "opened"),
+            ("copy-own-wrapped", "refused"),
+            ("copy-zero-point", "refused"),
+            ("copy-longer-than-it-is", "damaged"),
+            ("copy-last-read-fails", "medium"),
+            ("copy-no-head", "empty"),
+            ("disk-own", "own"),
+            ("disk-own-same-number", "own"),
+            ("disk-empty", "free"),
+            ("disk-damaged", "free"),
+            ("disk-full", "oldest"),
+            ("disk-full-doubled", "doubled"),
+            ("disk-later", "all-later"),
+            ("disk-day-30", "expired"),
+            ("disk-day-29", "kept"),
+            ("disk-long-ago", "expired"),
+            ("disk-before-1970", "kept"),
+            ("disk-both-ends-turned", "kept"),
+            ("disk-already", "already"),
+            ("page-behind", "damaged"),
+            ("head-later", "later-format"),
+            ("head-lengths-longest", "head"),
+            ("head-lengths-a-piece-short", "damaged"),
+        ] {
+            let kinds = crash_kinds(&call_seed(seeds.clone(), name));
+            assert!(kinds.contains(&ends), "{name}: {kinds:?}");
+        }
+    });
+}
+
+/// `crash-copy`'s model takes no code from any ASPIS crate or from the gate.
+#[test]
+fn the_crash_model_stands_alone() {
+    let path = common::root().join("fuzz/gate/src/crash_model.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+    for line in code {
+        for name in ["aspis_", "crate::", "super::"] {
+            assert!(!line.contains(name), "{line}");
+        }
+    }
+}

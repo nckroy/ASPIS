@@ -316,7 +316,8 @@ where
 /// one, don't call this.
 ///
 /// A copy without a time stays, and so does one from the future: the clock may
-/// have been wrong, and an erased copy can't come back.
+/// have been wrong, and an erased copy can't come back. So does one whose age
+/// no `i64` holds, since no clock gave such a time.
 pub fn expire<D: Medium + ?Sized>(
     disk: &mut D,
     now: i64,
