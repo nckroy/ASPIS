@@ -3,7 +3,7 @@
 
 //! What the records share: their heads, and their encoding.
 
-use aspis_crypto::composite;
+use aspis_crypto::{composite, xwing};
 use aspis_interfaces::aspis::keys::record::v1::{MINOR, consts, types};
 use idl_rt::{
     view::{Array, Elem, Seq},
@@ -21,6 +21,12 @@ const _: () = {
         consts::WRAPPED_KEY_LEN as usize
             == composite::PRIVATE_KEY_LEN + aspis_crypto::aead::TAG_LEN
     );
+    // A root key's file wraps two secrets under one tag.
+    assert!(
+        consts::WRAPPED_ROOT_LEN as usize
+            == composite::PRIVATE_KEY_LEN + xwing::SECRET_KEY_LEN + aspis_crypto::aead::TAG_LEN
+    );
+    assert!(consts::EMERGENCY_KEY_LEN as usize == xwing::PUBLIC_KEY_LEN);
     assert!(consts::MAX_ROWS as usize == crate::ROWS);
     assert!(consts::MAX_REALM as usize == aspis_x509::RealmDomain::MAX_LEN);
 };

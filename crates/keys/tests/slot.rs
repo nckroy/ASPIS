@@ -7,7 +7,7 @@ mod common;
 
 use std::num::NonZeroU32;
 
-use aspis_crypto::composite::CompositeSignature;
+use aspis_crypto::{composite::CompositeSignature, hash::sha3_256};
 use aspis_keys::{
     Purpose, Slot, SlotError, Unknown, WrappingKey, WrappingKeys,
     slot::{MAX_FORMER, MAX_LEN},
@@ -56,6 +56,13 @@ fn full_tail() -> Vec<(u16, Vec<u8>)> {
     ]
 }
 
+/// The same with an emergency key.
+fn emergency_tail() -> Vec<(u16, Vec<u8>)> {
+    let mut fields = full_tail();
+    fields.push((16, long(&emergency_octets().1)));
+    fields
+}
+
 fn refusal(octets: &[u8]) -> SlotError {
     Slot::decode(octets).expect_err("a refusal")
 }
@@ -82,7 +89,8 @@ fn rewrite_the_golden_file() {
     out.push_str(
         "#\n\
          # Records of aspis.keys.record/1, made of aspis-x509's test keys, which\n\
-         # are public and protect nothing. tests/common/mod.rs makes them.\n",
+         # are public and protect nothing. tests/common/mod.rs makes them, and\n\
+         # golden.py those with an emergency key, apart from this crate.\n",
     );
     for (name, octets) in golden_records() {
         out += &format!("{name} {}\n", to_hex(&octets));
@@ -105,6 +113,8 @@ fn the_format_is_the_one_written_by_hand() {
         }
     }
     assert!(first.octets() == golden("slot-first"));
+    let emergency = full().with("tail", &tail(&emergency_tail()));
+    assert!(emergency == golden("slot-emergency"));
 }
 
 #[test]
@@ -123,7 +133,15 @@ fn a_slot_reads_back() {
     assert_eq!(slot.key_table, Some(id(0x1_0001, 5)));
     assert_eq!(slot.realm.as_ref().unwrap().as_str(), REALM);
     assert!((0..8).all(|row| slot.wrapping_keys.get(row).is_some()));
+    assert_eq!(slot.emergency, None);
     assert!(encoded(&slot).unwrap() == golden("slot-full"));
+
+    let slot = Slot::decode(&golden("slot-emergency")).unwrap();
+    let key = slot.emergency.as_ref().unwrap();
+    assert_eq!(key.octets(), emergency_octets().1);
+    assert_eq!(*key.digest(), sha3_256(key.octets()));
+    assert_eq!(slot.realm.as_ref().unwrap().as_str(), REALM);
+    assert!(encoded(&slot).unwrap() == golden("slot-emergency"));
 
     let slot = Slot::decode(&golden("slot-first")).unwrap();
     assert_eq!(slot.incarnation, NonZeroU32::MIN);
@@ -180,6 +198,13 @@ fn each_field_is_checked() {
     key_of_zeros[5..].fill(0);
     let mut private = slot.get("private_key").to_vec();
     private[4] ^= 1;
+    let public = emergency_octets().1;
+    let changed = |at: usize, octets: &[u8]| {
+        let mut key = public.clone();
+        key[at..at + octets.len()].copy_from_slice(octets);
+        key
+    };
+    let emergency = |key: &[u8]| tail(&[(16, long(key))]);
     let realm = |r: &str| optional(15, long(r.as_bytes()));
 
     let cases: Vec<(&str, Vec<u8>, SlotError)> = vec![
@@ -241,7 +266,15 @@ fn each_field_is_checked() {
         ("tail", realm("none.invalid"), Malformed),
         ("tail", optional(15, long(b"realm\xff.test")), Malformed),
         // A field of a later minor, which would have a later format too.
-        ("tail", tail(&[(16, vec![1])]), Malformed),
+        ("tail", tail(&[(17, vec![1])]), Malformed),
+        ("tail", emergency(&[]), Malformed),
+        ("tail", emergency(&public[1..]), Malformed),
+        ("tail", emergency(&[&public[..], &[0]].concat()), Malformed),
+        // ML-KEM's coefficients are under its modulus, 3,329: the first, and
+        // the last of the 768.
+        ("tail", emergency(&changed(0, &[0x01, 0x0d])), Malformed),
+        ("tail", emergency(&changed(1150, &[0x10, 0xd0])), Malformed),
+        ("tail", emergency(&changed(0, &[0xff; 1216])), Malformed),
         (
             "tail",
             tail(&[full_tail()[1].clone(), full_tail()[0].clone()]),
@@ -267,6 +300,10 @@ fn each_field_is_checked() {
         ("former", formers(&[former(1)])),
         ("tail", optional(12, long(b"x"))),
         ("tail", tail(&[])),
+        ("tail", tail(&emergency_tail())),
+        // Alone, and one with 3,328 for the last coefficient.
+        ("tail", emergency(&public)),
+        ("tail", emergency(&changed(1150, &[0x00, 0xd0]))),
     ] {
         let changed = slot.with(name, &value);
         let slot = Slot::decode(&changed).expect(name);
@@ -325,13 +362,13 @@ fn lengths_are_bounded() {
     }
 }
 
-/// What a slot takes: 2,820 octets at first, 3,693 at most.
+/// What a slot takes: 2,820 octets at first, 4,919 at most.
 #[test]
 fn a_slot_is_far_under_its_bound() {
     let label = "a".repeat(63);
     let realm = format!("{label}.{label}.{label}.{}", "a".repeat(57));
     assert_eq!(realm.len(), 249);
-    let most = encoded(&full_slot(&realm)).unwrap();
+    let most = encoded(&emergency_slot(&realm)).unwrap();
     println!(
         "slot: first {}, full {}, most {}; rows {} and {}",
         golden("slot-first").len(),
@@ -341,7 +378,8 @@ fn a_slot_is_far_under_its_bound() {
         golden("row-tree").len(),
     );
     assert_eq!(golden("slot-first").len(), 2_820);
-    assert_eq!(most.len(), 3_693);
+    assert_eq!(encoded(&full_slot(&realm)).unwrap().len(), 3_693);
+    assert_eq!(most.len(), 4_919);
     assert!(Slot::decode(&most).is_ok());
 }
 

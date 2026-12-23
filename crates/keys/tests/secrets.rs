@@ -8,7 +8,9 @@ mod common;
 use std::fmt::Debug;
 
 use aspis_crypto::composite::CompositeSigningKey;
-use aspis_keys::{Page, PrivateKey, Record, Slot};
+use aspis_keys::service::Client;
+use aspis_keys::{Page, PrivateKey, Record, RecoveryKey, RootFile, Slot};
+use common::model::*;
 use common::*;
 
 fn print(value: &dyn Debug) -> [String; 2] {
@@ -28,7 +30,7 @@ fn no_type_prints_a_secret() {
     }
     assert!(shows(&to_hex(&wrapping[2]), &secrets));
 
-    let slot = full_slot(REALM);
+    let slot = emergency_slot(REALM);
     let record = slot.encode().unwrap();
     let row = tree_row();
     let sealed = golden("row-tree");
@@ -37,7 +39,12 @@ fn no_type_prints_a_secret() {
     let open: Box<CompositeSigningKey> = row.open(&wrapping_key(3)).unwrap();
     let private = PrivateKey::of(&open);
     let page = Page::Key(row.clone());
-    let values: [(&str, &dyn Debug); 9] = [
+    let (emergency, _) = emergency_octets();
+    secrets.push(&emergency);
+    let both = root_secrets("tree");
+    let values: [(&str, &dyn Debug); 11] = [
+        ("emergency secret", &both.emergency),
+        ("root secrets", &both),
         ("slot", &slot),
         ("wrapping keys", &slot.wrapping_keys),
         ("wrapping key", &wrapping_key(3)),
@@ -54,6 +61,11 @@ fn no_type_prints_a_secret() {
         }
     }
     assert_eq!(format!("{:?}", wrapping_key(3)), "WrappingKey(..)");
+    assert_eq!(format!("{:?}", both.emergency), "EmergencySecret(..)");
+    // The public key shows the first octets of its digest.
+    let shown = format!("{:?}", slot.emergency.as_ref().unwrap());
+    let digest = to_hex(emergency_key().digest());
+    assert_eq!(shown, format!("EmergencyKey({}..)", &digest[..16]));
     assert_eq!(format!("{private:?}"), "PrivateKey(..)");
     assert_eq!(format!("{record:?}"), "Record(..)");
 }
@@ -70,4 +82,51 @@ fn no_refusal_shows_a_secret() {
             assert!(!shows(&format!("{e:?}"), &secrets), "octet {at}");
         }
     }
+}
+
+/// The disk never has the emergency secret, nor the root key or the recovery
+/// key, at any point of a founding, and neither does what the service says.
+/// The file has both secrets only encrypted. What is left on the stack and in
+/// freed memory is `crates/rt/tests/root_key_stack.rs`' business.
+#[test]
+fn the_emergency_secret_is_in_no_place_but_the_file() {
+    let world = World::new(1);
+    let mut keys = world.start(true);
+    settle(&mut keys);
+    let us = Client(1);
+    let mut said = String::new();
+    let mut disks = vec![world.see().disk.clone()];
+    let saved = save_root(&mut keys, us, about_root()).unwrap();
+    said += &format!("{keys:?} {:?}", keys.status());
+    disks.push(world.see().disk.clone());
+    keys.end_root(us).unwrap();
+    keys.certify_node(REALM, 1_800_000_000, Some(&saved.emergency))
+        .unwrap();
+    settle(&mut keys);
+    said += &format!("{keys:?} {:?} {:?}", keys.status(), world.see().notes);
+    disks.push(world.see().disk.clone());
+
+    let recovery = RecoveryKey::new(&saved.recovery).unwrap();
+    let file = RootFile::read(&saved.file).unwrap();
+    let opened = file.open(&recovery).unwrap();
+    let secrets: [&[u8]; 3] = [
+        opened.emergency.octets(),
+        opened.private_key.octets(),
+        &saved.recovery,
+    ];
+    assert!(!shows(&said, &secrets));
+    let has = |octets: &[u8]| {
+        let any = |secret: &&[u8]| {
+            let pieces = secret.as_chunks::<16>().0;
+            pieces.iter().any(|p| octets.windows(16).any(|w| w == p))
+        };
+        secrets.iter().any(any)
+    };
+    assert!(has(&saved.recovery) && !has(&saved.file));
+    for disk in &disks {
+        assert!(!disk.slot.iter().any(|copy| has(copy)));
+        assert!(!disk.objects.values().flatten().any(|page| has(page)));
+    }
+    let slot = disks[2].slot().unwrap();
+    assert_eq!(*slot.emergency.unwrap().digest(), saved.emergency);
 }

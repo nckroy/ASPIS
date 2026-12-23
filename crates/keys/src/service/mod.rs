@@ -35,12 +35,13 @@ use aspis_object_id::{Block, ObjectId, Uuid};
 use aspis_x509::RealmDomain;
 
 pub use calls::{ManageError, SignError};
-pub use root::{Client, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, STAGED};
+pub use root::{Client, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, RootPublic, STAGED};
 use store::Unsettled;
 
 use crate::{
     Composite, Purpose, ROWS, Row, Scheme, Slot,
     decide::Seen,
+    emergency::{EmergencyDigest, EmergencyKey},
     job::Found,
     row::{About, Date},
     world::{
@@ -221,6 +222,8 @@ pub struct Status {
     pub realm: Option<RealmDomain>,
     /// Whether a realm's root key is there.
     pub root_key: bool,
+    /// The digest of the emergency public key that is stored, if there is one.
+    pub emergency: Option<EmergencyDigest>,
 }
 
 /// A row of `list`'s answer.
@@ -333,6 +336,9 @@ pub struct Keys<W, S: Scheme = Composite> {
     spare: Option<Found>,
     /// The realm's root key, while a client has a session with it.
     root: Option<root::Session<S::Key>>,
+    /// The emergency public key of the last root key that `end` erased. A
+    /// `certify_node` that names it stores it. It is no secret.
+    emergency: Option<EmergencyKey>,
     /// When the search under way began.
     asked: Option<Time>,
     /// Searches in a row that found nothing.
@@ -363,6 +369,7 @@ const NOBODY: Status = Status {
     former: None,
     realm: None,
     root_key: false,
+    emergency: None,
 };
 
 impl<W: World, S: Scheme> Keys<W, S> {
@@ -387,6 +394,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             block: None,
             spare: None,
             root: None,
+            emergency: None,
             asked: None,
             nothing: 0,
             due: Time(0),
@@ -443,6 +451,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             former: slot.and_then(|s| s.former.first().copied()),
             realm: slot.and_then(|s| s.realm.clone()),
             root_key: self.has_root_key(),
+            emergency: slot.and_then(|s| s.emergency.as_ref()).map(|e| *e.digest()),
         }
     }
 
@@ -543,11 +552,13 @@ impl<W: World, S: Scheme> Keys<W, S> {
         find(true).or_else(|| find(false))
     }
 
-    /// Clears everything that is secret but the slot, and gives a search up.
+    /// Clears everything that is secret but the slot, with what a root key's
+    /// session left, and gives a search up.
     fn forget(&mut self) {
         self.places = [const { Place::Empty }; ROWS];
         self.spare = None;
         self.root = None;
+        self.emergency = None;
         self.world.job().cancel();
         self.asked = None;
         self.table = None;

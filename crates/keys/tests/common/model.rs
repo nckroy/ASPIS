@@ -21,9 +21,9 @@ use aspis_keys::job::{Found, Job};
 use aspis_keys::row::PAGE;
 use aspis_keys::scheme::{Signature, Statement};
 use aspis_keys::secret::PrivateKey;
-use aspis_keys::service::{Keys, Phase, Status};
+use aspis_keys::service::{Client, Keys, Phase, ROOT_PIECE, RootError, Status};
 use aspis_keys::world::*;
-use aspis_keys::{Page, Purpose, ROWS, Row, Scheme, Slot};
+use aspis_keys::{AboutRoot, EmergencyDigest, Page, Purpose, ROWS, Row, Scheme, Slot};
 use aspis_object_id::{Counter, ObjectId, Uuid};
 
 // ---- Numbers ------------------------------------------------------------
@@ -900,6 +900,39 @@ pub fn settle<S: Scheme>(keys: &mut Keys<World, S>) -> Status {
     });
     turn(keys);
     keys.status()
+}
+
+/// A root key's file, and what was given out with it.
+#[derive(Clone)]
+pub struct Saved {
+    pub public: Vec<u8>,
+    pub emergency: EmergencyDigest,
+    pub file: Vec<u8>,
+    pub recovery: [u8; 32],
+}
+
+/// Makes a root key and saves it, up to a good `check`: what comes before the
+/// `end` of a founding's session. The service has a spare.
+pub fn save_root<S: Scheme>(
+    keys: &mut Keys<World, S>,
+    client: Client,
+    about: AboutRoot,
+) -> Result<Saved, RootError> {
+    let made = keys.make_root(client, about)?;
+    let (public, emergency) = (made.public_key.to_vec(), *made.emergency);
+    keys.seal_root(client)?;
+    let file = keys.sealed_root(client)?.to_vec();
+    let recovery = *keys.root_recovery(client)?;
+    for (n, piece) in file.chunks(ROOT_PIECE).enumerate() {
+        keys.fill_root(client, (n * ROOT_PIECE) as u16, piece)?;
+    }
+    keys.check_root(client, file.len() as u16, &recovery)?;
+    Ok(Saved {
+        public,
+        emergency,
+        file,
+        recovery,
+    })
 }
 
 /// The digest that the tests have signed.

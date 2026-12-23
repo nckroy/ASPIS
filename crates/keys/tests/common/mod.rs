@@ -13,8 +13,8 @@ use std::sync::LazyLock;
 
 use aspis_crypto::composite::{CompositeSigningKey, CompositeVerifyingKey};
 use aspis_keys::{
-    About, AboutRoot, PrivateKey, Purpose, RecoveryKey, RootFile, Row, Signs, Slot, WrappingKey,
-    row::Date,
+    About, AboutRoot, EmergencyKey, EmergencySecret, PrivateKey, Purpose, RecoveryKey, RootFile,
+    RootSecrets, Row, Signs, Slot, WrappingKey, row::Date,
 };
 use aspis_object_id::{ObjectId, Uuid, authority};
 use aspis_x509::RealmDomain;
@@ -171,7 +171,8 @@ pub fn first_slot() -> Slot {
     Slot::new(&key("genesis").open())
 }
 
-/// The longest slot there is, but for the realm's name.
+/// The longest slot there is without an emergency key, but for the realm's
+/// name.
 pub fn full_slot(realm: &str) -> Slot {
     let mut slot = first_slot();
     for row in 0..8 {
@@ -187,6 +188,13 @@ pub fn full_slot(realm: &str) -> Slot {
     };
     slot.key_table = Some(id(0x1_0001, 0x0005));
     slot.realm = Some(RealmDomain::parse(realm).unwrap());
+    slot
+}
+
+/// The same with an emergency key.
+pub fn emergency_slot(realm: &str) -> Slot {
+    let mut slot = full_slot(realm);
+    slot.emergency = Some(emergency_key());
     slot
 }
 
@@ -228,6 +236,29 @@ pub const RECOVERY: [u8; 32] = {
     octets
 };
 
+/// The emergency pair of the golden records, the secret and the public key:
+/// the first test vector of X-Wing's draft, so no code of ours made it.
+pub fn emergency_octets() -> ([u8; 32], Vec<u8>) {
+    let text = include_str!("../../../crypto/tests/data/xwing-11.json");
+    let field = |name: &str| {
+        let (_, rest) = text.split_once(&format!("\"{name}\": \"")).unwrap();
+        hex(rest.split('"').next().unwrap())
+    };
+    (field("sk").try_into().unwrap(), field("pk"))
+}
+
+pub fn emergency_key() -> EmergencyKey {
+    EmergencyKey::new(&emergency_octets().1).unwrap()
+}
+
+/// The two secrets of the root key that is this test key.
+pub fn root_secrets(name: &str) -> RootSecrets {
+    RootSecrets {
+        private_key: PrivateKey::copied(&key(name).private).unwrap(),
+        emergency: EmergencySecret::new(&emergency_octets().0).unwrap(),
+    }
+}
+
 /// The realm of the golden root key's file, and its first root.
 pub fn about_root() -> AboutRoot {
     AboutRoot {
@@ -241,7 +272,7 @@ pub fn root_file() -> RootFile {
     let root = key("root");
     RootFile::seal(
         about_root(),
-        &PrivateKey::copied(&root.private).unwrap(),
+        &root_secrets("root"),
         &root.public,
         &RecoveryKey::new(&RECOVERY).unwrap(),
         &[0xb0; 12],
@@ -271,6 +302,7 @@ pub fn golden_records() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("slot-first", slot(first_slot())),
         ("slot-full", slot(full_slot(REALM))),
+        ("slot-emergency", slot(emergency_slot(REALM))),
         ("row-operational", row(node_row())),
         ("row-tree", row(tree_row())),
         ("root-file", root_file().octets().unwrap().octets().to_vec()),

@@ -97,7 +97,7 @@ fn a_signature_is_good_for_one_purpose() {
 fn the_genesis_key_certifies_the_operational_key() {
     let (world, mut keys, _) = service();
     let realm = longest_realm();
-    let der = keys.certify_node(&realm, NOW).unwrap();
+    let der = keys.certify_node(&realm, NOW, None).unwrap();
     println!("with a realm of 249 octets: {} octets", der.len());
     assert!(der.len() <= MAX_CERTIFICATE);
 
@@ -124,20 +124,20 @@ fn the_genesis_key_certifies_the_operational_key() {
     verify(&public("spare"), &domain, at(0)).unwrap_err();
 
     // A repeat is another certificate, with a serial number of its own.
-    let again = keys.certify_node(&realm, NOW).unwrap();
+    let again = keys.certify_node(&realm, NOW, None).unwrap();
     let again = Certificate::decode(&again).unwrap();
     assert_ne!(again.serial(), certificate.serial());
 
     // The realm holds after a start.
     let refused = Err(ManageError::OtherRealm);
-    assert_eq!(keys.certify_node(REALM, NOW), refused);
+    assert_eq!(keys.certify_node(REALM, NOW, None), refused);
     drop(keys);
     world.reboot();
     world.sim().stock = vec![found("workload")];
     let mut keys = world.start_with::<Composite>(true);
     until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
-    assert_eq!(keys.certify_node(REALM, NOW), refused);
-    keys.certify_node(&realm, NOW).unwrap();
+    assert_eq!(keys.certify_node(REALM, NOW, None), refused);
+    keys.certify_node(&realm, NOW, None).unwrap();
 }
 
 /// The key service, the certificate library and the time service take the
@@ -165,7 +165,7 @@ fn one_number_of_seconds_is_one_date_to_all() {
         let library = UnixTime::new(seconds).map(|t| t.seconds());
         assert_eq!(clock.ok(), is_date.then_some(seconds));
         assert_eq!(library.ok(), is_date.then_some(seconds));
-        let certificate = keys.certify_node(REALM, seconds).map(|_| ());
+        let certificate = keys.certify_node(REALM, seconds, None).map(|_| ());
         let want = is_certified.then_some(()).ok_or(ManageError::BadDate);
         assert_eq!(certificate, want, "{seconds}");
     }
@@ -193,7 +193,7 @@ fn a_founding_certificate_has_the_clocks_dates() {
     ] {
         // A certificate has whole seconds.
         let now = Date::new(seconds, 999_999_999).unwrap();
-        let der = keys.certify_node(REALM, now.seconds()).unwrap();
+        let der = keys.certify_node(REALM, now.seconds(), None).unwrap();
         let time = |text: &str| {
             let tag = if text.len() == 13 { 0x17 } else { 0x18 };
             [&[tag, text.len() as u8], text.as_bytes()].concat()
@@ -298,7 +298,7 @@ fn real_searches() {
     settle(&mut keys);
     assert_eq!(world.see().searches, 4);
     keys.sign(&tree, &DIGEST).unwrap();
-    keys.certify_node(REALM, NOW).unwrap();
+    keys.certify_node(REALM, NOW, None).unwrap();
     // Four keys, each of them another.
     for (n, a) in SEARCHED.iter().enumerate() {
         assert!(
@@ -320,7 +320,8 @@ fn a_root_key_signs_before_and_after_it_was_saved() {
     let mut keys = world.start_with::<Composite>(true);
     settle(&mut keys);
     let us = Client(1);
-    let public = keys.make_root(us, about_root()).unwrap().to_vec();
+    let made = keys.make_root(us, about_root()).unwrap();
+    let (public, emergency) = (made.public_key.to_vec(), *made.emergency);
     assert!(public == key("root").public);
     let public = CompositeVerifyingKey::from_bytes(&public).unwrap();
     let message = b"a certificate";
@@ -354,7 +355,8 @@ fn a_root_key_signs_before_and_after_it_was_saved() {
 
     fill(&mut keys);
     let opened = keys.open_root(us, length, &recovery).unwrap();
-    assert!(opened == key("root").public);
+    assert!(opened.public_key == key("root").public);
+    assert_eq!(*opened.emergency, emergency);
     assert!(verifies(&keys.sign_with_root(us, &digest).unwrap()[..]));
     keys.end_root(us).unwrap();
     assert!(!shows(&shown, &[&key("root").private, &recovery]));

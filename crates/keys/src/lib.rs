@@ -27,7 +27,9 @@
 //! - [`row`]: a row of the key table (ADR 0086, rule 3). Its private key is encrypted under
 //!   the row's own wrapping key, so taking that key out of the slot ends
 //!   the row's.
-//! - [`root`]: the file in which a root key is saved, outside the node.
+//! - [`root`]: the file in which a root key and the emergency secret are
+//!   saved, outside the node.
+//! - [`emergency`]: the public key that comes from that secret, in the slot.
 //! - [`purpose`]: the one thing that a key signs, and the context that every
 //!   signature by it has.
 //! - [`secret`]: the octets that clear themselves and never print
@@ -46,7 +48,9 @@
 //! copy that this crate makes of one is in a buffer that clears itself. What
 //! `rsa` leaves in freed memory only the process's allocator can clear
 //! (`aspis_rt::heap`), and what a function leaves on the stack only the
-//! process can.
+//! process can, but in two places that overwrite it themselves: where a root
+//! key's file is encrypted and decrypted, and where the emergency secret
+//! gives its public key.
 
 #![no_std]
 // The records come from a disk that anybody may have written to (ADR 0068,
@@ -64,6 +68,7 @@
 extern crate alloc;
 
 pub mod decide;
+pub mod emergency;
 pub mod job;
 mod octets;
 pub mod purpose;
@@ -75,12 +80,13 @@ pub mod service;
 pub mod slot;
 pub mod world;
 
+pub use emergency::{EmergencyDigest, EmergencyKey};
 pub use octets::Unknown;
 pub use purpose::Purpose;
-pub use root::{AboutRoot, FileError, RootFile};
+pub use root::{AboutRoot, FileError, RootFile, RootSecrets};
 pub use row::{About, Page, Row, RowError};
 pub use scheme::{Composite, Scheme};
-pub use secret::{PrivateKey, Record, RecoveryKey, WrappingKey};
+pub use secret::{EmergencySecret, PrivateKey, Record, RecoveryKey, WrappingKey};
 pub use service::Keys;
 pub use slot::{Signs, Slot, SlotError, WrappingKeys};
 
