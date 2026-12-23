@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "time-servers"
+description = "Looks after the list of public time servers and their roots, behind `cargo xtask time-servers` (C34c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/local 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+aspis-public-cert.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "local"
+path = "tests/local.rs"
+
+[[test]]
+name = "roots"
+path = "tests/roots.rs"

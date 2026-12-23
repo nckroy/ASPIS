@@ -1195,6 +1195,14 @@ pub fn x509() -> Vec<Vec<u8>> {
     d
 }
 
+/// `public-cert`: what certificates are made of, and what is in those of
+/// public time servers.
+pub fn public_cert() -> Vec<Vec<u8>> {
+    let mut d = x509();
+    d.extend(crate::public_cert_targets::pieces());
+    d
+}
+
 /// `x509-path`: what certificates are made of, and the times at which one
 /// starts or ends.
 pub fn x509_path() -> Vec<Vec<u8>> {

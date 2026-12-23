@@ -63,6 +63,10 @@
 //!                                           servers' memory, on a disk or an
 //!                                           image: list, open or erase
 //!                                           (`tools/crash-copies`)
+//! cargo xtask time-servers [options]        checks the list of public time
+//!                                           servers; it asks them only with
+//!                                           --ask-real-servers
+//!                                           (tools/time-servers)
 //! cargo xtask symbolize [--elf <file>]      a kernel panic's frames, from a
 //!     [<log> | -]                           log, by the build ID it names;
 //!                                           or, with --elf and addresses,
@@ -203,7 +207,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!(
-            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize [options]"
+            "usage: cargo xtask build|image|erase-node|run|test|check-production|boot-test|matrix|lint|grammars|idl|fuzz-dict|fuzz|tlc|grub|crash-copies|symbolize|time-servers [options]"
         );
         exit(2)
     };
@@ -259,6 +263,7 @@ fn main() {
         "tlc" => tlc::run(rest),
         "crash-copies" => crash_copies(rest),
         "symbolize" => symbolize::run(rest),
+        "time-servers" => time_servers(rest),
         other => fail(format!("unknown command {other}")),
     }
 }
@@ -1193,13 +1198,30 @@ fn names_tests() {
     }
 }
 
+/// `cargo xtask time-servers`: looks after the list of public time servers
+/// and the roots of their certificates (C34c). It is a program of its own,
+/// `tools/time-servers`, so xtask isn't built with aspis-crypto's `outside`.
+///
+/// It is run by hand before a release, and is no part of `test`, `lint` or
+/// CI: their result mustn't depend on other people's machines. It opens no
+/// connection without `--ask-real-servers`.
+fn time_servers(args: &[String]) {
+    let status = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(root())
+        .args(["run", "--locked", "--quiet", "-p", "time-servers", "--"])
+        .args(args)
+        .status()
+        .unwrap_or_else(|e| fail(format!("tools/time-servers: {e}")));
+    exit(status.code().unwrap_or(1));
+}
+
 /// aspis-crypto's host tests beyond the default run (ADR 0069, rule 7):
 /// without `alloc`, which changes how the lattice key state is stored and
 /// which `composite` and `argon2`, default families, turn on; with every feature; and
 /// with the software backends forced, which the known answers otherwise
 /// never reach on a host that has the CPU features. The last two add the
-/// opt-in `quic` feature, so AES-128-GCM's and QUIC's vectors run too; the
-/// default run checks the crate without it.
+/// opt-in features `quic` and `outside`, so their vectors run too; the
+/// default run checks the crate without them.
 fn crypto_tests() {
     let cargo = || {
         let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -1215,13 +1237,13 @@ fn crypto_tests() {
     run_cmd(
         cargo()
             .args(["test", "--locked", "--quiet", "-p", "aspis-crypto"])
-            .args(["--features", "alloc,quic"]),
+            .args(["--features", "alloc,quic,outside"]),
     );
     eprintln!("xtask: aspis-crypto with the software backends");
     run_cmd(
         cargo()
             .args(["test", "--locked", "--quiet", "-p", "aspis-crypto"])
-            .args(["--features", "quic"])
+            .args(["--features", "quic,outside"])
             .env("RUSTFLAGS", CRYPTO_SOFT_BACKENDS)
             .env("CARGO_TARGET_DIR", build_dir().join("target-crypto-soft")),
     );
@@ -1481,6 +1503,15 @@ fn host_tests() {
             .args(["test", "--locked", "--quiet"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "aspis-rpc"]),
+    );
+    // Public certificates and the tool that looks after the list of time
+    // servers (C34c), on their own as in `lint`. The tool's tests ask
+    // `openssl s_server` on this machine, and nobody else.
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .args(["test", "--locked", "--quiet"])
+            .args(PUBLIC_CERT_PACKAGES),
     );
     // The fuzz targets' seeds and regressions, through their entry
     // functions without libFuzzer, and the harness's own tests (ADR 0068,
@@ -2244,9 +2275,16 @@ const CRYPTO_FAMILIES: &[&str] = &[
 ];
 
 /// aspis-crypto's opt-in families, which no default includes: `quic`, the
-/// only way to reach AES-128 (ADR 0069, rule 2). Lint checks each alone,
-/// as it does the default ones.
-const CRYPTO_OPT_IN: &[&str] = &["quic"];
+/// only way to reach AES-128-GCM (ADR 0069, rule 2), and `outside`, what
+/// public servers use and ASPIS itself doesn't (C34c). Lint checks each
+/// alone, as it does the default ones.
+const CRYPTO_OPT_IN: &[&str] = &["quic", "outside"];
+
+/// What reads public certificates (C34c): the crate, and the tool behind
+/// `cargo xtask time-servers`. They are checked in commands of their own,
+/// because the crate turns on aspis-crypto's `outside`, which would come to
+/// every crate built beside it.
+const PUBLIC_CERT_PACKAGES: [&str; 4] = ["-p", "aspis-public-cert", "-p", "time-servers"];
 
 /// The default families that build without `alloc`, as cargo's `--features`
 /// takes them: all but `composite`, whose RSA half needs a heap, and
@@ -2589,6 +2627,54 @@ fn names_feature(text: &str, package: &str, feature: &str) -> bool {
         || (holds(package) && holds(&format!("\"{feature}\"")))
 }
 
+/// The manifests allowed to turn on aspis-crypto's `outside` feature: AES-SIV,
+/// RSA signatures alone and X25519 alone, which servers outside a realm use.
+/// Each is weaker than ADR 0003 asks for, and only the time from public
+/// servers may rest on them (C34c). `crates/public-cert` checks those
+/// servers' certificates. The fuzz harness builds aspis-crypto with it, so
+/// the `crypto-` targets reach it; the fuzz workspace is its own build.
+const CRYPTO_OUTSIDE_USERS: &[&str] = &["crates/public-cert/Cargo.toml", "fuzz/gate/Cargo.toml"];
+
+/// Whether the manifest `path` may turn on aspis-crypto's `outside` feature:
+/// its own, which has it, and those of [`CRYPTO_OUTSIDE_USERS`].
+fn may_use_outside(path: &str) -> bool {
+    path == "crates/crypto/Cargo.toml" || CRYPTO_OUTSIDE_USERS.contains(&path)
+}
+
+/// Fails if a manifest that [`may_use_outside`] doesn't allow turns on
+/// aspis-crypto's `outside` feature. Cargo merges features across a build,
+/// so naming it anywhere can bring it to every crate built beside it.
+fn check_crypto_outside_users() {
+    for path in manifests_naming("aspis-crypto", "outside") {
+        if !may_use_outside(&path) {
+            fail(format!(
+                "{path} may turn on aspis-crypto's `outside` feature, which is weaker than ADR \
+                 0003 asks for; only the manifests in xtask's CRYPTO_OUTSIDE_USERS may"
+            ));
+        }
+    }
+}
+
+/// Whether the manifest `path` may turn on aspis-public-cert's `test-chains`
+/// feature: its own, for its tests, and the fuzz workspace's.
+fn may_test_public_cert(path: &str) -> bool {
+    path == "crates/public-cert/Cargo.toml" || path.starts_with("fuzz/")
+}
+
+/// Fails if a manifest that [`may_test_public_cert`] doesn't allow turns on
+/// aspis-public-cert's `test-chains` feature: it has a verifier that takes
+/// any signature check.
+fn check_public_cert_testing_users() {
+    for path in manifests_naming("aspis-public-cert", "test-chains") {
+        if !may_test_public_cert(&path) {
+            fail(format!(
+                "{path} may turn on aspis-public-cert's `test-chains` feature; only \
+                 crates/public-cert and fuzz/ may"
+            ));
+        }
+    }
+}
+
 /// Whether the manifest `path` may turn on aspis-x509's `testing` feature:
 /// its own, for its tests, and the fuzz workspace's, which reach no
 /// product crate.
@@ -2736,6 +2822,17 @@ fn quic_dependencies() {
     eprintln!("xtask: aspis-quic's {count} crates bring in no other cryptography or randomness");
 }
 
+/// Fails if aspis-public-cert's tree, as a program links it, holds a crate
+/// of [`CRYPTO_FORBIDDEN`], [`X509_FORBIDDEN`] or [`QUIC_FORBIDDEN`]: every
+/// signature and hash is aspis-crypto's (ADR 0069, rule 2).
+fn public_cert_dependencies() {
+    let forbidden = [CRYPTO_FORBIDDEN, X509_FORBIDDEN, QUIC_FORBIDDEN].concat();
+    let count = no_std_tree("aspis-public-cert", &[], &forbidden, "ADR 0069, rule 2");
+    eprintln!(
+        "xtask: aspis-public-cert's {count} crates bring in no std, randomness or other cryptography"
+    );
+}
+
 /// The number of crates `package` depends on, built with the arguments
 /// `features` for the target without std. Fails if one of them is
 /// `forbidden`, which `rule` says.
@@ -2762,6 +2859,8 @@ fn no_std_tree(package: &str, features: &[&str], forbidden: &[&str], rule: &str)
 /// Fails if anything a production image is built from depends on
 /// aspis-kfuzz, the kernel fuzzer's programs, which are for test builds
 /// only (ADR 0036, rule 8).
+///
+/// It doesn't look for aspis-public-cert, which a program will link (C34c).
 fn production_dependencies() {
     let mut args = vec!["-e", "normal,build", "--target", "all"];
     let programs = programs::programs(Flavor::Production);
@@ -3022,7 +3121,9 @@ fn lint() {
     check_store_testing_users();
     check_test_start_users();
     check_seal_testing_users();
+    check_crypto_outside_users();
     check_x509_testing_users();
+    check_public_cert_testing_users();
     check_x509_example_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
@@ -3056,7 +3157,7 @@ fn lint() {
             ])
             .args([
                 "--features",
-                "idl-rt/alloc,aspis-interfaces/alloc,idl-fixtures/alloc,aspis-crypto/alloc,aspis-crypto/quic",
+                "idl-rt/alloc,aspis-interfaces/alloc,idl-fixtures/alloc,aspis-crypto/alloc,aspis-crypto/quic,aspis-crypto/outside",
             ])
             .args(["--", "-D", "warnings"]),
     );
@@ -3104,6 +3205,26 @@ fn lint() {
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "quinn-proto", "-p", "aspis-rpc"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+    // Public certificates and their tool (C34c), on their own for the same
+    // reason.
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--all-targets"])
+            .args(PUBLIC_CERT_PACKAGES)
+            .args(["--", "-D", "warnings"]),
+    );
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-public-cert", "--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+    run_cmd(
+        cargo()
+            .args(["build", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-public-cert"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-x509 as a program links it, without its `testing` feature,
@@ -3239,6 +3360,7 @@ fn lint() {
     crypto_dependencies();
     x509_dependencies();
     quic_dependencies();
+    public_cert_dependencies();
     production_dependencies();
     // The kernel and the stub need the build's inputs: lint against them.
     let out = build(Flavor::Production);
@@ -4138,6 +4260,56 @@ mod tests {
         }
         // The check sees the crate's own manifest, so it isn't blind.
         assert!(manifests_naming("aspis-x509", "testing").contains("crates/x509/Cargo.toml"));
+    }
+
+    /// `outside` is weaker than ADR 0003 asks for, so no program names it,
+    /// and no library but the one that checks public certificates.
+    #[test]
+    fn the_outside_feature_has_its_own_list() {
+        let names = |text| names_feature(text, "aspis-crypto", "outside");
+        assert!(names(
+            "aspis-crypto = { workspace = true, features = [\"outside\"] }"
+        ));
+        assert!(names("tls = [\"aspis-crypto/outside\"]"));
+        assert!(names("tls = [\"aspis-crypto?/outside\"]"));
+        assert!(!names("aspis-crypto.workspace = true # never \"outside\""));
+
+        for allowed in CRYPTO_OUTSIDE_USERS {
+            assert!(may_use_outside(allowed), "{allowed}");
+            assert!(!allowed.starts_with("programs/"), "{allowed}");
+        }
+        for refused in [
+            "Cargo.toml",
+            "xtask/Cargo.toml",
+            "crates/x509/Cargo.toml",
+            "crates/quic/Cargo.toml",
+            "crates/public-cert-more/Cargo.toml",
+            "programs/network-server/Cargo.toml",
+            "tools/time-servers/Cargo.toml",
+        ] {
+            assert!(!may_use_outside(refused), "{refused}");
+        }
+        // The check sees each manifest on the list, so it isn't blind.
+        let found = manifests_naming("aspis-crypto", "outside");
+        assert!(found.contains("crates/crypto/Cargo.toml"));
+        for user in CRYPTO_OUTSIDE_USERS {
+            assert!(found.contains(*user), "{user}");
+        }
+    }
+
+    /// The verifier that takes any signature check stays with its crate's
+    /// tests and the fuzz gate, and the check sees both.
+    #[test]
+    fn the_test_chains_reach_no_product() {
+        let found = manifests_naming("aspis-public-cert", "test-chains");
+        let expected = ["crates/public-cert/Cargo.toml", "fuzz/gate/Cargo.toml"];
+        assert_eq!(found, expected.map(String::from).into());
+        for path in found {
+            assert!(may_test_public_cert(&path), "{path}");
+        }
+        for refused in ["tools/time-servers/Cargo.toml", "crates/nts/Cargo.toml"] {
+            assert!(!may_test_public_cert(refused), "{refused}");
+        }
     }
 
     /// The documentation number may reach the tests and the test builds that

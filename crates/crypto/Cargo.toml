@@ -19,8 +19,10 @@ autotests = false
 workspace = true
 
 # One feature per family, so a user such as the IDL compiler builds only
-# what it takes (ADR 0069, rule 2). Every family but `quic` is a default
-# feature; `quic` is opt-in, and AES-128 is reachable only through it.
+# what it takes (ADR 0069, rule 2). Every family but `quic` and `outside`
+# is a default feature. Those two are opt-in: AES-128 for QUIC is
+# reachable only through `quic`, and what the time servers outside the
+# realm need only through `outside`.
 [features]
 default = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid", "argon2", "sealed"]
 # Lets the crate allocate: the lattice crates then keep their large key
@@ -46,6 +48,14 @@ aead = ["dep:chacha20poly1305", "dep:aes-gcm"]
 # so `cargo xtask lint` fails if a manifest outside its CRYPTO_QUIC_USERS
 # list names `quic`.
 quic = ["aead", "dep:aes", "dep:chacha20"]
+# What servers outside the realm need of a client that asks them for the
+# time, not a default feature: AES-SIV-CMAC-256 and -512 (RFC 5297; RFC
+# 8915), the verification of RSA signatures with SHA-256, PKCS #1 v1.5 and
+# PSS, under moduli of 2,048 to 4,096 bits, and X25519 as a group of its
+# own. None of it may protect anything of the realm (ADR 0003), so `cargo
+# xtask lint` fails if a manifest outside its CRYPTO_OUTSIDE_USERS list
+# names `outside`. rsa needs `alloc`, so a user needs a heap.
+outside = ["x25519", "sha2", "alloc", "dep:aes-siv", "dep:aes", "dep:cmac", "dep:rsa", "rsa?/pkcs1v15", "dep:crypto-bigint"]
 # X25519 (RFC 7748).
 x25519 = ["dep:x25519-dalek"]
 # Ed25519 (RFC 8032), verified strictly. curve25519-dalek gives the
@@ -102,14 +112,20 @@ ml-kem = { workspace = true, optional = true, features = ["zeroize", "hazmat"] }
 # `rand_core` gives hedged signing, which takes the caller's 32 octets
 # through a one-shot adapter (src/rng.rs). It brings in traits, no RNG.
 ml-dsa = { workspace = true, optional = true, features = ["zeroize", "rand_core"] }
+# AES-SIV clears only half of its key by itself. The rest is in cmac and
+# aes, whose `zeroize` features this crate turns on.
+aes-siv = { workspace = true, optional = true, features = ["zeroize"] }
+cmac = { workspace = true, optional = true, features = ["zeroize"] }
 # rsa clears its keys on drop without a feature to ask for it. Its
-# `hazmat`, `pkcs1v15`, `encoding` and `getrandom` features stay off.
+# `hazmat`, `encoding` and `getrandom` features stay off, and `pkcs1v15`
+# is on only with `outside`, which verifies with it and signs nothing.
 rsa = { workspace = true, optional = true }
 crypto-bigint = { workspace = true, optional = true, features = ["alloc", "zeroize"] }
 crypto-primes = { workspace = true, optional = true }
 
 # Each test names the families it uses, so a build with fewer families,
 # such as the IDL compiler's (sha3 alone), still compiles every target.
+# `outside` runs only with that feature.
 # The AES-128 cases of aead, fuzz and secrets run only with `quic`, and
 # the rest of each without it.
 [[test]]
@@ -136,6 +152,11 @@ required-features = ["aead"]
 name = "quic"
 path = "tests/quic.rs"
 required-features = ["quic", "sha2"]
+
+[[test]]
+name = "outside"
+path = "tests/outside.rs"
+required-features = ["outside"]
 
 [[test]]
 name = "ed25519"

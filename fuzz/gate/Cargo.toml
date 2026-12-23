@@ -32,9 +32,10 @@ aspis-interfaces = { path = "../../crates/interfaces" }
 idl-fixtures = { path = "../../crates/idl-fixtures" }
 # C08's parsers, for the `crypto-` targets, with QUIC's ciphers, so the
 # targets open AES-128-GCM and the differential compares AES-128-GCM and
-# the AES masks (ADR 0069, rule 8). xtask's CRYPTO_QUIC_USERS lists this
+# the AES masks (ADR 0069, rule 8), and with what servers outside a realm
+# use (C34c). xtask's CRYPTO_QUIC_USERS and CRYPTO_OUTSIDE_USERS list this
 # manifest.
-aspis-crypto = { path = "../../crates/crypto", features = ["quic"] }
+aspis-crypto = { path = "../../crates/crypto", features = ["quic", "outside"] }
 # The differential oracle, libcrux (ADR 0069, rule 8), in fuzz/ only (ADR
 # 0068, rule 3). Pinned exactly: the family pins its own crates to each
 # other with `=`, and libcrux-aes's `acvp` module is unstable API. `acvp`
@@ -100,6 +101,13 @@ aspis-entropy = { path = "../../crates/entropy", features = ["testing"] }
 # targets of C09 don't use. Its own differential against certval is in
 # ../x509-oracle, never here.
 aspis-x509 = { path = "../../crates/x509", features = ["testing"] }
+# C34c's check of public time servers' certificates, for `public-cert`.
+# `test-chains` adds the chains made from descriptions. The target's oracle reads
+# accepted certificates with the versions of x509-cert and der that the
+# product pins.
+aspis-public-cert = { path = "../../crates/public-cert", features = ["test-chains"] }
+x509-cert = { version = "=0.3.2", default-features = false }
+der = { version = "=0.8.3", default-features = false, features = ["alloc", "oid"] }
 # C27's authorization tree (ADR 0084), for the `tree-` targets.
 aspis-tree = { path = "../../crates/tree" }
 # C31's reader of AuthZEN answers, for `authzen-answer`, and its oracle,

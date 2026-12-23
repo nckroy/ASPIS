@@ -13,7 +13,8 @@
 //! RSA, `common/pss.rs`, which must agree. C71's oracle is libcrux, inside `fuzz/`.
 //!
 //! AES-128-GCM and QUIC's header protection exist only with the crate's
-//! `quic` feature. Without it, their seeds go through the entries too, and
+//! `quic` feature, and what servers outside the realm need only with
+//! `outside`. Without them, their seeds go through the entries too, and
 //! the tests check that those selectors do nothing.
 
 mod common;
@@ -46,6 +47,8 @@ const DSA_KEYGEN: &str = include_str!("data/acvp/ml-dsa-65-keygen.json");
 const DSA_SIGGEN: &str = include_str!("data/acvp/ml-dsa-65-siggen.json");
 const DSA_SIGVER: &str = include_str!("data/acvp/ml-dsa-65-sigver.json");
 const RSA_PSS: &str = include_str!("data/wycheproof/rsa_pss_3072_sha256_mgf1_32.json");
+const RSA_PSS_2048: &str = include_str!("data/wycheproof/rsa_pss_2048_sha256_mgf1_32.json");
+const RSA_PSS_4096: &str = include_str!("data/wycheproof/rsa_pss_4096_sha256_mgf1_32.json");
 
 /// Every test of every group of an ACVP file.
 fn acvp(text: &str) -> Vec<Value> {
@@ -715,6 +718,16 @@ fn differential_inputs() -> Vec<Vec<u8>> {
         out.push(with(26, &[&sk, &zero[..32], &eseed[32..]]));
         out.push(with(26, &[&sk, &eseed[..32], &zero[..32]]));
     }
+    // The same for the three sizes of a key from outside the realm, which
+    // are skipped without `outside`, and each under an even modulus.
+    for (sel, text, octets) in OUTSIDE_PSS {
+        for (input, _) in wycheproof_of(sel, text, octets) {
+            out.push(input);
+        }
+        let mut even = wycheproof_of(sel, text, octets).swap_remove(0).0;
+        even[octets] ^= 1;
+        out.push(even);
+    }
     // RFC 9001's AES-128-GCM payloads and AES-128 header protection,
     // which are skipped without `quic`.
     for t in rfc9001() {
@@ -738,21 +751,35 @@ fn differential_inputs() -> Vec<Vec<u8>> {
     out
 }
 
+/// The differential's selectors for a key from outside the realm, each
+/// with Wycheproof's file for its size and the modulus's length.
+const OUTSIDE_PSS: [(u8, &str, usize); 3] = [
+    (27, RSA_PSS_2048, 256),
+    (28, RSA_PSS, 384),
+    (29, RSA_PSS_4096, 512),
+];
+
 /// Wycheproof's RSA-PSS cases as the differential's selector 25 reads
-/// them, each with whether it verifies. The five signatures of another
-/// length than 384 octets are left out: the entry takes a fixed one.
+/// them, each with whether it verifies.
 fn wycheproof() -> Vec<(Vec<u8>, bool)> {
-    let v = vectors(RSA_PSS);
+    wycheproof_of(25, RSA_PSS, 384)
+}
+
+/// One of Wycheproof's RSA-PSS files as the selector `sel` reads it. The
+/// five signatures of another length than the modulus are left out: the
+/// entry takes a fixed one.
+fn wycheproof_of(sel: u8, text: &str, octets: usize) -> Vec<(Vec<u8>, bool)> {
+    let v = vectors(text);
     let group = &v.get("testGroups").as_array()[0];
     let n = field(group.get("publicKey"), "modulus");
-    assert_eq!((n.len(), n[0]), (385, 0));
+    assert_eq!((n.len(), n[0]), (octets + 1, 0));
     let out: Vec<_> = group
         .get("tests")
         .as_array()
         .iter()
-        .filter(|t| field(t, "sig").len() == 384)
+        .filter(|t| field(t, "sig").len() == octets)
         .map(|t| {
-            let input = with(25, &[&n[1..], &field(t, "sig"), &field(t, "msg")]);
+            let input = with(sel, &[&n[1..], &field(t, "sig"), &field(t, "msg")]);
             (input, t.get("result").as_str() == "valid")
         })
         .collect();
@@ -1000,6 +1027,12 @@ impl Oracle for Raw {
         let sk = XWingSecretKey::from_bytes(sk).ok()?;
         Some(*sk.decapsulate(&ct).ok()?.as_bytes())
     }
+    fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool> {
+        Some(pss::verify(n, m, sig))
+    }
+    fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool> {
+        Some(pss::verify(n, m, sig))
+    }
 }
 
 /// The RSA oracle gives Wycheproof's verdicts, so agreeing with it means
@@ -1011,6 +1044,18 @@ fn raw_rsa_oracle() {
         let (sig, m) = rest.split_at(384);
         let got = Raw.rsa_3072_verify(n.try_into().unwrap(), m, sig.try_into().unwrap());
         assert_eq!(got, Some(*valid), "{i}");
+    }
+    for (sel, text, octets) in OUTSIDE_PSS {
+        for (i, (input, valid)) in wycheproof_of(sel, text, octets).iter().enumerate() {
+            let (n, rest) = input[1..].split_at(octets);
+            let (sig, m) = rest.split_at(octets);
+            let got = match sel {
+                27 => Raw.rsa_2048_verify(n.try_into().unwrap(), m, sig.try_into().unwrap()),
+                28 => Raw.rsa_3072_verify(n.try_into().unwrap(), m, sig.try_into().unwrap()),
+                _ => Raw.rsa_4096_verify(n.try_into().unwrap(), m, sig.try_into().unwrap()),
+            };
+            assert_eq!(got, Some(*valid), "{sel}: {i}");
+        }
     }
 }
 
@@ -1078,13 +1123,191 @@ fn quic_selectors_skipped() {
             panic!("AES-256 header protection reached without quic")
         }
     }
-    assert_eq!(DIFFERENTIAL_PRIMITIVES, 27);
+    assert_eq!(DIFFERENTIAL_PRIMITIVES, 30);
     for sel in 21..24 {
         fuzz::differential(&Loud, &with(sel, &[&[7; 64]]));
     }
     for d in differential_inputs() {
         fuzz::differential(&Loud, &d);
     }
+}
+
+/// Without `outside`, the differential's selectors for a key from outside
+/// the realm (27 to 29) are skipped.
+#[cfg(not(feature = "outside"))]
+#[test]
+fn outside_selectors_skipped() {
+    struct Loud;
+    impl Oracle for Loud {
+        fn rsa_2048_verify(&self, _n: &[u8; 256], _m: &[u8], _sig: &[u8; 256]) -> Option<bool> {
+            panic!("RSA-2048 reached without outside")
+        }
+        fn rsa_3072_verify(&self, _n: &[u8; 384], _m: &[u8], _sig: &[u8; 384]) -> Option<bool> {
+            panic!("RSA-3072 reached without outside")
+        }
+        fn rsa_4096_verify(&self, _n: &[u8; 512], _m: &[u8], _sig: &[u8; 512]) -> Option<bool> {
+            panic!("RSA-4096 reached without outside")
+        }
+    }
+    for (sel, text, octets) in OUTSIDE_PSS {
+        for (input, _) in wycheproof_of(sel, text, octets) {
+            fuzz::differential(&Loud, &input);
+        }
+    }
+}
+
+/// With `outside`, each of the three sizes asks its own method of the
+/// oracle, and a verdict that differs makes the target panic, whichever
+/// side is laxer.
+#[cfg(feature = "outside")]
+#[test]
+fn differential_detects_a_wrong_outside_verdict() {
+    struct Wrong(u8);
+    impl Oracle for Wrong {
+        fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool> {
+            Some(pss::verify(n, m, sig) ^ (self.0 == 27))
+        }
+        fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
+            Some(pss::verify(n, m, sig) ^ (self.0 == 28))
+        }
+        fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool> {
+            Some(pss::verify(n, m, sig) ^ (self.0 == 29))
+        }
+    }
+    for (sel, text, octets) in OUTSIDE_PSS {
+        let cases = wycheproof_of(sel, text, octets);
+        for valid in [true, false] {
+            let (input, _) = cases.iter().find(|(_, v)| *v == valid).unwrap();
+            for wrong in [27, 28, 29] {
+                let caught = std::panic::catch_unwind(|| fuzz::differential(&Wrong(wrong), input));
+                assert_eq!(caught.is_err(), wrong == sel, "{sel}, {wrong}");
+            }
+        }
+    }
+}
+
+/// An input, and the answer that it must give, if one is known.
+#[cfg(feature = "outside")]
+type Judged = (Vec<u8>, Option<Result<(), Error>>);
+
+/// `outside`'s inputs: RSA keys of each size with their mutations, each
+/// size's signatures of both schemes, and AES-SIV ciphertexts under the
+/// entry's fixed keys. Each comes with what it must give, if the way it
+/// was made says so.
+#[cfg(feature = "outside")]
+fn outside_inputs() -> Vec<Judged> {
+    use aspis_crypto::outside::siv::{AesSivCmac256Key, AesSivCmac512Key};
+    const PKCS1V15: [&str; 3] = [
+        include_str!("data/wycheproof/rsa_signature_2048_sha256.json"),
+        include_str!("data/wycheproof/rsa_signature_3072_sha256.json"),
+        include_str!("data/wycheproof/rsa_signature_4096_sha256.json"),
+    ];
+    let mut out = Vec::new();
+    for (scheme, files) in [(0, PKCS1V15), (1, [RSA_PSS_2048, RSA_PSS, RSA_PSS_4096])] {
+        for text in files {
+            let v = vectors(text);
+            let group = &v.get("testGroups").as_array()[0];
+            let der = field(group, "publicKeyAsn");
+            out.push((with(0, &[&der]), Some(Ok(()))));
+            out.extend(mutations(&der).iter().map(|d| (with(0, &[d]), None)));
+            for t in group.get("tests").as_array() {
+                let (sig, m) = (field(t, "sig"), field(t, "msg"));
+                if sig.len() != der.len() - 14 {
+                    continue;
+                }
+                let want = match t.get("result").as_str() {
+                    "valid" => Ok(()),
+                    _ => Err(Error::Verification),
+                };
+                let input = with(1, &[&[scheme], &der, &sig, &m]);
+                out.push((input, Some(want)));
+            }
+            out.push((
+                with(1, &[&[scheme], &der, &[7; 100]]),
+                Some(Err(Error::Length)),
+            ));
+            out.push((
+                with(1, &[&[scheme], &der[..200]]),
+                Some(Err(Error::Encoding)),
+            ));
+        }
+    }
+    // A modulus of 1,024 bits and one of 4,104.
+    for (head, n) in [
+        (&[0x30, 0x81, 0x89, 0x02, 0x81, 0x81, 0x00][..], 128),
+        (&[0x30, 0x82, 0x02, 0x0b, 0x02, 0x82, 0x02, 0x02, 0x00], 513),
+    ] {
+        let der = [head, &vec![0xff; n], &[2, 3, 1, 0, 1]].concat();
+        out.push((with(0, &[&der]), Some(Err(Error::Length))));
+    }
+    for n in [0, 1, 15, 16, 17, 48, 500, fuzz::MAX_SIV - 16] {
+        let text = vec![0x5a; n];
+        let mut short = vec![0; n + 16];
+        let mut long = short.clone();
+        AesSivCmac256Key::from_bytes(&AEAD_KEY)
+            .seal(&[3; 16], b"aad", &text, &mut short)
+            .unwrap();
+        AesSivCmac512Key::from_bytes(&fuzz::SIV_512_KEY)
+            .seal(&[3; 16], b"aad", &text, &mut long)
+            .unwrap();
+        let framed =
+            |which: u8, text: &[u8]| with(2, &[&[which], &[16], &[3; 16], &[3], b"aad", text]);
+        for (which, sealed, other) in [(0, &short, &long), (1, &long, &short)] {
+            out.push((framed(which, sealed), Some(Ok(()))));
+            out.push((framed(which, other), Some(Err(Error::Verification))));
+            for bad in mutations(sealed) {
+                let want = if bad.len() < 16 {
+                    Error::Length
+                } else {
+                    Error::Verification
+                };
+                // One octet more than the entry takes is cut off again.
+                if bad.len() <= fuzz::MAX_SIV {
+                    out.push((framed(which, &bad), Some(Err(want))));
+                }
+            }
+            out.push((
+                with(2, &[&[which], &[0], &[3], b"aad", sealed]),
+                Some(Err(Error::Length)),
+            ));
+        }
+    }
+    for which in 0..3 {
+        out.push((vec![which], None));
+        out.push((vec![which, 1], None));
+        out.push((vec![which, 1, 0x30, 0x82], None));
+    }
+    out
+}
+
+/// `outside` gives each input what the way it was made says, and reaches
+/// every refusal that its doc names.
+#[cfg(feature = "outside")]
+#[test]
+fn outside_replay() {
+    let mut kinds = std::collections::BTreeSet::new();
+    assert_eq!(fuzz::outside(&[]), Ok(()));
+    for (i, (input, want)) in outside_inputs().iter().enumerate() {
+        let got = fuzz::outside(input);
+        if let Some(want) = want {
+            assert_eq!(got, *want, "input {i}");
+        }
+        kinds.insert((input[0], format!("{got:?}")));
+    }
+    let want = [
+        (0, "Err(Encoding)"),
+        (0, "Err(Length)"),
+        (0, "Ok(())"),
+        (1, "Err(Encoding)"),
+        (1, "Err(Length)"),
+        (1, "Err(Verification)"),
+        (1, "Ok(())"),
+        (2, "Err(Length)"),
+        (2, "Err(Verification)"),
+        (2, "Ok(())"),
+    ];
+    let want = want.map(|(n, k)| (n, k.to_string()));
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), want);
 }
 
 /// The X25519 public key is compared with the oracle's X25519(k, 9): an

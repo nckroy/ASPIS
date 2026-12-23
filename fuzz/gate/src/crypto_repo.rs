@@ -8,8 +8,7 @@
 //!
 //! The vector files of `crates/crypto/tests/data/` (the RFCs' JSON
 //! vectors, the ACVP ML-KEM-768, ML-DSA-65 and HMAC_DRBG subsets, and
-//! Wycheproof's RSA-PSS file) are embedded
-//! with `include_str!`, as [`crate::idl_repo`] embeds the interfaces, so
+//! Wycheproof's RSA and AES-SIV files) are embedded with `include_str!`, as [`crate::idl_repo`] embeds the interfaces, so
 //! the seeds made from them can't drift and nothing reads files while
 //! fuzzing. `tests/targets.rs` checks that [`VECTOR_FILES`] is every
 //! tracked JSON file there, byte for byte. They are read with
@@ -52,6 +51,7 @@ macro_rules! vector_file {
 /// Argon2id's two, since no target derives with it.
 pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("rfc4231.json"),
+    vector_file!("rfc5297.json"),
     vector_file!("rfc5869.json"),
     vector_file!("rfc7748.json"),
     vector_file!("rfc8032.json"),
@@ -67,7 +67,13 @@ pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("acvp/ml-dsa-65-siggen.json"),
     vector_file!("acvp/ml-dsa-65-sigver.json"),
     vector_file!("acvp/hmac-drbg-sha2-512.json"),
+    vector_file!("wycheproof/aead_aes_siv_cmac.json"),
+    vector_file!("wycheproof/rsa_pss_2048_sha256_mgf1_32.json"),
     vector_file!("wycheproof/rsa_pss_3072_sha256_mgf1_32.json"),
+    vector_file!("wycheproof/rsa_pss_4096_sha256_mgf1_32.json"),
+    vector_file!("wycheproof/rsa_signature_2048_sha256.json"),
+    vector_file!("wycheproof/rsa_signature_3072_sha256.json"),
+    vector_file!("wycheproof/rsa_signature_4096_sha256.json"),
 ];
 
 /// Every file of [`VECTOR_FILES`], parsed, in order.
@@ -123,16 +129,32 @@ pub fn rfc10073() -> (Value, Vec<u8>, Vec<u8>) {
 }
 
 /// Wycheproof's RSA-PSS cases (SHA-256, MGF1 with SHA-256, a 32-octet
-/// salt): the key's 384-octet modulus, and each test. Five of the tests
-/// have a signature of another length than 384 octets.
-pub fn wycheproof_rsa_pss() -> (Vec<u8>, Vec<Value>) {
-    let file = parsed("wycheproof/rsa_pss_3072_sha256_mgf1_32.json");
+/// salt) for a key of `bits`, 2,048, 3,072 or 4,096: the key's modulus, and
+/// each test. Five of the tests have a signature of another length than the
+/// modulus's.
+pub fn wycheproof_rsa_pss(bits: usize) -> (Vec<u8>, Vec<Value>) {
+    let file = parsed(&format!("wycheproof/rsa_pss_{bits}_sha256_mgf1_32.json"));
     let [group] = file.get("testGroups").as_array() else {
         panic!("one test group");
     };
     let n = field(group.get("publicKey"), "modulus");
-    assert_eq!((n.len(), n[0]), (385, 0), "a 3,072-bit modulus, signed");
+    assert_eq!((n.len(), n[0]), (bits / 8 + 1, 0), "a modulus, signed");
     (n[1..].to_vec(), group.get("tests").as_array().to_vec())
+}
+
+/// Wycheproof's RSASSA-PKCS1-v1_5 cases (SHA-256) for a key of `bits`: each
+/// test, with its group's key as the DER of an `RSAPublicKey`.
+pub fn wycheproof_rsa_signature(bits: usize) -> Vec<(Vec<u8>, Value)> {
+    parsed(&format!("wycheproof/rsa_signature_{bits}_sha256.json"))
+        .get("testGroups")
+        .as_array()
+        .iter()
+        .flat_map(|g| {
+            let key = field(g, "publicKeyAsn");
+            let tests = g.get("tests").as_array().iter();
+            tests.map(move |t| (key.clone(), t.clone()))
+        })
+        .collect()
 }
 
 /// `selector` ‖ the parts.
@@ -557,18 +579,35 @@ pub fn differential_inputs() -> Vec<(String, Vec<u8>)> {
             with(25, &[n, n, &mp]),
         );
     }
-    let (n, tests) = wycheproof_rsa_pss();
-    for t in tests {
-        let sig = field(&t, "sig");
-        if sig.len() == 384 {
+    // The same cases with a key from outside the realm, for each size (26
+    // to 28), and each modulus made even and too short.
+    for (sel, name, bits) in [
+        (25, "rsa-3072-pss-verify", 3072),
+        (26, "outside-rsa-2048-pss-verify", 2048),
+        (27, "outside-rsa-3072-pss-verify", 3072),
+        (28, "outside-rsa-4096-pss-verify", 4096),
+    ] {
+        let (n, tests) = wycheproof_rsa_pss(bits);
+        for (i, t) in tests.iter().enumerate() {
+            let (sig, msg) = (field(t, "sig"), field(t, "msg"));
+            if sig.len() != n.len() {
+                continue;
+            }
+            let id = tc_name(t);
             push(
-                format!(
-                    "rsa-3072-pss-verify-wycheproof-{}-{}",
-                    tc_name(&t),
-                    t.get("result").as_str()
-                ),
-                with(25, &[&n, &sig, &field(&t, "msg")]),
+                format!("{name}-wycheproof-{id}-{}", t.get("result").as_str()),
+                with(sel, &[&n, &sig, &msg]),
             );
+            if i == 0 && sel != 25 {
+                for (what, pos, xor) in [("even-n", n.len() - 1, 0x01), ("short-n", 0, 0x80)] {
+                    let mut bad = n.clone();
+                    bad[pos] ^= xor;
+                    push(
+                        format!("{name}-wycheproof-{id}-{what}"),
+                        with(sel, &[&bad, &sig, &msg]),
+                    );
+                }
+            }
         }
     }
 

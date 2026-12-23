@@ -133,6 +133,22 @@ fn x509_kinds_are_the_crates() {
     assert!(PATH_KINDS.contains(&"leaf-lifetime"));
 }
 
+/// `public-cert`'s table is what an input was, the decoder's reasons, and
+/// each other refusal of aspis-public-cert but one: every root that the
+/// target has can be read.
+#[test]
+fn public_cert_kinds_are_the_crates() {
+    use aspis_public_cert::testing::KINDS;
+    let own = fuzz_gate::public_cert_targets::KINDS;
+    assert_eq!(own[..3], ["octets", "description", "accepted"]);
+    let (decode, rest): (Vec<&str>, Vec<&str>) = own[3..]
+        .iter()
+        .partition(|k| aspis_x509::fuzz::DECODE_KINDS[..10].contains(k));
+    assert_eq!(decode.len(), 9);
+    let all = KINDS.iter().copied().filter(|k| *k != "root");
+    assert_eq!(rest, all.collect::<Vec<_>>());
+}
+
 /// The `call-` targets' tables are their accepted kinds and their
 /// refusals, by `aspis_call::Error::name`; and together the three name
 /// every refusal the crate has, so none is left without a target.

@@ -1,0 +1,59 @@
+shape-ptb	A	OK
+shape-mbix	A	OK
+shape-cambridge	B	OK
+root-alone	A	OK
+root-sent	A	OK
+root-crossed	A	OK
+rubbish-above	A	OK
+five-certificates	A	OK
+two-names	A	OK
+no-intermediate	A	unable to get local issuer certificate
+no-upper-ca	A	unable to get local issuer certificate
+wrong-order	A	OK
+self-signed	A	self-signed certificate
+another-root	B	unable to get local issuer certificate
+signature-changed	A	certificate signature failure
+content-changed	A	certificate signature failure
+ca-signature-changed	A	certificate signature failure
+another-key	A	certificate signature failure
+root-of-that-name	A	certificate signature failure
+six-certificates	A	OK
+server-is-ca	A	OK
+server-as-ca	A	invalid CA certificate
+no-key-usage	A	OK
+key-encipherment-alone	A	OK
+no-purpose	A	OK
+client-alone	A	unsuitable certificate purpose
+any-purpose	A	unsuitable certificate purpose
+ca-no-constraints	A	invalid CA certificate
+ca-is-no-ca	A	invalid CA certificate
+ca-no-key-usage	A	OK
+ca-key-usage	A	invalid CA certificate
+ca-client-alone	A	unsuitable certificate purpose
+path-length	A	path length constraint exceeded
+other-name	A	hostname mismatch
+wildcard	A	OK
+upper-case	A	OK
+name-and-zero	A	hostname mismatch
+name-as-email	A	hostname mismatch
+name-as-uri	A	hostname mismatch
+common-name-alone	A	hostname mismatch
+unknown-critical	A	unhandled critical extension
+policy-constraints	A	OK
+name-constraints	A	OK
+name-constraints-not-critical	A	OK
+extension-twice	A	error: unsupported
+version-1	A	hostname mismatch
+sha384	A	OK
+sha1	A	OK
+pss	A	OK
+no-parameters	A	OK
+two-algorithms	A	certificate signature failure
+rsa-1024	A	OK
+ca-rsa-1024	A	OK
+exponent-3	A	OK
+rsa-16384	A	OK
+elliptic-curve-key	A	OK
+never-together	A	certificate is not yet valid or the system clock is incorrect
+expired	A	certificate has expired
+dates-reversed	A	certificate is not yet valid or the system clock is incorrect

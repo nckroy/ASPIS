@@ -32,6 +32,18 @@ Some vectors aren't kept here:
   >
   > This document and the information contained herein are provided on an "AS IS" basis and THE CONTRIBUTOR, THE ORGANIZATION HE/SHE REPRESENTS OR IS SPONSORED BY (IF ANY), THE INTERNET SOCIETY AND THE INTERNET ENGINEERING TASK FORCE DISCLAIM ALL WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTY THAT THE USE OF THE INFORMATION HEREIN WILL NOT INFRINGE ANY RIGHTS OR ANY IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 
+## `rfc5297.json`: AES-SIV
+
+- **Source:** RFC 5297, "Synthetic Initialization Vector (SIV) Authenticated Encryption Using the Advanced Encryption Standard (AES)", D. Harkins, October 2008, Appendix A: the inputs and the output of A.1 and A.2. The values in between are left out. A.1 has one associated data and no nonce. A.2 has two and a nonce, and shows that the nonce is the last of them.
+- **License:** `LicenseRef-IETF-BCP78`, as for RFC 4231. The RFC predates the IETF Trust's Legal Provisions, which are of November 2008.
+- **The RFC's notice:**
+
+  > Copyright (C) The IETF Trust (2008).
+  >
+  > This document is subject to the rights, licenses and restrictions contained in BCP 78, and except as set forth therein, the authors retain all their rights.
+  >
+  > This document and the information contained herein are provided on an "AS IS" basis and THE CONTRIBUTOR, THE ORGANIZATION HE/SHE REPRESENTS OR IS SPONSORED BY (IF ANY), THE INTERNET SOCIETY, THE IETF TRUST AND THE INTERNET ENGINEERING TASK FORCE DISCLAIM ALL WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTY THAT THE USE OF THE INFORMATION HEREIN WILL NOT INFRINGE ANY RIGHTS OR ANY IMPLIED WARRANTIES OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
 ## `rfc5869.json`: HKDF-SHA-256
 
 - **Source:** RFC 5869, "HMAC-based Extract-and-Expand Key Derivation Function (HKDF)", H. Krawczyk and P. Eronen, May 2010, an IETF Stream document, Appendix A.1 to A.3. Test cases 4 to 7 use SHA-1 and are left out.
@@ -134,12 +146,24 @@ openssl kdf -keylen 32 -kdfopt hexpass:PASSPHRASE -kdfopt hexsalt:SALT \
   >
   > This document is subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info) in effect on the date of publication of this document. Please review these documents carefully, as they describe your rights and restrictions with respect to this document.
 
-## `wycheproof/`: RSASSA-PSS
+## `wycheproof/`: RSA signatures and AES-SIV
 
-`rsa_pss_3072_sha256_mgf1_32.json` is for RSASSA-PSS verification with a 3,072-bit modulus, SHA-256, MGF1 with SHA-256 and a 32-octet salt, the parameters RFC 10073 gives the composite's RSA half (section 6.1). It holds one key and 108 signatures, 63 of them valid.
+All are for SHA-256. The 3,072-bit PSS file has the parameters that RFC 10073 gives the composite's RSA half (section 6.1). The others, and that one again, are for the feature `outside`.
 
-- **Source:** Project Wycheproof, `https://github.com/C2SP/wycheproof`, `testvectors_v1/rsa_pss_3072_sha256_mgf1_32_test.json` at commit `cb2308fa39a7451e03405ef4796d62dc9924d82d` (2026-12-14). It is an unchanged copy, under a shorter name. Its SHA-256 is `cca48433e6d1accb57f65b3396c4f4dd93c776467101c3f0948e74c283fd4749`.
-- **Why not NIST's:** NIST's ACVP sample vectors have none with these parameters. Their 3,072-bit groups with SHA-256 use an 8-octet salt.
+| File | What it holds | SHA-256 |
+|---|---|---|
+| `aead_aes_siv_cmac.json` | AES-SIV-CMAC with one associated data and a nonce, with keys of 256, 384 and 512 bits: 900 cases, 252 of them valid. The tests leave out the 300 with a 384-bit key, which `aspis-crypto` doesn't have | `1932de9a77d4c81815466b6f748351dbe533cfa6b5154cf1112965f709c408f1` |
+| `rsa_signature_2048_sha256.json` | RSASSA-PKCS1-v1_5 with a 2,048-bit modulus: 259 cases, 9 of them valid, two of those under keys with the exponent 3, which `aspis-crypto` refuses | `94a917b01ff50fb874cfc05bf29b4af44868d944a6558201cf18380da93fb393` |
+| `rsa_signature_3072_sha256.json` | RSASSA-PKCS1-v1_5 with a 3,072-bit modulus: 259 cases, 8 of them valid, one of those under a key with the exponent 3 | `0f5f18cabfaad3e2792e82f7e9882f8999049b456714de924b8a5e202f61ca43` |
+| `rsa_signature_4096_sha256.json` | RSASSA-PKCS1-v1_5 with a 4,096-bit modulus: 258 cases, 7 of them valid | `957aca128e30bd02c8982f8ca482d6521d16683f4bbc3f193cdfd4c8f04bc667` |
+| `rsa_pss_2048_sha256_mgf1_32.json` | RSASSA-PSS with a 2,048-bit modulus, MGF1 with SHA-256 and a 32-octet salt: 108 cases, 63 of them valid | `7f6efafc160f4816b96cbf1c12188a31051d7e3f001e27505d9edb5f2a0e325c` |
+| `rsa_pss_3072_sha256_mgf1_32.json` | RSASSA-PSS with a 3,072-bit modulus, MGF1 with SHA-256 and a 32-octet salt: 108 cases, 63 of them valid | `cca48433e6d1accb57f65b3396c4f4dd93c776467101c3f0948e74c283fd4749` |
+| `rsa_pss_4096_sha256_mgf1_32.json` | RSASSA-PSS with a 4,096-bit modulus, MGF1 with SHA-256 and a 32-octet salt: 108 cases, 63 of them valid | `e627cbf5139a01e0a446c4fe15911f6268224fdd3ef4a1eb714b3942b5686410` |
+
+Each PKCS #1 v1.5 file calls one case "acceptable": a signature whose DigestInfo lacks the NULL parameters. `aspis-crypto` refuses it.
+
+- **Source:** Project Wycheproof, `https://github.com/C2SP/wycheproof`, `testvectors_v1/` at commit `cb2308fa39a7451e03405ef4796d62dc9924d82d` (2026-12-14). Each is an unchanged copy, without the `_test` that ends its name there.
+- **Why not NIST's:** NIST's ACVP sample vectors have none with the composite's parameters. Their 3,072-bit groups with SHA-256 use an 8-octet salt.
 - **License:** `Apache-2.0`. The project's README says: "Copyright 2016-2026 The Wycheproof Authors, offered under the Apache License 2.0."
 
 ## The pinned RSA keys

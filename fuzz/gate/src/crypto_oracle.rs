@@ -47,10 +47,13 @@ use libcrux_ml_kem::mlkem768;
 
 /// The methods `aspis_crypto::fuzz::Oracle` has that [`Libcrux`] can't
 /// answer: none. With libcrux-aes's `acvp` feature, which `fuzz/gate`
-/// turns on, libcrux answers all 30 (docs/design/call-language.md,
+/// turns on, libcrux answers all 32 (docs/design/call-language.md,
 /// "Engine and tools", for why `acvp` is accepted in fuzz/ only).
 ///
-/// One comparison has no method at all: QUIC's ChaCha20 header-protection
+/// Three comparisons have no method at all. Two are of aspis-crypto's
+/// `outside`: libcrux has no AES-SIV and no RSASSA-PKCS1-v1_5, so those
+/// rest on RFC 5297's and Project Wycheproof's vectors, in
+/// `crates/crypto/tests/outside.rs`. The third is QUIC's ChaCha20 header-protection
 /// mask. libcrux keeps its raw ChaCha20 private (libcrux-chacha20poly1305's
 /// `hacl` module is `pub(crate)`, and no feature exposes it), so the trait
 /// has no ChaCha20 method, and `crates/crypto/tests/quic.rs` checks the
@@ -126,6 +129,9 @@ pub const COMPARED: &[(u8, &str, &[&str])] = &[
         "x-wing",
         &["xwing_public", "xwing_encapsulate", "xwing_decapsulate"],
     ),
+    (27, "outside-rsa-2048-pss-verify", &["rsa_2048_verify"]),
+    (28, "outside-rsa-3072-pss-verify", &["rsa_3072_verify"]),
+    (29, "outside-rsa-4096-pss-verify", &["rsa_4096_verify"]),
 ];
 
 // One row per selector: a selector C08 adds fails the build until it has
@@ -436,6 +442,18 @@ impl Oracle for Libcrux {
             &x25519_public,
         ))
     }
+
+    fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool> {
+        let key = libcrux_rsa::PublicKey::<256>::from(*n);
+        let alg = libcrux_rsa::DigestAlgorithm::Sha2_256;
+        Some(libcrux_rsa::verify_2048(alg, &key, m, 32, sig).is_ok())
+    }
+
+    fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool> {
+        let key = libcrux_rsa::PublicKey::<512>::from(*n);
+        let alg = libcrux_rsa::DigestAlgorithm::Sha2_256;
+        Some(libcrux_rsa::verify_4096(alg, &key, m, 32, sig).is_ok())
+    }
 }
 
 // X-Wing (draft-connolly-cfrg-xwing-kem-11, sections 5.2 to 5.5), over
@@ -614,4 +632,6 @@ forward! {
         ss: &mut [u8; 32]
     ) -> Option<bool>;
     fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]>;
+    fn rsa_2048_verify(&self, n: &[u8; 256], m: &[u8], sig: &[u8; 256]) -> Option<bool>;
+    fn rsa_4096_verify(&self, n: &[u8; 512], m: &[u8], sig: &[u8; 512]) -> Option<bool>;
 }

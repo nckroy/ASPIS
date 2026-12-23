@@ -39,8 +39,8 @@ allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-3-Clause", "0BSD", "Zlib", "Unicod
 unused-allowed-license = "allow"
 # ASPIS's own crates (the fuzz workspace's, and the product crates it uses
 # by path: abnf, kargs, idl, idl-rt, aspis-interfaces, idl-fixtures,
-# aspis-crypto, aspis-object-id, aspis-authzen, aspis-x509, aspis-tree,
-# aspis-net, aspis-elf, aspis-startup-block, initfs and, for tests,
+# aspis-crypto, aspis-object-id, aspis-authzen, aspis-x509,
+# aspis-public-cert, aspis-tree, aspis-net, aspis-elf, aspis-startup-block, initfs and, for tests,
 # aspis-core-dump) are unpublished, MPL-2.0 like every ASPIS crate (ADR
 # 0008).
 private = { ignore = true }
