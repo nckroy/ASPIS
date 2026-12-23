@@ -16,8 +16,8 @@ ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":
 ok@m-status--reply	ok
 ok@m-status--reply	refused aspis.rpc/1!malformed
 ok@m-status--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@m-status--results	{"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
 ok@m-status--reply	ok {"phase":"renewing","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
 ok@m-status--results	{"phase":"serving","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
@@ -98,10 +98,14 @@ ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":f
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"realm":"a\\"\\\\\\n\\u0001/\xc3\xa9","root_key":false}
 ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":true}
 ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":true}
-ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"@15":"AQI"}
-ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"@15":"AQI"}
-ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"@15":"AQI"}
-ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"@15":"AQI"}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"@16":"AQI"}
+ok@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false,"@16":"AQI"}
+ok@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@16":"AQI"}
+ok@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"@16":"AQI"}
 err@m-status--results	{ "phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
 err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":FALSE,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
 err@m-status--results	{"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":0,"counted":false,"root_key":false}
@@ -113,17 +117,17 @@ err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare"
 err@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":0,"counted":false,"root_key":false}
 errc@m-status--reply	ok {"phase":"deciding","sealing":"none","detects":[],"spare":false,"locked":99999999999999999999,"incarnation":0,"boots":"0","counted":false,"root_key":false}
 err@m-status--reply	ok {"sealing":"none","phase":"deciding","detects":[],"spare":false,"locked":0,"incarnation":0,"boots":"0","counted":false,"root_key":false}
-err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
-err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true}
+err@m-status--results	{ "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-status--results	{"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--results	{"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--reply	ok { "phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--reply	OK {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":True,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":1,"counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-status--reply	ok {"phase":"failed","sealing":"none","detects":["disk_serial","vm_generation"],"spare":true,"locked":99999999999999999999,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-status--reply	ok {"sealing":"none","phase":"failed","detects":["disk_serial","vm_generation"],"spare":true,"locked":1,"incarnation":1,"boots":"1","counted":true,"waits_for":"root_key","problem":"authorities_full","node":"01122334-4556-6778-899a-abbccddeef00","former":"01122334-4556-6778-899a-abbccddeef00","realm":"aspis","root_key":true,"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@m-wait-points--args	{}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {}
 ok@m-wait-points--call	aspis.keys.manage/1/wait_points 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
@@ -272,6 +276,8 @@ err@m-confirm--reply	OK {"@1":"AQI"}
 ok@m-certify-node--args	{"realm":"","at":{"seconds":"0","nanos":0}}
 ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":"0","nanos":0}}
 ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-certify-node--args	{"realm":"aspis","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@m-certify-node--args	{"realm":"aspis","at":{"seconds":"0","nanos":0}}
 ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":"0","nanos":0}}
 ok@m-certify-node--args	{"realm":"\xf0\x9f\x98\x80","at":{"seconds":"0","nanos":0}}
@@ -280,6 +286,10 @@ ok@m-certify-node--args	{"realm":"a\\"\\\\\\n\\u0001/\xc3\xa9","at":{"seconds":"
 ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"a\\"\\\\\\n\\u0001/\xc3\xa9","at":{"seconds":"0","nanos":0}}
 ok@m-certify-node--args	{"realm":"","at":{"seconds":"1","nanos":1}}
 ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":"1","nanos":1}}
+ok@m-certify-node--args	{"realm":"","at":{"seconds":"0","nanos":0},"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":"0","nanos":0},"emergency":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+ok@m-certify-node--args	{"realm":"","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+ok@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 err@m-certify-node--args	{ "realm":"","at":{"seconds":"0","nanos":0}}
 err@m-certify-node--args	{"realm":"","at":{"seconds":0,"nanos":0}}
 errc@m-certify-node--args	{"realm":"","at":{"seconds":"0","nanos":99999999999999999999}}
@@ -288,14 +298,14 @@ err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4
 err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":0,"nanos":0}}
 errc@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"","at":{"seconds":"0","nanos":99999999999999999999}}
 err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"at":{"seconds":"0","nanos":0},"realm":""}
-err@m-certify-node--args	{ "realm":"aspis","at":{"seconds":"0","nanos":0}}
-err@m-certify-node--args	{"realm":"aspis","at":{"seconds":0,"nanos":0}}
-errc@m-certify-node--args	{"realm":"aspis","at":{"seconds":"0","nanos":99999999999999999999}}
-err@m-certify-node--args	{"at":{"seconds":"0","nanos":0},"realm":"aspis"}
-err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "realm":"aspis","at":{"seconds":"0","nanos":0}}
-err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":0,"nanos":0}}
-errc@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":"0","nanos":99999999999999999999}}
-err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"at":{"seconds":"0","nanos":0},"realm":"aspis"}
+err@m-certify-node--args	{ "realm":"aspis","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-certify-node--args	{"realm":"aspis","at":{"seconds":0,"nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-certify-node--args	{"realm":"aspis","at":{"seconds":"0","nanos":99999999999999999999},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-certify-node--args	{"at":{"seconds":"0","nanos":0},"realm":"aspis","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "realm":"aspis","at":{"seconds":"0","nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":0,"nanos":0},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+errc@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"realm":"aspis","at":{"seconds":"0","nanos":99999999999999999999},"emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+err@m-certify-node--call	aspis.keys.manage/1/certify_node 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"at":{"seconds":"0","nanos":0},"realm":"aspis","emergency":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@m-certify-node--results	{"certificate":""}
 ok@m-certify-node--reply	ok {"certificate":""}
 ok@m-certify-node--reply	ok
@@ -307,6 +317,7 @@ ok@m-certify-node--reply	failed aspis.keys.manage/1!other_realm
 ok@m-certify-node--reply	failed aspis.keys.manage/1!bad_realm
 ok@m-certify-node--reply	failed aspis.keys.manage/1!unfinished
 ok@m-certify-node--reply	failed aspis.keys.manage/1!bad_date
+ok@m-certify-node--reply	failed aspis.keys.manage/1!no_emergency
 ok@m-certify-node--reply	refused aspis.rpc/1!malformed
 ok@m-certify-node--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-certify-node--results	{"certificate":"AP9B"}
@@ -440,6 +451,10 @@ ok@e-bad-date	{}
 ok@e-bad-date	{"@1":"AQI"}
 err@e-bad-date	{ }
 err@e-bad-date	{ "@1":"AQI"}
+ok@e-no-emergency	{}
+ok@e-no-emergency	{"@1":"AQI"}
+err@e-no-emergency	{ }
+err@e-no-emergency	{ "@1":"AQI"}
 ok@t-phase	"deciding"
 ok@t-phase	"renewing"
 ok@t-phase	"serving"

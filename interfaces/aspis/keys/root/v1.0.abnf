@@ -10,14 +10,15 @@ m-make--req--generation = u32
     ; constraint: not 0
 
 ; method 1 "make": the reply
-m-make--rep = m-make--rep--public-key m-make--rep---tail
+m-make--rep = m-make--rep--public-key m-make--rep--emergency m-make--rep---tail
 m-make--rep--public-key = m-make--rep--public-key---len *2350OCTET
     ; constraint: exactly m-make--rep--public-key---len octets
 m-make--rep--public-key---len = len32
     ; constraint: at most 2350
+m-make--rep--emergency = 32u8
 m-make--rep---unknown = m-make--rep---unknown-tag octets
-m-make--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+m-make--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 m-make--rep---tail = tail-count *m-make--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-make--rep---opt elements
@@ -45,14 +46,15 @@ m-open--req = u16 m-open--req--recovery %x00.00.00.00
 m-open--req--recovery = 32u8
 
 ; method 3 "open": the reply
-m-open--rep = m-open--rep--public-key m-open--rep---tail
+m-open--rep = m-open--rep--public-key m-open--rep--emergency m-open--rep---tail
 m-open--rep--public-key = m-open--rep--public-key---len *2350OCTET
     ; constraint: exactly m-open--rep--public-key---len octets
 m-open--rep--public-key---len = len32
     ; constraint: at most 2350
+m-open--rep--emergency = 32u8
 m-open--rep---unknown = m-open--rep---unknown-tag octets
-m-open--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
-    ; constraint: at least 2
+m-open--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
 m-open--rep---tail = tail-count *m-open--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-open--rep---opt elements

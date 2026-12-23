@@ -17,11 +17,16 @@ m-make--call = %s"aspis.keys.root/1/make" SP object-id-text [ SP m-make--args ]
 m-make--results = "{" m-make--results--public-key m-make--results---a1 "}"
 m-make--results--public-key = %x22 %s"public_key" %x22 ":" m-make--results--public-key---value
 m-make--results--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+m-make--results--emergency = %x22 %s"emergency" %x22 ":" m-make--results--emergency---value
+m-make--results--emergency---value = "[" m-make--results--emergency---value---elem 31( "," m-make--results--emergency---value---elem ) "]"
+m-make--results--emergency---value---elem = json-uint
+    ; constraint: at most 255
 m-make--results---unknown = %x22 "@" m-make--results---unknown-tag %x22 ":" json-bytes
 m-make--results---unknown-tag = json-uint
-    ; constraint: in 2..65535
+    ; constraint: in 3..65535
 m-make--results---unknowns = m-make--results---unknown *( "," m-make--results---unknown )
-m-make--results---a1 = *1( "," m-make--results---unknowns )
+m-make--results---a1 = "," m-make--results--emergency m-make--results---a2
+m-make--results---a2 = *1( "," m-make--results---unknowns )
     ; constraint: ascending m-make--results---unknown-tag
 m-make--reply = %s"ok" [ SP m-make--results ] / outcome-word SP error-ref
 
@@ -55,11 +60,16 @@ m-open--call = %s"aspis.keys.root/1/open" SP object-id-text [ SP m-open--args ]
 m-open--results = "{" m-open--results--public-key m-open--results---a1 "}"
 m-open--results--public-key = %x22 %s"public_key" %x22 ":" m-open--results--public-key---value
 m-open--results--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+m-open--results--emergency = %x22 %s"emergency" %x22 ":" m-open--results--emergency---value
+m-open--results--emergency---value = "[" m-open--results--emergency---value---elem 31( "," m-open--results--emergency---value---elem ) "]"
+m-open--results--emergency---value---elem = json-uint
+    ; constraint: at most 255
 m-open--results---unknown = %x22 "@" m-open--results---unknown-tag %x22 ":" json-bytes
 m-open--results---unknown-tag = json-uint
-    ; constraint: in 2..65535
+    ; constraint: in 3..65535
 m-open--results---unknowns = m-open--results---unknown *( "," m-open--results---unknown )
-m-open--results---a1 = *1( "," m-open--results---unknowns )
+m-open--results---a1 = "," m-open--results--emergency m-open--results---a2
+m-open--results---a2 = *1( "," m-open--results---unknowns )
     ; constraint: ascending m-open--results---unknown-tag
 m-open--reply = %s"ok" [ SP m-open--results ] / outcome-word SP error-ref
 
