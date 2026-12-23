@@ -14,7 +14,7 @@
 
 use aspis_ceremony::{
     disk::{Area, Body, read},
-    questions::{self, Look, Outcome, Said, Standing},
+    questions::{self, KeyState, Look, Outcome, Said, Standing},
 };
 use aspis_keys::RootFile;
 use aspis_object_id::ObjectId;
@@ -62,8 +62,12 @@ pub fn realm(node: &Node) -> Option<ObjectId> {
 
 /// Before each call that changes something.
 pub fn before_change(node: &mut Node, call: Call) {
-    if !node.watch.changed {
-        node.watch.changed = true;
+    // A service that is starting again refuses everything, and nobody can say
+    // what there is.
+    let serves = node.keys.borrow().phase() == aspis_keys::service::Phase::Serving
+        && node.authz.phase() != aspis_authz::service::Phase::Starting;
+    let is_first = !std::mem::replace(&mut node.watch.changed, true);
+    if is_first && serves {
         node.watch.answers = {
             let mut usb = node.usb.clone();
             read(&mut usb, Area::Answers).ok().flatten()
@@ -149,7 +153,74 @@ pub fn opens(node: &Node, realm: &ObjectId) -> Vec<u8> {
     file.public_key().to_vec()
 }
 
+/// The realm is whole, and everything of it is where it should be: the
+/// newest epoch is signed, its three keys are there and no others, the root
+/// key's file opens, and the results are its own.
+pub fn is_whole(node: &mut Node, realm: &ObjectId) {
+    node.idle(node.now() + 5 * super::MINUTE, |node| {
+        node.authz.phase() == aspis_authz::service::Phase::Serving
+    });
+    let status = node.authz.status();
+    assert_eq!(status.realm, Some(*realm));
+    assert_eq!(status.signed_epoch, status.epoch, "it isn't signed");
+    let mut purposes: Vec<_> = rows(node)
+        .iter()
+        // An earlier identity's own key stays, and signs nothing.
+        .filter(|row| row.state != KeyState::FORMER)
+        .map(|row| {
+            assert_eq!(row.state, KeyState::LIVE, "{row:?}");
+            row.purpose.unwrap().0
+        })
+        .collect();
+    purposes.sort();
+    assert_eq!(
+        purposes,
+        [1, 2, 3, 4],
+        "the realm's keys, and the node's own"
+    );
+    let root = opens(node, realm);
+
+    let mut usb = node.usb.clone();
+    let body = read(&mut usb, Area::Results).unwrap();
+    let body = body.unwrap_or_else(|| panic!("no results:\n{}", node.all_logs.join("\n")));
+    let results = body.as_results().unwrap();
+    assert_eq!(results.realm, realm.octets());
+    assert_eq!(results.crl_number, status.crl_number);
+    let newest = node.authz.newest(&super::CEREMONY).unwrap();
+    let signed = results.root.to_vec();
+    assert_eq!(newest.root, Some(&signed[..]));
+    // The files are the service's, octet for octet.
+    let octets = results.octets.to_vec();
+    let mut rest = &octets[..];
+    for file in results.files.iter() {
+        let (own, later) = rest.split_at(file.length as usize);
+        rest = later;
+        let theirs = node.public(file.kind.0);
+        assert!(own == theirs, "file {}", file.kind.0);
+        if file.kind.0 == 1 {
+            let certificate = aspis_x509::Certificate::decode(own).unwrap();
+            assert_eq!(certificate.public_key().unwrap().to_bytes()[..], root[..]);
+        }
+    }
+    assert_eq!(results.files.iter().count(), 8);
+}
+
 impl Node {
+    /// A public file of the realm.
+    pub fn public(&mut self, kind: u8) -> Vec<u8> {
+        let kind = aspis_interfaces::aspis::tree::v1::types::FileKind(kind);
+        let mut out = Vec::new();
+        loop {
+            let from = out.len() as u32;
+            let part = self.turn(|authz| authz.file(&super::CEREMONY, kind, from));
+            let part = part.unwrap();
+            out.extend(part.part);
+            if out.len() == part.length as usize {
+                return out;
+            }
+        }
+    }
+
     /// After each run.
     pub fn check(&mut self) {
         if let Some(realm) = realm(self)

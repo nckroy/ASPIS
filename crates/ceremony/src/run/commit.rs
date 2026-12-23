@@ -108,7 +108,7 @@ pub(super) fn found<W: World>(
         });
         match became {
             Ok(Became::Stored) => return Ok(()),
-            Ok(Became::NotStored) => {}
+            Ok(Became::NotStored) => cx.rest(Point::Authz),
             Err(why @ Stop::OtherRealm(_)) => return Err(not_made(why)),
             Err(why) => return Err(in_doubt(why)),
         }
@@ -141,6 +141,7 @@ pub(super) fn set_crl<W: World>(cx: &mut Cx<'_, W>, crl: &[u8], number: u64) -> 
         if became == Became::Stored {
             return Ok(());
         }
+        cx.rest(Point::Authz);
     }
     Err(Stop::NotStored)
 }

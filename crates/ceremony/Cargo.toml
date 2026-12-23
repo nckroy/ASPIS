@@ -61,3 +61,19 @@ path = "tests/genesis.rs"
 [[test]]
 name = "founding"
 path = "tests/founding.rs"
+
+[[test]]
+name = "faults"
+path = "tests/faults.rs"
+
+[[test]]
+name = "waits"
+path = "tests/waits.rs"
+
+[[test]]
+name = "network"
+path = "tests/network.rs"
+
+[[test]]
+name = "standing"
+path = "tests/standing.rs"

@@ -35,6 +35,9 @@ pub struct Person {
     pub yes: bool,
     /// Their answer to question 8: the node's authority at the time.
     pub was: Option<Uuid>,
+    /// Whether they compare the node's clock with their own when they are
+    /// asked for the time, and correct it.
+    pub looks_at_the_clock: bool,
     /// Whether an answer about the time is given again at each start.
     pub is_there: bool,
     /// The facts of the answers on the disk.
@@ -55,6 +58,7 @@ impl Person {
             window: WINDOW,
             yes: true,
             was: None,
+            looks_at_the_clock: false,
             is_there: true,
             facts: BTreeMap::new(),
             is_crl: false,
@@ -82,8 +86,28 @@ impl Person {
         if !has_time {
             self.facts.remove(&3);
         }
+        if self.looks_at_the_clock && asked.contains_key(&3) {
+            self.compare(node);
+        }
         self.facts.extend(asked);
         self.write(node);
+    }
+
+    /// The node's clock is shown to them, and they have a better one.
+    fn compare(&mut self, node: &Node) {
+        let time = node.time.borrow();
+        let clock = time.shown(node.now());
+        let Some(shown) = clock.time else {
+            return;
+        };
+        self.offset = time.truth(clock.at).seconds() - shown.seconds();
+        if self.offset.abs() < 2 {
+            self.offset = 0;
+        }
+        self.go_back = self.offset < 0;
+        // The two times must be closer together than what is added.
+        let width = self.offset.abs().clamp(20, 1_800);
+        self.window = (width / 4, width / 2);
     }
 
     /// Writes the answers, with a time for now.
@@ -166,6 +190,13 @@ impl Person {
                 }
                 Outcome::Over(End::Stopped { why, .. }) => {
                     assert!(!matches!(why, Stop::Damaged), "{told}");
+                    if let Stop::Outside(_) = why {
+                        if self.looks_at_the_clock {
+                            self.compare(node);
+                        }
+                        self.write(node);
+                        continue;
+                    }
                     node.boot();
                 }
                 Outcome::Over(end) => return end,

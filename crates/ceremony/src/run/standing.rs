@@ -313,12 +313,8 @@ fn objects<W: World>(
             }
             let mut decoding = DecodeCx::new(MINOR, Mode::Strict, 0);
             let item = tree::Item::decode(&mut rest, &mut decoding).map_err(|_| wrong())?;
-            // Somebody was revoked, or a record is as long as no small
-            // realm's.
+            // Somebody was revoked.
             let tree::Item::Leaf(leaf) = item else {
-                return Ok(None);
-            };
-            let Some(octets) = &leaf.record else {
                 return Ok(None);
             };
             let mut path = [0; Path::LEN];
@@ -326,6 +322,18 @@ fn objects<W: World>(
                 *to = octet;
             }
             let path = Path::from_octets(path).ok_or_else(wrong)?;
+            // A long record isn't in the list, and a node's is long, since it
+            // has the node's genesis key.
+            let read;
+            let octets = match &leaf.record {
+                Some(octets) => &**octets,
+                None => {
+                    read = parts(cx, RECORD_MAX, |w, from, until| {
+                        w.record(epoch, &path, from, until)
+                    })?;
+                    &read
+                }
+            };
             if !leaf.hash.iter().eq(hash::record(octets).octets()) {
                 return Err(wrong());
             }

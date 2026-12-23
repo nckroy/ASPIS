@@ -388,6 +388,11 @@ impl Display for Stop {
                     _ => "it didn't say why",
                 })
             }
+            Self::Keys(KeyError::NotNow(waits))
+            | Self::Root(RootError::NotNow(waits))
+            | Self::Sign(SignError::NotNow(waits)) => {
+                write!(f, "The key service waits for {}", waits_for(*waits))
+            }
             Self::Keys(error) => write!(f, "The key service refused: {error:?}"),
             Self::Root(RootError::NoRoot) => {
                 f.write_str("The root key is gone. The machine was resumed, or 3 hours have passed")

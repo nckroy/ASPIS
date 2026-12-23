@@ -43,16 +43,19 @@ use aspis_ceremony::{
     world::{self, *},
 };
 use aspis_interfaces::aspis::authz::v1::{
-    methods::{found, set_crl},
+    methods::{found, set_crl, submit},
     types::{self as authz, Role, u1},
 };
 use aspis_keys::{
     AboutRoot, Keys,
     service::{Client, ManageError, RootError as KeysRootError, SignError as KeysSignError},
 };
-use aspis_object_id::{ObjectId, Uuid};
+use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_time::Date;
-use aspis_tree::Path;
+use aspis_tree::{
+    Key, Path,
+    record::{self, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
+};
 use aspis_x509::{EnterpriseNumber, RealmDomain};
 use idl_rt::view::{Array, Bytes, Seq, Unknown};
 
@@ -68,7 +71,7 @@ const DISK: usize = 768 * SECTOR;
 pub const FIRST_BOOT: i64 = 1_798_761_600;
 pub const HOUR: i64 = 3_600;
 pub const MINUTE: u64 = 60 * SECOND;
-/// The most calls that a run may make.
+/// The most calls that a run may make, if no search takes long.
 pub const MOST_CALLS: usize = 2_000;
 
 const CEREMONY: Caller<'static> = Caller {
@@ -133,7 +136,7 @@ impl Call {
                 | Found
                 | SetCrl
                 | Confirm
-        ) || matches!(self, Write(first) if first != Area::Results.first())
+        ) || matches!(self, Write(first) if first < Area::Results.first())
     }
 }
 
@@ -151,6 +154,10 @@ pub enum Fate {
     Fails(usize),
     /// The service starts again just before it.
     Restart(Service),
+    /// The machine was suspended, and is resumed just before it.
+    Resumed,
+    /// The same, and it is a copy: another machine has its identity.
+    Copied,
 }
 
 /// A service that can start again by itself.
@@ -210,6 +217,23 @@ impl Disk for Usb {
     }
 }
 
+/// A copy of the node's disk.
+pub struct Copied {
+    keys: keys::Disk,
+    files: sim::Files,
+    time: Option<Vec<u8>>,
+}
+
+/// What makes a copy of the node's disk, also in the middle of a run.
+pub fn copier(node: &Node) -> impl Fn() -> Copied + use<> {
+    let (machine, files, time) = (node.machine.clone(), node.files.clone(), node.time.clone());
+    move || Copied {
+        keys: machine.see().disk.clone(),
+        files: files.look().durable.clone(),
+        time: time.borrow().stored(),
+    }
+}
+
 /// How a run ended.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Outcome {
@@ -246,6 +270,8 @@ pub struct Node {
     search_ends: Option<u64>,
     last_found: Option<usize>,
     root_key: Option<usize>,
+    /// The keys of the node's identities up to now.
+    spent: Vec<usize>,
     /// The octets for the ceremony alone, so that they don't depend on what
     /// the services draw.
     rng: Rng,
@@ -254,6 +280,8 @@ pub struct Node {
     pub settings: Settings,
 
     pub fates: Fates,
+    /// The most calls that a run may make.
+    pub most_calls: usize,
     /// How long a call takes.
     pub latency: u64,
     /// What happens when, in this boot.
@@ -294,10 +322,12 @@ impl Node {
             search_ends: None,
             last_found: None,
             root_key: None,
+            spent: Vec::new(),
             rng: Rng::new(seed),
             numbers: 0,
             settings: Settings::new(EnterpriseNumber::example()),
             fates: Box::new(|_, _| Fate::Well),
+            most_calls: MOST_CALLS,
             latency: SECOND / 1000,
             events: VecDeque::new(),
             calls: Vec::new(),
@@ -314,6 +344,7 @@ impl Node {
     /// The machine starts, or starts again. What wasn't stored is gone.
     pub fn boot(&mut self) {
         self.boots += 1;
+        self.spend();
         self.usb.written.clone_from(&self.usb.durable);
         self.usb.is_fresh = true;
         self.machine.reboot();
@@ -334,6 +365,13 @@ impl Node {
         self.last_found = None;
         self.root_key = None;
         self.start(true);
+    }
+
+    /// An identity's key never comes again, whatever becomes of the disk.
+    fn spend(&mut self) {
+        let slot = self.machine.see().disk.slot();
+        let genesis = slot.and_then(|slot| scheme::place(slot.public_key()));
+        self.spent.extend(genesis);
     }
 
     fn start(&mut self, first_run: bool) {
@@ -426,6 +464,56 @@ impl Node {
         done
     }
 
+    /// Somebody adds a person to the realm, who may be in a group.
+    pub fn grow(&mut self, group: Option<ObjectId>) {
+        let class = Class::PRINCIPAL;
+        let authority = self.keys.borrow().status().node.unwrap();
+        self.numbers += 1;
+        let random = Random::from_octets([9; 5]);
+        let person = ObjectId::from_parts(authority, 0x9_0000 + self.numbers, 1, class, random);
+        let groups: Vec<_> = group.iter().map(|group| group.octets()).collect();
+        let entry = Entry::Principal(PrincipalRecord {
+            principal: person.octets(),
+            kind: PrincipalKind::PERSON,
+            state: PrincipalState::ACTIVE,
+            groups: Seq::Slice(&groups),
+            issuer: None,
+            genesis_key: None,
+            genesis_proof: None,
+            unknown_: Unknown::default(),
+        });
+        let record = record::encode(&entry).unwrap();
+        let path = Key::Principal(person).path().octets();
+        let changes = [authz::Change::Put(authz::Put {
+            path: Array(Seq::Slice(&path)),
+            length: record.len() as u32,
+            was: None,
+        })];
+        let request = submit::Request {
+            changes: Seq::from(&changes[..]),
+            records: Bytes::from(&record[..]),
+            next: None,
+            actor: None,
+            unknown_: Unknown::default(),
+        };
+        let writer = Caller {
+            client: 2,
+            role: Role::REGISTRY,
+            label: "registry",
+        };
+        let mut bound = Bound::new(200, 10);
+        loop {
+            bound.step();
+            match self.turn(|authz| authz.submit(&writer, &request)) {
+                Ok((_, true)) => return,
+                Err(aspis_authz::SetError::NotNow(_)) => {
+                    self.idle(self.now() + SECOND, |_| false);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     fn look_for_a_key(&mut self) -> u64 {
         let world = self.keys.borrow_mut().world().clone();
         if world.job().is_idle() {
@@ -452,7 +540,8 @@ impl Node {
         let slot = sim.disk.slot();
         let is_free = |n: &usize| {
             let public = &scheme::PUBLIC[*n];
-            Some(*n) != self.last_found
+            !self.spent.contains(n)
+                && Some(*n) != self.last_found
                 && Some(*n) != self.root_key
                 && slot.as_ref().is_none_or(|slot| slot.public_key() != public)
                 && rows.iter().all(|(_, row)| row.public_key() != public)
@@ -472,6 +561,47 @@ impl Node {
             }
             self.go_on(next.max(now + SECOND / 1000).min(until));
         }
+    }
+
+    // ---- The node's disk -------------------------------------------------
+
+    /// A copy of the node's disk, for [`Self::set_back`].
+    pub fn copy(&self) -> Copied {
+        copier(self)()
+    }
+
+    /// The machine is a copy, and the key service sees it. The next start
+    /// makes another identity.
+    pub fn become_a_copy(&mut self) {
+        {
+            let mut sim = self.machine.sim();
+            sim.become_a_copy();
+            sim.look();
+        }
+        self.idle(self.now() + MINUTE, |_| false);
+        let phase = self.keys.borrow().phase();
+        assert_eq!(phase, aspis_keys::service::Phase::Stopping);
+        self.boot();
+    }
+
+    /// Somebody puts an old copy of the node's disk in its place.
+    pub fn set_back(&mut self, disk: &Copied) {
+        self.spend();
+        self.machine.sim().disk = disk.keys.clone();
+        self.files.sim().durable = disk.files.clone();
+        self.files.sim().bodies.clear();
+        self.time.borrow_mut().restore(disk.time.clone());
+        self.boot();
+    }
+
+    /// The passphrase is forgotten. The node starts with an empty disk.
+    pub fn forget(&mut self) {
+        self.spend();
+        self.machine.sim().disk = keys::Disk::default();
+        self.files.sim().wipe();
+        self.files.sim().bodies.clear();
+        self.time.borrow_mut().restore(None);
+        self.boot();
     }
 
     // ---- Runs ------------------------------------------------------------
@@ -580,7 +710,11 @@ impl Session<'_> {
     ) -> Result<T, E> {
         let node = &mut *self.0;
         let n = node.calls.len();
-        assert!(n < MOST_CALLS, "too many calls: {:?}", &node.calls[..60]);
+        assert!(
+            n < node.most_calls,
+            "too many calls: {:?}",
+            &node.calls[..60]
+        );
         node.calls.push(call);
         let limits = &node.settings.limits;
         let limit = match call {
@@ -608,6 +742,11 @@ impl Session<'_> {
         }
         if let Fate::Restart(service) = fate {
             node.restart(service);
+        }
+        match fate {
+            Fate::Resumed => node.machine.sim().resume(),
+            Fate::Copied => node.machine.sim().become_a_copy(),
+            _ => {}
         }
         if call.changes() {
             watch::before_change(node, call);
@@ -899,7 +1038,7 @@ impl Node {
     }
 
     fn has_root_key(&mut self, public: &PublicKey) {
-        self.root_key = scheme::PUBLIC.iter().position(|key| *key == public);
+        self.root_key = scheme::place(public);
     }
 
     fn keeps_secret(&mut self, recovery: &RecoveryKey) {
