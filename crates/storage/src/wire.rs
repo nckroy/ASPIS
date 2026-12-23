@@ -3,7 +3,9 @@
 
 //! What clients, the kernel and the memory server call: `aspis.store/1`,
 //! `aspis.sequence/1`, `aspis.page_error/1`, `aspis.kernel.pager/1` and
-//! `aspis.memory.reclaim/1`, over [`Server`].
+//! `aspis.memory.reclaim/1`, over [`Server`]. And what the root server calls
+//! before it ends the process: `aspis.lifecycle/1`, on a session that the
+//! program offers it.
 //!
 //! **A session of the store is a manager.** Its role is the number that the
 //! store keeps with each of its objects. A session without a role has no
@@ -32,6 +34,7 @@ use aspis_call::{
 };
 use aspis_interfaces::aspis::{
     kernel::pager::v1 as pager,
+    lifecycle::v1 as lifecycle,
     memory::reclaim::v1::{self as reclaim, types::Phase as Which},
     page_error::v1 as page_error,
     sequence::v1 as sequence,
@@ -60,16 +63,19 @@ use idl_rt::{
 
 use crate::{
     pager::{Machine, PAGE, Storage},
-    serve::{LARGEST, Opened, Refused, Server},
+    serve::{LARGEST, Opened, Refused, Server, Unfinished},
 };
 
 /// The interfaces, by their places in [`SERVED`].
 const STORE: u8 = 0;
-const SEQUENCE: u8 = 1;
+/// The place of `aspis.sequence/1`, which the program may offer.
+pub const SEQUENCE: u8 = 1;
 const PAGE_ERROR: u8 = 2;
+/// The place of `aspis.lifecycle/1`, which the program offers.
+pub const LIFECYCLE: u8 = 3;
 
 /// What the storage server serves.
-pub static SERVED: [Served; 3] = [
+pub static SERVED: [Served; 4] = [
     Served {
         meta: &store::META,
         highest_minor: store::MINOR,
@@ -82,14 +88,18 @@ pub static SERVED: [Served; 3] = [
         meta: &page_error::META,
         highest_minor: page_error::MINOR,
     },
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
 ];
 
-/// Its limits, for four grants.
+/// Its limits, for four grants and the two sessions that it may offer.
 pub const LIMITS: Limits = Limits {
     slots: 96,
     runtime_slots: 32,
     grants: 4,
-    issued: 0,
+    issued: 2,
     // An object that is opened costs one, for its page errors.
     badges: Bound { floor: 2, max: 40 },
     // The answer of a `create` or an `open` holds two.
@@ -118,7 +128,7 @@ pub const LIMITS: Limits = Limits {
 /// The call runtime's server, with the tables that [`LIMITS`] needs. It
 /// serves a [`Server`] of this crate.
 pub type Sessions<'s, K = Rt> =
-    aspis_session::Server<'s, K, aspis_call::authorize::Bootstrap, 4, 5, 54, 1, 40, 0>;
+    aspis_session::Server<'s, K, aspis_call::authorize::Bootstrap, 4, 7, 50, 1, 40, 0>;
 
 fn u() -> Unknown<'static> {
     Unknown::default()
@@ -210,6 +220,7 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
         match served {
             STORE => store::dispatch(&mut on, req, resp),
             SEQUENCE => sequence::dispatch(&mut on, req, resp),
+            LIFECYCLE => lifecycle::dispatch(&mut on, req, resp),
             _ => page_error::dispatch(&mut on, req, resp),
         }
     }
@@ -584,5 +595,31 @@ impl<M: Machine> page_error::Server for On<'_, '_, '_, M> {
             length: PAGE,
             unknown_: u(),
         })
+    }
+}
+
+impl<M: Machine> lifecycle::Server for On<'_, '_, '_, M> {
+    type Cap = CSlot;
+
+    /// The call's deadline isn't looked at: the pieces have times of their
+    /// own, which end well within what the root server gives (ADR 0081, rule
+    /// 4). Where it ends sooner, that is a restart like any other.
+    fn stop<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::stop::Request<'a>,
+    ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        use lifecycle::errors::{Error, detail};
+        match self.storage.finish() {
+            Ok(()) => Ok(lifecycle::methods::stop::Reply { unknown_: u() }),
+            Err(why) => Err(Fail::app(Error::Unfinished(detail::Unfinished {
+                detail: match why {
+                    Unfinished::Stopped => 1,
+                    Unfinished::Seed => 2,
+                    Unfinished::Failed => 3,
+                },
+                unknown_: u(),
+            }))),
+        }
     }
 }

@@ -51,8 +51,8 @@ pub struct Values {
 }
 
 impl Values {
-    /// The values from the kernel's arguments `root.storage.test_key` and
-    /// `root.storage.test_random`: 64 hexadecimal digits each. None if one
+    /// The values from the kernel's arguments `root.storage.test-key` and
+    /// `root.storage.test-random`: 64 hexadecimal digits each. None if one
     /// is missing, is anything else, or is zeros.
     pub fn read(key: Option<&str>, random: Option<&str>) -> Option<Self> {
         Some(Self {

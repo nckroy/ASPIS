@@ -15,6 +15,7 @@ use std::{
 };
 
 use aspis_interfaces::aspis::{
+    lifecycle::v1 as lifecycle,
     memory::reclaim::v1::{self as reclaim, types::Phase},
     page_error::v1 as page_error,
     sequence::v1 as sequence,
@@ -34,11 +35,11 @@ use aspis_storage::{
     serve::{LARGEST, Server, Step},
     start,
     testing::{
-        Cache,
-        cache::{Memory, slots_from},
+        Cache, Outside,
+        cache::{Memory, Not, slots_from},
         whole::{Around, Disk},
     },
-    wire::{LIMITS, SERVED},
+    wire::{LIFECYCLE, LIMITS, SERVED},
 };
 use aspis_store::{
     Block, BlockDevice, IoError, format,
@@ -232,6 +233,7 @@ impl Machine for Real {
     type Source = Seeded;
     type Memory = Slotted;
     type Process = Ticks;
+    type Random = Outside;
 }
 
 type Volume = RefCell<Storage<'static, Real>>;
@@ -249,6 +251,8 @@ struct World {
     /// The answers for the memory server.
     done: Rc<RefCell<Vec<Done>>>,
     lines: Rc<RefCell<Vec<String>>>,
+    /// How often the server reported that it has failed.
+    reports: Rc<Cell<u32>>,
     run: Cell<Option<(&'static Volume, Key)>>,
     runs: Cell<u16>,
 }
@@ -258,12 +262,13 @@ impl World {
         testing_store::restart(0);
         let node = aspis_session::testing::Node::new();
         let w = World {
-            site: Site::new(&node, &SERVED),
+            site: Site::new(&node, &SERVED).offers(LIFECYCLE),
             node,
             around: Around::new(1, BLOCKS, 64),
             takes: Rc::default(),
             done: Rc::default(),
             lines: Rc::default(),
+            reports: Rc::default(),
             run: Cell::new(None),
             runs: Cell::new(0),
         };
@@ -289,9 +294,10 @@ impl World {
             lines: self.lines.clone(),
         };
         let (done, server_now) = (self.done.clone(), self.node.clone());
+        let (random, reports) = (self.around.outside.clone(), self.reports.clone());
         let run = &self.run;
         let cache = self.around.cache.clone();
-        self.site.start_as::<4, 5, 54, 1, 40, 0, _>(
+        self.site.start_as::<4, 7, 50, 1, 40, 0, _>(
             LIMITS,
             &ROLES,
             |k| {
@@ -300,7 +306,7 @@ impl World {
                     k: k.clone(),
                 };
                 let (line, page) = (leak(Line::new()), leak(Block::ZERO));
-                let storage = Storage::new(mounted, line, page, table, memory, process);
+                let storage = Storage::new(mounted, line, page, table, memory, process, random);
                 let storage: &'static Volume = leak(RefCell::new(storage));
                 let server = Server::new(storage, 1_000).unwrap();
                 run.set(Some((storage, server.key())));
@@ -315,7 +321,7 @@ impl World {
                         // Something is due, and no message was there.
                         Step::Receive { until: Some(at) } if at <= now() => server.nothing(),
                         Step::Receive { .. } => return,
-                        Step::Report => {}
+                        Step::Report => reports.set(reports.get() + 1),
                         Step::Do(piece) => done.borrow_mut().extend(server.work(piece)),
                     }
                 }
@@ -1048,4 +1054,126 @@ fn nothing_is_left_behind() {
         let after = w.volume().borrow_mut().memory().k.full();
         assert_eq!(before, after, "round {round}");
     }
+}
+
+/// The root server, with the session that the server offered it.
+struct Root(lifecycle::Client<Session<'static, Thread>>);
+
+impl Root {
+    fn new(w: &World) -> Root {
+        let process = Process::new(&w.node);
+        w.site.offered((&process.k, process.k.slot(1)));
+        let session = Session::new(&process.caller(), process.k.slot(1), lifecycle::MINOR);
+        Root(lifecycle::Client { channel: session })
+    }
+
+    /// Asks the server to finish: what it says if it didn't.
+    fn stop(&mut self) -> Result<(), u32> {
+        let req = lifecycle::methods::stop::Request { unknown_: u() };
+        let stopped = self.0.stop(&now(), req).map(|_| ());
+        stopped.map_err(|e| match e.kind {
+            ErrorKind::App(lifecycle::errors::Error::Unfinished(why)) => why.detail,
+            kind => panic!("{kind:?}"),
+        })
+    }
+}
+
+/// The volume's seed for the next start, and its generation.
+fn seed_of(w: &World) -> (Option<[u8; 64]>, u64) {
+    let mut s = w.volume().borrow_mut();
+    let seed = s.store().seed().copied();
+    (seed, s.store().info().generation)
+}
+
+/// An orderly end has a new seed in both root records, and what managers
+/// committed, and nothing that none did. From the answer on nothing changes,
+/// though the process may go on for a while, and that is no failure.
+#[test]
+fn an_orderly_end() {
+    let w = World::new();
+    let (mut c, mut root) = (Client::new(&w, FIRST), Root::new(&w));
+    c.create(1, PAGE, 2 * PAGE).unwrap();
+    c.set_attribute(1, 0x100, b"committed").unwrap();
+    c.commit(&[1]).unwrap();
+    c.set_attribute(1, 0x100, b"not committed").unwrap();
+    c.resize(1, 2 * PAGE).unwrap();
+    c.create(2, PAGE, PAGE).unwrap();
+    let page = w.memory(1);
+    assert_eq!(w.around.cache.read(page, 0), Err(Not::Waits));
+    w.faults();
+    w.around.cache.write(page, 0, 0, b"dirty").unwrap();
+    let (before, generation) = seed_of(&w);
+    w.lines.borrow_mut().clear();
+
+    assert_eq!(root.stop(), Ok(()));
+    let (seed, last) = seed_of(&w);
+    assert!(seed.is_some() && seed != before && last > generation);
+    assert!(!w.volume().borrow_mut().store().wants_second());
+    let said = format!("the volume is finished, generation {last}");
+    assert_eq!(*w.lines.borrow(), [said]);
+    assert_eq!(w.around.outside.asked().len(), 1);
+
+    // It answers once more, and draws nothing for it.
+    assert_eq!(root.stop(), Ok(()));
+    assert_eq!(seed_of(&w), (seed, last));
+    assert!(w.around.outside.asked().is_empty());
+
+    // Nothing changes any more, and what is there can be read.
+    let offline = Said("volume_offline", Outcome::Refused, Disposition::LATER);
+    assert_eq!(c.create(3, PAGE, PAGE).map(|_| ()), Err(offline));
+    assert_eq!(c.set_attribute(1, 0x100, b"late"), Err(offline));
+    assert_eq!(c.resize(1, PAGE), Err(offline));
+    assert_eq!(c.commit(&[1]), Err(offline));
+    assert_eq!(c.attribute(1, 0x100).unwrap(), b"not committed");
+    assert_eq!(w.around.cache.read(page, 1), Err(Not::Waits));
+    w.faults();
+    assert!(w.around.cache.read(page, 1).is_ok());
+    // Not even in a minute: nothing is due.
+    w.node.pass(60_000);
+    c.info().unwrap();
+    assert_eq!(seed_of(&w), (seed, last));
+    assert_eq!(w.reports.get(), 0, "it isn't a failure");
+
+    w.restart();
+    let mut c = Client::new(&w, FIRST);
+    assert_eq!(seed_of(&w).0, seed);
+    assert_eq!(c.attribute(1, 0x100).unwrap(), b"committed");
+    assert_eq!(c.open(1, 0).unwrap().size, PAGE);
+    let gone = c.open(2, 0).map(|_| ());
+    assert_eq!(gone, Err(Said::refused("no_such_object")));
+}
+
+/// What keeps it from an orderly end, by the number that the root server
+/// logs. All that was committed is there at the next start.
+#[test]
+fn an_end_that_isnt_orderly() {
+    use aspis_storage::start::Unanswered;
+    let w = World::new();
+    let (mut c, mut root) = (Client::new(&w, FIRST), Root::new(&w));
+    c.create(1, PAGE, PAGE).unwrap();
+    c.commit(&[1]).unwrap();
+
+    // The entropy service is silent. The rest is done, and the next try does
+    // what is left.
+    let (before, generation) = seed_of(&w);
+    w.around.outside.fail(0, 1, Unanswered::Gone);
+    assert_eq!(root.stop(), Err(2));
+    let (seed, last) = seed_of(&w);
+    assert!(seed == before && last > generation);
+    assert!(!w.volume().borrow_mut().store().wants_second());
+    assert_eq!(root.stop(), Ok(()));
+    let (seed, _) = seed_of(&w);
+    assert!(seed.is_some() && seed != before);
+
+    // The disk fails in it, so the volume stops. Then it had stopped before.
+    w.restart();
+    let mut root = Root::new(&w);
+    w.around.disk.fault(|d| d.fail_write(0, true));
+    assert_eq!(root.stop(), Err(3));
+    assert_eq!(root.stop(), Err(1));
+    assert_eq!(w.reports.get(), 1);
+    w.around.disk.mend();
+    w.restart();
+    let mut c = Client::new(&w, FIRST);
+    assert_eq!(c.open(1, 0).unwrap().size, PAGE);
 }

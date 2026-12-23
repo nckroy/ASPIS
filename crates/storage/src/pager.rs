@@ -37,7 +37,7 @@ use crate::{
     clock::WORK,
     disk::Line,
     open::{Open, Slots, Table},
-    start::Process,
+    start::{Process, Random},
 };
 
 /// The most pages that are written back, or looked at, in one go.
@@ -119,6 +119,8 @@ pub trait Machine {
     type Memory: Pager + Window;
     /// The clock and the log.
     type Process: Process;
+    /// Where the seed for the next start comes from.
+    type Random: Random;
 }
 
 /// Why pages aren't written back.
@@ -138,12 +140,17 @@ pub struct Storage<'m, M: Machine> {
     pub(crate) memory: M::Memory,
     pub(crate) table: Table,
     pub(crate) process: M::Process,
+    pub(crate) random: M::Random,
     line: &'m Line,
     /// A page on its way.
     page: &'m mut Block,
     /// When this turn began.
     began: u64,
     stopped: bool,
+    /// Whether the process was asked to finish ([`Storage::finish`]).
+    pub(crate) finishing: bool,
+    /// Whether it did.
+    pub(crate) finished: bool,
     /// Whether the store may have changed in this turn.
     pub(crate) changed: bool,
 }
@@ -158,16 +165,20 @@ impl<'m, M: Machine> Storage<'m, M> {
         table: Table,
         memory: M::Memory,
         process: M::Process,
+        random: M::Random,
     ) -> Self {
         Self {
             store,
             memory,
             table,
             process,
+            random,
             line,
             page,
             began: 0,
             stopped: false,
+            finishing: false,
+            finished: false,
             changed: false,
         }
     }
@@ -178,9 +189,16 @@ impl<'m, M: Machine> Storage<'m, M> {
         self.stopped
     }
 
-    /// Whether the volume takes changes.
+    /// Whether the volume has failed: a change was lost, or the store is
+    /// offline.
+    pub fn has_failed(&self) -> bool {
+        self.stopped || self.store.info().offline
+    }
+
+    /// Whether the volume takes changes. It takes none once it has failed,
+    /// nor once the process was asked to finish.
     pub fn takes_changes(&self) -> bool {
-        !self.stopped && !self.store.info().offline
+        !self.finishing && !self.has_failed()
     }
 
     /// The volume.
@@ -527,8 +545,7 @@ impl<M: Machine> Object for Cached<'_, '_, M> {
         let mut s = self.storage.try_borrow_mut().ok()?;
         let s = &mut *s;
         let (_, slots) = s.table.get(self.row)?;
-        let takes_changes = !s.stopped && !s.store.info().offline;
-        if takes_changes {
+        if s.takes_changes() {
             return s.memory.query(slots, first, count, clear);
         }
         // Any page may be the only copy, so none is evicted, and the sweep

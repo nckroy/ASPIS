@@ -138,6 +138,7 @@ impl Machine for Plain {
     type Source = Seeded;
     type Memory = Cache;
     type Process = Outside;
+    type Random = Outside;
 }
 
 /// What outlives a run of the server: the disk, the kernel and the clock.
@@ -190,7 +191,15 @@ impl Around {
         let mut page = Box::new(Block::ZERO);
         let table = Table::new(self.runs, slots_from(SLOTS)).unwrap();
         let (cache, outside) = (self.cache.clone(), self.outside.clone());
-        let storage = Storage::new(mounted, &line, &mut page, table, cache, outside);
+        let storage = Storage::new(
+            mounted,
+            &line,
+            &mut page,
+            table,
+            cache,
+            outside.clone(),
+            outside,
+        );
         let storage = RefCell::new(storage);
         f(&mut Whole {
             server: Server::new(&storage, 1_000).unwrap(),

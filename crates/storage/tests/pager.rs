@@ -1068,6 +1068,7 @@ impl Machine for Driven {
     type Source = Seeded;
     type Memory = Cache;
     type Process = Outside;
+    type Random = Outside;
 }
 
 /// The driver doesn't answer: a page can't be had for that, which isn't what
@@ -1100,6 +1101,7 @@ fn a_driver_that_is_gone() {
         &mut page,
         table,
         cache.clone(),
+        outside.clone(),
         outside.clone(),
     );
     s.create(id(1), A, 2 * PAGE, 0).unwrap();

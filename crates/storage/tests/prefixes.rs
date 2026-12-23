@@ -535,6 +535,7 @@ impl Machine for Real {
     type Source = Prefixes<'static, Outside, Outside>;
     type Memory = Cache;
     type Process = Outside;
+    type Random = Outside;
 }
 
 /// A client's commit in the middle of which the computer was restored: with
@@ -554,7 +555,15 @@ fn what_a_client_sees_of_a_restore() {
         let store = up(disk, rooms, page, &out, line).unwrap().store;
         let mut buffer = Block::ZERO;
         let table = Table::new(1, slots_from(1_000)).unwrap();
-        let storage = Storage::<Real>::new(store, line, &mut buffer, table, cache, out.clone());
+        let storage = Storage::<Real>::new(
+            store,
+            line,
+            &mut buffer,
+            table,
+            cache,
+            out.clone(),
+            out.clone(),
+        );
         let storage = RefCell::new(storage);
         let mut server = Server::new(&storage, 1_000).unwrap();
         let id = samples::object(50, [1; 5]);

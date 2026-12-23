@@ -21,6 +21,11 @@
 //! 2. After a message, [`Server::message`]. After none, [`Server::nothing`].
 //! 3. A piece is done by [`Server::work`], which may give an answer for the
 //!    memory server.
+//!
+//! **Its end** ([`Storage::finish`]) makes nothing durable that no manager
+//! committed (ADR 0077, rule 3). A server that is ended without it loses
+//! nothing either, but the seed for the next start stays the one that this
+//! start used.
 
 use core::cell::{RefCell, RefMut};
 
@@ -35,7 +40,7 @@ use crate::{
     clock::{Clock, Next, Piece, WORK, Wants},
     open::{Open, ROWS},
     pager::{Cached, Machine, PAGE, Pager, Storage, Undone},
-    start::Process,
+    start::{Process, Seed, rewrite_seed},
     wire::Managers,
 };
 
@@ -84,6 +89,19 @@ impl From<Undone> for Refused {
             Undone::Failed => Self::Failed,
         }
     }
+}
+
+/// Why a process that was asked to finish hasn't, or not in full. Nothing
+/// that a manager committed is lost by any of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unfinished {
+    /// The volume had stopped before, so nothing was written.
+    Stopped,
+    /// The entropy service gave no new seed. The old one stays, and all else
+    /// is done.
+    Seed,
+    /// The disk failed, and the volume has stopped.
+    Failed,
 }
 
 /// An object that is open now.
@@ -369,6 +387,38 @@ impl<M: Machine> Storage<'_, M> {
         }
         self.changing().reserve_block(authority, count)
     }
+
+    /// Finishes, so that the process can be ended: it keeps a new seed for
+    /// the next start, and brings both root records up to date. What no
+    /// manager committed stays out of it: the next mount drops it.
+    ///
+    /// From here on the volume takes no change, since nothing would be left
+    /// to make it durable. It still gives its pages. Asked again, it does
+    /// what is left to do.
+    pub fn finish(&mut self) -> Result<(), Unfinished> {
+        if self.finished {
+            return Ok(());
+        }
+        if self.has_failed() {
+            return Err(Unfinished::Stopped);
+        }
+        self.finishing = true;
+        let failed = |_| Unfinished::Failed;
+        let seed = rewrite_seed(&mut self.store, &mut self.random, &mut self.process);
+        let seed = seed.map_err(failed)?;
+        self.store.checkpoint().map_err(failed)?;
+        if self.store.wants_second() {
+            self.store.checkpoint().map_err(failed)?;
+        }
+        if seed != Seed::New {
+            return Err(Unfinished::Seed);
+        }
+        self.finished = true;
+        let generation = self.store.info().generation;
+        let said = format_args!("the volume is finished, generation {generation}");
+        self.process.log(said);
+        Ok(())
+    }
 }
 
 /// What the program does next.
@@ -476,8 +526,8 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             return Step::Receive { until: None };
         };
         let info = s.store.info();
-        let offline = !s.takes_changes();
-        if offline && !self.reported {
+        // One that was asked to finish hasn't failed.
+        if s.has_failed() && !self.reported {
             self.reported = true;
             return Step::Report;
         }
@@ -486,7 +536,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             checkpoint: s.store.wants_checkpoint(),
             second: s.store.wants_second(),
             work: info.promoting > 0,
-            offline,
+            offline: !s.takes_changes(),
         };
         match self.clock.next(s.process.now_ms(), &wants) {
             Next::Receive { until } => Step::Receive { until },

@@ -10,8 +10,9 @@ use std::cell::{Cell, RefCell};
 
 use aspis_call::{
     authorize::{Bootstrap, Objects},
+    grants::Groups,
     limits::{Bound, Limits, Served, Table, Timing},
-    server::Service,
+    server::{Issue, Service},
     session::Object,
 };
 use aspis_interfaces::aspis::bind::grants::v1::{self as grants, methods as minting};
@@ -53,6 +54,9 @@ const LIMITS: Limits = Limits {
     expiry_per_message: 4,
 };
 
+/// The root server's slot for the session that a run offers.
+const OFFERED: u64 = 9;
+
 /// The server is one object, itself.
 pub struct Itself;
 
@@ -90,6 +94,8 @@ pub struct Site {
     served: &'static [Served],
     epoch: Cell<u16>,
     run: RefCell<Option<Thread>>,
+    /// Which of the interfaces each run offers the root server a session of.
+    offers: Cell<Option<u8>>,
 }
 
 impl Site {
@@ -104,7 +110,14 @@ impl Site {
             served,
             epoch: Cell::new(0),
             run: RefCell::new(None),
+            offers: Cell::new(None),
         }
+    }
+
+    /// Each run from now on offers a session of the interface at this place.
+    pub fn offers(self, served: u8) -> Site {
+        self.offers.set(Some(served));
+        self
     }
 
     /// Starts a run, which knows no session of an earlier one, and mints the
@@ -162,6 +175,21 @@ impl Site {
         .unwrap();
         let (core, port) = server.split();
         let minter = core.issue_minter(port).unwrap().cap;
+        if let Some(served) = self.offers.get() {
+            let issue = Issue {
+                served,
+                groups: Groups::All,
+                object: Object::Unnamed,
+                label: "offered",
+            };
+            let payer = core.open_account().unwrap();
+            let session = core.issue(payer, issue, port).unwrap().cap;
+            let kept = self.root.slot(OFFERED);
+            self.root.delete(kept);
+            let to = (&self.root, kept);
+            self.node.give((&k, session), to, Rights(15), 0);
+            space.discard(&k, session);
+        }
         let mut buf = vec![0; 2_048];
         self.node.serve(&k, endpoint, move || {
             loop {
@@ -250,6 +278,12 @@ impl Site {
     /// Gives the grant of the role at this place to a process.
     pub fn grant_of(&self, role: u64, to: (&Thread, CSlot)) {
         let from = (&self.root, self.root.slot(2 + role));
+        self.node.give(from, to, Rights(15), 0);
+    }
+
+    /// Gives a process the session that the run offered.
+    pub fn offered(&self, to: (&Thread, CSlot)) {
+        let from = (&self.root, self.root.slot(OFFERED));
         self.node.give(from, to, Rights(15), 0);
     }
 
