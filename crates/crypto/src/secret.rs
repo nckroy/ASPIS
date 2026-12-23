@@ -86,7 +86,7 @@ impl<const N: usize> Secret<N> {
     }
 
     /// The octets, for a function that writes its output in place.
-    #[cfg(feature = "argon2")]
+    #[cfg(any(feature = "argon2", feature = "sealed"))]
     pub(crate) fn as_mut_bytes(&mut self) -> &mut [u8; N] {
         &mut self.0
     }

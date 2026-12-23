@@ -146,6 +146,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "2021 IETF Trust and the persons identified as the document authors"
 SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
 
+# X-Wing's vectors are of an Internet-Draft in the Independent Submission
+# stream, whose notice names no Code Components.
+[[annotations]]
+path = "crates/crypto/tests/data/xwing-11.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 IETF Trust and the persons identified as the document authors"
+SPDX-License-Identifier = "LicenseRef-IETF-BCP78"
+
 # Argon2id's tags for inputs of our own, as OpenSSL gives them: outputs of a
 # program, which carry no notice of its authors.
 # crates/crypto/tests/data/README.md has the commands.

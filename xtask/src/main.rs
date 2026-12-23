@@ -2216,6 +2216,7 @@ const CRYPTO_FAMILIES: &[&str] = &[
     "composite",
     "hybrid",
     "argon2",
+    "sealed",
 ];
 
 /// aspis-crypto's opt-in families, which no default includes: `quic`, the

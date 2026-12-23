@@ -6,8 +6,8 @@
 //!
 //! The module is crate-private: an X25519 secret on its own has no
 //! post-quantum half, so the crate gives none out (ADR 0069, rule 2). Only
-//! the hybrid uses it, with the fuzz entry points and the known-answer
-//! tests.
+//! the hybrid and X-Wing use it, with the fuzz entry points and the
+//! known-answer tests.
 //!
 //! A secret key is the caller's 32 octets (ADR 0069, rule 3). RFC 7748,
 //! section 5 clamps them when they are used, so every 32 octets are a key.

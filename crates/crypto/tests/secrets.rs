@@ -8,7 +8,7 @@
 //! signing keys and X25519 secret key are checked in `src/kat.rs`. AES-128-GCM's key and the
 //! header-protection keys exist only with the `quic` feature, and are
 //! checked only there. The hybrid key exchange's key and secret are
-//! checked with the `hybrid` feature.
+//! checked with the `hybrid` feature, and X-Wing's secret key with `sealed`.
 
 use aspis_crypto::SharedSecret;
 #[cfg(feature = "quic")]
@@ -23,6 +23,8 @@ use aspis_crypto::ml_kem::MlKem768DecapsulationKey;
 use aspis_crypto::quic::{
     Aes128HeaderProtectionKey, Aes256HeaderProtectionKey, ChaCha20HeaderProtectionKey,
 };
+#[cfg(feature = "sealed")]
+use aspis_crypto::xwing::XWingSecretKey;
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
@@ -61,6 +63,11 @@ fn secret_types() {
         zod::<X25519MlKem768DecapsulationKey>();
         zod::<X25519MlKem768SharedSecret>();
         ct::<X25519MlKem768SharedSecret>();
+    }
+    #[cfg(feature = "sealed")]
+    {
+        zod::<XWingSecretKey>();
+        ct::<XWingSecretKey>();
     }
 
     ct::<SharedSecret>();
@@ -116,6 +123,22 @@ fn hybrid_printed() -> Vec<String> {
     Vec::new()
 }
 
+/// X-Wing's secret key as `Debug` prints it, with the `sealed` feature. Its
+/// shared secret is a [`SharedSecret`].
+#[cfg(feature = "sealed")]
+fn sealed_printed() -> Vec<String> {
+    vec![format!(
+        "{:?}",
+        XWingSecretKey::from_bytes(&[0x5A; 32]).unwrap()
+    )]
+}
+
+/// Without `sealed` there is no X-Wing key.
+#[cfg(not(feature = "sealed"))]
+fn sealed_printed() -> Vec<String> {
+    Vec::new()
+}
+
 /// A composite key whose ξ is 32 octets of 0x5A, and whose primes are the
 /// search's for the first pinned seed. No stored form loads without its
 /// public key, so it is generated.
@@ -151,6 +174,7 @@ fn debug_redacts() {
     .into_iter()
     .chain(quic_printed())
     .chain(hybrid_printed())
+    .chain(sealed_printed())
     .collect();
     for p in &printed {
         assert!(!p.contains(&hex), "{p}");
@@ -206,4 +230,19 @@ fn hybrid_secret_eq() {
     assert!(!bool::from(a.ct_eq(&c)));
     assert_eq!(a, b);
     assert_ne!(a, c);
+}
+
+/// X-Wing's secret key compares its 32 octets in constant time.
+#[cfg(feature = "sealed")]
+#[test]
+fn xwing_key_eq() {
+    let key = |last: u8| {
+        let mut octets = [1; 32];
+        octets[31] = last;
+        XWingSecretKey::from_bytes(&octets).unwrap()
+    };
+    assert!(bool::from(key(1).ct_eq(&key(1))));
+    assert!(!bool::from(key(1).ct_eq(&key(2))));
+    assert_eq!(key(1), key(1));
+    assert_ne!(key(1), key(2));
 }

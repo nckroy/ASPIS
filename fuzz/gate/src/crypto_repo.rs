@@ -60,6 +60,7 @@ pub const VECTOR_FILES: &[VectorFile] = &[
     vector_file!("rfc9106.json"),
     vector_file!("rfc10073.json"),
     vector_file!("argon2id-openssl.json"),
+    vector_file!("xwing-11.json"),
     vector_file!("acvp/ml-kem-768-keygen.json"),
     vector_file!("acvp/ml-kem-768-encapdecap.json"),
     vector_file!("acvp/ml-dsa-65-keygen.json"),
@@ -628,5 +629,32 @@ pub fn differential_inputs() -> Vec<(String, Vec<u8>)> {
         "aes-256-mask-fips197-c3".into(),
         with(23, &[&FIPS197_C3.0, &FIPS197_C3.1]),
     );
+
+    // X-Wing (26): each of the draft's vectors, alone, to the next one's
+    // public key and with the next one's ciphertext; X25519 halves of zeros,
+    // which only aspis-crypto refuses; a public key that fails the modulus
+    // check; and zeros as the secret key or half of the random octets, which
+    // end the comparison (`-zeros`).
+    let xwing = rfc("xwing-11.json");
+    for (i, t) in xwing.iter().enumerate() {
+        let next = &xwing[(i + 1) % xwing.len()];
+        let (sk, eseed) = (field(t, "sk"), field(t, "eseed"));
+        let (pk, ct) = (field(next, "pk"), field(next, "ct"));
+        let zero = [0; 32];
+        let cases: [(&str, &[&[u8]]); 9] = [
+            ("own", &[&sk, &eseed]),
+            ("to-another", &[&sk, &eseed, &[1], &pk]),
+            ("from-another", &[&sk, &eseed, &[2], &ct]),
+            ("to-flat", &[&sk, &eseed, &[1], &pk[..1184], &zero]),
+            ("from-flat", &[&sk, &eseed, &[2], &ct[..1088], &zero]),
+            ("modulus", &[&sk, &eseed, &[1], &[0xff; 3], &pk[3..]]),
+            ("sk-zeros", &[&zero, &eseed]),
+            ("m-zeros", &[&sk, &zero, &eseed[32..]]),
+            ("ephemeral-zeros", &[&sk, &eseed[..32], &zero]),
+        ];
+        for (what, parts) in cases {
+            push(format!("x-wing-{}-{what}", i + 1), with(26, parts));
+        }
+    }
     out
 }

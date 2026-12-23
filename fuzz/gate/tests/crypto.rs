@@ -83,7 +83,7 @@ fn trait_methods() -> Vec<String> {
 #[test]
 fn recording_forwards_every_oracle_method() {
     let methods = trait_methods();
-    assert_eq!(methods.len(), 27, "{methods:?}");
+    assert_eq!(methods.len(), 30, "{methods:?}");
     assert_eq!(
         methods, RECORDED,
         "Recording's forwarded methods and the trait's"
@@ -142,6 +142,11 @@ enum Part {
     MlDsa65Verify,
     Rsa3072Sign,
     Rsa3072Verify,
+    XWingPublic,
+    XWingEncapsulateCt,
+    XWingEncapsulateSs,
+    XWingEncapsulateOk,
+    XWingDecapsulate,
 }
 
 /// Every output component, each with the oracle method it comes from.
@@ -178,6 +183,11 @@ const PARTS: &[(Part, &str)] = &[
     (Part::MlDsa65Verify, "ml_dsa_65_verify"),
     (Part::Rsa3072Sign, "rsa_3072_sign"),
     (Part::Rsa3072Verify, "rsa_3072_verify"),
+    (Part::XWingPublic, "xwing_public"),
+    (Part::XWingEncapsulateCt, "xwing_encapsulate"),
+    (Part::XWingEncapsulateSs, "xwing_encapsulate"),
+    (Part::XWingEncapsulateOk, "xwing_encapsulate"),
+    (Part::XWingDecapsulate, "xwing_decapsulate"),
 ];
 
 /// [`Libcrux`], with one output component corrupted: bit 0 of its octet
@@ -358,6 +368,24 @@ impl Oracle for Flip {
     }
     fn rsa_3072_verify(&self, n: &[u8; 384], m: &[u8], sig: &[u8; 384]) -> Option<bool> {
         Some(self.verdict(Part::Rsa3072Verify, Libcrux.rsa_3072_verify(n, m, sig)?))
+    }
+    fn xwing_public(&self, sk: &[u8; 32]) -> Option<[u8; 1216]> {
+        Some(self.out(Part::XWingPublic, Libcrux.xwing_public(sk)?))
+    }
+    fn xwing_encapsulate(
+        &self,
+        pk: &[u8; 1216],
+        randomness: &[u8; 64],
+        ct: &mut [u8; 1120],
+        ss: &mut [u8; 32],
+    ) -> Option<bool> {
+        let ok = Libcrux.xwing_encapsulate(pk, randomness, ct, ss)?;
+        self.slice(Part::XWingEncapsulateCt, ct);
+        self.slice(Part::XWingEncapsulateSs, ss);
+        Some(self.verdict(Part::XWingEncapsulateOk, ok))
+    }
+    fn xwing_decapsulate(&self, sk: &[u8; 32], ct: &[u8; 1120]) -> Option<[u8; 32]> {
+        Some(self.out(Part::XWingDecapsulate, Libcrux.xwing_decapsulate(sk, ct)?))
     }
 }
 
@@ -732,6 +760,21 @@ fn rsa_known_answers() {
     }
 }
 
+/// The draft's X-Wing vectors.
+fn xwing_known_answers() {
+    for t in rfc("xwing-11.json") {
+        let id = tc_name(&t);
+        let (sk, pk) = (array(&t, "sk"), array(&t, "pk"));
+        assert_eq!(Libcrux.xwing_public(&sk), Some(pk), "{id}");
+        let (mut ct, mut ss) = ([0; 1120], [0; 32]);
+        let took = Libcrux.xwing_encapsulate(&pk, &array(&t, "eseed"), &mut ct, &mut ss);
+        assert_eq!(took, Some(true), "{id}");
+        assert_eq!(ct[..], field(&t, "ct")[..], "{id}");
+        assert_eq!(ss[..], field(&t, "ss")[..], "{id}");
+        assert_eq!(Libcrux.xwing_decapsulate(&sk, &ct), Some(ss), "{id}");
+    }
+}
+
 /// The boundary lengths the entry reaches, through libcrux, each equal to
 /// aspis-crypto's answer: HKDF output of 0 and 255 × HashLen octets,
 /// SHAKE256 into an empty buffer, and each AEAD sealing an empty
@@ -792,6 +835,7 @@ fn libcrux_known_answers() {
         ml_kem_known_answers();
         ml_dsa_known_answers();
         rsa_known_answers();
+        xwing_known_answers();
         boundary_lengths();
         // ctx_field is the entry's u16 context framing.
         assert_eq!(ctx_field(b"ab"), [0, 2, b'a', b'b']);
@@ -819,12 +863,18 @@ fn libcrux_agrees_on_every_input() {
 /// an Ed25519 or ML-DSA-65 verification `aspis-crypto` refuses, where the
 /// oracle isn't asked: random filler, sigVer's failing vectors, and
 /// ML-DSA-65 vectors cut to `max_len`, whose messages changed. RSA
-/// verification isn't here: the oracle is always asked. The
+/// verification isn't here: the oracle is always asked. X-Wing is when its
+/// secret key or half of its random octets is zeros: named seeds, and the
+/// two shortest fillers. The
 /// generator names them so; every other seed must be compared in full.
 fn may_skip(name: &str, selector: u8, data: &[u8]) -> bool {
     (selector == COMPOSITE && (composite_context_len(data) > 255 || zero_randomness(data)))
         || ([14, 19].contains(&selector) && name.contains("-filler-"))
         || (selector == 19 && (name.ends_with("-cut") || name.contains("-fail")))
+        || (selector == 26
+            && ["-zeros", "-filler-0", "-filler-40"]
+                .iter()
+                .any(|end| name.ends_with(end)))
 }
 
 /// Which primitives libcrux actually compares, seed by
@@ -1071,6 +1121,7 @@ fn max_lens_follow_the_module_doc() {
     assert_eq!(PUBLIC_KEY_MAX, 3375);
     assert_eq!(CIPHERTEXT_MAX, 1088 + 1024);
     assert_eq!(KEY_SHARE_MAX, 1 + 1216 + 1024);
+    assert_eq!(XWING_MAX, 1 + 1216 + 1024);
     assert_eq!(SIGNATURE_MAX, 1 + 3693 + 1024);
     assert_eq!(VERIFY_MAX, 1 + 2350 + 3693 + 2 + 300 + 1024);
     assert_eq!(VERIFY_MAX, 7370);
@@ -1087,6 +1138,7 @@ fn max_lens_follow_the_module_doc() {
         SIGNATURE_MAX,
         VERIFY_MAX,
         ALGORITHM_MAX,
+        XWING_MAX,
     ]
     .into_iter()
     .max()

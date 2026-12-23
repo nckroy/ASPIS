@@ -41,7 +41,9 @@ pub enum Error {
     SigningFailed,
     /// An RSA key search that found no key, a key that failed its test
     /// signature, or a composite's seed with an all-zero part (ADR 0069,
-    /// rule 3). Try again with a fresh seed.
+    /// rule 3); or an X-Wing secret key, or a half of the random octets an
+    /// X-Wing encapsulation was given, that is all zeros. Try again with
+    /// fresh octets.
     KeyGeneration,
     /// A stored private key that isn't the one its public key belongs to
     /// (rule 5), such as one from a corrupted file.

@@ -22,7 +22,7 @@ workspace = true
 # what it takes (ADR 0069, rule 2). Every family but `quic` is a default
 # feature; `quic` is opt-in, and AES-128 is reachable only through it.
 [features]
-default = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid", "argon2"]
+default = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid", "argon2", "sealed"]
 # Lets the crate allocate: the lattice crates then keep their large key
 # state on the heap rather than the stack. The API doesn't change.
 # `composite` turns it on, because rsa can't be built without it, and so
@@ -66,6 +66,9 @@ hybrid = ["x25519", "ml-kem"]
 # Argon2id (RFC 9106), which turns a passphrase into a key. Its memory
 # comes from the heap.
 argon2 = ["alloc", "dep:argon2", "dep:blake2"]
+# X-Wing (draft-connolly-cfrg-xwing-kem-11), which seals a key to a public
+# key outside TLS: ADR 0003, rule 1's pair with a combiner of its own.
+sealed = ["x25519", "ml-kem", "sha3"]
 
 # The primitives, from the workspace's pins (ADR 0069, rule 1). Every one is
 # built with its `zeroize` feature, so its key state is cleared on drop
@@ -160,6 +163,11 @@ path = "tests/hybrid.rs"
 required-features = ["hybrid", "sha3"]
 
 [[test]]
+name = "xwing"
+path = "tests/xwing.rs"
+required-features = ["sealed"]
+
+[[test]]
 name = "argon2"
 path = "tests/argon2.rs"
 required-features = ["argon2"]
@@ -171,7 +179,7 @@ path = "tests/algorithm.rs"
 [[test]]
 name = "fuzz"
 path = "tests/fuzz.rs"
-required-features = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid"]
+required-features = ["sha3", "sha2", "aead", "x25519", "ed25519", "ml-kem", "ml-dsa", "composite", "hybrid", "sealed"]
 
 [[test]]
 name = "secrets"
