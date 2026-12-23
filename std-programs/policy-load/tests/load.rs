@@ -5,10 +5,12 @@
 //! one past it. What Cedar needs at the limits is worst.rs's to measure.
 
 use aspis_policy_load::{
-    ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, NoContext, POLICIES, Policies, REASON, Refused, TEXT,
-    VALUES, WORDS, context, count, values,
+    ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, LEVELS, NoContext, PATTERNS, POLICIES,
+    Policies, REASON, REQUEST, Refused, STRING, Shape, Size, TEXT, VALUES, WORDS, context, count,
+    shape,
 };
-use serde_json::json;
+use cedar_policy::{Authorizer, Context, Decision, Entities, Request};
+use serde_json::{Value, json};
 
 /// The least policy: 9 words and signs.
 const ALL: &str = "permit(principal, action, resource);";
@@ -89,10 +91,13 @@ fn a_text_at_a_limit_and_one_past_it() {
     let over = p.load(Kind::Policy, "more", &of_octets(TEXT + 1));
     assert_eq!(over, Err(Refused::TooLong(TEXT + 1)));
     // A refused text leaves no trace.
-    let (n, words, octets) = p.sizes();
-    let octets_1 = of_words(WORDS).len();
-    let words_2 = count(of_octets(TEXT).as_bytes());
-    assert_eq!((n, words, octets), (2, WORDS + words_2, octets_1 + TEXT));
+    let want = Size {
+        policies: 2,
+        words: WORDS + count(of_octets(TEXT).as_bytes()),
+        octets: of_words(WORDS).len() + TEXT,
+        patterns: 0,
+    };
+    assert_eq!(p.sizes(), want);
 }
 
 /// A chain of `n` operands.
@@ -149,7 +154,7 @@ fn the_limits_for_all_together() {
     let more = p.load(Kind::Policy, "more", &of_octets(left + 1));
     assert_eq!(more, Err(Refused::Full(Full::Octets)));
     assert_eq!(p.load(Kind::Policy, "last", &of_octets(left)), Ok(()));
-    assert_eq!(p.sizes().2, ALL_TEXT);
+    assert_eq!(p.sizes().octets, ALL_TEXT);
 }
 
 #[test]
@@ -164,15 +169,16 @@ fn a_name_is_free_again_once_its_policy_is_out() {
     }
     assert_eq!(
         p.sizes(),
-        (
-            2,
-            9 + count(template.as_bytes()),
-            ALL.len() + template.len()
-        )
+        Size {
+            policies: 2,
+            words: 9 + count(template.as_bytes()),
+            octets: ALL.len() + template.len(),
+            patterns: 0,
+        }
     );
     assert!(p.remove("a") && p.remove("t"));
     assert!(!p.remove("a") && !p.remove("never"));
-    assert_eq!(p.sizes(), (0, 0, 0));
+    assert_eq!(p.sizes(), Size::default());
     assert!(p.set().is_empty());
     assert_eq!(p.load(Kind::Policy, "a", ALL), Ok(()));
 }
@@ -206,19 +212,265 @@ fn what_cedar_cant_read_is_said_in_short() {
             other => panic!("{text:.40}: {other:?}"),
         }
     }
-    assert_eq!(p.sizes(), (0, 0, 0));
+    assert_eq!(p.sizes(), Size::default());
+}
+
+/// A policy whose condition is `text`.
+fn when(text: &str) -> String {
+    format!("permit(principal, action, resource) when {{ {text} }};")
+}
+
+/// `like` with a pattern of `n` characters and stars.
+fn like(n: usize) -> String {
+    format!("\"a\" like \"*{}\"", "a".repeat(n - 1))
+}
+
+/// Each time, the text has few words, so the count of them lets it through.
+#[test]
+fn the_length_of_patterns_and_strings() {
+    let mut p = Policies::new();
+    assert_eq!(p.load(Kind::Policy, "p", &when(&like(PATTERNS))), Ok(()));
+    assert_eq!(p.sizes().patterns, PATTERNS);
+    let long = Err(Refused::LongPatterns(PATTERNS + 1));
+    let half = like(PATTERNS / 2);
+    let template = "permit(principal == ?principal, action, resource) when";
+    for (kind, text) in [
+        (Kind::Policy, when(&like(PATTERNS + 1))),
+        // All of its patterns together, wherever they are.
+        (
+            Kind::Policy,
+            when(&format!("[{half}, {half}, {}]", like(1))),
+        ),
+        (
+            Kind::Policy,
+            when(&format!("if {half} then {half} else {{ a: {} }}", like(1))),
+        ),
+        (
+            Kind::Policy,
+            ALL.replace(
+                ';',
+                &format!(
+                    " when {{ {half} }} unless {{ {half} }} when {{ {} }};",
+                    like(1)
+                ),
+            ),
+        ),
+        (
+            Kind::Template,
+            format!("{template} {{ {} }};", like(PATTERNS + 1)),
+        ),
+        // A comment between the two words, and other ways to write a letter
+        // and a star, each of which is one character.
+        (
+            Kind::Policy,
+            when(&format!(
+                "\"a\" like // \"b\"\n\"{}{}{}\"",
+                "\\u{61}".repeat(200),
+                r"\*".repeat(200),
+                "a".repeat(PATTERNS + 1 - 400)
+            )),
+        ),
+    ] {
+        assert_eq!(p.load(kind, "more", &text), long, "{text:.120}");
+    }
+
+    let string = |n: usize| when(&format!("[\"{}\"]", "a".repeat(n)));
+    assert_eq!(p.load(Kind::Policy, "s", &string(STRING)), Ok(()));
+    let more = p.load(Kind::Policy, "more", &string(STRING + 1));
+    assert_eq!(more, Err(Refused::LongString(STRING + 1)));
+    assert_eq!(p.sizes().policies, 2);
+
+    let mut p = Policies::new();
+    for n in 0..ALL_PATTERNS / PATTERNS {
+        let answer = p.load(Kind::Policy, &n.to_string(), &when(&like(PATTERNS)));
+        assert_eq!(answer, Ok(()));
+    }
+    let more = p.load(Kind::Policy, "more", &when(&like(1)));
+    assert_eq!(more, Err(Refused::Full(Full::Patterns)));
+    // One with fewer can take the place of one of them.
+    assert_eq!(p.replace(Kind::Policy, "0", &when(&like(1))), Ok(()));
+    assert_eq!(p.sizes().patterns, ALL_PATTERNS - PATTERNS + 1);
+}
+
+fn allows(p: &Policies) -> bool {
+    #[expect(clippy::disallowed_methods, reason = "a constant")]
+    let who = || r#"A::"a""#.parse().unwrap();
+    let request = Request::new(who(), who(), who(), Context::empty(), None).unwrap();
+    let answer = Authorizer::new().is_authorized(&request, p.set(), &Entities::empty());
+    answer.decision() == Decision::Allow
+}
+
+/// A `forbid` whose next version is refused, for each reason there is, still
+/// forbids.
+#[test]
+fn a_refused_new_version_leaves_the_old_one() {
+    let forbid = "forbid(principal, action, resource);";
+    let mut p = Policies::new();
+    assert_eq!(p.load(Kind::Policy, "all", ALL), Ok(()));
+    assert!(allows(&p));
+    assert_eq!(p.load(Kind::Policy, "no", forbid), Ok(()));
+    let sizes = p.sizes();
+    for (kind, text) in [
+        (
+            Kind::Policy,
+            "forbid(principal, action, resource) when { [ };",
+        ),
+        (Kind::Policy, &of_octets(TEXT + 1)),
+        (Kind::Policy, &of_words(WORDS + 1)),
+        (Kind::Policy, &chain(2 * DEPTH)),
+        (Kind::Policy, &when(&like(PATTERNS + 1))),
+        (
+            Kind::Policy,
+            &when(&format!("\"{}\"", "a".repeat(STRING + 1))),
+        ),
+        (Kind::Template, forbid),
+    ] {
+        assert!(p.replace(kind, "no", text).is_err(), "{text:.60}");
+        assert!(!allows(&p), "{text:.60}");
+        assert_eq!(p.sizes(), sizes);
+    }
+    let never = p.replace(Kind::Policy, "never", forbid);
+    assert_eq!(never, Err(Refused::NotThere));
+    assert_eq!(p.sizes(), sizes);
+
+    // A good one takes its place, of the other kind too, and back.
+    let scoped = r#"forbid(principal == A::"b", action, resource);"#;
+    let template = "forbid(principal == ?principal, action, resource);";
+    for (kind, text) in [(Kind::Policy, scoped), (Kind::Template, template)] {
+        assert_eq!(p.replace(kind, "no", text), Ok(()));
+        assert!(allows(&p));
+        assert_eq!(p.sizes().octets, ALL.len() + text.len());
+        assert_eq!(p.sizes().policies, 2);
+    }
+    assert_eq!(p.replace(Kind::Policy, "no", forbid), Ok(()));
+    assert!(!allows(&p));
+    assert_eq!(p.sizes(), sizes);
+    assert!(p.remove("no") && allows(&p));
+}
+
+/// What is there already counts for the new version only as far as it stays.
+#[test]
+fn a_new_version_when_all_is_full() {
+    let mut p = Policies::new();
+    for n in 0..ALL_WORDS / WORDS {
+        let id = n.to_string();
+        assert_eq!(p.load(Kind::Policy, &id, &of_words(WORDS)), Ok(()));
+    }
+    let full = p.sizes();
+    assert_eq!(p.replace(Kind::Policy, "0", &of_words(WORDS)), Ok(()));
+    assert_eq!(p.sizes(), full);
+    assert_eq!(p.replace(Kind::Policy, "0", &of_words(WORDS - 9)), Ok(()));
+    assert_eq!(p.load(Kind::Policy, "more", ALL), Ok(()));
+    let more = p.replace(Kind::Policy, "0", &of_words(WORDS - 8));
+    assert_eq!(more, Err(Refused::Full(Full::Words)));
+    assert_eq!(p.sizes().words, ALL_WORDS);
+}
+
+/// The values, levels and longest string of a tree, the slow way.
+fn of_tree(json: &Value) -> (usize, usize, usize) {
+    let written = |s: &str| json!(s).to_string().len() - 2;
+    let inside: Vec<_> = match json {
+        Value::Array(list) => list.iter().map(of_tree).collect(),
+        Value::Object(members) => members
+            .iter()
+            .map(|(name, v)| {
+                let (values, levels, longest) = of_tree(v);
+                (values, levels, longest.max(written(name)))
+            })
+            .collect(),
+        Value::String(s) => return (1, 0, written(s)),
+        _ => return (1, 0, 0),
+    };
+    let levels = inside.iter().map(|i| i.1).max().unwrap_or(0) + 1;
+    let longest = inside.iter().map(|i| i.2).max().unwrap_or(0);
+    (
+        1 + inside.iter().map(|i| i.0).sum::<usize>(),
+        levels,
+        longest,
+    )
+}
+
+/// Any value, from a generator of its own that always gives the same.
+fn any(seed: &mut u64, deep: usize) -> Value {
+    let mut below = |n: u64| {
+        *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (*seed >> 33) % n
+    };
+    let strings = [
+        "", "a", "a,b", "[{", "}]", "\"", "\\", "\\\"", "é\n", "\u{1}",
+    ];
+    let some = |n: u64| strings[usize::try_from(n).unwrap()];
+    match below(if deep == 0 { 4 } else { 6 }) {
+        0 => json!(below(1000)),
+        1 => json!(null),
+        2 | 3 => json!(some(below(10))),
+        4 => {
+            let n = below(4);
+            (0..n).map(|_| any(seed, deep - 1)).collect()
+        }
+        _ => {
+            let names: Vec<_> = (0..below(4)).map(|_| some(below(10))).collect();
+            let members = names
+                .into_iter()
+                .map(|n| (n.to_string(), any(seed, deep - 1)));
+            Value::Object(members.collect())
+        }
+    }
+}
+
+/// The shape of a text is that of the tree which a parser makes of it.
+#[test]
+fn the_shape_of_a_text() {
+    let mut seed = 1;
+    let mut most = Shape::default();
+    for _ in 0..5_000 {
+        let json = any(&mut seed, 6);
+        let want = of_tree(&json);
+        for text in [json.to_string(), format!("\n{json:#} ")] {
+            let of = shape(&text);
+            assert_eq!((of.values, of.levels, of.longest), want, "{text}");
+            most.values = most.values.max(of.values);
+            most.levels = most.levels.max(of.levels);
+        }
+    }
+    assert!(most.values > 30 && most.levels == 6, "{most:?}");
+    // Not JSON, and it ends.
+    for text in ["", "\"", "\"\\", "[", "]]]", "{\"a", "\\\"[", ",,,"] {
+        let of = shape(text);
+        assert!(of.values <= 4 && of.levels <= 1, "{text}: {of:?}");
+    }
 }
 
 #[test]
-fn the_values_of_a_request() {
-    assert_eq!(values(&json!(1)), 1);
-    assert_eq!(values(&json!([])), 1);
-    assert_eq!(values(&json!({ "a": [1, "b", { "c": null }], "d": {} })), 7);
+fn the_limits_of_a_request() {
     // The object, the list and what is in it.
-    let list = |n: usize| json!({ "a": vec![1; n - 2] });
-    assert_eq!(values(&list(VALUES)), VALUES);
-    assert!(context(list(VALUES)).is_ok());
-    let more = context(list(VALUES + 1)).unwrap_err();
+    let list = |n: usize| json!({ "a": vec![1; n - 2] }).to_string();
+    assert!(context(&list(VALUES)).is_ok());
+    let more = context(&list(VALUES + 1)).unwrap_err();
     assert_eq!(more, NoContext::TooManyValues(VALUES + 1));
-    assert!(matches!(context(json!([1])), Err(NoContext::Unusable(_))));
+
+    let deep = |n: usize| format!("{{\"a\":{}{}}}", "[".repeat(n - 1), "]".repeat(n - 1));
+    assert!(context(&deep(LEVELS)).is_ok());
+    let more = context(&deep(LEVELS + 1)).unwrap_err();
+    assert_eq!(more, NoContext::TooDeep(LEVELS + 1));
+
+    let string = |n: usize| json!({ "a": "a".repeat(n) }).to_string();
+    let name = |n: usize| json!({ "a".repeat(n): 1 }).to_string();
+    for text in [string, name] {
+        assert!(context(&text(STRING)).is_ok());
+        let more = context(&text(STRING + 1)).unwrap_err();
+        assert_eq!(more, NoContext::LongString(STRING + 1));
+    }
+
+    let octets = |n: usize| format!("{{}}{}", " ".repeat(n - 2));
+    assert!(context(&octets(REQUEST)).is_ok());
+    let more = context(&octets(REQUEST + 1)).unwrap_err();
+    assert_eq!(more, NoContext::TooLong(REQUEST + 1));
+
+    for text in ["", "[1]", "{", "{}{}", "{\"a\":nul}", "{\"a\":null}"] {
+        match context(text) {
+            Err(NoContext::Unusable(why)) => assert!(!why.is_empty() && why.len() <= REASON),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
 }
