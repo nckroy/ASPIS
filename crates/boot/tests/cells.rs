@@ -1185,7 +1185,7 @@ struct Pair {
 /// What B says of the entry `n`: another number of jobs each time.
 fn jobs(n: usize) -> Jobs {
     let first = Some(pages(10 * n as u64));
-    let second = Some(pages(10 * n as u64 + 1)).filter(|_| n.is_multiple_of(2));
+    let second = n.is_multiple_of(2).then_some(pages(10 * n as u64 + 1));
     [first, second, second.filter(|_| n.is_multiple_of(4))]
 }
 
