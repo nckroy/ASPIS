@@ -82,7 +82,7 @@ use aspis_object_id::{ObjectId, well_known};
 use aspis_quic::quinn_proto::StreamId;
 use idl_rt::cap::Rights;
 
-pub use local::{Body, Brought, End, Job, Lent, Local, Pass, What};
+pub use local::{Body, Brought, Done, End, Job, Lent, Local, Pass, What};
 
 use crate::codes::Reset;
 use crate::peer::PeerRequest;
@@ -249,6 +249,17 @@ struct Busy<C> {
     uses: Vec<C>,
     /// Exports that aren't closed before.
     exports: Vec<(ObjectId, u64)>,
+    /// How often the session that it closes couldn't be closed before.
+    tries: u32,
+}
+
+/// A session of this node's that is to be closed, and whose manager didn't
+/// answer.
+struct Unclosed<C> {
+    cap: C,
+    tries: u32,
+    /// Not before this.
+    from: u64,
 }
 
 impl<C> Default for Busy<C> {
@@ -259,6 +270,7 @@ impl<C> Default for Busy<C> {
             grant: None,
             uses: Vec::new(),
             exports: Vec::new(),
+            tries: 0,
         }
     }
 }
@@ -281,6 +293,8 @@ pub struct Calls<L: Local> {
     workers: [Option<Busy<L::Cap>>; WORKERS],
     /// Sessions whose peer has gone or given them up.
     closing: VecDeque<L::Cap>,
+    /// Those that are still open after that.
+    unclosed: Vec<Unclosed<L::Cap>>,
     jobs: VecDeque<Job<L::Cap>>,
     notes: Vec<Note>,
     /// The one long frame that comes from each peer.
@@ -325,6 +339,7 @@ impl<L: Local> Calls<L> {
             seats: [Seat::default(); PEERS],
             workers: core::array::from_fn(|_| None),
             closing: VecDeque::new(),
+            unclosed: Vec::new(),
             jobs: VecDeque::new(),
             notes: Vec::new(),
             places: BTreeMap::new(),
@@ -443,11 +458,26 @@ impl<L: Local> Calls<L> {
         while let Some(i) = self.outs.iter().position(of) {
             self.give_up(now, local, i);
         }
+        // What its calls have passed is another's, if they ran. Until that is
+        // known, nobody ends it.
+        let mut goes = Vec::new();
+        for out in self.outs.iter_mut().filter(|o| o.grant == grant) {
+            out.ended = true;
+            goes.extend(out.sent_back());
+        }
+        for badge in goes {
+            if let Some(p) = self.proxies.get_mut(&badge) {
+                p.grant = OTHERS;
+            }
+        }
         let of = |p: &Proxy<L::Cap>| p.grant == grant;
         let mut badges: Vec<u64> = Vec::new();
         badges.extend(self.proxies.iter().filter(|(_, p)| of(p)).map(|(b, _)| *b));
         for badge in badges {
-            self.close_proxy(badge);
+            match self.chained(badge) {
+                Some((node, export)) => self.export_stays(&node, export),
+                None => self.close_proxy(badge),
+            }
         }
         // Nobody asks again for what these would have had.
         self.kept.retain(|k| k.grant != grant);
@@ -499,7 +529,7 @@ impl<L: Local> Calls<L> {
             places: self.places.len(),
             remembered: self.kept.len(),
             workers: self.workers.iter().flatten().count(),
-            closing: self.closing.len(),
+            closing: self.closing.len() + self.unclosed.len(),
             notes: self.notes.len(),
             releases: self.releases.len(),
         }
@@ -553,7 +583,7 @@ impl<L: Local> Calls<L> {
                 // An answer may still have come before.
                 self.end_calls_to(peers, turn, local, node);
                 self.end_imports_of(turn.now, local, node);
-                self.end_exports_of(local, node);
+                self.end_exports_of(turn.now, local, node);
                 self.notes.retain(|n| n.node != node);
                 self.resets.remove(&node);
             }
@@ -565,7 +595,7 @@ impl<L: Local> Calls<L> {
         let roads = peers.roads();
         let open = |link: LinkId| roads.iter().any(|(l, _)| *l == link);
         self.lose_requests(peers, now, local, &open);
-        self.lose_answers(local, &open);
+        self.lose_answers(now, local, &open);
         for note in &mut self.notes {
             // It may have come: the peer knows a number that has ended.
             if note.on.is_some_and(|(link, _)| !open(link)) {
@@ -614,11 +644,17 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    /// Says for whom a connection is to be kept.
+    /// Says for whom a connection is to be kept: whoever something is held
+    /// of, and whoever a call is at, either way. A call may take longer than
+    /// a connection lasts on which nobody says anything.
     fn hold<T: Tls>(&mut self, peers: &mut Peers<T>, now: u64) {
         let mut holds = BTreeSet::new();
         holds.extend(self.imports.keys().map(|(node, _)| *node));
         holds.extend(self.exports.keys().map(|(node, _)| *node));
+        let sent = self.outs.iter().filter(|o| o.needs_road());
+        holds.extend(sent.map(|o| o.node));
+        let served = self.came.iter().filter(|c| c.is_served());
+        holds.extend(served.map(|c| c.node));
         for node in self.holds.difference(&holds) {
             let _ = peers.hold(*node, false);
         }
@@ -650,6 +686,9 @@ impl<L: Local> Calls<L> {
         let all = outs.chain(came).chain(places).chain(kept);
         let all = all.chain(imports.map(|i| i.until));
         let all = all.chain(self.returned.iter().map(|r| r.until));
+        // Whoever has a worker now wakes this when it is done.
+        let unclosed = self.unclosed.iter().filter(|_| self.may_close_again());
+        let all = all.chain(unclosed.map(|u| u.from));
         all.chain(exports.map(|e| e.until)).min()
     }
 

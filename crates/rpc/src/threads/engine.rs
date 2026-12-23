@@ -19,7 +19,7 @@ use super::{
     turn,
 };
 use crate::calls::limits::{WAITING, WORKERS};
-use crate::calls::{self, Arrival, Calls, End, FIRST_BADGE, Given, Job, Lent, Local, Served};
+use crate::calls::{self, Arrival, Calls, Done, FIRST_BADGE, Given, Job, Lent, Local, Served};
 use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn};
 
 /// A nanosecond's parts of a second.
@@ -53,7 +53,7 @@ pub trait Outside {
     /// Gives a job to its worker, which has none.
     fn assign(&mut self, job: Job<CSlot>);
     /// What came of a job, under its number.
-    fn result(&mut self) -> Option<(u64, End<CSlot>)>;
+    fn result(&mut self) -> Option<(u64, Done<CSlot>)>;
 }
 
 /// The rooms of the workers' long answers.
@@ -320,11 +320,11 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         left |= n == turn::ANSWERS;
         let mut n = 0;
         while n < turn::RESULTS
-            && let Some((number, end)) = outside.result()
+            && let Some((number, done)) = outside.result()
         {
             n += 1;
             let turn = a_turn!(now, *locator, outside);
-            calls.done(turn, hands, number, end);
+            calls.done(turn, hands, number, done);
         }
         left |= n == turn::RESULTS;
         while let Some(event) = peers.event() {

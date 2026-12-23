@@ -21,10 +21,10 @@ use idl_rt::{
 
 use super::exports::is_session;
 use super::limits::*;
-use super::local::{Body, End, Job, Local, Pass, What};
+use super::local::{Body, Done, End, Job, Local, Pass, What};
 use super::say::{self, No};
 use super::stream::{self, Fate, Frame, Read, Reading, Rest, Wrote};
-use super::{Ask, Busy, Calls, grant_of_manager};
+use super::{Ask, Busy, Calls, Unclosed, grant_of_manager};
 use crate::cap::{CapDesc, Caps};
 use crate::codes::Reset;
 use crate::frame::{FrameHead, Front};
@@ -94,6 +94,8 @@ enum State<C> {
         /// Since when a long one waits for its turn, in the order of all.
         order: u64,
         begun: bool,
+        /// Until when a worker keeps a long one.
+        until: u64,
     },
     /// The whole answer is with quinn.
     Sent {
@@ -125,9 +127,18 @@ impl<C> Came<C> {
         )
     }
 
-    /// A worker has the request with this ID.
-    pub(super) fn runs(&self, of: RequestId) -> bool {
-        matches!(&self.state, State::Running { id, .. } if *id == of)
+    /// A worker has the request with this ID, for this.
+    fn runs(&self, of: RequestId, to: Target) -> bool {
+        matches!(&self.state, State::Running { id, target, .. } if *id == of && *target == to)
+    }
+
+    /// It needs the connection that it came on.
+    pub(super) fn is_served(&self) -> bool {
+        let goes_on = matches!(
+            self.state,
+            State::Queued { .. } | State::Running { .. } | State::Answer { .. }
+        );
+        goes_on && self.link.is_some()
     }
 
     pub(super) fn wake(&self) -> Option<u64> {
@@ -136,6 +147,7 @@ impl<C> Came<C> {
             State::Running {
                 until, left: false, ..
             } => Some(until.saturating_add(LATE)),
+            State::Answer { frame, until, .. } if frame.is_long() => Some(*until),
             _ => None,
         }
     }
@@ -383,8 +395,14 @@ impl<L: Local> Calls<L> {
             id: head.id,
             extensions: head.extensions.octets().to_vec(),
         };
+        if self.runs(&node, head.id, target) {
+            // As its manager would say (ADR 0071, rule 3). Two answers at once
+            // would each bring its sessions, and nobody could say which of
+            // them came first.
+            return Err(No::overloaded(RETRY));
+        }
         // The peer has given up whatever it sent with this ID before.
-        self.drop_queued(node, head.id);
+        self.drop_queued(node, head.id, target);
         let queued = self.came.iter().filter(|c| {
             let waits = matches!(c.state, State::Queued { .. });
             waits && c.node == node
@@ -461,10 +479,19 @@ impl<L: Local> Calls<L> {
         i.map(Target::Bind).ok_or_else(No::no_such_object)
     }
 
-    /// An earlier request of the same peer with this ID that waits.
-    fn drop_queued(&mut self, node: ObjectId, id: RequestId) {
+    /// Whether a worker has this request of a peer's.
+    pub(super) fn runs(&self, node: &ObjectId, id: RequestId, to: Target) -> bool {
+        self.came.iter().any(|c| c.node == *node && c.runs(id, to))
+    }
+
+    /// An earlier sending of the same request that waits.
+    fn drop_queued(&mut self, node: ObjectId, id: RequestId, to: Target) {
         let mut same = self.came.iter().filter(|c| c.node == node);
-        let same = same.find(|c| matches!(&c.state, State::Queued { ask, .. } if ask.id == id));
+        let is = |s: &State<L::Cap>| {
+            matches!(s, State::Queued { ask, target, .. }
+                if ask.id == id && *target == to)
+        };
+        let same = same.find(|c| is(&c.state));
         if let Some((order, method)) = same.and_then(|c| match &c.state {
             State::Queued { ask, .. } => Some((c.order, ask.method)),
             _ => None,
@@ -495,6 +522,7 @@ impl<L: Local> Calls<L> {
             };
             self.assign(worker, busy, What::Close { on: vec![on] });
         }
+        self.close_again(now);
         self.start_dups(now, local);
         loop {
             let queued = self.came.iter().filter_map(|c| match &c.state {
@@ -520,6 +548,51 @@ impl<L: Local> Calls<L> {
             let body = (body.as_slice(), &caps);
             if let Err(no) = self.start(now, local, order, worker, &ask, target, body, until) {
                 self.refuse(order, ask.method, &no);
+            }
+        }
+    }
+
+    pub(super) fn may_close_again(&self) -> bool {
+        let mut busy = self.workers.iter().flatten();
+        busy.all(|b| b.tries == 0) && self.workers.iter().any(Option::is_none)
+    }
+
+    /// Has the next session closed whose manager didn't answer before. One
+    /// worker at most waits for such managers.
+    fn close_again(&mut self, now: u64) {
+        if !self.may_close_again() {
+            return;
+        }
+        let Some(worker) = self.workers.iter().position(Option::is_none) else {
+            return;
+        };
+        let due = self.unclosed.iter().enumerate();
+        let due = due.filter(|(_, u)| u.from <= now);
+        let Some((i, _)) = due.min_by_key(|(_, u)| u.from) else {
+            return;
+        };
+        let Unclosed { cap, tries, .. } = self.unclosed.swap_remove(i);
+        let busy = Busy {
+            uses: vec![cap],
+            tries,
+            ..Busy::default()
+        };
+        self.assign(worker, busy, What::Close { on: vec![cap] });
+    }
+
+    /// Keeps a session that is still open, to close it later.
+    fn still_open(&mut self, now: u64, local: &mut L, cap: L::Cap, tries: u32) {
+        let wait = UNCLOSED_FROM.saturating_mul(1 << tries.min(16));
+        self.unclosed.push(Unclosed {
+            cap,
+            tries: tries.saturating_add(1),
+            from: now.saturating_add(wait.min(UNCLOSED_TO)),
+        });
+        if self.unclosed.len() > UNCLOSED {
+            let all = self.unclosed.iter().enumerate();
+            if let Some((i, _)) = all.max_by_key(|(_, u)| u.tries) {
+                let gone = self.unclosed.swap_remove(i);
+                local.delete(gone.cap);
             }
         }
     }
@@ -745,20 +818,42 @@ impl<L: Local> Calls<L> {
 
     /// Takes what came of a job. One that nobody waits for any more is as
     /// welcome: its worker is free again.
-    pub fn done(&mut self, turn: &mut Turn<'_>, local: &mut L, number: u64, end: End<L::Cap>) {
+    pub fn done(
+        &mut self,
+        turn: &mut Turn<'_>,
+        local: &mut L,
+        number: u64,
+        done: impl Into<Done<L::Cap>>,
+    ) {
+        let Done { end, open } = done.into();
         let is = |w: &Option<Busy<L::Cap>>| w.as_ref().is_some_and(|b| b.number == number);
         let Some(worker) = self.workers.iter().position(is) else {
             // No job ends twice.
             return;
         };
         let busy = self.workers.get_mut(worker).and_then(Option::as_mut);
-        let (uses, exports) = busy.map_or_else(Default::default, |b| {
+        let (uses, exports, tries) = busy.map_or_else(Default::default, |b| {
             (
                 core::mem::take(&mut b.uses),
                 core::mem::take(&mut b.exports),
+                b.tries,
             )
         });
-        uses.into_iter().for_each(|c| local.delete(c));
+        // The worker's own that there was no room for before.
+        let was_left = uses.is_empty() && matches!(end, End::Closed);
+        let (ours, theirs): (Vec<_>, Vec<_>) = open.into_iter().partition(|c| uses.contains(c));
+        let gone = uses.into_iter().filter(|c| !ours.contains(c));
+        gone.for_each(|c| local.delete(c));
+        for cap in ours {
+            self.still_open(turn.now, local, cap, tries);
+        }
+        let mut open = Vec::new();
+        for cap in theirs {
+            match local.adopt(cap) {
+                Some(cap) => self.still_open(turn.now, local, cap, 0),
+                None => open.push(cap),
+            }
+        }
         let mut left = Vec::new();
         let end = match end {
             End::Answer {
@@ -810,8 +905,14 @@ impl<L: Local> Calls<L> {
         }
         // Not before what the job brought is seen to.
         exports.iter().for_each(|of| self.used(local, of));
-        if !left.is_empty() {
-            // The worker is free, since what came was an error then.
+        if !was_left {
+            left.extend(open);
+        }
+        // It is free after an error, and has no more to do with them after an
+        // answer that it still keeps. They are its manager's then, until the
+        // grant ends.
+        let is_free = self.workers.get(worker).is_some_and(Option::is_none);
+        if !left.is_empty() && is_free {
             self.assign(worker, Busy::default(), What::Close { on: left });
         }
     }
@@ -908,7 +1009,7 @@ impl<L: Local> Calls<L> {
                 sessions,
             } => {
                 let of = (node, id, until);
-                match self.give_sessions(turn, local, of, target, &sessions) {
+                match self.give_sessions(turn, local, of, target, replayed, &sessions) {
                     Ok(given) => {
                         caps = given;
                         match body {
@@ -941,7 +1042,8 @@ impl<L: Local> Calls<L> {
         if long.is_none() {
             self.free(worker);
         }
-        self.answer(order, frame, gives);
+        let until = turn.now.saturating_add(LONG_OUT);
+        self.answer(order, frame, gives, until);
     }
 
     fn free(&mut self, worker: usize) {
@@ -964,7 +1066,7 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    fn answer(&mut self, order: u64, frame: Frame<L::Cap>, gives: Vec<u64>) {
+    fn answer(&mut self, order: u64, frame: Frame<L::Cap>, gives: Vec<u64>, until: u64) {
         let turn = self.next_order();
         if let Some(i) = self.at(order)
             && let Some(came) = self.came.get_mut(i)
@@ -974,6 +1076,7 @@ impl<L: Local> Calls<L> {
                 gives,
                 order: turn,
                 begun: false,
+                until,
             };
         }
     }
@@ -988,7 +1091,8 @@ impl<L: Local> Calls<L> {
         });
         if let Some(front) = front {
             let frame = Frame::new(front, &no.envelope(), Rest::None, 0);
-            self.answer(order, frame, Vec::new());
+            // It is short.
+            self.answer(order, frame, Vec::new(), u64::MAX);
         }
     }
 
@@ -1001,9 +1105,9 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    pub(super) fn end_exports_of(&mut self, local: &mut L, node: ObjectId) {
+    pub(super) fn end_exports_of(&mut self, now: u64, local: &mut L, node: ObjectId) {
         // Nothing of it goes on, whatever connection it came on.
-        self.lose_where(local, &|c| c.node == node);
+        self.lose_where(now, local, &|c| c.node == node);
         let of = self.exports.keys().filter(|(n, _)| *n == node);
         for of in of.copied().collect::<Vec<_>>() {
             self.close_export(local, &of);
@@ -1038,12 +1142,12 @@ impl<L: Local> Calls<L> {
 
     // ---- A turn ------------------------------------------------------------------------------
 
-    pub(super) fn lose_answers(&mut self, local: &mut L, open: &dyn Fn(LinkId) -> bool) {
-        self.lose_where(local, &|c| c.link.is_some_and(|l| !open(l)));
+    pub(super) fn lose_answers(&mut self, now: u64, local: &mut L, open: &dyn Fn(LinkId) -> bool) {
+        self.lose_where(now, local, &|c| c.link.is_some_and(|l| !open(l)));
     }
 
     /// Ends requests whose peer can't be told anything any more.
-    fn lose_where(&mut self, local: &mut L, lost: &dyn Fn(&Came<L::Cap>) -> bool) {
+    fn lose_where(&mut self, now: u64, local: &mut L, lost: &dyn Fn(&Came<L::Cap>) -> bool) {
         let mut orders: Vec<u64> = Vec::new();
         orders.extend(self.came.iter().filter(|c| lost(c)).map(|c| c.order));
         for order in orders {
@@ -1054,7 +1158,7 @@ impl<L: Local> Calls<L> {
             let link = came.link.take();
             let (node, stream) = (came.node, came.stream);
             match &came.state {
-                State::Running { .. } => self.call_off(local, order),
+                State::Running { .. } => self.call_off(now, local, order),
                 State::Answer { frame, gives, .. } => {
                     let (worker, gives) = (worker_of(frame), gives.clone());
                     if let Some(worker) = worker {
@@ -1079,8 +1183,10 @@ impl<L: Local> Calls<L> {
     }
 
     /// Nobody waits any more for a call that a worker makes. The manager is
-    /// told, and the worker stays with it until it answers.
-    fn call_off(&mut self, local: &mut L, order: u64) {
+    /// told, and the worker stays with it until it answers. The manager of a
+    /// third node's session is this engine itself, which gives up its own call
+    /// there.
+    fn call_off(&mut self, now: u64, local: &mut L, order: u64) {
         let Some(i) = self.at(order) else { return };
         let Some(came) = self.came.get_mut(i) else {
             return;
@@ -1101,7 +1207,13 @@ impl<L: Local> Calls<L> {
         }
         let (id, method, target) = (*id, *method, *target);
         let on = match target {
-            Target::Session(export) => self.exports.get(&(node, export)).map(|e| e.cap),
+            Target::Session(export) => {
+                let export = self.exports.get(&(node, export));
+                if let Some(badge) = export.and_then(|e| e.chain) {
+                    return self.cancel(now, local, badge, id);
+                }
+                export.map(|e| e.cap)
+            }
             Target::Bind(interface) => {
                 let seat = self.seats.iter().position(|s| s.owner == Some(node));
                 let served = self.served.get(interface).zip(seat);
@@ -1146,7 +1258,7 @@ impl<L: Local> Calls<L> {
             };
             match state {
                 State::Running { left: false, .. } => {
-                    self.call_off(local, order);
+                    self.call_off(now, local, order);
                     let resets = self.resets.entry(node).or_default();
                     resets.push_back(now);
                     while resets.len() > RESETS {
@@ -1162,6 +1274,9 @@ impl<L: Local> Calls<L> {
             State::Running {
                 until, left: false, ..
             } => until.saturating_add(LATE) <= now,
+            State::Answer {
+                ref frame, until, ..
+            } => frame.is_long() && until <= now,
             _ => false,
         };
         let late: Vec<u64> = self.came.iter().filter(late).map(|c| c.order).collect();
@@ -1178,7 +1293,17 @@ impl<L: Local> Calls<L> {
             if let Some(quic) = link.and_then(|l| peers.quic(l)) {
                 stream::give_up(quic, stream, Reset::Abandoned);
             }
-            self.call_off(local, order);
+            if let State::Answer { frame, gives, .. } = state {
+                // Its peer doesn't read it, and the worker is wanted.
+                let (worker, gives) = (worker_of(frame), gives.clone());
+                worker.into_iter().for_each(|w| self.free(w));
+                if let Some(i) = self.at(order) {
+                    let came = self.came.swap_remove(i);
+                    self.lose(&came.node, &gives);
+                }
+                continue;
+            }
+            self.call_off(now, local, order);
         }
         // A long request that takes its peer's place for too long.
         let slow = self.came.iter().find(|c| {

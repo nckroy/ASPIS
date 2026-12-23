@@ -6,7 +6,7 @@
 mod callers;
 
 use aspis_call::testing::fixtures::{COUNTER, ask, how, method::*};
-use aspis_rpc::calls::limits::{BINDS_OF_GRANT, DIAL_WAIT, IMPORTS, REMEMBERED, RESETS};
+use aspis_rpc::calls::limits::{BINDS_OF_GRANT, CALLS, DIAL_WAIT, IMPORTS, REMEMBERED, RESETS};
 use aspis_rpc::calls::{NoNode, State};
 use aspis_rpc::peers::Event;
 use aspis_rpc::peers::limits::SECOND;
@@ -247,6 +247,135 @@ fn its_answer_is_lost() {
     assert_eq!(shop.borrow().ran(id), 1);
 }
 
+/// A client may ask again for as long as it said that it waits. But the other
+/// node runs a call for a minute at most, and its manager forgets the ID soon
+/// after. From then on this node sends it no more.
+#[test]
+fn a_repeat_after_more_than_a_minute() {
+    let (mut town, shop, _, session) = with_shop(26);
+    shop.borrow_mut().takes = 100 * MS;
+    let run = |town: &mut Town, id, until| {
+        let call = town.send(session, RUN, id, until, &run_of(1));
+        town.wait(call)
+    };
+    let mut ids = Vec::new();
+    for (again, runs) in [(50, true), (59, true), (61, false), (70, false)] {
+        let id = town.fresh();
+        let (start, until) = (town.now(), town.now() + 300 * SECOND);
+        let call = town.send(session, RUN, id, until, &run_of(1));
+        town.run_for(50 * MS);
+        town.leave(session, call, true);
+        town.run_for(start + again * SECOND - town.now());
+        let got = run(&mut town, id, until);
+        if runs {
+            assert!(got.got.is_reply() && got.got.replayed, "{again}");
+        } else {
+            // Nobody will ever know, and it isn't told to come again.
+            assert_eq!(no(&got), ("indeterminate", Outcome::Indeterminate));
+            assert_eq!(got.at, start + again * SECOND);
+            let got = run(&mut town, id, until);
+            assert_eq!(no(&got), ("indeterminate", Outcome::Indeterminate));
+        }
+        assert_eq!(shop.borrow().ran(id), 1, "{again}");
+        ids.push((id, start, until));
+    }
+    // One that is on its way when the minute ends is given up then: it could
+    // come too late.
+    let id = town.fresh();
+    let (start, until) = (town.now(), town.now() + 300 * SECOND);
+    let call = town.send(session, RUN, id, until, &run_of(1));
+    town.run_for(50 * MS);
+    town.leave(session, call, true);
+    town.run_for(start + 55 * SECOND - town.now());
+    cut(&mut town);
+    let got = run(&mut town, id, until);
+    assert_eq!(no(&got), ("indeterminate", Outcome::Indeterminate));
+    assert_eq!(got.at, start + 60 * SECOND);
+    town.net.cut.clear();
+    town.run_for(30 * SECOND);
+    assert_eq!(shop.borrow().ran(id), 1);
+}
+
+/// A call without a deadline has 30 s, whoever asks how often. Its manager
+/// forgets it a little later, so a repeat with new time would run again.
+#[test]
+fn a_repeat_gets_no_new_time() {
+    let (mut town, shop, _, session) = with_shop(27);
+    shop.borrow_mut().takes = 100 * MS;
+    for (again, runs) in [(25, true), (31, false), (40, false), (54, false)] {
+        let id = town.fresh();
+        let call = town.send(session, RUN, id, 0, &run_of(1));
+        town.run_for(50 * MS);
+        town.leave(session, call, true);
+        town.run_for(again * SECOND);
+        let call = town.send(session, RUN, id, 0, &run_of(1));
+        let got = town.wait(call);
+        if runs {
+            assert!(got.got.is_reply() && got.got.replayed, "{again}");
+        } else {
+            let late = ("deadline_passed", Outcome::Unreachable);
+            assert_eq!(no(&got), late, "{again}");
+        }
+        assert_eq!(shop.borrow().ran(id), 1, "{again}");
+        // Nor when it says how long it has now.
+        let call = town.send(session, RUN, id, town.now() + 50 * SECOND, &run_of(1));
+        let got = town.wait(call);
+        assert!(runs || no(&got).0 == "deadline_passed", "{again}");
+        assert_eq!(shop.borrow().ran(id), 1, "{again}");
+        town.run_for(61 * SECOND);
+    }
+}
+
+/// The way there and back is taken off a call's time, so that the answer is
+/// back in it.
+#[test]
+fn the_round_trip_is_taken_off() {
+    let (mut town, echo, session) = with_echo(28);
+    town.net.latency = (500 * MS, 500 * MS);
+    // Until it knows how far the other node is.
+    for _ in 0..30 {
+        let call = town.call(session, 1, Some(20 * SECOND), &body_of(4, 4));
+        assert!(town.wait(call).got.is_reply());
+    }
+    let until = town.now() + 10 * SECOND;
+    let call = town.call(session, 1, Some(10 * SECOND), &body_of(4, 4));
+    assert!(town.wait(call).got.is_reply());
+    let theirs = echo.borrow().until[&call.id];
+    // An answer of that moment is on its way for half a second.
+    let early = until - theirs;
+    assert!((400 * MS..700 * MS).contains(&early), "{early}");
+    let (ran, now) = (echo.borrow().total(), town.now());
+    let call = town.call(session, 1, Some(900 * MS), &body_of(4, 4));
+    let got = town.wait(call);
+    assert_eq!(no(&got), ("deadline_passed", Outcome::Unreachable));
+    assert_eq!(got.at, now, "it isn't sent");
+    town.run_for(5 * SECOND);
+    assert_eq!(echo.borrow().total(), ran);
+}
+
+/// Nothing is held of the other node but a call, for longer than a connection
+/// lasts on which nothing is said.
+#[test]
+fn a_call_alone_keeps_the_connection() {
+    let mut town = Town::pair(29);
+    let echo = town.echo(B, 1);
+    echo.borrow_mut().takes = 40 * SECOND;
+    let node = town.node(A, 1, B);
+    let call = town.bind(node, ECHO, Some(58 * SECOND));
+    let badge = town.wait(call).session.expect("a session");
+    let session = On { side: A, badge };
+    // Its session is closed while it runs.
+    let call = town.call(session, 1, Some(58 * SECOND), &body_of(4, 4));
+    town.run_for(100 * MS);
+    let close = town.call(session, 0xFF04, None, &[]);
+    assert!(town.wait(close).got.is_reply());
+    let got = town.wait(call);
+    assert!(got.got.is_reply(), "{:?}", got.got.error);
+    town.run_for(5 * SECOND);
+    town.rest(&[1, 0]);
+    assert_eq!(echo.borrow().sessions(), 0);
+}
+
 // ---- What a manager keeps ---------------------------------------------------------------
 
 #[test]
@@ -380,7 +509,7 @@ fn long_calls_at_once_to_a_slow_manager() {
         let echo = town.echo(B, 1);
         let done = many(&mut town, &echo, count, 262_144, 30 * SECOND, 5 * SECOND);
         assert_eq!(done.len(), count);
-        let mut replies = 0;
+        let (mut replies, mut refused) = (0, 0);
         for (call, got) in done {
             let ran = echo.borrow().ran(call.id);
             match got.got.error.as_ref().map(|e| e.outcome) {
@@ -390,9 +519,15 @@ fn long_calls_at_once_to_a_slow_manager() {
                 }
                 Some(Outcome::Indeterminate) => {}
                 Some(Outcome::Unreachable) => assert_eq!(ran, 0),
+                Some(Outcome::Refused) => {
+                    assert_eq!((no(&got).0, ran), ("overloaded", 0));
+                    refused += 1;
+                }
                 other => panic!("{other:?}: {:?}", got.got.error),
             }
         }
+        // The others wait for no longer than it takes to say that.
+        assert!(refused <= count.saturating_sub(CALLS.most), "{refused}");
         // Two at a time, for 30 s.
         assert!(replies >= count.min(8), "{replies}");
         town.run_for(10 * SECOND);

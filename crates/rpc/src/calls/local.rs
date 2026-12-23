@@ -133,6 +133,24 @@ pub struct Pass<C> {
     pub dup: Option<Rights>,
 }
 
+/// A [`Job`] is done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done<C> {
+    pub end: End<C>,
+    /// Sessions that the worker should have closed, and that may still be
+    /// open: their managers didn't answer. They are some that the job named,
+    /// or the worker's own, which the engine takes ([`Local::adopt`]) before
+    /// the worker has its next job.
+    pub open: Vec<C>,
+}
+
+impl<C> From<End<C>> for Done<C> {
+    fn from(end: End<C>) -> Done<C> {
+        let open = Vec::new();
+        Done { end, open }
+    }
+}
+
 /// What came of a [`Job`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum End<C> {
@@ -164,7 +182,8 @@ pub enum End<C> {
     NoDup(C),
     /// The manager had it, and nobody knows more.
     Lost,
-    /// The sessions are closed, or as good as.
+    /// The sessions are closed, but for those that are still open
+    /// ([`Done::open`]).
     Closed,
 }
 

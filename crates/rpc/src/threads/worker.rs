@@ -8,6 +8,7 @@
 //! each close have a limit of their own.
 
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use aspis_call::{
     MAX_INLINE,
@@ -29,11 +30,12 @@ use idl_rt::{
 use super::{Ask, ENGINE_ANSWERS, ask::Whose};
 use crate::calls::limits::{MARK, SHORT};
 use crate::calls::say::No;
-use crate::calls::{Body, Brought, End, Pass, What, is_session};
+use crate::calls::{Body, Brought, Done, End, Pass, What, is_session};
 use crate::message;
 
 /// The slots that a worker's thread needs: for the sessions of an answer, the
-/// new badges that went with its request, and what the next call brings.
+/// new badges that went with its request, and what the next call brings. The
+/// engine empties those of sessions that couldn't be closed.
 pub const SLOTS: u64 = 10;
 
 /// What a worker's thread works with.
@@ -47,6 +49,9 @@ pub struct Worker<'a, K: Kernel> {
     /// The slots of the sessions that the last job brought. The engine
     /// empties them before the next one, unless it had no room.
     brought: Vec<CSlot>,
+    /// Those of sessions that this job should have closed, and that may still
+    /// be open. The engine takes them in the same way.
+    open: RefCell<Vec<CSlot>>,
 }
 
 /// Where the badges are that a worker made for a manager.
@@ -67,25 +72,38 @@ impl<'a, K: Kernel> Worker<'a, K> {
             copier,
             engine,
             brought: Vec::new(),
+            open: RefCell::new(Vec::new()),
         }
     }
 
     /// Does one job. A long answer is in `room` afterwards, from its start.
-    pub fn run(&mut self, what: &What<CSlot>, room: &mut [u8]) -> End<CSlot> {
+    pub fn run(&mut self, what: &What<CSlot>, room: &mut [u8]) -> Done<CSlot> {
         let last = core::mem::take(&mut self.brought);
         if let What::Close { on } = what {
             for cap in last.iter().filter(|c| !on.contains(c)) {
                 self.discard(*cap);
             }
+            let mut open = Vec::new();
             for cap in on {
-                self.channel(*cap).session_close();
-                if last.contains(cap) {
+                let is_own = last.contains(cap);
+                if !self.channel(*cap).session_close() {
+                    open.push(*cap);
+                    self.brought.extend(is_own.then_some(*cap));
+                } else if is_own {
                     self.discard(*cap);
                 }
             }
-            return End::Closed;
+            let end = End::Closed;
+            return Done { end, open };
         }
         last.into_iter().for_each(|c| self.discard(c));
+        let end = self.does(what, room);
+        let open = self.open.take();
+        self.brought.extend(&open);
+        Done { end, open }
+    }
+
+    fn does(&mut self, what: &What<CSlot>, room: &mut [u8]) -> End<CSlot> {
         match what {
             What::Call { .. } => self.call(what, room),
             What::Mark {
@@ -93,16 +111,18 @@ impl<'a, K: Kernel> Worker<'a, K> {
                 peer,
                 deadline,
             } => {
+                let until = self.soon(*deadline);
                 let mut caps = caps.iter();
-                let failed = caps.find(|c| !self.mark(**c, *peer, *deadline));
+                let failed = caps.find(|c| !self.mark(**c, *peer, until));
                 End::Marked {
                     failed: failed.copied(),
                 }
             }
             What::Dup { caps, deadline } => {
+                let until = self.soon(*deadline);
                 let mut all = Vec::new();
                 for (cap, rights) in caps {
-                    let Some(new) = self.dup(*cap, *rights, *deadline) else {
+                    let Some(new) = self.dup(*cap, *rights, until) else {
                         self.close(&all);
                         return End::NoDup(*cap);
                     };
@@ -232,10 +252,12 @@ impl<'a, K: Kernel> Worker<'a, K> {
     /// Makes the badges that a manager gets of sessions that came back. An
     /// error is the place of the one that can't be had.
     fn make(&self, caps: &[Pass<CSlot>], deadline: u64) -> Result<Vec<CSlot>, usize> {
+        // For all of them together.
+        let until = self.soon(deadline);
         let mut made = Vec::new();
         for (place, pass) in caps.iter().enumerate() {
             let Some(rights) = pass.dup else { continue };
-            let Some(new) = self.dup(pass.cap, rights, deadline) else {
+            let Some(new) = self.dup(pass.cap, rights, until) else {
                 self.close(&made);
                 return Err(place);
             };
@@ -264,11 +286,13 @@ impl<'a, K: Kernel> Worker<'a, K> {
         }
         let whose = self.whose(caps);
         let whose = whose.ok_or_else(|| No::internal(Outcome::Failed))?;
+        // For all of them together.
+        let until = self.soon(deadline);
         let mut all = Vec::new();
         for (place, (cap, badge)) in caps.iter().zip(whose).enumerate() {
             let own = Some(badge).filter(|b| *b != 0);
             // One of another node's is remote where it lives.
-            if own.is_none() && !self.mark(*cap, peer, deadline) {
+            if own.is_none() && !self.mark(*cap, peer, until) {
                 return Err(No::not_remotable(Outcome::Failed, place));
             }
             all.push(Brought { cap: *cap, own });
@@ -289,10 +313,9 @@ impl<'a, K: Kernel> Worker<'a, K> {
     }
 
     /// A new badge of a session, with these rights at most.
-    fn dup(&self, session: CSlot, rights: Rights, deadline: u64) -> Option<CSlot> {
+    fn dup(&self, session: CSlot, rights: Rights, until: u64) -> Option<CSlot> {
         let mut channel = self.channel(session);
-        let until = Deadline::At(self.soon(deadline));
-        let new = channel.dup(&session, until).ok()?;
+        let new = channel.dup(&session, Deadline::At(until)).ok()?;
         let less = channel.attenuate(&new, rights).ok();
         drop(channel);
         match less {
@@ -303,15 +326,19 @@ impl<'a, K: Kernel> Worker<'a, K> {
         less
     }
 
-    /// Closes sessions that are this thread's, and empties their slots.
+    /// Closes sessions that are this thread's, and empties their slots. The
+    /// engine gets those that may still be open.
     fn close(&self, caps: &[CSlot]) {
         for cap in caps {
-            self.channel(*cap).session_close();
-            self.discard(*cap);
+            if self.channel(*cap).session_close() {
+                self.discard(*cap);
+            } else {
+                self.open.borrow_mut().push(*cap);
+            }
         }
     }
 
-    /// The limit of what is asked of a manager beside the call.
+    /// The limit of what is asked of managers beside the call, from now on.
     fn soon(&self, deadline: u64) -> u64 {
         let (k, timing) = (&self.caller.kernel, &self.caller.timing);
         k.now().saturating_add(timing.counts(MARK)).min(deadline)
@@ -351,8 +378,8 @@ impl<'a, K: Kernel> Worker<'a, K> {
 
     /// Tells a session's manager which node uses it from now on. False: it
     /// can't be told.
-    fn mark(&self, session: CSlot, peer: [u8; 32], deadline: u64) -> bool {
-        let until = Deadline::At(self.soon(deadline));
+    fn mark(&self, session: CSlot, peer: [u8; 32], until: u64) -> bool {
+        let until = Deadline::At(until);
         self.channel(session).session_exported(peer, until).is_ok()
     }
 
@@ -360,10 +387,12 @@ impl<'a, K: Kernel> Worker<'a, K> {
     fn give_back(&self, wire: &mut Wire<'a, K>, i: u8) {
         let is = wire.identify(i);
         let Some(cap) = wire.take(i) else { return };
-        if is.is_some_and(|i| i.kind == Kind::Endpoint) {
-            self.channel(cap).session_close();
+        // One that nobody can call can't be closed either.
+        let is_one = is.is_some_and(|i| i.kind == Kind::Endpoint && is_session(Some(i.rights)));
+        match is_one {
+            true => self.close(&[cap]),
+            false => self.discard(cap),
         }
-        self.discard(cap);
     }
 
     fn channel(&self, session: CSlot) -> ClientChannel<Wire<'a, K>, MAX_INLINE> {

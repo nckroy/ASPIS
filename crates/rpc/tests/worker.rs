@@ -8,7 +8,9 @@
 mod plain;
 
 use aspis_call::{header::RequestId, testing::net};
-use aspis_rpc::calls::{Body, Brought, End, Pass, What};
+use aspis_rpc::calls::limits::MARK;
+use aspis_rpc::calls::{Body, Brought, Done, End, Pass, What};
+use aspis_rpc::peers::limits::SECOND;
 use aspis_rpc::threads::{ASKS, Worker};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
@@ -136,6 +138,13 @@ fn call(on: CSlot, p: &Plain, bind: bool, caps: Vec<Pass<CSlot>>) -> What<CSlot>
     }
 }
 
+/// Does a job that leaves no session open.
+fn run(worker: &mut Worker<'_, Thread>, what: &What<CSlot>) -> End<CSlot> {
+    let Done { end, open } = worker.run(what, &mut []);
+    assert_eq!(open, []);
+    end
+}
+
 fn close(on: CSlot) -> What<CSlot> {
     What::Close { on: vec![on] }
 }
@@ -165,7 +174,7 @@ fn a_session_is_marked_before_anybody_has_it() {
     let p = manager(1, &[]);
     let on = p.give(1, 5);
     let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
-    let End::Answer { body, sessions, .. } = worker.run(&bind(on, &p), &mut []) else {
+    let End::Answer { body, sessions, .. } = run(&mut worker, &bind(on, &p)) else {
         panic!("no answer");
     };
     assert_eq!(body, Body::Short(vec![1, 2, 3]));
@@ -183,14 +192,14 @@ fn a_session_is_marked_before_anybody_has_it() {
     // The engine takes it. Then it is no business of the worker's.
     let taken = p.client.slot(2);
     p.client.move_to(session, taken).unwrap();
-    assert_eq!(worker.run(&close(taken), &mut []), End::Closed);
+    assert_eq!(run(&mut worker, &close(taken)), End::Closed);
     assert_eq!(*p.closed.borrow(), [GIVEN]);
     let has = [on, taken];
     check(&p, &has);
 
     // It has no room for this one, and gives it back.
-    let sessions = brought(worker.run(&bind(on, &p), &mut []));
-    let end = worker.run(&close(sessions[0].cap), &mut []);
+    let sessions = brought(run(&mut worker, &bind(on, &p)));
+    let end = run(&mut worker, &close(sessions[0].cap));
     assert_eq!(end, End::Closed);
     assert_eq!(p.closed.borrow().len(), 2);
     check(&p, &has);
@@ -206,7 +215,7 @@ fn a_session_that_does_not_go_is_closed() {
         let p = manager(sessions, exported);
         let on = p.give(1, 5);
         let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
-        let end = worker.run(&bind(on, &p), &mut []);
+        let end = run(&mut worker, &bind(on, &p));
         let failed = ("capability_not_remotable", Outcome::Failed, false);
         assert_eq!(no(end), failed);
         assert_eq!(called(&p), calls);
@@ -216,7 +225,7 @@ fn a_session_that_does_not_go_is_closed() {
     let p = manager(0, &[]);
     let on = p.give(1, 5);
     let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
-    assert_eq!(brought(worker.run(&bind(on, &p), &mut [])), []);
+    assert_eq!(brought(run(&mut worker, &bind(on, &p))), []);
     check(&p, &[on]);
 }
 
@@ -248,14 +257,14 @@ fn a_call_that_gets_no_answer() {
             let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
             let what = call(on, &p, is_bind, Vec::new());
             p.client.fault([fault]);
-            match (worker.run(&what, &mut []), expected) {
+            match (run(&mut worker, &what), expected) {
                 (End::Lost, None) => {}
                 (end, Some(expected)) => assert_eq!(no(end), expected, "{fault:?}"),
                 (end, None) => panic!("{fault:?}: {end:?}"),
             }
             // It goes on with the next one.
             assert!(matches!(
-                worker.run(&bind(on, &p), &mut []),
+                run(&mut worker, &bind(on, &p)),
                 End::Answer { .. }
             ));
             check(&p, &[on]);
@@ -287,15 +296,12 @@ fn whose_a_session_is() {
         cap: p.client.slot(OWN),
         dup: None,
     };
-    let end = worker.run(&call(on, &p, false, vec![pass]), &mut []);
+    let end = run(&mut worker, &call(on, &p, false, vec![pass]));
     let own: Vec<_> = brought(end).iter().map(|b| b.own).collect();
     assert_eq!(own, [None, Some(OWN), None]);
     assert_eq!(called(&p), [BIND, EXPORTED, EXPORTED]);
     // The engine took none of them, and the slots are the worker's again.
-    assert_eq!(
-        worker.run(&What::Close { on: vec![] }, &mut []),
-        End::Closed
-    );
+    assert_eq!(run(&mut worker, &What::Close { on: vec![] }), End::Closed);
     check(&p, &[on]);
 }
 
@@ -310,7 +316,7 @@ fn new_badges() {
         cap: one,
         dup: Some(CALLS),
     };
-    let end = worker.run(&call(on, &p, false, vec![dup, dup]), &mut []);
+    let end = run(&mut worker, &call(on, &p, false, vec![dup, dup]));
     assert!(matches!(end, End::Answer { .. }));
     assert_eq!(called(&p), [DUP, DUP, BIND]);
     assert_eq!(*p.closed.borrow(), []);
@@ -320,7 +326,7 @@ fn new_badges() {
         |op| matches!(op, Op::Call(s) if s.octets.len() > 1 && s.method() == BIND),
         || Some(Fault::TimeOutBefore),
     );
-    let end = worker.run(&call(on, &p, false, vec![dup]), &mut []);
+    let end = run(&mut worker, &call(on, &p, false, vec![dup]));
     assert_eq!(no(end).1, Outcome::Unreachable);
     assert_eq!(*p.closed.borrow(), [DUPLICATE]);
     check(&p, &[on, one]);
@@ -330,13 +336,13 @@ fn new_badges() {
         caps: vec![(one, CALLS), (one, SESSION)],
         deadline: p.node.now() + 500,
     };
-    let End::Dups(all) = worker.run(&what, &mut []) else {
+    let End::Dups(all) = run(&mut worker, &what) else {
         panic!("no badges");
     };
     let rights = |c: &CSlot| p.client.holds(*c).unwrap().rights;
     let rights: Vec<_> = all.iter().map(rights).collect();
     assert_eq!(rights, [CALLS, SESSION]);
-    let end = worker.run(&What::Close { on: all }, &mut []);
+    let end = run(&mut worker, &What::Close { on: all });
     assert_eq!(end, End::Closed);
     assert_eq!(p.closed.borrow().len(), 3);
     check(&p, &[on, one]);
@@ -353,11 +359,168 @@ fn marks() {
         peer: PEER,
         deadline: p.node.now() + 500,
     };
-    assert_eq!(worker.run(&what, &mut []), End::Marked { failed: None });
+    assert_eq!(run(&mut worker, &what), End::Marked { failed: None });
     assert_eq!(called(&p), [EXPORTED; 3]);
     p.client.fault([None, Some(Fault::Gone)]);
     let failed = Some(all[1]);
-    assert_eq!(worker.run(&what, &mut []), End::Marked { failed });
+    assert_eq!(run(&mut worker, &what), End::Marked { failed });
     assert_eq!(called(&p), [EXPORTED; 2]);
     check(&p, &all);
+}
+
+/// A close that gets no answer isn't one. The engine hears of it, still has
+/// the session, and has it closed again.
+#[test]
+fn a_close_that_nobody_answers() {
+    for fault in Fault::ALL {
+        let p = manager(0, &[]);
+        let [one, two] = [(1, 5), (2, 6)].map(|(i, b)| p.give(i, b));
+        let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
+        p.client.fault([fault]);
+        let on = vec![one, two];
+        let Done { end, open } = worker.run(&What::Close { on }, &mut []);
+        assert_eq!(end, End::Closed);
+        // Only one that the kernel says is gone is as good as closed.
+        let expected = if fault == Fault::Gone {
+            vec![]
+        } else {
+            vec![one]
+        };
+        assert_eq!(open, expected, "{fault:?}");
+        assert!(p.closed.borrow().contains(&6));
+        for cap in open {
+            assert_eq!(run(&mut worker, &close(cap)), End::Closed);
+            assert!(p.closed.borrow().contains(&5), "{fault:?}");
+        }
+        check(&p, &[one, two]);
+    }
+}
+
+/// The same for sessions that are the worker's own: what an answer brought
+/// that can't go on, and a new badge that no manager took. The engine takes
+/// each from where it is.
+#[test]
+fn a_close_of_the_workers_own_that_nobody_answers() {
+    let is_close = |op: &Op| matches!(op, Op::Call(s) if s.octets.len() > 1 && s.method() == CLOSE);
+    for has_room in [true, false] {
+        let p = manager(2, &[1]);
+        let on = p.give(1, 5);
+        let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
+        p.client.before(is_close, || Some(Fault::TimeOutAfter));
+        let Done { end, open } = worker.run(&bind(on, &p), &mut []);
+        assert_eq!(no(end).1, Outcome::Failed);
+        let [left] = open[..] else { panic!("{open:?}") };
+        assert_eq!(p.client.holds(left).unwrap().badge, GIVEN);
+        let mut has = vec![on];
+        let left = match has_room {
+            true => {
+                let taken = p.client.slot(2);
+                p.client.move_to(left, taken).unwrap();
+                has.push(taken);
+                taken
+            }
+            // It is still the worker's.
+            false => left,
+        };
+        // And once more.
+        p.client.before(is_close, || Some(Fault::TimeOutBefore));
+        let Done { open, .. } = worker.run(&close(left), &mut []);
+        assert_eq!(open, [left]);
+        assert_eq!(run(&mut worker, &close(left)), End::Closed);
+        assert_eq!(*p.closed.borrow(), [GIVEN, GIVEN + 1, GIVEN]);
+        check(&p, &has);
+    }
+    let p = manager(0, &[]);
+    let [on, one] = [(1, 5), (2, 6)].map(|(i, b)| p.give(i, b));
+    let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
+    let is_bind = |op: &Op| matches!(op, Op::Call(s) if s.octets.len() > 1 && s.method() == BIND);
+    p.client.before(is_bind, || Some(Fault::TimeOutBefore));
+    p.client.before(is_close, || Some(Fault::CancelBefore));
+    let dup = Pass {
+        cap: one,
+        dup: Some(CALLS),
+    };
+    let what = call(on, &p, false, vec![dup]);
+    let Done { end, open } = worker.run(&what, &mut []);
+    assert_eq!(no(end).1, Outcome::Unreachable);
+    assert_eq!(open.len(), 1);
+    assert_eq!(*p.closed.borrow(), []);
+    assert_eq!(run(&mut worker, &close(open[0])), End::Closed);
+    assert_eq!(*p.closed.borrow(), [DUPLICATE]);
+    check(&p, &[on, one]);
+}
+
+/// Every manager takes nearly as long as it may to be told, or to make a new
+/// badge. There is one limit for all of them, and not one for each.
+#[test]
+fn all_marks_have_one_limit() {
+    let slow = |sessions: usize| {
+        Plain::new(Box::new(move |r, k: &Thread, w| {
+            let mut gives = [None; 3];
+            let count = match r.head.method {
+                BIND => sessions,
+                DUP => {
+                    w.put(&[0, 0, 0, 0, 0]).unwrap();
+                    1
+                }
+                _ => 0,
+            };
+            for (i, to) in gives.iter_mut().enumerate().take(count) {
+                let at = k.slot(10 + i as u64);
+                k.mint(k.slot(1), at, GIVEN + i as u64).unwrap();
+                *to = Some(at);
+            }
+            if matches!(r.head.method, EXPORTED | DUP) {
+                k.node().pass(600);
+            }
+            gives
+        }))
+    };
+    let limits = |p: &Plain, method: u16| {
+        let ops = p.client.take_ops().into_iter();
+        let of = |op| match op {
+            Op::Call(s) if s.octets.len() > 1 && s.method() == method => s.deadline,
+            _ => None,
+        };
+        ops.filter_map(of).collect::<Vec<u64>>()
+    };
+    let most = MARK * 1000 / SECOND;
+    let for_long = |what: What<CSlot>, p: &Plain| match what {
+        What::Call {
+            on,
+            caps,
+            peer,
+            bind,
+            ..
+        } => What::Call {
+            on,
+            message: net::request(BIND, RequestId([3; 16]), p.node.now() + 50_000, &[0]),
+            caps,
+            body: None,
+            deadline: p.node.now() + 50_000,
+            peer,
+            bind,
+        },
+        what => what,
+    };
+    // Those of an answer.
+    let p = slow(3);
+    let on = p.give(1, 5);
+    let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
+    let from = p.node.now();
+    let end = run(&mut worker, &for_long(bind(on, &p), &p));
+    assert_eq!(brought(end).len(), 3);
+    assert_eq!(limits(&p, EXPORTED), [from + most; 3]);
+    // Those of a request.
+    let p = slow(0);
+    let [on, one] = [(1, 5), (2, 6)].map(|(i, b)| p.give(i, b));
+    let mut worker = Worker::new(p.caller(), p.client.copier(2), engine(&p));
+    let dup = Pass {
+        cap: one,
+        dup: Some(CALLS),
+    };
+    let from = p.node.now();
+    let what = for_long(call(on, &p, false, vec![dup; 3]), &p);
+    assert!(matches!(run(&mut worker, &what), End::Answer { .. }));
+    assert_eq!(limits(&p, DUP), [from + most; 3]);
 }

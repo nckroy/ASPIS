@@ -33,13 +33,23 @@ use crate::{Error, calls::out::Passed};
 
 /// What brought an export. A repeat brings the same badge in the same place,
 /// and mustn't make a second export of it.
+///
+/// **An ID says nothing by itself.** It is its client's, for one session, and
+/// a peer may give any number to any request. So this says whose it is, and
+/// whoever asks has to know that it is a repeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct By {
     pub(super) id: RequestId,
     pub(super) place: usize,
-    /// The answer to the peer's request with this ID. Otherwise it is a
-    /// request of this node's.
-    pub(super) reply: bool,
+    pub(super) of: Of,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Of {
+    /// A request of the local client that has this grant.
+    Request(u32),
+    /// The answer to a request of the peer's, to this.
+    Answer(Target),
 }
 
 /// A session of this node's that a peer may call.
@@ -50,7 +60,8 @@ pub(super) struct Export<C> {
     pub(super) count: u32,
     /// How often it was sent beside that, and may not have come.
     pub(super) unsure: u32,
-    by: By,
+    /// None: another message with the same ID has brought another since.
+    by: Option<By>,
     /// Until when it stays when it may be that nobody has it. The peer may
     /// ask once more.
     pub(super) until: u64,
@@ -78,6 +89,8 @@ pub(super) struct New<C> {
     pub(super) cap: C,
     pub(super) chain: Option<u64>,
     pub(super) by: By,
+    /// This message was sent before.
+    pub(super) again: bool,
     pub(super) until: u64,
     pub(super) manager: u32,
 }
@@ -110,8 +123,22 @@ impl<L: Local> Calls<L> {
     /// The export that an earlier sending of the same message made.
     pub(super) fn exported(&self, node: &ObjectId, by: By) -> Option<u64> {
         let mut all = self.exports.iter();
-        let same = all.find(|((n, _), e)| n == node && e.by == by && !e.ended);
+        let same = all.find(|((n, _), e)| n == node && e.by == Some(by) && !e.ended);
         same.map(|((_, export), _)| *export)
+    }
+
+    /// The export of a session that an answer brings `again`, if it is still
+    /// that of the same third node's session, or of none.
+    fn given_before(
+        &self,
+        node: &ObjectId,
+        by: By,
+        chain: Option<u64>,
+        again: bool,
+    ) -> Option<u64> {
+        let export = self.exported(node, by).filter(|_| again)?;
+        let is = self.session(&(*node, export));
+        is.filter(|e| e.chain == chain).map(|_| export)
     }
 
     /// Whether a peer may have so many more exports.
@@ -147,7 +174,7 @@ impl<L: Local> Calls<L> {
         node: ObjectId,
         new: New<L::Cap>,
     ) -> Option<CapDesc> {
-        if let Some(export) = self.exported(&node, new.by) {
+        if let Some(export) = self.given_before(&node, new.by, new.chain, new.again) {
             local.delete(new.cap);
             return self.export_again(&node, export, new.until);
         }
@@ -165,12 +192,18 @@ impl<L: Local> Calls<L> {
                 break export;
             }
         };
+        // From here on, a repeat brings this one.
+        for ((n, _), e) in &mut self.exports {
+            if *n == node && e.by == Some(new.by) {
+                e.by = None;
+            }
+        }
         let e = Export {
             cap: new.cap,
             rights,
             count: 1,
             unsure: 0,
-            by: new.by,
+            by: Some(new.by),
             until: new.until,
             calls: 0,
             ended: false,
@@ -207,8 +240,15 @@ impl<L: Local> Calls<L> {
     }
 
     /// The request that brought this export ran nothing, so its client still
-    /// has the badge.
-    pub(super) fn take_back(&mut self, local: &mut L, node: &ObjectId, export: u64) {
+    /// has the badge, if the client `is_there`. After one that has ended, a
+    /// third node's session is this node's to close.
+    pub(super) fn take_back(
+        &mut self,
+        local: &mut L,
+        node: &ObjectId,
+        export: u64,
+        is_there: bool,
+    ) {
         let of = (*node, export);
         let Some(e) = self.exports.get_mut(&of).filter(|e| !e.ended) else {
             return;
@@ -219,7 +259,7 @@ impl<L: Local> Calls<L> {
             e.unsure = e.unsure.saturating_sub(1);
         }
         if e.count == 0 && e.unsure == 0 {
-            e.lent = true;
+            e.lent = is_there || e.chain.is_none();
             self.close_export(local, &of);
         }
     }
@@ -232,6 +272,14 @@ impl<L: Local> Calls<L> {
         if let Some(p) = chain.and_then(|badge| self.proxies.get_mut(&badge)) {
             p.grant = grant;
         }
+    }
+
+    /// The peers' exports of a third node's session, by this node's badge for
+    /// it.
+    pub(super) fn chained(&self, badge: u64) -> Option<(ObjectId, u64)> {
+        let mut all = self.exports.iter();
+        let is = all.find(|(_, e)| e.chain == Some(badge) && !e.ended);
+        is.map(|(of, _)| *of)
     }
 
     /// Under which grant a peer uses the sessions of third nodes.
@@ -264,8 +312,16 @@ impl<L: Local> Calls<L> {
     /// Whether a worker has the request once more whose answer brought an
     /// export. It brings the same session, which mustn't be closed
     /// meanwhile.
-    fn asks_again(&self, node: &ObjectId, by: By) -> bool {
-        by.reply && self.came.iter().any(|c| c.node == *node && c.runs(by.id))
+    fn asks_again(&self, node: &ObjectId, by: Option<By>) -> bool {
+        let Some(By {
+            id,
+            of: Of::Answer(to),
+            ..
+        }) = by
+        else {
+            return false;
+        };
+        self.runs(node, id, to)
     }
 
     /// Has a session closed, when no job uses it any more.
@@ -353,12 +409,13 @@ impl<L: Local> Calls<L> {
         local: &mut L,
         (node, id, until): (ObjectId, RequestId, u64),
         target: Target,
+        again: bool,
         sessions: &[Brought<L::Cap>],
     ) -> Result<Caps, No> {
         let by = |place| By {
             id,
             place,
-            reply: true,
+            of: Of::Answer(target),
         };
         let mut new = 0_usize;
         let mut no = None;
@@ -373,7 +430,8 @@ impl<L: Local> Calls<L> {
             }
             let own = s.own.and_then(|badge| self.proxies.get(&badge));
             let back = own.is_some_and(|p| p.node == node);
-            new += usize::from(!back && self.exported(&node, by(place)).is_none());
+            let before = self.given_before(&node, by(place), s.own, again);
+            new += usize::from(!back && before.is_none());
         }
         // A bind has the place of one.
         let has = usize::from(matches!(target, Target::Bind(_)));
@@ -406,6 +464,7 @@ impl<L: Local> Calls<L> {
                         cap: s.cap,
                         chain: s.own,
                         by,
+                        again,
                         until,
                         manager,
                     };
