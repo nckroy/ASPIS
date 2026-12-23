@@ -127,13 +127,21 @@ impl Kernel for Patient {
     type Copier = <Rt as Kernel>::Copier;
     type Window = <Rt as Kernel>::Window;
 
-    fn recv(&self, on: CSlot, reply: CSlot, receive: &Three) -> Result<Delivered, RecvError> {
-        let by = after_ms(PATIENCE_MS);
+    fn recv(
+        &self,
+        on: CSlot,
+        reply: CSlot,
+        receive: &Three,
+        deadline: Option<u64>,
+    ) -> Result<Delivered, RecvError> {
+        let patience = after_ms(PATIENCE_MS);
+        let by = deadline.into_iter().chain(patience).min();
         let on = Endpoint::from(Slot(on.address));
         let slots = receive.map(|s| slot_name(&s));
         let r = endpoint::Calls::recv(&on, Slot(reply.address), &slots, by);
         match recv_result(r) {
-            Err(RecvError::Other) if by.is_some_and(|by| self.0.now() >= by) => {
+            // Its own patience, and not the deadline that it was given.
+            Err(RecvError::TimedOut) if deadline.is_none_or(|d| by < Some(d)) => {
                 Err(RecvError::Canceled)
             }
             r => r,
@@ -1006,6 +1014,15 @@ fn rules(c: &mut Calls<'_, '_, '_>) {
         assert!(kernel.advance(given));
     }
     let slots = [(); 3].map(|()| c.l.slot());
+    // A receive ends at its deadline, or at once when that has passed, and
+    // the reply object is free each time.
+    for ms in [0, 20] {
+        let by = after_ms(ms);
+        assert!(by.is_some(), "no clock");
+        let r = kernel.recv(peer, answer, &slots, by);
+        assert_eq!(r, Err(RecvError::TimedOut), "{ms} ms");
+        assert!(by.is_some_and(|by| kernel.now() >= by), "{ms} ms");
+    }
     let (server, mut minter) = c.server();
     let grant = c.grant_all(&server, &mut minter, 1);
     let caps = [("grant", grant.address), ("peer", peer.address)];
@@ -1018,7 +1035,7 @@ fn rules(c: &mut Calls<'_, '_, '_>) {
         (&b"raw"[..], two, Ok(())),
     ];
     for (what, caps, end) in turns {
-        match kernel.recv(peer, answer, &slots) {
+        match kernel.recv(peer, answer, &slots, None) {
             Ok(d) => assert_eq!(d.data.as_slice(), what),
             Err(e) => {
                 c.ends(&[&client, &server]);

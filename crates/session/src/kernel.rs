@@ -45,6 +45,9 @@ pub type Caps = Slots<CSlot>;
 /// Why a receive brought nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecvError {
+    /// The deadline came first. Nothing was received, and the reply object
+    /// is free.
+    TimedOut,
     /// The thread was canceled.
     Canceled,
     /// The endpoint was destroyed while the thread received.
@@ -123,8 +126,17 @@ pub trait Kernel: Clone {
     /// kernel says so of neither case.
     fn nb_send(&self, on: CSlot, message: &[u8]);
 
-    /// Receives on an endpoint, with a reply object for a call.
-    fn recv(&self, on: CSlot, reply: CSlot, receive: &Three) -> Result<Delivered, RecvError>;
+    /// Receives on an endpoint, with a reply object for a call. With a
+    /// deadline that has passed it takes only what waits already. The kernel
+    /// refuses a deadline on an endpoint that is for calls only
+    /// (`endpoint/set_calls_only`), as [`RecvError::Other`].
+    fn recv(
+        &self,
+        on: CSlot,
+        reply: CSlot,
+        receive: &Three,
+        deadline: Option<u64>,
+    ) -> Result<Delivered, RecvError>;
     /// Answers the call that a reply object holds. `Ok` says that the
     /// caller's wait ended with this message, and nothing undoes that.
     fn reply(&self, reply: CSlot, message: &[u8], caps: &Caps) -> Result<(), ReplyError>;
@@ -349,6 +361,7 @@ pub fn recv_result(
     match r {
         Ok(d) => Ok(delivered(d)),
         Err(e) => Err(match e.kind {
+            ErrorKind::Rpc(RpcError::DeadlinePassed(_)) => RecvError::TimedOut,
             ErrorKind::Rpc(RpcError::Canceled(_)) => RecvError::Canceled,
             ErrorKind::App(Error::ObjectDestroyed(_)) => RecvError::EndpointGone,
             ErrorKind::App(Error::InvalidCapability(_)) => RecvError::NoCapability,
@@ -482,9 +495,15 @@ impl Kernel for Rt {
         }
     }
 
-    fn recv(&self, on: CSlot, reply: CSlot, receive: &Three) -> Result<Delivered, RecvError> {
+    fn recv(
+        &self,
+        on: CSlot,
+        reply: CSlot,
+        receive: &Three,
+        deadline: Option<u64>,
+    ) -> Result<Delivered, RecvError> {
         let slots = receive.map(|s| endpoint_slot(&s));
-        let r = endpoint::Calls::recv(&on_endpoint(on), Slot(reply.address), &slots, None);
+        let r = endpoint::Calls::recv(&on_endpoint(on), Slot(reply.address), &slots, deadline);
         recv_result(r)
     }
 

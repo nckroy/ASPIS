@@ -781,7 +781,7 @@ impl Crook {
         let closes = Rc::<Cell<u32>>::default();
         let closed = closes.clone();
         node.serve(&k, endpoint, move || {
-            let Ok(d) = me.recv(endpoint, reply, &receive) else {
+            let Ok(d) = me.recv(endpoint, reply, &receive, None) else {
                 return;
             };
             let Ok(Message::Request(r)) = Message::decode(d.data.as_slice()) else {

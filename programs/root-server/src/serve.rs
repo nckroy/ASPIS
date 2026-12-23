@@ -84,7 +84,8 @@ pub fn run<V: Desked>(
     let mut buf = [0; MAX_INLINE];
     loop {
         match server.turn(&mut service, &mut buf) {
-            Turn::Message => {}
+            // A turn without a deadline doesn't time out.
+            Turn::Message | Turn::TimedOut => {}
             // The bell of its desk.
             Turn::Advance(_) => desk.work(|work, run| {
                 let done = service.work(&mut server, work, run);

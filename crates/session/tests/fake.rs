@@ -236,7 +236,7 @@ impl Pair {
         let told = std::rc::Rc::new(std::cell::Cell::new(None));
         let (k, ep, reply, t) = (self.server.clone(), self.ep, self.reply, told.clone());
         self.node.serve(&self.server, ep, move || {
-            if let Ok(d) = k.recv(ep, reply, &into(&k)) {
+            if let Ok(d) = k.recv(ep, reply, &into(&k), None) {
                 assert_eq!((d.data.as_slice(), d.badge), (&b"ask"[..], 7));
                 k.node().pass(takes);
                 t.set(Some(k.reply(reply, b"told", &NONE)));
@@ -262,7 +262,10 @@ fn a_call_runs_its_servers_turn() {
     assert_eq!(p.call(Some(1_100)), Err(Stopped::TimedOutBefore));
     // A receive with nothing queued ends the turn.
     let k = &p.server;
-    assert_eq!(k.recv(p.ep, p.reply, &into(k)), Err(RecvError::Canceled));
+    assert_eq!(
+        k.recv(p.ep, p.reply, &into(k), None),
+        Err(RecvError::Canceled)
+    );
 }
 
 #[test]
@@ -270,7 +273,7 @@ fn a_server_that_goes_ends_its_calls() {
     let p = pair();
     let (k, ep, reply) = (p.server.clone(), p.ep, p.reply);
     p.node.serve(&p.server, ep, move || {
-        k.recv(ep, reply, &into(&k)).unwrap();
+        k.recv(ep, reply, &into(&k), None).unwrap();
         // It has the message, and its reply object goes.
         assert!(k.delete(reply));
         k.node().stop(&k, ep);
@@ -343,7 +346,7 @@ fn a_bound_eventcount_wakes_the_receiver() {
     let ec = p.server.slot(3);
     p.server.eventcount(ec);
     p.node.bind(&p.server, p.ep, ec);
-    let recv = || p.server.recv(p.ep, p.reply, &into(&p.server));
+    let recv = || p.server.recv(p.ep, p.reply, &into(&p.server), None);
     assert_eq!(recv(), Err(RecvError::Canceled));
     assert!(p.server.advance(ec) && p.server.advance(ec));
     let d = recv().unwrap();

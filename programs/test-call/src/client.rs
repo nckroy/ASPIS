@@ -554,7 +554,7 @@ pub fn take(start: &mut Start<'_>, caller: &Calls<'_>) {
     let reply = make(start.untyped, caller.space, Object::Reply);
     let slots = three(caller);
     let endpoint = named(start, "endpoint");
-    match caller.kernel.recv(endpoint, reply, &slots) {
+    match caller.kernel.recv(endpoint, reply, &slots, None) {
         Ok(d) => assert_eq!(d.data.as_slice(), b"raw"),
         Err(e) => panic!("the taker's receive: {e:?}"),
     }

@@ -52,7 +52,7 @@ impl Plain {
         let closed = Rc::<RefCell<Vec<u64>>>::default();
         let (me, seen) = (k.clone(), closed.clone());
         node.serve(&k, endpoint, move || {
-            let Ok(d) = me.recv(endpoint, reply, &receive) else {
+            let Ok(d) = me.recv(endpoint, reply, &receive, None) else {
                 return;
             };
             if let Ok(Message::Request(r)) = Message::decode(d.data.as_slice()) {

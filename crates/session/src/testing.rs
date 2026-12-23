@@ -11,9 +11,10 @@
 //! **A server runs inside its client's call.** A test registers the server's
 //! turn ([`Node::serve`]): a closure that receives and answers with the
 //! server's own `Thread`. A client's call queues its message and runs turns
-//! until the call has ended. A receive with nothing queued returns
-//! [`RecvError::Canceled`], where a real one would wait, so a server that
-//! loops until it is stopped serves as a turn too. While a turn runs, its
+//! until the call has ended. A receive with nothing queued and no deadline
+//! returns [`RecvError::Canceled`], where a real one would wait, so a server
+//! that loops until it is stopped serves as a turn too. One with a deadline
+//! waits until then. While a turn runs, its
 //! server is busy: a call to it from inside waits as a real one would.
 //!
 //! **Time passes only when something waits**, or when a test or a server says
@@ -393,6 +394,21 @@ impl State {
             if self.messages[i].deadline.is_some_and(|d| self.now >= d) {
                 self.end(i, End::TimedOut);
             }
+        }
+    }
+
+    /// Whether a receive on an endpoint would bring something, or find that
+    /// it is gone.
+    fn comes(&self, endpoint: usize) -> bool {
+        match &self.objects[endpoint] {
+            Object::Endpoint { queue, bound } => {
+                let advanced = |(ec, seen): &(usize, u64)| match self.objects[*ec] {
+                    Object::Eventcount(n) => n > *seen,
+                    _ => false,
+                };
+                !queue.is_empty() || bound.as_ref().is_some_and(advanced)
+            }
+            _ => true,
         }
     }
 
@@ -1009,6 +1025,20 @@ impl Thread {
         slots.map(|p| p.1).collect()
     }
 
+    /// Another thread of the same process. It has no slots of its own.
+    pub fn another(&self) -> Thread {
+        let mut s = self.node.0.borrow_mut();
+        let process = s.threads[self.id].process;
+        s.threads.push(ThreadState {
+            process,
+            ..ThreadState::default()
+        });
+        Thread {
+            node: self.node.clone(),
+            id: s.threads.len() - 1,
+        }
+    }
+
     /// The thread's next calls and sends go wrong like this, one each. With
     /// None, one goes well.
     pub fn fault<F: Into<Option<Fault>>>(&self, faults: impl IntoIterator<Item = F>) {
@@ -1125,7 +1155,10 @@ impl Thread {
         {
             return Err(End::Refused);
         }
-        if deadline.is_some_and(|d| s.now >= d) {
+        // A send that needn't wait goes, whatever its deadline: a server that
+        // runs no turn waits in a receive. A call always waits.
+        let late = deadline.is_some_and(|d| s.now >= d);
+        if late && (is_call || !s.turns.contains_key(&e.object)) {
             return Err(End::TimedOut);
         }
         let message = s.messages.len();
@@ -1240,10 +1273,15 @@ impl Thread {
         on: CSlot,
         reply: CSlot,
         receive: &Three,
+        deadline: Option<u64>,
         fault: Option<Fault>,
     ) -> Result<Delivered, RecvError> {
         match fault {
             None => {}
+            Some(Fault::TimeOutBefore | Fault::TimeOutAfter) if deadline.is_some() => {
+                self.node.go_to(deadline.unwrap_or(0));
+                return Err(RecvError::TimedOut);
+            }
             Some(Fault::CancelBefore | Fault::CancelAfter) => return Err(RecvError::Canceled),
             Some(Fault::Gone) => return Err(RecvError::EndpointGone),
             Some(_) => return Err(RecvError::Other),
@@ -1255,8 +1293,18 @@ impl Thread {
             Object::Reply(_) => s.objects[reply.object] = Object::Reply(None),
             _ => return Err(RecvError::Other),
         }
+        drop(s);
+        if deadline.is_some() {
+            let came = || self.node.0.borrow().comes(on.object);
+            match self.wait(deadline, came) {
+                Ok(()) => {}
+                Err(WaitError::TimedOut) => return Err(RecvError::TimedOut),
+                Err(_) => return Err(RecvError::Canceled),
+            }
+        }
+        let mut s = self.node.0.borrow_mut();
         let Object::Endpoint { queue, bound } = &s.objects[on.object] else {
-            return Err(RecvError::Other);
+            return Err(RecvError::EndpointGone);
         };
         if let Some((ec, seen)) = *bound
             && let Object::Eventcount(n) = s.objects[ec]
@@ -1472,9 +1520,15 @@ impl Kernel for Thread {
         self.node.0.borrow_mut().end(number, End::Gone);
     }
 
-    fn recv(&self, on: CSlot, reply: CSlot, receive: &Three) -> Result<Delivered, RecvError> {
+    fn recv(
+        &self,
+        on: CSlot,
+        reply: CSlot,
+        receive: &Three,
+        deadline: Option<u64>,
+    ) -> Result<Delivered, RecvError> {
         let fault = self.op(Op::Recv);
-        self.receive(on, reply, receive, fault)
+        self.receive(on, reply, receive, deadline, fault)
     }
 
     fn reply(&self, reply: CSlot, message: &[u8], caps: &Caps) -> Result<(), ReplyError> {
@@ -1506,7 +1560,7 @@ impl Kernel for Thread {
         }
         self.receives_with(on, reply)?;
         match self.answer(reply, message, &[], None) {
-            Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, fault),
+            Ok(()) | Err(ReplyError::NoCaller) => self.receive(on, reply, receive, None, fault),
             Err(ReplyError::Other) => Err(RecvError::Other),
         }
     }

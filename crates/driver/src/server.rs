@@ -218,8 +218,9 @@ pub fn serve<
     let mut buf = [0; MAX_INLINE];
     loop {
         match server.turn(service, &mut buf) {
-            // No eventcount is bound to the thread.
-            Turn::Message | Turn::Advance(_) => {}
+            // No eventcount is bound to the thread, and a turn without a
+            // deadline doesn't time out.
+            Turn::Message | Turn::Advance(_) | Turn::TimedOut => {}
             Turn::Stop(why) => panic!("the server stopped: {why:?}"),
         }
     }

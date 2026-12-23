@@ -143,6 +143,7 @@ fn every_status_of_a_receive() {
         let r = endpoint::Calls::recv(&on(), Slot(2), &[], None);
         let want = match s {
             1 | 0x101 => RecvError::Canceled,
+            2 | 0x102 => RecvError::TimedOut,
             3 | 0x103 => RecvError::EndpointGone,
             4 | 0x104 => RecvError::NoCapability,
             8 | 0x108 => RecvError::Busy,

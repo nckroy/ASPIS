@@ -40,6 +40,9 @@
 //! for a retry, which would need memory of its own
 //! ([`NotServing::KeptLong`]).
 //!
+//! **A server that acts at times of its own** calls [`Server::turn_until`]
+//! with the time of the next.
+//!
 //! It takes no faults: a message from the kernel that it leaves unanswered
 //! stops it ([`Stop::Held`]).
 
@@ -165,6 +168,8 @@ pub enum Turn {
     Message,
     /// The eventcount bound to the thread has reached this count.
     Advance(u64),
+    /// The deadline came first ([`Server::turn_until`]).
+    TimedOut,
     /// The server serves no more.
     Stop(Stop),
 }
@@ -336,12 +341,29 @@ impl<
     /// the longest answer that goes in a buffer, with its header. With less
     /// it receives nothing ([`Stop::NoRoom`]).
     pub fn turn<V: Service<CSlot>>(&mut self, svc: &mut V, buf: &mut [u8]) -> Turn {
+        self.turn_until(svc, buf, None)
+    }
+
+    /// [`Server::turn`], which ends with [`Turn::TimedOut`] once the node's
+    /// virtual count reaches `deadline` and nothing has come. A message or an
+    /// advance that waits already comes first, even when that is past. The
+    /// deadline is for the wait alone: a method takes as long as it takes.
+    ///
+    /// The server's endpoint isn't one for calls only: the kernel refuses a
+    /// deadline there, and the server breaks ([`Stop::Broken`]).
+    pub fn turn_until<V: Service<CSlot>>(
+        &mut self,
+        svc: &mut V,
+        buf: &mut [u8],
+        deadline: Option<u64>,
+    ) -> Turn {
         let buf = match self.room(buf) {
             Ok(b) => b,
             Err(stop) => return Turn::Stop(stop),
         };
-        let d = match self.recv() {
-            Ok(d) => d,
+        let d = match self.recv(deadline) {
+            Ok(Some(d)) => d,
+            Ok(None) => return Turn::TimedOut,
             Err(stop) => return Turn::Stop(stop),
         };
         if d.advance {
@@ -370,10 +392,10 @@ impl<
         buf: &mut [u8],
     ) -> Result<core::convert::Infallible, Stop> {
         let buf = self.room(buf)?;
-        let mut d = self.recv()?;
+        let mut d = self.next()?;
         loop {
             if d.advance {
-                d = self.recv()?;
+                d = self.next()?;
                 continue;
             }
             d = match self.message(svc, &d, buf) {
@@ -389,13 +411,17 @@ impl<
                     if r == Err(RecvError::NoCapability) {
                         self.answer(a)?;
                     }
-                    self.received(r)?
+                    match self.received(r)? {
+                        Some(d) => d,
+                        // It had no deadline to pass.
+                        None => return Err(self.broken()),
+                    }
                 }
                 Action::Answer(a) => {
                     self.answer(a)?;
-                    self.recv()?
+                    self.next()?
                 }
-                Action::Nothing | Action::Hold { .. } => self.recv()?,
+                Action::Nothing | Action::Hold { .. } => self.next()?,
             };
         }
     }
@@ -410,15 +436,30 @@ impl<
         buf.get_mut(..n).ok_or(Stop::NoRoom)
     }
 
-    fn recv(&mut self) -> Result<Delivered, Stop> {
+    /// None: the deadline came first.
+    fn recv(&mut self, deadline: Option<u64>) -> Result<Option<Delivered>, Stop> {
         let (on, slots) = (self.port.endpoint(), self.port.receive());
-        let r = self.port.kernel().recv(on, self.reply, &slots);
+        let r = self.port.kernel().recv(on, self.reply, &slots, deadline);
         self.received(r)
     }
 
-    fn received(&mut self, r: Result<Delivered, RecvError>) -> Result<Delivered, Stop> {
+    /// Waits for as long as it takes. A receive with no deadline has none to
+    /// pass, so a kernel that says one did is broken.
+    fn next(&mut self) -> Result<Delivered, Stop> {
+        match self.recv(None)? {
+            Some(d) => Ok(d),
+            None => Err(self.broken()),
+        }
+    }
+
+    fn received(&mut self, r: Result<Delivered, RecvError>) -> Result<Option<Delivered>, Stop> {
         let held = core::mem::take(&mut self.held);
-        r.map_err(|e| match e {
+        // The kernel looks at the reply object before it waits, so a receive
+        // that timed out had a free one.
+        if r == Err(RecvError::TimedOut) {
+            return Ok(None);
+        }
+        r.map(Some).map_err(|e| match e {
             RecvError::Canceled => {
                 // It is still held, if it was: nothing was received.
                 self.held = held;
@@ -435,7 +476,9 @@ impl<
             {
                 Stop::EndpointGone
             }
-            RecvError::NoCapability | RecvError::Busy | RecvError::Other => self.broken(),
+            RecvError::NoCapability | RecvError::Busy | RecvError::TimedOut | RecvError::Other => {
+                self.broken()
+            }
         })
     }
 

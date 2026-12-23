@@ -1033,6 +1033,7 @@ fn a_program_ends_sessions_after_an_advance() {
                     let (core, port) = server.split();
                     assert_eq!(core.end_sessions_of(payer, &mut *shop, port), 2);
                 }
+                Turn::TimedOut => panic!("a turn with no deadline"),
                 Turn::Stop(stop) => {
                     assert_eq!(stop, Stop::Canceled);
                     return;
@@ -1093,7 +1094,7 @@ fn a_program_that_stops_has_answered() {
         assert_eq!(node.now(), from);
         // The reply object holds nobody.
         let slots = [30, 31, 32].map(|i| desk.k.slot(i));
-        let r = desk.k.recv(desk.endpoint, desk.reply, &slots);
+        let r = desk.k.recv(desk.endpoint, desk.reply, &slots, None);
         assert_eq!(r.unwrap_err(), aspis_session::kernel::RecvError::Canceled);
     }
 }
@@ -1226,7 +1227,7 @@ fn a_busy_reply_object_that_nothing_held_is_broken() {
     let ended = Rc::new(RefCell::new(None));
     let end = ended.clone();
     desk.node.serve(&desk.k, desk.endpoint, move || {
-        k.recv(on, reply, &slots).unwrap();
+        k.recv(on, reply, &slots, None).unwrap();
         let mut shop = shop.borrow_mut();
         let t = server.borrow_mut().turn(&mut *shop, &mut [0; 960]);
         *end.borrow_mut() = Some(t);
