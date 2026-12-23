@@ -72,10 +72,10 @@ impl Limits {
     /// The longest that a run takes from the first `found` on. **It never
     /// turns away from a commit that may have happened,** so from there on the
     /// run's own limit doesn't count, but this one: each `found` with the wait
-    /// for what became of it, the wait for the signature, and three calls that
-    /// read the signed root and write the results.
+    /// for what became of it and a rest after it, the wait for the signature,
+    /// and three calls that read the signed root and write the results.
     pub const fn after_found(&self) -> u64 {
-        TRIES as u64 * (self.commit + self.call) + self.signature + 3 * self.call
+        TRIES as u64 * (self.commit + self.call + self.wake) + self.signature + 3 * self.call
     }
 }
 

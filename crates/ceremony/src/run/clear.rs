@@ -97,7 +97,7 @@ fn settle<W: World>(cx: &mut Cx<'_, W>, node: &Uuid, before: Before) -> Result<(
             None => return Err(Stop::Late(Awaited::Authz)),
             Some(true) => return no_realm(cx),
             // It wasn't taken.
-            Some(false) => {}
+            Some(false) => cx.rest(Point::Authz),
         }
     }
     Err(Stop::Settle(last))

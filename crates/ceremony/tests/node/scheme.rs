@@ -40,6 +40,11 @@ pub static PUBLIC: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     KEYS.iter().map(octets).collect()
 });
 
+/// Which key this is.
+pub fn place(public: &[u8]) -> Option<usize> {
+    PUBLIC.iter().position(|key| key == public)
+}
+
 /// What a search finds when it finds the `n`th key.
 pub fn found(n: usize) -> Found {
     Found::of(&KEYS[n])
@@ -110,7 +115,7 @@ impl Scheme for Remembered {
     type Key = Open;
 
     fn open(private_key: &PrivateKey, public: &[u8]) -> Option<Box<Open>> {
-        let n = PUBLIC.iter().position(|key| key == public)?;
+        let n = place(public)?;
         if *private_key.octets() != *private(n).octets() {
             return None;
         }

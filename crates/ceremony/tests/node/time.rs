@@ -131,9 +131,14 @@ impl TimeService {
         self.network = old.network;
     }
 
+    /// The record on the disk.
+    pub fn stored(&self) -> Option<Vec<u8>> {
+        self.kept.record.clone()
+    }
+
     /// The disk is another one.
-    pub fn forget(&mut self) {
-        self.kept.record = None;
+    pub fn restore(&mut self, record: Option<Vec<u8>>) {
+        self.kept.record = record;
     }
 
     /// Nothing can be stored any more, or again.

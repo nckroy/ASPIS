@@ -88,6 +88,16 @@ impl<W: World> Cx<'_, W> {
         Err(silent)
     }
 
+    /// Lets some time pass before something is tried again. It returns early
+    /// if the service says something new.
+    pub fn rest(&mut self, point: Point) {
+        let seen = self.w.count(point);
+        let end = self.w.now().after(self.limits.wake).min(self.deadline);
+        if self.w.now() < end {
+            self.w.wait(point, seen, end);
+        }
+    }
+
     /// Lets a second pass.
     fn pause(&mut self, point: Point, until: Time) {
         let end = self.w.now().after(SECOND.min(self.limits.wake)).min(until);
@@ -157,7 +167,11 @@ impl<W: World> Cx<'_, W> {
             let date = cx.call_before(Service::Time, until, |w, until| w.date(until))?;
             match date {
                 Ok(date) => Ok(Some(date)),
-                Err(NowError::NoTime | NowError::NoAnswer) => Ok(None),
+                Err(NowError::NoTime | NowError::NoAnswer) => {
+                    // There may be a reason that no wait helps with.
+                    cx.clock()?;
+                    Ok(None)
+                }
             }
         })?;
         date.ok_or(Stop::Late(Awaited::Date))
