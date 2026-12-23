@@ -120,9 +120,9 @@ pub struct RootFile {
 
 impl RootFile {
     /// Encrypts a root key, whose two halves must be a pair, and the emergency
-    /// secret that goes with it. The recovery key
-    /// and `nonce` are fresh from the entropy service for each file. None if
-    /// `nonce` is zeros, or something else is out of its bounds.
+    /// secret that goes with it. The recovery key and `nonce` are fresh from
+    /// the entropy service for each file. None if `nonce` is zeros, or
+    /// something else is out of its bounds.
     pub fn seal(
         about: AboutRoot,
         secrets: &RootSecrets,
