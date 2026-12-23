@@ -114,7 +114,7 @@ Chunks C01 to C05, C68 and C69 ([build plan](build-plan.md#m1-first-light)). All
 - **Why open:** [0009](../decisions/0009-text-as-graphics-console.md), rule 3 sends console output to a log ring buffer, and rule 5 draws a panic on the framebuffer only if it is still the active scan-out. Neither says how.
 - **Options:** the log ring as the source Display SVG imports the console's text from, read through a kernel interface (D55).
 - **Blocks:** C05, C24. **Depends on:** none.
-- **Settled:** [0042](../decisions/0042-log-ring-and-panic-path.md), accepted 2026-11-25. The ring's interface is written in the IDL with the other kernel interfaces in M2 (rule 5). Display SVG's import is D55's, and keeping panic records across a reboot is C73's (rule 7).
+- **Settled:** [0042](../decisions/0042-log-ring-and-panic-path.md), accepted 2026-11-25. The ring's interface is written in the IDL with the other kernel interfaces in M2 (rule 5). Display SVG's import is D55's. C73 built what keeps a panic record across a reset (rule 7).
 
 ## M2. Kernel objects
 
@@ -661,7 +661,7 @@ D161 was added on 2026-11-25, with D150 to D160, and is numbered out of order. I
 **D57. Supervision and crash recovery of system servers**
 
 - **Decide:** restart policy and state recovery for the entropy service, the key service, the network server, the PDP, pagers and the root server; what a fault returns when an object's pager has died; panic records that survive on headless nodes; a watchdog.
-- **Why open:** no decision covers it. [0004](../decisions/0004-network-transparency-and-failure.md), rule 4 covers pages that can't be fetched in time, and nothing covers a local pager that has crashed ([key flows §6](key-flows.md#6-mapping-an-object-and-taking-a-page-fault)). A panic always reaches the UART and the log ring, and keeping panic records across a reboot is left to C73 ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 7).
+- **Why open:** no decision covers it. [0004](../decisions/0004-network-transparency-and-failure.md), rule 4 covers pages that can't be fetched in time, and nothing covers a local pager that has crashed ([key flows §6](key-flows.md#6-mapping-an-object-and-taking-a-page-fault)). A panic always reaches the UART and the log ring, and the persistent panic region, which C73 built, keeps panic records across a reset ([0042](../decisions/0042-log-ring-and-panic-path.md), rule 7).
 - **Options:** none named.
 - **Blocks:** C19a, C19, C73. **Depends on:** D22, D40.
 - **Settled in part:** [0056](../decisions/0056-faults-and-page-fetch-deadlines.md) and [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), accepted 2026-11-25: what a fault returns when an object's pager doesn't answer. Every page wait ends. When the mapping's fetch timeout passes, the thread takes a page-deadline fault, as it does for any pager that is too slow ([0056](../decisions/0056-faults-and-page-fetch-deadlines.md), rules 3 and 4; [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 6). [0061](../decisions/0061-debugging.md), rule 6: the kernel writes no crash dump. Still open: restart policy and state recovery for each server, including the memory server that [0058](../decisions/0058-jobs-and-budgets.md) adds (Consequences); panic records that survive a reboot on headless nodes (C73); and a watchdog.
