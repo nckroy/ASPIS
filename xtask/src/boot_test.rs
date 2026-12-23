@@ -3724,6 +3724,7 @@ const PDP: Run = Run {
 /// The IP server and its clients on QEMU's user network (C75), whose router
 /// announces `fec0::/64`.
 ///
+/// - A gateway that can't be read is ignored, and the node has a network.
 /// - `t-udp` gets 20 datagrams back from the host, and 5 in each later round.
 ///   `t-udp-confined` may send none there.
 /// - The script starts `t-udp` again. Its next run opens the flow again.
@@ -3734,7 +3735,9 @@ const PDP: Run = Run {
 ///   has from its keep memory.
 const NET_USER: Run = Run {
     images: Images::Net,
+    args: "root.ip-server.gateway=nonsense",
     require: &[
+        "ip-server: the setting gateway can't be read, and is ignored",
         "virtio-net: ready: ",
         "ip-server: ready",
         "ip-server run 1 reports waiting, detail 0, for the network",
