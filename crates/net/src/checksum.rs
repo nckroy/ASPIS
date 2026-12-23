@@ -10,6 +10,8 @@ use core::net::Ipv6Addr;
 pub(crate) const ICMPV6: u8 = 58;
 /// The next-header number of UDP.
 pub(crate) const UDP: u8 = 17;
+/// The next-header number of TCP.
+pub(crate) const TCP: u8 = 6;
 
 /// The ones' complement of the ones' complement sum of `parts`, in order.
 /// Each part starts at an even place, and one of odd length counts as if a

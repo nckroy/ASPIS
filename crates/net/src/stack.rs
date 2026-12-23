@@ -41,7 +41,7 @@ use crate::{
     neighbors::{
         DOWN_FOR, Need, Neighbors, PROVE_EVERY, Place, REACHABLE, RETRANSMIT, Router, Times,
     },
-    policy::{PRODUCTION, ROWS, Row},
+    policy::{Kind, PRODUCTION, ROWS, Row},
     receive,
     send::{Outgoing, Path, write},
     time::{Clock, Limit, Random},
@@ -52,14 +52,24 @@ pub const TIMERS: usize = 8;
 /// Most datagrams that wait for their neighbors' cards.
 pub const WAITING: usize = 16;
 
-// All sessions share the places for datagrams that wait and for neighbors
-// that haven't answered, so one client's calls to dead peers can use up the
-// other's. That is no harm while a production build has one flow. Whoever
-// adds a second one must first give each session its own share (ADR 0089,
-// rule 13).
-const _: () = assert!(PRODUCTION.len() == 1);
+// Sessions share the places for datagrams that wait and for neighbors that
+// haven't answered, so one client's calls to dead peers can use up the
+// other's. Strangers have places of their own, and never take another's. So
+// that is no harm while a production build has one flow that isn't for
+// strangers. Whoever adds a second one must first give each session its own
+// share (ADR 0089, rule 13).
+const _: () = assert!(for_the_realm(&PRODUCTION) <= 1);
 
-// The stack hears DHCPv6's answers itself, so no flow has its ports.
+/// How many of the flows aren't for strangers.
+const fn for_the_realm(rows: &[Row]) -> usize {
+    match rows {
+        [] => 0,
+        [row, rest @ ..] => !row.stranger as usize + for_the_realm(rest),
+    }
+}
+
+// The stack hears DHCPv6's answers itself, so no flow has its ports. A random
+// port is far above them.
 const fn has_no_dhcp_port(rows: &[Row]) -> bool {
     match rows {
         [] => true,
@@ -130,7 +140,8 @@ pub struct Config {
     pub gateway: Option<Ipv6Addr>,
 }
 
-/// A datagram to send. Its data stays with the client.
+/// A datagram to send, or a TCP segment, which goes the same way. Its data
+/// stays with the client.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Outbound {
     /// The client's name for its data, which comes back with [`Out`].
@@ -165,7 +176,8 @@ pub enum Sent {
 pub enum Refused {
     /// The session has no flow.
     NotOpen,
-    /// The flow may not send there.
+    /// The flow may not send there, or it is for strangers and the address is
+    /// the node's own or on the link.
     NotAllowed,
     /// It is longer than [`Stack::max_payload`].
     TooLong,
@@ -180,9 +192,13 @@ pub enum Refused {
     Unreachable,
 }
 
-/// A datagram's headers. The server writes them before its data.
+/// A datagram's headers. The server writes them before its data. Of a TCP
+/// segment the client has a header of its own in the data, and gets both
+/// ports and the checksum from here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Headers {
+    /// What the flow carries.
+    pub kind: Kind,
     /// Where the frame goes.
     pub path: Path,
     /// Our port.
@@ -196,20 +212,30 @@ pub struct Headers {
 }
 
 impl Headers {
-    /// Writes the whole frame ([`send::write()`](crate::send::write())).
+    /// Writes the whole frame ([`send::write()`](crate::send::write())). None
+    /// for a segment without a whole header too.
     pub fn write(&self, out: &mut [u8], data: &[u8]) -> Option<usize> {
-        let message = Outgoing::Datagram {
-            source_port: self.local_port,
-            destination_port: self.remote_port,
-            ecn: self.ecn,
-            data,
-            hop_limit: self.hop_limit,
+        let message = match self.kind {
+            Kind::Datagrams => Outgoing::Datagram {
+                source_port: self.local_port,
+                destination_port: self.remote_port,
+                ecn: self.ecn,
+                data,
+                hop_limit: self.hop_limit,
+            },
+            Kind::Segments => Outgoing::Segment {
+                source_port: self.local_port,
+                destination_port: self.remote_port,
+                ecn: self.ecn,
+                octets: data,
+                hop_limit: self.hop_limit,
+            },
         };
         write(out, &self.path, &message)
     }
 }
 
-/// A datagram that came for a session.
+/// A datagram or a TCP segment that came for a session.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Inbound<'a> {
     /// Where it came from. Anybody can write that.
@@ -220,7 +246,7 @@ pub struct Inbound<'a> {
     pub local: Ipv6Addr,
     /// The two bits of explicit congestion notification.
     pub ecn: u8,
-    /// What it carries.
+    /// What it carries. Of a segment it is all, with its header.
     pub data: &'a [u8],
 }
 
@@ -289,7 +315,8 @@ pub struct Counts {
     pub dropped: Counters,
     /// Messages for DHCPv6's port that were ignored, by reason.
     pub dhcp: IgnoredCounters,
-    /// Datagrams for a port or from an address that no session has.
+    /// Datagrams and segments for a port or from an address that no session
+    /// has. Nobody answers them.
     pub nobody: u32,
     /// Our own frames that came back.
     pub loops: u32,
@@ -333,6 +360,7 @@ struct Link {
 #[derive(Clone, Copy, Debug)]
 struct Waiting {
     session: Session,
+    row: &'static Row,
     port: u16,
     datagram: Outbound,
     /// Whose card it waits for.
@@ -568,6 +596,20 @@ impl Stack {
         Some(opened)
     }
 
+    /// The same for a flow with a random port ([`Flows::open_random`]).
+    pub fn open_random(
+        &mut self,
+        role: Option<u32>,
+        session: Session,
+        random: &[u8; 32],
+    ) -> Option<Opened<Session>> {
+        let opened = self.flows.open_random(role, session, random)?;
+        if let Some(before) = opened.before {
+            self.forget(before);
+        }
+        Some(opened)
+    }
+
     /// Takes a session's flow away, and forgets its datagrams.
     pub fn close(&mut self, session: Session) -> Option<&'static Row> {
         self.forget(session);
@@ -577,6 +619,11 @@ impl Stack {
     /// The flow that a session has.
     pub fn flow(&self, session: Session) -> Option<&'static Row> {
         self.flows.of(session)
+    }
+
+    /// The local port of that flow.
+    pub fn flow_port(&self, session: Session) -> Option<u16> {
+        self.flows.port(session)
     }
 
     fn forget(&mut self, session: Session) {
@@ -716,12 +763,6 @@ impl Stack {
                 self.dhcp_hears(d.data, source, now, out);
             }
             Message::Datagram(d) => {
-                let to = self
-                    .flows
-                    .receiver(d.destination_port, &source, d.source_port);
-                let Some(session) = to else {
-                    return count(&mut self.counts.nobody);
-                };
                 let datagram = Inbound {
                     remote: source,
                     remote_port: d.source_port,
@@ -729,8 +770,29 @@ impl Stack {
                     ecn: d.ecn,
                     data: d.data,
                 };
-                out.deliver(session, &datagram);
+                self.pass_on(Kind::Datagrams, d.destination_port, &datagram, out);
             }
+            Message::Segment(s) => {
+                let segment = Inbound {
+                    remote: source,
+                    remote_port: s.source_port,
+                    local: received.destination,
+                    ecn: s.ecn,
+                    data: s.octets,
+                };
+                self.pass_on(Kind::Segments, s.destination_port, &segment, out);
+            }
+        }
+    }
+
+    /// Gives what came for our port `port` to the session whose flow it is.
+    fn pass_on(&mut self, kind: Kind, port: u16, came: &Inbound<'_>, out: &mut dyn Out) {
+        let to = self
+            .flows
+            .receiver_of(kind, port, &came.remote, came.remote_port);
+        match to {
+            Some(session) => out.deliver(session, came),
+            None => count(&mut self.counts.nobody),
         }
     }
 
@@ -1298,7 +1360,7 @@ impl Stack {
         now: u64,
         out: &mut dyn Out,
     ) -> Sent {
-        let Some(row) = self.flows.of(session) else {
+        let (Some(row), Some(port)) = (self.flows.of(session), self.flows.port(session)) else {
             return Sent::Refused(Refused::NotOpen);
         };
         if !row.allows(&datagram.remote, datagram.remote_port) {
@@ -1307,7 +1369,8 @@ impl Stack {
         self.order += 1;
         let w = Waiting {
             session,
-            port: row.port,
+            row,
+            port,
             datagram: *datagram,
             hop: datagram.remote,
             order: self.order,
@@ -1324,6 +1387,10 @@ impl Stack {
         };
         if usize::from(d.length) > self.max_payload() {
             return refuse(Refused::TooLong);
+        }
+        // Each time, since a prefix may be announced while it waits.
+        if w.row.stranger && self.is_near(&d.remote, now) {
+            return refuse(Refused::NotAllowed);
         }
         if !d.unproved && self.hides(&d.remote) {
             self.dhcp.hides_a_peer(now, self.clock);
@@ -1353,6 +1420,7 @@ impl Stack {
         }
         if let Some(to) = neighbor.mac {
             let headers = Headers {
+                kind: w.row.kind,
                 path: Path {
                     from: link.mac,
                     to,
@@ -1500,6 +1568,15 @@ impl Stack {
                 .iter()
                 .flatten()
                 .any(|x| x.prefix.contains(ip) && counts(x))
+    }
+
+    /// Whether an address is the node's own or on the link, and no name
+    /// server of the node's. **A flow for strangers may not send there:** who
+    /// gave it the address may be lying, and the node's neighbors trust what
+    /// comes from it more than what comes from outside.
+    fn is_near(&self, ip: &Ipv6Addr, now: u64) -> bool {
+        (self.own_place(ip).is_some() || self.is_on_link(ip, now))
+            && self.dns_servers().all(|server| server != *ip)
     }
 
     /// The address to send from (RFC 6724, section 5, with rule 5.5, which

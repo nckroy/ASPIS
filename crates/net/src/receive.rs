@@ -10,7 +10,9 @@
 //! 2. IPv6: the version, the length, the source and the destination;
 //! 3. extension headers: hop-by-hop and destination options are walked
 //!    over, within bounds, and any other header drops the packet;
-//! 4. the checksum of ICMPv6 or UDP;
+//! 4. the checksum of ICMPv6, UDP or TCP. **TCP comes in only where a build
+//!    has a flow for it** (feature `time-flows`), and nobody answers a segment
+//!    that no flow wants;
 //! 5. a source that is our own. **A neighbor advertisement is exempt.**
 //!    The owner of an address sends it from that address, so when two nodes
 //!    have one address its source is always "ours", and it is how we hear
@@ -22,6 +24,8 @@
 
 use core::net::Ipv6Addr;
 
+#[cfg(feature = "time-flows")]
+use crate::checksum::TCP;
 use crate::{
     Dropped, Mac,
     addr::{ALL_NODES, is_solicited_node, solicited_node},
@@ -41,6 +45,8 @@ pub(crate) const ETHER: usize = 14;
 pub(crate) const IPV6: usize = 40;
 /// The type of a frame that holds IPv6 (RFC 2464, section 3).
 pub(crate) const ETHER_IPV6: u16 = 0x86dd;
+/// The length of a TCP header without options.
+pub(crate) const TCP_HEADER: usize = 20;
 pub(crate) const HOP_BY_HOP: u8 = 0;
 const ROUTING: u8 = 43;
 const FRAGMENT: u8 = 44;
@@ -135,6 +141,9 @@ pub enum Message<'a> {
     Echo(Echo<'a>),
     /// A UDP datagram, to one of our addresses.
     Datagram(Datagram<'a>),
+    /// A TCP segment, to one of our addresses. Only a build with the feature
+    /// `time-flows` has one.
+    Segment(Segment<'a>),
 }
 
 /// RFC 4861, section 4.3.
@@ -224,6 +233,20 @@ pub struct Datagram<'a> {
     pub data: &'a [u8],
 }
 
+/// A TCP segment (RFC 9293). Only its length, its checksum and its ports were
+/// looked at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Segment<'a> {
+    /// The sender's port. Zero is possible.
+    pub source_port: u16,
+    /// Our port.
+    pub destination_port: u16,
+    /// The two bits of explicit congestion notification (RFC 3168).
+    pub ecn: u8,
+    /// All of it: its header, of at least 20 octets, and what it carries.
+    pub octets: &'a [u8],
+}
+
 /// An IPv6 packet's addresses and the fields that a message's rules read.
 struct Header {
     source: Ipv6Addr,
@@ -288,10 +311,11 @@ pub fn receive<'a>(frame: &'a [u8], local: &Local<'_>) -> Result<Received<'a>, D
         alert,
     };
     let own = local.is_own(&source);
-    let message = if next == UDP {
-        udp(&header, upper, own)?
-    } else {
-        icmp(&header, upper, own)?
+    let message = match next {
+        UDP => udp(&header, upper, own)?,
+        #[cfg(feature = "time-flows")]
+        TCP => tcp(&header, upper, own)?,
+        _ => icmp(&header, upper, own)?,
     };
     Ok(Received {
         mac,
@@ -302,7 +326,7 @@ pub fn receive<'a>(frame: &'a [u8], local: &Local<'_>) -> Result<Received<'a>, D
 }
 
 /// Walks over the extension headers, and gives the number of the upper
-/// layer, ICMPv6 or UDP, its packet, and the hop-by-hop options' router
+/// layer, ICMPv6, UDP or TCP, its packet, and the hop-by-hop options' router
 /// alert.
 fn extensions(first: u8, payload: &[u8]) -> Result<(u8, &[u8], Option<u16>), Dropped> {
     let (mut next, mut rest, mut alert) = (first, payload, None);
@@ -310,6 +334,8 @@ fn extensions(first: u8, payload: &[u8]) -> Result<(u8, &[u8], Option<u16>), Dro
     for turn in 0..=EXTENSIONS_MAX {
         match next {
             ICMPV6 | UDP => return Ok((next, rest, alert)),
+            #[cfg(feature = "time-flows")]
+            TCP => return Ok((next, rest, alert)),
             HOP_BY_HOP if turn > 0 => return Err(Dropped::HopByHopPlace),
             HOP_BY_HOP | DESTINATION_OPTIONS => {}
             FRAGMENT => return Err(Dropped::Fragment),
@@ -392,6 +418,31 @@ fn udp<'a>(header: &Header, packet: &'a [u8], own: bool) -> Result<Message<'a>, 
         destination_port,
         ecn: header.traffic_class & 3,
         data,
+    }))
+}
+
+/// A TCP segment. `own` says that its source is ours. RFC 9293, section
+/// 3.9.2.3 drops one for a group too.
+#[cfg(feature = "time-flows")]
+fn tcp<'a>(header: &Header, segment: &'a [u8], own: bool) -> Result<Message<'a>, Dropped> {
+    let (Some(source_port), Some(destination_port)) = (u16_at(segment, 0), u16_at(segment, 2))
+    else {
+        return Err(Dropped::TcpLength);
+    };
+    need(segment.len() >= TCP_HEADER, Dropped::TcpLength)?;
+    let (source, destination) = (&header.source, &header.destination);
+    need(
+        checksum::upper_layer(source, destination, TCP, segment, &[]) == 0,
+        Dropped::TcpChecksum,
+    )?;
+    need(!own, Dropped::OwnSource)?;
+    need(!source.is_unspecified(), Dropped::SourceUnspecified)?;
+    need(!destination.is_multicast(), Dropped::TcpGroup)?;
+    Ok(Message::Segment(Segment {
+        source_port,
+        destination_port,
+        ecn: header.traffic_class & 3,
+        octets: segment,
     }))
 }
 
