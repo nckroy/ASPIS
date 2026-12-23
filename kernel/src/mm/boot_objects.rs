@@ -12,9 +12,10 @@
 //! C15 makes each a resident memory object ([`crate::vm::boot`]): the
 //! initial image, the device tree and the boot information immutable, the
 //! framebuffer's non-cacheable, and the seed's outside the direct map, so
-//! the kernel never touches its page. The root server gets capabilities to
-//! them in root slots 8 to 12. The kernel interface library's pages (ADR
-//! 0059, rule 3) join them when the library exists.
+//! the kernel never touches its page. C73 adds the panic region's,
+//! non-cacheable too. The root server gets a capability to each, in the root
+//! slot that `crate::vm::boot`'s table names. The kernel interface library's
+//! object (ADR 0059, rule 3) is made apart (`crate::library`).
 
 use super::BootCell;
 use bootinfo::BootInfo;
@@ -29,6 +30,8 @@ pub enum Kind {
     BootInformation,
     Framebuffer,
     Seed,
+    /// The first of the panic region (`crate::panic_region`; C73).
+    PanicRegion,
 }
 
 /// One boot object: its physical range, as the boot information gives it.
@@ -64,8 +67,14 @@ static OBJECTS: BootCell<Table> = BootCell::new(Table {
 
 /// Records the boot objects that `info` describes, and checks that each
 /// lies wholly in the class of memory the kernel kept for it. `info_range`
-/// is the boot information's own physical range.
-pub fn record(info: &BootInfo<'_>, info_range: (u64, u64), c: &Classified) {
+/// is the boot information's own physical range, and `panic_region` where the
+/// panic region is, if the kernel takes it.
+pub fn record(
+    info: &BootInfo<'_>,
+    info_range: (u64, u64),
+    panic_region: Option<u64>,
+    c: &Classified,
+) {
     // SAFETY: called once, from `mm::init`, before anything reads the
     // table.
     let t = unsafe { OBJECTS.get_mut() };
@@ -99,6 +108,10 @@ pub fn record(info: &BootInfo<'_>, info_range: (u64, u64), c: &Classified) {
     }
     if let Some(seed) = info.seed() {
         add(Kind::Seed, seed.address, seed.length as u64, &c.seed);
+    }
+    if let Some(at) = panic_region {
+        let size = crate::panic_region::BYTES;
+        add(Kind::PanicRegion, at, size, &c.panic_region);
     }
 }
 

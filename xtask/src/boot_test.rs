@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use crate::lines::{self, Script};
+use crate::symbolize;
 use crate::{Flavor, build, build_dir, fail, initfs, programs, qemu, read_boot_manifest, root};
 
 /// The images of a run, by what their boot manifest is.
@@ -121,6 +122,13 @@ enum End {
     /// The kernel resets it with this reason, and it boots again: the run
     /// ends with the second boot's [`COMPLETE`].
     Rebooted(u32),
+    /// The kernel panics once, resets the machine, and finds its report in
+    /// the panic region when it boots again (C73; ADR 0082, rule 8;
+    /// [`survived`]). The run ends with the second boot's [`COMPLETE`].
+    PanicRebooted,
+    /// The kernel panics once and halts, as a production image does, and
+    /// QEMU goes on (C73).
+    PanicHalted,
     /// The firmware's call returned, and the kernel halted: a test build's
     /// status 103.
     Halted,
@@ -229,6 +237,8 @@ struct Run {
     images: Images,
     config: &'static str,
     smp: u32,
+    /// The machine's RAM.
+    memory: &'static str,
     when: When,
     /// More kernel arguments, after `test.boot`.
     args: &'static str,
@@ -324,6 +334,7 @@ const EMPTY: Run = Run {
     images: Images::Empty,
     config: "a72-v2",
     smp: 4,
+    memory: "1G",
     when: When::Change,
     args: "",
     require: &[],
@@ -1337,6 +1348,17 @@ const ATTACK: Run = Run {
     ..EMPTY
 };
 
+/// The panic region survives a reset (C73; ADR 0082, rule 8): the first boot
+/// panics and resets by PSCI, and the second, in the same QEMU, finds the
+/// whole report, and then boots to its end.
+const REGION: Run = Run {
+    name: "region",
+    args: "test.panic=reset",
+    require: &["KERNEL PANIC: forced by test.panic"],
+    end: End::PanicRebooted,
+    ..EMPTY
+};
+
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
@@ -1561,6 +1583,27 @@ const RUNS: &[Run] = &[
         off_within_s: 90,
         ..EMPTY
     },
+    REGION,
+    Run {
+        name: "region-3g",
+        config: "max-v3",
+        memory: "3G",
+        when: When::Nightly,
+        ..REGION
+    },
+    Run {
+        name: "region-1-core",
+        config: "max-v3",
+        smp: 1,
+        when: When::Nightly,
+        ..REGION
+    },
+    Run {
+        name: "region-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..REGION
+    },
     POWER_OFF,
     POWER_RESET,
     POWER_HANG,
@@ -1700,6 +1743,21 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..ENTROPY_BUS
     },
+    // The same panic as in a production image, which halts.
+    Run {
+        name: "kernel-panic-halts",
+        args: "test.power=panics test.on-panic=halt",
+        when: When::Nightly,
+        require: &[
+            "test.power: a panic after the others stopped",
+            "stopped 3 of 3 other cores",
+        ],
+        reject: &[COMPLETE],
+        limit_s: KERNEL_LIMIT,
+        linger_ms: 3_000,
+        end: End::PanicHalted,
+        ..EMPTY
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -1821,6 +1879,16 @@ const ENTROPY_BUS: Run = Run {
     ..EMPTY
 };
 const OUTPUT: &str = "pause: the output is back, from a new seed";
+
+/// The kernel's last line before `test.panic=reset`'s reset, and before
+/// `test.on-panic=halt`'s halt.
+const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
+const HALTING: &str = "panic: halting, as test.on-panic=halt asks";
+/// What a boot after `test.panic=reset`'s puts before each line of the report
+/// that it found.
+const LAST_BOOT: &str = "last boot: ";
+/// The most seconds from that reset to the end of the second boot.
+const SECOND_BOOT: u64 = 90;
 
 /// The reason that `test.power` gives.
 const TEST_POWER: u32 = 0xc72;
@@ -2022,6 +2090,7 @@ fn options(r: &Run) -> qemu::Options {
         flavor: Flavor::Test,
         config: r.config.into(),
         smp: r.smp,
+        memory: r.memory.into(),
         args: format!("test.boot {}", r.args).trim_end().into(),
         images: Some(out().join(r.images.name())),
         work: Some(format!("boot-test/run-{}", r.name)),
@@ -2060,6 +2129,24 @@ fn options(r: &Run) -> qemu::Options {
             reject: reject(None),
             script: script(r),
             no_reboot: matches!(r.end, End::Reset(_)),
+            ..o
+        },
+        // More than one panic is [`judge`]'s to see.
+        End::PanicRebooted => qemu::Options {
+            expect: Some(COMPLETE.into()),
+            expect_after: Some(RESETTING.into()),
+            limit_from: Some((RESETTING.into(), Duration::from_secs(SECOND_BOOT))),
+            reject: reject(None),
+            script: script(r),
+            linger: Duration::from_millis(r.linger_ms),
+            ..o
+        },
+        End::PanicHalted => qemu::Options {
+            expect: Some(HALTING.into()),
+            stays: true,
+            reject: reject(None),
+            script: script(r),
+            linger: Duration::from_millis(r.linger_ms),
             ..o
         },
         End::Rebooted(n) => qemu::Options {
@@ -2104,13 +2191,33 @@ fn boot(r: &Run) -> Result<String, String> {
         eprintln!("xtask: {}", restarts.said());
     }
     let (status, seen) = qemu::run_capturing(&options(&r));
-    judge(&r, status, &seen).map(|()| seen)
+    judge(&r, status, &seen)?;
+    if matches!(r.end, End::PanicRebooted) {
+        // The report that the second boot found is as good as the first's:
+        // `cargo xtask symbolize` names its frames (ADR 0061, rule 2).
+        named(&found(&seen).join("\n"))?;
+    }
+    Ok(seen)
+}
+
+/// Whether `symbolize` names a frame of the panic report `report`.
+fn named(report: &str) -> Result<(), String> {
+    let out = symbolize::log(report, None);
+    if let Some(w) = out.warnings.first() {
+        return Err(format!("symbolize on the report found: {w}"));
+    }
+    let frame = |l: &str| l.trim_start().starts_with("kernel_main at ");
+    match out.text.lines().find(|l| frame(l)) {
+        Some(_) => Ok(()),
+        None => Err(format!("symbolize names no kernel_main in\n{}", out.text)),
+    }
 }
 
 /// Whether a run that ended with `status` and showed `seen` passed.
 fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let want = match r.end {
         End::Line(_) | End::Off(_) | End::Reset(_) | End::Rebooted(_) => 0,
+        End::PanicRebooted | End::PanicHalted => 0,
         End::Panic => 101,
         End::Halted => 103,
     };
@@ -2122,6 +2229,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     }
     match r.end {
         End::Line(_) | End::Panic => {}
+        End::PanicRebooted => survived(seen)?,
+        End::PanicHalted => one_panic(seen)?,
         End::Off(n) => ended(seen, &format!("power: off, reason {n}"))?,
         End::Reset(n) => ended(seen, &format!("power: reset, reason {n}"))?,
         End::Rebooted(n) => {
@@ -2152,6 +2261,60 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         Some(why) => Err(why),
         None => Ok(()),
     }
+}
+
+/// A kernel panic's first line, at the start of a line. A line of a report
+/// that a later boot found has [`LAST_BOOT`] before it.
+const PANIC: &str = "KERNEL PANIC: ";
+
+/// Whether there was one panic, no more and no less.
+fn one_panic(seen: &str) -> Result<(), String> {
+    match seen.lines().filter(|l| l.starts_with(PANIC)).count() {
+        1 if !seen.contains("panic while panicking") => Ok(()),
+        1 => Err("a panic in the panic path".into()),
+        n => Err(format!("{n} panics, not 1")),
+    }
+}
+
+/// The lines of the report that the second boot found.
+fn found(seen: &str) -> Vec<&str> {
+    let lines = seen.lines().map(str::trim_end);
+    lines.filter_map(|l| l.strip_prefix(LAST_BOOT)).collect()
+}
+
+/// Whether the second boot found the first one's report, all of it: the same
+/// lines, from the message to the backtrace's last frame. The kernel says in
+/// its log that the first boot found none, and the second one.
+fn survived(seen: &str) -> Result<(), String> {
+    one_panic(seen)?;
+    let (first, second) = seen
+        .split_once(RESETTING)
+        .ok_or(format!("no \"{RESETTING}\""))?;
+    if !first.contains("no panic report (") {
+        return Err("the first boot doesn't say that it found no report".into());
+    }
+    if !second.contains("an earlier boot's panic report, whole") {
+        return Err("the second boot doesn't say that it found a report".into());
+    }
+    let lines = first.lines().map(str::trim_end);
+    let written: Vec<&str> = lines
+        .skip_while(|l| !l.starts_with(PANIC))
+        .take_while(|l| !l.starts_with("stopped "))
+        .collect();
+    let frames = written.iter().filter(|l| l.starts_with("  #")).count();
+    if frames == 0 || !written.iter().any(|l| l.starts_with("kernel build ")) {
+        return Err("the first boot's report has no backtrace".into());
+    }
+    let found = found(second);
+    if found != written {
+        return Err(format!(
+            "the second boot found {} lines of the report's {}:\n{}",
+            found.len(),
+            written.len(),
+            found.join("\n")
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the kernel took the machine down as it should: its last line is
@@ -2449,14 +2612,19 @@ mod tests {
             // The kernel's rows are short, and never get to the servers.
             let kernels = r.args.contains("test.power=");
             assert_eq!(r.name.starts_with("kernel-"), kernels, "{}", r.name);
+            // A test build's own ways to end are looked at at night.
+            let halts = matches!(r.end, End::PanicHalted);
+            assert_eq!(o.stays, halts, "{}", r.name);
             if kernels && !matches!(r.end, End::Panic) {
-                assert_eq!((o.timeout, r.when), (Some(60), When::Change), "{}", r.name);
+                let when = if halts { When::Nightly } else { When::Change };
+                assert_eq!((o.timeout, r.when), (Some(60), when), "{}", r.name);
                 assert!(o.reject.iter().any(|t| t == COMPLETE), "{}", r.name);
             }
             // Every orderly shutdown has a limit of its own.
             let ordered =
                 !kernels && matches!(r.end, End::Off(_) | End::Reset(_) | End::Rebooted(_));
-            assert_eq!(o.limit_from.is_some(), ordered, "{}", r.name);
+            let limited = ordered || matches!(r.end, End::PanicRebooted);
+            assert_eq!(o.limit_from.is_some(), limited, "{}", r.name);
         }
     }
 
@@ -2481,6 +2649,83 @@ mod tests {
             after
         ));
         assert!(!o.no_reboot);
+    }
+
+    /// Two boots of `test.panic=reset`, as the UART shows them.
+    const SURVIVED: &str = "\
+        panic region at 0x48000000: no panic report (Nothing)\n\
+        \n\
+        KERNEL PANIC: forced by test.panic, to show the panic path (main.rs:3)\n\
+        kernel build 0011\n\
+        backtrace, as offsets from the kernel's start:\n  \
+        #0  +0x0001a2c4 aspis_kernel::kernel_main+0x44\n\
+        stopped 3 of 3 other cores\n\
+        panic: on the screen\n\
+        panic: resetting, as test.panic=reset asks\n\
+        aspis stub 0.1 at EL1\n\
+        last boot: KERNEL PANIC: forced by test.panic, to show the panic path (main.rs:3)\n\
+        last boot: kernel build 0011\n\
+        last boot: backtrace, as offsets from the kernel's start:\n\
+        last boot:   #0  +0x0001a2c4 aspis_kernel::kernel_main+0x44\n\
+        panic region at 0x48000000: an earlier boot's panic report, whole, 166 bytes\n\
+        boot complete: 0 entries\n";
+
+    #[test]
+    fn a_report_that_survived_is_told_from_one_that_did_not() {
+        let r = &REGION;
+        assert_eq!(judge(r, 0, SURVIVED), Ok(()));
+        // As the UART has it.
+        assert_eq!(judge(r, 0, &SURVIVED.replace('\n', "\r\n")), Ok(()));
+        assert!(judge(r, 124, SURVIVED).is_err());
+        assert!(judge(r, 101, SURVIVED).is_err());
+        // A second panic, before the report was found or after.
+        let again = "KERNEL PANIC: a fault\n";
+        assert!(judge(r, 0, &format!("{SURVIVED}{again}")).is_err());
+        assert!(judge(r, 0, &format!("{again}{SURVIVED}")).is_err());
+        assert!(judge(r, 0, &format!("{SURVIVED}panic while panicking\n")).is_err());
+        // Another panic than the one that was asked for.
+        assert!(judge(r, 0, &SURVIVED.replace("forced by", "not")).is_err());
+        // No reset, and nothing found after it.
+        assert!(judge(r, 0, &SURVIVED.replace("panic: resetting", "")).is_err());
+        let none = SURVIVED.replace("an earlier boot's panic report, whole", "no");
+        assert!(judge(r, 0, &none).is_err());
+        // Every line of the report must be there, as it was, and no more.
+        let lines: Vec<&str> = SURVIVED.lines().collect();
+        for n in (0..lines.len()).filter(|&n| lines[n].starts_with(LAST_BOOT)) {
+            let mut less = lines.clone();
+            less.remove(n);
+            assert!(judge(r, 0, &less.join("\n")).is_err(), "{n}");
+            let mut other = lines.clone();
+            let changed = lines[n].replace('0', "1") + "?";
+            other[n] = &changed;
+            assert!(judge(r, 0, &other.join("\n")).is_err(), "{n}");
+        }
+        assert!(judge(r, 0, &format!("{SURVIVED}{LAST_BOOT}more\n")).is_err());
+        // A report that came through without its backtrace isn't one.
+        let text = SURVIVED.replace("#0", "0");
+        assert!(judge(r, 0, &text).is_err());
+
+        let o = options(r);
+        let (end, after) = (o.expect.as_deref(), o.expect_after.as_deref());
+        assert!(lines::comes_after(SURVIVED, end.unwrap(), after));
+        assert!(!o.no_reboot && o.script.is_empty());
+        assert!(o.args.contains("test.panic=reset"));
+    }
+
+    #[test]
+    fn a_panic_that_halts_is_the_only_one() {
+        let named = |r: &&Run| r.name == "kernel-panic-halts";
+        let r = RUNS.iter().find(named).unwrap();
+        let seen = format!(
+            "KERNEL PANIC: test.power: a panic after the others stopped\n\
+             stopped 3 of 3 other cores\n{HALTING}\n"
+        );
+        assert_eq!(judge(r, 0, &seen), Ok(()));
+        // QEMU ended, as a test build's does without the argument.
+        assert!(judge(r, 101, &seen).is_err());
+        assert!(judge(r, 0, &format!("{seen}KERNEL PANIC: more\n")).is_err());
+        assert!(judge(r, 0, HALTING).is_err());
+        assert_eq!(options(r).expect.as_deref(), Some(HALTING));
     }
 
     #[test]

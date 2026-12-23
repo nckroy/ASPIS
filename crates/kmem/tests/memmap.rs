@@ -52,12 +52,13 @@ fn classify(regions: &[Region], devices: &[(u64, u64)], pa_bits: u8) -> Box<Clas
     c
 }
 
-fn sets(c: &Classified) -> [(&'static str, &ClassSet); 7] {
+fn sets(c: &Classified) -> [(&'static str, &ClassSet); 8] {
     [
         ("usable", &c.usable),
         ("kept", &c.kept),
         ("kept_writable", &c.kept_writable),
         ("framebuffer", &c.framebuffer),
+        ("panic_region", &c.panic_region),
         ("seed", &c.seed),
         ("excluded", &c.excluded),
         ("mmio", &c.mmio),
@@ -213,10 +214,11 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
         Excluded => 0,
         Seed => 1,
         Framebuffer => 2,
-        KernelImage | InitialImage | BootInformation => 3,
-        RootServerImage => 4,
-        Mmio => 5,
-        Usable => 6,
+        PanicRegion => 3,
+        KernelImage | InitialImage | BootInformation => 4,
+        RootServerImage => 5,
+        Mmio => 6,
+        Usable => 7,
     };
     regions
         .iter()
@@ -234,7 +236,7 @@ fn expected(regions: &[Region], page: u64) -> Option<RegionKind> {
 #[test]
 fn random_maps_divide_exactly() {
     use RegionKind::*;
-    const KINDS: [RegionKind; 9] = [
+    const KINDS: [RegionKind; 10] = [
         Usable,
         Usable,
         Usable,
@@ -244,6 +246,7 @@ fn random_maps_divide_exactly() {
         Framebuffer,
         Seed,
         RootServerImage,
+        PanicRegion,
     ];
     const PAGES: u64 = 1024;
     let mut rng = Lcg(0xa5915);
@@ -253,9 +256,9 @@ fn random_maps_divide_exactly() {
         let n = 1 + rng.below(12) as usize;
         let regions: Vec<Region> = (0..n)
             .map(|_| {
-                let kind = match rng.below(11) {
-                    9 => Mmio,
-                    10 => Excluded,
+                let kind = match rng.below(12) {
+                    10 => Mmio,
+                    11 => Excluded,
                     k => KINDS[k as usize],
                 };
                 // Some bases are not page-aligned.
@@ -276,6 +279,7 @@ fn random_maps_divide_exactly() {
                 (KernelImage, inside(&c.kept)),
                 (RootServerImage, inside(&c.kept_writable)),
                 (Framebuffer, inside(&c.framebuffer)),
+                (PanicRegion, inside(&c.panic_region)),
                 (Seed, inside(&c.seed)),
                 (Excluded, inside(&c.excluded)),
                 (Mmio, inside(&c.mmio)),
@@ -303,10 +307,17 @@ fn random_maps_divide_exactly() {
             );
         }
 
-        // The direct map never reaches excluded, seed, framebuffer or MMIO
-        // memory, or a gap.
+        // The direct map never reaches excluded, seed, framebuffer, panic
+        // region or MMIO memory, or a gap.
         for (s, e) in c.direct_map_rw().chain(c.direct_map_ro()) {
-            for bad in [&c.excluded, &c.seed, &c.framebuffer, &c.mmio, &c.device] {
+            for bad in [
+                &c.excluded,
+                &c.seed,
+                &c.framebuffer,
+                &c.panic_region,
+                &c.mmio,
+                &c.device,
+            ] {
                 assert!(!bad.overlaps(s, e));
             }
         }
@@ -324,6 +335,50 @@ fn random_maps_divide_exactly() {
         assert!(!alloc.taken().intersects(alloc.free()));
         for (s, e) in alloc.taken().iter().chain(alloc.free().iter()) {
             assert!(c.usable.contains(s, e));
+        }
+    }
+}
+
+/// The panic region is set apart whatever the map says of its pages, and
+/// larger ones, with the crash copies' room behind them, too.
+#[test]
+fn the_panic_region_is_never_given_out() {
+    use RegionKind::*;
+    const AT: u64 = 0x4800_0000;
+    for size in [16 << 10, (16 << 10) + 8 * MIB] {
+        let mut map = vec![
+            region(0x4000_0000, 1024 * MIB, Usable),
+            region(AT, size, PanicRegion),
+        ];
+        let alone = classify(&map, &[], 40);
+        assert_eq!(alone.panic_region.as_slice(), &[(AT, AT + size)]);
+        assert_eq!(alone.usable.total(), 1024 * MIB - size);
+        // It wins over all that the kernel would map, and gives nothing out.
+        for (kind, len) in [
+            (KernelImage, 2 * MIB),
+            (InitialImage, PAGE),
+            (BootInformation, 3 * PAGE),
+            (RootServerImage, 2 * MIB),
+            (Mmio, 2 * PAGE),
+        ] {
+            map.push(region(AT - PAGE, len, kind));
+            let c = classify(&map, &[], 40);
+            assert_disjoint(&c);
+            assert_eq!(c.panic_region.as_slice(), &[(AT, AT + size)], "{kind:?}");
+            assert!(!c.device.overlaps(AT, AT + size));
+            for page in (AT..AT + size).step_by(PAGE as usize) {
+                assert!(!c.direct_map_covers(page, PAGE, false), "{kind:?}");
+            }
+            map.pop();
+        }
+        // It loses to what nobody may touch, and to the seed and the screen.
+        for kind in [Excluded, Seed, Framebuffer] {
+            map.push(region(AT + PAGE, PAGE, kind));
+            let c = classify(&map, &[], 40);
+            assert_disjoint(&c);
+            let left = [(AT, AT + PAGE), (AT + 2 * PAGE, AT + size)];
+            assert_eq!(c.panic_region.as_slice(), &left, "{kind:?}");
+            map.pop();
         }
     }
 }

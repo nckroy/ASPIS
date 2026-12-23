@@ -111,6 +111,9 @@ pub struct Options {
     /// Whether the machine has a second disk, for tests to write to: see
     /// [`SCRATCH_SERIAL`].
     pub scratch: bool,
+    /// Whether QEMU must still run once `expect` came and `linger` is over:
+    /// for a kernel that must halt, and not end the run (C73).
+    pub stays: bool,
     /// Whether a reset ends QEMU, with status 0, as a power-off does (C72).
     pub no_reboot: bool,
     /// The expected text counts only once this one has come before it: a
@@ -152,6 +155,7 @@ impl Default for Options {
             work: None,
             qemu: Vec::new(),
             scratch: false,
+            stays: false,
             no_reboot: false,
             expect_after: None,
             limit_from: None,
@@ -686,6 +690,12 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
                 break 1;
             }
             thread::sleep(o.linger);
+            if o.stays
+                && let Some(code) = q.exited()
+            {
+                eprintln!("xtask: QEMU ended with status {code} after \"{e}\"");
+                break if code == 0 { 1 } else { code };
+            }
             if let Some(shot) = &o.screenshot {
                 match screendump(&qmp, shot, "png") {
                     Ok(()) => eprintln!("xtask: screenshot in {}", shot.display()),

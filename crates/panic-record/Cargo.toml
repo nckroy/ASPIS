@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-panic-record"
+description = "The format of the panic region, the memory that survives a reset (ADR 0082, rule 8): its place, its two records, their writer and their reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/record 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# No dependencies: the kernel's panic path writes with this, and the boot
+# stub takes the region's place from it.
+[dependencies]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "record"
+path = "tests/record.rs"

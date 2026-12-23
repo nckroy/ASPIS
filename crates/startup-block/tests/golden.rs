@@ -124,10 +124,12 @@ fn the_worst_cases_fit_a_page() {
     }
 
     // The root server: 1.0's 3,168 octets, the same two records and 784
-    // for 48 ranges.
+    // for 48 ranges, and 48 for the 17th name (C73). Each name takes 48, so
+    // one more fits.
     let root = read_golden("root-server");
-    assert_eq!(root.len(), 3168 + 16 + 16 + 784);
-    assert_eq!(root.len(), 3984);
+    assert_eq!(root.len(), 3168 + 16 + 16 + 784 + 48);
+    assert_eq!(root.len(), 4032);
+    assert!(root.len() + 48 <= PAGE && root.len() + 2 * 48 > PAGE);
     let b = Block::decode(&root).unwrap();
     assert_eq!(b.self_, root_self());
     let u = b.untyped.unwrap();

@@ -29,7 +29,7 @@ use kcap::SlotRef;
 use kcap::cap::Cap;
 use kipc::msg::Status;
 use kmem::PAGE_SIZE;
-use kmem::desc::{self, MAIR_DEVICE, MAIR_NORMAL};
+use kmem::desc::{self, MAIR_DEVICE, MAIR_NC, MAIR_NORMAL};
 use kmem::table::Walk;
 use kmem::untyped::ObjectType;
 use kvm::fault::{Access, Outcome};
@@ -335,14 +335,14 @@ crate::kernel_test!(vm_list_mappings_with_cursor_and_capability, {
 });
 
 crate::kernel_test!(vm_boot_objects_are_resident_and_immutable, {
-    // The boot memory objects (root slots 8 to 12): resident, of no job;
+    // The boot memory objects (`vm::boot::OBJECTS`): resident, of no job;
     // the immutable ones never map writable; the seed's page, outside the
     // direct map, is never one the kernel touches.
     let mut sc = scratch(18);
     let s = sc.make(ObjectType::AddressSpace);
-    let image = cboot::root_slot(cboot::BOOT_MEMORY);
-    let info = cboot::root_slot(cboot::BOOT_MEMORY + 2);
-    let seed = cboot::root_slot(cboot::BOOT_MEMORY + 4);
+    let image = cboot::root_slot(cboot::INITIAL_IMAGE);
+    let info = cboot::root_slot(cboot::BOOT_INFO);
+    let seed = cboot::root_slot(cboot::SEED);
     let info_obj = Obj(base(info));
     let rec = kobject::read(&KStore, info_obj).expect("the boot information's object");
     assert!(rec.flags.boot && rec.flags.immutable && rec.job == kvm::Job::NONE);
@@ -371,6 +371,42 @@ crate::kernel_test!(vm_boot_objects_are_resident_and_immutable, {
     sc.finish();
     // The boot objects' records outlive every scratch.
     assert!(kobject::read(&KStore, info_obj).is_some_and(|r| !r.flags.destroyed));
+});
+
+crate::kernel_test!(vm_panic_region_is_a_boot_object, {
+    // The panic region's object (C73; ADR 0082, rule 8), in root slot 37 and
+    // in the second page of records: four resident pages of no job, which a
+    // user maps as the kernel does, non-cacheable, so no alias differs.
+    let mut sc = scratch(18);
+    let s = sc.make(ObjectType::AddressSpace);
+    let region = cboot::root_slot(cboot::PANIC_REGION);
+    let Cap::MemoryObject { ptr, rights, .. } = cap::cap(region) else {
+        panic!("root slot 37 has no memory object");
+    };
+    assert!(rights == kcap::rights::Rights::READ.union(kcap::rights::Rights::WRITE));
+    let rec = kobject::read(&KStore, Obj(ptr)).expect("the panic region's object");
+    assert!(rec.flags.boot && rec.flags.non_cacheable && rec.flags.outside_direct_map);
+    assert!(!rec.flags.immutable && rec.job == kvm::Job::NONE);
+    assert_eq!((rec.size, rec.resident, rec.param), (4, 4, 0x4800_0000));
+    // Never code, and no more of the region than the kernel took.
+    assert_eq!(
+        vm::map(region, s, VA, 0, 1, RX),
+        Err(Status::InvalidArgument)
+    );
+    assert!(vm::map(region, s, VA, 0, 5, RW).is_err());
+    vm::map(region, s, VA, 0, 4, RW).unwrap();
+    for i in 0..4 {
+        let va = VA + i * PAGE_SIZE;
+        vm::fault_in(s, va, Access::Write);
+        let l = leaf(s, va).expect("mapped");
+        assert_eq!((l.pa, l.attr_index), (rec.param + i * PAGE_SIZE, MAIR_NC));
+    }
+    // Never an IPC buffer: the kernel would reach it through the direct map.
+    let (_, m) = idle_thread_in(&mut sc, s, 10);
+    let r = crate::ipc::buffer::set(m, Some(region), VA, &mut cap::budget());
+    assert_eq!(r, Ok(Err(Status::NotRam)));
+    vm::check(s);
+    sc.finish();
 });
 
 crate::kernel_test!(vm_pool_accounts_for_every_page, {

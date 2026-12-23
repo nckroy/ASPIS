@@ -102,6 +102,9 @@ pub struct Moved {
     pub boot_info: u64,
     pub device_tree: Option<u64>,
     pub framebuffer: Option<u64>,
+    /// The panic region's physical address, or why the kernel doesn't take
+    /// the one it was given (C73; `crate::panic_region`).
+    pub panic_region: Result<Option<u64>, &'static str>,
 }
 
 /// What boot memory came to, for the boot log.
@@ -146,6 +149,8 @@ struct State {
     uart: Option<(u64, u64)>,
     /// The framebuffer's physical address, size and device-window address.
     framebuffer: Option<(u64, u64, u64)>,
+    /// The panic region's physical and device-window addresses (C73).
+    panic_region: Option<(u64, u64)>,
     /// The interrupt controller's mapped frames: physical address, size
     /// and device-window address, in [`GicLayout::mapped`]'s order.
     gic: [(u64, u64, u64); GIC_MAPPED],
@@ -172,6 +177,7 @@ static STATE: BootCell<State> = BootCell::new(State {
     boot_info: 0,
     uart: None,
     framebuffer: None,
+    panic_region: None,
     gic: [(0, 0, 0); GIC_MAPPED],
     gic_len: 0,
     smmu: [(0, 0, 0); devices::MAX_SMMUS],
@@ -215,6 +221,7 @@ impl Iterator for Regions<'_> {
             Some(MemoryType::BootInformation) => RegionKind::BootInformation,
             Some(MemoryType::Framebuffer) => RegionKind::Framebuffer,
             Some(MemoryType::Seed) => RegionKind::Seed,
+            Some(MemoryType::PanicRegion) => RegionKind::PanicRegion,
             Some(MemoryType::Mmio) => RegionKind::Mmio,
             // The root server's image (K80): the stub's copy, which the
             // root server's image object owns (C17b; `crate::root`):
@@ -337,7 +344,12 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
     );
     phys::set_kernel_phys(k.physical_base);
 
-    boot_objects::record(info, info_range, c);
+    // The panic region (C73): the first of it, for the panic records. All of
+    // it stays out of usable memory, used or not.
+    let panic_region = crate::panic_region::given(info, c);
+    let panic_at = panic_region.ok().flatten();
+
+    boot_objects::record(info, info_range, panic_at, c);
 
     // 2. Build the tables, with pages from the boot allocator, written
     // through the boot window. Every page is zeroed before it is linked.
@@ -367,6 +379,14 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
         window
             .map(&t, &mut src, (f.base, f.size), MemType::NonCacheable)
             .unwrap_or_else(|e| map_failed("the framebuffer", e))
+    });
+    // The panic region, non-cacheable too, so that a reset, which empties
+    // the caches, loses nothing of it (C73).
+    let panic_va = panic_at.map(|pa| {
+        let r = (pa, crate::panic_region::BYTES);
+        window
+            .map(&t, &mut src, r, MemType::NonCacheable)
+            .unwrap_or_else(|e| map_failed("the panic region", e))
     });
     // The interrupt controller's frames the driver uses, as device memory
     // (C13a; kernel specification, "The kernel's interrupt controller").
@@ -425,6 +445,7 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
         boot_info: direct(info_range.0),
         device_tree: info.device_tree().map(|(pa, _)| direct(pa)),
         framebuffer: fb_va,
+        panic_region,
     };
 
     // 3 and 4. Replace TTBR1 from the identity map. The trampoline's DSB
@@ -452,12 +473,21 @@ pub fn init(info_range: (u64, u64), info: &BootInfo<'_>, fdt: Option<&fdt::Fdt<'
         // SAFETY: the device window maps the whole framebuffer.
         unsafe { arch::clean_invalidate(va, f.size) };
     }
+    // The panic region's too: the firmware mapped it write-back, and may
+    // hold lines of it, though it never wrote there. Then it is the panic
+    // path's.
+    if let Some(va) = panic_va {
+        // SAFETY: the device window maps all of `BYTES`.
+        unsafe { arch::clean_invalidate(va, crate::panic_region::BYTES) };
+        crate::panic_region::mapped(va);
+    }
 
     *state = State {
         root,
         boot_info: moved.boot_info,
         uart,
         framebuffer: fb.zip(fb_va).map(|(f, va)| (f.base, f.size, va)),
+        panic_region: panic_at.zip(panic_va),
         gic,
         gic_len,
         smmu,

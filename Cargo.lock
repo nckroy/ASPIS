@@ -277,6 +277,7 @@ dependencies = [
  "aspis-kil-format",
  "aspis-ksmmu",
  "aspis-ksyms",
+ "aspis-panic-record",
  "aspis-startup-block",
  "bootinfo",
  "fdt",
@@ -407,6 +408,10 @@ version = "0.1.0"
 dependencies = [
  "aspis-call",
 ]
+
+[[package]]
+name = "aspis-panic-record"
+version = "0.1.0"
 
 [[package]]
 name = "aspis-pci"
@@ -586,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-elf",
  "aspis-ksyms",
+ "aspis-panic-record",
  "bootinfo",
  "initfs",
  "kargs",

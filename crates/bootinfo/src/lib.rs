@@ -30,8 +30,9 @@ pub const MAGIC: [u8; 8] = *b"ASPISBI\0";
 /// major one (ADR 0041, rule 2).
 pub const VERSION_MAJOR: u16 = 1;
 /// 1.0 (M1); 1.1 (C17b) adds record type 11, the root server image, and memory type 12;
-/// 1.2 (C70) adds record type 12, the kernel symbols.
-pub const VERSION_MINOR: u16 = 2;
+/// 1.2 (C70) adds record type 12, the kernel symbols; 1.3 (C73) adds record type 13, the
+/// panic region, and memory type 13.
+pub const VERSION_MINOR: u16 = 3;
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
 /// A record type with this bit set must be understood, or the kernel refuses to boot.
@@ -59,6 +60,11 @@ pub mod kind {
     /// 2; kernel specification K68). Not critical: a kernel that doesn't
     /// know it prints a panic's frames as offsets alone.
     pub const KERNEL_SYMBOLS: u32 = 12;
+    /// The panic region ([`PanicRegion`](super::PanicRegion)): pages at a
+    /// fixed place that keep what they hold across a reset (ADR 0082, rule
+    /// 8; K93). Not critical: a kernel that doesn't know it never uses the
+    /// pages, whose memory type it doesn't know either.
+    pub const PANIC_REGION: u32 = 13;
 }
 
 /// ASPIS memory types in the memory map (ADR 0041, rule 3).
@@ -82,6 +88,8 @@ pub enum MemoryType {
     /// The pages the stub copied the root server into (K80): never usable
     /// memory, since the root server's image object owns them.
     RootServerImage = 12,
+    /// The panic region: never usable memory, so nothing clears it.
+    PanicRegion = 13,
 }
 
 impl MemoryType {
@@ -99,6 +107,7 @@ impl MemoryType {
             10 => Self::Seed,
             11 => Self::Unusable,
             12 => Self::RootServerImage,
+            13 => Self::PanicRegion,
             _ => return None,
         })
     }
@@ -284,6 +293,34 @@ impl Seed {
             address: u64_at(b, 0)?,
             length: u32_at(b, 8)?,
             source: u32_at(b, 12)?,
+        })
+    }
+}
+
+/// The panic region (ADR 0082, rule 8): 16 bytes. The stub took these pages
+/// and neither cleared nor read them. The first `aspis_panic_record`'s
+/// `REGION_BYTES` are the panic records' pages. What lies behind them, if
+/// the region is larger, is for others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanicRegion {
+    pub address: u64,
+    pub size: u64,
+}
+
+impl PanicRegion {
+    pub const LEN: usize = 16;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut b = [0u8; Self::LEN];
+        b[0..8].copy_from_slice(&self.address.to_le_bytes());
+        b[8..16].copy_from_slice(&self.size.to_le_bytes());
+        b
+    }
+
+    fn read(b: &[u8]) -> Option<Self> {
+        Some(Self {
+            address: u64_at(b, 0)?,
+            size: u64_at(b, 8)?,
         })
     }
 }
@@ -967,6 +1004,13 @@ impl<'a> BootInfo<'a> {
     pub fn kernel_symbols(&self) -> Option<Result<KernelSymbols, KernelSymbolsError>> {
         self.find(kind::KERNEL_SYMBOLS).map(KernelSymbols::read)
     }
+
+    /// The panic region: `None` when the stub wrote no record, because the
+    /// firmware wouldn't give it the pages, or one that is too short. The
+    /// caller checks its range.
+    pub fn panic_region(&self) -> Option<PanicRegion> {
+        PanicRegion::read(self.find(kind::PANIC_REGION)?)
+    }
 }
 
 struct RawRecords<'a> {
@@ -1212,8 +1256,14 @@ mod tests {
         w.record(kind::ROOT_SERVER_IMAGE, &[&root[..n]]).unwrap();
         w.record(kind::KERNEL_SYMBOLS, &[&kernel_symbols().to_bytes()])
             .unwrap();
+        w.record(kind::PANIC_REGION, &[&PANIC.to_bytes()]).unwrap();
         w.finish()
     }
+
+    const PANIC: PanicRegion = PanicRegion {
+        address: 0x4800_0000,
+        size: 16 << 10,
+    };
 
     /// A table of 70 KiB right after a 1 MiB kernel span.
     fn kernel_symbols() -> KernelSymbols {
@@ -1257,8 +1307,9 @@ mod tests {
         assert_eq!(bi.memory_map().len(), 1);
         assert_eq!(bi.kernel_placement().virtual_base, 0xffff_8000_0000_0000);
         assert!(bi.framebuffer().is_none());
-        assert_eq!(bi.records().count(), 6);
-        assert_eq!(bi.minor, 2);
+        assert_eq!(bi.records().count(), 7);
+        assert_eq!(bi.minor, 3);
+        assert_eq!(bi.panic_region(), Some(PANIC));
         assert_eq!(bi.kernel_symbols(), Some(Ok(kernel_symbols())));
         let root = bi.root_server_image().unwrap().unwrap();
         assert_eq!(root, root_server());
@@ -1309,6 +1360,35 @@ mod tests {
         assert_eq!(bi.records().count(), 3);
     }
 
+    /// The panic region's record (1.3): not critical, so a 1.2 reader, which
+    /// doesn't know its type, skips it, and boots. It doesn't know the
+    /// memory type either, and leaves such memory alone.
+    #[test]
+    fn panic_region_record() {
+        assert_eq!(kind::PANIC_REGION & CRITICAL, 0);
+        let good = PANIC.to_bytes();
+        assert_eq!(good[..8], 0x4800_0000u64.to_le_bytes());
+        assert_eq!(good[8..], 0x4000u64.to_le_bytes());
+        for n in 0..good.len() {
+            assert_eq!(PanicRegion::read(&good[..n]), None);
+        }
+        // A later minor may add fields.
+        let mut longer = [0u8; 24];
+        longer[..16].copy_from_slice(&good);
+        assert_eq!(PanicRegion::read(&longer), Some(PANIC));
+        // One that is too short is as good as none, and the rest is read.
+        let mut buf = [0u8; 512];
+        let n = {
+            let mut w = Writer::new(&mut buf).unwrap();
+            w.memory_map_slot(0).unwrap();
+            w.record(kind::KERNEL_PLACEMENT, &[&[0u8; 32]]).unwrap();
+            w.record(kind::PANIC_REGION, &[&good[..8]]).unwrap();
+            w.finish()
+        };
+        let bi = BootInfo::parse(&buf[..n]).unwrap();
+        assert_eq!((bi.panic_region(), bi.records().count()), (None, 3));
+    }
+
     #[test]
     fn no_root_server_record() {
         let mut buf = [0u8; 512];
@@ -1321,14 +1401,15 @@ mod tests {
         let bi = BootInfo::parse(&buf[..n]).unwrap();
         assert!(bi.root_server_image().is_none());
         assert!(bi.kernel_symbols().is_none());
+        assert!(bi.panic_region().is_none());
     }
 
     #[test]
     fn memory_types() {
-        for v in 1..=12 {
+        for v in 1..=13 {
             assert_eq!(MemoryType::from_u32(v).map(|t| t as u32), Some(v));
         }
-        assert_eq!(MemoryType::from_u32(13), None);
+        assert_eq!(MemoryType::from_u32(14), None);
         assert_eq!(MemoryType::from_u32(12), Some(MemoryType::RootServerImage));
     }
 
@@ -1374,7 +1455,7 @@ mod tests {
             if let Ok(bi) = BootInfo::parse(&b[..cut]) {
                 let _ = bi.memory_map().iter().count();
                 let _ = (bi.framebuffer(), bi.stub(), bi.seed(), bi.initial_image());
-                let _ = bi.kernel_symbols();
+                let _ = (bi.kernel_symbols(), bi.panic_region());
                 if let Some(Ok(r)) = bi.root_server_image() {
                     let _ = (r.check(u64::MAX), r.phys_span(), r.segments().len());
                 }

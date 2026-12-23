@@ -11,9 +11,9 @@
 //! - Usable ranges are rounded inward to pages; every other type outward.
 //! - Where ranges overlap, the more restrictive type wins, in this order:
 //!   excluded (firmware-reserved, ACPI, unusable and unknown types); the
-//!   seed; the framebuffer; the kept ranges (kernel image, initial image and
-//!   boot information); the kept writable ranges (the root server's image,
-//!   C17b); MMIO; usable.
+//!   seed; the framebuffer; the panic region (C73); the kept ranges (kernel
+//!   image, initial image and boot information); the kept writable ranges
+//!   (the root server's image, C17b); MMIO; usable.
 //! - Kept ranges are kept whole, slack pages included. The panic symbol
 //!   table, which the stub places inside the kernel image's range, is kept
 //!   with it.
@@ -31,7 +31,7 @@ use crate::ranges::{Full, RangeSet};
 use crate::{PAGE_SIZE, align_down, align_up};
 
 /// The most ranges one class may hold. The stub's memory map has at most a
-/// few hundred entries; eight sets of this size take 32 KiB.
+/// few hundred entries; nine sets of this size take 36 KiB.
 pub const CLASS_RANGES: usize = 256;
 
 /// One class of the memory map.
@@ -54,6 +54,10 @@ pub enum RegionKind {
     Framebuffer,
     /// The seed's page, which the kernel never maps (ADR 0041, rule 4).
     Seed,
+    /// The panic region, which keeps what it holds across a reset (ADR 0082,
+    /// rule 8; C73): never usable, so nothing clears it, and never in the
+    /// direct map, since it is mapped non-cacheable.
+    PanicRegion,
     /// The pages the stub copied the root server's image into (K80): the
     /// root server's image object owns them, so they are never untyped
     /// memory, and the direct map covers them read-write (ADR 0048,
@@ -108,8 +112,8 @@ impl Region {
 }
 
 /// The memory map, divided. Every set is page-aligned, and the sets
-/// `usable`, `kept`, `kept_writable`, `framebuffer`, `seed`, `excluded` and
-/// `mmio` are pairwise disjoint.
+/// `usable`, `kept`, `kept_writable`, `framebuffer`, `panic_region`, `seed`,
+/// `excluded` and `mmio` are pairwise disjoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Classified {
     /// Usable RAM below [`DIRECT_MAP_PA_LIMIT`]: mapped read-write in the
@@ -128,6 +132,9 @@ pub struct Classified {
     /// window, never the direct map; user space maps it as its boot memory
     /// object (C15).
     pub framebuffer: ClassSet,
+    /// The panic region (C73): as the framebuffer, only in the device window
+    /// of the kernel's map, and never usable memory.
+    pub panic_region: ClassSet,
     /// The seed's page: mapped nowhere in the kernel's map; user space maps
     /// it as its boot memory object, which the kernel never reads (C15).
     pub seed: ClassSet,
@@ -160,6 +167,7 @@ impl Classified {
             kept: RangeSet::new(),
             kept_writable: RangeSet::new(),
             framebuffer: RangeSet::new(),
+            panic_region: RangeSet::new(),
             seed: RangeSet::new(),
             excluded: RangeSet::new(),
             mmio: RangeSet::new(),
@@ -197,6 +205,7 @@ impl Classified {
                 | RegionKind::BootInformation => &mut self.kept,
                 RegionKind::RootServerImage => &mut self.kept_writable,
                 RegionKind::Framebuffer => &mut self.framebuffer,
+                RegionKind::PanicRegion => &mut self.panic_region,
                 RegionKind::Seed => &mut self.seed,
                 RegionKind::Mmio => &mut self.mmio,
                 RegionKind::Excluded => &mut self.excluded,
@@ -209,17 +218,32 @@ impl Classified {
         self.framebuffer.remove_set(&self.excluded)?;
         self.framebuffer.remove_set(&self.seed)?;
         for higher in [&self.excluded, &self.seed, &self.framebuffer] {
+            self.panic_region.remove_set(higher)?;
+        }
+        for higher in [
+            &self.excluded,
+            &self.seed,
+            &self.framebuffer,
+            &self.panic_region,
+        ] {
             self.kept.remove_set(higher)?;
         }
         // A read-only kept range wins over a writable one that overlaps it,
         // so no kept page gets a writable alias.
-        for higher in [&self.excluded, &self.seed, &self.framebuffer, &self.kept] {
+        for higher in [
+            &self.excluded,
+            &self.seed,
+            &self.framebuffer,
+            &self.panic_region,
+            &self.kept,
+        ] {
             self.kept_writable.remove_set(higher)?;
         }
         for higher in [
             &self.excluded,
             &self.seed,
             &self.framebuffer,
+            &self.panic_region,
             &self.kept,
             &self.kept_writable,
         ] {
@@ -229,6 +253,7 @@ impl Classified {
             &self.excluded,
             &self.seed,
             &self.framebuffer,
+            &self.panic_region,
             &self.kept,
             &self.kept_writable,
             &self.mmio,
@@ -272,12 +297,13 @@ impl Classified {
         Ok(())
     }
 
-    fn sets_mut(&mut self) -> [&mut ClassSet; 8] {
+    fn sets_mut(&mut self) -> [&mut ClassSet; 9] {
         [
             &mut self.usable,
             &mut self.kept,
             &mut self.kept_writable,
             &mut self.framebuffer,
+            &mut self.panic_region,
             &mut self.seed,
             &mut self.excluded,
             &mut self.mmio,

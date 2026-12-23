@@ -54,6 +54,7 @@ mod log;
 // The log ring object, read through a capability (C17a).
 mod log_ring;
 mod mm;
+mod panic_region;
 // C72's power control: turning the machine off, and resetting it.
 mod power;
 // The root server's boot build (C17b): its image object, start area,
@@ -242,13 +243,23 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
     // The kernel arguments (ADR 0041, rule 5).
     let mut notes: [Option<settings::Note<'static>>; 16] = [None; 16];
     let mut n_notes = 0;
-    let s = settings::read(info.command_line(), |note| {
+    #[cfg_attr(not(aspis_test_build), allow(unused_mut))]
+    let mut s = settings::read(info.command_line(), |note| {
         if n_notes < notes.len() {
             notes[n_notes] = Some(note);
             n_notes += 1;
         }
     });
     log::configure(s.log_size, s.log_level, s.console_uart, s.console_fb);
+    // Once a panic has left its report, `test.panic=reset` boots on (C73).
+    #[cfg(aspis_test_build)]
+    if s.test_panic_reset {
+        s.test_panic = panic_region::testing::asked();
+    }
+    #[cfg(aspis_test_build)]
+    if s.test_on_panic_halt {
+        testing::set_on_panic_halt();
+    }
     if s.test_panic {
         FORCED_PANIC.store(true, Ordering::Relaxed);
     }
@@ -292,6 +303,9 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
 
     klog!(Notice, "kernel", "ASPIS {VERSION}: first light");
     report_boot(&info, &s, fdt.is_some());
+    // Whether an earlier boot left its panic's report (C73; ADR 0082, rule
+    // 8).
+    panic_region::log(moved.panic_region);
     // The panic symbol table the stub carried, checked once the direct map
     // exists and published before the other cores start (C70; K68).
     debug::symbols::init(&info);
@@ -563,7 +577,9 @@ pub fn panicked() -> bool {
 /// whole screen, over what the driver drew (`framebuffer`).
 /// After the message come the kernel's build ID and a backtrace, as
 /// offsets named with the panic symbol table (ADR 0061, rule 2; K68;
-/// `debug::backtrace`). Once the report is on the UART, it stops every
+/// `debug::backtrace`). Once the report is on the UART, it also goes to the
+/// panic region, which the next boot finds (ADR 0082, rule 8; C73;
+/// `panic_region`). Then the panic path stops every
 /// other core with the stop SGI (ADR 0052, rule 4), one precomputed
 /// write, and doesn't wait for them. A test build then prints each core's
 /// recent system calls on the UART (C71; `testing::ring`), and first
@@ -623,6 +639,9 @@ fn panic(p: &PanicInfo<'_>) -> ! {
         uart::write(l);
         uart::write("\n");
     });
+    // The same report for the next boot, before the stop too: once it is
+    // there, a reset may come at any time (C73; ADR 0082, rule 8).
+    panic_region::write(line.as_str(), |f| report.lines(|l| f(l)));
     // The UART lines first, then the stop: the report is out whatever the
     // stop does. The flag first, so a core that spins for the kernel lock,
     // or idles, stops too (kernel specification, "Cross-core signals and
@@ -681,7 +700,9 @@ fn panic(p: &PanicInfo<'_>) -> ! {
     uart::write(said);
 
     #[cfg(aspis_test_build)]
-    if !FORCED_PANIC.load(Ordering::Relaxed) {
+    panic_region::testing::reset_if_asked();
+    #[cfg(aspis_test_build)]
+    if !FORCED_PANIC.load(Ordering::Relaxed) && !testing::on_panic_halt() {
         testing::exit(101);
     }
     halt()

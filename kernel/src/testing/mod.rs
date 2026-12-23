@@ -116,6 +116,24 @@ fn cases() -> &'static [TestCase] {
 /// The name of the test running now, for the panic path.
 pub static mut CURRENT: Option<&'static str> = None;
 
+/// `test.on-panic=halt`: the panic path halts, as in a production image,
+/// where a test build would end QEMU (C73).
+static ON_PANIC_HALT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Records `test.on-panic=halt`.
+pub fn set_on_panic_halt() {
+    ON_PANIC_HALT.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a panic halts the node, and says so for `cargo xtask boot-test`.
+pub fn on_panic_halt() -> bool {
+    let halts = ON_PANIC_HALT.load(core::sync::atomic::Ordering::Relaxed);
+    if halts {
+        crate::uart::write("panic: halting, as test.on-panic=halt asks\n");
+    }
+    halts
+}
+
 /// `test.only=TEXT`: run only the tests whose names contain TEXT, for
 /// quicker runs while developing. Unset runs them all.
 static ONLY: core::sync::atomic::AtomicPtr<u8> =

@@ -46,7 +46,7 @@ fn self_record() -> SelfRecord {
         address_space: 3 << 7,
         main_thread: 2 << 7,
         main_sc: 5 << 7,
-        first_free: 37 << 7,
+        first_free: 38 << 7,
         ..SelfRecord::default()
     }
 }
@@ -229,9 +229,9 @@ fn the_root_servers_pool_slots_and_identify() {
     // The slots SELF gives are the bridge's: a destination at 64 bits.
     let mut slots = Slots::from_self(&s).unwrap();
     let first = slots.alloc().unwrap();
-    assert_eq!(first.address, (34 << 7) | 37);
+    assert_eq!(first.address, (34 << 7) | 38);
     assert_eq!(p.make_memory(1, &first), Ok(0));
-    assert!(space.borrow().made.contains(&37));
+    assert!(space.borrow().made.contains(&38));
 
     // Pieces gone from their slots are spent, and the next used: each
     // costs a make and one identify, at depth 64.

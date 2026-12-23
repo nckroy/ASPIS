@@ -31,6 +31,16 @@ pub struct Settings {
     /// `test.panic=fault`: the panic comes from a data abort at EL1, so its
     /// report is the exception path's, with `elr` and `lr` (test builds).
     pub test_panic_fault: bool,
+    /// `test.panic=reset`: the panic path resets the machine once its report
+    /// is out, unless the panic region holds an earlier boot's report
+    /// (`crate::panic_region::testing`; test builds).
+    #[cfg(aspis_test_build)]
+    pub test_panic_reset: bool,
+    /// `test.on-panic=halt`: a later panic ends as in a production image,
+    /// which halts, and not with the test build's status. It forces none
+    /// (test builds).
+    #[cfg(aspis_test_build)]
+    pub test_on_panic_halt: bool,
     /// `test.power=off|reset|returns|panics`: take the machine down after boot
     /// (`crate::power::testing`; test builds).
     #[cfg(aspis_test_build)]
@@ -52,6 +62,10 @@ impl Default for Settings {
             sched_scale: 1,
             test_panic: false,
             test_panic_fault: false,
+            #[cfg(aspis_test_build)]
+            test_panic_reset: false,
+            #[cfg(aspis_test_build)]
+            test_on_panic_halt: false,
             #[cfg(aspis_test_build)]
             test_power: None,
             test_panic_screen: None,
@@ -102,6 +116,17 @@ pub fn read<'a>(line: &'a [u8], mut note: impl FnMut(Note<'a>)) -> Settings {
                             Some("retired") => Some(crate::framebuffer::State::Retired),
                             _ => None,
                         };
+                    }
+                    #[cfg(aspis_test_build)]
+                    if a.key == "test.panic" {
+                        s.test_panic_reset = a.value.map(|v| v.raw()) == Some("reset");
+                    }
+                    #[cfg(aspis_test_build)]
+                    if a.key == "test.on-panic" {
+                        s.test_on_panic_halt = a.value.map(|v| v.raw()) == Some("halt");
+                        if !s.test_on_panic_halt {
+                            note(Note::BadValue("test.on-panic"));
+                        }
                     }
                     #[cfg(aspis_test_build)]
                     if a.key == "test.power" {

@@ -318,11 +318,7 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
     } else {
         assert!(cap(original).is_null() && cap(slot).is_null());
     }
-    for i in (8..boot::BOOT_MEMORY)
-        .chain(boot::BOOT_MEMORY + boot::BOOT_MEMORY_OBJECTS as u64..boot::LIBRARY)
-        .chain(boot::BOOT_FRAMEBUFFER + 1..FIRST_UNTYPED_CNODE)
-        .chain(FIRST_FREE..SLOTS)
-    {
+    for i in (boot::BOOT_FRAMEBUFFER + 1..FIRST_UNTYPED_CNODE).chain(FIRST_FREE..SLOTS) {
         assert!(cap(boot::root_slot(i)).is_null(), "root slot {i} is full");
     }
     // C20a's device control, over every requester: a copy of its original,
@@ -342,19 +338,18 @@ crate::kernel_test!(boot_cspace_holds_every_untyped_piece, {
     let power = boot::root_slot(boot::POWER);
     assert_eq!(cap(power), Cap::Power);
     assert!(!mdb::has_children(&DirectSlots, power));
-    // C15's boot memory objects: each a copy of its original.
-    for i in 0..boot::BOOT_MEMORY_OBJECTS as u64 {
-        let c = cap(boot::root_slot(boot::BOOT_MEMORY + i));
+    // C15's boot memory objects, and C73's: each a copy of its original.
+    for row in crate::vm::boot::OBJECTS {
+        let (slot, original) = (boot::root_slot(row.root), boot::original(row.original));
+        let c = cap(slot);
         assert!(
             c.is_null() || matches!(c, Cap::MemoryObject { binding: None, .. }),
             "root slot {} holds {c:x?}",
-            boot::BOOT_MEMORY + i
+            row.root
         );
+        assert_eq!(cap(original), c);
         if !c.is_null() {
-            assert_eq!(
-                mdb::first_child(&DirectSlots, boot::original(boot::ORIGINAL_BOOT_MEMORY + i)),
-                Some(boot::root_slot(boot::BOOT_MEMORY + i))
-            );
+            assert_eq!(mdb::first_child(&DirectSlots, original), Some(slot));
         }
     }
     // C17b's root server objects: each a copy of its original, with read

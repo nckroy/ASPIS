@@ -659,18 +659,19 @@ const PROGRAM_MARKERS: [&[u8]; 5] = [
 ];
 
 /// The test build's marker, the test trap's (C12), the EL0 test
-/// programs' (C12), fuzz mode's (C71), the kernel argument `test.power`'s
-/// (C72), `aspis-rt`'s test trap module's ([`RT_TEST_MARKER`]), the boot
-/// monitor's ([`MONITOR_MARKER`]), the early shutdown's
-/// ([`EARLY_OFF_MARKER`]), the known disk key's ([`DISK_KEY_MARKER`]) and
-/// the seed hook's ([`SEED_HOOK_MARKER`]):
+/// programs' (C12), fuzz mode's (C71), the kernel arguments `test.power`'s
+/// (C72) and `test.panic=reset`'s (C73), `aspis-rt`'s test trap module's
+/// ([`RT_TEST_MARKER`]), the boot monitor's ([`MONITOR_MARKER`]), the early
+/// shutdown's ([`EARLY_OFF_MARKER`]), the known disk key's
+/// ([`DISK_KEY_MARKER`]) and the seed hook's ([`SEED_HOOK_MARKER`]):
 /// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 10] = [
+const TEST_MARKERS: [&[u8]; 11] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
     b"ASPIS-FUZZ-MODE!",
     b"ASPIS-TEST-POWER",
+    b"ASPIS-TEST-RESET",
     RT_TEST_MARKER,
     MONITOR_MARKER,
     EARLY_OFF_MARKER,
@@ -1112,6 +1113,8 @@ fn test(host_only: bool) {
                 "klog",
                 "-p",
                 "aspis-ksyms",
+                "-p",
+                "aspis-panic-record",
                 "-p",
                 "aspis-kdebug",
                 "-p",
@@ -2281,6 +2284,8 @@ fn lint() {
         "-p",
         "aspis-ksyms",
         "-p",
+        "aspis-panic-record",
+        "-p",
         "aspis-kdebug",
         "-p",
         "aspis-core-dump",
@@ -2489,8 +2494,9 @@ fn lint() {
     // aspis-names, the name service's logic (C23), aspis-entropy, the
     // entropy service's logic, with the seed hook that test builds turn on,
     // aspis-random, its clients' (C21), aspis-display, a display driver's
-    // (C24), and aspis-seal, how a node's keys are sealed, without its
-    // `testing` feature (C25).
+    // (C24), aspis-seal, how a node's keys are sealed, without its `testing`
+    // feature (C25), and aspis-panic-record, what the kernel's panic path
+    // writes with (C73).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -2498,6 +2504,7 @@ fn lint() {
             .args(["-p", "kipc", "-p", "kvm", "-p", "kjob", "-p", "kmsg"])
             .args(["-p", "kabi", "-p", "aspis-kil-format", "-p", "kinterface"])
             .args(["-p", "klog", "-p", "aspis-ksyms", "-p", "aspis-kdebug"])
+            .args(["-p", "aspis-panic-record"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
             .args(["-p", "aspis-startup-block", "-p", "aspis-spawn"])

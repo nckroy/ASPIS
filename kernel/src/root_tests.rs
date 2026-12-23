@@ -347,20 +347,17 @@ crate::kernel_test!(root_server_startup_block_matches_the_boot, {
             .unwrap_or_else(|e| panic!("{} at {:#x}: {e:?}", c.name_str(), c.address));
         assert_eq!(slot, s, "{}", c.name_str());
     }
-    // The five boot memory objects, by name, each named exactly when the
-    // boot filled its slot (`vm::boot`'s order: the initial image, the
-    // device tree, the boot information, the framebuffer, the seed).
-    for (i, name) in [
+    // The boot memory objects, by name, each named exactly when the boot
+    // filled its slot.
+    for (row, name) in crate::vm::boot::OBJECTS.iter().zip([
         "initial_image",
         "device_tree",
         "boot_info",
         "framebuffer",
         "seed",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = cboot::BOOT_MEMORY + i as u64;
+        "panic_region",
+    ]) {
+        let r = row.root;
         let filled = !cap::cap(cboot::root_slot(r)).is_null();
         assert_eq!(
             get(name),

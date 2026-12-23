@@ -1384,10 +1384,7 @@ crate::kernel_test!(debugger_access_refuses_what_it_must_not_touch, {
     assert_eq!(debugger_write(s, DEV_VA, &[1; 8], None), not_ram);
     // The seed's page and the framebuffer (root slots 12 and 11), where
     // the boot gave them.
-    for (slot, va) in [
-        (cboot::BOOT_MEMORY + 4, SEED_VA),
-        (cboot::BOOT_MEMORY + 3, FB_VA),
-    ] {
+    for (slot, va) in [(cboot::SEED, SEED_VA), (cboot::FRAMEBUFFER, FB_VA)] {
         let o = cboot::root_slot(slot);
         if cap::cap(o).is_null() {
             continue;

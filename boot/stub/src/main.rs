@@ -23,8 +23,8 @@ mod handoff;
 use alloc::string::String;
 use bootinfo::{
     Framebuffer, InitialImage, KernelPlacement, KernelSymbols, MemoryRange, MemoryType as Bi,
-    RootServerImage, Seed, Stub, Writer, build_id_kind, initfs_check, kind, pixel_format,
-    seed_source, start,
+    PanicRegion, RootServerImage, Seed, Stub, Writer, build_id_kind, initfs_check, kind,
+    pixel_format, seed_source, start,
 };
 use core::fmt::Write as _;
 use sha2::{Digest, Sha512};
@@ -63,6 +63,7 @@ const MT_INITFS: u32 = 0x8000_0002;
 const MT_BOOTINFO: u32 = 0x8000_0003;
 const MT_SEED: u32 = 0x8000_0004;
 const MT_ROOT_IMAGE: u32 = 0x8000_0005;
+const MT_PANIC_REGION: u32 = 0x8000_0006;
 
 /// `EFI_DTB_TABLE_GUID`.
 const DTB_GUID: uefi::Guid = uefi::guid!("b1b621d5-f19c-41a5-830b-d9152c69aae0");
@@ -144,6 +145,44 @@ fn pages(memory_type: u32, bytes: usize, align: usize) -> Result<&'static mut [u
     Ok(buf)
 }
 
+/// Takes the panic region (ADR 0082, rule 8; K93): pages at a fixed place,
+/// whose memory keeps what the last boot wrote there. So nothing here clears
+/// or reads them. It runs before every other allocation, which the firmware
+/// might put there.
+///
+/// If the firmware won't give them, the boot goes on without: a panic is
+/// then on the screen and the serial console, as ever, and gone after a
+/// reset.
+fn panic_region() -> Option<PanicRegion> {
+    let map = boot::memory_map(MemoryType::LOADER_DATA)
+        .map_err(|_| say!("aspis stub: no memory map, so no panic region"))
+        .ok()?;
+    // All that is RAM: the loader's and boot services' memory, what is free,
+    // the runtime services' and ACPI's.
+    let ram = |t: u32| matches!(t, 1..=7 | 9 | 10);
+    let lowest = map.entries().filter(|d| ram(d.ty.0)).map(|d| d.phys_start);
+    let address = aspis_panic_record::place(lowest.min()?)?;
+    let size = aspis_panic_record::REGION_BYTES;
+    let taken = boot::allocate_pages(
+        AllocateType::Address(address),
+        MemoryType::custom(MT_PANIC_REGION),
+        size.div_ceil(4096),
+    );
+    match taken {
+        Ok(_) => Some(PanicRegion {
+            address,
+            size: size as u64,
+        }),
+        Err(e) => {
+            say!(
+                "aspis stub: the firmware won't give the panic region at {address:#x}: {:?}",
+                e.status()
+            );
+            None
+        }
+    }
+}
+
 fn run() -> Result<core::convert::Infallible, &'static str> {
     let el = handoff::current_el();
     say!(
@@ -152,6 +191,7 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
         STUB_VERSION & 0xffff
     );
 
+    let panic_region = panic_region();
     let command_line = command_line()?;
 
     // The initial image: GRUB's LoadFile2 first, then the `initfs` argument,
@@ -265,6 +305,10 @@ fn run() -> Result<core::convert::Infallible, &'static str> {
         let mut payload = [0u8; RootServerImage::MAX_LEN];
         let n = r.record.write(&mut payload);
         w.record(kind::ROOT_SERVER_IMAGE, &[&payload[..n]])
+            .map_err(full)?;
+    }
+    if let Some(p) = panic_region {
+        w.record(kind::PANIC_REGION, &[&p.to_bytes()])
             .map_err(full)?;
     }
     if let Some(s) = seed {
@@ -448,6 +492,7 @@ fn aspis_type(t: u32) -> Bi {
         MT_BOOTINFO => Bi::BootInformation,
         MT_SEED => Bi::Seed,
         MT_ROOT_IMAGE => Bi::RootServerImage,
+        MT_PANIC_REGION => Bi::PanicRegion,
         _ => Bi::FirmwareReserved,
     }
 }

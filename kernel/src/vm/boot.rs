@@ -20,18 +20,27 @@
 //! | 11 | The framebuffer, mapped normal non-cacheable as the kernel maps it, never executable, outside the direct map |
 //! | 12 | The seed's page, outside the direct map: the kernel refuses every call that would make it touch the page, so it never reads the seed. Who reads and clears it is D42's |
 //! | 13 | The kernel interface library's image, immutable, with the read right only (C17a; `crate::library`) |
+//! | 37 | The panic region, mapped normal non-cacheable as the kernel maps it, never executable, outside the direct map (C73; `crate::panic_region`) |
 //!
 //! A slot whose object the boot didn't give is empty. The original of each
-//! capability is in the originals page, slots 24 to 28 and the library's
+//! capability is in the originals page, slots 24 to 28, 38 and the library's
 //! 21, a root of the derivation tree, and the root slot holds a copy, its
 //! child, as for the boot CNodes: no delete or revoke through the root
-//! CNode removes its last capability. The root server's image object and
-//! start area (C17b) take the page's last two records, 6 and 7
-//! (`crate::root`), and their capabilities root slots 32 and 33.
+//! CNode removes its last capability.
+//!
+//! **The table,** [`OBJECTS`], says for each kind its root slot, its
+//! original's, its record and how it maps. A new boot memory object is a
+//! [`Kind`], which `mm::boot_objects` records, and a row here.
+//!
+//! **The records** are eight to a page, in two pages. The first is full: the
+//! five objects of root slots 8 to 12, the library's, and the root server's
+//! image object and start area (C17b; `crate::root`), whose capabilities are
+//! in root slots 32 and 33. The second has the panic region's, record 8, and
+//! room for seven.
 
 use super::pool;
 use super::store::KStore;
-use crate::cap::boot::{self as cboot, BOOT_MEMORY_OBJECTS};
+use crate::cap::boot as cboot;
 use crate::mm::boot_objects::{self, Kind};
 use kcap::cap::Cap;
 use kcap::rights::Rights;
@@ -40,39 +49,107 @@ use kvm::Obj;
 use kvm::object::{self, Flags};
 
 /// The pages [`place`] needs: the root job's record and its store's slots,
-/// two pages (C16; [`super::pool`]); one for
-/// the boot memory objects' records, eight to a page, the library's at
-/// [`LIBRARY_RECORD`] and the root server's at [`ROOT_IMAGE_RECORD`] and
-/// [`ROOT_START_RECORD`] (C17b; `crate::root`), which fill it; and the
-/// word-wait table's two (K34). A later boot memory object takes a second
-/// page.
+/// two pages (C16; [`super::pool`]); two for the boot memory objects'
+/// records (module docs); and the word-wait table's two (K34).
 #[derive(Clone, Copy, Debug)]
 pub struct Pages {
     pub job_header: u64,
     pub job_slots: u64,
-    pub records: u64,
+    pub records: [u64; RECORD_PAGES],
     pub words: [u64; 2],
 }
 
-/// The index of the kernel interface library's record in the records page
-/// (C17a), past the five boot memory objects'.
+/// How many pages of records there are.
+pub const RECORD_PAGES: usize = 2;
+/// The index of the kernel interface library's record in the records pages
+/// (C17a).
 const LIBRARY_RECORD: u64 = 5;
 /// The indexes of the root server's image object's and start area's
 /// records (C17b; `crate::root`).
 pub const ROOT_IMAGE_RECORD: u64 = 6;
 pub const ROOT_START_RECORD: u64 = 7;
-/// Records in the page: 512 bytes each.
-const RECORDS: u64 = PAGE_SIZE / 512;
-const _: () = assert!(LIBRARY_RECORD >= BOOT_MEMORY_OBJECTS as u64 && LIBRARY_RECORD < RECORDS);
-const _: () = assert!(
-    LIBRARY_RECORD < ROOT_IMAGE_RECORD
-        && ROOT_IMAGE_RECORD < ROOT_START_RECORD
-        && ROOT_START_RECORD < RECORDS
-);
+/// The size of a record, in bytes.
+const RECORD: u64 = 512;
+/// Records in a page.
+const RECORDS: u64 = PAGE_SIZE / RECORD;
 
-/// The record `i` of the records page at `records`.
-pub const fn record(records: u64, i: u64) -> Obj {
-    Obj(records + i * 512)
+/// One boot memory object: where its capabilities and its record are, and
+/// how it maps (module docs).
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    pub kind: Kind,
+    /// The root slot of the root server's capability.
+    pub root: u64,
+    /// The originals page's slot of the kernel's own.
+    pub original: u64,
+    /// The index of its record in the records pages.
+    pub record: u64,
+    pub flags: Flags,
+}
+
+const CONTIGUOUS: Flags = Flags::of(object::Kind::Contiguous);
+/// Never written.
+const IMMUTABLE: Flags = Flags {
+    immutable: true,
+    ..CONTIGUOUS
+};
+/// Mapped as the kernel maps it, in its device window.
+const NON_CACHEABLE: Flags = Flags {
+    non_cacheable: true,
+    outside_direct_map: true,
+    ..CONTIGUOUS
+};
+/// Never touched by the kernel.
+const OUTSIDE: Flags = Flags {
+    outside_direct_map: true,
+    ..CONTIGUOUS
+};
+
+const fn row(kind: Kind, root: u64, original: u64, record: u64, flags: Flags) -> Row {
+    Row {
+        kind,
+        root,
+        original,
+        record,
+        flags,
+    }
+}
+
+/// The boot memory objects. Each capability has the read and write rights:
+/// what is immutable refuses the second itself.
+pub const OBJECTS: [Row; 6] = [
+    row(Kind::InitialImage, cboot::INITIAL_IMAGE, 24, 0, IMMUTABLE),
+    row(Kind::DeviceTree, cboot::DEVICE_TREE, 25, 1, IMMUTABLE),
+    row(Kind::BootInformation, cboot::BOOT_INFO, 26, 2, IMMUTABLE),
+    row(Kind::Framebuffer, cboot::FRAMEBUFFER, 27, 3, NON_CACHEABLE),
+    row(Kind::Seed, cboot::SEED, 28, 4, OUTSIDE),
+    row(Kind::PanicRegion, cboot::PANIC_REGION, 38, 8, NON_CACHEABLE),
+];
+
+// Each row has a root slot, an original and a record of its own, and a
+// record that isn't the library's or the root server's. `cap::boot` checks
+// that nothing else has the slots.
+const _: () = {
+    assert!(LIBRARY_RECORD < ROOT_IMAGE_RECORD && ROOT_IMAGE_RECORD < ROOT_START_RECORD);
+    let mut i = 0;
+    while i < OBJECTS.len() {
+        let a = OBJECTS[i];
+        assert!(a.record < RECORDS * RECORD_PAGES as u64);
+        assert!(a.record < LIBRARY_RECORD || a.record > ROOT_START_RECORD);
+        let mut j = 0;
+        while j < i {
+            let b = OBJECTS[j];
+            assert!(a.root != b.root && a.original != b.original && a.record != b.record);
+            assert!(a.kind as u8 != b.kind as u8);
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// The record `i` of the records pages at `records`.
+pub const fn record(records: [u64; RECORD_PAGES], i: u64) -> Obj {
+    Obj(records[(i / RECORDS) as usize] + i % RECORDS * RECORD)
 }
 
 /// Takes the pages, before the seal.
@@ -80,40 +157,8 @@ pub fn take_pages() -> Pages {
     Pages {
         job_header: crate::mm::boot_page(),
         job_slots: crate::mm::boot_page(),
-        records: crate::mm::boot_page(),
+        records: core::array::from_fn(|_| crate::mm::boot_page()),
         words: [crate::mm::boot_page(), crate::mm::boot_page()],
-    }
-}
-
-/// The root slot of each boot object kind, counted from
-/// [`crate::cap::boot::BOOT_MEMORY`].
-const fn index_of(kind: Kind) -> u64 {
-    match kind {
-        Kind::InitialImage => 0,
-        Kind::DeviceTree => 1,
-        Kind::BootInformation => 2,
-        Kind::Framebuffer => 3,
-        Kind::Seed => 4,
-    }
-}
-
-/// How each kind maps (module docs).
-fn flags_of(kind: Kind) -> Flags {
-    let f = Flags::of(object::Kind::Contiguous);
-    match kind {
-        Kind::InitialImage | Kind::DeviceTree | Kind::BootInformation => Flags {
-            immutable: true,
-            ..f
-        },
-        Kind::Framebuffer => Flags {
-            non_cacheable: true,
-            outside_direct_map: true,
-            ..f
-        },
-        Kind::Seed => Flags {
-            outside_direct_map: true,
-            ..f
-        },
     }
 }
 
@@ -124,25 +169,24 @@ pub fn place(p: Pages) {
     pool::init(p.job_header, p.job_slots);
     cboot::place_root_job(p.job_header);
     super::word::init(p.words);
-    let mut caps: [Option<Cap>; BOOT_MEMORY_OBJECTS] = [None; BOOT_MEMORY_OBJECTS];
     boot_objects::for_each(|o| {
-        let i = index_of(o.kind);
+        let Some(r) = OBJECTS.iter().find(|r| r.kind == o.kind) else {
+            panic!("no row for the boot object {:?}", o.kind);
+        };
         let (start, end) = o.pages();
-        let rec = record(p.records, i);
-        object::create_boot(
-            &mut KStore,
-            rec,
-            start,
-            (end - start) / PAGE_SIZE,
-            flags_of(o.kind),
+        let rec = record(p.records, r.record);
+        let pages = (end - start) / PAGE_SIZE;
+        object::create_boot(&mut KStore, rec, start, pages, r.flags);
+        cboot::place_boot_memory(
+            r.original,
+            r.root,
+            Cap::MemoryObject {
+                ptr: rec.0,
+                rights: Rights::READ.union(Rights::WRITE),
+                binding: None,
+                page: 0,
+            },
         );
-        caps[i as usize] = Some(Cap::MemoryObject {
-            ptr: rec.0,
-            rights: Rights::READ.union(Rights::WRITE),
-            binding: None,
-            page: 0,
-        });
     });
-    cboot::place_boot_memory(&caps);
     crate::library::place(record(p.records, LIBRARY_RECORD));
 }

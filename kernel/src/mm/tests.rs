@@ -213,7 +213,13 @@ crate::kernel_test!(direct_map_leaves_out_firmware_seed_framebuffer_and_mmio, {
             pa.0,
             pa.1
         );
-        for set in [&c.excluded, &c.seed, &c.framebuffer, &c.mmio] {
+        for set in [
+            &c.excluded,
+            &c.seed,
+            &c.framebuffer,
+            &c.panic_region,
+            &c.mmio,
+        ] {
             assert!(!set.overlaps(pa.0, pa.1));
         }
         // And against the memory map itself, whatever the classification
@@ -276,6 +282,46 @@ crate::kernel_test!(framebuffer_is_only_in_the_device_window, {
     });
     assert!(found >= size);
     assert_eq!(kernel_tables().walk(fb_va).pa(fb_va), Some(pa));
+});
+
+crate::kernel_test!(panic_region_is_only_in_the_device_window, {
+    // ADR 0082, rule 8 (C73): non-cacheable, so a reset loses nothing of it;
+    // no alias of another kind; and no piece of it anywhere in what the
+    // kernel gives out, whatever size the stub took.
+    let given = info().panic_region().expect("no panic region");
+    let (pa, va) = state().panic_region.expect("the panic region isn't used");
+    assert_eq!(pa, given.address);
+    assert!(given.size >= crate::panic_region::BYTES);
+    // 128 MiB above the start of RAM, on `virt`: the same in every boot.
+    assert_eq!(pa, 0x4800_0000);
+    let all = (pa, pa + given.size);
+    let used = (pa, pa + crate::panic_region::BYTES);
+    let c = classified();
+    assert!(c.panic_region.contains(all.0, all.1));
+    assert_eq!(c.panic_region.total(), given.size);
+    assert!(!c.direct_map_covers(pa, PAGE_SIZE, false));
+    let mut found = 0;
+    each_kernel_leaf(|at, leaf| {
+        let pa = (leaf.pa, leaf.pa + leaf.size());
+        if !overlaps(pa, all) {
+            return;
+        }
+        found += leaf.size();
+        assert!(
+            in_device_window(at),
+            "the panic region is mapped at {at:#x}"
+        );
+        assert!(within(pa, used));
+        assert_eq!(leaf.attr_index, MAIR_NC);
+        assert!(leaf.el1_write && leaf.pxn && leaf.uxn && leaf.device_bit);
+    });
+    assert_eq!(found, crate::panic_region::BYTES);
+    assert_eq!(kernel_tables().walk(va).pa(va), Some(pa));
+    // Neither RAM nor device untyped memory has any of it.
+    each_piece(|u| {
+        let piece = (u.base(), u.base() + u.size());
+        assert!(!overlaps(piece, all), "an untyped piece at {:#x}", piece.0);
+    });
 });
 
 crate::kernel_test!(uart_is_device_memory, {
@@ -371,7 +417,13 @@ crate::kernel_test!(untyped_memory_is_the_rest_of_ram, {
             "untyped piece {s:#x} isn't usable RAM"
         );
         assert!(!taken.overlaps(s, e), "untyped piece {s:#x} was handed out");
-        for set in [&c.kept, &c.seed, &c.framebuffer, &c.excluded] {
+        for set in [
+            &c.kept,
+            &c.seed,
+            &c.framebuffer,
+            &c.panic_region,
+            &c.excluded,
+        ] {
             assert!(!set.overlaps(s, e));
         }
         boot_objects::for_each(|o| {
@@ -1136,7 +1188,7 @@ crate::kernel_test!(bootstrap_tables_map_only_what_the_kernel_kept, {
     let mut window_pages = 0;
     each_bootstrap_leaf(|_, va, leaf| {
         let pa = (leaf.pa, leaf.pa + leaf.size());
-        for set in [&c.excluded, &c.seed, &c.framebuffer] {
+        for set in [&c.excluded, &c.seed, &c.framebuffer, &c.panic_region] {
             assert!(
                 !set.overlaps(pa.0, pa.1),
                 "the bootstrap tables map {:#x}, at {va:#x}",

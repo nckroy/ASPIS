@@ -37,7 +37,7 @@ pub const ADDRESS_SPACE: u64 = 3;
 /// The root slot of the main thread's scheduling context.
 pub const MAIN_SC: u64 = 5;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 37;
+pub const FIRST_FREE: u64 = 38;
 /// The root slot of the first untyped CNode: UNTYPED's piece `k` is at
 /// `(FIRST_UNTYPED << 7) + k`.
 pub const FIRST_UNTYPED: u64 = 16;
@@ -70,8 +70,10 @@ pub const fn self_record() -> SelfRecord {
 }
 
 /// CAPS's names and the root slots they name, in CAPS's order. The kernel
-/// leaves out a name whose slot the boot left empty.
-pub const CAPS: [(&str, u64); 16] = [
+/// leaves out a name whose slot the boot left empty. With these the largest
+/// block has 4,032 octets of a page's 4,096, so one more name fits, and not
+/// two (`tests/golden.rs`).
+pub const CAPS: [(&str, u64); 17] = [
     ("sched_control", 4),
     ("irq_control", 6),
     ("root_job", 7),
@@ -88,4 +90,5 @@ pub const CAPS: [(&str, u64); 16] = [
     ("root_cnode_bridge", BRIDGE),
     ("device_control", 35),
     ("power", 36),
+    ("panic_region", 37),
 ];

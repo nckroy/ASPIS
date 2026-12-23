@@ -479,9 +479,9 @@ crate::kernel_test!(info_is_the_boot_informations, {
     );
     assert_eq!(o.octets - o.offset, real.size);
     // The memory object holds all of it.
-    let pixels = cap::cap(cboot::root_slot(cboot::BOOT_MEMORY + 3));
+    let pixels = cap::cap(cboot::root_slot(cboot::FRAMEBUFFER));
     let kcap::cap::Cap::MemoryObject { ptr, .. } = pixels else {
-        panic!("root slot {} holds {pixels:x?}", cboot::BOOT_MEMORY + 3);
+        panic!("root slot {} holds {pixels:x?}", cboot::FRAMEBUFFER);
     };
     let size = kvm::object::read(&crate::vm::KStore, kvm::Obj(ptr))
         .expect("an object")

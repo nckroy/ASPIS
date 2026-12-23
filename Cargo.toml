@@ -23,6 +23,7 @@ members = [
     "crates/kinterface",
     "crates/klog",
     "crates/ksyms",
+    "crates/panic-record",
     "crates/kdebug",
     "crates/core-dump",
     "crates/kfuzz",
@@ -108,6 +109,9 @@ klog = { path = "crates/klog" }
 # The panic symbol table's format, which the build writes and the stub
 # and the kernel read (ADR 0061, rule 2; C70).
 aspis-ksyms = { path = "crates/ksyms" }
+# The panic region, which survives a reset: the kernel writes it, and the
+# stub places it (ADR 0082, rule 8; C73).
+aspis-panic-record = { path = "crates/panic-record" }
 # The kernel's debugging logic, tested on the host: the panic path's frame
 # walk (ADR 0061; C70).
 aspis-kdebug = { path = "crates/kdebug" }

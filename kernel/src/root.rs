@@ -272,7 +272,7 @@ fn library() -> (u64, u64, u64) {
 /// included, and names the slot for a CNode operation, such as the spawn
 /// engine's copy of a capability it gives a child. Empty slots are left
 /// out.
-const CAPS: [(&str, u64); 16] = [
+const CAPS: [(&str, u64); 17] = [
     (
         "sched_control",
         cboot::address(cboot::ROOT_BRIDGE, cboot::SCHED_CONTROL),
@@ -287,24 +287,21 @@ const CAPS: [(&str, u64); 16] = [
     ),
     (
         "initial_image",
-        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_MEMORY),
+        cboot::address(cboot::ROOT_BRIDGE, cboot::INITIAL_IMAGE),
     ),
     (
         "device_tree",
-        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_MEMORY + 1),
+        cboot::address(cboot::ROOT_BRIDGE, cboot::DEVICE_TREE),
     ),
     (
         "boot_info",
-        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_MEMORY + 2),
+        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_INFO),
     ),
     (
         "framebuffer",
-        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_MEMORY + 3),
+        cboot::address(cboot::ROOT_BRIDGE, cboot::FRAMEBUFFER),
     ),
-    (
-        "seed",
-        cboot::address(cboot::ROOT_BRIDGE, cboot::BOOT_MEMORY + 4),
-    ),
+    ("seed", cboot::address(cboot::ROOT_BRIDGE, cboot::SEED)),
     (
         "library",
         cboot::address(cboot::ROOT_BRIDGE, cboot::LIBRARY),
@@ -334,6 +331,10 @@ const CAPS: [(&str, u64); 16] = [
         cboot::address(cboot::ROOT_BRIDGE, cboot::DEVICE_CONTROL),
     ),
     ("power", cboot::address(cboot::ROOT_BRIDGE, cboot::POWER)),
+    (
+        "panic_region",
+        cboot::address(cboot::ROOT_BRIDGE, cboot::PANIC_REGION),
+    ),
 ];
 
 // SELF, UNTYPED's first slot and CAPS are the shared table's
@@ -522,13 +523,13 @@ fn write_block(
 
 /// Builds the root server's objects, mappings and startup block, inside
 /// `mm::seal` once the untyped pieces are placed (module docs, step 2).
-/// `records` is the boot memory objects' records page, `space` the boot
+/// `records` are the boot memory objects' records pages, `space` the boot
 /// capability space, and `ranges` where its untyped pieces lie
 /// ([`kmem::untyped::boot_ranges`]). Returns how many of the ranges the
 /// startup block has no room for.
 pub fn place(
     p: Pages,
-    records: u64,
+    records: [u64; crate::vm::boot::RECORD_PAGES],
     space: &BootSpace,
     ranges: impl Iterator<Item = (u64, u64, bool)>,
 ) -> usize {

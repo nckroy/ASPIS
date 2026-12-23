@@ -22,8 +22,8 @@
 //! From C12 it also holds the scheduler's boot objects' originals: the
 //! scheduling-control CNode's in slot 17, the first thread's in slot 18 and
 //! its scheduling context's in slot 19 ([`place_scheduling`]). From C15 it
-//! holds the boot memory objects' originals in slots 24 to 28
-//! ([`place_boot_memory`]), from C16 the root job's in slot 20
+//! holds the boot memory objects' originals in slots 24 to 28, and from C73
+//! the panic region's in slot 38 ([`place_boot_memory`]), from C16 the root job's in slot 20
 //! ([`place_root_job`]), and from C17a the kernel interface library's in
 //! slot 21 ([`place_library`]) and the log ring's in slot 22
 //! ([`place_log_ring`]). From C24 slot 23 holds the boot framebuffer's
@@ -64,7 +64,8 @@
 //! | 34 | The bridge (C17b): a copy of the root CNode's capability with no guard, so the address `34 << 7 \| r`, at depth 64, names root slot `r` itself, CNodes included |
 //! | 35 | Device control over every PCIe requester ID (C20a): a copy of its original |
 //! | 36 | The power capability (C72), a root of the tree: it doesn't copy |
-//! | 37 to 127 | Free: the tests use them now, and later the root server |
+//! | 37 | The panic region's memory object (C73; `crate::vm::boot`), with read and write: a copy of its original. Empty if the firmware didn't give the region |
+//! | 38 to 127 | Free: the tests use them now, and later the root server |
 //!
 //! Root slots 3 and 32 to 34 are empty when the initial image has no root
 //! server (K80).
@@ -89,7 +90,7 @@
 //! copied, and the kernel keeps none itself, since it needs none.
 //!
 //! C19: the root server receives the root CNode's capability, and the
-//! layout of root slots 2 to 15 and 32 to 36. Its startup block names them
+//! layout of root slots 2 to 15 and 32 to 37. Its startup block names them
 //! (`crate::root`).
 
 use super::DirectSlots;
@@ -118,7 +119,7 @@ pub const FIRST_UNTYPED_CNODE: u64 = 16;
 /// The number of untyped CNodes.
 pub const UNTYPED_CNODES: usize = 16;
 /// The first free root slot.
-pub const FIRST_FREE: u64 = 37;
+pub const FIRST_FREE: u64 = 38;
 /// The root server's address space (C17b).
 pub const ROOT_SPACE: u64 = 3;
 /// The root server's image object (C17b).
@@ -164,14 +165,15 @@ pub const IRQ_CONTROL: u64 = 6;
 pub const ORIGINAL_SCHED_CONTROL: u64 = 17;
 pub const ORIGINAL_FIRST_THREAD: u64 = 18;
 pub const ORIGINAL_FIRST_CONTEXT: u64 = 19;
-/// The root slot of the first boot memory object (C15): the initial image,
-/// then the device tree, the boot information, the framebuffer and the
-/// seed's page.
-pub const BOOT_MEMORY: u64 = 8;
-/// How many boot memory objects there may be.
-pub const BOOT_MEMORY_OBJECTS: usize = 5;
-/// The originals of the boot memory objects (C15).
-pub const ORIGINAL_BOOT_MEMORY: u64 = 24;
+/// The root slots of the boot memory objects (C15; `crate::vm::boot`, whose
+/// table has their originals' slots too).
+pub const INITIAL_IMAGE: u64 = 8;
+pub const DEVICE_TREE: u64 = 9;
+pub const BOOT_INFO: u64 = 10;
+pub const FRAMEBUFFER: u64 = 11;
+pub const SEED: u64 = 12;
+/// The panic region's (C73).
+pub const PANIC_REGION: u64 = 37;
 /// The root slot of the root job (C16).
 pub const ROOT_JOB: u64 = 7;
 /// The root job's original (C16).
@@ -199,12 +201,12 @@ const _: () = assert!(
         && ROOT_START + 1 == ROOT_BRIDGE
         && ROOT_BRIDGE + 1 == DEVICE_CONTROL
         && DEVICE_CONTROL + 1 == POWER
-        && POWER + 1 == FIRST_FREE
+        && POWER + 1 == PANIC_REGION
+        && PANIC_REGION + 1 == FIRST_FREE
         && FIRST_FREE < SLOTS
 );
 const _: () = assert!(
-    ORIGINAL_BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= ORIGINAL_ROOT_SPACE
-        && ORIGINAL_ROOT_SPACE + 1 == ORIGINAL_ROOT_IMAGE
+    ORIGINAL_ROOT_SPACE + 1 == ORIGINAL_ROOT_IMAGE
         && ORIGINAL_ROOT_IMAGE + 1 == ORIGINAL_ROOT_START
         && ORIGINAL_ROOT_START + 1 == ORIGINAL_SCRATCH
         && ORIGINAL_SCRATCH < SLOTS
@@ -215,17 +217,30 @@ const _: () = assert!(
         && ORIGINAL_SMMU_TABLES + SMMU_TABLES == ORIGINAL_DEVICE_CONTROL
         && ORIGINAL_DEVICE_CONTROL < SLOTS
 );
-const _: () = assert!(BOOT_MEMORY + BOOT_MEMORY_OBJECTS as u64 <= 13);
-const _: () = assert!(ORIGINAL_BOOT_MEMORY > ORIGINAL_FIRST_CONTEXT);
-const _: () =
-    assert!(ORIGINAL_ROOT_JOB < ORIGINAL_LIBRARY && ORIGINAL_LIBRARY < ORIGINAL_BOOT_MEMORY);
+// The boot memory objects' slots are nobody else's: their root slots lie
+// between the root job's and the library's or are the panic region's, and
+// their originals between the framebuffer's kernel object's and the root
+// server's or after device control's, the last.
+const _: () = {
+    let rows = crate::vm::boot::OBJECTS;
+    let mut i = 0;
+    while i < rows.len() {
+        let (r, o) = (rows[i].root, rows[i].original);
+        assert!(r > ROOT_JOB && r < LIBRARY || r == PANIC_REGION);
+        assert!(
+            o > ORIGINAL_BOOT_FRAMEBUFFER && o < ORIGINAL_ROOT_SPACE
+                || o > ORIGINAL_DEVICE_CONTROL && o < SLOTS
+        );
+        i += 1;
+    }
+};
+const _: () = assert!(ORIGINAL_ROOT_JOB < ORIGINAL_LIBRARY);
 const _: () = assert!(
     LIBRARY < LOG_RING
         && LOG_RING < BOOT_FRAMEBUFFER
         && BOOT_FRAMEBUFFER < FIRST_UNTYPED_CNODE
         && ORIGINAL_LIBRARY < ORIGINAL_LOG_RING
         && ORIGINAL_LOG_RING < ORIGINAL_BOOT_FRAMEBUFFER
-        && ORIGINAL_BOOT_FRAMEBUFFER < ORIGINAL_BOOT_MEMORY
 );
 
 /// The root CNode's physical address with bit 0 set, once
@@ -422,18 +437,13 @@ pub fn place_power() {
     mdb::insert_root(&mut DirectSlots, root_slot(POWER), Cap::Power);
 }
 
-/// Places the boot memory objects' capabilities (C15; `crate::vm::boot`):
-/// each original a root of the tree in the originals page, slots 24 to 28,
-/// and a copy in root slots 8 to 12. A kind the boot didn't give leaves its
-/// slots empty.
-pub fn place_boot_memory(caps: &[Option<Cap>; BOOT_MEMORY_OBJECTS]) {
-    for (i, c) in caps.iter().enumerate() {
-        let Some(c) = *c else { continue };
-        let (o, r) = (ORIGINAL_BOOT_MEMORY + i as u64, BOOT_MEMORY + i as u64);
-        mdb::insert_root(&mut DirectSlots, original(o), c);
-        if let Err(e) = ops::copy(&mut DirectSlots, original(o), root_slot(r)) {
-            panic!("can't copy boot memory object {i} into root slot {r}: {e:?}");
-        }
+/// Places a boot memory object's capability `c` (C15; `crate::vm::boot`):
+/// its original a root of the tree in the originals page, slot `o`, and a
+/// copy in root slot `r`. A kind the boot didn't give leaves its slots empty.
+pub fn place_boot_memory(o: u64, r: u64, c: Cap) {
+    mdb::insert_root(&mut DirectSlots, original(o), c);
+    if let Err(e) = ops::copy(&mut DirectSlots, original(o), root_slot(r)) {
+        panic!("can't copy boot memory object {o} into root slot {r}: {e:?}");
     }
 }
 

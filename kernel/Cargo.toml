@@ -40,6 +40,7 @@ aspis-startup-block.workspace = true
 # The panic symbol table's reader, and the frame walk the panic path names
 # with it (ADR 0061, rule 2; C70).
 aspis-ksyms.workspace = true
+aspis-panic-record.workspace = true
 aspis-kdebug.workspace = true
 fdt = "0.1.5"
 
