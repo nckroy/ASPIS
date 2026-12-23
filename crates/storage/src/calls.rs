@@ -45,7 +45,9 @@ pub const START_ENTROPY_MS: u64 = 10_000;
 /// All calls to the entropy service of one turn, while the store runs, but
 /// for the wait after a signaled restore.
 pub const ENTROPY_MS: u64 = 1_000;
-/// A call to the memory server.
+/// A call to the memory server that matters: the registration as a pager. A
+/// `done` gets far less, since the same thread serves the page requests, and
+/// the memory server looks at the job's accounts without one.
 pub const MEMORY_MS: u64 = 5_000;
 /// A call to the root server.
 pub const ROOT_MS: u64 = 5_000;

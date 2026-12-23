@@ -561,6 +561,29 @@ The library makes no kernel call. The server that runs it has these duties. `cra
 
 A logged commit and a sequence block cost one flush. A checkpoint costs two. Adding an authority, replacing the seed and setting the genesis record, with or without a new lock, take two checkpoints each.
 
+### What the memory server and the manifest ask of it
+
+The storage server's entry and its program come with steps 3 to 6. The memory server ([0074](../decisions/0074-the-memory-server.md)) and the checks of the boot manifest (`crates/boot`) are there already, and `crates/storage` has its own times. The entry has to fit all three:
+
+| What | What holds |
+|---|---|
+| **The order** | After the memory server and the block driver in the manifest. A shutdown stops it in the phase `storage`, before the drivers. The memory server is never stopped ([0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4) |
+| **Priority** | No thread of an entry calls a server that serves at a lower priority. The memory server's two endpoints are at 191 and the block driver's at 150, so the storage server is at 150 at most. It serves at or above each of its clients, and at 64 or above, for the root server |
+| **Share** | All entries' shares have to fit on one core, with the root server's. The memory server has 17% of core 1. The pager must evict a batch, 64 pages, in the time that the memory server gives it, below |
+| **Its own pages** | `pages` and `limit_pages` are equal, since its own job never borrows ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7). So they hold everything that it ever touches, its stack included. At its limit nobody lends it any |
+| **The cache job** | `cache_pages` reserved, at most `cache_limit_pages`, and a piece of 2^17 octets or more, which holds 4 KiB for each of the 32 open objects. The piece comes out of the entry's service piece. The memory server has 32 places for jobs, and the check lets the other entries and the cache jobs take 31. Reclaim leaves a job its reservation and 64 pages more, and nothing else is sure |
+| **`ready_within_ms`** | 60 s, since the root server ends a manager that doesn't answer a call of its in that time, and a turn may take 45 s, and 10 more after a restore |
+| **`stop_within_ms`** | Up to 60 s: phases 4 to 6 have 45, 5 and 10 s by default, for the turn under way, the seed and the checkpoint. One `stop` covers them |
+| **A request to evict** | Reaches it only while it receives. The memory server then looks at the job's accounts, and doesn't need the `done`. So `done` goes through `aspis_session::memory::Pager`, which stays silent when the job has to wait, and with a deadline far below `MEMORY_MS`, since the same thread serves the page requests |
+
+**A long turn and the memory server's patience don't fit yet.** The memory server waits 5 s for a pager of the job that needs the memory (`pager_within_ms`), and 1 s when another job does (`reclaim_within_ms`). A usual turn is meant to be short, but one may take 45 s (duty 7), and no request to evict arrives in it.
+
+- **The cache job is at its limit, and a client touches a page that isn't there.** After 5 s the memory server refuses the kernel's request, and the client takes a memory fault, which ends most programs. The kernel specification wants evictions there, and no failed fault ([its invariants](kernel-specification.md#invariants-the-prototype-checks)).
+- **Another job is short of memory.** After 1 s it gets nothing from the cache, however many clean pages that has.
+- **After three requests without an answer** the memory server leaves the pager out for 10 s, but for the cache job's own need. That does no harm.
+
+This is open. Step 5 measures a full commit, and then chooses among a longer `pager_within_ms`, which only the silent pager's own job pays for, a smaller `cache_limit_pages`, and a commit that takes requests to evict between its groups of pages.
+
 ### The start with a key
 
 The storage server is handed 312 octets of memory that a restart leaves as they are. The first 120 are `aspis-seal`'s page: flags, the volume's key, and what the next lock is made with, which is a cost, a salt, a step and a key that wraps. Eight octets are zero, and the last 184 are the witness. At the start `crates/storage` splits that memory once, into the key, the witness and the rest.
@@ -728,6 +751,7 @@ So in the build that ships, encryption takes less than a third of the checksum's
 ## 10. Still open
 
 - **For steps 3 to 6 of the storage server:** its program and its window; the cache job, which the root server makes, sizes from the manifest and registers ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 7), and which the manifest's check refuses until it does; the exchange of the seed with the entropy service, with C21; how long a full commit, the largest shrink and the slowest start take; and publishing the three interfaces.
+- **A turn that is longer than the memory server waits for a pager** ([section 5](#what-the-memory-server-and-the-manifest-ask-of-it)): step 5 of the storage server measures a full commit and settles it.
 - **Tests that wait for the server's program:** storage in QEMU, a store that lives through a restart (`cargo xtask run --gpt` writes a new image for each run), and tests that boot the GPT disk.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
