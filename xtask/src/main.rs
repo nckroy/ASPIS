@@ -1198,6 +1198,40 @@ fn names_tests() {
     }
 }
 
+/// aspis-net and aspis-ip-server with the two flows of `network-time` (C34c).
+/// The tests that need them are those named `time_*`. All others are of the
+/// build without them, so the runs over many crates leave the feature off.
+const TIME_FLOWS: [&str; 6] = [
+    "-p",
+    "aspis-net",
+    "-p",
+    "aspis-ip-server",
+    "--features",
+    "aspis-ip-server/time-flows",
+];
+
+/// Lints aspis-net and aspis-ip-server with those flows, and builds them
+/// without std.
+fn lint_time_flows() {
+    let cargo = || {
+        let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        c.current_dir(root());
+        c
+    };
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--lib", "--test", "time_*"])
+            .args(TIME_FLOWS)
+            .args(["--", "-D", "warnings"]),
+    );
+    run_cmd(
+        cargo()
+            .args(["build", "--locked", "--target", "aarch64-unknown-none"])
+            .args(TIME_FLOWS)
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
+}
+
 /// `cargo xtask time-servers`: looks after the list of public time servers
 /// and the roots of their certificates (C34c). It is a program of its own,
 /// `tools/time-servers`, so xtask isn't built with aspis-crypto's `outside`.
@@ -1494,6 +1528,13 @@ fn host_tests() {
             .args(["--features", "aspis-interfaces/alloc"]),
     );
     names_tests();
+    // The network server's flows for the time from public servers (C34c).
+    run_cmd(
+        Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .current_dir(root())
+            .args(["test", "--locked", "--quiet", "--test", "time_*"])
+            .args(TIME_FLOWS),
+    );
     crypto_tests();
     // QUIC and TLS between nodes and the engine over them (C29), on their
     // own as in `lint`.
@@ -3194,6 +3235,7 @@ fn lint() {
                 .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
         );
     }
+    lint_time_flows();
     // aspis-tree without its records and signed roots, and with each alone,
     // as a reader of proofs or a follower of roots builds it (C27).
     for features in ["", "record", "root"] {
