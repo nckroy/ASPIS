@@ -5,6 +5,12 @@
 //!
 //! Standard input is read one octet at a time and without a buffer, so a
 //! passphrase is nowhere but in its [`Phrase`], which clears itself.
+//!
+//! **Nothing of a passphrase may be left in the terminal when the program
+//! ends.** The next to read it is the shell, which shows it and keeps it in its
+//! history. So a wrong key doesn't end the line, and what is still there after
+//! the line, or after Control-C, is thrown away before the terminal shows
+//! again what is typed.
 
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
@@ -15,6 +21,11 @@ use aspis_seal::Phrase;
 
 /// The most octets of a line that isn't a passphrase.
 const LINE: usize = 256;
+/// The most octets that are thrown away behind a passphrase. Who sends more
+/// isn't typing or pasting.
+const REST: usize = 1 << 20;
+
+const NOT_ASCII: &str = "a node's passphrase has only the letters, digits and signs of ASCII";
 
 fn input() -> Result<File, String> {
     let input = io::stdin().as_fd().try_clone_to_owned();
@@ -31,31 +42,46 @@ fn octet(input: &mut File) -> Result<Option<u8>, String> {
     Ok(read)
 }
 
-/// Asks for a passphrase. If standard input is no terminal, it is the next
-/// line there.
-pub fn passphrase() -> Result<Phrase, String> {
+/// Says `which` passphrase is asked for, and takes it. If standard input is no
+/// terminal, it is the next line there.
+pub fn passphrase(which: &str) -> Result<Phrase, String> {
     let mut input = input()?;
     if !input.is_terminal() {
+        eprintln!("{which}");
         return typed(|| octet(&mut input), false);
     }
-    eprintln!("Type it, which isn't shown, then Enter:");
+    // Nobody is asked for anything before the terminal is quiet: a paste, or a
+    // password manager, comes with the first word.
     let quiet = Quiet::new()?;
+    eprintln!("{which}\nType it, which isn't shown, then Enter:");
     let phrase = typed(|| octet(&mut input), true);
+    let thrown_away = quiet.throw_away_the_rest(&mut input);
     drop(quiet);
-    phrase
+    let phrase = phrase?;
+    thrown_away?;
+    Ok(phrase)
 }
 
 /// Takes octets up to a line's end. On a terminal the keys that change a line
-/// come through too.
+/// come through too, and after a wrong one the rest of the line is read all the
+/// same: it may be most of a passphrase.
 fn typed(
     mut next: impl FnMut() -> Result<Option<u8>, String>,
     terminal: bool,
 ) -> Result<Phrase, String> {
     let mut phrase = Phrase::new();
+    let mut wrong = false;
+    let done = |phrase, wrong| {
+        if wrong {
+            Err(NOT_ASCII.into())
+        } else {
+            Ok(phrase)
+        }
+    };
     loop {
         match next()? {
-            None | Some(b'\n') => return Ok(phrase),
-            Some(b'\r') if terminal => return Ok(phrase),
+            None | Some(b'\n') => return done(phrase, wrong),
+            Some(b'\r') if terminal => return done(phrase, wrong),
             // A file with the line ends of Windows.
             Some(b'\r') => {}
             // Backspace, and Control and U, C, and D.
@@ -65,11 +91,9 @@ fn typed(
             Some(21) if terminal => while phrase.pop() {},
             Some(3 | 4) if terminal => return Err("canceled".into()),
             Some(octet) => {
-                if !phrase.push(char::from(octet)) {
-                    return Err(
-                        "a node's passphrase has only the letters, digits and signs of ASCII"
-                            .into(),
-                    );
+                wrong |= !phrase.push(char::from(octet));
+                if wrong && !terminal {
+                    return Err(NOT_ASCII.into());
                 }
             }
         }
@@ -100,6 +124,19 @@ impl Quiet {
         let quiet = Self(before.trim().into());
         stty(&["-echo", "-icanon", "-isig", "min", "1", "time", "0"])?;
         Ok(quiet)
+    }
+
+    /// Reads what is in the terminal, or still on its way there, until nothing
+    /// comes for a tenth of a second.
+    fn throw_away_the_rest(&self, input: &mut File) -> Result<(), String> {
+        // A read ends without an octet if none comes in that time.
+        stty(&["min", "0", "time", "1"])?;
+        for _ in 0..REST {
+            if octet(input)?.is_none() {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -155,5 +192,29 @@ mod tests {
         assert!(of("correct hörse battery".as_bytes(), false).is_err());
         // Too short is told apart by who asks.
         assert_eq!(of(b"short\n", true), Ok(vec![]));
+    }
+
+    /// An arrow key, Tab or an accented letter is an error, but only once the
+    /// line is read to its end.
+    #[test]
+    fn a_wrong_key_on_a_terminal() {
+        for (line, end, says) in [
+            ("corr\x1b[Dect horse battery", "\n", NOT_ASCII),
+            ("correct\thorse battery", "\r", NOT_ASCII),
+            ("corréct horse battery", "\r", NOT_ASCII),
+            ("é", "", NOT_ASCII),
+            // Taking the wrong key back isn't enough: nobody sees what an
+            // arrow key sent.
+            ("é\x7f\x7f\x7f\x15correct horse battery", "\n", NOT_ASCII),
+            ("é and more", "\x03", "canceled"),
+        ] {
+            let typed_in = format!("{line}{end}");
+            let mut octets = typed_in.bytes().chain(*b"next");
+            let done = typed(|| Ok(octets.by_ref().next()), true);
+            assert_eq!(done.err().as_deref(), Some(says), "{line:?}");
+            let rest: Vec<u8> = octets.collect();
+            let want: &[u8] = if end.is_empty() { b"" } else { b"next" };
+            assert_eq!(rest, want, "{line:?}");
+        }
     }
 }
