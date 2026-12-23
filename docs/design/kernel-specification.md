@@ -3,7 +3,7 @@
 
 # The kernel specification
 
-*2026-11-25, updated 2026-12-22. The kernel specification: the mechanism behind the M2 kernel records, and every mechanism question still open. It follows ADRs 0047 to 0061, and records what C10, C11, C12, C13a, C13b, C14, C15, C16, C17a, C17b, C18, C19a, C20a, C23, C70, C71, part 1 of C24, the kernel's part of C72 and C83 settled. For M3's kernel changes it follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
+*2026-11-25, updated 2026-12-23. The kernel specification: the mechanism behind the M2 kernel records, and every mechanism question still open. It follows ADRs 0047 to 0061, and records what C10, C11, C12, C13a, C13b, C14, C15, C16, C17a, C17b, C18, C19a, C20a, C23, C70, C71, part 1 of C24, the kernel's part of C72 and C83 settled. For M3's kernel changes it follows [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md).*
 
 This note is the kernel specification that [0047](../decisions/0047-the-kernel-follows-sel4.md), rule 5 names. The records say what is decided, what is guaranteed, and why. This note says how the kernel does it: each object's operations and their arguments, the order of steps inside the kernel, and the queue and allocation strategies.
 
@@ -3135,7 +3135,7 @@ The startup block's CPU_FEATURES record, type 12, tells user space which CPU fea
   - **When.** Each core reads its `ID_AA64ISAR0_EL1` and records what it has before it goes online. The kernel writes the root server's block with 0 at the seal, and writes the AND over the online cores at the end of `start_secondaries`, on a machine without PSCI too. A core that didn't come up doesn't count. The kernel asserts that the root server's thread hasn't run yet, so C19 must resume it after `start_secondaries`.
   - **Passing it on.** The spawn engine copies the spawner's own word into each block, so every process sees the root server's.
   - QEMU's Cortex-A72 gives 0, and its `max` 1.
-- **Left:** reading the word to choose the `RNDRRS` source, to C21.
+- **Settled with C21:** the entropy service reads the word and, where bit 0 is set, the register `RNDRRS` ([0076](../decisions/0076-the-entropy-service.md), rule 12). `aspis_rt::rndrrs` reads it only with the word in hand.
 - **From:** [The startup block](#the-startup-block); [0076](../decisions/0076-the-entropy-service.md), rule 12. **Backlog:** none; 0076 names it.
 
 ### K91. The startup block's minor 1.1
@@ -3158,7 +3158,8 @@ Minor 1.1 adds REQUEST_ID_PREFIX, RANGES and CPU_FEATURES, types 10 to 12, and a
   - **One function says what a clean path is,** `aspis_startup_block::namespace::is_clean_path`, for the decoder, the writer, the boot manifest's check, the spawn engine and the path resolver.
   - **`SYSTYPE` alone of the variables is here.** `ARCH` is the same on every node. `NODE` and `REALM` have no value until a node belongs to a realm, and nothing carries them yet.
   - **The largest block** is still 4,008 octets: the real record took the place of the one the test had reserved.
-- **Left:** random prefixes after the entropy gate, which need the entropy service (C21). No program has a namespace yet: the root server gives none until the name service's program comes (C23), and nobody has decided who carries `NODE` and `REALM`, or the form of a namespace of more than 8 prefixes.
+- **Settled with C21:** after the entropy gate the root server gives each process 8 random octets from the entropy service. It draws 64 prefixes at a time, never gives one twice, and leaves out one that begins with `SPWN`. From then on it never gives a number again, not even while the service refuses.
+- **Left:** no program has a namespace yet: the root server gives none until the name service's program comes (C23), and nobody has decided who carries `NODE` and `REALM`, or the form of a namespace of more than 8 prefixes.
 - **Blocks:** nothing.
 - **From:** [The startup block](#the-startup-block); [0071](../decisions/0071-the-call-runtime.md), rule 1; [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md), rule 10. **Backlog:** none; 0071 and 0078 name it.
 
