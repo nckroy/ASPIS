@@ -21,6 +21,8 @@
 //! 2,048 bits, in whole octets, too. So the longest work is that of one
 //! 4,096-bit verification.
 
+use alloc::boxed::Box;
+
 use crypto_bigint::BoxedUint;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pss::{Signature, VerifyingKey};
@@ -101,6 +103,12 @@ impl RsaVerifyingKey {
     /// The modulus's length in octets, which is also each signature's.
     pub fn modulus_len(&self) -> usize {
         self.0.size()
+    }
+
+    /// The modulus, big-endian and without leading zeros, as
+    /// [`Self::from_modulus`] takes it.
+    pub fn modulus(&self) -> Box<[u8]> {
+        self.0.n_bytes()
     }
 
     /// Verifies the PKCS #1 v1.5 signature `sig` over `msg`, with SHA-256
