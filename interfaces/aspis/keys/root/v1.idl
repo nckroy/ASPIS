@@ -20,6 +20,14 @@ edition 2026;
 //! call may find that the key is gone, `no_root`, and
 //! [aspis.keys.manage/1.status] says it too.
 //!
+//! **An emergency secret goes with the root key everywhere.** `make` draws
+//! it, the root key's file holds both, and both are erased together. Its public
+//! key is what copies of crashed servers' memory are encrypted to (ADR 0098,
+//! rule 3), so whoever has the file and the recovery key can open those. After
+//! `end` of a saved key, the service keeps that public key in memory for
+//! [aspis.keys.manage/1.certify_node], which stores it. A service that is
+//! started again has lost it.
+//!
 //! Nothing here can be asked twice with harm. The methods with long answers
 //! are idempotent or read only, so no answer is kept for a repeat, and least of
 //! all a recovery key.
@@ -95,12 +103,14 @@ interface root {
     [refused]
     error used_up = 11;
 
-    /// Makes the realm's root key, and returns its public key. It never waits
-    /// for a key to be found. Nothing is stored. While that key is there, a
-    /// repeat with the same realm and generation returns the same public key,
-    /// and any other call is `busy`.
+    /// Makes the realm's root key and an emergency secret, and returns the
+    /// root's public key and the SHA3-256 of the emergency public key. It never
+    /// waits for a key to be found. Nothing is stored. While that key is there,
+    /// a repeat with the same realm and generation returns the same two, and
+    /// any other call is `busy`.
     [idempotent]
-    @1 make(realm: id, [nonzero] generation: u32) -> (public_key: bytes<2350>)
+    @1 make(realm: id, [nonzero] generation: u32)
+        -> (public_key: bytes<2350>, emergency: array<u8, 32>)
         error(not_now, stopped, no_spare, busy, bad_file);
 
     /// Puts a piece of a saved root key's file into the staging area. One at 0
@@ -112,9 +122,10 @@ interface root {
     /// Opens the root key that is saved in the staging area's `length`
     /// octets, an [aspis.keys.record/1.root_file]. The staging area stays as
     /// it is. If a root key is there already, the file must hold that same
-    /// key, and is `busy` otherwise.
+    /// key, and is `busy` otherwise. It returns what `make` does.
     [idempotent]
-    @3 open(length: u16, [sensitive] recovery: array<u8, 32>) -> (public_key: bytes<2350>)
+    @3 open(length: u16, [sensitive] recovery: array<u8, 32>)
+        -> (public_key: bytes<2350>, emergency: array<u8, 32>)
         error(not_now, stopped, busy, out_of_order, bad_file);
 
     /// Signs the SHA-512 digest of a message, with the empty context, which
@@ -144,15 +155,17 @@ interface root {
     @7 recovery() -> ([sensitive] key: array<u8, 32>) error(not_now, stopped, busy, no_root, not_sealed);
 
     /// Opens what is staged, `length` octets that the client read back from
-    /// where it saved the file, and compares it with the root key in memory.
+    /// where it saved the file, and compares both secrets in it with those in
+    /// memory.
     /// On success the encrypted file and the recovery key are erased, and
     /// `end` is allowed.
     [idempotent]
     @8 check(length: u16, [sensitive] recovery: array<u8, 32>)
         error(not_now, stopped, busy, no_root, not_sealed, out_of_order, bad_file);
 
-    /// Erases the root key, and all that goes with it. With none there it
-    /// succeeds. It waits for nobody.
+    /// Erases the root key, and all that goes with it but the emergency public
+    /// key, which is no secret. With none there it succeeds. It waits for
+    /// nobody.
     [idempotent]
     @9 end() error(busy, unchecked);
 }

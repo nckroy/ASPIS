@@ -31,9 +31,13 @@ m-status--results--node = %x22 %s"node" %x22 ":" json-uuid
 m-status--results--former = %x22 %s"former" %x22 ":" json-uuid
 m-status--results--realm = %x22 %s"realm" %x22 ":" json-string
 m-status--results--root-key = %x22 %s"root_key" %x22 ":" json-bool
+m-status--results--emergency = %x22 %s"emergency" %x22 ":" m-status--results--emergency---value
+m-status--results--emergency---value = "[" m-status--results--emergency---value---elem 31( "," m-status--results--emergency---value---elem ) "]"
+m-status--results--emergency---value---elem = json-uint
+    ; constraint: at most 255
 m-status--results---unknown = %x22 "@" m-status--results---unknown-tag %x22 ":" json-bytes
 m-status--results---unknown-tag = json-uint
-    ; constraint: in 15..65535
+    ; constraint: in 16..65535
 m-status--results---unknowns = m-status--results---unknown *( "," m-status--results---unknown )
 m-status--results---a1 = "," m-status--results--sealing m-status--results---a2
 m-status--results---a2 = "," m-status--results--detects m-status--results---a3
@@ -48,7 +52,8 @@ m-status--results---a10 = [ "," m-status--results--node ] m-status--results---a1
 m-status--results---a11 = [ "," m-status--results--former ] m-status--results---a12
 m-status--results---a12 = [ "," m-status--results--realm ] m-status--results---a13
 m-status--results---a13 = "," m-status--results--root-key m-status--results---a14
-m-status--results---a14 = *1( "," m-status--results---unknowns )
+m-status--results---a14 = [ "," m-status--results--emergency ] m-status--results---a15
+m-status--results---a15 = *1( "," m-status--results---unknowns )
     ; constraint: ascending m-status--results---unknown-tag
 m-status--reply = %s"ok" [ SP m-status--results ] / outcome-word SP error-ref
 
@@ -128,9 +133,15 @@ m-confirm--results---unknowns = m-confirm--results---unknown *( "," m-confirm--r
 m-confirm--reply = %s"ok" [ SP m-confirm--results ] / outcome-word SP error-ref
 
 ; method 7 "certify_node": the request, strict
-m-certify-node--args = "{" m-certify-node--args--realm "," m-certify-node--args--at "}"
+m-certify-node--args = "{" m-certify-node--args--realm m-certify-node--args---a1 "}"
 m-certify-node--args--realm = %x22 %s"realm" %x22 ":" json-string
 m-certify-node--args--at = %x22 %s"at" %x22 ":" u2--t-date
+m-certify-node--args--emergency = %x22 %s"emergency" %x22 ":" m-certify-node--args--emergency---value
+m-certify-node--args--emergency---value = "[" m-certify-node--args--emergency---value---elem 31( "," m-certify-node--args--emergency---value---elem ) "]"
+m-certify-node--args--emergency---value---elem = json-uint
+    ; constraint: at most 255
+m-certify-node--args---a1 = "," m-certify-node--args--at m-certify-node--args---a2
+m-certify-node--args---a2 = [ "," m-certify-node--args--emergency ]
 m-certify-node--call = %s"aspis.keys.manage/1/certify_node" SP object-id-text [ SP m-certify-node--args ]
 
 ; method 7 "certify_node": the reply
@@ -277,6 +288,14 @@ e-bad-date---unknown = %x22 "@" e-bad-date---unknown-tag %x22 ":" json-bytes
 e-bad-date---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-bad-date---unknowns = e-bad-date---unknown *( "," e-bad-date---unknown )
+
+; error "no_emergency": its detail
+e-no-emergency = "{" *1( e-no-emergency---unknowns ) "}"
+    ; constraint: ascending e-no-emergency---unknown-tag
+e-no-emergency---unknown = %x22 "@" e-no-emergency---unknown-tag %x22 ":" json-bytes
+e-no-emergency---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-emergency---unknowns = e-no-emergency---unknown *( "," e-no-emergency---unknown )
 
 ; phase
 t-phase---number = json-uint

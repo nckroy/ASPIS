@@ -71,13 +71,22 @@ t-genesis-record--realm---len = len32
     ; constraint: in 4..253
 t-genesis-record--realm---body = t-genesis-record--realm---value
     ; constraint: exactly t-genesis-record--realm---len octets
+t-genesis-record--emergency = %x00.10 t-genesis-record--emergency---len t-genesis-record--emergency---body
+t-genesis-record--emergency---value = t-genesis-record--emergency---value---len *1216OCTET
+    ; constraint: exactly t-genesis-record--emergency---value---len octets
+t-genesis-record--emergency---value---len = len32
+    ; constraint: at most 1216
+t-genesis-record--emergency---len = len32
+    ; constraint: in 4..1220
+t-genesis-record--emergency---body = t-genesis-record--emergency---value
+    ; constraint: exactly t-genesis-record--emergency---len octets
 t-genesis-record---unknown = t-genesis-record---unknown-tag octets
-t-genesis-record---unknown-tag = %x00 %x10-FF / %x01-FF OCTET
-    ; constraint: at least 16
+t-genesis-record---unknown-tag = %x00 %x11-FF / %x01-FF OCTET
+    ; constraint: at least 17
 t-genesis-record---tail = tail-count *t-genesis-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-genesis-record---opt elements
-t-genesis-record---opt = t-genesis-record--disk-serial / t-genesis-record--vm-generation / t-genesis-record--key-table / t-genesis-record--realm / t-genesis-record---unknown
+t-genesis-record---opt = t-genesis-record--disk-serial / t-genesis-record--vm-generation / t-genesis-record--key-table / t-genesis-record--realm / t-genesis-record--emergency / t-genesis-record---unknown
 
 ; genesis_record, strict
 r-genesis-record = u16 t-sealing t-algorithm uuid r-genesis-record--private-key r-genesis-record--public-key r-genesis-record--wrapping-keys r-genesis-record--incarnation u64 bool r-genesis-record--former r-genesis-record---tail
@@ -127,10 +136,19 @@ r-genesis-record--realm---len = len32
     ; constraint: in 4..253
 r-genesis-record--realm---body = r-genesis-record--realm---value
     ; constraint: exactly r-genesis-record--realm---len octets
-r-genesis-record---tail = tail-count *4r-genesis-record---opt
+r-genesis-record--emergency = %x00.10 r-genesis-record--emergency---len r-genesis-record--emergency---body
+r-genesis-record--emergency---value = r-genesis-record--emergency---value---len *1216OCTET
+    ; constraint: exactly r-genesis-record--emergency---value---len octets
+r-genesis-record--emergency---value---len = len32
+    ; constraint: at most 1216
+r-genesis-record--emergency---len = len32
+    ; constraint: in 4..1220
+r-genesis-record--emergency---body = r-genesis-record--emergency---value
+    ; constraint: exactly r-genesis-record--emergency---len octets
+r-genesis-record---tail = tail-count *5r-genesis-record---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-genesis-record---opt elements
-r-genesis-record---opt = r-genesis-record--disk-serial / r-genesis-record--vm-generation / r-genesis-record--key-table / r-genesis-record--realm
+r-genesis-record---opt = r-genesis-record--disk-serial / r-genesis-record--vm-generation / r-genesis-record--key-table / r-genesis-record--realm / r-genesis-record--emergency
 
 ; row
 t-row = u16 t-row-state t-algorithm t-purpose t-row--incarnation object-id t-row--public-key t-row--nonce t-row--wrapped t-row---tail
@@ -185,10 +203,10 @@ t-root-file--public-key = t-root-file--public-key---len *2350OCTET
 t-root-file--public-key---len = len32
     ; constraint: at most 2350
 t-root-file--nonce = 12u8
-t-root-file--wrapped = t-root-file--wrapped---len *432OCTET
+t-root-file--wrapped = t-root-file--wrapped---len *464OCTET
     ; constraint: exactly t-root-file--wrapped---len octets
 t-root-file--wrapped---len = len32
-    ; constraint: at most 432
+    ; constraint: at most 464
 t-root-file---unknown = t-root-file---unknown-tag octets
 t-root-file---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
     ; constraint: at least 9
@@ -206,7 +224,7 @@ r-root-file--public-key = r-root-file--public-key---len *2350OCTET
 r-root-file--public-key---len = len32
     ; constraint: at most 2350
 r-root-file--nonce = 12u8
-r-root-file--wrapped = r-root-file--wrapped---len *432OCTET
+r-root-file--wrapped = r-root-file--wrapped---len *464OCTET
     ; constraint: exactly r-root-file--wrapped---len octets
 r-root-file--wrapped---len = len32
-    ; constraint: at most 432
+    ; constraint: at most 464

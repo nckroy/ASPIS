@@ -22,13 +22,15 @@ m-status--rep--realm---len = len32
     ; constraint: in 4..253
 m-status--rep--realm---body = m-status--rep--realm---value
     ; constraint: exactly m-status--rep--realm---len octets
+m-status--rep--emergency = %x00.0F %x00.00.00.20 m-status--rep--emergency---value
+m-status--rep--emergency---value = 32u8
 m-status--rep---unknown = m-status--rep---unknown-tag octets
-m-status--rep---unknown-tag = %x00 %x0F-FF / %x01-FF OCTET
-    ; constraint: at least 15
+m-status--rep---unknown-tag = %x00 %x10-FF / %x01-FF OCTET
+    ; constraint: at least 16
 m-status--rep---tail = tail-count *m-status--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-status--rep---opt elements
-m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep--former / m-status--rep--realm / m-status--rep---unknown
+m-status--rep---opt = m-status--rep--waits-for / m-status--rep--problem / m-status--rep--node / m-status--rep--former / m-status--rep--realm / m-status--rep--emergency / m-status--rep---unknown
 
 ; method 2 "wait_points": the request, strict
 m-wait-points--req = %x00.00.00.00
@@ -100,11 +102,17 @@ m-confirm--rep---tail = tail-count *m-confirm--rep---opt
 m-confirm--rep---opt = m-confirm--rep---unknown
 
 ; method 7 "certify_node": the request, strict
-m-certify-node--req = m-certify-node--req--realm u2--t-date %x00.00.00.00
+m-certify-node--req = m-certify-node--req--realm u2--t-date m-certify-node--req---tail
 m-certify-node--req--realm = m-certify-node--req--realm---len *249text-char
     ; constraint: exactly m-certify-node--req--realm---len octets
 m-certify-node--req--realm---len = len32
     ; constraint: at most 249
+m-certify-node--req--emergency = %x00.03 %x00.00.00.20 m-certify-node--req--emergency---value
+m-certify-node--req--emergency---value = 32u8
+m-certify-node--req---tail = tail-count *1m-certify-node--req---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-certify-node--req---opt elements
+m-certify-node--req---opt = m-certify-node--req--emergency
 
 ; method 7 "certify_node": the reply
 m-certify-node--rep = m-certify-node--rep--certificate m-certify-node--rep---tail
@@ -274,6 +282,16 @@ e-bad-date---tail = tail-count *e-bad-date---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count e-bad-date---opt elements
 e-bad-date---opt = e-bad-date---unknown
+
+; error "no_emergency": its detail
+e-no-emergency = e-no-emergency---tail
+e-no-emergency---unknown = e-no-emergency---unknown-tag octets
+e-no-emergency---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-emergency---tail = tail-count *e-no-emergency---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-emergency---opt elements
+e-no-emergency---opt = e-no-emergency---unknown
 
 ; phase
 t-phase = u8
