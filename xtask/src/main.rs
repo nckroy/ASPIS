@@ -2778,13 +2778,35 @@ fn may_test_x509(path: &str) -> bool {
     path == "crates/x509/Cargo.toml" || path.starts_with("fuzz/")
 }
 
+/// Manifests that name aspis-x509 and have the feature `testing` of other
+/// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29).
+/// Each must leave aspis-x509 without features ([`without_features`]).
+const X509_BESIDE_TESTING: &[&str] = &["crates/rpc/Cargo.toml"];
+
+/// Whether the manifest `text` names `package` only as `package = ...`, each
+/// on one line and without a word about features. As [`names_feature`] does,
+/// it errs on the side of saying no.
+fn without_features(text: &str, package: &str) -> bool {
+    text.lines()
+        .map(|l| l.split_once('#').map_or(l, |(code, _)| code))
+        .filter(|l| l.contains(package))
+        .all(|l| {
+            let value = l.strip_prefix(package).map(str::trim_start);
+            let value = value.and_then(|v| v.strip_prefix('=')).map(str::trim);
+            value.is_some_and(|v| v.starts_with('{') && v.ends_with('}') && !v.contains("features"))
+        })
+}
+
 /// Fails if a manifest that [`may_test_x509`] doesn't allow turns on
 /// aspis-x509's `testing` feature: it has the enterprise number for
 /// documentation, and a path validator that takes any signature check (ADR
 /// 0083, rule 9).
 fn check_x509_testing_users() {
     for path in manifests_naming("aspis-x509", "testing") {
-        if !may_test_x509(&path) {
+        let beside = X509_BESIDE_TESTING.contains(&path.as_str())
+            && fs::read_to_string(root().join(&path))
+                .is_ok_and(|text| without_features(&text, "aspis-x509"));
+        if !may_test_x509(&path) && !beside {
             fail(format!(
                 "{path} may turn on aspis-x509's `testing` feature; only crates/x509 and fuzz/ may"
             ));
@@ -4425,6 +4447,27 @@ mod tests {
         }
         // The check sees the crate's own manifest, so it isn't blind.
         assert!(manifests_naming("aspis-x509", "testing").contains("crates/x509/Cargo.toml"));
+
+        // Another crate's `testing` beside a plain aspis-x509.
+        let others = "aspis-call = { path = \"x\", features = [\"testing\"] }\n";
+        let plain = "aspis-x509 = { path = \"x\" } # no \"testing\"\n";
+        let beside = |more: &str| without_features(&format!("{others}{more}"), "aspis-x509");
+        assert!(beside(plain));
+        for turns_on in [
+            "aspis-x509 = { path = \"x\", features = [\"testing\"] }\n",
+            "aspis-x509 = { path = \"x\", features = [\n\"testing\"] }\n",
+            "aspis-x509 = {\npath = \"x\", features = [\"testing\"] }\n",
+            "aspis-x509.features = [\"testing\"]\n",
+            "[dependencies.aspis-x509]\nfeatures = [\"testing\"]\n",
+            "other = { package = \"aspis-x509\", features = [\"testing\"] }\n",
+            "[features]\nmore = [\"aspis-x509/testing\"]\n",
+        ] {
+            assert!(!beside(turns_on), "{turns_on}");
+            assert!(!beside(&format!("{plain}{turns_on}")), "{turns_on}");
+        }
+        for path in X509_BESIDE_TESTING {
+            assert!(!may_test_x509(path), "{path}");
+        }
     }
 
     /// `outside` is weaker than ADR 0003 asks for, so no program names it,
