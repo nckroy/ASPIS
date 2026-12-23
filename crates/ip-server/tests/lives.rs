@@ -41,6 +41,10 @@ struct Sim {
     row: usize,
     /// It opened its flow last.
     has: bool,
+    /// The worker was busy with a slow driver for longer than a close may
+    /// take. So the session that this client gave up may still be open. Then
+    /// it keeps its flow until another one takes it, or it is ended.
+    left: bool,
     /// The receive slots that are its own, and the send slots that aren't.
     held: BTreeSet<u16>,
     out: BTreeSet<u16>,
@@ -83,6 +87,7 @@ impl Life {
             c: w.client(Some(ROWS[row].role)),
             row,
             has: false,
+            left: false,
             held: BTreeSet::new(),
             out: BTreeSet::new(),
         });
@@ -117,7 +122,7 @@ impl Life {
         let row = self.all[n].row;
         assert_eq!(self.all[n].c.open(), Ok(ROWS[row].port));
         for s in self.all.iter_mut().filter(|s| s.row == row) {
-            s.has = false;
+            (s.has, s.left) = (false, false);
         }
         let s = &mut self.all[n];
         s.has = true;
@@ -246,7 +251,9 @@ impl Life {
                     assert_eq!(s.c.sent(), Err("session_ended"));
                     note(&mut self.came, "sessions ended", 1);
                 } else {
+                    let started = self.w.now();
                     s.c.close();
+                    s.left |= s.has && self.w.now() - started >= SECOND;
                 }
                 s.c.bind();
                 s.has = false;
@@ -392,7 +399,9 @@ impl Life {
         assert_eq!(self.w.node.lost(), 0, "a capability was dropped");
         // Who lost its flow, to another or with its session, reads nothing.
         for s in self.all.iter().filter(|s| s.c.open.is_some()) {
-            assert_eq!(s.c.has_memory(), s.has);
+            if s.has || !s.left {
+                assert_eq!(s.c.has_memory(), s.has);
+            }
         }
     }
 
