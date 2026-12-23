@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::process::Command;
 use std::ptr::NonNull;
 
-use aspis_rt::heap::{Arenas, Clearing, Heap, ThreadPointer, Threads, takes};
+use aspis_rt::heap::{Arenas, Clearing, Counted, Heap, ThreadPointer, Threads, takes};
 
 /// An allocator that keeps every block it is given back, and never lets
 /// anybody have it again, so a test can look at what was left in it. It
@@ -543,5 +543,27 @@ fn a_large_arena_gives_out_large_blocks() {
             LARGE_HEAP.dealloc(p, layout(LARGEST, 8));
         }
         assert!(LARGE_HEAP.alloc(layout(LARGEST + 1, 8)).is_null());
+    }
+}
+
+/// The count goes up and down with the blocks, and keeps the most: both
+/// blocks of a resize are there at once.
+#[test]
+fn a_counted_heap_knows_its_highest_use() {
+    let heap = Clearing::new(Counted::new(Arenas::<ThreadPointer, 4096, 0>::new()));
+    let count = heap.inner();
+    let (a, b) = (layout(100, 8), layout(200, 8));
+    // SAFETY: live blocks, each freed once, with the layout it has by then.
+    unsafe {
+        let p = heap.alloc(a);
+        assert_eq!((count.now(), count.most()), (takes(a), takes(a)));
+        let p = heap.realloc(p, a, b.size());
+        assert_eq!((count.now(), count.most()), (takes(b), takes(a) + takes(b)));
+        assert_eq!(count.start(), takes(b));
+        assert_eq!(count.most(), takes(b));
+        // What isn't given out isn't counted.
+        assert!(heap.alloc(layout(1 << 20, 8)).is_null());
+        heap.dealloc(p, b);
+        assert_eq!((count.now(), count.most()), (0, takes(b)));
     }
 }
