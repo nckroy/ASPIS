@@ -1,11 +1,42 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entries of the boot framebuffer's display server (C24).
+//! The entry of the display driver of the firmware's framebuffer (ADR 0080,
+//! rules 5 to 7; C24).
 
-use crate::table::Entry;
+use crate::entries::devices::{DRIVERS_AT, VIRTIO_RNG};
+use crate::table::{Entry, Resource, StopPhase, Thread, ready};
+use aspis_devices::entries::PCIE;
 
-/// None until that chunk adds them.
+/// The entry, and its executable's name.
+pub const BOOTFB: &str = "bootfb";
+/// Its endpoint, which serves `aspis.display`.
+pub const DISPLAY: &str = "main";
+
+/// The driver, after the PCIe driver and the random number generator's (ADR
+/// 0073, rules 3 and 4). Those start on request, so the wait for the entry
+/// before doesn't cover them. On a machine without one of them nobody asks
+/// for it, and this goes on once that one's time has passed: 30 s for the
+/// PCIe driver, and 20 s for the other.
 pub fn entries() -> Vec<Entry> {
-    Vec::new()
+    vec![bootfb().waits_for(ready(PCIE)).waits_for(ready(VIRTIO_RNG))]
+}
+
+/// The driver without those waits, as the boot test's tables have it. It
+/// gets 1% of core 1, the least there is, until somebody draws in production
+/// (C45).
+///
+/// On a machine without a framebuffer its two routes are absent (ADR 0073,
+/// rule 5), and it serves no output. The boot goes on without it: the
+/// kernel's console stays on the screen.
+pub fn bootfb() -> Entry {
+    Entry::server(BOOTFB, BOOTFB)
+        .thread(Thread::on(1).priority(DRIVERS_AT).budget_us(1_000, 100_000))
+        .serves(DISPLAY, DRIVERS_AT)
+        .route("log", Resource::LogWrite)
+        .route("framebuffer", Resource::Framebuffer)
+        .route("boot_framebuffer", Resource::BootFramebuffer)
+        .stops(StopPhase::Device)
+        .ready_within_ms(20_000)
+        .may_be_late()
 }

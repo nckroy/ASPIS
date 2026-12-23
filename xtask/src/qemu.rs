@@ -87,6 +87,9 @@ pub struct Options {
     /// device uses bus addresses (ADR 0075, rule 4): `--no-iommu`, for the
     /// kernel's and the drivers' paths on such a machine.
     pub iommu: bool,
+    /// Whether the firmware has a screen to set up: QEMU's `ramfb`. Without
+    /// one there is no boot framebuffer (C24).
+    pub framebuffer: bool,
     /// A video mode for GRUB to set, such as `1024x768`. QEMU's ramfb
     /// under EDK2 offers 640x480, 800x600 (the default) and 1024x768.
     pub resolution: Option<String>,
@@ -151,6 +154,7 @@ impl Default for Options {
             memory: "1G".into(),
             virtualization: false,
             iommu: true,
+            framebuffer: true,
             resolution: None,
             window: false,
             gpt: None,
@@ -515,7 +519,11 @@ pub fn start(o: &Options) -> Qemu {
     // device uses bus addresses.
     .arg("-device")
     .arg(format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0"))
-    .args(["-device", "ramfb"])
+    .args(if o.framebuffer {
+        &["-device", "ramfb"][..]
+    } else {
+        &[]
+    })
     .arg("-device")
     .arg(format!("virtio-rng-pci,{VIRTIO}"))
     .args(["-netdev", "user,id=net0"])

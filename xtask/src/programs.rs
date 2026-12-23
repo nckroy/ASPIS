@@ -117,6 +117,9 @@ const SEED_HOOK: &str = "aspis-entropy-service/hook";
 /// The storage server (C22).
 pub const STORAGE_SERVER: Program = program("aspis-storage-server", "storage-server");
 
+/// The display driver of the firmware's framebuffer (C24).
+const BOOTFB: Program = program("aspis-bootfb", "bootfb");
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -130,6 +133,7 @@ const PRODUCTION: &[Program] = &[
     POWER_KEY,
     VIRTIO_RNG,
     ENTROPY_SERVICE,
+    BOOTFB,
 ];
 
 /// The test image's programs: the test root program, as the root server;
@@ -236,6 +240,14 @@ pub const STORE_TEST_MEMORY: &[Program] = &[
     STORAGE_SERVER,
 ];
 
+/// The programs of its display runs (C24): the display driver, with the test
+/// builds' flags, and its clients.
+pub const DISPLAY_TEST: &[Program] = &[
+    ROOT_SERVER,
+    BOOTFB,
+    program("aspis-test-display", "test-display"),
+];
+
 /// A flavor's programs.
 pub fn programs(flavor: Flavor) -> &'static [Program] {
     match flavor {
@@ -256,6 +268,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(ENTROPY_TEST)
         .chain(ENTROPY_BUS_TEST)
         .chain(STORE_TEST)
+        .chain(DISPLAY_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There is

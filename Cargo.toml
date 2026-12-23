@@ -75,6 +75,7 @@ members = [
     "programs/test-call",
     "programs/test-entry",
     "programs/test-device",
+    "programs/test-display",
     "programs/fuzz-root",
     "programs/fuzz-worker",
     "tools/atlas",

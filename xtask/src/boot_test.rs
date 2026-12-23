@@ -13,8 +13,9 @@
 //! **The images** go in `build/boot-test/<images>/`: the test build's
 //! `aspis.efi`, and an initial image of [`programs::BOOT_TEST`], for the
 //! devices' of [`programs::DEVICE_TEST`], for the memory server's of
-//! [`programs::BOOT_TEST_MEMORY`], or for the entropy service's of
-//! [`programs::ENTROPY_TEST`], with a manifest of its own. A test
+//! [`programs::BOOT_TEST_MEMORY`], for the entropy service's of
+//! [`programs::ENTROPY_TEST`], or for the display driver's of
+//! [`programs::DISPLAY_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
 //! `build/boot-test/run-<name>/`.
@@ -82,6 +83,9 @@ enum Images {
     /// The same with the memory server, and an object that is larger than
     /// what the storage server's cache job may have.
     StoreMemory,
+    /// The display driver on a machine without a framebuffer, and a client
+    /// (C24).
+    DisplayNone,
 }
 
 /// The name of the copy in the tool's table.
@@ -110,6 +114,7 @@ impl Images {
             Images::StoreStart => "store-start",
             Images::Store => "store",
             Images::StoreMemory => "store-memory",
+            Images::DisplayNone => "display-none",
         }
     }
 
@@ -122,6 +127,7 @@ impl Images {
             Images::EntropyBus => programs::ENTROPY_BUS_TEST,
             Images::StoreStart | Images::Store => programs::STORE_TEST,
             Images::StoreMemory => programs::STORE_TEST_MEMORY,
+            Images::DisplayNone => programs::DISPLAY_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -318,6 +324,8 @@ struct Run {
     /// A disk that the storage server writes to. Without one, a run boots the
     /// ESP alone.
     store: Option<Store>,
+    /// Whether the machine has a screen (`qemu::Options`).
+    framebuffer: bool,
     /// The most seconds that the whole run may take.
     limit_s: u64,
     /// The most seconds from [`REQUEST`] to the end of QEMU, for a run that
@@ -393,6 +401,7 @@ const EMPTY: Run = Run {
     qemu: &[],
     scratch: false,
     store: None,
+    framebuffer: true,
     limit_s: LIMIT,
     off_within_s: 0,
     linger_ms: 500,
@@ -1657,9 +1666,9 @@ const STORE_FOREIGN: Run = Run {
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
-/// The same of a production boot: the entropy service (C21), the memory server
-/// (C83) and the device manager (C20b).
-pub const PRODUCTION_BOOTED: &str = "boot complete: 3 entries";
+/// The same of a production boot: the entropy service (C21), the memory
+/// server (C83), the device manager (C20b) and the display driver (C24).
+pub const PRODUCTION_BOOTED: &str = "boot complete: 4 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -2038,6 +2047,7 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..ENTROPY_BUS
     },
+    DISPLAY_NONE,
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -2183,6 +2193,26 @@ const ENTROPY_BUS: Run = Run {
     ..EMPTY
 };
 const OUTPUT: &str = "pause: the output is back, from a new seed";
+
+/// The display driver on a machine without a framebuffer (C24). Its two
+/// routes are absent, and it starts, gets ready and has no output, so nothing
+/// holds the boot.
+const DISPLAY_NONE: Run = Run {
+    name: "display-none",
+    images: Images::DisplayNone,
+    framebuffer: false,
+    require: &[
+        "no linear framebuffer: the console uses the UART only",
+        "bootfb starts without framebuffer: this machine has no Framebuffer",
+        "bootfb starts without boot_framebuffer: this machine has no BootFramebuffer",
+        "ready bootfb run 1",
+        "bootfb: ready: no output: there is no framebuffer",
+        "none: the driver has no output, and refuses each",
+    ],
+    reject: &[" panicked: ", "ended bootfb ", "ended none ", "late "],
+    end: End::Line("boot complete: 2 entries"),
+    ..EMPTY
+};
 
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
@@ -2340,7 +2370,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::EntropyBus
         | Images::StoreStart
         | Images::Store
-        | Images::StoreMemory => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::StoreMemory
+        | Images::DisplayNone => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -2414,6 +2445,7 @@ fn options(r: &Run) -> qemu::Options {
             .then(|| (REQUEST.into(), Duration::from_secs(r.off_within_s))),
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         scratch: r.scratch,
+        framebuffer: r.framebuffer,
         ..qemu::Options::default()
     };
     let reject = |more: Option<&str>| {
@@ -3035,6 +3067,15 @@ mod tests {
         // Halted, without having said why.
         assert!(judge(r, 103, "power: the firmware returned -1, halted\n").is_err());
         assert!(judge(r, 103, &format!("KERNEL PANIC: a fault\n{RETURNED}")).is_err());
+    }
+
+    /// The run without a screen is the one that says so.
+    #[test]
+    fn one_run_has_no_framebuffer() {
+        let without = RUNS.iter().filter(|r| !options(r).framebuffer);
+        let names: Vec<&str> = without.map(|r| r.name).collect();
+        assert_eq!(names, ["display-none"]);
+        assert!(qemu::Options::default().framebuffer);
     }
 
     #[test]

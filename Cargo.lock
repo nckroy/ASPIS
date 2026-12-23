@@ -668,6 +668,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-display"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-test-entry"
 version = "0.1.0"
 dependencies = [

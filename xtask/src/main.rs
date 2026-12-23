@@ -1095,12 +1095,15 @@ fn crypto_tests() {
 
 /// What the drivers say in every production boot, before the boot is complete
 /// or after it.
-const DRIVERS_READY: [&str; 5] = [
+const DRIVERS_READY: [&str; 6] = [
     "pcie: ready: 4 functions, scanned in ",
     "virtio-blk: ready: ",
     "virtio-net: ready: the link is up, behind an IOMMU",
     "watchdog: ready: the watchdog is not armed",
     "power-key: ready: ",
+    // The firmware's mode. This one is no driver of the device manager's: it
+    // starts in its turn, after the bus's (C24).
+    "bootfb: ready: output 0 is 800x600",
 ];
 
 fn test(host_only: bool) {
@@ -1313,8 +1316,15 @@ fn test(host_only: bool) {
                 "the SMMUv3 has its tables".into(),
                 "ready memory run 1".into(),
                 "ready device-manager run 1".into(),
+                "ready bootfb run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
+            // The display driver has the framebuffer mapped by now, and no
+            // client has claimed it: the kernel still draws.
+            picture: Some(qemu::Picture {
+                path: build_dir().join(format!("screen-{config}.ppm")),
+                check: kernels_console,
+            }),
             ..qemu::Options::default()
         };
         eprintln!("xtask: production boot through GRUB on {config}");
@@ -1440,14 +1450,30 @@ const CONSOLE_BACKGROUND: [u8; 3] = [0x14, 0x18, 0x1f];
 /// over: `kernel/src/framebuffer.rs`'s `TEST_COLOR`.
 const TEST_COLOR: [u8; 3] = [0x20, 0xd0, 0x60];
 
+/// The kernel's title is at the top of the screen, which nobody else draws.
+fn title_is_there(p: &ppm::Ppm) -> Result<(), String> {
+    match p.row(0).iter().find(|c| **c != TITLE_BACKGROUND) {
+        Some(c) => Err(format!(
+            "the first row of pixels has {c:02x?}, not only the title's background"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The kernel draws its console: its title, and below it a log on the
+/// console's background.
+fn kernels_console(p: &ppm::Ppm) -> Result<(), String> {
+    title_is_there(p)?;
+    if (0..p.height).any(|y| p.row(y).contains(&CONSOLE_BACKGROUND)) {
+        return Ok(());
+    }
+    Err("no pixel has the console's background".into())
+}
+
 /// A panic on the kernel's own console leaves the title, and puts its report
 /// on all that is below: nothing of the log's text is left there.
 fn report_below_the_title(p: &ppm::Ppm) -> Result<(), String> {
-    if let Some(c) = p.row(0).iter().find(|c| **c != TITLE_BACKGROUND) {
-        return Err(format!(
-            "the first row of pixels has {c:02x?}, not only the title's background"
-        ));
-    }
+    title_is_there(p)?;
     let of_report = |y: &usize| p.row(*y).iter().all(|c| *c == PANIC_BACKGROUND);
     let top = (0..p.height)
         .find(of_report)
@@ -2683,7 +2709,8 @@ fn lint() {
                 .chain(programs::BOOT_TEST_MEMORY)
                 .chain(programs::DEVICE_TEST)
                 .chain(programs::ENTROPY_TEST)
-                .chain(programs::STORE_TEST);
+                .chain(programs::STORE_TEST)
+                .chain(programs::DISPLAY_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
@@ -2752,6 +2779,12 @@ mod tests {
             ([T, L, P, P, P], (1, 3, L)),
         ] {
             assert!(kernel(&rows, pixel).is_err(), "{rows:02x?} {pixel:02x?}");
+        }
+        // A boot that goes well.
+        let console = |rows: &[[u8; 3]]| kernels_console(&picture(rows, (1, 1, ink)));
+        assert_eq!(console(&[T, L, L]), Ok(()));
+        for rows in [[C, L, L], [L, L, L], [T, C, C], [C, C, C]] {
+            assert!(console(&rows).is_err(), "{rows:02x?}");
         }
         // After a claim, and after a retire.
         let claimed = |rows: &[[u8; 3]], pixel| whole_screen_report(&picture(rows, pixel));

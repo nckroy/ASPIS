@@ -17,7 +17,7 @@ use boot_manifest::table::{
     condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PROGRAM, STORE_ID, Table};
-use boot_manifest::{Programs, entries, record, record_but, test_devices};
+use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display};
 
 /// Programs of the names `names`, each the ELF writer's small program.
 fn programs<'n>(names: impl IntoIterator<Item = &'n str>) -> Programs {
@@ -125,9 +125,8 @@ fn the_production_table_passes() {
 
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
 /// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
-const NOT_LANDED: [(&str, u32); 3] = [
+const NOT_LANDED: [(&str, u32); 2] = [
     ("storage", 80), // C22
-    ("bootfb", 10),  // C24
     ("names", 2),    // C23
 ];
 
@@ -186,6 +185,8 @@ fn the_boot_tests_tables_pass() {
         entries::memory::PROGRAM,
         "entropy-service",
         entries::storage::PROGRAM,
+        entries::bootfb::BOOTFB,
+        test_display::PROGRAM,
     ]);
     for t in Table::ALL {
         let m = t.manifest();
@@ -223,6 +224,10 @@ fn a_driver_has_time_to_get_ready_under_load() {
         }
         assert_eq!(find(&m, "pcie").ready_within_ms, 30_000);
     }
+    let of = [entries::production(), Table::DisplayNone.entries()];
+    for m in of.map(manifest) {
+        assert_eq!(find(&m, "bootfb").ready_within_ms, 20_000);
+    }
     assert!(seen >= 2 + 4 + 4, "{seen}");
 }
 
@@ -230,17 +235,29 @@ fn a_driver_has_time_to_get_ready_under_load() {
 /// module says for it.
 #[test]
 fn each_entry_has_a_behavior() {
-    let devices = [Table::Devices, Table::Faults];
+    // The tables whose clients are another program than `test-entry`. They
+    // name each entry after its module.
+    let others = [
+        (Table::Devices, "test-device"),
+        (Table::Faults, "test-device"),
+        (Table::DisplayNone, "test-display"),
+    ];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
         programs_dir().join(program).join("src").join(file).exists()
     };
-    for (name, _) in devices.iter().flat_map(|t| t.whole()) {
-        assert!(known("test-device", name), "{name}");
+    for (table, program) in others {
+        let m = table.manifest();
+        for (name, _) in table.whole() {
+            assert!(known(program, name), "{name}");
+            assert_eq!(&*find(&m, name).executable, program, "{name}");
+        }
     }
     let main = programs_dir().join("test-entry/src/main.rs");
     let main = std::fs::read_to_string(main).expect("read");
-    let tables = Table::ALL.into_iter().filter(|t| !devices.contains(t));
+    let tables = Table::ALL
+        .into_iter()
+        .filter(|t| others.iter().all(|(o, _)| o != t));
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");
@@ -322,6 +339,44 @@ fn the_storage_servers_row() {
     assert!(e.critical && e.lifecycle);
     // It has all that it may hold from the start.
     assert_eq!((e.jobs.pages, e.jobs.limit_pages), (1_024, 1_024));
+}
+
+/// The display driver looks for what its row gives by the row's names. Two of
+/// its routes may be absent, so it never takes them for granted. Production
+/// has it wait for the drivers that are asked for, and the boot test, which
+/// has none of them, hasn't.
+#[test]
+fn the_display_drivers_row() {
+    let src = programs_dir().join("bootfb/src");
+    let read = |file: &str| std::fs::read_to_string(src.join(file)).expect("read");
+    let (main, screen) = (read("main.rs"), read("screen.rs"));
+    let waits = |e: &types::Entry<'_>| -> Vec<String> {
+        let names = e.waits.iter().map(|w| match w {
+            Wait::Ready(n) => n.to_string(),
+            Wait::Condition(n) => format!("condition {}", &*n),
+        });
+        names.collect()
+    };
+    let production = manifest(entries::production());
+    let test = manifest(Table::DisplayNone.entries());
+    let rows = [&production, &test].map(|m| find(m, "bootfb"));
+    for e in &rows {
+        let served: Vec<String> = e.serves.iter().map(|s| s.name.to_string()).collect();
+        assert_eq!(served, ["main"]);
+        assert!(main.contains("giving::start(p, \"main\", &SERVED)"));
+        let routes: Vec<String> = e.routes.iter().map(|r| r.name.to_string()).collect();
+        // The log is `aspis-driver`'s to find.
+        assert_eq!(routes, ["log", "framebuffer", "boot_framebuffer"]);
+        for name in &routes[1..] {
+            assert!(screen.contains(&format!("start.cap(\"{name}\")")), "{name}");
+        }
+        assert!(!main.contains(".named(") && !screen.contains(".named("));
+        // Whoever has it must stop with the devices, and holds no boot.
+        assert_eq!((e.stops, e.critical), (StopPhase::Device, false));
+    }
+    let [production, test] = rows;
+    assert_eq!(waits(&production), ["device-manager", "pcie", "virtio-rng"]);
+    assert_eq!(waits(&test), [""; 0]);
 }
 
 fn test_entry() -> PathBuf {

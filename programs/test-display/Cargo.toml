@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-test-display"
+description = "The clients of the display driver in the boot test's display runs (C24; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# for the boot test (ADR 0036, rule 6) by `cargo xtask test` and `cargo xtask
+# boot-test`, with the `user` profile and linked with the flags its build.rs
+# gives (ADR 0035, rule 5). It doesn't build for the host, so the host test
+# and clippy lists leave it out.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-test-display"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The environment, whose BEHAVIOR says what an entry does.
+aspis-boot.workspace = true
+# The process, as the drivers have it.
+aspis-driver.workspace = true
+# The calls to the driver.
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+aspis-rt.workspace = true
+
+[lints]
+workspace = true

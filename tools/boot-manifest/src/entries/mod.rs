@@ -5,7 +5,7 @@
 //! to the chunk that builds its servers, so two chunks don't edit one
 //! table.
 
-mod bootfb;
+pub mod bootfb;
 pub mod devices;
 pub mod entropy;
 pub mod memory;

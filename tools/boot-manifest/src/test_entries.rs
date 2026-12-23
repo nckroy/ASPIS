@@ -32,6 +32,9 @@
 //! - [`Table::StoreStart`], [`Table::Store`] and [`Table::StoreMemory`]: the
 //!   storage server, the disk's drivers and the server's clients
 //!   (`crate::test_store`).
+//! - [`Table::DisplayNone`]: the display driver on a machine without a
+//!   framebuffer, and a client, which is another program's
+//!   (`crate::test_display`; C24).
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -47,7 +50,7 @@ use crate::entries::{self, devices, entropy as service};
 use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
 };
-use crate::{test_devices, test_store};
+use crate::{test_devices, test_display, test_store};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -86,6 +89,7 @@ pub enum Table {
     StoreStart,
     Store,
     StoreMemory,
+    DisplayNone,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -95,7 +99,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 16] = [
+    pub const ALL: [Table; 17] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -112,6 +116,7 @@ impl Table {
         Table::StoreStart,
         Table::Store,
         Table::StoreMemory,
+        Table::DisplayNone,
     ];
 
     pub fn name(self) -> &'static str {
@@ -132,11 +137,12 @@ impl Table {
             Table::StoreStart => "store-start",
             Table::Store => "store",
             Table::StoreMemory => "store-memory",
+            Table::DisplayNone => "display-none",
         }
     }
 
-    /// Every entry of it that `programs/test-entry` or `programs/test-device`
-    /// is, by its name. The other entries are production's.
+    /// Every entry of it that `programs/test-entry`, `programs/test-device` or
+    /// `programs/test-display` is, by its name. The other entries are production's.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
             Table::Main => main(),
@@ -155,6 +161,7 @@ impl Table {
             Table::StoreStart => test_store::first(),
             Table::Store => test_store::clients(),
             Table::StoreMemory => test_store::large(),
+            Table::DisplayNone => test_display::none(),
         }
     }
 
@@ -192,6 +199,7 @@ impl Table {
             Table::Faults => test_devices::faults(),
             Table::StoreStart | Table::Store => test_store::table(self.whole()),
             Table::StoreMemory => test_store::with_memory(self.whole()),
+            Table::DisplayNone => test_display::table(self.whole()),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -216,7 +224,8 @@ impl Table {
             | Table::EntropyBus
             | Table::StoreStart
             | Table::Store
-            | Table::StoreMemory => PHASES_MS,
+            | Table::StoreMemory
+            | Table::DisplayNone => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
