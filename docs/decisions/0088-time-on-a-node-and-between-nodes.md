@@ -17,34 +17,40 @@ Accepted records constrain the answers:
 - **Setting the clock must not need a certificate that the node can't check yet** ([0020](0020-realm-certificate-authority.md), Consequences).
 - **The first node has nobody to ask.** It makes the realm. Later nodes can ask it.
 
-The work is in two parts. C34a is one node's own clock, which the secure transport (C29) and the realm ceremony (C35) need. C34b is time between nodes, which needs C29 ([build plan](../design/build-plan.md)).
+The work is in three parts. C34a is one node's own clock, which the secure transport (C29) and the realm ceremony (C35) need. C34b is time between nodes, which needs C29. C34c is the first node's time from public servers (rule 11) ([build plan](../design/build-plan.md)).
 
 The options considered:
 
-- **Where the first node's time comes from.** The administrator vouches for it (taken here). Public Roughtime servers ([RFC 10049](https://www.rfc-editor.org/rfc/rfc10049), experimental) work without a person, but outsiders see the node's address. Their signatures aren't safe against quantum computers, as section 9.5 of the RFC says. Public servers with Network Time Security (NTS, [RFC 8915](https://www.rfc-editor.org/rfc/rfc8915)) are more precise. They have the same exposure, and need a kind of certificate check that ASPIS doesn't have.
+- **Where the first node's time comes from.** Public servers with Network Time Security (NTS, [RFC 8915](https://www.rfc-editor.org/rfc/rfc8915)) work without a person (chosen by the project owner, with a person as the backup). But outsiders see the node's address, the servers' certificates aren't safe against quantum computers, and ASPIS needs a check of public certificates for them. Public Roughtime servers ([RFC 10049](https://www.rfc-editor.org/rfc/rfc10049), experimental) have the same exposure, and their signatures aren't safe against quantum computers either, as section 9.5 of the RFC says. The administrator alone could vouch for the time: nobody outside learns anything, but a person is needed at each start of a board without a clock.
 - **What a service without a time answers.** A refusal (chosen), or its best guess with a warning. A caller can forget to look at a warning.
 - **How far a hardware clock may move the date.** A fixed window around what a person vouched for (chosen). A limit on each step, or a budget that fills up again every hour, can be got around in small steps.
 - **Setting the hardware clock.** Its error is kept as an offset (chosen), and the clock is never written. QEMU forgets a write at its next start, and a driver that only reads needs less authority.
 - **A date in a message.** Seconds and nanoseconds in two fields (chosen). One 64-bit count of nanoseconds ends in 2262 or 2554, and an unsigned one can't reach before 1970.
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** One question is the project owner's to answer first, and is open: **where the first node gets the time (Q17).** Rule 3 takes the recommendation given with that question. The edits of accepted records that this one needs are a commit of their own, so that they can be refused alone.
+Claude drafted this record. **Its choices are Claude's defaults, but for two answers that the project owner gave on 2026-12-22:**
+
+- **Where the first node gets the time (Q17):** from public servers with NTS, and from a person as the backup. The question named what that costs: it isn't safe against quantum computers, it rests on X25519 alone, accepted records need exceptions for it, and it needs working IPv6 (rule 11).
+- **Which servers:** the five of rule 11. The project owner asks each operator before the first public release.
+
+How it is done, in rules 3 and 11, is Claude's default like the rest. The edits of accepted records that this one needs are a commit of their own, so that they can be refused alone.
 
 ## Decision
 
-**What is built.** C34a's interfaces and logic are built and tested on the host: `interfaces/aspis/time/` and `crates/time` (`aspis-time`). **No program uses them yet.** The time service, the PL031's driver and the stored object come with the rest of C34a, after the root server, the drivers and the storage server. Nothing of C34b is built.
+**What is built.** C34a's interfaces and logic are built and tested on the host: `interfaces/aspis/time/` and `crates/time` (`aspis-time`). So are the check of public certificates and the client for public time servers, of C34c: `crates/public-cert` and `crates/nts`. **No program uses them yet, so no node asks a time server.** The time service, the PL031's driver and the stored object come with the rest of C34a, after the root server, the drivers and the storage server. The program that asks public servers, `network-time`, comes with the rest of C34c, and so do its TLS and its way through the network server. Nothing of C34b is built.
 
 | Rule | Whose | Built on the host | Not built |
 |---|---|---|---|
 | 1. The date | C34a | The type and its check, and its use in the tree's records | A program that stores a date, and a published interface that uses the type |
 | 2. The time service | C34a | The interface, the states, the client | The service |
-| 3. The first node's time | C34a | What a confirmation does | The screen that asks a person (C35) |
+| 3. The first node's time | C34a, C34c | What a confirmation and an agreement do | The screen that asks a person (C35), and the program that asks servers |
 | 4. The first call | C34b | | All of it |
 | 5. The floor and the window | C34a | The rules, the record's form, its reading and writing | The driver, the stored object |
 | 6. Several sources | C34b | | All of it |
 | 7. Tolerance | C34a | The leeway | Its users: C29, C36, C37 |
 | 8. What waits | Each chunk in the table | | All of it |
 | 9. Leases | C40, C50 | | All of it |
-| 10. Tests | C34a, C34b | The seeded tests | QEMU's part, the hook, lying servers |
+| 10. Tests | C34a, C34b, C34c | The seeded tests, with public servers that lie | QEMU's part, the hook, lying servers of the realm |
+| 11. Public time servers | C34c | The check of certificates, the protocols, the choice, the rounds, what the time service does | TLS, the network server's part, the program, the ceremony's wait. No real server was asked by it |
 
 1. **One type for a date.**
    - It is `date` of `aspis.time.date/1`: `seconds`, an `i64` of seconds since 1970-01-01T00:00:00Z in Coordinated Universal Time (UTC), and `nanos`, a `u32` below 10^9. Every interface that sends or stores a date is to import it, as `aspis.tree.record` does ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). One doesn't yet: `aspis.keys.record` ([0086](0086-key-records-and-the-key-service.md), proposed) has a type of its own with the same octets, which `aspis.keys.manage` uses too. It is to import this one before it is published.
@@ -60,31 +66,32 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
      | `unset` | No time was accepted in this run of the service | Refuses |
      | `synchronized` | A trusted clock agreed in the last 35 seconds, and the uncertainty is at most 5 seconds | Answers |
      | `holdover` | There is a time, but no clock agrees with it now, or there is none | Answers, less and less sure |
-     | `unsynchronized` | The uncertainty has passed 60 seconds, or the clock jumped (rule 5) | Refuses |
+     | `unsynchronized` | The uncertainty has passed 60 seconds, the clock jumped (rule 5), or public time servers differ (rule 11) | Refuses |
 
    - `wait_points` gives an eventcount that advances at each change of state, so nobody has to ask again and again.
-   - **The uncertainty is measured against what the administrator vouched for, not against true UTC.** On a realm's first node there is nothing else to compare with. A clock that was confirmed 10 minutes wrong, and has kept to that since, says that it is sure. How the hardware clock drifts later isn't in the uncertainty either.
+   - **The uncertainty is measured against what the administrator or the public servers vouched for, not against true UTC.** A clock that a person confirmed 10 minutes wrong, and that has kept to that since, says that it is sure. On a node without a network there is nothing else to compare with. How the hardware clock drifts later isn't in the uncertainty either.
    - **Time in which the machine stood still isn't in the uncertainty until a reading shows it.** A laptop sleeps, or a virtual machine is paused or goes back to a snapshot, and the node's count stands still. `now` is then behind by all of that, and still says that it is sure: until the hardware clock is read again, up to 10 seconds later, and for as long as there is a date if no clock is read. Nothing bounds this error. A pause of 30 days gives a date that is 30 days old. So a certificate or a token that has expired meanwhile can pass in those seconds. Whether C29 waits for a fresh reading after such a gap is C29's to decide. The interface doesn't say how old the last reading is.
-   - **How it grows.** The node's count is taken to drift by at most 100 parts per million, 8.6 seconds a day. That number is a guess for every machine, until C63 measures the Pi 4. A confirmed time starts with 1 second of uncertainty. An honest reading of a trusted clock leaves at most 3 seconds. Without a clock, `now` refuses after 6.6 to 6.8 days.
+   - **How it grows.** The node's count is taken to drift by at most 100 parts per million, 8.6 seconds a day. That number is a guess for every machine, until C63 measures the Pi 4. A confirmed time starts with 1 second of uncertainty, and one from public servers with what they leave, at most 1 second. An honest reading of a trusted clock leaves at most 3 seconds. Without a clock, `now` refuses after 6.6 to 6.8 days.
    - **A date may step back a little** from one call to the next. It is for dates. Whoever measures how long something takes uses the count ([0051](0051-scheduling-timers-and-deadlines.md), rule 6).
-3. **The first node's time is vouched for by its administrator (open, Q17).** ASPIS contacts no outside time server unless it is told to.
+3. **The first node's time comes from public time servers, and from its administrator where they give none.** Rule 11 says how the servers are asked. This rule says what the time service does with a time that somebody vouches for.
    - **Nothing is believed before that.** A hardware clock that nobody vouched for changes nothing.
+   - `agreed` of `aspis.time.control/1` says that public servers agree on a time. It does what a person's confirmation does, with the differences in rule 11.
    - `confirm` of `aspis.time.control/1` says that at a given count it was a given time. "Yes, the clock is right" and "no, it is …" are the same call. An answer may take up to an hour.
    - **An answer is refused as `clock_moved` if nothing says that the count has kept up since the moment it speaks of.** The machine may have slept while the person was being asked, and then their answer is behind by all of the sleep. The service holds each reading of the hardware clock, trusted or not, against all the ones before. If one doesn't fit, the clock and the count have moved apart, and an answer about an earlier moment is no longer right. The same goes for a moment before the run's first reading. The person is asked again. If the clock keeps jumping, they give the time themselves, with the count at which they gave it.
    - **It vouches for the hardware clock too,** if that was read in the last 35 seconds. The clock is trusted from then on, with the difference as its offset. The offset isn't rounded away when it is small. Its own error, at most 2.2 seconds, is kept with it and is a part of every later uncertainty.
    - **If it wasn't read in the last 35 seconds, no clock is trusted from then on,** whatever was before, and that is stored. A node whose clock had been trusted for months then has no date after its next start, until a person confirms one. This can happen when somebody confirms while the clock's driver is starting again. So whoever confirms looks at `trusted` afterwards.
    - **The offset is stored only when the next reading has agreed.** The reading beside the confirmation may have come before a pause, or may be the one time that a driver lied. A confirmation is written at once, with the floor alone, and the offset follows some 10 seconds later. `trust_stored` says that it is on the disk. If the next reading doesn't agree, nobody can tell whether the offset or the time is wrong: the clock isn't trusted any more, `now` refuses, and the person is asked again. A new run then has no date either.
    - **A confirmation below the build date is refused, and so is one below the floor (rule 5).** `go_back` lets a person lower the floor, never below the build date. Without it, a wrong year that someone confirmed would be for ever.
-   - Confirmations are numbered in each run of the service. The ceremony ends only when its own number is on the disk, and with it the offset, if the node has a clock.
-   - What a source is follows from its grant's role, never from what it says. Only the ceremony's grant has the group `confirm`.
+   - Confirmations are numbered in each run of the service, and agreements of public servers with them. `by_person` is the number of the last one that a person gave. The ceremony ends only when its own number is on the disk, and with it the offset, if the node has a clock.
+   - What a source is follows from its grant's role, never from what it says. Only the ceremony's grant has the group `confirm`, and only the program that asks public servers is to have the group `network`.
 4. **The first call to another node (C34b).**
    - A new node asks for the time over ASPIS's own Transport Layer Security (TLS). The call has its own name in TLS's Application-Layer Protocol Negotiation ([RFC 7301](https://www.rfc-editor.org/rfc/rfc7301)), and such a connection carries nothing but the time.
    - The node checks everything about the certificates except the dates. Then it gets the time, and checks the dates against it. If they don't hold, it throws the time away.
    - Later it asks every 15 minutes, over ordinary connections. It calls the same `now`.
 5. **A floor, and a window.** They limit what a false time can do.
-   - **The floor is a date that no answer is below.** It is the image's build date, or the last stored one if that is later. Each confirmation sets it to the earliest that it can be, and so does an hourly write while there is a time. Only `go_back` lowers it. So a certificate that expired before the floor is refused, whatever the clock says.
-   - **The window.** The *anchor* is the time that the last confirmation gave, or the first reading of this run, moved on by the count. A reading must lie wholly within 60 seconds of it, and 100 parts per million of the time since. Only a confirmation or a new run sets a new anchor. So how often a driver reports, and in what steps, makes no difference.
-   - **A reading outside the window means that the clock jumped,** in either direction, and also if the reading is below the floor. `now` refuses until a person confirms a time, the service starts again, or the clock is back inside the window as it was at the jump. Waiting doesn't end it.
+   - **The floor is a date that no answer is below.** It is the image's build date, or the last stored one if that is later. Each confirmation or agreement sets it to the earliest that it can be, and so does an hourly write while there is a time. Only `go_back` lowers it. So a certificate that expired before the floor is refused, whatever the clock says.
+   - **The window.** The *anchor* is the time that the last confirmation or agreement gave, or the first reading of this run, moved on by the count. A reading must lie wholly within 60 seconds of it, and 100 parts per million of the time since. Only a confirmation, an agreement or a new run sets a new anchor. So how often a driver reports, and in what steps, makes no difference.
+   - **A reading outside the window means that the clock jumped,** in either direction, and also if the reading is below the floor. `now` refuses until a person confirms a time, public servers' time is taken, the service starts again, or the clock is back inside the window as it was at the jump. Waiting doesn't end it.
    - **A reading inside the window and below the floor is passed over.** The clock is a little behind. `now` goes on from the last good reading, in `holdover` after 35 seconds, until the clock is above the floor again. At the start of a run there is no window yet, and every reading below the floor is passed over.
    - **The first reading of a run may be at most 400 days above the floor.** Past that, a person has to confirm. Otherwise one bad clock would raise the stored floor by years.
    - **What a driver that lies can still do:**
@@ -93,7 +100,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
      - around a confirmation, give an offset that is wrong by any amount. It has to tell the same lie before the question, beside the answer and after it, and the person has to confirm a time that the clock doesn't show. One false reading isn't enough. **Such an offset outlives the driver that lied:** when the clock then says the truth, that is a jump, but a new run believes it;
      - **at a start, choose any time from the floor to 400 days above it.** The floor follows, and is stored. It can do that again at the next start. On a first node only a person who looks can tell, and `go_back` undoes it.
    - **What is stored** is the floor, in seconds, and how to trust the hardware clock: its offset and the offset's error. It is attribute `0x100` of the node's own object `0xf002`, which has size 0, so no memory is mapped from it. Its manager's number in the store is `0x0218`, the interface's own.
-   - **A record that nobody has read isn't overwritten,** since it may hold a higher floor. Only a person's confirmation may replace one that can't be read: one that doesn't decode, or one that the store calls damaged twice. A failed try is repeated after 5 seconds, then after twice as long each time, up to 5 minutes, for as long as the service runs. During the first try, at most 120 seconds, `confirm` is refused as `loading`.
+   - **A record that nobody has read isn't overwritten,** since it may hold a higher floor. Only a person's confirmation or an agreement of public servers may replace one that can't be read: one that doesn't decode, or one that the store calls damaged twice. The damaged record may have held a higher floor, which is then lost. But without the servers' part in this, a node that has nobody to confirm a time could store nothing any more. A failed try is repeated after 5 seconds, then after twice as long each time, up to 5 minutes, for as long as the service runs. During the first try, at most 120 seconds, `confirm` and `agreed` are refused as `loading`.
    - **A stored record may arrive after a confirmation,** when the disk or the node's identity was late. Then the record's trust is dropped, and its floor is held against **the latest that it could be when the person confirmed, as it was then**:
 
      | The stored floor | What happens |
@@ -102,6 +109,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
      | Later than that | The person gave a time below a floor that nobody could show them. The floor is the record's, there is no time, and they are asked again. The confirmation is never written |
 
      So a late record does what the confirmation would have done with the record there. **It isn't held against the estimate at its arrival.** That can be minutes wide by then, and a floor inside it would leave a date that is sure of itself, ahead of the trusted clock, and wrong. The seeded tests showed that with an earlier form of this rule. The present form had no honest reading refused after a late record, in 20,000 seeded runs.
+     - The same goes for an agreement of public servers that came before the record.
      - A `go_back` given before the record came doesn't count. Nobody knew that floor.
      - If a lying driver has led the date below the late floor since the confirmation, the second row applies too.
    - **An old disk brings an old floor and an old offset.** The old floor makes the check weaker. **The old offset can make the date wrong, while the service says that it is sure:** if the hardware clock was corrected, set or replaced since that disk was written, the date is wrong by the difference, up to 400 days above the old floor. Nothing on the node can tell. So whoever restores a disk confirms the time again.
@@ -118,7 +126,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    | The node's key and its UUID (C25) | Are made |
    | A new file (C23) | Has no creation date |
    | Signing a root of the authorization tree (C30a) | **Goes on, without a date.** So a revocation never waits for a clock ([0084](0084-the-authorization-trees-format.md), rule 11, proposed). How stale a root without a date counts is C30a's |
-   | The realm ceremony (C35) | Asks the administrator for the time first, before it makes any key of the realm |
+   | The realm ceremony (C35) | Asks the administrator for the time first, before it makes any key of the realm. Once a program asks public servers, it waits for them first, and asks only if they give none |
    | Issuing a certificate, the founding node's first one included (C25, C35, C36) | Refused |
    | Connections that need a certificate's dates (C29) | Refused, but for the first call (rule 4) |
    | Checking a token (C37, C39), and enrollment (C36) | Refused |
@@ -128,16 +136,56 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
     - Seeded tests on the host run the clock and its record in a model of the world: clocks that drift and jump, machines that pause at any moment, also while a person is being asked, disks that fail, and drivers that lie.
     - QEMU's `-rtc base=` starts the PL031 at another date. A test counts it from the build date, never from a fixed one, which would be in the past one day.
     - A hook in the time service makes the date wrong without its knowing. Only test builds have it.
-    - Servers that lie about the time (C34b).
+    - Servers that lie about the time. For public servers, seeded tests on the host have them: servers that are wrong by any amount, alone or two together, that stop, answer late or send anything at all, over links that lose and reorder (C34c). For the realm's own, they are C34b's.
+11. **The first node asks five public servers, and believes what three agree on (C34c).** They speak NTS: a server gives out keys over TLS on TCP, and then the time over the Network Time Protocol ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905)), with a tag on every packet. **No program does this yet.**
+    - **The servers,** in `crates/public-cert/src/servers.rs`, which is the one place for the list:
+
+      | Server | Operator | The one root that may vouch for it |
+      |---|---|---|
+      | `nts.netnod.se` | Netnod, Sweden | ISRG Root X1 (Let's Encrypt) |
+      | `ptbtime1.ptb.de` | Physikalisch-Technische Bundesanstalt, Germany | ISRG Root X1 |
+      | `any.time.nl` | SIDN Labs, Netherlands | HARICA TLS RSA Root CA 2021 |
+      | `time1.mbix.ca` | Manitoba Internet Exchange, Canada | ISRG Root X1 |
+      | `ntp0.cam.ac.uk` | University of Cambridge, United Kingdom | DigiCert Global Root G2 |
+
+    - **No release that others can install goes out before each operator has agreed.** A vendor "MUST only preconfigure NTP servers that they have permission to use" ([RFC 8633](https://www.rfc-editor.org/rfc/rfc8633), section 6.2). Nobody has been asked yet.
+    - **Three of the five must agree, under two roots at least.** Three of the list, not of those that answered, so whoever blocks the honest ones gains nothing. Two roots, so that no one certificate authority can set a clock. The result covers every time that lies in the answers of three such servers. It is never wider than 0.83 seconds to each side. Two servers that lie can move it by less than 1.7 seconds.
+    - **A certificate is checked in full but for its dates.** That gives the span in which the whole chain is valid. **The server's own answer must lie in that span,** and the node's date is never used, whether it has one or not. If it were, a date that is a year wrong would throw out every honest server, and nobody would notice.
+    - **The check takes little.** RSA keys of 2,048 to 4,096 bits with SHA-256, and no elliptic curves. The name is compared octet for octet, with no wildcards. A critical extension that it doesn't know is refused, and so are name constraints. Revocation and Certificate Transparency aren't checked.
+    - **It isn't safe against quantum computers, and X25519 stands alone with all five.** The hybrid key exchange is offered, and on 2026-12-22 none of them had its post-quantum half. Their certificates have RSA signatures alone. Whoever is on the path and breaks RSA, or breaks X25519 while a server is asked, which takes at most 40 seconds, can set the clock within the limits below. The time is public, so what is recorded today is worth nothing later. [0003](0003-hybrid-post-quantum-cryptography.md), rules 1, 2 and 4, [0020](0020-realm-certificate-authority.md), rule 10, and [0069](0069-cryptography-libraries.md), rule 2 have the exception.
+    - **A round** asks one server after the other, in random order, until the choice is made. It takes at most 240 seconds, and each server at most 40. The next one is 6 hours later, a tenth more or less, or sooner if the date is lost. After a failure the delay is 10 seconds, and half as long again each time, up to an hour, for each server and for the round. RFC 8915, section 4.2 suggests up to 5 days, which would leave a node without a date long after a fault is over.
+    - **What the time service does with the result.** It takes nothing below the floor, and nothing that is uncertain by over a second or older than 10 minutes. *Differ* means that over 60 seconds lie between what the servers allow and what the node's estimate allows. The first row that fits counts:
+
+      | The date so far | The servers' time | What happens |
+      |---|---|---|
+      | None | From the floor to 400 days above it | Taken |
+      | None | Outside that | Refused. There is still no date |
+      | Any | Doesn't differ, and isn't below the floor | Taken |
+      | Any | Doesn't differ, but is below the floor | Refused, and nothing changes. The clock is a little ahead |
+      | A person's who has insisted | Differs | Refused, and nothing changes |
+      | Any | Differs, and is outside the limits | Refused, and **in dispute: `now` refuses** |
+      | A person's, in this run | Differs | Refused, and **in dispute: `now` refuses** |
+      | The servers' of this run, or the stored record's | Differs | **Taken. The servers win** |
+
+    - **So honest servers never leave a badly wrong date standing in silence.** They correct it, or `now` refuses.
+    - **A dispute ends** when a person confirms a time, when the servers' time can be taken, or with a new run. Whoever confirms in a dispute has *insisted*: until the next run, servers that differ change nothing. While it lasts, the hardware clock's offset is off the disk, or each start would give the disputed date again.
+    - **A person's word counts as one only until the hardware clock contradicts it.** After a jump it counts as the record's. So a paused virtual machine whose clock is read gets its date back from the servers. Without a clock, the pause can't be told from a person who was wrong, and `now` refuses.
+    - **An agreement that doesn't differ leaves the hardware clock's proven offset on the disk** until the next reading has proved the new one. Otherwise the disk would lack it for some 10 seconds, four times a day.
+    - **What the limits leave open.** Three of the operators, if SIDN Labs or Cambridge is one of them, or ISRG and one more certificate authority with somebody on the path, or somebody on the path who can break RSA or X25519 in time, can set any date from the floor to 400 days above it. They can do it again at each round. A date too far ahead raises the stored floor, and honest servers can't repair that. They make `now` refuse, and only a person's `go_back` lowers the floor.
+    - **What outsiders learn.** Each server that is asked sees the node's address, when it starts, and that it asks every 6 hours. A round stops when three agree, so as a rule three of the five see it. The name server and everybody on the path see the servers' names. Nobody sees the realm's name, the node's UUID or a certificate of ours.
+    - **An image keeps its list for good.** `cargo xtask time-servers` compares the roots with Mozilla's list, and asks the real servers if it is told to. It is run before each release. An image over 400 days old that never ran gets no date from servers, and needs a person.
+    - **It works over IPv6 alone,** as ASPIS does ([0089](0089-node-networking.md), rule 2, proposed). A network that only translates to IPv4 will do, if its translator uses `64:ff9b::/96`.
+    - **When a realm's node stops asking outside** is C34b's to decide.
 
 ## Consequences
 
 - **D77 is settled in part if this record is accepted,** and L34 and L38 with it. The exact protocol of rules 4 and 6 is C34b's to write down.
-- **A realm on a single Pi 4 needs a person after every power cut,** or a small add-on with a battery-backed clock. Its clock is gone when the power is, and there is no other node to ask.
-- **A paused virtual machine uses up the window.** Its count stands still, and the hardware clock doesn't. After about 55 seconds of pauses in one run, in one piece or several, dates are refused from the next reading on, until a person confirms or the node starts again. Until that reading they are given, and are wrong by the pause (rule 2). Each day allows 8.6 seconds more. A looser rule would let a broken driver move the date by as much.
+- **A realm on a single Pi 4 needs a person after every power cut** as long as no program asks public servers, or where none can be reached. Its clock is gone when the power is, and there is no other node to ask. A small add-on with a battery-backed clock helps too.
+- **Before M6, an ordinary image has no way to ask a person** ([build plan](../design/build-plan.md), C46). A node that servers left with a floor in the future stays without a date until then, or until its disk is cleared.
+- **A paused virtual machine uses up the window.** Its count stands still, and the hardware clock doesn't. After about 55 seconds of pauses in one run, in one piece or several, dates are refused from the next reading on, until a person confirms, public servers' time is taken or the node starts again. Until that reading they are given, and are wrong by the pause (rule 2). Each day allows 8.6 seconds more. A looser rule would let a broken driver move the date by as much.
 - **After a short pause the uncertainty can be too small, even once the clock was read again.** The date is then within 6 seconds of what the clock and its offset say, by the constants, until a later reading corrects it. The seeded tests saw up to 2.9 seconds.
 - **A short pause around a confirmation can go into the offset without a sign,** and stays there. What two readings can hide is about 4 seconds, if the clock was read in the hour before, and 17 seconds more for each day in which it wasn't.
-- **A pause while a person is asked, on a node whose clock isn't read, is never noticed.** The date is behind by it until somebody confirms again.
+- **A pause while a person is asked, on a node whose clock isn't read, is never noticed.** The date is behind by it until somebody confirms again. A round of public servers shows it, if it was over a minute.
 - **If the hardware clock stops together with the count, no pause is ever seen.** QEMU can be told to do that, with `-rtc clock=vm`. By default its clock follows the host's.
 - **A count that is wrong by more than 100 parts per million shows as a jump after days,** not as a wrong date. At 200 it takes about a week.
 - **On QEMU the host tells the time,** and can lie. It can also read the guest's memory.
@@ -145,21 +193,25 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 - **Hard to change later:** the date's form once it is published or stored, and the stored record's place and form once a real node has one. A new form can take another attribute. The limits are constants, and the time service's two interfaces stay unpublished until C29 and C35 have used them.
 - **Accepted records change with this one,** in a commit of their own:
   - [0015](0015-jwt-tokens-and-oidc-identity.md), rule 7 names this record as the design.
+  - [0003](0003-hybrid-post-quantum-cryptography.md), rules 1, 2 and 4, [0020](0020-realm-certificate-authority.md), rule 10 and Consequences, [0029](0029-founding-node-self-signed-certificate.md), rule 4, and [0069](0069-cryptography-libraries.md), rules 1, 2, 6, 7 and 8, name the public time servers as an exception (rule 11). [0013](0013-abnf-for-protocols-and-calls.md), rule 2 names their protocols among those that keep their own notations. Each is a commit of its own too.
   - [0021](0021-entropy-before-keys.md), Consequences, says that the node starts without a time.
-  - [0039](0039-no-uefi-runtime-services.md), rule 4 counts what the founding node's administrator vouches for as authenticated. Without that edit the first node can never have authenticated time.
+  - [0039](0039-no-uefi-runtime-services.md), rule 4 counts what the founding node's administrator vouches for as authenticated, and what its time servers agree on. Without that edit the first node can never have authenticated time.
   - [0051](0051-scheduling-timers-and-deadlines.md), rule 6 cites this record.
   - [0062](0062-core-rules-big-endian-fixed-width.md), Consequences, says where L34 is answered.
 
   [0070](0070-the-object-id-format.md), rule 5 got its rows with the interfaces: `0x0218`, `0x0228`, `0x0229` and the node object `0xf002`.
 - **Three more edits wait for the programs:** [0036](0036-qemu-configuration-and-test-builds.md), rules 2 and 6 (rule 10's test settings), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6 (the PL031's driver) and [0082](0082-supervision-of-system-servers.md), rule 2 (what happens when the service or the driver ends).
+- **More edits wait for C34c's program:** [0089](0089-node-networking.md) (TCP segments and two flows), [0082](0082-supervision-of-system-servers.md), rule 2 and [0073](0073-the-root-server-and-the-boot-manifest.md) (its entry).
 - **Still open:**
-  - Q17, above. If the answer is public time servers, they become one more kind of source, and rule 3 changes. C34a's code stays;
   - which nodes a node asks, and where it learns of them (C34b, C76);
   - on which boards the 100 parts per million hold (C63).
 
 ## References
 
 - [RFC 8915, Network Time Security for the Network Time Protocol](https://www.rfc-editor.org/rfc/rfc8915)
+- [RFC 5905, Network Time Protocol Version 4](https://www.rfc-editor.org/rfc/rfc5905), updated by [RFC 7822](https://www.rfc-editor.org/rfc/rfc7822) for the extension fields
+- [RFC 8633, Network Time Protocol Best Current Practices](https://www.rfc-editor.org/rfc/rfc8633)
+- [RFC 9293, Transmission Control Protocol](https://www.rfc-editor.org/rfc/rfc9293); [RFC 5297, AES-SIV](https://www.rfc-editor.org/rfc/rfc5297)
 - [RFC 10049, Roughtime](https://www.rfc-editor.org/rfc/rfc10049), experimental, October 2026
 - [RFC 7301, TLS Application-Layer Protocol Negotiation](https://www.rfc-editor.org/rfc/rfc7301), updated by [RFC 8447](https://www.rfc-editor.org/rfc/rfc8447)
 - [CGPM 2026, Resolution 5](https://www.bipm.org/en/cgpm-2026/resolution-5), on continuous UTC

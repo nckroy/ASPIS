@@ -26,7 +26,7 @@ The project owner decided on 2026-11-25 that ASPIS doesn't use runtime services.
 1. **ASPIS calls no UEFI runtime service.** After `ExitBootServices`, no firmware code runs at ASPIS's request. The stub doesn't call `SetVirtualAddressMap`, and the kernel doesn't map the runtime regions.
 2. **The runtime regions stay reserved.** The boot information reports them as firmware-reserved memory ([0041](0041-boot-abi.md)), so nothing reuses them.
 3. **Reset and power-off go through PSCI**, using `SYSTEM_RESET` and `SYSTEM_OFF`. The rest of power management is D56's.
-4. **Time doesn't come from firmware.** On QEMU, a driver reads the PL031. The Pi 4 has no clock to read. Either way, time a node relies on is authenticated time ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7). On a realm's founding node, a clock or a time that the realm's administrator vouches for counts as authenticated ([0088](0088-time-on-a-node-and-between-nodes.md), rule 3, proposed).
+4. **Time doesn't come from firmware.** On QEMU, a driver reads the PL031. The Pi 4 has no clock to read. Either way, time a node relies on is authenticated time ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7). On a realm's founding node, a clock or a time that the realm's administrator vouches for counts as authenticated, and so does what its public time servers agree on ([0088](0088-time-on-a-node-and-between-nodes.md), rules 3 and 11, proposed).
 5. **Boot selection doesn't use UEFI variables.** Choosing a slot and falling back after a failed boot ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 6) use files on the ESP, which GRUB and the stub can read. D146 decides the details.
 
 ## Consequences
