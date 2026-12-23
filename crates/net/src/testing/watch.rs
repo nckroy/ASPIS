@@ -275,6 +275,9 @@ pub struct Watched {
     pub frames: Vec<Vec<u8>>,
     /// Datagrams that it delivered, until somebody takes them.
     pub got: Vec<Got>,
+    /// The same for the time's two sessions.
+    #[cfg(feature = "time-flows")]
+    pub got_time: Vec<(Session, Got)>,
     /// Every line since the start.
     pub lines: Vec<Line>,
     /// How many datagrams waited, and how many of those were given up.
@@ -333,6 +336,10 @@ pub struct Watched {
 pub const ROLE: u32 = 1;
 /// The session that every test uses.
 pub const SESSION: Session = 7;
+/// The sessions of the time's datagrams and of its segments, with their roles.
+/// Only inputs of `net-stack` have them.
+#[cfg(feature = "time-flows")]
+pub const TIME: [(u32, Session); 2] = [(4, 8), (5, 9)];
 
 impl Watched {
     /// A stack with one open flow, and no link.
@@ -354,6 +361,8 @@ impl Watched {
             did: Vec::new(),
             frames: Vec::new(),
             got: Vec::new(),
+            #[cfg(feature = "time-flows")]
+            got_time: Vec::new(),
             lines: Vec::new(),
             parked: 0,
             given_up: 0,
@@ -545,6 +554,27 @@ impl Watched {
     /// Sends `data`, and gives its slot. A slot that is refused is free
     /// again.
     pub fn send(&mut self, d: &Outbound, data: &[u8], now: u64) -> (u16, Sent) {
+        self.called.insert(d.remote);
+        self.send_as(SESSION, d, data, now)
+    }
+
+    /// The same as another session, for strangers. **It makes no entry for a
+    /// neighbor that is no name server's.**
+    #[cfg(feature = "time-flows")]
+    pub fn send_time(
+        &mut self,
+        session: Session,
+        d: &Outbound,
+        data: &[u8],
+        now: u64,
+    ) -> (u16, Sent) {
+        if self.stack.dns_servers().any(|ip| ip == d.remote) {
+            self.called.insert(d.remote);
+        }
+        self.send_as(session, d, data, now)
+    }
+
+    fn send_as(&mut self, session: Session, d: &Outbound, data: &[u8], now: u64) -> (u16, Sent) {
         self.now = now;
         // Fewer wait than there are slots, so this ends.
         loop {
@@ -559,10 +589,9 @@ impl Watched {
             length: data.len() as u16,
             ..*d
         };
-        self.called.insert(d.remote);
-        self.slots.insert(slot, (SESSION, data.to_vec()));
+        self.slots.insert(slot, (session, data.to_vec()));
         let mut out = Recorder::default();
-        let sent = self.stack.send(SESSION, &d, now, &mut out);
+        let sent = self.stack.send(session, &d, now, &mut out);
         let went = out
             .0
             .iter()
@@ -586,10 +615,26 @@ impl Watched {
     /// once.
     pub fn close(&mut self, again: bool) {
         self.stack.close(SESSION);
-        self.slots.clear();
+        self.slots.retain(|_, (of, _)| *of != SESSION);
         if again {
             assert!(self.stack.open(Some(ROLE), SESSION).is_some());
         }
+        self.stack.audit().unwrap();
+    }
+
+    /// One of the time's flows opens, or opens again with another port.
+    #[cfg(feature = "time-flows")]
+    pub fn open_time(&mut self, (role, session): (u32, Session)) {
+        let random = self.rng.octets();
+        let port = self.stack.flow_port(session);
+        assert!(
+            self.stack
+                .open_random(Some(role), session, &random)
+                .is_some()
+        );
+        let new = self.stack.flow_port(session).expect("it is open");
+        assert!(new >= 49152 && Some(new) != port, "{new} after {port:?}");
+        self.slots.retain(|_, (of, _)| *of != session);
         self.stack.audit().unwrap();
     }
 
@@ -798,6 +843,8 @@ impl Watched {
                     assert_eq!(of, *session);
                     let mut frame = [0; 1514];
                     let n = headers.write(&mut frame, &data).unwrap();
+                    #[cfg(feature = "time-flows")]
+                    self.is_the_flows(*session, &frame[..n], &data);
                     self.sent(&frame[..n], None);
                     self.frames.push(frame[..n].to_vec());
                 }
@@ -807,8 +854,13 @@ impl Watched {
                     assert_eq!(of, *session);
                 }
                 Did::Deliver(session, got) => {
-                    assert_eq!(*session, SESSION);
                     assert!(self.uses(got.local));
+                    #[cfg(feature = "time-flows")]
+                    if *session != SESSION {
+                        self.got_time.push((*session, got.clone()));
+                        continue;
+                    }
+                    assert_eq!(*session, SESSION);
                     self.got.push(got.clone());
                 }
                 Did::Keep(keep) => {
@@ -862,6 +914,23 @@ impl Watched {
         let leased = self.stack.leased().map(|(ip, _)| ip);
         self.leased = leased.filter(|ip| self.uses(*ip));
         self.check_ends();
+    }
+
+    /// What goes out for one of the time's flows has its port, and is a
+    /// segment to the one port there exactly if it is the segments' flow. The
+    /// rest is as the client wrote it.
+    #[cfg(feature = "time-flows")]
+    fn is_the_flows(&self, session: Session, frame: &[u8], data: &[u8]) {
+        let (next, packet) = (frame[20], &frame[54..]);
+        let port = |at: usize| u16::from_be_bytes([packet[at], packet[at + 1]]);
+        assert_eq!(Some(port(0)), self.stack.flow_port(session));
+        if session != TIME[1].1 {
+            assert_eq!((next, &packet[8..]), (17, data));
+            return;
+        }
+        assert_eq!((next, port(2)), (6, 4460));
+        assert_eq!(packet[4..16], data[4..16]);
+        assert_eq!(packet[18..], data[18..]);
     }
 
     /// An address may be used: a probe went out for it, a second passed, and

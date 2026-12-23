@@ -31,6 +31,8 @@ use super::{
     repair, udp,
     watch::{Did, Seen, Watched, to},
 };
+#[cfg(feature = "time-flows")]
+use super::{tcp, watch::TIME};
 use crate::{
     Mac, Prefix,
     dhcp::{Ignored, SERVERS},
@@ -95,6 +97,16 @@ pub const KINDS: &[&str] = &[
     "unhidden",
     // It found itself in another network, and took another name there.
     "renamed",
+    // The time's flows: what went, what was refused as a neighbor's, and
+    // what came.
+    #[cfg(feature = "time-flows")]
+    "time-sent",
+    #[cfg(feature = "time-flows")]
+    "time-refused",
+    #[cfg(feature = "time-flows")]
+    "time-datagram",
+    #[cfg(feature = "time-flows")]
+    "time-segment",
 ];
 
 struct Reader<'a>(&'a [u8]);
@@ -174,6 +186,9 @@ struct Run {
     sent: Vec<Vec<u8>>,
     /// The last neighbors that it asked for.
     asked: Vec<Ipv6Addr>,
+    /// The time's flows are open.
+    #[cfg(feature = "time-flows")]
+    has_time: bool,
 }
 
 impl Run {
@@ -210,6 +225,8 @@ impl Run {
             self.met.insert("named");
         }
         self.w.got.clear();
+        #[cfg(feature = "time-flows")]
+        self.w.got_time.clear();
         for line in self.w.lines.drain(..) {
             self.met.insert(match line {
                 Line::LinkUp(_) => "link-up",
@@ -377,6 +394,86 @@ impl Run {
         self.frame(&dhcp::frame(PEER, PEER_MAC, node, &octets));
     }
 
+    /// The time's flows. The lowest bit of `how` picks the one of datagrams
+    /// or the one of segments, and the rest what happens.
+    #[cfg(feature = "time-flows")]
+    fn time(&mut self, how: u8, [what, whom]: [u8; 2]) {
+        let flow = TIME[usize::from(how % 2)];
+        let session = flow.1;
+        let Some(port) = self.w.stack.flow_port(session) else {
+            // The input didn't ask for these flows.
+            return;
+        };
+        let tcps = session == TIME[1].1;
+        let theirs = if tcps { 4460 } else { 123 };
+        let now = self.w.now;
+        match how / 2 {
+            // It sends to a server, or to somebody on the link.
+            n @ 0..3 => {
+                let remote = match (n, whom) {
+                    (0, _) => FAR,
+                    (_, 0) => self.own(what),
+                    (_, n) => Ipv6Addr::from_bits(prefix(0).to_bits() | u128::from(n)),
+                };
+                let mut d = to(remote);
+                (d.unproved, d.remote_port) = (true, theirs);
+                if n == 2 {
+                    d.remote_port = what.into();
+                }
+                // A header that lies.
+                let length = nth(&[20, 21, 100, 1232, 1452, 1453], what);
+                let (_, sent) = self.w.send_time(session, &d, &[0x5a; 1500][..length], now);
+                let own = remote == self.own(what);
+                let named = self.w.stack.dns_servers().any(|ip| ip == remote);
+                match sent {
+                    Sent::Out | Sent::Parked => {
+                        // To a neighbor nothing goes at all, as `Watched` sees.
+                        assert!(!own || named, "the node calls itself");
+                        self.met.insert("time-sent");
+                    }
+                    Sent::Refused(Refused::NotAllowed) => {
+                        self.met.insert("time-refused");
+                    }
+                    Sent::Refused(_) => {}
+                }
+            }
+            // A packet comes, whose ports may be a little off.
+            3 | 4 => {
+                let own = self.own(whom);
+                let off = |bit: u8| u16::from(what & bit != 0);
+                let (from, to) = (theirs ^ off(1), port ^ off(2));
+                let other = what & 4 != 0;
+                let data = &[0x33; 40][..usize::from(what >> 3)];
+                let segment = tcps != other;
+                let packet = match segment {
+                    true => tcp(from, to, data),
+                    false => udp(from, to, data),
+                };
+                let upper = if segment { 6 } else { 17 };
+                let frame = Frame::new(own, 60, upper, packet).from(FAR);
+                // `repair` knows where TCP has its checksum.
+                let mut frame = frame.with(|f| f.sum = false).octets();
+                repair(&mut frame);
+                self.w.got_time.clear();
+                self.frame(&frame);
+                // Datagrams come from any port, and segments from one.
+                let right = !other && to == port && (from == theirs || !tcps);
+                let got = core::mem::take(&mut self.w.got_time);
+                assert!(right || got.is_empty(), "{got:?} isn't for it");
+                if let [(of, got)] = &got[..] {
+                    assert_eq!((*of, got.remote, got.remote_port), (session, FAR, from));
+                    let name = if segment {
+                        "time-segment"
+                    } else {
+                        "time-datagram"
+                    };
+                    self.met.insert(name);
+                }
+            }
+            _ => self.w.open_time(flow),
+        }
+    }
+
     fn step(&mut self, input: &mut Reader<'_>) {
         let tag = input.octet();
         let (step, how) = (tag % 8, tag / 8);
@@ -468,6 +565,11 @@ impl Run {
                 let frame = Frame::new(NODES, 255, 58, packet).from(router(r));
                 self.frame(&frame.with(|f| f.from = mac).octets());
             }
+            #[cfg(feature = "time-flows")]
+            CHANGE if self.has_time && (TIME_DOES..SERVER_SAYS).contains(&how) => {
+                let rest = [input.octet(), input.octet()];
+                self.time(how - TIME_DOES, rest);
+            }
             CHANGE if how >= SERVER_SAYS => {
                 let rest = [input.octet(), input.octet(), input.octet()];
                 self.server_says(how - SERVER_SAYS, rest);
@@ -517,6 +619,13 @@ const CHANGE: u8 = 6;
 const STRANGER: u8 = 7;
 /// From here on, [`CHANGE`]'s `how` is a message of a DHCPv6 server.
 const SERVER_SAYS: u8 = 24;
+/// From here on it is something with the time's flows, if they are open.
+#[cfg(feature = "time-flows")]
+const TIME_DOES: u8 = 12;
+/// The bit of the first octet that opens them. Without it an input means what
+/// it meant before there were such flows.
+#[cfg(feature = "time-flows")]
+const HAS_TIME: u8 = 32;
 
 /// Runs an input, and says what it brought about. It panics when something
 /// is wrong.
@@ -534,7 +643,13 @@ pub fn run(input: &[u8]) -> Vec<&'static str> {
         met: BTreeSet::new(),
         sent: Vec::new(),
         asked: Vec::new(),
+        #[cfg(feature = "time-flows")]
+        has_time: how & HAS_TIME != 0,
     };
+    #[cfg(feature = "time-flows")]
+    if run.has_time {
+        TIME.into_iter().for_each(|flow| run.w.open_time(flow));
+    }
     run.w.up(0);
     run.note();
     for _ in 0..STEPS {
@@ -788,6 +903,39 @@ pub fn seeds() -> Vec<(String, Vec<u8>)> {
             s.add(n % 8, n / 8, &[n, n / 3])
         }),
     );
+    #[cfg(feature = "time-flows")]
+    {
+        // Every step with them, before there is a router and after it. The name
+        // server of `announced` is behind it.
+        let all = |s: Script| {
+            many(s, 12, &|s, how| {
+                many(s, 12, &|s, n| {
+                    s.add(CHANGE, TIME_DOES + how, &[n * 11, n % 3])
+                })
+                .timers(1)
+            })
+        };
+        // `settled` has an answer without the flag that says "router".
+        let routed = || {
+            let s = Script::new(HAS_TIME).checked();
+            let s = s.add(ANNOUNCE, 0, &[0, 0, 0]).checked().send(0);
+            s.add(ANSWER, 8, &[2]).timers(2)
+        };
+        let s = Script::new(HAS_TIME).checked();
+        add("time-without-a-router", all(s).timers(8));
+        let s = all(routed());
+        add("time-with-a-router", s.timers(8));
+        // Each kind of packet that comes for it, and what doesn't fit.
+        let s = many(routed(), 64, &|s, n| {
+            s.add(CHANGE, TIME_DOES + 6 + n % 2, &[n / 2, 1])
+        });
+        add("time-packets", s);
+        // The network server's flow waits for a peer meanwhile.
+        let s = many(routed(), 60, &|s, n| {
+            s.send(128 + n).add(CHANGE, TIME_DOES + 2 + n % 2, &[0, n])
+        });
+        add("time-and-neighbors", s.timers(20));
+    }
     let mut longest = Script::new(0).settled();
     while longest.0.len() < INPUT_MAX {
         longest = longest.raw(&good[good.len() - 1].1);
