@@ -921,7 +921,7 @@ The reply cache lets a server run each request at most once and replay its reply
 - **A method stopped half way**, in a thread that was abandoned, becomes a cached failed `internal`. It never goes back to "not seen".
 - **A replayed reply whose session capability has since been released** answers `session_ended`, outcome failed, since the method ran.
 - **`aspis.rpc` 1.0 needs no new minor.** `overloaded` already means "retry later". `resource_limit` would be wrong: its disposition is 0, "don't retry unchanged", and its `limit_kind` has no value for the reply cache.
-- **A restarted manager** answers old badges with `session_ended`, so nothing runs twice. If supervision (C73) ever restores session tables, it must restore the reply cache with them.
+- **A restarted manager** answers old badges with `session_ended`, so nothing runs twice. Supervision (C73) restores no session table: the root server only mints the grants again, and the clients bind anew ([0082](../decisions/0082-supervision-of-system-servers.md), rule 4). If that ever changes, the reply cache must come back with the sessions.
 - **Checked** by a TLA+ model, `specs/ReplyCache.tla`, and by traces of the code that TLC validates against it ([Model checking](#model-checking)).
 
 ### The system errors
