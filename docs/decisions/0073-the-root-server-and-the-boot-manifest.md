@@ -88,7 +88,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
 
    **Every entry has two jobs,** a service job and an instance job ([0082](0082-supervision-of-system-servers.md), rule 3), which the root server makes (C19). The entry gives the pages the instance job reserves, the limit it may borrow up to, its share of each core, and the size of each job's piece of untyped memory. The root server makes every service job, with its reservation, before it starts the first entry, so no early entry can borrow what a later one was promised.
 
-   A storage server also keeps a cache job for the objects it backs ([0077](0077-the-object-store-and-the-storage-servers.md), rule 7). Only a manager can register a job with the memory server ([0074](0074-the-memory-server.md), rule 6). The root server registers each entry's instance job, right before the run's spawn, and takes it off the list when the job has ended (C83). Who creates the cache job is open, for C22; whoever does registers it the same way.
+   A storage server also keeps a cache job for the objects it backs ([0077](0077-the-object-store-and-the-storage-servers.md), rule 7). The root server makes it for each run, as a child of the entry's service job beside the instance job, and ends it after the instance job (C22's default). The entry gives the pages it reserves, `cache_pages`, the most it may hold, `cache_limit_pages`, and the size of its piece of untyped memory as a power of two, `cache_piece_bits`. All three are 0 in an entry without a cache job. Only a manager can register a job with the memory server ([0074](0074-the-memory-server.md), rule 6). The root server registers each entry's instance job, right before the run's spawn, and takes it off the list when the job has ended (C83). It registers the cache job in the same way. The manifest's check holds a cache job to its rules already, and then refuses it until C22 builds it in the root server.
 
    A server that the root server may debug or dump runs in a job made for it alone ([0060](0060-processes-native-spawn-and-elf.md), rule 7; [0061](0061-debugging.md), rule 4). For a restartable server, the instance job is that job.
 3. **Entries start in manifest order.** Each starts when the entry before it reports ready, through `aspis.manager/1`'s `ready` ([0072](0072-the-bind-interface-and-bootstrap-binding.md), rule 5), or when a named condition holds, such as "gate open". Each wait has a boot deadline.
@@ -177,7 +177,7 @@ The project owner accepted every recommendation on 2026-12-14. One of them chang
   - `aspis.root/1` (rule 6) has its first methods, from C72, and `aspis.device_authority/1` its one, from C20b.
 - **In M4** the manifest gains the key service, the network driver and the network server after the name service (C25, C75).
 - **Still open, each with its owner:**
-  - who creates the cache job (rule 2; C22);
+  - building the cache job (rule 2; C22);
   - the environment's lasting format ([design backlog, D107](../design/design-backlog.md#m7-workloads-and-discovery)). Until then it is `NAME=value` with a zero octet after each, one page at most, and names that start with `ASPIS_` are the root server's;
   - the headroom's value on the Raspberry Pi 4 ([0074](0074-the-memory-server.md), rule 10). On QEMU it is measured;
   - each entry's restart class and its tuning ([0082](0082-supervision-of-system-servers.md), C73);
