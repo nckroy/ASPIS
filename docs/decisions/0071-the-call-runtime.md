@@ -4,7 +4,7 @@
 # 0071. The call runtime: request IDs, the reply cache and deadlines
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -120,7 +120,7 @@ stateDiagram-v2
 - **The digest is SHA3-256,** by the project owner's decision of 2026-12-14: [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 names the SHA-3 family for hashing in constructs ASPIS defines. The store makes its block keys with SHA3-256 for the same reason ([0077](0077-the-object-store-and-the-storage-servers.md), rule 5).
 - **Idempotent methods aren't cached.** NFSv4.1 caches even idempotent writes, so that an old copy can't land after a newer one. ASPIS leaves that hazard to a method's author, who doesn't mark an order-sensitive write `[idempotent]`.
 - **A retried `session_dup` may mint a second badge**, since protocol methods aren't cached. The extra badge ends with the session: in M3, at the latest when its grant's sessions end ([0066](0066-capability-parameters-and-server-streams.md), rule 5).
-- **A restarted manager starts with an empty cache.** It answers the old badges `session_ended`, refused, so nothing runs twice. That holds because a new instance never mints a badge an earlier one minted; how it avoids them is C73's ([0082](0082-supervision-of-system-servers.md), rule 4). If C73 ever restores a manager's session table across a restart, it restores the reply cache with it, or ends those sessions.
+- **A restarted manager starts with an empty cache.** It answers the old badges `session_ended`, refused, so nothing runs twice. That holds because a new instance never mints a badge an earlier one minted; the run's number, which each badge carries, keeps them apart ([0082](0082-supervision-of-system-servers.md), rule 4). If a later chunk ever restores a manager's session table across a restart, it restores the reply cache with it, or ends those sessions.
 - **`fork` re-keys the prefix** (rule 1), and duplicates each owned session rather than sharing its badge. The process server builds both in C41 ([design backlog, D95](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [kernel specification K10](../design/kernel-specification.md#k10-what-fork-copies)).
 - **A manager never hands out its unbadged endpoint capability.** The cache's key, like every decision a server makes from a badge, is only as good as that.
 - **Still open, each with its owner:** network server A's default, its per-channel defaults and whether a deterministic prefix may cross nodes (C29); keeping an exported session's entries for the full time (rule 4), and whether its network server may let a client send the same ID again after an indeterminate answer (C29); keeping network server A's retries of calls with no deadline inside the window (C29); `fork`'s re-keying (C41). L23's and L24's values may still be tuned by C18's and C29's measurements, through a minor of `aspis.rpc` (L23) or an edit of the specification (L24).
