@@ -720,7 +720,7 @@ D172 was added on 2026-12-22 and is numbered out of order.
 **D59. The key service, and where signing happens**
 
 - **Decide:** the key service's interface (generating keys, and signing by capability); whether the CAs, the provider, the authorization service and the federation entity sign through it. Program instances' keys join this question (D58).
-- **Why open:** cryptography runs in "the network server and a key service" ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6), and the secret store's keys come from the key service ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 8), but the signers are services of their own ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 4; [0020](../decisions/0020-realm-certificate-authority.md), rule 6).
+- **Why open:** cryptography runs in servers, among them "a key service" ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 6), and the secret store's keys come from the key service ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 8), but the signers are services of their own ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 4; [0020](../decisions/0020-realm-certificate-authority.md), rule 6).
 - **Options:** every signer signs through the key service by capability and never holds its key.
 - **Blocks:** C25. **Depends on:** D28, D33.
 
