@@ -125,7 +125,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
     say!(
         p,
         "ready: the device {requester:#06x} is {}",
-        if rng.virtio.translated() {
+        if rng.device.translated() {
             "behind an IOMMU"
         } else {
             "not behind an IOMMU"
@@ -138,7 +138,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
             service = service.again(p, &mut binder);
             continue;
         }
-        let n = rng.read_or_end(p, &mut samples);
+        let n = rng.read_or_end(&mut samples);
         let sent = service.submit(samples.get(..n).unwrap_or(&[]));
         samples.zeroize();
         given += 1;

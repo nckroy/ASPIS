@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use aspis_driver::net::{
     BUFFER, EACH_WAY, Ended, Error, Events, Frame, HEADER, Link, MAX_FRAME, MIN_FRAME, PAGES,
-    SHAPE, SLOT, SLOTS, feature,
+    SEND_MS, SHAPE, SLOT, SLOTS, feature,
 };
 use aspis_driver::{Buffer, Device as _};
 use aspis_virtio::Fault;
@@ -522,6 +522,82 @@ fn a_device_that_never_stops_breaking() {
     assert_eq!(received(&mut l, &[]).len(), 1);
 }
 
+/// A device that takes frames and never sends them is reset after a while,
+/// with nothing from it or from the client: the driver knows when to look.
+#[test]
+fn a_device_that_keeps_what_it_is_to_send() {
+    let net = Net::new();
+    let mut l = opened(&net);
+    assert_eq!(l.due(), None, "nothing is out");
+    net.with(|n| n.holds = true);
+    let send = |l: &mut Driver, slots: std::ops::Range<u16>| {
+        let frames: Vec<_> = slots.map(|s| put(l, s, &frame(1, 60))).collect();
+        assert_eq!(l.send(ME, &frames), Ok(frames.len() as u16));
+    };
+    send(&mut l, FIRST..FIRST + 8);
+    assert_eq!(l.due(), Some(SEND_MS));
+    l.device.pass(2_000);
+    send(&mut l, FIRST + 8..SLOTS as u16);
+    // The oldest counts, and a look before its time changes nothing.
+    let before = (l.info(ME).link_changes, l.device.resets, l.events.now);
+    for left in [3_000, 1_000, 1] {
+        let passes = l.due().expect("frames are out") - left;
+        l.device.pass(passes);
+        assert_eq!(l.due(), Some(left));
+        l.look().expect("a look");
+    }
+    let now = (l.info(ME).link_changes, l.device.resets, l.events.now);
+    assert_eq!(now, before);
+    assert!(l.sent(ME).expect("a sent").as_slice().is_empty());
+
+    l.device.pass(1);
+    assert_eq!(l.due(), Some(0));
+    l.look().expect("a look");
+    assert_eq!(l.device.lines, ["it didn't send a frame in time"]);
+    assert_eq!(l.device.resets, before.1 + 1);
+    assert_eq!(l.info(ME).link_changes, before.0 + 1);
+    assert!(l.events.now > before.2, "nobody told the client");
+    assert_eq!(l.due(), None);
+    let free = l.sent(ME).expect("a sent").as_slice().to_vec();
+    assert_eq!(free, (FIRST..SLOTS as u16).collect::<Vec<_>>());
+
+    // It works again, and what it does in time is no failure.
+    send(&mut l, FIRST..FIRST + 1);
+    l.device.pass(SEND_MS - 1);
+    net.with(|n| n.holds = false);
+    // The look is late, and the frame isn't.
+    l.device.pass(10_000);
+    l.look().expect("a look");
+    assert_eq!(net.sent().len(), 1);
+    assert_eq!((l.device.lines.len(), l.due()), (1, None));
+}
+
+/// Whichever call comes first finds the frame that is late.
+#[test]
+fn a_call_finds_a_late_frame_too() {
+    type Call = fn(&mut Driver);
+    let calls: [Call; 3] = [
+        |l| assert!(l.receive(ME, &[]).expect("a receive").as_slice().is_empty()),
+        |l| assert_eq!(l.sent(ME).expect("a sent").as_slice(), [FIRST]),
+        |l| {
+            let f = put(l, FIRST + 1, &frame(2, 60));
+            assert_eq!(l.send(ME, &[f]), Ok(1));
+        },
+    ];
+    for call in calls {
+        let net = Net::new();
+        let mut l = opened(&net);
+        net.with(|n| n.holds = true);
+        let f = put(&mut l, FIRST, &frame(1, 60));
+        assert_eq!(l.send(ME, &[f]), Ok(1));
+        l.device.pass(SEND_MS);
+        let before = l.info(ME).link_changes;
+        call(&mut l);
+        assert_eq!(l.info(ME).link_changes, before + 1);
+        assert_eq!(l.device.lines, ["it didn't send a frame in time"]);
+    }
+}
+
 #[test]
 fn a_device_that_comes_back_as_another() {
     let net = Net::new();
@@ -604,7 +680,13 @@ fn a_client_on_a_bad_network() {
                         net.comes(&f);
                     }
                 }
-                3 | 4 => interrupt(&mut l),
+                3 | 4 => {
+                    // Enough for a frame that is held to get late.
+                    if rng.once_in(4) {
+                        l.device.pass(rng.below(4_000));
+                    }
+                    interrupt(&mut l);
+                }
                 5 | 6 => {
                     let n = rng.below(mine.len() as u64 + 1) as usize;
                     let back: Vec<_> = mine.drain(..n).collect();

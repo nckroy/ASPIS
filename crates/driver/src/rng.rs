@@ -8,9 +8,10 @@ use aspis_virtio::queue::RINGS;
 use aspis_virtio::{Broken, Fault, Features, Refused, Segment, Shared};
 use zeroize::Zeroize;
 
+use crate::device::watch;
 use crate::pci::Function;
 use crate::virtio::{Shape, Virtio};
-use crate::{Device, Process, now_ms, say};
+use crate::{Device, Process};
 
 /// How many octets one request asks for.
 pub const OCTETS: usize = 512;
@@ -18,7 +19,8 @@ pub const OCTETS: usize = 512;
 /// rings have the page before it.
 pub const DATA_PART: usize = 1;
 const DATA: usize = RINGS;
-const SHAPE: Shape<1> = Shape {
+/// What the driver wants of its device.
+pub const SHAPE: Shape<1> = Shape {
     parts: &[1, 1],
     rings: [0],
     // The device has no features of its own.
@@ -31,11 +33,6 @@ const SHAPE: Shape<1> = Shape {
 
 /// How long the device has for an answer, in milliseconds.
 pub const ANSWER_MS: u64 = 10_000;
-/// How long the driver waits at once before it asks the device whether it
-/// needs a reset: that has no interrupt here.
-const LOOK_MS: u64 = 500;
-/// Most waits for one answer, whatever the clock and the interrupts do.
-const LOOKS: u64 = 10 * ANSWER_MS / LOOK_MS;
 
 /// Why the device gave nothing. Only a reset helps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,32 +70,42 @@ impl From<Fault> for Failed {
 }
 
 /// The device.
-pub struct Rng<'c> {
-    pub virtio: Virtio<'c, 1>,
+pub struct Rng<D> {
+    pub device: D,
     /// Each request's number, so that an answer is held to its request.
     number: u32,
 }
 
-impl<'c> Rng<'c> {
+impl<'c> Rng<Virtio<'c, 1>> {
     /// Opens the function. [`Rng::start`] makes the device ready.
-    pub fn open(p: &mut Process<'_, '_>, function: Function<'c>) -> Rng<'c> {
-        Rng {
-            virtio: Virtio::open(p, function, SHAPE, None),
-            number: 0,
-        }
+    pub fn open(p: &mut Process<'_, '_>, function: Function<'c>) -> Self {
+        Rng::of(Virtio::open(p, function, SHAPE, None))
+    }
+
+    /// How many interrupts the device sent.
+    pub fn interrupts(&self) -> u64 {
+        let [irq] = &self.device.irqs;
+        irq.seen()
+    }
+}
+
+impl<D: Device<1>> Rng<D> {
+    /// The same for a device that is open.
+    pub fn of(device: D) -> Self {
+        Rng { device, number: 0 }
     }
 
     /// Resets the device and lets it work.
     pub fn start(&mut self) -> Result<(), Fault> {
-        self.virtio.settle()?;
-        self.virtio.run()
+        self.device.settle()?;
+        self.device.run()
     }
 
     /// Starts it, or starts it again after a failure. A device that can't be
     /// reset ends the driver.
     pub fn start_or_end(&mut self) {
         if let Err(e) = self.start() {
-            self.virtio.failed(&e);
+            self.device.failed(&e);
             panic!("the device doesn't start: {e}");
         }
     }
@@ -108,8 +115,9 @@ impl<'c> Rng<'c> {
     pub fn read(&mut self, out: &mut [u8; OCTETS]) -> Result<usize, Failed> {
         let n = self.request()?;
         let to = out.get_mut(..n).unwrap_or_default();
-        self.virtio.memory.copy_out(DATA, to);
-        self.virtio.memory.copy_in(DATA, &[0; OCTETS]);
+        let memory = self.device.held().memory;
+        memory.copy_out(DATA, to);
+        memory.copy_in(DATA, &[0; OCTETS]);
         // Random octets are all zero once in 2^64 answers of this length.
         if n >= 8 && to.iter().all(|&o| o == 0) {
             return Err(Failed::Unwritten(n));
@@ -119,19 +127,19 @@ impl<'c> Rng<'c> {
 
     /// The same, with one more try after a reset. A second failure ends the
     /// driver.
-    pub fn read_or_end(&mut self, p: &Process<'_, '_>, out: &mut [u8; OCTETS]) -> usize {
+    pub fn read_or_end(&mut self, out: &mut [u8; OCTETS]) -> usize {
         let why = match self.read(out) {
             Ok(n) => return n,
             Err(e) => e,
         };
-        self.virtio.failed(&why);
+        self.device.failed(&why);
         self.start_or_end();
-        say!(p, "the device was reset");
+        self.device.say(format_args!("the device was reset"));
         match self.read(out) {
             Ok(n) => n,
             Err(e) => {
                 out.zeroize();
-                self.virtio.failed(&e);
+                self.device.failed(&e);
                 panic!("the device failed again after its reset: {e}");
             }
         }
@@ -140,43 +148,32 @@ impl<'c> Rng<'c> {
     /// One request. How many octets the device wrote.
     fn request(&mut self) -> Result<usize, Failed> {
         self.number = self.number.wrapping_add(1);
-        let v = &mut self.virtio;
-        let ([queue], [irq]) = (&mut v.queues, &mut v.irqs);
+        let number = self.number;
+        let start = self.device.now_ms();
+        let held = self.device.held();
+        let ([queue], memory) = (held.queues, held.memory);
         let data = [Segment::writable(DATA, OCTETS as u32)];
-        queue
-            .submit(&mut v.memory, &data, self.number)
-            .map_err(Failed::Refused)?;
-        v.transport.notify(&mut v.memory, queue)?;
-        let start = now_ms();
-        for _ in 0..LOOKS {
-            let late = now_ms().saturating_sub(start) >= ANSWER_MS;
-            if irq.wait_for(LOOK_MS) {
-                irq.done();
-            }
-            // The device first, and the clock, read before it, second.
-            let done = queue.poll(&mut v.memory).map_err(Failed::Broken)?;
+        let submitted = queue.submit(memory, &data, number);
+        submitted.map_err(Failed::Refused)?;
+        held.transport.notify(memory, queue)?;
+        let done = watch(&mut self.device, start, ANSWER_MS, |device| {
+            let held = device.held();
+            let [queue] = held.queues;
+            let done = queue.poll(held.memory).map_err(Failed::Broken)?;
             if let Some(c) = done.as_slice().first() {
                 // One request is out, and the queue holds a completion to
                 // it, so the number says nothing new.
-                debug_assert_eq!(c.tag, self.number);
+                debug_assert_eq!(c.tag, number);
                 return match c.octets as usize {
                     0 => Err(Failed::Empty),
-                    n => Ok(n),
+                    n => Ok(Some(n)),
                 };
             }
-            if v.transport.needs_reset() {
+            if held.transport.needs_reset() {
                 return Err(Fault::NeedsReset.into());
             }
-            if late {
-                break;
-            }
-        }
-        Err(Failed::Late)
-    }
-
-    /// How many interrupts the device sent.
-    pub fn interrupts(&self) -> u64 {
-        let [irq] = &self.virtio.irqs;
-        irq.seen()
+            Ok(None)
+        })?;
+        done.ok_or(Failed::Late)
     }
 }

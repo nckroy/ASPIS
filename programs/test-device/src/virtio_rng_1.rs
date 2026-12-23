@@ -17,6 +17,7 @@
 use aspis_boot::check::KEEP_MEMORY;
 use aspis_driver::pci::Function;
 use aspis_driver::rng::{DATA_PART, Failed, OCTETS, Rng};
+use aspis_driver::virtio::Virtio;
 use aspis_driver::{Device as _, Process, opts, say, stay};
 use aspis_interfaces::aspis::pci::v1 as pci;
 use aspis_rt::interfaces::device::v1 as device;
@@ -68,7 +69,7 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
 const INTERRUPT_LOOKS: u32 = 100;
 
 /// The device gives random octets, and an interrupt with them.
-fn works(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
+fn works(p: &Process<'_, '_>, rng: &mut Rng<Virtio<'_, 1>>) {
     let mut out = [0; OCTETS];
     let before = rng.interrupts();
     match rng.read(&mut out) {
@@ -76,19 +77,19 @@ fn works(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
             let zeros = out[..n].iter().filter(|&&o| o == 0).count();
             assert!(n < 64 || zeros < n / 4, "{zeros} zeros of {n}");
             // The answer may have been seen before its interrupt.
-            let came = |rng: &Rng<'_>| rng.interrupts() > before;
+            let came = |rng: &Rng<Virtio<'_, 1>>| rng.interrupts() > before;
             for _ in 0..INTERRUPT_LOOKS {
                 if came(rng) {
                     break;
                 }
-                let [irq] = &mut rng.virtio.irqs;
+                let [irq] = &mut rng.device.irqs;
                 irq.wait_for(100);
             }
             assert!(came(rng), "no interrupt for an answer");
             say!(p, "run {}: the device gave {n} octets", p.run);
         }
         Err(e) => {
-            rng.virtio.failed(&e);
+            rng.device.failed(&e);
             panic!("no random octets: {e}");
         }
     }
@@ -127,14 +128,14 @@ fn table(p: &Process<'_, '_>, function: &mut Function<'_>) {
     say!(p, "run 1: BAR {index} has the table, and stays with pcie");
 }
 
-fn lose(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
-    let before = rng.virtio.faults().count;
+fn lose(p: &Process<'_, '_>, rng: &mut Rng<Virtio<'_, 1>>) {
+    let before = rng.device.faults().count;
     assert_eq!(before, 0, "faults of a device that works");
-    if !rng.virtio.translated() {
+    if !rng.device.translated() {
         say!(p, "run 2: no IOMMU, so nothing refuses the device");
         return;
     }
-    rng.virtio.unmap(DATA_PART);
+    rng.device.unmap(DATA_PART);
     let mut out = [0; OCTETS];
     let e = match rng.read(&mut out) {
         Ok(n) => panic!("{n} octets came to memory that isn't mapped"),
@@ -142,8 +143,8 @@ fn lose(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
     };
     // It says that all is well. Only the kernel and the memory know better.
     assert_eq!(e, Failed::Unwritten(OCTETS));
-    let f = rng.virtio.faults();
-    let from = rng.virtio.io_address(DATA_PART);
+    let f = rng.device.faults();
+    let from = rng.device.io_address(DATA_PART);
     let inside = (from..from + OCTETS as u64).contains(&f.address);
     assert!(f.count > 0 && inside && f.write, "{e}: {f:?}");
     assert_eq!(f.reason, FaultReason::TRANSLATION);
@@ -152,7 +153,7 @@ fn lose(p: &Process<'_, '_>, rng: &mut Rng<'_>) {
         "run 2: the device lost its memory: {e}, {} faults",
         f.count
     );
-    rng.virtio.map(DATA_PART);
+    rng.device.map(DATA_PART);
     rng.start_or_end();
 }
 

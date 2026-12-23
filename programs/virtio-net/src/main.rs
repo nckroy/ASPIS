@@ -33,6 +33,7 @@ use aspis_driver::{Device as _, Process, no_streams, say, worker};
 use aspis_interfaces::aspis::net::link::v1 as link;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
+use aspis_rt::time::Deadline;
 use aspis_session::Turn;
 use idl_rt::cap::CapArg;
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
@@ -198,9 +199,15 @@ fn serve(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     };
     let mut buf = [0; MAX_INLINE];
     loop {
-        match server.turn(&mut driver, &mut buf) {
+        // A device that keeps a frame may never interrupt again.
+        let due = driver.link.due().map(|ms| ms.saturating_mul(1_000_000));
+        let due = due.map(|ns| match Deadline::after(ns) {
+            Ok(d) => d.counts(),
+            Err(e) => panic!("no clock: {e:?}"),
+        });
+        match server.turn_until(&mut driver, &mut buf, due) {
             Turn::Message => {}
-            Turn::Advance(_) => {
+            Turn::Advance(_) | Turn::TimedOut => {
                 if let Err(why) = driver.link.look() {
                     ended(why);
                 }

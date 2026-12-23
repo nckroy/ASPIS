@@ -386,6 +386,10 @@ impl<const N: usize> Device<N> for Virtio<'_, N> {
         self.acknowledge();
     }
 
+    fn pause(&mut self) {
+        sleep_ms(1);
+    }
+
     fn acknowledge(&mut self) {
         for irq in self.irqs.iter().chain(&self.configuration) {
             irq.done();

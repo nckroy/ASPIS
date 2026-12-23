@@ -26,6 +26,7 @@ use aspis_interfaces::aspis::block::v1::consts::SECTOR_SIZE;
 use aspis_virtio::queue::RINGS;
 use aspis_virtio::{Broken, Fault, Features, Refused, Registers, Segment, Shared, Transport};
 
+use crate::device::watch;
 use crate::virtio::Shape;
 use crate::{Buffer, Device};
 
@@ -37,9 +38,6 @@ pub const FLUSH_MS: u64 = 15_000;
 pub const RESET_MS: u64 = aspis_virtio::transport::RESET_MS;
 /// The longest that one call takes, at a disk that fails.
 pub const LONGEST_MS: u64 = FLUSH_MS + RESET_MS;
-/// How long the driver waits at once before it asks the disk whether it
-/// needs a reset: that has no interrupt here.
-const LOOK_MS: u64 = 500;
 
 /// A sector, in octets.
 pub const SECTOR: usize = SECTOR_SIZE as usize;
@@ -421,20 +419,17 @@ impl<D: Device<1>, B: Buffer> Disk<D, B> {
         let told = held.transport.notify(memory, queue);
         told.map_err(Failed::Fault)?;
         let written = data.filter(|d| d.writable).map_or(0, |d| d.octets) + 1;
-        // Most looks, whatever the clock and the interrupts do.
-        for _ in 0..10 * limit_ms / LOOK_MS {
-            // The disk first, and the clock, read before it, second. So an
-            // answer that is there counts, however late the look was.
-            let passed = self.device.now_ms().saturating_sub(start);
-            let held = self.device.held();
+        let number = self.number;
+        let done = watch(&mut self.device, start, limit_ms, |device| {
+            let held = device.held();
             let ([queue], memory) = (held.queues, held.memory);
             let done = queue.poll(memory).map_err(Failed::Broken)?;
             if let Some(c) = done.as_slice().first() {
                 // One request is out, and the queue holds a completion to it.
-                debug_assert_eq!(c.tag, self.number);
+                debug_assert_eq!(c.tag, number);
                 return match memory.load8(STATUS) {
                     status::OK if c.octets < written => Err(Failed::Short(c.octets)),
-                    status::OK => Ok(()),
+                    status::OK => Ok(Some(())),
                     s @ (status::FAILED | status::UNSUPPORTED) => Err(Failed::Said(s)),
                     s => Err(Failed::Status(s)),
                 };
@@ -442,12 +437,9 @@ impl<D: Device<1>, B: Buffer> Disk<D, B> {
             if held.transport.needs_reset() {
                 return Err(Failed::Fault(Fault::NeedsReset));
             }
-            if passed >= limit_ms {
-                break;
-            }
-            self.device.wait(LOOK_MS.min(limit_ms - passed));
-        }
-        Err(Failed::Late)
+            Ok(None)
+        })?;
+        done.ok_or(Failed::Late)
     }
 
     /// Handles the failure of a request that says nothing of writes: a reset

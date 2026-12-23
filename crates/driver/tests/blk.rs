@@ -547,6 +547,57 @@ fn the_limits_of_time() {
     assert!((FLUSH_MS + 899..=LONGEST_MS).contains(&ms), "{ms} ms");
 }
 
+/// Interrupts that come for nothing, such as another device's, take none of
+/// the time that a request has, and they don't keep the core busy.
+#[test]
+fn interrupts_for_nothing() {
+    for wakes in [0, 1, 7, 499] {
+        let drive = Drive::new();
+        let mut d = opened(&drive);
+        d.device.wakes = Some(wakes);
+        let took = |d: &mut Driver, f: &dyn Fn(&mut Driver) -> Result<(), Error>| {
+            let before = (d.device.now(), d.device.waits);
+            let r = f(d);
+            let (ms, waits) = (d.device.now() - before.0, d.device.waits - before.1);
+            assert!(u64::from(waits) <= ms + 1, "{waits} waits in {ms} ms");
+            (r, ms)
+        };
+        let read = |d: &mut Driver| d.read(ME, 0, 1, 0);
+        let write = |d: &mut Driver| d.write(ME, 0, 1, 0);
+        let flush = |d: &mut Driver| d.flush(ME);
+        // It is slow, and in time.
+        drive.then(&[Mood::After(REQUEST_MS - 600), Mood::After(FLUSH_MS - 600)]);
+        for (f, limit) in [
+            (&write as &dyn Fn(&mut Driver) -> _, REQUEST_MS),
+            (&flush, FLUSH_MS),
+        ] {
+            let (r, ms) = took(&mut d, f);
+            assert_eq!(r, Ok(()), "a wake after {wakes} ms");
+            assert!((limit - 600..limit).contains(&ms), "{ms} ms");
+        }
+        assert_eq!((d.device.resets, d.device.lines.len()), (2, 0));
+        // The limit holds all the same.
+        drive.then(&[Mood::Silent]);
+        let (r, ms) = took(&mut d, &read);
+        assert_eq!(r, Err(SOME));
+        assert!((REQUEST_MS..REQUEST_MS + 2).contains(&ms), "{ms} ms");
+    }
+}
+
+/// A clock that stands still ends no request that the disk answers, and a
+/// disk that doesn't answer is still given up.
+#[test]
+fn a_clock_that_stands_still() {
+    let drive = Drive::new();
+    let mut d = opened(&drive);
+    d.device.stopped = true;
+    assert_eq!(d.read(ME, 0, 1, 0), Ok(()));
+    drive.then(&[Mood::Silent]);
+    let before = d.device.waits;
+    assert_eq!(d.read(ME, 0, 1, 0), Err(SOME));
+    assert!((100..5_000).contains(&(d.device.waits - before)));
+}
+
 /// A disk that doesn't come back, or as another one, ends the driver.
 #[test]
 fn a_disk_that_is_gone() {

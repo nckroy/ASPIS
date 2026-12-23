@@ -31,8 +31,9 @@ edition 2026;
 //! again.
 //!
 //! **Frames may be lost**, as on any network: when every receive slot is
-//! full, and when the driver has to reset the device. After a reset it gives
-//! every send slot back.
+//! full, and when the driver has to reset the device: one that breaks a rule,
+//! or that has a frame to send for more than 5 seconds. After a reset it
+//! gives every send slot back.
 //!
 //! **A client copies a frame out of its slot before it parses it.** The
 //! driver is another process, and its device may have taken it over.

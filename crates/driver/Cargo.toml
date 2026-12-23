@@ -43,6 +43,10 @@ name = "net"
 path = "tests/net.rs"
 
 [[test]]
+name = "rng"
+path = "tests/rng.rs"
+
+[[test]]
 name = "gwdt"
 path = "tests/gwdt.rs"
 

@@ -343,6 +343,13 @@ pub struct Model<B, const N: usize> {
     pub lines: Vec<String>,
     /// How often it was reset.
     pub resets: u32,
+    /// After how many milliseconds an interrupt for nothing ends each wait,
+    /// if one does. With 0 they come one after the other.
+    pub wakes: Option<u64>,
+    /// Whether the clock stands still while the driver waits.
+    pub stopped: bool,
+    /// How often the driver waited.
+    pub waits: u32,
 }
 
 impl<B: Back, const N: usize> Model<B, N> {
@@ -376,6 +383,9 @@ impl<B: Back, const N: usize> Model<B, N> {
             translated: true,
             lines: Vec::new(),
             resets: 0,
+            wakes: None,
+            stopped: false,
+            waits: 0,
         }
     }
 
@@ -390,6 +400,13 @@ impl<B: Back, const N: usize> Model<B, N> {
 
     pub fn now(&self) -> u64 {
         self.ends.0.now.get()
+    }
+
+    /// Time passes, and the device works.
+    pub fn pass(&self, ms: u64) {
+        let now = &self.ends.0.now;
+        now.set(now.get() + if self.stopped { 0 } else { ms });
+        self.ends.0.work();
     }
 
     /// The device works without a word from the driver.
@@ -452,9 +469,12 @@ impl<B: Back, const N: usize> Device<N> for Model<B, N> {
     /// The clock jumps by as long as the driver waits, and the device works.
     fn wait(&mut self, ms: u64) {
         assert!(ms > 0, "a wait for no time");
-        let now = &self.ends.0.now;
-        now.set(now.get() + ms);
-        self.ends.0.work();
+        self.waits += 1;
+        self.pass(self.wakes.unwrap_or(ms).min(ms));
+    }
+
+    fn pause(&mut self) {
+        self.pass(1);
     }
 
     fn acknowledge(&mut self) {}

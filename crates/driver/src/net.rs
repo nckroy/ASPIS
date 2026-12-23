@@ -18,7 +18,8 @@
 //! generation goes on with each change, so a link that went down and is up
 //! again by the time of the next look counts too.
 //!
-//! **A device that breaks a queue, or says that it needs a reset,** is reset.
+//! **A device that breaks a queue, says that it needs a reset, or isn't done
+//! with a frame in [`SEND_MS`],** is reset.
 //! The frames that it had are lost, their slots go back to who gave them,
 //! and the client hears of it as of a change of the link. A device that
 //! can't be reset, or that comes back as another one, ends the driver
@@ -104,6 +105,11 @@ pub const SHARE: Share = Share {
 /// Where the drivers run, above every client.
 pub const PRIORITY: u8 = 150;
 
+/// How long the device may take to send a frame, in milliseconds. All that it
+/// may have at once take 4 seconds at 100 kbit/s. While its link is down,
+/// QEMU's drops them at once.
+pub const SEND_MS: u64 = 5_000;
+
 /// How many lines a run logs about a device that failed.
 const LINES: u32 = 64;
 
@@ -154,6 +160,8 @@ enum Failed {
     Fault(Fault),
     Broken(Broken),
     Refused(Refused),
+    /// It has a frame to send for longer than [`SEND_MS`].
+    Late,
 }
 
 impl fmt::Display for Failed {
@@ -162,6 +170,7 @@ impl fmt::Display for Failed {
             Failed::Fault(e) => e.fmt(f),
             Failed::Broken(e) => e.fmt(f),
             Failed::Refused(e) => e.fmt(f),
+            Failed::Late => f.write_str("it didn't send a frame in time"),
         }
     }
 }
@@ -264,6 +273,8 @@ pub struct Link<D, B, E> {
     changes: u32,
     owner: Option<u64>,
     slots: [Slot; SLOTS],
+    /// When the device got each of the slots that it has.
+    since: [u64; SLOTS],
     /// The frames that came and that the client doesn't have yet, oldest
     /// first. Their slots are the driver's.
     came: List<Frame>,
@@ -286,6 +297,7 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
             changes: 0,
             owner: None,
             slots: [Slot::Client; SLOTS],
+            since: [0; SLOTS],
             came: List::default(),
             lines: 0,
         })
@@ -384,7 +396,8 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
         Ok(free)
     }
 
-    /// Looks at the device after an interrupt: takes what it finished, and
+    /// Looks at the device after an interrupt, or when a frame is
+    /// [due](Link::due): takes what it finished, and
     /// sees whether the link changed.
     pub fn look(&mut self) -> Result<(), Ended> {
         self.device.acknowledge();
@@ -406,6 +419,21 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
             }
             link.poll()
         })
+    }
+
+    /// In how many milliseconds the device is to be looked at though nothing
+    /// came of it: its oldest frame to send is late then. None: it has none.
+    pub fn due(&mut self) -> Option<u64> {
+        let oldest = self.oldest()?;
+        let passed = self.device.now_ms().saturating_sub(oldest);
+        Some(SEND_MS.saturating_sub(passed))
+    }
+
+    /// Since when the device has the oldest of the frames that it is to send.
+    fn oldest(&self) -> Option<u64> {
+        let all = self.slots.iter().zip(&self.since).skip(EACH_WAY);
+        let out = all.filter(|(s, _)| **s == Slot::Device);
+        out.map(|(_, since)| *since).min()
     }
 
     fn changed(&mut self, times: u32) {
@@ -464,8 +492,12 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
         self.give().or(Ok(()))
     }
 
-    /// Takes what the device finished from both queues.
+    /// Takes what the device finished from both queues. Fails if it still
+    /// has a frame that it should have sent.
     fn poll(&mut self) -> Result<(), Failed> {
+        // Read before the queue: a frame that it is done with isn't late,
+        // however late this look is.
+        let now = self.device.now_ms();
         let mut news = false;
         for c in self.done(RECEIVE)?.as_slice() {
             let slot = c.tag as u16;
@@ -481,6 +513,10 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
         }
         if news {
             self.events.advance();
+        }
+        let late = |since| now.saturating_sub(since) >= SEND_MS;
+        if self.oldest().is_some_and(late) {
+            return Err(Failed::Late);
         }
         // Slots whose frame was none go back to the device.
         self.give()
@@ -551,6 +587,10 @@ impl<D: Device<2>, B: Buffer, E: Events> Link<D, B, E> {
         match way(held.queues, queue).submit(held.memory, &of, slot as u32) {
             Ok(()) => {
                 self.now(slot as u16, Slot::Device);
+                let now = self.device.now_ms();
+                if let Some(since) = self.since.get_mut(slot) {
+                    *since = now;
+                }
                 Ok(true)
             }
             Err(Refused::Full) => Ok(false),
