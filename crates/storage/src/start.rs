@@ -130,6 +130,13 @@ impl fmt::Display for Unanswered {
 /// The entropy service, as those who draw see it. After an error, `out`
 /// holds nothing of use. Each call has `within_ms` for all that it needs, a
 /// new session included.
+///
+/// **An answer may be older than a restore** that came while it was on its
+/// way, and a copy of this computer then has the same octets. Neither method
+/// has to look for that: whoever keeps the octets compares the count of
+/// restores from before the call with the one after it ([`Watch::restores`];
+/// ADR 0076, rule 8). [`begin`] does for the volume's key, and
+/// [`Prefixes`] for each prefix.
 pub trait Random {
     /// `generate_pr`: for a long-lived key, and for nothing else.
     fn generate_pr(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered>;
@@ -488,7 +495,8 @@ fn first<'l, E: Random + Watch, P: Process + Clone, L: Locks>(
         return Err(End::TooLarge);
     }
     // Into the page, and nowhere else.
-    let key = page.draw(|key| patience.draw(process, key, |out, ms| random.generate_pr(out, ms)));
+    let key =
+        page.draw(|key| patience.draw(process, key, |out, ms| physical(&mut random, out, ms)));
     key.ok_or(End::NoKey)??;
     let mut uuid = [0; Uuid::LEN];
     patience.draw(process, &mut uuid, |out, ms| random.generate(out, ms))?;
@@ -500,6 +508,23 @@ fn first<'l, E: Random + Watch, P: Process + Clone, L: Locks>(
     let made = volume::format(device, room, uuid, key, &lock, &mut numbers);
     made.map_err(End::Format)?;
     Ok(numbers)
+}
+
+/// Octets for a long-lived key, none of them older than a restore that was
+/// signaled before the answer came. Without a count to go by there is no key.
+fn physical(
+    entropy: &mut (impl Random + Watch),
+    out: &mut [u8],
+    within_ms: u64,
+) -> Result<(), Unanswered> {
+    let restored = Unanswered::NotYet(Waits::Reseed);
+    let restores = entropy.restores().ok_or(restored)?;
+    entropy.generate_pr(out, within_ms)?;
+    if entropy.restores() != Some(restores) {
+        out.zeroize();
+        return Err(restored);
+    }
+    Ok(())
 }
 
 /// A UUID of version 4 (RFC 9562, section 5.4).

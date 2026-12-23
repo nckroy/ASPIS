@@ -574,6 +574,41 @@ fn no_entropy_changes_nothing() {
     assert_eq!(disk.events(), 0);
 }
 
+/// The computer is restored while the volume's key is on its way: another
+/// one may get the same key, so this one is thrown away, and there is a new
+/// one after the reseed. With a restore each time, or with no count of them,
+/// there is no volume.
+#[test]
+fn a_restore_while_the_key_is_drawn() {
+    let out = Outside::new(8);
+    // The count is read before each key and after it.
+    out.restore_at([1, 3]);
+    let mut disk = SimDisk::new(MIN_BLOCKS);
+    let mut page = Page::new(None, true);
+    assert!(start(&mut disk, &mut page, &out).unwrap().formatted);
+    let drawn = keys(&out.asked());
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(page.key().unwrap()[..], drawn[2][..]);
+    assert_eq!(opens(&mut disk), page.key());
+
+    for hidden in [false, true] {
+        let out = Outside::new(9);
+        out.restore_at((0..u64::from(TRIES)).map(|n| 2 * n + 1));
+        if hidden {
+            out.hides_restores();
+        }
+        let mut disk = SimDisk::new(MIN_BLOCKS);
+        let mut page = Page::new(None, true);
+        let r = start(&mut disk, &mut page, &out);
+        let why = Unanswered::NotYet(Waits::Reseed);
+        assert_eq!(r, Err(End::NoEntropy(why)), "{hidden}");
+        assert_eq!(disk.events(), 0);
+        assert_eq!((page.key(), page.field()), (None, [0; 32]));
+        let most = if hidden { 0 } else { TRIES as usize };
+        assert_eq!(keys(&out.asked()).len(), most);
+    }
+}
+
 /// Entropy that comes late is waited for, a second at a time, and all the
 /// draws share the patience.
 #[test]

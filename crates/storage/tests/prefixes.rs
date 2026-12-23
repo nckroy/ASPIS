@@ -457,8 +457,10 @@ fn a_signal_at_each_point_of_a_start() {
             }
             signals[n] += 1;
             // Two reads are of the first question, and one is before it is
-            // given. Then there is one before each block.
-            let before = (at as usize).saturating_sub(3).min(sealed.len());
+            // given. Then there is one before each block. A new volume's key
+            // has two before all of these.
+            let first = 3 + 2 * n;
+            let before = (at as usize).saturating_sub(first).min(sealed.len());
             let (before, after) = sealed.split_at(before);
             for entry in after {
                 assert!(before.iter().all(|b| prefix(b) != prefix(entry)), "{at}");
