@@ -206,6 +206,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-entropy-service"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-entropy",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-fuzz-root"
 version = "0.1.0"
 dependencies = [
@@ -608,6 +622,8 @@ version = "0.1.0"
 dependencies = [
  "aspis-boot",
  "aspis-call",
+ "aspis-crypto",
+ "aspis-entropy",
  "aspis-interfaces",
  "aspis-pager",
  "aspis-rt",

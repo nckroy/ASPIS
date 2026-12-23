@@ -1326,9 +1326,9 @@ const ATTACK: Run = Run {
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
-/// The same of a production boot: the memory server (C83) and the device
-/// manager (C20b).
-pub const PRODUCTION_BOOTED: &str = "boot complete: 2 entries";
+/// The same of a production boot: the entropy service (C21), the memory server
+/// (C83) and the device manager (C20b).
+pub const PRODUCTION_BOOTED: &str = "boot complete: 3 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[

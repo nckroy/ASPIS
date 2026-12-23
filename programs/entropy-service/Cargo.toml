@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-entropy-service"
+description = "The entropy service, the node's one source of randomness (ADR 0076; C21)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the
+# host test and clippy lists leave it out, and what can be tested there is
+# in `aspis-entropy` and `aspis-session`.
+autobins = false
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "aspis-entropy-service"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# The seed hook of test builds (ADR 0036, rule 7; ADR 0076, rule 13). xtask
+# turns it on for the test flavor alone, and the program refuses it without
+# `cfg(aspis_test_build)`.
+hook = ["aspis-entropy/hook"]
+
+[dependencies]
+# The service's logic.
+aspis-entropy.workspace = true
+# The process, its log, and its session with the root server.
+aspis-driver.workspace = true
+# The passive server and its guardian.
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# Clears the seed and the samples.
+zeroize.workspace = true
+# The entry point, the threads, the windows and RNDRRS.
+aspis-rt.workspace = true
+
+[lints]
+workspace = true

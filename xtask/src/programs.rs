@@ -109,6 +109,11 @@ const VIRTIO_RNG: Program = program("aspis-virtio-rng", "virtio-rng");
 const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
 
+/// The entropy service (C21).
+const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-service");
+/// Its seed hook, which a test build alone has ([`features`]).
+const SEED_HOOK: &str = "aspis-entropy-service/hook";
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -120,8 +125,9 @@ const PRODUCTION: &[Program] = &[
     VIRTIO_NET,
     WATCHDOG,
     POWER_KEY,
-    // Its entry comes with the entropy service (C21).
+    // Its entry is C21's too, and isn't in the table yet.
     VIRTIO_RNG,
+    ENTROPY_SERVICE,
 ];
 
 /// The test image's programs: the test root program, as the root server;
@@ -178,6 +184,9 @@ pub const BOOT_TEST: &[Program] = &[ROOT_SERVER, TEST_ENTRY];
 /// images don't grow.
 pub const BOOT_TEST_MEMORY: &[Program] = &[ROOT_SERVER, TEST_ENTRY, MEMORY_SERVER];
 
+/// The programs of the boot test's runs with the entropy service (C21).
+pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY];
+
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
 pub const DEVICE_TEST: &[Program] = &[
@@ -209,6 +218,16 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)
         .chain(DEVICE_TEST)
+        .chain(ENTROPY_TEST)
+}
+
+/// The Cargo features that a build of `list` for `flavor` turns on. There is
+/// one, and no production image may have it: the entropy service's seed hook,
+/// with which all "randomness" comes from the kernel's command line (ADR
+/// 0036, rule 7).
+pub fn features(flavor: Flavor, list: &[Program]) -> Option<&'static str> {
+    let has = list.iter().any(|p| p.package == ENTROPY_SERVICE.package);
+    (flavor == Flavor::Test && has).then_some(SEED_HOOK)
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,
@@ -252,6 +271,9 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
         .args(["--target", "aarch64-unknown-none"]);
     for p in list {
         cmd.args(["-p", p.package]);
+    }
+    if let Some(f) = features(flavor, list) {
+        cmd.args(["--features", f]);
     }
     run_cmd(&mut cmd);
 
@@ -415,6 +437,19 @@ fn link_block(build_rs: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The seed hook is in the entropy service of a test build, and in no
+    /// production program.
+    #[test]
+    fn only_a_test_build_has_the_seed_hook() {
+        for list in [PRODUCTION, ENTROPY_TEST] {
+            assert_eq!(features(Flavor::Production, list), None);
+            assert_eq!(features(Flavor::Test, list), Some(SEED_HOOK));
+        }
+        for list in [TEST, KERNEL_FUZZ, BOOT_TEST, DEVICE_TEST] {
+            assert_eq!(features(Flavor::Test, list), None);
+        }
+    }
 
     /// Every program's `build.rs` holds the same link block, and it gives
     /// exactly [`LINK_ARGS`], in order (module docs).

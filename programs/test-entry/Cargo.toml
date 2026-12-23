@@ -38,6 +38,10 @@ aspis-interfaces.workspace = true
 aspis-startup-block.workspace = true
 # What a pager evicts when the memory server asks (C83).
 aspis-pager.workspace = true
+# What the entropy service gives with its seed hook, and what tells two such
+# streams of octets apart (C21).
+aspis-entropy = { workspace = true, features = ["hook"] }
+aspis-crypto = { workspace = true, features = ["sha2"] }
 # The generated bindings of its own interfaces use it.
 idl-rt = { workspace = true, features = ["rpc"] }
 

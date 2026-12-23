@@ -62,6 +62,7 @@ members = [
     "programs/virtio-blk",
     "programs/virtio-net",
     "programs/virtio-rng",
+    "programs/entropy-service",
     "programs/watchdog",
     "programs/power-key",
     "programs/memory-server",

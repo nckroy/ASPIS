@@ -109,8 +109,7 @@ fn the_production_table_passes() {
 
 /// What M3's entries that aren't in the table yet take of core 0, in tenths of
 /// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
-const NOT_LANDED: [(&str, u32); 5] = [
-    ("entropy", 40),    // C21
+const NOT_LANDED: [(&str, u32); 4] = [
     ("virtio-rng", 10), // C21
     ("storage", 80),    // C22
     ("bootfb", 10),     // C24
@@ -170,6 +169,7 @@ fn the_boot_tests_tables_pass() {
         "watchdog",
         "power-key",
         entries::memory::PROGRAM,
+        "entropy-service",
     ]);
     for t in Table::ALL {
         let m = t.manifest();
