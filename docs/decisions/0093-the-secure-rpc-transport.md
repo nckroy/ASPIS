@@ -19,7 +19,7 @@ Two facts shaped this record:
 
 **This is the first version. It says of each rule whether it is built, planned or open.** What is built is two libraries, `crates/quic` (`aspis-quic`) and `crates/rpc` (`aspis-rpc`), tested on the host. **No program uses them yet, and nothing here has run on ASPIS.** Without a realm's certificates, which come with C36, a production node opens no connection and answers none.
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.**
+Claude drafted this record. **Its choices are Claude's defaults. The project owner has decided one of them,** the list of ciphers in rule 2.
 
 ## Decision
 
@@ -29,11 +29,11 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    - Neither needs `std` or an async runtime.
    - QUIC sends no datagram frames, and congestion control is NewReno, the simplest.
    - quinn stretches one fresh seed from the entropy service with a generator of its own, for the gaps in packet numbers and the like. No key but a token's comes from it.
-2. **What TLS accepts is one choice of each kind.** *Built, but for one open question.*
+2. **What TLS accepts is one choice of each kind.** *Built.*
    - TLS 1.3 alone. The key exchange is `X25519MLKEM768`, and the cipher ChaCha20-Poly1305 with SHA-256. QUIC itself fixes AES-128-GCM for a connection's first packets, whose keys are public.
    - The signature is the composite of ML-DSA-65 and RSA-3072 ([0020](0020-realm-certificate-authority.md), rule 1), with the private-use number **`0xFE10`** and an empty context, as in the draft `draft-ietf-tls-composite-mldsa-01` of 21 December 2026. When the draft becomes an RFC, its number replaces ours.
    - Both ends show a certificate. There are no session tickets, no resumption and no early data. The server name is the fixed `node.invalid`, and isn't sent.
-   - **Open (Q21 of the project owner's questions): AES-128-GCM.** rustls refuses to run over QUIC unless its list has that cipher. The code lists it last, as Claude's default. Nothing selects it: a server passes it over, and a client ends the handshake if a server picks it. [0069](0069-cryptography-libraries.md), rule 6 says that no TLS number may select it, and doesn't speak of a list. If the answer is no, rustls gets a small patch, and nothing else changes.
+   - **AES-128-GCM is listed last, and nothing uses it.** The project owner decided this on 2026-12-22. rustls refuses to run over QUIC unless its list has that cipher. Nothing selects it: a server passes it over, and a client ends the handshake if a server picks it. [0069](0069-cryptography-libraries.md), rule 6 says the same.
 3. **A handshake that needs an answer is run again when the answer is there.** *Built.*
    - The run that lacks the answer fails and is dropped, and nothing of it leaves the node. The engine hands the question to another thread. Then the same handshake runs from its first octet, with the same octets from the peer and the same randomness, and gets further. So it ends in the same transcript, and the signature fits.
    - What a new run says must equal what an earlier one had already sent. Otherwise the handshake ends.
@@ -109,7 +109,6 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 - **ASPIS carries a changed quinn-proto,** and has to move the changes to each new version. The tests against the unmodified one show that the two still understand each other.
 - **An approved node can still do harm within its limits:** it can end its own connections, and keep its own places busy. Three such nodes together can keep the three places for known nodes busy, until the tree revokes them. The node's own dialing goes on, with 2 places in which the nodes that it wants take turns. Which node may call what is C39's to decide.
 - **[0051](0051-scheduling-timers-and-deadlines.md), rule 3 gets a pointer to rule 12.** Other accepted records change when the code that they speak of is built: [0070](0070-the-object-id-format.md), rule 5 (two numbers), [0071](0071-the-call-runtime.md), rules 4, 5 and 7, [0072](0072-the-bind-interface-and-bootstrap-binding.md), rules 5 and 6, [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2 and [0082](0082-supervision-of-system-servers.md), rule 2.
-- **[0069](0069-cryptography-libraries.md), rule 6 waits for the answer to Q21** (rule 2).
 - **Still open:** how much of a core the server gets, and how long a handshake takes on the target; what a session's life across a long break is; more than 256 KiB in a message; and whether the peer's certificate may be renewed without a new connection, which C36 has to say.
 
 ## References
