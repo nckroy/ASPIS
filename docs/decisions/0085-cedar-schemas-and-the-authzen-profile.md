@@ -4,7 +4,7 @@
 # 0085. Cedar schemas from the IDL, and the ASPIS AuthZEN profile
 
 - **Status:** Proposed
-- **Date:** 2026-12-21, updated 2026-12-22
+- **Date:** 2026-12-21, updated 2026-12-23
 
 ## Context
 
@@ -37,11 +37,11 @@ C31 builds both ([build plan](../design/build-plan.md)). The policy decision poi
 - **The binding.** The JSON as text in an IDL interface (chosen). The same content as IDL structs is faster and safer to read, but it goes against [0019](0019-authzen-decision-protocol.md), rule 2.
 - **Unknown members in an answer.** Refused in a permit, ignored in a denial (chosen). Ignoring them everywhere could drop a condition on a permit that a newer PDP sends.
 
-Claude drafted this record from the research for milestone M4 (the first node of a realm). Its choices are Claude's defaults, not the project owner's decisions. Merging it accepts it.
+Claude drafted this record from the research for milestone M4 (the first node of a realm). Its choices are Claude's defaults, not the project owner's decisions, except the one below. Merging it accepts it.
 
-**One question to the project owner is open**, and this record doesn't answer it:
+**The project owner decided one thing in it,** on 2026-12-22:
 
-- **Q16: may access grow when an interface grows?** A minor may add a method to an action group. The question is whether everyone who was granted the group then gets the method. Rule 5 is only the working default until the project owner answers. If the answer is no, a grant has to record the minor it was made at, and rules 1 and 5 change.
+- **Q16: may access grow when an interface grows?** Yes. A minor may add a method to an action group, and everyone who was granted the group then gets the method. Each time is recorded and printed for review (rule 5). The question is looked at again before M7. If the answer changes then, a grant has to record the minor it was made at, and rules 1 and 5 change.
 
 The project owner decided on 2026-12-22 that dependencies may also be under 0BSD, Zlib and Unicode-3.0 ([0008](0008-mpl-2.0-license.md), rule 4). Cedar's newer dependencies use the last two. Nothing in this record ships them. Rule 12 names one more license, which a test tool's build needs.
 
@@ -88,7 +88,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
    - **`*` is never an action**, and a group covers one major only. A policy that covers two majors names both groups.
    - **`discover`** applies to every object type, and is evaluated against the object being discovered, never against the catalog. Until a catalog interface declares it as a method, the fragment of `aspis.pdp/1` declares `aspis.catalog/1/discover`. C51 confirms the name.
    - **Principals and groups** are `aspis::principal`, whose one attribute is its `kind` (person, service, node or external), and `aspis::group`. Both can be in a group. They and the context's type are part of `aspis.pdp/1`'s fragment, since that interface defines what a PDP is asked.
-5. **A group may grow in a minor (working default; Q16 is open).**
+5. **A group may grow in a minor (the project owner's decision of 2026-12-22, Q16).**
    - A grant names the group, so it covers a method that a later minor adds to the group.
    - `idlc check` and `idlc lock` print each method that a minor adds to a group an earlier minor has, so that a reviewer sees the widening. It is a note, never an error, and there is none for an interface without actions.
    - The realm's audit log records the widening when the new fragment is written. C30a and C33 build that.
@@ -141,10 +141,10 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 
 ## Consequences
 
-- **D73 and D74 are settled** if this record is accepted, and so are the call-language specification's L12 and L44. Its [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor) waits for Q16.
+- **D73 and D74 are settled** if this record is accepted, and so are the call-language specification's L12 and L44. Its [L11](../design/call-language.md#l11-groups-that-grow-in-a-minor) is answered by the project owner's decision on Q16.
 - **Records that change with this one:** [0015](0015-jwt-tokens-and-oidc-identity.md) (rules 1 and 3), [0016](0016-authorization-sparse-merkle-tree.md) (rule 6), [0018](0018-cedar-policy-language.md) (rules 3 to 5: the epoch leaves Cedar's context, the schema is one fragment for each major, and an error denies), [0019](0019-authzen-decision-protocol.md) (rules 1, 4 and 6 to 8, and Consequences), [0065](0065-typed-errors-and-minor-versions-on-the-wire.md) (rule 7), [0067](0067-the-aspis-idl.md) (rules 3, 5 and 10), [0070](0070-the-object-id-format.md) (rule 5), [0072](0072-the-bind-interface-and-bootstrap-binding.md) (rule 3) and [0079](0079-base-discovery-and-enumeration.md) (the check of each row). [0063](0063-names-and-the-canonical-call-text.md) (rule 8 and Consequences), 0067's Consequences and [0078](0078-the-realm-namespace-and-path-resolution.md) (rule 7 and Consequences) change only where they called these questions open. The edits are in three commits of their own, so the project owner can refuse them apart from this record. Later ones touch the same lines, so they are reverted newest first. The oldest also binds the number `0x021e`, in 0070 and in `crates/object-id`: whoever reverts it keeps that number, or removes `interfaces/aspis/pdp/` too, or the interface check fails.
 - **Policies depend on the mapping.** Once policies are written, changing rule 3 means checking every one of them again.
-- **A careless publisher can widen access** by adding a method to the wrong group. The printed note and the audit log are the defense until Q16 is answered.
+- **A careless publisher can widen access** by adding a method to the wrong group. The printed note and the audit log are the defense.
 - **Sessions are asked about more often.** Any change to a realm-wide policy makes every manager ask again about every session. Such changes should be rare.
 - **No published interface changes.** The two additions are new forms, and no published interface declares an object type.
 - **A set holds about 1,500 object types,** by an estimate. `discover` lists every type in one fragment, and a fragment has a limit (rule 1). Past it the join fails and says so, and never leaves a type out. Splitting the list, or a higher limit, is a later change.

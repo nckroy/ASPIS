@@ -351,7 +351,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
     fn begin_with(&mut self, state: Box<State>) {
         let phase = match &state.realm {
             None => Phase::NoRealm,
-            // The one place where the open question is asked.
+            // The one place that reads the project owner's decision.
             Some(realm) if realm.restored && AFTER_A_RESTORE == AfterRestore::NewKeyFirst => {
                 Phase::Restored
             }
