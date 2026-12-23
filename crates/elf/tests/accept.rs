@@ -266,6 +266,28 @@ fn stack_and_tls() {
     }
 }
 
+/// Variables that all start as zero: `.tbss` alone. lld gives it the address
+/// after the segment before it, rounded up, where no segment is (C26a).
+#[test]
+fn tls_without_file_data() {
+    let end = planned(&Writer::program()).span().end;
+    for vaddr in [layout::RELRO - 8, layout::RELRO, end] {
+        let mut w = Writer::program();
+        w.phdrs.push(Phdr {
+            kind: PT_TLS,
+            flags: PF_R,
+            offset: layout::RELRO,
+            vaddr,
+            filesz: 0,
+            memsz: 56,
+            align: 8,
+        });
+        let t = planned(&w).tls().unwrap();
+        assert_eq!((t.vaddr, t.filesz, t.memsz), (vaddr, 0, 56));
+        assert_eq!(t.offset(), 16);
+    }
+}
+
 /// The TLS rule against its formula: 16 + ((vaddr − 16) mod align), and
 /// the residue it keeps (K65; C17b's correction of the research's
 /// "TP + alignUp(16, p_align)").
