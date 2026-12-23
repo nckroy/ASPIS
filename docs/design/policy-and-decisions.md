@@ -3,7 +3,7 @@
 
 # Policy and decisions: Cedar and AuthZEN
 
-*2026-11-24, updated 2026-12-22. Input to the design session. The decisions it led to are recorded in [ADR 0018](../decisions/0018-cedar-policy-language.md) and [ADR 0019](../decisions/0019-authzen-decision-protocol.md). The bind's shape is in [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md). The Cedar schema and the ASPIS AuthZEN profile are in [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), which is proposed, not accepted.*
+*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0018](../decisions/0018-cedar-policy-language.md) and [ADR 0019](../decisions/0019-authzen-decision-protocol.md). The bind's shape is in [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md). The Cedar schema and the ASPIS AuthZEN profile are in [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), which is proposed, not accepted.*
 
 1. [The tenet](#1-the-tenet)
 2. [Where things stand](#2-where-things-stand)
@@ -210,7 +210,7 @@ A service in a joined federation ([0017](../decisions/0017-openid-federation-mem
 
 ## 7. Open questions
 
-- The Cedar schema generated from the IDL. Settled by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 1 to 5, but for one question: whether a group that gains a method in a minor widens the grants that name it. The project owner has yet to answer it ([call-language L11](call-language.md#l11-groups-that-grow-in-a-minor)).
+- The Cedar schema generated from the IDL. Settled by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 1 to 5. A group that gains a method in a minor widens the grants that name it, as the project owner decided on 2026-12-22 ([call-language L11](call-language.md#l11-groups-that-grow-in-a-minor)).
 - The ASPIS AuthZEN profile. Settled by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 6 to 11 and 13.
 - What re-evaluation for new `forbid` policies costs. Proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8 says when: a change to any realm-wide policy makes every manager ask again about every session.
 - A per-principal index for resource search. Decided: [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8. The catalog's index of published objects is that index.

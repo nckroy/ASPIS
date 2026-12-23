@@ -264,7 +264,7 @@ An interface reference carries a major and an optional minor, as `aspis.catalog/
 ### Action groups
 
 - **An interface declares its action groups**, and each method names the groups it belongs to ([Attributes](#attributes)).
-- **A minor may add a new method to an existing group.** It may not move an existing method between groups, or remove one from a group. A grant names the group, so it then covers the new method too. That is a working default, and the project owner has yet to answer whether it should stay ([L11](#l11-groups-that-grow-in-a-minor)). `idlc check` and `idlc lock` print each such method, so that a reviewer sees it: `v1.idl: note: 1.2 adds newest to @read: every grant of that group covers it`. It is a note, never an error ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, proposed).
+- **A minor may add a new method to an existing group.** It may not move an existing method between groups, or remove one from a group. A grant names the group, so it then covers the new method too. The project owner decided that on 2026-12-22 ([L11](#l11-groups-that-grow-in-a-minor)). `idlc check` and `idlc lock` print each such method, so that a reviewer sees it: `v1.idl: note: 1.2 adds newest to @read: every grant of that group covers it`. It is a note, never an error ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, proposed).
 - **A group belongs to one major**, as `aspis.io/1/@read`. A policy that covers two majors names both groups ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 4, proposed).
 - **Realm actions that aren't methods**, such as `discover` ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8), become methods of a well-known interface, such as `aspis.catalog/1/discover`. C51 and D110 confirm it. `discover` applies to every object type, and is evaluated against the object being discovered. Until the catalog's interface declares it, the Cedar fragment of `aspis.pdp/1` does ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 4, proposed).
 
@@ -2651,9 +2651,9 @@ What do scopes mean on top of `scope-token = action-ref`? Does the ceiling rule 
 
 A minor may add a method to an existing action group. Should that widen existing grants silently?
 
-- **Owner:** the project owner. It is question Q16 of milestone M4's list, and it is open. D85 needs the answer too, for scopes that name a group.
-- **Meanwhile:** a working default, [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, which is proposed: a grant that names the group covers the new method. The widening isn't silent: `idlc check` and `idlc lock` print it, and the realm's audit log records it once C30a and C33 build that.
-- **If the answer is no,** a grant has to record the minor it was made at, and rules 1 and 5 of that record change.
+- **Owner:** the project owner. It was question Q16 of milestone M4's list. D85 needs the answer too, for scopes that name a group.
+- **Decided, 2026-12-22:** yes, but not silently. A grant that names the group covers the new method, as [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, proposed, has it. Each widening is recorded and printed for review: `idlc check` and `idlc lock` print it, and the realm's audit log records it once C30a and C33 build that.
+- **To be looked at again before M7.** If the answer changes then, a grant has to record the minor it was made at, and rules 1 and 5 of that record change.
 - **From:** [Action groups](#action-groups).
 
 ### L12. Cedar schema details

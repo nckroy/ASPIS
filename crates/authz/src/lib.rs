@@ -13,8 +13,7 @@
 //!   get.
 //! - [`world`]: the traits for all that is outside.
 //! - [`limits`]: every bound of room, pages and time.
-//! - [`restore`]: what a restored disk means, which is an open question for
-//!   the project owner.
+//! - [`restore`]: what a restored disk means, as the project owner decided.
 //! - [`scheme`]: the check of a root's signature.
 //! - `trust`: the check of the key's certificate and of the root's CRL.
 //!

@@ -1518,8 +1518,8 @@ impl Stack {
                 near && !o.ip.is_unicast_link_local(),
                 o.is_deprecated(),
                 !router.is_some_and(announced),
-                // The project owner's open question on DHCPv6 may change this
-                // place, and [`Stack::looks_for_a_lease`].
+                // Its own address comes first, as the project owner decided:
+                // see [`Stack::looks_for_a_lease`].
                 o.is_leased(),
                 core::cmp::Reverse(shared.min(o.prefix.length().into())),
             )
@@ -1779,8 +1779,9 @@ impl Stack {
     /// The node needs no other then, and nobody can check a server: one that
     /// lies could grant a peer's address, and so hide that peer.
     ///
-    /// The project owner's open question on DHCPv6 may change this function,
-    /// and one place in [`Stack::source`]. Nothing else knows the rule.
+    /// The project owner decided on 2026-12-22 that a node makes its own address
+    /// where a network offers both kinds. This function and one place in
+    /// [`Stack::source`] follow from that. Nothing else knows the rule.
     fn looks_for_a_lease(&self) -> bool {
         let makes_own = |at: usize| {
             let mut own = self.own.iter().flatten();
