@@ -156,7 +156,12 @@ impl Around {
     /// A volume of this many blocks that was formatted now, and a cache job
     /// of this many frames.
     pub fn new(seed: u64, blocks: u64, frames: usize) -> Self {
-        let mut room = Room::new(blocks, 64);
+        Self::with_nodes(seed, blocks, frames, 64)
+    }
+
+    /// The same whose store keeps so many nodes of its tree in memory.
+    pub fn with_nodes(seed: u64, blocks: u64, frames: usize, nodes: usize) -> Self {
+        let mut room = Room::new(blocks, nodes);
         let mut disk = SimDisk::new(blocks);
         store::format(&mut disk, room.work(), Uuid::from_octets([1; 16])).unwrap();
         disk.settle();
@@ -211,6 +216,7 @@ impl Around {
             frames: self.frames,
             asks,
             again: 0,
+            grows: None,
             reports: 0,
         })
     }
@@ -243,6 +249,10 @@ pub struct Whole<'c, 'm> {
     pub asks: Asks,
     /// How many pages clients may make dirty again while a turn lasts.
     pub again: u64,
+    /// The object that the next turn may make larger, and its size before. A
+    /// page may leave the memory in that turn before the object grows. What
+    /// its client wrote past the end is then zeros.
+    pub grows: Option<(ObjectId, u64)>,
     /// How often it reported that it had failed.
     pub reports: u32,
 }
@@ -266,6 +276,7 @@ impl<'c, 'm> Whole<'c, 'm> {
         assert!(turn.copied <= self.frames as u64 + self.again, "{turn:?}");
         assert!(turn.evicted <= most_evicted, "{turn:?}");
         self.reaches();
+        let grows = self.grows.take();
         for left in self.cache.left() {
             let Some((id, size)) = self.object(left.memory) else {
                 continue;
@@ -275,14 +286,23 @@ impl<'c, 'm> Whole<'c, 'm> {
             if shown == 0 {
                 continue;
             }
+            // Its octets that were nobody's when it left.
+            let end = grows.filter(|(of, _)| *of == id).map_or(size, |(_, n)| n);
+            let end = end.saturating_sub(left.page * BLOCK_SIZE as u64);
+            let mut octets = left.octets;
             let mut page = Box::new(Block::ZERO);
             let mut s = self.server.storage().unwrap();
             match s.store().read_page(id, left.page, &mut page) {
-                Ok(()) => assert!(
-                    page.0[..shown] == left.octets[..shown],
-                    "page {} of {id} was evicted and isn't safe",
-                    left.page
-                ),
+                Ok(()) => {
+                    if end < shown as u64 && page.0[..shown] != octets[..shown] {
+                        octets[end as usize..].fill(0);
+                    }
+                    assert!(
+                        page.0[..shown] == octets[..shown],
+                        "page {} of {id} was evicted and isn't safe",
+                        left.page
+                    );
+                }
                 Err(e) => assert!(self.disk.is_faulty(), "{e:?}"),
             }
         }

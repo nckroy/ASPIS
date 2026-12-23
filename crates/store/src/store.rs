@@ -271,6 +271,20 @@ impl<'m, D: BlockDevice, S: Source> Store<'m, D, S> {
         self.engine.checkpoint()
     }
 
+    /// Writes some of the tree's changed nodes, at most `most`, and says
+    /// whether to go on: until half of the memory for nodes is free, or all
+    /// of it if `all`. It makes nothing durable.
+    ///
+    /// Nobody has to call this. A change that finds too little memory writes
+    /// every changed node, and so does a checkpoint, and with many of them
+    /// that takes seconds on a slow disk. A server that has to answer
+    /// meanwhile does it in pieces before.
+    pub fn write_ahead(&mut self, most: usize, all: bool) -> Result<bool, Error> {
+        let tree = &mut self.engine.tree;
+        let keep = if all { 0 } else { tree.frames() / 2 };
+        tree.write_some(most, keep)
+    }
+
     /// Whether a checkpoint is due before the server's next periodic one,
     /// because many blocks wait for it to become free, or the log may have
     /// too few left for the next commit. A change that finds too few of

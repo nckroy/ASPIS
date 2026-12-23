@@ -428,6 +428,7 @@ impl<'c, 'm> Clients<'_, '_, 'c, 'm> {
             },
         };
         let race = self.race();
+        self.w.grows = old.map(|old| (id, old));
         let is = self.call(|s| s.resize(id, manager, size));
         let raced = self.raced(&race);
         if self.answer("resize", is, should, id) {

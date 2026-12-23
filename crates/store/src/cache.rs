@@ -113,6 +113,12 @@ impl<'m> Cache<'m> {
         self.tag(frame).dirty
     }
 
+    /// When the frame was used last, by the count of
+    /// [`begin`](Self::begin).
+    pub fn used(&self, frame: usize) -> u64 {
+        self.tag(frame).used
+    }
+
     /// Says whether the frame's node was changed since it was written.
     pub fn set_dirty(&mut self, frame: usize, dirty: bool) {
         if let Some(tag) = self.tags.get_mut(frame) {

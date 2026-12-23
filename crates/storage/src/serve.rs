@@ -30,7 +30,9 @@
 //! every other change. Whoever asked gets the answer at once, and the pages
 //! are free before that. What isn't cut is the store's own commit, one
 //! object's shrink, and a step of an eviction. What the last commit left over
-//! can be more than any of these, so it is done in pieces before them.
+//! can be more than any of these, so it is done in pieces before them. So is
+//! the writing of the store's tree, which a change would do all at once when
+//! its memory is full.
 //!
 //! **What a commit promises is as if it were one piece.** The answer is
 //! given after the store's own commit has returned, which is after its
@@ -65,6 +67,12 @@ use crate::{
     start::{Process, Seed, rewrite_seed},
     wire::Managers,
 };
+
+/// How many nodes of its tree the store writes between two looks for the
+/// memory server.
+const NODES: usize = 16;
+/// The most of such pieces in a row. The program keeps 192 nodes.
+const MOST_AHEAD: u32 = 16;
 
 /// The most octets of an object, and of its memory. It bounds the search for
 /// dirty pages.
@@ -354,6 +362,13 @@ impl<M: Machine> Storage<'_, M> {
         }
         let more = self.changing().work(WORK);
         more.map_err(|e| self.refused(e))
+    }
+
+    /// Writes some of what the store changed in its tree, so that no later
+    /// change has to write all of it. True: there is more to write. If it
+    /// fails, the volume has stopped, and whoever is next finds that.
+    fn write_ahead(&mut self, all: bool) -> bool {
+        self.takes_changes() && self.store.write_ahead(NODES, all).unwrap_or(false)
     }
 
     /// Whether every change of a page is safe that was to be written back
@@ -678,12 +693,31 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         done
     }
 
+    /// Looks for the memory server in the middle of a turn.
+    fn look(&mut self) {
+        let now = self.now();
+        self.deaf = self.deaf.max(now.saturating_sub(self.looked));
+        self.listen(now);
+    }
+
+    /// Writes what the store changed in its tree, in pieces, and looks for
+    /// the memory server after each.
+    fn write_ahead(&mut self, all: bool) {
+        // Another change can come in between, so the number is bounded.
+        for _ in 0..MOST_AHEAD {
+            if self.with(|s| Ok(s.write_ahead(all))) != Ok(true) {
+                return;
+            }
+            self.look();
+        }
+    }
+
     /// Between two parts of a call: does what the memory server asks for, for
     /// at most [`HEAR_MS`]. Nothing is borrowed, and nothing half done.
     fn hear(&mut self) {
+        self.look();
+        self.write_ahead(false);
         let from = self.now();
-        self.deaf = self.deaf.max(from.saturating_sub(self.looked));
-        self.listen(from);
         let writes = |s: &Self| s.storage().map_or(0, |s| s.writes);
         let before = writes(self);
         while self.registry.has_work() {
@@ -747,6 +781,10 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         }
         while self.with(|s| s.make_way(ids.len()))? {
             self.hear();
+        }
+        // The store may make a checkpoint first.
+        if self.with(|s| Ok(s.store.wants_checkpoint()))? {
+            self.write_ahead(true);
         }
         Ok(())
     }
@@ -895,7 +933,9 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// Does a piece of background work. Gives the answer that the memory
     /// server got, if this was the last of what it asked for.
     pub fn work(&mut self, piece: Piece) -> Option<Done> {
-        let mut s = self.turn()?;
+        drop(self.turn()?);
+        self.write_ahead(piece == Piece::Checkpoint);
+        let mut s = self.storage()?;
         let done = match piece {
             Piece::Evict => {
                 drop(s);

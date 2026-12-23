@@ -654,20 +654,37 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
     /// has what its children were sealed with. This makes nothing durable, and isn't a
     /// checkpoint: a crash still leaves the last one.
     pub fn flush_tree(&mut self) -> Result<(), Error> {
+        self.write_some(usize::MAX, 0).map(|_| ())
+    }
+
+    /// Does the same for `most` nodes, or fewer if no more than `keep` dirty
+    /// ones would be left. True if there are more than `keep` even so. It
+    /// goes on from below, so the parent of a dirty node is still dirty, and
+    /// the tree can be changed in between.
+    pub(crate) fn write_some(&mut self, most: usize, keep: usize) -> Result<bool, Error> {
         self.check_online()?;
-        let done = self.write_dirty();
+        let dirty = self.cache.len() - self.cache.spare();
+        let over = dirty.saturating_sub(keep);
+        let done = self.write_dirty(most.min(over));
         if done.is_err() {
             self.offline = true;
         }
-        done
+        done.map(|()| over > most)
     }
 
-    fn write_dirty(&mut self) -> Result<(), Error> {
+    /// How many nodes there is room for in memory.
+    pub(crate) fn frames(&self) -> usize {
+        self.cache.len()
+    }
+
+    fn write_dirty(&mut self, most: usize) -> Result<(), Error> {
+        let mut left = most;
         for level in 0..=self.level {
-            for frame in 0..self.cache.len() {
-                if !self.cache.is_dirty(frame) || self.cache.node(frame).level() != level {
-                    continue;
+            while let Some(frame) = self.oldest_dirty(level) {
+                if left == 0 {
+                    return Ok(());
                 }
+                left -= 1;
                 let block = self.cache.block(frame).ok_or(Error::Corrupt)?;
                 let node = self.cache.node(frame);
                 let (address, first) = (node.address(), node.key(0));
@@ -692,6 +709,14 @@ impl<'m, D: BlockDevice, S: Source> Tree<'m, D, S> {
             }
         }
         Ok(())
+    }
+
+    /// The dirty node of this level that was used the longest ago. One in use
+    /// is likely to change again, and would have to be written again.
+    fn oldest_dirty(&self, level: u8) -> Option<usize> {
+        let dirty = (0..self.cache.len()).filter(|&f| self.cache.is_dirty(f));
+        let here = dirty.filter(|&f| self.cache.node(f).level() == level);
+        here.min_by_key(|&f| self.cache.used(f))
     }
 
     /// Gives the node at `level` that is `key`'s the pointer to the child

@@ -68,6 +68,16 @@ fn finish(store: &mut Volume<'_>) {
 /// nobody committed. Returns how many calls were refused, and after how
 /// many a promotion was waiting.
 fn matches(seed: u64, frames: usize, forced: impl Fn() -> Forced) -> [u64; 2] {
+    matches_with(seed, frames, forced, |_| ())
+}
+
+/// The same, with `between` after each call.
+fn matches_with(
+    seed: u64,
+    frames: usize,
+    forced: impl Fn() -> Forced,
+    mut between: impl FnMut(&mut Volume<'_>),
+) -> [u64; 2] {
     let mut room = Room::new(BLOCKS, frames);
     let mut disk = empty(&mut room);
     let mut model = Model::default();
@@ -88,6 +98,7 @@ fn matches(seed: u64, frames: usize, forced: impl Fn() -> Forced) -> [u64; 2] {
             let op = calls.next(&model);
             refused += u64::from(model.apply(&mut store, &op).is_err());
             promoting += u64::from(store.info().promoting > 0);
+            between(&mut store);
             if call % 12 == round {
                 model.check(&mut store);
             }
@@ -116,6 +127,27 @@ fn matches_the_model_with_more_frames() {
     for seed in 100..100 + runs(3) {
         matches(seed, 300, || Forced::Never);
     }
+}
+
+#[test]
+fn matches_the_model_with_its_nodes_written_ahead() {
+    let mut pieces = 0;
+    for seed in 200..200 + runs(6) {
+        let frames = if seed % 2 == 0 { MIN_FRAMES } else { 300 };
+        let mut rng = Rng::new(seed);
+        let forced = || Forced::Never;
+        matches_with(seed, frames, forced, |store| {
+            // The pieces of any size, and not always to the end.
+            let (most, all) = (1 + rng.below(8) as usize, rng.below(2) == 0);
+            for _ in 0..rng.below(6) {
+                pieces += 1;
+                if !store.write_ahead(most, all).unwrap() {
+                    break;
+                }
+            }
+        });
+    }
+    assert!(pieces > 1_000, "{pieces} pieces");
 }
 
 #[test]

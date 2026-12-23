@@ -42,6 +42,12 @@ fn around(blocks: u64, frames: usize) -> Around {
     Around::new(1, blocks, frames)
 }
 
+/// The same with as much memory for the store's tree as the program has.
+fn as_the_program(blocks: u64, frames: usize) -> Around {
+    aspis_store::testing::restart(0);
+    Around::with_nodes(1, blocks, frames, 192)
+}
+
 /// Makes an object whose pages are all dirty, with this octet.
 fn dirty(w: &mut Whole<'_, '_>, n: u64, pages: u64, octet: u8) -> Memory {
     if w.memory(id(n)).is_none() {
@@ -96,7 +102,7 @@ fn an_ask_at_each_part_of_a_commit() {
         let (mut longest, mut slowest) = (0, 0);
         // The first look is before the first part.
         for look in 1..=PAGES / u64::from(PART) {
-            around(BLOCKS, PAGES as usize + 24).run(|w| {
+            as_the_program(BLOCKS, PAGES as usize + 24).run(|w| {
                 let m = dirty(w, 1, PAGES, 3);
                 w.outside.lines();
                 w.disk.takes(PAGE_MS);
@@ -180,12 +186,14 @@ fn an_ask_in_other_calls() {
 /// The commit of an object that takes all that the volume has leaves more work
 /// than fits between two looks, and the next change of the object has to have
 /// it done. It is done in pieces. What is left between two looks is the
-/// store's own commit, and the shrink of an object that isn't in memory.
+/// store's own commit, and the shrink of an object that isn't in memory. The
+/// store writes its tree in pieces too: a change that found no room in memory
+/// would have to write all of it.
 #[test]
 fn what_a_commit_leaves_is_done_in_pieces() {
     /// The most calls of the disk's between two looks: 1.6 s at 20 ms each.
     const MOST: u64 = 80;
-    around(16_384, 1_024).run(|w| {
+    as_the_program(16_384, 1_024).run(|w| {
         let free = w.server.storage().unwrap().store().info().available;
         let pages = free - 100;
         assert!(pages > 5_000, "{pages} pages");
