@@ -1062,6 +1062,9 @@ impl World {
         if stuck {
             *self.kinds.entry("stuck").or_default() += 1;
         }
+        // A run that left a call of anybody's unanswered is to end, and is
+        // called no more. Its end may have to wait for another's.
+        let failed = self.e[dog.entry].now.as_ref().is_some_and(|p| p.failed);
         let gives = match dog.asks {
             Asks::Arm | Asks::Pet => !self.halted && !stuck,
             Asks::Disarm => true,
@@ -1070,7 +1073,7 @@ impl World {
         // The longest step, and the longest hold.
         let late = 4_000 + 3_300;
         assert!(
-            !gives || now <= dog.due + late,
+            !gives || failed || now <= dog.due + late,
             "no {:?} since {}",
             dog.asks,
             dog.due
