@@ -29,7 +29,8 @@
 //!
 //! The arenas' memory is part of the static, so a program that is loaded
 //! has its heap. Allocation fails when the thread's arena is full, and that
-//! ends the process.
+//! ends the process. An arena can have blocks of nearly its own size, up to
+//! 32 MiB: past that it is cut into pieces that never join.
 //!
 //! ```ignore
 //! #[global_allocator]
@@ -206,8 +207,13 @@ pub const fn takes(layout: Layout) -> usize {
         .saturating_mul(rlsf::GRANULARITY)
 }
 
-/// Free lists for blocks below 2 MiB, in sixteenths of each power of two.
-type Lists = rlsf::Tlsf<'static, u16, u16, 16, 16>;
+/// Free lists for blocks below 32 MiB, in sixteenths of each power of two:
+/// an arena below that stays in one piece.
+///
+/// What an arena can meet at most is less than its size, since the lists
+/// round a request up to the next sixteenth, and a free block down. An arena
+/// of 24 MiB gives out a block of 23 MiB less its header of 16 octets.
+type Lists = rlsf::Tlsf<'static, u32, u16, 20, 16>;
 
 /// One thread's memory.
 #[repr(C, align(64))]
