@@ -18,8 +18,8 @@
 //! `kargs`, C07's, `aspis-crypto` (with its `quic` feature), C09's
 //! `aspis-object-id`, C18's `aspis-call`, C22's `aspis-store` and `aspis-gpt`,
 //! C19's `aspis-boot`, C23's `aspis-names`, C28's `aspis-x509`, C27's
-//! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net` and C29's `aspis-rpc`,
-//! from their paths. It is `std` and host-only; the parsers it tests stay
+//! `aspis-tree`, C25's `aspis-keys`, C75's `aspis-net`, C29's `aspis-rpc` and
+//! C85's `aspis-crash-copy`, from their paths. It is `std` and host-only; the parsers it tests stay
 //! `no_std` and `#![forbid(unsafe_code)]` (rule 2), and so does this crate.
 
 #![forbid(unsafe_code)]
@@ -67,6 +67,8 @@ pub mod call_core_targets;
 pub mod call_reader_target;
 pub mod call_server_target;
 pub mod call_targets;
+pub mod crash_model;
+pub mod crash_targets;
 pub mod crypto_oracle;
 pub mod crypto_repo;
 pub mod crypto_targets;
@@ -1934,6 +1936,42 @@ pub const AUTHZ_STATE: Target = Target {
     dict: dict::authz_state,
 };
 
+/// An encrypted copy of a crashed server's memory, its head and the disk that
+/// it lies on (C85; [`crash_targets`]). A head's form is judged by the
+/// generated grammar of `aspis.crash.record/1`, so `grammar` is None, as for
+/// `key-record`.
+pub const CRASH_COPY: Target = Target {
+    name: "crash-copy",
+    chunk: "C85",
+    adr: "0098, rules 3 to 8; 0068, rules 4 and 5",
+    paths: &["crates/crash-copy"],
+    // The reference matcher, what the interface's binding is made of, the
+    // cryptography, and the writer of the core files.
+    extra_paths: &[
+        "crates/abnf",
+        "crates/interfaces",
+        "crates/idl-rt",
+        "crates/idl",
+        "tools/idlc",
+        "interfaces/aspis/crash/record",
+        "interfaces/aspis/time/date",
+        "grammars/core.abnf",
+        "crates/core-dump",
+        "crates/crypto",
+        "Cargo.toml",
+    ],
+    max_len: crash_targets::CRASH_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    grammar: None,
+    run: crash_targets::crash_copy,
+    kinds: crash_targets::CRASH_KINDS,
+    kinds_of: crash_targets::crash_kinds,
+    seeds: crash_targets::crash_seeds,
+    dict: dict::crash_copy,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -1963,8 +2001,9 @@ pub const AUTHZ_STATE: Target = Target {
 /// ([`authzen_targets`]), the key service's `key-record` (C25;
 /// [`key_targets`]), the network's three `net-` rows (C75; [`net_targets`]),
 /// C29's two `quic-` rows ([`quic_targets`]) and two `rpc-` rows
-/// ([`rpc_targets`]), and the authorization service's `authz-state` (C30a;
-/// [`authz_targets`]), which is last. The order matters: the nightly deals
+/// ([`rpc_targets`]), the authorization service's `authz-state` (C30a;
+/// [`authz_targets`]), and the crash copies' `crash-copy` (C85;
+/// [`crash_targets`]), which is last. The order matters: the nightly deals
 /// the rows out to its shards in turn ([`harness::in_shard`]), so a row
 /// inserted mid-table moves the rows after it to other shards. Each
 /// shard restores every shard's corpus cache and keeps its own targets'
@@ -2038,12 +2077,13 @@ pub const TARGETS: &[Target] = &[
     RPC_TRANSLATE,
     QUIC_HANDSHAKE,
     AUTHZ_STATE,
+    CRASH_COPY,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 68
+/// files against it). Nine, since C29, keep each shard at 8 or 7 of the 69
 /// targets, so each gets 525 s or the full 600 s inside its shard's 4,200 s
 /// budget; a shard past 8 targets fails `nightly_shards`, and a tenth comes
 /// (docs/design/call-language.md, "Seams for later", `--shard`).

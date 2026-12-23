@@ -559,6 +559,36 @@ pub fn authz_state() -> Vec<Vec<u8>> {
     d
 }
 
+/// `crash-copy`: integers, the lengths and limits that a head may have, the
+/// kinds, days, and pieces of a copy's head.
+pub fn crash_copy() -> Vec<Vec<u8>> {
+    let mut d = literals(&["storage-server", "key-service"]);
+    d.extend(be_integers());
+    for n in [
+        48u32,
+        1_120,
+        4_060,
+        65_536,
+        65_552,
+        127 * 65_536,
+        127 * 65_552,
+        999_999_999,
+        1_000_000_000,
+    ] {
+        d.push(n.to_be_bytes().to_vec());
+    }
+    for n in [2_592_000u64, 1_800_000_000, 1 << 63, (1 << 63) - 1] {
+        d.push(n.to_be_bytes().to_vec());
+    }
+    d.push(vec![0, 1, 1]);
+    d.extend((1..=4).map(|n| vec![0, 0, 0, n]));
+    let head = &crate::crash_targets::FIXED[0].head;
+    d.push([&[1], &head.keys[0].ciphertext[..32]].concat());
+    d.push([&48u32.to_be_bytes()[..], &head.keys[0].wrapped].concat());
+    d.push(head.body_hash.clone());
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

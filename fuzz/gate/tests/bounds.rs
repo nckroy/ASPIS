@@ -3,8 +3,8 @@
 
 //! The `idl-` and `crypto-` targets' limits, `abnf-generated`'s,
 //! `abnf-vectors`' and `object-id-text`'s, C17b's three loader targets',
-//! C18's framing and runtime targets', C22's three, C28's, C27's, C25's and
-//! C30a's, hold on their seeds ("The gate for each target", item 1;
+//! C18's framing and runtime targets', C22's three, C28's, C27's, C25's,
+//! C30a's and C85's, hold on their seeds ("The gate for each target", item 1;
 //! fuzz/README.md, "Passing the gate", step 2). This test build
 //! (opt-level 1) is faster than the fuzz build, which adds debug
 //! assertions, overflow checks and coverage instrumentation: on
@@ -124,6 +124,7 @@ fn targets_stay_within_their_bounds() {
                 || t.chunk == "C75"
                 || t.chunk == "C29"
                 || t.chunk == "C30a"
+                || t.chunk == "C85"
         };
         for t in TARGETS.iter().filter(measured) {
             let mut seeds = common::all_seeds(t);
