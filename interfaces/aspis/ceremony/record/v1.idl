@@ -35,6 +35,7 @@ edition 2026;
 use aspis.keys/1.0.{key_state};
 use aspis.keys.record/1.0.{purpose};
 use aspis.time.date/1.0.{date};
+use aspis.tree/1.0.{file_kind};
 
 [id(aspis.ceremony.record), object_id(reserved(0x022e)), version(1.0), local]
 interface record {
@@ -92,29 +93,6 @@ interface record {
         /// The enterprise number that RFC 5612 keeps for documentation. A
         /// realm with it is a test realm.
         documentation = 1,
-    }
-
-    /// A public file of the realm, with the numbers of the authorization
-    /// service's own list, which takes this one's place once it is there.
-    [closed]
-    enum file_kind: u8 {
-        /// The root's own certificate.
-        root_certificate = 1,
-        /// The certificate of the key that signs the tree's roots.
-        tree_certificate = 2,
-        /// The certificate of the CA (certificate authority) for calls
-        /// between nodes.
-        rpc_ca_certificate = 3,
-        /// The certificate of the CA for HTTPS.
-        https_ca_certificate = 4,
-        /// The founding node's certificate.
-        node_certificate = 5,
-        /// The root's CRL.
-        crl = 6,
-        /// The signing request of the CA for calls between nodes.
-        rpc_ca_request = 7,
-        /// The signing request of the CA for HTTPS.
-        https_ca_request = 8,
     }
 
     // Question 1: which session is this?
@@ -293,7 +271,8 @@ interface record {
     }
 
     /// One of the realm's files, whose octets follow one another in the order
-    /// of these.
+    /// of these. A reader refuses a kind that it doesn't know or that comes
+    /// twice, and lengths that don't add up to the octets.
     [closed]
     struct file {
         kind: file_kind,

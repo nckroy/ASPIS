@@ -30,9 +30,6 @@ t-standing = %x22 ( %s"no_realm" / %s"realm" / %s"not_known" ) %x22
 ; policy_number
 t-policy-number = %x22 ( %s"documentation" ) %x22
 
-; file_kind
-t-file-kind = %x22 ( %s"root_certificate" / %s"tree_certificate" / %s"rpc_ca_certificate" / %s"https_ca_certificate" / %s"node_certificate" / %s"crl" / %s"rpc_ca_request" / %s"https_ca_request" ) %x22
-
 ; session_facts
 t-session-facts = "{" t-session-facts--node t-session-facts---a1 "}"
 t-session-facts--node = %x22 %s"node" %x22 ":" json-uuid
@@ -189,7 +186,7 @@ t-recovery-key--key = %x22 %s"key" %x22 ":" json-null
 
 ; file
 t-file = "{" t-file--kind "," t-file--length "}"
-t-file--kind = %x22 %s"kind" %x22 ":" t-file-kind
+t-file--kind = %x22 %s"kind" %x22 ":" u4--t-file-kind
 t-file--length = %x22 %s"length" %x22 ":" t-file--length---value
 t-file--length---value = json-uint
     ; constraint: at most 4294967295
@@ -223,6 +220,10 @@ t-results--octets = %x22 %s"octets" %x22 ":" t-results--octets---value
 t-results--octets---value = %x22 ( *32767json-b64-4 [ json-b64-2 / json-b64-3 ] / 32768json-b64-4 ) %x22
 
 ; types the use lines import, read at the minor each names
+u4--t-file-kind---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8
+    ; constraint: at most 255
+u4--t-file-kind = %x22 ( %s"root_certificate" / %s"tree_certificate" / %s"rpc_ca_certificate" / %s"https_ca_certificate" / %s"node_certificate" / %s"crl" / %s"rpc_ca_request" / %s"https_ca_request" ) %x22 / u4--t-file-kind---number
 u2--t-purpose---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255

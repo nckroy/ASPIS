@@ -26,14 +26,6 @@ ok@t-standing	"no_realm"
 ok@t-standing	"realm"
 ok@t-standing	"not_known"
 ok@t-policy-number	"documentation"
-ok@t-file-kind	"root_certificate"
-ok@t-file-kind	"tree_certificate"
-ok@t-file-kind	"rpc_ca_certificate"
-ok@t-file-kind	"https_ca_certificate"
-ok@t-file-kind	"node_certificate"
-ok@t-file-kind	"crl"
-ok@t-file-kind	"rpc_ca_request"
-ok@t-file-kind	"https_ca_request"
 ok@t-session-facts	{"node":"00000000-0000-0000-0000-000000000000","standing":"no_realm"}
 ok@t-session-facts	{"node":"01122334-4556-6778-899a-abbccddeef00","standing":"not_known","realm":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10"}
 ok@t-session-facts	{"node":"01122334-4556-6778-899a-abbccddeef00","standing":"no_realm"}
@@ -257,6 +249,7 @@ ok@t-file	{"kind":"node_certificate","length":0}
 ok@t-file	{"kind":"crl","length":0}
 ok@t-file	{"kind":"rpc_ca_request","length":0}
 ok@t-file	{"kind":"https_ca_request","length":0}
+ok@t-file	{"kind":255,"length":0}
 ok@t-file	{"kind":"root_certificate","length":4294967295}
 ok@t-file	{"kind":"root_certificate","length":1}
 err@t-file	{ "kind":"root_certificate","length":0}

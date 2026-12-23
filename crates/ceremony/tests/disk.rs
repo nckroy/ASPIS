@@ -121,7 +121,7 @@ fn what_is_written_is_what_the_format_says_and_reads_back() {
     let key = RecoveryKey::copied(&TEST_KEY).unwrap();
     let octets = [7; 5_000];
     let files = [types::File {
-        kind: types::FileKind::Crl,
+        kind: types::FileKind::CRL,
         length: 5_000,
     }];
     let bodies = [
@@ -193,7 +193,7 @@ fn the_longest_results_fit() {
     let domain = common::longest_name();
     let kinds: Vec<_> = (1..=8)
         .map(|n| types::File {
-            kind: kind(n),
+            kind: types::FileKind(n),
             length: 12_288,
         })
         .collect();
@@ -210,18 +210,42 @@ fn the_longest_results_fit() {
     assert_eq!(found.as_results(), Some(longest));
 }
 
-fn kind(n: u8) -> types::FileKind {
-    use types::FileKind::*;
-    [
-        RootCertificate,
-        TreeCertificate,
-        RpcCaCertificate,
-        HttpsCaCertificate,
-        NodeCertificate,
-        Crl,
-        RpcCaRequest,
-        HttpsCaRequest,
-    ][usize::from(n) - 1]
+/// The kinds are the authorization service's, whose list is open. So this
+/// reader refuses what it doesn't know, and what a list can't be.
+#[test]
+fn results_with_an_unknown_or_repeated_file_are_refused() {
+    let octets = [7; 10];
+    let read_back = |list: &[(u8, u32)]| {
+        let files: Vec<_> = list
+            .iter()
+            .map(|(kind, length)| types::File {
+                kind: types::FileKind(*kind),
+                length: *length,
+            })
+            .collect();
+        let body = Body::of_results(&results(&files, &octets)).unwrap();
+        let written = write(&mut MemDisk::new(), Area::Results, &body);
+        let found = read(&mut with_body(Area::Results, body.octets()), Area::Results);
+        assert_eq!(written.is_ok(), found.is_ok());
+        found.map(|_| ())
+    };
+    assert_eq!(read_back(&[(1, 4), (8, 6)]), Ok(()));
+    // The order is the writer's.
+    assert_eq!(read_back(&[(6, 4), (2, 6)]), Ok(()));
+    for list in [
+        &[(0, 10)][..],
+        &[(9, 10)],
+        &[(255, 10)],
+        &[(1, 4), (1, 6)],
+        &[(6, 4), (2, 1), (6, 5)],
+        // Lengths that don't use the octets up.
+        &[(1, 9)],
+        &[(1, 11)],
+        &[(1, u32::MAX), (2, 11)],
+        &[],
+    ] {
+        assert_eq!(read_back(list), Err(DiskError::Body), "{list:?}");
+    }
 }
 
 #[test]
