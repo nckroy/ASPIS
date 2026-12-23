@@ -98,7 +98,7 @@ Options weighed:
 ## Consequences
 
 - **Cedar runs on ASPIS.** On 2026-12-23 the PDP's test build ran on QEMU, on a Cortex-A72 with 4 cores. It allowed one question, denied one, and refused a policy that was too deep, each for the right reason. It did so five times in a row. `cargo xtask test` runs this boot on every change. It hasn't run on CI yet.
-- **First numbers from QEMU, for information.** One decision over two policies took 18 to 30 microseconds, as the shortest of 50. Loading, the three answers and logging them took 0.12 to 0.18 seconds. The heap held 382,528 octets at most. The file is 2,120 KiB. **Nothing on QEMU was near the limits yet, and the stack wasn't measured.**
+- **First numbers from QEMU, for information.** One decision over two policies took 18 to 30 microseconds, as the shortest of 50. Loading, the three answers and logging them took 0.12 to 0.18 seconds. The heap held 382,528 octets at most. The file is 2,124 KiB. **Nothing on QEMU was near the limits yet, and the stack wasn't measured.**
 - **On the development Mac the worst inputs stay inside their bounds,** after one limit had to shrink. They were searched for, not proven to be the worst.
   - **Reading a policy:** at most 9,238,400 octets of heap, against 11.1 MB that were worked out. The slowest text took 202 milliseconds to refuse.
   - **A request:** at most 5,840,256 octets, against 6.2 MB. Objects inside one another cost most, about 2,200 octets each. The first search had missed them. With 4,096 values, the limit until then, they took 8.9 MB, so the limit is 2,560.
