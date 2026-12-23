@@ -82,6 +82,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-rt",
  "cedar-policy",
+ "cedar-policy-core",
  "serde_json",
 ]
 

@@ -18,21 +18,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use aspis_policy_load::{
-    ALL_TEXT, ALL_WORDS, DEPTH, Kind, NoContext, POLICIES, Policies, Refused, TEXT, VALUES, WORDS,
-    context, count,
+    ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Kind, PATTERNS, POLICIES, Policies, REQUEST, Refused,
+    STRING, TEXT, VALUES, WORDS, context, count, shape,
 };
 use aspis_rt::heap::{Arenas, Clearing, Counted, ThreadPointer};
 use aspis_rt::thread::{install_main_stack, stack_left};
-use cedar_policy::{
-    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request,
-};
-use serde_json::{Value, json};
+use cedar_policy::{Authorizer, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request};
 
 /// As the policy decision point's (`pdp/src/main.rs`).
 const HEAP: usize = 24 << 20;
 const STACK: usize = 1 << 20;
 /// The time for one case.
 const LIMIT: Duration = Duration::from_secs(120);
+/// The time for one decision: with patterns, and with comparisons of large
+/// values. Over ten times what the development Mac takes, for slow hosts.
+const PATTERN_TIME: Duration = Duration::from_millis(300);
+const LARGE_TIME: Duration = Duration::from_secs(3);
 
 #[global_allocator]
 static ALLOCATOR: Clearing<Counted<Arenas<ThreadPointer, HEAP, 0>>> =
@@ -44,7 +45,7 @@ const LOAD: usize = 11_100_000;
 const KEPT: usize = 10_500_000;
 const FINDER: usize = 2_100_000;
 const TOGETHER: usize = 23_700_000;
-const REQUEST: usize = 6_200_000;
+const REQUEST_HEAP: usize = 6_200_000;
 
 const CASES: &[(&str, fn())] = &[
     ("first load", first),
@@ -83,12 +84,10 @@ const CASES: &[(&str, fn())] = &[
     ("a full set of lists", || full(&flat(WORDS))),
     ("a full set of comparisons", || full(&comparisons())),
     ("many policies, of all octets", many),
-    ("a request of one list", || request(list(VALUES))),
-    ("a request of small objects", || request(objects(VALUES))),
-    ("a request with one value too many", || {
-        let one = context(list(VALUES + 1)).map(|_| ());
-        assert_eq!(one, Err(NoContext::TooManyValues(VALUES + 1)));
-    }),
+    ("a request of each shape", shapes),
+    ("requests past the limits", over),
+    ("patterns, in full", patterns),
+    ("comparisons of large values", large),
 ];
 
 const INSIDE: &str = "permit(principal, action, resource) when { ";
@@ -251,10 +250,10 @@ fn full(text: &str) {
     measured("the full set", TOGETHER, all).unwrap();
     let kept = now() - before;
     say(&format!("    {:?}, which keep {kept} octets", p.sizes()));
-    assert!(p.sizes().1 > ALL_WORDS - whole * 16, "{:?}", p.sizes());
+    assert!(p.sizes().words > ALL_WORDS - whole * 16, "{:?}", p.sizes());
     assert!(kept <= KEPT, "{kept} octets, more than {KEPT}");
 
-    decide(&p, objects(VALUES));
+    decide(&p, &filled(&long_names()));
     assert!(p.remove("0"));
     let commas = words(&format!("{INSIDE}["), ",");
     let answer = measured("one more load", LOAD, || p.load(Kind::Policy, "x", &commas));
@@ -281,44 +280,170 @@ fn many() {
     measured("512 policies", TOGETHER, all).unwrap();
     let kept = now() - before;
     say(&format!("    {:?}, which keep {kept} octets", p.sizes()));
-    assert_eq!((p.sizes().0, p.sizes().2), (POLICIES, ALL_TEXT));
+    assert_eq!((p.sizes().policies, p.sizes().octets), (POLICIES, ALL_TEXT));
     assert!(kept <= KEPT, "{kept} octets, more than {KEPT}");
-    decide(&p, objects(VALUES));
+    decide(&p, &filled(&long_names()));
 }
 
-/// A list of numbers in an object, `values` in all.
-fn list(values: usize) -> Value {
-    json!({ "a": vec![1; values - 2] })
+/// Objects inside one another, as deep as a list in a request can hold them.
+/// Each is a map of its own in all of Cedar's forms, so they cost most.
+const NESTED: &str = r#"{"":{"":{"":{"":{"":{"":{}}}}}}}"#;
+
+/// The same with names too long for a `SmolStr` to hold them itself. There is
+/// room for them within a request's octets.
+fn long_names() -> String {
+    NESTED.replace(r#""":"#, &format!("\"{}\":", "a".repeat(24)))
 }
 
-/// Objects of one member in a list, in an object.
-fn objects(values: usize) -> Value {
-    json!({ "a": vec![json!({ "a": 1 }); (values - 2) / 2] })
+/// What a list in a request is filled with, again and again.
+const SHAPES: &[&str] = &[
+    "1",
+    "\"\"",
+    "\"aaaaaaaaaaaaaaaaaaaaaaaa\"",
+    "[]",
+    "{}",
+    "[1]",
+    r#"{"":1}"#,
+    r#"{"":{}}"#,
+    r#"{"":[]}"#,
+    r#"{"":[1]}"#,
+    r#"{"":"aaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+    r#"{"":{"":1}}"#,
+    r#"{"":{"":{"":{}}}}"#,
+    NESTED,
+    r#"{"":[{"":[{"":[{}]}]}]}"#,
+    "[[[[[[[]]]]]]]",
+    r#"{"a":{},"b":{}}"#,
+    r#"{"a":{"a":{},"b":{},"c":{}},"b":{"a":{},"b":{},"c":{}},"c":{"a":{},"b":{},"c":{}}}"#,
+    // Cedar's own forms of an entity's name.
+    r#"{"__entity":{"type":"A::B::C::D::E::F::G","id":"b"}}"#,
+    r#"{"type":"A","id":"b"}"#,
+];
+
+/// An object with one list of `part`, as many as fit into the limits.
+fn filled(part: &str) -> String {
+    let one = shape(part);
+    let n = ((VALUES - 2) / one.values).min((REQUEST - 7) / (part.len() + 1));
+    format!("{{\"a\":[{}]}}", vec![part; n].join(","))
 }
 
-fn request(json: Value) {
-    let mut p = warm();
-    p.load(Kind::Policy, "p", &chain(2)).unwrap();
-    decide(&p, json);
+fn shapes() {
+    for part in SHAPES.iter().map(ToString::to_string).chain([long_names()]) {
+        let mut p = warm();
+        p.load(Kind::Policy, "p", &chain(2)).unwrap();
+        let text = filled(&part);
+        say(&format!("    {part}: {:?}", shape(&text)));
+        decide(&p, &text);
+    }
+}
+
+/// What is refused has cost nothing yet but the reason's text.
+fn over() {
+    let long = format!("{{\"a\":\"{}\"}}", "a".repeat(1_000_000));
+    let objects = format!("{{\"a\":[{}{{}}]}}", "{},".repeat(20_000));
+    let deep = "[".repeat(REQUEST);
+    for text in [&long, &objects, &deep] {
+        let answer = measured("the refusal", 0, || context(text).map(|_| ()));
+        say(&format!("    {answer:?}"));
+        assert!(answer.is_err());
+    }
+}
+
+/// All the patterns that fit, over the longest string: a few as long as they
+/// can be, where each place of the text begins like the pattern and differs at
+/// its end, and many short ones.
+fn patterns() {
+    let long = "a".repeat(STRING);
+    let request = format!(r#"{{"s":"{long}"}}"#);
+    let pattern = format!("*{}c", "a".repeat(PATTERNS - 2));
+    let one = |text: &str| {
+        let policy = format!("{INSIDE}{text} like \"{pattern}\" }};");
+        vec![policy; ALL_PATTERNS / PATTERNS]
+    };
+    let many = |stars: usize| {
+        let more = format!(",context.s like \"{}c\"", "*".repeat(stars));
+        let text = closed("[1", &more, WORDS - 1).replace(" };", "] };");
+        vec![text; ALL_WORDS / WORDS]
+    };
+    for (what, policies) in [
+        ("over a string of the request", one("context.s")),
+        ("over a string of the policy", one(&format!("\"{long}\""))),
+        ("short ones", many(1)),
+        ("stars alone, but for the end", many(6)),
+    ] {
+        let mut p = warm();
+        for (n, text) in policies.iter().enumerate() {
+            let answer = p.load(Kind::Policy, &n.to_string(), text);
+            assert_eq!(answer, Ok(()), "{what}");
+        }
+        say(&format!("    {what}: {:?}", p.sizes()));
+        in_time(PATTERN_TIME, &p, &request);
+    }
+}
+
+/// Two large objects that differ at their end alone, compared as often as all
+/// policies together can.
+fn large() {
+    for part in ["1", "{}", NESTED] {
+        let n = (VALUES - 5) / 2 / shape(part).values;
+        let one = |end| {
+            let members: String = (0..n).map(|i| format!("\"{i:03}\":{part},")).collect();
+            format!("{{{members}\"z\":{end}}}")
+        };
+        let request = format!(r#"{{"a":{},"b":{}}}"#, one(1), one(2));
+        for each in [
+            // A set sorts what it holds.
+            "context.a,context.b",
+            "[context.a,context.b]",
+            "context.a==context.b",
+            "[context.a].contains(context.b)",
+            "[context.a].containsAll([context.b])",
+        ] {
+            let text = closed(&format!("[{each}"), &format!(",{each}"), WORDS - 1);
+            let text = text.replace(" };", "] };");
+            let mut p = warm();
+            for n in 0..ALL_WORDS / WORDS {
+                let answer = p.load(Kind::Policy, &n.to_string(), &text);
+                assert_eq!(answer, Ok(()), "{each}");
+            }
+            say(&format!("    {part}, {each}"));
+            in_time(LARGE_TIME, &p, &request);
+        }
+    }
+}
+
+fn request_of(text: &str) -> Request {
+    #[expect(clippy::disallowed_methods, reason = "a constant")]
+    let kind: EntityTypeName = "A".parse().unwrap();
+    let uid = |id| EntityUid::from_type_name_and_id(kind.clone(), EntityId::new(id));
+    let context = context(text).unwrap();
+    Request::new(uid("a"), uid("b"), uid("c"), context, None).unwrap()
 }
 
 /// From the request's octets, as they come, to the answer.
-fn decide(p: &Policies, json: Value) {
-    let octets = json.to_string();
-    drop(json);
-    #[expect(clippy::disallowed_methods, reason = "a constant")]
-    let kind: EntityTypeName = "A".parse().unwrap();
+fn decide(p: &Policies, text: &str) {
     let what = "a decision with the largest request";
-    let answer = measured(what, REQUEST, || {
-        let json = serde_json::from_str(&octets).unwrap();
-        let context: Context = context(json).unwrap();
-        let uid = |id| EntityUid::from_type_name_and_id(kind.clone(), EntityId::new(id));
-        let (who, how, what) = (uid("a"), uid("b"), uid("c"));
-        let request = Request::new(who, how, what, context, None).unwrap();
-        let answer = Authorizer::new().is_authorized(&request, p.set(), &Entities::empty());
-        black_box(answer.decision())
-    });
-    black_box(answer == Decision::Allow);
+    measured(what, REQUEST_HEAP, || answer(p, &request_of(text)));
+}
+
+fn answer(p: &Policies, request: &Request) {
+    let answer = Authorizer::new().is_authorized(request, p.set(), &Entities::empty());
+    // The policies' conditions are lists, for which Cedar has an error, or
+    // patterns that differ.
+    let allow = black_box(answer.decision()) == Decision::Allow;
+    assert!(!allow || p.sizes().policies == 1);
+}
+
+/// Holds the decision alone to `most`.
+fn in_time(most: Duration, p: &Policies, text: &str) {
+    let request = request_of(text);
+    let start = Instant::now();
+    measured("the decision", REQUEST_HEAP, || answer(p, &request));
+    let took = start.elapsed();
+    assert!(
+        took <= most,
+        "{took:?} for one decision, more than {most:?}"
+    );
 }
 
 #[expect(clippy::print_stdout, reason = "a test program, on a host")]
