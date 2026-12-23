@@ -4,7 +4,7 @@
 # 0087. Restores, copies and a node's new authority
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22, updated 2026-12-23
 
 ## Context
 
@@ -30,7 +30,7 @@ The options considered:
 - **What a noticed copy may do until it has a new identity.** It signs nothing (chosen). If it went on with the old key, it would sign as the original for as long as a search takes.
 - **The realm's keys after a restore.** Locked until a person confirms (chosen, and open: rule 6). Usable at once would heal a realm without anybody, but a copy made by accident would split it.
 
-Claude drafted this record. **Its choices are Claude's defaults. The project owner hasn't decided any of them.** One question to the project owner is open, and rule 6 rests on it: whether the realm's keys stay locked after a restore until a person confirms them (Q6 of the questions for M4).
+Claude drafted this record. **The project owner decided one thing in it,** on 2026-12-22: the realm's keys stay locked after a restore until a person confirms them (rule 6; Q6 of the questions for M4). **Every other choice is Claude's default.**
 
 ### What is built
 
@@ -96,7 +96,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
    - Only a holder of the action group `confirm` can do that, and no other group brings it. A locked key holds its purpose, so nobody makes a second one beside it by mistake.
    - **What the lock doesn't do: stop a thief.** The keys aren't sealed ([0086](0086-key-records-and-the-key-service.md), rule 6), so whoever has the disk has them. It keeps a copy made by accident from acting as the realm.
    - The cost: a restored founding node doesn't bring its realm back by itself. Certificates last seven days at most, so an unattended realm stops within about a week.
-   - **Open:** the project owner hasn't answered whether the keys are to be locked (Q6). If they are to be usable at once, the service confirms them by itself at the start, and the format stays.
+   - **The project owner decided on 2026-12-22 that the keys are locked** (Q6).
    - **The old operational key is kept, and signs nothing.** It is for the statement of rule 8. Only the newest one is kept. Until C36 deletes it, whoever has the disk can open it.
 7. **While the node runs.**
    - **A resume isn't a restore.** Keys, sessions and the identity stay. Signing is refused until the entropy service has its new seed, and then goes on with the same keys. A call that was under way is refused, since a copy may have drawn the same random octets.
@@ -112,7 +112,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
 
 ## Consequences
 
-- **D48 is answered for M4** once this record is accepted, but for Q6 and for what C36 adds.
+- **D48 is answered for M4** once this record is accepted, but for what C36 adds.
 - **The usual development setup can't notice a copy** until `cargo xtask` gives its QEMU disk a serial number, which comes with the program.
 - **Two twins without a sign are the largest gap.** They sign as one node, and make object IDs with the same authority and sequence numbers, which only the 40 random bits keep apart ([0001](0001-object-identifiers.md), rule 5). A site that copies images should give each copy's disk a serial number of its own, or copy an image from before its first boot, which holds no key.
 - **A mistake in the signs costs an identity, not data.** The node enrolls again, and somebody confirms the realm's keys.

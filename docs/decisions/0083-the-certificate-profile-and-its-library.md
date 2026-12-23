@@ -4,7 +4,7 @@
 # 0083. The certificate profile and its library
 
 - **Status:** Proposed
-- **Date:** 2026-12-21, updated 2026-12-22
+- **Date:** 2026-12-21, updated 2026-12-23
 
 ## Context
 
@@ -113,7 +113,7 @@ Claude drafted this record, and its rules are Claude's defaults. They are open u
 9. **Policy numbers come from one enterprise number and the realm's ID.** An enterprise number is the arc under 1.3.6.1.4.1 that IANA (the Internet Assigned Numbers Authority) gives an organization, written `<PEN>` here.
    - A realm's policies are `1.3.6.1.4.1.<PEN>.1.<a>.<b>.<c>.<d>.<e>`, then `.1` for nodes and workloads or `.2` for servers. The five arcs are the first 140 bits of SHA3-256 over a tagged frame, `text("aspis.policy/1")` then `octets(realm ID)`, 28 bits each, big-endian. The frame is that of [0070](0070-the-object-id-format.md), rule 9.
    - A realm with an arc of its own may use that instead, if it has at least 3 numbers and each policy fits in 32 octets.
-   - **Whether ASPIS registers an enterprise number is an open question for the project owner** (Q3 of the M4 design questions). No number is chosen here. Until there is one, tests use 32473, the number RFC 5612 reserves for documentation. The library refuses it outside tests, and `cargo xtask check-production` refuses an image that holds it. So no real realm can be made before Q3 is answered.
+   - **The project owner registers an enterprise number for ASPIS,** with a role address as its contact, as decided on 2026-12-22 (Q3 of the M4 design questions). There is no number yet. Until there is one, tests use 32473, the number RFC 5612 reserves for documentation. The library refuses it outside tests, and `cargo xtask check-production` refuses an image that holds it. So no real realm can be made before the number exists.
    - **The tests' number is a feature of its own, `example-number`** (C35). `testing` turns it on too, but also has a path validator that takes any check of a signature, and Cargo gives a feature to every program of one build. So a test build of the programs turns on `example-number` alone. `cargo xtask` lists the manifests that may: the fuzz workspace, and what makes or checks a realm's certificates (`X509_EXAMPLE_USERS` in `xtask/src/main.rs`). The libraries among them may only for their own tests.
 10. **CSRs, CRLs and bundles are the smallest form that serves.**
     - **A CA's CSR** proposes what [0020](0020-realm-certificate-authority.md), rule 8 lists, and also the key identifier, the EKU and, for the RPC CA, its SAN. The root and every partner sign from the same request. Whoever signs says which realm and which policies it expects, so a request can't choose them. For a leaf, the CA takes only the key from the request.
