@@ -130,8 +130,8 @@ aspis-crash-copy = { path = "../../crates/crash-copy" }
 aspis-core-dump = { path = "../../crates/core-dump" }
 # C75's packet codec and stack, for the `net-` targets. `testing`
 # adds the second writer of frames, whose good and bad frames are the seeds,
-# and what the stack is watched with.
-aspis-net = { path = "../../crates/net", features = ["testing"] }
+# and what the stack is watched with. `time-flows` lets TCP segments in (C34c).
+aspis-net = { path = "../../crates/net", features = ["testing", "time-flows"] }
 # `net-frame`'s oracle, in fuzz/ only (ADR 0068, rule 3): its `wire` module,
 # for Ethernet and IPv6. It is also the server at the other end of
 # `tcp-client`'s link, which needs `medium-ip` and `socket-tcp`. It is pinned
