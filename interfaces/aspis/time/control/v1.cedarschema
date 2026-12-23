@@ -6,8 +6,11 @@
 
 namespace aspis {
   action "aspis.time.control/1/@confirm";
+  action "aspis.time.control/1/@network";
   action "aspis.time.control/1/@source";
   action "aspis.time.control/1/submit" in ["aspis.time.control/1/@source"];
   action "aspis.time.control/1/clock" in ["aspis.time.control/1/@confirm"];
   action "aspis.time.control/1/confirm" in ["aspis.time.control/1/@confirm"];
+  action "aspis.time.control/1/agreed" in ["aspis.time.control/1/@network"];
+  action "aspis.time.control/1/trying" in ["aspis.time.control/1/@network"];
 }

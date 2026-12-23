@@ -698,7 +698,7 @@ methods! {
         later_op [], newest [], count ["more"],
     }
     time { now [], status [], wait_points [] }
-    time_control { submit [], clock [], confirm [] }
+    time_control { submit [], clock [], confirm [], agreed [], trying [] }
     authz {
         status [], wait_points [], submit [], found [], replace_key [],
         set_crl [], settle [],

@@ -21,12 +21,12 @@ m-submit--rep---opt = m-submit--rep---unknown
 m-clock--req = %x00.00.00.00
 
 ; method 2 "clock": the reply
-m-clock--rep = u64 bool t-store-state u64 u64 bool m-clock--rep---tail
+m-clock--rep = u64 bool t-store-state u64 u64 bool u64 t-network-state m-clock--rep---tail
 m-clock--rep--time = %x00.01 %x00.00.00.0C u1--t-date
 m-clock--rep--problem = %x00.04 %x00.00.00.01 t-problem
 m-clock--rep---unknown = m-clock--rep---unknown-tag octets
-m-clock--rep---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
-    ; constraint: at least 9
+m-clock--rep---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
+    ; constraint: at least 11
 m-clock--rep---tail = tail-count *m-clock--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-clock--rep---opt elements
@@ -44,6 +44,32 @@ m-confirm--rep---tail = tail-count *m-confirm--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-confirm--rep---opt elements
 m-confirm--rep---opt = m-confirm--rep---unknown
+
+; method 4 "agreed": the request, strict
+m-agreed--req = u1--t-date u64 u64 %x00.00.00.00
+
+; method 4 "agreed": the reply
+m-agreed--rep = u64 m-agreed--rep---tail
+m-agreed--rep---unknown = m-agreed--rep---unknown-tag octets
+m-agreed--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-agreed--rep---tail = tail-count *m-agreed--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-agreed--rep---opt elements
+m-agreed--rep---opt = m-agreed--rep---unknown
+
+; method 5 "trying": the request, strict
+m-trying--req = t-network-state %x00.00.00.00
+
+; method 5 "trying": the reply
+m-trying--rep = m-trying--rep---tail
+m-trying--rep---unknown = m-trying--rep---unknown-tag octets
+m-trying--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-trying--rep---tail = tail-count *m-trying--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-trying--rep---opt elements
+m-trying--rep---opt = m-trying--rep---unknown
 
 ; error "not_a_clock": its detail
 e-not-a-clock = e-not-a-clock---tail
@@ -115,8 +141,51 @@ e-clock-moved---tail = tail-count *e-clock-moved---opt
     ; constraint: exactly tail-count e-clock-moved---opt elements
 e-clock-moved---opt = e-clock-moved---unknown
 
+; error "far_ahead_of_floor": its detail
+e-far-ahead-of-floor = u1--t-date e-far-ahead-of-floor---tail
+e-far-ahead-of-floor---unknown = e-far-ahead-of-floor---unknown-tag octets
+e-far-ahead-of-floor---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+e-far-ahead-of-floor---tail = tail-count *e-far-ahead-of-floor---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-far-ahead-of-floor---opt elements
+e-far-ahead-of-floor---opt = e-far-ahead-of-floor---unknown
+
+; error "too_wide": its detail
+e-too-wide = e-too-wide---tail
+e-too-wide---unknown = e-too-wide---unknown-tag octets
+e-too-wide---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-too-wide---tail = tail-count *e-too-wide---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-too-wide---opt elements
+e-too-wide---opt = e-too-wide---unknown
+
+; error "person_differs": its detail
+e-person-differs = e-person-differs---tail
+e-person-differs---unknown = e-person-differs---unknown-tag octets
+e-person-differs---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-person-differs---tail = tail-count *e-person-differs---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-person-differs---opt elements
+e-person-differs---opt = e-person-differs---unknown
+
+; error "bad_state": its detail
+e-bad-state = e-bad-state---tail
+e-bad-state---unknown = e-bad-state---unknown-tag octets
+e-bad-state---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-bad-state---tail = tail-count *e-bad-state---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-bad-state---opt elements
+e-bad-state---opt = e-bad-state---unknown
+
 ; problem
 t-problem = u8
+
+; network_state
+t-network-state = u8
 
 ; store_state
 t-store-state = u8

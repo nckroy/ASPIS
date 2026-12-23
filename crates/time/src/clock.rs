@@ -9,11 +9,21 @@
 //! Inside, a date is an `i128` of nanoseconds since 1970, which nothing from
 //! 1970 to 9999 overflows.
 //!
-//! **Nothing is believed until an administrator has vouched for it,** in
-//! this run ([`Clock::confirm`]) or in an earlier one, through the stored
-//! record ([`Clock::take_in`]). What they vouch for is a time, and with it
-//! the hardware clock beside it. The clock's uncertainty is measured
+//! **Nothing is believed until somebody has vouched for it:** an
+//! administrator ([`Clock::confirm`]) or public time servers
+//! ([`Clock::agreed`]) in this run, or either in an earlier one, through the
+//! stored record ([`Clock::take_in`]). What they vouch for is a time, and
+//! with it the hardware clock beside it. The clock's uncertainty is measured
 //! against that, not against true UTC.
+//!
+//! **When the servers differ from the date that the clock has,** by over
+//! [`DIFFERS`], they win over a stored record and over what they said
+//! before. Against a person's word of this run, or outside the limits, they
+//! don't, and then nobody can tell who is right. The clock is *in dispute*:
+//! there is no date until a person confirms one or the servers' can be
+//! taken, and the record on the disk loses its trust in the hardware clock.
+//! A person who confirms in a dispute has *insisted*, and servers that
+//! differ change nothing until the next run.
 //!
 //! **The hardware clock isn't trusted for good at once.** Its offset rests on
 //! the reading beside the confirmation, and the machine may have stood still
@@ -45,7 +55,7 @@
 //! with `go_back` lowers it.
 
 use aspis_interfaces::aspis::time::{
-    control::v1::types::{Problem, StoreState},
+    control::v1::types::{NetworkState, Problem, StoreState},
     v1::types::State,
 };
 
@@ -69,9 +79,18 @@ pub const OLDEST_READING: u64 = 10 * SECOND;
 pub const PERSON: u64 = SECOND;
 /// How long ago the moment may be that a person speaks of.
 pub const LONGEST_ANSWER: u64 = 3600 * SECOND;
+/// The largest uncertainty of a time that servers agree on. It is a
+/// person's, so that the record they leave can be read again.
+pub const WIDEST_AGREED: u64 = SECOND;
+/// How long ago the moment may be that they speak of.
+pub const OLDEST_AGREED: u64 = 600 * SECOND;
+/// The servers differ from the clock when more than this lies between what
+/// they allow and what the estimate does.
+pub const DIFFERS: u64 = 60 * SECOND;
 /// The window's half width at the anchor, without the count's drift.
 pub const WINDOW: u64 = 60 * SECOND;
-/// How far above the floor the first reading of a run may be: 400 days.
+/// How far above the floor the first reading of a run may be, and a time
+/// that servers agree on: 400 days.
 pub const FAR_AHEAD: u64 = 400 * 86_400 * SECOND;
 /// The most that a hardware clock's offset may be wrong by, as a
 /// confirmation leaves it.
@@ -96,14 +115,23 @@ const _: () = assert!(
         && SURE < USABLE
         && USABLE <= WINDOW
 );
-// An offset's error is what the person's time and the reading beside it
-// leave, each with its drift, and two roundings to a millisecond.
+/// The most that a time is uncertain by when it is taken, given how much it
+/// was at a moment this long ago.
+const fn at_most(uncertainty: u64, ago: u64) -> u64 {
+    uncertainty.saturating_add(ago.div_ceil(PER_DRIFT))
+}
+
+/// The larger of the two sources' that a trust can come from.
+const LARGEST_TAKEN: u64 = {
+    let person = at_most(PERSON, LONGEST_ANSWER);
+    let servers = at_most(WIDEST_AGREED, OLDEST_AGREED);
+    if person > servers { person } else { servers }
+};
+
+// An offset's error is what the time that was taken and the reading beside
+// it leave, each with its drift, and two roundings to a millisecond.
 const _: () = assert!(
-    PERSON
-        + LONGEST_ANSWER.div_ceil(PER_DRIFT)
-        + HALF_READING
-        + (LONGEST_READ + SILENCE).div_ceil(PER_DRIFT)
-        + 2 * MILLISECOND
+    LARGEST_TAKEN + HALF_READING + (LONGEST_READ + SILENCE).div_ceil(PER_DRIFT) + 2 * MILLISECOND
         <= LARGEST_OFFSET_ERROR
 );
 
@@ -159,6 +187,13 @@ impl Span {
     /// How far the middle may be from either end, rounded up.
     fn uncertainty(self) -> u64 {
         u64::try_from(self.width().saturating_add(1).div_euclid(2)).unwrap_or(u64::MAX)
+    }
+
+    /// How much time lies between the two. Zero if they share a moment.
+    fn apart(self, other: Span) -> i128 {
+        let above = self.earliest.saturating_sub(other.latest);
+        let below = other.earliest.saturating_sub(self.latest);
+        above.max(below).max(0)
     }
 
     /// The same with both ends moved.
@@ -246,6 +281,51 @@ pub enum Refused {
     BeforeFloor(Date),
 }
 
+/// Why the time of public servers isn't taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAgreed {
+    /// The first try at the stored record isn't over. The same time can be
+    /// handed in again.
+    Loading,
+    /// The moment is in the future, or over [`OLDEST_AGREED`] ago.
+    BadMoment,
+    /// It is more uncertain than [`WIDEST_AGREED`].
+    TooWide,
+    /// As [`Refused::ClockMoved`]. The servers are to be asked again.
+    ClockMoved,
+    /// The time is before the floor.
+    BeforeFloor(Date),
+    /// The time is over [`FAR_AHEAD`] above the floor.
+    FarAhead(Date),
+    /// It differs from what a person said in this run.
+    PersonDiffers,
+}
+
+/// What came of a time of public servers that was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Agreed {
+    /// Counted with the confirmations.
+    pub number: u64,
+    /// If it differed from the date that there was: by how many nanoseconds
+    /// the date moved, for the log.
+    pub moved: Option<i128>,
+}
+
+/// The state can't be said by whoever asks: the service sets it itself, or
+/// doesn't know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadState;
+
+/// Whose word the date is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    /// The stored record's, or nobody's. A person's too, once the hardware
+    /// clock has contradicted it.
+    Record,
+    Servers,
+    Person,
+}
+
 /// The date at one moment. What was vouched for is within `uncertainty` of
 /// `time`, on either side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,12 +358,15 @@ pub struct Shown {
     pub durable: u64,
     /// Whether the record on the disk trusts the hardware clock.
     pub trust_stored: bool,
+    /// The last confirmation that a person gave.
+    pub by_person: u64,
+    pub network: NetworkState,
 }
 
 /// What became of a stored record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// Nobody had confirmed a time in this run: its floor and its trust are
+    /// Nobody had vouched for a time in this run: its floor and its trust are
     /// the clock's.
     Whole,
     /// Somebody had, and that stands. The floor is the later of the two.
@@ -304,6 +387,9 @@ pub struct Clock {
     /// While no reading from after the confirmation has agreed with the
     /// trust: when that was.
     unproven: Option<u64>,
+    /// While servers that didn't differ have left an unproven trust: the
+    /// last one that was proven, which stays on the disk until then.
+    kept: Option<Trust>,
     estimate: Option<Span>,
     /// There is one whenever there is an estimate.
     anchor: Option<Anchor>,
@@ -318,7 +404,16 @@ pub struct Clock {
     /// When it began: at the first reading of this run, or after a tear.
     began: Option<u64>,
     problem: Option<Problem>,
+    word: Word,
+    /// Whether servers differ, and nobody has settled it.
+    disputed: bool,
+    /// Whether a person has confirmed a time in a dispute of this run.
+    insisted: bool,
+    network: NetworkState,
+    /// Counts what people and servers vouched for.
     confirmed: u64,
+    /// The last of them that was a person's.
+    by_person: u64,
     /// The latest that it could be when the last confirmation was given.
     said: i128,
     /// The last confirmation whose record is on the disk.
@@ -337,6 +432,7 @@ impl Clock {
             floor: build,
             trust: None,
             unproven: None,
+            kept: None,
             estimate: None,
             anchor: None,
             jumped_reach: None,
@@ -345,7 +441,12 @@ impl Clock {
             line: None,
             began: None,
             problem: None,
+            word: Word::Record,
+            disputed: false,
+            insisted: false,
+            network: NetworkState::ABSENT,
             confirmed: 0,
+            by_person: 0,
             said: 0,
             durable: 0,
             store: StoreState::LOADING,
@@ -367,7 +468,7 @@ impl Clock {
             return State::UNSET;
         };
         let uncertainty = span.uncertainty();
-        if self.jumped_reach.is_some() || uncertainty > USABLE {
+        if self.disputed || self.jumped_reach.is_some() || uncertainty > USABLE {
             return State::UNSYNCHRONIZED;
         }
         let agrees = self
@@ -419,11 +520,17 @@ impl Clock {
             time: shown.map(|(time, _)| time),
             at: shown.map_or(now, |(_, at)| at),
             trusted: self.trust.is_some(),
-            problem: self.problem,
+            problem: if self.disputed {
+                Some(Problem::NETWORK_DIFFERS)
+            } else {
+                self.problem
+            },
             store: self.store,
             confirmed: self.confirmed,
             durable: self.durable,
             trust_stored: self.trust_stored,
+            by_person: self.by_person,
+            network: self.network,
         }
     }
 
@@ -505,6 +612,7 @@ impl Clock {
                     self.jumped_reach = None;
                     if self.unproven.is_some_and(|at| reading.before >= at) {
                         self.unproven = None;
+                        self.kept = None;
                     }
                 }
                 // An honest clock never gets here. Either the offset is
@@ -514,6 +622,7 @@ impl Clock {
                     self.drop_trust();
                     self.jumped_reach = self.anchor.map(|a| a.reach(now));
                     self.problem = Some(Problem::JUMPED);
+                    self.contradicted();
                 }
                 Err(problem) => self.problem = Some(problem),
             }
@@ -545,7 +654,17 @@ impl Clock {
     fn drop_trust(&mut self) {
         self.trust = None;
         self.unproven = None;
+        self.kept = None;
         self.last_good = None;
+    }
+
+    /// The hardware clock has jumped: a person's word is worth no more than
+    /// the record's from here on. So a machine that was paused gets its date
+    /// back from the servers. One who has insisted stays alone.
+    fn contradicted(&mut self) {
+        if self.word == Word::Person {
+            self.word = Word::Record;
+        }
     }
 
     /// What a trusted clock's reading makes of the estimate, or why it is
@@ -570,6 +689,7 @@ impl Clock {
         let reach = self.jumped_reach.unwrap_or_else(|| anchor.reach(now));
         if !anchor.holds(span, reach) {
             self.jumped_reach = Some(reach);
+            self.contradicted();
             return Err(Problem::JUMPED);
         }
         if low {
@@ -640,31 +760,176 @@ impl Clock {
             earliest: span.earliest.max(least),
             ..span
         };
+        // A person who confirms without a reading ends the trust. One who
+        // confirms in a dispute has insisted.
+        self.drop_trust();
+        self.insisted |= self.disputed;
+        let number = self.vouched(span, now, Word::Person);
+        self.by_person = number;
+        Ok(number)
+    }
+
+    /// What a confirmation and an agreement end with: the time is the span,
+    /// already held against the floor, and the hardware clock is trusted
+    /// from now on if it was read lately. Otherwise its trust stays as the
+    /// caller left it. Answers with the number.
+    fn vouched(&mut self, span: Span, now: u64, word: Word) -> u64 {
         let beside = self
             .candidate
             .filter(|c| now.saturating_sub(c.at) <= SILENCE);
-        self.trust = beside.map(|c| {
-            let c = c.forward(now);
-            Trust::new(
-                span.middle().saturating_sub(c.middle()),
-                span.uncertainty().saturating_add(c.uncertainty()),
-            )
-        });
-        self.unproven = beside.map(|_| now);
-        self.last_good = beside.map(|c| c.at);
+        if let Some(c) = beside {
+            let beside = c.forward(now);
+            self.trust = Some(Trust::new(
+                span.middle().saturating_sub(beside.middle()),
+                span.uncertainty().saturating_add(beside.uncertainty()),
+            ));
+            self.unproven = Some(now);
+            self.last_good = Some(c.at);
+        }
         self.estimate = Some(span);
         self.anchor = Some(Anchor {
             time: span.middle(),
             at: now,
         });
-        // At least the old floor, but with `go_back`: `least` is a whole
-        // second.
+        // At least the old floor, but with `go_back`: what the span was held
+        // against is a whole second.
         self.floor = whole_seconds(span.earliest);
         self.said = span.latest;
         self.problem = None;
         self.jumped_reach = None;
+        self.disputed = false;
+        self.word = word;
         self.confirmed = self.confirmed.saturating_add(1);
-        Ok(self.confirmed)
+        self.confirmed
+    }
+
+    /// Public servers agree that it was `time` at the moment `at`, give or
+    /// take `uncertainty`. If it is taken, this does what
+    /// [`Clock::confirm`] does, with a number of the same counter. It never
+    /// lowers the floor.
+    ///
+    /// | The date so far | The servers' | |
+    /// |---|---|---|
+    /// | None | Within the limits | Taken |
+    /// | None | Outside them | Refused |
+    /// | Any | Doesn't differ, and isn't below the floor | Taken |
+    /// | Any | Doesn't differ, and is below the floor | Refused. The clock is a little ahead |
+    /// | Of a person who has insisted | Differs | Refused |
+    /// | Any | Differs, and is outside the limits | Refused, and in dispute |
+    /// | Of a person, in this run | Differs | Refused, and in dispute |
+    /// | Of a record, or of the servers | Differs | Taken |
+    ///
+    /// The first row that fits counts. The limits are the floor and
+    /// [`FAR_AHEAD`] above it.
+    ///
+    /// **Without a reading at hand, the trust in the hardware clock stays**
+    /// if the servers don't differ and the clock hasn't jumped. While a new
+    /// trust is unproven, [`Clock::record`] then gives the last proven one,
+    /// so that the disk isn't without it each time that the servers are
+    /// asked.
+    ///
+    /// Whoever calls this stores the record too:
+    /// [`Desk::agreed`](crate::keeper::Desk::agreed) does both.
+    pub fn agreed(
+        &mut self,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+        now: u64,
+    ) -> Result<Agreed, NotAgreed> {
+        if self.store == StoreState::LOADING {
+            return Err(NotAgreed::Loading);
+        }
+        if uncertainty > WIDEST_AGREED {
+            return Err(NotAgreed::TooWide);
+        }
+        if now.checked_sub(at).is_none_or(|age| age > OLDEST_AGREED) {
+            return Err(NotAgreed::BadMoment);
+        }
+        if self.began.is_some_and(|began| began > at) {
+            return Err(NotAgreed::ClockMoved);
+        }
+        let span = Span {
+            earliest: time.as_nanos(),
+            latest: time.as_nanos(),
+            at,
+        }
+        .moved(0, uncertainty)
+        .forward(now);
+        let taken = self.weigh(span, now);
+        // The refusals before this one are over soon, and say nothing about
+        // the time.
+        if taken.is_err() {
+            self.network = NetworkState::REFUSED;
+        }
+        let moved = taken?;
+        let span = Span {
+            earliest: span.earliest.max(self.floor),
+            ..span
+        };
+        let number = self.vouched(span, now, Word::Servers);
+        self.network = NetworkState::AGREED;
+        Ok(Agreed { number, moved })
+    }
+
+    /// The table of [`Clock::agreed`]: whether the servers' time is taken,
+    /// and if it differed, by how much the date moves. It sees to the
+    /// dispute, and to the old trust in the hardware clock.
+    fn weigh(&mut self, span: Span, now: u64) -> Result<Option<i128>, NotAgreed> {
+        let limits = if span.latest < self.floor {
+            Err(NotAgreed::BeforeFloor(date(self.floor)))
+        } else if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
+            Err(NotAgreed::FarAhead(date(self.floor)))
+        } else {
+            Ok(())
+        };
+        let Some(estimate) = self.estimate(now) else {
+            limits?;
+            if self.candidate.is_some() {
+                // The first readings were refused, so the offset is wrong.
+                self.drop_trust();
+            }
+            return Ok(None);
+        };
+        if span.apart(estimate) <= DIFFERS.into() {
+            if let Err(e @ NotAgreed::BeforeFloor(_)) = limits {
+                return Err(e);
+            }
+            if self.jumped_reach.is_some() {
+                // The clock is where nobody vouched for it.
+                self.drop_trust();
+            } else if self.unproven.is_none() {
+                self.kept = self.trust;
+            }
+            return Ok(None);
+        }
+        if self.insisted {
+            return Err(NotAgreed::PersonDiffers);
+        }
+        if limits.is_ok() && self.word != Word::Person {
+            // The old offset is what was wrong.
+            self.drop_trust();
+            return Ok(Some(span.middle().saturating_sub(estimate.middle())));
+        }
+        self.disputed = true;
+        limits?;
+        Err(NotAgreed::PersonDiffers)
+    }
+
+    /// Whoever asks the servers says how that goes, for [`Clock::clock`].
+    pub fn trying(&mut self, what: NetworkState) -> Result<(), BadState> {
+        match what {
+            NetworkState::OFF
+            | NetworkState::TRYING
+            | NetworkState::NO_ADDRESS
+            | NetworkState::NO_NAME_SERVER
+            | NetworkState::NO_ANSWER
+            | NetworkState::DISAGREE => {
+                self.network = what;
+                Ok(())
+            }
+            _ => Err(BadState),
+        }
     }
 
     /// Takes in the record of an earlier run, whenever it is found.
@@ -698,6 +963,9 @@ impl Clock {
                 self.anchor = None;
                 self.jumped_reach = None;
                 self.problem = Some(Problem::BEFORE_FLOOR);
+                // Nobody's word stands, so there is nothing to differ from.
+                self.word = Word::Record;
+                (self.disputed, self.insisted) = (false, false);
                 Taken::Overruled
             }
         }
@@ -713,16 +981,23 @@ impl Clock {
         sure
     }
 
-    /// What to store: the trust only once it is proven.
+    /// What to store: the trust only once it is proven, and none in a
+    /// dispute. Otherwise each start would give the disputed date again.
     pub fn record(&self) -> Record {
+        let proven = if self.unproven.is_none() {
+            self.trust
+        } else {
+            self.kept
+        };
         Record {
             // It is a date's whole seconds.
             floor: date(self.floor).seconds(),
-            trust: self.trust.filter(|_| self.unproven.is_none()),
+            trust: proven.filter(|_| !self.disputed),
         }
     }
 
-    /// The last confirmation's number, 0 before the first.
+    /// The number of the last confirmation or agreement, 0 before the
+    /// first.
     pub fn confirmed(&self) -> u64 {
         self.confirmed
     }

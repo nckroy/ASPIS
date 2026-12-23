@@ -3,7 +3,8 @@
 edition 2026;
 
 //! Setting the clock (ADR 0088): what a driver of a hardware clock tells
-//! the time service, and how an administrator vouches for a time.
+//! the time service, how public time servers vouch for a time (C34c), and
+//! how an administrator does.
 //!
 //! C34a writes and serves it. It stays unpublished until C35, whose
 //! ceremony asks the administrator, has used it.
@@ -17,11 +18,12 @@ edition 2026;
 
 use aspis.time.date/1.0.{date};
 
-[id(aspis.time.control), object_id(reserved(0x0228)), version(1.0), local, groups(source, confirm)]
+[id(aspis.time.control), object_id(reserved(0x0228)), version(1.0), local, groups(source, confirm, network)]
 interface control {
-    /// Why the hardware clock's last reading wasn't taken.
+    /// Why the hardware clock's last reading wasn't taken, or what else is
+    /// wrong with the time.
     enum problem: u8 {
-        /// It is before the floor. At a start, the clock was set back or
+        /// The reading is before the floor. At a start, the clock was set back or
         /// lost its time. Later, it is a little behind, and is passed over.
         /// Or a stored floor turned out to be above the time that was
         /// confirmed.
@@ -33,6 +35,35 @@ interface control {
         /// first reading after a confirmation didn't agree with it: then
         /// the clock is no longer trusted, and somebody must confirm again.
         jumped = 3,
+        /// Public time servers agree on a time that is over a minute from
+        /// the node's, and it couldn't be taken: a person gave the node's
+        /// in this run, or the servers' is outside the limits. `now` refuses
+        /// until somebody confirms a time, or the servers' can be taken.
+        network_differs = 4,
+    }
+
+    /// What has become of asking public time servers.
+    enum network_state: u8 {
+        /// Nobody has said that they ask: the node has no such program, or
+        /// it hasn't started yet.
+        absent = 1,
+        /// The program was told to ask nobody.
+        off = 2,
+        /// It is asking.
+        trying = 3,
+        /// The node has no address that reaches them.
+        no_address = 4,
+        /// The node knows no name server.
+        no_name_server = 5,
+        /// Too few of them answered.
+        no_answer = 6,
+        /// Enough of them answered, but too few agree, or one company
+        /// vouches for all that do.
+        disagree = 7,
+        /// They agreed, and their time was taken.
+        agreed = 8,
+        /// They agreed, and their time was refused.
+        refused = 9,
     }
 
     /// What has become of the stored record.
@@ -83,7 +114,8 @@ interface control {
     [refused]
     error before_floor = 4 { floor: date };
 
-    /// `at` is in the future, or over an hour ago.
+    /// `at` is in the future, or too long ago: over an hour for `confirm`,
+    /// over 10 minutes for `agreed`.
     [refused]
     error bad_moment = 5;
 
@@ -99,6 +131,25 @@ interface control {
     /// again.
     [refused]
     error clock_moved = 7;
+
+    /// The time is over 400 days after the floor. Only a person may confirm
+    /// such a time.
+    [refused]
+    error far_ahead_of_floor = 8 { floor: date };
+
+    /// The uncertainty is over a second.
+    [refused]
+    error too_wide = 9;
+
+    /// The time is over a minute from the one that a person gave in this
+    /// run, and nobody can tell who is right. `clock` shows whether `now`
+    /// refuses because of it.
+    [refused]
+    error person_differs = 10;
+
+    /// The time service sets this state itself, or it doesn't know it.
+    [refused]
+    error bad_state = 11;
 
     /// Hands in one reading of a hardware clock: at some moment between the
     /// counts `before` and `after`, the time was `earliest` or up to `width`
@@ -120,10 +171,12 @@ interface control {
     /// - `trusted` says whether somebody vouched for that clock. After a
     ///   confirmation it can be false: there was no reading in the last 35
     ///   s, or the next one didn't agree.
-    /// - `problem` says why its last reading wasn't taken, if it wasn't.
+    /// - `problem` says why its last reading wasn't taken, if it wasn't, or
+    ///   that public time servers differ.
     /// - `store` says why nothing is stored yet, if nothing is.
     /// - `confirmed` is the number of the last confirmation in this run of
-    ///   the service, and 0 before the first.
+    ///   the service, and 0 before the first. An agreement of public time
+    ///   servers counts as one here and in `durable`.
     /// - `durable` is the number of the last confirmation whose record is on
     ///   the disk, and 0 for none. `durable >= number` means that this
     ///   answer, or a later one that replaced it, is on the disk. It is this
@@ -133,6 +186,10 @@ interface control {
     ///   hardware clock. Without that, the next run has no time until
     ///   somebody confirms one. It follows `durable` when the first reading
     ///   after the confirmation, some 10 s later, has agreed.
+    /// - `by_person` is the number of the last confirmation that a person
+    ///   gave, and 0 for none. If it is `confirmed`, a person vouched last.
+    ///   If it is lower, the servers did.
+    /// - `network` says what has become of asking them.
     [group(confirm), readonly, idempotent]
     @2 clock() -> (
         time: date?,
@@ -143,6 +200,8 @@ interface control {
         confirmed: u64,
         durable: u64,
         trust_stored: bool,
+        by_person: u64,
+        network: network_state,
     );
 
     /// The administrator vouches that it was `time` at the count `at`. "Yes,
@@ -158,6 +217,10 @@ interface control {
     /// With `go_back` the time may be before the floor, which it lowers. It
     /// is for someone who confirmed a date in the future by mistake.
     ///
+    /// **Whoever confirms while public time servers differ insists:** until
+    /// the service starts again, those servers can't change the time or
+    /// stop `now` while they differ.
+    ///
     /// The answer is the confirmation's number, counted from 1 in each run
     /// of the service. It comes before the record is on the disk: whoever
     /// must know that waits until `clock`'s `durable` has reached the
@@ -165,4 +228,36 @@ interface control {
     [group(confirm)]
     @3 confirm(time: date, at: u64, go_back: bool) -> (number: u64)
         error(before_build, before_floor, bad_moment, loading, clock_moved);
+
+    /// Public time servers agree that it was `time` at the count `at`, give
+    /// or take `uncertainty` nanoseconds, at most a second.
+    ///
+    /// It does what `confirm` does, and the answer is its number, from the
+    /// same counter. But it can't lower the floor, and it may be refused
+    /// where a person isn't:
+    ///
+    /// - A time that is within a minute of the node's is taken, unless it is
+    ///   below the floor. So is any from the floor to 400 days after it if
+    ///   the node has none.
+    /// - One that differs by more is taken in place of the stored record's
+    ///   time, or of an earlier agreement's. The hardware clock's old offset
+    ///   goes with it.
+    /// - If a person gave the node's time in this run, or if the servers' is
+    ///   outside the limits, it isn't taken. Then **`now` refuses**, and
+    ///   `clock` shows `network_differs`. A person who has insisted is left
+    ///   alone.
+    ///
+    /// If no reading is at hand, the trust in the hardware clock stays as it
+    /// was, unless the servers won.
+    [group(network)]
+    @4 agreed(time: date, uncertainty: u64, at: u64) -> (number: u64)
+        error(before_floor, far_ahead_of_floor, bad_moment, too_wide, loading, clock_moved,
+            person_differs);
+
+    /// Says what has become of asking, for `clock`. The service sets
+    /// `agreed` and `refused` itself, and `absent` is how it starts, so none
+    /// of them may be said here.
+    [group(network)]
+    @5 trying(what: network_state)
+        error(bad_state);
 }
