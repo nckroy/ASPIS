@@ -1,0 +1,634 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The plan with the policy that supervises (ADR 0082, rules 1 and 2): how
+//! entries come back, by hand. `plan.rs` has what the plan does with any
+//! policy, and `simulation.rs` runs both at random.
+
+mod common;
+
+use std::sync::Arc;
+
+use aspis_boot::badge::Run;
+use aspis_boot::cells::{Asker, Report, Table, Want};
+use aspis_boot::manifest::types::*;
+use aspis_boot::plan::*;
+use aspis_boot::supervise::Supervisor;
+use aspis_interfaces::aspis::manager::v1::types::Status;
+use common::boot::*;
+use common::*;
+use idl_rt::view::Seq;
+
+/// The store of these tests, and its client.
+const STORE: usize = 0;
+const CLIENT: usize = 1;
+
+fn supervised(entries: Vec<Entry<'static>>) -> Boot<Supervisor> {
+    let m = manifest_of(entries);
+    let policy = Supervisor::new(&m, 1);
+    Boot::of(m, 1, policy)
+}
+
+/// A manager, and a client with a grant and an offered session of it. Both
+/// are critical, or neither.
+fn pair(both_critical: bool) -> Vec<Entry<'static>> {
+    let mut store = after("store", &[]);
+    store.serves = seq(vec![served("main", 100)]);
+    let mut client = after("client", &["store"]);
+    client.grants = seq(vec![grant("files", "store", "main")]);
+    client.routes = seq(vec![offered("session", "store", 0, 3)]);
+    let mut e = vec![store, client];
+    for e in &mut e {
+        e.critical = both_critical;
+    }
+    e
+}
+
+/// The same, and the client starts again with the store. Its own bound is
+/// one restart.
+fn tied(both_critical: bool) -> Vec<Entry<'static>> {
+    let mut e = pair(both_critical);
+    let mut g = grant("files", "store", "main");
+    g.restart_with = true;
+    e[CLIENT].grants = seq(vec![g]);
+    e[CLIENT].restart_bound = Some(RestartBound {
+        restarts: 1,
+        window_ms: 60_000,
+        backoff_ms: 100,
+    });
+    e
+}
+
+impl<P: Policy> Boot<P> {
+    /// Lets `ms` pass, in which each process that starts is ready at once.
+    fn live(&mut self, ms: u64) {
+        for _ in 0..ms.div_ceil(100) {
+            self.pass(100);
+            for i in 0..self.m.entries.len() {
+                let view = self.plan.view(i).unwrap();
+                if view.state == State::Running && !view.up {
+                    let name = self.m.entries.iter().nth(i).unwrap().name.to_string();
+                    self.ready(&name);
+                }
+            }
+        }
+    }
+
+    fn report(&mut self, name: &str, status: Status, detail: u32) {
+        let row = self.table.row(self.at(name)).unwrap();
+        row.report(self.run_of(name), Report::new(status, detail));
+    }
+
+    fn runs(&self, name: &str) -> bool {
+        self.state(name) == State::Running
+    }
+
+    fn said(&self, line: &str) -> bool {
+        self.log.iter().any(|l| l.contains(line))
+    }
+
+    /// How often the log has a line with this.
+    fn times(&self, line: &str) -> usize {
+        self.log.iter().filter(|l| l.contains(line)).count()
+    }
+}
+
+const HALTED: &str = "is critical, and nothing more starts";
+
+/// The three calls that a start makes at a manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Mint,
+    Allow,
+    Duplicate,
+}
+
+const CALLS: [Call; 3] = [Call::Mint, Call::Allow, Call::Duplicate];
+
+fn is(step: &Step, call: Call) -> bool {
+    matches!(
+        (step, call),
+        (Step::Mint { .. }, Call::Mint)
+            | (Step::Allow { .. }, Call::Allow)
+            | (Step::Duplicate { .. }, Call::Duplicate)
+    )
+}
+
+/// Every case with a call and with a critical pair or another.
+fn cases() -> impl Iterator<Item = (Call, bool)> {
+    let of = |c| [(c, false), (c, true)];
+    CALLS.into_iter().flat_map(of)
+}
+
+/// The store's process ends now, as K says.
+fn end_store(table: &Arc<Table>, run: u16) {
+    table.row(STORE).unwrap().end(run, FAULT);
+}
+
+#[test]
+fn a_manager_that_hangs_once_costs_its_client_a_run() {
+    for (call, critical) in cases() {
+        let mut b = supervised(pair(critical));
+        let mut hangs = true;
+        b.answer = Box::new(move |s| match is(s, call) && std::mem::take(&mut hangs) {
+            true => Outcome::NoAnswer,
+            false => well(s),
+        });
+        b.live(200);
+        assert!(b.said("client starts once store is ready"), "{call:?}");
+        b.live(5_000);
+        assert!(b.runs("store") && b.runs("client"), "{call:?} {critical}");
+        assert_eq!((b.run_of("store"), b.run_of("client")), (2, 2));
+        assert!(!b.said(HALTED));
+        // It was the store's fault: the client has all of its restarts yet.
+        for _ in 0..3 {
+            b.fault("client");
+            b.live(1_000);
+            assert!(b.runs("client"), "{call:?} {critical}");
+        }
+    }
+}
+
+#[test]
+fn a_manager_that_hangs_each_time_ends_at_the_bound() {
+    for (call, critical) in cases() {
+        let mut b = supervised(pair(critical));
+        b.answer = Box::new(move |s| match is(s, call) {
+            true => Outcome::NoAnswer,
+            false => well(s),
+        });
+        b.live(30_000);
+        assert!(!b.runs("client"), "{call:?} {critical}");
+        assert_eq!(b.run_of("store"), 4, "{call:?} {critical}");
+        assert_eq!(b.run_of("client"), 4, "{call:?} {critical}");
+        // Its rows of failed starts are full.
+        let line = "client failed to start 4 times in a row, and ";
+        assert_eq!(b.times(line), 1, "{:?}", b.log);
+        assert_eq!(b.said(HALTED), critical, "{call:?}");
+        // And nothing comes back by itself.
+        b.lines();
+        b.took();
+        b.live(600_000);
+        assert_eq!(b.took(), [], "{call:?} {critical}");
+        if critical {
+            continue;
+        }
+        // Somebody who starts both by hand gets both.
+        b.answer = Box::new(well);
+        b.ask("store", Want::Restart);
+        b.live(200);
+        b.ask("client", Want::Restart);
+        b.live(200);
+        assert!(b.runs("store") && b.runs("client"), "{call:?}");
+    }
+}
+
+/// K's news of the end is there before the call returns, or comes while the
+/// start is undone, or later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum News {
+    Before,
+    InTheUndoing,
+    Late,
+}
+
+#[test]
+fn a_manager_that_ends_inside_a_call_costs_its_client_a_run() {
+    let refused = Outcome::Failed(7);
+    for (call, critical) in cases() {
+        for answer in [Outcome::NoAnswer, refused] {
+            for news in [News::Before, News::InTheUndoing, News::Late] {
+                let case = format!("{call:?} {critical} {answer:?} {news:?}");
+                let mut b = supervised(pair(critical));
+                let table = b.table.clone();
+                let mut called = false;
+                b.answer = Box::new(move |s| {
+                    let first = is(s, call) && !called;
+                    called |= first;
+                    let undone = matches!(s, Step::EndJob(r) if *r == r_client(1));
+                    if first && news == News::Before || undone && news == News::InTheUndoing {
+                        end_store(&table, 1);
+                    }
+                    if first { answer } else { well(s) }
+                });
+                b.live(100);
+                // Without an answer the store ends anyway.
+                let counted = answer == refused && news == News::Late;
+                assert_eq!(
+                    b.said("client starts once store is ready"),
+                    !counted,
+                    "{case}: {:?}",
+                    b.log
+                );
+                if counted {
+                    b.fault("store");
+                }
+                b.live(5_000);
+                assert!(b.runs("store") && b.runs("client"), "{case}");
+                assert_eq!(b.run_of("store"), 2, "{case}");
+                assert!(!b.said(HALTED), "{case}");
+                // Three restarts are left to it, or two.
+                for n in 1..=4 {
+                    b.fault("client");
+                    b.live(1_000);
+                    let left = 3 - usize::from(counted);
+                    assert_eq!(b.runs("client"), n <= left, "{case}: {n}");
+                }
+            }
+        }
+    }
+}
+
+fn r_client(run: u16) -> Run {
+    r(CLIENT, run)
+}
+
+/// One that is up and says no is no other run's matter: the client's starts
+/// fail, and count.
+#[test]
+fn a_manager_that_refuses_is_asked_as_often_as_the_bound_says() {
+    for (call, critical) in cases() {
+        let mut b = supervised(pair(critical));
+        b.answer = Box::new(move |s| match is(s, call) {
+            true => Outcome::Failed(4),
+            false => well(s),
+        });
+        b.live(600_000);
+        assert_eq!((b.run_of("store"), b.run_of("client")), (1, 4));
+        assert!(b.runs("store") && !b.runs("client"));
+        assert!(!b.said("client starts once"), "it waits for nothing");
+        assert_eq!(b.said(HALTED), critical, "{call:?}");
+        assert!(b.said("client ended 4 times in 60 s, and "));
+    }
+}
+
+#[test]
+fn a_client_ends_with_its_managers_run_and_starts_again_uncounted() {
+    for critical in [false, true] {
+        let mut b = supervised(tied(critical));
+        b.live(200);
+        for run in 1..10 {
+            assert_eq!((b.run_of("store"), b.run_of("client")), (run, run));
+            assert!(b.runs("client"));
+            b.lines();
+            b.took();
+            b.fault("store");
+            // It is stopped by then, and waits, however long that takes.
+            assert_eq!(b.state("client"), State::Waiting);
+            assert!(b.said(&format!("ended client run {run}: stopped")));
+            // The store is rarely away long enough to be past its bound.
+            b.live(25_000);
+            // The new run has no grant for the old client.
+            let mints = b.took();
+            let mints = mints.iter().filter(|s| is(s, Call::Mint)).count();
+            assert_eq!(mints, 1, "one start, one grant");
+        }
+        // One end of its own is within its bound, and two aren't.
+        b.fault("client");
+        b.live(500);
+        assert!(b.runs("client"));
+        b.fault("client");
+        b.live(500);
+        assert!(!b.runs("client"));
+        assert_eq!(b.said(HALTED), critical);
+    }
+}
+
+/// The client faults on a page of a store that has ended, and K tells of the
+/// client first. B learns of the store before all of the client is undone.
+#[test]
+fn a_client_that_faults_before_the_news_of_its_managers_end_isnt_blamed() {
+    for critical in [false, true] {
+        let mut b = supervised(tied(critical));
+        b.live(200);
+        for run in 1..10 {
+            assert_eq!((b.run_of("store"), b.run_of("client")), (run, run));
+            let table = b.table.clone();
+            b.answer = Box::new(move |s| {
+                if *s == Step::Teardown(r_client(run)) {
+                    end_store(&table, run);
+                }
+                well(s)
+            });
+            b.lines();
+            b.fault("client");
+            let end = format!("ended client run {run}: fault");
+            assert!(b.log[0].starts_with(&end), "{:?}", b.log);
+            b.live(25_000);
+            assert!(b.runs("store") && b.runs("client"), "{:?}", b.log);
+        }
+    }
+}
+
+/// Its page faults end at their deadline, which is before the store is ended.
+/// That end counts. Its next start finds out about the store, if it calls it.
+/// A grant that the store's run gave holds for the entry's next run too, so
+/// only an offered session needs a call.
+#[test]
+fn a_client_that_faults_while_its_manager_hangs_is_blamed_once() {
+    for critical in [false, true] {
+        for has_session in [false, true] {
+            let mut e = tied(critical);
+            if !has_session {
+                e[CLIENT].routes = Seq::default();
+            }
+            let mut b = supervised(e);
+            b.live(200);
+            let table = b.table.clone();
+            b.answer = Box::new(move |s| match s {
+                // Nothing that the first run is asked is answered.
+                Step::EndSessionsAt { .. } | Step::CloseSession { .. } | Step::Duplicate { .. }
+                    if table.row(STORE).unwrap().latched(1).is_some() =>
+                {
+                    Outcome::NoAnswer
+                }
+                _ => well(s),
+            });
+            b.fault("client");
+            b.live(5_000);
+            if !has_session {
+                assert_eq!((b.run_of("store"), b.run_of("client")), (1, 2));
+                assert!(b.runs("client"), "it may fault again");
+                b.fault("store");
+                b.live(5_000);
+            }
+            assert!(b.runs("store") && b.runs("client"), "{:?}", b.log);
+            assert_eq!((b.run_of("store"), b.run_of("client")), (2, 3));
+            assert!(!b.said(HALTED));
+            assert_eq!(b.said("client starts once store is ready"), has_session);
+            // Its bound is one restart, so one more end is too many.
+            b.fault("client");
+            b.live(5_000);
+            assert!(!b.runs("client"));
+            assert_eq!(b.said(HALTED), critical);
+        }
+    }
+}
+
+/// Without the mark in its grant a client goes on, and is given a new grant.
+#[test]
+fn a_client_without_the_mark_outlives_its_manager() {
+    let mut b = supervised(pair(false));
+    b.live(200);
+    b.took();
+    b.fault("store");
+    b.live(1_000);
+    assert_eq!((b.run_of("store"), b.run_of("client")), (2, 1));
+    assert!(b.took().iter().any(|s| is(s, Call::Mint)));
+}
+
+/// A stop goes before what its manager does to it.
+#[test]
+fn a_client_that_somebody_stops_stays_stopped() {
+    let mut b = supervised(tied(false));
+    b.live(200);
+    // Both at once.
+    let row = b.table.row(CLIENT).unwrap();
+    row.ask(Asker::Monitor, Want::Stop);
+    b.fault("store");
+    b.live(30_000);
+    assert!(b.runs("store") && !b.runs("client"));
+    // Also one that comes after the client's own end, and before its restart.
+    b.ask("client", Want::Restart);
+    b.live(200);
+    assert!(b.runs("client"));
+    let table = b.table.clone();
+    b.answer = Box::new(move |s| {
+        if matches!(s, Step::EndJob(run) if run.entry == CLIENT) {
+            let row = table.row(CLIENT).unwrap();
+            row.ask(Asker::Monitor, Want::Stop);
+        }
+        well(s)
+    });
+    b.fault("client");
+    b.live(30_000);
+    assert!(!b.runs("client"));
+}
+
+#[test]
+fn an_entry_starts_once_what_it_lacked_is_there() {
+    // A manager that comes up late: the client's own wait is for something
+    // else.
+    let mut e = pair(false);
+    e[STORE].on_late = OnLate::GoOn;
+    e[CLIENT].waits = Seq::default();
+    let mut b = supervised(e);
+    b.pass(5_000);
+    let lines = b.lines();
+    let why = How::NotStarted(Why::Manager(STORE));
+    assert_eq!(b.state("client"), State::Stopped(why));
+    assert_eq!(
+        lines[lines.len() - 3..],
+        [
+            "not started client: it needs store, which isn't ready",
+            "client starts once store is ready",
+            "boot complete: 0 entries",
+        ]
+    );
+    b.ready("store");
+    assert!(b.runs("client"));
+
+    // Somebody who stops it calls that off.
+    for wish in [None, Some(Want::Stop)] {
+        let mut e = pair(false);
+        e[STORE].on_late = OnLate::GoOn;
+        e[CLIENT].waits = Seq::default();
+        let mut b = supervised(e);
+        b.pass(5_000);
+        if let Some(want) = wish {
+            b.ask("client", want);
+        }
+        b.ready("store");
+        assert_eq!(b.runs("client"), wish.is_none());
+    }
+
+    // A condition.
+    let mut waits = after("waits", &[]);
+    waits.waits = seq(vec![Wait::Condition(s("open"))]);
+    let mut m = manifest_of(vec![go_on(after("gate", &[])), waits]);
+    m.conditions = seq(vec![condition("open", "gate")]);
+    let policy = Supervisor::new(&m, 1);
+    let mut b = Boot::of(m, 1, policy);
+    b.go();
+    b.ready("gate");
+    b.pass(30_000);
+    assert!(b.said("waits starts once the condition open holds"));
+    assert!(!b.runs("waits"));
+    b.meet("gate");
+    assert!(b.runs("waits"));
+}
+
+#[test]
+fn nothing_that_lacks_something_starts_after_a_reboot() {
+    let mut e = pair(false);
+    e[STORE].on_late = OnLate::GoOn;
+    e[CLIENT].waits = Seq::default();
+    e.push(critical(after("last", &[])));
+    e[2].class = Class::Reboot;
+    let mut b = supervised(e);
+    b.pass(5_000);
+    assert!(b.runs("last") && b.said("client starts once store is ready"));
+    b.fault("last");
+    assert!(b.said("boot stopped: last is critical, and nothing more starts"));
+    b.ready("store");
+    b.pass(100_000);
+    assert!(!b.runs("client"));
+}
+
+#[test]
+fn a_run_that_says_it_failed_is_ended() {
+    let mut b = supervised(vec![after("a", &[])]);
+    b.live(200);
+    // Something milder before B looks doesn't take it back.
+    b.report("a", Status::FAILED, 7);
+    b.report("a", Status::DEGRADED, 1);
+    b.go();
+    let how = How::Failed(7);
+    assert_eq!(b.state("a"), State::Stopped(how));
+    assert!(b.said("ended a run 1: it reported that it failed, detail 7"));
+    b.live(1_000);
+    assert_eq!((b.runs("a"), b.run_of("a")), (true, 2));
+    // What ended it by itself says more.
+    b.report("a", Status::FAILED, 7);
+    b.fault("a");
+    assert!(matches!(b.state("a"), State::Stopped(How::Fault(_))));
+}
+
+#[test]
+fn a_run_whose_job_was_cut_off_is_ended() {
+    let mut b = supervised(vec![after("a", &[]), after("b", &[])]);
+    b.live(200);
+    // Both before B looks.
+    for entry in 0..2 {
+        b.table.row(entry).unwrap().cut_off(1);
+    }
+    b.go();
+    for name in ["a", "b"] {
+        assert_eq!(b.state(name), State::Stopped(How::CutOff));
+        let line = format!("ended {name} run 1: the memory server cut it off");
+        assert!(b.said(&line), "{:?}", b.log);
+    }
+    b.live(1_000);
+    for name in ["a", "b"] {
+        assert_eq!((b.runs(name), b.run_of(name)), (true, 2));
+    }
+    // Also when nothing starts any more: it can't run without its memory.
+    b.plan.no_more_starts();
+    b.report("a", Status::FAILED, 7);
+    b.table.row(1).unwrap().cut_off(2);
+    b.go();
+    assert!(
+        b.runs("a"),
+        "it would be for good, and it may do some of its work"
+    );
+    assert_eq!(b.state("b"), State::Stopped(How::CutOff));
+}
+
+#[test]
+fn a_run_that_is_never_ready_is_given_up() {
+    let mut b = supervised(vec![after("a", &[])]);
+    b.pass(19_999);
+    assert_eq!((b.runs("a"), b.run_of("a")), (true, 1));
+    assert!(b.said("late a run 1"));
+    b.pass(1);
+    assert!(b.said("given up a run 1: not ready after 20 s, ending it"));
+    assert_eq!(b.state("a"), State::Stopped(How::Unanswering));
+    // Such starts come too far apart for the window, and fill the row.
+    b.pass(300_000);
+    assert_eq!(b.run_of("a"), 4);
+    assert!(b.said("a failed to start 4 times in a row, and stays stopped"));
+    assert!(!b.runs("a"));
+}
+
+#[test]
+fn a_run_that_says_it_waits_has_its_time_after_that() {
+    let mut b = supervised(vec![after("a", &[]), on_request(after("b", &[]))]);
+    b.pass(10_000);
+    b.report("a", Status::WAITING, 0);
+    b.pass(1_000_000);
+    assert_eq!((b.runs("a"), b.run_of("a")), (true, 1));
+    // B looks when it says something else.
+    b.report("a", Status::RUNNING, 0);
+    b.go();
+    b.pass(19_999);
+    assert_eq!((b.runs("a"), b.run_of("a")), (true, 1));
+    b.pass(1);
+    assert_eq!(b.state("a"), State::Stopped(How::Unanswering));
+}
+
+#[test]
+fn a_task_and_a_run_that_nothing_would_replace_have_their_time() {
+    let mut task = after("task", &[]);
+    task.class = Class::Once;
+    let mut b = supervised(vec![go_on(task), after("a", &[])]);
+    b.pass(10_000);
+    b.plan.no_more_starts();
+    b.pass(1_000_000);
+    assert!(b.runs("task") && b.runs("a"));
+}
+
+#[test]
+fn a_crash_loop_ends_at_the_bound() {
+    for critical_one in [false, true] {
+        let mut a = after("a", &[]);
+        a.critical = critical_one;
+        let mut b = supervised(vec![a]);
+        for wait in [100, 200, 400] {
+            b.go();
+            b.ready("a");
+            b.fault("a");
+            b.pass(wait - 1);
+            assert!(!b.runs("a"));
+            b.pass(1);
+            assert!(b.runs("a"), "after {wait} ms");
+        }
+        b.ready("a");
+        b.fault("a");
+        let end = ["stays stopped", "is critical"][usize::from(critical_one)];
+        assert!(b.said(&format!("a ended 4 times in 60 s, and {end}")));
+        assert_eq!(b.said(HALTED), critical_one);
+        b.pass(1_000_000);
+        assert_eq!((b.runs("a"), b.run_of("a")), (false, 4));
+    }
+}
+
+/// [`Interim`] starts nothing again, so an end that the plan makes would be
+/// for good. Everything that supervision brings waits for the policy.
+#[test]
+fn without_supervision_none_of_this_happens() {
+    let mut e = tied(false);
+    e.push(after("a", &[]));
+    e.push(go_on(after("slow", &[])));
+    let mut lacks = after("lacks", &[]);
+    lacks.grants = seq(vec![grant("files", "store", "main")]);
+    e.push(on_request(lacks));
+    let mut b = Boot::new(e);
+    b.go();
+    for name in ["store", "client", "a"] {
+        b.ready(name);
+    }
+    // One that failed, one that was cut off, and one that is never ready.
+    b.report("a", Status::FAILED, 7);
+    b.table.row(CLIENT).unwrap().cut_off(1);
+    b.pass(1_000_000);
+    for name in ["store", "client", "a", "slow"] {
+        assert_eq!((b.runs(name), b.run_of(name)), (true, 1), "{name}");
+    }
+    // A client outlives its manager.
+    b.fault("store");
+    b.pass(10_000);
+    assert!(b.runs("client"));
+    // One that lacks its manager doesn't wait for it.
+    b.ask("lacks", Want::Start);
+    b.pass(10_000);
+    assert!(b.said("not started lacks: it needs store"));
+    b.ask("store", Want::Restart);
+    b.ready("store");
+    b.pass(10_000);
+    assert!(b.runs("store") && b.runs("client") && !b.runs("lacks"));
+    assert_eq!(b.run_of("client"), 1);
+    for line in ["starts once", "given up", "times in"] {
+        assert!(!b.said(line), "{line}: {:?}", b.log);
+    }
+    assert!(b.plan.view(CLIENT).unwrap().up);
+}
