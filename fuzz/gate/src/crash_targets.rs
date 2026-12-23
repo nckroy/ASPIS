@@ -237,7 +237,7 @@ fn fixed<const N: usize>(octets: &[u8]) -> [u8; N] {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Disk(BTreeMap<u64, Vec<u8>>);
 
-const ZEROS: [u8; SEALED] = [0; SEALED];
+static ZEROS: [u8; SEALED] = [0; SEALED];
 const PLACES: usize = model::PLACES;
 const _: () = assert!(PLACES == aspis_crash_copy::PLACES);
 
