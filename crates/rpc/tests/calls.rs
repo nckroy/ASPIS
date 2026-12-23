@@ -68,6 +68,24 @@ fn a_bind_and_a_call_each_way() {
 }
 
 #[test]
+fn a_session_that_the_engine_has_no_room_for_is_closed() {
+    let mut town = Town::pair(9);
+    let shop = town.shop(B, 1);
+    let node = town.node(A, 1, B);
+    town.sides[B].desk.full = true;
+    let call = town.bind(node, COUNTER.id, Some(5 * SECOND));
+    assert_eq!(no(&town.wait(call)), ("no_memory", Outcome::Failed));
+    town.run_for(SECOND);
+    assert_eq!((shop.borrow().exported, shop.borrow().sessions()), (1, 0));
+    town.sides[B].desk.full = false;
+    // The worker takes the next job as if nothing had been.
+    let call = town.bind(node, COUNTER.id, Some(5 * SECOND));
+    assert!(town.wait(call).session.is_some());
+    town.run_for(SECOND);
+    town.rest(&[2, 0]);
+}
+
+#[test]
 fn bodies_of_every_length() {
     let (mut town, echo, session) = with_echo(2);
     for n in [4, 920, 928, 929, 951, 952, 953, 954, 65_536, 262_144] {

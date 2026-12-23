@@ -37,6 +37,9 @@ pub trait Local {
     fn release(&mut self, kept: Self::Cap);
     /// Deletes one capability.
     fn delete(&mut self, cap: Self::Cap);
+    /// Moves a session that a worker has brought to where the engine keeps
+    /// its own. None: there is no room, and the worker still has it.
+    fn adopt(&mut self, brought: Self::Cap) -> Option<Self::Cap>;
     /// The rights of an endpoint capability. None for anything else.
     fn rights(&mut self, cap: Self::Cap) -> Option<Rights>;
 
@@ -73,6 +76,9 @@ pub enum Lent<C> {
 
 /// Work for a thread that may wait. Its result comes back under its number,
 /// late or never.
+///
+/// **A worker deletes nothing that a job names.** The engine does, once the
+/// result is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job<C> {
     pub number: u64,
@@ -85,17 +91,18 @@ pub struct Job<C> {
 pub enum What<C> {
     /// Call a manager with this message, once.
     Call {
-        /// It stays the engine's, which keeps it until the result is there.
         on: C,
         message: Vec<u8>,
-        /// The memory object of a body that spilled. The worker deletes it.
+        /// The memory object of a body that spilled.
         body: Option<C>,
         /// A value of the kernel's count.
         deadline: u64,
         /// It is a bind, and this node gets the session.
         bind: Option<[u8; 32]>,
     },
-    /// Close a session, and delete its capability.
+    /// Close a session. It may be the one that the same worker has just
+    /// brought, for which the engine had no room. That one is the worker's
+    /// to delete.
     Close { on: C },
 }
 
@@ -107,7 +114,8 @@ pub enum End<C> {
         head: ResponseHead,
         body: Body,
         /// The session that a bind gave. Its manager knows that another node
-        /// uses it, and the capability is the engine's.
+        /// uses it. The engine takes it ([`Local::adopt`]) before the worker
+        /// has its next job.
         session: Option<C>,
     },
     /// An error in place of an answer.

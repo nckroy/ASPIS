@@ -462,7 +462,7 @@ impl<L: Local> Calls<L> {
 
     /// A free worker, if this peer may have one more.
     fn worker_for(&self, node: &ObjectId) -> Option<usize> {
-        let of = |b: &&Busy| b.peer == Some(*node);
+        let of = |b: &&Busy<L::Cap>| b.peer == Some(*node);
         if self.workers.iter().flatten().filter(of).count() >= WORKERS_OF_PEER {
             return None;
         }
@@ -476,7 +476,7 @@ impl<L: Local> Calls<L> {
             let Some(on) = self.closing.pop_front() else {
                 break;
             };
-            self.assign(worker, None, What::Close { on });
+            self.assign(worker, None, What::Close { on }, Some(on));
         }
         loop {
             let queued = self.came.iter().filter_map(|c| match &c.state {
@@ -504,11 +504,17 @@ impl<L: Local> Calls<L> {
         }
     }
 
-    fn assign(&mut self, worker: usize, peer: Option<ObjectId>, what: What<L::Cap>) -> u64 {
+    fn assign(
+        &mut self,
+        worker: usize,
+        peer: Option<ObjectId>,
+        what: What<L::Cap>,
+        uses: Option<L::Cap>,
+    ) -> u64 {
         self.number += 1;
         let number = self.number;
         if let Some(w) = self.workers.get_mut(worker) {
-            *w = Some(Busy { number, peer });
+            *w = Some(Busy { number, peer, uses });
         }
         self.jobs.push_back(Job {
             number,
@@ -601,7 +607,7 @@ impl<L: Local> Calls<L> {
         {
             export.calls += 1;
         }
-        let number = self.assign(worker, Some(node), what);
+        let number = self.assign(worker, Some(node), what, memory);
         if let Some(came) = self.came.get_mut(i) {
             came.state = State::Running {
                 number,
@@ -619,11 +625,47 @@ impl<L: Local> Calls<L> {
 
     /// Takes what came of a job. One that nobody waits for any more is as
     /// welcome: its worker is free again.
-    pub fn done(&mut self, turn: &mut Turn<'_>, local: &mut L, number: u64, end: End<L::Cap>) {
-        let is = |w: &Option<Busy>| w.is_some_and(|b| b.number == number);
+    pub fn done(&mut self, turn: &mut Turn<'_>, local: &mut L, number: u64, mut end: End<L::Cap>) {
+        let is = |w: &Option<Busy<L::Cap>>| w.as_ref().is_some_and(|b| b.number == number);
         let Some(worker) = self.workers.iter().position(is) else {
-            return self.drop_session(end);
+            // No job ends twice.
+            return;
         };
+        let busy = self.workers.get_mut(worker).and_then(Option::as_mut);
+        if let Some(used) = busy.and_then(|b| b.uses.take()) {
+            local.delete(used);
+        }
+        if let End::Answer {
+            session: Some(session),
+            ..
+        } = &mut end
+        {
+            let brought = *session;
+            let Some(ours) = local.adopt(brought) else {
+                let no = No::no_memory(Outcome::Failed);
+                let no = End::Error {
+                    outcome: no.outcome,
+                    error: no.error,
+                    ended: false,
+                };
+                self.came_to(turn, local, number, worker, no);
+                // An error leaves the worker free.
+                self.assign(worker, None, What::Close { on: brought }, None);
+                return;
+            };
+            *session = ours;
+        }
+        self.came_to(turn, local, number, worker, end);
+    }
+
+    fn came_to(
+        &mut self,
+        turn: &mut Turn<'_>,
+        local: &mut L,
+        number: u64,
+        worker: usize,
+        end: End<L::Cap>,
+    ) {
         let running = |c: &&Came<L::Cap>| matches!(&c.state, State::Running { number: n, .. } if *n == number);
         let came = self.came.iter().find(running);
         let found = came.and_then(|c| match c.state {

@@ -192,6 +192,14 @@ impl Local for Desk {
         }
         self.remove(cap);
     }
+    fn adopt(&mut self, brought: Cap) -> Option<Cap> {
+        let e = self.own(brought).clone();
+        assert!(matches!(e.thing, Thing::Manager(..)));
+        (!self.full).then(|| {
+            self.remove(brought);
+            self.add(e.thing, None, e.rights, false)
+        })
+    }
     fn rights(&mut self, cap: Cap) -> Option<Rights> {
         let e = self.own(cap);
         (!matches!(e.thing, Thing::Memory(_))).then_some(e.rights)
@@ -669,6 +677,9 @@ pub struct Side {
     pub desk: Desk,
     pub managers: Vec<Shared<dyn Manager>>,
     served: Vec<Served<Cap>>,
+    /// The session that each worker brought last, for as long as it is its
+    /// own.
+    brought: [Option<Cap>; WORKERS],
     /// Jobs that are done then.
     working: Vec<(u64, u64, End<Cap>)>,
     /// How many events were passed on.
@@ -696,7 +707,10 @@ impl Side {
                 let close = request(0xFF04, [1; 16], now + SECOND, &[]);
                 let manager = &mut *self.managers[m].borrow_mut();
                 manager.take(now, cap, &close, None, true);
-                self.desk.delete(on);
+                if self.brought[job.worker] == Some(on) {
+                    self.desk.delete(on);
+                    self.brought[job.worker] = None;
+                }
                 self.working.push((now + MS, job.number, End::Closed));
                 return;
             }
@@ -716,7 +730,6 @@ impl Side {
             let Thing::Memory(octets) = self.desk.own(b).thing.clone() else {
                 panic!("a body that is no memory");
             };
-            self.desk.delete(b);
             octets.to_vec()
         });
         let manager = &mut *self.managers[m].borrow_mut();
@@ -758,6 +771,7 @@ impl Side {
                 let rights = manager.rights(cap).unwrap();
                 let thing = Thing::Manager(m, cap);
                 session = Some(self.desk.add(thing, None, rights, false));
+                self.brought[job.worker] = session;
             } else {
                 let close = request(0xFF04, [3; 16], now + SECOND, &[]);
                 manager.take(now, cap, &close, None, true);
@@ -844,6 +858,7 @@ impl Town {
                 desk: Desk::default(),
                 managers: Vec::new(),
                 served: Vec::new(),
+                brought: [None; WORKERS],
                 working: Vec::new(),
                 heard: 0,
                 began: 0,
@@ -881,6 +896,7 @@ impl Town {
         let served = s.served.clone();
         s.calls = self.net.with(side, |peers, _| Calls::new(peers, served));
         s.working.clear();
+        s.brought = [None; WORKERS];
         s.heard = self.net.hosts[side].events.len();
         let first = u32::try_from(s.began).unwrap();
         let desk = &mut s.desk;
