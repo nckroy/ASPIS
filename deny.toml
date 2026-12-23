@@ -4,7 +4,8 @@
 # cargo-deny's checks of the product's own lock file: its licenses and
 # where its crates come from (ADR 0008, rule 4). `cargo xtask fuzz build`
 # runs them beside the fuzz workspace's (fuzz/deny.toml), since CI has
-# cargo-deny there.
+# cargo-deny there. The programs with `std` and Cedar have a lock file of
+# their own (std-programs/), which is held to the same rules (C26a).
 
 [graph]
 # Every feature, so an optional dependency that somebody turns on later was
@@ -27,7 +28,8 @@ include-dev = true
 # BSD has two forms; arrayref, under the logo tool, has the shorter one.
 # Unicode-3.0 is unicode-ident's, for Unicode's tables in what procedural
 # macros are built with. They run only while ASPIS is built, and are never
-# linked into it.
+# linked into it. In std-programs/ it is unicode-normalization's too, and Zlib
+# is foldhash's: Cedar links both.
 allow = ["MIT", "Apache-2.0", "MPL-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "Unicode-3.0"]
 unused-allowed-license = "allow"
 # ASPIS's own crates are unpublished, and MPL-2.0. So is the vendored

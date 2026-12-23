@@ -117,7 +117,7 @@ aspis-tree = { path = "../../crates/tree" }
 # serde_json, in fuzz/ only (ADR 0068, rule 3). The pin is fuzz/cedar's,
 # where the reason stands.
 aspis-authzen = { path = "../../crates/authzen" }
-serde_json = "=1.0.153"
+serde_json = "=1.0.157"
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
 # C30a's stored forms of the authorization service, for `authz-state`.

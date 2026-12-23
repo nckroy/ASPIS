@@ -43,14 +43,13 @@ aspis-ceremony = { path = "../../crates/ceremony" }
 # `permissive-validate`, `partial-validate` or `entity-manifest`, which
 # 4.16.0 deprecates.
 cedar-policy = { version = "=4.16.0", default-features = false }
-# Both are Cedar's own dependencies too, and these pins hold Cedar to them.
-# They were for the licenses: `serde_json` 1.0.154 and later bring `foldhash`
-# (Zlib alone) into what Cedar links, and `unicode-normalization` 0.1.26 and
-# later are under Unicode-3.0 as well. ADR 0008, rule 4 allows both since
-# 2026-12-22, so the next update of Cedar may move the pins. The tests use
-# `serde_json`. Nothing uses the other directly.
-serde_json = "=1.0.153"
-unicode-normalization = "=0.1.25"
+# Both are Cedar's own dependencies too, and these pins hold Cedar to them:
+# the versions that the policy decision point ships with (std-programs/;
+# fuzz/gate's tests compare the lock files). `serde_json` below 1.0.157 has
+# three known flaws, one of them a stack overflow past its limit on depth. The
+# tests use `serde_json`. Nothing uses the other directly.
+serde_json = "=1.0.157"
+unicode-normalization = "=0.1.26"
 
 [[test]]
 name = "schemas"
