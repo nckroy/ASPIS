@@ -5,8 +5,8 @@
 //! silent, ends its sessions and advances its counts at will, and a process
 //! that draws from it. After each `fill`:
 //!
-//! - octets came from a seed of the generation and the restore that hold
-//!   now, or there are none, and no state either;
+//! - octets came from a seed that is newer than every restore before the end
+//!   of the last block, or there are none, and no state either;
 //! - it took no longer than its limit, and asked no more than its rounds
 //!   allow;
 //! - no two came to the same.
@@ -51,7 +51,7 @@ fn happens(w: &World, what: u64) {
 fn run(seed: u64) -> u64 {
     let mut rng = Rng(seed);
     let w = World::new();
-    let kept = Kept::new();
+    let kept = Kept::new(&w);
     let mut r = w.random(&kept);
     let mut seen = BTreeSet::new();
     let mut answers = true;
@@ -81,14 +81,20 @@ fn run(seed: u64) -> u64 {
         } else {
             kept.after(1 + rng.below(2) as u32, later);
         }
+        // Or while a seed is on its way.
+        let late = [0, 0, 100, 2_500][rng.below(4) as usize];
+        w.c.late.set(late);
         let mut out = vec![7; 16 + rng.below(3) as usize * BLOCK];
         let by = begun + [0, 50, 2_000, 70_000][rng.below(4) as usize];
         let asked = w.c.asked.borrow().len();
         let slices = r.slices();
         let got = r.fill(&mut out, Some(by));
         let took = w.node.now() - begun;
+        // This node cuts no call at its limit, so a late answer comes all the
+        // same.
+        let over = late - w.c.late.get();
         assert!(
-            w.node.now() <= by,
+            w.node.now() <= by + over,
             "{took} ms for a limit of {}",
             by - begun
         );
@@ -103,10 +109,9 @@ fn run(seed: u64) -> u64 {
             Ok(()) => {
                 filled += 1;
                 let from = w.c.child.get().unwrap();
-                // What happened after the last block doesn't count, so only
-                // the seed's own word is sure: it was drawn with no restore
-                // that the service hadn't reseeded after.
-                assert!(from.restores <= w.c.restores());
+                // What happened after the last block doesn't count.
+                let restores = kept.restores.get();
+                assert_eq!(from.restores, restores, "from before a restore");
                 assert!(seen.insert(out[..16].to_vec()), "the same octets twice");
                 if out.len() > BLOCK {
                     let last = out[out.len() - 16..].to_vec();

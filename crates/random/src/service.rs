@@ -197,6 +197,13 @@ impl<'a, K: Kernel, P: Page> Service<'a, K, P> {
 
     /// Fills `out` from the service's generator, for everyday use. It gives
     /// at most 512 octets at once.
+    ///
+    /// **An answer can be older than a restore** that came while it was on
+    /// its way, and then a copy of this machine has the same octets. Whoever
+    /// keeps them, or makes something of them that must be the only one,
+    /// reads [`Watch::restores`] before the request and again after it, and
+    /// drops them when it moved. [`Random`](crate::Random) does that by
+    /// itself.
     pub fn generate(&mut self, out: &mut [u8], by: u64) -> Result<(), Error> {
         self.look();
         let length = length(out);
@@ -212,6 +219,10 @@ impl<'a, K: Kernel, P: Page> Service<'a, K, P> {
     /// The same, right after a reseed from physical sources alone: for
     /// long-lived keys, and for nothing else (ADR 0076, rule 7). The grant
     /// has to allow the group `keys`.
+    ///
+    /// The caller looks at the count of restores before and after, as for
+    /// [`Service::generate`], or it uses
+    /// [`Random::long_lived`](crate::Random::long_lived), which does.
     pub fn generate_pr(&mut self, out: &mut [u8], by: u64) -> Result<(), Error> {
         self.look();
         let length = length(out);

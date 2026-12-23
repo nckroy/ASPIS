@@ -104,6 +104,10 @@ pub struct Control {
     pub restless: Cell<bool>,
     /// The next answers, each this much later than the request.
     pub takes: Cell<u64>,
+    /// The next draw's answer is this long on its way.
+    pub late: Cell<u64>,
+    /// After each draw there is a restore, and a reseed.
+    pub unsteady: Cell<bool>,
     /// How many of the next answers have the wrong length.
     pub short: Cell<u32>,
     /// The draws so far.
@@ -249,6 +253,12 @@ impl Control {
             self.short.set(self.short.get() - 1);
             out.pop();
         }
+        if self.unsteady.get() {
+            self.restore();
+            self.look();
+            self.reseed();
+        }
+        self.k.node().pass(self.late.replace(0));
         Ok(out)
     }
 }
@@ -333,7 +343,8 @@ impl entropy::Server for False {
         self.0.child.set(Some(Drawn::of(&self.1)));
         Ok(m::instantiate_child::Reply {
             seed: Bytes::Borrowed(&self.1),
-            generation: self.0.generation.get(),
+            // The one of the draw, though the answer may take long.
+            generation: Drawn::of(&self.1).generation,
             unknown_: u(),
         })
     }
@@ -502,6 +513,8 @@ fn serve(p: &Process, endpoint: CSlot) -> (Rc<Control>, Loop) {
         noticed: Cell::new(0),
         restless: Cell::new(false),
         takes: Cell::new(0),
+        late: Cell::new(0),
+        unsteady: Cell::new(false),
         short: Cell::new(0),
         drawn: Cell::new(0),
         child: Cell::new(None),
@@ -679,13 +692,19 @@ pub struct Kept {
     pub record: Rc<Cell<[u8; RECORD]>>,
     /// What happens once so many blocks more have been given.
     then: Rc<RefCell<Option<Then>>>,
+    /// The service, whose restores are counted at the end of each block.
+    c: Rc<Control>,
+    /// The restores before the end of the last block.
+    pub restores: Rc<Cell<u64>>,
 }
 
 type Then = (u32, Box<dyn FnOnce()>);
 
 impl Kept {
-    pub fn new() -> Kept {
+    pub fn new(w: &World) -> Kept {
         Kept {
+            c: w.c.clone(),
+            restores: Rc::default(),
             record: Rc::new(Cell::new([0; RECORD])),
             then: Rc::default(),
         }
@@ -711,6 +730,7 @@ impl State for Kept {
         self.record.set(*from);
         // A block's end is when its state is kept.
         if !self.is_empty() {
+            self.restores.set(self.c.restores());
             let then = self.then.borrow_mut().take();
             match then {
                 Some((1, f)) => f(),

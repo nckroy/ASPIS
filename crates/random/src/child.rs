@@ -13,8 +13,10 @@
 //!
 //! **It never goes on with an old state.** Before each block it looks at the
 //! service's generation and at the count of restores, and it takes the old
-//! state out of its memory before it asks for a new seed. If the service
-//! refuses that until the caller's limit, [`Random::fill`] fails.
+//! state out of its memory before it asks for a new seed. It looks again
+//! after each block, and one that is old by then is never given. If the
+//! service refuses a new seed until the caller's limit, [`Random::fill`]
+//! fails.
 
 use aspis_crypto::drbg::HmacDrbg;
 use aspis_session::Kernel;
@@ -69,6 +71,56 @@ struct Seeded {
     restores: u64,
 }
 
+impl Seeded {
+    /// One with a new seed.
+    fn new<K: Kernel, P: Page>(service: &mut Service<'_, K, P>, by: u64) -> Result<Self, Error> {
+        service.wait_points(by)?;
+        // Read before the seed is drawn. So a restore in between makes the
+        // seed old, and never the other way around.
+        let restores = restores(service, by)?;
+        let mut seed = Zeroizing::new([0; SEED]);
+        let generation = service.child(&mut seed, by)?;
+        let (entropy, nonce) = seed.split_at(ENTROPY);
+        let drbg = HmacDrbg::new(entropy, nonce, PURPOSE).map_err(|_| Error::Gone)?;
+        Ok(Seeded {
+            drbg,
+            generation,
+            restores,
+        })
+    }
+
+    /// Whether the service hasn't reseeded, and no restore was signaled,
+    /// since the seed was drawn.
+    fn is_current<K: Kernel, P: Page>(&self, service: &Service<'_, K, P>) -> bool {
+        service.watch().is_some_and(|w| {
+            w.generation() == Some(self.generation) && w.restores() == Some(self.restores)
+        })
+    }
+
+    /// Fills `out`, and looks again after that: the thread may have waited
+    /// long for its turn since the seed was drawn, and a restore meanwhile
+    /// makes `out` what a copy of this machine gives too. None says so, and
+    /// then `out` is all zeros and the state is gone.
+    fn give<K: Kernel, P: Page>(
+        mut self,
+        out: &mut [u8],
+        service: &Service<'_, K, P>,
+    ) -> Option<Self> {
+        if self.drbg.generate(out, &[]).is_ok() && self.is_current(service) {
+            return Some(self);
+        }
+        out.zeroize();
+        None
+    }
+}
+
+/// The count of restores now. It gets what it takes to see it.
+fn restores<K: Kernel, P: Page>(service: &mut Service<'_, K, P>, by: u64) -> Result<u64, Error> {
+    service.watch_points(by)?;
+    let watch = service.watch().ok_or(Error::Gone)?;
+    watch.restores().ok_or(Error::Gone)
+}
+
 impl<'a, K: Kernel, P: Page, S: State> Random<'a, K, P, S> {
     /// This does nothing yet. The first [`fill`](Random::fill) binds and gets
     /// a seed.
@@ -99,48 +151,87 @@ impl<'a, K: Kernel, P: Page, S: State> Random<'a, K, P, S> {
     /// gone is no reason to wait: that fails after [`ROUNDS`] tries, in about
     /// a second.
     ///
+    /// None of the octets is older than a restore that was signaled before
+    /// this looked last, right before it returns.
+    ///
     /// After an error `out` is all zeros, and there is no output.
     pub fn fill(&mut self, out: &mut [u8], by: Option<u64>) -> Result<(), Error> {
-        let r = out
-            .chunks_mut(BLOCK)
-            .try_for_each(|block| self.block(block, by));
-        if r.is_err() {
-            out.zeroize();
-        }
-        r
+        self.whole(out, BLOCK, |r, p| r.block(p, by))
     }
 
     /// Fills `out` for a long-lived key: from the service itself, right after
     /// a reseed from physical sources alone (ADR 0076, rule 7). It waits as
-    /// [`fill`](Random::fill) does. The service is to be one that asks for
-    /// [`KEYS`](crate::KEYS), and the thread needs a budget of 2 ms or more.
+    /// [`fill`](Random::fill) does, and promises the same about restores. The
+    /// service is to be one that asks for [`KEYS`](crate::KEYS), and the
+    /// thread needs a budget of 2 ms or more.
     pub fn long_lived(&mut self, out: &mut [u8], by: Option<u64>) -> Result<(), Error> {
         const MOST: usize = aspis_interfaces::aspis::entropy::v1::consts::MAX_OUTPUT as usize;
-        let r = out.chunks_mut(MOST).try_for_each(|part| {
-            self.patiently(by, |service, by| {
-                service.wait_points(by)?;
-                service.generate_pr(part, by)
-            })
-        });
-        if r.is_err() {
-            out.zeroize();
-        }
-        r
+        self.whole(out, MOST, |r, p| r.physical(p, by))
     }
 
-    fn block(&mut self, out: &mut [u8], by: Option<u64>) -> Result<(), Error> {
-        let mut seeded = match self.take() {
-            Some(s) => s,
-            None => self.seed(by)?,
+    /// Fills `out` in parts of `size` octets or fewer. `part` fills one, and
+    /// returns the count of restores that held before it was drawn and after.
+    /// When a later part has another count, the earlier ones are from before
+    /// a restore, and all begins anew.
+    fn whole(
+        &mut self,
+        out: &mut [u8],
+        size: usize,
+        mut part: impl FnMut(&mut Self, &mut [u8]) -> Result<u64, Error>,
+    ) -> Result<(), Error> {
+        let mut parts = |out: &mut [u8]| {
+            let mut first = None;
+            for p in out.chunks_mut(size) {
+                let restores = part(self, p)?;
+                if *first.get_or_insert(restores) != restores {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
-        if seeded.drbg.generate(out, &[]).is_err() {
-            // The seed has served 2^48 requests.
-            seeded = self.seed(by)?;
-            let r = seeded.drbg.generate(out, &[]);
-            r.map_err(|_| Error::Gone)?;
+        for _ in 0..ROUNDS {
+            let r = parts(out);
+            if r == Ok(true) {
+                return Ok(());
+            }
+            out.zeroize();
+            r?;
         }
+        // A restore in the middle, each time.
+        Err(Error::NotYet(Waits::Reseed))
+    }
+
+    /// Fills one block from the process's generator.
+    fn block(&mut self, out: &mut [u8], by: Option<u64>) -> Result<u64, Error> {
+        let kept = self.take();
+        let given = kept.and_then(|s| s.give(out, &self.service));
+        let seeded = match given {
+            Some(s) => s,
+            // There is no state, or it is old, or it became so meanwhile, or
+            // it has served 2^48 requests.
+            None => self.patiently(by, |service, by| {
+                Ok(Seeded::new(service, by)?.give(out, service))
+            })?,
+        };
+        let restores = seeded.restores;
         self.keep(seeded);
-        Ok(())
+        Ok(restores)
+    }
+
+    /// Fills one part of a long-lived key from the service.
+    fn physical(&mut self, out: &mut [u8], by: Option<u64>) -> Result<u64, Error> {
+        self.patiently(by, |service, by| {
+            service.wait_points(by)?;
+            let restores = restores(service, by)?;
+            service.generate_pr(out, by)?;
+            // The answer can be older than a restore that came while it was
+            // on its way. A copy of this machine then has the same key.
+            if service.watch().and_then(|w| w.restores()) == Some(restores) {
+                return Ok(Some(restores));
+            }
+            out.zeroize();
+            Ok(None)
+        })
     }
 
     /// Takes the state out of its memory. None when there is none, or when
@@ -149,19 +240,15 @@ impl<'a, K: Kernel, P: Page, S: State> Random<'a, K, P, S> {
         let mut record = Zeroizing::new([0; RECORD]);
         let whole = self.state.load(&mut record);
         self.state.store(&[0; RECORD]);
+        whole.then_some(())?;
         let (drbg, rest) = record.split_first_chunk()?;
         let (generation, restores) = rest.split_first_chunk()?;
-        let generation = u64::from_ne_bytes(*generation);
-        let restores = u64::from_ne_bytes(*restores.first_chunk()?);
-        let watch = self.service.watch()?;
-        let new =
-            whole && watch.generation() == Some(generation) && watch.restores() == Some(restores);
-        new.then_some(())?;
-        Some(Seeded {
+        let seeded = Seeded {
             drbg: HmacDrbg::import(drbg)?,
-            generation,
-            restores,
-        })
+            generation: u64::from_ne_bytes(*generation),
+            restores: u64::from_ne_bytes(*restores.first_chunk()?),
+        };
+        seeded.is_current(&self.service).then_some(seeded)
     }
 
     fn keep(&self, seeded: Seeded) {
@@ -177,35 +264,15 @@ impl<'a, K: Kernel, P: Page, S: State> Random<'a, K, P, S> {
         self.state.store(&record);
     }
 
-    /// A generator with a new seed.
-    fn seed(&mut self, by: Option<u64>) -> Result<Seeded, Error> {
-        let mut seed = Zeroizing::new([0; SEED]);
-        let (generation, restores) = self.patiently(by, |service, by| {
-            service.wait_points(by)?;
-            service.watch_points(by)?;
-            // Read before the seed is drawn. So a restore in between makes
-            // the seed old, and never the other way around.
-            let restores = service.watch().and_then(|w| w.restores());
-            let restores = restores.ok_or(Error::Gone)?;
-            Ok((service.child(&mut seed, by)?, restores))
-        })?;
-        let (entropy, nonce) = seed.split_at(ENTROPY);
-        let drbg = HmacDrbg::new(entropy, nonce, PURPOSE).map_err(|_| Error::Gone)?;
-        Ok(Seeded {
-            drbg,
-            generation,
-            restores,
-        })
-    }
-
     /// Has `ask` ask the service until it is answered. After a refusal it
     /// waits for what the service waits for, in slices: at the end of one,
     /// or once it has asked [`ROUNDS`] times in it, it waits until the
-    /// slice's end, counts it and begins the next.
+    /// slice's end, counts it and begins the next. `Ok(None)` says that what
+    /// came is old already, and has it ask again at once.
     fn patiently<T>(
         &mut self,
         limit: Option<u64>,
-        mut ask: impl FnMut(&mut Service<'a, K, P>, u64) -> Result<T, Error>,
+        mut ask: impl FnMut(&mut Service<'a, K, P>, u64) -> Result<Option<T>, Error>,
     ) -> Result<T, Error> {
         let slice = self.service.hz().saturating_mul(SLICE_S);
         let limit = limit.unwrap_or(u64::MAX);
@@ -214,7 +281,8 @@ impl<'a, K: Kernel, P: Page, S: State> Random<'a, K, P, S> {
             let end = self.service.kernel().now().saturating_add(slice).min(limit);
             for _ in 0..ROUNDS {
                 let waited = match ask(&mut self.service, end) {
-                    Ok(v) => return Ok(v),
+                    Ok(Some(v)) => return Ok(v),
+                    Ok(None) => Ok(()),
                     Err(Error::NotYet(what)) => {
                         refused = Some(what);
                         self.service.wait_for(what, end)

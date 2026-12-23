@@ -46,7 +46,8 @@ pub enum Error {
     NotYet(Waits),
     /// It refused the length: 0, or more than `largest`.
     BadLength { largest: u32 },
-    /// No answer came before the limit. The service may be there still.
+    /// No answer came before the limit, or none that is newer than the last
+    /// restore. The service may be there still.
     Late,
     /// The service can't be reached, won't have this client, or gives an
     /// answer that is none.
