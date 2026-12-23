@@ -106,6 +106,14 @@ pub(crate) fn start_failed(code: u64) -> ! {
 /// buffer's address in `x1` and its length in `x2` (module docs).
 #[cfg(target_os = "none")]
 pub fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    fail(info.location(), format_args!("{}", info.message()))
+}
+
+/// Ends the process as a panic does, with [`PANIC`], for `text` at `place`:
+/// for a program whose panic handler is `std`'s (C26a), which gives no
+/// `PanicInfo`.
+#[cfg(target_os = "none")]
+pub fn fail(place: Option<&core::panic::Location<'_>>, text: core::fmt::Arguments<'_>) -> ! {
     use core::fmt::Write as _;
     let mut m = Message {
         bytes: [0; MESSAGE_LEN],
@@ -113,9 +121,9 @@ pub fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
         full: false,
     };
     // A message too long is cut short: `Message` takes what fits.
-    let _ = match info.location() {
-        Some(l) => write!(m, "{}:{}: {}", l.file(), l.line(), info.message()),
-        None => write!(m, "{}", info.message()),
+    let _ = match place {
+        Some(l) => write!(m, "{}:{}: {text}", l.file(), l.line()),
+        None => write!(m, "{text}"),
     };
     let message = core::hint::black_box(&m.bytes);
     trap(

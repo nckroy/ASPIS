@@ -47,6 +47,7 @@
 //! - [`handoff`]: what a thread is given when it starts;
 //! - [`window`]: the process's own mappings of memory objects, and copies
 //!   out of objects that somebody else controls;
+//! - [`word`]: waits on a word of 32 bits, for the locks of `std` (C26a);
 //! - [`rndrrs`]: the processor's random number generator, for the entropy
 //!   service alone;
 //! - `heap`, behind the feature `heap`: a global allocator that clears
@@ -165,6 +166,7 @@ pub mod time;
 pub mod untyped;
 #[allow(unsafe_code)]
 pub mod window;
+pub mod word;
 
 /// The `[kernel]` interfaces' generated modules: their plain values, their
 /// `Calls` traits and their errors.
