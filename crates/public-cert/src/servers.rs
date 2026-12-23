@@ -4,8 +4,8 @@
 //! The list of public time servers. **This is the one place that has it:**
 //! a server is added, removed or replaced here and nowhere else.
 //!
-//! **The list is Claude's proposal,** with the reasons for each choice in
-//! C34c's plan. The names go into ASPIS's images, and RFC 8633, section 6.2
+//! Claude proposed the list, and the project owner chose it on 2026-12-22
+//! (ADR 0088). The names go into ASPIS's images, and RFC 8633, section 6.2
 //! says that a vendor "MUST only preconfigure NTP servers that they have
 //! permission to use". **So no release that others can install may go out
 //! before each operator here has agreed,** and asking them is the project
