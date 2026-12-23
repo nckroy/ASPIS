@@ -140,6 +140,8 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.pci", pci, "pci";
     "aspis.pdp", pdp, "pdp";
     "aspis.root", root, "root";
+    "aspis.rpc.node", rpc::node, "rpc/node";
+    "aspis.rpc.peers", rpc::peers, "rpc/peers";
     "aspis.sequence", sequence, "sequence";
     "aspis.store", store, "store";
     "aspis.store.genesis", store::genesis, "store/genesis";
