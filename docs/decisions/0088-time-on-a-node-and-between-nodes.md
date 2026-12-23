@@ -4,7 +4,7 @@
 # 0088. Time on a node and between nodes
 
 - **Status:** Proposed
-- **Date:** 2026-12-22
+- **Date:** 2026-12-22, updated 2026-12-23
 
 ## Context
 
@@ -36,7 +36,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 
 ## Decision
 
-**What is built.** C34a's interfaces and logic are built and tested on the host: `interfaces/aspis/time/` and `crates/time` (`aspis-time`). So are the check of public certificates and the client for public time servers, of C34c: `crates/public-cert` and `crates/nts`. **No program uses them yet, so no node asks a time server.** The time service, the PL031's driver and the stored object come with the rest of C34a, after the root server, the drivers and the storage server. The program that asks public servers, `network-time`, comes with the rest of C34c, and so do its TLS and its way through the network server. Nothing of C34b is built.
+**What is built.** C34a's interfaces and logic are built and tested on the host: `interfaces/aspis/time/` and `crates/time` (`aspis-time`). So are the check of public certificates and the client for public time servers, of C34c: `crates/public-cert` and `crates/nts`. So are its TLS, `crates/tls` (`aspis-tls`, shared with C29), its way through the IP server ([0089](0089-node-networking.md), rule 1, proposed), and all of the program `network-time` but its entry point: the library `crates/network-time` (`aspis-network-time`). On the host, that library gets the time over a modeled link from servers written for the tests, and the clock's logic takes it. **No program uses any of this yet, so no node asks a time server.** The time service, the PL031's driver and the stored object come with the rest of C34a, after the root server, the drivers and the storage server. The program itself comes with the rest of C34c. Nothing of C34b is built.
 
 | Rule | Whose | Built on the host | Not built |
 |---|---|---|---|
@@ -50,7 +50,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 | 8. What waits | Each chunk in the table | | All of it |
 | 9. Leases | C40, C50 | | All of it |
 | 10. Tests | C34a, C34b, C34c | The seeded tests, with public servers that lie | QEMU's part, the hook, lying servers of the realm |
-| 11. Public time servers | C34c | The check of certificates, the protocols, the choice, the rounds, what the time service does | TLS, the network server's part, the program, the ceremony's wait. No real server was asked by it |
+| 11. Public time servers | C34c | The check of certificates, the protocols, the choice, the rounds, what the time service does, TLS, the IP server's part, and the program's loop | The program itself, its entry in the boot manifest, the ceremony's wait. No real server was asked by it |
 
 1. **One type for a date.**
    - It is `date` of `aspis.time.date/1`: `seconds`, an `i64` of seconds since 1970-01-01T00:00:00Z in Coordinated Universal Time (UTC), and `nanos`, a `u32` below 10^9. Every interface that sends or stores a date is to import it, as `aspis.tree.record` does ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). One doesn't yet: `aspis.keys.record` ([0086](0086-key-records-and-the-key-service.md), proposed) has a type of its own with the same octets, which `aspis.keys.manage` uses too. It is to import this one before it is published.
@@ -137,7 +137,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
     - QEMU's `-rtc base=` starts the PL031 at another date. A test counts it from the build date, never from a fixed one, which would be in the past one day.
     - A hook in the time service makes the date wrong without its knowing. Only test builds have it.
     - Servers that lie about the time. For public servers, seeded tests on the host have them: servers that are wrong by any amount, alone or two together, that stop, answer late or send anything at all, over links that lose and reorder (C34c). For the realm's own, they are C34b's.
-11. **The first node asks five public servers, and believes what three agree on (C34c).** They speak NTS: a server gives out keys over TLS on TCP, and then the time over the Network Time Protocol ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905)), with a tag on every packet. **No program does this yet.**
+11. **The first node asks five public servers, and believes what three agree on (C34c).** They speak NTS: a server gives out keys over TLS on TCP, and then the time over the Network Time Protocol ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905)), with a tag on every packet. **No program does this yet.** `network-time` will, a program of its own.
     - **The servers,** in `crates/public-cert/src/servers.rs`, which is the one place for the list:
 
       | Server | Operator | The one root that may vouch for it |
@@ -152,12 +152,13 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
     - **Three of the five must agree, under two roots at least.** Three of the list, not of those that answered, so whoever blocks the honest ones gains nothing. Two roots, so that no one certificate authority can set a clock. The result covers every time that lies in the answers of three such servers. It is never wider than 0.83 seconds to each side. Two servers that lie can move it by less than 1.7 seconds.
     - **A certificate is checked in full but for its dates.** That gives the span in which the whole chain is valid. **The server's own answer must lie in that span,** and the node's date is never used, whether it has one or not. If it were, a date that is a year wrong would throw out every honest server, and nobody would notice.
     - **The check takes little.** RSA keys of 2,048 to 4,096 bits with SHA-256, and no elliptic curves. The name is compared octet for octet, with no wildcards. A critical extension that it doesn't know is refused, and so are name constraints. Revocation and Certificate Transparency aren't checked.
+    - **TLS 1.3 alone, with rustls, in front of which a record layer of ours looks first.** An answer that is too long is refused before rustls reads it: a certificate message may have 12 KiB of certificates, a ticket 2 KiB, any other message 1 KiB, and the greeting in the open 2 KiB. One key covers at most 16 messages. Without these bounds a server could make rustls take 2.8 MiB of memory. With them the most that was measured is 332 KiB, of the 1 MiB that the program has. The one cipher is ChaCha20-Poly1305 with SHA-256. No session is resumed.
     - **It isn't safe against quantum computers, and X25519 stands alone with all five.** The hybrid key exchange is offered, and on 2026-12-22 none of them had its post-quantum half. Their certificates have RSA signatures alone. Whoever is on the path and breaks RSA, or breaks X25519 while a server is asked, which takes at most 40 seconds, can set the clock within the limits below. The time is public, so what is recorded today is worth nothing later. [0003](0003-hybrid-post-quantum-cryptography.md), rules 1, 2 and 4, [0020](0020-realm-certificate-authority.md), rule 10, and [0069](0069-cryptography-libraries.md), rule 2 have the exception.
     - **A round** asks one server after the other, in random order, until the choice is made. It takes at most 240 seconds, and each server at most 40. The next one is 6 hours later, a tenth more or less, or sooner if the date is lost. After a failure the delay is 10 seconds, and half as long again each time, up to an hour, for each server and for the round.
     - **Two departures from RFC 8915, section 4.2.** It suggests up to 5 days for the longest delay, which would leave a node without a date long after a fault is over. And it says that a client "MUST NOT reset the retry interval" before a server has answered. The delay keeps its length here too, but **a server that showed no good certificate when it was last asked is asked once before its time** when the network changes while there is no date, or when a date comes from elsewhere. That happens once an hour at most. A node that moves from a bad network to a good one would otherwise wait up to an hour for its date.
     - **A server that wants fewer questions gets fewer** ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905), section 7.4). If its answer says `DENY` or `RSTR`, nothing more is sent to it in this run. If it says `RATE`, it is left alone for two hours, and gets one question at a time from then on instead of three. Both count only with the server's tag. If three of the five deny, the node gets no time from servers until it starts again.
     - **A fault of one server ends nothing but its own turn.** That includes an address, for the keys or for the time, to which the node has no way. A round is broken off only if the node itself has no address, no route or no name server.
-    - **A name server that lies, or a time server, can send the node to any global address,** also to a neighbor's on the same link: to port 4460 for the keys, and to any port for the time. It can't be told by the address alone. What arrives there is a TCP connection with a TLS greeting, or three datagrams of at most 640 octets.
+    - **A name server that lies, or a time server, can send the node to any global address,** also to a neighbor's on the same link: to port 4460 for the keys, and to any port for the time. It can't be told by the address alone. What arrives there is a TCP connection with a TLS greeting, or three datagrams of at most 640 octets. **The IP server closes this for the node's own links** ([0089](0089-node-networking.md), rule 1, proposed): it sends nothing for this program to the node or to a neighbor, but for a name server. Behind a router, any global address is still open.
     - **What the time service does with the result.** It takes nothing below the floor, and nothing that is uncertain by over a second or older than 10 minutes. *Differ* means that over 60 seconds lie between what the servers allow and what the node's date allows, or what a person said in this run, moved on by the count. The first row that fits counts:
 
       | The date so far | The servers' time | What happens |
@@ -180,6 +181,9 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
     - **What outsiders learn.** Each server that is asked sees the node's address, when it starts, and that it asks every 6 hours. A round stops when three agree, so as a rule three of the five see it. The name server and everybody on the path see the servers' names. Nobody sees the realm's name, the node's UUID or a certificate of ours.
     - **An image keeps its list for good.** `cargo xtask time-servers` compares the roots with Mozilla's list, and asks the real servers if it is told to. It is run before each release. An image over 400 days old that never ran gets no date from servers, and needs a person.
     - **It works over IPv6 alone,** as ASPIS does ([0089](0089-node-networking.md), rule 2, proposed). A network that only translates to IPv4 will do, if its translator uses `64:ff9b::/96`.
+    - **The program needs fresh randomness for each round** and starts none without it. If the virtual machine was restored from a snapshot, the round that runs is broken off, since its random numbers may have been used before. It is also broken off if the session with the IP server ends.
+    - **If a session ends,** with the IP server, the time service or the entropy service, the program binds again after 100 milliseconds. Each try that fails doubles the wait, up to 10 seconds.
+    - **Its one setting is `servers`.** With `servers=none` it asks nobody. Any other value is logged and ignored.
     - **When a realm's node stops asking outside** is C34b's to decide.
 
 ## Consequences
