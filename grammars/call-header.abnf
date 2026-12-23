@@ -99,6 +99,8 @@ export-read-rep = octets one-field-tail    ; its reply
 export-ended  = export-id                  ; method 0xFF07
 session-dup   = ""                         ; method 0xFF08: empty body
 session-dup-rep = cap-ref one-field-tail   ; its reply
+session-exported = object-id               ; method 0xFF09: the node that uses the badge
+session-exported-rep = ""                  ; its reply: empty
 peer-hello    = 16OCTET                    ; method 0xFF0A: the sender's number for
                                            ; what it holds of the peer
 

@@ -755,13 +755,30 @@ impl Desk {
         object: Option<[u8; 32]>,
         allows: &[(u16, Option<&[Str<'_>]>)],
     ) -> Cap {
+        self.mint(number, object, allows, false)
+    }
+
+    /// The same for a network server, whose sessions are for other nodes.
+    /// The server takes such sessions from now on.
+    pub fn remote_grant(&mut self, number: u32, groups: Option<&[Str<'_>]>) -> Cap {
+        self.net.borrow_mut().core.take_remote();
+        self.mint(number, None, &[(1, groups), (2, groups)], true)
+    }
+
+    fn mint(
+        &mut self,
+        number: u32,
+        object: Option<[u8; 32]>,
+        allows: &[(u16, Option<&[Str<'_>]>)],
+        remote: bool,
+    ) -> Cap {
         let opts = CallOptions::default();
         let req = grants::methods::mint::Request {
             number,
             object,
             role: None,
             label: "client".into(),
-            remote: false,
+            remote,
             unknown_: u(),
         };
         let mut got = self.minter.mint(&opts, req).unwrap();

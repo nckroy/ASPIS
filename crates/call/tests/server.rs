@@ -1073,7 +1073,9 @@ fn a_session_in_an_answer_that_isnt_kept_ends_with_the_next_message() {
 fn protocol_methods_on_a_grant_are_no_such_method() {
     let mut r = Raw::new(LIMITS);
     let (grant, _) = r.session(1);
-    for m in [0xFF00, 0xFF01, 0xFF02, 0xFF03, 0xFF04, 0xFF08, 0xFFFF] {
+    for m in [
+        0xFF00, 0xFF01, 0xFF02, 0xFF03, 0xFF04, 0xFF08, 0xFF09, 0xFFFF,
+    ] {
         assert!(is_protocol(m));
         let got = r.ask(grant, m, how::REPLY, 0);
         assert_eq!(got.no(), ("no_such_method", REFUSED), "{m:x}");
@@ -1087,7 +1089,7 @@ fn protocol_methods_on_a_grant_are_no_such_method() {
 fn network_only_protocol_methods_are_no_such_method_on_ipc() {
     let mut r = Raw::new(LIMITS);
     let (_, s) = r.session(1);
-    let real = [0xFF01, 0xFF02, 0xFF03, 0xFF04, 0xFF08];
+    let real = [0xFF01, 0xFF02, 0xFF03, 0xFF04, 0xFF08, 0xFF09];
     for m in (0xFF00..=0xFFFF).filter(|m| !real.contains(m)) {
         let got = r.ask(s, m, how::REPLY, 0);
         assert_eq!(got.no(), ("no_such_method", REFUSED), "{m:x}");

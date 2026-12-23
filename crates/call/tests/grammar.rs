@@ -68,8 +68,10 @@ fn ours(rule: &str, b: &[u8], caps: u8) -> Option<Result<(), Error>> {
         "stream-ready" => request(ProtocolMethod::StreamReady),
         "session-close" => request(ProtocolMethod::SessionClose),
         "session-dup" => request(ProtocolMethod::SessionDup),
+        "session-exported" => request(ProtocolMethod::SessionExported),
         "stream-close-rep" => reply(ProtocolMethod::StreamClose),
         "session-close-rep" => reply(ProtocolMethod::SessionClose),
+        "session-exported-rep" => reply(ProtocolMethod::SessionExported),
         "stream-ready-rep" => reply(ProtocolMethod::StreamReady),
         "session-dup-rep" => reply(ProtocolMethod::SessionDup),
         "stream-open" => match StreamOpen::decode(b) {
@@ -134,7 +136,7 @@ fn decoders_agree_with_the_vectors() {
             ("stream-end", Error::Envelope),
         ]
     );
-    assert_eq!(checked.len(), 17, "{checked:?}");
+    assert_eq!(checked.len(), 19, "{checked:?}");
     assert!(checked.values().all(|&n| n >= 2), "{checked:?}");
 }
 

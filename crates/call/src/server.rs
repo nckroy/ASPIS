@@ -55,8 +55,8 @@ use crate::{
     port::{Port, Unread},
     protocol::{ProtocolMethod, ProtocolReply, ProtocolRequest, is_protocol},
     session::{
-        Attached, GrantId, Limit, Lookup, MethodSet, NotMade, NotStarted, Object, Of, Opened,
-        Registry, Session, SessionId,
+        Attached, GrantId, Limit, Lookup, MethodSet, NotExported, NotMade, NotStarted, Object, Of,
+        Opened, Registry, Session, SessionId,
     },
     spill::SpillRef,
     stream::{BatchWriter, EndReason, StreamEnd},
@@ -424,6 +424,7 @@ enum Step<C> {
 
 /// Whose request it is, once its badge is known.
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant, reason = "there is one, for a moment")]
 enum Who {
     Session(SessionId, Session),
     Grant(GrantId),
@@ -494,6 +495,18 @@ impl<
     /// Whether a badge is anyone's now.
     pub fn knows(&self, badge: u64) -> bool {
         !matches!(self.registry.lookup(Badge(badge)), Lookup::Ended(_))
+    }
+
+    /// The server's sessions may be used from other nodes: its spawner may
+    /// mint grants for network servers ([`Registry::take_remote`]). A program
+    /// says it once, before it serves.
+    ///
+    /// **It then keeps every answer on such a session for its full time,**
+    /// so each needs a cell for longer. An answer that reached the network
+    /// server may still be lost between the nodes, and a repeat of the
+    /// request must find it (ADR 0071, rule 4).
+    pub fn take_remote(&mut self) {
+        self.registry.take_remote();
     }
 
     /// Makes the session that mints this server's grants
@@ -687,8 +700,9 @@ impl<
             Lookup::Kernel(v) => return Ok(self.kernel(svc, port, v, &m, buf)),
             Lookup::Ended(why) => return Err(Refusal::SessionEnded(why).into()),
             Lookup::Grant(g) => Who::Grant(g),
-            Lookup::Session(id) => match self.registry.session(id) {
-                Some(s) => Who::Session(id, *s),
+            // As remote as the badge is, for all that follows.
+            Lookup::Session(_) => match self.registry.session_on(badge) {
+                Some((id, s)) => Who::Session(id, s),
                 None => return Err(Refusal::SessionEnded(SessionEnd::UNKNOWN).into()),
             },
         };
@@ -817,6 +831,13 @@ impl<
                 self.gave = [Some(made.badge), None, None];
                 Ok(give(buf, method, made.cap))
             }
+            ProtocolRequest::SessionExported { peer } => {
+                self.registry.export(badge, peer).map_err(|e| match e {
+                    NotExported::Local => Refusal::LocalOnly,
+                    NotExported::NotLive => Refusal::SessionEnded(SessionEnd::UNKNOWN),
+                })?;
+                Ok(empty(buf, method))
+            }
             ProtocolRequest::StreamClose { stream } => {
                 let streams = &mut self.rest.streams;
                 // One that ended already is closed.
@@ -898,7 +919,9 @@ impl<
                 Some(&bind::META),
                 SessionState {
                     minor: bind::MINOR,
-                    remote: false,
+                    // Its answer may be lost between the nodes as any other
+                    // may.
+                    remote: self.registry.grant(*g).is_some_and(|g| g.remote),
                 },
                 None,
                 self.registry.payer_of(*g),
@@ -925,6 +948,12 @@ impl<
         }
         if granted.is_some_and(|g: &MethodSet| !g.contains(place)) {
             return Err(Refusal::MethodNotGranted.into());
+        }
+        // The dispatcher refuses a `[local]` method. A session of a whole
+        // interface that is `[local]` can be remote only when a remote one
+        // gave it.
+        if state.remote && meta.local {
+            return Err(Refusal::LocalOnly.into());
         }
 
         // Every check that needs no copy comes before the copy.

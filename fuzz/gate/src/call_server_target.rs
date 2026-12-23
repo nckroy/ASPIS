@@ -136,6 +136,7 @@ pub const SERVER_KINDS: &[&str] = &[
     "token_rejected",
     "no_memory",
     "internal",
+    "local_only",
     "own",
     // What the minter answers with, and does.
     "number_in_use",
@@ -158,6 +159,8 @@ pub const SERVER_KINDS: &[&str] = &[
     "one-way-ran",
     "bound",
     "dup",
+    "exported",
+    "peer-believed",
     "canceled",
     "closed",
     "replayed",
@@ -230,11 +233,13 @@ pub fn profile(n: u8) -> Limits {
     }
 }
 
-/// What a server's grants allow, by octet 0 divided by 3, modulo 3: the
+/// What a server's grants allow, by octet 0 divided by 3, modulo 4: the
 /// whole counter, or grant 1 its first major and grant 2 the `rare` group of
-/// that, or no grant 2 yet, so that the minter has room for one.
+/// that, or no grant 2 yet, so that the minter has room for one, or grant 1
+/// for a network server, which only then the server takes.
 const NARROW: u8 = 1;
 const TWO_GRANTS: u8 = 2;
+const REMOTE: u8 = 3;
 
 const RARE: Named = Named {
     all: false,
@@ -299,13 +304,14 @@ enum Pick {
     Next,
     StreamClose,
     StreamReady,
+    Exported,
 }
 
 /// A method that the counter doesn't have.
 const UNKNOWN: u16 = 12;
 
 /// More of the binds and the pulls.
-const PICKS: [Pick; 24] = [
+const PICKS: [Pick; 26] = [
     Pick::Own(method::RUN),
     Pick::Own(method::PEEK),
     Pick::Own(method::NOTE),
@@ -330,6 +336,8 @@ const PICKS: [Pick; 24] = [
     Pick::Own(method::STORE),
     Pick::Own(method::VIEW),
     Pick::Own(method::SCAN),
+    Pick::Own(method::HERE),
+    Pick::Exported,
 ];
 
 /// An open stream, as its client knows it.
@@ -422,7 +430,7 @@ enum Fate {
 
 impl World<'_> {
     fn new(first: u8, wrong: Wrong<'_>, told: Told) -> World<'_> {
-        let (limits, variant) = (profile(first), first / 3 % 3);
+        let (limits, variant) = (profile(first), first / 3 % 4);
         let mut desk = Desk::new(limits);
         let port = desk.port.clone();
         let mut model = Model::new(limits, T, [24, 20, 40]);
@@ -448,10 +456,14 @@ impl World<'_> {
             let g = match (variant, n) {
                 (NARROW, 1) => desk.grant_of(n, None, &[(1, None)]),
                 (NARROW, 2) => desk.grant_of(n, None, &[(1, Some(&part))]),
+                (REMOTE, 1) => desk.remote_grant(n, None),
                 _ => desk.grant(n, None),
             };
             assert_eq!(desk.badge(g).0, grants[n as usize]);
             model.granted(grants[n as usize], n as usize + 1, allows);
+            if (variant, n) == (REMOTE, 1) {
+                model.remote_grant(grants[1]);
+            }
             minted.push(n);
         }
         let start = port.slots();
@@ -638,6 +650,10 @@ impl World<'_> {
             Pick::Dup => What::Dup,
             Pick::Close => What::Close,
             Pick::Cancel => What::Cancel,
+            // One of a few nodes, so that a badge is named twice.
+            Pick::Exported => What::Exported {
+                peer: [at(3) & 3; 32],
+            },
             Pick::Next | Pick::StreamClose | Pick::StreamReady if stream.is_none() => {
                 What::StreamClose { stream: 1 + n }
             }
@@ -1014,6 +1030,7 @@ impl World<'_> {
             return Some(sent(match ProtocolRequest::decode(m, body, 0).ok()? {
                 ProtocolRequest::SessionDup => What::Dup,
                 ProtocolRequest::SessionClose => What::Close,
+                ProtocolRequest::SessionExported { peer } => What::Exported { peer },
                 ProtocolRequest::StreamClose { stream } => What::StreamClose { stream },
                 ProtocolRequest::StreamReady { stream } => What::StreamReady { stream },
                 ProtocolRequest::StreamNext {
@@ -1028,7 +1045,7 @@ impl World<'_> {
             }));
         }
         let m = r.head.method;
-        let known = (method::RUN..=method::SCAN).contains(&m) && m != UNKNOWN;
+        let known = (method::RUN..=method::HERE).contains(&m) && m != UNKNOWN;
         let &[how, a, b, c, d, 0] = body else {
             return None;
         };
@@ -1141,6 +1158,7 @@ impl World<'_> {
             What::Bind { .. } => kinds.push("bound"),
             What::Dup => kinds.push("dup"),
             What::Close => kinds.push("closed"),
+            What::Exported { .. } => kinds.push("exported"),
             What::StreamReady { .. } => kinds.push("ready"),
             What::Counter {
                 method: method::STORE,
@@ -1371,6 +1389,14 @@ impl World<'_> {
                 );
             }
         }
+        // Whose badge is another node's, and which one's.
+        for b in &self.sessions {
+            let has = reg.session_on(Badge(*b)).map(|(_, s)| (s.remote, s.peer));
+            assert_eq!(has, m.away(*b), "badge {b:x}");
+            if matches!(has, Some((_, Some(_)))) {
+                self.kinds.push("peer-believed");
+            }
+        }
         let (least, most) = m.slots(now);
         let slots = self.desk.port.slots() - self.start;
         assert!(
@@ -1412,7 +1438,7 @@ impl World<'_> {
 fn octets(s: &Sent) -> Vec<u8> {
     let id = RequestId(s.id);
     let protocol = |r: ProtocolRequest| {
-        let mut buf = [0; 16];
+        let mut buf = [0; 32];
         let mut w = Writer::new(&mut buf);
         r.encode(&mut w).expect("in bounds");
         let n = w.len();
@@ -1425,6 +1451,7 @@ fn octets(s: &Sent) -> Vec<u8> {
         What::Bind { groups } => request(1, id, s.deadline, &bind_body(groups)),
         What::Dup => protocol(ProtocolRequest::SessionDup),
         What::Close => protocol(ProtocolRequest::SessionClose),
+        What::Exported { peer } => protocol(ProtocolRequest::SessionExported { peer }),
         What::StreamClose { stream } => protocol(ProtocolRequest::StreamClose { stream }),
         What::StreamReady { stream } => protocol(ProtocolRequest::StreamReady { stream }),
         What::Next {
@@ -1829,6 +1856,31 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         // The model still holds.
         s.shaped(7, 0, 0, 0, 5)
     });
+    // A network server's session and its dup, one that a method gave, and a
+    // badge that a local client passed on: each named, twice for one, and
+    // asked for what only this node's clients have.
+    for p in 0..3 {
+        add(&format!("remote-{p}"), {
+            let s = Script::new(3 * REMOTE + p);
+            let s = s.shaped(1, 12, 0, 0, 1).shaped(0, 12, 0, 0, 2);
+            let s = s.shaped(7, 25, 0, 1, 3).shaped(7, 14, 0, 0, 4);
+            let s = s.shaped(9, 25, 0, 2, 5).shaped(8, 14, 0, 0, 6);
+            let s = s.shaped(10, 25, 0, 3, 7).shaped(7, 5, 0, 0, 8);
+            (7..12).fold(s, |s, badge| {
+                [0, 24, 2].iter().fold(s, |s, pick| {
+                    let id = 20 + badge * 4 + pick / 8;
+                    s.shaped(badge, *pick, 0, 0, id)
+                        .shaped(badge, *pick, 0, 0, id)
+                })
+            })
+        });
+    }
+    add("remote-minter", {
+        let named = [9; 32];
+        let export = ProtocolRequest::SessionExported { peer: named };
+        let s = ask(Script::new(3 * REMOTE).bound(), 1, 1, &mint_for(7, true));
+        ask(s, 2, export.method().number(), &named)
+    });
     add("minter-mints", {
         let s = ask(Script::new(two).bound(), 1, 1, &mint(7));
         let s = ask(s, 1, 1, &mint(7));
@@ -1939,7 +1991,7 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
                     let late = if b(3) == 0 { b(255) } else { 0 };
                     let p = [
                         badge,
-                        b(24),
+                        b(26),
                         b(14),
                         b(255),
                         b(30),

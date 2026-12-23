@@ -27,7 +27,7 @@
 //!   the table.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -86,6 +86,10 @@ pub enum What {
     },
     StreamReady {
         stream: u32,
+    },
+    /// Another node uses the badge from now on.
+    Exported {
+        peer: [u8; 32],
     },
 }
 
@@ -148,6 +152,8 @@ struct Entry {
     gave: Vec<(Option<Badge>, Rights)>,
     expires: u64,
     uses: Holds,
+    /// It ran on a badge that another node uses.
+    remote: bool,
     /// Unlike that of any other entry.
     birth: u64,
     /// How many messages came since it expired.
@@ -171,6 +177,13 @@ struct Session {
     badges: Vec<u64>,
     /// The last stream ID it got.
     last: u32,
+    /// A remote session gave it, or it was bound on a network server's grant.
+    remote: bool,
+    /// It was bound on such a grant, so its peers are believed.
+    for_peers: bool,
+    /// The badges that were exported, or are dups of one that was, each with
+    /// the node that is believed to use it.
+    away: BTreeMap<u64, Option<[u8; 32]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +240,8 @@ pub struct Model {
     /// The tables' lengths: cells, marks and streams.
     tables: [usize; 3],
     grants: BTreeMap<u64, (usize, Option<Named>)>,
+    /// Those of a network server's.
+    remote: BTreeSet<u64>,
     sessions: BTreeMap<usize, Session>,
     entries: BTreeMap<(u64, [u8; 16]), Entry>,
     streams: Vec<Stream>,
@@ -260,6 +275,7 @@ impl Model {
             timing,
             tables,
             grants: BTreeMap::new(),
+            remote: BTreeSet::new(),
             sessions: BTreeMap::new(),
             entries: BTreeMap::new(),
             streams: Vec::new(),
@@ -282,6 +298,24 @@ impl Model {
     /// only these groups.
     pub fn granted(&mut self, badge: u64, account: usize, allows: Option<Named>) {
         self.grants.insert(badge, (account, allows));
+    }
+
+    /// The grant is a network server's, so each session that it binds is
+    /// for another node.
+    pub fn remote_grant(&mut self, badge: u64) {
+        self.remote.insert(badge);
+    }
+
+    /// Whether another node uses a session's badge, and which one is
+    /// believed to. None of a badge that no session has.
+    pub fn away(&self, badge: u64) -> Option<(bool, Option<[u8; 32]>)> {
+        let s = &self.sessions[&self.session_of(badge)?];
+        let away = s.away.get(&badge);
+        Some((s.remote || away.is_some(), away.copied().flatten()))
+    }
+
+    fn is_remote(&self, badge: u64) -> bool {
+        self.remote.contains(&badge) || self.away(badge).is_some_and(|a| a.0)
     }
 
     /// The server took a message, any message, at this time.
@@ -315,7 +349,19 @@ impl Model {
                     e.unheard = true;
                 }
             }
-            None => self.nobodys = badges.map(|b| b.0).collect(),
+            None => {
+                // An answer on a remote session is kept for its full time, and
+                // no transport says who has it. So it isn't the server's to
+                // take back.
+                let away = |e: &&Entry| e.remote;
+                let kept: Vec<u64> = self
+                    .entries
+                    .values()
+                    .filter(away)
+                    .flat_map(Entry::badges)
+                    .collect();
+                self.nobodys = badges.map(|b| b.0).filter(|b| !kept.contains(b)).collect();
+            }
         }
     }
 
@@ -359,6 +405,7 @@ impl Model {
         };
         let row = self.sessions.get_mut(&session).unwrap();
         row.badges.retain(|b| *b != badge);
+        row.away.remove(&badge);
         if row.badges.is_empty() {
             self.sessions.remove(&session);
             self.streams.retain(|x| x.session != session);
@@ -420,6 +467,10 @@ impl Model {
     /// and says whether it still had it.
     pub fn confirmed(&mut self, birth: u64, went: bool, now: u64) -> Checked {
         let found = self.entries.iter().find(|(_, e)| e.birth == birth);
+        ensure!(
+            !found.is_some_and(|(_, e)| e.remote),
+            "an answer that may be lost between two nodes can be confirmed"
+        );
         match found.map(|(k, e)| (*k, e.expires)) {
             Some((key, expires)) => {
                 ensure!(went || now > expires, "a confirmed answer stays");
@@ -775,6 +826,7 @@ impl Model {
         // the server remembers. What a bind asks for is all within its
         // grant, or it opens nothing.
         let mut given = None;
+        let remote = self.is_remote(s.badge);
         let outside = match (&s.what, granted) {
             (What::Bind { groups }, may) => {
                 given = *groups;
@@ -894,7 +946,9 @@ impl Model {
         let session = self.session_of(s.badge);
         let ran = u32::from(m != 0);
         let mut keep = true;
-        let must = if arg.is_some_and(|b| self.session_of(b).is_none()) {
+        let must = if remote && m == method::HERE {
+            Must::No("local_only", Outcome::Refused)
+        } else if arg.is_some_and(|b| self.session_of(b).is_none()) {
             Must::No("capability_rights", Outcome::Refused)
         } else if outside {
             Must::No("no_such_object", Outcome::Refused)
@@ -961,6 +1015,9 @@ impl Model {
                 groups: given,
                 badges: std::vec![b.0],
                 last: 0,
+                remote,
+                for_peers: remote && grant.is_some(),
+                away: BTreeMap::new(),
             };
             self.sessions.insert(self.births as usize, new);
         }
@@ -1001,6 +1058,7 @@ impl Model {
                 d => d + self.timing.allowance,
             },
             uses,
+            remote,
             birth: self.births,
             lag: 0,
             unheard: false,
@@ -1095,7 +1153,21 @@ impl Model {
                 let b = got.caps.first().and_then(|c| port.badge(*c));
                 let b = b.ok_or("a dup gave no badge")?.0;
                 ensure!(!self.live(b), "a dup gave a badge that is someone's");
-                self.sessions.get_mut(&session).unwrap().badges.push(b);
+                let row = self.sessions.get_mut(&session).unwrap();
+                row.badges.push(b);
+                // Whoever has the one has the other.
+                if let Some(peer) = row.away.get(&s.badge).copied() {
+                    row.away.insert(b, peer);
+                }
+                Ok(())
+            }
+            What::Exported { peer } => {
+                Must::Empty.of(got)?;
+                let row = self.sessions.get_mut(&session).unwrap();
+                let believed = row.for_peers.then_some(peer);
+                let was = row.away.entry(s.badge).or_default();
+                // The first that is named stays.
+                *was = was.or(believed);
                 Ok(())
             }
             What::Close => {

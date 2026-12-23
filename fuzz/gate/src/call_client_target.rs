@@ -112,10 +112,11 @@ pub enum Stub {
     StreamClose,
     /// The fixture's method whose request is too long for a message here.
     Store,
+    Exported,
 }
 
 /// Append new stubs, so that the corpus keeps its meaning.
-pub const STUBS: [Stub; 13] = [
+pub const STUBS: [Stub; 14] = [
     Stub::Bind,
     Stub::Run,
     Stub::Take,
@@ -129,6 +130,7 @@ pub const STUBS: [Stub; 13] = [
     Stub::StreamReady,
     Stub::StreamClose,
     Stub::Store,
+    Stub::Exported,
 ];
 
 /// How many octets follow what `store` and `note` ask, which is 6 octets: a
@@ -171,6 +173,9 @@ impl Request {
         }
     }
 }
+
+/// The node that a badge is exported to.
+const PEER: [u8; 32] = [0xA1; 32];
 
 /// What a message gets, by a result's low four bits. The next three say how
 /// long it takes, and the last whether the sessions that come with an answer
@@ -383,7 +388,7 @@ fn expect(
                     _ => Value::Cap(came[0].0),
                 }
             }
-            Stub::Close | Stub::SessionClose | Stub::StreamClose => {
+            Stub::Close | Stub::SessionClose | Stub::StreamClose | Stub::Exported => {
                 came.is_empty().then_some(Value::Nothing)?
             }
             _ => {
@@ -417,7 +422,7 @@ fn expect(
 fn error_name(stub: Stub, key: &ErrorKey, name: Option<&'static str>) -> Option<&'static str> {
     // What a protocol method answers with. Any other error is the server's
     // mistake.
-    const OURS: [&str; 8] = [
+    const OURS: [&str; 9] = [
         "session_ended",
         "resource_limit",
         "stream_expired",
@@ -426,6 +431,7 @@ fn error_name(stub: Stub, key: &ErrorKey, name: Option<&'static str>) -> Option<
         "overloaded",
         "no_memory",
         "malformed",
+        "local_only",
     ];
     let counter = (key.interface, key.major) == (COUNTER.id, 1);
     match stub {
@@ -1012,6 +1018,7 @@ fn number(s: Stub) -> u16 {
         Stub::StreamNext => ProtocolMethod::StreamNext.number(),
         Stub::StreamReady => ProtocolMethod::StreamReady.number(),
         Stub::StreamClose => ProtocolMethod::StreamClose.number(),
+        Stub::Exported => ProtocolMethod::SessionExported.number(),
     }
 }
 
@@ -1435,6 +1442,7 @@ fn body(s: Stub, r: Request) -> Vec<u8> {
         // Stream 3, after position 9, at most 5 entries.
         Stub::StreamNext => [&[0, 0, 0, 3][..], &[0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 5]].concat(),
         Stub::StreamReady | Stub::StreamClose => vec![0, 0, 0, 3],
+        Stub::Exported => PEER.to_vec(),
     }
 }
 
@@ -1617,6 +1625,10 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                     }
                 });
                 Seen::local(r)
+            }
+            Stub::Exported => {
+                let r = ch.session_exported(PEER, deadline);
+                Seen::local(r.map(|()| Value::Nothing))
             }
             // The closes say nothing to their caller.
             Stub::Close => {
@@ -1861,7 +1873,9 @@ pub fn client_seeds() -> Vec<(String, Vec<u8>)> {
             Stub::Dup => (REPLY, 1 | 1 << 2, one.to_vec()),
             Stub::StreamReady => (REPLY, 1 | 2 << 2, one.to_vec()),
             Stub::StreamNext => (ITEM, 0, batch.to_vec()),
-            Stub::Close | Stub::SessionClose | Stub::StreamClose => (REPLY, 0, Vec::new()),
+            Stub::Close | Stub::SessionClose | Stub::StreamClose | Stub::Exported => {
+                (REPLY, 0, Vec::new())
+            }
         }
     };
     let dup = (REPLY, 1u8 | 1 << 2, &one[..]);

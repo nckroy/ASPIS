@@ -100,5 +100,9 @@ name = "random"
 path = "tests/random.rs"
 
 [[test]]
+name = "remote"
+path = "tests/remote.rs"
+
+[[test]]
 name = "cache_traces"
 path = "tests/cache_traces.rs"
