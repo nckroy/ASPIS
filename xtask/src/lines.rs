@@ -71,6 +71,24 @@ pub fn last(seen: &str, of: &[&str], text: &str) -> Option<String> {
     })
 }
 
+/// The first line that says that one of the entries `names` ended by itself:
+/// it panicked, or its run ended by anything but a stop. What `seen` has from
+/// the text `from` until the text `to` after it doesn't count, nor what it
+/// has after `from` if `to` never comes.
+pub fn fell<'s>(seen: &'s str, names: &[&str], from: &str, to: &str) -> Option<&'s str> {
+    let begin = seen.find(from).unwrap_or(seen.len());
+    let (before, rest) = seen.split_at(begin);
+    let after = rest.find(to).map_or("", |at| &rest[at..]);
+    let of_one = |line: &str, name: &str| {
+        let end = line.split_once(&format!("ended {name} run "));
+        let how = end.and_then(|(_, run)| run.split_once(": "));
+        let stopped = how.is_none_or(|(_, how)| how.trim_end() == "stopped");
+        line.contains(&format!("{name} panicked")) || !stopped
+    };
+    let mut lines = before.lines().chain(after.lines());
+    lines.find(|l| names.iter().any(|n| of_one(l, n)))
+}
+
 /// What a step of a script sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
@@ -299,6 +317,35 @@ mod tests {
             Some("\"entry b: run 2, starting\" at the end, not \"ready\"".into())
         );
         assert!(last(seen, &["entry c: "], "ready").is_some());
+    }
+
+    #[test]
+    fn who_ended_by_itself() {
+        let names = ["disk", "disk-1"];
+        let fell = |seen: &'static str| fell(seen, &names, "restart bus", "ready bus run 2");
+        // The monitor stops them, and others end as they like.
+        let fine = "ended disk run 1: stopped\r\nended client run 1: fault 2 at 0x0\n\
+                    my-client panicked: no\nended disk-1 run 12: stopped\n";
+        assert_eq!(fell(fine), None);
+        for line in [
+            "disk panicked: a bug",
+            "x: ended disk run 1: exit status 101",
+            "ended disk-1 run 2: fault 2 at 0x41ce7c",
+            "ended disk run 3: exit status 0",
+            "ended disk run 3: stopped, or not",
+        ] {
+            let at = |before: &str, after: &str| {
+                let seen = format!("{before}\n{line}\n{after}\n");
+                super::fell(&seen, &names, "restart bus", "ready bus run 2").map(String::from)
+            };
+            let found = Some(line.to_string());
+            assert_eq!(at("", ""), found);
+            assert_eq!(at("", "restart bus\nready bus run 2"), found);
+            assert_eq!(at("restart bus\nready bus run 2", ""), found);
+            // The bus was there again before.
+            assert_eq!(at("ready bus run 2\nrestart bus", ""), None);
+            assert_eq!(at("restart bus", "ready bus run 2"), None);
+        }
     }
 
     /// The line that a step sends.

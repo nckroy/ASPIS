@@ -113,7 +113,8 @@ struct Restarts {
     seed: u64,
     entries: &'static [&'static str],
     /// Of those, the drivers whose runs end when `pcie`'s does, and start
-    /// again once it has reported their functions.
+    /// again once it has reported their functions. At any other time only
+    /// the monitor ends them, or they have a bug ([`BUS_GOES`]).
     under_pcie: &'static [&'static str],
     /// The text that the first waits for, and the script after the last,
     /// which is ready by then.
@@ -123,6 +124,11 @@ struct Restarts {
 
 /// What overrides a run's own seed, to try another order by hand.
 const SEED: &str = "ASPIS_BOOT_TEST_SEED";
+
+/// From the first of these texts to the second the PCIe driver is being
+/// started again. A function's driver may then fault, or panic, since its
+/// device goes away.
+const BUS_GOES: (&str, &str) = ("asking for restart pcie", "ready pcie run 2");
 
 impl Restarts {
     /// Which entries to start again, in order, and whether the next one waits
@@ -604,7 +610,7 @@ const DEVICES: Run = Run {
         // A new device manager asks for them, and leaves them running.
         "started watchdog run 3",
         "started power-key run 3",
-        // Not ready within the 20 s, or 10 s, that they have.
+        // Not ready within the 20 s, or 30 s, that they have.
         "late virtio-",
         "late pcie",
     ],
@@ -702,8 +708,9 @@ const DEVICES: Run = Run {
 /// - The clients are `t-load-*`, in `programs/test-device`. Each says once a
 ///   second that a pass of its work was right.
 /// - A new run of the PCIe driver ends the runs of its four functions'
-///   drivers too, some of which then fault or panic, as ADR 0075 has it. No
-///   other program may panic.
+///   drivers too, some of which then fault or panic, as ADR 0075 has it. They
+///   may do that at no other time ([`BUS_GOES`]), and no other program may
+///   panic at all.
 /// - A client that shares memory with a driver faults when the driver's run
 ///   ends while it uses that memory. The script starts it again, as C73 will.
 const FAULTS: Run = Run {
@@ -1264,7 +1271,13 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let counted = || lines::counted(seen, r.times);
     let changed = || lines::changed(seen, r.steady, "; its run's");
     let sick = || lines::last(seen, r.healthy, "running and ready");
-    match missing.or_else(counted).or_else(changed).or_else(sick) {
+    let fell = || {
+        let drivers = r.restarts?.under_pcie;
+        let line = lines::fell(seen, drivers, BUS_GOES.0, BUS_GOES.1)?;
+        Some(format!("a driver ended by itself: \"{}\"", line.trim_end()))
+    };
+    let all = missing.or_else(counted).or_else(changed).or_else(sick);
+    match all.or_else(fell) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -1407,6 +1420,33 @@ mod tests {
         assert_eq!(judge(&ordered, 0, "first\nsecond\n"), Ok(()));
         assert!(judge(&ordered, 0, "second\nfirst\n").is_err());
         assert!(judge(&ordered, 0, "first\n").is_err());
+    }
+
+    /// A driver that crashes under load, and that the script then starts
+    /// again, fails a fault run, though everything is well at the end.
+    #[test]
+    fn a_driver_that_crashes_by_itself_fails_the_run() {
+        let r = Run {
+            restarts: FAULTS.restarts,
+            ..EMPTY
+        };
+        let end = "boot complete: 0 entries\n";
+        let crash = "user:1: virtio-blk panicked: crates/driver/src/blk.rs:300: a bug\r\n\
+                     user:1: ended virtio-blk run 1: exit status 101\r\n";
+        let goes = "user:2: asking for restart pcie\r\nuser:1: ended pcie run 1: stopped\r\n";
+        let back = "user:1: ready pcie run 2\r\nuser:1: ended virtio-blk run 2: stopped\r\n";
+        assert_eq!(judge(&r, 0, &[goes, crash, back, end].concat()), Ok(()));
+        for seen in [
+            [crash, goes, back, end].concat(),
+            [goes, back, crash, end].concat(),
+        ] {
+            let why = judge(&r, 0, &seen).unwrap_err();
+            assert!(why.contains("virtio-blk panicked"), "{why}");
+        }
+        // The rows' own texts are what the monitor and the plan say.
+        assert!(FAULTS.require.contains(&"ended pcie run 1: "));
+        let pcie = FAULTS.restarts.unwrap().script();
+        assert!(pcie.iter().any(|(_, send)| send == "restart pcie"));
     }
 
     /// What `kernel-off` and `kernel-returns` showed last, with the lines
