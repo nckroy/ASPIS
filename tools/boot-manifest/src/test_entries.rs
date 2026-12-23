@@ -48,6 +48,8 @@
 //!   that restarts itself, in order or by its watchdog (C73). They have the
 //!   device manager and the watchdog's driver as a production image has them,
 //!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
+//! - [`Table::Pdp`]: the policy decision point, alone, whose test build asks
+//!   itself what it must answer (C26a). It is a program of its own.
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
@@ -121,6 +123,7 @@ pub enum Table {
     Watched,
     Unwatched,
     Servers,
+    Pdp,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -130,7 +133,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 29] = [
+    pub const ALL: [Table; 30] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -160,6 +163,7 @@ impl Table {
         Table::Watched,
         Table::Unwatched,
         Table::Servers,
+        Table::Pdp,
     ];
 
     pub fn name(self) -> &'static str {
@@ -193,11 +197,13 @@ impl Table {
             Table::Watched => "watched",
             Table::Unwatched => "unwatched",
             Table::Servers => "servers",
+            Table::Pdp => PDP,
         }
     }
 
     /// Every entry of it that `programs/test-entry`, `programs/test-device` or
-    /// `programs/test-display` is, by its name. The other entries are production's.
+    /// `programs/test-display` is, by its name. The other entries are
+    /// production's, or the policy decision point.
     pub fn whole(self) -> Vec<(&'static str, Entry)> {
         match self {
             Table::Main => main(),
@@ -229,6 +235,7 @@ impl Table {
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
             Table::Servers => servers(),
+            Table::Pdp => Vec::new(),
         }
     }
 
@@ -283,6 +290,7 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 entries::production().into_iter().chain(clients).collect()
             }
+            Table::Pdp => vec![pdp()],
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -317,7 +325,8 @@ impl Table {
             | Table::Supervise
             | Table::Names
             | Table::NamesSlow
-            | Table::Servers => PHASES_MS,
+            | Table::Servers
+            | Table::Pdp => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -833,6 +842,24 @@ fn names_clients(repeat: Repeats) -> Vec<(&'static str, Entry)> {
                 .env("watches", repeat.watches.to_string())
         }),
     ]
+}
+
+/// The policy decision point's name in the image, and as an entry.
+pub const PDP: &str = "pdp";
+
+/// The trial of the policy decision point (C26a): it logs its answers and
+/// ends. Production's row comes with C32, with sizes that were measured.
+///
+/// Its heap of 24 MiB and its stack of 1 MiB take a page only when it is first
+/// touched. The limit has room for all of both, and for the program. It has
+/// half of a core, so that a slow machine is done in time.
+fn pdp() -> Entry {
+    Entry::server(PDP, PDP)
+        .thread(Thread::on(2).budget_us(10_000, 20_000))
+        .pages(1_024, 8_192)
+        .class(types::Class::Once)
+        .ready_within_ms(150_000)
+        .route("log", Resource::LogWrite)
 }
 
 /// The most that `due`'s `slow` may take.
