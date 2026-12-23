@@ -49,6 +49,9 @@
 //!                                           a stale aspis.rpc binding
 //!                                           never blocks this, since
 //!                                           idlc builds idl-rt without it)
+//! cargo xtask std-programs [--test-build]   the programs with Rust's std
+//!                                           and Cedar, and that std
+//!                                           (`std_lib`'s module docs)
 //! cargo xtask fuzz-dict                     a libFuzzer dictionary per
 //!                                           grammar, in build/fuzz/dict
 //! cargo xtask tlc [--nightly] [--shard i/3] the TLA+ specs in specs/, with
