@@ -229,7 +229,7 @@ fn renewals(node: &mut Node, rng: &mut Rng, often: u64, mut person: Person) -> u
 fn lives(part: u64) {
     let count = LIVES * scale();
     // So long at most, on a machine that is far slower.
-    let mut bound = Bound::new(count + 1, 280);
+    let mut bound = Bound::new(count + 1, 200);
     let mut calls = 0;
     let from = part * 1_000_000;
     for seed in from..from + count {
