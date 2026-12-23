@@ -138,7 +138,8 @@ fn the_boot_tests_tables_pass() {
 }
 
 /// A driver has 20 seconds to get ready, wherever its entry is: with the 5 of
-/// an ordinary entry, a boot under load called `virtio-rng` late.
+/// an ordinary entry, a boot under load called `virtio-rng` late. The PCIe
+/// driver, which they all need, has 30, and took 8.4 of its first 10 once.
 #[test]
 fn a_driver_has_time_to_get_ready_under_load() {
     let tables = [
@@ -155,6 +156,7 @@ fn a_driver_has_time_to_get_ready_under_load() {
         for name in ["watchdog", "power-key"] {
             assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
         }
+        assert_eq!(find(&m, "pcie").ready_within_ms, 30_000);
     }
     assert!(seen >= 2 + 4 + 4, "{seen}");
 }
@@ -437,7 +439,7 @@ fn bad_arguments_fail() {
         ),
         (
             &["--out", out_, "--table", "other"],
-            "--table needs main, failures, hold or devices",
+            "--table needs one of main, failures, hold, devices, faults",
         ),
         (&["--out", out_, "--what=x"], "what is --what=x?"),
         (

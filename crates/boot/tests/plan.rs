@@ -976,6 +976,85 @@ fn a_client_whose_manager_isnt_up_isnt_started() {
     assert_eq!(b.lines()[2], line);
 }
 
+/// A client that starts on request, of a manager that is late, with the entry
+/// `last` that needs the client.
+fn late_manager_and_driver(last: Entry<'static>) -> Vec<Entry<'static>> {
+    let mut e = manager_and_client();
+    e[0] = go_on(on_request(e[0].clone()));
+    e[1] = on_request(e[1].clone());
+    e[1].waits = Seq::default();
+    e.push(last);
+    e
+}
+
+/// A manager that is only slow doesn't cost the boot its clients: one that
+/// starts on request starts once the manager is ready, and an entry that
+/// needs that client is held as if the client were slow.
+#[test]
+fn a_client_on_request_waits_for_a_late_manager() {
+    let mut b = Boot::new(late_manager_and_driver(after("disk", &["client"])));
+    b.ask("store", Want::Start);
+    b.go();
+    b.pass(3_000);
+    // The manager asks for it before it is ready, as `pcie` does.
+    b.ask("client", Want::Start);
+    b.pass(2_000);
+    let lines = b.lines();
+    for line in [
+        "late store run 1: not ready in time, going on",
+        "waiting to start client for store: not ready after 2 s",
+    ] {
+        assert!(lines.contains(&line.into()), "{lines:?}");
+    }
+    for _ in 0..10 {
+        b.pass(60_000);
+        assert_eq!(b.state("client"), State::Waiting);
+        assert_eq!(b.state("disk"), State::Waiting);
+    }
+    b.ready("store");
+    assert_eq!(b.state("client"), State::Running);
+    b.ready("client");
+    assert_eq!(b.state("disk"), State::Running);
+}
+
+/// It waits no longer than its manager can still come: not for one that has
+/// ended, or that nobody asked for.
+#[test]
+fn a_client_on_request_doesnt_wait_for_a_manager_that_is_gone() {
+    let why = State::Stopped(How::NotStarted(Why::Manager(0)));
+    let mut b = Boot::new(late_manager_and_driver(after("last", &[])));
+    b.ask("store", Want::Start);
+    b.go();
+    b.ask("client", Want::Start);
+    b.pass(8_000);
+    assert_eq!(b.state("client"), State::Waiting);
+    b.ask("store", Want::Stop);
+    b.go();
+    assert_eq!(b.state("client"), why);
+
+    let mut b = Boot::new(late_manager_and_driver(after("last", &[])));
+    b.ask("client", Want::Start);
+    b.pass(4_999);
+    assert_eq!(b.state("client"), State::Waiting);
+    b.pass(1);
+    assert_eq!(b.state("client"), why);
+}
+
+/// A manager that is late and starts again still gets its client.
+#[test]
+fn a_client_on_request_outlasts_a_late_managers_restart() {
+    let mut b = Boot::new(late_manager_and_driver(after("last", &[])));
+    b.ask("store", Want::Start);
+    b.go();
+    b.ask("client", Want::Start);
+    b.pass(8_000);
+    b.ask("store", Want::Restart);
+    b.go();
+    assert_eq!(b.state("client"), State::Waiting);
+    b.ready("store");
+    assert_eq!(b.state("client"), State::Running);
+}
+
 #[test]
 fn a_manager_that_starts_again_gets_its_grants_again() {
     let mut e = manager_and_client();

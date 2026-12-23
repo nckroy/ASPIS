@@ -1003,6 +1003,10 @@ impl World {
                     assert!(self.entry(e).start == Start::OnRequest);
                     assert!(self.e[e].now.is_none() && !self.e[e].over);
                 }
+                if let (On::Ready(e), plan::Overdue::NotReady) = (on, why) {
+                    assert!(self.entry(entry).start == Start::OnRequest);
+                    assert!(self.is_late(e) && self.needs(entry).contains(&e));
+                }
             }
             Line::Complete { entries } => {
                 assert!(!self.complete, "complete twice");
@@ -1038,6 +1042,14 @@ impl World {
         assert!(self.e[i].now.is_none(), "a part of e{i} is left");
         assert_eq!(run.run, self.e[i].run);
         let (class, critical) = (self.entry(i).class, self.entry(i).critical);
+        // Its manager is only slow, and it holds nobody up.
+        if let How::NotStarted(Why::Manager(m)) = how
+            && self.entry(i).start == Start::OnRequest
+            && self.starting != Some(i)
+        {
+            let slow = self.is_late(m) && self.ending != Some(m);
+            assert!(!slow, "e{i} is given up, and e{m} may still be ready");
+        }
         if self.starting == Some(i) {
             self.starting = None;
         }
@@ -1220,7 +1232,7 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 24] = [
+const KINDS: [&str; 25] = [
     "made to fault",
     "owed, and it never started",
     "started",
@@ -1230,6 +1242,7 @@ const KINDS: [&str; 24] = [
     "holding",
     "never requested",
     "not running",
+    "not ready",
     "not met",
     "without",
     "exit",
@@ -1257,6 +1270,7 @@ fn kind(line: Line) -> &'static str {
         Line::Waiting { why, .. } => match why {
             plan::Overdue::NeverRequested => "never requested",
             plan::Overdue::NotRunning => "not running",
+            plan::Overdue::NotReady => "not ready",
             plan::Overdue::NotMet => "not met",
         },
         Line::Without { .. } => "without",

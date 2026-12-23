@@ -75,7 +75,7 @@ pub fn device_manager() -> Entry {
 /// that a function may still be in a reset.
 ///
 /// An entry that waits for it on a machine without a PCIe bridge, where
-/// nobody asks for it, goes on once `ready_within_ms` has passed.
+/// nobody asks for it, goes on once [`PCIE_WITHIN_MS`] have passed.
 pub fn pcie() -> Entry {
     Entry::server(PCIE, PCIE)
         .on_request()
@@ -93,11 +93,17 @@ pub fn pcie() -> Entry {
         .route("log", Resource::LogWrite)
         .route("device_control", Resource::DeviceControl)
         .stops(StopPhase::Device)
-        // A new run waits for 1.1 s before it looks at the functions, and a
-        // driver whose PCIe driver isn't ready in time isn't started.
-        .ready_within_ms(10_000)
+        .ready_within_ms(PCIE_WITHIN_MS)
         .may_be_late()
 }
+
+/// How long the PCIe driver has to get ready. It starts first of the drivers,
+/// scans the bus and reports, while the root server checks and starts the
+/// others on the same core: that took 8.4 seconds once here, and a hosted
+/// runner is 2 to 3 times slower. A new run also waits for 1.1 s before it
+/// looks at the functions. Its functions' drivers wait for it however late
+/// it is, but what waits for them doesn't.
+const PCIE_WITHIN_MS: u32 = 30_000;
 
 /// The driver of the PCIe function with the role `role`
 /// (`aspis_devices::roles`), whose entry is `name`, as that table has it. All

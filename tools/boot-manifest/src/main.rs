@@ -16,7 +16,7 @@
 //! unchecked, for the boot test's look at how one is refused.
 //!
 //! With `--test`, `--table` writes one of the boot test's tables: `main`,
-//! `failures`, `hold` or `devices`.
+//! `failures`, `hold`, `devices` or `faults`.
 //!
 //! It prints what the manifest takes, and fails with the entry and the
 //! reason when a check refuses it.
@@ -42,8 +42,11 @@ fn run() -> Result<String, String> {
             "--table" => {
                 let name = args.next().and_then(|n| n.into_string().ok());
                 let is = |t: &Table| Some(t.name()) == name.as_deref();
-                let known = "--table needs main, failures, hold or devices";
-                test_table = Some(Table::ALL.into_iter().find(is).ok_or(known)?);
+                let known = || {
+                    let all = Table::ALL.map(Table::name).join(", ");
+                    format!("--table needs one of {all}")
+                };
+                test_table = Some(Table::ALL.into_iter().find(is).ok_or_else(known)?);
             }
             "--test" => flavor = Flavor::Test,
             _ => {

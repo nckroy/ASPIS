@@ -50,7 +50,7 @@
 //! | An entry that ended, or wasn't started, and stays so | A wait for it is over: the policy let the boot go on |
 //! | A condition whose maker ended, or wasn't started, and stays so | Nothing can meet it any more, so **the waiter isn't started**, whatever `on_late` says |
 //! | A condition that isn't met in time | With `hold`, the waiter goes on waiting, with a line. With `go_on`, **the waiter isn't started**: no entry starts before a condition it waits for |
-//! | A manager that a grant or an offered session needs | As for an entry, but where the wait is over without it, the client isn't started |
+//! | A manager that a grant or an offered session needs | As for an entry, but where the wait is over without it, the client isn't started. A client that starts on request holds nobody up, so while its manager runs, however late, or is to start, it goes on waiting, with a line |
 //!
 //! `on_late` is the late entry's, or that of the entry that makes the
 //! condition. A request from outside ([`Want`]) isn't held up by a late
@@ -329,6 +329,8 @@ pub enum Overdue {
     NeverRequested,
     /// The entry has no process: its start still waits, or it is ending.
     NotRunning,
+    /// The entry is late, and its waiter may wait longer than others.
+    NotReady,
     /// The condition wasn't met.
     NotMet,
 }
@@ -613,6 +615,7 @@ impl fmt::Display for Text<'_> {
                 let why = match why {
                     Overdue::NeverRequested => "never requested",
                     Overdue::NotRunning => "not running",
+                    Overdue::NotReady => "not ready",
                     Overdue::NotMet => "not met",
                 };
                 write!(f, ": {why} after {} s", for_ms / 1_000)
@@ -1925,6 +1928,16 @@ impl<P: Policy> Plan<P> {
                 On::Condition(c) => self.condition_standing(now, since, c),
             };
             match (standing, on) {
+                // It holds nobody up, so it may wait for as long as its
+                // manager has a run, or gets one.
+                (Standing::Over, On::Ready(m)) if needed && !fixed.in_order && self.comes(m) => {
+                    let why = match self.live[m].is_running() {
+                        true => Overdue::NotReady,
+                        false => Overdue::NotRunning,
+                    };
+                    go = false;
+                    late = late.or(Some((on, why)));
+                }
                 (Standing::Holds | Standing::Over, On::Ready(m)) if needed && !self.is_up(m) => {
                     return Ready::Never(Why::Manager(m));
                 }
@@ -1947,6 +1960,16 @@ impl<P: Policy> Plan<P> {
                 overdue: late,
                 until,
             }
+        }
+    }
+
+    /// Whether the entry has a run that may still get ready, or is to get one.
+    fn comes(&self, i: usize) -> bool {
+        let live = &self.live[i];
+        match live.state {
+            State::Idle => false,
+            State::Stopped(_) => live.restart_at.is_some(),
+            State::Waiting | State::Starting | State::Running | State::Ending => true,
         }
     }
 
