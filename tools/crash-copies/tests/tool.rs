@@ -1,0 +1,484 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The tool as a person runs it, on images that these tests make: a disk with
+//! a partition table and several copies, and a region's file with one.
+//!
+//! The copies are made with the crate that a node is to make them with, of
+//! `aspis-core-dump`'s golden processes. The passphrase costs 64 MiB and one
+//! pass, the least that a copy may ask for.
+
+#[path = "../../../crates/core-dump/tests/common/mod.rs"]
+mod cores;
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{LazyLock, Mutex};
+
+use aspis_crash_copy::types::{Date, EndKind};
+use aspis_crash_copy::{
+    About, Failed, Medium, Name, PAGE, PLACE_LEN, PLACES, Place, Recipients, Room, Spare, copy,
+};
+use aspis_crypto::xwing::{XWingPublicKey, XWingSecretKey};
+use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, Guid, NewPartition, SECTOR_SIZE};
+use aspis_seal::{Salt, SealCost, UnlockKey, crash};
+use cores::Fixture;
+
+const PHRASE: &str = "correct horse battery";
+const SALT: [u8; 16] = [0x5a; 16];
+const COST: (u32, u32) = (64 << 10, 1);
+const MIB: u64 = 1 << 20;
+/// 3 January 2027, 08:09:10 UTC.
+const MADE: i64 = 1_798_963_750;
+
+/// The administrator's public key, worked out once.
+static ADMINISTRATOR: LazyLock<XWingPublicKey> = LazyLock::new(|| {
+    let cost = SealCost::check(COST.0, COST.1).unwrap();
+    let salt = Salt::new(SALT).unwrap();
+    let mut memory = cost.reserve().unwrap();
+    let unlock = UnlockKey::derive(PHRASE.as_bytes(), &salt, cost, &mut memory).unwrap();
+    crash::public_key(&unlock).unwrap()
+});
+
+/// A directory of a test's own, which goes away with it.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("aspis-copies-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// The files in it.
+    fn names(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.0).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A part of a file, as what a copy is made on.
+struct Part<'a>(&'a File, u64);
+
+impl Medium for Part<'_> {
+    fn read(&mut self, at: u64, to: &mut [u8]) -> Result<(), Failed> {
+        self.0.read_exact_at(to, self.1 + at).map_err(|_| Failed)
+    }
+
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Failed> {
+        self.0.write_all_at(from, self.1 + at).map_err(|_| Failed)
+    }
+
+    fn flush(&mut self) -> Result<(), Failed> {
+        Ok(())
+    }
+}
+
+/// Who can open a copy, at what cost, and when it was made.
+#[derive(Clone, Copy)]
+struct Made {
+    administrator: bool,
+    emergency: bool,
+    memory_kib: u32,
+    time: Option<i64>,
+}
+
+const USUAL: Made = Made {
+    administrator: true,
+    emergency: false,
+    memory_kib: COST.0,
+    time: Some(MADE),
+};
+
+/// Puts a copy of `server` at `at` in a file.
+fn put(file: &File, at: u64, name: &str, server: &mut Fixture, made: Made) {
+    let emergency = || XWingSecretKey::from_bytes(&[9; 32]).unwrap().public_key();
+    let recipients = Recipients {
+        salt: SALT,
+        memory_kib: made.memory_kib,
+        passes: COST.1,
+        administrator: made.administrator.then(|| ADMINISTRATOR.clone()),
+        emergency: made.emergency.then(emergency),
+    };
+    let about = About {
+        server: Name::new(name).unwrap(),
+        run: 2,
+        ended: EndKind::Fault,
+        time: made.time.map(|seconds| Date { seconds, nanos: 0 }),
+        threads_left_out: 0,
+        image: [0x1a; 32],
+        program: [0x2b; 32],
+    };
+    // Other random octets for each place.
+    let mut spare = Spare::empty();
+    spare.fill(&mut [1 + (at >> 20) as u8; 32], 1).unwrap();
+    copy(
+        server,
+        &mut Place::first(&mut Part(file, at)),
+        &about,
+        &recipients,
+        (1 + (at >> 20), 5),
+        &mut spare,
+        &mut Box::new(Room::new()),
+    )
+    .unwrap();
+}
+
+/// Where the copies' partition begins, in octets, and the disk's length.
+const COPIES: u64 = 4 * MIB;
+const DISK: u64 = COPIES + PLACES as u64 * PLACE_LEN + 3 * MIB;
+
+/// A sparse disk image with a boot partition, a store and `copies` partitions
+/// for copies, the first of which has 2 MiB more than its places. A second one
+/// takes the store's room.
+fn image(path: &Path, copies: usize) -> File {
+    let sector = |octets: u64| octets / SECTOR_SIZE as u64;
+    let part = |kind, unique, first: u64, end: u64, name| NewPartition {
+        kind,
+        unique: Guid::new(unique),
+        first: sector(first),
+        last: sector(end) - 1,
+        attributes: 0,
+        name,
+    };
+    let second = match copies {
+        2 => Guid::ASPIS_CRASH_COPIES,
+        _ => Guid::ASPIS_STORE,
+    };
+    let mut parts = vec![
+        part(Guid::EFI_SYSTEM, 1, MIB, 2 * MIB, "ESP"),
+        part(second, 2, 2 * MIB, COPIES, "ASPIS store"),
+    ];
+    if copies != 0 {
+        let end = DISK - MIB;
+        parts.push(part(Guid::ASPIS_CRASH_COPIES, 3, COPIES, end, "copies"));
+    }
+    let mut front = [0; FRONT_SECTORS * SECTOR_SIZE];
+    let mut back = [0; BACK_SECTORS * SECTOR_SIZE];
+    aspis_gpt::write(sector(DISK), Guid::new(7), &parts, &mut front, &mut back).unwrap();
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap();
+    file.set_len(DISK).unwrap();
+    file.write_all_at(&front, 0).unwrap();
+    file.write_all_at(&back, DISK - back.len() as u64).unwrap();
+    file
+}
+
+fn place(number: u64) -> u64 {
+    COPIES + (number - 1) * PLACE_LEN
+}
+
+/// Runs the tool. `typed` is what comes on its standard input. One runs at a
+/// time, since each may take 64 MiB.
+fn tool(args: &[&str], typed: &str) -> Output {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _held = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crash-copies"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It may end before it reads this.
+    let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+/// What it says when it works.
+fn works(args: &[&str], typed: &str) -> String {
+    let done = tool(args, typed);
+    let (out, err) = (text(&done.stdout), text(&done.stderr));
+    assert!(done.status.success(), "{args:?}: {err}");
+    assert!(!out.contains(PHRASE) && !err.contains(PHRASE));
+    out + &err
+}
+
+/// What it says when it doesn't.
+fn fails(args: &[&str], typed: &str) -> String {
+    let done = tool(args, typed);
+    assert!(!done.status.success(), "{args:?}: {}", text(&done.stdout));
+    text(&done.stderr)
+}
+
+fn text(octets: &[u8]) -> String {
+    String::from_utf8(octets.to_vec()).unwrap()
+}
+
+fn golden(name: &str) -> Vec<u8> {
+    fs::read(cores::data_dir().join(name)).unwrap()
+}
+
+#[test]
+fn a_disks_copies_are_listed_opened_and_erased() {
+    let dir = Dir::new("disk");
+    let disk = dir.path("aspis.img");
+    let file = image(&disk, 1);
+    let both = Made {
+        emergency: true,
+        ..USUAL
+    };
+    put(
+        &file,
+        place(1),
+        "storage-server",
+        &mut cores::two_threads(),
+        both,
+    );
+    put(&file, place(2), "key-service", &mut cores::minimal(), USUAL);
+    let undated = Made {
+        time: None,
+        ..USUAL
+    };
+    put(
+        &file,
+        place(16),
+        "bad \u{1b}[2Jname",
+        &mut cores::minimal(),
+        undated,
+    );
+    // What isn't a copy: a head of a later format, and one that is damaged.
+    let mut later = [0; PAGE];
+    file.read_exact_at(&mut later, place(2)).unwrap();
+    file.write_all_at(&later, place(5)).unwrap();
+    file.write_all_at(b"x", place(5) + 9).unwrap();
+    // The partition's end, behind the last place.
+    file.write_all_at(b"some", place(17) + MIB).unwrap();
+    file.write_all_at(b"thing", DISK - MIB - 5).unwrap();
+    let before = fs::read(&disk).unwrap();
+    let disk = disk.to_str().unwrap();
+    let typed = format!("{PHRASE}\n");
+
+    let list = works(&["list", disk], "");
+    let line = |number: &str| {
+        let line = list.lines().find(|l| l.trim_start().starts_with(number));
+        line.unwrap_or_else(|| panic!("no {number} in {list}"))
+    };
+    for part in [
+        "storage-server",
+        "2027-01-03 08:09:10",
+        "fault",
+        "the passphrase or the emergency key",
+    ] {
+        assert!(line("1 ").contains(part), "{list}");
+    }
+    assert!(line("2 ").contains("key-service") && line("2 ").ends_with("the passphrase"));
+    assert!(line("5 ").contains("damaged"), "{list}");
+    // The disk's writer can't send the terminal anything.
+    assert!(line("16 ").contains("bad \\u{1b}[2Jname") && line("16 ").contains("not known"));
+    assert!(!list.contains('\u{1b}'));
+    assert_eq!(list.lines().count(), 5);
+
+    // Each opens into the core file that went in, for its owner alone.
+    for (number, name) in [("1", "two-threads.core"), ("2", "minimal.core")] {
+        let out = dir.path(name);
+        let says = works(&["open", disk, number, out.to_str().unwrap()], &typed);
+        assert!(fs::read(&out).unwrap() == golden(name), "{name}");
+        let mode = fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        for part in [
+            "in force on 3 January 2027",
+            &"2b".repeat(32),
+            &"1a".repeat(32),
+            "proves nothing about who made it",
+            "Delete the file",
+        ] {
+            assert!(says.contains(part), "{part}: {says}");
+        }
+        assert_eq!(says.contains("isn't built yet"), number == "1", "{says}");
+    }
+    let undated = dir.path("undated.core");
+    let says = works(&["open", disk, "16", undated.to_str().unwrap()], PHRASE);
+    assert!(says.contains("didn't know the date"), "{says}");
+    // Nothing else was made, and the disk is as it was.
+    let made = [
+        "aspis.img",
+        "minimal.core",
+        "two-threads.core",
+        "undated.core",
+    ];
+    assert_eq!(dir.names(), made);
+    assert!(fs::read(disk).unwrap() == before);
+
+    // Erasing asks first.
+    for typed in ["", "yes\n", "Erase\n", "erase it\n"] {
+        assert!(fails(&["erase", disk, "2"], typed).contains("nothing was erased"));
+        assert!(fails(&["erase", disk, "--all"], typed).contains("nothing was erased"));
+    }
+    assert!(fs::read(disk).unwrap() == before);
+    let says = works(&["erase", disk, "2"], "erase\n");
+    assert!(
+        says.contains("key-service") && says.contains("Erased."),
+        "{says}"
+    );
+    let mut want = before;
+    want[place(2) as usize..place(3) as usize].fill(0);
+    assert!(
+        fs::read(disk).unwrap() == want,
+        "one place, and no other octet"
+    );
+    let gone = dir.path("gone.core");
+    let says = fails(&["open", disk, "2", gone.to_str().unwrap()], &typed);
+    assert!(says.contains("no copy with the number 2"), "{says}");
+
+    works(&["erase", disk, "--all"], "erase\n");
+    want[COPIES as usize..(DISK - MIB) as usize].fill(0);
+    assert!(
+        fs::read(disk).unwrap() == want,
+        "the whole partition, and no more"
+    );
+    assert!(works(&["list", disk], "").contains("There are no copies."));
+}
+
+#[test]
+fn a_region_is_one_place_by_itself() {
+    let dir = Dir::new("region");
+    let region = dir.path("region.bin");
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&region)
+        .unwrap();
+    // The region, and the file's own end, which isn't of it.
+    file.set_len(PLACE_LEN).unwrap();
+    file.write_all_at(b"behind it", PLACE_LEN).unwrap();
+    put(&file, 0, "storage-server", &mut cores::two_threads(), USUAL);
+    let region = region.to_str().unwrap();
+    let out = dir.path("core");
+    let out = out.to_str().unwrap();
+
+    assert!(works(&["list", "--region", region], "").contains("storage-server"));
+    works(&["open", "--region", region, "1", out], PHRASE);
+    assert!(fs::read(out).unwrap() == golden("two-threads.core"));
+    assert!(fails(&["open", "--region", region, "2", out], PHRASE).contains("from 1 to 1"));
+    // Without the option it is taken for a disk, which it isn't.
+    assert!(fails(&["list", region], "").contains("partition table"));
+
+    works(&["erase", "--region", region, "1"], "erase\n");
+    let after = fs::read(region).unwrap();
+    assert!(after[..PLACE_LEN as usize].iter().all(|o| *o == 0));
+    assert_eq!(&after[PLACE_LEN as usize..], b"behind it");
+    assert!(works(&["list", "--region", region], "").contains("no copies"));
+
+    file.set_len(PLACE_LEN - 1).unwrap();
+    assert!(fails(&["list", "--region", region], "").contains("a copy's place has 8388608"));
+}
+
+/// Whatever stops it, no file is left: not the one that was asked for, and no
+/// part of it under another name.
+#[test]
+fn what_fails_leaves_nothing() {
+    let dir = Dir::new("fails");
+    let disk = dir.path("aspis.img");
+    let file = image(&disk, 1);
+    let one = &mut cores::minimal();
+    put(&file, place(1), "key-service", one, USUAL);
+    let emergency = Made {
+        administrator: false,
+        emergency: true,
+        ..USUAL
+    };
+    put(&file, place(2), "only-emergency", one, emergency);
+    // A cost that no node has: 1 TiB of memory, and too little of it.
+    for (number, memory_kib) in [(3, 1 << 30), (4, 8)] {
+        let made = Made {
+            memory_kib,
+            ..USUAL
+        };
+        put(&file, place(number), "greedy", one, made);
+    }
+    // One octet changed: in the body, and in the head.
+    for (number, at) in [(5, PAGE as u64 + 100), (6, 40)] {
+        put(&file, place(number), "damaged", one, USUAL);
+        let mut octet = [0];
+        file.read_exact_at(&mut octet, place(number) + at).unwrap();
+        file.write_all_at(&[octet[0] ^ 1], place(number) + at)
+            .unwrap();
+    }
+    let disk = disk.to_str().unwrap();
+    let out = dir.path("core");
+    let out = out.to_str().unwrap();
+    for (number, typed, says) in [
+        ("1", "correct horse batterz\n", "the passphrase is wrong"),
+        ("1", "correct horse\n", "15 to 128 characters"),
+        ("1", "", "15 to 128 characters"),
+        ("1", &"x".repeat(129), "15 to 128 characters"),
+        ("1", "corréct horse battery\n", "ASCII"),
+        ("2", PHRASE, "only its emergency key"),
+        ("3", PHRASE, "1073741824 KiB of memory"),
+        ("4", PHRASE, "8 KiB of memory"),
+        ("5", PHRASE, "the copy is damaged"),
+        ("6", PHRASE, "head is damaged"),
+        ("7", PHRASE, "no copy with the number 7"),
+        ("17", PHRASE, "from 1 to 16"),
+    ] {
+        let e = fails(&["open", disk, number, out], typed);
+        assert!(e.contains(says), "{number}: {e}");
+        assert_eq!(dir.names(), ["aspis.img"], "{number}");
+    }
+
+    // A file that is there stays as it is, also a link that leads nowhere, and
+    // nobody has to type the passphrase first.
+    fs::write(out, "mine").unwrap();
+    std::os::unix::fs::symlink("nowhere", dir.path("link")).unwrap();
+    for name in [out, dir.path("link").to_str().unwrap()] {
+        let e = fails(&["open", disk, "1", name], "");
+        assert!(e.contains("is there already"), "{e}");
+    }
+    assert_eq!(fs::read(out).unwrap(), b"mine");
+    assert_eq!(dir.names(), ["aspis.img", "core", "link"]);
+    // A directory that isn't there.
+    let nowhere = dir.path("no/core");
+    let e = fails(&["open", disk, "1", nowhere.to_str().unwrap()], PHRASE);
+    assert!(e.contains("No such file"), "{e}");
+}
+
+#[test]
+fn a_disk_that_has_no_copies_to_show() {
+    let dir = Dir::new("disks");
+    let list = |name: &str| fails(&["list", dir.path(name).to_str().unwrap()], "");
+    image(&dir.path("none.img"), 0);
+    assert!(list("none.img").contains("no partition for crash copies"));
+    image(&dir.path("two.img"), 2);
+    assert!(list("two.img").contains("more than one partition"));
+    // An image that was cut off, in the partition or in its backup table.
+    for (name, length) in [("cut.img", COPIES + MIB), ("cut-late.img", DISK - 512)] {
+        let file = image(&dir.path(name), 1);
+        file.set_len(length).unwrap();
+        assert!(
+            list(name).contains("partition table can't be read"),
+            "{name}"
+        );
+    }
+    File::create(dir.path("empty.img")).unwrap();
+    assert!(list("empty.img").contains("partition table can't be read"));
+    assert!(list("missing.img").contains("No such file"));
+    assert!(fails(&["list", dir.0.to_str().unwrap()], "").contains("is a directory"));
+    // A device that doesn't say how large it is.
+    let e = fails(&["list", "/dev/null"], "");
+    assert!(e.contains("copy it to a file first"), "{e}");
+    assert!(fails(&["burn"], "").contains("usage: cargo xtask crash-copies"));
+}

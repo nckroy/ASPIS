@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "crash-copies"
+description = "Lists, opens and erases the encrypted copies of crashed servers' memory on a disk or an image of one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The format, the opener and the places on a disk.
+aspis-crash-copy.workspace = true
+# Finds the copies' partition.
+aspis-gpt.workspace = true
+# The administrator's pair, from the passphrase. Not its `testing` feature:
+# the tests here pay for the least cost there is, 64 MiB and one pass.
+aspis-seal = { path = "../../crates/seal", features = ["crash"] }
+zeroize = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+# Core files to put into copies, from the crate's own fixtures.
+aspis-core-dump.workspace = true
+aspis-crypto = { workspace = true, features = ["sealed"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tool"
+path = "tests/tool.rs"
