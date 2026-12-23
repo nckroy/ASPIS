@@ -146,15 +146,14 @@ fn store_and_gpt_kinds_are_the_crates() {
     }
     table(
         FORMAT_KINDS,
-        5,
+        7,
         Refusal::ALL.iter().map(|r| match r {
             Refusal::Log => (refusal_kind(r), "log-position"),
             r => (refusal_kind(r), r.name()),
         }),
     );
-    // Not the last two, which nothing here gives.
-    let errors = aspis_store::Error::ALL[..14].iter();
-    table(MOUNT_KINDS, 13, errors.map(|e| (store_kind(e), e.name())));
+    let errors = aspis_store::Error::ALL.iter();
+    table(MOUNT_KINDS, 15, errors.map(|e| (store_kind(e), e.name())));
     let errors = aspis_gpt::Error::ALL.iter();
     table(GPT_KINDS, 2, errors.map(|e| (gpt_kind(e), e.name())));
 }

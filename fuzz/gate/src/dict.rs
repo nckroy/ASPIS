@@ -791,13 +791,13 @@ fn be(values: &[u64], width: usize) -> Vec<Vec<u8>> {
     octets.map(|o| o[8 - width..].to_vec()).collect()
 }
 
-/// `store-format`: the magics, the sample blocks' UUIDs and first object,
+/// `store-format`: the magic, the sample blocks' UUIDs and first object,
 /// the addresses and generations that they name, the working versions'
 /// attributes, the longest attribute and the largest object, and
 /// big-endian integers (ADR 0077; the store's `format`).
 pub fn store_format() -> Vec<Vec<u8>> {
     use aspis_store::{format::key, testing::samples};
-    let mut d = words(&["ASND", "ASLG", "ASPISTOR"]);
+    let mut d = words(&["ASPISTOR"]);
     d.push(samples::UUID.as_octets().to_vec());
     d.push(samples::AUTHORITY.as_octets().to_vec());
     d.push(samples::a().as_octets().to_vec());
@@ -814,10 +814,13 @@ pub fn store_format() -> Vec<Vec<u8>> {
 /// `store-mount`: the calls that a record may start with, offsets of the
 /// fields that a volume is held together by, and `store-format`'s.
 pub fn store_mount() -> Vec<Vec<u8>> {
-    let mut d: Vec<Vec<u8>> = (0x80..0x90).chain([0xfe, 0xff]).map(|c| vec![c]).collect();
-    // In a root record, an interior node, a leaf and a log block.
-    d.extend(u16s(&[56, 64, 112, 168, 176, 224, 232, 248]));
-    d.extend(u16s(&[108, 116, 124, 200, 208]));
+    let calls = (0x80..0x90).chain(0xfd..=0xff);
+    let mut d: Vec<Vec<u8>> = calls.map(|c| vec![c]).collect();
+    // In a root record's first block, its third, with the locks, and its
+    // last, with its tag; and in a node, an interior one and a log block.
+    d.extend(u16s(&[56, 64, 80, 112, 168, 176, 224, 232, 248]));
+    d.extend(u16s(&[1848, 1976, 4032, 4064]));
+    d.extend(u16s(&[32, 40, 56, 108, 116, 124, 48, 200, 208]));
     d.extend(store_format());
     d
 }

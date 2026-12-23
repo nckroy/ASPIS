@@ -8,24 +8,31 @@
 //! The formats have no grammar: they are binary, and `docs/design/` gives
 //! them as tables. A tag stops the fuzzer at the door. It doesn't stop
 //! somebody who has the key, nor a store with a bug. So both targets also
-//! take what is inside a block, which they seal with the test key, when
-//! their input asks for it.
+//! take what is inside a block, which they seal with the test key.
 //!
 //! - **`store-format`** reads one block, or a few blocks of a log. Octet 0
 //!   picks the codec ([`Codec`]), and says whether to pad the input with
-//!   zeros to a whole block and whether the block is open. A block that is
+//!   zeros to a whole block and whether the block is open. Two of them need
+//!   no key: a root record as a loader reads it before anybody typed a
+//!   passphrase, and the two places for a lock. A block that is
 //!   accepted must encode again, from what was decoded, to the same octets,
 //!   and open to them once it is sealed
 //!   ([`aspis_store::testing::roundtrip`]). A node that is
 //!   accepted in its place must also have only keys and pointers that
 //!   belong there.
 //! - **`store-mount`** changes a small volume that an honest store wrote,
-//!   inside its blocks or as they are on the disk, mounts it, and makes
-//!   calls on it, some while the device fails, and some after a crash. The input is
-//!   a script of fixed records ([`Script`]). It checks that:
+//!   mounts it, and makes calls on it, some while the device fails, some
+//!   without a number to seal with, and some after a crash. The changes are
+//!   inside the blocks, or, in one of eight values of a flag, to what is on
+//!   the disk. The input is a script of fixed records ([`Script`]). It
+//!   checks that:
 //!   - mount takes the volume, or says why not, and reads each block at
 //!     most a few times; if there is no volume to take, the store doesn't
 //!     write on what is there;
+//!   - a store that was only restarted takes the disk that it left, and
+//!     never one from before. Whatever was done to that disk without the
+//!     key, it holds what it held, but for pages that don't open;
+//!   - no number is given twice, which the crate's ledger sees to;
 //!   - a volume that was taken is whole by the audit of the crate's own
 //!     tests, before the calls and after them;
 //!   - every object can then be read, changed and committed, and a page
@@ -34,11 +41,11 @@
 //!     newest root record;
 //!   - the last mount gives what was committed before it, object by object.
 
-use std::sync::OnceLock;
+use std::{cell::Cell, rc::Rc, sync::OnceLock};
 
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_store::{
-    BLOCK_SIZE, Block, Error, Stat, Store,
+    Answer, BLOCK_SIZE, Block, Error, LOCK_LEN, Numbers, Source, Stat, Store, WITNESS_LEN,
     format::{
         Refusal, Volume,
         key::{Key, Part},
@@ -49,10 +56,10 @@ use aspis_store::{
         root::{ROOT_LEN, SLOTS},
     },
     memory::MIN_FRAMES,
-    mount::{MountReport, Probe, probe},
+    mount::{self, MountReport, Probe, probe},
     seal::Seal,
     testing::{
-        Image, KEY, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload, format, mount,
+        self, Image, KEY, LOCK, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload, format,
         objects::{check_volume, device, fill, unfinished},
         plant, restart, roundtrip, samples,
     },
@@ -72,10 +79,15 @@ enum Codec {
     /// A tree node in its place: the place ([`PLACE`] octets), and the
     /// node.
     Placed,
+    /// A root record in slot 0 and in slot 1, as it is on the disk, for
+    /// somebody without the key. If it is open, its checksum is made right.
+    Outer(usize),
+    /// The two places for a lock.
+    Locks,
 }
 
 /// Octet 0's bits: the blocks are open, and not as they are on the disk; and
-/// pad with zeros. A tree node by itself is always open.
+/// pad with zeros. A tree node by itself is always open, and so are locks.
 const OPEN: u8 = 0x80;
 const PAD: u8 = 0x40;
 
@@ -96,7 +108,7 @@ pub const FORMAT_MAX: usize = 1 + POSITION + LOG_BLOCKS * BLOCK_SIZE;
 kinds! {
     /// The kinds `store-format` reaches: what was accepted, a log's block
     /// and the end of its transaction apart, and every refusal.
-    pub const FORMAT_KINDS = ["node", "root", "log", "committed", "placed"];
+    pub const FORMAT_KINDS = ["node", "root", "log", "committed", "placed", "outer", "locks"];
     /// A refusal's name, which is the crate's ([`Refusal::name`]).
     pub fn refusal_kind(r: &Refusal) {
         Refusal::Length => "length",
@@ -151,12 +163,15 @@ fn run_format(data: &[u8]) -> Vec<&'static str> {
     let Some((&first, rest)) = data.split_first() else {
         return vec![refusal_kind(&Refusal::Length)];
     };
-    let codec = match (first & 0x3f) % 5 {
+    let codec = match first & 7 {
         0 => Codec::Node,
         1 => Codec::Root(0),
         2 => Codec::Root(1),
         3 => Codec::Log,
-        _ => Codec::Placed,
+        4 => Codec::Placed,
+        5 => Codec::Outer(0),
+        6 => Codec::Outer(1),
+        _ => Codec::Locks,
     };
     let (kinds, result) = match codec {
         Codec::Node => {
@@ -179,6 +194,15 @@ fn run_format(data: &[u8]) -> Vec<&'static str> {
         }
         Codec::Log => log(first, rest),
         Codec::Placed => (vec!["placed"], placed(first, rest, belongs)),
+        Codec::Outer(slot) => {
+            let octets = padded(rest, ROOT_LEN, first);
+            let result = roundtrip::outer(&octets, slot, first & OPEN != 0);
+            (vec!["outer"], result)
+        }
+        Codec::Locks => {
+            let octets = padded(rest, 2 * LOCK_LEN, first);
+            (vec!["locks"], roundtrip::locks(&octets))
+        }
     };
     match result {
         Ok(()) => kinds,
@@ -380,7 +404,6 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
     assert_eq!(full.len(), FORMAT_MAX);
     out.push(("max-len".into(), full));
 
-    type Change = (usize, &'static [u8]);
     let mut add = |name: &str, first: u8, head: &[u8], block: &[u8], changes: &[Change]| {
         let mut octets = block.to_vec();
         for (at, new) in changes {
@@ -450,6 +473,10 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
     for (name, changes) in roots {
         add(name, open | 2, &[], root.octets(), changes);
     }
+
+    // The same record for somebody without the key. What is encrypted may be
+    // anything.
+    out_of_key(&mut add, &disk);
 
     let [(first, at_first), _, (counter, at_counter)] = &logs;
     let (head, blocks) = (position(at_first), &**first);
@@ -540,6 +567,42 @@ pub fn store_format_seeds() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// A change of a block: where, and the octets there.
+type Change = (usize, &'static [u8]);
+/// Adds a seed: its name, octet 0, what comes before the block, the block,
+/// and the changes of it.
+type Add<'a> = dyn FnMut(&str, u8, &[u8], &[u8], &[Change]) + 'a;
+
+/// The seeds that need no key, from a root record as it is on the disk.
+fn out_of_key(add: &mut Add<'_>, disk: &[u8; ROOT_LEN]) {
+    let right = OPEN | PAD;
+    let outer: &[(&str, u8, &[Change])] = &[
+        ("outer", PAD | 6, &[]),
+        ("outer-torn", PAD | 6, &[(300, &[1])]),
+        ("outer-forged", right | 6, &[(300, &[1])]),
+        ("outer-lock-changed", right | 6, &[(10041, &[1])]),
+        ("outer-second-lock", right | 6, &[(10295, &[1])]),
+        ("outer-other-slot", right | 5, &[]),
+        ("outer-slot-0", right | 5, &[(63, &[8])]),
+        ("outer-another-key", right | 6, &[(80, &[1])]),
+        ("outer-algorithm", right | 6, &[(13, &[1])]),
+        ("outer-genesis", right | 6, &[(1840, &[0x20, 1])]),
+        ("outer-size", right | 6, &[(64, &[0; 8])]),
+        ("outer-reserved", right | 6, &[(16319, &[1])]),
+        ("outer-minor", right | 6, &[(11, &[7])]),
+    ];
+    for (name, first, changes) in outer {
+        add(name, *first, &[], disk, changes);
+    }
+    let mut locks = [0; 2 * LOCK_LEN];
+    add("locks-empty", PAD | 7, &[], &locks, &[]);
+    add("locks-short", 7, &[], &LOCK, &[]);
+    locks[..LOCK_LEN].copy_from_slice(&LOCK);
+    add("locks", PAD | 7, &[], &locks, &[]);
+    locks[LOCK_LEN..].copy_from_slice(&LOCK);
+    add("locks-both", PAD | 7, &[], &locks, &[]);
+}
+
 // ---- store-mount -------------------------------------------------------
 
 /// The volumes' size in blocks, the least that a volume has.
@@ -556,13 +619,24 @@ const RECORDS: usize = 96;
 /// The longest input.
 pub const MOUNT_MAX: usize = HEAD + RECORD * RECORDS;
 
-/// The flags of octet 1: the changes are inside the blocks, which are sealed
-/// again after, and not to what is on the disk; lose the root
-/// record of the newer or the older generation; and give too few frames.
-const INSIDE: u8 = 1;
+/// The flags of octet 1:
+///
+/// - the storage server was only restarted, so its witness is there, and
+///   names what the volume was before the changes. Each later mount but the
+///   ones after a crash has the last one's then;
+/// - lose the root record of the newer or the older generation;
+/// - give too few frames;
+/// - make the checksum of a root record that was changed on the disk right
+///   again, which needs no key.
+const KEEP: u8 = 1;
 const LOSE_NEWER: u8 = 2;
 const LOSE_OLDER: u8 = 4;
 const FEW_FRAMES: u8 = 8;
+const FORGE: u8 = 0x10;
+/// With all three of these, the changes are to what is on the disk. With
+/// less, so in seven of eight values, they are inside the blocks, which are
+/// sealed again after: the fuzzer would never get past a tag.
+const SEALED: u8 = 0xe0;
 
 /// A record's bit for a call, which comes after the mount. Without it the
 /// record is a change of the volume before it.
@@ -580,19 +654,18 @@ const MOST_READS: u64 = 2 * BLOCKS;
 /// The kinds `store-mount` reaches: what the mount did, what a refused
 /// volume was to a probe, and every error, of the mount, of a root record or
 /// a log that it gave up, or of a call.
-///
-/// `older` and `no-number` aren't here: no mount of this target has a
-/// witness, and its numbers have no end.
 pub const MOUNT_KINDS: &[&str] = &[
     "mounted",
     "refused",
     "fell-back",
+    "passed-over",
     "cut",
     "replayed",
     "finished",
     "dropped",
     "remounted",
     "crashed",
+    "went-back",
     "wrong-page",
     "empty",
     "formatted",
@@ -611,6 +684,8 @@ pub const MOUNT_KINDS: &[&str] = &[
     "exhausted",
     "full",
     "wrong-key",
+    "older",
+    "no-number",
 ];
 
 /// An error's name, which is the crate's ([`Error::name`]).
@@ -632,6 +707,10 @@ struct Base {
     logs: [Vec<u64>; 2],
     /// The objects' IDs.
     ids: Vec<ObjectId>,
+    /// The witness that the store left, of this very image.
+    witness: [u8; WITNESS_LEN],
+    /// What a mount of the image gives.
+    held: Held,
 }
 
 /// The volumes that octet 0 picks from.
@@ -700,6 +779,71 @@ fn id(n: u64) -> ObjectId {
     }
 }
 
+/// Prefixes for the volume of an input: seeded ones, until there are to be
+/// no more numbers.
+struct Ends {
+    seeded: Seeded,
+    left: Rc<Cell<u64>>,
+}
+
+impl Source for Ends {
+    fn ask(&mut self, sealed: Option<u32>) -> Answer {
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(1));
+        match left {
+            0 => Answer::Stop,
+            _ => self.seeded.ask(sealed),
+        }
+    }
+}
+
+/// What makes the volumes' numbers.
+struct Giver {
+    /// The prefixes' next seed. The volumes were made with others.
+    next: u64,
+    /// How often the source answers before it says to stop.
+    left: Rc<Cell<u64>>,
+}
+
+type Mounted<'a, 'd> = Store<'a, &'d mut SimDisk, Ends>;
+
+impl Giver {
+    fn new() -> Self {
+        // The ledger watches every prefix from here on.
+        restart(0);
+        Self {
+            next: 1 << 32,
+            left: Rc::new(Cell::new(u64::MAX)),
+        }
+    }
+
+    /// The numbers have no end again.
+    fn mend(&self) {
+        self.left.set(u64::MAX);
+    }
+
+    /// Mounts a volume, with new numbers. With `again`, the storage server
+    /// restarted, and its witness is there. Without it, the computer did.
+    fn mount<'a, 'd>(
+        &mut self,
+        disk: &'d mut SimDisk,
+        room: &'a mut Room,
+        again: bool,
+    ) -> Result<(Mounted<'a, 'd>, MountReport), Error> {
+        let source = Ends {
+            seeded: Seeded::new(self.next),
+            left: Rc::clone(&self.left),
+        };
+        self.next += 1;
+        let memory = if again {
+            room.memory_again()
+        } else {
+            room.memory()
+        };
+        mount::mount(disk, memory, &KEY, Numbers::new(source)?)
+    }
+}
+
 fn must(model: &mut Model, store: &mut Store<'_, &mut SimDisk, Seeded>, op: &Op) {
     let done = model.apply(store, op);
     assert_eq!(done, Ok(true), "{op:?}");
@@ -712,12 +856,16 @@ fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Bas
     let mut disk = SimDisk::new(BLOCKS);
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     format(&mut disk, room.work(), samples::UUID).expect("a format");
-    let (mut store, _) = mount(&mut disk, room.memory()).expect("a mount");
+    let (mut store, _) = testing::mount(&mut disk, room.memory()).expect("a mount");
     let mut model = Model::default();
     calls(&mut store, &mut model);
     let newer = (store.info().generation & 1) as usize;
 
     let image = disk.image().clone();
+    let witness = *room.witness();
+    let mut copy = SimDisk::from_image(image.clone());
+    let again = testing::mount(&mut copy, room.memory_again());
+    let held = held(&mut again.expect("a mount again").0);
     let inside = plant::inside(&image);
     let logs = [0, 1].map(|slot| {
         let log = plant::log(&image, slot);
@@ -746,6 +894,8 @@ fn base(calls: &dyn Fn(&mut Store<'_, &mut SimDisk, Seeded>, &mut Model)) -> Bas
         places,
         logs,
         ids: model.objects.keys().copied().collect(),
+        witness,
+        held,
     }
 }
 
@@ -788,28 +938,39 @@ impl<'a> Script<'a> {
         });
         records.filter(move |r| (r.what & CALL != 0) == calls)
     }
-}
 
-/// Makes a call of the disk fail: which sort, after how many, and whether
-/// each later one fails too.
-fn fail(disk: &mut SimDisk, r: &Record) {
-    let (after, lasts) = (r.number % 64, r.at & 1 != 0);
-    match r.which % 4 {
-        0 => disk.fail_read(after, lasts),
-        1 => disk.fail_write(after, lasts),
-        2 => disk.fail_flush(after, lasts),
-        _ => disk.break_block(r.number % BLOCKS),
+    /// Whether the changes are to what is on the disk, and need no key.
+    fn sealed(&self) -> bool {
+        self.flags & SEALED == SEALED
     }
 }
 
-/// The disk that a script makes of its volume.
+/// Makes a call of the disk fail: which sort, after how many, and whether
+/// each later one fails too. Or lets the numbers end after so many.
+fn fail(disk: &mut SimDisk, numbers: &Cell<u64>, r: &Record) {
+    let (after, lasts) = (r.number % 64, r.at & 1 != 0);
+    match r.which % 5 {
+        0 => disk.fail_read(after, lasts),
+        1 => disk.fail_write(after, lasts),
+        2 => disk.fail_flush(after, lasts),
+        3 => disk.break_block(r.number % BLOCKS),
+        _ => numbers.set(after),
+    }
+}
+
+/// The disk that a script makes of its volume, which doesn't fail yet.
 fn changed(script: &Script<'_>) -> SimDisk {
     let base = script.base;
     let mut image = base.image.clone();
-    if script.flags & INSIDE != 0 {
-        plant::change(&mut image, |inside| damage(script, inside));
-    } else {
+    if script.sealed() {
         damage(script, &mut image);
+        for slot in [0, 1].into_iter().filter(|_| script.flags & FORGE != 0) {
+            if plant::raw(&image, slot).octets() != plant::raw(&base.image, slot).octets() {
+                plant::forge(&mut image, slot, |_| {});
+            }
+        }
+    } else if script.records(false).any(|r| r.what % 8 != FAULT) {
+        plant::change(&mut image, |inside| damage(script, inside));
     }
     let lose = [(LOSE_NEWER, base.newer), (LOSE_OLDER, 1 - base.newer)];
     for (_, slot) in lose.iter().filter(|(f, _)| script.flags & f != 0) {
@@ -817,14 +978,11 @@ fn changed(script: &Script<'_>) -> SimDisk {
             image.set_block(block, &[0; BLOCK_SIZE]);
         }
     }
-    let mut disk = SimDisk::from_image(image);
-    for r in script.records(false).filter(|r| r.what % 8 == FAULT) {
-        fail(&mut disk, &r);
-    }
-    disk
+    SimDisk::from_image(image)
 }
 
-/// A change's kind that makes the disk fail, and changes no octet.
+/// A change's kind that makes the disk or the numbers fail, and changes no
+/// octet.
 const FAULT: u8 = 7;
 
 /// Makes the changes that a script says.
@@ -864,7 +1022,11 @@ fn damage(script: &Script<'_>, image: &mut Image) {
 
 /// The kinds that a mount's report has.
 fn report_kinds(report: &MountReport, kinds: &mut Vec<&'static str>) {
-    for (kind, why) in [("fell-back", report.fell_back), ("cut", report.cut)] {
+    for (kind, why) in [
+        ("fell-back", report.fell_back),
+        ("passed-over", report.passed_over),
+        ("cut", report.cut),
+    ] {
         if let Some(why) = why {
             kinds.extend([kind, store_kind(&why)]);
         }
@@ -888,7 +1050,7 @@ fn refused(disk: &mut SimDisk, room: &mut Room, kinds: &mut Vec<&'static str>) {
         Probe::Empty => {
             kinds.push("empty");
             assert_eq!(formatted, Ok(()));
-            mount(&mut *disk, room.memory()).expect("the new volume");
+            testing::mount(&mut *disk, room.memory()).expect("the new volume");
         }
         Probe::Formatted => {
             kinds.push("formatted");
@@ -903,7 +1065,8 @@ fn refused(disk: &mut SimDisk, room: &mut Room, kinds: &mut Vec<&'static str>) {
 
 /// Makes a call that a record says. The errors are for the caller to count.
 fn call(
-    store: &mut Store<'_, &mut SimDisk, Seeded>,
+    store: &mut Mounted<'_, '_>,
+    numbers: &Cell<u64>,
     r: &Record,
     ids: &[ObjectId],
 ) -> Result<(), Error> {
@@ -939,22 +1102,30 @@ fn call(
         11 => store.reserve_block(&authority, n as u32).map(|_| ()),
         12 => store.read_page(id, n, &mut block),
         13 => store.replace_seed(&[r.at as u8; 64]),
-        14 => store.set_genesis(&vec![r.at as u8; n as usize % 8200], None),
+        14 => {
+            // Every other one brings a lock, of which one is all zeros.
+            let lock = [r.which as u8 / 2; LOCK_LEN];
+            let relock = (r.which % 2 == 1).then_some(&lock);
+            store.set_genesis(&vec![r.at as u8; n as usize % 8200], relock)
+        }
         _ => {
-            fail(device::<&mut SimDisk, _>(store), r);
+            fail(device::<&mut SimDisk, _>(store), numbers, r);
             Ok(())
         }
     }
 }
 
-/// How many calls there are in [`call`], and the two that take the volume
-/// from its store: a mount again, and one after a crash.
+/// How many calls there are in [`call`], and the three that take the volume
+/// from its store: a mount again, first of the disk as it was before the
+/// last mount; a mount again; and one after a crash.
 const CALLS: u8 = 16;
+const BACK: u8 = 0xfd;
 const REMOUNT: u8 = 0xfe;
 const CRASH: u8 = 0xff;
 
-/// What a volume holds, as calls see it.
-type Held = Vec<(
+/// What a volume holds, as calls see it: each object's ID, its size and
+/// state, a sum of some of its pages, and its attributes.
+pub type Held = Vec<(
     ObjectId,
     Stat,
     Vec<Result<u64, Error>>,
@@ -963,7 +1134,7 @@ type Held = Vec<(
 
 /// Reads the volume's objects: every one's size and state, some of its
 /// pages, and the attributes that [`call`] sets.
-fn held(store: &mut Store<'_, &mut SimDisk, Seeded>) -> Held {
+fn held<S: Source>(store: &mut Store<'_, &mut SimDisk, S>) -> Held {
     let mut out: Held = Vec::new();
     let mut block = Box::new(Block::ZERO);
     while let Some((id, stat)) = store
@@ -1001,11 +1172,7 @@ fn held(store: &mut Store<'_, &mut SimDisk, Seeded>) -> Held {
 
 /// Reads, changes and commits what the volume holds, and gives what it
 /// then holds.
-fn exercise(
-    store: &mut Store<'_, &mut SimDisk, Seeded>,
-    ids: &[ObjectId],
-    kinds: &mut Vec<&'static str>,
-) -> Held {
+fn exercise(store: &mut Mounted<'_, '_>, ids: &[ObjectId], kinds: &mut Vec<&'static str>) -> Held {
     let mut block = Box::new(Block::ZERO);
     for (id, stat, pages, _) in held(store).into_iter().take(MOST_OBJECTS) {
         if pages.iter().any(|p| p.is_err()) {
@@ -1044,20 +1211,69 @@ fn exercise(
     held(store)
 }
 
+/// Whether a volume holds what it held before somebody without the key
+/// changed its disk. A page that doesn't open any more says so.
+pub fn still_holds(now: &Held, before: &Held) -> bool {
+    let same = |(a, b): (&Result<u64, Error>, &Result<u64, Error>)| a.is_err() || a == b;
+    now.len() == before.len()
+        && now.iter().zip(before).all(|(now, before)| {
+            (now.0, now.1, &now.3) == (before.0, before.1, &before.3)
+                && now.2.len() == before.2.len()
+                && now.2.iter().zip(&before.2).all(same)
+        })
+}
+
+/// The first mount of the disk that a script made.
+fn first_mount(
+    script: &Script<'_>,
+    disk: &mut SimDisk,
+    room: &mut Room,
+    giver: &mut Giver,
+) -> Result<MountReport, Error> {
+    let (reads, writes, _) = disk.calls();
+    let result = giver.mount(disk, room, true).map(|(mut store, report)| {
+        if script.flags & KEEP != 0 && script.sealed() {
+            device(&mut store).mend();
+            let now = held(&mut store);
+            assert!(still_holds(&now, &script.base.held), "another state");
+        }
+        report
+    });
+    let (after, wrote, _) = disk.calls();
+    if let Err(Error::WrongKey | Error::Older | Error::Unsupported | Error::Invalid) = result {
+        assert_eq!(wrote, writes, "a write to a volume that was refused");
+    }
+    // The pages that were compared are few.
+    assert!(after - reads <= MOST_READS, "{} reads", after - reads);
+    result
+}
+
 /// Runs `store-mount`'s checks and returns its kinds. `meddle` gets the
 /// disk before the last mount, to be what a broken store would leave
 /// (`tests/oracles.rs`).
 pub fn check_mount(data: &[u8], meddle: fn(&mut SimDisk)) -> Vec<&'static str> {
     let script = Script::new(data);
-    // No prefix that the volumes were made with.
-    restart(1 << 32);
+    let mut giver = Giver::new();
+    let numbers = Rc::clone(&giver.left);
     let mut disk = changed(&script);
+    for r in script.records(false).filter(|r| r.what % 8 == FAULT) {
+        fail(&mut disk, &numbers, &r);
+    }
     let frames = MIN_FRAMES - usize::from(script.flags & FEW_FRAMES != 0);
     let mut room = Room::new(BLOCKS, frames);
+    let keeps = script.flags & KEEP != 0;
+    if keeps {
+        *room.witness() = script.base.witness;
+    }
     let mut kinds = Vec::new();
-    let result = mount(&mut disk, room.memory()).map(|(_, report)| report);
-    let (reads, _, _) = disk.calls();
-    assert!(reads <= MOST_READS, "{reads} reads");
+    let mut result = first_mount(&script, &mut disk, &mut room, &mut giver);
+    if result == Err(Error::NoNumber) {
+        // The server ends, and its next run gets numbers.
+        kinds.extend(["refused", store_kind(&Error::NoNumber)]);
+        giver.mend();
+        result = first_mount(&script, &mut disk, &mut room, &mut giver);
+        assert_ne!(result, Err(Error::NoNumber));
+    }
     let report = match result {
         Ok(report) => report,
         Err(e) => {
@@ -1070,41 +1286,45 @@ pub fn check_mount(data: &[u8], meddle: fn(&mut SimDisk)) -> Vec<&'static str> {
     kinds.push("mounted");
     report_kinds(&report, &mut kinds);
     disk.mend();
+    giver.mend();
 
     // The volume is an honest store's from here on.
     let mut ids = script.base.ids.clone();
     ids.extend((0..=6).map(id).filter(|i| !script.base.ids.contains(i)));
     let mut calls = script.records(true).peekable();
     let mut crashes = script.seed;
+    let mut again = keeps;
     loop {
-        let (mut store, report) = mount(&mut disk, room.memory()).expect("a mount again");
+        let began = disk.image().clone();
+        let mounted = giver.mount(&mut disk, &mut room, again);
+        let (mut store, report) = mounted.expect("a mount again");
         // What the store wrote last is whole, whatever it was made of.
         assert_eq!(report.fell_back, None, "a tree the store wrote");
+        assert_eq!(report.passed_over, None, "a root record the store wrote");
         report_kinds(&report, &mut kinds);
         check_volume(&mut store);
         device(&mut store).settle();
-        let mut crash = None;
-        let mut again = false;
+        let mut end = None;
         for r in calls.by_ref() {
-            match r.what {
-                REMOUNT => again = true,
-                CRASH => crash = Some(r.number),
-                _ => {
-                    device(&mut store).settle();
-                    if let Err(e) = call(&mut store, &r, &ids) {
-                        kinds.push(store_kind(&e));
-                    }
-                    continue;
-                }
+            if let BACK | REMOUNT | CRASH = r.what {
+                end = Some(r);
+                break;
             }
-            break;
+            device(&mut store).settle();
+            if let Err(e) = call(&mut store, &numbers, &r, &ids) {
+                kinds.push(store_kind(&e));
+                // No block may go out under a number that isn't new.
+                assert!(e != Error::NoNumber || store.info().offline);
+            }
         }
         device(&mut store).mend();
-        if !again && crash.is_none() && !store.info().offline {
+        giver.mend();
+        if end.is_none() && !store.info().offline {
             check_volume(&mut store);
             let before = exercise(&mut store, &ids, &mut kinds);
             meddle(&mut disk);
-            let (mut store, _) = mount(&mut disk, room.memory()).expect("the last mount");
+            let mounted = giver.mount(&mut disk, &mut room, keeps);
+            let (mut store, _) = mounted.expect("the last mount");
             assert!(
                 held(&mut store) == before,
                 "a commit isn't what was mounted"
@@ -1112,14 +1332,26 @@ pub fn check_mount(data: &[u8], meddle: fn(&mut SimDisk)) -> Vec<&'static str> {
             check_volume(&mut store);
             return kinds;
         }
-        if let Some(number) = crash {
-            // Within the last call, or after it.
-            crashes = crashes.wrapping_add(number);
-            let point = number as usize % (disk.events() + 1);
-            disk = SimDisk::from_image(disk.crash(point, Loss::Random(crashes)));
-            kinds.push("crashed");
-        } else {
-            kinds.push("remounted");
+        again = keeps;
+        match end {
+            Some(r) if r.what == CRASH => {
+                // Within the last call, or after it.
+                crashes = crashes.wrapping_add(r.number);
+                let point = r.number as usize % (disk.events() + 1);
+                disk = SimDisk::from_image(disk.crash(point, Loss::Random(crashes)));
+                again = false;
+                kinds.push("crashed");
+            }
+            Some(r) if r.what == BACK => {
+                // The disk's driver shows the store's next run what was
+                // there before this one. That one ends, and wrote nothing.
+                let mut old = SimDisk::from_image(began);
+                let shown = giver.mount(&mut old, &mut room, true).map(|_| ());
+                assert_eq!((shown, old.calls().1), (Err(Error::Older), 0));
+                again = true;
+                kinds.extend(["went-back", store_kind(&Error::Older)]);
+            }
+            _ => kinds.push("remounted"),
         }
     }
 }
@@ -1160,12 +1392,19 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
     let mut add = |name: &str, volume, flags, records: &[Line]| {
         out.push((name.into(), script(volume, flags, records)));
     };
-    let inside = INSIDE;
+    // The changes are inside, or to what is on the disk.
+    let (inside, sealed) = (0, SEALED);
     for volume in 0..bases().len() as u8 {
-        add(&format!("volume-{volume}"), volume, 0, &[]);
-        add(&format!("volume-{volume}-inside"), volume, inside, &[]);
-        add(&format!("volume-{volume}-older"), volume, LOSE_NEWER, &[]);
-        add(&format!("volume-{volume}-newer"), volume, LOSE_OLDER, &[]);
+        for (name, flags) in [
+            ("", inside),
+            ("-older", LOSE_NEWER),
+            ("-newer", LOSE_OLDER),
+            ("-kept", KEEP),
+            ("-kept-older", KEEP | LOSE_NEWER),
+            ("-kept-newer", KEEP | LOSE_OLDER),
+        ] {
+            add(&format!("volume-{volume}{name}"), volume, flags, &[]);
+        }
     }
     // The places of a volume: 8 blocks of root records, and then the
     // tree's, its pages' and its logs' by their addresses.
@@ -1198,9 +1437,9 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
 
     add("no-roots", 1, LOSE_NEWER | LOSE_OLDER, &[]);
     let zeroed: Vec<_> = (0..8).map(|n| (blank, n, 0, 0)).collect();
-    add("empty-disk", 0, 0, &zeroed);
+    add("empty-disk", 0, sealed, &zeroed);
     // Something that isn't a volume, though it has two root slots.
-    add("foreign", 1, 0, &[(flip, 0, 0, 1), (flip, 4, 0, 1)]);
+    add("foreign", 1, sealed, &[(flip, 0, 0, 1), (flip, 4, 0, 1)]);
     add("few-frames", 1, FEW_FRAMES, &[]);
     add("version", 1, inside, &[(octet, newer(1), 9, 2)]);
     add(
@@ -1209,17 +1448,47 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
         inside | LOSE_OLDER,
         &[(flip, newer(1), 80, 1)],
     );
+    // One root record is somebody else's, so the other one counts.
+    add("another-keys-root", 1, inside, &[(flip, newer(1), 80, 1)]);
+    let forged = sealed | FORGE;
+    add("root-forged", 1, forged, &[(flip, newer(1), 200, 1)]);
+    add(
+        "root-forged-alone",
+        1,
+        forged | LOSE_OLDER,
+        &[(flip, newer(1), 200, 1)],
+    );
+    // The third block of a record has the locks: another lock, and one more.
+    add("root-relocked", 1, forged, &[(flip, newer(1) + 2, 1848, 1)]);
+    add(
+        "root-two-locks",
+        1,
+        forged,
+        &[(flip, newer(1) + 2, 1976, 1)],
+    );
+    // The store was only restarted, and its witness is there.
+    let kept = sealed | KEEP;
+    add(
+        "kept-root-forged",
+        1,
+        kept | FORGE,
+        &[(flip, newer(1), 200, 1)],
+    );
+    add("kept-log-cut", 1, kept, &[(blank, log1, 0, 0)]);
+    add("kept-leaf-unsealed", 3, kept, &[(flip, leaf3, 100, 1)]);
+    add("kept-page-damaged", 3, kept, &[(flip, page3, 9, 1)]);
+    add("kept-few-frames", 1, KEEP | FEW_FRAMES, &[]);
     add(
         "root-torn",
         1,
-        0,
+        sealed,
         &[(blank, newer(1) + 3, 0, 0), (flip, newer(1), 200, 1)],
     );
-    add("leaf-unsealed", 1, 0, &[(flip, leaf1, 100, 1)]);
+    add("leaf-unsealed", 1, sealed, &[(flip, leaf1, 100, 1)]);
     add(
         "leaf-unsealed-alone",
         1,
-        LOSE_OLDER,
+        sealed | LOSE_OLDER,
         &[(flip, leaf1, 100, 1)],
     );
     add("leaf-key", 3, inside, &[(octet, leaf3, 64 + 24, 2)]);
@@ -1273,13 +1542,22 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
         inside,
         &[(wide, promoting as u8, at as u16, 0)],
     );
-    add("log-cut", 1, 0, &[(flip, log1, 100, 1)]);
+    add("log-cut", 1, sealed, &[(flip, log1, 100, 1)]);
     add("log-item", 1, inside, &[(octet, log1, 64, 4)]);
     add("log-next", 1, inside, &[(wide, log1, 48, 128)]);
-    add("page-of-the-log", 1, 0, &[(flip, page1, 9, 1)]);
-    add("page-damaged", 3, 0, &[(flip, page3, 9, 1)]);
+    add("page-of-the-log", 1, sealed, &[(flip, page1, 9, 1)]);
+    add("page-damaged", 3, sealed, &[(flip, page3, 9, 1)]);
     add("media-mount", 1, 0, &[(fault, 0, 1, 0)]);
     add("media-mount-write", 1, 0, &[(fault, 1, 0, 0)]);
+    // No number at all, and none after the first few blocks of a recovery.
+    for number in [0, 1, 2, 5] {
+        add(
+            &format!("numbers-end-{number}"),
+            1,
+            KEEP * (number as u8 % 2),
+            &[(fault, 4, 0, number)],
+        );
+    }
     add("media-mount-flush", 1, 0, &[(fault, 2, 1, 0)]);
     add(
         "media-block",
@@ -1343,6 +1621,9 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
             (seed, 0, 3, 0),
             (genesis, 0, 4, 8192),
             (genesis, 0, 4, 8193),
+            // With a new lock, and with one of zeros.
+            (genesis, 7, 4, 100),
+            (genesis, 1, 4, 100),
         ]),
     );
     add(
@@ -1395,6 +1676,37 @@ pub fn store_mount_seeds() -> Vec<(String, Vec<u8>)> {
             (REMOUNT, 0, 0, 0),
         ],
     );
+    // The numbers end, which stops the volume, and the next mount has new
+    // ones.
+    add(
+        "calls-without-a-number",
+        0,
+        0,
+        &with(&[
+            (fails, 4, 0, 1),
+            (write, 1, 9, 0),
+            (commit, 0, 0, 2),
+            (write, 1, 10, 0),
+        ]),
+    );
+    // The disk goes back between two mounts, twice.
+    for (name, flags) in [("went-back", inside), ("kept-went-back", KEEP)] {
+        add(
+            name,
+            1,
+            flags,
+            &[
+                (create, 6, 0, 5000),
+                (BACK, 0, 0, 0),
+                (commit, 0, 0, u64::MAX),
+                (REMOUNT, 0, 0, 0),
+                (checkpoint, 0, 0, 0),
+                (BACK, 0, 0, 0),
+                (CRASH, 0, 0, 1),
+                (BACK, 0, 0, 0),
+            ],
+        );
+    }
     for n in 0..4 {
         add(
             &format!("crash-{n}"),

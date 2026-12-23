@@ -11,16 +11,16 @@
 use std::boxed::Box;
 
 use super::{
-    KEY,
+    KEY, plant,
     samples::{self, seal_log, seal_node, seal_root},
 };
 use crate::{
-    BLOCK_SIZE,
+    BLOCK_SIZE, LOCK_LEN,
     format::{
         Refusal, Volume,
         log::{Item, LogRef, LogWriter, Position},
         node::{self, Content, NodeMut, NodeRef},
-        root::Root,
+        root::{Fields, LogStart, ROOT_LEN, Root},
     },
     seal::Seal,
 };
@@ -101,6 +101,89 @@ pub fn disk_root(octets: &[u8], slot: usize) -> Result<(), Refusal> {
     read.check(slot)?;
     read.open(&KEY)?;
     root(read.octets(), slot)
+}
+
+/// The octets of a root record that are encrypted, and those that say with
+/// what, and are its checksum.
+const PRIVATE: std::ops::Range<usize> = 112..1840;
+const SEALED_WITH: std::ops::Range<usize> = ROOT_LEN - 64..ROOT_LEN;
+/// Its two places for a lock.
+const LOCKS: std::ops::Range<usize> = 10040..10040 + 2 * LOCK_LEN;
+
+/// A root record in `slot` as somebody without the key reads it: the outer
+/// check alone. With `rehash`, its checksum is made right first.
+///
+/// Every octet in the open must encode again. The record must then open with
+/// the key, or give nothing of what is encrypted.
+pub fn outer(octets: &[u8], slot: usize, rehash: bool) -> Result<(), Refusal> {
+    let mut root = Box::new(Root::ZERO);
+    *root.octets_mut() = octets.try_into().map_err(|_| Refusal::Length)?;
+    if rehash {
+        plant::rehash(root.octets_mut());
+    }
+    root.check(slot)?;
+    let disk = Box::new(*root.octets());
+
+    let mut again = Box::new(Root::ZERO);
+    again.init(&KEY, &root.lock());
+    let fields = Fields {
+        // What a record of any generation can have.
+        tree: samples::pointer(200, 1, 0),
+        tree_level: 0,
+        log: LogStart::Here(201),
+        ..root.fields()
+    };
+    again.set_fields(&fields).expect("the open fields");
+    again.set_genesis(root.genesis()).expect("the genesis");
+    for copied in [80..112, PRIVATE, SEALED_WITH] {
+        again.octets_mut()[copied.clone()].copy_from_slice(&disk[copied]);
+    }
+    same(&*disk, again.octets());
+
+    let opened = root.open(&KEY);
+    if opened == Err(Refusal::Checksum) {
+        assert!(root.octets()[PRIVATE].iter().all(|o| *o == 0));
+    }
+    same(&disk[..PRIVATE.start], &root.octets()[..PRIVATE.start]);
+    same(&disk[PRIVATE.end..], &root.octets()[PRIVATE.end..]);
+    Ok(())
+}
+
+/// The two places for a lock, in a record that is sealed with them.
+///
+/// The first may have anything, and comes back as it is. The second must be
+/// zeros. No other lock can take their place without the key, though its
+/// checksum can be made right.
+pub fn locks(octets: &[u8]) -> Result<(), Refusal> {
+    let octets: &[u8; 2 * LOCK_LEN] = octets.try_into().map_err(|_| Refusal::Length)?;
+    let mut root = samples::root();
+    root.octets_mut()[LOCKS].copy_from_slice(octets);
+    let disk = seal_root(&mut root, 1);
+    let mut read = Box::new(Root::ZERO);
+    *read.octets_mut() = *disk;
+    let checked = read.check(1);
+    let second = octets[LOCK_LEN..].iter().any(|o| *o != 0);
+    assert_eq!(
+        checked,
+        if second {
+            Err(Refusal::Unsupported)
+        } else {
+            Ok(())
+        }
+    );
+    checked?;
+    assert_eq!(read.open(&KEY), Ok(()));
+    assert_eq!(read.lock()[..], octets[..LOCK_LEN]);
+    same(read.octets(), root.octets());
+
+    for at in [LOCKS.start, LOCKS.start + LOCK_LEN - 1] {
+        *read.octets_mut() = *disk;
+        read.octets_mut()[at] ^= 1;
+        plant::rehash(read.octets_mut());
+        assert_eq!(read.check(1), Ok(()));
+        assert_eq!(read.open(&KEY), Err(Refusal::Checksum));
+    }
+    Ok(())
 }
 
 /// The log block that belongs at `position`. Its claim and its seal may be

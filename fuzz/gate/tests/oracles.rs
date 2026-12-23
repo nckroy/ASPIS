@@ -1545,6 +1545,42 @@ fn a_nodes_place_catches_a_check_of_the_node_alone() {
     }
 }
 
+/// `store-mount`'s comparison of a volume whose store was only restarted
+/// with what it held before somebody changed its disk. A page may be lost,
+/// and says so. Nothing else may differ.
+#[test]
+fn a_volume_that_isnt_what_it_was_is_caught() {
+    use aspis_store::{Error, Stat, testing::samples};
+    use fuzz_gate::store_targets::{Held, still_holds};
+    let stat = Stat {
+        size: 5000,
+        manager: 9,
+        commits: 3,
+        changed: false,
+    };
+    let object = |id| (id, stat, vec![Ok(1), Ok(2)], vec![None, Some(vec![7])]);
+    let before: Held = vec![object(samples::a()), object(samples::b())];
+    let with = |change: fn(&mut Held)| {
+        let mut now = before.clone();
+        change(&mut now);
+        still_holds(&now, &before)
+    };
+    assert!(with(|_| {}));
+    assert!(with(|now| now[1].2[0] = Err(Error::Checksum)));
+    let wrong: [fn(&mut Held); 7] = [
+        |now| now[1].2[0] = Ok(3),
+        |now| now[0].2.truncate(1),
+        |now| now[0].1.size = 4999,
+        |now| now[0].1.commits = 2,
+        |now| now[0].3[1] = Some(vec![8]),
+        |now| now[0].3[1] = None,
+        |now| now.truncate(1),
+    ];
+    for (n, change) in wrong.into_iter().enumerate() {
+        assert!(!with(change), "{n}");
+    }
+}
+
 /// `store-mount`'s comparison of what was committed with what the last
 /// mount gives, against disks that a broken store could leave: one without
 /// the newer root record, which had the last commits, and one with every

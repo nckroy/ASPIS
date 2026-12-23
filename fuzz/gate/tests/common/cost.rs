@@ -178,7 +178,8 @@ const HANG: f64 = 300.0;
 /// 66 ms here, 163 to 168 ms in the fuzz binary; `grammar-max` took 40 ms
 /// and 84 to 89 ms), and 6.2 for `elf-load-plan`'s `most-relocations`
 /// (1.3 ms here, 8 ms there, its 40,960 relocations read several times
-/// over), and 5 for `store-mount`'s `max-len` (3 ms here, 15 ms there).
+/// over), and 5 for `store-mount`'s `max-len` (3 ms here, 15 ms there,
+/// before its blocks were encrypted; about 7 ms and 12 ms since).
 fn fuzz_build(target: &str) -> f64 {
     match target {
         "abnf-generated" => 3.5,

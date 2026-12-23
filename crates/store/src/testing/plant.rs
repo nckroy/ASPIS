@@ -14,6 +14,7 @@ use std::{
     vec::Vec,
 };
 
+use aspis_crypto::hash::sha3_256;
 use aspis_object_id::Uuid;
 
 use super::{Image, KEY, LOCK, Seeded, numbers, samples::Octets};
@@ -130,6 +131,21 @@ fn put_root(image: &mut Image, slot: usize, octets: &[u8; ROOT_LEN]) {
     for (i, part) in parts.iter().enumerate() {
         image.set_block(SLOTS[slot] + i as u64, part);
     }
+}
+
+/// Changes the octets of a root record as they are on the disk, and makes
+/// its checksum right again. Anybody can: that needs no key.
+pub fn forge(image: &mut Image, slot: usize, change: impl FnOnce(&mut [u8; ROOT_LEN])) {
+    let mut root = raw(image, slot);
+    change(root.octets_mut());
+    rehash(root.octets_mut());
+    put_root(image, slot, root.octets());
+}
+
+/// Makes the checksum of a root record right, as it is on the disk.
+pub(crate) fn rehash(octets: &mut [u8; ROOT_LEN]) {
+    let (rest, sum) = octets.split_at_mut(ROOT_LEN - 32);
+    sum.copy_from_slice(&sha3_256(rest));
 }
 
 /// The octets of a slot.

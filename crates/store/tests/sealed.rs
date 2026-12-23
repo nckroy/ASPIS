@@ -24,7 +24,8 @@ use aspis_store::{
         Committed, Image, KEY, LOCK, Loss, Model, Op, Room, Seeded, Shape, SimDisk, Workload,
         ledger, mount, numbers,
         objects::{device, fill},
-        plant, runs,
+        plant::{self, forge},
+        runs,
         scan::{self, Kind},
     },
 };
@@ -176,19 +177,6 @@ fn no_key_is_left_or_shown() {
 }
 
 // ---- Changes without the key --------------------------------------------
-
-/// Changes the octets of a root record as they are on the disk, and makes
-/// its checksum right again, which needs no key.
-fn forge(image: &mut Image, slot: usize, change: impl FnOnce(&mut [u8; ROOT_LEN])) {
-    let mut root = plant::raw(image, slot);
-    let octets = root.octets_mut();
-    change(octets);
-    let sum = aspis_crypto::hash::sha3_256(&octets[..ROOT_LEN - 32]);
-    octets[ROOT_LEN - 32..].copy_from_slice(&sum);
-    for (i, part) in octets.as_chunks().0.iter().enumerate() {
-        image.set_block(SLOTS[slot] + i as u64, part);
-    }
-}
 
 /// Takes one root record's place from another image.
 fn put_back(image: &mut Image, from: &Image, slot: usize) {

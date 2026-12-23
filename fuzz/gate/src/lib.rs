@@ -1199,7 +1199,7 @@ pub const STORE_FORMAT: Target = Target {
     // Four blocks of a log and its position.
     max_len: store_targets::FORMAT_MAX,
     // Every seed took under 1 ms in the test build. Peak memory, 0.1 MiB.
-    // The fuzz binary ran 12,000 inputs a second.
+    // The fuzz binary ran 11,600 inputs a second.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,
@@ -1221,9 +1221,10 @@ pub const STORE_MOUNT: Target = Target {
     extra_paths: STORE_EXTRA_PATHS,
     // A script has no format limit, and stops at 96 records.
     max_len: store_targets::MOUNT_MAX,
-    // The slowest seeds, `calls-full` and `max-len`, took 4 ms and 3 ms in
-    // the test build, and 8 ms and 15 ms in the fuzz binary. Peak memory,
-    // 0.7 MiB. The fuzz binary ran 430 scripts a second.
+    // The slowest seeds, `calls-full` and `max-len`, took 10 ms and 7 ms in
+    // the test build, and about 17 ms and 12 ms in the fuzz binary, whose
+    // first input takes 20 ms more, to make the volumes. Peak memory,
+    // 0.7 MiB. The fuzz binary ran 240 scripts a second.
     timeout_s: TIMEOUT_S,
     rss_limit_mb: RSS_LIMIT_MB,
     malloc_limit_mb: MALLOC_LIMIT_MB,
