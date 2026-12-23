@@ -140,21 +140,37 @@ impl Log {
     /// waits when it is refused, and not for good: a driver must go on
     /// without its log.
     pub fn say(&self, what: fmt::Arguments<'_>) {
-        let mut line = Line {
-            octets: [0; LINE],
-            len: 0,
-        };
-        // A line too long is cut.
-        let _ = write!(line, "{}: {what}", self.name);
-        let ring = LogRing::from(Slot(self.ring));
-        let text = line.octets.get(..line.len).unwrap_or(&[]);
-        let text = core::str::from_utf8(text).unwrap_or("?");
+        let line = self.line(what);
         for _ in 0..TRIES {
-            if log_ring::Calls::write(&ring, log_ring::types::Level::INFO, text).is_ok() {
+            if self.offer(&line) {
                 return;
             }
             sleep_ms(TRY_MS);
         }
+    }
+
+    /// Logs a line, or gives up at once when the ring refuses it. Then it is
+    /// false. For a server whose clients would wait for the log.
+    pub fn try_say(&self, what: fmt::Arguments<'_>) -> bool {
+        self.offer(&self.line(what))
+    }
+
+    /// The line of `what`, cut if it is too long.
+    fn line(&self, what: fmt::Arguments<'_>) -> Line {
+        let mut line = Line {
+            octets: [0; LINE],
+            len: 0,
+        };
+        let _ = write!(line, "{}: {what}", self.name);
+        line
+    }
+
+    /// Whether the ring took the line.
+    fn offer(&self, line: &Line) -> bool {
+        let ring = LogRing::from(Slot(self.ring));
+        let text = line.octets.get(..line.len).unwrap_or(&[]);
+        let text = core::str::from_utf8(text).unwrap_or("?");
+        log_ring::Calls::write(&ring, log_ring::types::Level::INFO, text).is_ok()
     }
 }
 
