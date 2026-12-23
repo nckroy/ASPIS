@@ -3199,7 +3199,8 @@ Minor 1.1 adds REQUEST_ID_PREFIX, RANGES and CPU_FEATURES, types 10 to 12, and a
   - **`SYSTYPE` alone of the variables is here.** `ARCH` is the same on every node. `NODE` and `REALM` have no value until a node belongs to a realm, and nothing carries them yet.
   - **The largest block** is still 4,008 octets: the real record took the place of the one the test had reserved.
 - **Settled with C21:** after the entropy gate the root server gives each process 8 random octets from the entropy service. It draws 64 prefixes at a time, never gives one twice, and leaves out one that begins with `SPWN`. From then on it never gives a number again, not even while the service refuses.
-- **Left:** no program has a namespace yet: the root server gives none until the name service's program comes (C23), and nobody has decided who carries `NODE` and `REALM`, or the form of a namespace of more than 8 prefixes.
+- **Built with C23:** the root server gives an entry the namespace that its manifest says, and the boot test's clients of the name service resolve paths by it. No production entry has one yet.
+- **Left:** nobody has decided who carries `NODE` and `REALM`, or the form of a namespace of more than 8 prefixes.
 - **Blocks:** nothing.
 - **From:** [The startup block](#the-startup-block); [0071](../decisions/0071-the-call-runtime.md), rule 1; [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md), rule 10. **Backlog:** none; 0071 and 0078 name it.
 
