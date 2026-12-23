@@ -307,6 +307,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-network-time"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-nts",
+ "aspis-public-cert",
+ "aspis-tls",
+ "rustls",
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-nts"
 version = "0.1.0"
 dependencies = [
@@ -346,6 +358,7 @@ name = "aspis-quic"
 version = "0.1.0"
 dependencies = [
  "aspis-crypto",
+ "aspis-tls",
  "bytes",
  "quinn-proto 0.11.19",
  "rustls",
@@ -427,6 +440,15 @@ dependencies = [
  "aspis-rt",
  "aspis-session",
  "idl-rt",
+]
+
+[[package]]
+name = "aspis-tls"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -2309,6 +2331,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9737e026353e5cd0736f98eddae28665118eb6f6600902a7f50db585621fecb6"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "nts-peer"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-network-time",
+ "aspis-nts",
+ "aspis-public-cert",
+ "aspis-rt",
+ "aspis-tls",
+ "fuzz-alloc",
+ "rsa",
+ "rustls",
+ "zeroize",
 ]
 
 [[package]]

@@ -1553,6 +1553,16 @@ fn host_tests() {
             .args(["-p", "quinn-oracle", "--target-dir"])
             .arg(fuzz::host_target_dir()),
     );
+    // aspis-network-time's TLS against rustls's own server half, and its
+    // heap (C34c). It is a command of its own for the same reason: it brings
+    // aspis-crypto's `outside`.
+    run_cmd(
+        fuzz::cargo()
+            .args(["test", "--locked", "--quiet", "--manifest-path"])
+            .arg(fuzz::MANIFEST)
+            .args(["-p", "nts-peer", "--target-dir"])
+            .arg(fuzz::host_target_dir()),
+    );
 }
 
 /// Both flavors' images with their checks, and everything that boots them. A
@@ -2645,13 +2655,14 @@ fn names_feature(text: &str, package: &str, feature: &str) -> bool {
 /// servers may rest on them (C34c). `crates/public-cert` checks those
 /// servers' certificates, `crates/nts` the tags of their answers, and
 /// `crates/network-time` speaks TLS with them. The fuzz harness builds
-/// aspis-crypto with it, so the `crypto-` targets reach it; the
-/// fuzz workspace is its own build.
+/// aspis-crypto with it, so the `crypto-` targets reach it, and `nts-peer` is
+/// such a server; the fuzz workspace is its own build.
 const CRYPTO_OUTSIDE_USERS: &[&str] = &[
     "crates/public-cert/Cargo.toml",
     "crates/nts/Cargo.toml",
     "crates/network-time/Cargo.toml",
     "fuzz/gate/Cargo.toml",
+    "fuzz/nts-peer/Cargo.toml",
 ];
 
 /// Whether the manifest `path` may turn on aspis-crypto's `outside` feature:
