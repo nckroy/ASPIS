@@ -253,22 +253,28 @@ fn a_node_without_a_clock_founds_nothing() {
     assert_eq!((step, why), (Step::Clock, Stop::NoClock));
 }
 
-/// The power fails before the first key is made. The node trusts its clock at
-/// the next start, since the run has waited until that was stored.
+/// The power fails as soon as the clock's step is over. The node trusts its
+/// clock at the next start, since the run has waited until that was stored.
 #[test]
-fn the_clocks_trust_is_stored_before_a_key_is_made() {
+fn the_clocks_trust_is_stored_before_the_next_step() {
     let mut node = Node::new(7);
     let mut person = Person::new();
     person.prepare(&mut node);
     assert!(!node.time.borrow().is_shown(node.now()));
-    node.fates = Box::new(|_, call| match call {
-        Call::Make => Fate::Crash {
-            done: false,
-            power: true,
-        },
-        _ => Fate::Well,
+    let mut is_confirmed = false;
+    node.fates = Box::new(move |_, call| {
+        is_confirmed |= call == Call::Confirm;
+        // The next step begins with the key table.
+        if is_confirmed && call == Call::List {
+            return Fate::Crash {
+                done: false,
+                power: true,
+            };
+        }
+        Fate::Well
     });
     assert_eq!(node.run(), Outcome::Crashed);
+    assert!(!node.calls.iter().any(|call| matches!(call, Call::Make)));
     node.idle(node.now() + 60 * SECOND, |_| false);
     assert!(node.time.borrow().is_shown(node.now()));
 }
