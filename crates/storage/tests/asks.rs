@@ -3,7 +3,9 @@
 
 //! The memory server asks for pages while the server is in a call. It gets
 //! some in time, and what a commit promises holds all the same: with a power
-//! cut at each write, a write that fails, and requests without end.
+//! cut at each write, a write that fails, and requests without end. No call
+//! and no step of an eviction keeps it waiting for long, however large the
+//! object is.
 //! `tests/objects.rs` has the seeded clients with such requests too.
 
 use std::{cell::Cell, ops::Range, rc::Rc};
@@ -13,7 +15,8 @@ use aspis_pager::clock::Phase;
 use aspis_storage::{
     calls::LONGEST_TURN_MS,
     pager::{GROUP, PART, WRITE_BACK_MS},
-    serve::{HEAR_MS, Refused},
+    serve::{DROPS, HEAR_MS, Refused, Step},
+    start::Process,
     testing::{
         Disk, Reference, Whole,
         cache::{Call, Memory},
@@ -207,6 +210,10 @@ fn what_a_commit_leaves_is_done_in_pieces() {
             .into_iter()
             .enumerate()
         {
+            if n == 1 {
+                // That commit had the time to leave nothing over.
+                commit_late(w, 1, pages, |_| ());
+            }
             // Nothing of the tree is in memory, as after a long rest.
             forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
             let (disk, most) = (w.disk.clone(), Rc::new(Cell::new(0)));
@@ -467,4 +474,415 @@ fn asks_and_changes_without_end() {
             commit(w, &[id(1)]).unwrap();
         });
     }
+}
+
+/// A client writes on while its object is closed. What it wrote before the
+/// last page went is kept: the server doesn't look for the memory server, or
+/// do anything else, between that page and the end of the memory.
+#[test]
+fn a_write_beside_a_close_is_kept_until_the_last_part() {
+    around(BLOCKS, 200).run(|w| {
+        for (n, parts) in [(1, 0), (2, 1), (3, 3)] {
+            let pages = (parts * u64::from(PART)).max(1);
+            let m = dirty(w, n, pages, 2);
+            let (cache, wrote) = (w.cache.clone(), Rc::new(Cell::new(2)));
+            let last = wrote.clone();
+            w.asks.at_looks(move |a| {
+                a.ask(1, Phase::Dirty, PATIENCE_MS);
+                last.set(last.get() + 1);
+                cache.write(m, pages - 1, 0, &[last.get()]).unwrap();
+            });
+            w.again = pages;
+            w.turn(|s| s.close(id(n), A)).unwrap();
+            w.asks.no_looks();
+            assert!(wrote.get() > 2);
+            w.turn(|s| s.open(id(n), A, 0)).unwrap();
+            let m = w.memory(id(n)).unwrap();
+            let is = w.read(m, pages - 1).unwrap()[0];
+            assert_eq!(is, wrote.get(), "{pages} pages");
+        }
+    });
+}
+
+/// The longest time from now on in which the server didn't look, in
+/// milliseconds. The caller takes the looks away again.
+struct Deaf {
+    last: Rc<Cell<u64>>,
+    most: Rc<Cell<u64>>,
+}
+
+impl Deaf {
+    fn from_now(w: &Whole<'_, '_>) -> Self {
+        let (last, most) = (Rc::new(Cell::new(w.outside.now())), Rc::new(Cell::new(0)));
+        let (outside, l, m) = (w.outside.clone(), last.clone(), most.clone());
+        w.asks.at_looks(move |_| {
+            let now = outside.now();
+            m.set(m.get().max(now - l.replace(now)));
+        });
+        Self { last, most }
+    }
+
+    fn ends(&self, w: &Whole<'_, '_>) -> u64 {
+        w.asks.no_looks();
+        self.most.get().max(w.outside.now() - self.last.get())
+    }
+}
+
+/// Commits so many pages of an object, more than the cache holds, with
+/// hardly any time left in the turn for what the commit leaves over. Then the
+/// client writes every page again that is in memory.
+///
+/// `others` comes before the commit, so that it changes nothing after it.
+fn commit_late(
+    w: &mut Whole<'_, '_>,
+    n: u64,
+    pages: u64,
+    others: impl FnOnce(&mut Whole<'_, '_>),
+) -> Memory {
+    let m = dirty(w, n, pages, 3);
+    others(w);
+    let (cache, mut outside) = (w.cache.clone(), w.outside.clone());
+    let late = outside.now() + WRITE_BACK_MS - 500;
+    w.asks.at_looks(move |_| {
+        let dirty = |&page: &u64| cache.state(m, page) == Some(true);
+        if !cache.resident_pages(m).iter().any(dirty) {
+            let now = outside.now();
+            outside.sleep_ms(late.saturating_sub(now).max(200));
+        }
+    });
+    commit(w, &[id(n)]).unwrap();
+    w.asks.no_looks();
+    assert!(w.server.storage().unwrap().store().info().promoting > 0);
+    for page in w.cache.resident_pages(m) {
+        w.write(m, page * PAGE, &[4; 8]).unwrap();
+    }
+    // Nothing of the tree is in memory, as after a long rest.
+    forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+    m
+}
+
+/// Goes on with the server's loop until pages are free or the request is
+/// answered. Says how long it took, and whether there are any.
+fn first_page(w: &mut Whole<'_, '_>, mut message: impl FnMut(&mut Whole<'_, '_>)) -> (u64, bool) {
+    let (from, used) = (w.outside.now(), w.cache.used());
+    for _ in 0..100_000 {
+        if w.cache.used() < used || !w.asks.waits() {
+            return (w.outside.now() - from, w.cache.used() < used);
+        }
+        match w.server.step() {
+            Step::Receive { .. } => message(w),
+            Step::Do(piece) => drop(w.server.work(piece)),
+            Step::Report => panic!("the volume has stopped"),
+        }
+    }
+    panic!("no end");
+}
+
+/// The most time without a look, at so many milliseconds for each call of
+/// the disk: a step of an eviction that writes, with the tree's nodes.
+fn most_deaf(takes: u64) -> u64 {
+    u64::from(GROUP + 40) * takes
+}
+
+/// The memory server asks for pages, and the pages in memory are those of an
+/// object whose large commit left work, which has to be done before one of
+/// them can be written. The eviction does it in pieces, looks between them,
+/// and takes others' pages first. If there are no others, the work decides
+/// whether a page comes in time: what a full cache leaves does, on a disk
+/// three times as slow too, and what 5,000 pages leave doesn't.
+#[test]
+fn an_eviction_after_a_large_commit() {
+    for (pages, takes, others, during, in_time) in [
+        (5_000, 20, true, false, true),
+        (5_000, 20, true, true, true),
+        (5_000, 60, true, false, true),
+        (900, 20, false, false, true),
+        (900, 60, false, false, true),
+        (5_000, 20, false, false, false),
+        (5_000, 60, false, false, false),
+    ] {
+        as_the_program(16_384, 1_024).run(|w| {
+            let what = format!("{pages} pages, {takes} ms, others {others}, during {during}");
+            commit_late(w, 1, pages, |w| {
+                if others {
+                    dirty(w, 2, 100, 5);
+                    dirty(w, 3, 1, 6);
+                }
+            });
+            w.asks.told();
+            w.disk.takes(takes);
+            let (from, used) = (w.outside.now(), w.cache.used());
+            let deaf = Deaf::from_now(w);
+            w.asks.ask(8, Phase::Dirty, PATIENCE_MS);
+            if during {
+                commit(w, &[id(3)]).unwrap();
+            }
+            let any = w.cache.used() < used || first_page(w, |w| w.server.nothing()).1;
+            let took = w.outside.now() - from;
+            let deaf = deaf.ends(w);
+            println!("{what}: {any} after {took} ms, deaf for {deaf} ms");
+            assert!(deaf <= most_deaf(takes), "{what}: deaf for {deaf} ms");
+            assert_eq!(any, in_time, "{what}");
+            assert!(!others || took <= 3_000, "{what}: {took} ms");
+            assert!(took <= PATIENCE_MS + most_deaf(takes), "{what}: {took} ms");
+            // The work was done meanwhile, or goes on.
+            w.idle();
+            assert_eq!(w.reclaim(8, Phase::Dirty, PATIENCE_MS), 8, "{what}");
+            w.disk.takes(0);
+            let m = w.memory(id(1)).unwrap();
+            for page in (0..pages).step_by(97) {
+                let octets = w.read(m, page).unwrap();
+                assert!(octets[8..] == [3; 4088] && [3, 4].contains(&octets[0]));
+            }
+        });
+    }
+}
+
+/// While memory is short, a commit does what it leaves over before it says
+/// that it is done, as far as its time goes. So the pages that are written
+/// next can go as soon as they are asked for. Without that need it doesn't
+/// take the time.
+#[test]
+fn a_commit_under_pressure_leaves_nothing_over() {
+    for short in [false, true] {
+        as_the_program(BLOCKS, 1_024).run(|w| {
+            let m = dirty(w, 1, 900, 3);
+            if short {
+                w.reclaim(8, Phase::Dirty, PATIENCE_MS);
+                dirty(w, 1, 900, 3);
+            }
+            commit(w, &[id(1)]).unwrap();
+            let left = w.server.storage().unwrap().store().info().promoting;
+            assert_eq!(left, usize::from(!short));
+            // The next one is as before: nobody asked since.
+            dirty(w, 1, 900, 4);
+            commit(w, &[id(1)]).unwrap();
+            let left = w.server.storage().unwrap().store().info().promoting;
+            assert_eq!(left, 1);
+            assert_eq!(w.read(m, 5).unwrap()[..], [4; PAGE as usize]);
+        });
+    }
+}
+
+/// Messages without end, while every page was used a moment ago. The memory
+/// server has its page long before its time is over, whatever a message
+/// costs.
+#[test]
+fn an_ask_in_a_flood_of_messages() {
+    for cost in [1, 5, 10, 20, 100] {
+        around(BLOCKS, 1_024).run(|w| {
+            let m = dirty(w, 1, 900, 3);
+            commit(w, &[id(1)]).unwrap();
+            w.idle();
+            for page in w.cache.resident_pages(m) {
+                w.write(m, page * PAGE, &[4; 8]).unwrap();
+            }
+            w.asks.told();
+            w.disk.takes(20);
+            w.asks.ask(1, Phase::Dirty, PATIENCE_MS);
+            let mut messages = 0;
+            let (took, any) = first_page(w, |w| {
+                w.turn(|_| ());
+                w.outside.clone().sleep_ms(cost);
+                messages += 1;
+            });
+            println!("{cost} ms a message: {any} after {took} ms, {messages} messages");
+            assert!(any && took <= 2_500, "{cost} ms: {any}, {took} ms");
+            // The messages have their turn too.
+            assert!(messages >= 10, "{messages}");
+            w.disk.takes(0);
+        });
+    }
+}
+
+/// Every change of an object of 5,000 pages, committed or not, with a disk
+/// like a developer's machine's and with one three times as slow. No change
+/// looks away for longer than a part of a commit does. One that hasn't the time says so, and the next
+/// try goes on.
+#[test]
+fn long_changes_are_heard_through() {
+    const PAGES: u64 = 5_000;
+    type Change = fn(&mut Whole<'_, '_>) -> Result<(), Refused>;
+    let calls: [(&str, Change); 7] = [
+        ("shrink to none", |w| w.turn(|s| s.resize(id(1), A, 0))),
+        ("shrink", |w| w.turn(|s| s.resize(id(1), A, 100 * PAGE + 7))),
+        ("revert", |w| w.turn(|s| s.revert(id(1), A))),
+        ("revert of a deletion", |w| {
+            if w.memory(id(1)).is_some() {
+                w.turn(|s| s.delete(id(1), A))?;
+            }
+            w.turn(|s| s.revert(id(1), A))
+        }),
+        ("delete", |w| w.turn(|s| s.delete(id(1), A))),
+        ("set_attribute", |w| {
+            w.turn(|s| s.set_attribute(id(1), A, 0x100, b"x"))
+        }),
+        ("remove_attribute", |w| {
+            w.turn(|s| s.remove_attribute(id(1), A, 0x101))
+        }),
+    ];
+    for (committed, takes) in [(false, 20), (false, 60), (true, 20), (true, 60)] {
+        for (what, call) in calls {
+            as_the_program(16_384, 1_024).run(|w| {
+                let what = format!("{what}, committed {committed}, {takes} ms");
+                if committed {
+                    dirty(w, 1, 1, 1);
+                    w.turn(|s| s.resize(id(1), A, 0)).unwrap();
+                    w.turn(|s| s.close(id(1), A)).unwrap();
+                    w.turn(|s| s.open(id(1), A, PAGES * PAGE)).unwrap();
+                    w.turn(|s| s.resize(id(1), A, PAGES * PAGE)).unwrap();
+                } else {
+                    w.turn(|s| s.create(id(1), A, PAGES * PAGE, 0)).unwrap();
+                }
+                w.turn(|s| s.set_attribute(id(1), A, 0x101, b"y")).unwrap();
+                if committed {
+                    commit_late(w, 1, PAGES, |_| ());
+                } else {
+                    dirty(w, 1, PAGES, 3);
+                }
+                forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+                w.disk.takes(takes);
+                let (from, deaf) = (w.outside.now(), Deaf::from_now(w));
+                let mut tries = 1;
+                while let Err(e) = call(w) {
+                    assert_eq!(e, Refused::Unfinished, "{what}");
+                    assert!(committed && takes > 20 && tries < 5, "{what}: {tries}");
+                    tries += 1;
+                }
+                let (took, deaf) = (w.outside.now() - from, deaf.ends(w));
+                println!("{what}: {took} ms in {tries} tries, deaf for {deaf} ms");
+                // Nobody asks here, so no step of an eviction is in it.
+                assert!(deaf <= 24 * takes, "{what}: deaf for {deaf} ms");
+                w.disk.takes(0);
+                assert!(w.server.storage().unwrap().takes_changes(), "{what}");
+                if what.starts_with("shrink,") {
+                    let m = w.memory(id(1)).unwrap();
+                    let last = w.read(m, 100).unwrap();
+                    // What was written last, or before that.
+                    assert!([[3; 6], [4; 6]].contains(&last[1..7].try_into().unwrap()));
+                    w.turn(|s| s.resize(id(1), A, 200 * PAGE)).unwrap();
+                    assert_eq!(w.read(m, 100).unwrap()[7..], [0; 4089], "{what}");
+                    assert_eq!(w.read(m, 101).unwrap()[..], [0; 4096], "{what}");
+                }
+                if what.starts_with("revert") {
+                    let is = w.turn(|s| s.open(id(1), A, 0)).map(|o| o.size);
+                    let want = if committed {
+                        Ok(PAGES * PAGE)
+                    } else {
+                        Err(Refused::NoSuchObject)
+                    };
+                    assert_eq!(is, want, "{what}");
+                }
+            });
+        }
+    }
+}
+
+/// An ID is free once the deletion of its object is committed, and space is
+/// free then too. Whoever takes either finds the work of the deletion left,
+/// and does it in pieces. Another manager's object costs nobody anything.
+#[test]
+fn a_new_object_after_a_large_deletion() {
+    const TAKES: u64 = 20;
+    const PAGES: u64 = 6_000;
+    type Take = fn(&mut Whole<'_, '_>) -> Result<(), Refused>;
+    let calls: [(&str, Take); 3] = [
+        ("the same ID", |w| {
+            w.turn(|s| s.create(id(1), A, PAGE, 0)).map(drop)
+        }),
+        ("the space", |w| {
+            w.turn(|s| s.create(id(2), A, PAGES * PAGE, 0)).map(drop)
+        }),
+        ("the space, to grow", |w| {
+            w.turn(|s| s.resize(id(3), A, PAGES * PAGE))
+        }),
+    ];
+    for (what, call) in calls {
+        as_the_program(16_384, 1_024).run(|w| {
+            w.turn(|s| s.create(id(3), A, 0, PAGES * PAGE)).unwrap();
+            dirty(w, 1, PAGES, 3);
+            commit(w, &[id(1)]).unwrap();
+            w.idle();
+            w.turn(|s| s.delete(id(1), A)).unwrap();
+            // Nobody asks now, so the commit leaves the work.
+            commit(w, &[id(1)]).unwrap();
+            assert_eq!(w.server.storage().unwrap().store().info().promoting, 1);
+            forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+            w.disk.takes(TAKES);
+            let from = w.outside.now();
+            call(w).unwrap();
+            let (took, deaf) = (w.outside.now() - from, w.server.deaf());
+            println!("{what}: {took} ms, deaf for {deaf} ms");
+            assert!(took > 2 * most_deaf(TAKES), "{what}: {took} ms is short");
+            assert!(deaf <= most_deaf(TAKES), "{what}: deaf for {deaf} ms");
+            w.disk.takes(0);
+        });
+    }
+}
+
+/// The disk gives nothing any more in the middle of a long shrink and of a long revert. The
+/// shrink that got part of the way leaves a shorter object, or a volume that
+/// has stopped. After half of a revert nothing can be committed any more: the
+/// object is neither what its client made nor what was committed. The next
+/// run has what was committed.
+#[test]
+fn a_long_change_that_fails_halfway() {
+    const PAGES: u64 = 5_000;
+    let (mut stopped, mut shorter) = (0, 0);
+    for reverts in [false, true] {
+        for look in [2, 5, 9, 14] {
+            let what = format!("reverts {reverts}, look {look}");
+            let mut a = as_the_program(16_384, 1_024);
+            a.run(|w| {
+                dirty(w, 1, PAGES, 1);
+                commit(w, &[id(1)]).unwrap();
+                w.idle();
+                let m = dirty(w, 1, PAGES, 2);
+                // Nothing is left to write but by the change itself.
+                w.reclaim(1_024, Phase::Dirty, 1 << 40);
+                forget_frames(engine(w.server.storage().unwrap().store())).unwrap();
+                let (disk, at) = (w.disk.clone(), w.asks.looks() + look);
+                w.asks.at_looks(move |a| {
+                    if a.looks() == at {
+                        disk.fault(|d| d.fail_read(0, true));
+                    }
+                });
+                let is = match reverts {
+                    true => w.turn(|s| s.revert(id(1), A)),
+                    false => w.turn(|s| s.resize(id(1), A, 0)),
+                };
+                w.asks.no_looks();
+                w.disk.mend();
+                assert_eq!(is, Err(Refused::Failed), "{what}");
+                let takes = w.server.storage().unwrap().takes_changes();
+                if reverts || !takes {
+                    stopped += 1;
+                    assert!(!takes, "{what}");
+                    assert_eq!(commit(w, &[id(1)]), Err(Refused::Offline));
+                    return;
+                }
+                shorter += 1;
+                let stat = w.server.storage().unwrap().store().stat(id(1), A);
+                let pages = stat.unwrap().size / PAGE;
+                assert!(pages < PAGES && (PAGES - pages).is_multiple_of(DROPS));
+                assert!(w.cache.resident_pages(m).iter().all(|&p| p < pages));
+                for page in (0..pages).step_by(31) {
+                    assert_eq!(w.read(m, page).unwrap()[..], [2; PAGE as usize]);
+                }
+                // The next try goes on.
+                w.turn(|s| s.resize(id(1), A, 0)).unwrap();
+            });
+            a.run(|w| {
+                // One that was dropped in full isn't committed either.
+                let is = w.turn(|s| s.open(id(1), A, 0)).unwrap();
+                assert_eq!(is.size, PAGES * PAGE, "{what}");
+                let m = w.memory(id(1)).unwrap();
+                for page in (0..PAGES).step_by(31) {
+                    assert_eq!(w.read(m, page).unwrap()[..], [1; PAGE as usize]);
+                }
+            });
+        }
+    }
+    println!("{stopped} stopped, {shorter} shorter");
+    assert!(stopped >= 4 && shorter > 0);
 }

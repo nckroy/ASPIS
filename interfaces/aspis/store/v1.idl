@@ -91,9 +91,10 @@ interface store {
     error too_many_open = 12;
 
     /// The object's changes, or the set's, couldn't all be written back in
-    /// the time that one call may take. Nothing is committed, and an object
-    /// that was to be closed is still open. What was written stays, so the
-    /// next try has only the rest to do.
+    /// the time that one call may take, or what an earlier commit left to do
+    /// wasn't done in it. Nothing is committed, and an object that was to be
+    /// closed is still open. No object looks different for it. What was
+    /// done stays, so the next try has only the rest to do.
     [refused, retry(later)]
     error write_back_unfinished = 13;
 
@@ -107,7 +108,7 @@ interface store {
     @1 create(object: id, size: u64, maximum: u64)
         -> (memory: cap<aspis.kernel.memory/1, read, write>, errors: cap<aspis.page_error/1>)
         error(object_exists, invalid_object, too_large, no_space, volume_offline, media_error,
-              too_many_open);
+              too_many_open, write_back_unfinished);
 
     /// Opens an object to read and write it.
     ///
@@ -131,7 +132,8 @@ interface store {
 
     /// Makes an object `size` octets long. Octets it gains are zero.
     @4 resize(object: id, size: u64)
-        error(no_such_object, too_large, no_space, over_maximum, volume_offline, media_error);
+        error(no_such_object, too_large, no_space, over_maximum, volume_offline, media_error,
+              write_back_unfinished);
 
     /// Makes every change of these objects durable, or none of them:
     /// octets, sizes, attributes, creations and deletions. It returns once
@@ -145,7 +147,8 @@ interface store {
     /// Deletes an object. Every call but `commit` and `revert` then says
     /// `no_such_object`, and its pages can't be used any more. The deletion
     /// is durable, and the ID free, once a commit names the object.
-    @6 delete(object: id) error(no_such_object, volume_offline, media_error);
+    @6 delete(object: id)
+        error(no_such_object, volume_offline, media_error, write_back_unfinished);
 
     /// Reads an attribute.
     [readonly]
@@ -154,16 +157,19 @@ interface store {
 
     /// Sets an attribute, whether or not the object has it.
     @8 set_attribute(object: id, attribute: u32, value: bytes<max_attribute>)
-        error(no_such_object, invalid_attribute, no_space, volume_offline, media_error);
+        error(no_such_object, invalid_attribute, no_space, volume_offline, media_error,
+              write_back_unfinished);
 
     /// Removes an attribute.
     @9 remove_attribute(object: id, attribute: u32)
-        error(no_such_object, no_such_attribute, invalid_attribute, volume_offline, media_error);
+        error(no_such_object, no_such_attribute, invalid_attribute, volume_offline, media_error,
+              write_back_unfinished);
 
     /// Closes an object: its memory object goes, and every mapping of it.
     /// Changes that nobody committed stay, and a later open shows them, but
-    /// they are lost if the volume is mounted again first. Closing an object
-    /// that isn't open does nothing.
+    /// they are lost if the volume is mounted again first. A write that runs
+    /// beside the close may be lost at once. Closing an object that isn't
+    /// open does nothing.
     @10 close(object: id)
         error(no_such_object, volume_offline, media_error, write_back_unfinished);
 

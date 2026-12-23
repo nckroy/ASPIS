@@ -23,6 +23,13 @@
 //! ([`Storage::is_stopped`]), even where the store itself would go on. All
 //! that can fail without harm comes before the clean.
 //!
+//! **An eviction passes over what can't be written yet.** A page of an object
+//! whose last commit left work ([`WORK`]) can only be written once that is
+//! done, which takes seconds after a large one. A step of the sweep does one
+//! piece of it and goes on to other pages, and the sweep begins again until
+//! the pages are there or the time is over
+//! ([`Server::work`](crate::serve::Server::work)).
+//!
 //! **A volume that has stopped evicts nothing:** a page in memory may be the
 //! only copy. It still supplies pages.
 
@@ -166,6 +173,9 @@ pub struct Storage<'m, M: Machine> {
     pub(crate) writes: u64,
     /// When pages were let go first since the memory server asked last.
     pub(crate) let_go: Option<u64>,
+    /// Whether the step of the sweep under way did a piece of what a commit
+    /// left over, and so passed over pages (module docs).
+    pub(crate) passed: bool,
 }
 
 /// How far the write-back of an object has come.
@@ -208,11 +218,13 @@ impl<'m, M: Machine> Storage<'m, M> {
             changed: false,
             writes: 0,
             let_go: None,
+            passed: false,
         }
     }
 
-    /// Whether a change of a page was lost on its way to the store. From
-    /// then on nothing is changed or evicted (module docs).
+    /// Whether a change of a page was lost on its way to the store, or a
+    /// revert was given up halfway. From then on nothing is changed or
+    /// evicted (module docs).
     pub fn is_stopped(&self) -> bool {
         self.stopped
     }
@@ -266,6 +278,12 @@ impl<'m, M: Machine> Storage<'m, M> {
 
     pub(crate) fn is_late(&mut self) -> bool {
         self.process.now_ms().saturating_sub(self.began) >= WRITE_BACK_MS
+    }
+
+    /// Nobody may commit anything from now on: an object is in a state that
+    /// it never had.
+    pub(crate) fn stop(&mut self) {
+        self.stopped = true;
     }
 
     /// The store, for a change.
@@ -407,18 +425,20 @@ impl<'m, M: Machine> Storage<'m, M> {
     }
 
     /// Writes back those of at most [`GROUP`] pages that are dirty, in one
-    /// go, for an eviction.
-    fn write_group(&mut self, row: usize, first: u64, count: u32) -> Result<(), Undone> {
+    /// go, for an eviction. False: it did a piece of what the object's last
+    /// commit left over instead, or another page of this step had that.
+    fn write_group(&mut self, row: usize, first: u64, count: u32) -> Result<bool, Undone> {
         let (_, slots) = self.table.get(row).ok_or(Undone::Failed)?;
         let is = self.memory.query(slots, first, count, false);
         let is = is.ok_or(Undone::Failed)?;
         let dirty = is.dirty & is.resident;
-        while dirty != 0 && self.write_pages(row, (first, count), dirty)? {
-            if self.is_late() {
-                return Err(Undone::Unfinished);
-            }
+        if dirty == 0 {
+            return Ok(true);
         }
-        Ok(())
+        if !self.passed {
+            self.passed = self.write_pages(row, (first, count), dirty)?;
+        }
+        Ok(!self.passed)
     }
 
     /// Writes the pages in `dirty` back (module docs), of these at most
@@ -639,7 +659,7 @@ impl<M: Machine> Object for Cached<'_, '_, M> {
 
     fn write_back(&mut self, first: u64, count: u32) -> bool {
         let storage = self.storage.try_borrow_mut();
-        storage.is_ok_and(|mut s| s.write_group(self.row, first, count).is_ok())
+        storage.is_ok_and(|mut s| s.write_group(self.row, first, count) == Ok(true))
     }
 
     fn evict(&mut self, first: u64, count: u32) {

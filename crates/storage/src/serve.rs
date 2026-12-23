@@ -28,11 +28,23 @@
 //! between two of them the server looks whether pages are asked for, and
 //! evicts some ([`HEAR_MS`]). The same goes for a close, and before and after
 //! every other change. Whoever asked gets the answer at once, and the pages
-//! are free before that. What isn't cut is the store's own commit, one
-//! object's shrink, and a step of an eviction. What the last commit left over
-//! can be more than any of these, so it is done in pieces before them. So is
-//! the writing of the store's tree, which a change would do all at once when
-//! its memory is full.
+//! are free before that. What isn't cut is the store's own commit and a step
+//! of an eviction. All else that can be long is done in pieces before the
+//! change that would do it at once:
+//!
+//! - what the last commit left over, of the object, or of all if the change
+//!   needs their space;
+//! - the pages that a shrink or a revert drops ([`DROPS`]);
+//! - the writing of the store's tree, when its memory is full.
+//!
+//! A change that finds no time for the first of these is
+//! [`Refused::Unfinished`], and the next try goes on. A shrink or a revert
+//! that has begun goes on to its end, since nobody may see half of one.
+//!
+//! **While memory is short, a commit leaves nothing over** if it has the time.
+//! Until that work is done, no page of the object that is written again can
+//! leave the memory. So a commit does it before its answer if the memory
+//! server has asked for anything since the last one.
 //!
 //! **What a commit promises is as if it were one piece.** The answer is
 //! given after the store's own commit has returned, which is after its
@@ -52,7 +64,7 @@ use core::fmt;
 
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_pager::{
-    clock::{Ms, Wanted},
+    clock::{Ms, Phase, Wanted},
     registry::{Done, Key, Registry},
 };
 use aspis_store::{
@@ -73,6 +85,13 @@ use crate::{
 const NODES: usize = 16;
 /// The most of such pieces in a row. The program keeps 192 nodes.
 const MOST_AHEAD: u32 = 16;
+
+/// How many pages a shrink or a revert drops between two looks. That took a
+/// fifth of a second at 20 ms for each call of the disk.
+pub const DROPS: u64 = 256;
+/// The pages that a change may need beside those that it adds, for a header or
+/// an attribute.
+const BESIDE: u64 = 16;
 
 /// The most octets of an object, and of its memory. It bounds the search for
 /// dirty pages.
@@ -107,7 +126,8 @@ pub enum Refused {
     InvalidAttribute,
     /// Every row is taken, or the manager has its share.
     TooManyOpen,
-    /// The time was over before everything was written back.
+    /// The time was over before everything was written back, or before what an
+    /// earlier commit left over was done. The next try goes on.
     Unfinished,
     /// The volume had stopped before.
     Offline,
@@ -343,25 +363,85 @@ impl<M: Machine> Storage<'_, M> {
     }
 
     /// Does a piece of what an earlier commit of this object left over, which
-    /// its next change or commit would have to finish first. False: there is
-    /// no more, or no time.
+    /// its next change would have to finish first. False: there is no more.
     fn promote(&mut self, id: ObjectId) -> Result<bool, Refused> {
-        if !self.takes_changes() || self.is_late() {
+        if !self.takes_changes() {
             return Ok(false);
         }
-        let more = self.changing().work_on(id, WORK);
-        more.map_err(|e| self.refused(e))
+        let late = self.is_late();
+        let budget = if late { 0 } else { WORK };
+        let more = self.changing().work_on(id, budget);
+        let more = more.map_err(|e| self.refused(e))?;
+        if more && late {
+            return Err(Refused::Unfinished);
+        }
+        Ok(more)
     }
 
-    /// The same for whichever object is the oldest, if a commit of `count`
-    /// objects would find too many that wait.
-    fn make_way(&mut self, count: usize) -> Result<bool, Refused> {
-        let is_full = self.store.info().promoting + count > MAX_PROMOTING;
-        if !is_full || !self.takes_changes() || self.is_late() {
+    /// The same for whichever object is the oldest, if something waits for
+    /// that. False: it doesn't, or there is no more.
+    fn make_way(&mut self, waits: bool) -> Result<bool, Refused> {
+        if !waits || self.store.info().promoting == 0 || !self.takes_changes() {
             return Ok(false);
+        }
+        if self.is_late() {
+            return Err(Refused::Unfinished);
         }
         let more = self.changing().work(WORK);
         more.map_err(|e| self.refused(e))
+    }
+
+    /// Whether a commit of so many objects would find too many that wait.
+    fn is_crowded(&self, count: usize) -> bool {
+        self.store.info().promoting + count > MAX_PROMOTING
+    }
+
+    /// Whether a change that adds so many pages would find no room. Committed
+    /// objects may reserve more than they will once their work is done.
+    fn is_narrow(&self, pages: u64) -> bool {
+        self.store.info().available < pages.saturating_add(BESIDE)
+    }
+
+    /// Makes an object shorter by at most [`DROPS`] pages, on its way to
+    /// `size`. False: the rest is no more than that. Only the first can come
+    /// too late.
+    fn shorten(
+        &mut self,
+        id: ObjectId,
+        manager: u32,
+        size: u64,
+        is_first: bool,
+    ) -> Result<bool, Refused> {
+        let pages = self.size_of(id, manager)?.div_ceil(PAGE);
+        let next = pages.saturating_sub(DROPS) * PAGE;
+        if next <= size {
+            return Ok(false);
+        }
+        self.online()?;
+        if is_first && self.is_late() {
+            return Err(Refused::Unfinished);
+        }
+        let shortened = self.changing().resize(id, next);
+        shortened.map_err(|e| self.refused(e))?;
+        Ok(true)
+    }
+
+    /// Takes what is past an object's end out of memory, after a shrink that
+    /// went only part of the way.
+    fn drop_past(&mut self, id: ObjectId, manager: u32) {
+        if let Some(row) = self.table.find(&id)
+            && let Ok(size) = self.size_of(id, manager)
+        {
+            self.drop_tail(row, size);
+        }
+    }
+
+    /// Drops some of what a revert would drop, and says whether it dropped
+    /// any. If it did, the revert has to follow.
+    fn revert_some(&mut self, id: ObjectId) -> Result<bool, Refused> {
+        self.online()?;
+        let some = self.changing().revert_some(id, DROPS);
+        some.map_err(|e| self.refused(e))
     }
 
     /// Writes some of what the store changed in its tree, so that no later
@@ -554,6 +634,21 @@ pub struct Server<'c, 'm, M: Machine> {
     deaf: Ms,
     /// What went back since the commit under way began.
     back: Option<Back>,
+    /// What the memory server asked last, and what came of it.
+    round: Round,
+    /// Whether it asked since the last commit.
+    pressed: bool,
+}
+
+/// A request to evict, over as many sweeps as it takes.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    wanted: Wanted,
+    /// The pages that the sweeps before this one evicted.
+    evicted: u32,
+    /// Whether this one passed over pages of an object whose commit left work
+    /// ([`Storage::passed`]).
+    passed: bool,
 }
 
 /// The pages that the memory server got back during a commit.
@@ -590,6 +685,16 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             looked: now,
             deaf: 0,
             back: None,
+            round: Round {
+                wanted: Wanted {
+                    pages: 0,
+                    phase: Phase::Clean,
+                    until: 0,
+                },
+                evicted: 0,
+                passed: false,
+            },
+            pressed: false,
         })
     }
 
@@ -651,7 +756,14 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// or the parts of a call. A registration that is over waits for no
     /// answer, so its request is dropped.
     pub fn evict(&mut self, key: Key, ask: u64, wanted: Wanted) {
-        self.registry.begin(key, ask, wanted);
+        if self.registry.begin(key, ask, wanted) {
+            self.pressed = true;
+            self.round = Round {
+                wanted,
+                evicted: 0,
+                passed: false,
+            };
+        }
     }
 
     /// Looks whether the memory server has asked since the last look.
@@ -669,6 +781,10 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
 
     /// One step of an open eviction. If it is over, whoever asked gets the
     /// answer here, and nowhere else.
+    ///
+    /// A sweep that passed over pages, since a commit left work, did some of
+    /// that work. So another one follows until there are enough pages, or no
+    /// more time.
     fn sweep(&mut self) -> Option<Done> {
         let before = self.registry.evicted(self.key).unwrap_or(0);
         let storage = self.storage;
@@ -676,7 +792,9 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             let s = storage.try_borrow_mut();
             s.map_or(Ms::MAX, |mut s| s.process.now_ms())
         };
+        self.storage()?.passed = false;
         let done = self.registry.step(now).map(|(_, done)| done);
+        self.round.passed |= self.storage()?.passed;
         let after = done.map(|d| d.evicted);
         let after = after.or_else(|| self.registry.evicted(self.key));
         if let Some(back) = &mut self.back {
@@ -687,10 +805,30 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             }
             back.pages = back.pages.saturating_add(went);
         }
+        let done = done.and_then(|done| self.goes_on(done, now()));
         if let (Some(done), Some(lender)) = (done, &mut self.lender) {
             lender.done(done);
         }
         done
+    }
+
+    /// A sweep is over. Begins the next one if the request needs one, and
+    /// gives the answer if it doesn't.
+    fn goes_on(&mut self, done: Done, now: Ms) -> Option<Done> {
+        let round = &mut self.round;
+        round.evicted = round.evicted.saturating_add(done.evicted);
+        let evicted = round.evicted;
+        let pages = round.wanted.pages.saturating_sub(evicted);
+        let passed = core::mem::take(&mut round.passed);
+        if !passed || pages == 0 || now >= round.wanted.until {
+            return Some(Done { evicted, ..done });
+        }
+        let rest = Wanted {
+            pages,
+            ..round.wanted
+        };
+        self.registry.begin(self.key, done.ask, rest);
+        None
     }
 
     /// Looks for the memory server in the middle of a turn.
@@ -739,23 +877,37 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         Ok(())
     }
 
-    /// Changes this object with `f`, and hears the memory server before and
-    /// after that.
+    /// Has the work that commits left over done in pieces, whosever it is,
+    /// until a change can add so many pages, or there is no more.
+    fn make_room(&mut self, pages: u64) -> Result<(), Refused> {
+        while self.with(|s| s.make_way(s.is_narrow(pages)))? {
+            self.hear();
+        }
+        Ok(())
+    }
+
+    /// Changes this object of the manager's with `f`, which adds at most so
+    /// many pages, and hears the memory server before and after that.
     fn change<R>(
         &mut self,
         id: ObjectId,
-        f: impl FnOnce(&mut Storage<'m, M>) -> Result<R, Refused>,
+        manager: u32,
+        pages: u64,
+        f: impl FnOnce(&mut Self) -> Result<R, Refused>,
     ) -> Result<R, Refused> {
-        // If this fails, `f` says why: it checks whose the object is, and
-        // has to do the same work.
-        let _ = self.promote(id);
-        let r = self.with(f);
+        // Whose it is comes first, and only then how much it has to do.
+        self.with(|s| s.size_of(id, manager))?;
+        self.promote(id)?;
+        self.make_room(pages)?;
+        let r = f(self);
         self.hear();
         r
     }
 
     /// Writes back every dirty page of an object, if it is open, in parts,
-    /// and hears the memory server after each.
+    /// and hears the memory server between them. It doesn't after the last,
+    /// so that a close can end the memory at once: what a client writes
+    /// between the last part and that end is lost.
     fn write_back(&mut self, id: &ObjectId) -> Result<(), Refused> {
         let back = self.with(|s| match s.table.find(id) {
             Some(row) => Ok(s.write_back(row)?),
@@ -764,22 +916,20 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         let Some(mut back) = back else {
             return Ok(());
         };
-        loop {
-            let last = self.with(|s| Ok(s.write_part(&mut back)?))?;
+        while !self.with(|s| Ok(s.write_part(&mut back)?))? {
             self.hear();
-            if last {
-                return Ok(());
-            }
         }
+        Ok(())
     }
 
     /// All of a commit that comes before the store's own, in parts.
     fn write_back_all(&mut self, ids: &[ObjectId]) -> Result<(), Refused> {
+        self.hear();
         for id in ids {
-            self.promote(*id)?;
             self.write_back(id)?;
+            self.hear();
         }
-        while self.with(|s| s.make_way(ids.len()))? {
+        while self.with(|s| s.make_way(s.is_crowded(ids.len())))? {
             self.hear();
         }
         // The store may make a checkpoint first.
@@ -787,6 +937,20 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             self.write_ahead(true);
         }
         Ok(())
+    }
+
+    /// The commit of these objects is done, whatever comes of this. If memory
+    /// is short, does what it left over (module docs).
+    fn leave_nothing(&mut self, ids: &[ObjectId]) {
+        if !core::mem::take(&mut self.pressed) {
+            return;
+        }
+        for &id in ids {
+            // An error, too little time among them, leaves it as it is.
+            while self.with(|s| s.promote(id)) == Ok(true) {
+                self.hear();
+            }
+        }
     }
 
     /// Makes an object of zeros and opens it, to grow to `maximum` octets.
@@ -797,7 +961,19 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         size: u64,
         maximum: u64,
     ) -> Result<Opened, Refused> {
-        self.with(|s| s.create(id, manager, size, maximum))
+        self.hear();
+        // An ID is free once a deletion is committed, which may have left
+        // work. One that isn't free has none that matters here.
+        let free = |s: &mut Storage<'m, M>| s.store.owner(id).map_err(|e| s.refused(e));
+        if self.with(free)?.is_none() {
+            self.promote(id)?;
+            // One that is too large is refused for that.
+            let size = if size > LARGEST { 0 } else { size };
+            self.make_room(size.div_ceil(PAGE))?;
+        }
+        let r = self.with(|s| s.create(id, manager, size, maximum));
+        self.hear();
+        r
     }
 
     /// Opens an object, to grow to `maximum` octets.
@@ -839,10 +1015,13 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             s.process.log(format_args!("{back}"));
         }
         written?;
-        self.with(|s| s.commit(ids))
+        self.with(|s| s.commit(ids))?;
+        self.leave_nothing(ids);
+        Ok(())
     }
 
-    /// Closes an object, with its changes kept in the store.
+    /// Closes an object, with its changes kept in the store, but for what a
+    /// client still writes meanwhile.
     pub fn close(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
         if !self.with(|s| s.can_close(id, manager))? {
             return Ok(());
@@ -854,17 +1033,58 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
 
     /// Makes an object so many octets long.
     pub fn resize(&mut self, id: ObjectId, manager: u32, size: u64) -> Result<(), Refused> {
-        self.change(id, |s| s.resize(id, manager, size))
+        let old = self.with(|s| s.size_of(id, manager))?;
+        let more = size.div_ceil(PAGE).saturating_sub(old.div_ceil(PAGE));
+        let more = if size > LARGEST { 0 } else { more };
+        self.change(id, manager, more, |s| {
+            let mut shorter = false;
+            let r = loop {
+                match s.with(|s| s.shorten(id, manager, size, !shorter)) {
+                    Ok(true) => shorter = true,
+                    Ok(false) => break s.with(|s| s.resize(id, manager, size)),
+                    Err(e) => break Err(e),
+                }
+                s.hear();
+            };
+            if r.is_err() && shorter {
+                s.with(|s| {
+                    s.drop_past(id, manager);
+                    // It wasn't offline before this call.
+                    s.kept()
+                })?;
+            }
+            r
+        })
     }
 
     /// Deletes an object, and closes it.
     pub fn delete(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
-        self.change(id, |s| s.delete(id, manager))
+        self.change(id, manager, 0, |s| s.with(|s| s.delete(id, manager)))
     }
 
     /// Drops every change of an object since its last commit, and closes it.
     pub fn revert(&mut self, id: ObjectId, manager: u32) -> Result<(), Refused> {
-        self.change(id, |s| s.revert(id, manager))
+        self.with(|s| s.owns(id, manager))?;
+        self.hear();
+        // What a commit left over stays: a revert doesn't touch it.
+        let mut begun = false;
+        let r = loop {
+            match self.with(|s| s.revert_some(id)) {
+                Ok(true) => begun = true,
+                Ok(false) => break self.with(|s| s.revert(id, manager)),
+                Err(e) => break Err(e),
+            }
+            self.hear();
+        };
+        let r = match r {
+            Err(_) if begun => self.with(|s| {
+                s.stop();
+                Err(Refused::Failed)
+            }),
+            r => r,
+        };
+        self.hear();
+        r
     }
 
     /// Gives an object an attribute.
@@ -875,7 +1095,9 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         attribute: u32,
         value: &[u8],
     ) -> Result<(), Refused> {
-        self.change(id, |s| s.set_attribute(id, manager, attribute, value))
+        self.change(id, manager, 0, |s| {
+            s.with(|s| s.set_attribute(id, manager, attribute, value))
+        })
     }
 
     /// Takes an attribute from an object.
@@ -885,7 +1107,9 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         manager: u32,
         attribute: u32,
     ) -> Result<(), Refused> {
-        self.change(id, |s| s.remove_attribute(id, manager, attribute))
+        self.change(id, manager, 0, |s| {
+            s.with(|s| s.remove_attribute(id, manager, attribute))
+        })
     }
 
     /// What to do now.
@@ -940,7 +1164,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
             Piece::Evict => {
                 drop(s);
                 let done = self.sweep();
-                self.clock.did();
+                self.clock.swept();
                 self.settle();
                 return done;
             }

@@ -135,6 +135,33 @@ fn a_flood_puts_nothing_off_for_ever() {
     assert_eq!(c.next(6, &wants), Next::Do(Piece::Work));
 }
 
+/// A client waits for the pages of an eviction, so one step of it follows
+/// each message. The other pieces have their turn all the same, after as many
+/// messages as without it.
+#[test]
+fn an_eviction_waits_for_one_message() {
+    let mut c = Clock::new(0, HZ);
+    c.did();
+    for round in 0..3 {
+        for n in 0..FLOOD {
+            let what = format!("round {round}, {n}");
+            assert_eq!(c.next(5, &ALL), receive(5), "{what}");
+            c.message();
+            assert_eq!(c.next(5, &ALL), Next::Do(Piece::Evict), "{what}");
+            c.swept();
+        }
+        assert_eq!(c.next(5, &ALL), Next::Do(Piece::Checkpoint));
+        c.did();
+    }
+    // With no message, one follows the other.
+    for _ in 0..5 {
+        assert_eq!(c.next(5, &ALL), receive(5));
+        c.nothing();
+        assert_eq!(c.next(5, &ALL), Next::Do(Piece::Evict));
+        c.swept();
+    }
+}
+
 /// A volume that takes no changes gets no checkpoint and no work, so the
 /// server doesn't spin. An eviction goes on: it gives memory back.
 #[test]
@@ -242,6 +269,8 @@ fn seeded_rounds() {
         // The oldest change that no checkpoint has.
         let mut oldest: Option<u64> = None;
         let mut waiting = 0;
+        // Messages since an eviction was asked for, or since its last step.
+        let mut before_evict = 0;
         for n in 0..2_000 {
             let what = format!("seed {seed}, round {n}");
             wants.evict |= rng.one_in(40);
@@ -258,6 +287,8 @@ fn seeded_rounds() {
                     if rng.one_in(3) {
                         waiting += u32::from(busy);
                         assert!(waiting <= FLOOD, "{what}: a flood");
+                        before_evict += u32::from(wants.evict);
+                        assert!(before_evict <= 1, "{what}: an eviction waits");
                         now += rng.below(5);
                         c.message();
                         if rng.one_in(2) {
@@ -273,14 +304,26 @@ fn seeded_rounds() {
                     }
                 }
                 Next::Do(piece) => {
-                    waiting = 0;
                     now += rng.below(20);
+                    if piece == Piece::Evict {
+                        before_evict = 0;
+                        // Some take many steps. None counts for the others.
+                        wants.evict = rng.one_in(2);
+                        let others = wants.checkpoint || wants.work;
+                        waiting = if others { waiting } else { 0 };
+                        c.swept();
+                        continue;
+                    }
+                    waiting = 0;
                     c.did();
                     match piece {
-                        Piece::Evict => wants.evict = false,
+                        Piece::Evict => unreachable!(),
                         Piece::Work => wants.work = rng.one_in(2),
                         Piece::Checkpoint => {
-                            assert!(!wants.evict, "{what}: an eviction goes first");
+                            assert!(
+                                !wants.evict || before_evict == 0,
+                                "{what}: an eviction goes first"
+                            );
                             c.checkpointed(now);
                             oldest = None;
                             wants.checkpoint = false;

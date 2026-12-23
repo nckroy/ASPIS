@@ -43,6 +43,7 @@ ok@m-create--reply	failed aspis.store/1!no_space
 ok@m-create--reply	failed aspis.store/1!volume_offline
 ok@m-create--reply	failed aspis.store/1!media_error
 ok@m-create--reply	failed aspis.store/1!too_many_open
+ok@m-create--reply	failed aspis.store/1!write_back_unfinished
 ok@m-create--reply	refused aspis.rpc/1!malformed
 ok@m-create--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-create--results	{"memory":{"cap":0},"errors":{"cap":1},"@3":"AQI"}
@@ -197,6 +198,7 @@ ok@m-resize--reply	failed aspis.store/1!no_space
 ok@m-resize--reply	failed aspis.store/1!over_maximum
 ok@m-resize--reply	failed aspis.store/1!volume_offline
 ok@m-resize--reply	failed aspis.store/1!media_error
+ok@m-resize--reply	failed aspis.store/1!write_back_unfinished
 ok@m-resize--reply	refused aspis.rpc/1!malformed
 ok@m-resize--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-resize--results	{"@1":"AQI"}
@@ -253,6 +255,7 @@ ok@m-delete--reply	ok
 ok@m-delete--reply	failed aspis.store/1!no_such_object
 ok@m-delete--reply	failed aspis.store/1!volume_offline
 ok@m-delete--reply	failed aspis.store/1!media_error
+ok@m-delete--reply	failed aspis.store/1!write_back_unfinished
 ok@m-delete--reply	refused aspis.rpc/1!malformed
 ok@m-delete--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-delete--results	{"@1":"AQI"}
@@ -341,6 +344,7 @@ ok@m-set-attribute--reply	failed aspis.store/1!invalid_attribute
 ok@m-set-attribute--reply	failed aspis.store/1!no_space
 ok@m-set-attribute--reply	failed aspis.store/1!volume_offline
 ok@m-set-attribute--reply	failed aspis.store/1!media_error
+ok@m-set-attribute--reply	failed aspis.store/1!write_back_unfinished
 ok@m-set-attribute--reply	refused aspis.rpc/1!malformed
 ok@m-set-attribute--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-set-attribute--results	{"@1":"AQI"}
@@ -382,6 +386,7 @@ ok@m-remove-attribute--reply	failed aspis.store/1!no_such_attribute
 ok@m-remove-attribute--reply	failed aspis.store/1!invalid_attribute
 ok@m-remove-attribute--reply	failed aspis.store/1!volume_offline
 ok@m-remove-attribute--reply	failed aspis.store/1!media_error
+ok@m-remove-attribute--reply	failed aspis.store/1!write_back_unfinished
 ok@m-remove-attribute--reply	refused aspis.rpc/1!malformed
 ok@m-remove-attribute--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
 ok@m-remove-attribute--results	{"@1":"AQI"}

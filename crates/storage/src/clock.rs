@@ -15,14 +15,17 @@
 //!    eviction, a checkpoint, or work that commits left over.
 //!
 //! A flood of messages would put the pieces off for ever, so after
-//! [`FLOOD`] messages in a row one piece is done anyway.
+//! [`FLOOD`] messages in a row one piece is done anyway. An eviction doesn't
+//! wait so long, since a client waits for its pages, and the memory server
+//! gives it 5 s: one step of it follows each message.
 //!
 //! **No piece makes the server deaf to the memory server**, whose requests
 //! to evict another thread receives ([`crate::ear`]). The server looks for
 //! one before each round, so one that comes in a piece waits for that piece
 //! and for nothing else.
 
-/// The messages in a row after which one piece is done.
+/// The messages in a row after which one piece is done, but for a step of an
+/// eviction, which follows the first.
 pub const FLOOD: u32 = 32;
 /// The most time between a change and the checkpoint that has it, and
 /// between a checkpoint and the second one that the store wants
@@ -84,8 +87,11 @@ pub struct Clock {
     /// Until when no checkpoint and no work are tried, since the last one
     /// failed.
     rest: [Option<u64>; 2],
-    /// Messages since the last piece, or since nothing came.
+    /// Messages since the last piece that wasn't a step of an eviction, or
+    /// since nothing came.
     messages: u32,
+    /// Whether one came since the last step of an eviction.
+    heard: bool,
     /// Whether the last receive ended with nothing.
     idle: bool,
 }
@@ -100,6 +106,7 @@ impl Clock {
             last: now,
             rest: [None; 2],
             messages: 0,
+            heard: false,
             idle: false,
         }
     }
@@ -119,6 +126,7 @@ impl Clock {
     /// A message was handled.
     pub fn message(&mut self) {
         self.messages = self.messages.saturating_add(1);
+        self.heard = true;
         self.idle = false;
     }
 
@@ -132,6 +140,13 @@ impl Clock {
     /// [`Clock::checkpointed`] too.
     pub fn did(&mut self) {
         self.messages = 0;
+        self.idle = false;
+    }
+
+    /// A step of an eviction was done. It doesn't count for the others, or
+    /// they would wait for ever while one request follows another.
+    pub fn swept(&mut self) {
+        self.heard = false;
         self.idle = false;
     }
 
@@ -164,9 +179,11 @@ impl Clock {
             (Piece::Work, work),
         ];
         let due = |&(_, at): &(Piece, Option<u64>)| at.is_some_and(|at| at <= now);
-        if let Some((piece, _)) = all.into_iter().find(due)
-            && (self.idle || self.messages >= FLOOD)
-        {
+        let turn = |&(piece, _): &(Piece, Option<u64>)| match piece {
+            Piece::Evict => self.idle || self.heard,
+            _ => self.idle || self.messages >= FLOOD,
+        };
+        if let Some((piece, _)) = all.into_iter().filter(due).find(turn) {
             return Next::Do(piece);
         }
         let until = all.into_iter().filter_map(|(_, at)| at).min();

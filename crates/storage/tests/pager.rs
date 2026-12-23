@@ -1268,7 +1268,8 @@ fn a_request_to_evict_arrives_while_a_commit_leaves_work() {
 }
 
 /// Messages that never end can't put off an eviction, a checkpoint or the
-/// store's own work.
+/// store's own work. A step of an eviction follows each message, and one of
+/// the others 32 of them.
 #[test]
 fn a_flood_of_messages() {
     around(16).run(|w| {
@@ -1293,8 +1294,11 @@ fn a_flood_of_messages() {
                 Step::Do(piece) => {
                     w.server.work(piece);
                     pieces.push(piece);
+                    let steps = pieces.iter().filter(|&&p| p == Piece::Evict).count();
                     // The first had messages before the loop.
-                    assert!(messages >= FLOOD as usize * (pieces.len() - 1));
+                    let others = pieces.len() - steps;
+                    assert!(messages >= FLOOD as usize * others.saturating_sub(1));
+                    assert!(messages + 1 >= steps);
                 }
                 Step::Report => panic!("nothing stopped"),
             }
