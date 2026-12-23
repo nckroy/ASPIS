@@ -329,6 +329,18 @@ impl Entry {
         self
     }
 
+    /// A cache job for each run, beside its own job: `pages` reserved, of at
+    /// most `limit`, and a piece of 2^`piece_bits` octets for the memory
+    /// objects that the entry makes in it. The process gets the piece as
+    /// `cache_memory`. The entry comes after the memory server, if there is
+    /// one, so that it gets `cache_pager` too.
+    pub fn cache(mut self, pages: u32, limit: u32, piece_bits: u8) -> Entry {
+        self.record.jobs.cache_pages = pages;
+        self.record.jobs.cache_limit_pages = limit;
+        self.record.jobs.cache_piece_bits = piece_bits;
+        self
+    }
+
     /// A capability table of 2^`bits` slots for each run, from its piece. By
     /// default 2^8.
     pub fn table_bits(mut self, bits: u8) -> Entry {

@@ -123,7 +123,7 @@ pub fn serve(plan: &Plan<supervise::Rules>, starts: &Starts<'_>) {
         }
     }
     if let Some(q) = SURVEY.waiting() {
-        let jobs = jobs::accounts(&starts.slots.rows, &starts.root, q.entry);
+        let jobs = jobs::accounts(starts, q.entry);
         SURVEY.tell(q, jobs);
     }
 }
@@ -295,14 +295,12 @@ impl Monitor {
                     self.say(format_args!("the boot thread is busy; try again"));
                     return;
                 }
-                Some([None, _]) => self.say(format_args!("jobs of {name}: none")),
-                Some([Some(first), None]) => {
-                    self.say(format_args!("jobs of {name}: {}", Account(first)));
-                }
-                Some([Some(first), Some(run)]) => self.say(format_args!(
-                    "jobs of {name}: {}; its run's: {}",
+                Some([None, ..]) => self.say(format_args!("jobs of {name}: none")),
+                Some([Some(first), run, cache]) => self.say(format_args!(
+                    "jobs of {name}: {}{}{}",
                     Account(first),
-                    Account(run)
+                    More("run", run),
+                    More("cache", cache),
                 )),
             }
         }
@@ -381,6 +379,19 @@ fn level(l: Level) -> &'static str {
 /// As much of `text` as fits in `octets`, in whole characters.
 fn cut(text: &str, octets: usize) -> &str {
     text.get(..text.floor_char_boundary(octets)).unwrap_or(text)
+}
+
+/// The accounts of a job inside an entry's, as text: whose it is, and nothing
+/// if it isn't there.
+struct More(&'static str, Option<Pages>);
+
+impl fmt::Display for More {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.1 {
+            Some(is) => write!(f, "; its {}'s: {}", self.0, Account(is)),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A job's accounts, as text.

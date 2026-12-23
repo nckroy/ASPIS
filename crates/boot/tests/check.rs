@@ -163,6 +163,21 @@ fn rule_1_capability_names() {
             e.routes = seq(vec![route(name, Resource::LogWrite)]);
         }));
     }
+    // The same of the cache job's two.
+    for name in [CACHE_MEMORY, CACHE_PAGER] {
+        let named = |e: &mut Entry<'static>| {
+            e.routes = seq(vec![route(name, Resource::LogWrite)]);
+        };
+        passes(&with(STORE, named));
+        assert_eq!(
+            changed(STORE, |e| {
+                named(e);
+                cached(e);
+            }),
+            at(STORE, Reason::DuplicateCapabilityName),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -946,14 +961,6 @@ fn rule_13_a_reboot_entry_is_critical() {
     passes(&with(DRIVER, |e| e.critical = true));
 }
 
-// Rule 14.
-
-#[test]
-fn rule_14_what_is_not_built_yet() {
-    // After every other check of a cache job (rule 29).
-    assert_eq!(changed(STORE, cached), at(STORE, Reason::CacheNotBuilt));
-}
-
 // Rule 29.
 
 /// Gives an entry a cache job, as a storage server's is, and room for it in
@@ -965,13 +972,17 @@ fn cached(e: &mut Entry<'static>) {
     e.jobs.service_piece_bits = 19;
 }
 
-/// The refusal of the manifest whose store has a cache job, changed by `f`.
-/// One that is sound is refused for being asked for at all.
-fn cache(f: impl FnOnce(&mut Jobs<'static>)) -> Reason {
-    let refused = changed(STORE, |e| {
+/// The manifest whose store has a cache job, changed by `f`.
+fn with_cache(f: impl FnOnce(&mut Jobs<'static>)) -> Manifest<'static> {
+    with(STORE, |e| {
         cached(e);
         f(&mut e.jobs);
-    });
+    })
+}
+
+/// Why that is refused.
+fn cache(f: impl FnOnce(&mut Jobs<'static>)) -> Reason {
+    let refused = refusal(&with_cache(f));
     assert_eq!(refused.entry, Some(STORE));
     refused.reason
 }
@@ -989,8 +1000,7 @@ fn rule_29_a_cache_jobs_limit_and_piece() {
     let under = Reason::CacheLimitUnderPages;
     assert_eq!(cache(|j| j.cache_limit_pages = 255), under);
     assert_eq!(cache(|j| j.cache_limit_pages = 0), under);
-    let sound = Reason::CacheNotBuilt;
-    assert_eq!(cache(|j| j.cache_limit_pages = 256), sound);
+    passes(&with_cache(|j| j.cache_limit_pages = 256));
 
     // 32 rows of 4 KiB are 128 KiB.
     assert_eq!(MIN_CACHE_PIECE_BITS, 17);
@@ -998,12 +1008,12 @@ fn rule_29_a_cache_jobs_limit_and_piece() {
         let refused = cache(|j| j.cache_piece_bits = bits);
         assert_eq!(refused, Reason::BadCachePiece, "2^{bits}");
     }
-    assert_eq!(cache(|_| {}), sound);
+    passes(&with_cache(|_| {}));
     let large = |j: &mut Jobs<'_>| {
         j.cache_piece_bits = 22;
         j.service_piece_bits = 23;
     };
-    assert_eq!(cache(large), sound);
+    passes(&with_cache(large));
 }
 
 /// The cache job's pages and its piece are in every sum.
@@ -1059,11 +1069,10 @@ fn rule_29_the_memory_servers_rows() {
     passes(&m(32, 0, true));
     assert_eq!(refusal(&m(32, 1, true)), many);
     assert_eq!(refusal(&m(31, 2, true)), many);
-    let sound = |place| at(place, Reason::CacheNotBuilt);
-    assert_eq!(refusal(&m(31, 1, true)), sound(30));
-    assert_eq!(refusal(&m(30, 2, true)), sound(28));
+    passes(&m(31, 1, true));
+    passes(&m(30, 2, true));
     // Without one there are no rows to run out.
-    assert_eq!(refusal(&m(32, 1, false)), sound(31));
+    passes(&m(32, 1, false));
     assert_eq!(MAX_LENT_JOBS + 1, aspis_memory::settings::ROWS);
 }
 

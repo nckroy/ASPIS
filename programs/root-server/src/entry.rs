@@ -15,11 +15,12 @@ use core::cell::Cell;
 
 use aspis_boot::badge::{Message, Run};
 use aspis_boot::cells::{Offers, Work};
-use aspis_boot::check::{KEEP, KEEP_MEMORY};
+use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, KEEP, KEEP_MEMORY};
 use aspis_boot::manifest::types::{Entry, Manifest, Resource};
 use aspis_boot::plan::{Outcome, Step};
 use aspis_boot::{ENTRIES, env};
 use aspis_rt::exit::{Ending, PANIC, START_FAILED, ending};
+use aspis_rt::handoff::InPlace;
 use aspis_rt::interfaces::address_space::v1 as address_space;
 use aspis_rt::interfaces::job::v1 as job;
 use aspis_rt::interfaces::thread::v1 as thread;
@@ -41,7 +42,7 @@ use idl_rt::kernel::Slot;
 use idl_rt::view::Str;
 
 use crate::cores::Cores;
-use crate::lending::{self, Lender, Registered};
+use crate::lending::{self, Lender, Lent};
 use crate::memory::{Rest, used_pages};
 use crate::routes::{self, Answer, Boot};
 use crate::slots::{Place, SPAWNS_IN_NODE, Slots, copy, delete};
@@ -50,6 +51,13 @@ use crate::{cells, devices, entropy, grants, jobs, manager, watch};
 /// What a step gets that a later chunk builds. The plan logs the number as
 /// an error's.
 const NOT_YET: Outcome = Outcome::Failed(u32::MAX);
+
+/// Each entry's process, while there is one.
+pub type Processes = [Option<Process>; ENTRIES];
+
+/// It stays in its place: with it on B's stack, which has 256 KiB in all,
+/// there was no room left for a start (measured in C22).
+pub static PROCESSES: InPlace<Processes> = InPlace::new([const { None }; ENTRIES]);
 
 /// What B starts entries with.
 pub struct Starts<'b> {
@@ -81,9 +89,11 @@ pub struct Starts<'b> {
     /// The pages that each entry's spawn writes, once its executable was
     /// checked.
     pub pages: [Option<Pages>; ENTRIES],
-    pub processes: [Option<Process>; ENTRIES],
+    pub processes: &'static mut Processes,
     /// The free pages of each service job between two runs, once it had one.
     pub kept: [Cell<Option<u64>>; ENTRIES],
+    /// B's slots for each entry's cache job, once it had one.
+    pub caches: &'static mut jobs::Caches,
     /// The pages that are the root job's or lent, before any entry started.
     pub pool: Option<u64>,
     /// The memory server, and what it gets: the root job's job memory, whose
@@ -165,7 +175,9 @@ impl<'b> Starts<'b> {
                 if job != Outcome::Done {
                     return job;
                 }
-                let made = then(devices::give(self, &e, run), || jobs::cache_start(run));
+                let made = then(devices::give(self, &e, run), || {
+                    jobs::cache_start(self, &e, run)
+                });
                 // A step that fails undoes its own part.
                 if made != Outcome::Done {
                     jobs::undo_start(self, run, first);
@@ -230,10 +242,9 @@ impl<'b> Starts<'b> {
             Step::Teardown(run) => watch::teardown(self, run),
             Step::EndJob(run) => {
                 let ended = watch::end_job(self, run);
-                // The plan takes the job for gone whatever comes of this.
-                let cache = jobs::cache_end(run);
+                // The plan takes the jobs for gone whatever came of it.
                 devices::ended(self, run);
-                then(ended, || cache)
+                ended
             }
             #[cfg(aspis_test_build)]
             Step::Fault(run) => self.make_fault(run),
@@ -364,7 +375,7 @@ impl<'b> Starts<'b> {
         };
         // The copies for the routes, which the process gets copies of.
         let mut given = Given::default();
-        let outcome = match self.name_all(&e, run, &mut given) {
+        let outcome = match self.name_all(&e, run, lent.as_ref(), &mut given) {
             Ok(()) => self.spawn(&e, run, prefix, environment, &given, lent.as_ref()),
             Err((what, error)) => {
                 log!(ERROR, "{name}: no copy of {what}: error {error}");
@@ -381,12 +392,13 @@ impl<'b> Starts<'b> {
         outcome
     }
 
-    /// Names what the process gets: its endpoints, its keep objects, its
-    /// grants, and a copy for each route.
+    /// Names what the process gets: its endpoints, its keep objects, what it
+    /// has of its cache job, its grants, and a copy for each route.
     fn name_all(
         &self,
         e: &Entry<'static>,
         run: Run,
+        lent: Option<&Lent>,
         to: &mut Given,
     ) -> Result<(), (&'static str, u32)> {
         let rows = &self.slots.rows;
@@ -398,6 +410,12 @@ impl<'b> Starts<'b> {
         }
         if e.jobs.keep_pages > 0 {
             to.name(KEEP_MEMORY, rows.slot(run.entry, Place::KeepObject).address)?;
+        }
+        if let Some(address) = jobs::cache_memory(self, run.entry) {
+            to.name(CACHE_MEMORY, address)?;
+        }
+        if let Some(address) = lent.and_then(Lent::pager) {
+            to.name(CACHE_PAGER, address)?;
         }
         for (name, address) in self.devices.named(run.entry) {
             to.name(name, address)?;
@@ -447,7 +465,7 @@ impl<'b> Starts<'b> {
         request_prefix: [u8; 8],
         environment: &[u8],
         given: &Given,
-        lent: Option<&Registered>,
+        lent: Option<&Lent>,
     ) -> Outcome {
         let name = &*e.name;
         let own = jobs::instance(&self.slots.rows, run.entry);
@@ -478,7 +496,7 @@ impl<'b> Starts<'b> {
             job: own,
             memory: piece,
             caller_thread: self.me,
-            memory_endpoint: lent.map(|r| Endpoint::from(Slot(r.runtime.address))),
+            memory_endpoint: lent.map(|r| Endpoint::from(Slot(r.runtime()))),
             manager_session: manager::session(run.entry).map(|a| Endpoint::from(Slot(a))),
             give_untyped: true,
             own_job: Some(own),

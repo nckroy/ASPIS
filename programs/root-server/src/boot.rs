@@ -42,7 +42,7 @@ use idl_rt::kernel::Slot;
 
 use crate::cores::{Controls, Cores};
 use crate::devices::Devices;
-use crate::entry::Starts;
+use crate::entry::{PROCESSES, Starts};
 use crate::lending::{self, Lender};
 use crate::memory::{self, Memory, root_and_lent};
 #[cfg(aspis_test_build)]
@@ -225,6 +225,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
         library,
         cpu_features: start.cpu_features(),
     });
+    let (Some(processes), Some(caches)) = (PROCESSES.take(), jobs::CACHES.take()) else {
+        panic!("the boot's work is done twice");
+    };
     let mut starts = Starts {
         m: &m,
         image,
@@ -240,8 +243,9 @@ pub fn run(start: &mut Start<'_>) -> ! {
         log_ring: given(start, "log_ring").0,
         devices,
         pages: [None; ENTRIES],
-        processes: [const { None }; ENTRIES],
+        processes,
         kept: [const { Cell::new(None) }; ENTRIES],
+        caches,
         pool: None,
         lender,
         pool_memory,
@@ -252,7 +256,7 @@ pub fn run(start: &mut Start<'_>) -> ! {
         original,
     };
     // After the engine's own first use of the root job's pages.
-    starts.pool = match root_and_lent(&root, |n| jobs::instance(&starts.slots.rows, n)) {
+    starts.pool = match root_and_lent(&root, || jobs::borrowers(&starts)) {
         Ok(n) => Some(n),
         Err((sum, all)) => {
             log!(ERROR, "at the start {sum} pages are to lend, of {all}");

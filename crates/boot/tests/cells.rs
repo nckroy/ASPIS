@@ -1130,12 +1130,13 @@ fn a_survey_answers_the_question_it_was_asked() {
     assert_eq!(q.entry, 3);
     // M gives up on it, and asks for something else before B answers.
     let second = s.ask(NODE);
-    s.tell(q, [Some(pages(10)), Some(pages(20))]);
+    s.tell(q, [Some(pages(10)), Some(pages(20)), Some(pages(40))]);
     assert_eq!(s.answer(second), None);
     let q = s.waiting().expect("the second question");
     assert_eq!(q.entry, NODE);
-    s.tell(q, [Some(pages(30)), None]);
-    assert_eq!(s.answer(second), Some([Some(pages(30)), None]));
+    let is = [Some(pages(30)), None, Some(pages(50))];
+    s.tell(q, is);
+    assert_eq!(s.answer(second), Some(is));
     assert_eq!(s.waiting(), None);
     // The count goes round.
     let round = u64::from(u32::MAX) << 32;
@@ -1145,8 +1146,8 @@ fn a_survey_answers_the_question_it_was_asked() {
     assert_eq!(s.waiting(), None);
     let asked = s.ask(0);
     let q = s.waiting().expect("a question");
-    s.tell(q, [None, Some(pages(1))]);
-    assert_eq!(s.answer(asked), Some([None, Some(pages(1))]));
+    s.tell(q, [None, Some(pages(1)), None]);
+    assert_eq!(s.answer(asked), Some([None, Some(pages(1)), None]));
 }
 
 /// The questions of the survey's model, each for the entry of its number.
@@ -1167,13 +1168,13 @@ enum Asks {
     /// Look for the answer, or give up on it.
     Look(Asked),
     /// The first and the last access of the numbers.
-    Read([bool; 2]),
+    Read([bool; 3]),
     HasRead,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Pair {
-    words: [u64; 10],
+    words: SurveyWords,
     asked: u8,
     b: Answers,
     m: Asks,
@@ -1184,7 +1185,8 @@ struct Pair {
 /// What B says of the entry `n`: another number of jobs each time.
 fn jobs(n: usize) -> Jobs {
     let first = Some(pages(10 * n as u64));
-    [first, first.filter(|_| n.is_multiple_of(2))]
+    let second = Some(pages(10 * n as u64 + 1)).filter(|_| n.is_multiple_of(2));
+    [first, second, second.filter(|_| n.is_multiple_of(4))]
 }
 
 /// Every state after `w`. `names` is false for a B that answers whatever

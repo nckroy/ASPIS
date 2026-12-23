@@ -126,7 +126,7 @@ pub fn teardown(on: &mut Starts<'_>, run: Run) -> Outcome {
     }
 }
 
-/// B: ends the job of a run whose process is gone, and says if a page of its
+/// B: ends the jobs of a run whose process is gone, and says if a page of its
 /// reservation didn't come back.
 pub fn end_job(on: &mut Starts<'_>, run: Run) -> Outcome {
     if on.processes.get(run.entry).is_some_and(Option::is_some) {

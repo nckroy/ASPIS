@@ -24,7 +24,6 @@
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering::Acquire, Ordering::Release};
 
-use aspis_boot::ENTRIES;
 use aspis_boot::check::BATCH_PAGES;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::originals::{self, Originals, pages};
@@ -261,17 +260,19 @@ pub fn used_pages(of: &Job) -> u64 {
 ///
 /// Otherwise the sum, and what it should have been. The memory server lends
 /// and takes back meanwhile, so it is made again up to [`COUNTS`] times.
-pub fn root_and_lent(root: &Job, jobs: impl Fn(usize) -> Job) -> Result<u64, (u64, u64)> {
-    let lent = |n| {
-        job::Calls::info(&jobs(n))
-            .map_or(0, |i| i.borrowed.saturating_sub(i.details.piece_borrowed))
+pub fn root_and_lent<I: Iterator<Item = Job>>(
+    root: &Job,
+    jobs: impl Fn() -> I,
+) -> Result<u64, (u64, u64)> {
+    let lent = |of| {
+        job::Calls::info(&of).map_or(0, |i| i.borrowed.saturating_sub(i.details.piece_borrowed))
     };
     let mut last = (0, 0);
     for _ in 0..COUNTS {
         let Ok(is) = job::Calls::info(root) else {
             continue;
         };
-        let sum = held(&is.details) + (0..ENTRIES).map(lent).sum::<u64>();
+        let sum = held(&is.details) + jobs().map(lent).sum::<u64>();
         if sum == is.reserved {
             return Ok(sum);
         }

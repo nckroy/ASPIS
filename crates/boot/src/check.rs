@@ -23,7 +23,7 @@
 //! | 11 | A manager's and a client's tables hold the grants |
 //! | 12 | The seed and the pool go to one entry. The restore eventcount goes to the entropy service, by its role, and to at most one other. A role is a node service's |
 //! | 13 | An entry whose end reboots the node is critical |
-//! | 14 | Nothing is asked for that isn't built yet |
+//! | 14 | None. It refused what wasn't built yet, and all of that is built: a passive endpoint since C21, a cache job since C22 |
 //! | 15 | No deadline is 0: nothing could meet it |
 //! | 16 | A condition's entry isn't of class `once`: a condition ends with its run, so whoever waits would have to look in time. Nor is one that others have a grant or an offered session of: after its clean exit nothing starts it again, and they could never start |
 //! | 17 | In a shutdown, no entry stops after one that it has a grant or an offered session of. One with `last` never stops |
@@ -201,6 +201,12 @@ pub const TABLE_BITS: core::ops::RangeInclusive<u8> = 8..=12;
 /// besides its own.
 pub const KEEP: &str = "keep";
 pub const KEEP_MEMORY: &str = "keep_memory";
+/// The capabilities an entry with a cache job gets besides its own: untyped
+/// memory of that job, new in each run; and if a memory server lends to the
+/// job, the session with which the process registers there as its pager
+/// (`aspis.memory.pager`).
+pub const CACHE_MEMORY: &str = "cache_memory";
+pub const CACHE_PAGER: &str = "cache_pager";
 /// The variable of the boot test's by which an entry gets an original of the
 /// pool's in its keep node, at the slot that it says. A production root
 /// server doesn't know it.
@@ -410,9 +416,6 @@ pub enum Reason {
     BadRoute,
     // Rule 13.
     RebootNotCritical,
-    // Rule 14.
-    /// The entry asks for a cache job, which would pass rule 29.
-    CacheNotBuilt,
     // Rule 15.
     /// `ready_within_ms`, `stop_within_ms`, `liveness_ms`, a condition's
     /// `within_ms` or the watchdog's time is 0.
@@ -594,7 +597,6 @@ impl fmt::Display for Reason {
             DuplicateRole => "has another entry's role",
             BadRoute => "has a route whose core or offer doesn't fit its resource",
             RebootNotCritical => "reboots the node when it ends, and isn't critical",
-            CacheNotBuilt => "asks for a cache job, which isn't built yet",
             BadTable => "asks for a capability table that isn't of 2^8 to 2^12 slots",
             NoTime => "has a deadline of 0 ms, which nothing can meet",
             ConditionOfOnce => "makes a condition, and is a task that ends",
@@ -805,10 +807,13 @@ pub fn is_segment(s: &str) -> bool {
 }
 
 /// The name of capability `n` of an entry: its endpoints', its grants',
-/// its routes', and the keep node's and memory's.
+/// its routes', the keep node's and memory's, and its cache job's two,
+/// whether or not there is a memory server.
 fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
     let keep = (e.jobs.keep_slots_bits > 0).then_some(Name::from(KEEP));
     let memory = (e.jobs.keep_pages > 0).then_some(Name::from(KEEP_MEMORY));
+    let cache = [CACHE_MEMORY, CACHE_PAGER].map(Name::from);
+    let cache = cache.into_iter().filter(|_| e.jobs.cache_pages > 0);
     e.serves
         .iter()
         .map(|s| s.name)
@@ -816,6 +821,7 @@ fn capabilities<'a>(e: &Entry<'a>) -> impl Iterator<Item = Name<'a>> {
         .chain(e.routes.iter().map(|r| r.name))
         .chain(keep)
         .chain(memory)
+        .chain(cache)
 }
 
 /// Rule 1, and rule 11's count of an entry's capabilities.
@@ -916,8 +922,7 @@ fn cache(j: &Jobs<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 7, 8, 9 and 29, and then rule 14's cache. Adds what the entry takes
-/// to `sums`.
+/// Rules 7, 8, 9 and 29. Adds what the entry takes to `sums`.
 fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reason> {
     let j = &e.jobs;
     cache(j)?;
@@ -961,11 +966,6 @@ fn jobs(e: &Entry<'_>, inputs: &Inputs<'_>, sums: &mut Sums) -> Result<(), Reaso
             return Err(Reason::InstancePieceTooSmall);
         }
     }
-    // The last, so that a cache job is held to everything else first. C22's
-    // step 4 builds the job, and takes this away.
-    if j.cache_pages != 0 {
-        return Err(Reason::CacheNotBuilt);
-    }
     Ok(())
 }
 
@@ -994,6 +994,11 @@ fn piece_pages(bits: u8) -> u64 {
 /// run's piece, which the manifest doesn't count.
 pub fn instance_limit(e: &Entry<'_>) -> u64 {
     u64::from(e.jobs.limit_pages) + piece_pages(e.jobs.instance_piece_bits)
+}
+
+/// The same of the run's cache job.
+pub fn cache_limit(e: &Entry<'_>) -> u64 {
+    u64::from(e.jobs.cache_limit_pages) + piece_pages(e.jobs.cache_piece_bits)
 }
 
 /// The limit of an entry's service job, in pages: what a run may hold, what

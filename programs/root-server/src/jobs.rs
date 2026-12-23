@@ -13,22 +13,33 @@
 //! entries' half of the bank, since a job's record is its parent's. Its
 //! piece is one of that half's too, and holds everything else that lasts.
 //!
-//! **A third job, for a storage server's cache** (C22; ADR 0077, rule 7):
-//! [`cache_start`] and [`cache_end`] are its place. Its slots are B's own
-//! ([`crate::slots::Slots::own`]), since a row has none left.
+//! **A third job, for a storage server's cache** (C22; ADR 0077, rule 7),
+//! if the manifest gives an entry one. It is in the service job too, beside
+//! the instance job, and lasts as long as that: [`cache_start`] makes it and
+//! [`cache_end`] ends it. Nothing runs in it. Its piece goes to the process,
+//! which makes the memory objects in it that others map, and so their pages
+//! are the cache job's. When it ends, so do they, whoever has them mapped.
+//! Its slots are B's own ([`CacheSlots`]), since a row has none left.
+//!
+//! **In a boot without a memory server** a cache job has no memory endpoint.
+//! So the kernel refuses it at once what is past its reservation, and
+//! nobody lends to it. Only the boot test has such a boot.
 
 use core::cell::Cell;
 
 use aspis_boot::badge::{Message, Run};
 #[cfg(aspis_test_build)]
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
-use aspis_boot::check::{gets_pool, instance_limit, reserved_pages, service_limit, share_on};
+use aspis_boot::check::{
+    cache_limit, gets_pool, instance_limit, reserved_pages, service_limit, share_on,
+};
 #[cfg(aspis_test_build)]
 use aspis_boot::env;
 use aspis_boot::manifest::consts::MAX_SERVES;
 use aspis_boot::manifest::types::{Entry, Manifest};
 use aspis_boot::plan::Outcome;
 use aspis_boot::{ENTRIES, originals};
+use aspis_rt::handoff::InPlace;
 use aspis_rt::interfaces::cnode::v1::types::Rights;
 use aspis_rt::interfaces::endpoint::v1 as endpoint;
 use aspis_rt::interfaces::job::v1::{self as job, types::Unit};
@@ -40,7 +51,7 @@ use idl_rt::kernel::Slot;
 
 use crate::cores::Cores;
 use crate::entry::Starts;
-use crate::lending;
+use crate::lending::{self, Of};
 use crate::memory::{
     self, Memory, NotLent, code, free_pages, held_below, root_and_lent, set_job_endpoint,
 };
@@ -120,7 +131,8 @@ pub fn half_of(memory: &Memory<'_>) -> u64 {
 /// What the boot monitor shows of the jobs of the entry at `place`, or of
 /// the root job for any place past the entries.
 #[cfg(aspis_test_build)]
-pub fn accounts(rows: &Rows, root: &Job, place: usize) -> aspis_boot::cells::Jobs {
+pub fn accounts(on: &Starts<'_>, place: usize) -> aspis_boot::cells::Jobs {
+    let rows = &on.slots.rows;
     let pages = |of: Job| {
         let d = job::Calls::info(&of).ok()?.details;
         Some(aspis_boot::cells::Pages {
@@ -131,9 +143,13 @@ pub fn accounts(rows: &Rows, root: &Job, place: usize) -> aspis_boot::cells::Job
         })
     };
     if place >= ENTRIES {
-        return [pages(Job::from(root.slot())), None];
+        return [pages(Job::from(on.root.slot())), None, None];
     }
-    [pages(service(rows, place)), pages(instance(rows, place))]
+    [
+        pages(service(rows, place)),
+        pages(instance(rows, place)),
+        cache(on, place).and_then(pages),
+    ]
 }
 
 /// The untyped memory for the record of an instance job: the least there is,
@@ -147,6 +163,9 @@ enum Part {
     Giver,
     /// The same, for the record of each run's job.
     Record,
+    /// The same two of the runs' cache jobs.
+    CacheGiver,
+    CacheRecord,
     KeepNode,
     KeepObject,
     /// The endpoint of this place in the manifest's list.
@@ -175,21 +194,28 @@ fn mark(endpoint: &CSlot) -> Result<(), u32> {
 /// 0051, rule 3): the kernel marks one only while it has no other capability
 /// and nobody waits at it. Without the mark its server doesn't start, so a
 /// failure is the entry's.
-fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
-    let j = &e.jobs;
-    let mut parts = [None; 4 + MAX_SERVES as usize];
+fn make_lasting(on: &Starts<'_>, e: &Entry<'_>, place: usize) -> Result<(), u32> {
+    let (j, rows) = (&e.jobs, &on.slots.rows);
+    let cache = match j.cache_pages {
+        0 => None,
+        _ => Some(cache_slots(on, place).ok_or(0u32)?),
+    };
+    let mut parts = [None; 6 + MAX_SERVES as usize];
     let keep_node = (j.keep_slots_bits > 0).then_some(Part::KeepNode);
     let keep_object = (j.keep_pages > 0).then_some(Part::KeepObject);
     let endpoints = (0..e.serves.len()).map(Part::Endpoint);
     let all = [
         Some(Part::Giver),
         Some(Part::Record),
+        cache.map(|_| Part::CacheGiver),
+        cache.map(|_| Part::CacheRecord),
         keep_node,
         keep_object,
     ];
     let bits = |p| match p {
         Part::Giver => j.instance_piece_bits,
-        Part::Record => RECORD_BITS,
+        Part::Record | Part::CacheRecord => RECORD_BITS,
+        Part::CacheGiver => j.cache_piece_bits,
         Part::KeepNode => Object::CNode(j.keep_slots_bits).bits(),
         Part::KeepObject => size::MEMORY_OBJECT,
         Part::Endpoint(_) => Object::Endpoint.bits(),
@@ -221,6 +247,14 @@ fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
                 1,
                 &rows.slot(place, Place::InstanceRecord),
             ),
+            Part::CacheGiver | Part::CacheRecord => {
+                let to = cache.map(|c| match p {
+                    Part::CacheGiver => c.giver,
+                    _ => c.record,
+                });
+                let to = to.ok_or(0u32)?;
+                from.retype(Object::Untyped(bits(p)), 1, &to)
+            }
             Part::KeepNode => {
                 let what = Object::CNode(j.keep_slots_bits);
                 from.retype(what, 1, &rows.slot(place, Place::KeepNode))
@@ -252,7 +286,7 @@ fn make_lasting(e: &Entry<'_>, place: usize, rows: &Rows) -> Result<(), u32> {
 pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
     let name = &*e.name;
     let rows = &on.slots.rows;
-    if first && let Err(n) = make_lasting(e, run.entry, rows) {
+    if first && let Err(n) = make_lasting(on, e, run.entry) {
         return failed(name, "its lasting memory", n);
     }
     #[cfg(aspis_test_build)]
@@ -282,7 +316,7 @@ pub fn start(on: &Starts<'_>, e: &Entry<'_>, run: Run, first: bool) -> Outcome {
     Outcome::Done
 }
 
-/// Undoes a [`start`] whose next part failed: the instance job, and on the
+/// Undoes a [`start`] whose next part failed: the run's jobs, and on the
 /// first run what lasts, so that the next start is a first one again.
 pub fn undo_start(on: &Starts<'_>, run: Run, first: bool) {
     // Its trouble comes second to that of the part that failed.
@@ -417,21 +451,25 @@ pub fn stop(on: &Starts<'_>, run: Run) -> Outcome {
     }
 }
 
-/// Ends the instance job. Only [`crate::watch::end_job`] calls it, which
-/// knows that the process is gone.
+/// Ends the run's jobs. Only [`crate::watch::end_job`] calls it, which knows
+/// that the process is gone.
 pub fn end(on: &Starts<'_>, run: Run) -> Outcome {
     let ended = job::Calls::end(&instance(&on.slots.rows, run.entry));
     #[cfg(aspis_test_build)]
     let still = borrows(on, run.entry);
-    lending::unregister(on, run.entry);
+    lending::unregister(on, run.entry, Of::Run);
     clear(&on.slots.rows, run.entry);
+    // However the first end went.
+    let cache = cache_end(on, run);
     if ended.is_ok() {
+        // Both jobs are gone, and all that they had is the service job's
+        // again.
         came_back(on, run);
         #[cfg(aspis_test_build)]
         log_borrowed(on, run, still);
     }
     match ended {
-        Ok(()) => Outcome::Done,
+        Ok(()) => cache,
         Err(e) => Outcome::Failed(code(&e)),
     }
 }
@@ -458,7 +496,7 @@ fn came_back(on: &Starts<'_>, run: Run) {
             Some(0) => {}
             n => log!(ERROR, "after {name}'s end a job still has {n:?} pages"),
         }
-        let all = match root_and_lent(&on.root, |n| instance(&on.slots.rows, n)) {
+        let all = match root_and_lent(&on.root, || borrowers(on)) {
             Ok(n) => n,
             Err((sum, all)) => {
                 log!(
@@ -503,7 +541,7 @@ fn log_borrowed(on: &Starts<'_>, run: Run, still: Option<(u64, u64)>) {
         log!(ERROR, "{}'s ended job still borrows {still:?}", &*name);
         return;
     };
-    let all = root_and_lent(&on.root, |n| instance(&on.slots.rows, n));
+    let all = root_and_lent(&on.root, || borrowers(on));
     let grown = all.ok().and_then(|n| n.checked_sub(on.pool?));
     if let Some(grown) = grown {
         log!(
@@ -517,16 +555,120 @@ fn log_borrowed(on: &Starts<'_>, run: Run, still: Option<(u64, u64)>) {
 /// How many free pages the memory server's job must have at any time.
 const SPARE_PAGES: u64 = 64;
 
-/// C22: makes a run's cache job, right after its instance job. For now it
-/// does nothing: the checks refuse an entry that asks for one.
-pub fn cache_start(run: Run) -> Outcome {
-    let _ = run;
-    Outcome::Done
+/// B's own slots for the cache job of an entry that has one, from its first
+/// start on.
+#[derive(Clone, Copy)]
+pub struct CacheSlots {
+    /// Untyped memory of the service job, for the piece and for the record of
+    /// each run's cache job ([`make_lasting`]).
+    giver: CSlot,
+    record: CSlot,
+    /// The run's: the cache job's piece, untyped memory of that job, and the
+    /// job.
+    piece: CSlot,
+    job: CSlot,
+    /// Whether there is a job now.
+    is: bool,
 }
 
-/// C22: ends the cache job, right after the instance job's end, however that
-/// went.
-pub fn cache_end(run: Run) -> Outcome {
-    let _ = run;
-    Outcome::Done
+/// Those of every entry, once it had a cache job.
+pub type Caches = [Cell<Option<CacheSlots>>; ENTRIES];
+
+/// It stays in its place, as [`crate::entry::PROCESSES`] does.
+pub static CACHES: InPlace<Caches> = InPlace::new([const { Cell::new(None) }; ENTRIES]);
+
+/// The slots for an entry's cache job. None if there are none left.
+fn cache_slots(on: &Starts<'_>, entry: usize) -> Option<CacheSlots> {
+    let kept = on.caches.get(entry)?;
+    if kept.get().is_none() {
+        let slot = || on.slots.own.alloc();
+        kept.set(Some(CacheSlots {
+            giver: slot()?,
+            record: slot()?,
+            piece: slot()?,
+            job: slot()?,
+            is: false,
+        }));
+    }
+    kept.get()
+}
+
+/// The slots of the entry's cache job, while there is one.
+fn cache_now(on: &Starts<'_>, entry: usize) -> Option<CacheSlots> {
+    let kept = on.caches.get(entry)?.get();
+    kept.filter(|c| c.is)
+}
+
+/// The cache job of the entry's run, while there is one.
+pub fn cache(on: &Starts<'_>, entry: usize) -> Option<Job> {
+    cache_now(on, entry).map(|c| Job::from(Slot(c.job.address)))
+}
+
+/// The address of its piece, for the process.
+pub fn cache_memory(on: &Starts<'_>, entry: usize) -> Option<u64> {
+    cache_now(on, entry).map(|c| c.piece.address)
+}
+
+/// Every job that borrows from the root job: each run's, and its cache job.
+/// One that isn't there is named by an empty slot.
+pub fn borrowers<'o>(on: &'o Starts<'_>) -> impl Iterator<Item = Job> + 'o {
+    let runs = (0..ENTRIES).map(|n| instance(&on.slots.rows, n));
+    runs.chain((0..ENTRIES).filter_map(|n| cache(on, n)))
+}
+
+/// Makes a run's cache job, if the entry has one, right after its instance
+/// job. When a part fails, the caller's [`undo_start`] ends both.
+pub fn cache_start(on: &Starts<'_>, e: &Entry<'_>, run: Run) -> Outcome {
+    if e.jobs.cache_pages == 0 {
+        return Outcome::Done;
+    }
+    match make_cache(on, e, run) {
+        Ok(()) => Outcome::Done,
+        Err((what, n)) => failed(&e.name, what, n),
+    }
+}
+
+/// The cache job itself, with its reservation and its piece. An error says
+/// which part, and the kernel's number.
+fn make_cache(on: &Starts<'_>, e: &Entry<'_>, run: Run) -> Result<(), (&'static str, u32)> {
+    let service = service(&on.slots.rows, run.entry);
+    let part = |what| move |e: JobError| (what, code(&e));
+    let kept = on.caches.get(run.entry);
+    // `make_lasting` has them.
+    let slots = kept.and_then(Cell::get).ok_or(("its cache job", 0))?;
+    let (record, job) = (Slot(slots.record.address), slots.job.address);
+    job::Calls::make_child(&service, record, job, cache_limit(e)).map_err(part("its cache job"))?;
+    if let Some(kept) = kept {
+        kept.set(Some(CacheSlots { is: true, ..slots }));
+    }
+    let carve = |unit, amount, to| job::Calls::carve(&service, Slot(job), unit, amount, to);
+    carve(Unit::PAGES, e.jobs.cache_pages.into(), 0).map_err(part("its cache job's pages"))?;
+    let (giver, piece) = (slots.giver.address, slots.piece.address);
+    carve(Unit::PIECE, giver, piece)
+        .map(drop)
+        .map_err(part("its cache job's piece"))
+}
+
+/// Ends the cache job of a run, if there is one, after its instance job:
+/// every memory object that was made in it goes, with each mapping of it.
+/// Then it is taken off the memory server's list, which refuses a job that
+/// runs, and its memory is the service job's again.
+fn cache_end(on: &Starts<'_>, run: Run) -> Outcome {
+    let Some(slots) = cache_now(on, run.entry) else {
+        return Outcome::Done;
+    };
+    let ended = job::Calls::end(&Job::from(Slot(slots.job.address)));
+    lending::unregister(on, run.entry, Of::Cache);
+    revoke(&slots.giver);
+    revoke(&slots.record);
+    if let Some(kept) = on.caches.get(run.entry) {
+        kept.set(Some(CacheSlots { is: false, ..slots }));
+    }
+    match ended {
+        Ok(()) => Outcome::Done,
+        Err(e) => {
+            let name = on.entry(run.entry).name;
+            failed(&name, "the end of its cache job", code(&e))
+        }
+    }
 }

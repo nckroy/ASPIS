@@ -53,8 +53,9 @@ const SPAWN: Spawn = Spawn {
 
 kinds! {
     /// The kinds `boot-manifest` reaches: a record that doesn't decode, one
-    /// that passes, and every reason there is to refuse one.
-    pub const BOOT_KINDS = ["malformed", "passes"];
+    /// that passes, without a cache job and with one, and every reason there
+    /// is to refuse one.
+    pub const BOOT_KINDS = ["malformed", "passes", "passes-with-a-cache"];
     /// A reason's name.
     fn reason_kind(r: &Reason) {
         // More than the record's types allow, which only a manifest made in
@@ -104,7 +105,6 @@ kinds! {
         Reason::DuplicateRole => "duplicate-role",
         Reason::BadRoute => "bad-route",
         Reason::RebootNotCritical => "reboot-not-critical",
-        Reason::CacheNotBuilt => "cache-not-built",
         Reason::NoTime => "no-time",
         Reason::ConditionOfOnce => "condition-of-once",
         Reason::ManagerOfOnce => "manager-of-once",
@@ -233,7 +233,12 @@ pub fn run(data: &[u8], checker: Checker) -> Vec<&'static str> {
             };
             assert_eq!(on(same, Flavor::Production), Ok(sums), "in production");
             promises(&m, &sums, cores, flavor);
-            vec!["passes"]
+            let cache = m.entries.iter().any(|e| e.jobs.cache_pages > 0);
+            vec![if cache {
+                "passes-with-a-cache"
+            } else {
+                "passes"
+            }]
         }
     }
 }
@@ -251,7 +256,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     // request and so does all that needs.
     let mut needs: Vec<BTreeSet<usize>> = Vec::new();
     let mut numbers = BTreeSet::new();
-    let mut given = 0;
+    let (mut given, mut caches) = (0, 0);
     let mut granted = vec![0; entries.len()];
     let mut offers: Vec<BTreeMap<u16, _>> = vec![BTreeMap::new(); entries.len()];
     for (e, mine) in entries.iter().zip(&mut offers) {
@@ -317,9 +322,20 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
         needs.push(mine);
         namespace(e);
-        // The root server makes no cache job yet (C22).
-        let cache = (e.jobs.cache_limit_pages, e.jobs.cache_piece_bits);
-        assert!(e.jobs.cache_pages == 0 && cache == (0, 0), "a cache job");
+        // A cache job, which C22's storage server has: its piece and its
+        // record come out of the service piece beside the run's.
+        let j = &e.jobs;
+        let mut parts = (1u64 << j.instance_piece_bits) + (4 << 10);
+        if j.cache_pages > 0 {
+            caches += 1;
+            assert!(j.cache_limit_pages >= j.cache_pages, "a cache job's limit");
+            // 4 KiB for each of the 32 objects that may be open.
+            assert!(j.cache_piece_bits >= 17, "a cache job's piece");
+            parts += (1 << j.cache_piece_bits) + (4 << 10);
+        } else {
+            assert_eq!((j.cache_limit_pages, j.cache_piece_bits), (0, 0));
+        }
+        assert!(parts <= 1 << j.service_piece_bits, "a service piece");
 
         let t = &e.thread;
         assert!(t.priority <= t.max_priority && t.max_priority <= MAX_PRIORITY);
@@ -332,6 +348,14 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
         }
     }
     assert!(given <= MAX_GIVEN);
+    let pool = |e: &Entry<'_>| e.routes.iter().any(|r| r.resource == Resource::Pool);
+    // A memory server has 32 rows, and none for itself. One is left for a job
+    // that ends.
+    let lends = entries.iter().any(pool);
+    assert!(
+        !lends || entries.len() + caches <= 32,
+        "too many to lend to"
+    );
     assert!(granted.iter().all(|&n| n <= MAX_MANAGER_GRANTS));
     assert!(offers.iter().all(|o| o.len() <= MAX_OFFERS));
     let mut done = vec![false; entries.len()];
@@ -703,7 +727,7 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
             e.routes = seq(vec![route("a", Resource::SchedControl)]);
         }),
         ("reboot-not-critical", GATE, |e| e.critical = false),
-        ("cache-not-built", STORE, |e| {
+        ("with-a-cache", STORE, |e| {
             (e.jobs.cache_pages, e.jobs.cache_limit_pages) = (256, 1_024);
             e.jobs.cache_piece_bits = 17;
             e.jobs.service_piece_bits = 19;

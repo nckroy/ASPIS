@@ -800,8 +800,12 @@ pub struct Pages {
 }
 
 /// The jobs that one answer of a [`Survey`] is about: an entry's service
-/// job, and the instance job of its run. None for one that there isn't.
-pub type Jobs = [Option<Pages>; 2];
+/// job, the instance job of its run, and the run's cache job. None for one
+/// that there isn't.
+pub type Jobs = [Option<Pages>; JOBS];
+const JOBS: usize = 3;
+/// A survey's words, for the tests.
+pub type SurveyWords = [u64; 2 + 4 * JOBS];
 
 /// The numbers M asks B for (module docs). All its words start at 0.
 #[derive(Debug, Default)]
@@ -812,7 +816,7 @@ pub struct Survey {
     /// are, a bit each.
     answer: AtomicU64,
     /// B's, from the request to the answer.
-    numbers: [[AtomicU64; 4]; 2],
+    numbers: [[AtomicU64; 4]; JOBS],
 }
 
 /// A question of M's that B answers.
@@ -848,7 +852,7 @@ impl Survey {
         Survey {
             request: AtomicU64::new(0),
             answer: AtomicU64::new(0),
-            numbers: [const { [const { AtomicU64::new(0) }; 4] }; 2],
+            numbers: [const { [const { AtomicU64::new(0) }; 4] }; JOBS],
         }
     }
 
@@ -868,14 +872,14 @@ impl Survey {
     }
 
     /// The first half of [`Survey::answer`]: which jobs there are.
-    pub fn has_answer(&self, asked: Asked) -> Option<[bool; 2]> {
+    pub fn has_answer(&self, asked: Asked) -> Option<[bool; JOBS]> {
         let word = self.answer.load(Acquire);
-        ((word >> 32) as u32 == asked.0).then_some([word & 1 != 0, word & 2 != 0])
+        ((word >> 32) as u32 == asked.0).then(|| core::array::from_fn(|n| word >> n & 1 != 0))
     }
 
     /// The second half of [`Survey::answer`].
-    pub fn read_numbers(&self, there: [bool; 2]) -> Jobs {
-        let [a, b] = &self.numbers;
+    pub fn read_numbers(&self, there: [bool; JOBS]) -> Jobs {
+        let [a, b, c] = &self.numbers;
         let read = |from: &[AtomicU64; 4], there: bool| {
             let [free, reserved, borrowed, limit] = from.each_ref().map(|w| w.load(Acquire));
             there.then_some(Pages {
@@ -885,7 +889,7 @@ impl Survey {
                 limit,
             })
         };
-        [read(a, there[0]), read(b, there[1])]
+        [read(a, there[0]), read(b, there[1]), read(c, there[2])]
     }
 
     /// B: the question that has no answer yet.
@@ -908,7 +912,7 @@ impl Survey {
     /// The first half of [`Survey::tell`].
     pub fn write_numbers(&self, question: Question, jobs: Jobs) -> Told<'_> {
         let mut word = u64::from(question.asked.0) << 32;
-        for ((job, to), bit) in jobs.iter().zip(&self.numbers).zip([1, 2]) {
+        for ((job, to), bit) in jobs.iter().zip(&self.numbers).zip([1, 2, 4]) {
             let Some(p) = job else { continue };
             word |= bit;
             for (to, n) in to.iter().zip([p.free, p.reserved, p.borrowed, p.limit]) {
@@ -919,17 +923,20 @@ impl Survey {
     }
 
     /// Every word, for the tests to keep a state by.
-    pub fn words(&self) -> [u64; 10] {
-        let [[a, b, c, d], [e, f, g, h]] = &self.numbers;
-        [&self.request, &self.answer, a, b, c, d, e, f, g, h].map(|w| w.load(Acquire))
+    pub fn words(&self) -> SurveyWords {
+        let own = [&self.request, &self.answer].into_iter();
+        let mut all = own.chain(self.numbers.iter().flatten());
+        core::array::from_fn(|_| all.next().map_or(0, |w| w.load(Acquire)))
     }
 
     /// The survey with these words ([`Survey::words`]).
-    pub fn of_words([request, answer, a, b, c, d, e, f, g, h]: [u64; 10]) -> Survey {
+    pub fn of_words(words: SurveyWords) -> Survey {
+        let mut words = words.into_iter().map(AtomicU64::new);
+        let mut next = || words.next().unwrap_or_default();
         Survey {
-            request: request.into(),
-            answer: answer.into(),
-            numbers: [[a, b, c, d], [e, f, g, h]].map(|job| job.map(AtomicU64::new)),
+            request: next(),
+            answer: next(),
+            numbers: core::array::from_fn(|_| core::array::from_fn(|_| next())),
         }
     }
 }

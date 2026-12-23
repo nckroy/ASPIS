@@ -20,8 +20,18 @@
 //! isn't ready in time. A slow or refused `register` is logged, and only the
 //! entry isn't started.
 //!
+//! **A run may have a cache job too** ([`crate::jobs`]), which is registered
+//! right after the run's, as a job inside none that the server knows. The
+//! process gets the session of `aspis.memory.pager` for it, by which it
+//! registers as the pager that the server asks for the job's pages. A process
+//! that ran before the server came can't be given one any more. So an entry
+//! with a cache job comes after the memory server in the manifest.
+//!
+//! **A `register` can hold B for [`WITHIN_MS`],** times the scale, and a
+//! start with a cache job makes two. Nobody else is started meanwhile.
+//!
 //! A boot without a memory server registers nothing, and K lends to every
-//! job.
+//! job but the cache jobs.
 
 use core::cell::Cell;
 
@@ -31,6 +41,7 @@ use aspis_boot::cells::{Mark, Offers};
 use aspis_boot::check::{MANAGE_OFFER, gets_pool};
 use aspis_boot::manifest::types::Manifest;
 use aspis_interfaces::aspis::memory::manage::v1::{self as manage, errors::Error, methods};
+use aspis_rt::kernel::Job;
 use aspis_rt::slots::CSlot;
 use aspis_session::{Rt, Session};
 use idl_rt::cap::CapArg;
@@ -61,15 +72,50 @@ pub struct Lender {
     run: Cell<u16>,
     /// Whether it serves, and knows what ran before.
     serves: Cell<bool>,
-    /// The number of each entry's run with it, or 0.
-    numbers: [Cell<u32>; ENTRIES],
+    /// The number of each entry's run with it, or 0, and that of the run's
+    /// cache job.
+    numbers: [[Cell<u32>; 2]; ENTRIES],
 }
 
-/// What `register` brought for a run's start: the kernel's copy of the
-/// endpoint, and the session for the process.
-pub struct Registered {
-    pub kernel: CSlot,
-    pub runtime: CSlot,
+/// Which of a run's jobs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Of {
+    Run = 0,
+    Cache = 1,
+}
+
+impl Of {
+    /// What a line says after the entry's name.
+    fn said(self) -> &'static str {
+        match self {
+            Of::Run => "",
+            Of::Cache => "'s cache",
+        }
+    }
+
+    /// The job, if there is one.
+    fn job(self, on: &Starts<'_>, entry: usize) -> Option<Job> {
+        match self {
+            Of::Run => Some(jobs::instance(&on.slots.rows, entry)),
+            Of::Cache => jobs::cache(on, entry),
+        }
+    }
+}
+
+/// What `register` brought for a job: the kernel's copy of the endpoint, and
+/// the session for the process. That is `aspis.memory` for the run's own job,
+/// and `aspis.memory.pager` for its cache job, in which nothing runs.
+struct Registered {
+    of: Of,
+    kernel: CSlot,
+    session: CSlot,
+}
+
+/// The same for all of a run's jobs, for its start.
+pub struct Lent {
+    run: Registered,
+    cache: Option<Registered>,
 }
 
 impl Lender {
@@ -85,8 +131,13 @@ impl Lender {
             within_ms: WITHIN_MS.saturating_mul(scale.into()),
             run: Cell::new(0),
             serves: Cell::new(false),
-            numbers: [const { Cell::new(0) }; ENTRIES],
+            numbers: [const { [const { Cell::new(0) }; 2] }; ENTRIES],
         }
+    }
+
+    /// The place of a job's number.
+    fn number(&self, entry: usize, of: Of) -> Option<&Cell<u32>> {
+        self.numbers.get(entry)?.get(of as usize)
     }
 
     /// Whether there is one in this boot.
@@ -146,8 +197,13 @@ enum Refused {
     With(u32),
 }
 
-/// Asks once.
-fn register_once(on: &Starts<'_>, entry: usize) -> Option<Result<Registered, Refused>> {
+/// Asks once, for the job `from`.
+fn register_once(
+    on: &Starts<'_>,
+    entry: usize,
+    of: Of,
+    from: &Job,
+) -> Option<Result<Registered, Refused>> {
     let space = &on.slots.own;
     let kernel = kernel();
     let discard = |s: Option<CSlot>| {
@@ -159,14 +215,15 @@ fn register_once(on: &Starts<'_>, entry: usize) -> Option<Result<Registered, Ref
         let Some(job) = space.alloc() else {
             return Err(Refused::With(0));
         };
-        if let Err(n) = memory::derive(&jobs::instance(&on.slots.rows, entry), &job) {
+        if let Err(n) = memory::derive(from, &job) {
             space.free(job);
             return Err(Refused::With(n));
         }
         let req = methods::register::Request {
             job: CapArg::Share(&job),
             // The entry's service job isn't registered, so nothing that is
-            // has this one inside.
+            // has this one inside. A cache job isn't in the run's job, but
+            // beside it.
             within: 0,
             unknown_: Unknown::default(),
         };
@@ -176,14 +233,23 @@ fn register_once(on: &Starts<'_>, entry: usize) -> Option<Result<Registered, Ref
                 let r = got.reply;
                 let [kernel, runtime, pagers] =
                     [r.kernel, r.runtime, r.pagers].map(|c| got.caps.take(c));
-                // The process asks for one, if it is ever a pager.
-                discard(pagers);
-                match (kernel, runtime) {
-                    (Some(kernel), Some(runtime)) => {
-                        if let Some(n) = on.lender.numbers.get(entry) {
+                // The process asks for the pagers', if it is ever one for
+                // memory of its own.
+                let (session, other) = match of {
+                    Of::Run => (runtime, pagers),
+                    Of::Cache => (pagers, runtime),
+                };
+                discard(other);
+                match (kernel, session) {
+                    (Some(kernel), Some(session)) => {
+                        if let Some(n) = on.lender.number(entry, of) {
                             n.set(r.number);
                         }
-                        Ok(Registered { kernel, runtime })
+                        Ok(Registered {
+                            of,
+                            kernel,
+                            session,
+                        })
                     }
                     (a, b) => {
                         discard(a);
@@ -208,24 +274,40 @@ fn refused(e: &CallError<'_, Error<'_>>) -> Refused {
     }
 }
 
-/// Registers the job of the entry's run, which exists. None if no memory
+/// Registers the jobs of the entry's run, which exist. None if no memory
 /// server serves, or for the memory server itself, which never borrows. An
 /// error, the call's number, is logged.
-pub fn register(on: &Starts<'_>, entry: usize) -> Result<Option<Registered>, u32> {
+pub fn register(on: &Starts<'_>, entry: usize) -> Result<Option<Lent>, u32> {
     if !on.lender.serves.get() || on.lender.server.is_some_and(|(s, _)| s == entry) {
         return Ok(None);
     }
+    let run = register_job(on, entry, Of::Run)?.ok_or(0u32)?;
+    match register_job(on, entry, Of::Cache) {
+        Ok(cache) => Ok(Some(Lent { run, cache })),
+        Err(n) => {
+            run.done(on);
+            Err(n)
+        }
+    }
+}
+
+/// Registers one job. None if there isn't one.
+fn register_job(on: &Starts<'_>, entry: usize, of: Of) -> Result<Option<Registered>, u32> {
+    let Some(job) = of.job(on, entry) else {
+        return Ok(None);
+    };
     let name = on.entry(entry).name;
+    let said = of.said();
     let mut tries = 1;
     let began = now();
     loop {
-        match register_once(on, entry) {
+        match register_once(on, entry, of, &job) {
             // It has ended, which stops the boot.
             None => return Err(0),
             Some(Ok(r)) => {
                 if cfg!(aspis_test_build) {
                     let us = since_us(began);
-                    log!(INFO, "{} is registered after {us} us", &*name);
+                    log!(INFO, "{}{said} is registered after {us} us", &*name);
                 }
                 return Ok(Some(r));
             }
@@ -235,7 +317,7 @@ pub fn register(on: &Starts<'_>, entry: usize) -> Result<Option<Registered>, u32
                     Refused::Full => ("the memory server is full", 0),
                     Refused::With(n) => ("the memory server doesn't register it", n),
                 };
-                log!(ERROR, "{}: {why}: error {n}", &*name);
+                log!(ERROR, "{}{said}: {why}: error {n}", &*name);
                 return Err(n);
             }
         }
@@ -249,15 +331,42 @@ pub fn register(on: &Starts<'_>, entry: usize) -> Result<Option<Registered>, u32
 impl Registered {
     /// Has the kernel send the job's memory requests to the memory server.
     /// One that waits for K's answer is sent again.
-    pub fn switch(&self, on: &Starts<'_>, entry: usize) -> Result<(), u32> {
-        set_job_endpoint(&jobs::instance(&on.slots.rows, entry), self.kernel.address)
+    fn switch(&self, on: &Starts<'_>, entry: usize) -> Result<(), u32> {
+        let job = self.of.job(on, entry).ok_or(0u32)?;
+        set_job_endpoint(&job, self.kernel.address)
     }
 
     /// Deletes B's copies. The session isn't closed: the process has it.
-    pub fn done(self, on: &Starts<'_>) {
+    fn done(self, on: &Starts<'_>) {
         let kernel = kernel();
         on.slots.own.discard(&kernel, self.kernel);
-        on.slots.own.discard(&kernel, self.runtime);
+        on.slots.own.discard(&kernel, self.session);
+    }
+}
+
+impl Lent {
+    /// The session of `aspis.memory` for the process.
+    pub fn runtime(&self) -> u64 {
+        self.run.session.address
+    }
+
+    /// The session by which it registers as its cache job's pager.
+    pub fn pager(&self) -> Option<u64> {
+        self.cache.as_ref().map(|c| c.session.address)
+    }
+
+    /// From here on the memory server answers for both jobs.
+    pub fn switch(&self, on: &Starts<'_>, entry: usize) -> Result<(), u32> {
+        self.run.switch(on, entry)?;
+        self.cache.as_ref().map_or(Ok(()), |c| c.switch(on, entry))
+    }
+
+    /// Deletes B's copies.
+    pub fn done(self, on: &Starts<'_>) {
+        self.run.done(on);
+        if let Some(c) = self.cache {
+            c.done(on);
+        }
     }
 }
 
@@ -288,6 +397,14 @@ pub fn look(on: &Starts<'_>) {
                 log!(ERROR, "{}'s memory endpoint stays: error {n}", &*name);
             }
         }
+        if r.pager().is_some() {
+            let name = on.entry(entry).name;
+            log!(
+                ERROR,
+                "{} started before the memory server, which can't ask it for its cache's pages",
+                &*name
+            );
+        }
         r.done(on);
     }
     log!(
@@ -296,10 +413,10 @@ pub fn look(on: &Starts<'_>) {
     );
 }
 
-/// Takes the entry's run off the memory server's list. Its job has ended, and
-/// its record is still there.
-pub fn unregister(on: &Starts<'_>, entry: usize) {
-    let number = on.lender.numbers.get(entry).map_or(0, Cell::take);
+/// Takes a job of the entry's run off the memory server's list. It has ended,
+/// and its record is still there.
+pub fn unregister(on: &Starts<'_>, entry: usize, of: Of) {
+    let number = on.lender.number(entry, of).map_or(0, Cell::take);
     if number == 0 {
         return;
     }
@@ -319,6 +436,11 @@ pub fn unregister(on: &Starts<'_>, entry: usize) {
     if let Some(Err(Some(n))) = r {
         let n: u32 = n;
         let name = on.entry(entry).name;
-        log!(ERROR, "{} stays registered as {number}: error {n}", &*name);
+        let said = of.said();
+        log!(
+            ERROR,
+            "{}{said} stays registered as {number}: error {n}",
+            &*name
+        );
     }
 }
