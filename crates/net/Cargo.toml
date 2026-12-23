@@ -24,6 +24,12 @@ testing = []
 # For the test build of the server only: the flows of the tests' clients.
 test-flows = []
 
+# The two flows of network-time, which asks public servers for the time (C34c),
+# and TCP segments from the wire. A production build has them once its image
+# has that program. The tests in tests/time_*.rs run with it, in a command of
+# their own, and all others without it.
+time-flows = []
+
 [dependencies]
 # SHA3-256, for the identifiers of the node's addresses (RFC 7217).
 aspis-crypto = { workspace = true, features = ["sha3"] }
@@ -103,3 +109,19 @@ path = "tests/script.rs"
 [[test]]
 name = "name_servers"
 path = "tests/name_servers.rs"
+
+# With the feature `time-flows` alone, in a command of their own.
+[[test]]
+name = "time_flows"
+path = "tests/time_flows.rs"
+required-features = ["time-flows"]
+
+[[test]]
+name = "time_segments"
+path = "tests/time_segments.rs"
+required-features = ["time-flows"]
+
+[[test]]
+name = "time_strangers"
+path = "tests/time_strangers.rs"
+required-features = ["time-flows"]

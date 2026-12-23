@@ -70,6 +70,6 @@ pub use drops::{Counters, Dropped};
 pub use keep::Keep;
 pub use receive::{
     Address, Advertisement, Datagram, EXTENSION_OCTETS_MAX, EXTENSIONS_MAX, Echo, Local, Message,
-    Query, Received, RouterAdvertisement, Solicitation, receive,
+    Query, Received, RouterAdvertisement, Segment, Solicitation, receive,
 };
 pub use stack::Stack;

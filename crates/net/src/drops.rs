@@ -4,30 +4,31 @@
 //! Why a frame is dropped, and how often.
 
 /// Declares an enum of reasons with its list and names, so that they can't
-/// drift apart, and the type that counts them.
+/// drift apart, and the type that counts them. A reason with an `if` is there
+/// only if that is so.
 macro_rules! reasons {
     (
         $(#[$em:meta])* pub enum $Reason:ident;
         $(#[$cm:meta])* pub struct $Counters:ident;
-        $($(#[$m:meta])* $variant:ident => $name:literal,)+
+        $($(#[$m:meta])* $variant:ident => $name:literal $(if $c:meta)?,)+
     ) => {
         $(#[$em])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         pub enum $Reason {
-            $($(#[$m])* $variant,)+
+            $($(#[$m])* $(#[cfg($c)])? $variant,)+
         }
 
         impl $Reason {
             /// Every reason, in order.
-            pub const ALL: &[Self] = &[$(Self::$variant,)+];
+            pub const ALL: &[Self] = &[$($(#[cfg($c)])? Self::$variant,)+];
 
             /// Every reason's name, in the same order.
-            pub const NAMES: &[&'static str] = &[$($name,)+];
+            pub const NAMES: &[&'static str] = &[$($(#[cfg($c)])? $name,)+];
 
             /// Its name, for a log or a test.
             pub const fn name(self) -> &'static str {
                 match self {
-                    $(Self::$variant => $name,)+
+                    $($(#[cfg($c)])? Self::$variant => $name,)+
                 }
             }
         }
@@ -141,6 +142,10 @@ reasons! {
     UdpNoChecksum => "udp-no-checksum",
     /// Its checksum is wrong.
     UdpChecksum => "udp-checksum",
+    /// A TCP segment shorter than its header.
+    TcpLength => "tcp-length" if feature = "time-flows",
+    /// Its checksum is wrong.
+    TcpChecksum => "tcp-checksum" if feature = "time-flows",
     // ---- The source, now that the message is known ----
     /// From an address of our own, assigned or tentative, and not a
     /// neighbor advertisement.
@@ -150,6 +155,9 @@ reasons! {
     // ---- UDP ----
     /// A datagram to a multicast group.
     UdpGroup => "udp-group",
+    // ---- TCP ----
+    /// A segment to a multicast group.
+    TcpGroup => "tcp-group" if feature = "time-flows",
     // ---- ICMPv6 ----
     /// An ICMPv6 error, which we ignore. Packet Too Big is one.
     IcmpError => "icmp-error",

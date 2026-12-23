@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The frames that a node sends: solicitations and advertisements for
-//! neighbors, solicitations for routers, multicast reports, echo replies
-//! and UDP datagrams. Nothing else, and no ICMPv6 errors.
+//! neighbors, solicitations for routers, multicast reports, echo replies,
+//! UDP datagrams, and TCP segments whose headers a client wrote. Nothing
+//! else, and no ICMPv6 errors.
 //!
 //! [`write()`] sets what the RFCs fix: hop limit 255 for neighbor
 //! discovery, and hop limit 1 and the router alert for a report. Whom a
@@ -13,12 +14,12 @@ use core::net::Ipv6Addr;
 
 use crate::{
     Mac,
-    checksum::{self, ICMPV6, UDP},
+    checksum::{self, ICMPV6, TCP, UDP},
     nd::{NONCE, SOURCE_LINK, TARGET_LINK},
     octets::Writer,
     receive::{
         ADVERTISEMENT, ECHO_REPLY, ETHER, ETHER_IPV6, HOP_BY_HOP, IPV6, PADN, REPORT, ROUTER_ALERT,
-        ROUTER_SOLICITATION, SOLICITATION,
+        ROUTER_SOLICITATION, SOLICITATION, TCP_HEADER,
     },
 };
 
@@ -117,6 +118,23 @@ pub enum Outgoing<'a> {
         /// How many routers it may cross.
         hop_limit: u8,
     },
+    /// RFC 9293. **Its ports and its checksum are written here,** whatever the
+    /// client's header has in their places. So it can't speak for another
+    /// flow. The rest of the header is the client's own affair.
+    Segment {
+        /// Our port.
+        source_port: u16,
+        /// The other end's port.
+        destination_port: u16,
+        /// The two bits of explicit congestion notification. Higher bits
+        /// are ignored.
+        ecn: u8,
+        /// Its header of at least 20 octets, and what it carries. A shorter
+        /// one isn't written.
+        octets: &'a [u8],
+        /// How many routers it may cross.
+        hop_limit: u8,
+    },
 }
 
 impl Writer<'_> {
@@ -145,17 +163,20 @@ pub fn write(out: &mut [u8], path: &Path, message: &Outgoing<'_>) -> Option<usiz
     let length = room - w.rest.len();
     let packet = rest.get_mut(before..length)?;
 
-    let upper = if let Outgoing::Datagram { .. } = message {
-        let length = u16::try_from(packet.len()).ok()?;
-        packet.get_mut(4..6)?.copy_from_slice(&length.to_be_bytes());
-        UDP
-    } else {
-        ICMPV6
+    let upper = match message {
+        Outgoing::Datagram { .. } => {
+            let length = u16::try_from(packet.len()).ok()?;
+            packet.get_mut(4..6)?.copy_from_slice(&length.to_be_bytes());
+            UDP
+        }
+        Outgoing::Segment { .. } => TCP,
+        _ => ICMPV6,
     };
     let sum = checksum::upper_layer(&path.source, &path.destination, upper, packet, &[]);
     let (place, sum) = match upper {
         // Zero would say that there is no checksum (RFC 8200, section 8.1).
         UDP => (6..8, if sum == 0 { 0xffff } else { sum }),
+        TCP => (16..18, sum),
         _ => (2..4, sum),
     };
     packet.get_mut(place)?.copy_from_slice(&sum.to_be_bytes());
@@ -244,6 +265,22 @@ fn body(w: &mut Writer<'_>, message: &Outgoing<'_>) -> Option<(u8, u8)> {
             w.put(&source_port.to_be_bytes())?;
             w.put(&destination_port.to_be_bytes())?;
             w.put(&[0; 4])?;
+            w.put(data)?;
+            (hop_limit, ecn)
+        }
+        Outgoing::Segment {
+            source_port,
+            destination_port,
+            ecn,
+            octets,
+            hop_limit,
+        } => {
+            let (header, data) = octets.split_first_chunk::<TCP_HEADER>()?;
+            let [_, _, _, _, between @ .., _, _, urgent_1, urgent_2] = header;
+            w.put(&source_port.to_be_bytes())?;
+            w.put(&destination_port.to_be_bytes())?;
+            w.put(between)?;
+            w.put(&[0, 0, *urgent_1, *urgent_2])?;
             w.put(data)?;
             (hop_limit, ecn)
         }
