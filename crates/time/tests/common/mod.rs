@@ -150,7 +150,12 @@ pub fn date(nanos: i128) -> Date {
 /// The clock of a run whose first try at the record found none, so that a
 /// person may confirm.
 pub fn ready() -> (Clock, Desk) {
-    let mut clock = Clock::new(build());
+    ready_from(build())
+}
+
+/// The same with an image of this date.
+pub fn ready_from(build: Date) -> (Clock, Desk) {
+    let mut clock = Clock::new(build);
     let mut desk = Desk::new(0);
     let mut keeper = Keeper::new();
     for _ in 0..8 {

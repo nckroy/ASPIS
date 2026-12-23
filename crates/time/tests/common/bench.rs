@@ -15,7 +15,7 @@ use aspis_interfaces::aspis::time::{
 use aspis_object_id::Uuid;
 use aspis_time::{
     Date,
-    clock::{Clock, Refused, Taken},
+    clock::{Agreed, Clock, NotAgreed, Refused, Taken},
     keeper::{
         CALL, Desk, FIRST_DELAY, Failure, Found, Identity, Job, Keeper, Report, Store, TRY, Wait,
     },
@@ -497,6 +497,27 @@ impl Bench {
             if go_back {
                 self.backs.push(number);
             }
+        }
+        self.hand_over();
+        got
+    }
+
+    /// Public servers agree on a time.
+    pub fn agreed(&mut self, time: Date, uncertainty: u64, at: u64) -> Result<Agreed, NotAgreed> {
+        let now = self.now();
+        let loading = self.store() == StoreState::LOADING;
+        let floor = self.clock.status(now).floor;
+        let got = self
+            .desk
+            .agreed(&mut self.clock, time, uncertainty, at, now);
+        assert_eq!(got == Err(NotAgreed::Loading), loading);
+        assert!(
+            self.clock.status(now).floor >= floor,
+            "it lowered the floor"
+        );
+        if got.is_ok() {
+            let guess = self.clock.now(now).unwrap();
+            self.said = guess.time.as_nanos() + i128::from(guess.uncertainty);
         }
         self.hand_over();
         got

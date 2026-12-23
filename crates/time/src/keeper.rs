@@ -23,10 +23,10 @@
 //! they can, whatever it found.
 //!
 //! **Nothing is written before the record was read, or known to be
-//! missing,** since it may hold a higher floor. A person's confirmation
-//! alone may replace a record that can't be read: one that doesn't decode,
-//! or one that the store calls damaged twice, the second time right before
-//! the write.
+//! missing,** since it may hold a higher floor. Only a person's
+//! confirmation or the public servers' agreement may replace a record that
+//! can't be read: one that doesn't decode, or one that the store calls
+//! damaged twice, the second time right before the write.
 //!
 //! **A record that is found drops the job at hand.** The clock takes it in
 //! first ([`Clock::take_in`]), and the desk then makes a new job, or none.
@@ -36,14 +36,16 @@
 //! **A confirmation is written twice.** At once with the floor alone, and
 //! again when a later reading has proven the hardware clock's offset
 //! ([`Clock::record`]). A run that ends in between has the floor, and asks
-//! the person again.
+//! the person again. **An agreement is a confirmation here,** with a number
+//! of the same counter. If it doesn't differ from the date that there was,
+//! the first write keeps the trust that was proven before.
 
 use aspis_interfaces::aspis::time::control::v1::types::StoreState;
 use aspis_object_id::Uuid;
 
 use crate::{
     Date, SECOND,
-    clock::{Clock, Refused, Taken},
+    clock::{Agreed, Clock, NotAgreed, Refused, Taken},
     record::{BadRecord, RECORD_MAX, Record, Trust},
 };
 
@@ -533,6 +535,26 @@ impl Desk {
         let number = clock.confirm(time, at, go_back, now)?;
         self.hold(clock, now);
         Ok(number)
+    }
+
+    /// Hands in the time of public servers ([`Clock::agreed`]), and has it
+    /// written. If it is refused and that takes the trust in the hardware
+    /// clock away, that is written.
+    pub fn agreed(
+        &mut self,
+        clock: &mut Clock,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+        now: u64,
+    ) -> Result<Agreed, NotAgreed> {
+        let agreed = clock.agreed(time, uncertainty, at, now);
+        if agreed.is_ok() {
+            self.hold(clock, now);
+        } else {
+            self.look(clock, now);
+        }
+        agreed
     }
 
     /// Has the record written once an hour, if there is a date, and at once

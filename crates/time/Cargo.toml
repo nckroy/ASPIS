@@ -56,6 +56,14 @@ name = "clock"
 path = "tests/clock.rs"
 
 [[test]]
+name = "agreed"
+path = "tests/agreed.rs"
+
+[[test]]
+name = "agreed_random"
+path = "tests/agreed_random.rs"
+
+[[test]]
 name = "world"
 path = "tests/world.rs"
 

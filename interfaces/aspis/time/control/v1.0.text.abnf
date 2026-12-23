@@ -53,9 +53,14 @@ m-clock--results--durable---value = %x22 m-clock--results--durable---value---dig
 m-clock--results--durable---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-clock--results--trust-stored = %x22 %s"trust_stored" %x22 ":" json-bool
+m-clock--results--by-person = %x22 %s"by_person" %x22 ":" m-clock--results--by-person---value
+m-clock--results--by-person---value = %x22 m-clock--results--by-person---value---digits %x22
+m-clock--results--by-person---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-clock--results--network = %x22 %s"network" %x22 ":" t-network-state
 m-clock--results---unknown = %x22 "@" m-clock--results---unknown-tag %x22 ":" json-bytes
 m-clock--results---unknown-tag = json-uint
-    ; constraint: in 9..65535
+    ; constraint: in 11..65535
 m-clock--results---unknowns = m-clock--results---unknown *( "," m-clock--results---unknown )
 m-clock--results---b0 = m-clock--results--time m-clock--results---a1 / m-clock--results--at m-clock--results---a2
 m-clock--results---a1 = "," m-clock--results--at m-clock--results---a2
@@ -65,7 +70,9 @@ m-clock--results---a4 = "," m-clock--results--store m-clock--results---a5
 m-clock--results---a5 = "," m-clock--results--confirmed m-clock--results---a6
 m-clock--results---a6 = "," m-clock--results--durable m-clock--results---a7
 m-clock--results---a7 = "," m-clock--results--trust-stored m-clock--results---a8
-m-clock--results---a8 = *1( "," m-clock--results---unknowns )
+m-clock--results---a8 = "," m-clock--results--by-person m-clock--results---a9
+m-clock--results---a9 = "," m-clock--results--network m-clock--results---a10
+m-clock--results---a10 = *1( "," m-clock--results---unknowns )
     ; constraint: ascending m-clock--results---unknown-tag
 m-clock--reply = %s"ok" [ SP m-clock--results ] / outcome-word SP error-ref
 
@@ -92,6 +99,47 @@ m-confirm--results---unknowns = m-confirm--results---unknown *( "," m-confirm--r
 m-confirm--results---a1 = *1( "," m-confirm--results---unknowns )
     ; constraint: ascending m-confirm--results---unknown-tag
 m-confirm--reply = %s"ok" [ SP m-confirm--results ] / outcome-word SP error-ref
+
+; method 4 "agreed": the request, strict
+m-agreed--args = "{" m-agreed--args--time "," m-agreed--args--uncertainty "," m-agreed--args--at "}"
+m-agreed--args--time = %x22 %s"time" %x22 ":" u1--t-date
+m-agreed--args--uncertainty = %x22 %s"uncertainty" %x22 ":" m-agreed--args--uncertainty---value
+m-agreed--args--uncertainty---value = %x22 m-agreed--args--uncertainty---value---digits %x22
+m-agreed--args--uncertainty---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-agreed--args--at = %x22 %s"at" %x22 ":" m-agreed--args--at---value
+m-agreed--args--at---value = %x22 m-agreed--args--at---value---digits %x22
+m-agreed--args--at---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-agreed--call = %s"aspis.time.control/1/agreed" SP object-id-text [ SP m-agreed--args ]
+
+; method 4 "agreed": the reply
+m-agreed--results = "{" m-agreed--results--number m-agreed--results---a1 "}"
+m-agreed--results--number = %x22 %s"number" %x22 ":" m-agreed--results--number---value
+m-agreed--results--number---value = %x22 m-agreed--results--number---value---digits %x22
+m-agreed--results--number---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-agreed--results---unknown = %x22 "@" m-agreed--results---unknown-tag %x22 ":" json-bytes
+m-agreed--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-agreed--results---unknowns = m-agreed--results---unknown *( "," m-agreed--results---unknown )
+m-agreed--results---a1 = *1( "," m-agreed--results---unknowns )
+    ; constraint: ascending m-agreed--results---unknown-tag
+m-agreed--reply = %s"ok" [ SP m-agreed--results ] / outcome-word SP error-ref
+
+; method 5 "trying": the request, strict
+m-trying--args = "{" m-trying--args--what "}"
+m-trying--args--what = %x22 %s"what" %x22 ":" t-network-state
+m-trying--call = %s"aspis.time.control/1/trying" SP object-id-text [ SP m-trying--args ]
+
+; method 5 "trying": the reply
+m-trying--results = "{" *1( m-trying--results---unknowns ) "}"
+    ; constraint: ascending m-trying--results---unknown-tag
+m-trying--results---unknown = %x22 "@" m-trying--results---unknown-tag %x22 ":" json-bytes
+m-trying--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-trying--results---unknowns = m-trying--results---unknown *( "," m-trying--results---unknown )
+m-trying--reply = %s"ok" [ SP m-trying--results ] / outcome-word SP error-ref
 
 ; error "not_a_clock": its detail
 e-not-a-clock = "{" *1( e-not-a-clock---unknowns ) "}"
@@ -153,11 +201,51 @@ e-clock-moved---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-clock-moved---unknowns = e-clock-moved---unknown *( "," e-clock-moved---unknown )
 
+; error "far_ahead_of_floor": its detail
+e-far-ahead-of-floor = "{" e-far-ahead-of-floor--floor e-far-ahead-of-floor---a1 "}"
+e-far-ahead-of-floor--floor = %x22 %s"floor" %x22 ":" u1--t-date
+e-far-ahead-of-floor---unknown = %x22 "@" e-far-ahead-of-floor---unknown-tag %x22 ":" json-bytes
+e-far-ahead-of-floor---unknown-tag = json-uint
+    ; constraint: in 2..65535
+e-far-ahead-of-floor---unknowns = e-far-ahead-of-floor---unknown *( "," e-far-ahead-of-floor---unknown )
+e-far-ahead-of-floor---a1 = *1( "," e-far-ahead-of-floor---unknowns )
+    ; constraint: ascending e-far-ahead-of-floor---unknown-tag
+
+; error "too_wide": its detail
+e-too-wide = "{" *1( e-too-wide---unknowns ) "}"
+    ; constraint: ascending e-too-wide---unknown-tag
+e-too-wide---unknown = %x22 "@" e-too-wide---unknown-tag %x22 ":" json-bytes
+e-too-wide---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-too-wide---unknowns = e-too-wide---unknown *( "," e-too-wide---unknown )
+
+; error "person_differs": its detail
+e-person-differs = "{" *1( e-person-differs---unknowns ) "}"
+    ; constraint: ascending e-person-differs---unknown-tag
+e-person-differs---unknown = %x22 "@" e-person-differs---unknown-tag %x22 ":" json-bytes
+e-person-differs---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-person-differs---unknowns = e-person-differs---unknown *( "," e-person-differs---unknown )
+
+; error "bad_state": its detail
+e-bad-state = "{" *1( e-bad-state---unknowns ) "}"
+    ; constraint: ascending e-bad-state---unknown-tag
+e-bad-state---unknown = %x22 "@" e-bad-state---unknown-tag %x22 ":" json-bytes
+e-bad-state---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-bad-state---unknowns = e-bad-state---unknown *( "," e-bad-state---unknown )
+
 ; problem
 t-problem---number = json-uint
-    ; constraint: not one of 1, 2, 3
+    ; constraint: not one of 1, 2, 3, 4
     ; constraint: at most 255
-t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" ) %x22 / t-problem---number
+t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" / %s"network_differs" ) %x22 / t-problem---number
+
+; network_state
+t-network-state---number = json-uint
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+    ; constraint: at most 255
+t-network-state = %x22 ( %s"absent" / %s"off" / %s"trying" / %s"no_address" / %s"no_name_server" / %s"no_answer" / %s"disagree" / %s"agreed" / %s"refused" ) %x22 / t-network-state---number
 
 ; store_state
 t-store-state---number = json-uint
