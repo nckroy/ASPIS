@@ -14,6 +14,11 @@
 //! | The time service refused it | After a delay |
 //! | Too few answered, or they don't agree | After a delay |
 //! | There is no address, no name server or no way | When the network says that something changed, or after [`LOOK_AGAIN`] |
+//! | It was broken off ([`Asker::break_off`]) | After a delay |
+//!
+//! **No round starts without random numbers** that no copy of the machine
+//! has ([`Outside::fresh`]). It asks for them every [`FRESH_AGAIN`], and says
+//! nothing to the time service while there are none.
 //!
 //! **A delay** begins with [`FIRST_DELAY`], and is half as long again each
 //! time, up to [`LAST_DELAY`]. A server that failed has one of its own, which
@@ -72,6 +77,8 @@ pub const LAST_DELAY: u64 = 3_600 * SECOND;
 pub const RATE_DELAY: u64 = 2 * 3_600 * SECOND;
 /// When to look again if the network can't be used and says nothing.
 pub const LOOK_AGAIN: u64 = 30 * SECOND;
+/// When to ask again for random numbers, if there are none.
+pub const FRESH_AGAIN: u64 = 2 * SECOND;
 /// How often a result is handed in again while the time service can't take
 /// it.
 pub const HAND_IN_AGAIN: u64 = 5 * SECOND;
@@ -145,9 +152,14 @@ pub trait Outside {
 
     /// The node's count now, in nanoseconds.
     fn now(&mut self) -> u64;
-    /// Fills `out` with random octets that nobody else was given. It has no
-    /// error, but `aspis_random::Random::fill` waits or fails after a restore
-    /// until the reseed. What the program does then isn't decided yet.
+    /// Readies the random numbers of one round, before it starts: numbers
+    /// that no copy of this machine has. False: there are none now, and no
+    /// round starts.
+    fn fresh(&mut self) -> bool;
+    /// Fills `out` with random octets that nobody else was given, of those
+    /// that [`Outside::fresh`] readied. It has no error. **When the machine
+    /// is restored, whoever calls [`Asker::step`] sends nothing more, and
+    /// ends the round with [`Asker::break_off`].**
     fn random(&mut self, out: &mut [u8]);
 
     /// Moves when the node's addresses, routes or name servers change.
@@ -386,6 +398,39 @@ impl<'a, T: Tls> Asker<'a, T> {
         until.unwrap_or(idle).max(out.now())
     }
 
+    /// Whether a round runs.
+    pub fn asks(&self) -> bool {
+        self.round.is_some()
+    }
+
+    /// Ends the round that runs, and throws away a result that wasn't taken
+    /// yet. **It is for what no server can help:** the machine was restored
+    /// from a snapshot, so another copy of it may use the same numbers, or
+    /// the session with the network's server is gone, and the flows with it.
+    /// Nobody's delay grows, and the server that was being asked isn't asked
+    /// again at once. Without either, it does nothing.
+    pub fn break_off(&mut self, out: &mut impl Outside<Tls = T>, time: &mut impl TimeService) {
+        let round = self.round.take();
+        if round.is_none() && self.kept.take().is_none() {
+            return;
+        }
+        let now = out.now();
+        if let Some((mut attempt, _)) = round.and_then(|r| r.now) {
+            attempt.stop(out);
+            let kiss = attempt.kiss();
+            if let Some(row) = self.rows.get_mut(attempt.server()) {
+                row.due = now.saturating_add(FIRST_DELAY);
+                if let Some(kiss) = kiss {
+                    row.obey(kiss, now);
+                }
+            }
+        }
+        match Self::hindrance(out) {
+            Some(what) => self.block(now, what, time),
+            None => self.fail(now),
+        }
+    }
+
     /// Takes note of what changed outside.
     fn look(&mut self, out: &mut impl Outside, time: &mut impl TimeService) {
         let now = out.now();
@@ -493,6 +538,12 @@ impl<'a, T: Tls> Asker<'a, T> {
             return;
         }
         self.blocked = false;
+        if !out.fresh() {
+            // `regular` is over, and may not count again.
+            self.calm = false;
+            self.early = now.saturating_add(FRESH_AGAIN);
+            return;
+        }
         let rows = self.rows.iter().enumerate();
         let mut left: Vec<usize> = rows.filter(|(_, r)| r.due <= now).map(|(i, _)| i).collect();
         // Each place from the end gets one of those up to it.
