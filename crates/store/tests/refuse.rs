@@ -334,7 +334,10 @@ fn roots() -> BTreeSet<&'static str> {
         let mut root = Box::new(Root::ZERO);
         *root.octets_mut() = *octets;
         let disk = seal_root(&mut root, 1);
-        let opened = roundtrip::disk_root(&*disk, slot);
+        // The two checks alone: the round trip checks the record again.
+        *root.octets_mut() = *disk;
+        let opened = root.check(slot).and_then(|()| root.open(&KEY));
+        assert_eq!(roundtrip::disk_root(&*disk, slot), opened);
         *root.octets_mut() = *octets;
         assert_eq!(root.check_opened(slot), opened);
         opened

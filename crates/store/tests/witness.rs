@@ -220,6 +220,32 @@ fn a_store_that_ends_at_any_write_starts_again() {
     assert!(under_way > 5, "{under_way}");
 }
 
+/// The store ends between a root record's write and its flush. The witness
+/// has that record as begun. If the disk has it, it is taken, with what it
+/// alone has, and if not, the one before it.
+#[test]
+fn a_root_record_that_was_begun() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    store.set_genesis(b"old", None).unwrap();
+    let generation = store.info().generation;
+    // The flush before the record is the first.
+    device(&mut store).fail_flush(1, true);
+    assert_eq!(store.set_genesis(b"new", None), Err(Error::Media));
+    let witness = *room.witness();
+    for (loss, taken, genesis) in [
+        (Loss::None, generation + 1, &b"new"[..]),
+        (Loss::All, generation, b"old"),
+        (Loss::AllButLast, generation, b"old"),
+    ] {
+        *room.witness() = witness;
+        let mut disk = SimDisk::from_image(disk.crash(disk.events(), loss));
+        let (store, report) = mount(&mut disk, room.memory_again()).unwrap();
+        assert_eq!((report.generation, store.genesis()), (taken, genesis));
+    }
+}
+
 /// The same within a recovery that makes checkpoints while it replays a
 /// log, so that a root record keeps the log and says how much of it is
 /// replayed. The witness says that the log is durable to its end.
