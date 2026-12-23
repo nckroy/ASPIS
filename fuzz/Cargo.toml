@@ -588,3 +588,10 @@ path = "fuzz_targets/net-settings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "policy-text"
+path = "fuzz_targets/policy-text.rs"
+test = false
+doc = false
+bench = false
