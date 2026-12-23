@@ -12,6 +12,11 @@
 //!   times its time on n: linear work gives about 16, quadratic about 256.
 //!   The two are timed in turn, and the median of several rounds taken, so
 //!   a slow or busy machine gives the same ratio ([`cost::growth`]).
+//! - **One that isn't linear.** Cedar's parser, behind `policy-text`, takes
+//!   time that grows a little faster than the square of the number of words,
+//!   after an error (ADR 0090, rule 9). So it is held to less than the third
+//!   power, and what is past the limit on words to linear time, since the
+//!   count comes first.
 //! - **Depth.** Nesting 64 loads and 65 doesn't; the matcher's depth limit
 //!   ends a deep match with `Exhausted::Depth`, without overflowing the
 //!   stack.
@@ -388,6 +393,55 @@ fn load(text: &[u8]) {
         kind: Kind::Auto,
     };
     Grammar::load("t", text, &mut repo::resolve, &opts).unwrap();
+}
+
+/// The slowest text that is known to read, with a sixteenth of the words
+/// that a policy may have and with all. The square would be 256 times the time,
+/// and the third power 4,096. It takes about 450, since the parser copies its
+/// stack at each try, and that grows too. The bound is the power two and a
+/// half. And a text of too
+/// many words costs its count alone, as a context costs its one pass.
+#[test]
+fn policies_scale_below_the_third_power() {
+    use aspis_policy_load::{Kind, Policies, Refused, TEXT, VALUES, WORDS, context, worst};
+    let _turn = serial();
+    common::on_big_stack(|| {
+        let load = |text: &str| Policies::new().load(Kind::Policy, "p", text);
+        let slowest = |words: usize| {
+            let half = (words - aspis_policy_load::count(worst::INSIDE.as_bytes())) / 2;
+            format!("{}{}{}", worst::INSIDE, "(".repeat(half), "1 ".repeat(half))
+        };
+        let (small, large) = (slowest(WORDS / 16), slowest(WORDS));
+        for text in [&small, &large] {
+            assert!(matches!(load(text), Err(Refused::Unreadable(_))));
+        }
+        let what = "a policy with an error";
+        let _watch = cost::Watch::new(what);
+        let ratio = cost::growth(
+            || drop(std::hint::black_box(load(&small))),
+            || drop(std::hint::black_box(load(&large))),
+        );
+        eprintln!("{what}: {} and {WORDS} words, ratio {ratio:.1}", WORDS / 16);
+        assert!(
+            ratio <= 1024.0,
+            "{what}: 16 times the words took {ratio:.0} times as long"
+        );
+
+        let past = |n: usize| vec![b'('; n];
+        scales_linearly(
+            "a policy of too many words",
+            &past(TEXT / 16),
+            &past(TEXT),
+            |t| {
+                let answer = load(std::str::from_utf8(t).unwrap());
+                assert!(matches!(answer, Err(Refused::TooManyWords(_))));
+            },
+        );
+        let list = |n: usize| format!("{{\"a\":[1{}]}}", ",1".repeat(n - 3)).into_bytes();
+        scales_linearly("a context", &list(VALUES / 16), &list(VALUES), |t| {
+            assert!(context(std::str::from_utf8(t).unwrap()).is_ok());
+        });
+    });
 }
 
 #[test]
