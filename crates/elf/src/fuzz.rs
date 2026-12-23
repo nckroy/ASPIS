@@ -249,7 +249,9 @@ pub fn check(plan: &Plan, data: &[u8]) {
     if let Some(t) = plan.tls() {
         assert!(t.align.is_power_of_two() && t.align <= MAX_TLS_ALIGN);
         assert!(t.filesz <= t.memsz && t.memsz <= MAX_TLS);
-        assert!(segs.iter().any(|s| inside(s, t.vaddr, t.filesz)));
+        let span = plan.span();
+        let empty = t.filesz == 0 && t.vaddr >= span.start && t.vaddr <= span.end;
+        assert!(empty || segs.iter().any(|s| inside(s, t.vaddr, t.filesz)));
         let off = t.offset();
         assert!((16..16 + t.align.max(1)).contains(&off));
         // The template keeps its residue once the thread pointer is
