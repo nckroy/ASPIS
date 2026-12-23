@@ -159,6 +159,13 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // The head of an encrypted copy of a crashed server's memory, types alone.
+    repo_interface!(
+        "aspis.crash.record",
+        "interfaces/aspis/crash/record",
+        1,
+        [0]
+    ),
     // The `[kernel]` interfaces (C17a): no wire grammar.
     repo_interface!(
         "aspis.kernel.address_space",
