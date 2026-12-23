@@ -4,7 +4,7 @@
 # 0020. The realm as its own certificate authority, with hybrid post-quantum certificates
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-21
+- **Date:** 2026-11-24, updated 2026-12-22
 
 ## Context
 
@@ -98,7 +98,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - Re-keying an intermediate produces a new CSR, and signers certify the new key. Intermediates overlap their successors, so no path lapses.
 10. **ASPIS realms cross-certify one another.**
     - Suppose realm A's policy accepts realm B for RPC through an ASPIS-native federation ([0017](0017-openid-federation-membership.md)). A's root then issues a cross-certificate for B's RPC CA, from the CSR in B's federation metadata. The cross-certificate is limited to B's trust domain, with path length 0.
-    - Every node trusts one anchor, its own realm's root. It validates nodes from other realms through these cross-certificates.
+    - For every certificate of a realm, a node trusts one anchor, its own realm's root. It validates nodes from other realms through these cross-certificates. The public roots that vouch for public time servers count for those servers' names alone ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed).
     - When A stops trusting B, A revokes the cross-certificate. If A stops trusting B because it leaves a topology, the revocation happens in the same epoch as the branches that 0017 rule 5 revokes.
 11. **Classical certificates only at the edge.**
     - Some endpoints must be reachable by clients that can only verify classical signatures: the login page that 0017 rule 10's browser opens, external relying parties, and external enforcement points. These endpoints also hold a Web PKI certificate from a public CA, obtained with ACME (RFC 8555).
@@ -122,7 +122,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 - **The CA is critical infrastructure**, alongside the provider, the authorization service and the decision points.
   - Intermediate keys need hardware protection where the board has it.
   - The root needs an offline ceremony.
-- **Clocks matter more.** Certificate validity depends on time, as token validity does ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7). Authenticated time synchronization must not depend on a certificate that a node can't validate before its clock is set.
+- **Clocks matter more.** Certificate validity depends on time, as token validity does ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 7). Authenticated time synchronization must not depend on a certificate that a node can't validate before its clock is set. One exception: the first node's public time servers. Everything about their certificates is checked first but the dates, and the dates against the server's own answer. Then three servers must agree ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed).
 - **Partners must re-certify.** Re-keying an intermediate means every signer certifies the new key, so rotation needs coordination.
 - **Public endpoints serve two chains**, a hybrid one and a Web PKI one, until public post-quantum certificates exist.
 
