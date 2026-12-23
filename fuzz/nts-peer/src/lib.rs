@@ -5,7 +5,15 @@
 //! `Cargo.toml` says what it can't show.
 //!
 //! - [`tls`]: its side of a TLS connection, and how it may go wrong;
+//! - [`server`]: all of it, over IPv6 packets, with smoltcp's TCP;
+//! - [`names`]: a name server;
+//! - [`issue`]: certificates for servers of any name;
 //! - [`data`]: the chains and the key of `crates/public-cert/tests/data`.
 
 pub mod data;
+#[path = "../../../crates/nts/tests/common/mod.rs"]
+pub mod halves;
+pub mod issue;
+pub mod names;
+pub mod server;
 pub mod tls;
