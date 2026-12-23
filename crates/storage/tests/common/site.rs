@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! A server of the call runtime's on the fake kernel, which can restart and
+//! gives grants, and the storage server's process beside it.
+
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
+
+use aspis_call::{
+    authorize::{Bootstrap, Objects},
+    limits::{Bound, Limits, Served, Table, Timing},
+    server::Service,
+    session::Object,
+};
+use aspis_interfaces::aspis::bind::grants::v1::{self as grants, methods as minting};
+use aspis_rt::slots::CSlot;
+use aspis_session::{
+    Caller, Kernel, Parts, Server, Session, Space, Stop, Turn, Until,
+    testing::{Node, Thread},
+};
+use idl_rt::{cap::Rights, channel::CallOptions, meta::InterfaceMeta, view::Unknown};
+
+/// 1,000 counts a second, so a count is a millisecond.
+pub const T: Timing = Timing::at(1_000);
+
+/// Few of everything, for one client at a time.
+const LIMITS: Limits = Limits {
+    slots: 70,
+    runtime_slots: 16,
+    grants: 1,
+    issued: 3,
+    badges: Bound { floor: 2, max: 8 },
+    held: Bound { floor: 1, max: 6 },
+    streams: Bound { floor: 0, max: 0 },
+    cells: Table {
+        total: 24,
+        floor: 2,
+        max: 8,
+    },
+    marks: Table {
+        total: 20,
+        floor: 2,
+        max: 8,
+    },
+    badges_per_session: 5,
+    cells_per_badge: 6,
+    marks_per_badge: 5,
+    streams_per_session: 0,
+    spilled_per_account: 0,
+    spare_replies: 0,
+    expiry_per_message: 4,
+};
+
+type Small = Server<'static, Thread, Bootstrap, 1, 5, 40, 1, 24, 20>;
+
+/// The server is one object, itself.
+pub struct Itself;
+
+impl Objects for Itself {
+    fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
+        object.is_none().then_some(Object::Unnamed)
+    }
+}
+
+/// A service with no streams.
+macro_rules! no_streams {
+    ($of:ty) => {
+        impl aspis_call::streams::Source for $of {
+            fn pull(
+                &mut self,
+                _: u64,
+                _: u64,
+                _: &mut aspis_call::stream::BatchWriter<'_>,
+            ) -> aspis_call::streams::Pulled {
+                aspis_call::streams::Pulled::Batch
+            }
+
+            fn ended(&mut self, _: u64) {}
+        }
+    };
+}
+pub(crate) use no_streams;
+
+/// A server, each run of which is a process of its own. The endpoint and the
+/// grant outlive them, in a process that stands for the root server.
+pub struct Site {
+    pub node: Node,
+    root: Thread,
+    space: &'static Space,
+    served: &'static [Served],
+    epoch: Cell<u16>,
+    run: RefCell<Option<Thread>>,
+}
+
+impl Site {
+    pub fn new(node: &Node, served: &'static [Served]) -> Site {
+        let root = node.process();
+        let space: &'static Space = Box::leak(Box::new(Space::new(&mut root.slots())));
+        root.endpoint(root.slot(1));
+        Site {
+            node: node.clone(),
+            root,
+            space,
+            served,
+            epoch: Cell::new(0),
+            run: RefCell::new(None),
+        }
+    }
+
+    /// Starts a run, which knows no session of an earlier one, and mints the
+    /// grant again, which works from then on. `service` gets its thread.
+    pub fn start<V: Service<CSlot> + 'static>(&self, service: impl FnOnce(&Thread) -> V) {
+        let k = self.node.process();
+        let space: &'static Space = Box::leak(Box::new(Space::new(&mut k.slots())));
+        let (endpoint, reply) = (k.slot(1), k.slot(2));
+        self.node.give(
+            (&self.root, self.root.slot(1)),
+            (&k, endpoint),
+            Rights(15),
+            0,
+        );
+        k.reply_object(reply);
+        self.epoch.set(self.epoch.get() + 1);
+        let mut service = service(&k);
+        let caller = Caller {
+            kernel: k.clone(),
+            space,
+            prefix: || Some(*b"server01"),
+            timing: T,
+        };
+        let parts = Parts {
+            endpoint,
+            reply,
+            limits: LIMITS,
+            epoch: self.epoch.get(),
+            served: self.served,
+            long: None,
+        };
+        let mut server = Small::start(parts, &caller, Bootstrap).unwrap();
+        let (core, port) = server.split();
+        let minter = core.issue_minter(port).unwrap().cap;
+        let mut buf = vec![0; 2_048];
+        self.node.serve(&k, endpoint, move || {
+            loop {
+                match server.turn(&mut service, &mut buf) {
+                    Turn::Message => {}
+                    Turn::Stop(Stop::Canceled) => return,
+                    t => panic!("{t:?}"),
+                }
+            }
+        });
+        self.mint((&k, minter));
+        space.discard(&k, minter);
+        *self.run.borrow_mut() = Some(k);
+    }
+
+    /// The root server mints the grant, and keeps the first one.
+    fn mint(&self, minter: (&Thread, CSlot)) {
+        let (root, space) = (&self.root, self.space);
+        let at = space.alloc().unwrap();
+        self.node.give(minter, (root, at), Rights(15), 0);
+        let caller = Caller {
+            kernel: root.clone(),
+            space,
+            prefix: || Some(*b"root0001"),
+            timing: T,
+        };
+        let mut to = grants::Client {
+            channel: Session::<_>::new(&caller, at, grants::MINOR),
+        };
+        let unknown_ = Unknown::default;
+        let now = CallOptions::new(Until::Never.deadline());
+        let req = minting::mint::Request {
+            number: 1,
+            object: None,
+            role: None,
+            label: "storage".into(),
+            remote: false,
+            unknown_: unknown_(),
+        };
+        let mut got = to.mint(&now, req).unwrap();
+        let cap = got.caps.take(got.reply.grant).unwrap();
+        for s in self.served {
+            let req = minting::allow::Request {
+                number: 1,
+                allows: grants::types::Allowed {
+                    interface: s.meta.id,
+                    major: s.meta.major,
+                    groups: None,
+                    unknown_: unknown_(),
+                },
+                unknown_: unknown_(),
+            };
+            to.allow(&now, req).unwrap();
+        }
+        let kept = root.slot(2);
+        if root.holds(kept).is_none() {
+            root.move_to(cap, kept).unwrap();
+            space.free(cap);
+        } else {
+            space.discard(root, cap);
+        }
+    }
+
+    /// The run ends, and its capabilities go with it. A message that comes
+    /// now waits for the next one.
+    pub fn stop(&self) {
+        let k = self.run.borrow_mut().take().expect("a run");
+        let endpoint = k.slot(1);
+        self.node.stop(&k, endpoint);
+        for address in k.full() {
+            assert!(k.delete(CSlot {
+                address,
+                ..endpoint
+            }));
+        }
+    }
+
+    /// Gives the grant to a process.
+    pub fn grant(&self, to: (&Thread, CSlot)) {
+        self.node
+            .give((&self.root, self.root.slot(2)), to, Rights(15), 0);
+    }
+}
+
+/// The process of the server that is tested.
+pub struct Process {
+    pub k: Thread,
+    pub space: &'static Space,
+    pub all: u64,
+}
+
+impl Process {
+    pub fn new(node: &Node) -> Process {
+        let k = node.process();
+        let space: &'static Space = Box::leak(Box::new(Space::new(&mut k.slots())));
+        Process {
+            all: space.available(),
+            k,
+            space,
+        }
+    }
+
+    pub fn caller(&self) -> Caller<'static, Thread> {
+        Caller {
+            kernel: self.k.clone(),
+            space: self.space,
+            prefix: || Some(*b"storage1"),
+            timing: T,
+        }
+    }
+}
+
+pub const fn served(meta: &'static InterfaceMeta) -> [Served; 1] {
+    [Served {
+        meta,
+        highest_minor: 0,
+    }]
+}

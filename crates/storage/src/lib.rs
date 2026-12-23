@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The logic of the storage server (ADR 0077): everything of it that needs
+//! no address space of its own.
+//!
+//! - [`calls`]: the calls that the server makes, none of which has its
+//!   client's deadline, and its session with the disk's driver.
+//! - [`disk`]: the disk, as `aspis-store` and `aspis-gpt` want it, over that
+//!   session.
+//!
+//! The crate is `no_std`, allocates nothing and has no `unsafe` code. The
+//! program gives it what only a program has, through traits: a mapping of
+//! the driver's buffer, the time, the page with the volume's key.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::unreachable,
+    missing_docs
+)]
+
+#[cfg(feature = "testing")]
+extern crate std;
+
+pub mod calls;
+pub mod disk;
+#[cfg(feature = "testing")]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+pub mod testing;

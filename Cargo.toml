@@ -46,6 +46,7 @@ members = [
     "crates/object-id",
     "crates/store",
     "crates/gpt",
+    "crates/storage",
     "crates/idl-rt",
     "crates/call",
     "crates/session",

@@ -487,6 +487,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-storage"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-gpt",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-storage",
+ "aspis-store",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-store"
 version = "0.1.0"
 dependencies = [

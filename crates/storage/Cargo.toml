@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-storage"
+description = "The logic of the ASPIS storage server: its disk and its calls, over traits (ADR 0077)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/disk 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[features]
+# Models of the block driver, of the entropy service and of the page with
+# the volume key. No product crate turns it on. It needs std.
+testing = []
+
+[dependencies]
+# The volume, and the trait of the disk under it.
+aspis-store.workspace = true
+# The partition table that says where the volume is.
+aspis-gpt.workspace = true
+# The sessions with the driver and the other servers.
+aspis-session.workspace = true
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+# Itself, with its models.
+aspis-storage = { path = ".", features = ["testing"] }
+# The fake kernel that the calls' tests run on.
+aspis-session = { workspace = true, features = ["testing"] }
+# A volume's UUID.
+aspis-object-id.workspace = true
+# The simulated disk, and memory for a volume.
+aspis-store = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "calls"
+path = "tests/calls.rs"
+
+[[test]]
+name = "disk"
+path = "tests/disk.rs"
