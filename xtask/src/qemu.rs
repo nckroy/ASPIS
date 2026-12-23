@@ -677,6 +677,9 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut pictured = false;
     let mut status = loop {
         if let Some(code) = q.exited() {
+            if o.picture.is_some() {
+                eprintln!("xtask: QEMU ended with status {code} before its picture was taken");
+            }
             break code;
         }
         q.take_lines(&mut seen);
