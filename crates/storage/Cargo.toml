@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-storage"
-description = "The logic of the ASPIS storage server: its disk, its calls and its clock, over traits (ADR 0077)"
+description = "The logic of the ASPIS storage server: its disk, its calls, its start and its clock, over traits (ADR 0077)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,20 +25,22 @@ testing = []
 aspis-store.workspace = true
 # The partition table that says where the volume is.
 aspis-gpt.workspace = true
+# The volume's UUID.
+aspis-object-id.workspace = true
 # The sessions with the driver and the other servers.
 aspis-session.workspace = true
 aspis-call.workspace = true
 aspis-interfaces.workspace = true
 aspis-rt.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
+# The volume's key and the seed are wiped when they go.
+zeroize.workspace = true
 
 [dev-dependencies]
 # Itself, with its models.
 aspis-storage = { path = ".", features = ["testing"] }
 # The fake kernel that the calls' tests run on.
 aspis-session = { workspace = true, features = ["testing"] }
-# A volume's UUID.
-aspis-object-id.workspace = true
 # The simulated disk, and memory for a volume.
 aspis-store = { workspace = true, features = ["testing"] }
 
@@ -56,3 +58,7 @@ path = "tests/disk.rs"
 [[test]]
 name = "clock"
 path = "tests/clock.rs"
+
+[[test]]
+name = "start"
+path = "tests/start.rs"

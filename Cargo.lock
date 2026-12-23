@@ -499,6 +499,7 @@ dependencies = [
  "aspis-storage",
  "aspis-store",
  "idl-rt",
+ "zeroize",
 ]
 
 [[package]]

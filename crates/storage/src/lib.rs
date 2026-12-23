@@ -8,6 +8,8 @@
 //!   client's deadline, and its session with the disk's driver.
 //! - [`disk`]: the disk, as `aspis-store` and `aspis-gpt` want it, over that
 //!   session.
+//! - [`start`]: the partition, the volume on it with its key, and the
+//!   persisted seed. [`volume`] is the one place that formats and mounts.
 //! - [`clock`]: what is due when.
 //!
 //! The crate is `no_std`, allocates nothing and has no `unsafe` code. The
@@ -31,6 +33,7 @@ extern crate std;
 pub mod calls;
 pub mod clock;
 pub mod disk;
+pub mod start;
 #[cfg(feature = "testing")]
 #[allow(
     clippy::indexing_slicing,
@@ -39,3 +42,4 @@ pub mod disk;
     clippy::expect_used
 )]
 pub mod testing;
+pub mod volume;

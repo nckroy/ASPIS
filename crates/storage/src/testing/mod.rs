@@ -8,11 +8,15 @@
 //!   the rules of `aspis.block`.
 //! - [`session`]: a session with that driver, as a [`BlockSession`]: one
 //!   that ends, is taken over or goes unanswered at any request.
+//! - [`outside`]: the page with the volume's key, the entropy service, and
+//!   the process's clock and log.
 //!
 //! [`BlockSession`]: crate::disk::BlockSession
 
 pub mod driver;
+pub mod outside;
 pub mod session;
 
 pub use driver::{Driver, Said, Trouble};
+pub use outside::{Asked, Outside, Page};
 pub use session::{Hit, Session};
