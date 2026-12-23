@@ -36,8 +36,9 @@ interface control {
         /// the clock is no longer trusted, and somebody must confirm again.
         jumped = 3,
         /// Public time servers agree on a time that is over a minute from
-        /// the node's, and it couldn't be taken: a person gave the node's
-        /// in this run, or the servers' is outside the limits. `now` refuses
+        /// the node's, or from what a person said in this run, and it
+        /// couldn't be taken: because of that person, or because it is
+        /// outside the limits. `now` refuses
         /// until somebody confirms a time, or the servers' can be taken.
         network_differs = 4,
     }
@@ -217,9 +218,10 @@ interface control {
     /// With `go_back` the time may be before the floor, which it lowers. It
     /// is for someone who confirmed a date in the future by mistake.
     ///
-    /// **Whoever confirms while public time servers differ insists:** until
-    /// the service starts again, those servers can't change the time or
-    /// stop `now` while they differ.
+    /// **Whoever confirms while public time servers differ, and says another
+    /// time than they do, insists:** until the service starts again, those
+    /// servers can't change the time or stop `now` while they differ. More
+    /// than a minute from what the servers said is another time.
     ///
     /// The answer is the confirmation's number, counted from 1 in each run
     /// of the service. It comes before the record is on the disk: whoever
@@ -242,10 +244,14 @@ interface control {
     /// - One that differs by more is taken in place of the stored record's
     ///   time, or of an earlier agreement's. The hardware clock's old offset
     ///   goes with it.
-    /// - If a person gave the node's time in this run, or if the servers' is
-    ///   outside the limits, it isn't taken. Then **`now` refuses**, and
-    ///   `clock` shows `network_differs`. A person who has insisted is left
-    ///   alone.
+    /// - If it is over a minute from the time that a person gave in this run,
+    ///   or if it differs and is outside the limits, it isn't taken. Then
+    ///   **`now` refuses**, and `clock` shows `network_differs`. A person who
+    ///   has insisted is left alone.
+    ///
+    /// **What a person gave counts for the whole run,** also after servers
+    /// have agreed with it, unless the hardware clock contradicts it. So
+    /// servers can move the time by a minute from there, and no further.
     ///
     /// If no reading is at hand, the trust in the hardware clock stays as it
     /// was, unless the servers won.

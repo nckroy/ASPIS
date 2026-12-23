@@ -22,8 +22,15 @@
 //! don't, and then nobody can tell who is right. The clock is *in dispute*:
 //! there is no date until a person confirms one or the servers' can be
 //! taken, and the record on the disk loses its trust in the hardware clock.
-//! A person who confirms in a dispute has *insisted*, and servers that
-//! differ change nothing until the next run.
+//! A person who confirms something else than the servers said in a dispute
+//! has *insisted*, and servers that differ change nothing until the next
+//! run.
+//!
+//! **A person's word lasts,** also once the servers have agreed with it.
+//! What they say later is held against what the person said, moved on by the
+//! count, and not against their own last word alone. Otherwise servers that
+//! lie could agree once and then name any date, or walk away from the
+//! person's in steps that are each too small to differ.
 //!
 //! **The hardware clock isn't trusted for good at once.** Its offset rests on
 //! the reading beside the confirmation, and the machine may have stood still
@@ -316,16 +323,6 @@ pub struct Agreed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadState;
 
-/// Whose word the date is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Word {
-    /// The stored record's, or nobody's. A person's too, once the hardware
-    /// clock has contradicted it.
-    Record,
-    Servers,
-    Person,
-}
-
 /// The date at one moment. What was vouched for is within `uncertainty` of
 /// `time`, on either side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,10 +401,15 @@ pub struct Clock {
     /// When it began: at the first reading of this run, or after a tear.
     began: Option<u64>,
     problem: Option<Problem>,
-    word: Word,
+    /// What a person last confirmed in this run, as it was then. None once
+    /// the hardware clock has contradicted it, unless they have insisted.
+    person: Option<Span>,
     /// Whether servers differ, and nobody has settled it.
     disputed: bool,
-    /// Whether a person has confirmed a time in a dispute of this run.
+    /// What they said when they last differed and weren't taken.
+    against: Option<Span>,
+    /// Whether a person has confirmed a time in a dispute of this run, and
+    /// it wasn't the servers'.
     insisted: bool,
     network: NetworkState,
     /// Counts what people and servers vouched for.
@@ -441,8 +443,9 @@ impl Clock {
             line: None,
             began: None,
             problem: None,
-            word: Word::Record,
+            person: None,
             disputed: false,
+            against: None,
             insisted: false,
             network: NetworkState::ABSENT,
             confirmed: 0,
@@ -622,7 +625,7 @@ impl Clock {
                     self.drop_trust();
                     self.jumped_reach = self.anchor.map(|a| a.reach(now));
                     self.problem = Some(Problem::JUMPED);
-                    self.contradicted();
+                    self.contradicted(span, now);
                 }
                 Err(problem) => self.problem = Some(problem),
             }
@@ -658,12 +661,17 @@ impl Clock {
         self.last_good = None;
     }
 
-    /// The hardware clock has jumped: a person's word is worth no more than
-    /// the record's from here on. So a machine that was paused gets its date
-    /// back from the servers. One who has insisted stays alone.
-    fn contradicted(&mut self) {
-        if self.word == Word::Person {
-            self.word = Word::Record;
+    /// The hardware clock has jumped to this. If that is over [`DIFFERS`]
+    /// from what a person said, their word counts no more. So a machine that
+    /// was paused gets its date back from the servers. One who has insisted
+    /// stays alone.
+    ///
+    /// It isn't measured from the anchor: servers can move that one by a
+    /// minute, and then an honest clock seems to have jumped.
+    fn contradicted(&mut self, by: Span, now: u64) {
+        let differs = |p: Span| by.apart(p.forward(now)) > DIFFERS.into();
+        if !self.insisted && self.person.is_some_and(differs) {
+            self.person = None;
         }
     }
 
@@ -689,7 +697,7 @@ impl Clock {
         let reach = self.jumped_reach.unwrap_or_else(|| anchor.reach(now));
         if !anchor.holds(span, reach) {
             self.jumped_reach = Some(reach);
-            self.contradicted();
+            self.contradicted(span, now);
             return Err(Problem::JUMPED);
         }
         if low {
@@ -760,11 +768,16 @@ impl Clock {
             earliest: span.earliest.max(least),
             ..span
         };
-        // A person who confirms without a reading ends the trust. One who
-        // confirms in a dispute has insisted.
+        // A person who confirms without a reading ends the trust.
         self.drop_trust();
-        self.insisted |= self.disputed;
-        let number = self.vouched(span, now, Word::Person);
+        // One who confirms in a dispute has insisted, unless it is what the
+        // servers said: then they have put their own slip right. So has one
+        // who insisted before.
+        if let Some(servers) = self.against.filter(|_| self.disputed || self.insisted) {
+            self.insisted = span.apart(servers.forward(now)) > DIFFERS.into();
+        }
+        let number = self.vouched(span, now);
+        self.person = Some(span);
         self.by_person = number;
         Ok(number)
     }
@@ -773,7 +786,7 @@ impl Clock {
     /// already held against the floor, and the hardware clock is trusted
     /// from now on if it was read lately. Otherwise its trust stays as the
     /// caller left it. Answers with the number.
-    fn vouched(&mut self, span: Span, now: u64, word: Word) -> u64 {
+    fn vouched(&mut self, span: Span, now: u64) -> u64 {
         let beside = self
             .candidate
             .filter(|c| now.saturating_sub(c.at) <= SILENCE);
@@ -798,7 +811,6 @@ impl Clock {
         self.problem = None;
         self.jumped_reach = None;
         self.disputed = false;
-        self.word = word;
         self.confirmed = self.confirmed.saturating_add(1);
         self.confirmed
     }
@@ -814,13 +826,20 @@ impl Clock {
     /// | None | Outside them | Refused |
     /// | Any | Doesn't differ, and isn't below the floor | Taken |
     /// | Any | Doesn't differ, and is below the floor | Refused. The clock is a little ahead |
+    /// | Any | Differs from the date alone, not from what a person said, and is within the limits | Taken |
     /// | Of a person who has insisted | Differs | Refused |
     /// | Any | Differs, and is outside the limits | Refused, and in dispute |
     /// | Of a person, in this run | Differs | Refused, and in dispute |
-    /// | Of a record, or of the servers | Differs | Taken |
     ///
     /// The first row that fits counts. The limits are the floor and
-    /// [`FAR_AHEAD`] above it.
+    /// [`FAR_AHEAD`] above it. **A time differs if it is over [`DIFFERS`]
+    /// from the date, or from what a person said in this run.** Without a
+    /// person's word, the servers win over the date, whether it is a
+    /// record's or their own.
+    ///
+    /// **A person's word stays one when the servers agree with it.** It ends
+    /// when the hardware clock is over [`DIFFERS`] from it, when a late
+    /// record overrules it, and with the run.
     ///
     /// **Without a reading at hand, the trust in the hardware clock stays**
     /// if the servers don't differ and the clock hasn't jumped. While a new
@@ -867,7 +886,7 @@ impl Clock {
             earliest: span.earliest.max(self.floor),
             ..span
         };
-        let number = self.vouched(span, now, Word::Servers);
+        let number = self.vouched(span, now);
         self.network = NetworkState::AGREED;
         Ok(Agreed { number, moved })
     }
@@ -891,7 +910,9 @@ impl Clock {
             }
             return Ok(None);
         };
-        if span.apart(estimate) <= DIFFERS.into() {
+        let differs = |from: Span| span.apart(from) > DIFFERS.into();
+        let from_person = self.person.is_some_and(|p| differs(p.forward(now)));
+        if !from_person && !differs(estimate) {
             if let Err(e @ NotAgreed::BeforeFloor(_)) = limits {
                 return Err(e);
             }
@@ -903,13 +924,14 @@ impl Clock {
             }
             return Ok(None);
         }
-        if self.insisted {
-            return Err(NotAgreed::PersonDiffers);
-        }
-        if limits.is_ok() && self.word != Word::Person {
+        if limits.is_ok() && !from_person {
             // The old offset is what was wrong.
             self.drop_trust();
             return Ok(Some(span.middle().saturating_sub(estimate.middle())));
+        }
+        self.against = Some(span);
+        if self.insisted {
+            return Err(NotAgreed::PersonDiffers);
         }
         self.disputed = true;
         limits?;
@@ -964,7 +986,7 @@ impl Clock {
                 self.jumped_reach = None;
                 self.problem = Some(Problem::BEFORE_FLOOR);
                 // Nobody's word stands, so there is nothing to differ from.
-                self.word = Word::Record;
+                (self.person, self.against) = (None, None);
                 (self.disputed, self.insisted) = (false, false);
                 Taken::Overruled
             }
