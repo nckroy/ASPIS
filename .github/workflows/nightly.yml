@@ -332,7 +332,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 80
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       matrix:
@@ -381,7 +381,7 @@ jobs:
       # seeded shutdowns (C72) 6 at 20 times, and 3 more for the model of
       # its cells, which doesn't scale, and klog's console layout (C24) 12
       # seconds; so the
-      # step has its own timeout, within the 10 minutes the job keeps beside
+      # step has its own timeout, within the 20 minutes the job keeps beside
       # TLC's. On CI the step took 161 and 210 seconds in December 2026,
       # before kvm's DMA runs and those of call, session and boot. With them
       # it is estimated at about 5 minutes, so the runs below are in shard 3.
@@ -403,12 +403,13 @@ jobs:
       # aspis-display's clients (C24) 4 seconds.
       # aspis-store's crashes, damage and errors (C22) take far longer at 20
       # times, so they run at 5 times, which takes 100 seconds there since
-      # every block is encrypted. That makes 225 seconds in all, or 235 with
-      # the build. Unmeasured on CI, whose runners are 2 to 3 times slower:
-      # 8 to 12 minutes.
+      # every block is encrypted. That makes 225 seconds in all, and beside
+      # other work the whole step took 261, with 24 for the build. Unmeasured
+      # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
+      # TLC's 65 its 15 stay within the job's 85.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
-        timeout-minutes: 12
+        timeout-minutes: 15
         run: |
           cargo test --locked --release -p aspis-devices -p aspis-pci -p aspis-virtio -p aspis-driver -p aspis-manager -p aspis-names -p aspis-display --features aspis-names/server,aspis-names/client
           KSCHED_RUNS_SCALE=5 cargo test --locked --release -p aspis-store
@@ -425,7 +426,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 190 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7 to 10.5
-      # minutes. With TLC's 65 that stays within the job's 80.
+      # minutes. With TLC's 65 that stays within the job's 85.
       - name: Seeded memory-server, pager and entropy runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 12
