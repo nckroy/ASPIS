@@ -125,7 +125,6 @@ const PRODUCTION: &[Program] = &[
     VIRTIO_NET,
     WATCHDOG,
     POWER_KEY,
-    // Its entry is C21's too, and isn't in the table yet.
     VIRTIO_RNG,
     ENTROPY_SERVICE,
 ];
@@ -187,6 +186,17 @@ pub const BOOT_TEST_MEMORY: &[Program] = &[ROOT_SERVER, TEST_ENTRY, MEMORY_SERVE
 /// The programs of the boot test's runs with the entropy service (C21).
 pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY];
 
+/// The programs of its runs with the service and with the driver that is its
+/// source (C21).
+pub const ENTROPY_BUS_TEST: &[Program] = &[
+    ROOT_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    TEST_ENTRY,
+];
+
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
 pub const DEVICE_TEST: &[Program] = &[
@@ -219,6 +229,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(BOOT_TEST_MEMORY)
         .chain(DEVICE_TEST)
         .chain(ENTROPY_TEST)
+        .chain(ENTROPY_BUS_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. There is

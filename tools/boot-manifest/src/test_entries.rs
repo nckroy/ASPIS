@@ -27,16 +27,20 @@
 //! - [`Table::Entropy`]: the entropy service, as a production image has it,
 //!   with its clients (C21). There is no PCI bus, and so no other source than
 //!   the processor's and the one that a client plays.
+//! - [`Table::EntropyBus`]: the same with the driver of a virtio random number
+//!   generator, and what that needs, as a production image has them.
 
 use aspis_boot::check::{KEEP_ORIGINAL, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::Manifest;
-use aspis_interfaces::aspis::entropy::{source::v1 as source, v1 as randomness};
+use aspis_interfaces::aspis::entropy::{
+    source::v1 as source,
+    v1::{self as randomness, types::SourceKind},
+};
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
-use crate::entries;
-use crate::entries::entropy as service;
+use crate::entries::{self, devices, entropy as service};
 use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Thread, allows, condition, ready,
 };
@@ -75,6 +79,7 @@ pub enum Table {
     Memory,
     Attack,
     Entropy,
+    EntropyBus,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -84,7 +89,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 12] = [
+    pub const ALL: [Table; 13] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -97,6 +102,7 @@ impl Table {
         Table::Memory,
         Table::Attack,
         Table::Entropy,
+        Table::EntropyBus,
     ];
 
     pub fn name(self) -> &'static str {
@@ -113,6 +119,7 @@ impl Table {
             Table::Memory => "memory",
             Table::Attack => "attack",
             Table::Entropy => "entropy",
+            Table::EntropyBus => "entropy-bus",
         }
     }
 
@@ -132,6 +139,7 @@ impl Table {
             Table::Memory => memory(),
             Table::Attack => attack(),
             Table::Entropy => entropy(),
+            Table::EntropyBus => entropy_bus(),
         }
     }
 
@@ -151,6 +159,19 @@ impl Table {
             Table::Entropy => {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 [service::entropy()].into_iter().chain(clients).collect()
+            }
+            // `early` starts before anything can open the gate, and the
+            // others after all that can.
+            Table::EntropyBus => {
+                let mut clients = self.whole().into_iter().map(|(_, e)| e);
+                let early = clients.next();
+                [service::entropy()]
+                    .into_iter()
+                    .chain(early)
+                    .chain([devices::device_manager(), devices::pcie()])
+                    .chain(service::sources())
+                    .chain(clients)
+                    .collect()
             }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
@@ -174,7 +195,8 @@ impl Table {
             | Table::Faults
             | Table::Memory
             | Table::Attack
-            | Table::Entropy => PHASES_MS,
+            | Table::Entropy
+            | Table::EntropyBus => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press => servers(DEAF_MS),
@@ -544,6 +566,42 @@ fn entropy() -> Vec<(&'static str, Entry)> {
         draws("draws", 1),
         // At the same time.
         draws("draws-too", 2).with(Entry::without_previous),
+    ]
+}
+
+/// The clients of the entropy service where the driver of a virtio random
+/// number generator is its source (C21), on a processor without RNDRRS. The
+/// monitor starts the last two, while there is no source and no output.
+fn entropy_bus() -> Vec<(&'static str, Entry)> {
+    let draw = || {
+        allows(
+            randomness::ID,
+            randomness::META.major,
+            Some(&["draw", "keys"]),
+        )
+    };
+    let client =
+        |e: Entry, role, what| e.grant("entropy", service::ENTROPY, service::MAIN, role, what);
+    let after = |e: Entry| {
+        e.waits_for(condition(service::GATE))
+            .ready_within_ms(60_000)
+            .thread(Thread::on(0).budget_us(2_000, 40_000))
+    };
+    vec![
+        doing("early", "prefix", 0).with(|e| e.env("PREFIX", "tagged")),
+        // One grant for both interfaces, as the storage server has it. The
+        // role is that of a seed which the last run kept.
+        doing("kept", "kept", 0).with(|e| {
+            let give = allows(source::ID, source::META.major, None);
+            let role = Some(SourceKind::PERSISTED_SEED.0.into());
+            client(after(e), role, vec![draw(), give]).keep_pages(1)
+        }),
+        doing("pause", "pause", 0).with(|e| {
+            client(after(e), None, vec![draw()])
+                .on_request()
+                .route("restore", Resource::RestoreSignal)
+        }),
+        doing("in-the-pause", "prefix", 0).with(|e| after(e).on_request().env("PREFIX", "random")),
     ]
 }
 

@@ -64,6 +64,8 @@ enum Images {
     Attack,
     /// The entropy service and its clients (C21).
     Entropy,
+    /// The same with a driver as its source (C21).
+    EntropyBus,
 }
 
 /// The name of the copy in the tool's table.
@@ -88,6 +90,7 @@ impl Images {
             Images::Memory => "memory",
             Images::Attack => "attack",
             Images::Entropy => "entropy",
+            Images::EntropyBus => "entropy-bus",
         }
     }
 
@@ -97,6 +100,7 @@ impl Images {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
+            Images::EntropyBus => programs::ENTROPY_BUS_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -1678,6 +1682,24 @@ const RUNS: &[Run] = &[
         end: End::Line("boot stopped: entropy is critical"),
         ..ENTROPY
     },
+    // The service with the driver that is its source, and a pause that only
+    // the driver can end.
+    Run {
+        name: "entropy-bus-a72-v2",
+        ..ENTROPY_BUS
+    },
+    Run {
+        name: "entropy-bus-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..ENTROPY_BUS
+    },
+    Run {
+        name: "entropy-bus-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..ENTROPY_BUS
+    },
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -1741,6 +1763,64 @@ const ENTROPY_SEED: Run = Run {
     ],
     ..ENTROPY
 };
+
+/// With `virtio-rng` as the one source that can open the gate or end a pause
+/// (C21; ADR 0076).
+///
+/// - `early` starts before the gate, and its request IDs begin with a number.
+///   No other entry's do that starts after it.
+/// - `virtio-rng` alone opens the gate, and `kept` sees that.
+/// - `kept` keeps a seed, and its next run hands it in.
+/// - The script stops the driver, and `pause` says that the machine was
+///   restored. That is so a pause for certain. The process's own generator
+///   gives nothing within 200 ms. The root server still has random prefixes,
+///   and `in-the-pause` gets one.
+/// - The driver's new run gets one too, and the output is back within 10 s,
+///   from a new seed.
+const ENTROPY_BUS: Run = Run {
+    images: Images::EntropyBus,
+    require: &[
+        "early: its request prefix is tagged",
+        "virtio-rng: ready: ",
+        "the entropy service's gate is open: 64 random request-ID prefixes",
+        "kept: virtio-rng alone opened the gate",
+        "kept: its first seed is kept",
+        "kept: the last run's seed is mixed in, and a new one is kept",
+        "pause: a fill within 200 ms got nothing in the pause",
+        "in-the-pause: its request prefix is random",
+    ],
+    order: &[
+        (
+            "early: its request prefix is tagged",
+            "the condition gate holds",
+        ),
+        ("started virtio-rng run 1", "the condition gate holds"),
+    ],
+    reject: &[
+        " panicked: ",
+        "ended entropy ",
+        "ended early ",
+        "ended pause ",
+        "ended in-the-pause ",
+        "no request-ID prefixes",
+        "late ",
+    ],
+    script: &[
+        ("ready kept run 1", "restart kept"),
+        ("ready kept run 2", "stop virtio-rng"),
+        ("ended virtio-rng run 1: stopped", "start pause"),
+        (
+            "pause: a fill within 200 ms got nothing",
+            "start in-the-pause",
+        ),
+        ("in-the-pause: its request prefix", "start virtio-rng"),
+        (OUTPUT, ""),
+    ],
+    soon: &[(OUTPUT, 10)],
+    end: End::Line("ready pause run 1"),
+    ..EMPTY
+};
+const OUTPUT: &str = "pause: the output is back, from a new seed";
 
 /// The reason that `test.power` gives.
 const TEST_POWER: u32 = 0xc72;
@@ -1876,7 +1956,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Due
         | Images::Memory
         | Images::Attack
-        | Images::Entropy => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Entropy
+        | Images::EntropyBus => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {

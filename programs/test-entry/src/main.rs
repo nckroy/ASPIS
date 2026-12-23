@@ -49,6 +49,7 @@ mod flood;
 mod gate;
 mod greedy;
 mod hungry;
+mod kept;
 mod key;
 mod last;
 mod late;
@@ -61,7 +62,9 @@ mod objects;
 mod offer;
 mod paged;
 mod panics;
+mod pause;
 mod pieces;
+mod prefix;
 mod randomness;
 mod server;
 mod short;
@@ -365,6 +368,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"gate" => gate::run(p),
         b"greedy" => greedy::run(p),
         b"hungry" => hungry::run(p),
+        b"kept" => kept::run(p),
         b"key" => key::run(p),
         b"last" => last::run(p),
         b"late" => late::run(p),
@@ -375,7 +379,9 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"objects" => objects::run(p),
         b"offer" => offer::run(p),
         b"panics" => panics::run(p),
+        b"pause" => pause::run(p),
         b"pieces" => pieces::run(p),
+        b"prefix" => prefix::run(p),
         b"short" => short::run(p),
         b"silent" => silent::run(p),
         b"sources" => sources::run(p),

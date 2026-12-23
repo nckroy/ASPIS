@@ -42,6 +42,8 @@ aspis-pager.workspace = true
 # streams of octets apart (C21).
 aspis-entropy = { workspace = true, features = ["hook"] }
 aspis-crypto = { workspace = true, features = ["sha2"] }
+# The service's client, which the behaviors `kept` and `pause` use (C21).
+aspis-random.workspace = true
 # The generated bindings of its own interfaces use it.
 idl-rt = { workspace = true, features = ["rpc"] }
 
