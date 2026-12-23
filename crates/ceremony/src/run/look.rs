@@ -143,7 +143,7 @@ pub(super) fn late(what: Awaited, told: Option<Waits>) -> Stop {
 
 /// Whether public time servers vouch for the clock: they gave the last
 /// confirmation, no person gave one, and it is stored.
-pub(super) fn servers_vouch(clock: &Shown) -> bool {
+fn servers_vouch(clock: &Shown) -> bool {
     clock.confirmed > 0
         && clock.by_person == 0
         && clock.durable == clock.confirmed

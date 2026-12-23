@@ -10,10 +10,10 @@ use super::{
     cx::Cx,
     end::{Awaited, Moment, Service, Stop},
     limits::TRIES,
-    look::{Looked, servers_vouch},
+    look::Looked,
 };
 use crate::{
-    disk::{Area, Body},
+    disk::{Area, Body, DiskError},
     questions::{Time, Vouched, without_time},
     world::{ConfirmError, Point, Problem, Shown, World},
 };
@@ -27,25 +27,24 @@ pub(super) struct Confirmed {
 }
 
 impl Confirmed {
-    /// Checks that it still is so.
+    /// Checks that it still is so. Public time servers may have agreed once
+    /// more meanwhile, as they do every few hours. That is nobody else's
+    /// time, and the run waits until it is stored.
     pub fn check<W: World>(&self, cx: &mut Cx<'_, W>) -> Result<(), Stop> {
-        let clock = cx.clock()?;
-        let Some(number) = self.number else {
-            return if servers_vouch(&clock) {
-                Ok(())
-            } else {
-                Err(Stop::SomebodyElse)
-            };
-        };
-        if clock.by_person != number {
-            return Err(Stop::SomebodyElse);
-        }
-        let is_stored = clock.durable >= number && clock.trust_stored;
-        if clock.trusted && is_stored && clock.problem.is_none() {
-            Ok(())
-        } else {
-            Err(Stop::NotTrusted(clock.problem))
-        }
+        let until = cx.until(cx.limits.clock)?;
+        let stored = cx.wait(Point::Time, until, |cx| {
+            let clock = cx.clock()?;
+            if clock.by_person != self.number.unwrap_or(0) {
+                return Err(Stop::SomebodyElse);
+            }
+            if !clock.trusted || clock.problem.is_some() {
+                return Err(Stop::NotTrusted(clock.problem));
+            }
+            let last = self.number.unwrap_or(clock.confirmed);
+            let is_stored = last > 0 && clock.durable >= last && clock.trust_stored;
+            Ok(is_stored.then_some(()))
+        })?;
+        stored.ok_or(Stop::Late(Awaited::Stored))
     }
 }
 
@@ -125,6 +124,14 @@ fn person<W: World>(cx: &mut Cx<'_, W>, looked: &Looked, time: &Time) -> Result<
 /// that it was.
 fn take_off<W: World>(cx: &mut Cx<'_, W>, looked: &Looked) -> Result<(), Stop> {
     let disk = Stop::Silent(Service::Disk);
+    // Another disk may be there now, with somebody else's answers.
+    let there = match cx.read(Area::Answers)? {
+        Err(DiskError::Disk(_)) => return Err(disk),
+        there => there.ok().flatten(),
+    };
+    if there.as_ref().map(Body::octets) != looked.answers.as_ref().map(Body::octets) {
+        return Err(Stop::OtherDisk);
+    }
     let answers = looked.answers.as_ref().and_then(Body::as_answers);
     let answers = answers.map(|answers| without_time(&answers));
     let body = answers

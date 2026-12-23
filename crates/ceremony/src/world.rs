@@ -613,6 +613,11 @@ pub trait Authz {
 pub struct DriveError;
 
 /// The ceremony's own disk.
+///
+/// **A disk that was taken out is gone.** Every call then fails until
+/// [`open_again`](Drive::open_again), also if the same disk or another one is
+/// in its place by then. So a run never takes one disk for another without a
+/// look at what it holds.
 pub trait Drive {
     /// Fills `to`, a whole number of sectors, from sector `first` on.
     fn read_sectors(&mut self, first: u32, to: &mut [u8], until: Time) -> Result<(), DriveError>;
@@ -623,8 +628,8 @@ pub trait Drive {
     /// Returns once everything that was written stays if the power goes.
     fn flush(&mut self, until: Time) -> Result<(), DriveError>;
 
-    /// Opens the disk again, so that what is read next comes from it, and from
-    /// no buffer.
+    /// Opens the disk that is there now, so that what is read next comes from
+    /// it, and from no buffer.
     fn open_again(&mut self, until: Time) -> Result<(), DriveError>;
 }
 

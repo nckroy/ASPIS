@@ -6,7 +6,10 @@
 use alloc::vec::Vec;
 use core::fmt::{self, Display, Formatter};
 
-use aspis_interfaces::aspis::keys::{manage::v1::types as manage, v1::types as keys};
+use aspis_interfaces::aspis::{
+    authz::v1::types as authz,
+    keys::{manage::v1::types as manage, v1::types as keys},
+};
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
 use aspis_x509::fingerprint::Fingerprint;
@@ -176,6 +179,17 @@ pub enum Awaited {
     Entropy,
 }
 
+/// What a disk has of a part of a saved root key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Saved {
+    /// It is there.
+    There,
+    /// Its place is empty.
+    Missing,
+    /// Something is in its place, and isn't this part.
+    Damaged,
+}
+
 /// Why a run stopped. **Nothing in it is a secret.**
 #[derive(Clone, PartialEq, Debug)]
 pub enum Stop {
@@ -216,7 +230,7 @@ pub enum Stop {
     /// The disk was restored or copied, and its realm waits for a new key.
     Restored(Option<ObjectId>),
     /// The authorization service is in a phase that this version doesn't
-    /// know.
+    /// know, or in one that leaves open whether there is a realm.
     Phase(u8),
     /// It didn't take what a person said of an earlier realm.
     Settle(SetError),
@@ -253,10 +267,18 @@ pub enum Stop {
     Certificate(certificates::Error),
     /// The first tree can't be written.
     Tree(genesis::Error),
-    /// What was read back from the disk wasn't the root key, 3 times.
+    /// The disk didn't give the root key back, 3 times.
     NotKept,
-    /// The disk has no root key's file, or no recovery key.
-    NoSavedKey,
+    /// The disk doesn't have both the root key's file and its recovery key.
+    NotSaved {
+        /// What it has of the file.
+        file: Saved,
+        /// What it has of the recovery key.
+        recovery: Saved,
+    },
+    /// The disk isn't the one that the questions were about, or doesn't hold
+    /// what this run wrote to it.
+    OtherDisk,
     /// The saved root key isn't this realm's.
     OtherRootKey,
 }
@@ -279,7 +301,10 @@ impl Display for End {
                 )
             }
             Self::Stands { realm, questions } => {
-                write!(f, "The realm {realm} exists, and nothing was changed. ")?;
+                write!(
+                    f,
+                    "The realm {realm} exists, and nothing of it was changed. "
+                )?;
                 numbers(f, questions)
             }
             Self::Unsigned { realm } => write!(
@@ -325,6 +350,16 @@ impl Display for Service {
             Self::Entropy => "The entropy service",
             Self::Sequence => "The storage server",
             Self::Disk => "The ceremony's disk",
+        })
+    }
+}
+
+impl Display for Saved {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::There => "there",
+            Self::Missing => "missing",
+            Self::Damaged => "damaged",
         })
     }
 }
@@ -416,6 +451,9 @@ impl Display for Stop {
             Self::Restored(_) => f.write_str(
                 "The disk was restored or copied. Its realm needs a new key for its tree first",
             ),
+            Self::Phase(phase) if *phase == authz::Phase::UNKNOWN.0 => {
+                f.write_str("The authorization service doesn't know whether the disk has a realm")
+            }
             Self::Phase(phase) => write!(f, "The authorization service is in phase {phase}"),
             Self::Settle(SetError::NoState) => {
                 f.write_str("The disk has no realm of the authority that question 8's answer names")
@@ -464,9 +502,17 @@ impl Display for Stop {
             Self::Certificate(error) => write!(f, "A certificate is wrong: {error:?}"),
             Self::Tree(error) => write!(f, "The first tree can't be written: {error:?}"),
             Self::NotKept => {
-                f.write_str("The disk gave back something else than the root key's file")
+                f.write_str("The disk didn't give back the root key's file and its recovery key")
             }
-            Self::NoSavedKey => f.write_str("The disk has no saved root key"),
+            Self::NotSaved { file, recovery } => write!(
+                f,
+                "The disk doesn't have both parts of the saved root key: the root key's file is \
+                 {file}, and its recovery key is {recovery}"
+            ),
+            Self::OtherDisk => f.write_str(
+                "The ceremony's disk isn't as the questions showed it, or as this run left it. \
+                 Another one may be in its place, so nothing more is written to it",
+            ),
             Self::OtherRootKey => f.write_str("The saved root key isn't this realm's"),
         }
     }

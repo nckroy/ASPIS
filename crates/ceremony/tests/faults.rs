@@ -9,11 +9,11 @@
 mod common;
 mod node;
 
-use aspis_ceremony::run::{End, Known};
+use aspis_ceremony::run::End;
 use node::{
-    Bound, Call, Fate, Node, Outcome, Service,
+    Bound, Call, Fate, Node, Service,
     person::Person,
-    watch::{is_whole, realm},
+    watch::{is_whole, realm, says_the_truth},
 };
 
 /// A search for a key takes 5 s here, so that a run asks about it once.
@@ -56,27 +56,6 @@ fn finish(node: &mut Node, person: &mut Person) {
         assert_eq!(first, Some(found), "another realm");
     }
     is_whole(node, &found);
-}
-
-/// What a run said of the realm is what the disk has.
-#[track_caller]
-fn says_the_truth(node: &Node, outcome: &Outcome) {
-    let there = realm(node);
-    match outcome {
-        Outcome::Crashed => {}
-        Outcome::Over(End::Open(_)) => assert_eq!(there, None),
-        Outcome::Over(
-            End::Founded { realm, .. }
-            | End::Stands { realm, .. }
-            | End::Renewed { realm, .. }
-            | End::Unsigned { realm },
-        ) => assert_eq!(there, Some(*realm)),
-        Outcome::Over(End::Stopped { realm, why, .. }) => match realm {
-            Known::NotMade => assert_eq!(there, None, "{why}"),
-            Known::There(realm) => assert_eq!(there, Some(*realm), "{why}"),
-            Known::InDoubt(realm) => assert!(there.is_none_or(|there| there == *realm)),
-        },
-    }
 }
 
 /// One fault at each call, one after another, and what comes after it.

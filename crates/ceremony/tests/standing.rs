@@ -9,7 +9,8 @@ mod node;
 
 use aspis_ceremony::{
     disk::{Area, Body, Disk, SECTOR, read, write},
-    run::{End, Known, Step, Stop},
+    genesis::FileKind,
+    run::{End, Known, Saved, Step, Stop},
     types,
     world::{RootError, SECOND},
 };
@@ -133,6 +134,177 @@ fn a_realm_that_has_grown() {
     assert!(node.usb.durable == before);
 }
 
+/// The first administrator has given the group to somebody else. **That one
+/// isn't named as the first,** though nobody else is in the group, and the good
+/// results stay as they are.
+#[test]
+fn a_realm_whose_administrator_has_changed() {
+    let (mut node, _, realm) = founded();
+    let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
+    let (first, group) = {
+        let results = body.as_results().unwrap();
+        (results.administrator, results.administrators)
+    };
+    node.hand_over(ObjectId::from_octets(first), ObjectId::from_octets(group));
+    assert!(!stands(&mut node, realm));
+    assert!(!node.logged("has grown"), "the results are good");
+
+    // A new list has results of its own, and they can't be written.
+    let good = node.usb.durable.clone();
+    let mut person = Person::new().for_a_crl();
+    let end = person.attend(&mut node);
+    assert!(matches!(end, End::Renewed { .. }), "{end}");
+    assert!(node.logged("has grown"));
+    let results = Area::Results.first() as usize * SECTOR;
+    assert!(node.usb.durable[results..] == good[results..]);
+
+    // Nor when they are gone.
+    node.usb.write(Area::Answers.first(), &[0; SECTOR]).unwrap();
+    for n in 1..Area::Answers.sectors() {
+        node.usb.write(n, &[0; SECTOR]).unwrap();
+    }
+    let zeros = [0; SECTOR];
+    node.usb.write(Area::Results.first(), &zeros).unwrap();
+    let before = node.usb.durable.clone();
+    assert!(!stands(&mut node, realm));
+    assert!(node.logged("has grown"));
+    assert!(node.usb.durable == before);
+}
+
+/// The realm changes while its results are written, just before each call.
+/// They are written all the same, with files and numbers that belong together.
+#[test]
+fn a_change_while_the_results_are_written() {
+    let make = || {
+        let (mut node, _, realm) = founded();
+        node.usb.write(Area::Results.first(), &[0; SECTOR]).unwrap();
+        (node, realm)
+    };
+    let count = {
+        let (mut node, realm) = make();
+        assert!(stands(&mut node, realm));
+        node.calls.len()
+    };
+    let mut bound = Bound::new(500, 60);
+    for n in 0..count {
+        bound.step();
+        let (mut node, realm) = make();
+        node.before = Box::new(move |node, i, _| {
+            if i == n {
+                node.grow(None);
+            }
+        });
+        assert!(stands(&mut node, realm), "{n}: {}", node.told());
+        let (kind, crl_number, _) = results(&mut node);
+        assert_eq!((kind, crl_number), (types::SessionKind::Found, 1));
+    }
+}
+
+/// A new list comes while the results are written. The results have either
+/// list, with its own number.
+#[test]
+fn a_new_list_while_the_results_are_written() {
+    let crl = {
+        let (mut node, mut person, _) = ready();
+        person.attend(&mut node);
+        node.public(FileKind::CRL.0)
+    };
+    let make = || {
+        let (mut node, _, realm) = founded();
+        let first = node.public(FileKind::CRL.0);
+        // Later than the list was made, so that it is good.
+        for _ in 0..6 {
+            node.boot();
+        }
+        node.usb.write(Area::Results.first(), &[0; SECTOR]).unwrap();
+        (node, realm, first)
+    };
+    let count = {
+        let (mut node, realm, _) = make();
+        assert!(stands(&mut node, realm));
+        node.calls.len()
+    };
+    let mut seen = [0; 2];
+    let mut bound = Bound::new(500, 60);
+    for n in 0..count {
+        bound.step();
+        let (mut node, realm, first) = make();
+        let new = crl.clone();
+        node.before = Box::new(move |node, i, _| {
+            // It takes none while it starts.
+            if i == n && node.authz.status().realm.is_some() {
+                node.takes_list(&new);
+            }
+        });
+        assert!(stands(&mut node, realm), "{n}: {}", node.told());
+        let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
+        let results = body.as_results().unwrap();
+        let before = results
+            .files
+            .iter()
+            .take_while(|file| file.kind != FileKind::CRL);
+        let from: usize = before.map(|file| file.length as usize).sum();
+        let octets = results.octets.to_vec();
+        let (number, list) = match results.crl_number {
+            1 => (0, &first),
+            2 => (1, &crl),
+            other => panic!("list {other}"),
+        };
+        seen[number] += 1;
+        assert!(octets[from..].starts_with(list), "{n}: not its own list");
+    }
+    assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
+}
+
+/// The same in a session for a new list, from its first call on.
+#[test]
+fn a_change_while_a_list_is_made() {
+    let count = {
+        let (mut node, ..) = ready();
+        node.run();
+        node.calls.len()
+    };
+    let mut bound = Bound::new(500, 60);
+    for n in 0..count {
+        bound.step();
+        let (mut node, _, realm) = ready();
+        node.before = Box::new(move |node, i, _| {
+            if i == n {
+                node.grow(None);
+            }
+        });
+        let End::Renewed {
+            realm: there,
+            number,
+        } = node.run().end()
+        else {
+            panic!("{n}: {}", node.told());
+        };
+        assert_eq!(there, realm);
+        assert!(
+            node.logged("the results are written"),
+            "{n}: {}",
+            node.told()
+        );
+        let found = results(&mut node);
+        assert_eq!((found.0, found.1), (types::SessionKind::Crl, number));
+        assert_eq!(node.authz.status().crl_number, number);
+    }
+}
+
+/// The last line doesn't say that nothing was changed when the results were.
+#[test]
+fn results_that_were_written_are_a_change() {
+    let (mut node, _, realm) = founded();
+    node.usb.write(Area::Results.first(), &[0; SECTOR]).unwrap();
+    assert!(stands(&mut node, realm));
+    let last = node.log.last().unwrap();
+    assert!(
+        last.contains("exists, and nothing of it was changed"),
+        "{last}"
+    );
+}
+
 /// It reads 64 principals and groups at most.
 #[test]
 fn a_large_realm_is_read_up_to_a_bound() {
@@ -220,7 +392,13 @@ fn a_root_key_that_cant_be_used() {
     for (change, want) in [
         (wrong, Stop::Root(RootError::BadFile)),
         (other, Stop::OtherRootKey),
-        (gone, Stop::NoSavedKey),
+        (
+            gone,
+            Stop::NotSaved {
+                file: Saved::There,
+                recovery: Saved::Missing,
+            },
+        ),
     ] {
         let (mut node, mut person, realm) = ready();
         let good = node.usb.clone();
@@ -244,6 +422,152 @@ fn a_root_key_that_cant_be_used() {
         let end = person.attend(&mut node);
         assert_eq!(end, End::Renewed { realm, number: 2 });
         is_whole(&mut node, &realm);
+    }
+}
+
+/// The file and the recovery key are kept apart, so one of them is missing
+/// quite often. The run says which, and that the other is there. A disk that
+/// doesn't answer has lost nothing.
+#[test]
+fn a_part_of_the_saved_root_key_that_is_missing() {
+    const FILE: u32 = Area::RootFile.first();
+    const RECOVERY: u32 = Area::RecoveryKey.first();
+    for (gone, damaged, words) in [
+        (
+            vec![RECOVERY],
+            vec![],
+            "file is there, and its recovery key is missing",
+        ),
+        (
+            (FILE..RECOVERY).collect(),
+            vec![],
+            "file is missing, and its recovery key is there",
+        ),
+        (
+            (FILE..=RECOVERY).collect(),
+            vec![],
+            "file is missing, and its recovery key is missing",
+        ),
+        (
+            vec![],
+            vec![FILE],
+            "file is damaged, and its recovery key is there",
+        ),
+        (
+            vec![],
+            vec![RECOVERY],
+            "file is there, and its recovery key is damaged",
+        ),
+    ] {
+        let (mut node, _, realm) = ready();
+        for sector in gone {
+            node.usb.write(sector, &[0; SECTOR]).unwrap();
+        }
+        for sector in damaged {
+            node.usb.write(sector, &[1; SECTOR]).unwrap();
+        }
+        node.watch.is_root_elsewhere = true;
+        let end = node.run().end();
+        let End::Stopped {
+            why: Stop::NotSaved { .. },
+            realm: known,
+            ..
+        } = end
+        else {
+            panic!("{end}");
+        };
+        assert_eq!(known, Known::There(realm));
+        assert!(node.logged(words), "{}", node.told());
+    }
+    let (mut node, ..) = ready();
+    let mut looks = 0;
+    node.fates = Box::new(move |_, call| {
+        looks += u32::from(call == Call::Read(FILE));
+        // The first look is question 7's.
+        match call == Call::Read(FILE) && looks > 1 {
+            true => Fate::Lost { done: false },
+            false => Fate::Well,
+        }
+    });
+    let End::Stopped { step, why, .. } = node.run().end() else {
+        panic!("{}", node.told());
+    };
+    let silent = Stop::Silent(aspis_ceremony::run::Service::Disk);
+    assert_eq!((step, why), (Step::Keys, silent));
+}
+
+/// A second person confirms a time after the new list was signed with the
+/// first one's, or public time servers differ from it. It isn't handed in.
+#[test]
+fn another_time_stops_a_new_list() {
+    for differs in [false, true] {
+        let (mut node, _, realm) = ready();
+        node.before = Box::new(move |node, _, call| {
+            if call != Call::EndRoot {
+                return;
+            }
+            let now = node.now();
+            let truth = node.time.borrow().truth(now);
+            if differs {
+                node.time.borrow_mut().set_differs(now);
+            } else {
+                let confirmed = node.time.borrow_mut().confirm(truth, now, false, now);
+                confirmed.unwrap();
+            }
+        });
+        let End::Stopped {
+            step,
+            why,
+            realm: known,
+        } = node.run().end()
+        else {
+            panic!("{}", node.told());
+        };
+        let want = if differs {
+            Stop::NetworkDiffers
+        } else {
+            Stop::SomebodyElse
+        };
+        assert_eq!((step, why), (Step::Commit, want));
+        assert_eq!(known, Known::There(realm));
+        assert!(node.calls.contains(&Call::RootSign));
+        assert!(!node.calls.contains(&Call::SetCrl));
+        assert_eq!(node.authz.status().crl_number, 1);
+    }
+}
+
+/// The new list is stored, nobody says so, and then the state can't be read.
+/// The run doesn't say that the list wasn't stored.
+#[test]
+fn a_phase_that_says_nothing_of_the_list() {
+    use aspis_interfaces::aspis::authz::v1::types::Phase;
+    for (phase, want) in [
+        (Phase::DAMAGED, Stop::Damaged),
+        (Phase::RESTORED, Stop::Restored(None)),
+        (Phase::UNKNOWN, Stop::Phase(Phase::UNKNOWN.0)),
+    ] {
+        let (mut node, _, realm) = ready();
+        node.fates = Box::new(|_, call| match call {
+            Call::SetCrl => Fate::Lost { done: true },
+            _ => Fate::Well,
+        });
+        node.before = Box::new(move |node, _, _| {
+            if node.calls.contains(&Call::SetCrl) {
+                node.says = Some((phase, None));
+            }
+        });
+        let End::Stopped {
+            step,
+            why,
+            realm: known,
+        } = node.run().end()
+        else {
+            panic!("{}", node.told());
+        };
+        assert_eq!((step, why), (Step::Commit, want));
+        assert_eq!(known, Known::There(realm));
+        let sets = node.calls.iter().filter(|call| **call == Call::SetCrl);
+        assert_eq!(sets.count(), 1);
     }
 }
 

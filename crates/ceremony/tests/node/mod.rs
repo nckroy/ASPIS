@@ -173,6 +173,7 @@ struct Crash {
 }
 
 type Fates = Box<dyn FnMut(usize, Call) -> Fate>;
+type Before = Box<dyn FnMut(&mut Node, usize, Call)>;
 type Event = (u64, Box<dyn FnOnce(&mut Node)>);
 
 /// The ceremony's own disk, with a cache that the power's loss empties.
@@ -182,6 +183,8 @@ pub struct Usb {
     pub written: Vec<u8>,
     /// Whether what is read comes from the disk, and from no buffer.
     is_fresh: bool,
+    /// It took another one's place, and nobody has opened it yet.
+    is_new: bool,
 }
 
 fn range(first: u32, len: usize) -> std::ops::Range<usize> {
@@ -192,12 +195,20 @@ fn range(first: u32, len: usize) -> std::ops::Range<usize> {
 }
 
 impl Usb {
-    fn new() -> Self {
+    /// An empty one.
+    pub fn new() -> Self {
         Self {
             durable: vec![0; DISK],
             written: vec![0; DISK],
             is_fresh: true,
+            is_new: false,
         }
+    }
+}
+
+impl Usb {
+    fn is_open(&self) -> Result<(), DriveError> {
+        if self.is_new { Err(DriveError) } else { Ok(()) }
     }
 }
 
@@ -263,6 +274,8 @@ pub struct Node {
     pub authz: Authz<Behind, Composite>,
     pub time: time::Shared,
     pub usb: Usb,
+    /// The ceremony's disk, if another one took its place in a run.
+    pub taken_out: Option<Usb>,
     /// The key service signs no root until then.
     pub deaf_until: Rc<Cell<u64>>,
     /// How long a search for a key takes.
@@ -280,6 +293,12 @@ pub struct Node {
     pub settings: Settings,
 
     pub fates: Fates,
+    /// What happens to the node just before each call of a run.
+    pub before: Before,
+    /// What the authorization service's status says in place of the truth.
+    pub says: Option<(authz::Phase, Option<ObjectId>)>,
+    /// The node that the key service's status names in place of the truth.
+    pub says_node: Option<Uuid>,
     /// The most calls that a run may make.
     pub most_calls: usize,
     /// How long a call takes.
@@ -380,6 +399,7 @@ impl Node {
             authz,
             time,
             usb: Usb::new(),
+            taken_out: None,
             deaf_until,
             search: 2 * MINUTE,
             search_ends: None,
@@ -390,6 +410,9 @@ impl Node {
             numbers: 0,
             settings: Settings::new(EnterpriseNumber::example()),
             fates: Box::new(|_, _| Fate::Well),
+            before: Box::new(|_, _, _| {}),
+            says: None,
+            says_node: None,
             most_calls: MOST_CALLS,
             latency: SECOND / 1000,
             events: VecDeque::new(),
@@ -423,12 +446,35 @@ impl Node {
         self.numbers = self.boots << 16;
         self.deaf_until.set(0);
         self.events.clear();
-        self.fates = Box::new(|_, _| Fate::Well);
+        self.all_is_well();
         self.files.sim().all_well();
         self.search_ends = None;
         self.last_found = None;
         self.root_key = None;
         self.start(true);
+    }
+
+    /// Nothing goes wrong from now on, and nobody lies.
+    fn all_is_well(&mut self) {
+        self.fates = Box::new(|_, _| Fate::Well);
+        self.before = Box::new(|_, _, _| {});
+        (self.says, self.says_node) = (None, None);
+    }
+
+    /// Somebody takes the ceremony's disk out, with all that was written to
+    /// it, and puts another one in. If it is `noticed`, every call fails until
+    /// the disk is opened again.
+    pub fn swap_disk(&mut self, other: &Usb, noticed: bool) {
+        let mut other = other.clone();
+        (other.is_new, other.is_fresh) = (noticed, true);
+        let mut out = std::mem::replace(&mut self.usb, other);
+        out.durable.clone_from(&out.written);
+        assert!(self.taken_out.replace(out).is_none(), "one swap in a run");
+    }
+
+    /// The disk that the ceremony's questions were about, wherever it is.
+    pub fn ceremonys_disk(&self) -> &Usb {
+        self.taken_out.as_ref().unwrap_or(&self.usb)
     }
 
     /// An identity's key never comes again, whatever becomes of the disk.
@@ -450,7 +496,7 @@ impl Node {
     }
 
     /// One service starts again, and forgets what it hasn't stored.
-    fn restart(&mut self, service: Service) {
+    pub fn restart(&mut self, service: Service) {
         let behind = |node: &Self, keys: &SharedKeys| Behind {
             files: node.files.clone(),
             node: node.machine.clone(),
@@ -528,6 +574,42 @@ impl Node {
         done
     }
 
+    /// Another session hands in this new revocation list.
+    pub fn takes_list(&mut self, crl: &[u8]) {
+        let request = set_crl::Request {
+            crl: Bytes::from(crl),
+            unknown_: Unknown::default(),
+        };
+        let mut bound = Bound::new(30, 10);
+        loop {
+            bound.step();
+            match self.turn(|authz| authz.set_crl(&CEREMONY, &request)) {
+                Ok(_) | Err(aspis_authz::SetError::Unsigned(_)) => return,
+                Err(aspis_authz::SetError::NotNow(_)) => {
+                    self.idle(self.now() + SECOND, |_| false);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The first administrator gives their group to another person, and is in
+    /// no group from then on.
+    pub fn hand_over(&mut self, first: ObjectId, group: ObjectId) {
+        self.grow(Some(group));
+        let path = Key::Principal(first).path().octets();
+        let epoch = self.authz.status().epoch;
+        let old = self.turn(|authz| authz.record(&CEREMONY, epoch, path, 0));
+        let old = old.unwrap().part;
+        let path = Path::from_octets(path).unwrap();
+        let Ok(Entry::Principal(mut record)) = record::check(&path, &old) else {
+            panic!("no person");
+        };
+        record.groups = Seq::Slice(&[]);
+        let was = aspis_tree::hash::record(&old).octets();
+        self.puts(&Entry::Principal(record), first, Some(was));
+    }
+
     /// Somebody adds a person to the realm, who may be in a group.
     pub fn grow(&mut self, group: Option<ObjectId>) {
         let class = Class::PRINCIPAL;
@@ -546,12 +628,18 @@ impl Node {
             genesis_proof: None,
             unknown_: Unknown::default(),
         });
-        let record = record::encode(&entry).unwrap();
-        let path = Key::Principal(person).path().octets();
+        self.puts(&entry, person, None);
+    }
+
+    /// Somebody stores a principal's record, in place of the one with the
+    /// hash `was`.
+    fn puts(&mut self, entry: &Entry<'_>, principal: ObjectId, was: Option<[u8; 32]>) {
+        let record = record::encode(entry).unwrap();
+        let path = Key::Principal(principal).path().octets();
         let changes = [authz::Change::Put(authz::Put {
             path: Array(Seq::Slice(&path)),
             length: record.len() as u32,
-            was: None,
+            was: was.as_ref().map(|was| Array(Seq::Slice(was))),
         })];
         let request = submit::Request {
             changes: Seq::from(&changes[..]),
@@ -722,7 +810,7 @@ impl Node {
                 self.now() - began
             );
         }
-        self.fates = Box::new(|_, _| Fate::Well);
+        self.all_is_well();
         self.all_logs.extend(self.log.iter().cloned());
         self.check();
         outcome
@@ -824,6 +912,10 @@ impl Session<'_> {
         let now = node.now();
         assert!(until.0 > now, "{call:?} gets no time");
         assert!(until.0 - now <= limit, "{call:?} gets too long");
+        node.watch.sees(&node.time.borrow().shown(now));
+        let mut before = std::mem::replace(&mut node.before, Box::new(|_, _, _| {}));
+        before(node, n, call);
+        node.before = before;
         let fate = (node.fates)(n, call);
         let crash = |power| -> ! { resume_unwind(Box::new(Crash { power })) };
         if let Fate::Crash { done: false, power } = fate {
@@ -1002,7 +1094,7 @@ impl KeyService for Session<'_> {
                 phase: status.phase.number(),
                 problem: status.problem.map(|p| p.number()),
                 waits_for: status.waits_for.map(|w| w.number()),
-                node: status.node,
+                node: node.says_node.or(status.node),
                 former: status.former,
                 realm: status.realm,
             })
@@ -1435,9 +1527,10 @@ impl world::Authz for Session<'_> {
     fn authz_status(&mut self, until: Time) -> Result<AuthzStatus, NoAnswer> {
         self.call(Call::AuthzStatus, until, NoAnswer, &[], |node| {
             let status = node.authz.status();
+            let (phase, realm) = node.says.unwrap_or((phase(status.phase), status.realm));
             Ok(AuthzStatus {
-                phase: phase(status.phase),
-                realm: status.realm,
+                phase,
+                realm,
                 epoch: status.epoch,
                 signed_epoch: status.signed_epoch,
                 crl_number: status.crl_number,
@@ -1623,6 +1716,7 @@ fn phase(phase: aspis_authz::service::Phase) -> authz::Phase {
 impl Drive for Session<'_> {
     fn read_sectors(&mut self, first: u32, to: &mut [u8], until: Time) -> Result<(), DriveError> {
         self.call(Call::Read(first), until, DriveError, &[], |node| {
+            node.usb.is_open()?;
             to.copy_from_slice(&node.usb.written[range(first, to.len())]);
             Ok(())
         })
@@ -1630,6 +1724,7 @@ impl Drive for Session<'_> {
 
     fn write_sectors(&mut self, first: u32, from: &[u8], until: Time) -> Result<(), DriveError> {
         self.call(Call::Write(first), until, DriveError, &[], |node| {
+            node.usb.is_open()?;
             node.usb.written[range(first, from.len())].copy_from_slice(from);
             node.usb.is_fresh = false;
             Ok(())
@@ -1638,6 +1733,7 @@ impl Drive for Session<'_> {
 
     fn flush(&mut self, until: Time) -> Result<(), DriveError> {
         self.call(Call::Flush, until, DriveError, &[], |node| {
+            node.usb.is_open()?;
             node.usb.durable.clone_from(&node.usb.written);
             Ok(())
         })
@@ -1645,7 +1741,7 @@ impl Drive for Session<'_> {
 
     fn open_again(&mut self, until: Time) -> Result<(), DriveError> {
         self.call(Call::OpenAgain, until, DriveError, &[], |node| {
-            node.usb.is_fresh = true;
+            (node.usb.is_fresh, node.usb.is_new) = (true, false);
             Ok(())
         })
     }

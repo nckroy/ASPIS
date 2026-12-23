@@ -32,8 +32,8 @@ pub(super) fn open<W: World>(cx: &mut Cx<'_, W>, standing: &Standing) -> Result<
     let mut told: Option<Waits> = None;
     let opened = cx.wait(Point::Keys, until, |cx| {
         let opened = match staged(cx) {
-            Ok(None) => return Err(Stop::NoSavedKey),
-            Ok(Some((length, recovery))) => root(cx, |w, until| w.open(length, &recovery, until))?,
+            Ok(Err(why)) => return Err(why),
+            Ok(Ok((length, recovery))) => root(cx, |w, until| w.open(length, &recovery, until))?,
             // The staging area is an earlier client's.
             Err(Stop::Root(RootError::Busy)) => Err(RootError::Busy),
             Err(stop) => return Err(stop),

@@ -8,7 +8,7 @@ mod common;
 mod node;
 
 use aspis_ceremony::{
-    run::{End, Known, Step, Stop},
+    run::{Awaited, End, Known, Step, Stop},
     world::{Network, SECOND},
 };
 use node::{Call, Fate, Node, Outcome, person::Person, watch::is_whole};
@@ -313,6 +313,66 @@ fn servers_that_differ_stop_the_run() {
             assert!(!node.calls.contains(&Call::Found));
         }
     }
+}
+
+/// **They agree again,** as they do every few hours, while the run makes its
+/// realm. That is nobody else's time, whoever gave the first one, and the run
+/// goes on once it is stored.
+#[test]
+fn servers_that_agree_again_stop_nothing() {
+    for by_person in [false, true] {
+        for at in [Call::Make, Call::Seal, Call::Certify, Call::List] {
+            let mut node = new();
+            let mut person = Person::new();
+            if by_person {
+                node.time.borrow_mut().network = Network::Off;
+            } else {
+                let now = node.now();
+                agree(&mut node, now);
+            }
+            person.prepare(&mut node);
+            assert_eq!(person.asked.contains(&3), by_person);
+            node.before = Box::new(move |node, _, call| {
+                let is_late = at != Call::List || node.calls.contains(&Call::Certify);
+                if call == at && is_late {
+                    let now = node.now();
+                    agree(node, now);
+                }
+            });
+            founds_at_once(&mut node);
+        }
+    }
+}
+
+/// The record of their second agreement is never stored. The run waits its 3
+/// minutes, and says what for.
+#[test]
+fn a_second_agreement_that_isnt_stored() {
+    let mut node = new();
+    let now = node.now();
+    agree(&mut node, now);
+    Person::new().prepare(&mut node);
+    node.before = Box::new(|node, _, call| {
+        if call == Call::Certify {
+            let now = node.now();
+            node.time.borrow_mut().stores(false);
+            agree(node, now);
+        }
+    });
+    let End::Stopped { step, why, realm } = node.run().end() else {
+        panic!("{}", node.told());
+    };
+    assert_eq!((step, why), (Step::Commit, Stop::Late(Awaited::Stored)));
+    assert_eq!(realm, Known::NotMade);
+}
+
+#[track_caller]
+fn founds_at_once(node: &mut Node) {
+    let end = node.run().end();
+    let End::Founded { realm, .. } = end else {
+        panic!("{end}\n{}", node.told());
+    };
+    is_whole(node, &realm);
 }
 
 /// The servers' word is looked at again before the commit.
