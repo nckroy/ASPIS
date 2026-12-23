@@ -286,17 +286,17 @@ fn emergency_key(path: &Path) -> Result<XWingSecretKey, String> {
         .take(MAX_FILE as u64 + 1)
         .read_to_end(&mut octets)
         .map_err(says)?;
-    let refused = |e| match e {
-        FileError::Unknown(_) => format!(
-            "{}: a later version of ASPIS may have written this root key's file",
-            path.display()
-        ),
-        FileError::Damaged => "the recovery key isn't this file's, or the root key's file is \
-                               damaged"
-            .to_string(),
-    };
-    // A file that can't be one is told before anybody types a secret.
-    let file = RootFile::read(&octets).map_err(refused)?;
+    // A file that can't be one is told before anybody types a secret, so it
+    // must not say a word of the recovery key.
+    let file = RootFile::read(&octets).map_err(|e| {
+        let what = match e {
+            FileError::Unknown(_) => {
+                "isn't a root key's file, or a later version of ASPIS wrote it"
+            }
+            FileError::Damaged => "isn't a whole root key's file: it is damaged or cut off",
+        };
+        format!("{} {what}", path.display())
+    })?;
     let typed = terminal::hidden(
         "The recovery key of the root key's file opens it: 64 hexadecimal digits. Spaces and \
          hyphens don't count.",
@@ -304,14 +304,14 @@ fn emergency_key(path: &Path) -> Result<XWingSecretKey, String> {
     )?;
     let recovery = recovery::read(&typed).ok_or(recovery::FORM)?;
     drop(typed);
+    // The cipher can't tell the two apart.
+    let refused = "the recovery key isn't this file's, or the root key's file is damaged";
     let RootSecrets {
         private_key,
         emergency,
-    } = file.open(&recovery).map_err(refused)?;
+    } = file.open(&recovery).map_err(|_| refused)?;
     drop((private_key, recovery));
-    emergency
-        .secret_key()
-        .ok_or_else(|| refused(FileError::Damaged))
+    emergency.secret_key().ok_or(refused.to_string())
 }
 
 fn exists(file: &Path) -> String {

@@ -499,18 +499,28 @@ fn a_root_keys_file_opens_a_copy_without_a_store() {
     fs::write(dir.path("changed"), changed(whole.len() - 40)).unwrap();
     fs::write(dir.path("long"), [&whole[..], &[0; 1 << 20]].concat()).unwrap();
     fs::write(dir.path("empty"), "").unwrap();
+    // Not a root key's file at all, though the last has its octets as text.
+    fs::write(dir.path("a.pdf"), "%PDF-1.7\n").unwrap();
+    fs::write(dir.path("a.txt"), "hello\n").unwrap();
+    let text: String = whole.iter().map(|octet| format!("{octet:02x}")).collect();
+    fs::write(dir.path("hex"), text).unwrap();
     let names = dir.names();
     let damaged = "the recovery key isn't this file's, or the root key's file is damaged\n";
+    let not_whole = " isn't a whole root key's file: it is damaged or cut off\n";
+    let not_one = " isn't a root key's file, or a later version of ASPIS wrote it\n";
     let wrong = format!("{}0", &digits[..63]);
     let form = "a recovery key has 64 hexadecimal digits";
     for (number, name, typed, says) in [
         ("1", "root-key", &wrong[..], damaged),
         ("1", "changed", RECOVERY, damaged),
         // These are told before anybody types a secret.
-        ("1", "cut", "", damaged),
-        ("1", "long", "", damaged),
-        ("1", "empty", "", damaged),
-        ("1", "later", "", "a later version of ASPIS"),
+        ("1", "cut", "", not_whole),
+        ("1", "long", "", not_whole),
+        ("1", "empty", "", not_whole),
+        ("1", "later", "", not_one),
+        ("1", "a.pdf", "", not_one),
+        ("1", "a.txt", "", not_one),
+        ("1", "hex", "", not_one),
         ("1", "missing", "", "No such file"),
         ("3", "root-key", "", "this copy has no emergency key"),
         ("1", "root-key", "", form),
@@ -529,6 +539,9 @@ fn a_root_keys_file_opens_a_copy_without_a_store() {
         let args = ["open", disk, number, out.to_str().unwrap(), "--root-key"];
         let e = fails(&[&args[..], &[key.to_str().unwrap()]].concat(), typed);
         assert!(e.contains(says), "{name}: {e}");
+        // Nobody is told to doubt a recovery key that wasn't asked for.
+        let asked = e.contains("64 hexadecimal digits. Spaces");
+        assert_eq!(e.contains("recovery key"), asked, "{name}: {e}");
         assert!(!e.contains(&digits[8..24]), "{e}");
         assert_eq!(dir.names(), names, "{name}");
     }
