@@ -12,7 +12,7 @@ use crate::{Process, stay};
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let (pages, least) = (p.number("OBJECT"), p.number("LEAST"));
     let there = p.pages(pages);
-    let growth = Growth::start(p, there, pages, 3, (6_500, 40_000));
+    let growth = Growth::start(p, there, pages, 3, (5_500, 40_000));
     let refused = growth.refused(p);
     let (has, ms) = (refused.pages, refused.waited_ms);
     say!(

@@ -508,21 +508,9 @@ fn memory() -> Vec<(&'static str, Entry)> {
             .env("EVERY_MS", "40")
     })];
     let after = [
-        entry("borrow", 2).with(|e| {
-            e.pages(256, 1_024)
-                .ready_within_ms(30_000)
-                .env("OBJECT", "400")
-                .env("CALL", "100")
-                .env("LIMIT", "1000")
-        }),
-        // Room for one piece of each size, and not much more.
-        entry("pieces", 0).with(|e| {
-            e.share(0, 2_000, 40_000)
-                .pages(256, 34_000)
-                .ready_within_ms(280_000)
-        }),
-        // Two originals' worth of pages. It runs beside `pieces`, since both
-        // wait most of the time, each for its own share of the server's.
+        // These run side by side, since each waits most of the time for its
+        // own share of the server's. The first waits longest. It wants two
+        // originals' worth of pages.
         entry("throng", 0).with(|e| {
             e.without_previous()
                 .waits_for(ready("memory"))
@@ -532,6 +520,23 @@ fn memory() -> Vec<(&'static str, Entry)> {
                 .pages(768, 40_000)
                 .ready_within_ms(280_000)
                 .env("EACH", "1000")
+        }),
+        // Room for one piece of each size, and not much more.
+        entry("pieces", 0).with(|e| {
+            e.without_previous()
+                .waits_for(ready("memory"))
+                .share(0, 2_000, 40_000)
+                .pages(256, 34_000)
+                .ready_within_ms(280_000)
+        }),
+        entry("borrow", 2).with(|e| {
+            e.without_previous()
+                .waits_for(ready("memory"))
+                .pages(256, 1_024)
+                .ready_within_ms(280_000)
+                .env("OBJECT", "400")
+                .env("CALL", "100")
+                .env("LIMIT", "1000")
         }),
         // Each has a pager of its own, and more pages than it may hold. They
         // too wait most of the time.
@@ -601,7 +606,7 @@ const ATTACKED: Memory = Memory {
         low_watermark_pages: 3_072,
         reclaim_within_ms: 2_000,
         pressure_wait_ms: 100,
-        pager_within_ms: 1_000,
+        pager_within_ms: 2_000,
         lending_batch_pages: 128,
     },
 };
@@ -627,9 +632,12 @@ fn attack() -> Vec<(&'static str, Entry)> {
         // It holds dirty pages that `greedy` can have, once its pager has
         // written them back.
         entry("cache", 2).with(|e| {
-            e.share(2, 2_000, 40_000)
+            // Its pager has twice the usual, since others wait for it.
+            e.share(2, 3_000, 40_000)
+                .env("PAGER_US", "2000")
                 .pages(256, 2_048)
                 .ready_within_ms(60_000)
+                .condition("cache-is-whole", 1)
                 .env("CORE", "2")
                 .env("OBJECT", "500")
                 .env("CLEAN", "0")
@@ -660,14 +668,17 @@ fn attack() -> Vec<(&'static str, Entry)> {
             e.waits_for(condition("steady-grew"))
                 .waits_for(ready("cache"))
                 .thread(Thread::on(3).budget_us(1_000, 80_000))
-                .share(3, 7_000, 40_000)
+                .share(3, 6_000, 40_000)
                 .pages(256, 70_000)
                 .ready_within_ms(120_000)
                 .env("OBJECT", "65000")
                 .env("LEAST", (ATTACKED_ORIGINALS * ORIGINAL).to_string())
         }),
         attacks("victim", 0).with(|e| e.ready_within_ms(60_000)),
-        entry("last", 0).with(|e| e.waits_for(condition("quiet-has-its-pages"))),
+        entry("last", 0).with(|e| {
+            e.waits_for(condition("quiet-has-its-pages"))
+                .waits_for(condition("cache-is-whole"))
+        }),
     ];
     server.chain(after).collect()
 }

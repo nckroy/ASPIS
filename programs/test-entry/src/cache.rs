@@ -15,6 +15,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use aspis_rt::window::Rw;
 use aspis_session::memory::{NoMemory, Short};
 
+use crate::attack::report;
 use crate::lent::{self, Session, by};
 use crate::paged::{self, ASKED, ASKED_US, EVICTED, How, SUPPLIED, WRITTEN};
 use crate::waits::{Waits, now_us};
@@ -36,9 +37,10 @@ fn check(there: &Rw, n: u64, round: u64) {
 }
 
 /// `OBJECT`: the pages. `CLEAN`: of so many pages one is never written, and
-/// stays clean; 0 for the first alone. `ROUNDS`: how often it writes the others. `CORE`: where
-/// its share is. `HOLDS`: 1 if it reads them again only after somebody else
-/// needed its pages. `UP`: whose limit it is at then, if any, by generations.
+/// stays clean; 0 for the first alone. `ROUNDS`: how often it writes the
+/// others. `CORE`: where its share is. `HOLDS`: 1 if it reads them again only
+/// after somebody else needed its pages, and then makes its condition. `UP`:
+/// whose limit it is at then, if any, by generations.
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let (pages, rounds) = (p.number("OBJECT"), p.number("ROUNDS"));
     let (core, clean) = (p.number("CORE") as u16, p.number("CLEAN"));
@@ -83,10 +85,11 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         "each of {pages} pages holds what was written: asked {asked} times, it evicted {evicted}, \
          wrote {written} back and supplied {supplied}; {waits}"
     );
-    // On a slow machine its pager may be too late for the others.
-    let gave = written > 0 && supplied > pages;
-    assert!(evicted >= written && (gave || p.number("HOLDS") == 1));
+    assert!(evicted >= written && written > 0 && supplied > pages);
     waits.check();
+    if p.number("HOLDS") == 1 {
+        report(p);
+    }
     if let Ok(up) = p.text("UP").parse() {
         // The job above has 64 pages of its own, so its limit leaves 64
         // fewer than this one's does.

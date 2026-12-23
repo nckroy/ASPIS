@@ -370,8 +370,9 @@ fn serve(_: u64, caller: &Caller<'_, Rt>, _: &Session) {
     panic!("the pager stopped: {stopped:?}");
 }
 
-/// Makes the object, of `pages`, and its pager, which has a share of `core`.
-/// Returns the process's own mapping of it.
+/// Makes the object, of `pages`, and its pager. That has a share of `core`:
+/// `PAGER_US` microseconds of every 40,000, or 1,000. Returns the process's
+/// own mapping of it.
 pub fn start(p: &mut Process<'_, '_>, session: Session, how: How, pages: u64, core: u16) -> Rw {
     assert!(pages <= MOST, "the disk is too small");
     let kernel = p.caller.kernel;
@@ -438,7 +439,7 @@ pub fn start(p: &mut Process<'_, '_>, session: Session, how: How, pages: u64, co
     assert!(SEAT.put(seat).is_ok(), "two pagers");
     let thread = Threads {
         count: 1,
-        share: (1_000, 40_000),
+        share: (p.text("PAGER_US").parse().unwrap_or(1_000), 40_000),
         core,
         // Above whoever waits for it.
         priority: 120,

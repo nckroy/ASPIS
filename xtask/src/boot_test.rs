@@ -1230,11 +1230,10 @@ const MEMORY: Run = Run {
         ("ready borrow run 2", "jobs"),
         ("jobs of last: ", "reboot"),
     ],
-    // Two of the entries wait for their share of the server's time, which is
-    // some 30 ms of it for each, at 1 ms a second. On a machine that is
-    // three times as slow that is three times as much.
-    script_step: 300,
-    limit_s: 400,
+    // Most of it is `throng`'s wait for its share of the server's time, 1 ms
+    // a second, of which each of its 32 calls takes about one, and four on
+    // the slowest machine that was seen.
+    script_step: 170,
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY
@@ -1306,8 +1305,7 @@ const ATTACK: Run = Run {
         ("greedy's ended job borrows nothing", "jobs"),
         ("jobs of last: ", "reboot"),
     ],
-    script_step: 300,
-    limit_s: 400,
+    script_step: 170,
     end: End::Reset(OPERATOR),
     off_within_s: 60,
     ..EMPTY

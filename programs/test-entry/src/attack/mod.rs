@@ -24,7 +24,7 @@ use crate::{Process, limit};
 const FLOOR: u64 = 64;
 
 /// Makes the condition of the manifest that goes with the detail 1.
-fn report(p: &Process<'_, '_>) {
+pub fn report(p: &Process<'_, '_>) {
     if let Err(e) = p.manager().report(Status::RUNNING, 1, None, limit()) {
         panic!("report: {e:?}");
     }

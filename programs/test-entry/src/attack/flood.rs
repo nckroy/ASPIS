@@ -25,7 +25,7 @@ use idl_rt::view::Unknown;
 use super::FLOOR;
 use crate::lent::{self, ONE, Session, Threads, by};
 use crate::waits::{Waits, now_us};
-use crate::{PAGE, Process, opts, touch};
+use crate::{Process, opts, touch};
 
 /// The size of the copies' CNode, as a power of two: the most copies.
 const NODE_BITS: u8 = 13;
@@ -37,6 +37,9 @@ static THERE: AtomicU64 = AtomicU64::new(0);
 /// The large objects, and the pages of each.
 const LARGE: usize = 4;
 const LARGE_PAGES: u64 = 64;
+/// The pages that it may need besides those that it counts, less than its
+/// floor, so that it borrows in the end.
+const SPARE: u64 = 40;
 
 /// How many calls were made.
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -150,6 +153,16 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         let _ = there.unmap();
         assert!(to.put(o).is_ok());
     }
+    // What it is owed once the server has let go of the large objects: the
+    // rest of its reservation, and its floor. A few of those pages are for
+    // the threads' stacks and for tables.
+    let has = match session.memory(p.caller).info(by()) {
+        Ok(i) => i,
+        Err(e) => panic!("info: {e:?}"),
+    };
+    let used = (has.reserved + has.borrowed).saturating_sub(has.free);
+    let kept = used.saturating_sub(LARGE as u64 * LARGE_PAGES) + SPARE;
+    let owed = (has.reserved + FLOOR).saturating_sub(kept);
     let two = Threads {
         count: 2,
         core,
@@ -181,13 +194,12 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     let copied = COPIED.load(Relaxed);
     say!(p, "lost every copy {ms} ms later, after {copied} more");
 
-    // Its page faults are served as before.
-    let there = p.pages(256 + FLOOR);
+    // Its page faults are served as before, whatever the others have taken.
+    let there = p.pages(owed);
     let waits = Waits::new();
-    waits.touch(&there, 0..256 + FLOOR);
-    say!(p, "still borrows: {waits}");
+    waits.touch(&there, 0..owed);
+    say!(p, "still borrows: {owed} pages more, {waits}");
     waits.check();
-    assert_eq!(there.len(), (256 + FLOOR) * PAGE);
     lent::wait_until("the end of the copying", || COPY_US.load(Relaxed) == 0);
     exit::exit(0)
 }

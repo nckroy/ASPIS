@@ -78,8 +78,10 @@ impl Waits {
 }
 
 /// The most milliseconds that a page may take which the memory server owes a
-/// job, on any machine: what reclaim, a pager and an original on its way may
-/// take one after another is 9 s with the settings of the table `attack`.
+/// job, on any machine. With the settings of the table `attack`, reclaim, an
+/// original on its way and a second more take 8 s one after another. A job
+/// that has a pager may wait 2 s more for that, but by then no original is
+/// left to wait for.
 pub const MOST_MS: u64 = 10_000;
 
 /// The longest, and how many took a millisecond or more, by twos.
