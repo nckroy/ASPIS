@@ -10,24 +10,15 @@
 //! they take in the process's own allocator, which puts a header before each
 //! block and rounds it up ([`takes`]). The second number is what counts.
 
-use std::sync::Mutex;
-
 use aspis_network_time::tls::Connection;
 use aspis_nts::round::{Broken, Tls};
 use aspis_nts::tcp::{MAX_DATA, MAX_RECEIVED};
 use aspis_public_cert::servers::Server as Listed;
 use aspis_public_cert::{Error as Bad, MAX_CERTIFICATES, Root};
 use aspis_rt::heap::takes;
-use aspis_tls::provider;
-use aspis_tls::records::ChaCha20Poly1305Records;
 use nts_peer::data::{NAME, chain, root};
+use nts_peer::says::{self, message, sized};
 use nts_peer::tls::{HYBRID_ALONE, Server, Settings, X25519_ALONE};
-use rustls::crypto::cipher::{
-    AeadKey, EncodableVersion, Iv, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
-    Tls13AeadAlgorithm, UnsupportedOperationError,
-};
-use rustls::enums::{ContentType, ProtocolVersion};
-use rustls::{ConnectionTrafficSecrets, Error, Tls13CipherSuite};
 use zeroize::Zeroizing;
 
 #[global_allocator]
@@ -62,83 +53,7 @@ impl Meter {
     }
 }
 
-// ---- A server that says anything -------------------------------------------
-
-/// What the server says in the place of the next record that it encrypts.
-static WORDS: Mutex<Option<(ContentType, Vec<u8>)>> = Mutex::new(None);
-
-/// The records' cipher, which puts [`WORDS`] under the keys.
-struct Says;
-struct Saying {
-    inner: Box<dyn RecordEncrypter>,
-    number: u64,
-}
-
-impl Tls13AeadAlgorithm for Says {
-    fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
-        let inner = ChaCha20Poly1305Records.encrypter(key, iv);
-        Box::new(Saying { inner, number: 0 })
-    }
-    fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
-        ChaCha20Poly1305Records.decrypter(key, iv)
-    }
-    fn key_len(&self) -> usize {
-        ChaCha20Poly1305Records.key_len()
-    }
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: Iv,
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
-        ChaCha20Poly1305Records.extract_keys(key, iv)
-    }
-}
-
-impl RecordEncrypter for Saying {
-    fn encrypt(
-        &mut self,
-        record: Record<OutboundPlain<'_>>,
-        _: u64,
-        out: &mut Vec<u8>,
-    ) -> Result<(), Error> {
-        let mut seal = |typ, plain: OutboundPlain<'_>| {
-            let version = EncodableVersion::Legacy(ProtocolVersion::TLSv1_3);
-            self.number += 1;
-            let record = Record::new(typ, version, plain);
-            self.inner.encrypt(record, self.number - 1, out)
-        };
-        match WORDS.lock().unwrap().take() {
-            Some((typ, words)) => words
-                .chunks(1 << 14)
-                .try_for_each(|piece| seal(typ, piece.into())),
-            None => seal(record.typ, record.payload),
-        }
-    }
-    fn encrypted_payload_len(&self, length: usize) -> usize {
-        self.inner.encrypted_payload_len(length)
-    }
-}
-
-static SAYS: Tls13CipherSuite = Tls13CipherSuite {
-    common: provider::CHACHA20_POLY1305,
-    protocol_version: rustls::version::TLS13_VERSION,
-    hkdf_provider: provider::HKDF_SHA256,
-    aead_alg: &Says,
-    quic: None,
-};
-static SUITES: &[&Tls13CipherSuite] = &[&SAYS];
-
 // ---- What it says ----------------------------------------------------------
-
-/// `body` after its length in `N` octets.
-fn sized<const N: usize>(body: &[u8]) -> Vec<u8> {
-    let length = u32::try_from(body.len()).unwrap().to_be_bytes();
-    [&length[4 - N..], body].concat()
-}
-
-fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    [&[kind][..], &sized::<3>(body)].concat()
-}
 
 fn extension(kind: u16, body: &[u8]) -> Vec<u8> {
     [&kind.to_be_bytes()[..], &sized::<2>(body)].concat()
@@ -269,11 +184,11 @@ fn a_connections_heap() {
             let mut meter = Meter::default();
             let mut client = client(&mut meter);
             let mut settings = Settings::good(chain("shape-mbix"));
-            (settings.groups, settings.suites) = (X25519_ALONE, SUITES);
+            (settings.groups, settings.suites) = (X25519_ALONE, says::SUITES);
             let mut server = Server::new(settings, 1);
-            *WORDS.lock().unwrap() = Some((ContentType::Handshake, words));
+            says::next(words);
             let end = hear(&mut meter, &mut client, &mut server);
-            assert!(WORDS.lock().unwrap().is_none(), "{what}: it was said");
+            assert!(says::is_said(), "{what}: it was said");
             assert_eq!(client.span(), None, "{what}");
             row(&format!("{what}, {amount:?}, {end:?}"), &meter);
             // What is too much is refused at its first octets.

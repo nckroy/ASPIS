@@ -17,6 +17,7 @@ use aspis_public_cert::{Error as Bad, Root, verify};
 use aspis_tls::provider;
 use aspis_tls::seed::Claim;
 use nts_peer::data::{NAME, chain, key, root};
+use nts_peer::says::{self, message, sized};
 use nts_peer::tls::{self, BOTH_GROUPS, HYBRID_ALONE, Server, Settings, X25519_ALONE, turn};
 use rustls::Tls13CipherSuite;
 use rustls::crypto::kx::{NamedGroup, StartedKeyExchange, SupportedKxGroup};
@@ -284,6 +285,91 @@ fn thousands_of_certificates() {
         let why = Err(Broken::Certificate(why));
         assert_eq!(ends.client, why, "{count} of {length} octets");
         assert_eq!(client.receive(&[]), why);
+    }
+}
+
+// ---- How much the server says ------------------------------------------------
+
+/// The header of a record in the open: a handshake message, or a part of one.
+fn record(length: usize) -> Vec<u8> {
+    [&[22, 3, 3][..], &sized::<2>(&vec![0; length])[..2]].concat()
+}
+
+/// The server's handshake in the open has 2,048 octets at most. What says
+/// more is refused at once, before any of it is there.
+#[test]
+fn a_long_hello() {
+    let _turn = turn();
+    const MOST: usize = 2_048;
+    let mut one = client();
+    assert_eq!(one.receive(&record(MOST)), Ok(()), "it may come");
+    let mut one = client();
+    let early = one.receive(&record(MOST + 1));
+    assert_eq!(early, Err(Broken::Protocol));
+    // Both records together, of one hello.
+    let hello = message(2, &vec![0; MOST - 4]);
+    let (first, _) = hello.split_at(MOST / 2);
+    for (more, is) in [(0, Ok(())), (1, Err(Broken::Protocol))] {
+        let mut client = client();
+        let octets = [record(first.len()), first.to_vec()].concat();
+        assert_eq!(client.receive(&octets), Ok(()));
+        assert_eq!(client.receive(&record(MOST - first.len() + more)), is);
+    }
+    // The longest honest one leaves 700 octets for a request for another
+    // hello, which may come before it, with a cookie.
+    let mut settings = good();
+    settings.groups = HYBRID_ALONE;
+    let mut server = Server::new(settings, 3);
+    server.receive(&sent(&mut client())).unwrap();
+    let flight = server.send();
+    assert_eq!(flight[0], 22);
+    let length = usize::from(u16::from_be_bytes([flight[3], flight[4]]));
+    assert!((1_120..MOST - 700).contains(&length), "{length}");
+}
+
+/// A ticket whose value has this many octets (RFC 9846, section 4.7.1).
+fn ticket(length: usize) -> Vec<u8> {
+    let value = sized::<2>(&vec![0x71; length]);
+    let body = [&[0; 8][..], &sized::<1>(&[7]), &value, &[0, 0]].concat();
+    message(4, &body)
+}
+
+/// Under one key there are 16 handshake messages at most, and a ticket has
+/// 2,048 octets at most.
+#[test]
+fn messages_after_the_handshake() {
+    let _turn = turn();
+    const BESIDE: usize = 14;
+    assert_eq!(ticket(100).len(), 4 + BESIDE + 100);
+    for (what, words, is) in [
+        ("16", ticket(20).repeat(16), Ok(())),
+        ("17", ticket(20).repeat(17), Err(Broken::Protocol)),
+        ("a long one", ticket(2_048 - BESIDE), Ok(())),
+        ("too long", ticket(2_049 - BESIDE), Err(Broken::Protocol)),
+    ] {
+        let mut settings = good();
+        settings.suites = says::SUITES;
+        let (mut client, mut server, ends) = meet(settings);
+        assert_eq!(ends, WELL);
+        says::next(words);
+        server.write(b"its place is taken");
+        let came = server.send();
+        assert!(says::is_said());
+        assert_eq!(client.receive(&came), is, "{what}");
+    }
+    // One in each record counts as well.
+    let mut settings = good();
+    settings.suites = says::SUITES;
+    let (mut client, mut server, _) = meet(settings);
+    for n in 1..=17 {
+        says::next(ticket(20));
+        server.write(b"its place is taken");
+        let is = if n <= 16 {
+            Ok(())
+        } else {
+            Err(Broken::Protocol)
+        };
+        assert_eq!(client.receive(&server.send()), is, "{n}");
     }
 }
 
