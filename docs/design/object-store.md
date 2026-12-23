@@ -593,7 +593,7 @@ The storage server's entry (`tools/boot-manifest/src/entries/storage.rs`), which
 | Its commit, one turn | 14.4 s | 13.5 s | 14.0 s | 17.5 s |
 | It reads them again, from the disk | 15.0 s | 12.1 s | 11.0 s | 12.1 s |
 
-So a commit costs about 15 to 20 ms a page here, at a share of 8% of a core, and one of a few hundred pages is longer than the 5 s already. The server's start took 5 to 9 s when it formatted the volume of 64 MiB, 1.4 to 2.7 s when it mounted it, and its orderly end 0.4 to 0.7 s. In `store-memory` a commit of 1,100 pages took 16.3 and 18.0 s, and no request to evict came meanwhile. The tests have no case of one that does.
+So a commit costs about 15 to 20 ms a page here, at a share of 8% of a core, and one of a few hundred pages is longer than the 5 s already. A second run of three of them, when the machine had more to do, took 23.2 s on 1 core, 17.9 s on `max` and 24.2 s on 8 cores. The server's start took 5 to 9 s when it formatted the volume of 64 MiB, 1.4 to 2.7 s when it mounted it, and its orderly end 0.4 to 0.7 s. In `store-memory` a commit of 1,100 pages took 16.3 and 18.0 s, and no request to evict came meanwhile. The tests have no case of one that does.
 
 This is open. Step 5 has these numbers, and chooses among a longer `pager_within_ms`, which only the silent pager's own job pays for, a smaller `cache_limit_pages`, and a commit that takes requests to evict between its groups of pages.
 
