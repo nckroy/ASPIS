@@ -220,6 +220,17 @@ pub fn icmp(kind: u8, code: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A TCP segment with these ports, no options and no checksum yet, which
+/// [`repair`] makes right.
+#[cfg(feature = "time-flows")]
+pub fn tcp(source_port: u16, destination_port: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = source_port.to_be_bytes().to_vec();
+    out.extend(destination_port.to_be_bytes());
+    out.extend([1, 2, 3, 4, 5, 6, 7, 8, 0x50, 0x18, 0x40, 0, 0, 0, 0, 0]);
+    out.extend(data);
+    out
+}
+
 /// A UDP packet with a checksum of 0.
 pub fn udp(source_port: u16, destination_port: u16, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -953,6 +964,8 @@ pub fn repair(frame: &mut [u8]) {
             usize::from(u16::from_be_bytes([upper[4], upper[5]])).min(upper.len()),
         ),
         58 if upper.len() >= 4 => (2, upper.len()),
+        #[cfg(feature = "time-flows")]
+        6 if upper.len() >= 20 => (16, upper.len()),
         _ => return,
     };
     upper[place..place + 2].fill(0);
