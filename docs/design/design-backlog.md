@@ -928,6 +928,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
   - **The order:** what is there; every question; the time; leftover keys; the IDs and four keys; the certificates and the CRL; the root key saved, compared and erased; the node's certificate; the commit; the results. Nothing is changed before every question has an answer, and an answer counts only for the facts it repeats.
   - **The genesis batch:** the realm, the founding node with its genesis key, the first administrator and their group, the authorization service, two policies (the token ceiling, and administrators at the PDP), a schema fragment for each interface with methods, and four certificates. The files beside it are those four, the root's certificate and CRL, and the two CAs' signing requests.
   - **What comes out:** those files, the first signed root and the realm's fingerprint. They are written again if they are lost.
+  - **The root key goes to no other disk than the one that the questions showed.** The run looks before each write of it, and stops if the disk holds anything else. So another realm's root key isn't lost when somebody changes the disk.
   - **A later session** opens the saved root key and makes a new CRL.
   - **The online keys** are in the key service. There is no federation key (D58).
   - **Still open:** the policies that let the node renew and enroll another (C36); how an administrator is shown the recovery key outside a test (M6); and the tool itself, which runs on no node yet.
