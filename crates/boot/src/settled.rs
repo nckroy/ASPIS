@@ -3,7 +3,7 @@
 
 //! When a boot has settled (ADR 0082, rule 8; C73). The panic region has the
 //! count of the boots in a row that didn't, and a boot that settles sets it
-//! to 0.
+//! to 0 ([`crate::reboots`]).
 //!
 //! A boot has settled when no reboot was decided, and one of these holds:
 //!

@@ -46,10 +46,10 @@
 //! | [`devices`] | the interrupt controller's and the SMMUv3's tables, D, the drivers' device memory and interrupts | |
 //! | [`entropy`] | the seed, the restore eventcount, request-ID prefixes and the root server's own grant for them | |
 //! | [`display`] | the framebuffers | C24 |
-//! | [`ask`] | the questions to a server: whether it still answers, and whether it finishes | |
+//! | [`ask`] | the calls to a server: whether it still answers, whether it finishes, and those to the watchdog's driver | |
 //! | [`shutdown`] | the machine's power: P and W | C20b: the power key's driver |
-//! | [`supervise`] | the bridge to the policy for what an end means | C73: the reboot |
-//! | [`last_boot`] | the panic region: the last boot's report, and the count of failed boots | C73: the reason for a reboot |
+//! | [`supervise`] | the bridge to the policy for what an end means; the watchdog in a shutdown | |
+//! | [`last_boot`] | the panic region: the last boot's report, the counts of the boots that went wrong, and why this one reboots | |
 //! | `monitor` | the boot monitor, in test builds | |
 //!
 //! A route that a later chunk builds answers "not built yet"

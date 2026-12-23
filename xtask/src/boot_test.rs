@@ -2432,13 +2432,13 @@ const RUNS: &[Run] = &[
     BOOT_LOOP,
     HUNG,
     Run {
-        name: "hung-1cpu",
+        name: "hung-1-core",
         smp: 1,
         when: When::Nightly,
         ..HUNG
     },
     Run {
-        name: "hung-8cpu",
+        name: "hung-8-cores",
         config: "max-v3",
         smp: 8,
         when: When::Nightly,
@@ -2446,7 +2446,7 @@ const RUNS: &[Run] = &[
     },
     HUNG_KERNEL,
     Run {
-        name: "hung-kernel-1cpu",
+        name: "hung-kernel-1-core",
         smp: 1,
         when: When::Nightly,
         ..HUNG_KERNEL
@@ -4217,6 +4217,60 @@ mod tests {
         assert!(lines::comes_after(SURVIVED, end.unwrap(), after));
         assert!(!o.no_reboot && o.script.is_empty());
         assert!(o.args.contains("test.panic=reset"));
+    }
+
+    /// The same report, of a kernel that halted and that the watchdog reset.
+    #[test]
+    fn a_reset_by_the_watchdog_brings_the_report_too() {
+        let r = Run {
+            require: &[],
+            script: &[],
+            ..PANIC_RESET
+        };
+        let seen = SURVIVED.replace(RESETTING, HALTING);
+        assert_eq!(judge(&r, 0, &seen), Ok(()));
+        assert!(judge(&r, 0, SURVIVED).is_err());
+        assert!(judge(&r, 0, &seen.replace(CLEARED, "")).is_err());
+        assert!(!options(&r).stays);
+    }
+
+    /// A node that restarts itself once more than it may fails the run, and one
+    /// that stops too soon.
+    #[test]
+    fn boots_are_counted() {
+        let r = Run {
+            require: &[],
+            order: &[],
+            times: &[],
+            ..BOOT_LOOP
+        };
+        let boot = format!("{STARTS}4 cores online\n");
+        for n in 1..7 {
+            let seen = [boot.repeat(n), format!("{LIMITED}\n")].concat();
+            assert_eq!(judge(&r, 0, &seen).is_ok(), n == 4, "{n}");
+        }
+        let o = options(&r);
+        assert_eq!(o.expect_after.as_deref(), Some(LIMITED));
+        assert!(!o.no_reboot && o.reject.iter().any(|t| t == "KERNEL PANIC"));
+    }
+
+    /// The line that a run is there to show doesn't end it, and comes once.
+    #[test]
+    fn a_line_may_come_once_in_the_run_that_shows_it() {
+        let line = "the kernel's messages thread hasn't done Drop for 5 s\n";
+        let of = |r: &Run| lines::any_of(line, &options(r).reject).is_some();
+        assert!(!of(&HUNG_KERNEL) && of(&HUNG));
+        let r = Run {
+            script: &[],
+            times: &[],
+            require: &[],
+            ..HUNG_KERNEL
+        };
+        let boots = format!("{STARTS}\n{STARTS}\n");
+        for n in 0..3 {
+            let seen = [boots.clone(), line.repeat(n)].concat();
+            assert_eq!(judge(&r, 0, &seen).is_ok(), n == 1, "{n}");
+        }
     }
 
     #[test]
