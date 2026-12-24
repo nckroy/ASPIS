@@ -22,7 +22,12 @@
 # need for memory in the middle of a commit on 4 cores and on 1, and a loss of
 # power after which two of the disks boot again, ten boots of 20 to 225 s and
 # about 16 minutes together on the development Mac, and more when it runs
-# slowly, and with clients that draw through the display driver (C24), on 1 and
+# slowly, with the disk's passphrase (C22; ADR 0097), a first and a later start
+# on 1 and 8
+# cores, a power cut in the first format, disks that are old, newer, damaged,
+# erased, two at once or beside a dead one, and a production build with the
+# storage server, ten rows of 25 to 125 s and about 9 minutes together there,
+# and with clients that draw through the display driver (C24), on 1 and
 # 8 cores, with a panic on 8, with one after the framebuffer is retired, and
 # with a client that starts while another draws, five boots of 12 to 30 s each,
 # and with the name service and its clients (C23), on the second configuration
@@ -68,13 +73,13 @@ jobs:
     name: QEMU matrix
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
-    # Estimated at 87 min: 35 for the matrix and 52 for the boot test's
+    # Estimated at 110 min: 35 for the matrix and 75 for the boot test's
     # nightly rows. A run in December 2026 took 26 for the matrix here, and the
     # kernel's tests of passive servers (C21) made each of its 26 runs about 21 s
-    # longer since. The nightly rows take 33 on the development Mac, and 1.4 to
-    # 1.6 times that here. A runner of the slower kind would take about 121, so
-    # a fifth of the limit stays free there.
-    timeout-minutes: 150
+    # longer since. The nightly rows take 47 on the development Mac, 9 of them
+    # with the disk's passphrase, and 1.4 to 1.6 times that here. A runner of the
+    # slower kind would take about 150.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup

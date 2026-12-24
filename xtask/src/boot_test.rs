@@ -133,7 +133,7 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that the command runs, so shard 2 has more of the rows, in seconds:
-    /// 11 of a change's 20 minutes on the development Mac. `ci.yml` says what
+    /// 12 of a change's 21 minutes on the development Mac. `ci.yml` says what
     /// each job takes.
     fn shard(self) -> usize {
         match self {
