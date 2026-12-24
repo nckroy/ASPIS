@@ -57,12 +57,12 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
      3. if those are equal too, both dialed at once, and the one that the node with the lower ID opened stays, or the first of two by one node.
 
      Of two certificates, the later one has the later first date, then the later last date, then the higher serial number. So both ends agree also when the dates are equal. Neither end uses the moment at which it saw something, since the two see it seconds apart.
-   - **A connection keeps the certificates that it began with** (RFC 9001, section 4.4). So a node with a new certificate dials anew each peer that it needs, or that holds something of its, if their connection still shows an older one ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 9, proposed). It does that with rule 8's limits, two peers at a time.
+   - **A connection keeps the certificates that it began with** (RFC 9001, section 4.4). So a node with a new certificate dials anew each peer that it needs, or that holds something of its, if their connection still shows an older one ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 9, proposed). It does that with rule 8's limits, two peers at a time. If both nodes do so at once, each has the old connection and the other's, and closes its own as a third. The node with the greater ID then waits half as long again as the other, so that they don't meet for ever.
    - The other connection takes no new calls. It ends after 30 seconds without traffic, or is closed after 90.
    - **Sessions belong to the peer and not to a connection.** So they go on over the connection that takes over, and end when the last one does. A call belongs to the connection that it was sent on. If that is lost, the client hears `unreachable` when its request wasn't fully written, and `indeterminate` when it was.
    - **Export numbers are the peer's too,** over every connection to it. They are drawn at random and never used again while the peer's connections live.
    - The first call to a node connects. It waits for at most 10 seconds, or until its deadline if that is sooner.
-   - A peer has at most two connections. A third takes the place of one that is leaving, or is refused.
+   - A peer has at most two connections. A third takes the place of one that is leaving, once the peer has confirmed the one that stands, or is refused.
 6. **Three ALPN names.**
    - `aspis-rpc/1` is for RPC. *Built.*
    - `aspis-enroll/1` is for a node's first call, before it has a certificate ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 6, proposed). *Built, on the host.* Only the server shows certificates: its own, its CA's and the root's. The connection has one stream with one call, and no hello. Whatever else comes on it ends it with the code 0x13. A request has at most 32 KiB, and an answer 192 KiB.
