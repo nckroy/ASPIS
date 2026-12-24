@@ -189,7 +189,8 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0xf001 | node | directory | node object | — | The node's root directory |
    | 0xf002 | node | general | node object | — | The time service's stored record ([0088](0088-time-on-a-node-and-between-nodes.md), proposed) |
    | 0xf003 | node | general | node object | — | The authorization service's state (C30a) |
-   | 0xf004–0xffff | node | — | spare | — | Per-node well-known objects |
+   | 0xf004 | node | general | node object | — | The node's log, which the log service keeps (C74a) |
+   | 0xf005–0xffff | node | — | spare | — | Per-node well-known objects |
 
    - **The kernel interfaces.** C17a confirmed the list (D29): one interface for each kind of capability a program uses, except frames, plus `aspis.kernel.clock`, which names no object. Each is bound above. C20a added `aspis.kernel.device`, which two kinds share: a device and device control. C72 added `aspis.kernel.power`, for M3's other new kind, the power object. A frame has no interface: DMA (direct memory access) uses memory objects ([0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 4), and whether the kind is kept is C63's. The chunk that confirms a held name binds it by editing this table in place.
    - **A role takes a node-service number only if some client must name it by ID**: it binds by ID, from another node, or through the catalog, rather than through a capability its spawner routed. So the device manager, the drivers, `bootfb`, each volume's storage server and the root server take none ([0073](0073-the-root-server-and-the-boot-manifest.md); [0075](0075-the-device-manager-the-smmuv3-and-dma.md); [0077](0077-the-object-store-and-the-storage-servers.md)).
