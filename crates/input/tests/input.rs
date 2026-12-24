@@ -31,6 +31,7 @@ fn words(output: &Output) -> String {
         keys::E => "e".into(),
         keys::ESCAPE => "escape".into(),
         keys::TAB => "tab".into(),
+        keys::F2 => "f2".into(),
         keys::LEFT_SHIFT => "shift".into(),
         keys::LEFT_CONTROL => "control".into(),
         keys::LEFT_ALT => "alt".into(),
@@ -280,89 +281,93 @@ fn a_press_after_a_lost_up_is_a_new_one() {
 fn the_attention_key_reaches_no_client() {
     let mut seat = Seat::new();
     let source = seat.open(KEYBOARD);
-    let chord = [
-        (keys::A, DOWN),
-        (keys::LEFT_CONTROL, DOWN),
-        (keys::LEFT_ALT, DOWN),
-        (keys::ESCAPE, DOWN),
-    ];
+    let press = [(keys::A, DOWN), (keys::LEFT_SHIFT, DOWN), (keys::F12, DOWN)];
     assert_eq!(
-        seat.say(source, 0, &chord),
+        seat.say(source, 0, &press),
         [
             "a 'a' down",
-            "control down",
-            "alt down",
+            "shift down",
             // All is up before dm hears of it.
             "a up",
-            "control up",
-            "alt up",
+            "shift up",
             "attention to dm",
         ]
     );
     // It doesn't repeat, by us or by the host, and its up says nothing.
     assert_eq!(seat.input.next(), Some(SILENCE));
-    assert_eq!(seat.say(source, DELAY, &[(keys::ESCAPE, DOWN)]), NONE);
+    assert_eq!(seat.say(source, DELAY, &[(keys::F12, DOWN)]), NONE);
     assert_eq!(seat.due(10 * DELAY), NONE);
-    assert_eq!(seat.say(source, 10 * DELAY, &[(keys::ESCAPE, UP)]), NONE);
-    // Once for each press, with the modifiers still held.
-    let again = [(keys::ESCAPE, DOWN), (keys::ESCAPE, UP)];
-    assert_eq!(seat.say(source, 10 * DELAY, &again), ["attention to dm"]);
-    // Letters go to dm while Alt is held, and to the focus after that.
-    let letters = [
-        (keys::A, DOWN),
-        (keys::A, UP),
-        (keys::LEFT_ALT, UP),
-        (keys::LEFT_CONTROL, UP),
-        (keys::A, DOWN),
-    ];
+    assert_eq!(seat.say(source, 10 * DELAY, &[(keys::F12, UP)]), NONE);
+    // Once for each press. What is typed right behind it, in the same batch,
+    // comes after it.
+    let again = [(keys::F12, DOWN), (keys::F12, UP), (keys::E, DOWN)];
     assert_eq!(
-        seat.say(source, 10 * DELAY, &letters),
-        ["a down to dm", "a up to dm", "a 'a' down"]
+        seat.say(source, 10 * DELAY, &again),
+        ["attention to dm", "e 'e' down"]
     );
 }
 
 #[test]
-fn a_stuck_modifier_does_not_hide_the_attention_key() {
+fn nothing_that_is_stuck_hides_the_attention_key() {
     let mut seat = Seat::new();
     let stuck = seat.open(KEYBOARD);
     let source = seat.open(KEYBOARD);
     for id in 0xe0..=0xe7 {
-        if ![0xe0, 0xe2].contains(&id) {
-            seat.say(stuck, 0, &[(Usage::key(id), DOWN)]);
-        }
+        seat.say(stuck, 0, &[(Usage::key(id), DOWN)]);
     }
-    // The chord may also be spread over two keyboards.
-    seat.say(source, 0, &[(keys::LEFT_CONTROL, DOWN)]);
-    seat.say(stuck, 0, &[(keys::LEFT_ALT, DOWN)]);
-    let said = seat.say(source, 0, &[(keys::ESCAPE, DOWN)]);
+    for id in 0x04..0x04 + 20 {
+        seat.say(stuck, 0, &[(Usage::key(id), DOWN)]);
+    }
+    let said = seat.say(source, 0, &[(keys::F12, DOWN)]);
     assert_eq!(said.last().unwrap(), "attention to dm");
+    // A stuck F12 is no way to hide it either: another keyboard's counts.
+    let said = seat.say(stuck, 0, &[(keys::F12, DOWN)]);
+    assert_eq!(said, ["attention to dm"]);
 }
 
 #[test]
-fn a_second_command_works_with_alt_still_held() {
+fn dm_sees_a_shift_that_is_still_held_after_a_change_of_focus() {
     let mut seat = Seat::new();
     let source = seat.open(KEYBOARD);
-    let command = [(keys::TAB, DOWN), (keys::TAB, UP)];
-    seat.say(source, 0, &[(keys::LEFT_ALT, DOWN)]);
-    assert_eq!(
-        seat.say(source, 0, &command),
-        ["tab down to dm", "tab up to dm"]
-    );
-    assert_eq!(seat.release_all(0), ["alt up"]);
-    // dm sees Alt with it, though it counts for no client.
-    let mut modifiers = Vec::new();
-    let events = [Event::new(keys::TAB, DOWN), Event::new(keys::TAB, UP)];
-    seat.input
-        .events(source, 0, &events, &mut |output| match output {
-            Output::Down(press) => modifiers.push((press.modifiers.bits(), press.to)),
-            Output::Up {
-                modifiers: m, to, ..
-            } => modifiers.push((m.bits(), to)),
-            _ => {}
-        })
-        .unwrap();
-    assert_eq!(modifiers, [(0x04, To::Dm); 2]);
-    assert_eq!(seat.say(source, 0, &[(keys::LEFT_ALT, UP)]), NONE);
+    let events = [Event::new(keys::F2, DOWN), Event::new(keys::F2, UP)];
+    let command = |seat: &mut Seat| {
+        let mut modifiers = Vec::new();
+        seat.input
+            .events(source, 0, &events, &mut |output| match output {
+                Output::Down(press) => modifiers.push((press.modifiers.bits(), press.to)),
+                Output::Up {
+                    modifiers: m, to, ..
+                } => modifiers.push((m.bits(), to)),
+                _ => {}
+            })
+            .unwrap();
+        modifiers
+    };
+    seat.say(source, 0, &[(keys::LEFT_SHIFT, DOWN)]);
+    assert_eq!(command(&mut seat), [(0x02, To::Dm); 2]);
+    // The window before this one gets the focus, and then the one before it.
+    assert_eq!(seat.release_all(0), ["shift up"]);
+    assert_eq!(command(&mut seat), [(0x02, To::Dm); 2]);
+    // It counts for no client.
+    let letter = [(keys::A, DOWN), (keys::A, UP), (keys::LEFT_SHIFT, UP)];
+    assert_eq!(seat.say(source, 0, &letter), ["a 'a' down", "a up"]);
+}
+
+#[test]
+fn control_and_alt_are_the_programs() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let events = [
+        (keys::LEFT_CONTROL, DOWN),
+        (keys::LEFT_ALT, DOWN),
+        (keys::ESCAPE, DOWN),
+        (keys::A, DOWN),
+        (keys::TAB, DOWN),
+    ];
+    // They type nothing with it.
+    let gave = ["control down", "alt down", "escape down", "a down"];
+    assert_eq!(seat.say(source, 0, &events[..4]), gave);
+    assert_eq!(seat.say(source, 0, &events[4..]), ["tab down"]);
 }
 
 #[test]
@@ -386,25 +391,14 @@ fn an_up_goes_to_dm_after_a_down_that_did() {
     let mut seat = Seat::new();
     let source = seat.open(KEYBOARD);
     let events = [
-        (keys::LEFT_ALT, DOWN),
-        (keys::A, DOWN),
-        (keys::LEFT_ALT, UP),
+        (keys::F2, DOWN),
         (keys::E, DOWN),
-        (keys::LEFT_ALT, DOWN),
-        (keys::A, UP),
+        (keys::F2, UP),
         (keys::E, UP),
     ];
     assert_eq!(
         seat.say(source, 0, &events),
-        [
-            "alt down",
-            "a down to dm",
-            "alt up",
-            "e 'e' down",
-            "alt down",
-            "a up to dm",
-            "e up",
-        ]
+        ["f2 down to dm", "e 'e' down", "f2 up to dm", "e up"]
     );
 }
 
@@ -523,7 +517,7 @@ fn what_goes_up_at_once_is_one_output_for_each_key_that_was_down() {
             assert_eq!(seat.say(source, 0, &[(Usage::key(other), DOWN)]).len(), 1);
             other += 1;
             // The attention key would lift all.
-            if Usage::key(other) == keys::ESCAPE {
+            if Usage::key(other) == keys::F12 {
                 other += 1;
             }
         }

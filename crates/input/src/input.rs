@@ -272,8 +272,8 @@ impl Input {
 
     /// The focus is about to move. What is down goes up where its down went,
     /// no key repeats, and no dead key waits. A key that is still held counts
-    /// for nobody until it is pressed again. But Alt that is still held makes
-    /// the next key dm's.
+    /// for nobody until it is pressed again. But dm sees with its next key
+    /// that Shift is still held.
     pub fn release_all(&mut self, now: u64, out: &mut impl FnMut(Output)) {
         self.pass(now, out);
         self.release(out);
@@ -413,7 +413,7 @@ impl Input {
     }
 
     fn press(&mut self, source: usize, usage: Usage, out: &mut impl FnMut(Output)) {
-        let to = match system::means(self.keys.held(), usage) {
+        let to = match system::means(usage) {
             Some(Means::Attention) => {
                 self.release(out);
                 self.keys.press(source, usage, None, self.now);

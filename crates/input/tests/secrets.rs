@@ -9,6 +9,7 @@ use aspis_input::input::{Device, Input, Output};
 use aspis_input::keys::{Keys, To};
 use aspis_input::layout::{AMERICAN, Text, Typing};
 use aspis_input::repeat::{Press, Repeat};
+use aspis_input::system::{Means, means};
 use aspis_input::usage::{BUTTON, Event, KEYBOARD, Modifiers, Usage};
 use zeroize::Zeroize;
 
@@ -103,8 +104,16 @@ fn a_key_that_repeats_shows_nothing() {
     );
 }
 
+/// Where a key goes may be seen, and so whether it is one of dm's. Which one
+/// it is may not.
 #[test]
 fn what_comes_out_and_the_whole_state_show_nothing() {
+    for to in [None, Some(Means::Dm)] {
+        shows_nothing((0x04..=0xa4).filter(|id| means(Usage::key(*id)) == to));
+    }
+}
+
+fn shows_nothing(typed: impl Iterator<Item = u8>) {
     let device = Device {
         keyboard: true,
         pointer: None,
@@ -113,10 +122,13 @@ fn what_comes_out_and_the_whole_state_show_nothing() {
     let mut ups = Vec::new();
     let mut repeats = Vec::new();
     let mut inputs = Vec::new();
-    for id in 0x04..=0xa4 {
+    for id in typed {
         let mut input = Input::new(1, 1);
         let source = input.open(device).unwrap();
         let mut out = |output| match output {
+            // The Shift key goes to the focus.
+            Output::Down(press) if press.usage != Usage::key(id) => {}
+            Output::Up { usage, .. } if usage != Usage::key(id) => {}
             Output::Down(_) => downs.push(output),
             Output::Up { .. } => ups.push(output),
             Output::Repeat(_) => repeats.push(output),

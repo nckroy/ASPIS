@@ -30,16 +30,22 @@ pub const KEY: u16 = 7;
 pub const BUTTON: u16 = 9;
 pub const AXIS: u16 = 1;
 
-pub const ESCAPE: Name = (KEY, 0x29);
+/// The attention key, F12.
+pub const ATTENTION: Name = (KEY, 0x45);
 const CAPS: Name = (KEY, 0x39);
 const NUM: Name = (KEY, 0x53);
 const SCROLL: Name = (KEY, 0x47);
 
 /// Left and right Control, Shift, Alt and GUI, as bits of a report.
-pub const CONTROL: u8 = 0x11;
+const CONTROL: u8 = 0x11;
 const SHIFT: u8 = 0x22;
-pub const ALT: u8 = 0x44;
+const ALT: u8 = 0x44;
 const GUI: u8 = 0x88;
+
+/// F1 to F24, which are the system's.
+fn is_function_key((page, id): Name) -> bool {
+    page == KEY && ((0x3a..0x46).contains(&id) || (0x68..0x74).contains(&id))
+}
 
 const fn letter(id: u8, plain: Sign, shifted: Sign, lock: Lock) -> Key {
     Key {
@@ -490,9 +496,8 @@ impl Model {
                 self.crowded += 1;
             }
         }
-        let really = self.modifiers(true);
-        let alt = really & ALT != 0 && bit(key) == 0 && key.0 == KEY;
-        let attention = alt && key == ESCAPE && really & CONTROL != 0;
+        let system = is_function_key(key);
+        let attention = key == ATTENTION;
         if attention {
             self.release();
         }
@@ -500,7 +505,7 @@ impl Model {
         let went = match (attention, already) {
             (true, _) => Went::Nowhere,
             (false, Some(went)) => went,
-            (false, None) if alt => Went::Dm,
+            (false, None) if system => Went::Dm,
             (false, None) => Went::Focus,
         };
         self.presses += 1;
@@ -517,7 +522,7 @@ impl Model {
         if already.is_some() {
             return;
         }
-        let modifiers = self.modifiers(alt);
+        let modifiers = self.modifiers(system);
         if key.0 == BUTTON {
             self.out.push(Out::Button(key.1, true, modifiers));
             return;
@@ -529,7 +534,7 @@ impl Model {
             SCROLL => self.scroll = !self.scroll,
             _ => {}
         }
-        let text = if alt {
+        let text = if system {
             self.dead = None;
             String::new()
         } else {
@@ -539,10 +544,10 @@ impl Model {
             key,
             modifiers,
             text: text.chars().last().map(String::from).unwrap_or_default(),
-            dm: alt,
+            dm: system,
             next: now.saturating_add(500 * MS),
         });
-        self.out.push(Out::Down(key, modifiers, text, alt));
+        self.out.push(Out::Down(key, modifiers, text, system));
     }
 
     fn event(&mut self, source: usize, (page, id): Name, value: i32, shown: &mut (i64, i64)) {
@@ -656,26 +661,18 @@ impl Watcher {
         }
     }
 
-    fn really(&self, modifiers: u8) -> bool {
-        self.pressed
-            .iter()
-            .filter(|(source, _)| self.now - self.signs[source] < 30 * SECOND)
-            .any(|(_, keys)| keys.iter().any(|key| bit(*key) & modifiers != 0))
-    }
-
     /// What a call gave, at this time, after so many events.
     pub fn see(&mut self, out: &[Out], events: usize, now: u64) {
         self.now = now;
-        // Escape goes down while nobody presses Control and Alt. Over a batch
-        // that isn't plain to see, so it is looked at for one event alone.
-        let escape = |one: &Out| matches!(one, Out::Down(key, ..) if *key == ESCAPE);
-        if events == 1 && out.iter().any(escape) {
-            assert!(!(self.really(CONTROL) && self.really(ALT)));
-        }
         let mut most = 2 * events + self.down.len();
         for one in out {
             match one {
-                Out::Down(key, _, _, dm) => {
+                Out::Down(key, _, text, dm) => {
+                    // No program sees a key of the system's, and nobody the
+                    // attention key.
+                    assert_ne!(*key, ATTENTION);
+                    assert_eq!(*dm, is_function_key(*key), "whose key it is");
+                    assert!(text.is_empty() || !dm);
                     assert_eq!(self.down.insert(*key, *dm), None, "down twice");
                 }
                 Out::Button(number, true, _) => {

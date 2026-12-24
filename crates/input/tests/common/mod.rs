@@ -3,12 +3,13 @@
 
 //! What the seeded tests share.
 
+#![allow(dead_code, reason = "each test uses a part")]
+
 pub mod model;
 
 /// SplitMix64.
 pub struct Rng(pub u64);
 
-#[allow(dead_code, reason = "each test uses a part")]
 impl Rng {
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);

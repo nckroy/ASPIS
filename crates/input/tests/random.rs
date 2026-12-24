@@ -20,8 +20,8 @@
 //!   down, at the same place;
 //! - what is down was pressed on an open source, which gave a sign less than
 //!   30 seconds ago and didn't end, start again or lose events since;
-//! - while Control and Alt are pressed on open sources, no Escape goes down
-//!   for anybody;
+//! - the function keys go to dm and all others to the focus, whatever is
+//!   held, and F12 goes down for nobody;
 //! - there is never a second repeat before the first one was taken;
 //! - a call gives two outputs at most for each event, beside what goes up at
 //!   once, and that isn't more than what was down;
@@ -47,8 +47,8 @@ use common::{Rng, seeds};
 /// modifier of each kind and side, and many more to fill a hand.
 const KEYS: [u16; 40] = [
     0x04, 0x08, 0x1e, 0x34, 0x5f, 0x28, 0x29, 0x29, 0x2b, 0x39, 0x53, 0x47, 0xe0, 0xe1, 0xe2, 0xe3,
-    0xe4, 0xe5, 0xe6, 0xe7, 0xe0, 0xe2, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43,
-    0x44, 0x45, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+    0xe4, 0xe5, 0xe6, 0xe7, 0xe0, 0xe2, 0x3a, 0x3b, 0x44, 0x45, 0x68, 0x73, 0x46, 0x48, 0x49, 0x50,
+    0x51, 0x52, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
 ];
 
 /// Numbers on the page of keys that nobody presses here: at the edges of what
@@ -113,12 +113,13 @@ impl Run {
         let device = self.model.open[&source];
         let points = device.pointing != Pointing::Not;
         if device.keyboard && self.rng.one_in(12) {
-            // Keys that belong together: attention, or an accent and an e.
+            // Keys that belong together: Shift and a key of dm's or the
+            // attention key, or an accent and an e.
             let hands = &mut self.desks.get_mut(&source).unwrap().hands;
             let (keys, hold) = if self.rng.one_in(2) {
-                let control = self.rng.pick(&[0xe0, 0xe4]);
-                let alt = self.rng.pick(&[0xe2, 0xe6]);
-                (vec![control, alt, 0x29], self.rng.one_in(2))
+                let shift = self.rng.pick(&[0xe1, 0xe5]);
+                let key = self.rng.pick(&[0x3b, 0x45]);
+                (vec![shift, key], self.rng.one_in(2))
             } else {
                 (vec![0x34, 0x08], false)
             };
@@ -145,8 +146,7 @@ impl Run {
             };
             match what {
                 0..=3 if hands.len() < most => {
-                    let button =
-                        !device.keyboard || (points && self.rng.one_in(3));
+                    let button = !device.keyboard || (points && self.rng.one_in(3));
                     let what = if button {
                         (BUTTON, u16::try_from(1 + self.rng.below(3)).unwrap())
                     } else {
