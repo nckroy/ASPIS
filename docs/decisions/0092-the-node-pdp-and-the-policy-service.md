@@ -109,7 +109,7 @@ Options weighed:
     - **The emergency way,** which M6 builds, works without Cedar and through neither server. In one set of changes it deletes every static policy that doesn't ship, writes the shipped ones again, and names an administrator. Nobody can tell without Cedar which policy did the harm. That is one reason for the limit of 48: with a group and a person that is 50 changes of the 64 that one set may have.
 12. **Time, memory and restarts.** *Planned, and every number is a guess until it is measured on ASPIS.*
     - Between two questions the PDP looks at the caller's deadline, at the count of restores ([0090](0090-a-small-std-for-the-policy-engine.md), rule 8) and at a limit of 2 seconds for a call. Within one question the limit is 4 seconds, looked at between its parts. Past one there is no answer.
-    - **Nothing bounds one evaluation by Cedar.** The slowest known takes 3.2 s on QEMU. A decision that never ends is ended with the process, by the root server's liveness check, after 60 seconds. Whoever may write policies can slow a node down.
+    - **Nothing bounds one evaluation by Cedar.** The slowest known takes 3.2 to 3.6 s on QEMU. A decision that never ends is ended with the process, by the root server's liveness check, after 60 seconds. Whoever may write policies can slow a node down.
     - Each program asks for a heap of 48 MiB, 56 MiB in all. **What was measured on the host says that this is a little too small** when everything is at its limits at once (Consequences).
     - Both have the restart class `restart` ([0082](0082-supervision-of-system-servers.md), rule 2). Neither is critical in M4. The PDP becomes critical when binds need it (C39).
 13. **Tests.** *Planned, but for those of the two libraries.*
