@@ -280,7 +280,28 @@ pub const SCENES: &[Scene] = &[
         ends: Ends::Answered,
         within: 120,
     },
-    // The same with no server.
+    // Nothing comes from the link that the node didn't ask for.
+    Scene {
+        name: "quiet",
+        begin: |l, _| {
+            l.quiet = true;
+            Ok(vec![])
+        },
+        until: NOTHING,
+        ends: Ends::Answered,
+        within: 40,
+    },
+    // A minute in which the link stays as it is.
+    Scene {
+        name: "minute",
+        begin: |_, _| Ok(vec![]),
+        until: ("a minute", |_, m, now| {
+            now - m.at >= Duration::from_secs(60)
+        }),
+        ends: Ends::Answered,
+        within: 120,
+    },
+    // DHCPv6 with no server.
     Scene {
         name: "no-server",
         begin: |l, _| {
@@ -697,6 +718,38 @@ pub fn lease(t: &super::Tally) -> Result<(), String> {
         return Err(format!("a server refused something: {:?}", t.did));
     }
     Ok(())
+}
+
+/// Those of `net-restart`.
+pub const AGAIN: &[&str] = &["managed", "quiet", "over"];
+
+/// The IP server, the card's driver and the bus were each started again, and
+/// the node was restored. After each the node asked for a lease anew, by the
+/// same name, and got the same address.
+pub fn again(t: &super::Tally) -> Result<(), String> {
+    played(t, AGAIN)?;
+    asks_well(t)?;
+    if sources(t) != [FIRST_LEASE] {
+        return Err(format!("the addresses {:?}", sources(t)));
+    }
+    let granted = t.did.iter().filter(|d| d.2 == Did::Granted(FIRST_LEASE));
+    match granted.count() {
+        5.. => Ok(()),
+        n => Err(format!("{n} leases, not 5: {:?}", t.did)),
+    }
+}
+
+/// Those of `net-restart-load`.
+pub const DRIVERS: &[&str] = &["open", "minute", "over"];
+
+/// The card's driver was started again and again. The node kept its address,
+/// and a datagram that the peer read whole is one that it sent.
+pub fn drivers(t: &super::Tally) -> Result<(), String> {
+    played(t, DRIVERS)?;
+    match sources(t)[..] {
+        [_] => Ok(()),
+        _ => Err(format!("the addresses {:?}, not one", sources(t))),
+    }
 }
 
 /// Those of `net-dhcp-lies`.

@@ -85,7 +85,9 @@ pub struct Link {
     unanswered: Vec<u16>,
     /// Lines for the run.
     pub lines: Vec<String>,
-    /// When the routers spoke last. The first time is a node's to ask for.
+    /// The routers speak only when they are asked.
+    pub quiet: bool,
+    /// When they spoke last. The first time is a node's to ask for.
     announced: Duration,
 }
 
@@ -108,6 +110,7 @@ impl Link {
             out: Vec::new(),
             unanswered: Vec::new(),
             lines: Vec::new(),
+            quiet: false,
             announced: Duration::ZERO,
         }
     }
@@ -163,7 +166,7 @@ impl Link {
             self.router = Some(Announces::Plain);
             self.announce(now);
         }
-        if now.saturating_sub(self.announced) >= ANNOUNCED_EVERY {
+        if !self.quiet && now.saturating_sub(self.announced) >= ANNOUNCED_EVERY {
             self.announce(now);
         }
         self.play_on(now);
