@@ -23,8 +23,8 @@ testing = ["aspis-net/testing"]
 # For the test build of the server only: the flows of the tests' clients.
 test-flows = ["aspis-net/test-flows"]
 
-# The two flows of network-time (C34c; aspis-net says more). The program turns
-# it on once an image has network-time.
+# The two flows of network-time (C34c; aspis-net says more). Every build of the
+# program turns it on.
 time-flows = ["aspis-net/time-flows"]
 
 [dependencies]

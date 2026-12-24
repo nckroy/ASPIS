@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! What `network-time` will be to the service (C34c): one who reads the date,
+//! What `network-time` is to the service (C34c): one who reads the date,
 //! says how the asking of public servers goes, and hands in what they agree
 //! on. It has the group `network` and no other of the control interface.
 

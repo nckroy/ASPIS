@@ -26,8 +26,8 @@ pub const PERIOD_US: u32 = 35_000;
 /// 3).
 pub const PRIORITY: u8 = 140;
 
-/// Clients, each with a grant of its own. A production build has one flow, or
-/// three with `time-flows`. The tests' have two more, and never open more than
+/// Clients, each with a grant of its own. A production build has three flows,
+/// two of them with `time-flows`. The tests' have two more, and never open more than
 /// four.
 pub const GRANTS: usize = 4;
 /// One for each, the root server's, and the server's own.

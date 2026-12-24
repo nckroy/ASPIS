@@ -25,9 +25,9 @@ testing = []
 test-flows = []
 
 # The two flows of network-time, which asks public servers for the time (C34c),
-# and TCP segments from the wire. A production build has them once its image
-# has that program. The tests in tests/time_*.rs run with it, in a command of
-# their own, and all others without it.
+# and TCP segments from the wire. Every build of the IP server's program turns
+# it on, a production build too. The tests in tests/time_*.rs run with it, in a
+# command of their own, and all others without it.
 time-flows = []
 
 [dependencies]
