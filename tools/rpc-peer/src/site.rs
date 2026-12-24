@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::rc::{Rc, Weak};
+use std::sync::{Mutex, PoisonError};
 
 use aspis_call::authorize::Bootstrap;
 use aspis_interfaces::aspis::rpc::peers::v1 as peers;
@@ -50,6 +51,11 @@ type Window = <Thread as Kernel>::Window;
 const PAGES: usize = BODY_LIMIT as usize / 4_096;
 /// Those that a worker or the engine maps at once.
 const PIECES: u64 = PIECE.div_ceil(4_096) as u64 + 1;
+
+/// Held for each turn of an engine. One handshake runs at a time in a process
+/// (`aspis_tls::seed`), and a second one at the same moment fails. A node has
+/// one engine, but a test has a thread for each of its peers.
+static ONE_ENGINE: Mutex<()> = Mutex::new(());
 
 /// What waits for the engine, and the way out.
 struct Out {
@@ -299,7 +305,10 @@ impl Site {
                 Err(RecvError::Canceled) => break,
                 Err(e) => panic!("the engine's receive: {e:?}"),
             };
-            due = engine.turn(got.as_ref(), out);
+            due = {
+                let _only = ONE_ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
+                engine.turn(got.as_ref(), out)
+            };
             let mut links = self.links.borrow_mut();
             links.extend(engine.peers.links().map(|v| v.link));
         }
