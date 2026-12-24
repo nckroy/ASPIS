@@ -32,12 +32,16 @@
 # with the name service and its clients (C23), on the second configuration and
 # on 8 cores, two boots of 19 to 26 s each, and with the policy decision point
 # (C26a), two of its boots on 1 core, its production build, and the worst
-# inputs known, four boots of 8 to 52 s each, and with the IP server on QEMU's
-# network (C75), on 1 core, one boot of about a minute, and with the time
-# service (C34a), its clients on 1 core with a clock that falls silent, a clock
-# that was set back, and a disk that is booted three times to find the time
-# that it was given, five boots of 25 to 65 s each and about 3 minutes
-# together. Two jobs share all of it.
+# inputs known, four boots of 8 to 52 s each, and with the IP server (C75), on
+# QEMU's network on 1 core, against a peer that lies and one with a DHCPv6
+# server on 1 and 8 cores each, and on 4 cores with what takes longer of both,
+# two floods, and its driver started again five times while datagrams flow, and
+# on 1, 4 and 8 cores with everything under it started again, thirteen boots of
+# 55 to 160 s each and about 15 minutes together, and with the time service
+# (C34a), its clients on 1 core with a clock that falls silent, a clock that
+# was set back, and a disk that is booted three times to find the time that it
+# was given, five boots of 25 to 65 s each and about 3 minutes together. Two
+# jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
