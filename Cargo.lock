@@ -936,6 +936,7 @@ dependencies = [
  "aspis-seal",
  "aspis-startup-block",
  "aspis-store",
+ "aspis-token",
  "aspis-x509",
  "blake2",
  "idl",

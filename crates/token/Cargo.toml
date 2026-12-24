@@ -60,3 +60,7 @@ path = "tests/check.rs"
 [[test]]
 name = "octets"
 path = "tests/octets.rs"
+
+[[test]]
+name = "bounds"
+path = "tests/bounds.rs"

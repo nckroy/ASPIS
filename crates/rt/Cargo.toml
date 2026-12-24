@@ -79,6 +79,8 @@ aspis-crash-copy.workspace = true
 # and what its tests' model of the machine takes.
 aspis-keys = { path = "../keys" }
 aspis-x509 = { path = "../x509" }
+# The realm's tokens, whose heap `token_heap` counts.
+aspis-token = { path = "../token" }
 
 [lints]
 workspace = true
@@ -213,3 +215,7 @@ path = "tests/root_key_stack.rs"
 [[test]]
 name = "word"
 path = "tests/word.rs"
+
+[[test]]
+name = "token_heap"
+path = "tests/token_heap.rs"
