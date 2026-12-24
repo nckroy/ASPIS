@@ -23,7 +23,8 @@ use aspis_startup_block::Systype;
 use idl_rt::view::{Bytes, Str};
 
 use super::{
-    Came, Dir, HERE, List, TICK, Times, came, change, link, list, make_directory, u, unlink, watch,
+    Came, Dir, HERE, List, TICK, Times, came, change, change_opts, link, list, make_directory, u,
+    unlink, watch,
 };
 use crate::{Process, limit, opts, sleep_ms, stay};
 
@@ -61,19 +62,22 @@ pub fn link_to(d: &mut Dir<'_>, variant: bool, name: &[u8], target: &[u8]) -> Ca
             target,
             unknown_,
         };
-        return came(d.link_variant(&opts(), req));
+        return came(d.link_variant(&change_opts(), req));
     }
     let req = methods::link_symbolic::Request {
         name,
         target,
         unknown_,
     };
-    came(d.link_symbolic(&opts(), req))
+    came(d.link_symbolic(&change_opts(), req))
 }
 
 pub fn rename(d: &mut Dir<'_>, from: &[u8], to: &[u8]) -> Came {
     let (from, to, unknown_) = (Bytes::Borrowed(from), Bytes::Borrowed(to), u());
-    came(d.rename(&opts(), methods::rename::Request { from, to, unknown_ }))
+    came(d.rename(
+        &change_opts(),
+        methods::rename::Request { from, to, unknown_ },
+    ))
 }
 
 /// `/bin`, with a program, a symbolic link to it, and a variant link into

@@ -35,11 +35,12 @@ use aspis_interfaces::aspis::{
 use aspis_names::client::Client;
 use aspis_rt::time;
 use aspis_session::{Rt, Session};
+use idl_rt::channel::CallOptions;
 use idl_rt::error::CallError;
 use idl_rt::view::{Bytes, Unknown};
 use idl_rt::wire::{DecodeCx, Mode, decode_all};
 
-use crate::{Calls, Process, opts};
+use crate::{Calls, Process, opts, until_ms};
 
 /// The first directory that `a` makes. `crowd` waits for it.
 const HERE: &[u8] = b"here";
@@ -65,6 +66,16 @@ fn why(e: CallError<'_, errors::Error<'_>>) -> &'static str {
     name.unwrap_or("another interface's error")
 }
 
+/// How long a client waits for a change: longer than the 50 s that the service
+/// may take for one with a stored directory, when storage is slow. So the
+/// client hears what became of it.
+const CHANGE_MS: u64 = 60_000;
+
+/// The options of a call that changes something.
+fn change_opts() -> CallOptions {
+    CallOptions::new(until_ms(CHANGE_MS).deadline())
+}
+
 /// What a change came to.
 type Came = Result<(), &'static str>;
 
@@ -75,7 +86,7 @@ fn came<R>(r: Result<R, CallError<'_, errors::Error<'_>>>) -> Came {
 fn make_directory(d: &mut Dir<'_>, name: &[u8]) -> Came {
     let name = Bytes::Borrowed(name);
     came(d.make_directory(
-        &opts(),
+        &change_opts(),
         methods::make_directory::Request {
             name,
             unknown_: u(),
@@ -91,7 +102,7 @@ fn link(d: &mut Dir<'_>, name: &[u8], object: [u8; 32]) -> Came {
         object,
         unknown_,
     };
-    came(d.link(&opts(), req))
+    came(d.link(&change_opts(), req))
 }
 
 fn unlink(d: &mut Dir<'_>, name: &[u8], directory: bool) -> Came {
@@ -102,7 +113,7 @@ fn unlink(d: &mut Dir<'_>, name: &[u8], directory: bool) -> Came {
         directory,
         unknown_,
     };
-    came(d.unlink(&opts(), req))
+    came(d.unlink(&change_opts(), req))
 }
 
 /// Opens a directory's collection. The path has no link in it.

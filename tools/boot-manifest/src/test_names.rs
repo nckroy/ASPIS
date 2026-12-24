@@ -71,10 +71,11 @@ pub fn kept() -> Vec<(&'static str, Entry)> {
 
 /// The number of [`full`]'s and [`late`]'s client as a manager of the store.
 const ROLE: u32 = 1;
-/// The pages of the object that `full` commits in one piece. That takes storage
-/// 5 s on the development Mac, and still less than a change may wait on a
-/// machine 4 times as slow. They fit in what its cache job has from the start,
-/// beside which nobody lends any here.
+/// The pages of the object that `full` commits in one piece. That took storage
+/// 5.2 s on the development Mac, and so some 21 s on a machine 4 times as slow.
+/// The name service gives a change 50 s, and `kept` gives it longer
+/// (`names::change_opts` of `programs/test-entry`). They fit in what its cache
+/// job has from the start, beside which nobody lends any here.
 const PAGES: u32 = 200;
 
 /// The module `name`, which has a grant on the store too, and is given the
