@@ -3,7 +3,8 @@
 
 //! The two policies that a new realm's tree holds, over exactly the schema
 //! fragments that go into that tree (C35; ADR 0085, rules 5 and 9): Cedar's
-//! strict validation takes them without a word, and what they decide.
+//! strict validation takes them without a word, and what they decide. And the
+//! two that ship beside them, which C33 puts into that tree.
 
 mod common;
 
@@ -19,6 +20,8 @@ use serde_json::{Value, json};
 /// The committed files, before anything is put in.
 const CEILING: &str = include_str!("../../../crates/ceremony/policies/token-ceiling.cedar");
 const ASK: &str = include_str!("../../../crates/ceremony/policies/administrators-ask.cedar");
+const EXTERNAL: &str = include_str!("../../../crates/ceremony/policies/external-principals.cedar");
+const CHANGE: &str = include_str!("../../../crates/ceremony/policies/administrators-change.cedar");
 
 static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     let texts: Vec<_> = FRAGMENTS
@@ -217,4 +220,73 @@ fn the_group_may_do_no_more_than_ask() {
     let (who, pdp) = (uid("aspis.principal", "admin"), uid("aspis.pdp", "pdp"));
     let q = request(&SCHEMA, who, name, pdp, context).unwrap();
     assert_eq!(decide(&q, &p, &entities()), (Decision::Deny, vec![]));
+}
+
+/// A principal of another provider may do nothing, whatever permits it.
+#[test]
+fn external_principals_may_do_nothing() {
+    let everything = "permit (principal, action, resource);";
+    let p = valid(&SCHEMA, &format!("{everything}{EXTERNAL}"));
+    let context = json!({ "channel": "local", "action_scopes": [] });
+    for (kind, want) in [
+        ("person", Decision::Allow),
+        ("service", Decision::Allow),
+        ("node", Decision::Allow),
+        ("external", Decision::Deny),
+    ] {
+        let of = |t: &str, id: &str| json!({ "type": t, "id": id });
+        let who = json!({
+            "uid": of("aspis::principal", "who"), "attrs": { "kind": kind }, "parents": [],
+        });
+        let pdp = json!({ "uid": of("aspis::pdp", "pdp"), "attrs": {}, "parents": [] });
+        let entities = Entities::from_json_value(json!([who, pdp]), Some(&SCHEMA)).unwrap();
+        for name in ["aspis.pdp/1/evaluate", "aspis.catalog/1/discover"] {
+            let (who, pdp) = (uid("aspis.principal", "who"), uid("aspis.pdp", "pdp"));
+            let q = request(&SCHEMA, who, name, pdp, context.clone()).unwrap();
+            assert_eq!(decide(&q, &p, &entities), (want, vec![]), "{kind}");
+        }
+    }
+}
+
+/// The policy names `aspis.policy`, which C33 writes. Until then a fragment of
+/// the test's own stands for its schema.
+#[test]
+fn administrators_change_policies_and_nothing_else() {
+    let text = CHANGE.replace("{{administrators}}", &group().to_string());
+    let action = |name: &str| json!({ "type": "aspis::Action", "id": name });
+    let actions = ["aspis.catalog/1/discover", "aspis.policy/1/@administer"].map(action);
+    let change = json!({
+        "effect": "permit",
+        "principal": {
+            "op": "in",
+            "entity": { "type": "aspis::group", "id": group().to_string() },
+        },
+        "action": {
+            "op": "in",
+            "entities": actions,
+        },
+        "resource": { "op": "is", "entity_type": "aspis::policy" },
+        "conditions": [],
+    });
+    assert_eq!(parsed(&text), change);
+
+    let policy = Text {
+        of: "a stand-in for aspis.policy/1".into(),
+        text: r#"namespace aspis {
+            entity policy;
+            action "aspis.policy/1/@administer";
+            action "aspis.policy/1/put_policy" in ["aspis.policy/1/@administer"] appliesTo {
+                principal: [aspis::principal],
+                resource: [aspis::policy],
+                context: aspis::Context
+            };
+        }"#
+        .into(),
+    };
+    let texts = FRAGMENTS.iter().map(|f| Text {
+        of: f.interface.to_string(),
+        text: f.text.to_string(),
+    });
+    let texts: Vec<_> = texts.chain([policy]).collect();
+    valid(&join(&texts).unwrap(), &text);
 }
