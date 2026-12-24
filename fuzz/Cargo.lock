@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "abnf"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aead"
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-authz"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-authzen"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-object-id",
  "idl-rt",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-boot"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-interfaces",
  "aspis-object-id",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-call"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-ceremony"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -185,11 +185,11 @@ dependencies = [
 
 [[package]]
 name = "aspis-core-dump"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-crash-copy"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-core-dump",
  "aspis-crypto",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-crypto"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-display-svg"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-interfaces",
@@ -239,18 +239,18 @@ dependencies = [
 
 [[package]]
 name = "aspis-elf"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-entropy"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
 ]
 
 [[package]]
 name = "aspis-fuzz"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "fuzz-alloc",
  "fuzz-gate",
@@ -259,11 +259,11 @@ dependencies = [
 
 [[package]]
 name = "aspis-gpt"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-input"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-interfaces",
  "zeroize",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-interfaces"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "idl",
  "idl-rt",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-ip-server"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-crypto",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-keys"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -304,11 +304,11 @@ dependencies = [
 
 [[package]]
 name = "aspis-kil-format"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-log"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-interfaces",
  "idl-rt",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-log-service"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-interfaces",
  "aspis-log",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-manager"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-interfaces",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-names"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-interfaces",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-net"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-network-time"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-node-identity"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-nts"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -399,14 +399,14 @@ dependencies = [
 
 [[package]]
 name = "aspis-object-id"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
 ]
 
 [[package]]
 name = "aspis-pad"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-seal",
  "unicode-segmentation",
@@ -416,15 +416,15 @@ dependencies = [
 
 [[package]]
 name = "aspis-panic-record"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-pci"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-policy"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-authzen",
  "aspis-object-id",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-policy-load"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "cedar-policy",
  "cedar-policy-core",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-public-cert"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-x509",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-quic"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-tls",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-quic-std"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "bytes",
  "libm",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-random"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -486,14 +486,14 @@ dependencies = [
 
 [[package]]
 name = "aspis-raster"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "aspis-registry"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-rpc"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-crypto",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-rt"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-interfaces",
  "aspis-kil-format",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-seal"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "subtle",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-session"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-interfaces",
@@ -563,11 +563,11 @@ dependencies = [
 
 [[package]]
 name = "aspis-startup-block"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-store"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-svg"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-raster",
  "glyph-atlas",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-time"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-interfaces",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-tls"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "rustls",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-token"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-tree"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "aspis-tree-replica"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
@@ -639,11 +639,11 @@ dependencies = [
 
 [[package]]
 name = "aspis-virtio"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "aspis-x509"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",
@@ -1481,11 +1481,11 @@ dependencies = [
 
 [[package]]
 name = "fuzz-alloc"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "fuzz-cedar"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-authzen",
  "aspis-ceremony",
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "fuzz-gate"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "abnf",
  "aspis-authz",
@@ -1621,7 +1621,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "glyph-atlas"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "group"
@@ -1826,7 +1826,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idl"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "abnf",
  "aspis-crypto",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "idl-fixtures"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "idl",
  "idl-rt",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "idl-rt"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-object-id",
 ]
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "initfs"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "sha2",
 ]
@@ -2030,11 +2030,11 @@ dependencies = [
 
 [[package]]
 name = "kargs"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "kcap"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "kmem",
 ]
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "kipc"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "kcap",
  "ksched",
@@ -2069,15 +2069,15 @@ dependencies = [
 
 [[package]]
 name = "kmem"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "ksched"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 
 [[package]]
 name = "kvm"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "kcap",
  "kipc",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "nts-peer"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-call",
  "aspis-crypto",
@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "quinn-oracle"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-quic",
@@ -3975,7 +3975,7 @@ dependencies = [
 
 [[package]]
 name = "x509-oracle"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 dependencies = [
  "aspis-crypto",
  "aspis-object-id",

@@ -140,7 +140,9 @@ members = [
 exclude = ["fuzz", "std-programs", "third_party"]
 
 [workspace.package]
-version = "0.1.0"
+# ASPIS's version, which aspis-version turns into its name. std-programs/ and
+# fuzz/ have the same one: xtask's `versions` test compares them (ADR 0101).
+version = "1.0.0-beta.1"
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]

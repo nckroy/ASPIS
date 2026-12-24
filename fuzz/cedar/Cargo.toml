@@ -11,7 +11,7 @@
 [package]
 name = "fuzz-cedar"
 description = "Cedar 4.16.0 as the oracle of the Cedar schemas that the IDL compiler writes (ADR 0085)"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]

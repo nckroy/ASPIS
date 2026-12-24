@@ -10,7 +10,7 @@
 
 [package]
 name = "aspis-fuzz"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]
@@ -31,6 +31,10 @@ workspace = true
 [workspace]
 resolver = "3"
 members = [".", "gate", "alloc", "cedar", "x509-oracle", "quinn-oracle", "nts-peer"]
+
+[workspace.package]
+# ASPIS's version, as the product workspace has it (ADR 0101).
+version = "1.0.0-beta.1"
 
 # As the product workspace's, with cargo-fuzz's `--cfg fuzzing`.
 [workspace.lints.rust]

@@ -4,7 +4,7 @@
 [package]
 name = "fuzz-gate"
 description = "The fuzz targets' entry functions, oracles, seeds and harness (ADR 0068)"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]

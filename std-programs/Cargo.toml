@@ -20,7 +20,8 @@ members = ["futex-model", "pdp", "pdp-check", "policy-load", "policy-service", "
 exclude = ["product"]
 
 [workspace.package]
-version = "0.1.0"
+# ASPIS's version, as the product workspace has it (ADR 0101).
+version = "1.0.0-beta.1"
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]

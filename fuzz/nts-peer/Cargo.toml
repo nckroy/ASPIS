@@ -14,7 +14,7 @@
 [package]
 name = "nts-peer"
 description = "A time server with the server's half of rustls, for the tests of aspis-network-time (C34c)"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "MPL-2.0"
 authors = ["Nicole Roy"]
