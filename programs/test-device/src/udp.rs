@@ -26,6 +26,9 @@ use udp::types::{AddressState, Datagram, SendResult};
 const SLOT: u64 = udp::consts::SLOT_SIZE as u64;
 /// The flow's memory: 32 slots to receive and 32 to send.
 const PAGES: u64 = 64 * SLOT / 4096;
+const SENDS: usize = 32;
+/// The most datagrams in one call.
+const BATCH: usize = udp::consts::MAX_BATCH as usize;
 /// The script changes the network, or starts the server again, within this.
 const LONG_MS: u64 = 90_000;
 
@@ -73,8 +76,8 @@ struct Opened {
     events: CSlot,
     first_to_send: u16,
     port: u16,
-    /// Which of the first two slots to send from the server has.
-    busy: [bool; 2],
+    /// Which of the slots to send from the server has.
+    busy: [bool; SENDS],
 }
 
 pub struct Udp<'c> {
@@ -130,7 +133,8 @@ impl<'c> Udp<'c> {
             .client
             .open(&opts(), methods::open::Request { unknown_ });
         let WithCaps { reply, mut caps } = r.map_err(|e| Gone::from(&e))?;
-        assert_eq!((reply.receive_slots, reply.send_slots), (32, 32));
+        let sends = usize::from(reply.send_slots);
+        assert_eq!((reply.receive_slots, sends), (32, SENDS));
         let (Some(data), Some(events)) = (caps.take(reply.datagrams), caps.take(reply.events))
         else {
             panic!("an open that gave nothing");
@@ -144,7 +148,7 @@ impl<'c> Udp<'c> {
             events,
             first_to_send: reply.receive_slots,
             port: reply.port,
-            busy: [false; 2],
+            busy: [false; SENDS],
         });
         Ok(())
     }
@@ -266,7 +270,58 @@ impl<'c> Udp<'c> {
         }
     }
 
-    /// Notes which of the two slots the server is done with.
+    /// Sends `count` datagrams of `length` octets in one call, from slots that
+    /// are free. `make` writes each. Gives how many the server took over; the
+    /// others found no slot, or it refused them.
+    pub fn send_many(
+        &mut self,
+        (to, port): (Ipv6Addr, u16),
+        (count, length): (usize, usize),
+        mut make: impl FnMut(&mut [u8]),
+    ) -> Result<usize, Gone> {
+        if self.opened().busy.iter().filter(|b| !**b).count() < count {
+            self.take_back()?;
+        }
+        let o = self.opened();
+        let (remote, any) = (to.octets(), Ipv6Addr::UNSPECIFIED.octets());
+        let one = |slot| Datagram {
+            slot,
+            length: length as u16,
+            remote: Array(Seq::Slice(&remote)),
+            remote_port: port,
+            local: Array(Seq::Slice(&any)),
+            ecn: 0,
+            unproved: false,
+        };
+        let mut datagrams = [0; BATCH].map(one);
+        let mut used = 0;
+        let free = (0..).zip(o.busy).filter(|(_, busy)| !busy);
+        for ((n, _), d) in free.zip(&mut datagrams).take(count) {
+            let mut data = [0; SLOT as usize];
+            make(&mut data[..length]);
+            d.slot = o.first_to_send + n;
+            assert!(o.data.write(u64::from(d.slot) * SLOT, &data[..length]));
+            used += 1;
+        }
+        let request = methods::send::Request {
+            datagrams: Seq::Slice(&datagrams[..used]),
+            unknown_: Unknown::default(),
+        };
+        let r = self.client.send(&opts(), request);
+        let r = r.map_err(|e| Gone::from(&e))?;
+        let Some(o) = &mut self.opened else {
+            panic!("the flow isn't open");
+        };
+        let mut accepted = 0;
+        for (result, d) in r.results.iter().zip(&datagrams) {
+            let taken = result == SendResult::ACCEPTED;
+            o.busy[usize::from(d.slot - o.first_to_send)] = taken;
+            accepted += usize::from(taken);
+        }
+        Ok(accepted)
+    }
+
+    /// Notes which of the slots the server is done with.
     fn take_back(&mut self) -> Result<(), Gone> {
         let unknown_ = Unknown::default();
         let r = self
@@ -301,8 +356,7 @@ impl<'c> Udp<'c> {
 
     /// Takes what came, has `f` look at each, and gives the slots back.
     pub fn receive(&mut self, mut f: impl FnMut(&Came<'_>)) -> Result<(), Gone> {
-        const MOST: usize = udp::consts::MAX_BATCH as usize;
-        let (mut back, mut count) = ([0; MOST], 0);
+        let (mut back, mut count) = ([0; BATCH], 0);
         // The slots of each call go back with the next.
         loop {
             let request = methods::receive::Request {
