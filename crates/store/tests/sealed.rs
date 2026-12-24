@@ -276,6 +276,72 @@ fn a_root_record_of_somebody_elses_making() {
     assert_eq!(events, 0);
 }
 
+/// Somebody who can write the disk takes a whole genesis slot, with its
+/// length and with or without the lock beside it, from an older state of this
+/// volume or from another one that has the same key. The checksum is right.
+/// Such a record isn't used. With both changed nothing mounts, and nothing is
+/// written. So nobody without the disk's key puts another slot there.
+#[test]
+fn a_whole_slot_from_elsewhere() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let keep = |disk: &mut SimDisk, room: &mut Room, slots: &[&[u8]]| -> Vec<Image> {
+        let (mut store, _) = mount(&mut *disk, room.memory()).unwrap();
+        let mut images = Vec::new();
+        for slot in slots {
+            store.set_genesis(slot, None).unwrap();
+            images.push(device(&mut store).image().clone());
+        }
+        images
+    };
+    let (older, own) = ([0x31; 5172], [0x32; 5179]);
+    let mut disk = empty(&mut room);
+    let images = keep(&mut disk, &mut room, &[&older, &own]);
+    let [older_state, image] = images.try_into().unwrap();
+
+    let mut uuid = *common::UUID.as_octets();
+    uuid[15] ^= 1;
+    let mut disk = SimDisk::new(BLOCKS);
+    let uuid = aspis_object_id::Uuid::from_octets(uuid);
+    aspis_store::testing::format(&mut disk, room.work(), uuid).unwrap();
+    let theirs = keep(&mut disk, &mut room, &[&[0x33; MAX_GENESIS]]).remove(0);
+
+    let generation = |slot| plant::read(&image, slot).fields().generation;
+    let newer = usize::from(generation(1) > generation(0));
+    // The length, six zeros and the slot, and then the lock too.
+    let (slot_alone, with_lock) = (1840..10040, 1840..10040 + LOCK_LEN);
+    for (from, what) in [(&older_state, "older"), (&theirs, "another volume's")] {
+        for part in [slot_alone.clone(), with_lock.clone()] {
+            let put = |image: &mut Image, slot: usize| {
+                let other = plant::raw(from, slot);
+                forge(image, slot, |o| {
+                    assert_ne!(o[part.clone()], other.octets()[part.clone()]);
+                    o[part.clone()].copy_from_slice(&other.octets()[part.clone()]);
+                });
+                // It is whole: only the tag says that something is wrong.
+                assert_eq!(plant::raw(image, slot).check(slot), Ok(()), "{what}");
+            };
+            for slot in [newer, 1 - newer] {
+                let mut one = image.clone();
+                put(&mut one, slot);
+                let mut disk = SimDisk::from_image(one);
+                let (store, report) = mount(&mut disk, room.memory()).unwrap();
+                assert_eq!(report.passed_over, Some(Error::Checksum), "{what}");
+                assert_eq!(report.generation, generation(1 - slot), "{what}");
+                assert_eq!(store.genesis(), own, "{what}: the slot of this volume");
+            }
+            let mut both = image.clone();
+            put(&mut both, 0);
+            put(&mut both, 1);
+            let (report, wrote) = mounted(&both, &mut room);
+            assert_eq!(
+                (report.err(), wrote),
+                (Some(Error::Corrupt), false),
+                "{what}"
+            );
+        }
+    }
+}
+
 /// Somebody puts old blocks back. An old root record beside a newer one
 /// doesn't count. Both old ones with the tree of today don't open, unless
 /// every block that they need is there still: then the whole volume went
