@@ -31,6 +31,8 @@ These come from the project brief and aren't re-decided here:
 - The OS supports twelve-factor apps as a core concern, through its native APIs, and supports the twelve-factor design principles. A realm acts as a virtual cloud provider for these apps.
 - Applications at the ASPIS level, below the POSIX layer, expose their functionality to the system and the realm as objects, with the same versioned API standards as ASPIS itself. An application such as a relational database service can then offer what looks like a core OS function, although it was added later rather than built in.
 - API and object discoverability is a core concern of the OS and the realm. A catalog, updated in real time, enumerates the APIs and objects through the discovery system.
+- Connections between nodes can go through a WireGuard VPN to the rest of the realm. This is important for realms behind address translators and firewalls, and for mobile nodes such as laptops.
+- ASPIS supports IPv4 as well as IPv6.
 
 ## Records
 
@@ -132,3 +134,4 @@ These come from the project brief and aren't re-decided here:
 | [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-24 |
 | [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Proposed | 2026-12-23, updated 2026-12-24 |
+| [0102](0102-a-tunnel-to-the-realm.md) | A tunnel to the realm | Proposed | 2026-12-24 |
