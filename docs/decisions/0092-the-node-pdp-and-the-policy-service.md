@@ -103,7 +103,7 @@ Options weighed:
 
    - **Why `in ?principal`:** it holds for the principal itself and for every member of a group. With `==`, a grant to a group would give nobody anything.
    - **Why three numbers in 12:** a revoked grant leaves a marker that is never removed ([0016](0016-authorization-sparse-merkle-tree.md), rule 3). With one number alone, somebody who may pass access on could use up an object for everybody.
-   - **Its interface is `aspis.policy/1`,** with the number `0x021f`. It is built, and stays unpublished until C39 has used it. `check` makes every check of a change and writes nothing.
+   - **Its interface is `aspis.policy/1`,** with the number `0x021f`. It is built, and stays unpublished until its first real user has used it: the commands that give and take rights, in M6's second stage. `check` makes every check of a change and writes nothing.
    - **A set of changes names the epoch that it makes.** If another writer came first, the service reads the tree and makes every check again, at most 4 times. If an answer is lost, the tree says what became of the set. The same set is never sent twice.
    - **A new minor of a fragment only adds.** All that is stored has to stay valid with it. The same minor is taken again only if its methods apply to more types of objects. These stay as they were, whether or not a stored policy names them:
      - each method and group, the groups of a method, and the types that it applies to;
