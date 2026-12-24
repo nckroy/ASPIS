@@ -20,8 +20,18 @@ autotests = false
 # ends.
 zeroize.workspace = true
 
+[dev-dependencies]
+# Another author's American layout, which tests/american.rs holds ours
+# against. It is under MIT or Apache-2.0, has no unsafe code and no
+# dependencies, and no program has it.
+pc-keyboard = "0.9.0"
+
 [lints]
 workspace = true
+
+[[test]]
+name = "american"
+path = "tests/american.rs"
 
 [[test]]
 name = "evdev"
