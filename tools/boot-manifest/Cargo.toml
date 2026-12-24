@@ -25,8 +25,10 @@ aspis-object-id.workspace = true
 aspis-devices.workspace = true
 # How much memory a driver's device reaches, and how long its calls take.
 aspis-driver.workspace = true
-# In how long the memory server must answer.
+# In how long the memory server must answer, and the name service once its
+# directories are stored.
 aspis-memory.workspace = true
+aspis-names = { workspace = true, features = ["kept"] }
 # The time service's endpoint and the bindings' numbers (C34a).
 aspis-time.workspace = true
 # The IP server's share and its endpoint, and the roles of its clients.
@@ -39,9 +41,8 @@ aspis-spawn.workspace = true
 [dev-dependencies]
 # Executables to give the tool.
 aspis-elf = { workspace = true, features = ["writer"] }
-# How many grants these two servers have room for, and how long their turns
-# may be.
-aspis-names = { workspace = true, features = ["kept"] }
+# How many grants the storage server has room for, and how long its turns may
+# be.
 aspis-storage.workspace = true
 # Whether the boot stub asks for a passphrase, from the initial image.
 aspis-unlock.workspace = true

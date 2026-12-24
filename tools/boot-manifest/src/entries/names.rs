@@ -5,10 +5,22 @@
 //!
 //! In production it comes after storage in the order (ADR 0073, rule 4), and
 //! needs nothing of it: its names aren't stored yet (ADR 0078, rule 11).
-//! Once they are (C23b), the entry waits for storage too.
+//! [`stored`] is the entry once they are (C23b). Production gets it with the
+//! key service, which says which authority the node has, and until then only
+//! the boot test's tables do.
 
-use crate::entries::entropy;
-use crate::table::{Entry, Resource, StopPhase, Thread, condition, role};
+use aspis_interfaces::aspis::{
+    entropy::v1 as randomness, sequence::v1 as sequence, store::v1 as objects,
+};
+use aspis_names::kept::{
+    LIVENESS_MS as STORED_LIVENESS_MS, MANAGER, READY_WITHIN_MS as STORED_READY_WITHIN_MS,
+};
+
+use crate::entries::{
+    entropy::{self, ENTROPY},
+    storage::{STORAGE, STORE},
+};
+use crate::table::{Entry, Resource, StopPhase, Thread, allows, condition, ready, role};
 
 /// The name service's entry. The arguments `root.names.` are its own.
 pub const NAMES: &str = "names";
@@ -20,14 +32,18 @@ pub const ENDPOINT: &str = "names";
 pub const NAMES_AT: u8 = 130;
 /// Its core.
 pub const CORE: u16 = 2;
+/// Under which number storage offers its counters, with `SEQUENCE=1` in its
+/// environment (`programs/storage-server/src/main.rs`).
+pub const SEQUENCE: u16 = 1;
 
 /// In how long it must answer that it still takes calls (ADR 0082, rule 7), more
 /// than twice its longest turn: a run's first grant, 6 ms of processor time, which
 /// takes 0.6 s with this share, and some 2 s on a slow machine.
 const LIVENESS_MS: u32 = 20_000;
-/// How long it may take over the `stop` of a shutdown: up to 367 ms in QEMU on a
-/// laptop, with its share of a core.
-const STOPS_MS: u32 = 2_000;
+/// How long it may take over the `stop` of a shutdown, in either form: what was
+/// answered is stored. The form of today's production took up to 367 ms in QEMU
+/// on a laptop, with its share of a core.
+const STOPS_MS: u32 = aspis_names::kept::STOP_WITHIN_MS as u32;
 
 /// The name service, once the entropy gate is open: no process presents an ID
 /// before that, and this one describes its own (ADR 0073, rule 4). On a
@@ -76,4 +92,49 @@ pub fn server() -> Entry {
         .liveness_ms(LIVENESS_MS)
         .stop_within_ms(STOPS_MS)
         .stops(StopPhase::Server)
+}
+
+/// The name service with its directories in the node's store: [`server`] with
+/// a budget of `budget_us` in every `period_us` of its core, and with what
+/// else a node's store takes (C23b; ADR 0078, rule 11).
+///
+/// - **It calls three servers,** by a grant on storage, by the session with
+///   its counters that storage offers, and by a grant on the entropy service.
+///   All of them serve at its own priority or above. The key service will be
+///   the fourth.
+/// - **It starts again with storage.** What a run of storage that ended had of
+///   ours is gone, and so is the session with its counters.
+/// - **It has longer than [`server`] for all it does,** since one change may
+///   take 50 s behind another client's (`aspis_names::kept`). It answers the
+///   root server's calls for a client's grants after that, and that it is
+///   alive after two such changes.
+/// - A shutdown stops it before storage, by its phase. A change that is cut is
+///   there whole or not at all.
+pub fn stored(budget_us: u32, period_us: u32) -> Entry {
+    server()
+        .thread(
+            Thread::on(CORE)
+                .priority(NAMES_AT)
+                .budget_us(budget_us, period_us),
+        )
+        .waits_for(condition(entropy::GATE))
+        .waits_for(ready(STORAGE))
+        .grant(
+            "store",
+            STORAGE,
+            STORE,
+            Some(MANAGER),
+            vec![allows(objects::ID, objects::MAJOR, None)],
+        )
+        .restart_with()
+        .grant(
+            "entropy",
+            ENTROPY,
+            entropy::MAIN,
+            None,
+            vec![allows(randomness::ID, randomness::MAJOR, Some(&["draw"]))],
+        )
+        .offered("sequence", STORAGE, SEQUENCE, sequence::ID, sequence::MAJOR)
+        .ready_within_ms(STORED_READY_WITHIN_MS as u32)
+        .liveness_ms(STORED_LIVENESS_MS as u32)
 }
