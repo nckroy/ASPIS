@@ -114,6 +114,50 @@ fn a_node_that_isnt_active_may_be_the_subject_alone() {
     assert!(people.node(&node(2)).is_ok());
 }
 
+/// Whoever a question is about may be in any state, and is still nobody who
+/// may ask or be named.
+#[test]
+fn a_question_may_be_about_somebody_in_any_state() {
+    let mut tree = Flat::default();
+    tree.put(group_record(group(1), &[group(2)]))
+        .put(group_record(group(2), &[]));
+    for state in STATES {
+        for kind in KINDS {
+            // A node's ID is its key's.
+            let id = if kind == Kind::NODE {
+                node(1)
+            } else {
+                person(1)
+            };
+            let mut tree = tree.clone();
+            tree.put(principal(id, kind, state, &[group(1)]));
+            let mut people = People::new(&tree);
+            let about = people.about(&id).cloned();
+            let about = about.unwrap_or_else(|why| panic!("{state:?} {kind:?}: {why:?}"));
+            assert_eq!(about.all, BTreeSet::from([group(1), group(2)]));
+            assert_eq!((about.kind, about.state), (kind, state));
+            assert_eq!(people.depends.len(), 3);
+            let counts = may_be_named(state, kind);
+            assert_eq!(people.named(&id).is_ok(), counts);
+            assert_eq!(people.subject(&id, LOOK).is_ok(), counts);
+        }
+    }
+    // What nobody knows the groups of.
+    tree.revoke_id(&person(2));
+    tree.put((Key::Principal(person(3)).path(), vec![1; 40]))
+        .put(active(person(4), &[group(9)]));
+    for (id, why) in [
+        (person(1), Denial::Missing),
+        (person(2), Denial::Revoked),
+        (person(3), Denial::Unreadable),
+        (person(4), Denial::Missing),
+        (group(1), Denial::NotThat),
+    ] {
+        let got = People::new(&tree).about(&id).map(|_| ());
+        assert_eq!(got, Err(denied(why)), "{why:?}");
+    }
+}
+
 /// Who is missing, revoked, suspended or unknown denies, as the subject and
 /// as somebody named. So does a group that is missing or revoked, wherever it
 /// is above.
@@ -167,7 +211,7 @@ fn whoever_isnt_known_denies() {
         (person(1), Denial::NotThat),
     ] {
         let mut people = People::new(&tree);
-        assert_eq!(people.group(&id), Err(denied(why)), "{id}");
+        assert_eq!(people.group(&id).map(|_| ()), Err(denied(why)), "{id}");
     }
     // A whole authority that was revoked.
     let authority = aspis_tree::Prefix::new(&Key::Principal(person(1)).path(), 17 * 8).unwrap();
@@ -211,7 +255,7 @@ fn groups_go_up_eight_levels() {
         if n > 0 {
             tree.put(group_record(group(100), &direct));
             let want = if passes { Ok(()) } else { Err(No::Limit) };
-            assert_eq!(People::new(&tree).group(&group(100)), want);
+            assert_eq!(People::new(&tree).group(&group(100)).map(|_| ()), want);
         }
     }
 }

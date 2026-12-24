@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use aspis_authzen::{Channel, MAX_STRING, value};
+use aspis_authzen::{Channel, MAX_STRING, MAX_VALUES, value};
 use aspis_object_id::ObjectId;
 use aspis_policy::{
     Denial, No, People, limits,
@@ -100,10 +100,19 @@ impl Schemas {
         if let Channel::Remote(node) = &context.channel {
             people.node(node)?;
         }
+        // If the question is about a principal or a group, the tree says what
+        // groups it is in.
+        let id = &object.object.id;
+        let its_groups = match &*object.object.kind {
+            PRINCIPAL => people.about(id)?.all.clone(),
+            GROUP => people.group(id)?.clone(),
+            _ => BTreeSet::new(),
+        };
+        let mut left = MAX_VALUES;
         let mut attributes = BTreeMap::new();
         for given in &object.attributes {
             let declared = of.attributes.get(&given.name).ok_or(Denial::Object)?;
-            let value = self.value(&declared.kind, given.value, people)?;
+            let value = self.value(&declared.kind, given.value, people, &mut left)?;
             if attributes.insert(given.name.clone(), value).is_some() {
                 return Err(Denial::Object.into());
             }
@@ -111,39 +120,34 @@ impl Schemas {
         lacks_none(&of.attributes, |name| attributes.contains_key(name))?;
 
         let direct = object.parents.iter().map(|p| (&*p.kind, p.id));
-        let above = ancestors(&object.object.id, direct, parents)?;
+        let above = ancestors(id, direct, parents)?;
         let above_it = above.iter().map(|a| {
             let uid = self.object(a.directory.kind, &a.id);
             uid.map(Into::into).ok_or(No::Denied(Denial::Parent))
         });
         let mut above_it: HashSet<ast::EntityUID> = above_it.collect::<Result<_, No>>()?;
-        let resource = self.known(&object.object.kind, &object.object.id)?;
-        let mut entities = self.everybody(people)?;
-        // The question may be about a principal or a group, and whoever asks
-        // may be the same one. Then the tree says what groups it is in, and
-        // the two have to agree on the rest.
-        let uid: &ast::EntityUID = resource.as_ref();
-        if let Some(at) = entities.iter().position(|e| e.uid() == uid) {
-            let known = entities.swap_remove(at);
-            let same = known.attrs_len() == attributes.len()
-                && (attributes.iter())
-                    .all(|(name, v)| known.get(name) == Some(&PartialValue::from(v.clone())));
-            if !same {
-                return Err(Denial::Object.into());
-            }
-            above_it.extend(known.ancestors().cloned());
+        // In a circle a group is above itself, which Cedar doesn't need.
+        for group in its_groups.iter().filter(|group| *group != id) {
+            above_it.insert(self.known(GROUP, group)?.into());
         }
-        entities.push(entity(&resource, attributes, above_it));
+        let resource = self.known(&object.object.kind, id)?;
 
-        let schema = self.schema.as_ref();
         // Everything above an entity is in it already.
-        let entities = CoreEntities::from_entities(
-            entities,
-            Some(&CoreSchema::new(schema)),
-            TCComputation::AssumeAlreadyComputed,
-            Extensions::all_available(),
-        )
-        .map_err(|_| Denial::Object)?;
+        let computed = TCComputation::AssumeAlreadyComputed;
+        let extensions = Extensions::all_available();
+        let schema = CoreSchema::new(self.schema.as_ref());
+        // The object goes first and alone: while Cedar checks an attribute it
+        // has all of it in another form too, and that is the most memory of a
+        // question.
+        let the_object = [entity(&resource, attributes, above_it)];
+        let entities = CoreEntities::from_entities(the_object, Some(&schema), computed, extensions)
+            .map_err(|_| Denial::Object)?;
+        // A principal or a group that the question is about comes again here,
+        // as the tree has it. Cedar refuses two that differ.
+        let everybody = self.everybody(people)?.into_iter().map(Arc::new);
+        let entities = entities
+            .add_entities(everybody, Some(&schema), computed, extensions)
+            .map_err(|_| Denial::Object)?;
         let principal = self.known(PRINCIPAL, subject)?;
         let context = self.context(context, &action.scopes)?;
         let schema = Some(&self.schema);
@@ -263,13 +267,20 @@ impl Schemas {
 
     /// An attribute's text as a value of its type (ADR 0085, rule 3). The type
     /// bounds how deep this goes, and the schema's limits bound the type.
+    ///
+    /// `left` is how many values this question may still have: together as many
+    /// as a request may ([`MAX_VALUES`]). **One number of a few octets can stand
+    /// for 64 flags,** and a list has room for many such numbers. A manager that
+    /// sends names never meets this limit before the request's own.
     fn value(
         &self,
         of: &Type,
         given: value::Value<'_>,
         people: &mut People<'_>,
+        left: &mut usize,
     ) -> Result<ast::Value, No> {
         let wrong = No::Denied(Denial::Object);
+        spend(left, 1)?;
         Ok(match of {
             Type::Bool => given.bool().ok_or(wrong)?.into(),
             Type::Long => long(given).ok_or(wrong)?.into(),
@@ -284,7 +295,11 @@ impl Schemas {
                     None => name.into(),
                 }
             }
-            Type::Flags(values) => flags(given, values).ok_or(wrong)?,
+            Type::Flags(values) => {
+                let names = flags(given, values).ok_or(wrong)?;
+                spend(left, names.len())?;
+                ast::Value::set(names.into_iter().map(Into::into), None)
+            }
             Type::Entity(kind) => {
                 let named = request::named(given).map_err(|_| wrong)?;
                 if named.kind != **kind {
@@ -292,7 +307,7 @@ impl Schemas {
                 }
                 match &**kind {
                     PRINCIPAL => drop(people.named(&named.id)?),
-                    GROUP => people.group(&named.id)?,
+                    GROUP => drop(people.group(&named.id)?),
                     // Another manager's object, of which nobody here knows
                     // more than its ID.
                     _ => {}
@@ -302,7 +317,7 @@ impl Schemas {
             Type::Set(element) => {
                 let mut all = Vec::new();
                 for one in given.array().ok_or(wrong)? {
-                    all.push(self.value(element, one, people)?);
+                    all.push(self.value(element, one, people, left)?);
                 }
                 ast::Value::set(all, None)
             }
@@ -311,7 +326,7 @@ impl Schemas {
                 for (name, one) in given.object().ok_or(wrong)? {
                     let name: String = name.chars().collect();
                     let field = fields.get(&name).ok_or(wrong)?;
-                    let one = self.value(&field.kind, one, people)?;
+                    let one = self.value(&field.kind, one, people, left)?;
                     if all.insert(name, one).is_some() {
                         return Err(wrong);
                     }
@@ -321,6 +336,12 @@ impl Schemas {
             }
         })
     }
+}
+
+/// Takes `n` values from those that a question may still have.
+fn spend(left: &mut usize, n: usize) -> Result<(), No> {
+    *left = left.checked_sub(n).ok_or(No::Limit)?;
+    Ok(())
 }
 
 /// Whether everything is there that every object of a type has.
@@ -388,28 +409,27 @@ fn numbered(name: &str) -> Option<Option<u64>> {
 }
 
 /// Flags as the set of their names. The bits in `"@24"` that have names get
-/// them, and the others stay together, as `aspis-authzen` writes them.
-fn flags(given: value::Value<'_>, values: &Values) -> Option<ast::Value> {
-    let mut names: Vec<ast::Value> = Vec::new();
-    let mut unknown = 0u64;
+/// them, and the others stay together, as `aspis-authzen` writes them. All bits
+/// are joined first, so that no name is made more than once.
+fn flags(given: value::Value<'_>, values: &Values) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut bits = 0u64;
     for one in given.array()? {
         let name = string(one)?;
         match numbered(&name)? {
-            None => names.push(name.into()),
+            None => drop(names.insert(name)),
             Some(0) => return None,
-            Some(mut bits) => {
-                for (bit, name) in values.iter().filter(|(bit, _)| **bit != 0) {
-                    if bits & bit == *bit {
-                        bits &= !bit;
-                        names.push(name.clone().into());
-                    }
-                }
-                unknown |= bits;
-            }
+            Some(more) => bits |= more,
         }
     }
-    if unknown != 0 {
-        names.push(format!("@{unknown}").into());
+    for (bit, name) in values {
+        if bits & bit != 0 {
+            bits &= !bit;
+            names.insert(name.clone());
+        }
     }
-    Some(ast::Value::set(names, None))
+    if bits != 0 {
+        names.insert(format!("@{bits}"));
+    }
+    Some(names)
 }

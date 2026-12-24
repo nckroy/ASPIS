@@ -16,7 +16,7 @@ use aspis_object_id::{Class, ObjectId};
 use aspis_tree::{
     Path,
     key::Key,
-    record::{Entry, PrincipalKind, PrincipalState},
+    record::{Entry, PrincipalKind, PrincipalRecord, PrincipalState},
 };
 use aspis_tree_replica::tree::Held;
 
@@ -190,17 +190,27 @@ impl<'a> People<'a> {
     }
 
     /// Reads a group that an attribute of the object names, with the groups
-    /// that it is in, at all levels.
-    pub fn group(&mut self, id: &ObjectId) -> Result<(), No> {
+    /// that it is in, at all levels. Those are the answer.
+    pub fn group(&mut self, id: &ObjectId) -> Result<&BTreeSet<ObjectId>, No> {
         if !self.named.contains_key(id) {
             let direct = self.group_record(id)?.clone();
             let above = self.above(&direct)?;
             self.named.insert(*id, above);
         }
-        Ok(())
+        self.named.get(id).ok_or(No::Damaged)
     }
 
-    /// Every principal that was read.
+    /// Reads the principal that a question is about, with its groups at all
+    /// levels. **Its state doesn't count:** else nobody could make somebody
+    /// active again who is suspended. One that is missing or revoked denies,
+    /// since nobody can say what groups it is in. For a group it is
+    /// [`group`](Self::group).
+    pub fn about(&mut self, id: &ObjectId) -> Result<&Principal, No> {
+        self.principal(id, |_| true)
+    }
+
+    /// Every principal that was read. One that the question is about may be
+    /// in any state.
     pub fn principals(&self) -> impl ExactSizeIterator<Item = &Principal> {
         self.principals.values()
     }
@@ -239,10 +249,19 @@ impl<'a> People<'a> {
         let Entry::Principal(record) = entry(self.records, &key)? else {
             return Err(Denial::NotThat.into());
         };
+        self.of_record(&record)
+    }
+
+    /// A principal by its record, with its groups at all levels. Its own path
+    /// counts with those of the groups. **Whoever counts administrators uses
+    /// this too,** so that nobody counts whose every question passes the bound.
+    pub(crate) fn of_record(&mut self, record: &PrincipalRecord<'_>) -> Result<Principal, No> {
+        let id = ObjectId::from_octets(record.principal);
+        self.depends.add(Key::Principal(id).path())?;
         let groups: Vec<_> = record.groups.iter().map(ObjectId::from_octets).collect();
         let all = self.above(&groups)?;
         Ok(Principal {
-            id: *id,
+            id,
             kind: record.kind,
             state: record.state,
             groups,
@@ -253,7 +272,7 @@ impl<'a> People<'a> {
     /// Reads these groups and all above them, a level at a time, so that a
     /// group's level is that of the shortest way to it. One that was seen
     /// isn't gone up from again, so a circle ends.
-    pub(crate) fn above(&mut self, direct: &[ObjectId]) -> Result<BTreeSet<ObjectId>, No> {
+    fn above(&mut self, direct: &[ObjectId]) -> Result<BTreeSet<ObjectId>, No> {
         let mut all: BTreeSet<ObjectId> = direct.iter().copied().collect();
         let mut level: Vec<ObjectId> = all.iter().copied().collect();
         let mut levels = 0;

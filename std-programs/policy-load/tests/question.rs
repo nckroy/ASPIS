@@ -10,8 +10,8 @@ mod common;
 use std::num::NonZeroU64;
 
 use aspis_authzen::{
-    Attributes, Channel, Context, Entity, EnumValue, MAX_STRING, MAX_TEXT, Principal, Resource,
-    Token, evaluate,
+    Attributes, Channel, Context, Entity, EnumValue, MAX_STRING, MAX_TEXT, MAX_VALUES, Principal,
+    Resource, Token, evaluate,
 };
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_policy::{
@@ -21,10 +21,13 @@ use aspis_policy::{
     shipped::{EXTERNAL_PRINCIPALS, TOKEN_CEILING},
 };
 use aspis_policy_load::{
-    Schemas, Templates,
+    Kind, Schemas, Templates,
     question::{NoQuestion, Question},
 };
-use aspis_tree::record::{PrincipalKind, PrincipalState};
+use aspis_tree::{
+    Key,
+    record::{PrincipalKind, PrincipalState},
+};
 use cedar_policy::{Decision, Entities, EntityUid};
 use common::{
     LOOK, READ, SCHEMAS, SHAKE, decide, joined_by_cedar, one,
@@ -475,8 +478,7 @@ fn the_session_is_in_the_context() {
     let permit = "permit (principal, action, resource);";
     let mut set = one(permit);
     let ceiling = TOKEN_CEILING.text(&group(1));
-    set.load(aspis_policy_load::Kind::Policy, "ceiling", &ceiling)
-        .unwrap();
+    set.load(Kind::Policy, "ceiling", &ceiling).unwrap();
     let decides = |context: &Context<'_>| {
         let request = asked(context, vec![]);
         let answer = put(&SCHEMAS, &tree, &table, &request, |q, _| {
@@ -640,8 +642,7 @@ fn groups_of_everybody_that_a_question_names() {
     tree.put(principal(person(ANN), kind, state, &[group(MOVERS)]));
     let mut set = one("permit (principal, action, resource);");
     let external = EXTERNAL_PRINCIPALS.text(&group(1));
-    set.load(aspis_policy_load::Kind::Policy, "external", &external)
-        .unwrap();
+    set.load(Kind::Policy, "external", &external).unwrap();
     let answer = put(&SCHEMAS, &tree, &table, &request, |q, _| {
         decide(&q.request, set.set(), &q.entities)
     });
@@ -706,28 +707,214 @@ fn a_grant_on_what_is_above() {
     }
 }
 
+/// The committed fragments with one more.
+fn with_fragment(text: &str) -> Schemas {
+    let mut texts = common::committed();
+    texts.push(text.into());
+    Schemas::join(texts.iter().map(|t| &**t)).unwrap()
+}
+
 /// `aspis.principal` is an object type like any other, and a principal may
 /// ask about itself.
 #[test]
 fn a_question_about_a_principal_or_a_group() {
-    let schemas = {
-        let registry = r#"namespace aspis {
+    let schemas = with_fragment(
+        r#"namespace aspis {
             action "aspis.registry/1/look" appliesTo {
                 principal: [aspis::principal],
                 resource: [aspis::principal, aspis::group],
                 context: aspis::Context
             };
-        }"#;
-        let mut texts = common::committed();
-        texts.push(registry.into());
-        Schemas::join(texts.iter().map(|t| &**t)).unwrap()
-    };
-    let tree = tree();
-    let about = |kind: &str, id: ObjectId, attributes: Value, condition: &str| {
+        }"#,
+    );
+    let mut tree = tree();
+    let suspended = person(3);
+    let state = PrincipalState::SUSPENDED;
+    tree.put(principal(
+        suspended,
+        PrincipalKind::PERSON,
+        state,
+        &[group(CREW)],
+    ));
+    let ask = |tree: &Flat, who: u64, kind: &str, id: ObjectId, attributes: &Value, text: &str| {
         let mut request = asked(&LOCAL, vec![]);
+        request["subject"]["id"] = json!(person(who).to_string());
         request["action"]["name"] = json!("aspis.registry/1/look");
         request["resource"] =
             json!({ "type": kind, "id": id.to_string(), "properties": attributes });
+        let mut set = one(text);
+        if text.starts_with("forbid") {
+            set.load(Kind::Policy, "all", "permit (principal, action, resource);")
+                .unwrap();
+        }
+        put(&schemas, tree, &Table::new(), &request, |q, people| {
+            (
+                decide(&q.request, set.set(), &q.entities),
+                people.depends.len(),
+            )
+        })
+    };
+    let about = |kind: &str, id: ObjectId, attributes: &Value, condition: &str| {
+        let text = format!("permit (principal, action, resource) when {{ {condition} }};");
+        ask(&tree, ANN, kind, id, attributes, &text).map(|(decision, _)| decision)
+    };
+    let yes = Ok((Decision::Allow, 0));
+    let a_person = json!({ "kind": "person" });
+    let nothing = json!({});
+    let of = "aspis.principal";
+    let same = "principal == resource && resource.kind == \"person\"";
+    assert_eq!(about(of, person(ANN), &a_person, same), yes);
+    let other = "principal != resource";
+    assert_eq!(about(of, person(BOB), &a_person, other), yes);
+    assert_eq!(about("aspis.group", group(CREW), &nothing, "true"), yes);
+
+    // The tree's groups are there, whoever asks: a rule that protects the
+    // members of a group protects them from everybody. Ann is in the movers,
+    // who are in the crew. That one is in everybody.
+    let forbid = |n: u64| {
+        let group = group(n);
+        format!("forbid (principal, action, resource in aspis::group::\"{group}\");")
+    };
+    for text in [forbid(MOVERS), forbid(CREW), forbid(EVERYBODY)] {
+        assert_eq!(schemas.validate(Kind::Policy, &text), Ok(()));
+    }
+    for (who, kind, id, attributes, in_these) in [
+        (
+            ANN,
+            of,
+            person(ANN),
+            &a_person,
+            &[MOVERS, CREW, EVERYBODY][..],
+        ),
+        (BOB, of, person(ANN), &a_person, &[MOVERS, CREW, EVERYBODY]),
+        (ANN, of, person(BOB), &a_person, &[]),
+        // In any state: else nobody could make somebody active again.
+        (BOB, of, suspended, &a_person, &[CREW, EVERYBODY]),
+        (
+            ANN,
+            "aspis.group",
+            group(MOVERS),
+            &nothing,
+            &[MOVERS, CREW, EVERYBODY],
+        ),
+        (
+            BOB,
+            "aspis.group",
+            group(CREW),
+            &nothing,
+            &[CREW, EVERYBODY],
+        ),
+        (BOB, "aspis.group", group(EVERYBODY), &nothing, &[EVERYBODY]),
+    ] {
+        for n in [MOVERS, CREW, EVERYBODY] {
+            let want = match in_these.contains(&n) {
+                true => Decision::Deny,
+                false => Decision::Allow,
+            };
+            let got = ask(&tree, who, kind, id, attributes, &forbid(n));
+            let got = got.map(|(decision, _)| decision);
+            assert_eq!(got, Ok((want, 0)), "{who} about {id} in {n}");
+        }
+    }
+    // What the answer rests on: Bob, Ann and her three groups, and Bob, a
+    // group and the one above it.
+    let depends = |kind: &str, id: ObjectId, attributes: &Value| {
+        ask(&tree, BOB, kind, id, attributes, &forbid(CREW)).map(|(_, depends)| depends)
+    };
+    assert_eq!(depends(of, person(ANN), &a_person), Ok(5));
+    assert_eq!(depends("aspis.group", group(CREW), &nothing), Ok(3));
+
+    // A manager that says something else than the tree, about anybody.
+    let service = json!({ "kind": "service" });
+    for n in [ANN, BOB] {
+        let got = about(of, person(n), &service, "true");
+        assert_eq!(got, Err(denied(Denial::Object)));
+    }
+    // Of these nobody knows the groups, so no such rule could hold.
+    let mut without = tree.clone();
+    without.revoke_id(&person(5));
+    without.put((Key::Principal(person(6)).path(), vec![1; 40]));
+    without.put(active(person(7), &[group(99)]));
+    for (kind, id, attributes, why) in [
+        (of, person(4), &a_person, Denial::Missing),
+        (of, person(5), &a_person, Denial::Revoked),
+        (of, person(6), &a_person, Denial::Unreadable),
+        (of, person(7), &a_person, Denial::Missing),
+        (of, group(CREW), &a_person, Denial::NotThat),
+        ("aspis.group", group(99), &nothing, Denial::Missing),
+        ("aspis.group", person(BOB), &nothing, Denial::NotThat),
+    ] {
+        let got = ask(&without, BOB, kind, id, attributes, &forbid(CREW));
+        assert_eq!(got.err(), Some(denied(why)), "{id}");
+    }
+}
+
+/// A node that was admitted and isn't active yet may ask to be enrolled, and
+/// for nothing else: the rule gets the action that was asked for (C36).
+#[test]
+fn an_admitted_node_may_ask_for_its_enrollment_alone() {
+    let applies = "appliesTo { principal: [aspis::principal], resource: [aspis::ca], context: aspis::Context };";
+    let schemas = with_fragment(&format!(
+        "namespace aspis {{
+            entity ca;
+            action \"aspis.ca/1/enroll\" {applies}
+            action \"aspis.ca/1/renew\" {applies}
+        }}"
+    ));
+    let mut tree = tree();
+    let state = PrincipalState::ADMITTED;
+    tree.put(principal(node(8), PrincipalKind::NODE, state, &[]))
+        .put(principal(person(3), PrincipalKind::PERSON, state, &[]));
+    let set = one("permit (principal, action, resource);");
+    let ask = |who: ObjectId, action: &str| {
+        let mut request = asked(&LOCAL, vec![]);
+        request["subject"]["id"] = json!(who.to_string());
+        request["action"]["name"] = json!(action);
+        request["resource"] = json!({ "type": "aspis.ca", "id": object(1).to_string() });
+        put(&schemas, &tree, &Table::new(), &request, |q, _| {
+            decide(&q.request, set.set(), &q.entities)
+        })
+    };
+    let (yes, no) = (Ok((Decision::Allow, 0)), Err(denied(Denial::NotActive)));
+    let discover = "aspis.catalog/1/discover";
+    let (enroll, renew) = ("aspis.ca/1/enroll", "aspis.ca/1/renew");
+    for action in [enroll, renew] {
+        assert_eq!(ask(node(7), action), yes, "{action}");
+        assert_eq!(ask(person(3), action), no, "{action}");
+    }
+    assert_eq!(ask(node(8), enroll), yes);
+    assert_eq!(ask(node(8), renew), no);
+    // `discover` is for the types that its fragment lists, so it is the type
+    // that denies here, and not the node's state.
+    assert_eq!(ask(node(8), discover), Err(denied(Denial::Action)));
+}
+
+/// A number of a few octets may stand for many names. All that an object's
+/// attributes hold is counted as if a manager had sent the names.
+#[test]
+fn numbers_that_become_names_have_a_bound() {
+    let pairs = |of: &mut dyn Iterator<Item = u32>| {
+        let all: Vec<_> = of.map(|n| format!("{}=f{n}", 1u64 << n)).collect();
+        all.join(",")
+    };
+    let all = pairs(&mut (0..64));
+    let schemas = with_fragment(&format!(
+        "namespace a {{ entity b = {{
+            @flags(\"{all}\") one?: Set<String>,
+            @flags(\"{all}\") many?: Set<Set<String>>,
+            @values(\"1=red\") colors?: Set<String>,
+        }}; }}
+        namespace aspis {{ action \"a.b/1/look\" appliesTo {{
+            principal: [aspis::principal], resource: [a::b], context: aspis::Context
+        }}; }}"
+    ));
+    let tree = tree();
+    let ask = |attribute: &str, value: Value, condition: &str| {
+        let mut request = asked(&LOCAL, vec![]);
+        request["action"]["name"] = json!("a.b/1/look");
+        request["resource"] = json!({
+            "type": "a.b", "id": object(1).to_string(), "properties": { attribute: value }
+        });
         let set = one(&format!(
             "permit (principal, action, resource) when {{ {condition} }};"
         ));
@@ -736,22 +923,26 @@ fn a_question_about_a_principal_or_a_group() {
         })
     };
     let yes = Ok((Decision::Allow, 0));
-    let a_person = json!({ "kind": "person" });
-    let of = "aspis.principal";
-    let same = "principal == resource && resource.kind == \"person\"";
-    assert_eq!(about(of, person(ANN), a_person.clone(), same), yes);
-    // The tree's groups are there, not only the manager's.
-    let member = format!("resource in aspis::group::\"{}\"", group(CREW));
-    assert_eq!(about(of, person(ANN), a_person.clone(), &member), yes);
-    assert_eq!(
-        about(of, person(BOB), a_person, "principal != resource"),
-        yes
-    );
-    assert_eq!(about("aspis.group", group(CREW), json!({}), "true"), yes);
-    // A manager that says something else of whoever asks.
-    let service = json!({ "kind": "service" });
-    let object = Err(denied(Denial::Object));
-    assert_eq!(about(of, person(ANN), service, "true"), object);
+    // Again and again the same costs its names once.
+    let every = format!("@{}", u64::MAX);
+    let again = vec![every.clone(); 2_000];
+    let has = "resource has one && resource.one.containsAll([\"f0\", \"f63\"])";
+    assert_eq!(ask("one", json!(again), has), yes);
+    let red = "resource has colors && resource.colors == [\"red\"]";
+    assert_eq!(ask("colors", json!(vec!["@1"; 2_000]), red), yes);
+
+    // Each differs, by one flag that isn't there: 63 names, the list of them,
+    // and one list around all.
+    let lists = |n: u32| -> Value {
+        let each = (0..n).map(|n| json!([format!("@{}", u64::MAX ^ (1 << n))]));
+        each.collect()
+    };
+    let most = (MAX_VALUES as u32 - 1) / 64;
+    assert_eq!(most, 39);
+    let has = "resource has many";
+    assert_eq!(ask("many", lists(most), has), yes);
+    let limit = Err(NoQuestion::No(No::Limit));
+    assert_eq!(ask("many", lists(most + 1), has), limit);
 }
 
 /// One group above many others is a membership of each of them.
