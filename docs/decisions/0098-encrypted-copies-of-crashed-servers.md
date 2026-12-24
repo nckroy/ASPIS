@@ -4,7 +4,7 @@
 # 0098. Encrypted copies of crashed servers' memory
 
 - **Status:** Proposed
-- **Date:** 2026-12-23
+- **Date:** 2026-12-23, updated 2026-12-24
 
 ## Context
 
@@ -22,7 +22,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
 
 **This record says of each rule whether it is built, planned or open.** What is built runs on the host: the format, `crates/crash-copy` (`aspis-crash-copy`); the emergency key, in the logic of the key service and of the ceremony; and a tool that lists, opens and erases copies. **No node makes a copy yet.** Two questions that rules 9 and 10 rest on were put to the test kernel in QEMU, and answered.
 
-**The store on the disk is encrypted** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10), under a key that the same passphrase is to open. No node asks for the passphrase yet, and the command `erase-node`, which wipes a disk, isn't built. Where this record speaks of `erase-node`, it speaks of that plan.
+**The store on the disk is encrypted** ([0077](0077-the-object-store-and-the-storage-servers.md), rule 10), under a key that the same passphrase opens. The boot stub asks for it at each start of a node with a storage server ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), proposed). `cargo xtask erase-node` erases what a node stored.
 
 **Terms.** A **copy** is what other systems call a core dump. The **copier** is the program that makes copies. A **place** is the room for one copy. The **unlock key** is what Argon2id makes from the node's passphrase and a salt. The **root key's file** and its **recovery key** are what a realm's founder keeps ([0086](0086-key-records-and-the-key-service.md), rule 11, proposed). ELF is the Executable and Linkable Format, the form of programs and core files. GPT is the GUID partition table. A KEM, a key encapsulation mechanism, sends a fresh key to the holder of a private key.
 
@@ -67,7 +67,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
    - The place's old head is cleared first, then the body is written, and the head comes last. A cut at any moment leaves no head on a body that isn't whole.
    - A copy is erased, with zeros over its whole place, when it is 30 days old by a trusted clock. **Kept for longer** are a copy without a time, one with a time in the future, and one of a later format, whose time an older system can't read. They go when another copy takes their place, or when a person erases them.
    - A copy with a damaged head is erased at the same check, whatever its age, which can't be read. The tool can't open it, but somebody could put a wrong bit right by hand, and the key and the body are still there.
-   - *Planned:* `erase-node` refuses a disk whose partition still has copies, and names `cargo xtask crash-copies erase --all`, since an old copy may open what is left of a wiped disk. That is simpler than a second way to erase them.
+   - **`cargo xtask erase-node` writes zeros over the whole partition too,** and reads them back, before it says that it is done. *Built.* An old copy of the storage server may open what is left of an erased disk.
 8. **Opening a copy.** *Built, both ways.*
    - It takes another computer with the ASPIS tools, and the disk or an image of it. Nobody can log in on a node before M6. `cargo xtask crash-copies` has `list`, `open` and `erase`.
    - **In the administrator's way,** `open` asks for the passphrase. **In the emergency way,** `open ... --root-key <file>` takes the root key's file and asks for its recovery key, as 64 hexadecimal digits, among which spaces and hyphens don't count. That is the tool's form until the ceremony's program settles how it shows the key. This way needs neither the encrypted store, nor the slot, nor the passphrase. The root key is cleared at once, and never used. A wrong recovery key and a file whose contents were changed give one answer. What can't be a root key's file, or is only a part of one, is told before the recovery key is asked for.
@@ -85,7 +85,7 @@ When a server of the node crashes, its memory is the best evidence of why. [0061
     | Copy of | Whoever opens it can |
     |---|---|
     | Key service | Pose as this node for good. On the founding node, also issue certificates and sign the authorization tree, until those keys are replaced |
-    | Storage server | **Read and change the whole disk, if they have it, until that disk is erased.** The disk's key is planned as one that never changes. They also see the pages that were in memory |
+    | Storage server | **Read and change the whole disk, if they have it, until that disk is erased.** The disk's key never changes ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), Consequences). They also see the pages that were in memory |
     | Network server | Read the traffic of the sessions that were open, and use tokens that hadn't run out |
     | Policy decision point, authorization service | See who may do what in the realm |
     | Entropy service | Do little. Its last answer may still be in its message buffer, and could be the seed of a key |

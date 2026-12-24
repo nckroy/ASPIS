@@ -4,7 +4,7 @@
 # 0088. Time on a node and between nodes
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-23
+- **Date:** 2026-12-22, updated 2026-12-24
 
 ## Context
 
@@ -117,7 +117,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 7. **Tolerance.**
    - **A token's dates get a leeway:** the clock's uncertainty, but at least 5 seconds and at most 60. Past 60 seconds `now` refuses, so a check that needs a date fails, and work on the node goes on.
    - **A certificate's dates get none.** They are compared with the best guess. A certificate starts 60 seconds before it is issued ([0083](0083-the-certificate-profile-and-its-library.md), rule 8, proposed), and is to be renewed long before it ends. So leeway would only add risk.
-8. **Everything starts without a time, and only what needs a date is refused.** The refusal is at once, and the time service has an eventcount to wait on (rule 2). Nothing in the boot waits for a person.
+8. **Everything starts without a time, and only what needs a date is refused.** The refusal is at once, and the time service has an eventcount to wait on (rule 2). Nothing in the boot waits for a person because of the time.
 
    | Without a time | |
    |---|---|
@@ -189,7 +189,8 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 ## Consequences
 
 - **D77 is settled in part if this record is accepted,** and L34 and L38 with it. The exact protocol of rules 4 and 6 is C34b's to write down.
-- **A realm on a single Pi 4 needs a person after every power cut** as long as no program asks public servers, or where none can be reached. Its clock is gone when the power is, and there is no other node to ask. A small add-on with a battery-backed clock helps too.
+- **A realm on a single Pi 4 needs a person after every power cut,** for the disk's passphrase in any case ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 9). As long as no program asks public servers, or where none can be reached, that person has to give the time too. Its clock is gone when the power is, and there is no other node to ask.
+- **No node can count on another that comes back by itself** to ask it for the time. Every restart of a node with a sealed disk waits for a person. In a realm whose nodes all lost power, the first one up has nobody to ask. A small add-on with a battery-backed clock helps too.
 - **Before M6, an ordinary image has no way to ask a person** ([build plan](../design/build-plan.md), C46). A node that servers left with a floor in the future stays without a date until then, or until its disk is cleared.
 - **A paused virtual machine uses up the window.** Its count stands still, and the hardware clock doesn't. After about 55 seconds of pauses in one run, in one piece or several, dates are refused from the next reading on, until a person confirms, public servers' time is taken or the node starts again. Until that reading they are given, and are wrong by the pause (rule 2). Each day allows 8.6 seconds more. A looser rule would let a broken driver move the date by as much.
 - **After a short pause the uncertainty can be too small, even once the clock was read again.** The date is then within 6 seconds of what the clock and its offset say, by the constants, until a later reading corrects it. The seeded tests saw up to 2.9 seconds.
@@ -198,7 +199,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 - **If the hardware clock stops together with the count, no pause is ever seen.** QEMU can be told to do that, with `-rtc clock=vm`. By default its clock follows the host's.
 - **A count that is wrong by more than 100 parts per million shows as a jump after days,** not as a wrong date. At 200 it takes about a week.
 - **On QEMU the host tells the time,** and can lie. It can also read the guest's memory.
-- **Whoever can write the disk can make the hardware clock trusted.** They can also take the node's keys, while those aren't sealed.
+- **Whoever can write the disk and has its passphrase can make the hardware clock trusted,** and take the node's keys. Without the passphrase they can put back an older state of the whole disk, with its old floor and old offset (above).
 - **Hard to change later:** the date's form once it is published or stored, and the stored record's place and form once a real node has one. A new form can take another attribute. The limits are constants, and the time service's two interfaces stay unpublished until C29 and C35 have used them.
 - **Accepted records change with this one,** in a commit of their own:
   - [0015](0015-jwt-tokens-and-oidc-identity.md), rule 7 names this record as the design.
