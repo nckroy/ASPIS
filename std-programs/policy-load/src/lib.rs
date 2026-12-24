@@ -67,8 +67,17 @@ use cedar_policy::{Context, Policy, PolicyId, PolicySet, Template};
 // types alone.
 use cedar_policy_core::ast;
 
+#[cfg(feature = "tree")]
+pub mod question;
+pub mod schema;
+pub mod templates;
+#[cfg(feature = "tree")]
+pub mod tree;
 #[cfg(feature = "worst")]
 pub mod worst;
+
+pub use schema::Schemas;
+pub use templates::Templates;
 
 /// Octets of one text (ADR 0084).
 pub const TEXT: usize = 49_152;
@@ -193,28 +202,16 @@ impl fmt::Display for Refused {
         match self {
             Refused::TooLong(n) => write!(f, "{n} octets, more than {TEXT}"),
             Refused::TooManyWords(n) => write!(f, "{n} words and signs, more than {WORDS}"),
-            Refused::Full(Full::Policies) => write!(f, "more than {POLICIES} policies"),
-            Refused::Full(Full::Words) => {
-                write!(f, "more than {ALL_WORDS} words and signs in all policies")
-            }
-            Refused::Full(Full::Octets) => write!(f, "more than {ALL_TEXT} octets in all policies"),
-            Refused::Full(Full::Parts) => {
-                write!(
-                    f,
-                    "more than {ALL_PARTS} parts in the expressions of all policies"
-                )
-            }
-            Refused::Full(Full::Patterns) => {
-                write!(
-                    f,
-                    "more than {ALL_PATTERNS} characters of patterns in all policies"
-                )
-            }
-            Refused::Full(Full::Listed) => {
-                write!(
-                    f,
-                    "more than {ALL_LISTED} variables in the lists of all policies"
-                )
+            Refused::Full(full) => {
+                let what = match full {
+                    Full::Policies => "policies",
+                    Full::Words => "words and signs",
+                    Full::Octets => "octets",
+                    Full::Parts => "parts of expressions",
+                    Full::Patterns => "characters of patterns",
+                    Full::Listed => "variables in lists",
+                };
+                write!(f, "too many {what} together with the other policies")
             }
             Refused::NameTaken => f.write_str("another policy has this name"),
             Refused::NotThere => f.write_str("no policy has this name"),
@@ -251,6 +248,25 @@ pub struct Size {
 }
 
 impl Size {
+    /// What all policies of a set may take.
+    pub const WHOLE: Self = Self {
+        policies: POLICIES,
+        words: ALL_WORDS,
+        octets: ALL_TEXT,
+        parts: ALL_PARTS,
+        patterns: ALL_PATTERNS,
+        listed: ALL_LISTED,
+    };
+    /// What the templates may take: half of it. One text always fits.
+    pub const HALF: Self = Self {
+        policies: POLICIES / 2,
+        words: ALL_WORDS / 2,
+        octets: ALL_TEXT / 2,
+        parts: ALL_PARTS / 2,
+        patterns: ALL_PATTERNS / 2,
+        listed: ALL_LISTED / 2,
+    };
+
     fn each(self, other: Self, f: impl Fn(usize, usize) -> usize) -> Self {
         Self {
             policies: f(self.policies, other.policies),
@@ -270,15 +286,15 @@ impl Size {
         self.each(other, |a, b| a - b)
     }
 
-    /// Which limit for all of them this passes.
-    fn over(self) -> Option<Full> {
+    /// Which limit of `most` for all of them this passes.
+    fn over(self, most: Self) -> Option<Full> {
         [
-            (self.policies, POLICIES, Full::Policies),
-            (self.words, ALL_WORDS, Full::Words),
-            (self.octets, ALL_TEXT, Full::Octets),
-            (self.parts, ALL_PARTS, Full::Parts),
-            (self.patterns, ALL_PATTERNS, Full::Patterns),
-            (self.listed, ALL_LISTED, Full::Listed),
+            (self.policies, most.policies, Full::Policies),
+            (self.words, most.words, Full::Words),
+            (self.octets, most.octets, Full::Octets),
+            (self.parts, most.parts, Full::Parts),
+            (self.patterns, most.patterns, Full::Patterns),
+            (self.listed, most.listed, Full::Listed),
         ]
         .into_iter()
         .find_map(|(n, most, which)| (n > most).then_some(which))
@@ -312,7 +328,7 @@ impl Policies {
         if self.sizes.contains_key(&id) {
             return Err(Refused::NameTaken);
         }
-        let (made, size) = read(&id, kind, text, self.all)?;
+        let (made, size) = read(&id, kind, text, self.all, Size::WHOLE)?;
         self.put(made)?;
         self.sizes.insert(id, (kind, size));
         self.all = self.all.plus(size);
@@ -328,7 +344,7 @@ impl Policies {
         let Some(&(old_kind, old_size)) = self.sizes.get(&id) else {
             return Err(Refused::NotThere);
         };
-        let (new, size) = read(&id, kind, text, self.all.minus(old_size))?;
+        let (new, size) = read(&id, kind, text, self.all.minus(old_size), Size::WHOLE)?;
         let old = self.take(old_kind, &id).ok_or(Refused::NotThere)?;
         if let Err(e) = self.put(new) {
             // The name is free, and that is all that `put` asks for.
@@ -383,8 +399,15 @@ impl Policies {
 }
 
 /// Reads one text, if it is within every limit, those for all policies with
-/// `others` too. What can be known without Cedar is checked before it.
-fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Size), Refused> {
+/// `others` too, of which there are `most`. What can be known without Cedar
+/// is checked before it.
+fn read(
+    id: &PolicyId,
+    kind: Kind,
+    text: &str,
+    others: Size,
+    most: Size,
+) -> Result<(Made, Size), Refused> {
     let octets = text.len();
     if octets > TEXT {
         return Err(Refused::TooLong(octets));
@@ -404,7 +427,7 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
     let fits = |size: Size| {
         others
             .plus(size)
-            .over()
+            .over(most)
             .map_or(Ok(()), |f| Err(Refused::Full(f)))
     };
     fits(size)?;
@@ -418,17 +441,7 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
         Kind::Template => Template::parse_with_depth_limit(named, text, DEPTH).map(Made::Template),
     }
     .map_err(|e| unreadable(&e))?;
-    let expression = match &made {
-        Made::Policy(p) => {
-            let p: &ast::Policy = p.as_ref();
-            p.non_scope_constraints()
-        }
-        Made::Template(t) => {
-            let t: &ast::Template = t.as_ref();
-            t.non_scope_constraints()
-        }
-    };
-    if let Some(e) = expression {
+    if let Some(e) = form(&made).non_scope_constraints() {
         // First, since the others look at each part as often.
         size.parts = parts(e)?;
         size.patterns = patterns(e)?;
@@ -436,6 +449,17 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
     }
     fits(size)?;
     Ok((made, size))
+}
+
+/// A policy or a template in Cedar's own form, which is a template's for both.
+fn form(made: &Made) -> &ast::Template {
+    match made {
+        Made::Policy(p) => {
+            let p: &ast::Policy = p.as_ref();
+            p.template()
+        }
+        Made::Template(t) => t.as_ref(),
+    }
 }
 
 /// The parts of an expression, unless they are too many. One that Cedar's tree

@@ -14,10 +14,26 @@ rust-version.workspace = true
 autotests = false
 
 [features]
+default = ["tree"]
+# What takes part in a decision from the realm's tree: the static set, and a
+# question's entities. It needs ASPIS's own crates, by std-programs/'s link to
+# them. The fuzz workspace has the same crates by another path, and one lock
+# file can't hold both, so `policy-text` is built without it.
+tree = ["dep:aspis-policy", "dep:aspis-tree", "dep:aspis-tree-replica", "dep:aspis-object-id", "dep:aspis-authzen", "dep:idl-rt"]
 # The worst inputs that are known, for tests alone (src/worst.rs).
 worst = []
 
 [dependencies]
+# What the two policy programs and the registry share, without Cedar (C32):
+# what was read of the tree and of a request, which entities are made from.
+aspis-policy = { workspace = true, optional = true }
+aspis-tree = { workspace = true, optional = true }
+aspis-tree-replica = { workspace = true, optional = true }
+aspis-object-id = { workspace = true, optional = true }
+# The walks over an attribute's text.
+aspis-authzen = { workspace = true, optional = true }
+# What a name is.
+idl-rt = { workspace = true, optional = true }
 cedar-policy.workspace = true
 # Its tree of an expression, in which `load` looks at each pattern.
 cedar-policy-core.workspace = true
@@ -47,3 +63,23 @@ path = "tests/cedar_alone.rs"
 name = "worst"
 path = "tests/worst.rs"
 harness = false
+
+# Schema fragments joined, and strict validation (C32).
+[[test]]
+name = "schema"
+path = "tests/schema.rs"
+
+# Templates, links, and the comparison of two (C32).
+[[test]]
+name = "templates"
+path = "tests/templates.rs"
+
+# The static set and the schema of a tree, and 200 histories (C32).
+[[test]]
+name = "tree"
+path = "tests/tree.rs"
+
+# A question, from a manager's text to Cedar's answer (C32).
+[[test]]
+name = "question"
+path = "tests/question.rs"
