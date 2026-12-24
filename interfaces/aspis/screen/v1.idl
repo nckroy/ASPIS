@@ -52,16 +52,28 @@ edition 2026;
 //! manager gives the focus to a window, which opens the screen again, or to
 //! nothing, which locks it.
 //!
+//! **The window manager changes its pad and the root document first,** and gives
+//! the focus once both changes are answered. The server then waits for a frame
+//! that was begun after that. The pad's event `focus` says when keys flow. If
+//! the pad loses the focus before that, or ends, the press is still good for the
+//! next try. A window that had the focus before the press gets it back only if
+//! the window manager gives it, after the entry: also if nobody typed
+//! anything, such as when a person pressed the key by mistake and goes back.
+//!
 //! The server starts locked. While it is locked, no client is drawn or shown,
 //! and no key goes anywhere.
 //!
 //! **Reserved keys** come here as events, and to no surface. A pointer event
-//! has no fixed order against keys ([aspis.surface/1]).
+//! has no fixed order against keys ([aspis.surface/1]). A reserved key that is
+//! held when the attention key is pressed is told up. While the screen is
+//! locked, reserved keys are dropped as all others are.
 //!
 //! **Events that are lost.** If the window manager doesn't read, the reserved
 //! keys that come past `max_events` are lost, and the stream says so with one
 //! `lost` entry. `attention`, `screen`, and for each surface `ended` and
-//! `overrun`, are never lost.
+//! `overrun`, are never lost. A surface that ended by itself keeps its place
+//! until the window manager has read `ended`, or has closed it. The window
+//! manager isn't told of an end that it asked for.
 //!
 //! Step D1 of C45a writes this draft. It is published once Display SVG serves
 //! it to the real window manager.
@@ -121,8 +133,8 @@ interface screen {
     [refused]
     error over_limit = 3 { limit: limit_kind, maximum: u32 };
 
-    /// A place for a surface is being cleared, or the server's memory is short
-    /// for a moment.
+    /// A place for a surface is being cleared, or waits for the window manager to
+    /// read `ended`, or the server's memory is short for a moment.
     [refused, retry(later)]
     error later = 4;
 
@@ -141,7 +153,8 @@ interface screen {
     [refused]
     error no_such_layout = 7;
 
-    /// Two of the keys are the same, or one is the attention key.
+    /// Two of the keys are the same, or one is the attention key, whatever is
+    /// held beside it.
     [refused]
     error bad_chords = 8;
 
@@ -158,7 +171,8 @@ interface screen {
         -> (surface: u64, session: cap<aspis.surface/1>)
         error(not_the_window_manager, over_limit, later, no_such_kind_here);
 
-    /// Ends a surface. Its holder's stream gets `closed`.
+    /// Ends a surface. Its holder's stream gets `closed`. One that has ended by
+    /// itself may be closed as long as `ended` wasn't read, and then needn't be.
     [group(manage), idempotent]
     @3 close_surface(surface: u64) error(not_the_window_manager, no_such_surface);
 
@@ -168,12 +182,14 @@ interface screen {
         error(not_the_window_manager, no_such_surface, over_limit);
 
     /// Gives the keys to a surface, or with none to nobody. With none after an
-    /// entry into the pad, the screen is locked.
+    /// entry into the pad, the screen is locked. A pad that waits or has the keys
+    /// already may be named again, and nothing changes.
     [group(manage), idempotent]
     @5 focus(surface: u64?) error(not_the_window_manager, no_such_surface, attention_first);
 
     /// Locks the screen, as the attention key does, for when a person has been
-    /// away. It doesn't count as a press: a pad still needs one.
+    /// away. It doesn't count as a press, and a press before it isn't good any
+    /// more: a pad needs a new one.
     [group(manage), idempotent]
     @6 lock() error(not_the_window_manager);
 
@@ -198,11 +214,10 @@ interface screen {
         [sensitive] down: bool,
     }
 
+    /// Why a surface ended that the window manager didn't close.
     enum end: u8 {
-        /// The window manager closed it.
-        closed = 1,
         /// Nobody holds its session.
-        released = 2,
+        released = 1,
     }
 
     struct ended {

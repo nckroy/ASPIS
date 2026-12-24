@@ -304,9 +304,9 @@ r-reserved-key--down = %x22 %s"down" %x22 ":" json-null
 
 ; end
 t-end---number = json-uint
-    ; constraint: not one of 1, 2
+    ; constraint: not 1
     ; constraint: at most 255
-t-end = %x22 ( %s"closed" / %s"released" ) %x22 / t-end---number
+t-end = %x22 ( %s"released" ) %x22 / t-end---number
 
 ; ended
 t-ended = "{" t-ended--surface t-ended---a1 "}"

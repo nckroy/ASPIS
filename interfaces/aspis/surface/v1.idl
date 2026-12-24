@@ -43,27 +43,39 @@ edition 2026;
 //!
 //! **Keys.** Only the window manager moves the focus, and only the surface that
 //! has it gets keys. A key that was down before the focus came is never told
-//! of here. When the focus goes, each key that was told down is told up. Some
-//! keys go to the window manager alone, and the attention key, F12, to no
-//! client: the server acts on it at once. It takes the focus away, and drops
-//! all that is typed until the window manager's pad is on the screen.
+//! of here. When the focus goes, each key that was told down is told up, with
+//! no modifiers, before `focus` says so. An up or a repeat of a key that isn't
+//! down means nothing. Some keys go to the window manager alone, and the
+//! attention key, F12, to no client: the server acts on it at once. It takes
+//! the focus away, and drops all that is typed until the window manager's pad
+//! is on the screen.
 //!
 //! **Events that are lost.** The server keeps `max_events` for a surface. If
 //! its holder doesn't read, what waits stays, and what comes then is counted
 //! and dropped until all of it has been read. Then the stream has one `lost`
 //! entry, and no key is down. So a client may have the beginning of what was
 //! typed, and never a text with a gap that it isn't told of. Moves of the
-//! pointer are merged, and so are a held key's repeats. What tells of a state
-//! (`focus`, `resized`, `shown`, `visible`, `answered`, `closed`) is never
-//! lost, and only its newest is kept.
+//! pointer are merged, and at most one repeat waits. What tells of a state
+//! (`focus`, `resized`, `shown`, `visible`, `answered`) is never lost, and only
+//! its newest is kept.
 //!
 //! **Order.** Keys come in the order in which they were typed, and so does the
 //! focus among them. A pointer event waits until the server knows which
-//! element it hit, so **it has no fixed order against keys.**
+//! element it hit, so **it has no fixed order against keys.** It goes to the
+//! surface under the pointer, whatever has the focus. A button may come up
+//! somewhere else than it went down, and then its up goes there. Clicks that
+//! come faster than the server can match them are dropped, and nobody is told,
+//! since nobody knows whose they were.
 //!
-//! A pad is a surface of the window manager's for a passphrase. All its keys
+//! **A pad** is a surface of the window manager's for a passphrase. All its keys
 //! are secrets. The server wipes each one once the client has asked for what
-//! follows it, or when the pad loses the focus.
+//! follows it. When the pad loses the focus, what waits is wiped, and one `lost`
+//! entry says so.
+//!
+//! **The end.** A surface that the window manager closes, or that ends with the
+//! window manager, has `closed` as its last event, and nothing that waited
+//! before it. Then the session ends. The server doesn't wait long for a holder
+//! that doesn't read: the session may end without it.
 //!
 //! Step D1 of C45a writes this draft. Before it is published, step S2 of C44a
 //! replaces `operations` by typed operations and `style` by typed styles, since
@@ -280,6 +292,8 @@ interface surface {
     }
 
     struct focus {
+        /// Keys come here now. For a pad that is only once it is on the screen
+        /// after a press of the attention key.
         held: bool,
     }
 
@@ -294,6 +308,8 @@ interface surface {
     }
 
     struct visible {
+        /// The root document's picture shows the surface, and it isn't hidden by
+        /// the attention key or the lock.
         visible: bool,
     }
 

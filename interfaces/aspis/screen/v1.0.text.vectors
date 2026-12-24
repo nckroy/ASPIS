@@ -429,32 +429,27 @@ err@r-reserved-key	{ "key":null,"down":null}
 err@r-reserved-key	{"key":Null,"down":null}
 err@r-reserved-key	{"key":"x","down":null}
 err@r-reserved-key	{"down":null,"key":null}
-ok@t-end	"closed"
 ok@t-end	"released"
 ok@t-end	255
-ok@t-ended	{"surface":"0","reason":"closed"}
-ok@t-ended	{"surface":"1","reason":"released"}
-ok@t-ended	{"surface":"18446744073709551615","reason":"closed"}
-ok@t-ended	{"surface":"1","reason":"closed"}
 ok@t-ended	{"surface":"0","reason":"released"}
+ok@t-ended	{"surface":"1","reason":"released"}
+ok@t-ended	{"surface":"18446744073709551615","reason":"released"}
 ok@t-ended	{"surface":"0","reason":255}
-ok@t-ended	{"surface":"0","reason":"closed","@3":"AQI"}
+ok@t-ended	{"surface":"0","reason":"released","@3":"AQI"}
 ok@t-ended	{"surface":"1","reason":"released","@3":"AQI"}
-err@t-ended	{ "surface":"0","reason":"closed"}
-err@t-ended	{"surface":0,"reason":"closed"}
-err@t-ended	{"reason":"closed","surface":"0"}
+err@t-ended	{ "surface":"0","reason":"released"}
+err@t-ended	{"surface":0,"reason":"released"}
+err@t-ended	{"reason":"released","surface":"0"}
 err@t-ended	{ "surface":"1","reason":"released"}
 err@t-ended	{"surface":1,"reason":"released"}
 err@t-ended	{"reason":"released","surface":"1"}
-ok@r-ended	{"surface":"0","reason":"closed"}
-ok@r-ended	{"surface":"1","reason":"released"}
-ok@r-ended	{"surface":"18446744073709551615","reason":"closed"}
-ok@r-ended	{"surface":"1","reason":"closed"}
 ok@r-ended	{"surface":"0","reason":"released"}
+ok@r-ended	{"surface":"1","reason":"released"}
+ok@r-ended	{"surface":"18446744073709551615","reason":"released"}
 ok@r-ended	{"surface":"0","reason":255}
-err@r-ended	{ "surface":"0","reason":"closed"}
-err@r-ended	{"surface":0,"reason":"closed"}
-err@r-ended	{"reason":"closed","surface":"0"}
+err@r-ended	{ "surface":"0","reason":"released"}
+err@r-ended	{"surface":0,"reason":"released"}
+err@r-ended	{"reason":"released","surface":"0"}
 err@r-ended	{ "surface":"1","reason":"released"}
 err@r-ended	{"surface":1,"reason":"released"}
 err@r-ended	{"reason":"released","surface":"1"}
@@ -513,7 +508,7 @@ err@r-overrun	{"frames":"1","surface":"1"}
 ok@t-happening	{"attention":{"press":"0"}}
 ok@t-happening	{"attention":{"press":"1"}}
 ok@t-happening	{"reserved_key":{"key":null,"down":null}}
-ok@t-happening	{"ended":{"surface":"0","reason":"closed"}}
+ok@t-happening	{"ended":{"surface":"0","reason":"released"}}
 ok@t-happening	{"ended":{"surface":"1","reason":"released"}}
 ok@t-happening	{"screen":{"width":0,"height":0}}
 ok@t-happening	{"screen":{"width":1,"height":1}}
@@ -527,7 +522,7 @@ err@t-happening	{"attention":{"press":1}}
 ok@r-happening	{"attention":{"press":"0"}}
 ok@r-happening	{"attention":{"press":"1"}}
 ok@r-happening	{"reserved_key":{"key":null,"down":null}}
-ok@r-happening	{"ended":{"surface":"0","reason":"closed"}}
+ok@r-happening	{"ended":{"surface":"0","reason":"released"}}
 ok@r-happening	{"ended":{"surface":"1","reason":"released"}}
 ok@r-happening	{"screen":{"width":0,"height":0}}
 ok@r-happening	{"screen":{"width":1,"height":1}}
@@ -541,7 +536,7 @@ err@r-happening	{"attention":{"press":1}}
 ok@t-event	{"what":{"attention":{"press":"0"}}}
 ok@t-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
 ok@t-event	{"what":{"reserved_key":{"key":null,"down":null}}}
-ok@t-event	{"what":{"ended":{"surface":"0","reason":"closed"}}}
+ok@t-event	{"what":{"ended":{"surface":"0","reason":"released"}}}
 ok@t-event	{"what":{"screen":{"width":0,"height":0}}}
 ok@t-event	{"what":{"@6":"AQI"}}
 ok@t-event	{"what":{"attention":{"press":"0"}},"@2":"AQI"}
@@ -553,7 +548,7 @@ err@t-event	{"what":{"overrun":{"surface":0,"frames":"0"}}}
 ok@r-event	{"what":{"attention":{"press":"0"}}}
 ok@r-event	{"what":{"overrun":{"surface":"0","frames":"0"}}}
 ok@r-event	{"what":{"reserved_key":{"key":null,"down":null}}}
-ok@r-event	{"what":{"ended":{"surface":"0","reason":"closed"}}}
+ok@r-event	{"what":{"ended":{"surface":"0","reason":"released"}}}
 ok@r-event	{"what":{"screen":{"width":0,"height":0}}}
 ok@r-event	{"what":{"@6":"AQI"}}
 err@r-event	{ "what":{"attention":{"press":"0"}}}
