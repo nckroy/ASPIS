@@ -128,6 +128,12 @@ aspis-policy-load = { path = "../../std-programs/policy-load", default-features 
 cedar-policy = { version = "=4.16.0", default-features = false }
 # C25's records of the key service, for `key-record`.
 aspis-keys = { path = "../../crates/keys" }
+# C36's check of what a node asks its realm's CA for, and of what a CA
+# answers, for `ca-request`. The realm that answers is the stand-in of
+# aspis-node-identity's tests, founded by the realm ceremony's (C35).
+aspis-registry = { path = "../../crates/registry" }
+aspis-node-identity = { path = "../../crates/node-identity" }
+aspis-ceremony = { path = "../../crates/ceremony" }
 # C30a's stored forms of the authorization service, for `authz-state`.
 aspis-authz = { path = "../../crates/authz" }
 # C85's crash copies, for `crash-copy`, and the writer of the core files (C70)
@@ -174,9 +180,6 @@ aspis-rt = { path = "../../crates/rt", features = ["heap"] }
 # pinned exactly, as the other oracles are. Its default feature brings in
 # threads, which one lane doesn't need.
 rust-argon2 = { version = "=3.0.0", default-features = false }
-# The realm ceremony's disk (C35), whose allocations tests/ceremony.rs
-# counts.
-aspis-ceremony = { path = "../../crates/ceremony" }
 
 [[bin]]
 name = "fuzz-gate"

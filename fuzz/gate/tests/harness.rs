@@ -590,17 +590,21 @@ fn a_change_selects_its_targets() {
         "log-ring",
         "log-kept",
     ]);
+    // C36's requests and answers are read through the CA's binding, and an
+    // answer has records of the tree.
+    idl_rt.push("ca-request");
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
     idl.push(DEVICE);
     idl.extend(records);
+    idl.push("ca-request");
     assert_eq!(names(&["crates/idl/src/value.rs"]), idl);
     let mut interfaces = with_kernel(&["idl-decode", "idl-generated"]);
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
     interfaces.extend(&records[..4]);
-    interfaces.extend(["rpc-peer", "log-ring", "log-kept"]);
+    interfaces.extend(["rpc-peer", "log-ring", "log-kept", "ca-request"]);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -612,7 +616,11 @@ fn a_change_selects_its_targets() {
     }
     assert_eq!(
         names(&["interfaces/aspis/tree/record/v1.idl"]),
-        and(&and(&idl3, judged), &["tree-record"])
+        and(&and(&idl3, judged), &["tree-record", "ca-request"])
+    );
+    assert_eq!(
+        names(&["interfaces/aspis/ca/v1.idl"]),
+        and(&and(&idl3, judged), &["ca-request"])
     );
     // The tree's other interface isn't read by the records' target.
     assert_eq!(names(&["interfaces/aspis/tree/v1.idl"]), and(&idl3, judged));
@@ -686,8 +694,9 @@ fn a_change_selects_its_targets() {
     // opens keys, `net-stack`'s identifiers and random numbers are its
     // hashes, `quic-handshake`'s TLS has all its cryptography from it,
     // `authz-state`'s hashes are too, so is all of `crash-copy`'s, and
-    // `rpc-peer`'s nodes check each other's certificates with it. `net-dhcp`'s
-    // names are fixed, so it isn't among them.
+    // `rpc-peer`'s nodes check each other's certificates with it, and
+    // `ca-request`'s keys sign with it. `net-dhcp`'s names are fixed, so it
+    // isn't among them.
     let x509 = [
         "x509-certificate",
         "x509-request",
@@ -717,7 +726,7 @@ fn a_change_selects_its_targets() {
     // C34c's certificates have keys and signatures too, and the servers'
     // times have tags.
     let public = ["public-cert"];
-    let outside = ["public-cert", "nts-wire", "rpc-peer"];
+    let outside = ["public-cert", "nts-wire", "rpc-peer", "ca-request"];
     let crypto = and(&and(&and(&stored, &x509), &last), &outside);
     assert_eq!(names(&["crates/crypto/src/hash.rs"]), crypto);
     assert_eq!(names(&["crates/crypto/tests/data/rfc8032.json"]), crypto);
@@ -746,7 +755,8 @@ fn a_change_selects_its_targets() {
                 "authz-state",
                 "crash-copy",
                 "public-cert",
-                "rpc-peer"
+                "rpc-peer",
+                "ca-request"
             ]
         )
     );
@@ -761,9 +771,9 @@ fn a_change_selects_its_targets() {
         names(&["crates/quic/src/ask.rs"]),
         ["quic-handshake", "rpc-peer"]
     );
-    // C28's crate, its goldens among it. C34c's builds on it, and
-    // `rpc-peer`'s nodes have those certificates.
-    let shown = and(&x509, &["public-cert", "rpc-peer"]);
+    // C28's crate, its goldens among it. C34c's builds on it, `rpc-peer`'s
+    // nodes have those certificates, and `ca-request`'s node gets one.
+    let shown = and(&x509, &["public-cert", "rpc-peer", "ca-request"]);
     assert_eq!(names(&["crates/x509/src/path.rs"]), shown);
     assert_eq!(names(&["crates/x509/tests/data/node.cer"]), shown);
     assert_eq!(names(&["crates/public-cert/src/verify.rs"]), public);
@@ -777,9 +787,26 @@ fn a_change_selects_its_targets() {
     // C25's crate, and what it takes from C28's: a realm's name, and the
     // test keys.
     assert_eq!(names(&["crates/keys/src/slot.rs"]), ["key-record"]);
+    // The statement is C36's, whose crates select its target, and so do the
+    // replica's checks and the realm ceremony, which founds its realm.
+    assert_eq!(
+        names(&["crates/keys/src/succession.rs"]),
+        ["key-record", "ca-request"]
+    );
+    for file in [
+        "registry/src/request.rs",
+        "node-identity/src/answer.rs",
+        "node-identity/tests/life/realm.rs",
+        "tree-replica/src/roots.rs",
+        "ceremony/tests/common/realm.rs",
+    ] {
+        let file = format!("crates/{file}");
+        assert_eq!(names(&[&file]), ["ca-request"], "{file}");
+    }
     for file in ["src/name.rs", "tests/data/keys.json"] {
         let file = format!("crates/x509/{file}");
-        let both = and(&x509, &["key-record", "public-cert", "rpc-peer"]);
+        let more = ["key-record", "public-cert", "rpc-peer", "ca-request"];
+        let both = and(&x509, &more);
         assert_eq!(names(&[&file]), both, "{file}");
     }
     // C17b's loader parsers: each crate selects its row, and initfs's
@@ -863,8 +890,8 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[file]), with(&["x509-certificate"]), "{file}");
     }
     // C27's crate, and its grammar and vectors. The records have their own.
-    // C30a's state holds a root's body.
-    let stored = and(&tree, &["authz-state"]);
+    // C30a's state holds a root's body, and C36's answers have proofs.
+    let stored = and(&tree, &["authz-state", "ca-request"]);
     assert_eq!(names(&["crates/tree/src/proof.rs"]), stored);
     assert_eq!(names(&["crates/tree/tests/data/golden.txt"]), stored);
     assert_eq!(
@@ -945,8 +972,8 @@ fn a_change_selects_its_targets() {
     // identities hold an ID, the tree- targets, whose keys are made of
     // them, key-record, whose keys have one each, authz-state, whose files
     // do, rpc-peer, whose nodes are called by theirs, net-settings, whose
-    // peers are, and log-kept, whose object names the authority of the one
-    // before.
+    // peers are, log-kept, whose object names the authority of the one before,
+    // and ca-request.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -958,6 +985,7 @@ fn a_change_selects_its_targets() {
     id.extend(["authzen-answer", "key-record", "authz-state"]);
     id.extend(["rpc-peer", "net-settings"]);
     id.push("log-kept");
+    id.push("ca-request");
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -967,14 +995,18 @@ fn a_change_selects_its_targets() {
         assert_eq!(names(&[file]), with(&["authzen-answer"]), "{file}");
     }
     // C26a's limits on policies, the versions beside them, and the policies
-    // that ship. Not the programs that use the crate.
+    // that ship, which are in the first tree of ca-request's realm too. Not the
+    // programs that use the crate.
     for file in [
         "std-programs/policy-load/src/lib.rs",
         "std-programs/Cargo.toml",
-        "crates/ceremony/policies/token-ceiling.cedar",
     ] {
         assert_eq!(names(&[file]), ["policy-text"], "{file}");
     }
+    assert_eq!(
+        names(&["crates/ceremony/policies/token-ceiling.cedar"]),
+        ["policy-text", "ca-request"]
+    );
     assert!(names(&["std-programs/pdp/src/main.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
@@ -1159,9 +1191,9 @@ fn nightly_shards() {
     // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
     // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each;
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
-    // `log-kept` to 77, 8 or 7 each. At 81 targets a shard would hold 9
-    // (466 s), and an eleventh comes (docs/design/call-language.md, "Seams
-    // for later", `--shard`).
+    // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each.
+    // At 81 targets a shard would hold 9 (466 s), and an eleventh comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1290,6 +1322,10 @@ fn coverage_is_counted_on_the_parsers() {
         ["third_party/quinn-proto/src", "crates/quic-std/src"]
     );
     assert_eq!(dirs("quic-handshake"), ["crates/quic/src"]);
+    assert_eq!(
+        dirs("ca-request"),
+        ["crates/registry/src", "crates/node-identity/src"]
+    );
     for name in ["rpc-frame", "rpc-translate", "rpc-peer"] {
         assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
     }

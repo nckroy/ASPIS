@@ -49,10 +49,10 @@ use idl_rt::{
     wire::{EncodeCx, Writer},
 };
 
-use crate::common::{key, realm::Made};
+use super::common::{self, key, realm::Made};
 
 /// 2027-01-01, midnight: when the realm was founded.
-pub const FOUNDED: i64 = crate::common::realm::NOW;
+pub const FOUNDED: i64 = common::realm::NOW;
 pub const DAY: i64 = 86_400;
 /// The realm's name.
 pub const DOMAIN: &str = "realm.example";
@@ -174,7 +174,7 @@ impl Realm {
     /// of the CA already.
     pub fn new() -> Self {
         let made = &*MADE;
-        let server_node = crate::common::node();
+        let server_node = common::node();
         let mut realm = Self {
             id: made.ids.realm,
             root: made.root.clone(),
@@ -316,6 +316,32 @@ impl Realm {
             signed.unwrap().encode()
         });
         self.last = Some((body, signed));
+    }
+
+    /// What the last signed root says about a path, and the proof.
+    pub fn proved(&self, path: &Path) -> (Option<Vec<u8>>, Vec<u8>) {
+        let (mut store, top) = self.build();
+        let proof = prove(&mut store, top, path).unwrap();
+        (self.records.get(path).cloned(), proof)
+    }
+
+    /// The last signed root: its epoch, and its octets.
+    pub fn signed(&self) -> (u64, &[u8]) {
+        let (body, octets) = self.last.as_ref().unwrap();
+        (body.epoch().get(), octets)
+    }
+
+    /// An administrator suspends a node.
+    pub fn suspend(&mut self, node: Uuid) {
+        let path = Key::Principal(node_object(node).unwrap()).path();
+        let octets = self.records[&path].clone();
+        let Ok(Entry::Principal(mut found)) = record::check(&path, &octets) else {
+            panic!("no node's record");
+        };
+        found.state = PrincipalState::SUSPENDED;
+        let octets = record::encode(&Entry::Principal(found)).unwrap();
+        self.records.insert(path, octets);
+        self.publish();
     }
 
     // ---- The founding node ---------------------------------------------------
@@ -488,7 +514,8 @@ impl Realm {
     }
 }
 
-fn path_of(certificate: &Certificate, issuer: &ObjectId) -> Path {
+/// Where a certificate is in the tree.
+pub fn path_of(certificate: &Certificate, issuer: &ObjectId) -> Path {
     let serial = certificate.serial().as_octets().try_into().unwrap();
     let week = expiry_week(certificate.validity().not_after().seconds()).unwrap();
     let issuer = IssuerPart::of(issuer);

@@ -52,7 +52,7 @@ fn bare(value: &[u8]) -> &[u8] {
 }
 
 /// An authority that a key gives: a version 8 UUID.
-fn is_v8(uuid: &[u8]) -> bool {
+pub(crate) fn is_v8(uuid: &[u8]) -> bool {
     uuid[6] >> 4 == 8 && uuid[8] >> 6 == 2
 }
 
@@ -93,7 +93,7 @@ fn is_xwing_public(key: &[u8]) -> bool {
 }
 
 /// A realm's domain name (ADR 0083): 2 to 8 labels.
-fn is_domain(name: &[u8]) -> bool {
+pub(crate) fn is_domain(name: &[u8]) -> bool {
     let labels: Vec<&[u8]> = name.split(|b| *b == b'.').collect();
     let label = |l: &&[u8]| {
         (1..=63).contains(&l.len())
