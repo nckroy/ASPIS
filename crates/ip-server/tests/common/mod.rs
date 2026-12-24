@@ -184,6 +184,7 @@ impl Mapped {
         assert!(self.window.is_there(), "the driver's memory has gone");
         assert!(at.is_multiple_of(SLOT) && len <= SLOT);
         self.card.borrow().check_touch(at / SLOT, writes);
+        self.k.node().pass(self.watch.cost.get());
     }
 }
 

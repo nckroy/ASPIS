@@ -9,8 +9,10 @@
 //! [`Worker::due`] gives, or the end. After a message or a timeout the
 //! worker ticks the stack, looks at the driver if that is due, and does one
 //! round of the wire if the driver said that there is something. A round is
-//! one `sent`, one `receive`, and what the frames ask for. So a flood of
-//! messages doesn't keep the wire waiting, nor a flood of frames the clients.
+//! one `sent`, one `receive`, and what up to [`ROUND`](link::ROUND)
+//! frames ask for. The next rounds take the rest of that answer, one after
+//! each turn. So a flood of messages doesn't keep the wire waiting, nor a
+//! flood of frames the clients.
 //!
 //! **An advance only sets a flag.** The next turn's time is then over
 //! already, so the turn gives a message that waits, or a timeout. But if
@@ -533,11 +535,17 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     /// One round of the wire.
     fn round(&mut self) {
         let side = &mut self.side;
-        if side.link.has_sent() {
-            side.link.sent(&mut side.machine);
+        if side.link.has_frames() {
+            // They have waited since the last turn, and the link may have
+            // changed since.
+            side.link.info(&mut side.machine);
+        } else {
+            if side.link.has_sent() {
+                side.link.sent(&mut side.machine);
+            }
+            side.link.receive(&mut side.machine);
         }
-        let came = side.link.receive(&mut side.machine);
-        let came = came.unwrap_or(List::new());
+        let came = side.link.next_frames();
         if side.link.holds_nothing() {
             // It rests from here. A driver that was lost comes back with a
             // flag of its own.

@@ -81,6 +81,9 @@ pub struct Watch {
     pub touched: Cell<u64>,
     /// The next answer won't reach the worker.
     pub deaf: Cell<bool>,
+    /// The worker needs so long for each frame that it copies, as on a slow
+    /// machine.
+    pub cost: Cell<u64>,
 }
 
 impl Watch {
