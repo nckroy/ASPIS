@@ -138,6 +138,7 @@ dependencies = [
  "aspis-pdp",
  "aspis-policy",
  "aspis-policy-load",
+ "aspis-rt",
  "aspis-tree",
  "aspis-tree-replica",
  "aspis-x509",
