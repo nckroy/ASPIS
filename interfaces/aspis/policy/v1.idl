@@ -168,12 +168,14 @@ interface policy {
 
     /// A method that a fragment puts into a group which was there before.
     /// Whoever was granted the group gets the method (ADR 0085, rule 5).
+    [closed]
     struct joined {
         method: string<max_action>,
         group: string<max_action>,
     }
 
     /// A grant that somebody passed on, or issued.
+    [closed]
     struct row {
         /// Its path, by which `revoke` ends it.
         grant: path,

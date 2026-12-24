@@ -720,21 +720,9 @@ r-change---unknown-tag = json-uint
     ; constraint: at most 65535
 
 ; joined
-t-joined = "{" t-joined--method t-joined---a1 "}"
+t-joined = "{" t-joined--method "," t-joined--group "}"
 t-joined--method = %x22 %s"method" %x22 ":" json-string
 t-joined--group = %x22 %s"group" %x22 ":" json-string
-t-joined---unknown = %x22 "@" t-joined---unknown-tag %x22 ":" json-bytes
-t-joined---unknown-tag = json-uint
-    ; constraint: in 3..65535
-t-joined---unknowns = t-joined---unknown *( "," t-joined---unknown )
-t-joined---a1 = "," t-joined--group t-joined---a2
-t-joined---a2 = *1( "," t-joined---unknowns )
-    ; constraint: ascending t-joined---unknown-tag
-
-; joined, strict
-r-joined = "{" r-joined--method "," r-joined--group "}"
-r-joined--method = %x22 %s"method" %x22 ":" json-string
-r-joined--group = %x22 %s"group" %x22 ":" json-string
 
 ; row
 t-row = "{" t-row--grant t-row---a1 "}"
@@ -750,39 +738,12 @@ t-row--may-pass-on = %x22 %s"may_pass_on" %x22 ":" t-row--may-pass-on---value
 t-row--may-pass-on---value = json-uint
     ; constraint: at most 255
 t-row--expires = %x22 %s"expires" %x22 ":" u1--t-date
-t-row---unknown = %x22 "@" t-row---unknown-tag %x22 ":" json-bytes
-t-row---unknown-tag = json-uint
-    ; constraint: in 8..65535
-t-row---unknowns = t-row---unknown *( "," t-row---unknown )
 t-row---a1 = "," t-row--object t-row---a2
 t-row---a2 = "," t-row--grantee t-row---a3
 t-row---a3 = "," t-row--template t-row---a4
 t-row---a4 = "," t-row--epoch t-row---a5
 t-row---a5 = "," t-row--may-pass-on t-row---a6
-t-row---a6 = [ "," t-row--expires ] t-row---a7
-t-row---a7 = *1( "," t-row---unknowns )
-    ; constraint: ascending t-row---unknown-tag
-
-; row, strict
-r-row = "{" r-row--grant r-row---a1 "}"
-r-row--grant = %x22 %s"grant" %x22 ":" u2--t-path
-r-row--object = %x22 %s"object" %x22 ":" json-id
-r-row--grantee = %x22 %s"grantee" %x22 ":" json-id
-r-row--template = %x22 %s"template" %x22 ":" u2--t-hash
-r-row--epoch = %x22 %s"epoch" %x22 ":" r-row--epoch---value
-r-row--epoch---value = %x22 r-row--epoch---value---digits %x22
-r-row--epoch---value---digits = json-uint
-    ; constraint: at most 18446744073709551615
-r-row--may-pass-on = %x22 %s"may_pass_on" %x22 ":" r-row--may-pass-on---value
-r-row--may-pass-on---value = json-uint
-    ; constraint: at most 255
-r-row--expires = %x22 %s"expires" %x22 ":" u1--t-date
-r-row---a1 = "," r-row--object r-row---a2
-r-row---a2 = "," r-row--grantee r-row---a3
-r-row---a3 = "," r-row--template r-row---a4
-r-row---a4 = "," r-row--epoch r-row---a5
-r-row---a5 = "," r-row--may-pass-on r-row---a6
-r-row---a6 = [ "," r-row--expires ]
+t-row---a6 = [ "," t-row--expires ]
 
 ; load
 t-load---number = json-uint
