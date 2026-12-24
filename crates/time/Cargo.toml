@@ -15,6 +15,11 @@ rust-version.workspace = true
 # each new file in tests/ here.
 autotests = false
 
+[features]
+# The time hook of test builds (ADR 0036, rule 7; ADR 0088, rule 10). Off by
+# default: `programs/time-service` turns it on for the test flavor alone.
+hook = []
+
 [dependencies]
 # The conversions between counts and nanoseconds.
 aspis-call.workspace = true
@@ -29,7 +34,9 @@ aspis-session.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
 [dev-dependencies]
-# A kernel for the client's tests.
+# Itself, with the hook.
+aspis-time = { path = ".", features = ["hook"] }
+# A kernel for the client's and the service's tests.
 aspis-session = { workspace = true, features = ["testing"] }
 
 [lints]
@@ -78,3 +85,15 @@ path = "tests/keeper_random.rs"
 [[test]]
 name = "pauses"
 path = "tests/pauses.rs"
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+
+[[test]]
+name = "reports"
+path = "tests/reports.rs"
+
+[[test]]
+name = "hook"
+path = "tests/hook.rs"

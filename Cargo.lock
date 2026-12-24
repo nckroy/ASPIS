@@ -1031,6 +1031,7 @@ dependencies = [
  "aspis-object-id",
  "aspis-rt",
  "aspis-session",
+ "aspis-time",
  "idl-rt",
 ]
 

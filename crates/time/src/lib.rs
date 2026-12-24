@@ -15,6 +15,12 @@
 //!   [`Desk`](keeper::Desk) the main thread's.
 //! - [`pl031`]: the registers of Arm's PL031 real-time clock, which QEMU
 //!   emulates, and one reading of it.
+//! - [`service`]: [`TimeService`](service::TimeService), which answers the
+//!   calls of both interfaces, [`unkept`], its keeper on a node that has
+//!   nowhere to keep a record, and [`reports`], what the root server and the
+//!   log hear of it.
+//! - `hook`: what a test build's kernel arguments do to it. Only with the
+//!   feature `hook`.
 //! - [`client`]: [`Time`], through which a program asks the time service
 //!   for the date.
 //!
@@ -41,9 +47,14 @@
 pub mod client;
 pub mod clock;
 pub mod date;
+#[cfg(feature = "hook")]
+pub mod hook;
 pub mod keeper;
 pub mod pl031;
 pub mod record;
+pub mod reports;
+pub mod service;
+pub mod unkept;
 
 pub use client::{Now, Time, leeway};
 pub use date::{Date, NotADate};
