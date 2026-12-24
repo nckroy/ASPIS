@@ -4,7 +4,7 @@
 # 0072. The bind interface and bootstrap binding
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-23
 
 ## Context
 
@@ -96,7 +96,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - **Minor 1.1 adds a fifth, `offer(number, interface, major, session)`.** By it a server hands its spawner a session of an interface that it serves, for a client that reaches it without a bind (rule 4), such as `aspis.memory.manage/1`. The number, the interface and the major must be what a route of the manifest expects, or what the manager itself needs: the root server calls `aspis.memory.manage/1` on the session that the memory server offers, and no route names that one ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 5). The root server keeps the session and gives each run of a client a duplicate, so a client can restart ([0066](0066-capability-parameters-and-server-streams.md), rule 5). C83 published 1.1, as its first user.
    - **`announce` and each `offer` come before `ready`.** A `ready` that comes before what the manifest expects of the process is refused with `method_not_granted`, as a second `announce` or `offer` is. So once an entry is ready, its clients can have their grants at once.
    - **The grant minter speaks `aspis.bind.grants/1`**, a `[local]` interface at `0x0214` ([0070](0070-the-object-id-format.md), rule 5), which every manager serves. It has three methods:
-     - `mint(number, object, role, label, remote)` makes a grant for one client, which allows nothing yet. A grant may name one object. It may carry a role, a number whose meaning is the manager's, from which the entropy service reads a source's kind ([0076](0076-the-entropy-service.md), rule 3). A label carries no authority (rule 1), and a role does. `remote` says that the client is a network server, whose sessions may be used from another node (rule 6). A manager that can't take such sessions refuses it, as every one does until C29.
+     - `mint(number, object, role, label, remote)` makes a grant for one client, which allows nothing yet. A grant may name one object. It may carry a role, a number whose meaning is the manager's, from which the entropy service reads a source's kind ([0076](0076-the-entropy-service.md), rule 3). A label carries no authority (rule 1), and a role does. `remote` says that the client is a network server, whose sessions may be used from another node (rule 6). A manager that can't take such sessions refuses it, as every one does until C29. A grant whose `mint` nobody got the answer to ends once no retry can ask for it, and its number is free again, unless `allow` has given it an interface by then (C18).
      - `allow(number, allowed)` lets a grant bind one more interface, with its major and its action groups, or all of them. A grant allows up to four, so one grant covers all that its client uses of the manager. Its caller allows each before it hands the grant to the client.
      - `end_sessions(number)` ends every session bound through a grant, and keeps the grant.
      - The caller picks a grant's number, and the grant's badge follows from the number alone. So a grant minted again with its number, and allowed the same interfaces, after the manager restarts, makes the capability its client holds work again ([0082](0082-supervision-of-system-servers.md), rule 4). A number in use is refused, so two clients never share a grant.
