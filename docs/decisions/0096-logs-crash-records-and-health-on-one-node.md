@@ -4,7 +4,7 @@
 # 0096. Logs, crash records and health on one node
 
 - **Status:** Proposed
-- **Date:** 2026-12-23
+- **Date:** 2026-12-23, updated 2026-12-24
 
 ## Context
 
@@ -30,10 +30,10 @@ An administrator needs, on one node: what each server said, how the last boot en
    - The levels are OpenTelemetry's numbers: 5 debug, 9 info, 10 notice, 13 warning, 17 error. 21, panic, is the kernel's alone.
    - **Who wrote a record is no field of it.** The log service says it, from the ring that it read.
    - A call is logged if it failed or was refused, with its action and its object's ID. Its arguments, paths and names that a person chose stay out.
-3. **Secrets stay out by several means, and no test proves it.** *Built, but for what the root server says of a panic.*
+3. **Secrets stay out by several means, and no test proves it.** *Built, but for what the log service stores of a panic.*
    - A server that holds secrets logs with `fixed!` alone, which takes fixed words and integers. `cargo xtask lint` holds the crates on its list to that.
    - Text from a client is cut at 64 octets and escaped. Control characters are replaced, on writing and on reading.
-   - *Planned:* of a panic in an entry with `never_debug` only the file and the line are said and stored. Today the root server logs the panic's text whatever the entry holds.
+   - Of a panic in an entry with `never_debug`, the root server says only the file and the line, and that the entry holds secrets. If it can't read them, it says so. Of any other entry it says the panic's text. *Planned:* the log service stores no more than that.
 4. **The log service keeps the lines in one object of the node,** `0xf004` ([0070](0070-the-object-id-format.md), rule 5), in the encrypted store. *The logic is built, the program is planned.*
    - The object has 775 pages, or 11,335 on a volume of 1 GiB or more. The size is chosen when it is made, and all its space is reserved then. So a disk that fills up later can't stop the log.
    - **Each writer has its place, by its name in the manifest.** It can push out its own old lines and nobody else's. There are 36 places of 16 pages, or 256, and one of 64 pages, or 1,024, for the kernel and one for the root server. A name that left the manifest keeps its place until a new name needs one.
