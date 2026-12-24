@@ -3,7 +3,7 @@
 
 //! The time servers beside a guest, for the boot tests (C34c). `cargo xtask`
 //! starts it as a child, whose link peer hands it the packets that a guest
-//! sends to them.
+//! sends to them, and the name of another scene when the run wants one.
 //!
 //! **It has no socket.** Packets come on its standard input and go to its
 //! standard output, each after its length in two octets, and its log goes to its
@@ -36,7 +36,7 @@ const WAITING: usize = 64;
 /// How often it says what its time is, once a server gave one, and for how
 /// long.
 const TELLS_EVERY: Duration = Duration::from_secs(1);
-const TELLS: u32 = 120;
+const TELLS: u32 = 900;
 
 enum Came {
     Packet(Vec<u8>),

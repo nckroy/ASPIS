@@ -19,13 +19,9 @@ use aspis_interfaces::aspis::time::{
 };
 use aspis_time::{SECOND, Time};
 
-use super::{BEFORE_FLOOR, Control, DAY, READ, Reader, Shown, now};
+use super::{BEFORE_FLOOR, Control, DAY, LOOK_MS, LOOKS, READ, Reader, now, until};
 use crate::{Process, sleep_ms, stay};
 
-/// How often it looks, and for how long at most: the driver reads its clock
-/// every 10 s, and a commit has taken 23 s.
-const LOOK_MS: u64 = 250;
-const LOOKS: u32 = 1_000;
 /// How long a call of `now` may take while the disk is written: many times
 /// what it takes beside others, and less than such a commit.
 const NOW_MS: u64 = 5_000;
@@ -42,18 +38,6 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     say!(p, "the floor is {} now", r.status().floor.seconds());
     p.ready();
     stay()
-}
-
-/// Asks until this holds.
-fn until(c: &mut Control<'_>, what: &str, holds: impl Fn(&Shown) -> bool) -> Shown {
-    for _ in 0..LOOKS {
-        let s = c.shown();
-        if holds(&s) {
-            return s;
-        }
-        sleep_ms(LOOK_MS);
-    }
-    panic!("not {what}: {:?}", c.shown());
 }
 
 fn confirms(p: &Process<'_, '_>, r: &mut Reader<'_>, c: &mut Control<'_>) {

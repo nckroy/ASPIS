@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::dhcp::{self, Server};
 use super::frames::*;
 use super::lies::Flood;
-use super::places::{PACKET_MAX, RESOLVER, is_place};
+use super::places::{PACKET_MAX, RESOLVER, SCENE, is_place};
 use super::scenes::Playing;
 use super::{
     ANNOUNCED_EVERY, BEYOND, ECHO, Echoed, FAR, GATEWAY, NEAR, NEIGHBOR, PREFIX, PREFIX_2, ROUTER,
@@ -339,6 +339,15 @@ impl Link {
         self.node.wide = Some(p.from);
         self.t.passed.0 += 1;
         self.passed.push(one_hop_less(packet));
+    }
+
+    /// Has the time servers play another scene of theirs, by its name.
+    pub fn servers_play(&mut self, scene: &str) -> Result<Vec<Vec<Vec<u8>>>, String> {
+        if !self.outside {
+            return Err("there are no time servers".into());
+        }
+        self.passed.push([&[SCENE], scene.as_bytes()].concat());
+        Ok(vec![])
     }
 
     /// A packet comes from outside, and the router passes it to the node.

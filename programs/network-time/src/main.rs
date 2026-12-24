@@ -135,11 +135,16 @@ fn program<'a, 'c, 's>(parts: Parts<'c, Rt, Host<'a, 'c, 's>, Mapped>) -> Asking
 
 /// Says how long the longest turn took so far, and how much of the heap was in
 /// use at most, for the boot tests: whenever one is a quarter over what it said
-/// last.
+/// last. At the end of each round it says how long all of its turns took
+/// together, and how many slots are free then: a round that kept one would show.
+/// Beside them it says how many hold a session whose close nobody heard, which
+/// the runtime keeps for a while (`aspis_session::space`).
 #[cfg(feature = "test-servers")]
 struct Measured {
     longest_ms: u64,
     heap: usize,
+    /// When the round began, and how long its turns took so far.
+    round: Option<(u64, u64)>,
     log: aspis_driver::Log,
 }
 
@@ -154,6 +159,25 @@ impl Measured {
             let ms = self.longest_ms;
             self.log.say(format_args!(
                 "the longest turn took {ms} ms, and the heap had {heap} octets in use"
+            ));
+        }
+    }
+
+    /// A turn is over that began at `start`, and a round runs if `asks`.
+    fn round(&mut self, start: u64, asks: bool, space: &aspis_session::Space) {
+        let now = aspis_driver::now_ms();
+        let spent = now.saturating_sub(start);
+        if let Some((_, turns)) = &mut self.round {
+            *turns += spent;
+        } else if asks {
+            self.round = Some((start, spent));
+        }
+        if !asks && let Some((began, turns)) = self.round.take() {
+            let all = now.saturating_sub(began);
+            let (free, kept) = (space.available(), space.unclosed());
+            self.log.say(format_args!(
+                "a round took {all} ms, and its turns {turns} ms of them; {free} slots are free, \
+                 and {kept} are kept"
             ));
         }
     }
@@ -183,6 +207,7 @@ fn work<'c>(p: &mut Process<'c, '_>, thread: CSlot) -> ! {
         // What is less isn't worth a line.
         longest_ms: 100,
         heap: 10_000,
+        round: None,
         log: p.log(),
     };
 
@@ -201,7 +226,10 @@ fn work<'c>(p: &mut Process<'c, '_>, thread: CSlot) -> ! {
         let start = aspis_driver::now_ms();
         let wait = program.turn();
         #[cfg(feature = "test-servers")]
-        measured.turn(aspis_driver::now_ms().saturating_sub(start));
+        {
+            measured.turn(aspis_driver::now_ms().saturating_sub(start));
+            measured.round(start, program.asks(), caller.space);
+        }
         let until = bell.hang(&wait);
         let is_there = |count| wait.on.is_none_or(|(_, target)| count >= target);
         loop {

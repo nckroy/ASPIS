@@ -11,7 +11,9 @@ use aspis_net::stack::{
     AddressState, Config, Headers, Inbound, Line, Out, Outbound, Sent, Session, Stack,
 };
 
-use super::scenes::{self, AGAIN, DRIVERS, FLOODS, LEASE, LEASE_LIES, PEER, ROUTERS, SCENES};
+use super::scenes::{
+    self, AGAIN, DRIVERS, FLOODS, LEASE, LEASE_LIES, PEER, ROUTERS, SCENES, SERVERS,
+};
 use super::*;
 
 const CARD: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
@@ -554,7 +556,10 @@ fn a_scene_during_another_fails() {
 
 #[test]
 fn every_scene_has_its_own_name_and_a_run() {
-    let all = [PEER, ROUTERS, LEASE, LEASE_LIES, FLOODS, AGAIN, DRIVERS].concat();
+    let all = [
+        PEER, ROUTERS, LEASE, LEASE_LIES, FLOODS, AGAIN, DRIVERS, SERVERS,
+    ]
+    .concat();
     for (n, scene) in SCENES.iter().enumerate() {
         assert!(SCENES[..n].iter().all(|s| s.name != scene.name));
         assert!(all.contains(&scene.name), "{}", scene.name);

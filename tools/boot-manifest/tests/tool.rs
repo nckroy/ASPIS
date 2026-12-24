@@ -702,9 +702,9 @@ fn the_storage_server_draws_from_the_entropy_service() {
         assert!(allows[1].groups.is_none());
     }
     // Production's, `store-start`, the four with stored names, `servers`,
-    // `key`, `full` and the key service's two; and those that measure, with the time
-    // service's `time-kept`.
-    assert_eq!((with, without), (11, 5));
+    // `key`, `full`, `nts-kept` and the key service's two; and those that
+    // measure, with the time service's `time-kept`.
+    assert_eq!((with, without), (12, 5));
 }
 
 /// The key service's row (C25; ADR 0086): what a node with its keys can't do

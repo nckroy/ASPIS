@@ -393,10 +393,38 @@ pub const SCENES: &[Scene] = &[
         ends: Ends::Alone,
         within: 10,
     },
+    // For the runs with time servers ([`super::outside`]): the router comes,
+    // or the servers play another scene of their own.
+    Scene {
+        name: "there",
+        begin: |l, now| {
+            l.router = Some(Announces::Plain);
+            l.announce(now);
+            Ok(vec![])
+        },
+        until: NOTHING,
+        ends: Ends::Alone,
+        within: 10,
+    },
+    servers("disagree", |l, _| l.servers_play("disagree")),
+    servers("honest", |l, _| l.servers_play("honest")),
     flood("bad-sums", |l, _| flooded(l, Kind::BadSums)),
     flood("askers", |l, _| flooded(l, Kind::Askers)),
     flood("routers", |l, _| flooded(l, Kind::Routers)),
 ];
+
+const fn servers(
+    name: &'static str,
+    begin: fn(&mut Link, Duration) -> Result<Vec<Group>, String>,
+) -> Scene {
+    Scene {
+        name,
+        begin,
+        until: NOTHING,
+        ends: Ends::Alone,
+        within: 10,
+    }
+}
 
 const fn flood(
     name: &'static str,
@@ -667,6 +695,10 @@ fn played(t: &super::Tally, names: &[&str]) -> Result<(), String> {
         None => Ok(()),
     }
 }
+
+/// The scenes of the runs with time servers, beside `alone`.
+#[cfg(test)]
+pub const SERVERS: &[&str] = &["there", "disagree", "honest"];
 
 /// The scenes of `net-peer`, and what must be true of them.
 pub const PEER: &[&str] = &[

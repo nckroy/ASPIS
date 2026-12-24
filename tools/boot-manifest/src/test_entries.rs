@@ -68,7 +68,8 @@
 //! - [`Table::Full`]: production's table with the key service too
 //!   ([`crate::test_keys::full`]).
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
-//! - [`Table::Nts`]: a node whose date comes from time servers alone
+//! - [`Table::Nts`]: a node whose date comes from time servers alone, and
+//!   [`Table::NtsKept`], one with a hardware clock and a disk too
 //!   (`crate::test_nts`; C34c).
 //! - [`Table::Rpc`]: the network server as a node of the test realm, with a
 //!   manager for the other node and a client of the other one's
@@ -166,6 +167,7 @@ pub enum Table {
     PdpProduction,
     Net,
     Nts,
+    NtsKept,
     Rpc,
     Time,
     Clock,
@@ -186,7 +188,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 51] = [
+    pub const ALL: [Table; 52] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -227,6 +229,7 @@ impl Table {
         Table::PdpProduction,
         Table::Net,
         Table::Nts,
+        Table::NtsKept,
         Table::Rpc,
         Table::Time,
         Table::Clock,
@@ -282,6 +285,7 @@ impl Table {
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
             Table::Nts => "nts",
+            Table::NtsKept => "nts-kept",
             Table::Rpc => "rpc",
             Table::Time => "time",
             Table::Clock => "clock",
@@ -339,7 +343,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
-            Table::Nts => test_nts::clients(),
+            Table::Nts | Table::NtsKept => test_nts::clients(),
             Table::Rpc => test_rpc::clients(),
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
@@ -421,6 +425,7 @@ impl Table {
             Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
             Table::Nts => test_nts::table(),
+            Table::NtsKept => test_nts::kept_table(),
             Table::Rpc => test_rpc::table(),
             Table::Time => test_time::table(),
             Table::Clock => test_time::clock_table(),
@@ -508,6 +513,7 @@ impl Table {
             | Table::PdpProduction
             | Table::Net
             | Table::Nts
+            | Table::NtsKept
             | Table::Rpc
             | Table::Time
             | Table::Clock

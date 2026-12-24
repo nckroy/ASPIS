@@ -160,6 +160,8 @@ enum Images {
     /// A node without a clock, and `network-time`, which asks the tests' time
     /// servers for the date (C34c).
     Nts,
+    /// The same with a hardware clock and a disk.
+    NtsKept,
     /// The network server as a node of the test realm, with a manager for
     /// another node, and a client of the other one's (C29).
     Rpc,
@@ -215,6 +217,7 @@ impl Images {
             | Images::Key
             | Images::Net
             | Images::Nts
+            | Images::NtsKept
             | Images::Rpc
             | Images::Full
                 if when == When::Nightly =>
@@ -236,6 +239,7 @@ impl Images {
             | Images::Servers
             | Images::Net
             | Images::Nts
+            | Images::NtsKept
             | Images::EntropyLoad
             | Images::Keys
             | Images::KeysWait => 2,
@@ -289,6 +293,7 @@ impl Images {
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
             Images::Nts => "nts",
+            Images::NtsKept => "nts-kept",
             Images::Rpc => "rpc",
             Images::Time => "time",
             Images::Clock => "clock",
@@ -329,6 +334,7 @@ impl Images {
             Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
             Images::Nts => programs::NTS_TEST,
+            Images::NtsKept => programs::NTS_KEPT_TEST,
             Images::Rpc => programs::RPC_TEST,
             Images::Time => programs::TIME_TEST,
             Images::Clock => programs::CLOCK_TEST,
@@ -4039,6 +4045,84 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..NTS_FIRST
     },
+    NTS_REFUSED,
+    Run {
+        name: "nts-refused-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NTS_REFUSED
+    },
+    Run {
+        name: "nts-refused-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NTS_REFUSED
+    },
+    NTS_LATE,
+    Run {
+        name: "nts-late-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NTS_LATE
+    },
+    Run {
+        name: "nts-late-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NTS_LATE
+    },
+    NTS_AGAIN,
+    Run {
+        name: "nts-again-1-core",
+        smp: 1,
+        when: When::Nightly,
+        store: Some(Store::Again(&Run {
+            name: "nts-again-1-core",
+            ..NTS_AGAIN_LATER
+        })),
+        ..NTS_AGAIN
+    },
+    Run {
+        name: "nts-again-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        store: Some(Store::Again(&Run {
+            name: "nts-again-8-cores",
+            ..NTS_AGAIN_LATER
+        })),
+        ..NTS_AGAIN
+    },
+    NTS_RESTARTS,
+    Run {
+        name: "nts-restarts-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NTS_RESTARTS
+    },
+    Run {
+        name: "nts-restarts-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NTS_RESTARTS
+    },
+    NTS_NONE,
+    Run {
+        name: "nts-none-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NTS_NONE
+    },
+    Run {
+        name: "nts-none-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NTS_NONE
+    },
     // The same link, where somebody lies, or gives addresses.
     NET_PEER,
     Run {
@@ -5473,66 +5557,394 @@ const NTS_FIRST: Run = Run {
         ahead: 10 * DAY,
     }),
     require: &["boot complete: 6 entries", "ready network-time run 1"],
-    reject: &[
-        " panicked: ",
-        ": fault ",
-        "late ",
-        "not started ",
-        "ended ",
-        "link-peer: failed",
-        "nts-peer: failed",
-    ],
+    reject: &NTS_NEVER,
+    // A round may take 240 s, and the next may begin half a minute later.
+    script_step: 280,
     look: Some(first_date),
     limit_s: 300,
     end: End::Line(DATE),
     ..EMPTY
 };
 
+/// No run with time servers shows these. The last two are the root server's
+/// word that a program doesn't answer it in time, or only just.
+const NTS_NEVER: [&str; 9] = [
+    "ended ",
+    " panicked: ",
+    ": fault ",
+    "late ",
+    "not started ",
+    "link-peer: failed",
+    "nts-peer: failed",
+    " in time, ending it",
+    ", more than half of what it has",
+];
+
+/// A node that is lied to in each way (C34c). One server lies by an hour, one
+/// answers too late, one has another's certificate, and one's comes from
+/// another root, so the fifth stays alone. Then all five answer and don't
+/// agree. The client looks that there is no date in either case. At last all
+/// are honest, and the date comes. [`refused`] looks at the reasons.
+const NTS_REFUSED: Run = Run {
+    name: "nts-refused",
+    servers: Some(Servers {
+        scene: "refused",
+        ahead: 10 * DAY,
+    }),
+    args: "root.t-date.mode=refused",
+    order: &[
+        (TOO_FEW, NO_AGREEMENT),
+        (
+            NO_AGREEMENT,
+            "network-time: the servers agree, and the clock is set (number 1): ",
+        ),
+    ],
+    script: &[
+        (
+            "t-date: too few servers gave a time, and there is no date",
+            "peer:disagree",
+        ),
+        (
+            "t-date: the servers don't agree, and there is no date",
+            "peer:honest",
+        ),
+        ("link-peer: honest done", ""),
+    ],
+    look: Some(refused),
+    ..NTS_FIRST
+};
+const TOO_FEW: &str = "network-time: too few servers gave a time";
+const NO_AGREEMENT: &str = "network-time: the servers don't agree on a time";
+
+/// A node with no router at first (C34c). Its boot ends all the same. A person
+/// says a date that is a year ahead, and the servers, once there is a way to
+/// them, dispute it, so there is none. The person then insists on going back,
+/// and the servers agree.
+const NTS_LATE: Run = Run {
+    name: "nts-late",
+    servers: Some(Servers {
+        scene: "honest",
+        ahead: 10 * DAY,
+    }),
+    args: "root.t-date.mode=late root.t-date.days=10",
+    require: &[
+        "boot complete: 6 entries",
+        "network-time: the servers agree, and the clock is set (number 3): ",
+    ],
+    order: &[
+        (
+            "t-date: a person said a date that is a year ahead",
+            "nts-peer: ",
+        ),
+        (
+            "network-time: the servers agree, and the time service refuses their time: it is before ",
+            "t-date: the servers differ, and there is no date",
+        ),
+    ],
+    script: &[
+        ("", "peer:alone"),
+        ("boot complete: ", ""),
+        (
+            "ever:t-date: a person said a date that is a year ahead",
+            "peer:there",
+        ),
+        ("t-date: the person puts it right", ""),
+    ],
+    look: Some(the_servers_date),
+    ..NTS_FIRST
+};
+
+/// A node with a disk and a hardware clock (C34c), booted twice. In this first
+/// one the servers give the date, and the disk keeps it. The storage server has
+/// a test's cache, all of it reserved, since no table with time servers has the
+/// memory server.
+const NTS_AGAIN: Run = Run {
+    types: FIRST_START,
+    args: "root.t-date.mode=again root.t-date.boot=1 root.t-date.days=10",
+    rtc: Some(10 * DAY),
+    script: &[(
+        "t-date: the disk has what the servers agreed on",
+        "poweroff",
+    )],
+    store: Some(Store::Again(&NTS_AGAIN_LATER)),
+    ..NTS_AGAIN_BOTH
+};
+
+/// The second, with a hardware clock that is a year ahead. The node believes
+/// it, since it was right before, until it reaches the servers. **They must
+/// win, so their certificates can't be judged by the node's own date** (ADR
+/// 0088, rule 11): at that one they are past their end.
+const NTS_AGAIN_LATER: Run = Run {
+    types: LATER_START,
+    args: "root.t-date.mode=again root.t-date.boot=2 root.t-date.days=10",
+    // An hour more than the servers, so that whole days can be counted.
+    rtc: Some(375 * DAY + 3_600),
+    order: &[
+        (
+            "t-date: before anybody is asked it is ",
+            "network-time: the servers agree, and the clock is set (number 1): ",
+        ),
+        (
+            "network-time: the servers agree, and the clock is set (number 1): ",
+            "t-date: the servers won over the hardware clock",
+        ),
+    ],
+    script: &[
+        ("", "peer:alone"),
+        ("t-date: before anybody is asked it is ", "peer:there"),
+        (
+            "t-date: the disk has what the servers agreed on",
+            "poweroff",
+        ),
+    ],
+    ..NTS_AGAIN_BOTH
+};
+
+const NTS_AGAIN_BOTH: Run = Run {
+    name: "nts-again",
+    images: Images::NtsKept,
+    when: When::Nightly,
+    servers: Some(Servers {
+        scene: "honest",
+        ahead: 10 * DAY,
+    }),
+    require: &[
+        "network-time: the servers agree, and the clock is set (number 1): ",
+        TIME_FINISHED,
+        STORE_FINISHED,
+    ],
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        "link-peer: failed",
+        "nts-peer: failed",
+        " in time, ending it",
+        ", more than half of what it has",
+        "storage: the volume has stopped",
+    ],
+    look: Some(the_servers_date),
+    floor: Some("the floor is "),
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    limit_s: 360,
+    ..NTS_FIRST
+};
+
+/// What stands between a node and its date ends, one after the other, and comes
+/// back (C34c): the time service, and the IP server in the middle of a round
+/// that follows from that, then the program itself. The date comes back each
+/// time, and nothing is lost. The entropy service isn't ended, since that ends
+/// the boot (ADR 0082).
+const NTS_RESTARTS: Run = Run {
+    name: "nts-restarts",
+    servers: Some(Servers {
+        scene: "honest",
+        ahead: 10 * DAY,
+    }),
+    args: "root.t-date.mode=back",
+    require: &[
+        "boot complete: 6 entries",
+        "ended time run 1: fault ",
+        "ended ip-server run 1: fault ",
+        "ended network-time run 1: fault ",
+        "network-time: there is no session with the time service",
+        "network-time: there is no session with the network's server",
+    ],
+    reject: &[
+        " panicked: ",
+        "late ",
+        "not started ",
+        "link-peer: failed",
+        "nts-peer: failed",
+        " in time, ending it",
+        ", more than half of what it has",
+        "started time run 3",
+        "started ip-server run 3",
+        "started network-time run 3",
+        "started entropy run 2",
+        "started virtio-net run 2",
+        "started t-date run 2",
+    ],
+    script: &[
+        (AGREED, ""),
+        ("ever:t-date: it is ", "jobs"),
+        ("jobs of t-date: ", "peer:honest"),
+        ("link-peer: honest done", "fault time"),
+        ("ready time run 2", ""),
+        // The next round, which the end of the IP server breaks off.
+        (" is right", ""),
+        (" is right", "fault ip-server"),
+        ("ready ip-server run 2", ""),
+        (AGREED, "jobs"),
+        ("jobs of t-date: ", "fault network-time"),
+        ("ready network-time run 2", ""),
+        (AGREED, "jobs"),
+        ("jobs of t-date: ", "poweroff"),
+    ],
+    times: &[("t-date: it is ", 2), ("t-date: the date is gone", 1)],
+    steady: &[
+        "jobs of the root server: ",
+        "jobs of entropy: ",
+        "jobs of device-manager: ",
+        "jobs of pcie: ",
+        "jobs of virtio-net: ",
+        "jobs of time: ",
+        "jobs of ip-server: ",
+        "jobs of network-time: ",
+        "jobs of t-date: ",
+    ],
+    look: Some(restarted),
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    limit_s: 360,
+    when: When::Nightly,
+    ..NTS_FIRST
+};
+const AGREED: &str = "network-time: the servers agree, and the clock is set (number ";
+
+/// An operator who wants no time from outside (C34c): the node has its address
+/// and asks nobody, not even a name server.
+const NTS_NONE: Run = Run {
+    name: "nts-none",
+    peer: Some(link_peer::no_time),
+    servers: Some(Servers {
+        scene: "honest",
+        ahead: 10 * DAY,
+    }),
+    args: "root.network-time.servers=none root.t-date.mode=none",
+    require: &[
+        "boot complete: 6 entries",
+        "network-time: the time isn't asked for: servers=none",
+    ],
+    order: &[(
+        "ip-server: has the address 2001:db8:c75:1:",
+        "t-date: nobody was asked, and there is no date",
+    )],
+    look: None,
+    end: End::Line("t-date: nobody was asked, and there is no date"),
+    ..NTS_FIRST
+};
+
 /// The date that the node's client got.
 const DATE: &str = "t-date: it is ";
 
 /// Whether the node named the liar and the silent one, and nobody else, and
-/// whether the date is the servers' time. `nts-peer` says who these are, and
-/// what its time is, once a second. None of this is about this machine's date.
+/// whether the date is the servers' time.
 fn first_date(seen: &str) -> Result<(), String> {
-    let one = |after: &str| -> Result<&str, String> {
-        let lines = seen.lines().filter(|l| l.contains(after));
-        match lines.collect::<Vec<_>>()[..] {
-            [line] => Ok(line),
-            ref all => Err(format!("{} lines with \"{after}\"", all.len())),
-        }
-    };
-    for (is, says) in [
-        (
-            " lies by an hour",
-            "gave a time that the others don't agree with",
-        ),
-        (" is silent", "no time from "),
-    ] {
-        let name = one(is)?.trim_start_matches("nts-peer: ");
+    blamed(
+        seen,
+        &[
+            (
+                " lies by an hour",
+                "gave a time that the others don't agree with",
+            ),
+            (" is silent", "no time from "),
+        ],
+    )?;
+    one(
+        seen,
+        "network-time: the servers agree, and the clock is set (number 1): ",
+    )?;
+    the_servers_date(seen)
+}
+
+/// The same for the servers of `nts-refused`. The liar has no reason of its
+/// own: with one honest server beside it, nobody can say who of the two lies.
+/// [`first_date`] has the round that can.
+fn refused(seen: &str) -> Result<(), String> {
+    blamed(
+        seen,
+        &[
+            (" is late", "the way there and back took too long"),
+            (
+                " has another's certificate",
+                "the certificate isn't for this name",
+            ),
+            (
+                " is under another root",
+                "the chain doesn't reach the server's root",
+            ),
+        ],
+    )?;
+    // Nobody else is refused.
+    let all = words_after(seen, "network-time: no time from ");
+    if all.len() != 3 {
+        return Err(format!("{} servers gave no time, not 3", all.len()));
+    }
+    the_servers_date(seen)
+}
+
+/// The one line with a text.
+fn one<'a>(seen: &'a str, text: &str) -> Result<&'a str, String> {
+    let lines = seen.lines().filter(|l| l.contains(text));
+    match lines.collect::<Vec<_>>()[..] {
+        [line] => Ok(line),
+        ref all => Err(format!("{} lines with \"{text}\"", all.len())),
+    }
+}
+
+/// Whether the node says of each server what is wrong with it, once. `nts-peer`
+/// says which one it is, since the node draws the order.
+fn blamed(seen: &str, all: &[(&str, &str)]) -> Result<(), String> {
+    for (is, says) in all {
+        let name = one(seen, is)?.trim_start_matches("nts-peer: ");
         let name = name.trim_end().trim_end_matches(is);
-        let line = one(says)?;
+        let line = one(seen, says)?;
         if !line.contains(&format!(" {name} (a boot test)")) {
             return Err(format!("{name}{is}, and the node says \"{line}\""));
         }
     }
-    one("network-time: the servers agree, and the clock is set (number 1): ")?;
+    Ok(())
+}
 
-    let (before, _) = seen.split_once(DATE).ok_or("no date")?;
-    let number = |all: &str, before: &str| -> Result<i64, String> {
-        let last = words_after(all, before)
-            .pop()
-            .ok_or("no time of the servers'")?;
+/// Whether each date that the client logged is the servers' time. `nts-peer`
+/// says once a second what that is. None of this is about this machine's date.
+fn the_servers_date(seen: &str) -> Result<(), String> {
+    let number = |last: Option<&str>| -> Result<i64, String> {
+        let last = last.ok_or("no time of the servers'")?;
         last.parse().map_err(|_| format!("{last} is no date"))
     };
-    let date = number(seen, DATE)?;
-    let truth = number(before, "nts-peer: its time is ")?;
-    if !(truth - EARLY_BY..=truth + LATE_BY).contains(&date) {
+    let mut dates = 0;
+    for (at, _) in seen.match_indices(DATE) {
+        let (before, after) = seen.split_at(at);
+        let date = number(words_after(after, DATE).first().copied())?;
+        let truth = number(words_after(before, "nts-peer: its time is ").pop())?;
+        if !(truth - EARLY_BY..=truth + LATE_BY).contains(&date) {
+            return Err(format!(
+                "the date {date}, when the servers' time was {truth}"
+            ));
+        }
+        eprintln!("xtask: the date is {date}, and the servers' last word was {truth}");
+        dates += 1;
+    }
+    if dates == 0 {
+        return Err("no date".into());
+    }
+    Ok(())
+}
+
+/// Whether the dates are right, and each round that ended with an agreement left
+/// as many slots free as the one before. One that was broken off has more, since
+/// the program has no sessions then. A slot whose session the runtime keeps to
+/// close it later counts as free: there are never more than a few.
+fn restarted(seen: &str) -> Result<(), String> {
+    the_servers_date(seen)?;
+    let mut free = Vec::new();
+    for after in seen.split(AGREED).skip(1) {
+        let number = |before: &str| -> Result<u64, String> {
+            let word = words_after(after, before).first().copied();
+            let word = word.ok_or("a round doesn't say what it left")?;
+            word.parse().map_err(|_| format!("{word} is no number"))
+        };
+        free.push(number(" ms of them; ")? + number(" slots are free, and ")?);
+    }
+    if free.len() != 3 || free.iter().any(|n| *n != free[0]) {
         return Err(format!(
-            "the date {date}, when the servers' time was {truth}"
+            "the slots that are free after each round: {free:?}"
         ));
     }
-    eprintln!("xtask: the date is {date}, and the servers' last word was {truth}");
     Ok(())
 }
 
@@ -6574,6 +6986,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpProduction
         | Images::Net
         | Images::Nts
+        | Images::NtsKept
         | Images::Rpc
         | Images::Time
         | Images::Clock
@@ -7826,7 +8239,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eleven that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (41, 10, 3));
+        assert_eq!((draw, given, longest), (44, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -7966,6 +8379,70 @@ mod tests {
         }
     }
 
+    /// Each server that is refused is named with its own reason, and nobody
+    /// else is.
+    #[test]
+    fn why_servers_were_refused() {
+        const GOOD: &str = "nts-peer: a.example.test lies by an hour\n\
+            nts-peer: b.example.test is right\n\
+            nts-peer: c.example.test is late\n\
+            nts-peer: d.example.test has another's certificate\n\
+            nts-peer: e.example.test is under another root\n\
+            no time from c.example.test (a boot test): the way there and back took too long\n\
+            no time from d.example.test (a boot test): its certificates aren't good: the certificate isn't for this name\n\
+            no time from e.example.test (a boot test): its certificates aren't good: the chain doesn't reach the server's root\n\
+            nts-peer: a.example.test lies by an hour\n\
+            nts-peer: b.example.test lies by an hour\n\
+            nts-peer: its time is 9000\n\
+            t-date: it is 9001 now\n";
+        let good = GOOD.replace("no time from", "network-time: no time from");
+        assert_eq!(refused(&good), Ok(()));
+        for (from, to) in [
+            ("no time from c.", "no time from b."),
+            ("isn't for this name", "is too long"),
+            (
+                "the chain doesn't",
+                "the certificate isn't for this name, it doesn't",
+            ),
+            (
+                "nts-peer: b.example.test is right",
+                "network-time: no time from a.example.test (a boot test): it doesn't answer",
+            ),
+            ("it is 9001", "it is 12601"),
+        ] {
+            assert!(good.contains(from), "{from}");
+            assert!(refused(&good.replace(from, to)).is_err(), "{from}: {to}");
+        }
+    }
+
+    /// Every round that ends leaves the same number of slots, and every date is
+    /// right.
+    #[test]
+    fn what_the_restarts_leave() {
+        let round = |free: u32, kept: u32| {
+            format!(
+                "network-time: a round took 9 ms, and its turns 5 ms of them; {free} slots are free, and {kept} are kept\r\n"
+            )
+        };
+        let agreed = |free: u32, kept: u32| format!("{AGREED}1): x\r\n{}", round(free, kept));
+        let dated = |servers: u32, is: u32| {
+            format!("nts-peer: its time is {servers}\r\nt-date: it is {is} now\r\n")
+        };
+        let run = |ends: [(u32, u32); 3], second: u32| {
+            let [a, b, c] = ends.map(|(free, kept)| agreed(free, kept));
+            let (first, second) = (dated(5_000, 5_001), dated(5_050, second));
+            [a, first, round(96, 0), b, second, c].concat()
+        };
+        let all = [(90, 0); 3];
+        assert_eq!(restarted(&run(all, 5_050)), Ok(()));
+        assert_eq!(restarted(&run([(90, 0), (89, 1), (90, 0)], 5_050)), Ok(()));
+        assert!(restarted(&run(all, 5_056)).is_err());
+        assert!(restarted(&run([(90, 0), (90, 0), (89, 0)], 5_050)).is_err());
+        assert!(restarted(&run([(91, 0), (90, 0), (90, 0)], 5_050)).is_err());
+        let two = [agreed(90, 0), dated(5_000, 5_000), agreed(90, 0)].concat();
+        assert!(restarted(&two).is_err());
+    }
+
     /// The authority that is looked for on a disk and in memory is the one
     /// that the tests' objects have.
     #[test]
@@ -8078,6 +8555,13 @@ mod tests {
                 continue;
             }
             assert!(r.reject.contains(&"link-peer: failed"), "{}", r.name);
+            // The scenes of a run with time servers only begin something, and
+            // the script waits for what comes of it.
+            if r.servers.is_some() {
+                let ours = |n: &&str| *n == "alone" || link_peer::SERVERS.contains(n);
+                assert!(names.iter().all(ours), "{}", r.name);
+                continue;
+            }
             let check = r.peer.unwrap() as usize;
             let mut all = link_peer::CHECKED.iter();
             let at = all.position(|(c, _)| *c as usize == check).unwrap();

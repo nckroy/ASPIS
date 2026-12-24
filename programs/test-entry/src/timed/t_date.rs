@@ -5,22 +5,27 @@
 //! for the first date with the client library, and logs it. `cargo xtask`
 //! compares it with the servers' own time.
 //!
-//! It is ready at once, since the boot must end without a date.
+//! It is ready at once, since the boot must end without a date. With `mode` in
+//! its environment it does what [`t_servers`](super::t_servers) has for that.
 
 use aspis_interfaces::aspis::time::v1::types::State;
 use aspis_time::client::Error;
 use aspis_time::{SECOND, Time};
 
-use super::{READ, Reader, now};
+use super::{READ, Reader, now, t_servers};
 use crate::{Process, stay};
 
 /// How long each wait is at most, in seconds.
 const WAITS: u64 = 60;
 /// Servers are in agreement to a second and a half. What the clocks here lose
 /// over the wait comes on top.
-const SURE: u64 = 3 * SECOND;
+pub const SURE: u64 = 3 * SECOND;
 
 pub fn run(p: &mut Process<'_, '_>) -> ! {
+    match p.text("mode") {
+        "" => {}
+        mode => t_servers::run(p, mode),
+    }
     let mut t = Time::new(p.caller, p.named(READ));
     let hz = p.caller.timing.hz;
     let from = now();

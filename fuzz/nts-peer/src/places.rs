@@ -26,6 +26,10 @@ pub fn is_place(ip: Ipv6Addr) -> bool {
     ip == RESOLVER || (0..SERVERS).any(|n| address(n) == ip)
 }
 
+/// What begins the message that has the servers play another scene: its name
+/// follows. No packet begins with it, since a packet's version is there.
+pub const SCENE: u8 = 0;
+
 /// The longest packet between the two programs, which have a length of two
 /// octets before each: what fits into a frame.
 pub const PACKET_MAX: usize = 1_500;

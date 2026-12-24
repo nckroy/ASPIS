@@ -4,9 +4,9 @@
 //! The time service's clients, over `aspis.time/1` and
 //! `aspis.time.control/1` (C34a; ADR 0088). [`t_clock`] is the client of the
 //! test with a hardware clock, [`t_kept`] of the one with a disk too, and
-//! [`t_date`] of the ones whose date comes from time servers. The
-//! others' has none: [`t_admin`] plays one,
-//! and the person who vouches for it.
+//! [`t_date`] and [`t_servers`] of the ones whose date comes from time servers.
+//! The others' has none: [`t_admin`] plays one, and the person who vouches for
+//! it.
 //!
 //! Each behavior is a module, which panics if what it finds isn't right. The
 //! only dates are counted from the service's own build date, which its floor
@@ -20,6 +20,7 @@ pub mod t_kept;
 pub mod t_network;
 pub mod t_no_role;
 pub mod t_read;
+pub mod t_servers;
 pub mod t_wait;
 
 use aspis_interfaces::aspis::time::{
@@ -35,7 +36,7 @@ use idl_rt::error::CallError;
 use idl_rt::view::Unknown;
 
 use crate::randomness::{again, bound};
-use crate::{Process, opts};
+use crate::{Process, opts, sleep_ms};
 
 /// The grants' names in the boot test's table.
 const READ: &str = "time";
@@ -169,6 +170,24 @@ impl Reader<'_> {
             };
         }
     }
+}
+
+/// How often [`until`] looks, and how many times at most: the driver reads its
+/// clock every 10 s, a commit has taken 23 s, and a round of time servers may
+/// take 240 s.
+const LOOK_MS: u64 = 250;
+const LOOKS: u32 = 1_000;
+
+/// Asks until this holds.
+fn until(c: &mut Control<'_>, what: &str, holds: impl Fn(&Shown) -> bool) -> Shown {
+    for _ in 0..LOOKS {
+        let s = c.shown();
+        if holds(&s) {
+            return s;
+        }
+        sleep_ms(LOOK_MS);
+    }
+    panic!("not {what}: {:?}", c.shown());
 }
 
 /// How a call of the control interface ended without an answer: the number of

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use nts_peer::halves::dns_addresses;
 use nts_peer::list::SERVERS;
-use nts_peer::places::{PACKET_MAX, RESOLVER, address, is_place};
+use nts_peer::places::{PACKET_MAX, RESOLVER, SCENE, address, is_place};
 
 const MOST: Duration = Duration::from_secs(60);
 const TRUTH: &str = "1800000000";
@@ -37,7 +37,11 @@ fn peer(arguments: &[&str]) -> Peer {
 }
 
 fn first() -> Peer {
-    peer(&["--scene", "first", "--truth", TRUTH])
+    plays("first")
+}
+
+fn plays(scene: &str) -> Peer {
+    peer(&["--scene", scene, "--truth", TRUTH])
 }
 
 /// Its packets, from a thread that ends with its output.
@@ -133,6 +137,51 @@ fn it_answers_for_a_name_and_ends_with_its_input() {
     }
 }
 
+/// Each scene gives the servers their parts anew, in the order in which their
+/// names are asked for then.
+#[test]
+fn one_scene_after_the_other() {
+    let mut p = plays("refused");
+    let all = packets(&mut p);
+    let ask = |p: &mut Peer, order: [usize; 5]| {
+        for n in order {
+            give(p, &question(SERVERS[n].name));
+            all.recv_timeout(MOST).unwrap();
+        }
+    };
+    ask(&mut p, [4, 3, 2, 1, 0]);
+    for scene in ["disagree", "honest"] {
+        give(&mut p, &[&[SCENE], scene.as_bytes()].concat());
+        ask(&mut p, [1, 0, 2, 3, 4]);
+    }
+    let (status, said) = end(p);
+    assert_eq!(status, Some(0), "{said}");
+    let lines = said.lines().filter_map(|l| l.strip_prefix("nts-peer: "));
+    let lines: Vec<_> = lines.filter(|l| !l.contains("packets came")).collect();
+    assert_eq!(
+        lines,
+        [
+            "five.example.test lies by an hour",
+            "four.example.test is right",
+            "three.example.test is late",
+            "two.example.test has another's certificate",
+            "one.example.test is under another root",
+            "the scene disagree begins",
+            "two.example.test is right",
+            "one.example.test is right",
+            "three.example.test lies by an hour",
+            "four.example.test lies by an hour",
+            "five.example.test is an hour behind",
+            "the scene honest begins",
+            "two.example.test is right",
+            "one.example.test is right",
+            "three.example.test is right",
+            "four.example.test is right",
+            "five.example.test is right",
+        ]
+    );
+}
+
 #[test]
 fn what_no_guest_sends_ends_it_with_an_error() {
     let long = vec![0x60; PACKET_MAX + 1];
@@ -143,6 +192,7 @@ fn what_no_guest_sends_ends_it_with_an_error() {
         (vec![0x60; 12], "12 octets that are no packet"),
         (elsewhere, "a datagram to 2001:db8::52 port 53"),
         (question("nts.example"), "it asks for the name nts.example"),
+        ([&[SCENE], &b"none"[..]].concat(), "there is no scene none"),
     ] {
         let mut p = first();
         give(&mut p, &packet);

@@ -562,6 +562,23 @@ pub const NTS_TEST: &[Program] = &[
     TEST_ENTRY,
 ];
 
+/// The same with the hardware clock's driver and the storage server.
+pub const NTS_KEPT_TEST: &[Program] = &[
+    ROOT_SERVER,
+    ENTROPY_SERVICE,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    STORAGE_SERVER,
+    VIRTIO_NET,
+    VIRTIO_RNG,
+    TIME_SERVICE,
+    PL031,
+    IP_SERVER,
+    NETWORK_TIME,
+    TEST_ENTRY,
+];
+
 /// The programs of the boot test's call between two nodes (C29): the network
 /// server with what it needs, the clock's part among it, and its manager and
 /// client.
@@ -618,6 +635,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(FULL_TEST)
         .chain(RPC_TEST)
         .chain(NTS_TEST)
+        .chain(NTS_KEPT_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -1177,6 +1195,10 @@ mod tests {
             (CLOCK_TEST, &[TIME_HOOK]),
             (TIME_KEPT_TEST, &[TIME_HOOK]),
             (NTS_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS]),
+            (
+                NTS_KEPT_TEST,
+                &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS],
+            ),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
             (BOOT_TEST, &[]),

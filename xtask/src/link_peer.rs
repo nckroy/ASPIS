@@ -56,6 +56,8 @@ use dhcp::{Did, Heard};
 use frames::Mac;
 use link::Link;
 use outside::{Came, Outside};
+#[cfg(test)]
+pub use scenes::SERVERS;
 pub use scenes::{again, drivers, floods, lease, lease_lies, peer, routers};
 
 /// Each check, and the scenes that it is for.
@@ -265,15 +267,29 @@ impl Tally {
 /// A run with time servers: the node had some of what it asked for, by one
 /// address, and sent nothing to a place where nobody is.
 pub fn time(t: &Tally) -> Result<(), String> {
-    if let Some(why) = &t.failed {
-        return Err(why.clone());
-    }
-    if let Some(e) = t.strays.first() {
-        return Err(format!("a datagram for {} port {}", e.to.0, e.to.1));
-    }
+    sent_nowhere(t)?;
     match (t.passed, t.cut, t.over) {
         ((1.., 1..), 0, 0) => Ok(()),
         _ => Err("too few packets of the time servers', or some that were cut".into()),
+    }
+}
+
+/// A run whose node may ask nobody: it was on the link and heard the router,
+/// and sent neither a name server nor anybody else a packet.
+pub fn no_time(t: &Tally) -> Result<(), String> {
+    sent_nowhere(t)?;
+    match (t.passed, t.announcements, t.frames) {
+        ((0, 0), 1.., 1..) => Ok(()),
+        ((0, 0), ..) => Err("the node wasn't on the link".into()),
+        ((n, _), ..) => Err(format!("{n} packets for time servers")),
+    }
+}
+
+fn sent_nowhere(t: &Tally) -> Result<(), String> {
+    match (&t.failed, t.strays.first()) {
+        (Some(why), _) => Err(why.clone()),
+        (_, Some(e)) => Err(format!("a datagram for {} port {}", e.to.0, e.to.1)),
+        _ => Ok(()),
     }
 }
 

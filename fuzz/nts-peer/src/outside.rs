@@ -16,8 +16,8 @@ use aspis_nts::dns;
 use crate::issue::Dates;
 use crate::list::SERVERS;
 use crate::names;
-use crate::places::{PACKET_MAX, RESOLVER, address};
-use crate::server::{Plan, Stops, TimeServer};
+use crate::places::{PACKET_MAX, RESOLVER, SCENE, address};
+use crate::server::{Plan, Stops, TimeServer, Trick};
 
 const SECOND: u64 = 1_000_000_000;
 const DAY: i64 = 86_400;
@@ -27,33 +27,67 @@ const TCP: u8 = 6;
 const UDP: u8 = 17;
 
 /// What becomes of the servers, in the order in which the guest asks for
-/// their names. It draws that order, so no scene can name a server.
+/// their names. It draws that order, so no scene can name a server. A new scene
+/// ([`SCENE`]) begins with honest servers and a new order. It is for the time
+/// between two rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
     /// The first lies by an hour, inside its certificate's dates. The second
     /// is silent. The others are right, and say it slowly, in small pieces.
     First,
+    /// One lies by an hour and one is right. The third answers too late, the
+    /// fourth has another's name in its certificate, and the fifth's comes
+    /// from another root.
+    Refused,
+    /// All answer in time, and no three agree: two are right, two are an hour
+    /// ahead, and one is an hour behind.
+    Disagree,
+    /// All are right and quick.
+    Honest,
 }
 
 /// How far the liar is ahead, in seconds.
 pub const LIE: i64 = 3_600;
+/// How late an answer comes that is late. The node takes it for a second.
+const LATE: u64 = 1_500_000_000;
 
 impl Scene {
     pub fn named(name: &str) -> Option<Scene> {
         match name {
             "first" => Some(Scene::First),
+            "refused" => Some(Scene::Refused),
+            "disagree" => Some(Scene::Disagree),
+            "honest" => Some(Scene::Honest),
             _ => None,
         }
     }
 
     /// Makes the server that is asked for in the place `place` what it is
-    /// here, and says what that is.
-    fn fate(self, place: usize, plan: &mut Plan) -> &'static str {
+    /// here, and says what that is. `late` is how late its time comes.
+    fn fate(self, place: usize, plan: &mut Plan, late: &mut u64) -> &'static str {
+        let lie = i128::from(LIE) * i128::from(SECOND);
         match (self, place) {
-            (Scene::First, 0) => {
-                plan.wrong = i128::from(LIE) * i128::from(SECOND);
+            (Scene::First | Scene::Refused, 0) | (Scene::Disagree, 2 | 3) => {
+                plan.wrong = lie;
                 "lies by an hour"
             }
+            (Scene::Disagree, 4) => {
+                plan.wrong = -lie;
+                "is an hour behind"
+            }
+            (Scene::Refused, 2) => {
+                *late = LATE;
+                "is late"
+            }
+            (Scene::Refused, 3) => {
+                plan.trick = Trick::Name;
+                "has another's certificate"
+            }
+            (Scene::Refused, 4) => {
+                plan.trick = Trick::Root;
+                "is under another root"
+            }
+            (Scene::Refused | Scene::Disagree | Scene::Honest, _) => "is right",
             (Scene::First, 1) => {
                 plan.stops = Stops::Dead;
                 "is silent"
@@ -73,8 +107,10 @@ pub struct Outside {
     servers: Vec<TimeServer>,
     /// The servers in the order in which their names were asked for.
     order: Vec<usize>,
-    /// Packets for the guest.
-    out: Vec<Vec<u8>>,
+    /// How late each server's time comes, in nanoseconds.
+    late: Vec<u64>,
+    /// Packets for the guest, and when each goes.
+    out: Vec<(u64, Vec<u8>)>,
     /// Lines for the log.
     pub lines: Vec<String>,
 }
@@ -93,6 +129,7 @@ impl Outside {
             truth,
             servers: servers.map(|p| TimeServer::new(p, dates)).collect(),
             order: Vec::new(),
+            late: vec![0; SERVERS.len()],
             out: Vec::new(),
             lines: Vec::new(),
         }
@@ -108,8 +145,25 @@ impl Outside {
         self.servers.iter().any(|s| s.did.questions > 0)
     }
 
-    /// A packet of the guest's comes, from its IPv6 header on.
+    /// Begins another scene.
+    fn plays(&mut self, name: &[u8]) -> Result<(), String> {
+        let name = String::from_utf8_lossy(name);
+        self.scene = Scene::named(&name).ok_or(format!("there is no scene {name}"))?;
+        for s in &mut self.servers {
+            s.plan = Plan::honest(s.plan.name, s.plan.root, s.plan.address);
+        }
+        self.late.fill(0);
+        self.order.clear();
+        self.lines.push(format!("the scene {name} begins"));
+        Ok(())
+    }
+
+    /// A packet of the guest's comes, from its IPv6 header on, or a scene's
+    /// name after [`SCENE`].
     pub fn comes(&mut self, packet: &[u8], now: u64) -> Result<(), String> {
+        if let Some((&SCENE, name)) = packet.split_first() {
+            return self.plays(name);
+        }
         if packet.len() < IPV6 || packet.len() > PACKET_MAX || packet[0] >> 4 != 6 {
             return Err(format!("{} octets that are no packet", packet.len()));
         }
@@ -139,22 +193,23 @@ impl Outside {
         data: &[u8],
         now: u64,
     ) -> Result<(), String> {
-        let answer = if to == (RESOLVER, dns::PORT) {
+        let (answer, late) = if to == (RESOLVER, dns::PORT) {
             let (_, name) = names::asked(data);
             let of = |s: &TimeServer| s.plan.name == name;
             let server = self.servers.iter().position(of);
             let server = server.ok_or(format!("it asks for the name {name}"))?;
             self.is_asked(server);
             let at = address(server as u16);
-            Some(names::answer(data, &[at]))
+            (Some(names::answer(data, &[at])), 0)
         } else {
             let truth = i128::from(self.truth) * i128::from(SECOND) + i128::from(now);
-            let server = self.servers.iter_mut().find(|s| s.is_at(to.0));
-            let server = server.ok_or(format!("a datagram to {} port {}", to.0, to.1))?;
-            server.datagram(to, data, truth)
+            let mut servers = self.servers.iter_mut().zip(&self.late);
+            let server = servers.find(|(s, _)| s.is_at(to.0));
+            let (server, late) = server.ok_or(format!("a datagram to {} port {}", to.0, to.1))?;
+            (server.datagram(to, data, truth), *late)
         };
         if let Some(answer) = answer {
-            self.out.push(datagram(to, from, &answer));
+            self.out.push((now + late, datagram(to, from, &answer)));
         }
         Ok(())
     }
@@ -165,14 +220,16 @@ impl Outside {
             return;
         }
         let plan = &mut self.servers[server].plan;
-        let is = self.scene.fate(self.order.len(), plan);
+        let late = &mut self.late[server];
+        let is = self.scene.fate(self.order.len(), plan, late);
         self.lines.push(format!("{} {is}", plan.name));
         self.order.push(server);
     }
 
     /// Everybody does what there is to do. The packets for the guest.
     pub fn poll(&mut self, now: u64) -> Vec<Vec<u8>> {
-        let mut out = std::mem::take(&mut self.out);
+        let due = self.out.extract_if(.., |(at, _)| *at <= now);
+        let mut out: Vec<_> = due.map(|(_, packet)| packet).collect();
         for s in &mut self.servers {
             out.extend(s.poll(now));
         }
@@ -181,7 +238,9 @@ impl Outside {
 
     /// When there is something to do next, if ever.
     pub fn due(&mut self, now: u64) -> Option<u64> {
-        self.servers.iter_mut().filter_map(|s| s.due(now)).min()
+        let servers = self.servers.iter_mut().filter_map(|s| s.due(now));
+        let late = self.out.iter().map(|(at, _)| *at);
+        servers.chain(late).min()
     }
 
     /// What each server did.
