@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The request reader's work is linear in the text, counted in steps of the
-//! walker that it shares with `aspis-authzen`, so a slow host changes
-//! nothing. The I-JSON check before it has its own test in `idl-rt`.
+//! The work of the request reader in `aspis-policy`, which walks a text with
+//! this library's `value`, is linear in the text. It is counted in steps, so
+//! a slow host changes nothing. The I-JSON check before it has its own test
+//! in `idl-rt`.
 //!
 //! It is one test in its own program, since the steps are the program's.
 

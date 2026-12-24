@@ -27,8 +27,6 @@ aspis-authzen = { path = "../authzen" }
 idl-rt.workspace = true
 
 [dev-dependencies]
-# The work of the reader, counted.
-aspis-authzen = { path = "../authzen", features = ["testing"] }
 # IDs that the tests make, a node's from its key among them.
 aspis-object-id = { workspace = true, features = ["authority"] }
 # The realm that the replica's own tests read, whose helpers
@@ -66,10 +64,6 @@ path = "tests/administrators.rs"
 [[test]]
 name = "request"
 path = "tests/request.rs"
-
-[[test]]
-name = "work"
-path = "tests/work.rs"
 
 [[test]]
 name = "replica"
