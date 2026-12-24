@@ -64,6 +64,28 @@ fn a_round_trip_with_retry() {
     assert!(log(&net.server).retried);
 }
 
+/// The server alone shows certificates, also when some of the first packets
+/// are lost: a ClientHello never fits one.
+#[test]
+fn a_round_trip_of_a_client_without_certificates() {
+    let _lock = lock();
+    let (a, b) = (Peer::stranger(), Peer::three());
+    for drop_every in [None, Some(2), Some(3), Some(5)] {
+        let mut net = Net::new(
+            Node::new("client", &a, &b, CLIENT, |_| {}),
+            Node::new("server", &b, &a, SERVER, |_| {}),
+        );
+        net.drop_every = drop_every;
+        net.round_trip().unwrap();
+        let asked = [log(&net.client), log(&net.server)].map(|l| l.questions.len());
+        assert_eq!(asked, [1, 1]);
+        let (_, client) = net.client.connection.as_ref().unwrap();
+        assert!(client.crypto_session().peer_identity().is_some());
+        let (_, server) = net.server.connection.as_ref().unwrap();
+        assert!(server.crypto_session().peer_identity().is_none());
+    }
+}
+
 /// Forty streams with a short piece each in every packet, more than half a
 /// window under way, one datagram of two lost, and nobody who reads: the
 /// most gaps that a peer makes who means well. A connection with over 512 of

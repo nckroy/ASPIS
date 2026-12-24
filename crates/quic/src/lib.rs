@@ -32,6 +32,16 @@
 //! approved, and the peer's signature is checked with the key that the
 //! caller read from it.
 //!
+//! # What the two ends show
+//!
+//! It depends on the application protocol, which is the ALPN name (RFC 7301).
+//! In calls between nodes both ends show their certificates. In others the
+//! server alone does ([`Identity::with_server_alone`], [`Identity::none`]).
+//! rustls has to know which before it reads anything. So a server looks at
+//! the first whole ClientHello itself, takes the one name that it offers, and
+//! starts rustls then. A client that offers no name, two, or one that this
+//! server doesn't talk, is refused.
+//!
 //! # Randomness
 //!
 //! rustls reaches its randomness through a `'static` reference, so the seed
@@ -68,6 +78,7 @@ mod ask;
 mod chain;
 pub mod config;
 mod handshake;
+mod hello;
 pub mod packet;
 pub mod provider;
 mod seed;
@@ -78,8 +89,8 @@ mod verify;
 
 pub use ask::{Answer, Ask, Question};
 pub use handshake::{
-    Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_HANDSHAKE_OCTETS, MAX_MESSAGE_OCTETS,
-    MAX_RUNS, Status,
+    Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_CHAIN_OCTETS, MAX_HANDSHAKE_OCTETS,
+    MAX_MESSAGE_OCTETS, MAX_RUNS, Status,
 };
 pub use quinn_proto;
 
