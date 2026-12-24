@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The link itself: who is on it now, what they answer to the node, and what
+//! was seen. It has no socket and no clock: the thread gives it both, and so
+//! do the tests, which have the node's own stack at the other end.
+
+use std::mem;
+use std::net::Ipv6Addr;
+use std::time::Duration;
+
+use super::dhcp::{self, Server};
+use super::frames::*;
+use super::lies::Flood;
+use super::scenes::Playing;
+use super::{
+    ANNOUNCED_EVERY, BEYOND, ECHO, Echoed, FAR, GATEWAY, NEAR, NEIGHBOR, PREFIX, ROUTER, ROUTER_2,
+    Tally, in_prefix,
+};
+
+pub const ROUTER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xa];
+pub const GATEWAY_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xb];
+pub const ROUTER_2_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xc];
+pub const NEIGHBOR_CARD: Mac = [2, 0, 0, 0xc7, 5, 2];
+/// Whom nobody has a reason to send anything.
+pub const LIAR: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xff);
+pub const LIAR_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xff];
+/// The node that has, or claims, an address of the node's.
+pub const TAKER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0x99];
+/// The node whose echo requests show what was read ([`Link::barrier`]).
+pub const PROBER: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xe);
+const PROBER_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xe];
+/// The identifier of those requests.
+const BARRIER: u16 = 0xc75e;
+
+/// How long the made-up routers are alone with the node.
+const HONEST_AFTER: Duration = Duration::from_secs(2);
+
+/// What a router announces of [`PREFIX`], which is on the link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Announces {
+    /// A node makes its own address there.
+    Plain,
+    /// Addresses come from DHCPv6 alone.
+    Managed,
+    /// A node makes its own address, and DHCPv6 has other settings.
+    Settings,
+}
+
+/// What the peer knows of the node, from what it sent.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Node {
+    pub card: Mac,
+    /// The address that isn't link-local which it sent a datagram from last.
+    pub wide: Option<Ipv6Addr>,
+}
+
+pub struct Link {
+    pub t: Tally,
+    /// Once a scene was asked for: [`NEAR`] is there, and the announced
+    /// routers pass on what is for [`BEYOND`] and [`NEIGHBOR`].
+    pub wider: bool,
+    /// What [`ROUTER`] announces. None if it isn't there.
+    pub router: Option<Announces>,
+    /// Whether [`ROUTER_2`] is there, which announces the same.
+    pub second: bool,
+    /// Routers that have died.
+    pub dead: Vec<Ipv6Addr>,
+    /// So many checks for duplicates get an answer: another node has the
+    /// address already.
+    pub objections: usize,
+    pub servers: Vec<Server>,
+    pub node: Node,
+    /// The node's own frames, one of each kind.
+    pub kept: Vec<Vec<u8>>,
+    /// What the next solicitation for a router brings besides. [`ROUTER`]
+    /// is there [`HONEST_AFTER`] that.
+    pub strangers: Vec<Vec<u8>>,
+    honest_at: Option<Duration>,
+    pub flood: Option<Flood>,
+    pub playing: Option<Playing>,
+    /// What goes to the node next.
+    pub out: Vec<Vec<u8>>,
+    /// Lines for the run.
+    pub lines: Vec<String>,
+    /// When the routers spoke last. The first time is a node's to ask for.
+    announced: Duration,
+}
+
+impl Link {
+    pub fn new() -> Link {
+        Link {
+            t: Tally::default(),
+            wider: false,
+            router: Some(Announces::Plain),
+            second: false,
+            dead: Vec::new(),
+            objections: 0,
+            servers: Vec::new(),
+            node: Node::default(),
+            kept: Vec::new(),
+            strangers: Vec::new(),
+            honest_at: None,
+            flood: None,
+            playing: None,
+            out: Vec::new(),
+            lines: Vec::new(),
+            announced: Duration::ZERO,
+        }
+    }
+
+    /// The routers that announce themselves, and are alive.
+    fn routers(&self) -> impl Iterator<Item = (Ipv6Addr, Mac)> + '_ {
+        let first = self.router.map(|_| (ROUTER, ROUTER_CARD));
+        let second = self.second.then_some((ROUTER_2, ROUTER_2_CARD));
+        let all = first.into_iter().chain(second);
+        all.filter(|(ip, _)| !self.dead.contains(ip))
+    }
+
+    /// The card of `target`, if somebody has that.
+    fn card_of(&self, target: Ipv6Addr) -> Option<Mac> {
+        let fixed = [(GATEWAY, GATEWAY_CARD), (NEIGHBOR, NEIGHBOR_CARD)];
+        let near = self.wider.then_some((NEAR, NEIGHBOR_CARD));
+        let mut all = self.routers().chain(fixed).chain(near);
+        all.find(|(ip, _)| *ip == target).map(|(_, card)| card)
+    }
+
+    /// Whether what is for `to` gets there by the card `card`.
+    fn arrives(&self, to: Ipv6Addr, card: Mac) -> bool {
+        match to {
+            FAR => card == GATEWAY_CARD,
+            NEIGHBOR if card == NEIGHBOR_CARD => true,
+            NEAR => self.wider && card == NEIGHBOR_CARD,
+            NEIGHBOR | BEYOND => self.wider && self.routers().any(|(_, c)| c == card),
+            _ => false,
+        }
+    }
+
+    /// Has every router announce itself, and again after
+    /// [`ANNOUNCED_EVERY`].
+    pub fn announce(&mut self, now: Duration) {
+        self.announced = now;
+        self.speak();
+    }
+
+    fn speak(&mut self) {
+        let what = self.router.unwrap_or(Announces::Plain);
+        let all: Vec<_> = self.routers().collect();
+        for router in all {
+            self.t.announcements += 1;
+            self.out.push(announcement(router, what));
+        }
+    }
+
+    /// What is due at this time.
+    pub fn tick(&mut self, now: Duration) -> Vec<Vec<u8>> {
+        if self.honest_at.is_some_and(|at| at <= now) {
+            self.honest_at = None;
+            self.t.honest = Some(now);
+            self.router = Some(Announces::Plain);
+            self.announce(now);
+        }
+        if now.saturating_sub(self.announced) >= ANNOUNCED_EVERY {
+            self.announce(now);
+        }
+        self.play_on(now);
+        mem::take(&mut self.out)
+    }
+
+    /// What the link says to a frame of the node's.
+    pub fn hears(&mut self, frame: &[u8], now: Duration) -> Vec<Vec<u8>> {
+        // A packet that is too short for what it says it is gets no answer.
+        let _ = self.answer(frame, now);
+        mem::take(&mut self.out)
+    }
+
+    fn answer(&mut self, frame: &[u8], now: Duration) -> Option<()> {
+        let p = match read(frame) {
+            Read::Packet(p) => p,
+            Read::Cut => {
+                self.t.frames += 1;
+                self.t.cut += 1;
+                return None;
+            }
+            Read::Other => {
+                self.t.others += 1;
+                return None;
+            }
+        };
+        self.t.frames += 1;
+        self.t.to_liar += usize::from(p.to_card == LIAR_CARD || p.to == LIAR);
+        self.node.card = p.card;
+        self.keep(frame, &p);
+        match (p.next, *p.upper.first()?) {
+            (ICMPV6, ROUTER_SOLICITATION) => {
+                self.t.asked += 1;
+                if !self.strangers.is_empty() {
+                    self.out.append(&mut self.strangers);
+                    self.honest_at = Some(now + HONEST_AFTER);
+                }
+                self.speak();
+            }
+            (ICMPV6, SOLICITATION) => self.solicited(&p, now)?,
+            (ICMPV6, ADVERTISEMENT) if p.to == ALL_NODES => {
+                self.t.defenses.push((now, ip(p.upper.get(8..24)?)?));
+            }
+            (ICMPV6, ECHO_REPLY) => {
+                let number = u16_at(p.upper, 6)?;
+                let ours = u16_at(p.upper, 4) == Some(BARRIER) && p.to == PROBER;
+                match self.playing.as_mut().filter(|_| ours) {
+                    Some(playing) => playing.heard(number),
+                    None => self.t.replies += 1,
+                }
+            }
+            (ICMPV6, ..=127) => self.t.errors += 1,
+            (UDP, _) => self.datagram(&p, now)?,
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// Keeps the first frame of each kind.
+    fn keep(&mut self, frame: &[u8], p: &Packet<'_>) {
+        let kind = |p: &Packet<'_>| {
+            let first = (p.next == ICMPV6).then(|| p.upper.first().copied());
+            (p.next, first, p.from.is_unspecified())
+        };
+        let known = self.kept.iter().any(|f| match read(f) {
+            Read::Packet(had) => kind(&had) == kind(p),
+            _ => false,
+        });
+        if !known {
+            self.kept.push(frame.to_vec());
+        }
+    }
+
+    fn solicited(&mut self, p: &Packet<'_>, now: Duration) -> Option<()> {
+        let target = ip(p.upper.get(8..24)?)?;
+        // From `::` it is a check for duplicates.
+        if p.from.is_unspecified() {
+            if self.objections > 0 && in_prefix(target) {
+                self.objections -= 1;
+                self.t.taken.push(target);
+                self.out.push(claim(target, TAKER_CARD));
+            }
+            return None;
+        }
+        self.t.solicited.push((now, target));
+        let card = self.card_of(target)?;
+        self.t.found += 1;
+        let router = ![NEIGHBOR, NEAR].contains(&target);
+        // Asked for, and it replaces what the node knew.
+        let flags = if router { IS_ROUTER } else { 0 } | ASKED_FOR | REPLACES;
+        let body = advertisement(flags, target, card);
+        let way = ((card, p.card), (target, p.from));
+        self.out.push(packet(way, ICMPV6, 255, body));
+        Some(())
+    }
+
+    fn datagram(&mut self, p: &Packet<'_>, now: Duration) -> Option<()> {
+        let (from, to) = (u16_at(p.upper, 0)?, u16_at(p.upper, 2)?);
+        let seen = Echoed {
+            from: (p.from, from),
+            to: (p.to, to),
+            card: p.to_card,
+        };
+        let data = p.upper.get(8..)?;
+        let servers = (dhcp::SERVERS, dhcp::SERVERS_CARD, dhcp::SERVER_PORT);
+        if self.wider && (p.to, p.to_card, to) == servers && from == dhcp::CLIENT_PORT {
+            self.asked_servers(p, data, now);
+            return Some(());
+        }
+        if !p.from.is_unicast_link_local() {
+            self.node.wide = Some(p.from);
+        }
+        if to != ECHO || !self.arrives(p.to, p.to_card) {
+            self.t.strays.push(seen);
+            return None;
+        }
+        self.t.echoes.push(seen);
+        // The checksum is made anew, though a swap doesn't change it.
+        let way = ((p.to_card, p.card), (p.to, p.from));
+        self.out.push(packet(way, UDP, 64, udp(to, from, data)));
+        Some(())
+    }
+
+    /// Each server hears it, and answers the node alone.
+    fn asked_servers(&mut self, p: &Packet<'_>, data: &[u8], now: Duration) {
+        let Some(asked) = dhcp::read(data) else {
+            self.t.unread += 1;
+            return;
+        };
+        for s in &mut self.servers {
+            let Some((answer, did)) = s.answer(&asked) else {
+                continue;
+            };
+            self.t.did.push((now, s.ip, did));
+            let way = ((s.card, p.card), (s.ip, p.from));
+            let body = udp(dhcp::SERVER_PORT, dhcp::CLIENT_PORT, &answer);
+            self.out.push(packet(way, UDP, 64, body));
+        }
+        self.t.dhcp.push(dhcp::Heard {
+            at: now,
+            from: p.from,
+            asked,
+        });
+    }
+
+    /// An echo request to all nodes, with a number of its own. **The node's
+    /// reply shows that it has looked at every frame before it,** since they
+    /// come in order.
+    pub fn barrier(&mut self, number: u16) {
+        let way = ((PROBER_CARD, ALL_NODES_CARD), (PROBER, ALL_NODES));
+        let body = echo_request(BARRIER, number, b"barrier");
+        self.out.push(packet(way, ICMPV6, 255, body));
+    }
+}
+
+/// Another node, at the card `card`, says that it has `target`, and nobody
+/// asked it.
+pub fn claim(target: Ipv6Addr, card: Mac) -> Vec<u8> {
+    let way = ((card, ALL_NODES_CARD), (target, ALL_NODES));
+    packet(way, ICMPV6, 255, advertisement(REPLACES, target, card))
+}
+
+/// A router's announcement (RFC 4861, section 4.2): it is a default router
+/// for half an hour, and addresses in [`PREFIX`] are on the link, for a day,
+/// and preferred for four hours.
+pub fn announcement((router, card): (Ipv6Addr, Mac), what: Announces) -> Vec<u8> {
+    let (flags, own) = match what {
+        Announces::Plain => (0, AUTONOMOUS),
+        Announces::Managed => (MANAGED, 0),
+        Announces::Settings => (OTHER, AUTONOMOUS),
+    };
+    let says = Says {
+        flags,
+        ..Says::PLAIN
+    };
+    let body = says.with(&[
+        card_option(card),
+        mtu_option(1500),
+        prefix_option(PREFIX, 64, ON_LINK | own, (86_400, 14_400)),
+    ]);
+    let way = ((card, ALL_NODES_CARD), (router, ALL_NODES));
+    packet(way, ICMPV6, 255, body)
+}
