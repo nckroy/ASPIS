@@ -40,6 +40,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-authz"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-authzen"
 version = "0.1.0"
 dependencies = [
@@ -118,13 +130,17 @@ name = "aspis-pdp-check"
 version = "0.1.0"
 dependencies = [
  "abnf",
+ "aspis-authz",
  "aspis-authzen",
+ "aspis-crypto",
+ "aspis-interfaces",
  "aspis-object-id",
  "aspis-pdp",
  "aspis-policy",
  "aspis-policy-load",
  "aspis-tree",
  "aspis-tree-replica",
+ "aspis-x509",
  "cedar-policy",
  "idl-rt",
  "serde_json",

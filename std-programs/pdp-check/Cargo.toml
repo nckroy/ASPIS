@@ -31,6 +31,14 @@ cedar-policy.workspace = true
 serde_json.workspace = true
 # The matcher of grammars/authzen.abnf, to which every answer is held.
 abnf.workspace = true
+# The realm that the replica's own tests read, whose helpers
+# tests/differential.rs takes, with what those need.
+aspis-authz.workspace = true
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-interfaces.workspace = true
+# The enterprise number for documentation, so that the tests can have a
+# realm. xtask has the list of who may turn it on.
+aspis-x509 = { workspace = true, features = ["example-number"] }
 
 [lints]
 workspace = true
@@ -49,3 +57,8 @@ path = "tests/calls.rs"
 [[test]]
 name = "time"
 path = "tests/time.rs"
+
+# 10,000 questions about 1,000 realms, against an unmodified Cedar.
+[[test]]
+name = "differential"
+path = "tests/differential.rs"
