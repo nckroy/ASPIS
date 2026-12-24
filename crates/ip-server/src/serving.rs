@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the server of [`Worker`](crate::Worker) starts with: its limits, the
-//! tables that they need, and the one interface that it serves.
+//! tables that they need, and the interfaces that it serves.
 
 use aspis_call::{
     authorize::{Bootstrap, Objects},
     limits::{Bound, Limits, Served, Table},
     session::Object,
 };
-use aspis_interfaces::aspis::net::udp::v1 as udp;
+use aspis_interfaces::aspis::{lifecycle::v1 as lifecycle, net::udp::v1 as udp};
 use aspis_session::Server;
 
 /// The endpoint that it serves on, as the boot manifest names it.
@@ -30,8 +30,8 @@ pub const PRIORITY: u8 = 140;
 /// three with `time-flows`. The tests' have two more, and never open more than
 /// four.
 pub const GRANTS: usize = 4;
-/// One for each, and the server's own.
-const ACCOUNTS: usize = GRANTS + 1;
+/// One for each, the root server's, and the server's own.
+const ACCOUNTS: usize = GRANTS + 2;
 /// The most sessions that one client has at once: a client that was started
 /// again may bind before its old session is gone.
 const BADGES: usize = 4;
@@ -45,10 +45,10 @@ const MARKS: usize = ACCOUNTS;
 /// is confirmed. So an account has room for one always, and for a second if
 /// others need none.
 pub const LIMITS: Limits = Limits {
-    slots: 44,
+    slots: 48,
     runtime_slots: 16,
     grants: GRANTS as u8,
-    issued: 0,
+    issued: 1,
     badges: Bound {
         floor: 2,
         max: BADGES as u8,
@@ -78,11 +78,21 @@ pub const LIMITS: Limits = Limits {
 pub type Tables<'s, K> =
     Server<'s, K, Bootstrap, GRANTS, ACCOUNTS, { ACCOUNTS * BADGES }, 0, CELLS, MARKS>;
 
-/// What it serves.
-pub static SERVED: [Served; 1] = [Served {
-    meta: &udp::META,
-    highest_minor: udp::MINOR,
-}];
+/// What it serves: the clients' interface, and the root server's question
+/// whether it still takes calls (ADR 0082, rule 7), at [`LIFECYCLE`].
+pub static SERVED: [Served; 2] = [
+    Served {
+        meta: &udp::META,
+        highest_minor: udp::MINOR,
+    },
+    Served {
+        meta: &lifecycle::META,
+        highest_minor: lifecycle::MINOR,
+    },
+];
+/// The place of `aspis.lifecycle` in [`SERVED`]. Only the root server has a
+/// session of it, which the program offers.
+pub const LIFECYCLE: u8 = 1;
 
 /// The server is one object, which has no ID.
 #[derive(Clone, Copy, Debug)]

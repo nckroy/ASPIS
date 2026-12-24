@@ -4,7 +4,7 @@
 # 0082. Supervision of system servers
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -104,7 +104,7 @@ Claude drafted this record from the project owner's answers to M3's design quest
      - **The thread that starts and ends the entries asks, when it has nothing else to do.** A boot that is held asks too. If something held that thread up between two questions, for more than a quarter of a second, the count begins anew: the delay may be the asker's and not the server's.
      - **A server that hangs is ended all the same, however often that happens.** A server that crashes every minute or so, within its bound, holds that thread up again and again, and so does an entropy service that gives no bits. So the questions left unanswered since the last answer are also counted in all. The run ends once they come to four times `liveness_ms`, at 1 s for each. That is the most that the thread spends asking it, and the time that it was held up comes on top.
      - **A passive server answers on the root server's processor time,** and the kernel gives that back at the deadline, whatever the server does ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
-     - **Who is asked in a production image:** the memory server, the entropy service, the PCIe driver and the name service, with 20 s, the boot disk's driver, with 40 s, since a flush of a slow disk may take 15, and `bootfb`, with 100 s, since with its small share one copy of the screen takes up to 40. The device manager isn't asked, and neither are the drivers of the network, the random number generator and the power key. For the watchdog's driver the pets are the question. The storage server has 100 s, more than twice its longest turn, 45 s, and only test images have that server so far.
+     - **Who is asked in a production image:** the memory server, the entropy service, the PCIe driver and the name service, with 20 s, the boot disk's driver, with 40 s, since a flush of a slow disk may take 15, and `bootfb`, with 100 s, since with its small share one copy of the screen takes up to 40. The device manager isn't asked, and neither are the drivers of the network, the random number generator and the power key. For the watchdog's driver the pets are the question. The IP server has 30 s, more than twice its longest turn, 14 s ([0089](0089-node-networking.md), rule 9, proposed). The storage server has 100 s, more than twice its longest turn, 45 s, and only test images have that server so far.
      - **A server with more than one thread that serves** answers for them too. The memory server's answer is an error, which counts as none, once the thread that takes the jobs' calls has been in one of them for 10 s. The entropy service's answer says nothing of the thread that reads its own sources: a source that gives nothing shows in its `status`.
    - **Built (C73, December 2026):** all of this rule, on QEMU. MH builds the Raspberry Pi 4's driver.
    - The kernel doesn't drive the watchdog ([0048](0048-kernel-memory-and-address-spaces.md), rule 1 is unchanged).
