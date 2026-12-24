@@ -126,7 +126,7 @@ jobs:
   #
   # Estimated at 30 min here, and 40 on a slower runner. The 4,636 tests
   # without M4 took 16 and 21 min with the job's setup, in two runs of
-  # 2026-12-23. M4 makes them 6,639, which take 1.6 times as long on the
+  # 2026-12-23. M4 makes them 6,687, which take 1.6 times as long on the
   # development Mac, and about twice as long to build. The limit leaves a third
   # free on the slower runner too.
   host-tests:
@@ -167,7 +167,7 @@ jobs:
   # display driver's three take 11 to 27 s each: one without a framebuffer, one
   # that ends in a panic while the driver copies, and one that starts the
   # driver and its client again. The policy decision point's three take 9 s.
-  # The two that show restarts (C73) take about 30 to 14 s each, and the IP
+  # The two that show restarts (C73) take about 30 to 16 s each, and the IP
   # server's four 25 to 70 s each, with limits of 120 to 240 s each, the three
   # with a node that resets itself 25 to 50 s, and the name service's two, on 4
   # cores and on 1, 18 to 27 s each (ADR 0036, rules 3, 5 and 8; ADR 0061,
