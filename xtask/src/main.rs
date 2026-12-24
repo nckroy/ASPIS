@@ -3012,11 +3012,12 @@ fn may_test_x509(path: &str) -> bool {
 }
 
 /// Manifests that name aspis-x509 and have the feature `testing` of other
-/// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29).
-/// Each must leave aspis-x509 without features ([`without_features`]), but
-/// for the number for examples, which has a list of its own
-/// ([`X509_EXAMPLE_USERS`]).
-const X509_BESIDE_TESTING: &[&str] = &["crates/rpc/Cargo.toml"];
+/// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29), and
+/// aspis-pdp-check's take aspis-session's (C32). Each must leave aspis-x509
+/// without features ([`without_features`]), but for the number for examples,
+/// which has a list of its own ([`X509_EXAMPLE_USERS`]).
+const X509_BESIDE_TESTING: &[&str] =
+    &["crates/rpc/Cargo.toml", "std-programs/pdp-check/Cargo.toml"];
 
 /// The one feature of aspis-x509 that [`without_features`] lets pass.
 const ONLY_EXAMPLE: &str = "features = [\"example-number\"]";
@@ -4887,6 +4888,22 @@ mod tests {
         }
         for path in X509_BESIDE_TESTING {
             assert!(!may_test_x509(path), "{path}");
+        }
+
+        // The number for documentation is let through, and nothing beside it.
+        let number = "aspis-x509 = { path = \"x\", features = [\"example-number\"] }\n";
+        assert!(without_features(number, "aspis-x509"));
+        for turns_on in [
+            "aspis-x509 = { path = \"x\", features = [\"example-number\", \"testing\"] }\n",
+            "aspis-x509 = { path = \"x\", features = [\"testing\"] }\n",
+            "aspis-x509.features = [\"testing\"]\n",
+            "[features]\nmore = [\"aspis-x509/testing\"]\n",
+        ] {
+            assert!(!without_features(turns_on, "aspis-x509"), "{turns_on}");
+            assert!(!without_features(
+                &format!("{number}{turns_on}"),
+                "aspis-x509"
+            ));
         }
     }
 
