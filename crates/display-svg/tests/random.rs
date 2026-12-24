@@ -258,7 +258,7 @@ struct Run {
 impl Run {
     fn new(seed: u64) -> Run {
         Run {
-            rng: Rng(seed),
+            rng: Rng::new(seed),
             mood: match seed % 4 {
                 1 => Mood::Crowd,
                 2 => Mood::Greed,

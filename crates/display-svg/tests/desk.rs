@@ -503,6 +503,25 @@ fn what_waits_for_the_studio_is_bounded() {
     assert!(waiting <= SURFACES, "{waiting}");
 }
 
+/// A newer message comes behind what was said since the older one.
+#[test]
+fn a_newer_message_overtakes_nothing() {
+    let mut desk = Desk::new();
+    desk.open(DM).unwrap();
+    let s = desk.create(DM.badge, 1, Some(Kind::Window), SMALL).unwrap();
+    while desk.next_message().is_some() {}
+    let wide = |width| Size { width, ..SMALL };
+    desk.resize(DM.badge, s, wide(20)).unwrap();
+    let _ = desk.change(0, s, 1, &batch(&[Op::Remove(1)]));
+    desk.resize(DM.badge, s, wide(30)).unwrap();
+    let first = desk.next_message();
+    assert!(matches!(first, Some(ToStudio::Change { .. })), "{first:?}");
+    let size = wide(30);
+    let resize = ToStudio::Resize { surface: s, size };
+    assert_eq!(desk.next_message(), Some(resize));
+    assert_eq!(desk.next_message(), None);
+}
+
 /// Each refusal is an error of its interface, with the limit's name.
 #[test]
 fn refusals_are_the_interfaces_errors() {

@@ -5,7 +5,7 @@
 
 #![allow(dead_code, reason = "each test file uses some of it")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use aspis_call::{
     stream::{BatchWriter, EndReason, StreamBatch, StreamEntry},
@@ -438,20 +438,79 @@ impl World {
     }
 }
 
-/// SplitMix64.
-pub struct Rng(pub u64);
+/// What chooses.
+pub enum Rng {
+    /// SplitMix64.
+    Seed(u64),
+    /// A script's octets, one after the other, and 0 once it is over.
+    Script(VecDeque<u8>),
+    /// As a seed does, but each step is one of these. It writes the script that
+    /// chooses the same.
+    Record {
+        seed: u64,
+        steps: &'static [u8],
+        script: Vec<u8>,
+    },
+}
+
+fn split_mix(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
 
 impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+    pub fn new(seed: u64) -> Rng {
+        Rng::Seed(seed)
     }
 
+    pub fn script(octets: &[u8]) -> Rng {
+        Rng::Script(octets.iter().copied().collect())
+    }
+
+    pub fn is_over(&self) -> bool {
+        matches!(self, Rng::Script(left) if left.is_empty())
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.below(u64::MAX)
+    }
+
+    /// Below `n`. A script gives one octet for up to 256, and else four.
     pub fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
+        let any = match self {
+            Rng::Seed(seed) => split_mix(seed),
+            Rng::Record { seed, script, .. } => {
+                let any = split_mix(seed) % n;
+                let octets = (any as u32).to_be_bytes();
+                script.extend(if n <= 256 { &octets[3..] } else { &octets });
+                any
+            }
+            Rng::Script(left) => {
+                let long = if n <= 256 { 1 } else { 4 };
+                let octets = left.drain(..left.len().min(long));
+                octets.fold(0, |all, o| all << 8 | u64::from(o))
+            }
+        };
+        any % n
+    }
+
+    /// What a step does, below 100.
+    pub fn step(&mut self) -> u64 {
+        match self {
+            Rng::Record {
+                seed,
+                steps,
+                script,
+            } => {
+                let step = steps[(split_mix(seed) % steps.len() as u64) as usize];
+                script.push(step);
+                step.into()
+            }
+            _ => self.below(100),
+        }
     }
 
     pub fn one_in(&mut self, n: u64) -> bool {

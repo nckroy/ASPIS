@@ -343,7 +343,7 @@ impl<const M: usize> Queue<M> {
             return;
         }
         self.acknowledge(after);
-        let mut at = after.min(self.last).max(self.read);
+        let mut at = self.read;
         while let Some((position, what)) = self.after(at) {
             let written = match what {
                 At::Lost(n) => out.lost(position, n),
