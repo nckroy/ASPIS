@@ -90,7 +90,7 @@ The choices, for the default that shapes all others:
 
 **What isn't built:**
 
-- **The page of the key service.** The same passphrase will also seal the node's own keys, in a slot of the root record ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). `crates/seal` has the envelope for it, tested on the host. The stub neither reads the slot nor fills a page for it, and the key service is C25's.
+- **The page of the key service.** The same passphrase will also seal the node's own keys, in a slot of the root record ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4). `crates/seal` has the seal for it, tested on the host. The stub neither reads the slot nor fills a page for it, and the key service is C25's.
 - **A change of the passphrase.** The prompt doesn't offer it. The lock and the key service's slot must change in one write, so it comes with the key service. The library's prompt and the storage server's part exist, tested on the host.
 - **`erase-node` for a real disk.** Each system tells a device's size in another way, and it needs a question that names the device.
 
