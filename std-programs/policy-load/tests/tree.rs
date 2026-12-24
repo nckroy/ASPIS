@@ -142,9 +142,17 @@ fn what_stops_the_set_is_named() {
     ));
     assert!(matches!(Statics::whole(&tree), Err(Stopped::Policy(..))));
 
+    // Whoever reads it knows which one it is.
+    let says = |tree: &Flat| Statics::whole(tree).unwrap_err().to_string();
+    let at = format!("the static policy at {}: unreadable: ", name_of(&bad.0));
+    assert!(says(&tree).starts_with(&at), "{}", says(&tree));
+
     // A record that isn't one.
     tree.put((bad.0, vec![0xff; 40]));
     assert_eq!(Statics::whole(&tree).err(), Some(Stopped::Record(bad.0)));
+    let at = format!("the record at {} can't be read", name_of(&bad.0));
+    assert_eq!(says(&tree), at);
+    assert_eq!(Stopped::TooMany.to_string(), "more than 48 static policies");
     // And one that says another name than its key.
     tree.put((bad.0, policy("good", PERMIT).1));
     assert_eq!(Statics::whole(&tree).err(), Some(Stopped::Record(bad.0)));
@@ -184,6 +192,9 @@ fn the_schema_is_what_the_tree_holds() {
     let bad = fragment(1_000, "namespace a { entity b = { \"{\": Long }; }");
     tree.put(bad.clone());
     let why = Schemas::whole(&tree).err();
+    let says = why.as_ref().map(ToString::to_string).unwrap();
+    let at = format!("the schema fragment at {}: a string ", name_of(&bad.0));
+    assert!(says.starts_with(&at), "{says}");
     assert_eq!(why, Some(Stopped::Fragment(bad.0, Fault::OddString)));
     tree.put((bad.0, vec![1]));
     assert_eq!(Schemas::whole(&tree).err(), Some(Stopped::Record(bad.0)));

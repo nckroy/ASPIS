@@ -10,7 +10,7 @@
 //! accepted always fits the other. Nothing that was loaded before has any part
 //! in it: no old policy, and no template.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::ops::ControlFlow;
 
 use aspis_policy::{
@@ -47,6 +47,21 @@ pub enum Stopped {
     /// The fragments aren't taken together.
     Schema(schema::NoSchema),
 }
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damaged => f.write_str("the tree in memory is damaged: read it anew"),
+            Self::TooMany => write!(f, "more than {STATICS} static policies"),
+            Self::Record(at) => write!(f, "the record at {} can't be read", name_of(at)),
+            Self::Policy(at, why) => write!(f, "the static policy at {}: {why}", name_of(at)),
+            Self::Fragment(at, why) => write!(f, "the schema fragment at {}: {why}", name_of(at)),
+            Self::Schema(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 /// A path as an answer has it: 66 lowercase hex digits (ADR 0085, rule 8). It
 /// is the name of the policy, the template or the grant there.
