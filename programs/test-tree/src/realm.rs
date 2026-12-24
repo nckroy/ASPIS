@@ -27,7 +27,7 @@ use aspis_tree::{
         RealmRecord, SchemaFragment, StaticPolicy, Template, encode,
     },
     root,
-    root::{Contents, RootBody, SignedRoot, TreeKey},
+    root::{Contents, RootBody, SignedRoot, TreeKey, VerifiedRoot},
 };
 use idl_rt::{
     view::{Array, Bytes, Seq, Unknown},
@@ -61,7 +61,7 @@ pub const FRAGMENTS: [&str; 6] = [
 pub type Records = BTreeMap<Path, Vec<u8>>;
 
 /// What an epoch does to a record: another one, or none.
-type Change = (Path, Option<Vec<u8>>);
+pub(crate) type Change = (Path, Option<Vec<u8>>);
 
 /// One epoch.
 #[derive(Clone, Debug)]
@@ -79,7 +79,7 @@ fn record(at: Path, entry: &Entry<'_>) -> Result<Change, Failed> {
     Ok((at, Some(need("a record", encode(entry))?)))
 }
 
-fn principal(id: ObjectId, groups: &[ObjectId]) -> Result<Change, Failed> {
+pub(crate) fn principal(id: ObjectId, groups: &[ObjectId]) -> Result<Change, Failed> {
     let groups: Vec<_> = groups.iter().map(ObjectId::octets).collect();
     let entry = Entry::Principal(PrincipalRecord {
         principal: id.octets(),
@@ -96,7 +96,7 @@ fn principal(id: ObjectId, groups: &[ObjectId]) -> Result<Change, Failed> {
     record(Key::Principal(id).path(), &entry)
 }
 
-fn group(id: ObjectId, name: &str, groups: &[ObjectId]) -> Result<Change, Failed> {
+pub(crate) fn group(id: ObjectId, name: &str, groups: &[ObjectId]) -> Result<Change, Failed> {
     let groups: Vec<_> = groups.iter().map(ObjectId::octets).collect();
     let entry = Entry::Group(GroupRecord {
         group: id.octets(),
@@ -107,7 +107,7 @@ fn group(id: ObjectId, name: &str, groups: &[ObjectId]) -> Result<Change, Failed
     record(Key::Principal(id).path(), &entry)
 }
 
-fn policy(name: &str, text: &str) -> Result<Change, Failed> {
+pub(crate) fn policy(name: &str, text: &str) -> Result<Change, Failed> {
     let entry = Entry::Policy(StaticPolicy {
         name: name.into(),
         text: text.into(),
@@ -116,10 +116,10 @@ fn policy(name: &str, text: &str) -> Result<Change, Failed> {
     record(Key::policy(name).path(), &entry)
 }
 
-fn head(object: ObjectId) -> Result<Change, Failed> {
+pub(crate) fn head(object: ObjectId, object_type: ObjectId) -> Result<Change, Failed> {
     let entry = Entry::Object(ObjectHead {
         object: object.octets(),
-        object_type: ITEM_TYPE.octets(),
+        object_type: object_type.octets(),
         generation: 1,
         highest_grant: 8,
         unknown_: Unknown::default(),
@@ -128,16 +128,23 @@ fn head(object: ObjectId) -> Result<Change, Failed> {
 }
 
 /// The template of every grant: who has it may read the object.
-fn template() -> Result<(Path, Vec<u8>, Hash), Failed> {
-    let actions = [READ.into()];
+fn reader() -> Result<Made, Failed> {
     let text = format!(
         "permit (principal in ?principal, action in [aspis::Action::\"{READ}\"], \
          resource == ?resource);"
     );
+    template(READ, &text)
+}
+
+/// A template's record, with its place and its hash.
+pub(crate) type Made = (Path, Vec<u8>, Hash);
+
+pub(crate) fn template(action: &str, text: &str) -> Result<Made, Failed> {
+    let actions = [action.into()];
     let entry = Entry::Template(Template {
         name: "reader".into(),
         actions: Seq::Slice(&actions),
-        text: text[..].into(),
+        text: text.into(),
         narrows: None,
         unknown_: Unknown::default(),
     });
@@ -146,7 +153,7 @@ fn template() -> Result<(Path, Vec<u8>, Hash), Failed> {
     Ok((Key::template(&hash).path(), record, hash))
 }
 
-/// The place of the object's first or second grant.
+/// The place of the object's grant with this number.
 fn grant_path(object: ObjectId, number: u32) -> Result<Path, Failed> {
     let key = Key::Grant {
         object: ObjectKey::of(&object),
@@ -156,8 +163,12 @@ fn grant_path(object: ObjectId, number: u32) -> Result<Path, Failed> {
     Ok(key.path())
 }
 
-fn grant(object: ObjectId, number: u32, to: ObjectId) -> Result<Change, Failed> {
-    let (_, _, template) = template()?;
+pub(crate) fn grant(
+    object: ObjectId,
+    number: u32,
+    to: ObjectId,
+    template: &Hash,
+) -> Result<Change, Failed> {
     let template = template.octets();
     let entry = Entry::Grant(Grant {
         object: object.octets(),
@@ -174,7 +185,7 @@ fn grant(object: ObjectId, number: u32, to: ObjectId) -> Result<Change, Failed> 
 }
 
 /// The realm's own record, which says how old a tree may be.
-fn realm() -> Result<Change, Failed> {
+pub(crate) fn realm() -> Result<Change, Failed> {
     let entry = Entry::Realm(RealmRecord {
         realm: REALM.octets(),
         domain: DOMAIN.into(),
@@ -187,7 +198,7 @@ fn realm() -> Result<Change, Failed> {
     record(Key::Realm.path(), &entry)
 }
 
-fn fragment(n: usize, text: &str) -> Result<Change, Failed> {
+pub(crate) fn fragment(n: usize, text: &str) -> Result<Change, Failed> {
     // Nothing looks for these by the interfaces' own IDs.
     let interface = crate::who::interface(n as u64);
     let entry = Entry::Schema(SchemaFragment {
@@ -212,7 +223,7 @@ fn crowd_reads_the_shelf() -> String {
 fn changes(epoch: u64) -> Result<Vec<Change>, Failed> {
     Ok(match epoch {
         1 => {
-            let (at, template, _) = template()?;
+            let (at, template, hash) = reader()?;
             let mut all = vec![
                 realm()?,
                 principal(ANN, &[READERS])?,
@@ -224,10 +235,10 @@ fn changes(epoch: u64) -> Result<Vec<Change>, Failed> {
                 policy(EXTERNAL_PRINCIPALS.name, &EXTERNAL_PRINCIPALS.text(&STAFF))?,
                 policy("crowd-reads-the-shelf", &crowd_reads_the_shelf())?,
                 (at, Some(template)),
-                head(BOOK)?,
-                grant(BOOK, 1, STAFF)?,
-                head(BOX)?,
-                grant(BOX, 1, BOB)?,
+                head(BOOK, ITEM_TYPE)?,
+                grant(BOOK, 1, STAFF, &hash)?,
+                head(BOX, ITEM_TYPE)?,
+                grant(BOX, 1, BOB, &hash)?,
             ];
             for (n, text) in FRAGMENTS.into_iter().enumerate() {
                 all.push(fragment(n, text)?);
@@ -241,7 +252,7 @@ fn changes(epoch: u64) -> Result<Vec<Change>, Failed> {
             half.map(one).collect::<Result<_, _>>()?
         }
         TAKEN => vec![(grant_path(BOOK, 1)?, None)],
-        GIVEN => vec![grant(BOOK, 2, BOB)?],
+        GIVEN => vec![grant(BOOK, 2, BOB, &reader()?.2)?],
         _ => return Err(Failed("an epoch")),
     })
 }
@@ -356,23 +367,51 @@ pub fn epochs(keys: &Keys) -> Result<Vec<Epoch>, Failed> {
                 None => records.remove(&at),
             };
         }
-        let contents = Contents {
-            tree: root(build(&records)?.1),
-            audit: hash::record(&what),
-            issued: None,
-        };
-        let body = match &last {
-            None => RootBody::first(REALM, &key, contents),
-            Some(last) => need("the next root", RootBody::next(last, &key, contents))?,
-        };
-        let signed = need("a signed root", body.sign(&keys.tree, &[9; RANDOMNESS_LEN]))?;
-        let octets = SignedRoot::encode(&signed);
-        last = Some(need("a signed root", signed.verify(&REALM, &key))?);
+        let tree = root(build(&records)?.1);
+        let (root, body) = signed(keys, &key, last.as_ref(), tree, hash::record(&what))?;
+        last = Some(body);
         all.push(Epoch {
             records,
-            root: octets,
+            root,
             what,
         });
+    }
+    Ok(all)
+}
+
+/// The signed root behind `last`, and what the next one needs of it.
+fn signed(
+    keys: &Keys,
+    key: &TreeKey,
+    last: Option<&VerifiedRoot>,
+    tree: Hash,
+    audit: Hash,
+) -> Result<(Vec<u8>, VerifiedRoot), Failed> {
+    let contents = Contents {
+        tree,
+        audit,
+        issued: None,
+    };
+    let body = match last {
+        None => RootBody::first(REALM, key, contents),
+        Some(last) => need("the next root", RootBody::next(last, key, contents))?,
+    };
+    let signed = need("a signed root", body.sign(&keys.tree, &[9; RANDOMNESS_LEN]))?;
+    let octets = SignedRoot::encode(&signed);
+    let verified = need("a signed root", signed.verify(&REALM, key))?;
+    Ok((octets, verified))
+}
+
+/// `N` epochs one after another that have the same records. No log says what
+/// they changed.
+pub(crate) fn same<const N: usize>(keys: &Keys, records: &Records) -> Result<[Vec<u8>; N], Failed> {
+    let key = TreeKey::new(NonZeroU32::MIN, keys.tree.verifying_key().clone());
+    let tree = root(build(records)?.1);
+    let mut last = None;
+    let mut all = [const { Vec::new() }; N];
+    for to in &mut all {
+        let (root, body) = signed(keys, &key, last.as_ref(), tree, hash::record(&[]))?;
+        (*to, last) = (root, Some(body));
     }
     Ok(all)
 }

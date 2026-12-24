@@ -9,6 +9,8 @@
 //! - [`realm`] makes the records, the trees and the signed roots.
 //! - [`papers`] has the certificates and the revocation list.
 //! - [`site`] answers as `aspis.tree/1` does.
+//! - [`worlds`] has other realms, which take most of a policy decision point:
+//!   with their [`texts`], and with the [`largest`] question.
 //!
 //! **Its keys protect nothing.** They are the committed ones of
 //! `crates/x509/tests/data`, which everybody can read. So the program's file
@@ -20,10 +22,13 @@
 
 extern crate alloc;
 
+pub mod largest;
 pub mod papers;
 pub mod realm;
 pub mod site;
+pub mod texts;
 pub mod who;
+pub mod worlds;
 
 /// In every program that can sign with the keys that everybody knows.
 pub static MARKER: [u8; 20] = *b"ASPIS-TEST-TREE-KEYS";

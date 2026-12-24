@@ -280,6 +280,42 @@ fn templates(fill: Fill) -> Vec<String> {
     }
 }
 
+/// The texts of `programs/test-tree` are the ones that are found here.
+pub fn recipes() {
+    use aspis_test_tree::{texts, worlds};
+    let same = |ours: &[String], theirs: &[String]| {
+        assert_eq!(ours.len(), theirs.len());
+        for (ours, theirs) in ours.iter().zip(theirs) {
+            // The one that says which attributes there are has other spaces.
+            let words = |text: &str| {
+                text.split_whitespace()
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(words(ours), words(theirs));
+        }
+    };
+    same(&fragments(), &texts::fragments());
+    let statics = |n| (0..n).map(|n| list(Kind::Policy, worst::INSIDE, n));
+    let n = worst::a_set(&texts::static_policy(1)).len();
+    assert_eq!(n, texts::STATICS);
+    let theirs: Vec<_> = (0..n).map(texts::static_policy).collect();
+    same(&statics(n).collect::<Vec<_>>(), &theirs);
+    same(&templates(Fill::Many), &texts::templates(texts::Fill::Many));
+    same(
+        &templates(Fill::Large),
+        &texts::templates(texts::Fill::Large),
+    );
+    let refused = texts::refused();
+    assert_eq!(refused, worst::words(&format!("{TEMPLATE}["), ","));
+    assert!(Templates::new().load("p", &refused).is_err());
+    assert_eq!(texts::TEMPLATE, TEMPLATE);
+    assert_eq!(texts::INSIDE, worst::INSIDE);
+    assert_eq!(texts::BASE, schemas::BASE);
+    assert_eq!(worlds::RECORDS, BOUNDS.nodes / 2);
+    assert_eq!(worlds::OCTETS, BOUNDS.octets);
+}
+
 /// A tree with as many octets and nodes as it may have, for [`Largest`]. It
 /// has the static policies and the fragments, and as many objects above one
 /// another with 1,024 grants as there is room for.

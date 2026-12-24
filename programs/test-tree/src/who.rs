@@ -27,8 +27,16 @@ const fn id(sequence: u64, class: Class) -> ObjectId {
 
 pub const REALM: ObjectId = id(0x1_0000, Class::REALM);
 
-const fn person(n: u64) -> ObjectId {
+pub const fn person(n: u64) -> ObjectId {
     id(0x20_0000 + n, Class::PRINCIPAL)
+}
+
+pub const fn group(n: u64) -> ObjectId {
+    id(0x30_0000 + n, Class::GROUP)
+}
+
+pub const fn object(n: u64) -> ObjectId {
+    id(0x10_0000 + n, Class::GENERAL)
 }
 
 pub const ANN: ObjectId = person(1);
@@ -44,14 +52,14 @@ pub const fn one_of_many(n: u64) -> ObjectId {
     person(0x100 + n)
 }
 
-pub const READERS: ObjectId = id(0x30_0001, Class::GROUP);
-pub const STAFF: ObjectId = id(0x30_0002, Class::GROUP);
-pub const CROWD: ObjectId = id(0x30_0003, Class::GROUP);
+pub const READERS: ObjectId = group(1);
+pub const STAFF: ObjectId = group(2);
+pub const CROWD: ObjectId = group(3);
 
-pub const BOOK: ObjectId = id(0x10_0001, Class::GENERAL);
-pub const BOX: ObjectId = id(0x10_0002, Class::GENERAL);
+pub const BOOK: ObjectId = object(1);
+pub const BOX: ObjectId = object(2);
 /// It has no grants, and a policy names it.
-pub const SHELF: ObjectId = id(0x10_0003, Class::GENERAL);
+pub const SHELF: ObjectId = object(3);
 
 /// The type of all of them, and its ID.
 pub const ITEM: &str = "org.example.box.item";
@@ -59,6 +67,9 @@ pub const ITEM_TYPE: ObjectId = id(0x40_0001, Class::TYPE);
 /// Another type of the same schema.
 pub const CASE: &str = "org.example.box";
 pub const CASE_TYPE: ObjectId = id(0x40_0002, Class::TYPE);
+/// The types of the largest question's thing and of its folders.
+pub const THING_TYPE: ObjectId = id(0x40_0003, Class::TYPE);
+pub const FOLDER_TYPE: ObjectId = id(0x40_0004, Class::TYPE);
 
 /// The interface that a fragment of the schema is kept under.
 pub const fn interface(n: u64) -> ObjectId {

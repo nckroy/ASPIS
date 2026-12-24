@@ -9,7 +9,8 @@
 use aspis_test_tree::{
     papers::{EARLIEST, Keys, Papers},
     site::Site,
-    who::{ANN, BOB, BOOK, GIVEN, MANY, REALM, TAKEN, WHOLE, one_of_many},
+    who::{ANN, BOB, BOOK, GIVEN, MANY, REALM, TAKEN, WHOLE, one_of_many, person},
+    worlds::World,
 };
 use aspis_tree::{Key, key::ObjectKey};
 use aspis_tree_replica::{
@@ -102,6 +103,41 @@ fn a_replica_reads_each_epoch_and_follows() {
     }
     let (realm, domain) = reader.roots().realm().unwrap();
     assert_eq!((realm, domain.as_str()), (&REALM, "realm.test"));
+}
+
+/// A reader of a world has all but one page of the second epoch for as long as
+/// a test likes, and goes on with the first one's tree until then.
+#[test]
+fn a_world_is_read_whole_each_time_and_its_last_page_is_held_back() {
+    let mut now = Time(S);
+    let site = Site::of(World::Batch, EARLIEST, 1).unwrap();
+    assert_eq!(site.last(), 2);
+    let mut reader = reader(site, EARLIEST);
+    serve(&mut reader, 1);
+    settle(&mut reader, &mut now);
+    assert_eq!(epoch(&reader, now), Some(1));
+    let path = Key::Principal(person(1)).path();
+    let records = World::Batch.records().unwrap();
+    let is_there = |reader: &Reader, now| {
+        let tree = reader.decide_on(now).unwrap();
+        matches!(tree.get(&path).unwrap(), Held::Record(r) if *r == records[&path])
+    };
+    assert!(is_there(&reader, now));
+
+    let world = reader.roots_mut().world();
+    assert!(world.source.hold_back(2) && !world.source.is_awaited());
+    reader.changed();
+    settle(&mut reader, &mut now);
+    assert!(reader.roots_mut().world().source.is_awaited());
+    assert_eq!(epoch(&reader, now), Some(1));
+    assert_eq!(reader.problem(), Some(Problem::NoAnswer));
+
+    serve(&mut reader, 2);
+    assert!(!reader.roots_mut().world().source.is_awaited());
+    settle(&mut reader, &mut now);
+    assert_eq!((epoch(&reader, now), reader.problem()), (Some(2), None));
+    assert!(is_there(&reader, now));
+    assert!(!reader.roots_mut().world().source.serve(3));
 }
 
 /// The policy decision point goes on with a new run of the service, whose

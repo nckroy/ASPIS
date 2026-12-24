@@ -10,6 +10,10 @@
 //! with the largest request that they let through. Nothing proves that there
 //! is no slower one.
 //!
+//! The last cases have the realms of the boot tests `pdp-sizes` and
+//! `pdp-times`: their texts are those that the searches here find, and their
+//! questions take what is asked for here.
+//!
 //! As `worst` of `aspis-policy-load`, it is a program of its own that starts
 //! itself for each case, with ASPIS's own heap and half of a program's stack.
 //! `slow CASE` runs one.
@@ -24,6 +28,9 @@ mod heap;
 )]
 #[path = "../../../crates/tree-replica/tests/common/mod.rs"]
 mod replica;
+/// What the boot test `pdp-times` runs.
+#[path = "../../pdp/src/times.rs"]
+mod times;
 
 use std::{
     cell::{Cell, RefCell},
@@ -51,6 +58,11 @@ use aspis_rt::{
     heap::{Arenas, Clearing, Counted, ThreadPointer},
     thread::install_main_stack,
 };
+use aspis_test_tree::{
+    largest::LARGEST,
+    texts::{self as recipes, Fill},
+    worlds::{self, World as Boots},
+};
 use aspis_tree::Hash;
 use common::{shared::realm::Flat, *};
 
@@ -75,6 +87,10 @@ const HEAP_OF_A_CALL: usize = 9_000_000;
 #[global_allocator]
 static ALLOCATOR: Clearing<Counted<Arenas<ThreadPointer, HEAP, 0>>> =
     Clearing::new(Counted::new(Arenas::new()));
+
+/// The octets of stack behind [`STACK`]: for what isn't measured. The boots'
+/// cases make signatures, which take most of 1 MiB in a build like this.
+const BEHIND: usize = 4 << 20;
 
 const CASES: &[(&str, fn())] = &[
     ("policies, with the committed fragments", committed),
@@ -108,7 +124,24 @@ const CASES: &[(&str, fn())] = &[
     ("the same, with large templates", || {
         heap::at_its_limits(heap::Fill::Large)
     }),
+    ("the boots' texts", texts),
+    ("the boots' questions", || times::run(&METER)),
+    ("the boots' full trees", || {
+        times::ask(&METER, Boots::Full(Fill::Large));
+    }),
+    ("the same, with many templates", || {
+        times::ask(&METER, Boots::Full(Fill::Many));
+    }),
 ];
+
+const METER: times::Meter<'static> = times::Meter {
+    say: &|line| say(&format!("    {line}")),
+    start: || ALLOCATOR.inner().start(),
+    most: || ALLOCATOR.inner().most(),
+    piece: BOUND,
+    // The slowest template takes 0.3 s on the development Mac.
+    text: Duration::from_secs(2),
+};
 
 #[expect(clippy::print_stdout, reason = "a test program, on a host")]
 fn say(line: &str) {
@@ -1009,7 +1042,7 @@ fn templates() {
     }
 }
 
-/// 44 policies that take the whole limits together, over the largest token, each
+/// 43 policies that take the whole limits together, over the largest token, each
 /// with the first condition that the policy service asks of it. **An
 /// administrator's question stops there,** and anybody else's goes on.
 fn administrator() {
@@ -1149,6 +1182,53 @@ fn ordinary() {
     }
 }
 
+/// **The recipes of `programs/test-tree`,** which can't ask Cedar, make what the
+/// searches here find.
+fn texts() {
+    heap::recipes();
+    // The largest question: one value more, and it isn't taken.
+    let request = |more| {
+        let mut text = String::new();
+        let question = aspis_test_tree::largest::Question { more, ..LARGEST };
+        question.write(&mut text).unwrap();
+        text
+    };
+    assert!(request::evaluate(&request(LARGEST.more)).is_ok());
+    assert!(request::evaluate(&request(LARGEST.more + 1)).is_err());
+    assert_eq!(LARGEST.people, 60);
+    assert_eq!(aspis_test_tree::largest::FOLDERS, 64);
+
+    // As many of the slowest policy as a set has room for, and as many of those
+    // beside an administrator.
+    let slowest = recipes::slowest_policy();
+    assert_eq!(worst::a_set(&slowest).len(), recipes::SLOWEST);
+    let guard = has(&["s", "a"]);
+    let list = "resource.a.containsAll(resource.a)";
+    let first = format!(
+        "({} || {})",
+        patterns("resource.s").swap_remove(0),
+        sorted("resource.a").swap_remove(2)
+    );
+    let found = in_full(&guard, &first, list, false).unwrap();
+    assert_eq!(slowest, found);
+    assert_eq!(recipes::BESIDE + SHIPPED.len(), STATICS);
+    for world in Boots::SLOW {
+        let tree = world.records().unwrap();
+        let has = tree.values().map(Vec::len).sum::<usize>();
+        say(&format!(
+            "    {world:?}: {} records, {has} octets",
+            tree.len()
+        ));
+    }
+    for fill in [Fill::Many, Fill::Large] {
+        let tree = Boots::Full(fill).records().unwrap();
+        let has = tree.values().map(Vec::len).sum::<usize>();
+        assert_eq!(tree.len(), worlds::RECORDS);
+        assert!((worlds::OCTETS - (32 << 10)..=worlds::OCTETS).contains(&has));
+        say(&format!("    {fill:?}: {has} octets"));
+    }
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     let number = |text: String| -> usize {
@@ -1179,7 +1259,7 @@ fn main() -> ExitCode {
             .args(["-c", r#"ulimit -s "$2" && exec "$0" --case "$1""#])
             .arg(&me)
             .arg(n.to_string())
-            .arg(((STACK >> 10) + 64).to_string())
+            .arg(((STACK + BEHIND) >> 10).to_string())
             .env_clear()
             .spawn()
             .unwrap();

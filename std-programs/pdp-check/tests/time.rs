@@ -314,7 +314,7 @@ fn a_search_whose_clock_ends() {
 }
 
 /// **An administrator can always take a slow policy away.** The realm has 48
-/// static policies, of which 44 have the first condition that the policy
+/// static policies, of which 43 have the first condition that the policy
 /// service asks of each. Behind it is an addition that overflows: had Cedar
 /// gone on to it, the question would be denied. So it stopped there, and
 /// whatever is behind it costs an administrator's question nothing.
