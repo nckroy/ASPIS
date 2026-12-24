@@ -7,12 +7,13 @@
 //! **The disk may take a minute, and the clock's callers must not wait for
 //! it.** So the [`Keeper`] has a thread of its own, and makes one call in
 //! each [`Keeper::step`]. The [`Desk`] belongs to the main thread, beside
-//! the [`Clock`]. Two places in memory are between them:
+//! the [`Clock`]. Two places in memory are between them
+//! ([`kept`](crate::kept)):
 //!
 //! - **A [`Job`]** goes from the desk to the keeper: a record to write. The
 //!   keeper takes one between two tries ([`Keeper::idle`]), and it replaces
-//!   the one that it has. The desk holds one more, the newest, until the
-//!   place is empty.
+//!   the one that it has. The main thread holds one more, the newest, until
+//!   the place is empty.
 //! - **A [`Report`]** goes back, after each step. It says how things stand
 //!   and not what just happened, so a newer one may replace one that nobody
 //!   has read.
@@ -598,7 +599,8 @@ impl Desk {
         Some(taken)
     }
 
-    /// The job to hand over. The place for it must be empty.
+    /// The job to hand over. It has all that the ones before it had, so it
+    /// may take the place of one that the keeper hasn't taken yet.
     pub fn job(&mut self) -> Option<Job> {
         let job = self.held.take()?;
         self.sent = job.serial;
