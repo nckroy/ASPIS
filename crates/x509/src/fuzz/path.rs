@@ -13,7 +13,7 @@ use aspis_crypto::composite::CompositeVerifyingKey;
 use aspis_object_id::{Class, authority, well_known};
 
 use crate::ext::{BasicConstraints, Extensions, GeneralName, KeyUsage};
-use crate::path::{MAX_CANDIDATES, PeerName, Purpose, TreeStatus, TreeStatuses};
+use crate::path::{MAX_CANDIDATES, NeedsTree, PeerName, Purpose, TreeStatus, TreeStatuses};
 use crate::time::life;
 use crate::{
     CaName, Certificate, Crl, EnterpriseNumber, KeyId, PathError, ProfileError, RealmDomain, Role,
@@ -209,6 +209,7 @@ fn peer(
     let other_way = validate(&backwards, false).0.is_ok();
     let (answer, asked) = validate(&input.candidates, false);
     assert_eq!(other_way, answer.is_ok(), "the order matters");
+    check_halves(input, leaf, anchor, realm, purpose, &answer);
     let answer = answer?;
     assert!(input.candidates.len() <= MAX_CANDIDATES, "too many");
 
@@ -259,6 +260,49 @@ fn peer(
     assert_eq!(*peer.name(), name);
     assert_eq!(peer.key().to_bytes(), *leaf.public_key_octets());
     Ok(())
+}
+
+/// Checks that the validator accepts what its two halves do, everything but
+/// the dates and then the dates, and finds the same path. `whole` is its
+/// answer.
+fn check_halves(
+    input: &Input<'_>,
+    leaf: &Certificate,
+    anchor: &TrustAnchor,
+    realm: &RealmDomain,
+    purpose: Purpose<'_>,
+    whole: &Result<NeedsTree, PathError>,
+) {
+    let candidates = &input.candidates;
+    let undated = |none_is_good: bool| {
+        let mut asked = 0;
+        let check = |certificate: &Certificate, _: &CompositeVerifyingKey| {
+            asked += 1;
+            let good = input.answer(certificate) && !none_is_good;
+            good.then_some(()).ok_or(ProfileError::Signature)
+        };
+        let answer =
+            validator::validate_undated_with(check, leaf, candidates, anchor, realm, purpose);
+        assert!(asked <= MAX_CANDIDATES + 1, "too many checks without dates");
+        answer
+    };
+    assert!(undated(true).is_err(), "no good signature");
+    let halves = match undated(false) {
+        Ok(undated) => undated.at(input.now),
+        Err(error) => {
+            use PathError::{CaDates, Dates, RootDates};
+            assert!(!matches!(error, RootDates | Dates | CaDates), "a date");
+            Err(error)
+        }
+    };
+    match (whole, &halves) {
+        (Ok(whole), Ok(halves)) => {
+            let shown = |answer: &NeedsTree| format!("{:?}", answer.lookup());
+            assert_eq!(shown(whole), shown(halves), "another path");
+        }
+        (Err(_), Err(_)) => {}
+        _ => panic!("the halves say {halves:?}, and the whole {whole:?}"),
+    }
 }
 
 /// The certificate of the key that signs the authorization tree.

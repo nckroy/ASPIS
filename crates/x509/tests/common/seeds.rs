@@ -587,6 +587,14 @@ pub fn framed() -> Vec<(String, Vec<u8>, Result<(), PathError>)> {
     let many = Err(PathError::TooManyCandidates);
     add("too-many-candidates", 0, 0, NOW, many, &nine);
 
+    // A renewed CA certificate beside the old one, both by the root.
+    let old = node.but(|p| {
+        p.ca.parts.not_after = paths::date(b"261231235959Z");
+        p.ca.parts.serial = vec![2, 1, 7];
+    });
+    let renewed = [&leaf[..], &old.ca.build(), &ca];
+    let input_renewed = frame(0, 0, GOOD | 2, time(NOW), &renewed);
+
     // The tree-signing key, and the founding node.
     let tree = column("tree");
     add("tree-signer", 3, 0, NOW, ok, &[&tree.build()]);
@@ -630,5 +638,6 @@ pub fn framed() -> Vec<(String, Vec<u8>, Result<(), PathError>)> {
     let reuse = Err(PathError::KeyReuse);
     add("genesis-key-reuse", 4, 0, NOW, reuse, &[&itself.build()]);
     seeds.push(("most-candidates-last".to_owned(), input, ok));
+    seeds.push(("ca-renewed".to_owned(), input_renewed, ok));
     seeds
 }
