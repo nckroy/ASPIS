@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-pdp"
-description = "The policy decision point, in embryo: Cedar with Rust's std on ASPIS, and two fixed policies (C26a)"
+description = "The policy decision point: decisions, batches, searches and their limits in time (C32), and the program, which has two fixed policies so far (C26a)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -36,12 +36,21 @@ bench = false
 [dependencies]
 aspis-policy-load.workspace = true
 cedar-policy.workspace = true
+# The realm's tree and a request, as the two policy programs read them.
+aspis-policy.workspace = true
+aspis-tree.workspace = true
+aspis-object-id.workspace = true
+# The bounds of an answer, and the walk over a request's members.
+aspis-authzen.workspace = true
+# The JSON writer.
+idl-rt.workspace = true
+# The hash of a request in a page's token.
+aspis-crypto.workspace = true
 
 # The program's alone, which only the target has.
 [target.'cfg(target_os = "none")'.dependencies]
 aspis-rt.workspace = true
 aspis-std-glue.workspace = true
-idl-rt.workspace = true
 # The secret key of its hash maps: the entropy service's client, and what a
 # session with it takes. All of them are `no_std`.
 aspis-call.workspace = true

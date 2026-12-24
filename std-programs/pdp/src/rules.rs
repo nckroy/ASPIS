@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What questions are decided by: the realm's schema, its static policies, and
+//! what was loaded of its templates.
+
+use std::collections::BTreeMap;
+
+use aspis_policy::grants::TemplateAt;
+use aspis_policy_load::{
+    Refused, Schemas, Templates,
+    templates::NoTemplate,
+    tree::{Statics, name_of},
+};
+use aspis_tree::Hash;
+
+use crate::{
+    cost::PAIRS,
+    look::{Over, Piece, Turn},
+};
+
+/// The schema and the static policies of one tree, each whole, and two caches.
+///
+/// **A new tree with other fragments or other static policies needs a new
+/// one.** The caches stay good otherwise: a template is named by its record's
+/// hash, so it never changes, and whether it still counts is asked of the tree
+/// each time.
+pub struct Rules {
+    pub(crate) schemas: Schemas,
+    pub(crate) statics: Statics,
+    pub(crate) templates: Cache,
+    pub(crate) pairs: Pairs,
+}
+
+impl Rules {
+    /// With nothing in its caches yet.
+    pub fn new(schemas: Schemas, statics: Statics) -> Self {
+        Self {
+            schemas,
+            statics,
+            templates: Cache::default(),
+            pairs: Pairs::default(),
+        }
+    }
+
+    /// The schema.
+    pub fn schemas(&self) -> &Schemas {
+        &self.schemas
+    }
+
+    /// The static policies.
+    pub fn statics(&self) -> &Statics {
+        &self.statics
+    }
+
+    /// Drops all but the schema, for new static policies. The old ones and the
+    /// templates are gone before the first new one is read, so that both sets
+    /// are never in memory at once.
+    pub fn into_schemas(self) -> Schemas {
+        self.schemas
+    }
+}
+
+/// The templates that were loaded. When the next one doesn't fit, it is emptied
+/// first.
+#[derive(Debug, Default)]
+pub(crate) struct Cache(pub(crate) Templates);
+
+impl Cache {
+    /// Has the template there under its path's name, if it can be read. The
+    /// policy service writes none that can't.
+    pub(crate) fn has(&mut self, of: &TemplateAt<'_>, turn: &Turn<'_>) -> Result<bool, Over> {
+        let name = name_of(&of.path);
+        if self.0.contains(&name) {
+            return Ok(true);
+        }
+        turn.begin(Piece::Load)?;
+        let mut loaded = self.0.load(&name, &of.record.text);
+        if matches!(loaded, Err(NoTemplate::Refused(Refused::Full(_)))) {
+            self.0.clear();
+            turn.begin(Piece::Load)?;
+            loaded = self.0.load(&name, &of.record.text);
+        }
+        Ok(loaded.is_ok())
+    }
+}
+
+/// Which templates narrow which. Both never change, and the groups of an action
+/// are the schema's, whose [`Rules`] this belongs to.
+#[derive(Debug, Default)]
+pub(crate) struct Pairs(BTreeMap<(Hash, Hash), bool>);
+
+impl Pairs {
+    /// Whether the lower template gives no more than the upper one. One that
+    /// can't be read narrows nothing.
+    pub(crate) fn narrows(
+        &mut self,
+        schemas: &Schemas,
+        lower: &TemplateAt<'_>,
+        upper: &TemplateAt<'_>,
+        turn: &Turn<'_>,
+    ) -> Result<bool, Over> {
+        let pair = (lower.hash, upper.hash);
+        if let Some(known) = self.0.get(&pair) {
+            return Ok(*known);
+        }
+        turn.begin(Piece::Compare)?;
+        let narrows = schemas.narrows(&lower.record.text, &upper.record.text);
+        let narrows = narrows.unwrap_or(false);
+        if self.0.len() >= PAIRS {
+            self.0.clear();
+        }
+        self.0.insert(pair, narrows);
+        Ok(narrows)
+    }
+}

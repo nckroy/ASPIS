@@ -97,15 +97,37 @@ dependencies = [
 name = "aspis-pdp"
 version = "0.1.0"
 dependencies = [
+ "aspis-authzen",
  "aspis-call",
+ "aspis-crypto",
+ "aspis-object-id",
+ "aspis-policy",
  "aspis-policy-load",
  "aspis-random",
  "aspis-rt",
  "aspis-session",
  "aspis-std-glue",
+ "aspis-tree",
  "cedar-policy",
  "idl-rt",
  "zeroize",
+]
+
+[[package]]
+name = "aspis-pdp-check"
+version = "0.1.0"
+dependencies = [
+ "abnf",
+ "aspis-authzen",
+ "aspis-object-id",
+ "aspis-pdp",
+ "aspis-policy",
+ "aspis-policy-load",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "cedar-policy",
+ "idl-rt",
+ "serde_json",
 ]
 
 [[package]]
