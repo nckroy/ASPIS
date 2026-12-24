@@ -29,8 +29,8 @@
 //!   from outside providers, with `crv` "Ed25519", is decided above this
 //!   layer.
 //! - **The composite** has an OID (RFC 10073), but no TLS codepoint until
-//!   D65 picks a private-use one, and no JOSE name until C37 adds the
-//!   private one of ADR 0015, rule 3 (rule 6).
+//!   D65 picks a private-use one. Its JOSE name is ASPIS's own, made of the
+//!   OID (ADR 0015, rule 3), since no registered one covers it.
 //! - **ASPIS's own records** carry identifiers as the chunks that define
 //!   them decide (rule 6, last bullet), so there is no numeric ASPIS code
 //!   here.
@@ -107,7 +107,8 @@ pub enum TlsCodepoint {
 }
 
 /// A JOSE name: a value in one of IANA's "JSON Web Signature and
-/// Encryption Algorithms" registry's two usages.
+/// Encryption Algorithms" registry's two usages, or the composite's private
+/// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JoseName<'a> {
     /// An `alg` value: a JWS signature or MAC, or a JWE key management
@@ -296,15 +297,15 @@ const TABLE: &[Ids] = &[
         jose: Some(JoseName::Alg("ML-DSA-65")),
     },
     // RFC 10073, section 6. No TLS codepoint yet (rule 6). Its JOSE `alg`
-    // is the private name "urn:oid:1.3.6.1.5.5.7.6.41" (ADR 0015, rule 3),
-    // which C37 adds here.
+    // is a private name (ADR 0015, rule 3): IANA's registry had no
+    // composite on 2026-12-24.
     Ids {
         alg: Algorithm::MlDsa65Rsa3072PssSha512,
         name: "id-MLDSA65-RSA3072-PSS-SHA512",
         oid: Some("1.3.6.1.5.5.7.6.41"),
         der: Some(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x29]),
         tls: None,
-        jose: None,
+        jose: Some(JoseName::Alg("urn:oid:1.3.6.1.5.5.7.6.41")),
     },
 ];
 

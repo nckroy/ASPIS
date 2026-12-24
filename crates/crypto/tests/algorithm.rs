@@ -52,7 +52,7 @@ fn every_variant_round_trips() {
     let jose: HashSet<_> = Algorithm::ALL.iter().filter_map(|a| a.jose()).collect();
     assert_eq!(oids.len(), 17);
     assert_eq!(tls.len(), 7);
-    assert_eq!(jose.len(), 6);
+    assert_eq!(jose.len(), 7);
 }
 
 #[test]
@@ -138,16 +138,31 @@ fn unknowns_refused() {
     }
 }
 
-/// The composite's TLS codepoint is D65's and its JOSE name C37's (rule
-/// 6), so it has neither yet.
+/// The composite's TLS codepoint is D65's (rule 6), so it has none yet. Its
+/// JOSE name is ASPIS's own, its OID as a URN (ADR 0015, rule 3), and no
+/// other spelling of it is known.
 #[test]
-fn composite_has_no_tls_or_jose() {
-    assert_eq!(Algorithm::MlDsa65Rsa3072PssSha512.tls(), None);
-    assert_eq!(Algorithm::MlDsa65Rsa3072PssSha512.jose(), None);
-    assert_eq!(
-        Algorithm::MlDsa65Rsa3072PssSha512.name(),
-        "id-MLDSA65-RSA3072-PSS-SHA512"
-    );
+fn composite_has_a_private_jose_name_and_no_tls() {
+    let composite = Algorithm::MlDsa65Rsa3072PssSha512;
+    let name = "urn:oid:1.3.6.1.5.5.7.6.41";
+    assert_eq!(composite.tls(), None);
+    assert_eq!(composite.jose(), Some(JoseName::Alg(name)));
+    assert_eq!(Some(&name["urn:oid:".len()..]), composite.oid());
+    assert_eq!(Algorithm::from_jose(JoseName::Alg(name)), Ok(composite));
+    for other in [
+        "URN:OID:1.3.6.1.5.5.7.6.41",
+        "urn:oid:1.3.6.1.5.5.7.6.4",
+        "urn:oid:1.3.6.1.5.5.7.6.411",
+        "1.3.6.1.5.5.7.6.41",
+        "id-MLDSA65-RSA3072-PSS-SHA512",
+        "ML-DSA-65-RSA3072-PSS-SHA512",
+    ] {
+        let unknown = Err(Error::UnknownAlgorithm);
+        assert_eq!(Algorithm::from_jose(JoseName::Alg(other)), unknown);
+    }
+    let unknown = Err(Error::UnknownAlgorithm);
+    assert_eq!(Algorithm::from_jose(JoseName::Enc(name)), unknown);
+    assert_eq!(composite.name(), "id-MLDSA65-RSA3072-PSS-SHA512");
 }
 
 /// The TLS values ASPIS negotiates (ADR 0003, rule 1; ADR 0020, rule 3).
