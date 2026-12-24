@@ -31,7 +31,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::ask::{Answer, Ask, Asked, Outbox, Question, chain_id, signature_id};
 use crate::verify::{Approved, Asks, Signed, Verifier};
-use crate::{chain, provider, seed};
+use crate::{chain, hello, provider, seed};
 
 /// The most octets that a peer may send in one handshake. A node of the
 /// realm sends two certificates of at most 10 KiB each, 3.7 KiB of
@@ -39,6 +39,11 @@ use crate::{chain, provider, seed};
 /// keep this much, and about ten times as much memory while it is read,
 /// before anyone has looked at a certificate.
 pub const MAX_HANDSHAKE_OCTETS: usize = 32 * 1024;
+
+/// The most octets of the certificates that a server shows alone. Its part of
+/// the handshake then has them, its signature, and under 2 KiB of everything
+/// else, so it is within [`MAX_HANDSHAKE_OCTETS`] at the client.
+pub const MAX_CHAIN_OCTETS: usize = 26 * 1024;
 
 /// The most octets of one handshake message, but for a `Certificate` in a
 /// Handshake packet. The longest that an ASPIS node sends is its signature,
@@ -68,6 +73,7 @@ mod alert {
     pub(super) const ACCESS_DENIED: u8 = 49;
     pub(super) const DECODE_ERROR: u8 = 50;
     pub(super) const INTERNAL_ERROR: u8 = 80;
+    pub(super) const NO_APPLICATION_PROTOCOL: u8 = 120;
 }
 
 /// Why a handshake ended without a connection.
@@ -113,17 +119,29 @@ impl fmt::Display for Fault {
 /// What a handshake has to tell its caller.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    /// The protocol that both ends chose, once it is known.
+    /// The protocol that both ends chose, once it is known. A server knows it
+    /// before its first question.
     pub alpn: Option<Vec<u8>>,
     /// What the handshake waits for, if anything.
     pub question: Option<Question>,
 }
 
-/// Who this node is to its peers: its certificates. The private key stays
-/// with whoever answers [`Ask::Signature`].
-pub struct Identity {
-    chain: Arc<crypto::Identity<'static>>,
+/// One application protocol, and what this end shows in it.
+#[derive(Clone)]
+struct Offer {
     alpn: Vec<u8>,
+    /// This end's certificates. None: it shows none.
+    chain: Option<Arc<crypto::Identity<'static>>>,
+    /// Whether both ends show theirs. If not, the server alone does.
+    both: bool,
+}
+
+/// Who this node is to its peers: the protocols that it talks, and its
+/// certificates in each. The private key stays with whoever answers
+/// [`Ask::Signature`].
+pub struct Identity {
+    /// A client offers the first alone. A server takes any.
+    offers: Vec<Offer>,
     provider: Arc<CryptoProvider>,
     selector: &'static dyn CipherSuiteSelector,
 }
@@ -134,18 +152,54 @@ impl fmt::Debug for Identity {
     }
 }
 
+fn certificates(chain: Vec<Vec<u8>>) -> Option<Arc<crypto::Identity<'static>>> {
+    let chain = chain.into_iter().map(CertificateDer::from).collect();
+    Some(Arc::new(crypto::Identity::from_cert_chain(chain).ok()?))
+}
+
 impl Identity {
-    /// An identity from its certificates in DER, the node's own first, and
-    /// the one application protocol that it talks. `None` without a
-    /// certificate.
-    pub fn new(chain: Vec<Vec<u8>>, alpn: &[u8]) -> Option<Self> {
-        let chain = chain.into_iter().map(CertificateDer::from).collect();
-        Some(Self {
-            chain: Arc::new(crypto::Identity::from_cert_chain(chain).ok()?),
-            alpn: alpn.to_vec(),
+    fn of(offers: Vec<Offer>) -> Self {
+        Self {
+            offers,
             provider: Arc::new(provider::provider()),
             selector: &provider::NeverAes128,
-        })
+        }
+    }
+
+    /// An identity from its certificates in DER, the node's own first, and
+    /// an application protocol in which both ends show theirs. `None` without
+    /// a certificate.
+    pub fn new(chain: Vec<Vec<u8>>, alpn: &[u8]) -> Option<Self> {
+        Some(Self::of(alloc::vec![Offer {
+            alpn: alpn.to_vec(),
+            chain: Some(certificates(chain)?),
+            both: true,
+        }]))
+    }
+
+    /// A client that shows no certificate, for a protocol in which the server
+    /// alone shows one. A server can't use it.
+    pub fn none(alpn: &[u8]) -> Self {
+        Self::of(alloc::vec![Offer {
+            alpn: alpn.to_vec(),
+            chain: None,
+            both: false,
+        }])
+    }
+
+    /// The same, for a server that also talks a protocol in which it alone
+    /// shows certificates: these. `None` without a certificate, or with more
+    /// than [`MAX_CHAIN_OCTETS`] of them.
+    pub fn with_server_alone(mut self, chain: Vec<Vec<u8>>, alpn: &[u8]) -> Option<Self> {
+        if chain.iter().map(Vec::len).sum::<usize>() > MAX_CHAIN_OCTETS {
+            return None;
+        }
+        self.offers.push(Offer {
+            alpn: alpn.to_vec(),
+            chain: Some(certificates(chain)?),
+            both: false,
+        });
+        Some(self)
     }
 
     /// The same, for a peer that isn't as it should be.
@@ -264,6 +318,9 @@ struct Progress {
     /// This node's transport parameters, encoded.
     parameters: Vec<u8>,
     identity: Arc<Identity>,
+    /// Which of its protocols this handshake is for. A server learns it from
+    /// the ClientHello.
+    offer: Option<Offer>,
     runs: u8,
     made: Made,
 }
@@ -325,6 +382,10 @@ impl Handshake {
         seed: Zeroizing<[u8; 32]>,
         parameters: Vec<u8>,
     ) -> Result<Self, Fault> {
+        let offer = match side {
+            Side::Client => identity.offers.first().cloned(),
+            Side::Server => None,
+        };
         let mut handshake = Self {
             side,
             run: None,
@@ -342,6 +403,7 @@ impl Handshake {
                 question: None,
                 parameters,
                 identity,
+                offer,
                 runs: 0,
                 made: Made::new(),
             }),
@@ -354,8 +416,10 @@ impl Handshake {
             alpn: None,
             peer: None,
         };
-        let result = handshake.run_from_the_start();
-        handshake.settle(result)?;
+        if side == Side::Client {
+            let result = handshake.run_from_the_start();
+            handshake.settle(result)?;
+        }
         Ok(handshake)
     }
 
@@ -441,7 +505,14 @@ impl Handshake {
             // They are read when the answer is there.
             return Ok(false);
         }
-        progress.check()?;
+        progress.check(self.side)?;
+        if progress.runs == 0 {
+            // A server's first run needs the whole ClientHello.
+            return match &progress.offer {
+                Some(_) => self.run_from_the_start(),
+                None => Ok(false),
+            };
+        }
         let Some(mut run) = self.run.take() else {
             return Err(Fault::internal("no run"));
         };
@@ -504,7 +575,7 @@ impl Handshake {
             return Err(Fault::internal("too many runs"));
         }
         progress.runs += 1;
-        progress.check()?;
+        progress.check(self.side)?;
         let mut run = progress.start(self.side)?;
         let (initial, handshake) = progress.pieces();
         let (first, second) = initial
@@ -532,12 +603,19 @@ impl Handshake {
         if let Some(verified) = progress.outbox.verified() {
             progress.verified = Some(verified);
         }
+        // A server has taken the one name that its client offers.
+        let taken = progress
+            .offer
+            .as_ref()
+            .filter(|_| self.side == Side::Server);
+        let taken = taken.map(|offer| offer.alpn.clone());
         let asked = progress.outbox.take();
         match (result, asked) {
             (Ok(()), None) => {}
             // The run is dropped, and nothing of it leaves the node.
             (Err(_), Some(asked)) => {
                 drop(run);
+                self.alpn = taken.or(self.alpn.take());
                 progress.question = Some(progress.question_of(asked)?);
                 return Ok(true);
             }
@@ -582,6 +660,7 @@ impl Handshake {
         }
 
         let alpn = each!(&run.tls, c => c.alpn_protocol()).map(|p| p.as_ref().to_vec());
+        let alpn = taken.or(alpn);
         let news = alpn != self.alpn;
         self.alpn = alpn;
         if !each!(&run.tls, c => c.is_handshaking()) {
@@ -615,6 +694,12 @@ impl Handshake {
         let made = &mut self.progress.as_mut().unwrap().made;
         made.pieces += pieces;
         made.hash.update(b"x");
+    }
+
+    /// How many runs an unfinished handshake has had.
+    #[cfg(test)]
+    pub(crate) fn runs(&self) -> Option<u8> {
+        self.progress.as_ref().map(|p| p.runs)
     }
 
     #[cfg(test)]
@@ -690,7 +775,10 @@ impl Progress {
     /// Refuses what would cost too much memory if rustls took it apart. So
     /// this comes before every [`Self::feed`]. It looks at each message once
     /// its length is there, and at a `Certificate` when it is whole.
-    fn check(&mut self) -> Result<(), Fault> {
+    ///
+    /// A server also finds out here which protocol its client wants, once the
+    /// ClientHello is whole.
+    fn check(&mut self, side: Side) -> Result<(), Fault> {
         let too_much = |reason| Err(Fault::alert(alert::DECODE_ERROR, reason));
         while let Some((_, rest)) = self.record.split_at_checked(self.checked) {
             let Some(message) = chain::Message::first(rest) else {
@@ -700,15 +788,43 @@ impl Progress {
             if !certificates && message.length > MAX_MESSAGE_OCTETS {
                 return too_much("a handshake message is too long");
             }
+            let hello = side == Side::Server && self.checked < self.initial;
+            if hello && !message.is_client_hello() {
+                return Err(Fault::alert(
+                    alert::UNEXPECTED_MESSAGE,
+                    "this isn't a ClientHello",
+                ));
+            }
             let Some(body) = message.body else {
                 break;
             };
+            if hello {
+                let (names, name) = hello::protocols(body)
+                    .ok_or_else(|| Fault::alert(alert::DECODE_ERROR, "a bad ClientHello"))?;
+                self.offer = Some(self.offer_of(names, name)?);
+            }
             if certificates && chain::count(body).is_none_or(|n| n > MAX_CERTIFICATES) {
                 return too_much("too many certificates, or a list that isn't one");
             }
             self.checked += chain::Message::HEADER + message.length;
         }
         Ok(())
+    }
+
+    /// The protocol that a ClientHello is for: the one that it names. A second
+    /// one, after a wish for it, names the same.
+    fn offer_of(&self, names: usize, name: &[u8]) -> Result<Offer, Fault> {
+        let mut offers = self.offer.iter().chain(match self.offer {
+            Some(_) => &[][..],
+            None => &self.identity.offers[..],
+        });
+        let offer = offers.find(|offer| names == 1 && offer.alpn == name);
+        offer.cloned().ok_or_else(|| {
+            Fault::alert(
+                alert::NO_APPLICATION_PROTOCOL,
+                "the client has to name one protocol that this node talks",
+            )
+        })
     }
 
     /// Feeds a run, with this handshake's randomness in reach.
@@ -731,20 +847,28 @@ impl Progress {
             outbox: self.outbox.clone(),
             signed: self.signed.clone(),
         };
-        let chain = self.identity.chain.clone();
-        let credentials = Credentials::new_unchecked(chain, alloc::boxed::Box::new(asks));
-        let credential: Arc<SingleCredential> = Arc::new(credentials.into());
+        let offer = self.offer.as_ref();
+        let offer = offer.ok_or_else(|| Fault::internal("no protocol"))?;
+        let credential = offer.chain.clone().map(|chain| {
+            let credentials = Credentials::new_unchecked(chain, alloc::boxed::Box::new(asks));
+            Arc::new(SingleCredential::from(credentials))
+        });
+        let no_credential = || Fault::internal("this end has no certificate");
         let provider = self.identity.provider.clone();
         let parameters = self.parameters.clone();
-        let alpn = alloc::vec![self.identity.alpn.clone().into()];
+        let alpn = alloc::vec![offer.alpn.clone().into()];
 
         let claim = seed::Claim::take(&self.seed, 0).ok_or_else(busy)?;
         let tls = match side {
             Side::Client => {
-                let mut config = ClientConfig::builder_with_details(provider, Arc::new(NoClock))
+                let config = ClientConfig::builder_with_details(provider, Arc::new(NoClock))
                     .dangerous()
-                    .with_custom_certificate_verifier(verifier)
-                    .with_client_credential_resolver(credential)?;
+                    .with_custom_certificate_verifier(verifier);
+                let mut config = if offer.both {
+                    config.with_client_credential_resolver(credential.ok_or_else(no_credential)?)?
+                } else {
+                    config.with_no_client_auth()?
+                };
                 config.alpn_protocols = alpn;
                 config.enable_sni = false;
                 config.enable_early_data = false;
@@ -755,9 +879,14 @@ impl Progress {
                 Tls::Client(connect.build_quic(Version::V1, parameters)?)
             }
             Side::Server => {
-                let mut config = ServerConfig::builder_with_details(provider, Arc::new(NoClock))
-                    .with_client_cert_verifier(verifier)
-                    .with_server_credential_resolver(credential)?;
+                let config = ServerConfig::builder_with_details(provider, Arc::new(NoClock));
+                let config = if offer.both {
+                    config.with_client_cert_verifier(verifier)
+                } else {
+                    config.with_no_client_auth()
+                };
+                let mut config = config
+                    .with_server_credential_resolver(credential.ok_or_else(no_credential)?)?;
                 config.alpn_protocols = alpn;
                 config.cipher_suite_selector = self.identity.selector;
                 config.send_tls13_tickets.default = 0;

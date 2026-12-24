@@ -15,12 +15,12 @@ use rustls::{Error, Tls12CipherSuite, Tls13CipherSuite};
 use zeroize::Zeroizing;
 
 use crate::common::net::{Peer, lock};
-use crate::common::ours::glue::ALPN;
+use crate::common::ours::glue::{ALONE, ALPN};
 use crate::provider::{self, NeverAes128};
 use crate::seed;
 use crate::{
-    Answer, Ask, Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_HANDSHAKE_OCTETS,
-    MAX_MESSAGE_OCTETS, Question,
+    Answer, Ask, Fault, Handshake, Identity, MAX_CERTIFICATES, MAX_CHAIN_OCTETS,
+    MAX_HANDSHAKE_OCTETS, MAX_MESSAGE_OCTETS, Question,
 };
 
 const UNEXPECTED_MESSAGE: u8 = 10;
@@ -29,6 +29,7 @@ const ILLEGAL_PARAMETER: u8 = 47;
 const ACCESS_DENIED: u8 = 49;
 const DECODE_ERROR: u8 = 50;
 const INTERNAL_ERROR: u8 = 80;
+const CERTIFICATE_REQUIRED: u8 = 116;
 const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 fn alert<T: std::fmt::Debug>(result: Result<T, Fault>) -> u8 {
@@ -562,6 +563,226 @@ fn both_ends_must_name_the_same_protocol() {
     }
 }
 
+// ---- A protocol in which the server alone shows certificates ------------------
+
+/// A server that talks both, and a client that shows no certificate.
+fn stranger() -> Pair {
+    let shows = Peer::three();
+    let both = |i: Identity| i.with_server_alone(shows.chain.clone(), ALONE).unwrap();
+    let mut pair = Pair::of(|_| Identity::none(ALONE), both);
+    pair.peers[1] = shows;
+    pair
+}
+
+#[test]
+fn a_client_without_certificates_sees_the_servers_three() {
+    let _lock = lock();
+    for piece in [usize::MAX, 700, 1] {
+        let mut pair = stranger();
+        (pair.piece, pair.late) = (piece, piece == 700);
+        let hello = pair.take(true);
+        // The ClientHello alone costs one run, in however many pieces.
+        let mut asks = Vec::new();
+        for octets in hello[0].chunks(piece.min(hello[0].len())) {
+            assert_eq!(pair.server.status().question, None);
+            assert_eq!(pair.server.status().alpn, None);
+            assert_eq!(pair.server.runs(), Some(0));
+            pair.server.read(octets).unwrap();
+        }
+        assert_eq!(pair.server.runs(), Some(1));
+        assert_eq!(pair.server.status().alpn.as_deref(), Some(ALONE));
+        let sign = pair.server.status().question.unwrap();
+        assert!(matches!(sign.ask, Ask::Signature { .. }));
+        pair.settle(false).unwrap();
+        let answer = pair.take(false);
+        for octets in answer.iter().flat_map(|part| part.chunks(piece)) {
+            pair.client.read(octets).unwrap();
+            pair.listen(true);
+            asks.extend(pair.client.status().question);
+        }
+        asks.dedup();
+        let [verdict] = &asks[..] else {
+            panic!("{} questions", asks.len());
+        };
+        let Ask::Verdict { chain } = &verdict.ask else {
+            panic!("a client without a key was asked to sign");
+        };
+        assert_eq!(chain[..], pair.peers[1].chain[..]);
+        assert_eq!(chain.len(), 3);
+        // The verdict is all that the client is asked.
+        pair.client.answer(pair.answer(true, verdict)).unwrap();
+        assert!(!pair.client.is_handshaking());
+        let last = pair.take(true);
+        pair.give(false, &last).unwrap();
+        assert!(pair.complete());
+        assert_eq!(pair.client.peer(), Some(verdict.id));
+        assert_eq!(pair.server.peer(), None);
+        for end in [&pair.client, &pair.server] {
+            assert_eq!(end.status().alpn.as_deref(), Some(ALONE));
+        }
+    }
+    assert!(seed::is_clear());
+}
+
+/// The same server shows its own two in calls between nodes, and wants the
+/// client's.
+#[test]
+fn a_server_of_both_protocols_still_wants_a_nodes_certificates() {
+    let _lock = lock();
+    let shows = Peer::three();
+    let both = |i: Identity| i.with_server_alone(shows.chain.clone(), ALONE).unwrap();
+    let mut pair = Pair::of(|c| c, both);
+    pair.run(|_, _| ()).unwrap();
+    assert!(pair.client.peer().is_some() && pair.server.peer().is_some());
+
+    // One that shows none isn't let in under that name, and one that only
+    // talks the first knows no other.
+    let mut pair = Pair::of(|_| Identity::none(ALPN), both);
+    assert_eq!(alert(pair.run(|_, _| ())), CERTIFICATE_REQUIRED);
+    assert!(pair.server.is_handshaking());
+    let mut pair = Pair::of(|_| Identity::none(ALONE), |s| s);
+    assert_eq!(alert(pair.run(|_, _| ())), NO_APPLICATION_PROTOCOL);
+    // Nor can a node without certificates serve anybody.
+    let mut pair = Pair::of(|_| Identity::none(ALONE), |_| Identity::none(ALONE));
+    assert_eq!(alert(pair.run(|_, _| ())), INTERNAL_ERROR);
+}
+
+/// A client with certificates isn't asked for them.
+#[test]
+fn a_server_alone_asks_for_nothing() {
+    let _lock = lock();
+    let mut pair = stranger();
+    let certified = Identity::new(Peer::pair()[0].chain.clone(), ALONE).unwrap();
+    let seed = seeds(1)[0].clone();
+    let client = Handshake::client(Arc::new(certified), seed, parameters("client"));
+    pair.client = client.unwrap();
+    pair.run(|_, _| ()).unwrap();
+    assert_eq!(pair.server.peer(), None);
+}
+
+/// A ClientHello whose list of protocols is another.
+fn offering(hello: &[u8], names: &[&[u8]]) -> Vec<u8> {
+    let short = |n: usize| (n as u16).to_be_bytes();
+    let extension = |names: &[&[u8]]| {
+        let list = names.iter().map(|n| [&[n.len() as u8], *n].concat());
+        let list = list.collect::<Vec<_>>().concat();
+        let value = [&short(list.len())[..], &list].concat();
+        [&[0, 16][..], &short(value.len()), &value].concat()
+    };
+    let was = extension(&[ALONE]);
+    let at = hello.windows(was.len()).position(|w| w == was).unwrap();
+    let new = match names {
+        [] => Vec::new(),
+        names => extension(names),
+    };
+    let mut out = [&hello[..at], &new, &hello[at + was.len()..]].concat();
+    // The lengths of the message and of its extensions. A session ID, one
+    // suite list and one compression method come before those.
+    let session = usize::from(out[4 + 34]);
+    let suites = 4 + 35 + session;
+    let len = usize::from(u16::from_be_bytes([out[suites], out[suites + 1]]));
+    let extensions = suites + 2 + len + 2;
+    let rest = short(out.len() - extensions - 2);
+    out[extensions..extensions + 2].copy_from_slice(&rest);
+    let whole = (out.len() as u32 - 4).to_be_bytes();
+    out[1..4].copy_from_slice(&whole[1..]);
+    out
+}
+
+#[test]
+fn a_client_names_one_protocol() {
+    let _lock = lock();
+    let cases: [&[&[u8]]; 7] = [
+        &[],
+        &[b""],
+        &[ALONE, ALPN],
+        &[ALPN, ALONE],
+        &[ALONE, ALONE],
+        &[ALONE, b"h3"],
+        &[b"aspis-enroll/2"],
+    ];
+    for names in cases {
+        let mut pair = stranger();
+        let hello = offering(&pair.take(true)[0], names);
+        let result = pair.server.read(&hello).map(drop);
+        assert_eq!(alert(result), NO_APPLICATION_PROTOCOL, "{names:?}");
+        assert_eq!(pair.take(false), [vec![], vec![]]);
+    }
+    // The change itself is no reason to refuse it.
+    let mut pair = stranger();
+    let hello = offering(&pair.take(true)[0], &[ALONE]);
+    assert_eq!(pair.server.read(&hello), Ok(true));
+    // Whatever isn't a ClientHello ends it as soon as it says so.
+    let mut pair = stranger();
+    assert_eq!(alert(pair.server.read(&[2, 0, 0, 9])), UNEXPECTED_MESSAGE);
+    let mut pair = stranger();
+    let short = [&[1, 0, 0, 40][..], &[3; 40]].concat();
+    assert_eq!(alert(pair.server.read(&short)), DECODE_ERROR);
+}
+
+/// After a HelloRetryRequest the client says it all again. It can't change
+/// the protocol then, after which the server has chosen what it asks.
+#[test]
+fn a_second_client_hello_names_the_same_protocol() {
+    static WEAK: Weak = Weak;
+    static FIRST: [&dyn SupportedKxGroup; 2] = [&WEAK, &provider::X25519MlKem768];
+    let _lock = lock();
+    let with = |change: Option<&'static [&'static [u8]]>| {
+        let groups = CryptoProvider {
+            kx_groups: (&FIRST[..]).into(),
+            ..provider::provider()
+        };
+        let mut pair = stranger();
+        let client = Identity::none(ALONE).with(groups, &NeverAes128);
+        let seed = seeds(1)[0].clone();
+        pair.client = Handshake::client(Arc::new(client), seed, parameters("client")).unwrap();
+        let mut hellos = 0;
+        let result = pair.run(|from_client, messages| {
+            if from_client && !messages[0].is_empty() {
+                hellos += 1;
+                if let Some(names) = change.filter(|_| hellos == 2) {
+                    messages[0] = offering(&messages[0], names);
+                }
+            }
+        });
+        assert_eq!(hellos, 2);
+        result
+    };
+    with(None).unwrap();
+    for names in [&[ALPN][..], &[ALONE, ALPN], &[]] {
+        assert_eq!(alert(with(Some(names))), NO_APPLICATION_PROTOCOL);
+    }
+}
+
+/// The most that a server shows alone gets through a client's limits, and
+/// one octet more is refused where the server is set up.
+#[test]
+fn the_longest_chain_fits_the_handshake() {
+    let _lock = lock();
+    let mut pair = stranger();
+    let mut chain = pair.peers[1].chain.clone();
+    let rest = MAX_CHAIN_OCTETS - chain[0].len() - chain[1].len();
+    chain[2] = vec![7; rest];
+    let own = Peer::pair()[1].clone();
+    let identity = |chain| identity(&own).with_server_alone(chain, ALONE);
+    let server = Arc::new(identity(chain.clone()).unwrap());
+    pair.server = Handshake::server(server, seeds(1)[1].clone(), parameters("server")).unwrap();
+    pair.peers[1] = Arc::new(Peer {
+        key: Peer::generate("second"),
+        chain: chain.clone(),
+    });
+    let mut most = 0;
+    let sent = |messages: &[Vec<u8>; 2]| messages.iter().map(Vec::len).sum::<usize>();
+    pair.run(|_, messages| most = most.max(sent(messages)))
+        .unwrap();
+    assert!(
+        most > MAX_CHAIN_OCTETS && most <= MAX_HANDSHAKE_OCTETS - 1024,
+        "{most}"
+    );
+    chain[2].push(7);
+    assert!(identity(chain).is_none());
+}
+
 /// Every message is under the handshake's hash, so no change to one of them
 /// leads to a connection.
 #[test]
@@ -688,8 +909,9 @@ fn asking() -> (Pair, Question) {
     let mut pair = Pair::new();
     let hello = pair.take(true);
     assert_eq!(pair.server.read(&hello[0]), Ok(true));
-    let question = pair.server.status().question.unwrap();
-    (pair, question)
+    let status = pair.server.status();
+    assert_eq!(status.alpn.as_deref(), Some(ALPN));
+    (pair, status.question.unwrap())
 }
 
 #[test]
@@ -704,7 +926,10 @@ fn an_answer_to_another_question_changes_nothing() {
     );
     assert_eq!(pair.server.status().question, Some(question.clone()));
     let answer = || pair_answer(&question);
-    assert_eq!(pair.server.answer(answer()), Ok(true));
+    // It has nothing to tell but that nothing is asked any more.
+    assert_eq!(pair.server.answer(answer()), Ok(false));
+    assert_eq!(pair.server.status().question, None);
+    assert_eq!(pair.server.runs(), Some(2));
     // Twice, and after the end.
     assert_eq!(pair.server.answer(answer()), Ok(false));
     let messages = pair.take(false);

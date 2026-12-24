@@ -26,6 +26,8 @@ pub mod glue {
     use crate::common::net::Peer;
 
     pub const ALPN: &[u8] = b"aspis-rpc/1";
+    /// A protocol in which the server alone shows certificates.
+    pub const ALONE: &[u8] = b"aspis-enroll/1";
 
     pub type ServerKeys = Arc<EndpointKey>;
 
@@ -45,8 +47,18 @@ pub mod glue {
     pub fn transport() -> TransportConfig {
         config::transport()
     }
+    /// Without certificates a peer is a client of the server alone, and one
+    /// with three also serves such clients.
     fn identity(me: &Peer) -> Arc<Identity> {
-        Arc::new(Identity::new(me.chain.clone(), ALPN).expect("an identity"))
+        if me.chain.is_empty() {
+            return Arc::new(Identity::none(ALONE));
+        }
+        let identity = Identity::new(me.chain.clone(), ALPN);
+        let identity = match me.chain.len() {
+            3 => identity.and_then(|i| i.with_server_alone(me.chain.clone(), ALONE)),
+            _ => identity,
+        };
+        Arc::new(identity.expect("an identity"))
     }
     pub fn endpoint(
         me: &Peer,

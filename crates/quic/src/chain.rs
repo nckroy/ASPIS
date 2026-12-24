@@ -13,6 +13,8 @@ use alloc::vec::Vec;
 /// `Certificate` in TLS 1.3's list of handshake messages (RFC 9846, section
 /// 4).
 const CERTIFICATE: u8 = 11;
+/// `ClientHello` there.
+const CLIENT_HELLO: u8 = 1;
 
 /// A handshake message whose length is there.
 pub(crate) struct Message<'a> {
@@ -40,6 +42,10 @@ impl<'a> Message<'a> {
 
     pub(crate) fn is_certificate(&self) -> bool {
         self.kind == CERTIFICATE
+    }
+
+    pub(crate) fn is_client_hello(&self) -> bool {
+        self.kind == CLIENT_HELLO
     }
 }
 
@@ -84,7 +90,7 @@ fn each<'a>(body: &'a [u8], mut take: impl FnMut(&'a [u8])) -> Option<()> {
 }
 
 /// A vector with a length of `N` octets in front, and what comes after it.
-fn vector<const N: usize>(from: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(crate) fn vector<const N: usize>(from: &[u8]) -> Option<(&[u8], &[u8])> {
     let (length, rest) = from.split_first_chunk::<N>()?;
     let length = length.iter().fold(0, |n, b| n << 8 | usize::from(*b));
     rest.split_at_checked(length)
