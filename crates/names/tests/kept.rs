@@ -1101,6 +1101,51 @@ fn a_storage_server_that_answers_late() {
     assert!(late > 500 && owed > 50 && unknown > 30);
 }
 
+/// Storage is in another manager's commit when the name service starts, for
+/// longer than one piece of the start may take. The start waits for it, says
+/// so once, and finds what is there. A bind of which no answer came is made
+/// anew too.
+#[test]
+fn a_storage_server_that_is_late_for_the_bind() {
+    let (w, run) = sampled();
+    let before = dump(&run.tree);
+    drop(run);
+    for way in [
+        Fault::TimeOutBefore,
+        Fault::TimeOutAfter,
+        Fault::CancelBefore,
+        Fault::CancelAfter,
+    ] {
+        for times in [1, 3] {
+            let mut run = Run::waiting(&w);
+            run.p.k.fault([Some(way)].repeat(times));
+            run.tree.start_waiting(COUNT);
+            let mut begun = Start::new(T);
+            let mut told = Vec::new();
+            for _ in 0..100 {
+                let from = w.node.now().max(begun.due().unwrap());
+                told.push(piece(&w, &mut begun, &mut run));
+                assert!(w.node.now() - from <= CHANGE_MS, "a piece that is too long");
+                if matches!(told.last(), Some(Told::Ready { .. })) {
+                    break;
+                }
+            }
+            told.retain(|t| *t != Told::Nothing);
+            let [Told::Authority(_), Told::Slow, Told::Found(_), last] = told[..] else {
+                panic!("{way:?}, {times}: {told:?}");
+            };
+            assert!(matches!(last, Told::Ready { .. }), "{told:?}");
+            assert_eq!(dump(&run.tree), before);
+        }
+    }
+    // A refusal is told of, and `/` isn't ready. The service goes on.
+    let mut run = Run::waiting(&w);
+    run.p.k.fault([Some(Fault::Refuse)]);
+    let told = run.start(&w);
+    assert!(told.contains(&Told::SearchFailed), "{told:?}");
+    assert_eq!(dump(&run.tree), before);
+}
+
 /// While the storage server has no time for a revert, no change is made, and
 /// each is refused in 50 s. Reading goes on.
 #[test]

@@ -7,14 +7,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use aspis_interfaces::aspis::{sequence::v1 as sequence, store::v1 as store};
+use aspis_interfaces::aspis::sequence::v1 as sequence;
 use aspis_names::kept::{
     MANAGER, Randoms,
     clients::{LONG, Sequence, Store},
 };
 use aspis_object_id::Uuid;
 use aspis_session::{
-    Binder, Buffer, Long, Session, Until, Want,
+    Buffer, Long, Session,
     testing::{MEMORY, Node, Thread},
 };
 use aspis_storage::{
@@ -284,9 +284,6 @@ impl World {
         let (k, caller) = (&p.k, p.caller());
         let grant = p.space.alloc().unwrap();
         self.site.grant_of(0, (k, grant));
-        let mut binder = Binder::new(&caller, grant);
-        let want = Want::all(&store::META, "names");
-        let mut session = binder.bind_with(&want, Until::Never).unwrap();
         let at = p.space.alloc().unwrap();
         let pages = LONG as u64 / 4096;
         k.memory(at, pages as usize);
@@ -296,12 +293,11 @@ impl World {
             answer: Vec::leak(vec![0; LONG]),
             out: Some(Buffer::new(k, p.space, at, window).unwrap()),
         };
-        assert!(session.set_long(Some(long)).is_none());
         let offered = p.space.alloc().unwrap();
         self.site.offered((k, offered));
         let numbers = Session::borrowed(&caller, offered, sequence::MINOR);
         (
-            Store::new(&caller, session),
+            Store::new(&caller, grant, long),
             Sequence::new(&caller, numbers),
             bits,
         )

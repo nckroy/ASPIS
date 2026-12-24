@@ -10,8 +10,12 @@
 //! every call here goes out through `apart`, as the storage server's own do
 //! (`aspis_storage::calls`).
 //!
-//! **A session with storage isn't bound again.** When storage ends, the root
-//! server ends the name service with it. Until then each change is refused.
+//! **Storage is bound by the first call,** within that call's time. It may be
+//! in another manager's long commit then, and that is no failure: the call is
+//! late like any other, and the next one binds. So the service answers its
+//! clients meanwhile. **The session isn't bound again.** When storage ends, the
+//! root server ends the name service with it. Until then each change is
+//! refused.
 
 use aspis_interfaces::aspis::{
     page_error::v1 as page_error,
@@ -21,7 +25,7 @@ use aspis_interfaces::aspis::{
 use aspis_object_id::{Block, Uuid, sequence::Counter};
 use aspis_random::{DRAW, Service};
 use aspis_rt::slots::CSlot;
-use aspis_session::{Caller, Kernel, Session, Until};
+use aspis_session::{Binder, Caller, Kernel, Long, NotBound, Session, Until, Want};
 use idl_rt::{
     channel::{CallOptions, WithCaps},
     error::{CallError, Disposition, Outcome},
@@ -80,27 +84,58 @@ pub(crate) fn why(e: &CallError<'_, Error<'_>>) -> Why {
     }
 }
 
-/// The storage server, by a session of the name service's grant.
+/// What an error of a bind means. A bind changes nothing in the store, so it
+/// is no matter whether the server had it.
+fn why_unbound(e: &NotBound<'_>) -> Why {
+    match e {
+        NotBound::Call(e) => match e.outcome {
+            Outcome::Unreachable | Outcome::Indeterminate => Why::Undelivered,
+            _ if e.disposition == Disposition::LATER => Why::Busy,
+            _ => Why::Refused,
+        },
+        NotBound::Short { .. } => Why::Refused,
+    }
+}
+
+/// The storage server, by the name service's grant (module docs).
 #[derive(Debug)]
 pub struct Store<'a, K: Kernel> {
     caller: Caller<'a, K>,
-    client: store::Client<Session<'a, K, LONG>>,
+    grant: CSlot,
+    /// The memory of long messages, until the session has it.
+    long: Option<Long<'a, K>>,
+    client: Option<Channel<'a, K>>,
 }
 
 impl<'a, K: Kernel> Store<'a, K> {
-    /// `session` is one of `aspis.store/1` that the caller bound with every
-    /// group ([`Binder::bind_with`]). It has room for an answer and a buffer
-    /// for a request, of [`LONG`] octets each ([`Session::set_long`]).
-    ///
-    /// [`Binder::bind_with`]: aspis_session::Binder::bind_with
-    pub fn new(caller: &Caller<'a, K>, mut session: Session<'a, K, LONG>) -> Self {
+    /// Over the grant in this slot, which stays the caller's. It calls nobody
+    /// yet. `long` has room for an answer and a buffer for a request, of
+    /// [`LONG`] octets each ([`Session::set_long`]).
+    pub fn new(caller: &Caller<'a, K>, grant: CSlot, long: Long<'a, K>) -> Self {
+        Store {
+            caller: caller.clone(),
+            grant,
+            long: Some(long),
+            client: None,
+        }
+    }
+
+    /// Binds the session. Its frame is large, and no other call needs it.
+    #[inline(never)]
+    fn bind(&mut self, by: u64) -> Result<(), Why> {
+        let caller = &self.caller;
+        let mut binder = Binder::new(caller, self.grant);
+        let want = Want::all(&store::META, "names");
+        let bound = apart(&caller.kernel, by, |_| {
+            binder.bind_with(&want, Until::At(by))
+        });
+        let mut session = bound.map_err(|e| why_unbound(&e))?;
         // A second try would have the time of the first, and what comes next
         // is decided by who makes the change.
         session.set_auto_retries(0);
-        Store {
-            caller: caller.clone(),
-            client: store::Client { channel: session },
-        }
+        drop(session.set_long(self.long.take()));
+        self.client = Some(store::Client { channel: session });
+        Ok(())
     }
 
     fn ask<R>(
@@ -108,7 +143,10 @@ impl<'a, K: Kernel> Store<'a, K> {
         by: u64,
         call: impl FnOnce(&mut Channel<'a, K>, &CallOptions, &Caller<'a, K>) -> Result<R, Why>,
     ) -> Result<R, Why> {
-        let (client, caller) = (&mut self.client, &self.caller);
+        if self.client.is_none() {
+            self.bind(by)?;
+        }
+        let (client, caller) = (self.client.as_mut().ok_or(Why::Refused)?, &self.caller);
         apart(&caller.kernel, by, |opts| call(client, opts, caller))
     }
 }

@@ -17,8 +17,9 @@
 //! | [`SEQUENCE`] | storage, by the session that it offers the root server | The numbers of new directories |
 //! | [`ENTROPY`] | the entropy service, by a grant | Their random bits |
 //!
-//! **It is ready before it has read anything,** so the boot waits for no
-//! disk. A client gets `not_ready` until the start is over.
+//! **It is ready before it has read anything,** and before it has a session
+//! with storage, so the boot waits for no disk. A client gets `not_ready`
+//! until the start is over.
 //!
 //! **It ends itself when only another run can go on**
 //! ([`Directories::must_end`]): after a commit of which nobody knows whether
@@ -33,10 +34,10 @@ use core::cell::Cell;
 
 use aspis_driver::server::offer_lifecycle;
 use aspis_driver::{Process, limit, say};
-use aspis_interfaces::aspis::{sequence::v1 as sequence, store::v1 as store};
+use aspis_interfaces::aspis::sequence::v1 as sequence;
 use aspis_names::kept::clients::{Drawn, LONG, Sequence, Store};
 use aspis_names::kept::serve::{self, News};
-use aspis_names::kept::{CHANGE_MS, Kept, NoNumbers, Trouble};
+use aspis_names::kept::{Kept, NoNumbers, Trouble};
 use aspis_names::server::{Directories, LIMITS, Names, Roles, SERVED};
 use aspis_names::start::{Told, Why};
 use aspis_rt::handoff::InPlace;
@@ -44,7 +45,7 @@ use aspis_rt::kernel::Memory;
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object;
 use aspis_rt::window::{Copier, Rw};
-use aspis_session::{Binder, Buffer, Kernel as _, Long, Parts, Rt, Session, Until, Want};
+use aspis_session::{Buffer, Kernel as _, Long, Parts, Rt, Session};
 use idl_rt::cap::CapArg;
 use idl_rt::kernel::Slot;
 
@@ -69,19 +70,10 @@ pub fn is_given(p: &Process<'_, '_>) -> bool {
     p.start.cap(STORE).is_some()
 }
 
-/// A session with storage, which has memory for a page in either direction.
-/// Storage may be in a long commit of another client's, so it has as long as
-/// a change.
+/// Storage, with memory for a page in either direction. Nobody is called yet:
+/// the start's first call binds, and storage may be busy for longer than that
+/// one has. The start goes on then, and clients are answered in between.
 fn storage<'s>(p: &mut Process<'s, '_>) -> Store<'s, Rt> {
-    let now = p.caller.kernel.now();
-    let by = now.saturating_add(p.caller.timing.counts(CHANGE_MS * 1_000_000));
-    let want = Want::all(&store::META, "names");
-    let grant = p.named(STORE);
-    let mut session: Session<'s, Rt, LONG> =
-        match Binder::new(p.caller, grant).bind_with(&want, Until::At(by)) {
-            Ok(s) => s,
-            Err(e) => panic!("no session with storage: {e:?}"),
-        };
     let slot = p.slot();
     if let Err(e) = p.start.untyped.make_memory(LONG_PAGES, &slot) {
         panic!("no memory for a long message: {e:?}");
@@ -98,13 +90,13 @@ fn storage<'s>(p: &mut Process<'s, '_>) -> Store<'s, Rt> {
     let Some(answer) = ANSWER.take() else {
         panic!("the memory was taken before");
     };
-    drop(session.set_long(Some(Long {
+    let long = Long {
         // What is copied may start anywhere in its first page.
         copier: Copier::new(p.addresses(LONG_PAGES + 1)),
         answer,
         out: Some(out),
-    })));
-    Store::new(p.caller, session)
+    };
+    Store::new(p.caller, p.named(STORE), long)
 }
 
 /// The store, over the three clients.
