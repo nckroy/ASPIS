@@ -19,9 +19,10 @@
 //! - [`slow_count`] and [`slow_shape`], written apart from the crate's own
 //!   functions, agree with them for any text. No JSON tree has more values,
 //!   more levels or a longer string than `shape` says.
-//! - What is accepted is within every limit. For what Cedar's tree is counted
-//!   for, patterns, long strings and variables in lists, [`Seen`] counts a
-//!   second time, in the JSON form that Cedar makes of the policy.
+//! - What is accepted is within every limit. For what the crate counts in
+//!   Cedar's tree, which are parts, patterns, long strings and variables in
+//!   lists, and for the depth, which Cedar counts, [`Seen`] counts a second
+//!   time, in the JSON form that Cedar makes of the policy.
 //! - A new version that is refused leaves the old one as it was.
 //! - What is refused leaves nothing behind.
 //! - A decision over what was accepted ends.
@@ -42,8 +43,8 @@
 //! on those bounds it.
 
 use aspis_policy_load::{
-    DEPTH, Kind, LEVELS, LISTED, NoContext, PATTERNS, Policies, REQUEST, Refused, STRING, Shape,
-    Size, TEXT, VALUES, WORDS, context, count, shape, worst,
+    DEPTH, Kind, LEVELS, LISTED, NoContext, PARTS, PATTERNS, Policies, REQUEST, Refused, STRING,
+    Shape, Size, TEXT, VALUES, WORDS, context, count, shape, worst,
 };
 use cedar_policy::{Authorizer, Entities, EntityUid, Request};
 use serde_json::Value;
@@ -69,6 +70,7 @@ pub const TEXT_KINDS: &[&str] = &[
     "not-utf8",
     "too-long",
     "too-many-words",
+    "many-parts",
     "long-string",
     "long-patterns",
     "many-listed",
@@ -191,53 +193,128 @@ fn of_tree(v: &Value) -> (usize, usize, usize) {
     (values, levels + 1, longest)
 }
 
-/// What a policy's conditions hold, counted in Cedar's JSON form of it.
+/// The levels of a policy's own form around its conditions: principal, action
+/// and resource, each with "and".
+const FORM: usize = 3;
+
+/// What a policy's conditions hold, counted in Cedar's JSON form of it. What
+/// Cedar evaluates twice counts twice.
 #[derive(Debug, Default)]
 struct Seen {
+    parts: usize,
     patterns: usize,
     listed: usize,
     longest: usize,
+    /// Expressions around the innermost one.
+    depth: usize,
+}
+
+/// The parts of an expression.
+#[derive(Clone, Copy)]
+enum Parts {
+    /// `true` or `false`, one part.
+    Constant,
+    Of(usize),
+}
+
+impl Parts {
+    fn count(self) -> usize {
+        match self {
+            Parts::Constant => 1,
+            Parts::Of(n) => n,
+        }
+    }
+
+    /// Both, by "and" or "or", of which Cedar makes one if they are constant.
+    fn joined(self, other: Parts) -> Parts {
+        match (self, other) {
+            (Parts::Constant, Parts::Constant) => Parts::Constant,
+            _ => Parts::Of(1 + self.count() + other.count()),
+        }
+    }
 }
 
 impl Seen {
     fn of(policy: &Value) -> Seen {
         let mut seen = Seen::default();
         let conditions = policy["conditions"].as_array().expect("its conditions");
-        for c in conditions {
-            seen.walk(&c["body"], 0);
-        }
+        let parts = conditions.iter().rev().map(|c| {
+            let parts = seen.walk(&c["body"], 0, 0);
+            match c["kind"].as_str().expect("when or unless") {
+                "when" => parts,
+                _ => Parts::Of(1 + parts.count()),
+            }
+        });
+        // Joined from the last one on, `a && (b && c)`.
+        let all = parts.reduce(|behind, one| one.joined(behind));
+        seen.parts = all.map_or(0, Parts::count);
         seen
     }
 
-    /// An expression inside `lists` lists: an object with one member, the
-    /// name of what it is and what that has.
-    fn walk(&mut self, e: &Value, lists: usize) {
+    /// An expression inside `lists` lists and `depth` expressions: an object
+    /// with one member, the name of what it is and what that has.
+    fn walk(&mut self, e: &Value, lists: usize, depth: usize) -> Parts {
+        self.depth = self.depth.max(depth);
         let (name, of) = e
             .as_object()
             .and_then(|o| o.iter().next())
             .expect("an expression");
+        let mut inside = |e: &Value, lists| self.walk(e, lists, depth + 1);
+        let of_all = |parts: &mut dyn Iterator<Item = Parts>| {
+            Parts::Of(1 + parts.map(Parts::count).sum::<usize>())
+        };
         match name.as_str() {
-            "Value" => self.longest = self.longest.max(of.as_str().map_or(0, str::len)),
-            "Var" => self.listed += lists,
-            "Slot" => {}
+            "Value" => {
+                self.longest = self.longest.max(of.as_str().map_or(0, str::len));
+                match of {
+                    Value::Bool(_) => Parts::Constant,
+                    _ => Parts::Of(1),
+                }
+            }
+            "Var" => {
+                self.listed += lists;
+                Parts::Of(1)
+            }
+            "Slot" => Parts::Of(1),
             "Set" => {
-                (of.as_array().expect("its members").iter()).for_each(|e| self.walk(e, lists + 1))
+                let members = of.as_array().expect("its members");
+                of_all(&mut members.iter().map(|e| inside(e, lists + 1)))
             }
             "Record" => {
-                (of.as_object().expect("its members").values()).for_each(|e| self.walk(e, lists))
+                let members = of.as_object().expect("its members");
+                of_all(&mut members.values().map(|e| inside(e, lists)))
+            }
+            "&&" | "||" => inside(&of["left"], lists).joined(inside(&of["right"], lists)),
+            // Cedar's tree has "not" and the opposite.
+            "!=" | ">" | ">=" => {
+                let both = [&of["left"], &of["right"]].map(|e| inside(e, lists).count());
+                Parts::Of(2 + both[0] + both[1])
+            }
+            // `e is T in f` is `e is T && e in f` in Cedar's tree.
+            "is" if of.get("in").is_some() => {
+                let twice = [&of["left"], &of["left"], &of["in"]];
+                let all = twice.map(|e| inside(e, lists).count());
+                Parts::Of(3 + all.iter().sum::<usize>())
             }
             "like" => {
-                self.walk(&of["left"], lists);
+                let left = inside(&of["left"], lists).count();
                 for part in of["pattern"].as_array().expect("a pattern") {
                     // A star, or a run of characters.
                     self.patterns += part["Literal"].as_str().map_or(1, |s| s.chars().count());
                 }
+                Parts::Of(1 + left)
             }
-            _ => {
+            _ => match of {
+                // The function or method of one of Cedar's extensions, such as
+                // `ip`, and what it is called with.
+                Value::Array(of) => of_all(&mut of.iter().map(|e| inside(e, lists))),
                 // Its operands, beside names of attributes and types.
-                let of = of.as_object().expect("its operands");
-                (of.values().filter(|v| v.is_object())).for_each(|e| self.walk(e, lists));
-            }
+                Value::Object(of) => {
+                    let of = of.values().filter(|v| v.is_object());
+                    of_all(&mut of.map(|e| inside(e, lists)))
+                }
+                _ => panic!("no operands: {e}"),
+            },
         }
     }
 }
@@ -250,7 +327,10 @@ fn within(p: &Policies, kind: Kind, text: &str) {
         (1, slow_count(text.as_bytes()), text.len())
     );
     assert!(of.octets <= TEXT && of.words <= WORDS);
-    assert!(of.patterns <= PATTERNS && of.listed <= LISTED, "{of:?}");
+    assert!(
+        of.parts <= PARTS && of.patterns <= PATTERNS && of.listed <= LISTED,
+        "{of:?}"
+    );
     let json = match kind {
         Kind::Policy => {
             assert_eq!(p.set().policies().count(), 1);
@@ -262,11 +342,14 @@ fn within(p: &Policies, kind: Kind, text: &str) {
         }
     };
     let seen = Seen::of(&json.expect("Cedar's JSON form"));
-    // Cedar's tree can name a thing twice that the text has once, as in
-    // `x is A in b`. It never has fewer.
-    assert!(
-        of.patterns >= seen.patterns && of.listed >= seen.listed && seen.longest <= STRING,
+    assert_eq!(
+        (of.parts, of.patterns, of.listed),
+        (seen.parts, seen.patterns, seen.listed),
         "{of:?}, but {seen:?}"
+    );
+    assert!(
+        seen.longest <= STRING && (seen.parts == 0 || seen.depth + FORM <= DEPTH),
+        "{seen:?}"
     );
 }
 
@@ -289,6 +372,7 @@ fn refused_kind(r: &Refused) -> &'static str {
     match r {
         Refused::TooLong(_) => "too-long",
         Refused::TooManyWords(_) => "too-many-words",
+        Refused::ManyParts => "many-parts",
         Refused::LongString(_) => "long-string",
         Refused::LongPatterns(_) => "long-patterns",
         Refused::ManyListed(_) => "many-listed",
@@ -501,6 +585,45 @@ pub fn text_seeds() -> Vec<(String, Vec<u8>)> {
              (context.s like \"a\\**\" && context.a.containsAll([1, \"b\"])) || context.b != {c: \"abc\"}",
         ),
     );
+    // Cedar's extensions, as functions and as methods.
+    for (name, text) in [
+        (
+            "ip",
+            "ip(\"10.0.0.0/8\").isLoopback() || ip(\"::1\").isInRange(ip(\"::/0\"))",
+        ),
+        ("ip-refused", "ip(\"a\").isIpv4()"),
+        (
+            "decimal",
+            "decimal(\"1.0\").lessThan(decimal(\"2.5\")) && [decimal(\"1.0\")] != context.a",
+        ),
+        (
+            "datetime",
+            "datetime(\"2024-01-01\") < context.a || \
+             datetime(\"2024-01-01\").offset(duration(\"1h\")).toDate() == 1",
+        ),
+        ("duration", "duration(\"1d2h\").toHours() == 26"),
+        (
+            "extension-of-a-list",
+            "ip([context.a, [resource]]).isInRange([{a: context}])",
+        ),
+    ] {
+        add(name, 0, &when(text));
+    }
+    // What Cedar puts together, or takes apart, before it counts as a tree.
+    for (name, text) in [
+        ("constants", when("true && false || (true && !true)")),
+        (
+            "conditions",
+            "permit(principal, action, resource) when { true } when { false } unless { 1 > 2 };"
+                .into(),
+        ),
+        (
+            "is-in",
+            when("[context.s like \"a*\", principal] is A in resource"),
+        ),
+    ] {
+        add(name, 0, &text);
+    }
     out.push(("not-utf8".into(), vec![0, b'"', 0xff, b'"']));
 
     // Each limit, and one past it.
@@ -515,9 +638,14 @@ pub fn text_seeds() -> Vec<(String, Vec<u8>)> {
     let like = |n: usize| when(&format!("context.s like \"*{}\"", "a".repeat(n - 1)));
     let string = |n: usize| when(&format!("context.s == \"{}\"", "a".repeat(n)));
     let list = |n: usize| when(&format!("[{}1] == 1", "context,".repeat(n)));
+    let parts = |n: usize| when(&worst::of_parts(n));
+    // 694 parts with 6 of them inside one another, and 1,398 with 7.
+    let doubled = |times: usize| when(&worst::twice("true", times));
     for (name, at, past) in [
         ("octets", octets(TEXT), octets(TEXT + 1)),
         ("words", words(WORDS), words(WORDS + 1)),
+        ("parts", parts(PARTS), parts(PARTS + 1)),
+        ("doubled", doubled(6), doubled(7)),
         ("pattern", like(PATTERNS), like(PATTERNS + 1)),
         ("string", string(STRING), string(STRING + 1)),
         ("listed", list(LISTED), list(LISTED + 1)),

@@ -12,6 +12,7 @@
 //! | Octets | [`TEXT`] | [`ALL_TEXT`] |
 //! | Words and signs, by [`count`] | [`WORDS`] | [`ALL_WORDS`] |
 //! | Depth of its expression, by Cedar's own count | [`DEPTH`] | |
+//! | Parts of its expression, as often as each is evaluated | [`PARTS`] | [`ALL_PARTS`] |
 //! | Octets of one string in its expression | [`STRING`] | |
 //! | Characters and stars in the patterns of its `like` | [`PATTERNS`] | [`ALL_PATTERNS`] |
 //! | Variables inside its lists | [`LISTED`] | [`ALL_LISTED`] |
@@ -29,15 +30,23 @@
 //! 64 levels let through, took 828 KB of 1 MiB. At 32 levels it is less than
 //! half. The boot test `pdp-limits` measures it.
 //!
+//! **Why parts are counted.** Cedar makes `e is T in f` into `e is T && e in f`
+//! and evaluates `e` twice. Six of them inside one another evaluate the
+//! innermost one 64 times, and are a few words more. So the words say nothing
+//! about the work, and the parts of Cedar's tree do, if each counts once for
+//! each time that the tree names it. No text without such a doubling comes
+//! near this limit, but one that is little else than numbers and signs.
+//!
 //! **Why patterns are counted.** `like` takes as long as its text times its
 //! pattern: Cedar tries the pattern again at each place of the text. A long
 //! run of letters is one word, so the count of words is no bound on that.
 //!
 //! **Why variables in lists are counted.** Cedar sorts the members of a list,
 //! and `context` in one member is one word, but all of a request to compare.
-//! 1,600 members that differ only behind it took a decision 0.7 s. Nothing
-//! else in an expression goes over a value much more often than once for each
-//! time that the policy names it, so with this limit the words bound that.
+//! 1,600 members that differ only behind it took a decision 0.7 s. No other
+//! part of an expression was found that goes over a value more than a few
+//! times, so with this limit the count of parts bounds that, as far as is
+//! known. `containsAll` is the one that goes over it most often.
 //!
 //! **A request's JSON has limits too:** [`context`] takes the text itself, and
 //! refuses it for its octets, its values, its levels or one long string before
@@ -74,6 +83,12 @@ pub const POLICIES: usize = 512;
 pub const ALL_WORDS: usize = 16_000;
 /// Octets of all of them.
 pub const ALL_TEXT: usize = 262_144;
+/// Parts of one expression in Cedar's tree: each operator, variable, value,
+/// attribute, list and object. One that the tree names twice counts twice,
+/// with all that is in it, since Cedar evaluates it twice.
+pub const PARTS: usize = 1_000;
+/// The same in all policies.
+pub const ALL_PARTS: usize = 8_000;
 /// Octets of one string in a policy's expression, and of one string or name
 /// in a request's JSON, as it is written there.
 pub const STRING: usize = 4_096;
@@ -140,6 +155,7 @@ pub enum Full {
     Policies,
     Words,
     Octets,
+    Parts,
     Patterns,
     Listed,
 }
@@ -157,6 +173,9 @@ pub enum Refused {
     NameTaken,
     /// There is none with this name to replace.
     NotThere,
+    /// Its expression has more than [`PARTS`] parts. How many isn't known:
+    /// the count ends there.
+    ManyParts,
     /// A string of its expression has more than [`STRING`] octets.
     LongString(usize),
     /// Its patterns have more than [`PATTERNS`] characters and stars.
@@ -179,6 +198,12 @@ impl fmt::Display for Refused {
                 write!(f, "more than {ALL_WORDS} words and signs in all policies")
             }
             Refused::Full(Full::Octets) => write!(f, "more than {ALL_TEXT} octets in all policies"),
+            Refused::Full(Full::Parts) => {
+                write!(
+                    f,
+                    "more than {ALL_PARTS} parts in the expressions of all policies"
+                )
+            }
             Refused::Full(Full::Patterns) => {
                 write!(
                     f,
@@ -193,6 +218,10 @@ impl fmt::Display for Refused {
             }
             Refused::NameTaken => f.write_str("another policy has this name"),
             Refused::NotThere => f.write_str("no policy has this name"),
+            Refused::ManyParts => write!(
+                f,
+                "an expression of more than {PARTS} parts, as often as each is evaluated"
+            ),
             Refused::LongString(n) => write!(f, "a string of {n} octets, more than {STRING}"),
             Refused::LongPatterns(n) => {
                 write!(f, "{n} characters of patterns, more than {PATTERNS}")
@@ -213,6 +242,8 @@ pub struct Size {
     /// Words and signs.
     pub words: usize,
     pub octets: usize,
+    /// Parts of expressions.
+    pub parts: usize,
     /// Characters and stars of patterns.
     pub patterns: usize,
     /// Variables inside lists.
@@ -225,6 +256,7 @@ impl Size {
             policies: f(self.policies, other.policies),
             words: f(self.words, other.words),
             octets: f(self.octets, other.octets),
+            parts: f(self.parts, other.parts),
             patterns: f(self.patterns, other.patterns),
             listed: f(self.listed, other.listed),
         }
@@ -244,6 +276,7 @@ impl Size {
             (self.policies, POLICIES, Full::Policies),
             (self.words, ALL_WORDS, Full::Words),
             (self.octets, ALL_TEXT, Full::Octets),
+            (self.parts, ALL_PARTS, Full::Parts),
             (self.patterns, ALL_PATTERNS, Full::Patterns),
             (self.listed, ALL_LISTED, Full::Listed),
         ]
@@ -364,6 +397,7 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
         policies: 1,
         words,
         octets,
+        parts: 0,
         patterns: 0,
         listed: 0,
     };
@@ -395,11 +429,24 @@ fn read(id: &PolicyId, kind: Kind, text: &str, others: Size) -> Result<(Made, Si
         }
     };
     if let Some(e) = expression {
+        // First, since the others look at each part as often.
+        size.parts = parts(e)?;
         size.patterns = patterns(e)?;
         size.listed = listed(e)?;
     }
     fits(size)?;
     Ok((made, size))
+}
+
+/// The parts of an expression, unless they are too many. One that Cedar's tree
+/// names twice counts twice: `subexpressions` goes to it each time.
+fn parts(expression: &ast::Expr) -> Result<usize, Refused> {
+    // Not further than that, since the doublings multiply.
+    let all = expression.subexpressions().take(PARTS + 1).count();
+    if all > PARTS {
+        return Err(Refused::ManyParts);
+    }
+    Ok(all)
 }
 
 /// The characters and stars in all patterns of an expression, unless they are
