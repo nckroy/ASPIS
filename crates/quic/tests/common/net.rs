@@ -38,6 +38,23 @@ impl Peer {
         let peers = PEERS.get_or_init(|| [Self::new("first"), Self::new("second")].map(Arc::new));
         peers.clone()
     }
+    /// The second one, with the three certificates that it shows alone.
+    pub fn three() -> Arc<Self> {
+        static PEER: OnceLock<Arc<Peer>> = OnceLock::new();
+        let peer = PEER.get_or_init(|| {
+            let mut peer = Self::new("second");
+            peer.chain.push(b"a root's certificate".to_vec());
+            Arc::new(peer)
+        });
+        peer.clone()
+    }
+    /// The first, without its certificates.
+    pub fn stranger() -> Arc<Self> {
+        Arc::new(Self {
+            key: Self::first_key(),
+            chain: Vec::new(),
+        })
+    }
     /// The first peer's private key, for an impostor.
     pub fn first_key() -> CompositeSigningKey {
         Self::generate("first")
