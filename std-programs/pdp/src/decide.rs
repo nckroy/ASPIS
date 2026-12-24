@@ -129,8 +129,22 @@ fn has_ended(token: Option<&Token>, date: Option<Moment>) -> bool {
 }
 
 impl Rules {
-    /// Decides one question.
+    /// Decides one question, and counts it.
     pub(crate) fn decide(
+        &mut self,
+        at: &At<'_>,
+        turn: &Turn<'_>,
+        subject: &ObjectId,
+        context: &Context,
+        asked: &Question<'_>,
+    ) -> Result<Decided, Stop> {
+        let decided = self.weigh(at, turn, subject, context, asked)?;
+        self.decided.all += 1;
+        self.decided.denied += u64::from(decided == Decided::Denied);
+        Ok(decided)
+    }
+
+    fn weigh(
         &mut self,
         at: &At<'_>,
         turn: &Turn<'_>,

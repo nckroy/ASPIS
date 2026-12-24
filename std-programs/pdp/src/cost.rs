@@ -45,3 +45,27 @@ pub const ACCOUNT: Duration = Duration::from_secs(8);
 /// up to [`ACCOUNT`]. So a caller that asks without end has half of the time,
 /// and the others have the rest.
 pub const SHARE: u32 = 2;
+
+/// What a caller is told to wait while the policies are read. Each of its tries
+/// lets the server read one text more.
+pub const READING: Duration = Duration::from_millis(100);
+
+/// The most often that a caller which has seen a newer tree (`min_epoch`) has
+/// the replica look for a new root at once. Else its number alone could keep
+/// the replica asking.
+pub const NEWER: Duration = Duration::from_secs(1);
+
+/// How often the date is asked for. In between, the node's count goes on from
+/// it.
+pub const DATE: Duration = Duration::from_secs(10);
+
+/// When it is asked for again, if there was none.
+pub const DATE_AGAIN: Duration = Duration::from_secs(5);
+
+/// How old a date may be. Then nobody knows the date, and a grant that ends
+/// some day gives nothing.
+pub const DATE_KEPT: Duration = Duration::from_secs(30);
+
+/// How much faster than the node's count the true time may go: one part in this
+/// many, as `aspis-time` has it.
+pub const DRIFT: u32 = 10_000;

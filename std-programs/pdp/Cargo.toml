@@ -46,16 +46,20 @@ aspis-authzen.workspace = true
 idl-rt.workspace = true
 # The hash of a request in a page's token.
 aspis-crypto.workspace = true
+# The server: the call protocol over the kernel's IPC, `aspis.pdp/1`, and the
+# node's copy of the tree.
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+aspis-rt.workspace = true
+aspis-session.workspace = true
+aspis-tree-replica.workspace = true
 
 # The program's alone, which only the target has.
 [target.'cfg(target_os = "none")'.dependencies]
-aspis-rt.workspace = true
 aspis-std-glue.workspace = true
-# The secret key of its hash maps: the entropy service's client, and what a
-# session with it takes. All of them are `no_std`.
-aspis-call.workspace = true
+# The secret key of its hash maps: the entropy service's client. It is `no_std`,
+# and so is all that it needs.
 aspis-random.workspace = true
-aspis-session.workspace = true
 zeroize.workspace = true
 
 [lints]
