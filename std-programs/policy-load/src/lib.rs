@@ -82,8 +82,10 @@ pub use templates::Templates;
 
 /// Octets of one text (ADR 0084).
 pub const TEXT: usize = 49_152;
-/// Words and signs of one text.
-pub const WORDS: usize = 2_000;
+/// Words and signs of one text. **This bounds how long Cedar takes to refuse
+/// one:** after an error its parser takes a little more than the square of them,
+/// 0.2 s for 2,000 on the development Mac, in ASPIS's heap.
+pub const WORDS: usize = 1_000;
 /// Levels of one expression, by Cedar's count. The policy's own form takes a
 /// few, so a chain of "or" may have 30 operands.
 pub const DEPTH: usize = 32;

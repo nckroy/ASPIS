@@ -33,7 +33,7 @@ use aspis_policy::{
     shipped::SHIPPED,
 };
 use aspis_policy_load::{
-    Kind, Policies, Schemas, TEXT, Templates,
+    Kind, Policies, Refused, Schemas, TEXT, Templates, WORDS,
     ask::{Asking, Verdict, verdict},
     tree::{Building, STATICS, Statics, Step},
     worst::{self, schemas},
@@ -637,11 +637,31 @@ fn people() {
 }
 
 /// The set that takes longest to read: each step is a piece of its own, while
-/// the server goes on to answer nobody.
+/// the server goes on to answer nobody. **A text that Cedar refuses takes
+/// longest.** The policy service writes none, and the set ends with it.
 fn building() {
+    let junk = |open: &str, times: usize, more: &str| {
+        worst::words(&format!("{}{}", worst::INSIDE, open.repeat(times)), more)
+    };
+    for (what, text) in [
+        ("open brackets, then numbers", junk("(", 480, "1 ")),
+        ("fewer of them", junk("(", 250, "1 ")),
+        ("open lists", junk("[1,", 120, ") ")),
+        ("open objects", junk("{a:", 120, ") ")),
+        ("open conditions", junk("(if a then b else ", 60, ", ")),
+        ("the same, more", junk("(if a then b else ", 90, ", ")),
+        ("without brackets", junk("if ", 480, "1 ")),
+    ] {
+        let start = Instant::now();
+        let answer = Policies::new().load(Kind::Policy, "p", &text);
+        let took = start.elapsed();
+        assert!(matches!(answer, Err(Refused::Unreadable(_))), "{answer:?}");
+        say(&format!("    refused, {what}: {:.2} ms", ms(took)));
+        held(what, took);
+    }
     let texts = [
-        ("numbers", worst::flat(aspis_policy_load::WORDS)),
-        ("records", worst::records(aspis_policy_load::WORDS)),
+        ("numbers", worst::flat(WORDS)),
+        ("records", worst::records(WORDS)),
         ("comparisons", worst::comparisons()),
         ("short ones", worst::chain(2)),
         (
@@ -661,14 +681,7 @@ fn building() {
     ];
     for (what, text) in texts {
         let mut tree = Flat::default();
-        let fits = 8;
-        let n = if text.len() > 20_000 {
-            4
-        } else if what == "short ones" {
-            48
-        } else {
-            fits
-        };
+        let n = worst::a_set(&text).len().min(STATICS);
         for i in 0..n {
             tree.put(policy(&format!("p{i}"), &text));
         }
@@ -849,6 +862,8 @@ fn grants(objects: u64, octets: usize) {
     }
 }
 
+const HEAD: &str = "permit(principal in ?principal, action in [aspis::Action::\"@g\"], resource in ?resource) when { ";
+
 /// Loads, comparisons and Cedar's answers for single templates at their limits.
 fn templates() {
     let schemas = Schemas::join(schemas::to_validate().iter().map(|t| &**t)).unwrap();
@@ -867,14 +882,11 @@ fn templates() {
         held(what, took);
     }
     for (what, text) in [
-        ("numbers", worst::flat(1_980)),
-        ("records", worst::records(1_980)),
-        ("comparisons", worst::comparisons()),
+        ("numbers", worst::flat(WORDS - 20)),
+        ("records", worst::records(WORDS - 20)),
+        ("comparisons", worst::comparisons_of(Kind::Template, HEAD)),
     ] {
-        let text = text.replace(
-            worst::INSIDE,
-            "permit(principal in ?principal, action in [aspis::Action::\"@g\"], resource in ?resource) when { ",
-        );
+        let text = text.replace(worst::INSIDE, HEAD);
         let mut all = Templates::new();
         let start = Instant::now();
         let loaded = all.load("a", &text);
