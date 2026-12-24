@@ -162,7 +162,9 @@ const MAX_CORES: usize = 8;
 /// windows: ranges of its own space that nothing else uses.
 const IMAGE_VIEW: u64 = 0x0000_5000_0000_0000;
 const WINDOW: u64 = 0x0000_6000_0000_0000;
-const WINDOW_PAGES: u64 = 1024;
+/// 8 MiB. The engine maps a whole executable at once, and `test-call`'s file
+/// has more than 4 MiB with its debug information, which the image keeps.
+const WINDOW_PAGES: u64 = 2048;
 const BLOCKS: u64 = 0x0000_6100_0000_0000;
 const BLOCK_PAGES: u64 = 16;
 
