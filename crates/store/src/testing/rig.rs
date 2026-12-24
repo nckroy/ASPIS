@@ -496,6 +496,12 @@ pub fn forget_frames<D: BlockDevice, S: Source>(
     Ok(())
 }
 
+/// Frees a block that the tree still names, as only a bug could. Whoever
+/// frees it again is told so.
+pub fn free_a_named_block<D: BlockDevice, S: Source>(engine: &mut Engine<'_, D, S>, block: u64) {
+    assert!(engine.tree().space.release(block, false), "{block} is free");
+}
+
 /// Checks that every page the tree names is on the disk.
 pub fn check_pages<D: BlockDevice, S: Source>(
     engine: &mut Engine<'_, D, S>,

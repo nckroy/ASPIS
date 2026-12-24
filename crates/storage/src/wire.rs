@@ -568,7 +568,7 @@ impl<M: Machine> store::Server for On<'_, '_, '_, M> {
         let noted = self.server.managers.note(payer, manager);
         let last = noted.ok_or_else(|| Fail::rpc(internal()))?.last;
         let after = last.filter(|_| !req.from_start);
-        // If it fails, the next call finds again what this one had.
+        // If it fails, it had found nothing, and the next call begins there.
         let found = self.server.objects(manager, after).map_err(fail)?;
         if let Some(m) = self.server.managers.note(payer, manager) {
             m.last = found.last();

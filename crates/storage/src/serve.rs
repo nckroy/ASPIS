@@ -1128,6 +1128,10 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// objects or after [`SEARCH_MS`], and looks at one at least. So the search
     /// always goes on, whosever the objects are and however slow the disk is.
     ///
+    /// It also ends where the store fails, if it has passed an object by then.
+    /// The next call fails there at once. So a manager has all of its objects
+    /// that come before a node of the tree that nobody can read.
+    ///
     /// The memory server is looked for between two objects. What it asks for is
     /// done after this call, which is soon enough.
     pub fn objects(&mut self, manager: u32, after: Option<ObjectId>) -> Result<Listed, Refused> {
@@ -1139,9 +1143,14 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
         };
         let from = self.now();
         for _ in 0..MOST_LOOKED_AT {
-            let Some((id, is_its)) = self.with(|s| s.next_owned(found.last, manager))? else {
-                found.done = true;
-                break;
+            let (id, is_its) = match self.with(|s| s.next_owned(found.last, manager)) {
+                Ok(Some(next)) => next,
+                Ok(None) => {
+                    found.done = true;
+                    break;
+                }
+                Err(_) if found.last != after => break,
+                Err(e) => return Err(e),
             };
             found.last = Some(id);
             if is_its && let Some(place) = found.ids.get_mut(found.count) {

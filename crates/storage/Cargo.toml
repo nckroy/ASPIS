@@ -102,6 +102,10 @@ name = "search"
 path = "tests/search.rs"
 
 [[test]]
+name = "damage"
+path = "tests/damage.rs"
+
+[[test]]
 name = "pager"
 path = "tests/pager.rs"
 

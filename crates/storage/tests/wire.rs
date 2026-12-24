@@ -1367,8 +1367,8 @@ fn a_lost_answer_of_a_search() {
     assert_eq!(c.objects(false), Ok((all[32..].to_vec(), true)));
 }
 
-/// The disk fails in the middle of a call. The next one finds what that one
-/// had found, and goes on.
+/// The disk fails in the middle of a call, which gives what it has found by
+/// then. The next one fails at once, or goes on there when the disk works.
 #[test]
 fn a_search_loses_nothing_to_a_disk_that_fails() {
     let w = World::new();
@@ -1385,21 +1385,37 @@ fn a_search_loses_nothing_to_a_disk_that_fails() {
         c.commit(&[n]).unwrap();
     }
     let all: Vec<_> = (0..12).map(object).collect();
-    let mut failed = 0;
-    for after in 0..8 {
+    let failed = || Err(Said::failed("media_error"));
+    let (mut at_once, mut later) = (0, 0);
+    for after in 0..12 {
         w.restart();
         let mut c = Client::new(&w, FIRST);
         w.around.disk.fault(|d| d.fail_read(after, true));
-        let got = c.objects(true);
+        let mut found = match c.objects(true) {
+            Ok((all, true)) => {
+                assert_eq!(all.len(), 12);
+                continue;
+            }
+            Ok((some, false)) => {
+                assert!(!some.is_empty());
+                later += 1;
+                some
+            }
+            Err(e) => {
+                assert_eq!(Err(e), failed());
+                at_once += 1;
+                vec![]
+            }
+        };
+        assert_eq!(c.objects(false), failed());
         w.around.disk.mend();
-        if got.is_err() {
-            assert_eq!(got, Err(Said::failed("media_error")));
-            failed += 1;
-            assert_eq!(c.objects(false), Ok((all.clone(), true)));
-        }
+        let (rest, done) = c.objects(false).unwrap();
+        assert!(done);
+        found.extend(rest);
+        assert_eq!(found, all, "after {after} reads");
     }
-    println!("{failed} failed");
-    assert!(failed >= 3, "{failed}");
+    println!("{at_once} failed at once, {later} later");
+    assert!(at_once > 0 && later >= 3, "{at_once} {later}");
 }
 
 // ---- Time ------------------------------------------------------------------------
