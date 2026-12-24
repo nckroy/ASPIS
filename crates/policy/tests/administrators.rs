@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The policies that ship, who the administrators are, and each way in which
+//! a set could take away the last one.
+
+mod common;
+
+use aspis_object_id::{Class, ObjectId};
+use aspis_policy::{
+    Change, Denial, No,
+    administrators::{active as administrators, group as administrators_group},
+    keeps_an_administrator,
+    records::Nothing,
+    shipped::{
+        ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, SHIPPED, Same, Shipped,
+        TOKEN_CEILING,
+    },
+};
+use aspis_tree::{
+    Key, Path, Prefix,
+    record::{PrincipalKind as Kind, PrincipalState as State},
+};
+use common::*;
+
+const ADMINS: u64 = 0;
+
+fn admins() -> ObjectId {
+    group(ADMINS)
+}
+
+/// A realm with both policies, and one administrator among others.
+fn realm() -> Flat {
+    let mut tree = Flat::default();
+    tree.put(realm_record(id(0, Class::REALM)))
+        .put(shipped(&ADMINISTRATORS_ASK, admins()))
+        .put(shipped(&ADMINISTRATORS_CHANGE, admins()))
+        .put(group_record(admins(), &[]))
+        .put(group_record(group(1), &[]))
+        .put(active(person(1), &[admins()]))
+        .put(active(person(2), &[group(1)]))
+        .put(active(person(3), &[]));
+    tree
+}
+
+fn keeps(tree: &Flat, changes: impl IntoIterator<Item = Change<'static>>) -> Result<bool, No> {
+    keeps_an_administrator(tree, &set(changes))
+}
+
+/// The same with records.
+fn keeps_with(
+    tree: &Flat,
+    records: &[(Path, Vec<u8>)],
+    others: &[Change<'static>],
+) -> Result<bool, No> {
+    let puts = records.iter().map(put);
+    keeps_an_administrator(tree, &set(puts.chain(others.iter().copied())))
+}
+
+#[test]
+fn the_shipped_texts_are_known_again() {
+    let names: Vec<_> = SHIPPED.iter().map(|s| s.name).collect();
+    assert_eq!(
+        names,
+        [
+            "token-ceiling",
+            "external-principals",
+            "administrators-ask",
+            "administrators-change"
+        ]
+    );
+    for (shipped, names_somebody) in [
+        (TOKEN_CEILING, false),
+        (EXTERNAL_PRINCIPALS, false),
+        (ADMINISTRATORS_ASK, true),
+        (ADMINISTRATORS_CHANGE, true),
+    ] {
+        assert_eq!(Shipped::named(shipped.name), Some(shipped));
+        let text = shipped.text(&admins());
+        assert!(text.starts_with("// SPDX-FileCopyrightText:"));
+        assert!(!text.contains("{{") && text.ends_with("\n"), "{text}");
+        let same = if names_somebody {
+            Same::For(admins())
+        } else {
+            Same::Alone
+        };
+        assert_eq!(shipped.same(&text), Some(same));
+        // Once, or the text of one group could be taken for another's.
+        let id = admins().to_string();
+        assert_eq!(text.matches(&id).count(), usize::from(names_somebody));
+        assert_eq!(
+            text.matches("aspis::group::").count(),
+            text.matches(&id).count()
+        );
+        // Any other text isn't it.
+        for other in [
+            text.replacen("principal", "principal ", 1),
+            format!("{text}\n"),
+            text.trim_end().to_string(),
+            text.replace("SPDX", "spdx"),
+            String::new(),
+        ] {
+            assert_eq!(shipped.same(&other), None);
+        }
+        if names_somebody {
+            for no_group in [
+                person(1).to_string(),
+                id.to_uppercase(),
+                format!("{id}\", aspis::group::\"{id}"),
+                String::new(),
+                "{{administrators}}".into(),
+            ] {
+                assert_eq!(shipped.same(&text.replace(&id, &no_group)), None);
+            }
+        }
+        for other in SHIPPED {
+            assert_eq!(other.same(&text).is_some(), other == shipped);
+        }
+    }
+    assert_eq!(Shipped::named("administrators"), None);
+}
+
+/// From `administrators-change`, and from `administrators-ask` until a realm
+/// has the first. Two groups, or a text that isn't the shipped one, are no
+/// answer.
+#[test]
+fn two_policies_name_the_administrators() {
+    let no = Err(No::Denied(Denial::Administrators));
+    let mut tree = Flat::default();
+    assert_eq!(administrators_group(&tree), no);
+    tree.put(shipped(&ADMINISTRATORS_ASK, admins()));
+    assert_eq!(administrators_group(&tree), Ok(admins()));
+    tree.put(shipped(&ADMINISTRATORS_CHANGE, admins()));
+    assert_eq!(administrators_group(&tree), Ok(admins()));
+    tree.put(shipped(&ADMINISTRATORS_CHANGE, group(1)));
+    assert_eq!(administrators_group(&tree), no);
+    tree.put(shipped(&ADMINISTRATORS_ASK, group(1)));
+    assert_eq!(administrators_group(&tree), Ok(group(1)));
+
+    // The first is there and says nothing clear, so the second isn't asked.
+    let (path, _) = shipped(&ADMINISTRATORS_CHANGE, admins());
+    let changed = ADMINISTRATORS_CHANGE.text(&group(1)) + " ";
+    tree.put(policy(ADMINISTRATORS_CHANGE.name, &changed));
+    assert_eq!(administrators_group(&tree), no);
+    tree.put((path, vec![1]));
+    assert_eq!(administrators_group(&tree), no);
+    tree.revoke(Prefix::whole(&path));
+    assert_eq!(administrators_group(&tree), no);
+    // The first counts alone, once it is there.
+    let mut tree = Flat::default();
+    tree.put(shipped(&ADMINISTRATORS_CHANGE, admins()));
+    assert_eq!(administrators_group(&tree), Ok(admins()));
+    tree.put(policy(
+        ADMINISTRATORS_ASK.name,
+        "forbid (principal, action, resource);",
+    ));
+    assert_eq!(administrators_group(&tree), Ok(admins()));
+}
+
+/// Each way to lose the last administrator is a no.
+#[test]
+fn the_last_administrator_stays() {
+    let tree = realm();
+    assert_eq!(administrators(&tree, 9), Ok(vec![person(1)]));
+    assert_eq!(keeps(&tree, []), Ok(true));
+    assert_eq!(keeps(&tree, [revoke(&person(2))]), Ok(true));
+
+    let no = Ok(false);
+    assert_eq!(keeps(&tree, [revoke(&person(1))]), no);
+    let path = Key::Principal(person(1)).path();
+    assert_eq!(keeps(&tree, [Change::Delete { path }]), no);
+    let authority = Prefix::new(&path, 8 * 17).unwrap();
+    assert_eq!(keeps(&tree, [Change::Revoke { prefix: authority }]), no);
+    assert_eq!(keeps(&tree, [revoke(&admins())]), no);
+    let path = Key::Principal(admins()).path();
+    assert_eq!(keeps(&tree, [Change::Delete { path }]), no);
+    for record in [
+        // Suspended, not yet in use, or in a state that nobody knows.
+        principal(person(1), Kind::PERSON, State::SUSPENDED, &[admins()]),
+        principal(person(1), Kind::PERSON, State::ADMITTED, &[admins()]),
+        principal(person(1), Kind::PERSON, State(9), &[admins()]),
+        // No longer a person.
+        principal(person(1), Kind::SERVICE, State::ACTIVE, &[admins()]),
+        principal(person(1), Kind::EXTERNAL, State::ACTIVE, &[admins()]),
+        // Taken out of the group, or put into one beside it that is gone, so
+        // that the person is denied everything.
+        active(person(1), &[]),
+        active(person(1), &[group(1)]),
+        active(person(1), &[admins(), group(9)]),
+        // A record that nobody can read.
+        (Key::Principal(person(1)).path(), vec![7; 40]),
+    ] {
+        assert_eq!(keeps_with(&tree, &[record], &[]), no);
+    }
+    // The policies: another group, none, or a text of somebody's own.
+    let unclear = Err(No::Denied(Denial::Administrators));
+    let one = [shipped(&ADMINISTRATORS_CHANGE, group(1))];
+    assert_eq!(keeps_with(&tree, &one, &[]), unclear);
+    let path = Key::policy(ADMINISTRATORS_CHANGE.name).path();
+    let gone = Change::Revoke {
+        prefix: Prefix::whole(&path),
+    };
+    assert_eq!(keeps(&tree, [gone]), unclear);
+    // A set that the tree wouldn't take.
+    let twice = [revoke(&person(3)), revoke(&person(3))];
+    let refused = Err(No::Denied(Denial::Changes));
+    assert_eq!(keeps_an_administrator(&tree, &twice), refused);
+}
+
+/// Another one who is left is enough, and has to be left by the whole set.
+#[test]
+fn one_who_is_left_is_enough() {
+    let mut tree = realm();
+    tree.put(active(person(4), &[admins()]));
+    assert_eq!(administrators(&tree, 9), Ok(vec![person(1), person(4)]));
+    assert_eq!(administrators(&tree, 1), Ok(vec![person(1)]));
+    assert_eq!(keeps(&tree, [revoke(&person(1))]), Ok(true));
+    assert_eq!(keeps(&tree, [revoke(&person(4))]), Ok(true));
+    // Two in one set.
+    let both = [revoke(&person(1)), revoke(&person(4))];
+    assert_eq!(keeps(&tree, both), Ok(false));
+    let out = [active(person(1), &[])];
+    assert_eq!(keeps_with(&tree, &out, &[revoke(&person(4))]), Ok(false));
+
+    // A new one in the same set as the last one leaves.
+    let tree = realm();
+    let new = [active(person(3), &[admins()])];
+    assert_eq!(keeps_with(&tree, &new, &[revoke(&person(1))]), Ok(true));
+    // A new group for the administrators, with both policies.
+    let new = [
+        shipped(&ADMINISTRATORS_ASK, group(1)),
+        shipped(&ADMINISTRATORS_CHANGE, group(1)),
+    ];
+    assert_eq!(keeps_with(&tree, &new, &[revoke(&admins())]), Ok(true));
+}
+
+/// Through groups in the administrators' group, as many levels as count.
+#[test]
+fn an_administrator_may_be_in_a_group_in_the_group() {
+    let mut tree = realm();
+    tree.put(active(person(1), &[]))
+        .put(group_record(group(1), &[admins()]));
+    assert_eq!(administrators(&tree, 9), Ok(vec![person(2)]));
+    // The link between the groups goes, or the group between them.
+    let cut = [group_record(group(1), &[])];
+    assert_eq!(keeps_with(&tree, &cut, &[]), Ok(false));
+    assert_eq!(keeps(&tree, [revoke(&group(1))]), Ok(false));
+
+    // The administrators at the eighth level, and at the ninth.
+    for (between, want) in [(7, true), (8, false)] {
+        let mut tree = realm();
+        for n in 10..10 + between {
+            let above = if n + 1 == 10 + between {
+                admins()
+            } else {
+                group(n + 1)
+            };
+            tree.put(group_record(group(n), &[above]));
+        }
+        tree.put(active(person(1), &[group(10)]));
+        assert_eq!(keeps(&tree, []), Ok(want), "{between}");
+    }
+    // A circle around them does no harm.
+    let mut tree = realm();
+    tree.put(group_record(admins(), &[group(1)]))
+        .put(group_record(group(1), &[admins()]));
+    assert_eq!(administrators(&tree, 9), Ok(vec![person(1), person(2)]));
+}
+
+/// Each person's groups are counted for themselves: many people don't use up
+/// the bound of one answer.
+#[test]
+fn the_last_of_many_is_found() {
+    let mut tree = realm();
+    tree.put(active(person(1), &[]));
+    for n in 0..600 {
+        tree.put(group_record(group(100 + n), &[]));
+        tree.put(active(person(100 + n), &[group(100 + n)]));
+    }
+    assert_eq!(administrators(&tree, 9), Ok(vec![]));
+    tree.put(active(person(5_000), &[admins()]));
+    assert_eq!(administrators(&tree, 9), Ok(vec![person(5_000)]));
+}
+
+/// A realm's first set makes its administrators itself.
+#[test]
+fn the_first_set_brings_its_own() {
+    let first: Vec<_> = realm().records.into_iter().collect();
+    let changes = set(first.iter().map(put));
+    assert_eq!(keeps_an_administrator(&Nothing, &changes), Ok(true));
+    let (person, _) = active(person(1), &[]);
+    let without: Vec<_> = changes
+        .iter()
+        .filter(|c| c.place() != Prefix::whole(&person))
+        .copied()
+        .collect();
+    assert_eq!(keeps_an_administrator(&Nothing, &without), Ok(false));
+}

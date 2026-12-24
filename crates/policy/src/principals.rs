@@ -1,0 +1,300 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Who may ask, and in which groups a principal is.
+//!
+//! **Anything that isn't known denies:** a principal or a group that is
+//! missing or revoked, that can't be read, or whose kind or state this
+//! version doesn't know (ADR 0085, rule 13).
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+
+use aspis_object_id::{Class, ObjectId};
+use aspis_tree::{
+    Path,
+    key::Key,
+    record::{Entry, PrincipalKind, PrincipalState},
+};
+use aspis_tree_replica::tree::Held;
+
+use crate::{
+    Denial, No, limits,
+    records::{At, Records, read},
+};
+
+/// The one action that a node may ask for before it is active: its own
+/// enrollment (C36).
+pub const ENROLL: &str = "aspis.ca/1/enroll";
+
+/// **Whether a question goes on to the policies at all,** by who asks it. The
+/// policies then decide.
+///
+/// Whoever is active may ask for anything. Beyond that there is one exception:
+/// a node that was admitted to the realm and isn't active yet may ask for
+/// [`ENROLL`], by exactly that name. No policy can say this, since the schema
+/// gives a policy the principal's kind and not its state.
+///
+/// It is for the subject of a question alone. For a principal that a question
+/// names, it is [`may_be_named`].
+pub fn may_ask(state: PrincipalState, kind: PrincipalKind, action: &str) -> bool {
+    may_be_named(state, kind)
+        || (state == PrincipalState::ADMITTED && kind == PrincipalKind::NODE && action == ENROLL)
+}
+
+/// Whether a principal that a question names, in an attribute or as the node
+/// that it comes from, counts: it is active, and of a known kind.
+pub fn may_be_named(state: PrincipalState, kind: PrincipalKind) -> bool {
+    state == PrincipalState::ACTIVE
+        && matches!(
+            kind,
+            PrincipalKind::PERSON
+                | PrincipalKind::SERVICE
+                | PrincipalKind::NODE
+                | PrincipalKind::EXTERNAL
+        )
+}
+
+/// **What a principal counts as that an attribute names, such as an object's
+/// owner, once it is revoked.** Claude's default, until the project owner
+/// answers the question of C32's plan: the object is closed to everybody, as
+/// ADR 0085, rule 13 has it.
+///
+/// This function is the one place that says so. To keep such objects open,
+/// give a [`Principal`] in no group here, of a kind that a policy can name:
+/// [`People::named`] takes it as it is.
+///
+/// It is for a principal that was itself revoked, and that an attribute
+/// names. One that isn't in the tree, that is suspended, or whose group was
+/// revoked always denies, and so does a revoked node that asks for somebody.
+fn revoked_and_named(_: ObjectId) -> Result<Principal, No> {
+    Err(Denial::Revoked.into())
+}
+
+/// The records of the tree that an answer rests on: a set of at most
+/// [`limits::DEPENDS`] paths.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Depends(BTreeSet<Path>);
+
+impl Depends {
+    /// Nothing yet.
+    pub const fn new() -> Self {
+        Self(BTreeSet::new())
+    }
+
+    /// Adds a path. One that is there already takes no more room.
+    pub fn add(&mut self, path: Path) -> Result<(), No> {
+        if self.0.len() >= limits::DEPENDS && !self.0.contains(&path) {
+            return Err(No::Limit);
+        }
+        self.0.insert(path);
+        Ok(())
+    }
+
+    /// The paths, in order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Path> {
+        self.0.iter()
+    }
+
+    /// Whether a path is there.
+    pub fn contains(&self, path: &Path) -> bool {
+        self.0.contains(path)
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// A principal, with every group that it is in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Principal {
+    /// Its ID.
+    pub id: ObjectId,
+    /// What it is.
+    pub kind: PrincipalKind,
+    /// Whether it may act.
+    pub state: PrincipalState,
+    /// The groups that it is directly in.
+    pub groups: Vec<ObjectId>,
+    /// The groups that it is in at any level.
+    pub all: BTreeSet<ObjectId>,
+}
+
+impl Principal {
+    /// Whether a grant for `grantee` is one for this principal.
+    pub fn is_or_is_in(&self, grantee: &ObjectId) -> bool {
+        self.id == *grantee || self.all.contains(grantee)
+    }
+}
+
+/// The principals and groups of one question, read from the tree once each,
+/// and the records that they rest on.
+pub struct People<'a> {
+    records: &'a dyn Records,
+    principals: BTreeMap<ObjectId, Principal>,
+    /// Each group that was read, and the groups that it is directly in.
+    groups: BTreeMap<ObjectId, Vec<ObjectId>>,
+    /// The groups that were gone up from because an attribute names them.
+    walked: BTreeSet<ObjectId>,
+    /// The record of each of them.
+    pub depends: Depends,
+}
+
+impl<'a> People<'a> {
+    /// Nobody yet.
+    pub const fn new(records: &'a dyn Records) -> Self {
+        Self {
+            records,
+            principals: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            walked: BTreeSet::new(),
+            depends: Depends::new(),
+        }
+    }
+
+    /// Reads who asks for `action`, with its groups at all levels.
+    /// [`may_ask`] is the rule.
+    pub fn subject(&mut self, id: &ObjectId, action: &str) -> Result<&Principal, No> {
+        self.principal(id, |p| may_ask(p.state, p.kind, action))
+    }
+
+    /// Reads a principal that an attribute of the object names, with its
+    /// groups at all levels. [`may_be_named`] is the rule.
+    pub fn named(&mut self, id: &ObjectId) -> Result<&Principal, No> {
+        let path = Key::Principal(*id).path();
+        if matches!(self.records.get(&path)?, Held::Revoked { .. }) {
+            self.depends.add(path)?;
+            let principal = revoked_and_named(*id)?;
+            return Ok(self.principals.entry(*id).or_insert(principal));
+        }
+        self.principal(id, |p| may_be_named(p.state, p.kind))
+    }
+
+    /// Reads the node that a question comes from. One that was revoked denies
+    /// in any case, and so does one that isn't a node.
+    pub fn node(&mut self, id: &ObjectId) -> Result<&Principal, No> {
+        let node = self.principal(id, |p| may_be_named(p.state, p.kind))?;
+        if node.kind != PrincipalKind::NODE {
+            return Err(Denial::NotThat.into());
+        }
+        Ok(node)
+    }
+
+    /// Reads a group that an attribute of the object names, with the groups
+    /// that it is in, at all levels.
+    pub fn group(&mut self, id: &ObjectId) -> Result<(), No> {
+        if !self.walked.contains(id) {
+            let direct = self.group_record(id)?.clone();
+            self.above(&direct)?;
+            self.walked.insert(*id);
+        }
+        Ok(())
+    }
+
+    /// Every principal that was read.
+    pub fn principals(&self) -> impl ExactSizeIterator<Item = &Principal> {
+        self.principals.values()
+    }
+
+    /// Every group that was read, and the groups that it is directly in.
+    pub fn groups(&self) -> impl ExactSizeIterator<Item = (&ObjectId, &[ObjectId])> {
+        self.groups.iter().map(|(id, of)| (id, of.as_slice()))
+    }
+
+    fn principal(
+        &mut self,
+        id: &ObjectId,
+        may: impl FnOnce(&Principal) -> bool,
+    ) -> Result<&Principal, No> {
+        if !self.principals.contains_key(id) {
+            let principal = self.load(id)?;
+            self.principals.insert(*id, principal);
+        }
+        // Each use asks its own rule: who may ask to be enrolled may still not
+        // be named.
+        match self.principals.get(id) {
+            Some(principal) if may(principal) => Ok(principal),
+            _ => Err(Denial::NotActive.into()),
+        }
+    }
+
+    fn load(&mut self, id: &ObjectId) -> Result<Principal, No> {
+        let key = Key::Principal(*id);
+        self.depends.add(key.path())?;
+        let Entry::Principal(record) = entry(self.records, &key)? else {
+            return Err(Denial::NotThat.into());
+        };
+        let groups: Vec<_> = record.groups.iter().map(ObjectId::from_octets).collect();
+        let all = self.above(&groups)?;
+        Ok(Principal {
+            id: *id,
+            kind: record.kind,
+            state: record.state,
+            groups,
+            all,
+        })
+    }
+
+    /// Reads these groups and all above them, a level at a time, so that a
+    /// group's level is that of the shortest way to it. One that was seen
+    /// isn't gone up from again, so a circle ends.
+    pub(crate) fn above(&mut self, direct: &[ObjectId]) -> Result<BTreeSet<ObjectId>, No> {
+        let mut all: BTreeSet<ObjectId> = direct.iter().copied().collect();
+        let mut level: Vec<ObjectId> = all.iter().copied().collect();
+        let mut levels = 0;
+        while !level.is_empty() {
+            levels += 1;
+            if levels > limits::GROUP_LEVELS {
+                return Err(No::Limit);
+            }
+            let mut next = Vec::new();
+            for group in &level {
+                for above in self.group_record(group)? {
+                    if all.insert(*above) {
+                        next.push(*above);
+                    }
+                }
+            }
+            level = next;
+        }
+        Ok(all)
+    }
+
+    /// The groups that a group is directly in.
+    fn group_record(&mut self, id: &ObjectId) -> Result<&Vec<ObjectId>, No> {
+        let key = Key::Principal(*id);
+        // Also when it was read before, since `administrators` counts each
+        // person's paths anew.
+        self.depends.add(key.path())?;
+        if !self.groups.contains_key(id) {
+            if id.class() != Class::GROUP {
+                return Err(Denial::NotThat.into());
+            }
+            let Entry::Group(record) = entry(self.records, &key)? else {
+                return Err(Denial::NotThat.into());
+            };
+            let above = record.groups.iter().map(ObjectId::from_octets).collect();
+            self.groups.insert(*id, above);
+        }
+        self.groups.get(id).ok_or(No::Damaged)
+    }
+}
+
+/// The record of a principal or a group, or the denial that there is none.
+fn entry<'a>(records: &'a dyn Records, key: &Key) -> Result<Entry<'a>, No> {
+    match read(records, key)? {
+        At::Entry(entry) => Ok(entry),
+        At::Unreadable => Err(Denial::Unreadable.into()),
+        At::Revoked => Err(Denial::Revoked.into()),
+        At::Missing => Err(Denial::Missing.into()),
+    }
+}

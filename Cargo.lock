@@ -616,6 +616,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-policy"
+version = "0.1.0"
+dependencies = [
+ "aspis-authz",
+ "aspis-authzen",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-power-key"
 version = "0.1.0"
 dependencies = [
