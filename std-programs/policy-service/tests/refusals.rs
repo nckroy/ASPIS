@@ -355,6 +355,24 @@ const TABLE: &[(&str, Case)] = &[
         then(put_policy("p", &dave("when { resource.color != \"red\" }"))),
     )),
 
+    // Both, in a template.
+    ("unknown_above resource.next", |s| {
+        put_fragments(s, &[(interface(100), 1, PILE)]).make(s).unwrap();
+        const LIFT: &str = "org.example.pile/1/lift";
+        let on = |left: &str| {
+            let when = format!(" when {{ {left} in org::example::box::\"b\" }}");
+            put_template("t", &[LIFT], &permits(&[LIFT], &when), None)
+        };
+        (on("resource.next"), then(on("resource")))
+    }),
+    ("no_such_value 1 color Some(\"rde\")", |_| {
+        let on = |color: &str| {
+            let when = format!(" when {{ resource is org::example::box && resource.color == \"{color}\" }}");
+            put_template("t", &[LOOK], &permits(&[LOOK], &when), None)
+        };
+        (on("rde"), then(on("red")))
+    }),
+
     // 12. How many grants. A marker counts like one.
     ("too_many_grants 1", |s| {
         give(s, &Give::to(person(DAVE)));

@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 
 use aspis_interfaces::aspis::policy::v1::types::NewTemplate;
 use aspis_policy::records::Place;
-use aspis_policy_load::{Kind, Templates, templates::unlike};
+use aspis_policy_load::{Kind, templates::unlike};
 use aspis_tree::{
     Hash, Path, Prefix, hash,
     key::Key,
@@ -41,10 +41,9 @@ pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash
     let text = &*new.text;
     let valid = schemas.validate(Kind::Template, text);
     valid.map_err(|why| invalid(None, &why))?;
-    let loaded = Templates::new().load("template", text);
-    loaded.map_err(|why| no_template(None, &why))?;
     let actions: Vec<Str<'_>> = new.actions.iter().collect();
     let actions: Vec<&str> = actions.iter().map(|a| &**a).collect();
+    // It holds the text to a grant's form first.
     let differs = unlike(text, &actions).map_err(|why| no_template(None, &why))?;
     if let Some(name) = differs {
         let (misfit, name) = (NoTemplates::ACTIONS, Some(cut(name, ACTION)));

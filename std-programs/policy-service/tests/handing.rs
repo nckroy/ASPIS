@@ -59,6 +59,7 @@ fn is_there(s: &Service<Model>, n: u32) -> bool {
 /// and made. A fourth time, the caller is told to come again.
 #[test]
 fn others_come_first() {
+    assert_eq!(TRIES, 4, "ADR 0092, rule 8 says how often");
     for others in 0..=TRIES {
         let mut s = service();
         s.outside_mut().fates = (0..others as u64).map(elsewhere).collect();
@@ -251,6 +252,60 @@ fn a_lost_answer_that_nobody_can_look_up() {
     assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
     assert_eq!(s.outside().stored.len(), 1);
     well_formed(&s);
+}
+
+/// After a lost answer the next call reads on before it looks at anything. A
+/// check that sends nothing would otherwise be made of the tree before.
+#[test]
+fn after_a_lost_answer_the_tree_is_read_first() {
+    let mut s = service();
+    let change = put_policy(
+        "ours",
+        "permit (principal in aspis::group::\"h\", action, resource is org::example::box);",
+    );
+    let Do::Change(asked) = &change else {
+        panic!("not a change")
+    };
+    s.outside_mut().stuck = Some(1);
+    s.outside_mut().fates = [Fate::Lost { stored: true }].into();
+    assert_eq!(change.make(&mut s).unwrap_err().why, Refusal::Unfinished);
+    s.outside_mut().stuck = None;
+    let why = s.check(asked).unwrap_err().why;
+    assert_eq!(why, Refusal::Conflict { index: 0 });
+}
+
+/// The answer was lost, the set was stored, and others came after it. All that
+/// it wrote is there, so it was made.
+#[test]
+fn a_lost_answer_with_others_after_it() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Lost { stored: true }].into();
+    let (path, record) = realm::active(person(1_000), &[]);
+    let was = None;
+    s.outside_mut().after_lost = Some(vec![Change::Put { path, record, was }]);
+    assert_eq!(dave().make(&mut s), Ok(2));
+    assert_eq!((s.outside().sent.len(), s.outside().epoch), (1, 3));
+    well_formed(&s);
+}
+
+/// The answer to a set that takes a record away was lost, nothing was stored,
+/// and another set has that epoch. The record is still there, so it is sent
+/// again.
+#[test]
+fn a_lost_answer_to_taking_away() {
+    let mut s = service();
+    let ours = "permit (principal in aspis::group::\"h\", action, resource is org::example::box);";
+    made(&mut s, &put_policy("ours", ours));
+    s.outside_mut().fates = [Fate::Lost { stored: false }].into();
+    let (path, record) = realm::active(person(1_000), &[]);
+    let was = None;
+    s.outside_mut().after_lost = Some(vec![Change::Put { path, record, was }]);
+    let sent = s.outside().sent.len();
+    let change = remove_policy(&s, "ours", false);
+    assert_eq!(change.make(&mut s), Ok(s.outside().epoch));
+    assert_eq!(s.outside().sent.len(), sent + 2);
+    let there = aspis_tree::Key::policy("ours").path();
+    assert!(!s.outside().there.records.contains_key(&there));
 }
 
 /// The answer was lost, nothing was stored, and another set has that epoch.

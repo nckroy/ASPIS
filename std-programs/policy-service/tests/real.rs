@@ -233,7 +233,13 @@ impl Authorization for Real {
         }
         let asks = asks(set);
         life.machine.sim().now += asks.takes();
-        let done = life.turn(|s| set.request(|request| s.submit(&POLICY, request)));
+        let done = life.turn(|s| {
+            set.request(|request| {
+                // The audit log says who it was.
+                assert_eq!(request.actor, Some(set.actor.octets()));
+                s.submit(&POLICY, request)
+            })
+        });
         match done.well() {
             Ok((epoch, changed)) => {
                 assert!(changed, "a set that changes nothing");
