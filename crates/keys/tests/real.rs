@@ -178,7 +178,7 @@ fn a_change_of_keys_with_real_keys() {
     // The new key says which CA it is for, under its own context alone.
     let node = keys.status().node.unwrap();
     let said = Asking::new(ca, node, &new.to_bytes()).encode().unwrap();
-    let signature = CompositeSignature::from_bytes(&asked.asking).unwrap();
+    let signature = CompositeSignature::from_bytes(&asked.asking[..]).unwrap();
     assert!(new.verify(&said, asking::CONTEXT, &signature).is_ok());
     for context in [&b""[..], CONTEXT] {
         assert!(new.verify(&said, context, &signature).is_err());
