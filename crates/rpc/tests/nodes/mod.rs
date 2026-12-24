@@ -169,6 +169,7 @@ impl Who {
                 realm: realm(),
                 root: root(),
                 chain,
+                first_calls: Some(golden("root.cer").to_vec()),
             },
             key,
             shows: None,
@@ -246,8 +247,11 @@ pub struct Real(&'static Who);
 
 impl Tls for Real {
     type Identity = <Quic as Tls>::Identity;
-    fn identity(&self, chain: &[Vec<u8>]) -> Option<Self::Identity> {
-        Quic.identity(self.0.shows.as_ref().map_or(chain, |c| c))
+    fn identity(&self, chain: &[Vec<u8>], root: Option<&[u8]>) -> Option<(Self::Identity, bool)> {
+        Quic.identity(self.0.shows.as_ref().map_or(chain, |c| c), root)
+    }
+    fn stranger(&self) -> Self::Identity {
+        Quic.stranger()
     }
     fn client(&self, of: &Self::Identity, seed: Seed, shared: &Shared) -> ClientConfig {
         Quic.client(of, seed, shared)
@@ -645,7 +649,9 @@ impl<S: Sort> World<S> {
     pub fn credentials(&mut self, host: usize, there: bool) {
         let who = self.hosts[host].who.credentials.clone();
         let who = there.then_some(&who);
-        self.with(host, |peers, _| peers.set_credentials(who).unwrap());
+        self.with(host, |peers, _| {
+            assert_eq!(peers.set_credentials(who), Ok(who.is_some()));
+        });
     }
 
     /// Gives a node another certificate, which its engine is told of.
@@ -745,7 +751,8 @@ impl<S: Sort> World<S> {
     fn check(&self, host: usize) {
         let links: Vec<View> = self.hosts[host].peers.links().collect();
         let count = |f: &dyn Fn(&View) -> bool| links.iter().filter(|l| f(l)).count();
-        let handshake = |l: &View| l.stage == Stage::Handshake;
+        // A first call has its handshake's place for as long as it lasts.
+        let handshake = |l: &View| matches!(l.stage, Stage::Handshake | Stage::First);
         assert!(count(&|l| handshake(l) && l.dialed) <= DIALED);
         assert!(count(&|l| handshake(l) && !l.dialed) <= COMING);
         assert!(count(&|l| !handshake(l)) <= CONNECTIONS);

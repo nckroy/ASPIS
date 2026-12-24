@@ -72,7 +72,7 @@ impl<S: Sort> Raw<S> {
             transport: Arc::new(transport),
         };
         let tls = S::of(who);
-        let identity = tls.identity(who.chain()).expect("an identity");
+        let (identity, _) = tls.identity(who.chain(), None).expect("an identity");
         let listen = tls.listen(&identity, &shared);
         Self {
             who,
@@ -106,6 +106,13 @@ impl<S: Sort> Raw<S> {
         self.connection = Some(connection.unwrap());
         self.times += 1;
         (self.connected, self.lost) = (false, None);
+    }
+
+    /// Dials as the client of a first call, which shows nothing.
+    pub fn dial_first(&mut self, now: u64, to: SocketAddr) {
+        let own = std::mem::replace(&mut self.identity, self.tls.stranger());
+        self.dial(now, to);
+        self.identity = own;
     }
 
     pub fn receive(&mut self, now: u64, from: SocketAddr, datagram: &[u8]) {
@@ -224,15 +231,19 @@ impl<S: Sort> Raw<S> {
 
     /// Opens a stream, writes these octets on it, and ends it if `ends`.
     pub fn say(&mut self, dir: Dir, octets: &[u8], ends: bool) -> StreamId {
+        let id = self.may_say(dir, octets, ends);
+        id.unwrap_or_else(|| panic!("no place for a stream: {dir:?}"))
+    }
+
+    /// The same, if there is a place for a stream.
+    pub fn may_say(&mut self, dir: Dir, octets: &[u8], ends: bool) -> Option<StreamId> {
         let quic = self.quic();
-        let Some(id) = quic.streams().open(dir) else {
-            panic!("no place for a stream: {dir:?}");
-        };
+        let id = quic.streams().open(dir)?;
         let mut stream = quic.send_stream(id);
         assert_eq!(stream.write(octets), Ok(octets.len()));
         if ends {
             stream.finish().unwrap();
         }
-        id
+        Some(id)
     }
 }

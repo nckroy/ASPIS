@@ -751,7 +751,6 @@ impl<L: Local> Calls<L> {
         if !self.admits_imports(&node, senders) {
             return Err(No::limit(LimitKind::IMPORTS_PER_SESSION, IMPORTS.most));
         }
-        let internal = || No::internal(Outcome::Refused);
         let deadline = local.count_of(until);
         let head = RequestHead {
             info: ask.info,
@@ -761,26 +760,7 @@ impl<L: Local> Calls<L> {
             session: 0,
             extensions: Extensions::decode(&ask.extensions).unwrap_or(Extensions::NONE),
         };
-        let count = NonZeroU64::new(deadline).ok_or_else(internal)?;
-        let incoming = request_in(&head, body.len(), caps.count(), count);
-        let incoming = incoming.map_err(|e| No::refused(e.rpc(crate::BODY_LIMIT)))?;
-        let mut octets = [0; aspis_call::MAX_INLINE];
-        let mut w = Writer::new(&mut octets);
-        let memory = match incoming.place {
-            To::Inline => {
-                incoming.encode(&mut w, None).map_err(|_| internal())?;
-                w.put(body).map_err(|_| internal())?;
-                None
-            }
-            To::Spilled => {
-                let at = SpillRef {
-                    offset: 0,
-                    length: body.len() as u64,
-                };
-                incoming.encode(&mut w, Some(&at)).map_err(|_| internal())?;
-                Some(local.fill(worker, body).ok_or_else(internal)?)
-            }
-        };
+        let (message, memory) = message_in(local, worker, &head, body, caps.count(), deadline)?;
         let grant = self.grant_of(&node, target);
         let Some((caps, passes, mut busy)) = self.unwrap(local, node, caps, grant) else {
             memory.into_iter().for_each(|m| local.delete(m));
@@ -792,7 +772,7 @@ impl<L: Local> Calls<L> {
         }
         let what = What::Call {
             on,
-            message: w.written().to_vec(),
+            message,
             caps,
             body: memory,
             deadline,
@@ -957,6 +937,9 @@ impl<L: Local> Calls<L> {
         worker: usize,
         end: End<L::Cap>,
     ) {
+        let Some(end) = self.first_came_to(number, worker, end) else {
+            return;
+        };
         let running = |c: &&mut Came<L::Cap>| matches!(&c.state, State::Running { number: n, .. } if *n == number);
         let came = self.came.iter_mut().find(running);
         let found = came.and_then(|c| match &mut c.state {
@@ -1046,7 +1029,7 @@ impl<L: Local> Calls<L> {
         self.answer(order, frame, gives, until);
     }
 
-    fn free(&mut self, worker: usize) {
+    pub(super) fn free(&mut self, worker: usize) {
         if let Some(w) = self.workers.get_mut(worker) {
             *w = None;
         }
@@ -1441,7 +1424,7 @@ impl<L: Local> Calls<L> {
     }
 }
 
-fn worker_of<C>(frame: &Frame<C>) -> Option<usize> {
+pub(super) fn worker_of<C>(frame: &Frame<C>) -> Option<usize> {
     match frame.rest {
         Rest::Worker(worker) => Some(worker),
         _ => None,
@@ -1466,7 +1449,7 @@ fn outcome_of(head: &ResponseHead, body: &Body) -> Option<Outcome> {
     }
 }
 
-fn frame<C: Copy>(
+pub(super) fn frame<C: Copy>(
     head: &ResponseHead,
     body: &[u8],
     caps: Caps,
@@ -1485,4 +1468,39 @@ fn frame<C: Copy>(
         None => Frame::new(front, body, Rest::None, 0),
         Some((worker, n)) => Frame::new(front, &[], Rest::Worker(worker), n),
     })
+}
+
+/// The message that a worker sends to a manager of this node, and the memory
+/// object of a body that spilled. Without `caps` capabilities, which the
+/// worker adds.
+pub(super) fn message_in<L: Local>(
+    local: &mut L,
+    worker: usize,
+    head: &RequestHead<'_>,
+    body: &[u8],
+    caps: u8,
+    deadline: u64,
+) -> Result<(Vec<u8>, Option<L::Cap>), No> {
+    let internal = || No::internal(Outcome::Refused);
+    let count = NonZeroU64::new(deadline).ok_or_else(internal)?;
+    let incoming = request_in(head, body.len(), caps, count);
+    let incoming = incoming.map_err(|e| No::refused(e.rpc(crate::BODY_LIMIT)))?;
+    let mut octets = [0; aspis_call::MAX_INLINE];
+    let mut w = Writer::new(&mut octets);
+    let memory = match incoming.place {
+        To::Inline => {
+            incoming.encode(&mut w, None).map_err(|_| internal())?;
+            w.put(body).map_err(|_| internal())?;
+            None
+        }
+        To::Spilled => {
+            let at = SpillRef {
+                offset: 0,
+                length: body.len() as u64,
+            };
+            incoming.encode(&mut w, Some(&at)).map_err(|_| internal())?;
+            Some(local.fill(worker, body).ok_or_else(internal)?)
+        }
+    };
+    Ok((w.written().to_vec(), memory))
 }

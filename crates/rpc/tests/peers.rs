@@ -1666,7 +1666,7 @@ fn credentials_are_a_nodes_of_the_realm() {
         let mut who = NODE.credentials.clone();
         who.chain = chain;
         who.realm = realm;
-        peers.set_credentials(Some(&who)).map(|()| peers.own())
+        peers.set_credentials(Some(&who)).map(|_| peers.own())
     };
     let ca = golden("rpc-ca.cer").to_vec();
     let node = golden("node.cer").to_vec();
