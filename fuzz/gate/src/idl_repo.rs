@@ -287,6 +287,13 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         []
     ),
+    // Through which the drivers of keyboards and pointers push (C86).
+    repo_interface!(
+        "aspis.input.source",
+        "interfaces/aspis/input/source",
+        1,
+        [0]
+    ),
     // `[local]` interfaces of messages the kernel sends (C15).
     repo_interface!(
         "aspis.kernel.fault",

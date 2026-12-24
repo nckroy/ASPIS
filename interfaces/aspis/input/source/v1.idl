@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! How the driver of a keyboard, a mouse or a tablet hands in what happened
+//! there. Display SVG serves it, and each driver has a session on it.
+//!
+//! **What a driver says is common to all kinds of devices:** usages of the
+//! HID Usage Tables 1.7, each with a value. HID is the Human Interface Device
+//! standard of USB. A usage says where a key is, and not what it types, which
+//! is the server's to know.
+//!
+//! **A session** begins with `describe`. Then come `submit` and `lost`. Each
+//! of these two has a number: the first one 1, and each other one more than
+//! the last. So that no key stays down whatever becomes of a call:
+//!
+//! - A number that the server has had already, or an older one, changes
+//!   nothing, and is answered like any other.
+//! - A number that skips some counts as a `lost` in front of it.
+//! - When the session ends, all that its device held goes up.
+//! - So does it when the server has had no event of the device for long, 30 s
+//!   today.
+//!
+//! **What was typed may be a passphrase.** The driver overwrites every copy
+//! of an event once `submit` was answered, and never logs one. No error here
+//! says what was in a call.
+//!
+//! **A driver may only bring so much,** by the server's own clock: `too_fast`
+//! refuses what is past that. There is room for a mouse that moves 1,000
+//! times a second, with a call each time. `aspis-input` has the numbers.
+//!
+//! It isn't published: C45 serves it first.
+//!
+//! Its object ID is `reserved(0x0234)`, its number in ADR 0070's
+//! well-known table (rule 5).
+
+[id(aspis.input.source), object_id(reserved(0x0234)), version(1.0), local, groups(supply)]
+interface source {
+    /// Most events in one call.
+    const max_events: u32 = 32;
+
+    /// A key, a button or an axis of a device, and what became of it.
+    ///
+    /// Pages that count are 0x01 (Generic Desktop) with the usages X (0x30),
+    /// Y (0x31) and Wheel (0x38), 0x07 (Keyboard/Keypad) and 0x09 (Button).
+    /// The server ignores every other usage, and those of a part that
+    /// `describe` didn't name.
+    [closed]
+    struct event {
+        page: u16,
+        [sensitive] usage: u16,
+        /// For a key or a button: 0 if it went up, 1 if it went down, 2 if
+        /// the device says that it is still held. A driver passes a host's
+        /// own repeats on as they come, as a 1: the server drops them.
+        ///
+        /// For X and Y: the position in `area`, or how far it moved, to the
+        /// right and down. For the wheel: its steps, away from the person.
+        [sensitive] value: i32,
+    }
+
+    /// The smallest and the largest position on an axis.
+    [closed]
+    struct range {
+        min: i32,
+        /// Larger than `min`.
+        max: i32,
+    }
+
+    /// The positions of a device that gives them, as a tablet does.
+    [closed]
+    struct area {
+        x: range,
+        y: range,
+    }
+
+    /// The lights of a keyboard, in the order of the usages 0x01 to 0x03 on
+    /// HID's page LED (0x08).
+    flags lights: u8 {
+        num_lock = 1,
+        caps_lock = 2,
+        scroll_lock = 4,
+    }
+
+    /// Why events are missing. It is for the server's log, and changes
+    /// nothing in what happens.
+    enum reason: u8 {
+        /// The device may have had no buffer to put them in.
+        no_buffers = 1,
+        /// The device was reset, or it is another one now.
+        reset = 2,
+        /// The driver threw them away after `too_fast`.
+        too_fast = 3,
+        /// The device said something that the driver can't read.
+        unreadable = 4,
+    }
+
+    /// `describe` hasn't been called in this session.
+    [refused]
+    error not_described = 1;
+
+    /// `describe` has been called in this session before.
+    [refused]
+    error already_described = 2;
+
+    /// The device is neither a keyboard nor a pointer, `area` is there for
+    /// one that is no pointer, or a range's `max` isn't larger than its
+    /// `min`.
+    [refused]
+    error bad_device = 3;
+
+    /// The server has as many devices as it takes.
+    [refused]
+    error too_many_devices = 4;
+
+    /// The driver has brought what it may. After this many milliseconds the
+    /// same call would be taken.
+    ///
+    /// The driver waits so long. Then it makes the same call again, with the
+    /// same number, or throws the events away and says `lost` in its place.
+    [refused, retry(later)]
+    error too_fast = 5 { retry_after_ms: u32 };
+
+    /// Says what the device is. It is a keyboard, a pointer or both. `lights`
+    /// are those that it has. `area` is there for a pointer that gives
+    /// positions; without it a pointer gives movements, one for each pixel.
+    ///
+    /// The answer has the lights that are to be on, as every other answer
+    /// here: of those that the device has, and all others are to be off. A
+    /// keyboard's are right again with its next call when another one's lock
+    /// changed them.
+    [group(supply)]
+    @1 describe(keyboard: bool, pointer: bool, lights: lights, area: area?)
+        -> (lights: lights)
+        error(already_described, bad_device, too_many_devices, too_fast);
+
+    /// Hands in events, in their order. With none, it only asks for the
+    /// lights.
+    ///
+    /// `at` is the node's count when the driver took them from the device. It
+    /// is for measurements alone: the server goes by its own clock.
+    [group(supply)]
+    @2 submit(sequence: u64, at: u64, [sensitive] events: seq<event, max_events>)
+        -> (lights: lights)
+        error(not_described, too_fast);
+
+    /// Says that events of the device are missing, after those of the call
+    /// before. All that the device held goes up. Whoever still holds a key
+    /// has to press it again.
+    [group(supply)]
+    @3 lost(sequence: u64, reason: reason) -> (lights: lights)
+        error(not_described, too_fast);
+}

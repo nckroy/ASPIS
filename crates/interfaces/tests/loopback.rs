@@ -23,6 +23,7 @@ use aspis_interfaces::aspis::{
     directory::{record::v1 as record, v1 as directory},
     display::v1 as display,
     entropy::{source::v1 as source, v1 as entropy},
+    input::source::v1 as input,
     manager::v1 as manager,
     net::{link::v1 as link, udp::v1 as udp},
     page_error::v1 as page_error,
@@ -4802,4 +4803,46 @@ fn a_full_batch_of_datagrams_fits_one_message() {
         assert!(!method.request.may_spill, "{}", method.name);
         assert!(!method.reply.unwrap().may_spill, "{}", method.name);
     }
+}
+
+/// An input driver's largest batch goes in one message of the kernel, and one
+/// event more is no message at all.
+#[test]
+fn a_full_batch_of_events_fits_one_message() {
+    let submit = input::META.method(2).unwrap();
+    assert_eq!(submit.name, "submit");
+    assert!(!submit.request.may_spill && !submit.idempotent);
+    let most = usize::try_from(input::consts::MAX_EVENTS).unwrap();
+    let batch = |n: usize| {
+        vec![
+            input::types::Event {
+                page: 0xffff,
+                usage: 0xffff,
+                value: i32::MIN,
+            };
+            n
+        ]
+    };
+    let request = |events: &[input::types::Event], w: &mut Writer<'_>| {
+        let request = input::methods::submit::Request {
+            sequence: u64::MAX,
+            at: u64::MAX,
+            events: Seq::from(events),
+            unknown_: u(),
+        };
+        request.encode(w, &EncodeCx::ANY)
+    };
+    let full = batch(most);
+    let body = raw_body(|w| request(&full, w));
+    // The number, the time, how many, 32 times 8 octets, and an empty tail.
+    assert_eq!(body.len(), 8 + 8 + 4 + 256 + 4);
+    assert_eq!(body.len(), submit.request.max as usize);
+    assert!(body.len() <= 704);
+    let mut buf = [0; 704];
+    let over = request(&batch(most + 1), &mut Writer::new(&mut buf));
+    assert!(over.is_err());
+    // Nobody's log shows a key.
+    let said = format!("{:?}", full[0]);
+    assert!(!said.contains(&i32::MIN.to_string()), "{said}");
+    assert_eq!(said.matches("65535").count(), 1, "the page alone: {said}");
 }

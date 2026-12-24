@@ -138,6 +138,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.entropy", entropy, "entropy";
     "aspis.entropy.source", entropy::source, "entropy/source";
     "aspis.identity", identity, "identity";
+    "aspis.input.source", input::source, "input/source";
     "aspis.keys", keys, "keys";
     "aspis.keys.manage", keys::manage, "keys/manage";
     "aspis.keys.root", keys::root, "keys/root";
