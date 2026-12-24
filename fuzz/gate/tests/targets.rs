@@ -961,7 +961,7 @@ fn the_longest_request_and_answer_of_the_ca_are_judged() {
     let earlier = |statement, key, signature| {
         let body = [run(statement), run(key), run(signature)].concat();
         let length = (body.len() as u32).to_be_bytes();
-        [&[0, 0, 0, 1, 0, 7][..], &length, &body].concat()
+        [&[0, 0, 0, 1, 0, 8][..], &length, &body].concat()
     };
     let proof = |record, proof| [&[1; 33][..], &[1], &run(record), &run(proof)].concat();
     let proofs = |n| list(n, &proof(3_072, 8_876));
@@ -973,6 +973,7 @@ fn the_longest_request_and_answer_of_the_ca_are_judged() {
         runs(2_350),
         runs(7_168),
         runs(7_168),
+        runs(3_693),
         (vec![0, 0, 0, 0, 0, 0, 0, 9, 1], vec![]),
         (addresses(4), vec![addresses(5)]),
         (
@@ -1047,7 +1048,7 @@ fn the_longest_request_and_answer_of_the_ca_are_judged() {
             }
         }
     }
-    assert_eq!(judged, [4 * 9, 4 * 7], "answers and requests");
+    assert_eq!(judged, [4 * 9, 4 * 8], "answers and requests");
 }
 
 /// What `aspis.identity` shows of a node, and what a node stores, with every
@@ -1086,6 +1087,7 @@ fn the_longest_credentials_of_a_node_are_judged() {
         [
             vec![6; 32],
             run(root),
+            1_u32.to_be_bytes().to_vec(),
             2_u64.to_be_bytes().to_vec(),
             hash.clone(),
             7_u64.to_be_bytes().to_vec(),
@@ -1097,12 +1099,12 @@ fn the_longest_credentials_of_a_node_are_judged() {
         ]
         .concat()
     };
-    let stored = |domain, addresses: usize, fields: [&[u8]; 3]| {
+    let stored = |domain, addresses: usize, fields: [&[u8]; 4]| {
         let mut out = [vec![0, 1], vec![5; 16], vec![0], run(domain), vec![4; 32]].concat();
         out.extend([0, 0, 0, 1]);
         out.extend((addresses as u32).to_be_bytes());
         out.extend([3; 18].repeat(addresses));
-        out.extend([0, 0, 0, 3]);
+        out.extend([0, 0, 0, 4]);
         for (tag, field) in (8..).zip(fields) {
             out.extend([0, tag]);
             out.extend((field.len() as u32).to_be_bytes());
@@ -1111,6 +1113,7 @@ fn the_longest_credentials_of_a_node_are_judged() {
         out
     };
     let (r, k) = (realm(10_240, 1_216), kept(10_240, 10_240));
+    let ended = [5; 16];
     let over = [kept(10_241, 10_240), kept(10_240, 10_241)];
     // Each shape's longest body, and those past a bound.
     let shapes = [
@@ -1127,14 +1130,15 @@ fn the_longest_credentials_of_a_node_are_judged() {
         ("stored-certificate", k.clone(), over.to_vec()),
         (
             "stored",
-            stored(249, 4, [&r, &k, &k]),
+            stored(249, 4, [&r, &k, &k, &ended]),
             vec![
-                stored(250, 4, [&r, &k, &k]),
-                stored(249, 5, [&r, &k, &k]),
-                stored(249, 4, [&realm(10_241, 1_216), &k, &k]),
-                stored(249, 4, [&realm(10_240, 1_217), &k, &k]),
-                stored(249, 4, [&r, &over[0], &k]),
-                stored(249, 4, [&r, &k, &over[1]]),
+                stored(250, 4, [&r, &k, &k, &ended]),
+                stored(249, 5, [&r, &k, &k, &ended]),
+                stored(249, 4, [&realm(10_241, 1_216), &k, &k, &ended]),
+                stored(249, 4, [&realm(10_240, 1_217), &k, &k, &ended]),
+                stored(249, 4, [&r, &over[0], &k, &ended]),
+                stored(249, 4, [&r, &k, &over[1], &ended]),
+                stored(249, 4, [&r, &k, &k, &[5; 17]]),
             ],
         ),
     ];
@@ -1157,7 +1161,7 @@ fn the_longest_credentials_of_a_node_are_judged() {
             judged += 1;
         }
     }
-    assert_eq!(judged, 4 + 2 + 2 * 6);
+    assert_eq!(judged, 4 + 2 + 2 * 7);
 }
 
 /// The octets that a node's first call takes through its network server, past
