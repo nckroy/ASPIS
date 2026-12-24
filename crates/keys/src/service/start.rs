@@ -112,7 +112,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// The eventcount comes first, so that an advance after it is seen again.
     fn ask(&mut self) -> Result<Next, Trouble> {
         let count = self.world.restores();
-        let until = self.world.now().after(ENTROPY_LIMIT);
+        let until = self.limit(ENTROPY_LIMIT);
         let machine = self
             .world
             .machine(until)

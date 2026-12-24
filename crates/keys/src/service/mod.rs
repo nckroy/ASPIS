@@ -56,7 +56,8 @@ use crate::{
     job::Found,
     row::{About, Date},
     world::{
-        ENTROPY_LIMIT, EntropyError, Note, SECOND, STORAGE_LIMIT, Shortage, StoreError, Time, World,
+        ENTROPY_LIMIT, EntropyError, Note, SECOND, STORAGE_LIMIT, Shortage, StoreError, TURN_LIMIT,
+        Time, World,
     },
 };
 
@@ -365,6 +366,9 @@ pub struct Keys<W, S: Scheme = Composite> {
     due: Time,
     /// The storage server is left alone until then.
     rest: Time,
+    /// When the calls of the turn under way must have ended, if the program
+    /// says when turns begin.
+    turn_ends: Option<Time>,
     /// What the watchers know.
     told: (Status, [Option<Told>; ROWS]),
 }
@@ -417,6 +421,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
             nothing: 0,
             due: Time(0),
             rest: Time(0),
+            turn_ends: None,
             told: (NOBODY, [const { None }; ROWS]),
         }
     }
@@ -424,6 +429,22 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// What is outside.
     pub fn world(&mut self) -> &mut W {
         &mut self.world
+    }
+
+    /// A turn of the program's thread begins: a message, or the service's own
+    /// work, or both, one after the other. All calls to others from here to
+    /// the next turn end within [`TURN_LIMIT`] together. One that would begin
+    /// later fails at once, and what it was for is tried again in a later
+    /// turn. A program that never says it has no such limit.
+    pub fn begin_turn(&mut self) {
+        self.turn_ends = Some(self.world.now().after(TURN_LIMIT));
+    }
+
+    /// When a call that begins now must have ended, if it may take `most` by
+    /// itself.
+    fn limit(&mut self, most: u64) -> Time {
+        let alone = self.world.now().after(most);
+        self.turn_ends.map_or(alone, |turn| alone.min(turn))
     }
 
     /// What it is doing.
@@ -665,7 +686,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         // long time, and what must not outlast a resume must not wait for it.
         // Each try does it again, which changes nothing more.
         self.resumed();
-        let until = self.world.now().after(ENTROPY_LIMIT);
+        let until = self.limit(ENTROPY_LIMIT);
         let machine = self
             .world
             .machine(until)
@@ -691,7 +712,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     /// the values in `out`, none of which may be all zeros.
     fn fresh(&mut self, out: &mut [u8], physical: bool, parts: &[usize]) -> Result<(), Trouble> {
         for _ in 0..3 {
-            let until = self.world.now().after(ENTROPY_LIMIT);
+            let until = self.limit(ENTROPY_LIMIT);
             let drawn = if physical {
                 self.world.generate_pr(out, until)
             } else {
@@ -728,7 +749,8 @@ impl<W: World, S: Scheme> Keys<W, S> {
         call: impl FnOnce(&mut W, Time) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let began = self.world.now();
-        let answer = call(&mut self.world, began.after(STORAGE_LIMIT));
+        let until = self.limit(STORAGE_LIMIT);
+        let answer = call(&mut self.world, until);
         if matches!(answer, Err(StoreError::Unknown | StoreError::Offline)) {
             let now = self.world.now();
             let rest = match self.stage {

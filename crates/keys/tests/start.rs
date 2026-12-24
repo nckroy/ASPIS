@@ -8,7 +8,7 @@ mod common;
 
 use aspis_keys::decide::{Case, Seen, Sign, Stored, Why, case, sign};
 use aspis_keys::service::{ManageError, Phase, Problem, SignError, WaitsFor, Which};
-use aspis_keys::world::{Note, PIECE, SECOND, STORAGE_LIMIT};
+use aspis_keys::world::{Note, PIECE, SECOND, STORAGE_LIMIT, TURN_LIMIT};
 use aspis_keys::{Purpose, Signs, Slot};
 use aspis_object_id::{ObjectId, Uuid};
 use common::model::*;
@@ -943,4 +943,55 @@ fn a_start_with_a_slow_storage_server() {
         turn(&mut keys);
     }
     assert_eq!(keys.phase(), Phase::Deciding);
+}
+
+/// One turn of a program that says when turns begin, with a client's request
+/// before the service's own work. Its calls must have ended in time.
+fn limited_turn(keys: &mut Service) {
+    let world = keys.world().clone();
+    let began = world.see().now;
+    keys.begin_turn();
+    world.sim().turn_ends = Some(began + TURN_LIMIT);
+    if let Ok(key) = keys.bind(Purpose::Operational) {
+        let _ = keys.sign(&key, &DIGEST);
+        let _ = keys.create(Purpose::Tree);
+    }
+    let again = keys.work();
+    let took = world.see().now - began;
+    assert!(took <= TURN_LIMIT, "a turn took {took} ns");
+    if !world.search() {
+        let mut sim = world.sim();
+        sim.now = sim.now.max(again.0);
+    }
+}
+
+/// However slow the storage server is, a turn ends in time. If it isn't too
+/// slow for that, the service gets everything done, a part in each turn.
+#[test]
+fn a_turn_has_a_limit_of_its_own() {
+    for seconds in [0, 1, 3, 6, 20, 44, 46, 61] {
+        let world = World::new(19);
+        world.sim().latency = seconds * SECOND + 1;
+        let mut keys = world.start(true);
+        for _ in 0..300 {
+            limited_turn(&mut keys);
+        }
+        let done = |keys: &Service| {
+            keys.phase() == Phase::Serving
+                && [Purpose::Operational, Purpose::Tree].map(|p| keys.bind(p).is_ok()) == [true; 2]
+        };
+        // The longest change is a new slot, in some seven calls.
+        assert!(
+            done(&keys) || seconds > 6,
+            "{seconds} s: {:?}",
+            keys.status()
+        );
+        // And whatever it left undone, it does later.
+        world.sim().latency = SECOND / 100;
+        for _ in 0..300 {
+            limited_turn(&mut keys);
+        }
+        assert!(done(&keys), "after {seconds} s: {:?}", keys.status());
+        assert!(world.see().disk.slot().is_some());
+    }
 }

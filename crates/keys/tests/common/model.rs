@@ -414,6 +414,8 @@ pub struct Sim {
     pub looks: usize,
     /// How long the storage server takes.
     pub latency: u64,
+    /// When the calls of the turn under way must have ended.
+    pub turn_ends: Option<u64>,
     /// Each storage operation asks this for its trouble.
     pub trouble: Option<Box<dyn FnMut(Op) -> Option<Trouble>>>,
     /// What becomes of a piece of the slot that is read.
@@ -459,10 +461,19 @@ impl Sim {
         }
     }
 
+    /// When a call must have ended that may take `most`.
+    fn limit(&self, most: u64) -> Time {
+        let alone = self.now + most;
+        Time(self.turn_ends.map_or(alone, |turn| alone.min(turn)))
+    }
+
     fn entropy(&mut self, op: Op, until: Time) -> Result<(), EntropyError> {
         self.enter(op);
-        assert_eq!(until, Time(self.now + ENTROPY_LIMIT), "the entropy limit");
+        assert_eq!(until, self.limit(ENTROPY_LIMIT), "the entropy limit");
         self.crashes(When::Before);
+        if until.0 <= self.now {
+            return Err(EntropyError::NoAnswer);
+        }
         if !self.entropy_answers {
             self.now = until.0;
             return Err(EntropyError::NoAnswer);
@@ -499,8 +510,12 @@ impl Sim {
         change: impl FnOnce(&mut Sim, bool) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         self.enter(op);
-        assert_eq!(until, Time(self.now + STORAGE_LIMIT), "the storage limit");
+        assert_eq!(until, self.limit(STORAGE_LIMIT), "the storage limit");
         self.crashes(When::Before);
+        if until.0 <= self.now {
+            // Nobody is asked.
+            return Err(StoreError::Offline);
+        }
         let changes = matches!(
             op,
             Op::Replace | Op::Renew(_) | Op::Reserve(_) | Op::MakeTable | Op::WriteRow(_)
@@ -527,7 +542,7 @@ impl Sim {
             Some(Trouble::Restart) => self.staging.clear(),
             _ => {}
         }
-        if self.latency > STORAGE_LIMIT {
+        if self.latency > until.0 - self.now {
             self.now = until.0;
             return Err(StoreError::Unknown);
         }
@@ -594,6 +609,7 @@ impl World {
                 on_look: None,
                 looks: 0,
                 latency: SECOND / 100,
+                turn_ends: None,
                 trouble: None,
                 on_read: None,
                 changes: 0,

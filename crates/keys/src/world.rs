@@ -6,7 +6,8 @@
 //!
 //! **Every call that can wait gets the time by which it must return.** The
 //! service computes it, [`ENTROPY_LIMIT`] or [`STORAGE_LIMIT`] from when it
-//! makes the call. It never comes from a client, whose hurry could otherwise
+//! makes the call, and no later than [`TURN_LIMIT`] after the turn began, if
+//! the program says when turns begin. It never comes from a client, whose hurry could otherwise
 //! leave a change half known. So the program makes each of these calls apart
 //! from the request that it is serving.
 
@@ -36,6 +37,14 @@ pub const SECOND: u64 = 1_000_000_000;
 pub const ENTROPY_LIMIT: u64 = 5 * SECOND;
 /// How long a call to the storage server may take.
 pub const STORAGE_LIMIT: u64 = 60 * SECOND;
+
+/// How long all calls of one turn of the service's thread may take together
+/// ([`Keys::begin_turn`](crate::Keys::begin_turn)). A turn is a message with
+/// the service's own work after it. The root server asks whether the thread
+/// still answers, and the answer waits for the turn under way. So the time
+/// that the thread may leave the question open has to be more than twice this
+/// and the thread's own work (ADR 0082, rule 7).
+pub const TURN_LIMIT: u64 = 45 * SECOND;
 
 /// The longest piece of the slot's record that one call carries.
 pub const PIECE: usize = 688;
