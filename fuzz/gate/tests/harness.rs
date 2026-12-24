@@ -1218,9 +1218,9 @@ fn nightly_shards() {
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
     // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
-    // 80, 8 each. At 81 targets a shard would hold 9 (466 s), and an
-    // eleventh comes (docs/design/call-language.md, "Seams for later",
-    // `--shard`).
+    // 80, 8 each, and M6's first took the shards to 11, 8 or 7 each. At 89
+    // targets a shard would hold 9 (466 s), and a twelfth comes
+    // (docs/design/call-language.md, "Seams for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())

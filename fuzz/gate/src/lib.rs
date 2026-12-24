@@ -2438,11 +2438,12 @@ pub const TARGETS: &[Target] = &[
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Ten, since C29's `rpc-peer`, hold 8 of the 80 targets
-/// each, so each gets 525 s inside its shard's 4,200 s budget; a shard past 8
-/// targets fails `nightly_shards`, and an eleventh comes
-/// (docs/design/call-language.md, "Seams for later", `--shard`).
-pub const NIGHTLY_SHARDS: usize = 10;
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 80
+/// targets each, so each gets 525 s or the full 600 s inside its shard's
+/// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
+/// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for
+/// later", `--shard`).
+pub const NIGHTLY_SHARDS: usize = 11;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
 /// them to check the fuzz build's oracle.
