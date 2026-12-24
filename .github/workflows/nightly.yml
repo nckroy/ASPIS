@@ -37,7 +37,7 @@
 # server on 1 and 8 cores each, and on 4 cores with what takes longer of both,
 # two floods, and its driver started again five times while datagrams flow, and
 # on 1, 4 and 8 cores with everything under it started again, thirteen boots of
-# 55 to 160 s each and about 15 minutes together, and with the time service
+# 55 to 170 s each and about 16 minutes together, and with the time service
 # (C34a), its clients on 1 core with a clock that falls silent, a clock that
 # was set back, and a disk that is booted three times to find the time that it
 # was given, five boots of 25 to 65 s each and about 3 minutes together. Two
