@@ -20,9 +20,9 @@
 //! makes another pair. An older copy opens with the older passphrase alone, so
 //! each copy names its salt and cost.
 //!
-//! **It is worth a guess of the passphrase, as every lock and slot is.** Whoever has
-//! the public key, the salt and the cost can test guesses, each for the price
-//! of one derivation. So the public key isn't for everybody.
+//! **It is worth a guess of the passphrase, as every lock and slot is.**
+//! Whoever has the public key, the salt and the cost can test guesses, each
+//! for the price of one derivation. So the public key isn't for everybody.
 
 use aspis_crypto::hash::Sha3_256;
 use aspis_crypto::stack;
