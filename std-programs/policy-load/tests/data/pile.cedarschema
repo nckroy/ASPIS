@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+//
+// A type with every sort of attribute that the forms of `policy-load` are
+// about: other managers' objects, principals, groups, enums and flags. Its
+// tests read it, and the fuzz target `schema-text`. No interface has it.
+
+namespace aspis {
+    action "org.example.pile/1/lift" appliesTo {
+        principal: [aspis::principal], resource: [org::example::pile], context: aspis::Context
+    };
+    action "org.example.pile/1/drop" appliesTo {
+        principal: [aspis::principal], resource: [org::example::pile, org::example::heap],
+        context: aspis::Context
+    };
+}
+namespace org::example {
+    entity pile in [org::example::box] = {
+        "next": org::example::box,
+        "piles": Set<org::example::box>,
+        "owner": aspis::principal,
+        "team"?: aspis::group,
+        "name": String,
+        "height": Long,
+        @values("1=red,2=blue") "shade": String,
+        @values("1=red,2=blue") "other": String,
+        @values("1=red,2=blue") "shades": Set<String>,
+        @flags("1=round,2=flat") "marks": Set<String>,
+        "part": {
+            "maker": aspis::principal,
+            "from": org::example::box,
+            @values("1=oak,2=pine") "wood": String
+        }
+    };
+    entity heap = { "shade": String, "next": aspis::principal };
+}
