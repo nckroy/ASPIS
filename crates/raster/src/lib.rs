@@ -29,8 +29,11 @@ extern crate std;
 mod angle;
 mod error;
 mod num;
+mod path;
+mod shapes;
 mod transform;
 
 pub use error::Error;
 pub use num::{Factor, Num, Point, Spot};
+pub use path::{MAX_PIECES, Path, Piece, Pieces};
 pub use transform::Transform;
