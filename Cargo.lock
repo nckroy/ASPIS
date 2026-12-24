@@ -590,6 +590,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-node-identity"
+version = "0.1.0"
+dependencies = [
+ "aspis-ceremony",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-keys",
+ "aspis-object-id",
+ "aspis-registry",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-nts"
 version = "0.1.0"
 dependencies = [
