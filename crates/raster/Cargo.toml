@@ -40,3 +40,7 @@ path = "tests/paths.rs"
 [[test]]
 name = "arcs"
 path = "tests/arcs.rs"
+
+[[test]]
+name = "canvas"
+path = "tests/canvas.rs"
