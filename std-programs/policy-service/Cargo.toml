@@ -47,3 +47,28 @@ workspace = true
 [[test]]
 name = "refusals"
 path = "tests/refusals.rs"
+
+# Grants, what ends them, and the pages of what somebody passed on.
+[[test]]
+name = "grants"
+path = "tests/grants.rs"
+
+# How a set is handed in: lost answers, others that come first, and limits.
+[[test]]
+name = "handing"
+path = "tests/handing.rs"
+
+# That no change locks the administrators out, whatever token they have.
+[[test]]
+name = "lockout"
+path = "tests/lockout.rs"
+
+# Schema fragments, and what they give whom without a change of a policy.
+[[test]]
+name = "fragments"
+path = "tests/fragments.rs"
+
+# The handler over the generated binding, by encoded messages.
+[[test]]
+name = "handler"
+path = "tests/handler.rs"
