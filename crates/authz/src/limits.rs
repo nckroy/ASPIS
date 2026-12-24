@@ -22,7 +22,8 @@ const GENESIS_RECORDS: usize = 65_536;
 
 // ---- Room --------------------------------------------------------------
 
-/// The most nodes that the tree can have: 4 MiB of them.
+/// The most nodes that the tree can have: 4 MiB of them. The policy programs
+/// keep no more either ([`UNITS`]).
 pub const NODES: u32 = 32_768;
 /// Nodes in a page.
 pub const NODES_IN_PAGE: u32 = (PAGE / Node::STORED_LEN) as u32;
@@ -30,7 +31,10 @@ pub const NODES_IN_PAGE: u32 = (PAGE / Node::STORED_LEN) as u32;
 pub const NODES_GROW: u32 = 2_048;
 /// A unit of room for records, in octets.
 pub const UNIT: u32 = 256;
-/// The most units that records can take: 8 MiB of them.
+/// The most units that records can take: 8 MiB of them. **The policy programs
+/// keep no larger tree** (`aspis_policy_load::tree::BOUNDS`), and one that they
+/// can't keep leaves the realm without decisions. So a larger limit here needs
+/// theirs first, and room in their heap.
 pub const UNITS: u32 = 32_768;
 /// How much the file of records grows by, in units.
 pub const UNITS_GROW: u32 = 1_024;
