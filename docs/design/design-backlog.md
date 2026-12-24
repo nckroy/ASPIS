@@ -3,7 +3,7 @@
 
 # Design backlog
 
-*2026-11-24, updated 2026-12-23. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
+*2026-11-24, updated 2026-12-24. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
 
 This note lists the design decisions that ASPIS still has to make. Each sits under the milestone it must be settled before, and the entries are numbered D01, D02, … in that order. Within a milestone they follow the order in which the build reaches them. The [build plan](build-plan.md) splits the build into chunks (C01, C02, …) and milestones, and says which chunk each decision unblocks.
 
@@ -950,6 +950,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rules 4, 6 and 7 require each of these without a format ([CA note §8](realm-certificate-authority.md#8-open-questions)). Under [0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 2, the founding node's initial certificate is that certification in X.509 form.
 - **Options:** a CSR attribute holding a composite signature over the key; an ASPIS-defined statement in ABNF; an `aspis.ca/1` interface with enroll, renew, issue and get-chain.
 - **Blocks:** C36. **Depends on:** D28, D61, D63, D78.
+- **Proposed in [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md),** 2026-12-24, rules 2, 3 and 7. The answers are Claude's defaults. The proof is the genesis key's certificate for the operational key, as in 0029, with a signing request by that key. `aspis.ca/1` has two methods, `enroll` and `renew`, and no other. A node's certificate doesn't carry the genesis proof: the CA keeps it. [0084](../decisions/0084-the-authorization-trees-format.md), rules 4 and 9 have the layout of a certificate's record. The interface, the check of a request and the check of an answer are built, on the host. **The CA isn't built.** Revoking is to be the registry's.
 
 **D82. Node admission, trust anchors and recovery after expiry**
 
@@ -957,6 +958,9 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** RPC needs a node certificate at each end ([0020](../decisions/0020-realm-certificate-authority.md), rule 3), renewal needs the current certificate (rule 6), and the registry refuses an authority it knows ([0001](../decisions/0001-object-identifiers.md), rule 6). Images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11), so a join credential can't come in a shared image.
 - **Options:** a one-time join token, issued by an operator and bound to the genesis key's hash; server-only TLS on a bootstrap ALPN identifier; anchors pinned by hash; a re-certification call proven with the genesis key.
 - **Blocks:** C36, C76. **Depends on:** D65, D68.
+- **Decided by the project owner, 2026-12-22:** an administrator approves each node by its fingerprint, and an unused approval ends after 7 days (Q10). A node may come back by itself until someone revokes it, and each return is logged and shown (Q11).
+- **The rest is proposed in [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md),** 2026-12-24, rules 1 and 6 to 13, as Claude's defaults. The new node gets the realm's domain, its fingerprint, the number of the tree's key and an address from a person. Its first call goes over a connection on which only the server shows certificates. The answer brings all that it trusts, and it checks each part from the fingerprint down. A node whose certificate has ended uses the same call. The node's side is built, on the host. **The registry, and so the approval itself, isn't.**
+- **Open, for the project owner:** whether two running nodes with one identity are both stopped until a person decides, which is one exception to Q11's answer (0095, rule 11).
 
 **D83. Identity for system services at boot**
 
