@@ -1428,8 +1428,9 @@ fn idl_bind_checks_catch_a_wrong_decision() {
 }
 
 /// `gpt-read`'s second reader, against readers that never take the backup,
-/// take the first of two partitions, look for another type, or give an
-/// error where there is an answer.
+/// take the first of two partitions, look for another type, give an error
+/// where there is an answer, or overlook a table behind another system's
+/// sector 0.
 #[test]
 fn the_second_table_reader_catches_a_wrong_one() {
     use aspis_gpt::{Error, Guid, find};
@@ -1449,6 +1450,12 @@ fn the_second_table_reader_catches_a_wrong_one() {
         }),
         ("not-found", |disk, scratch, kind| {
             find(disk, scratch, kind).map_err(|_| Error::Range)
+        }),
+        ("mbr-hybrid", |disk, scratch, kind| {
+            find(disk, scratch, kind).map_err(|_| Error::ProtectiveMbr)
+        }),
+        ("mbr-no-store", |disk, scratch, kind| {
+            find(disk, scratch, kind).map_err(|_| Error::Unprotected)
         }),
         ("sound-0", |disk, scratch, kind| {
             let mut found = find(disk, scratch, kind)?;

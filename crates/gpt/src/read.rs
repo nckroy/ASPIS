@@ -31,9 +31,14 @@ pub trait SectorReader {
 pub enum Error {
     /// The disk failed to read a sector.
     Read,
-    /// Sector 0 isn't a protective MBR and nothing else, so the disk may
-    /// not be a GPT disk, whatever its other sectors hold.
+    /// Sector 0 isn't a protective MBR and nothing else, and no table on the
+    /// disk may name a partition of the type. So it is no GPT disk, or its
+    /// table is right and has no such partition.
     ProtectiveMbr,
+    /// Sector 0 isn't a protective MBR and nothing else, and yet there is a
+    /// table: one that names a partition of the type, or a damaged one that
+    /// may. Nothing on the disk is used.
+    Unprotected,
     /// The disk has too few sectors for a table and its backup.
     TooSmall,
     /// The header doesn't start with its signature.
@@ -72,9 +77,10 @@ pub enum Error {
 
 impl Error {
     /// Every error, in declaration order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Read,
         Self::ProtectiveMbr,
+        Self::Unprotected,
         Self::TooSmall,
         Self::Signature,
         Self::Revision,
@@ -99,6 +105,7 @@ impl Error {
         match self {
             Self::Read => "read",
             Self::ProtectiveMbr => "protective-mbr",
+            Self::Unprotected => "unprotected",
             Self::TooSmall => "too-small",
             Self::Signature => "signature",
             Self::Revision => "revision",
@@ -192,6 +199,10 @@ impl Default for Scratch {
 /// the error is the first one's. A right table without the partition is an
 /// answer, and the backup isn't asked for another.
 ///
+/// If sector 0 isn't the one of a GPT disk, no partition is found. The error
+/// then says whether one may be there all the same: [`Error::Unprotected`], or
+/// [`Error::ProtectiveMbr`] if not.
+///
 /// The backup is looked for in the disk's last sector. An image written to
 /// a larger disk has it elsewhere, so there only the first table counts.
 ///
@@ -202,8 +213,10 @@ pub fn find<R: SectorReader>(
     kind: Guid,
 ) -> Result<Found, Error> {
     disk.read_checked(0, &mut scratch.sector)?;
-    check_mbr(&scratch.sector)?;
     let last = disk.sectors() - 1;
+    if !is_protective(&scratch.sector) {
+        return Err(behind(disk, scratch, kind, last));
+    }
     let first = match read_table(disk, scratch, kind, 1) {
         Ok(found) => return found.answer(None),
         Err(e) => e,
@@ -214,6 +227,33 @@ pub fn find<R: SectorReader>(
     match read_table(disk, scratch, kind, last) {
         Ok(found) => found.answer(Some(first)),
         Err(_) => Err(first),
+    }
+}
+
+/// Why nothing is found on a disk whose sector 0 is another system's, or lost:
+/// whether a table is there that has a partition of the type, or that may.
+///
+/// Many a disk was a GPT disk once and still has a table that nobody uses. So
+/// a right one without the partition counts as none.
+fn behind<R: SectorReader>(disk: &mut R, scratch: &mut Scratch, kind: Guid, last: u64) -> Error {
+    let first = read_table(disk, scratch, kind, 1);
+    let backup = match first {
+        Err(_) if last > 1 => read_table(disk, scratch, kind, last),
+        _ => Err(Error::Signature),
+    };
+    match (first, backup) {
+        (Ok(right), _) | (_, Ok(right)) => match right.first {
+            Some(_) => Error::Unprotected,
+            None => Error::ProtectiveMbr,
+        },
+        (Err(Error::Read), _) => Error::Read,
+        // No table at all. Without a right one before it, a last sector that
+        // can't be read says no more.
+        (
+            Err(Error::Signature | Error::TooSmall),
+            Err(Error::Signature | Error::TooSmall | Error::Read),
+        ) => Error::ProtectiveMbr,
+        _ => Error::Unprotected,
     }
 }
 
@@ -234,16 +274,15 @@ impl<R: SectorReader> Checked for R {}
 /// (a "hybrid MBR") is refused: other systems may use its sectors as those
 /// say. How long the record says the disk is doesn't matter, since an image
 /// may be on a larger one.
-fn check_mbr(sector: &Sector) -> Result<(), Error> {
+fn is_protective(sector: &Sector) -> bool {
     let records = sector.get(mbr::RECORDS..mbr::SIGNATURE).unwrap_or(&[]);
-    let (record, rest) = records
-        .split_at_checked(mbr::RECORD_LEN)
-        .ok_or(Error::ProtectiveMbr)?;
-    let right = array(sector, mbr::SIGNATURE) == [0x55, 0xaa]
+    let Some((record, rest)) = records.split_at_checked(mbr::RECORD_LEN) else {
+        return false;
+    };
+    array(sector, mbr::SIGNATURE) == [0x55, 0xaa]
         && record.get(mbr::TYPE) == Some(&mbr::PROTECTIVE)
         && u32_at(record, mbr::FIRST) == 1
-        && rest.iter().all(|o| *o == 0);
-    right.then_some(()).ok_or(Error::ProtectiveMbr)
+        && rest.iter().all(|o| *o == 0)
 }
 
 /// A right table's partitions of the type.

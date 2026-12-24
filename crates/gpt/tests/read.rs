@@ -228,7 +228,8 @@ fn a_wrong_table_is_refused_and_its_backup_taken() {
     let mut moved = Disk::usual();
     moved.octets[446 + 8] = 2;
     for mut disk in [hybrid, fat, unsigned, moved] {
-        assert_eq!(disk.find(), Err(Error::ProtectiveMbr));
+        assert_eq!(disk.find(), Err(Error::Unprotected));
+        assert!(disk.reads.len() <= 67);
     }
     let mut broken = Disk::usual();
     broken.broken.insert(0);
@@ -248,10 +249,80 @@ fn a_wrong_table_is_refused_and_its_backup_taken() {
     disk.octets[..34 * SECTOR_SIZE].copy_from_slice(&other.octets[..34 * SECTOR_SIZE]);
     assert_eq!(disk.find(), Err(Error::NotFound));
 
-    seen.extend([Error::ProtectiveMbr, Error::TooSmall].map(Error::name));
+    seen.extend([Error::ProtectiveMbr, Error::Unprotected].map(Error::name));
+    seen.insert(Error::TooSmall.name());
     seen.extend([Error::NotFound, Error::Ambiguous].map(Error::name));
     let all: BTreeSet<_> = Error::ALL.iter().map(|e| e.name()).collect();
     assert_eq!(seen, all, "every error has a case");
+}
+
+/// Sector 0 is lost, or another system's. The error says whether a table is
+/// there that has a store, or may have one: that disk isn't one without a
+/// place for it.
+#[test]
+fn a_disk_without_its_protective_mbr() {
+    let lost = |mut disk: Disk| {
+        disk.octets[..SECTOR_SIZE].fill(0);
+        disk
+    };
+    let without = |mut disk: Disk, headers: &[u64]| {
+        for lba in headers {
+            disk.octets[*lba as usize * SECTOR_SIZE..][..SECTOR_SIZE].fill(0);
+        }
+        lost(disk)
+    };
+    let broken = |mut disk: Disk, sectors: &[u64]| {
+        disk.broken.extend(sectors);
+        disk
+    };
+    let boot = || Disk::new(&[partition(Guid::EFI_SYSTEM, 2, 40, 50)]);
+    let twice = [partition(STORE, 2, 40, 50), partition(STORE, 3, 51, 60)];
+    let damaged = |disk: Disk| disk.header(FIRST, 20, &[1]).header(LAST, 20, &[1]);
+    let short = |sectors: usize| {
+        let mut disk = without(Disk::usual(), &[]);
+        disk.octets.truncate(sectors * SECTOR_SIZE);
+        disk
+    };
+    let (none, there) = (Error::ProtectiveMbr, Error::Unprotected);
+    for (what, mut disk, want) in [
+        ("a store", lost(Disk::usual()), there),
+        ("two stores", lost(Disk::new(&twice)), there),
+        ("the backup alone", without(Disk::usual(), &[FIRST]), there),
+        ("no backup", without(Disk::usual(), &[LAST]), there),
+        ("both damaged", lost(damaged(Disk::usual())), there),
+        // Nobody can say what a damaged one had.
+        ("another's, damaged", lost(damaged(boot())), there),
+        (
+            "the last one damaged",
+            without(Disk::usual().header(LAST, 20, &[1]), &[FIRST]),
+            there,
+        ),
+        // What a disk still has that was a GPT disk once.
+        ("no store", lost(boot()), none),
+        ("no store, the backup", without(boot(), &[FIRST]), none),
+        ("no table", without(Disk::usual(), &[FIRST, LAST]), none),
+        ("one sector", short(1), none),
+        // The first header is the only one, and says that it isn't.
+        ("two sectors", short(2), there),
+        (
+            "no table, and a last sector that can't be read",
+            broken(without(boot(), &[FIRST]), &[LAST]),
+            none,
+        ),
+        (
+            "a first header that can't be read",
+            broken(without(Disk::usual(), &[LAST]), &[FIRST]),
+            Error::Read,
+        ),
+        (
+            "the same with a backup",
+            broken(lost(Disk::usual()), &[FIRST]),
+            there,
+        ),
+    ] {
+        assert_eq!(disk.find(), Err(want), "{what}");
+        assert!(disk.reads.len() <= 67, "{what}");
+    }
 }
 
 /// The backup is held to the same rules, at its own place.
@@ -304,7 +375,7 @@ fn any_flipped_bit_is_found() {
         disk.octets[at] ^= 1 << (at % 8);
         match disk.find() {
             Ok(found) => assert_eq!(found.partition, right.partition, "{at}"),
-            Err(e) => assert_eq!(e, Error::ProtectiveMbr, "{at}"),
+            Err(e) => assert_eq!(e, Error::Unprotected, "{at}"),
         }
         disk.octets[at] ^= 1 << (at % 8);
         disk.reads.clear();

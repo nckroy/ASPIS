@@ -53,6 +53,7 @@ kinds! {
     pub fn gpt_kind(e: &Error) {
         Error::Read => "read",
         Error::ProtectiveMbr => "protective-mbr",
+        Error::Unprotected => "unprotected",
         Error::TooSmall => "too-small",
         Error::Signature => "signature",
         Error::Revision => "revision",
@@ -320,6 +321,40 @@ enum Answer {
     Ambiguous,
     /// There is no right table.
     Wrong,
+    /// Sector 0 isn't a GPT disk's, and no table may have the partition.
+    NoTable,
+    /// The same, and one has it or may, since it is damaged or can't be read.
+    Unprotected,
+}
+
+/// Whether sector 0 can be read and is a GPT disk's.
+fn is_protective(disk: &Disk) -> bool {
+    let mbr = disk.sector(0);
+    mbr[450] == 0xee
+        && mbr[454..458] == [1, 0, 0, 0]
+        && mbr[462..510] == [0; 48]
+        && mbr[510..] == [0x55, 0xaa]
+}
+
+/// What a disk is whose sector 0 isn't a GPT disk's.
+fn behind(disk: &Disk) -> Answer {
+    let last = disk.sectors - 1;
+    let headers = [Some(1), (last > 1).then_some(last)];
+    let headers = || headers.iter().flatten().filter(|l| **l <= last);
+    // The first right table says it.
+    if let Some((_, entries)) = headers().find_map(|lba| table(disk, *lba)) {
+        let kind = Guid::ASPIS_STORE.octets();
+        return match entries.iter().any(|e| e.0 == kind) {
+            true => Answer::Unprotected,
+            false => Answer::NoTable,
+        };
+    }
+    let signed = |lba: &u64| !disk.broken.contains(lba) && disk.sector(*lba)[..8] == *b"EFI PART";
+    let unread = last >= 1 && disk.broken.contains(&1);
+    match unread || headers().any(signed) {
+        true => Answer::Unprotected,
+        false => Answer::NoTable,
+    }
 }
 
 /// The second reader's answer.
@@ -327,13 +362,8 @@ fn expect(disk: &Disk) -> Answer {
     if disk.sectors == 0 || disk.broken.contains(&0) {
         return Answer::Wrong;
     }
-    let mbr = disk.sector(0);
-    let protective = mbr[450] == 0xee
-        && mbr[454..458] == [1, 0, 0, 0]
-        && mbr[462..510] == [0; 48]
-        && mbr[510..] == [0x55, 0xaa];
-    if !protective {
-        return Answer::Wrong;
+    if !is_protective(disk) {
+        return behind(disk);
     }
     let last = disk.sectors - 1;
     let backup = || (last > 1).then(|| table(disk, last)).flatten();
@@ -400,6 +430,13 @@ pub fn check(data: &[u8], find: Reader) -> Vec<&'static str> {
         }
         Err(Error::NotFound) => Answer::NotFound,
         Err(Error::Ambiguous) => Answer::Ambiguous,
+        Err(Error::ProtectiveMbr) => Answer::NoTable,
+        Err(Error::Unprotected) => Answer::Unprotected,
+        // Behind another system's sector 0. If that itself can't be read,
+        // nothing is known.
+        Err(Error::Read) if !disk.broken.contains(&0) && !is_protective(&disk) => {
+            Answer::Unprotected
+        }
         Err(_) => Answer::Wrong,
     };
     assert_eq!(said, expect(&disk));
@@ -464,6 +501,17 @@ pub fn gpt_read_seeds() -> Vec<(String, Vec<u8>)> {
         ("mbr-first", 0, &[(four, mbr + 8, 2)]),
         ("mbr-hybrid", 0, &[(one, mbr + 16 + 4, 0x83)]),
         ("mbr-signature", 0, &[(one, 510, 0)]),
+        (
+            "mbr-no-table",
+            0,
+            &[(one, 510, 0), (one, head, 0), (one, back, 0)],
+        ),
+        ("mbr-no-store", 1, &[(one, 510, 0), (zero, entry + 128, 0)]),
+        (
+            "mbr-read-header",
+            0,
+            &[(one, 510, 0), (broken, 1, 0), (one, back, 0)],
+        ),
         ("signature", 1, &[(one, head, 0)]),
         ("signature-both", 1, &[(one, head, 0), (one, back, 0)]),
         ("revision", 1, &[(four, head + 8, 0x2_0000)]),
