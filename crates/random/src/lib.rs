@@ -20,9 +20,9 @@
 //! function does, a bind included. [`Service::within`] makes one from
 //! milliseconds.
 //!
-//! **What isn't cleared.** The crate clears its own copies of what it draws.
-//! The last answer of the service stays in its session's buffer until the
-//! next one, and in the thread's IPC buffer.
+//! **What is cleared.** The crate clears its own copies of what it draws, and
+//! what the service's answer left in the session and in the thread's IPC
+//! buffer. It doesn't reach the stack that the call used.
 
 #![no_std]
 #![forbid(unsafe_code)]

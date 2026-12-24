@@ -210,8 +210,10 @@ impl<'a, K: Kernel, P: Page> Service<'a, K, P> {
         let r = self.link.ask(by, |client, opts| {
             let unknown_ = unknown();
             let request = methods::generate::Request { length, unknown_ };
-            let reply = client.generate(opts, request).map_err(tried)?;
-            take(out, &reply.octets)
+            let reply = client.generate(opts, request).map_err(tried);
+            let taken = reply.and_then(|reply| take(out, &reply.octets));
+            client.channel.clear_messages();
+            taken
         });
         cleared(r, out)
     }
@@ -229,8 +231,10 @@ impl<'a, K: Kernel, P: Page> Service<'a, K, P> {
         let r = self.link.ask(by, |client, opts| {
             let unknown_ = unknown();
             let request = methods::generate_pr::Request { length, unknown_ };
-            let reply = client.generate_pr(opts, request).map_err(tried)?;
-            take(out, &reply.octets)
+            let reply = client.generate_pr(opts, request).map_err(tried);
+            let taken = reply.and_then(|reply| take(out, &reply.octets));
+            client.channel.clear_messages();
+            taken
         });
         cleared(r, out)
     }
@@ -243,8 +247,10 @@ impl<'a, K: Kernel, P: Page> Service<'a, K, P> {
             let request = methods::instantiate_child::Request {
                 unknown_: unknown(),
             };
-            let reply = client.instantiate_child(opts, request).map_err(tried)?;
-            take(seed, &reply.seed).map(|()| reply.generation)
+            let reply = client.instantiate_child(opts, request).map_err(tried);
+            let taken = reply.and_then(|reply| take(seed, &reply.seed).map(|()| reply.generation));
+            client.channel.clear_messages();
+            taken
         });
         cleared(r, seed)
     }
