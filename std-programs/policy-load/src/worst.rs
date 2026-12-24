@@ -8,6 +8,8 @@
 //!
 //! The feature `worst` has this module. No product build turns it on.
 
+pub mod schemas;
+
 use std::fmt::Write as _;
 
 use crate::{
