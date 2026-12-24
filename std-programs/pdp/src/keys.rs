@@ -3,7 +3,7 @@
 
 //! The boot test `pdp-keys`: answers with a real key, and a restore in the
 //! middle of a decision (ADR 0090, rule 8). The first run ends with it, and
-//! the second one answers with another key.
+//! the second one answers with another key, until the entropy service is gone.
 
 use aspis_pdp::life::{Life, Restored};
 use aspis_pdp::{Engine, said};
@@ -35,9 +35,16 @@ pub fn run(
     }
     if !first {
         say("another run has answered");
-        loop {
-            std::thread::sleep(Duration::from_secs(3_600));
+        // The boot test stops the entropy service now, and has a limit of its
+        // own for this.
+        while life
+            .answer(|| engine.decide("ada", "read", "plans"))
+            .is_ok()
+        {
+            std::thread::sleep(Duration::from_millis(100));
         }
+        say("nobody can say whether a restore came: no answer");
+        return RESTORED;
     }
     // As a call with two questions, and the restore between them.
     let both = life.answer(|| {

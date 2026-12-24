@@ -26,7 +26,8 @@ const WITHIN_MS: u64 = 30_000;
 /// The status of a process whose machine was restored, or resumed, since it
 /// drew its key.
 pub const RESTORED: u64 = 5;
-/// That of one that got no key in time.
+/// That of one that got no key: not in time, or it was refused, or nobody could
+/// say how often the machine was restored.
 const NO_ANSWER: u64 = 4;
 
 /// The machine as the process sees it, through the entropy service.
@@ -37,12 +38,13 @@ pub struct Here<'a> {
 }
 
 impl Machine for Here<'_> {
-    /// The page with the generation is the service's own. So where that is
-    /// there, the session is too.
+    /// The count is an object of the service's, and the kernel reads it. If
+    /// the service is gone and its objects with it, the kernel has an error for
+    /// the process, and there is no count. **The page with the generation isn't
+    /// looked at.** It is gone with the same service, but a read of it would
+    /// then be a fault, which ends the process without its status.
     fn restores(&mut self) -> Option<u64> {
-        let watch = self.random.service().watch()?;
-        watch.generation()?;
-        watch.restores()
+        self.random.service().watch()?.restores()
     }
 
     fn draw(&mut self, key: &mut [u8; KEY]) -> bool {

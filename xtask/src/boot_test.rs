@@ -3975,7 +3975,9 @@ const PDP_LIMITS: Run = Run {
 /// entropy service, on real randomness (C26a; ADR 0090, rule 8). It answers,
 /// then the machine is restored in the middle of a decision, and there is no
 /// answer. The root server starts it again, and the new run answers with
-/// another key: no two runs have the same word after [`KEYS_WORD`].
+/// another key: no two runs have the same word after [`KEYS_WORD`]. Then the
+/// entropy service is stopped, and that run ends with the same status, not by a
+/// fault.
 ///
 /// `max-v3` has RNDRRS, which opens the gate, and ends the pause after the
 /// restore, without a device.
@@ -3994,19 +3996,20 @@ const PDP_KEYS: Run = Run {
             "ended pdp-keys run 1: exit status 5",
             "started pdp-keys run 2",
         ),
+        (
+            "ended entropy run 1: ",
+            "pdp: nobody can say whether a restore came: no answer",
+        ),
     ],
     times: &[
         (KEYS_WORD, 2),
         ("pdp: ada read plans: allow, by readers", 2),
         ("pdp: bob read plans: deny, by plans", 2),
     ],
-    reject: &[
-        " panicked: ",
-        "ended entropy ",
-        "ended pdp-keys run 2",
-        "late ",
-    ],
-    end: End::Line("pdp: another run has answered"),
+    require: &["ended pdp-keys run 2: exit status 5"],
+    reject: &[" panicked: ", "late "],
+    script: &[("pdp: another run has answered", "stop entropy")],
+    end: End::Line("ended pdp-keys run 2: "),
     here_s: 60,
     unlike: Some(KEYS_WORD),
     ..EMPTY

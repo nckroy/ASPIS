@@ -85,7 +85,7 @@ mod tests {
         Restore,
         /// The power code reports it on the same count (ADR 0076, rule 9).
         Resume,
-        /// The session with the entropy service is gone.
+        /// The entropy service is gone, and its count with it.
         Gone,
     }
     const EVENTS: [Event; 3] = [Event::Restore, Event::Resume, Event::Gone];

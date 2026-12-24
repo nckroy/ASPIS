@@ -15,7 +15,7 @@
 //! |---|---|
 //! | 0 | The three answers were right |
 //! | 3 | No grant `entropy` |
-//! | 4 | The entropy service gave no key within 30 s |
+//! | 4 | It got no key: none within 30 s, or a refusal, or no count of restores |
 //! | 5 | The machine was restored or resumed since the key was drawn, or nobody could say |
 //! | 101 | A panic, an abort, or no memory |
 
