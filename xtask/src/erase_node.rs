@@ -18,6 +18,11 @@
 //! | An encrypted volume, with `--whole` | The whole partition |
 //! | Anything else: an earlier build's open volume, something of another system's, or nothing at its start | The whole partition, since what is there may be readable |
 //!
+//! **The copies of crashed servers' memory go too, all of them** (ADR 0098,
+//! rule 7), if the disk has their partition. One of the storage server has the
+//! disk's key in it, so with an old copy somebody could open what is left of
+//! the volume.
+//!
 //! It reads back what it wrote. The rest of the disk stays as it is. **It
 //! can't reach a copy:** an older image of the disk, or a block that a flash
 //! drive has replaced and still holds. It says so.
@@ -91,8 +96,13 @@ pub fn erase_node(
         return Err(of(&"this isn't an image file, and nothing was written"));
     }
     let p = image::partition(disk, Guid::ASPIS_STORE)?;
-    let file = OpenOptions::new().read(true).write(true).open(disk);
-    let mut part = Part::new(file.map_err(|e| of(&e))?, p);
+    let copies = image::any_partition(disk, Guid::ASPIS_CRASH_COPIES)?;
+    let open = || OpenOptions::new().read(true).write(true).open(disk);
+    let mut part = Part::new(open().map_err(|e| of(&e))?, p);
+    let copies = match copies {
+        Some(p) => Some(Part::new(open().map_err(|e| of(&e))?, p)),
+        None => None,
+    };
     let holds = holds(&mut part).map_err(|e| of(&e))?;
     let (what, all) = match holds {
         Holds::Encrypted(uuid) => (format!("an encrypted ASPIS volume, {uuid}"), whole),
@@ -112,14 +122,22 @@ pub fn erase_node(
         part.len,
         part.len >> 20
     ))?;
+    if let Some(copies) = &copies {
+        say(format_args!(
+            "The partition for copies of crashed servers' memory has {} octets ({} MiB). \
+             All of it goes too.",
+            copies.len,
+            copies.len >> 20
+        ))?;
+    }
     say(format_args!(
         "Everything on it will be lost: the node's identity, its keys, its records and its files.\n\
          {} will be written over with zeros. Nobody can undo that.\n\
          Type \"{WORD}\" to do it:",
         if all {
-            "The whole partition"
+            "The whole store's partition"
         } else {
-            "The part that holds the locks of its key"
+            "The part of the store's partition that holds the locks of its key"
         }
     ))?;
     let mut typed = String::new();
@@ -136,7 +154,14 @@ pub fn erase_node(
             let _ = say(format_args!("{}0%", shown));
         }
     };
-    part.erase(len, &mut progress)
+    // The copies first. If this is cut short, the store still says what it is,
+    // and the next run does all of it.
+    let erased = match &copies {
+        Some(copies) => copies.erase(copies.len, &mut |_| {}),
+        None => Ok(()),
+    };
+    erased
+        .and_then(|()| part.erase(len, &mut progress))
         .map_err(|e| of(&format!("only a part may be erased: {e}. Run it again")))?;
     say(format_args!("Erased, and read back."))?;
     if !all {
@@ -190,7 +215,7 @@ fn holds(part: &mut Part) -> Result<Holds, String> {
     }
 }
 
-/// The store's partition in an image file.
+/// A partition in an image file: the store's, or the crash copies'.
 pub struct Part {
     file: File,
     /// Where it starts in the file, and its length, both in octets.
@@ -268,6 +293,7 @@ pub mod tests {
     use std::ops::Range;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use aspis_gpt::{BACK_SECTORS, FRONT_SECTORS, NewPartition};
     use aspis_store::format::root::SLOTS;
     use aspis_store::numbers::{Answer, Numbers, PREFIX_LEN, Source};
     use aspis_store::{KEY_LEN, LOCK_LEN};
@@ -342,6 +368,45 @@ pub mod tests {
             let mut part = Writes(disk.part());
             mount::format(&mut part, &mut work, uuid(), &KEY, &LOCK, &mut numbers).unwrap();
             disk
+        }
+
+        /// Gives it so many partitions of 2 MiB for copies of crashed
+        /// servers, behind the others.
+        fn add_copies(&self, partitions: u64) {
+            const TWO_MIB: u64 = (2 << 20) / SECTOR_SIZE as u64;
+            let part = |kind, unique, first, last| NewPartition {
+                kind,
+                unique: Guid::new(unique),
+                first,
+                last,
+                attributes: 0,
+                name: "",
+            };
+            let mut parts = Vec::new();
+            for (unique, kind) in [(1, Guid::EFI_SYSTEM), (2, Guid::ASPIS_STORE)] {
+                let p = image::partition(&self.0, kind).unwrap();
+                parts.push(part(kind, unique, p.first, p.last));
+            }
+            let mut first = parts[1].last + 1;
+            for n in 0..partitions {
+                let last = first + TWO_MIB - 1;
+                parts.push(part(
+                    Guid::ASPIS_CRASH_COPIES,
+                    3 + u128::from(n),
+                    first,
+                    last,
+                ));
+                first = last + 1;
+            }
+            let sectors = first + TWO_MIB;
+            let mut front = [0; FRONT_SECTORS * SECTOR_SIZE];
+            let mut back = [0; BACK_SECTORS * SECTOR_SIZE];
+            aspis_gpt::write(sectors, Guid::new(7), &parts, &mut front, &mut back).unwrap();
+            let file = OpenOptions::new().write(true).open(&self.0).unwrap();
+            file.set_len(sectors * SECTOR_SIZE as u64).unwrap();
+            file.write_all_at(&front, 0).unwrap();
+            let end = (sectors - BACK_SECTORS as u64) * SECTOR_SIZE as u64;
+            file.write_all_at(&back, end).unwrap();
         }
 
         fn part(&self) -> Part {
@@ -488,6 +553,41 @@ pub mod tests {
         assert_eq!(holds(&mut disk.part()), Ok(Holds::Empty));
         disk.erases(false, WHOLE);
         assert!(!disk.has(STORED));
+    }
+
+    /// The copies of crashed servers go as a whole, whatever becomes of the
+    /// store. More than one partition for them is somebody's mistake, and then
+    /// nothing is written.
+    #[test]
+    fn the_crash_copies_go_too() {
+        const COPY: &[u8] = b"what a copy of the storage server holds";
+        for whole in [false, true] {
+            let disk = Disk::encrypted(&format!("copies-{whole}"));
+            disk.add_copies(1);
+            let p = image::partition(&disk.0, Guid::ASPIS_CRASH_COPIES).unwrap();
+            let copies = p.first as usize * SECTOR_SIZE..(p.last as usize + 1) * SECTOR_SIZE;
+            let file = OpenOptions::new().write(true).open(&disk.0).unwrap();
+            for at in [copies.start, copies.end - COPY.len()] {
+                file.write_all_at(COPY, at as u64).unwrap();
+            }
+            let before = disk.read();
+            let (done, out) = disk.erase(whole, "no\n");
+            assert!(done.is_err() && disk.read() == before);
+            assert!(out.contains("copies of crashed servers' memory"), "{out}");
+            assert!(out.contains("2097152 octets (2 MiB)"), "{out}");
+            let mut want = before;
+            want[copies].fill(0);
+            let store = disk.part().first as usize;
+            want[store..][if whole { WHOLE } else { LOCKS }].fill(0);
+            assert_eq!(disk.erase(whole, "erase\n").0, Ok(()));
+            assert!(disk.read() == want && !disk.has(COPY) && !disk.has(&LOCK));
+        }
+        let disk = Disk::encrypted("copies-twice");
+        disk.add_copies(2);
+        let before = disk.read();
+        let e = disk.erase(true, "erase\n").0.unwrap_err();
+        assert!(e.contains("ambiguous"), "{e}");
+        assert!(disk.read() == before);
     }
 
     /// Only the word does it.
