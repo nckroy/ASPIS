@@ -121,6 +121,10 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // Through which a node gets its certificate, and its own side of that
+    // (C36).
+    repo_interface!("aspis.ca", "interfaces/aspis/ca", 1, [0]),
+    repo_interface!("aspis.identity", "interfaces/aspis/identity", 1, [0]),
     repo_interface!("aspis.catalog", "interfaces/aspis/catalog", 1, [0, 1]),
     // Collections (C23).
     repo_interface!("aspis.collection", "interfaces/aspis/collection", 1, [0]),

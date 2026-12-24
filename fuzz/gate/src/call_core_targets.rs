@@ -205,6 +205,9 @@ tables![
     aspis_interfaces::aspis::rpc::peers::v1,
     // And C74a's.
     aspis_interfaces::aspis::log::v1,
+    // And C36's.
+    aspis_interfaces::aspis::ca::v1,
+    aspis_interfaces::aspis::identity::v1,
 ];
 
 /// A channel whose every call an error reply answers.
