@@ -12,7 +12,7 @@
 
 [workspace]
 resolver = "3"
-members = ["futex-model", "pdp", "pdp-check", "policy-load", "stacker", "std-glue"]
+members = ["futex-model", "pdp", "pdp-check", "policy-load", "policy-service", "stacker", "std-glue"]
 # `product` is a link to the folder above, the product workspace. Cargo puts a
 # crate's path into the names of its symbols: from this folder on if the crate
 # is below it, and otherwise the whole path. Through the link they are below
@@ -35,7 +35,8 @@ abnf = { path = "product/crates/abnf" }
 aspis-authz = { path = "product/crates/authz" }
 aspis-authzen = { path = "product/crates/authzen" }
 aspis-call = { path = "product/crates/call" }
-aspis-crypto = { path = "product/crates/crypto", default-features = false, features = ["sha3"] }
+aspis-ceremony = { path = "product/crates/ceremony" }
+aspis-crypto = { path = "product/crates/crypto", default-features = false }
 aspis-interfaces = { path = "product/crates/interfaces" }
 aspis-object-id = { path = "product/crates/object-id", default-features = false }
 aspis-policy = { path = "product/crates/policy" }
