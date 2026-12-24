@@ -184,7 +184,7 @@ sequenceDiagram
 - **The startup block gains a record.** Its page was nearly full in the worst case, which is why the table is bounded (rule 10).
 - **Still open, each with its owner:**
   - how a process learns the values of `NODE` and `REALM` (C36, with the names themselves), and the form of a namespace of more than 8 prefixes (C49);
-  - where the ID of the root directory's stored object is kept, whether rule 11's bounds on stored directories stay, how a damaged directory is repaired or removed, and what makes a store smaller that has too much for removals alone (C23b);
+  - whether rule 11's bounds on stored directories stay, whether anybody may repair or remove a damaged one, and what makes a store smaller that has too much for removals alone (C42);
   - a limit for each account on the entries it makes. Until then a client that may change a directory can fill the name service's table for everyone (C49);
   - which realm service presents each realm directory: the registry (C36), the catalog (C51) and the control plane (C54) are the candidates, and who presents `sys` is not decided;
   - how other realms appear under `//` (D114);
