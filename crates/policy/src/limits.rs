@@ -14,6 +14,11 @@ pub const GROUP_LEVELS: usize = 8;
 /// holds no more (ADR 0085, rule 6).
 pub const DEPENDS: usize = MAX_DEPENDS;
 
+/// Memberships that one question may bring: for each principal in it, and each
+/// group that an attribute names, every group above it. The policy engine
+/// keeps each of them, and one record of the tree can be above many others.
+pub const MEMBERSHIPS: usize = 8_192;
+
 /// Levels of objects above an object.
 pub const PARENT_LEVELS: usize = 64;
 
