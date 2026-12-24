@@ -60,6 +60,7 @@ members = [
     "crates/tree-replica",
     "crates/keys",
     "crates/ceremony",
+    "crates/registry",
     "crates/crash-copy",
     "crates/net",
     "crates/quic-std",
