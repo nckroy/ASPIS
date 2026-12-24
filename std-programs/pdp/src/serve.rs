@@ -1,0 +1,1041 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The server of `aspis.pdp/1` (ADR 0092, proposed, rules 2, 3, 5 and 12).
+//!
+//! One thread answers everybody. [`Pdp::round`] takes one message, answers it
+//! in full, and then does **one step of the server's own work, also when the
+//! next message waits already**: it reads one text of new policies, asks for
+//! the date, or has the node's copy of the tree take a step. The three take
+//! turns, so none of them can hold up another. So the longest that anybody
+//! waits, if it comes next, is one call and one step.
+//!
+//! **A call is refused in this order,** and the first three refusals come
+//! before anything of the request is read:
+//!
+//! 1. Its caller used up its account: `overloaded`. **A caller is a bind
+//!    grant,** with all of its sessions ([`ACCOUNT`], [`SHARE`]).
+//! 2. The policies are being read: `overloaded`, for a moment ([`READING`]).
+//!    As soon as the tree's static policies or schema are others than those
+//!    that the server has, the old ones are gone.
+//! 3. The tree is too old to decide from: `tree_too_stale`.
+//! 4. The request itself: `bad_request`, or `tree_too_stale` if its caller has
+//!    seen a newer tree.
+//!
+//! A policy or a schema that can't be read denies everything, until the tree
+//! has others ([`State::Stopped`]).
+//!
+//! # What a program brings
+//!
+//! - The kernel, through [`aspis_session::Kernel`], and a server of
+//!   `aspis-session`'s that serves [`SERVED`], with an authorizer [`ByRole`].
+//! - [`Trees`]: the node's copy of the tree. [`Replica`] is one.
+//! - [`Node`]: the date, from the time service.
+//! - [`Machine`] and a [`Life`] on it, which ends with a restore.
+//! - The table of [`Roles`]. What ships is [`aspis_policy::roles::SHIPPED`].
+//!
+//! It calls [`Pdp::run`], or [`Pdp::round`] again and again, until there is an
+//! [`Ended`]. **After [`Ended::Restored`] and [`Ended::Damaged`] its process has
+//! to end.** An eventcount of the policy service's that is bound to the thread
+//! has the replica look for a new root at once.
+//!
+//! [`Pdp::counts`] and [`Pdp::state`] are for its log and its status. Neither
+//! says anything of a request or an answer.
+
+use core::{num::NonZeroU64, time::Duration};
+use std::collections::BTreeMap;
+
+use aspis_call::{
+    authorize::{Authorizer, Bootstrap, Decision, Denied, Objects},
+    grants::Grant,
+    limits::{Served, Timing},
+    server::{Host, Service},
+    session::Object,
+    stream::BatchWriter,
+    streams::{Pulled, Source},
+};
+use aspis_interfaces::aspis::{
+    bind::v1::methods::bind,
+    pdp::v1::{
+        self as pdp,
+        errors::{Error, detail::BadRequest},
+        methods::{evaluate, evaluations, search_action, search_subject},
+        types,
+    },
+};
+use aspis_policy::{
+    Records,
+    grants::Moment,
+    parents::Table,
+    request::Fault,
+    roles::{Role, Roles},
+};
+use aspis_policy_load::{
+    Schemas,
+    tree::{Building, Sources, Statics, Step, Stopped},
+};
+use aspis_rt::slots::CSlot;
+use aspis_session::{Kernel, Server, Stop, Turn};
+use aspis_tree::Hash;
+use aspis_tree_replica::{Next, Replica, Stale, Time, World};
+use idl_rt::{
+    channel::{Ctx, Fail, Request, Responder, fail},
+    error::RpcError,
+    rpc::v1::errors::detail,
+    view::{Str, Unknown},
+};
+
+use crate::{
+    call::{Method, deny},
+    cost::{ACCOUNT, DATE, DATE_AGAIN, DATE_KEPT, DRIFT, NEWER, READING, SHARE},
+    decide::{At, End},
+    life::{Life, Machine, Restored},
+    look::{Look, Piece},
+    rules::{Decisions, Rules},
+};
+
+/// What it serves, for [`aspis_session::Parts::served`].
+pub static SERVED: [Served; 1] = [Served {
+    meta: &pdp::META,
+    highest_minor: pdp::MINOR,
+}];
+
+/// The group of the two searches, in the interface.
+const SEARCH: &str = "search";
+
+// ---- What a program brings ------------------------------------------------
+
+/// A tree that may be decided from now.
+#[derive(Clone, Copy)]
+pub struct Newest<'t> {
+    pub records: &'t dyn Records,
+    pub epoch: NonZeroU64,
+    /// The hash of its signed root. **It says which tree this is.** After a
+    /// fork, two trees can have one epoch.
+    pub root: Hash,
+}
+
+/// The node's copy of the realm's tree.
+pub trait Trees {
+    /// The tree to decide from, or that nothing may be decided now.
+    fn newest(&self, now: Time) -> Result<Newest<'_>, Stale>;
+    /// There may be a newer one, so the next step looks for it.
+    fn changed(&mut self);
+    /// When the next step is due.
+    fn next(&self, now: Time) -> Next;
+    /// Does what is due, with at most one call, of at most a second.
+    fn step(&mut self, now: Time);
+}
+
+impl<W: World> Trees for Replica<W> {
+    fn newest(&self, now: Time) -> Result<Newest<'_>, Stale> {
+        let tree = self.decide_on(now)?;
+        Ok(Newest {
+            records: tree,
+            epoch: tree.root().body().epoch(),
+            root: *tree.root().hash(),
+        })
+    }
+
+    fn changed(&mut self) {
+        Replica::changed(self);
+    }
+
+    fn next(&self, now: Time) -> Next {
+        Replica::next(self, now)
+    }
+
+    fn step(&mut self, now: Time) {
+        Replica::step(self, now);
+    }
+}
+
+/// A step of the server's own work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Task {
+    /// The schema, or one text of the static policies.
+    Read,
+    /// The date.
+    Date,
+    /// The tree.
+    Tree,
+}
+
+/// The tasks in the order in which they take turns.
+const TASKS: [Task; 3] = [Task::Read, Task::Date, Task::Tree];
+
+/// The rest of what the server needs of its node.
+pub trait Node {
+    /// **The latest that it can be** at the end of this call, which takes at most
+    /// a second. None if nobody knows.
+    fn date(&mut self) -> Option<Moment>;
+
+    /// A piece of a call begins. For whoever counts them.
+    fn begins(&self, _: Piece) {}
+
+    /// A step of the server's own work begins.
+    fn works(&self, _: Task) {}
+}
+
+// ---- Who may bind ---------------------------------------------------------
+
+/// Decides binds by the grant's role. A grant without one, or with one that the
+/// table doesn't have, opens nothing. One whose row has no searches opens no
+/// session with a search.
+#[derive(Clone, Copy, Debug)]
+pub struct ByRole<'r>(pub Roles<'r>);
+
+impl Authorizer for ByRole<'_> {
+    fn authorize<C>(
+        &mut self,
+        grant: &Grant<C>,
+        req: &bind::Request<'_>,
+        served: &[Served],
+        objects: &dyn Objects,
+    ) -> Result<Decision, Denied> {
+        let refused = || {
+            Denied::Error(RpcError::BindRefused(detail::BindRefused {
+                acr_values: None,
+                max_age: None,
+                unknown_: Unknown::default(),
+            }))
+        };
+        let role = self.0.get(grant.role).ok_or_else(refused)?;
+        let decision = Bootstrap.authorize(grant, req, served, objects)?;
+        let of = served
+            .get(usize::from(decision.served))
+            .ok_or_else(refused)?;
+        let searches = (of.meta.methods.iter().enumerate())
+            .any(|(n, m)| m.groups.contains(&SEARCH) && decision.granted.contains(n));
+        if searches && !role.may_search {
+            return Err(refused());
+        }
+        Ok(decision)
+    }
+}
+
+// ---- The clock ------------------------------------------------------------
+
+/// The node's count, as a time.
+#[derive(Clone, Debug)]
+struct Watch<K> {
+    kernel: K,
+    timing: Timing,
+}
+
+impl<K: Kernel> Watch<K> {
+    fn time(&self) -> Time {
+        Time(self.timing.nanoseconds(self.kernel.now()))
+    }
+
+    /// Since the node began to count.
+    fn now(&self) -> Duration {
+        Duration::from_nanos(self.time().0)
+    }
+}
+
+/// What a call sees of the clock and of its caller.
+struct Seen<'a, K, N> {
+    watch: &'a Watch<K>,
+    node: &'a N,
+}
+
+impl<K: Kernel, N: Node> Look for Seen<'_, K, N> {
+    fn now(&self) -> Duration {
+        self.watch.now()
+    }
+
+    fn deadline(&self) -> Option<Duration> {
+        let count = self.watch.kernel.served_deadline()?;
+        Some(Duration::from_nanos(self.watch.timing.nanoseconds(count)))
+    }
+
+    fn begins(&self, piece: Piece) {
+        self.node.begins(piece);
+    }
+}
+
+// ---- The date -------------------------------------------------------------
+
+/// The last date, and when to ask again.
+#[derive(Clone, Copy, Debug, Default)]
+struct Dated {
+    /// The date, and the time by the node's count from before it was asked for.
+    last: Option<(Moment, Duration)>,
+    due: Duration,
+}
+
+impl Dated {
+    /// The latest that it can be now.
+    fn now(&self, now: Duration) -> Option<Moment> {
+        let (date, at) = self.last?;
+        let passed = now.saturating_sub(at);
+        if passed > DATE_KEPT {
+            return None;
+        }
+        Some(later(date, passed.saturating_add(passed / DRIFT)))
+    }
+
+    fn got(&mut self, date: Option<Moment>, before: Duration, now: Duration) {
+        // An old date that is still good stays, if there is no new one.
+        if let Some(date) = date {
+            self.last = Some((date, before));
+        }
+        self.due = now.saturating_add(if date.is_some() { DATE } else { DATE_AGAIN });
+    }
+}
+
+/// A date so much later, and never an earlier one.
+fn later(date: Moment, by: Duration) -> Moment {
+    let nanos = date.nanos.saturating_add(by.subsec_nanos());
+    let seconds = by.as_secs() + u64::from(nanos / 1_000_000_000);
+    Moment {
+        seconds: date.seconds.saturating_add_unsigned(seconds),
+        nanos: nanos % 1_000_000_000,
+    }
+}
+
+// ---- What a caller may use ------------------------------------------------
+
+/// How much of its time a caller has used and hasn't got back.
+#[derive(Clone, Copy, Debug)]
+struct Account {
+    used: Duration,
+    at: Duration,
+}
+
+impl Account {
+    /// One that has used nothing.
+    fn new(now: Duration) -> Self {
+        Self {
+            used: Duration::ZERO,
+            at: now,
+        }
+    }
+
+    /// Whether there is something left. If not, how long until there is.
+    fn look(&mut self, now: Duration) -> Result<(), Duration> {
+        let passed = now.saturating_sub(self.at);
+        self.used = self.used.saturating_sub(passed / SHARE);
+        self.at = now;
+        if self.used < ACCOUNT {
+            return Ok(());
+        }
+        // And a little, so that the next try finds something.
+        let over = self.used - ACCOUNT + Duration::from_millis(1);
+        Err(over.saturating_mul(SHARE))
+    }
+
+    /// Takes off what a call took, though that was more than there was.
+    fn uses(&mut self, time: Duration) {
+        self.used = self.used.saturating_add(time);
+    }
+}
+
+// ---- The policies ---------------------------------------------------------
+
+/// How far the rules of a tree are made.
+#[expect(clippy::large_enum_variant, reason = "a server has one")]
+#[derive(Default)]
+enum Made {
+    /// Nothing is there. The schema is next.
+    #[default]
+    Nothing,
+    /// The schema alone. The static policies are next.
+    Schema(Schemas),
+    /// Some of the static policies.
+    Some(Schemas, Building),
+    /// All.
+    Whole(Rules),
+    /// Something can't be read.
+    Stopped(Stopped),
+}
+
+/// The rules, and what they were made from.
+#[derive(Default)]
+struct Policies {
+    made: Made,
+    /// The tree that these are compared with.
+    root: Option<Hash>,
+    /// None if they couldn't even be listed.
+    fragments: Option<Sources>,
+    statics: Option<Sources>,
+}
+
+/// The tree in memory isn't what it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Damaged;
+
+/// What a tree has of a kind.
+fn listed(sources: Result<Sources, Stopped>) -> Result<Option<Sources>, Damaged> {
+    match sources {
+        Ok(sources) => Ok(Some(sources)),
+        Err(Stopped::Damaged) => Err(Damaged),
+        Err(_) => Ok(None),
+    }
+}
+
+impl Policies {
+    /// Compares what is there with the newest tree, and drops at once what isn't
+    /// that tree's. Old and new ones are never in memory together.
+    fn follow(&mut self, newest: Option<&Newest<'_>>) -> Result<(), Damaged> {
+        let Some(tree) = newest else {
+            // What is half made would keep callers from hearing that the tree
+            // is too old.
+            if !matches!(self.made, Made::Whole(_) | Made::Stopped(_)) {
+                *self = Self::default();
+            }
+            return Ok(());
+        };
+        if self.root == Some(tree.root) {
+            return Ok(());
+        }
+        let fragments = listed(Schemas::sources(tree.records))?;
+        let statics = listed(Statics::sources(tree.records))?;
+        let same_schema = fragments.is_some() && fragments == self.fragments;
+        let same_statics = statics.is_some() && statics == self.statics;
+        if !(same_schema && same_statics) {
+            self.made = match core::mem::take(&mut self.made) {
+                Made::Schema(schemas) | Made::Some(schemas, _) if same_schema => {
+                    Made::Schema(schemas)
+                }
+                Made::Whole(rules) if same_schema => Made::Schema(rules.into_schemas()),
+                _ => Made::Nothing,
+            };
+        }
+        self.root = Some(tree.root);
+        self.fragments = fragments;
+        self.statics = statics;
+        Ok(())
+    }
+
+    /// Whether there is more to read.
+    fn is_reading(&self) -> bool {
+        matches!(
+            self.made,
+            Made::Nothing | Made::Schema(_) | Made::Some(_, _)
+        )
+    }
+
+    /// Reads the next text, or the whole schema.
+    fn read(&mut self, tree: &Newest<'_>) -> Result<(), Damaged> {
+        let step = |schemas, building: Building| {
+            Ok(match building.step(tree.records)? {
+                Step::More(building) => Made::Some(schemas, building),
+                Step::Whole(statics) => Made::Whole(Rules::new(schemas, statics)),
+            })
+        };
+        let made = match core::mem::take(&mut self.made) {
+            Made::Nothing => Schemas::whole(tree.records).map(Made::Schema),
+            Made::Schema(schemas) => {
+                Building::begin(tree.records).and_then(|building| step(schemas, building))
+            }
+            Made::Some(schemas, building) => step(schemas, building),
+            done => Ok(done),
+        };
+        match made {
+            Ok(made) => self.made = made,
+            Err(Stopped::Damaged) => return Err(Damaged),
+            // From the beginning. It can't be: the tree is the one that was
+            // compared last.
+            Err(Stopped::Changed) => *self = Self::default(),
+            Err(why) => self.made = Made::Stopped(why),
+        }
+        Ok(())
+    }
+}
+
+// ---- The server -----------------------------------------------------------
+
+/// Why it serves no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The machine was restored or resumed since the process drew its key, or
+    /// nobody can say. **The process has to end.**
+    Restored,
+    /// The tree in memory isn't what it was. **The process has to end.**
+    Damaged,
+    /// What `aspis-session` stopped with.
+    Stopped(Stop),
+}
+
+/// How it stands with the policies, for the program's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State<'s> {
+    /// There is no tree to read them from.
+    Waiting,
+    /// They are being read, and nobody gets an answer.
+    Reading,
+    /// They are there.
+    Ready,
+    /// One can't be read, and **every question is denied** until the tree has
+    /// others. It names a record of the tree at most.
+    Stopped(&'s Stopped),
+}
+
+/// What it did, for a log. **They are numbers, and say of no request what it
+/// was or what became of it.**
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// All calls.
+    pub calls: u64,
+    /// Those whose caller had used up its account.
+    pub over_account: u64,
+    /// Those that came while the policies were read.
+    pub while_reading: u64,
+    /// Those that got `tree_too_stale`.
+    pub stale: u64,
+    /// Those that got `bad_request`.
+    pub bad: u64,
+    /// Of these, the ones over a limit, in time as well.
+    pub over_limit: u64,
+    /// Questions that were decided. A batch has several, and a search has one
+    /// for each of its places. A call that is denied since a policy can't be
+    /// read counts as one.
+    pub questions: u64,
+    /// Those that were denied.
+    pub denials: u64,
+    /// How often all policies were read.
+    pub readings: u64,
+    /// The longest call, without its way here and back.
+    pub longest_call: Duration,
+    /// The longest step of its own work.
+    pub longest_step: Duration,
+}
+
+/// The policy decision point: what [`aspis_session::Server`] calls, and the
+/// server's own work.
+pub struct Pdp<'r, K, N, T, M> {
+    /// Around all that the rest does.
+    life: Life<M>,
+    rest: Rest<'r, K, N, T>,
+    ended: Option<Ended>,
+}
+
+impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
+    /// With nothing read yet. `timing` is that of the server's caller, and
+    /// `life` began when the process drew the key of its hash maps.
+    pub fn new(
+        kernel: K,
+        timing: Timing,
+        node: N,
+        trees: T,
+        life: Life<M>,
+        roles: Roles<'r>,
+    ) -> Self {
+        let rest = Rest {
+            watch: Watch { kernel, timing },
+            node,
+            trees,
+            roles,
+            parents: Table::new(),
+            policies: Policies::default(),
+            date: Dated::default(),
+            accounts: BTreeMap::new(),
+            last: Task::Tree,
+            newer: None,
+            counts: Counts::default(),
+        };
+        Self {
+            life,
+            rest,
+            ended: None,
+        }
+    }
+
+    /// Serves until something ends it.
+    pub fn run<
+        U: Authorizer,
+        const G: usize,
+        const A: usize,
+        const B: usize,
+        const S: usize,
+        const CELLS: usize,
+        const MARKS: usize,
+    >(
+        &mut self,
+        server: &mut Server<'_, K, U, G, A, B, S, CELLS, MARKS>,
+        buf: &mut [u8],
+    ) -> Ended {
+        loop {
+            if let Some(ended) = self.round(server, buf) {
+                return ended;
+            }
+        }
+    }
+
+    /// One message, if there is one before something else is due, and then one
+    /// step of the server's own work. `buf` is as for [`Server::turn`].
+    pub fn round<
+        U: Authorizer,
+        const G: usize,
+        const A: usize,
+        const B: usize,
+        const S: usize,
+        const CELLS: usize,
+        const MARKS: usize,
+    >(
+        &mut self,
+        server: &mut Server<'_, K, U, G, A, B, S, CELLS, MARKS>,
+        buf: &mut [u8],
+    ) -> Option<Ended> {
+        if self.ended.is_some() {
+            return self.ended;
+        }
+        let until = self.rest.due();
+        match server.turn_until(self, buf, Some(until)) {
+            Turn::Message | Turn::TimedOut => {}
+            Turn::Advance(_) => self.rest.trees.changed(),
+            Turn::Stop(stop) => return Some(Ended::Stopped(stop)),
+        }
+        // A call may have been the last.
+        if self.ended.is_none() {
+            let done = self.life.answer(|| self.rest.work());
+            self.ended = match done {
+                Ok(Ok(())) => None,
+                Ok(Err(Damaged)) => Some(Ended::Damaged),
+                Err(Restored) => Some(Ended::Restored),
+            };
+        }
+        self.ended
+    }
+
+    /// How it stands with the policies.
+    pub fn state(&self) -> State<'_> {
+        let policies = &self.rest.policies;
+        match &policies.made {
+            Made::Whole(_) => State::Ready,
+            Made::Stopped(why) => State::Stopped(why),
+            _ if policies.root.is_none() => State::Waiting,
+            _ => State::Reading,
+        }
+    }
+
+    /// What it did so far.
+    pub fn counts(&self) -> Counts {
+        self.rest.counts
+    }
+
+    /// The node's copy of the tree.
+    pub fn trees(&self) -> &T {
+        &self.rest.trees
+    }
+
+    /// Answers a question of a caller with this role, or says why not. **Nothing
+    /// is answered on another machine than the one that the key was drawn on.**
+    fn answer(
+        &mut self,
+        role: Option<&Role<'_>>,
+        method: Method,
+        request: &str,
+    ) -> Result<String, Failed> {
+        let answer = (self.life).answer(|| self.rest.decide(role, method, request));
+        match answer {
+            Err(Restored) => self.ended = Some(Ended::Restored),
+            Ok(Err(Failed::Damaged)) => self.ended = Some(Ended::Damaged),
+            Ok(_) => {}
+        }
+        answer.unwrap_or(Err(Failed::Restored))
+    }
+}
+
+/// All of it that needs no thought of a restore.
+struct Rest<'r, K, N, T> {
+    watch: Watch<K>,
+    node: N,
+    trees: T,
+    roles: Roles<'r>,
+    /// Which directory is in which. Empty until C39's name service fills it, so
+    /// an object that has a parent is denied.
+    parents: Table,
+    policies: Policies,
+    date: Dated,
+    /// By the number of a grant's account, so there are no more than grants.
+    accounts: BTreeMap<u16, Account>,
+    /// The task that had the last turn.
+    last: Task,
+    /// When a caller last had the replica look for a newer tree.
+    newer: Option<Duration>,
+    counts: Counts,
+}
+
+impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
+    // ---- Its own work ----------------------------------------------------
+
+    /// When the wait for a message ends, by the node's count.
+    fn due(&self) -> u64 {
+        let now = self.watch.time();
+        let at = if self.has_to_read(now) {
+            now
+        } else {
+            let tree = match self.trees.next(now) {
+                Next::Now => now,
+                Next::At(at) => at,
+            };
+            tree.min(Time(nanos(self.date.due)))
+        };
+        self.watch.timing.counts(at.0)
+    }
+
+    fn has_to_read(&self, now: Time) -> bool {
+        self.trees
+            .newest(now)
+            .is_ok_and(|tree| self.policies.is_reading() || self.policies.root != Some(tree.root))
+    }
+
+    fn is_due(&self, task: Task, now: Time) -> bool {
+        match task {
+            Task::Read => self.has_to_read(now),
+            Task::Date => now.0 >= nanos(self.date.due),
+            Task::Tree => match self.trees.next(now) {
+                Next::Now => true,
+                Next::At(at) => at <= now,
+            },
+        }
+    }
+
+    /// One step, if anything is due.
+    fn work(&mut self) -> Result<(), Damaged> {
+        let began = self.watch.now();
+        self.follow()?;
+        self.step()?;
+        // Old policies are gone before the next call.
+        self.follow()?;
+        let took = self.watch.now().saturating_sub(began);
+        self.counts.longest_step = self.counts.longest_step.max(took);
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<(), Damaged> {
+        let now = self.watch.time();
+        // From the one after the last.
+        let after = TASKS.iter().cycle().skip_while(|t| **t != self.last);
+        let next = after.skip(1).take(TASKS.len());
+        let Some(&task) = next.into_iter().find(|t| self.is_due(**t, now)) else {
+            return Ok(());
+        };
+        self.last = task;
+        self.node.works(task);
+        match task {
+            Task::Read => {
+                if let Ok(tree) = self.trees.newest(now) {
+                    self.policies.read(&tree)?;
+                    let is_whole = matches!(self.policies.made, Made::Whole(_));
+                    self.counts.readings += u64::from(is_whole);
+                }
+            }
+            Task::Date => {
+                let before = self.watch.now();
+                let date = self.node.date();
+                self.date.got(date, before, self.watch.now());
+            }
+            Task::Tree => self.trees.step(now),
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self) -> Result<(), Damaged> {
+        let newest = self.trees.newest(self.watch.time());
+        self.policies.follow(newest.as_ref().ok())
+    }
+
+    // ---- A call ----------------------------------------------------------
+
+    /// What is refused before the request is read.
+    fn refuses(&mut self, payer: u16) -> Result<(), Failed> {
+        let now = self.watch.now();
+        let account = self.accounts.entry(payer);
+        let account = account.or_insert_with(|| Account::new(now));
+        account.look(now).map_err(Failed::OverAccount)?;
+        if matches!(self.policies.made, Made::Schema(_) | Made::Some(_, _)) {
+            return Err(Failed::Reading);
+        }
+        let newest = self.trees.newest(self.watch.time());
+        let tree = newest.map_err(Failed::Stale)?;
+        // Nothing is begun yet, or this tree wasn't there after the last step.
+        if self.policies.is_reading() || self.policies.root != Some(tree.root) {
+            return Err(Failed::Reading);
+        }
+        Ok(())
+    }
+
+    fn decide(
+        &mut self,
+        role: Option<&Role<'_>>,
+        method: Method,
+        request: &str,
+    ) -> Result<String, Failed> {
+        // No bind opened such a session.
+        let role = role.ok_or(Failed::NoRole)?;
+        let tree = self.trees.newest(self.watch.time());
+        let tree = tree.map_err(Failed::Stale)?;
+        let look = Seen {
+            watch: &self.watch,
+            node: &self.node,
+        };
+        let at = At {
+            records: tree.records,
+            epoch: tree.epoch,
+            parents: &self.parents,
+            date: self.date.now(self.watch.now()),
+            role,
+            look: &look,
+        };
+        let (answer, decided) = match &mut self.policies.made {
+            Made::Whole(rules) => {
+                let answer = rules.call(method, &at, request);
+                (answer, rules.take_decisions())
+            }
+            Made::Stopped(_) => {
+                let answer = deny(&at, method, request);
+                let n = u64::from(answer.is_ok());
+                (answer, Decisions { all: n, denied: n })
+            }
+            _ => return Err(Failed::Reading),
+        };
+        self.counts.questions += decided.all;
+        self.counts.denials += decided.denied;
+        answer.map_err(|end| match end {
+            End::Bad(fault) => Failed::Bad(fault),
+            End::Stale => Failed::Stale(self.look_for_newer()),
+            End::Damaged => Failed::Damaged,
+        })
+    }
+
+    /// A caller has seen a newer tree than this node has.
+    fn look_for_newer(&mut self) -> Stale {
+        let now = self.watch.now();
+        if self.newer.is_none_or(|last| now >= last + NEWER) {
+            self.newer = Some(now);
+            self.trees.changed();
+        }
+        let now = self.watch.time();
+        self.trees.next(now).stale(now)
+    }
+
+    fn count(&mut self, failed: &Failed) {
+        let counts = &mut self.counts;
+        match failed {
+            Failed::OverAccount(_) => counts.over_account += 1,
+            Failed::Reading => counts.while_reading += 1,
+            Failed::Stale(_) => counts.stale += 1,
+            Failed::Bad(fault) => {
+                counts.bad += 1;
+                counts.over_limit += u64::from(*fault == Fault::Limit);
+            }
+            Failed::NoRole | Failed::Restored | Failed::Damaged => {}
+        }
+    }
+}
+
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Why a call has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failed {
+    /// Its caller waits this long.
+    OverAccount(Duration),
+    Reading,
+    Stale(Stale),
+    Bad(Fault),
+    /// Its session has no role of the table's.
+    NoRole,
+    /// The server is at its end.
+    Restored,
+    Damaged,
+}
+
+impl Failed {
+    /// What the caller hears.
+    fn said<'a>(self) -> Fail<'a, Error<'a>> {
+        let unknown_ = Unknown::default();
+        match self {
+            Self::OverAccount(_) | Self::Reading => {
+                let after = match self {
+                    Self::OverAccount(after) => after,
+                    _ => READING,
+                };
+                Fail::rpc(RpcError::Overloaded(detail::Overloaded { unknown_ })).after(nanos(after))
+            }
+            Self::Stale(stale) => {
+                let after = Duration::from_millis(stale.retry_after_ms.into());
+                Fail::rpc(RpcError::TreeTooStale(detail::TreeTooStale { unknown_ }))
+                    .after(nanos(after))
+            }
+            Self::Bad(fault) => {
+                let fault = match fault {
+                    Fault::Syntax => types::Fault::SYNTAX,
+                    Fault::Shape => types::Fault::SHAPE,
+                    Fault::Limit => types::Fault::LIMIT,
+                };
+                Fail::app(Error::BadRequest(BadRequest { fault, unknown_ }))
+            }
+            Self::NoRole | Self::Restored | Self::Damaged => {
+                Fail::rpc(RpcError::Internal(detail::Internal { unknown_ }))
+            }
+        }
+    }
+}
+
+/// One call that wasn't refused so far.
+struct Call<'a, 'r, K, N, T, M> {
+    pdp: &'a mut Pdp<'r, K, N, T, M>,
+    role: Option<&'r Role<'r>>,
+    /// The answer, which the reply borrows.
+    text: String,
+}
+
+impl<K: Kernel, N: Node, T: Trees, M: Machine> Call<'_, '_, K, N, T, M> {
+    fn ask(&mut self, method: Method, request: &str) -> Result<Str<'_>, Fail<'_, Error<'_>>> {
+        match self.pdp.answer(self.role, method, request) {
+            Ok(text) => {
+                self.text = text;
+                Ok(Str::Borrowed(&self.text))
+            }
+            Err(failed) => {
+                self.pdp.rest.count(&failed);
+                Err(failed.said())
+            }
+        }
+    }
+}
+
+/// The four methods of `aspis.pdp/1`, which differ in their types alone.
+macro_rules! methods {
+    ($($name:ident: $method:ident),*) => {
+        impl<K: Kernel, N: Node, T: Trees, M: Machine> pdp::Server for Call<'_, '_, K, N, T, M> {
+            type Cap = CSlot;
+            $(
+                fn $name<'a>(
+                    &'a mut self,
+                    _: &Ctx<'a, CSlot>,
+                    req: $name::Request<'a>,
+                ) -> Result<$name::Reply<'a>, Fail<'a, Error<'a>>> {
+                    let answer = self.ask(Method::$method, &req.request)?;
+                    Ok($name::Reply { answer, unknown_: Unknown::default() })
+                }
+            )*
+        }
+    };
+}
+
+methods!(
+    evaluate: Evaluate,
+    evaluations: Evaluations,
+    search_subject: SearchSubject,
+    search_action: SearchAction
+);
+
+/// The server presents one object, a node's policy decision point, which has no
+/// ID.
+struct Itself;
+
+impl Objects for Itself {
+    fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
+        object.is_none().then_some(Object::Unnamed)
+    }
+}
+
+impl<K: Kernel, N: Node, T: Trees, M: Machine> Service<CSlot> for Pdp<'_, K, N, T, M> {
+    fn objects(&self) -> &dyn Objects {
+        &Itself
+    }
+
+    fn dispatch(
+        &mut self,
+        host: &mut dyn Host<CSlot>,
+        _: u8,
+        req: Request<'_, CSlot>,
+        resp: &mut dyn Responder<Cap = CSlot>,
+    ) {
+        let began = self.rest.watch.now();
+        let session = host.session();
+        let (payer, role) = (session.payer.number(), session.role);
+        self.rest.counts.calls += 1;
+        let refused = self.rest.refuses(payer);
+        match &refused {
+            Ok(()) => {
+                let role = self.rest.roles.get(role);
+                let mut call = Call {
+                    pdp: self,
+                    role,
+                    text: String::new(),
+                };
+                pdp::dispatch(&mut call, req, resp);
+            }
+            Err(failed) => {
+                self.rest.count(failed);
+                fail(resp, failed.said());
+            }
+        }
+        let rest = &mut self.rest;
+        let took = rest.watch.now().saturating_sub(began);
+        rest.counts.longest_call = rest.counts.longest_call.max(took);
+        // One that is over isn't charged for hearing so.
+        if !matches!(refused, Err(Failed::OverAccount(_)))
+            && let Some(account) = rest.accounts.get_mut(&payer)
+        {
+            account.uses(took);
+        }
+    }
+}
+
+/// It has no streams.
+impl<K, N, T, M> Source for Pdp<'_, K, N, T, M> {
+    fn pull(&mut self, _: u64, _: u64, _: &mut BatchWriter<'_>) -> Pulled {
+        Pulled::Batch
+    }
+
+    fn ended(&mut self, _: u64) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: Duration = Duration::from_secs(1);
+
+    fn at(seconds: i64, nanos: u32) -> Moment {
+        Moment { seconds, nanos }
+    }
+
+    /// It goes on with the count from before it was asked for, and a little
+    /// faster.
+    #[test]
+    fn a_date() {
+        let mut date = Dated::default();
+        assert_eq!(date.now(S), None);
+        date.got(Some(at(-1, 900_000_000)), 10 * S, 11 * S);
+        assert_eq!(date.due, 11 * S + DATE);
+        assert_eq!(date.now(10 * S), Some(at(-1, 900_000_000)));
+        // A second that the call took, and 100 microseconds.
+        assert_eq!(date.now(11 * S), Some(at(0, 900_100_000)));
+        assert_eq!(date.now(10 * S + DATE_KEPT), Some(at(29, 903_000_000)));
+        // One that didn't come takes nothing away.
+        date.got(None, 20 * S, 21 * S);
+        assert_eq!(date.due, 21 * S + DATE_AGAIN);
+        assert!(date.now(10 * S + DATE_KEPT).is_some());
+        assert_eq!(date.now(10 * S + DATE_KEPT + S / 1_000), None);
+        assert_eq!(later(at(i64::MAX, 0), 2 * S).seconds, i64::MAX);
+    }
+
+    #[test]
+    fn what_a_caller_may_use() {
+        let mut account = Account::new(S);
+        assert_eq!(account.look(S), Ok(()));
+        account.uses(ACCOUNT - Duration::from_nanos(1));
+        assert_eq!(account.look(S), Ok(()));
+        account.uses(Duration::from_nanos(1));
+        let after = account.look(S).unwrap_err();
+        assert!(account.look(S + after).is_ok());
+        // Ten seconds more than there were.
+        account.uses(10 * S);
+        let after = account.look(S + after).unwrap_err();
+        assert!(after > 19 * S && after <= 20 * S + S / 500, "{after:?}");
+        // After a long rest it is as at the beginning, and no better.
+        assert_eq!(account.look(1_000 * S), Ok(()));
+        assert_eq!(account.used, Duration::ZERO);
+    }
+}
