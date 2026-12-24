@@ -22,7 +22,10 @@ use aspis_unlock::{Halt, Machine, Ready, stay as stay_on, unlock};
 use core::{arch::asm, fmt::Write as _, time::Duration};
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::ProtocolPointer;
+use uefi::proto::device_path::{DevicePath, PoolDevicePath};
 use uefi::proto::media::block::BlockIO;
+use uefi::proto::pci::PciIoAddress;
+use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 use uefi::proto::rng::Rng;
 use zeroize::Zeroize;
 
@@ -47,8 +50,9 @@ fn shared<P: ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<ScopedPro
         agent: boot::image_handle(),
         controller: None,
     };
-    // SAFETY: this only reads disks and random numbers, one call at a time,
-    // and no driver is unloaded meanwhile. Opened exclusively, a disk would
+    // SAFETY: this only reads disks, device paths, the configuration of PCI
+    // functions and random numbers, one call at a time, and no driver is
+    // unloaded meanwhile. Opened exclusively, a disk would
     // lose its partitions' drivers, and GRUB's files with them.
     unsafe { boot::open_protocol::<P>(params, OpenProtocolAttributes::GetProtocol) }.ok()
 }
@@ -57,6 +61,7 @@ struct Disk {
     io: ScopedProtocol<BlockIO>,
     media: u32,
     sectors: u64,
+    is_for_storage: bool,
 }
 
 /// The whole disks that have sectors of 512 octets, in the firmware's order.
@@ -79,13 +84,79 @@ fn connect_all() {
     }
 }
 
+/// Which disk the storage server gets.
+enum Storage {
+    /// The firmware can't say. ASPIS may still find one.
+    Unknown,
+    /// None: there is no virtio disk.
+    None,
+    /// The one with this path.
+    At(PoolDevicePath),
+}
+
+impl Storage {
+    /// Looks for the first PCI function that is an
+    /// [`aspis_unlock::STORAGE_DISK`], as the PCIe driver will.
+    fn find() -> Self {
+        let bridges = boot::find_handles::<PciRootBridgeIo>().unwrap_or_default();
+        if bridges.is_empty() {
+            return Self::Unknown;
+        }
+        let mut first: Option<((u32, PciIoAddress), PoolDevicePath)> = None;
+        for handle in bridges {
+            let Some(on_bridge) = Self::on(handle) else {
+                return Self::Unknown;
+            };
+            if let Some(found) = on_bridge
+                && first.as_ref().is_none_or(|f| found.0 < f.0)
+            {
+                first = Some(found);
+            }
+        }
+        first.map_or(Self::None, |(_, path)| Self::At(path))
+    }
+
+    /// The first one behind a root bridge, and where: its segment and its
+    /// address. `None` if the bridge can't be asked.
+    #[allow(clippy::type_complexity)]
+    fn on(bridge: uefi::Handle) -> Option<Option<((u32, PciIoAddress), PoolDevicePath)>> {
+        let mut io = shared::<PciRootBridgeIo>(bridge)?;
+        let functions = io.enumerate().ok()?;
+        let (vendor, device) = aspis_unlock::STORAGE_DISK;
+        let wanted = u32::from(device) << 16 | u32::from(vendor);
+        // By rising address, as the requester IDs rise.
+        for at in &functions {
+            if io.pci().read_one::<u32>(at.with_register(0)).ok()? == wanted {
+                let root = shared::<DevicePath>(bridge)?;
+                let path = functions.device_path(&root, *at).ok()?;
+                return Some(Some(((functions.segment_nr(), *at), path)));
+            }
+        }
+        Some(None)
+    }
+
+    /// Whether it is the disk `handle`: the driver of a virtio disk puts the
+    /// disk on the function itself.
+    fn is(&self, handle: uefi::Handle) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::None => false,
+            Self::At(path) => shared::<DevicePath>(handle).is_some_and(|p| *p == **path),
+        }
+    }
+}
+
 impl Disks {
     fn new() -> Result<Self, &'static str> {
         connect_all();
+        let storage = Storage::find();
         let buffer = crate::pages(MemoryType::LOADER_DATA.0, PIECE, PIECE)?;
         let handles = boot::find_handles::<BlockIO>().unwrap_or_default();
         let mut disks = Vec::new();
-        for io in handles.into_iter().filter_map(shared::<BlockIO>) {
+        for handle in handles {
+            let Some(io) = shared::<BlockIO>(handle) else {
+                continue;
+            };
             let media = io.media();
             // Each partition is a device of its own too, and a drive may be
             // empty.
@@ -102,6 +173,7 @@ impl Disks {
             disks.push(Disk {
                 media: media.media_id(),
                 sectors: media.last_block().saturating_add(1),
+                is_for_storage: storage.is(handle),
                 io,
             });
         }
@@ -116,6 +188,10 @@ impl aspis_unlock::Disks for Disks {
 
     fn sectors(&self, disk: usize) -> u64 {
         self.disks[disk].sectors
+    }
+
+    fn is_for_storage(&self, disk: usize) -> bool {
+        self.disks[disk].is_for_storage
     }
 
     fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError> {

@@ -13,6 +13,7 @@
 //! | What is found | What happens |
 //! |---|---|
 //! | No store partition on any disk | [`Note::NoPartition`]: no prompt, no page |
+//! | One, on a disk that the storage server doesn't get | It is named. [`Note::Elsewhere`]: no prompt, no page |
 //! | Two or more | [`Halt::Two`], or [`Halt::TwoOnOne`] if one disk has them all. Each disk is named, with what its partition holds |
 //! | One that is empty by the store's own `probe` | A new passphrase, twice. The page gets what the next lock is made with. **The storage server makes the key and formats** |
 //! | A volume whose lock this version knows | The passphrase. The page gets the volume's key alone |
@@ -73,10 +74,20 @@ pub trait Disks {
     fn count(&self) -> usize;
     /// How many sectors of 512 octets a disk has.
     fn sectors(&self, disk: usize) -> u64;
+    /// Whether the storage server gets this disk. **A passphrase typed for
+    /// another one would be for nothing,** and the server would find a page
+    /// and no volume for it. `true` if the machine can't tell.
+    fn is_for_storage(&self, disk: usize) -> bool;
     /// Reads whole sectors, from `sector` on. After an error `into` holds
     /// anything.
     fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError>;
 }
+
+/// The vendor and the device of the PCI function that the storage server gets:
+/// **the first one of this kind,** by its place on the bus. It is a virtio
+/// disk. The device manager's table has the same (`aspis_devices::roles`), and
+/// a test of `tools/boot-manifest` compares them.
+pub const STORAGE_DISK: (u16, u16) = (0x1af4, 0x1042);
 
 /// The console.
 pub trait Console {
@@ -140,6 +151,9 @@ pub struct Machine<D, C, R, P> {
 pub enum Note {
     /// No disk has a partition for the store.
     NoPartition,
+    /// The only one is on a disk that the storage server doesn't get. It was
+    /// named.
+    Elsewhere,
     /// The partition can't hold a volume, by its size or its place.
     Unfit,
     /// The volume is of another version of the format, or of the one before
@@ -179,8 +193,9 @@ pub enum Halt {
 /// the lines that name a disk. Each says what happens next, or what to do.
 impl Note {
     /// Every note, for tests.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::NoPartition,
+        Self::Elsewhere,
         Self::Unfit,
         Self::OtherVersion,
         Self::Foreign,
@@ -191,6 +206,9 @@ impl Note {
         match self {
             Self::NoPartition => {
                 "No disk has a partition for what this node stores. Storage will say so and stop.\r\n"
+            }
+            Self::Elsewhere => {
+                "Storage will not use it. To store there, make that disk the first virtio disk.\r\n"
             }
             Self::Unfit => {
                 "The store's partition is too small or not at a 4 KiB boundary. Make it again.\r\n"
@@ -440,16 +458,30 @@ fn partition(
     }
     // A dead disk that has nothing to do with the store doesn't keep the node
     // from starting.
-    let one = two.is_empty() && found.len() == 1;
+    let one = match (&found[..], two.is_empty()) {
+        ([(disk, _)], true) => disks.is_for_storage(*disk),
+        _ => false,
+    };
     let end = if one { " It isn't used." } else { "" };
     for line in &unread {
         say(console, &format!("{line}{end}"))?;
     }
     if two.is_empty() && found.len() < 2 {
-        return match found.pop() {
-            Some(found) => Ok(Ok(found)),
-            None if unread.is_empty() => Ok(Err(Note::NoPartition)),
-            None => Err(Halt::Unreadable),
+        let note = match found.pop() {
+            Some(found) if one => return Ok(Ok(found)),
+            Some((disk, _)) => {
+                let name = name(disks, disk);
+                let line =
+                    format!("The store's partition is on {name}, which this version can't use.");
+                say(console, &line)?;
+                Note::Elsewhere
+            }
+            None => Note::NoPartition,
+        };
+        // What the storage server gets may be the one that can't be read.
+        return match unread.is_empty() {
+            true => Ok(Err(note)),
+            false => Err(Halt::Unreadable),
         };
     }
     // What each holds, since the partitions' own IDs are the same on every

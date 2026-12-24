@@ -767,6 +767,26 @@ fn a_production_image_asks_if_its_table_has_the_storage_row() {
     assert_eq!(asks(without_storage()), (false, false));
 }
 
+/// The boot stub asks for the passphrase only if the store is on the disk that
+/// the storage server gets. That is the one whose driver the server waits for,
+/// and the device manager's table says which function it drives.
+#[test]
+fn the_stub_and_the_device_manager_mean_one_disk() {
+    let production = manifest(entries::production());
+    let storage = production.entries.iter();
+    let storage = storage.into_iter().find(|e| &*e.name == "storage");
+    let waits = storage.expect("its row").waits;
+    let rules = aspis_devices::roles::RULES.iter();
+    let of: Vec<_> = rules
+        .filter(|r| {
+            let is = |w| matches!(w, Wait::Ready(n) if &*n == r.entry);
+            waits.iter().any(is)
+        })
+        .map(|r| ((r.vendor, r.device), r.nth))
+        .collect();
+    assert_eq!(of, [(aspis_unlock::STORAGE_DISK, 0)]);
+}
+
 /// The display driver looks for what its row gives by the row's names. Two of
 /// its routes may be absent, so it never takes them for granted. Production
 /// has it wait for the drivers that are asked for, and the boot test, which

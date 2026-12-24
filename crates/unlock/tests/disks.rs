@@ -41,6 +41,8 @@ struct Model {
     first: u64,
     /// The sectors whose reads fail, and how often.
     bad: BTreeMap<u64, usize>,
+    /// Whether the storage server doesn't get it.
+    elsewhere: bool,
     reads: usize,
 }
 
@@ -69,6 +71,7 @@ impl Model {
             image,
             first: FIRST,
             bad: BTreeMap::new(),
+            elsewhere: false,
             reads: 0,
         }
     }
@@ -121,6 +124,10 @@ impl Disks for Computer {
 
     fn sectors(&self, disk: usize) -> u64 {
         self.0[disk].sectors
+    }
+
+    fn is_for_storage(&self, disk: usize) -> bool {
+        !self.0[disk].elsewhere
     }
 
     fn read(&mut self, disk: usize, sector: u64, into: &mut [u8]) -> Result<(), ReadError> {
@@ -424,6 +431,65 @@ fn machines_without_a_partition_for_the_store() {
         assert_eq!(done, Ok(Ready::Nothing(Note::Unfit)));
         assert_eq!(shown, Note::Unfit.text());
     }
+}
+
+/// Sector 0 is lost, or another system wrote it: the disk isn't one without a
+/// table, and is named.
+#[test]
+fn a_store_behind_a_lost_mbr_is_named() {
+    let mut hybrid = Model::new(volume());
+    hybrid.front[446 + 16 + 4] = 0x0c;
+    let mut lost = Model::new(volume());
+    lost.front[..SECTOR_SIZE].fill(0);
+    for disk in [hybrid, lost] {
+        let (done, _, shown) = run(vec![disk], "");
+        assert_eq!(done, Ok(Ready::Nothing(Note::NoPartition)));
+        let line = "The partition table of disk 1 of 10 MiB is damaged (unprotected). \
+                    It isn't used.\r\n";
+        assert_eq!(shown, format!("{line}{}", Note::NoPartition.text()));
+    }
+}
+
+/// The store is on a disk that the storage server doesn't get. Nobody types
+/// anything for that one, whatever it holds.
+#[test]
+fn a_store_on_a_disk_that_storage_does_not_get() {
+    let empty = || Model::new(Image::new(MIN_BLOCKS));
+    let elsewhere = |mut disk: Model| {
+        disk.elsewhere = true;
+        disk
+    };
+    let typed = format!("{RIGHT}\r{RIGHT}\r");
+    let there = |disk| {
+        format!(
+            "The store's partition is on disk {disk} of 10 MiB, which this version can't use.\r\n"
+        )
+    };
+    for store in [empty(), Model::new(volume())] {
+        for disks in [
+            vec![Model::other(), elsewhere(store.clone())],
+            vec![Model::bare(), elsewhere(store.clone())],
+        ] {
+            let (done, _, shown) = run(disks, &typed);
+            assert_eq!(done, Ok(Ready::Nothing(Note::Elsewhere)));
+            assert_eq!(shown, format!("{}{}", there(2), Note::Elsewhere.text()));
+        }
+    }
+    // Two are two, wherever they are, and none is none.
+    let (done, ..) = run(vec![empty(), elsewhere(empty())], &typed);
+    assert_eq!(done, Err(Halt::Two));
+    let (done, ..) = run(vec![elsewhere(Model::other())], &typed);
+    assert_eq!(done, Ok(Ready::Nothing(Note::NoPartition)));
+    // The one that it does get can't be read.
+    let mut dead = Model::other();
+    dead.bad.insert(0, usize::MAX);
+    let (done, _, shown) = run(vec![dead, elsewhere(empty())], &typed);
+    assert_eq!(done, Err(Halt::Unreadable));
+    assert!(
+        shown.ends_with(&(there(2) + Halt::Unreadable.text())),
+        "{shown}"
+    );
+    assert!(!shown.contains("It isn't used."), "{shown}");
 }
 
 /// Each is named with what it holds: the partitions' own IDs are the same on
