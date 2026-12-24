@@ -34,8 +34,16 @@ name = "american"
 path = "tests/american.rs"
 
 [[test]]
+name = "driver"
+path = "tests/driver.rs"
+
+[[test]]
 name = "evdev"
 path = "tests/evdev.rs"
+
+[[test]]
+name = "input"
+path = "tests/input.rs"
 
 [[test]]
 name = "keys"
@@ -48,6 +56,10 @@ path = "tests/layout.rs"
 [[test]]
 name = "pointer"
 path = "tests/pointer.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"
 
 [[test]]
 name = "repeat"

@@ -5,10 +5,12 @@
 //! prints the same.
 
 use aspis_input::evdev::{Reader, meaning};
+use aspis_input::input::{Device, Input, Output};
 use aspis_input::keys::{Keys, To};
 use aspis_input::layout::{AMERICAN, Text, Typing};
 use aspis_input::repeat::{Press, Repeat};
 use aspis_input::usage::{BUTTON, Event, KEYBOARD, Modifiers, Usage};
+use zeroize::Zeroize;
 
 /// All of these print the same.
 fn same<T: core::fmt::Debug>(what: &str, all: impl IntoIterator<Item = T>) {
@@ -99,4 +101,61 @@ fn a_key_that_repeats_shows_nothing() {
             repeat
         }),
     );
+}
+
+#[test]
+fn what_comes_out_and_the_whole_state_show_nothing() {
+    let device = Device {
+        keyboard: true,
+        pointer: None,
+    };
+    let mut downs = Vec::new();
+    let mut ups = Vec::new();
+    let mut repeats = Vec::new();
+    let mut inputs = Vec::new();
+    for id in 0x04..=0xa4 {
+        let mut input = Input::new(1, 1);
+        let source = input.open(device).unwrap();
+        let mut out = |output| match output {
+            Output::Down(_) => downs.push(output),
+            Output::Up { .. } => ups.push(output),
+            Output::Repeat(_) => repeats.push(output),
+            _ => panic!("nothing else comes"),
+        };
+        for (usage, value) in [(0xe1, 1), (id, 1)] {
+            let event = [Event::new(Usage::key(usage), value)];
+            input.events(source, 0, &event, &mut out).unwrap();
+        }
+        input.due(1_000_000_000, &mut out);
+        input.release_all(1_000_000_000, &mut out);
+        inputs.push(input);
+    }
+    same("down", downs);
+    same("up", ups);
+    same("repeat", repeats);
+    same("input", inputs);
+}
+
+/// A caller overwrites its copies with this.
+#[test]
+fn an_output_that_was_overwritten_is_blank() {
+    let press = Press {
+        usage: Usage::key(4),
+        modifiers: Modifiers::SHIFT,
+        text: Text::one('A'),
+        to: To::Focus,
+    };
+    let up = Output::Up {
+        usage: press.usage,
+        modifiers: press.modifiers,
+        to: press.to,
+    };
+    for mut output in [Output::Down(press), Output::Repeat(press), up] {
+        output.zeroize();
+        assert!(output == Output::Lost);
+    }
+    let mut blank = press;
+    blank.zeroize();
+    assert!(blank.usage.id() == 0 && blank.modifiers == Modifiers::NONE);
+    assert!(blank.text == Text::NONE);
 }

@@ -1,0 +1,547 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! What clients and dm get, case by case, and what it costs at most.
+//! `tests/random.rs` has everything at once.
+
+use aspis_input::input::{Device, Input, MOST_HELD, NotOpen, Output, SourceId};
+use aspis_input::keys::{HELD, HOST_REPEAT, SILENCE, SOURCES, To};
+use aspis_input::layout::{Join, Key, Layout, Lock, Locks, Sign};
+use aspis_input::pointer::{Moves, Range};
+use aspis_input::repeat::{DELAY, INTERVAL};
+use aspis_input::usage::{DOWN, Event, UP, Usage, axes, keys};
+
+const KEYBOARD: Device = Device {
+    keyboard: true,
+    pointer: None,
+};
+const MOUSE: Device = Device {
+    keyboard: false,
+    pointer: Some(Moves::Relative),
+};
+
+/// An output in words, for keys that have a name here.
+fn words(output: &Output) -> String {
+    let to = match output.to() {
+        To::Focus => "",
+        To::Dm => " to dm",
+    };
+    let name = |usage: Usage| match usage {
+        keys::A => "a".into(),
+        keys::E => "e".into(),
+        keys::ESCAPE => "escape".into(),
+        keys::TAB => "tab".into(),
+        keys::LEFT_SHIFT => "shift".into(),
+        keys::LEFT_CONTROL => "control".into(),
+        keys::LEFT_ALT => "alt".into(),
+        keys::CAPS_LOCK => "caps".into(),
+        keys::APOSTROPHE => "accent".into(),
+        other => format!("{:x}", other.id()),
+    };
+    let typed = |press: &aspis_input::repeat::Press| {
+        let text: String = press.text.chars().iter().collect();
+        if text.is_empty() {
+            name(press.usage)
+        } else {
+            format!("{} '{text}'", name(press.usage))
+        }
+    };
+    match output {
+        Output::Down(press) => format!("{} down{to}", typed(press)),
+        Output::Repeat(press) => format!("{} again{to}", typed(press)),
+        Output::Up { usage, .. } => format!("{} up{to}", name(*usage)),
+        Output::Button { number, down, .. } => {
+            format!("button {number} {}", if *down { "down" } else { "up" })
+        }
+        Output::Moved { x, y } => format!("at {x},{y}"),
+        Output::Wheel { steps } => format!("wheel {steps}"),
+        Output::Lost => format!("lost{to}"),
+        Output::Attention => format!("attention{to}"),
+    }
+}
+
+/// An `Input` whose outputs are words.
+struct Seat {
+    input: Input,
+}
+
+impl Seat {
+    fn new() -> Seat {
+        Seat {
+            input: Input::new(1024, 768),
+        }
+    }
+
+    fn open(&mut self, device: Device) -> SourceId {
+        self.input.open(device).unwrap()
+    }
+
+    fn does(&mut self, call: impl FnOnce(&mut Input, &mut dyn FnMut(Output))) -> Vec<String> {
+        let mut out = Vec::new();
+        call(&mut self.input, &mut |output| out.push(words(&output)));
+        out
+    }
+
+    fn say(&mut self, source: SourceId, now: u64, events: &[(Usage, i32)]) -> Vec<String> {
+        let events: Vec<Event> = events.iter().map(|&(u, v)| Event::new(u, v)).collect();
+        self.does(|input, mut out| input.events(source, now, &events, &mut out).unwrap())
+    }
+
+    fn lost(&mut self, source: SourceId, now: u64) -> Vec<String> {
+        self.does(|input, mut out| input.lost(source, now, &mut out).unwrap())
+    }
+
+    fn close(&mut self, source: SourceId, now: u64) -> Vec<String> {
+        self.does(|input, mut out| input.close(source, now, &mut out).unwrap())
+    }
+
+    fn release_all(&mut self, now: u64) -> Vec<String> {
+        self.does(|input, mut out| input.release_all(now, &mut out))
+    }
+
+    fn due(&mut self, now: u64) -> Vec<String> {
+        self.does(|input, mut out| input.due(now, &mut out))
+    }
+}
+
+const NONE: [&str; 0] = [];
+
+#[test]
+fn typing() {
+    let mut seat = Seat::new();
+    let keyboard = seat.open(KEYBOARD);
+    let hi = [
+        (keys::LEFT_SHIFT, DOWN),
+        (keys::A, DOWN),
+        (keys::A, UP),
+        (keys::LEFT_SHIFT, UP),
+        (keys::A, DOWN),
+        (keys::A, UP),
+    ];
+    assert_eq!(
+        seat.say(keyboard, 0, &hi),
+        [
+            "shift down",
+            "a 'A' down",
+            "a up",
+            "shift up",
+            "a 'a' down",
+            "a up"
+        ]
+    );
+    // macOS sends Caps Lock's down and up at once.
+    let caps = [(keys::CAPS_LOCK, DOWN), (keys::CAPS_LOCK, UP)];
+    assert_eq!(seat.say(keyboard, 0, &caps), ["caps down", "caps up"]);
+    assert!(seat.input.locks().caps);
+    assert_eq!(seat.say(keyboard, 0, &[(keys::A, DOWN)]), ["a 'A' down"]);
+}
+
+#[test]
+fn a_source_that_loses_events_starts_again_or_ends_holds_nothing() {
+    let press = [
+        (keys::LEFT_SHIFT, DOWN),
+        (keys::A, DOWN),
+        (Usage::button(1), DOWN),
+    ];
+    let both = Device {
+        keyboard: true,
+        pointer: Some(Moves::Relative),
+    };
+    let ups = ["shift up", "a up", "button 1 up"];
+    let mut seat = Seat::new();
+    let source = seat.open(both);
+    for _ in 0..2 {
+        seat.say(source, 0, &press);
+        let said = seat.lost(source, 1);
+        assert_eq!(said[..3], ups);
+        assert_eq!(said[3..], ["lost"]);
+        assert_eq!(seat.input.next(), None, "nothing repeats");
+        // The ups that come later say nothing.
+        let late = press.map(|(usage, _)| (usage, UP));
+        assert_eq!(seat.say(source, 2, &late), NONE);
+    }
+    seat.say(source, 3, &press);
+    let said = seat.does(|input, mut out| {
+        input.restart(source, KEYBOARD, 4, &mut out).unwrap();
+    });
+    assert_eq!(said[..3], ups);
+    assert_eq!(said[3..], ["lost"]);
+    // It said that it has no pointer now.
+    assert_eq!(seat.say(source, 5, &press), ["shift down", "a 'A' down"]);
+    assert_eq!(seat.close(source, 6), ["shift up", "a up"]);
+    assert_eq!(seat.input.next(), None);
+    let gone = seat.input.events(source, 7, &[], &mut |_| {});
+    assert_eq!(gone, Err(NotOpen));
+    assert_eq!(seat.input.lost(source, 7, &mut |_| {}), Err(NotOpen));
+}
+
+/// The dead key's letter would otherwise join with what comes long after.
+#[test]
+fn a_loss_and_a_change_of_focus_drop_a_dead_key() {
+    const ACUTE: Layout = Layout {
+        name: "a test's",
+        keys: &[
+            Key {
+                usage: keys::APOSTROPHE,
+                plain: Sign::Dead('\u{b4}'),
+                shifted: Sign::None,
+                lock: Lock::None,
+            },
+            Key {
+                usage: keys::E,
+                plain: Sign::Char('e'),
+                shifted: Sign::Char('E'),
+                lock: Lock::Caps,
+            },
+        ],
+        joins: &[Join {
+            dead: '\u{b4}',
+            with: 'e',
+            gives: '\u{e9}',
+        }],
+    };
+    let accent = [(keys::APOSTROPHE, DOWN), (keys::APOSTROPHE, UP)];
+    let e = [(keys::E, DOWN), (keys::E, UP)];
+    let mut seat = Seat::new();
+    let other = seat.open(KEYBOARD);
+    let mouse = seat.open(MOUSE);
+    let source = seat.open(KEYBOARD);
+    seat.input.set_layout(&ACUTE);
+    seat.say(source, 0, &accent);
+    assert_eq!(seat.say(source, 0, &e), ["e '\u{e9}' down", "e up"]);
+    // A mouse has nothing to do with it.
+    seat.say(source, 0, &accent);
+    seat.lost(mouse, 0);
+    assert_eq!(seat.say(source, 0, &e), ["e '\u{e9}' down", "e up"]);
+    for ends in 0..4 {
+        seat.say(source, 0, &accent);
+        match ends {
+            0 => drop(seat.lost(source, 0)),
+            1 => drop(seat.release_all(0)),
+            2 => seat.input.set_layout(&ACUTE),
+            // Another keyboard's end counts too: the two type one text.
+            _ => drop(seat.close(other, 0)),
+        }
+        assert_eq!(seat.say(source, 0, &e), ["e 'e' down", "e up"], "{ends}");
+    }
+}
+
+#[test]
+fn a_mouse_that_loses_events_empties_no_login_pad() {
+    let mut seat = Seat::new();
+    let keyboard = seat.open(KEYBOARD);
+    let mouse = seat.open(MOUSE);
+    seat.say(keyboard, 0, &[(keys::A, DOWN)]);
+    seat.say(mouse, 0, &[(Usage::button(2), DOWN)]);
+    assert_eq!(seat.lost(mouse, 1), ["button 2 up"]);
+    // And the key goes on repeating.
+    assert_eq!(seat.input.next(), Some(DELAY));
+    assert_eq!(seat.lost(keyboard, 1), ["a up", "lost"]);
+}
+
+#[test]
+fn a_silent_source_lets_go_after_thirty_seconds() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    seat.say(source, 0, &[(keys::LEFT_SHIFT, DOWN)]);
+    assert_eq!(seat.input.next(), Some(SILENCE));
+    assert_eq!(seat.due(SILENCE - 1), NONE);
+    assert_eq!(seat.due(SILENCE), ["shift up"]);
+    // Also if the caller comes late, before anything else counts.
+    seat.say(source, SILENCE, &[(keys::LEFT_SHIFT, DOWN)]);
+    assert_eq!(
+        seat.say(source, 3 * SILENCE, &[(keys::A, DOWN)]),
+        ["shift up", "a 'a' down"]
+    );
+    // Any event of the source is a sign, also one that says nothing.
+    seat.say(source, 3 * SILENCE, &[(keys::LEFT_SHIFT, DOWN)]);
+    seat.say(source, 4 * SILENCE - 1, &[(Usage::new(0x0c, 1), DOWN)]);
+    let at = 4 * SILENCE - 1 + SILENCE;
+    assert_eq!(seat.input.next(), Some(at));
+    assert_eq!(seat.due(at), ["a up", "shift up"]);
+}
+
+#[test]
+fn a_press_after_a_lost_up_is_a_new_one() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let a = [(keys::A, DOWN)];
+    assert_eq!(seat.say(source, 0, &a), ["a 'a' down"]);
+    assert_eq!(seat.say(source, HOST_REPEAT, &a), NONE);
+    assert_eq!(
+        seat.say(source, 2 * HOST_REPEAT + 1, &a),
+        ["a up", "a 'a' down"]
+    );
+    // And it repeats from its own down.
+    assert_eq!(seat.input.next(), Some(2 * HOST_REPEAT + 1 + DELAY));
+}
+
+#[test]
+fn the_attention_key_reaches_no_client() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let chord = [
+        (keys::A, DOWN),
+        (keys::LEFT_CONTROL, DOWN),
+        (keys::LEFT_ALT, DOWN),
+        (keys::ESCAPE, DOWN),
+    ];
+    assert_eq!(
+        seat.say(source, 0, &chord),
+        [
+            "a 'a' down",
+            "control down",
+            "alt down",
+            // All is up before dm hears of it.
+            "a up",
+            "control up",
+            "alt up",
+            "attention to dm",
+        ]
+    );
+    // It doesn't repeat, by us or by the host, and its up says nothing.
+    assert_eq!(seat.input.next(), Some(SILENCE));
+    assert_eq!(seat.say(source, DELAY, &[(keys::ESCAPE, DOWN)]), NONE);
+    assert_eq!(seat.due(10 * DELAY), NONE);
+    assert_eq!(seat.say(source, 10 * DELAY, &[(keys::ESCAPE, UP)]), NONE);
+    // Once for each press, with the modifiers still held.
+    let again = [(keys::ESCAPE, DOWN), (keys::ESCAPE, UP)];
+    assert_eq!(seat.say(source, 10 * DELAY, &again), ["attention to dm"]);
+    // Letters go to dm while Alt is held, and to the focus after that.
+    let letters = [
+        (keys::A, DOWN),
+        (keys::A, UP),
+        (keys::LEFT_ALT, UP),
+        (keys::LEFT_CONTROL, UP),
+        (keys::A, DOWN),
+    ];
+    assert_eq!(
+        seat.say(source, 10 * DELAY, &letters),
+        ["a down to dm", "a up to dm", "a 'a' down"]
+    );
+}
+
+#[test]
+fn a_stuck_modifier_does_not_hide_the_attention_key() {
+    let mut seat = Seat::new();
+    let stuck = seat.open(KEYBOARD);
+    let source = seat.open(KEYBOARD);
+    for id in 0xe0..=0xe7 {
+        if ![0xe0, 0xe2].contains(&id) {
+            seat.say(stuck, 0, &[(Usage::key(id), DOWN)]);
+        }
+    }
+    // The chord may also be spread over two keyboards.
+    seat.say(source, 0, &[(keys::LEFT_CONTROL, DOWN)]);
+    seat.say(stuck, 0, &[(keys::LEFT_ALT, DOWN)]);
+    let said = seat.say(source, 0, &[(keys::ESCAPE, DOWN)]);
+    assert_eq!(said.last().unwrap(), "attention to dm");
+}
+
+#[test]
+fn a_second_command_works_with_alt_still_held() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let command = [(keys::TAB, DOWN), (keys::TAB, UP)];
+    seat.say(source, 0, &[(keys::LEFT_ALT, DOWN)]);
+    assert_eq!(
+        seat.say(source, 0, &command),
+        ["tab down to dm", "tab up to dm"]
+    );
+    assert_eq!(seat.release_all(0), ["alt up"]);
+    // dm sees Alt with it, though it counts for no client.
+    let mut modifiers = Vec::new();
+    let events = [Event::new(keys::TAB, DOWN), Event::new(keys::TAB, UP)];
+    seat.input
+        .events(source, 0, &events, &mut |output| match output {
+            Output::Down(press) => modifiers.push((press.modifiers.bits(), press.to)),
+            Output::Up {
+                modifiers: m, to, ..
+            } => modifiers.push((m.bits(), to)),
+            _ => {}
+        })
+        .unwrap();
+    assert_eq!(modifiers, [(0x04, To::Dm); 2]);
+    assert_eq!(seat.say(source, 0, &[(keys::LEFT_ALT, UP)]), NONE);
+}
+
+#[test]
+fn a_key_that_is_held_over_a_change_of_focus_counts_for_nobody() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    seat.say(source, 0, &[(keys::LEFT_SHIFT, DOWN), (keys::E, DOWN)]);
+    assert_eq!(seat.release_all(0), ["shift up", "e up"]);
+    assert_eq!(seat.input.next(), Some(SILENCE), "nothing repeats");
+    let next = [
+        (keys::E, DOWN),
+        (keys::E, UP),
+        (keys::A, DOWN),
+        (keys::LEFT_SHIFT, UP),
+    ];
+    assert_eq!(seat.say(source, 1, &next), ["a 'a' down"]);
+}
+
+#[test]
+fn an_up_goes_to_dm_after_a_down_that_did() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    let events = [
+        (keys::LEFT_ALT, DOWN),
+        (keys::A, DOWN),
+        (keys::LEFT_ALT, UP),
+        (keys::E, DOWN),
+        (keys::LEFT_ALT, DOWN),
+        (keys::A, UP),
+        (keys::E, UP),
+    ];
+    assert_eq!(
+        seat.say(source, 0, &events),
+        [
+            "alt down",
+            "a down to dm",
+            "alt up",
+            "e 'e' down",
+            "alt down",
+            "a up to dm",
+            "e up",
+        ]
+    );
+}
+
+#[test]
+fn a_held_key_repeats_once_however_late_the_caller_asks() {
+    let mut seat = Seat::new();
+    let source = seat.open(KEYBOARD);
+    seat.say(source, 0, &[(keys::A, DOWN)]);
+    let mut now = DELAY;
+    for _ in 0..5 {
+        assert_eq!(seat.input.next(), Some(now));
+        assert_eq!(seat.due(now), ["a 'a' again"]);
+        assert_eq!(seat.due(now + INTERVAL), NONE, "nobody took it");
+        seat.input.taken();
+        now += INTERVAL;
+    }
+    now += 100 * INTERVAL;
+    assert_eq!(seat.due(now), ["a 'a' again"]);
+    seat.input.taken();
+    assert_eq!(seat.due(now), NONE);
+    // After 30 s without a sign it ends, with its up.
+    assert_eq!(seat.due(SILENCE), ["a up"]);
+    assert_eq!(seat.due(2 * SILENCE), NONE);
+}
+
+#[test]
+fn movements_are_joined_and_a_button_comes_at_its_place() {
+    let mut seat = Seat::new();
+    let mouse = seat.open(MOUSE);
+    let left = Usage::button(1);
+    let drag = [
+        (axes::X, 5),
+        (axes::Y, -4),
+        (axes::X, 5),
+        (left, DOWN),
+        (axes::X, 1),
+        (axes::Y, 1),
+        (left, UP),
+        (axes::WHEEL, -2),
+        (axes::WHEEL, 0),
+        (axes::X, 3),
+        (axes::X, -3),
+    ];
+    assert_eq!(
+        seat.say(mouse, 0, &drag),
+        [
+            "at 522,380",
+            "button 1 down",
+            "at 523,381",
+            "button 1 up",
+            "wheel -2",
+        ]
+    );
+    // One pointer for all, and the screen's edge holds it.
+    let range = Range::new(0, 0x7fff).unwrap();
+    let tablet = seat.open(Device {
+        keyboard: false,
+        pointer: Some(Moves::Absolute { x: range, y: range }),
+    });
+    assert_eq!(
+        seat.say(tablet, 0, &[(axes::X, 0x7fff), (axes::Y, 0x7fff)]),
+        ["at 1023,767"]
+    );
+    assert_eq!(seat.say(mouse, 0, &[(axes::X, i32::MAX)]), NONE);
+    let smaller = seat.does(|input, mut out| input.resize(800, 600, &mut out));
+    assert_eq!(smaller, ["at 799,599"]);
+    assert_eq!(seat.input.pointer(), (799, 599));
+}
+
+#[test]
+fn a_source_has_only_the_parts_that_it_said() {
+    let mut seat = Seat::new();
+    let (keyboard, mouse) = (seat.open(KEYBOARD), seat.open(MOUSE));
+    let all = [
+        (keys::A, DOWN),
+        (axes::X, 5),
+        (axes::WHEEL, 1),
+        (Usage::button(1), DOWN),
+        // Nobody has these: a keyboard's error, a button too many, a light.
+        (Usage::key(1), DOWN),
+        (Usage::button(9), DOWN),
+        (Usage::new(0x08, 2), 1),
+    ];
+    assert_eq!(seat.say(keyboard, 0, &all), ["a 'a' down"]);
+    assert_eq!(
+        seat.say(mouse, 0, &all),
+        ["at 517,384", "wheel 1", "button 1 down"]
+    );
+}
+
+#[test]
+fn there_are_eight_sources() {
+    let mut seat = Seat::new();
+    let sources: Vec<SourceId> = (0..SOURCES).map(|_| seat.open(KEYBOARD)).collect();
+    assert_eq!(seat.input.open(KEYBOARD), None);
+    seat.close(sources[3], 0);
+    assert_eq!(seat.input.open(MOUSE), Some(sources[3]));
+}
+
+/// The bound that `Input`'s description states.
+#[test]
+fn what_goes_up_at_once_is_one_output_for_each_key_that_was_down() {
+    let both = Device {
+        keyboard: true,
+        pointer: Some(Moves::Relative),
+    };
+    let mut seat = Seat::new();
+    let mut other = 0x04;
+    for _ in 0..SOURCES {
+        let source = seat.open(both);
+        // Each modifier is held by all eight, so it goes up once.
+        for id in 0xe0..=0xe7 {
+            seat.say(source, 0, &[(Usage::key(id), DOWN)]);
+        }
+        for _ in 0..HELD {
+            assert_eq!(seat.say(source, 0, &[(Usage::key(other), DOWN)]).len(), 1);
+            other += 1;
+            // The attention key would lift all.
+            if Usage::key(other) == keys::ESCAPE {
+                other += 1;
+            }
+        }
+    }
+    assert!(Usage::key(other).is_key());
+    let up = seat.release_all(0).len();
+    assert_eq!(up, SOURCES * HELD + 8);
+    assert!(up <= MOST_HELD);
+    assert_eq!(MOST_HELD, 192);
+}
+
+/// It has no other memory than these octets.
+#[test]
+fn the_state_has_a_fixed_size() {
+    assert_eq!(size_of::<Input>(), 3472);
+}
+
+#[test]
+fn it_starts_with_num_lock_on() {
+    assert_eq!(Input::new(1, 1).locks(), Locks::START);
+}

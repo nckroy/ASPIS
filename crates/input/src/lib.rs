@@ -12,7 +12,10 @@
 //! - [`layout`]: what they type;
 //! - [`repeat`]: that a held key repeats, by the time given;
 //! - [`system`]: the one table of the system's own keys;
-//! - [`pointer`]: where the pointer is.
+//! - [`mod@pointer`]: where the pointer is.
+//!
+//! [`input::Input`] joins them, for the server that has the keyboard and the
+//! pointer.
 //!
 //! **What was typed may be a passphrase.** No type here prints a key or a
 //! text with `Debug`, and no error names one. The state holds the keys that
@@ -32,6 +35,7 @@
 )]
 
 pub mod evdev;
+pub mod input;
 pub mod keys;
 pub mod layout;
 pub mod pointer;
