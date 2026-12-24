@@ -3,7 +3,7 @@
 
 # Inside a realm
 
-*2026-11-24, updated 2026-12-23. C4's second level: the containers that make up a realm, zooming in from [ASPIS in context](system-context.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). Enumeration follows [0079](../decisions/0079-base-discovery-and-enumeration.md).*
+*2026-11-24, updated 2026-12-24. C4's second level: the containers that make up a realm, zooming in from [ASPIS in context](system-context.md). Drawn with the C4 model ([ADR 0024](../decisions/0024-diagrams-mermaid-and-c4.md)). Enumeration follows [0079](../decisions/0079-base-discovery-and-enumeration.md).*
 
 A realm is the nodes that run ASPIS, together with the realm's own services. Each realm service is a set of processes on the realm's nodes. Like everything else, it has versioned interfaces ([0014](../decisions/0014-versioned-object-apis.md)), authenticates with a workload identity ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md)) and asks its node's decision point before it acts ([0019](../decisions/0019-authzen-decision-protocol.md)).
 
@@ -83,7 +83,7 @@ C4Container
 **Open**
 
 - **Placement and replication.** Apart from the router on edge nodes ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 6) and the PDP and catalog replica on every node ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3; [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 3), no decision says which nodes run the realm services. The provider, the authorization service and root distribution must be replicated ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md) and [0016](../decisions/0016-authorization-sparse-merkle-tree.md), Consequences), and how the control plane's state is replicated is a design-session item ([0026](../decisions/0026-realm-as-cloud-provider.md), Consequences).
-- **Time.** Authenticated time synchronization is a requirement ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7). [0088](../decisions/0088-time-on-a-node-and-between-nodes.md) proposes its design: each node has a time service of its own, and nodes ask each other (rules 2 and 4). It adds no realm service, so the view draws none.
+- **Time.** Authenticated time synchronization is a requirement ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7). [0088](../decisions/0088-time-on-a-node-and-between-nodes.md) proposes its design: each node has a time service of its own, and nodes ask each other (rules 2 and 4). The service runs (C34a), and asks nobody yet (C34b). It adds no realm service, so the view draws none.
 - **The audit log.** The realm's audit log records what each revocation removed, and every admin run ([0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 3; [0026](../decisions/0026-realm-as-cloud-provider.md), rule 10). No decision says which service keeps it. C30a's proposed default is the authorization service, for what changed in the tree ([design backlog](design-backlog.md), D72).
 
 ## 2. Identity, PKI and authorization
