@@ -41,8 +41,10 @@ pub const MAX_KEYS: usize = consts::MAX_KEYS as usize;
 /// twice the life of a node's certificate.
 pub const LEFT: i64 = 14 * 86_400;
 
-/// Whether a node with two machines is stopped until a person decides. If
-/// not, the registry only warns, and both go on.
+/// Whether a node is stopped until a person decides, if two machines have its
+/// identity. That is the project owner's rule (ADR 0095, rule 11). A sixth key
+/// that was left counts as a sign of it. Without this the registry would only
+/// warn, and both would go on.
 pub const SUSPENDS: bool = true;
 
 /// A key's name: the SHA3-256 of its public half.
