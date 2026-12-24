@@ -2440,7 +2440,7 @@ pub const SVG_OPERATIONS: Target = Target {
 pub const SURFACE_BATCH: Target = Target {
     name: "surface-batch",
     chunk: "C45a",
-    adr: "0010, rules 7 to 9 and 11; 0068, rules 1, 4 and 5",
+    adr: "0103, rules 5 to 14; 0010, rules 7 to 9 and 11",
     paths: &["crates/display-svg"],
     extra_paths: &["interfaces/aspis/surface", "interfaces/aspis/screen"],
     max_len: surface_target::SURFACE_MAX,

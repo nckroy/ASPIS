@@ -1,0 +1,122 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0103. Display SVG's surfaces, the focus and the pad for passphrases
+
+- **Status:** Proposed
+- **Date:** 2026-12-24
+
+## Context
+
+[0010](0010-svg-core-primitive.md) says that Display SVG holds each client's document, draws them together, and hands each click to the client whose element was hit (rules 6 to 9). [0011](0011-dm-window-system.md) makes dm, the display manager, the one client that places windows and routes the focus (rule 1). Neither says how. The design backlog has two entries for it: [D101](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how an element is named, and [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), how input reaches Display SVG and dm.
+
+Three things make this harder than it looks:
+
+- **A passphrase is typed on this path.** Any program could draw something that looks like the login. And a key that is typed while the focus moves could reach the wrong program.
+- **Clients aren't trusted.** One that draws slowly, asks without end or never reads must not hold up another, or keep a person from the login.
+- **Programs end at any moment,** dm among them. Neither a surface nor the focus may be left behind.
+
+**The project owner decided on 2026-12-24 that F12 is the attention key,** that function keys are dm's, and that a window gets the keyboard by a click or with a key, never because the pointer is over it. **Everything else here is Claude's default,** and Claude drafted this record.
+
+**What is built.** The logic is built and tested on the host: `crates/display-svg` (`aspis-display-svg`), with the server's side of both interfaces over the call runtime. **No program runs it yet,** and it has never drawn on a screen. Its documents are small stand-ins for tests, until C44's take their place. Each number here is a guess until it has been measured.
+
+**Terms.** A **surface** is one rectangle of Display SVG's with a document of its own. A **pad** in this record is dm's surface for a passphrase, and not one of its transcripts. A **press** is one press of the attention key. A **batch** is a list of operations that change a document. A **frame** is one picture of the whole screen.
+
+## Decision
+
+### Surfaces
+
+1. **A surface is a capability.** `create_surface` of `aspis.screen/1` makes a surface and returns its one session of `aspis.surface/1`. Whoever holds that session draws into this surface and gets its events. Nothing in the interface names another surface, reads the screen or reads anybody else's keys. No bind can name a surface, so the only way to one is through dm's hand.
+2. **`aspis.screen/1` is dm's alone.**
+   - One session at a time is the window manager's, the one that called `open`. A newer session of the same grant takes over, so a dm that starts again isn't locked out by its own dead session. An older one can't take the screen back, and another grant is refused.
+   - **When the window manager ends or changes, all surfaces end,** its clients' too, and no key goes anywhere.
+   - A surface also ends when nobody holds its session.
+3. **The root document places the surfaces.** An element in it shows a surface, by its number, so a window's frame and its content move in one batch. `aspis.screen` has no method that places anything.
+4. **dm says for which client each surface is, with a number.** 0 is dm's own, for the root and the pad. **A surface that shows a program's words has another number, never 0,** also if dm draws it, because the attention key hides only the surfaces of the others (rule 9). Memory, turns and budgets count by this number, never by surface.
+5. **An element is named by a 32-bit number that its client chooses,** and that means something in the client's own document alone. So a client needs no answer before it goes on. A click carries the number of the topmost element that it hit. This settles D101. [0010](0010-svg-core-primitive.md), rule 9 is edited with it: it said "ID", which [0001](0001-object-identifiers.md) keeps for objects.
+6. **A batch is done whole or not at all,** and one that is refused changes nothing.
+   - Each surface numbers its batches from 1. The server remembers the answer to the last number, so a call may be repeated. `measure`, which says how wide a text is, works the same way.
+   - A document belongs to the drawing half (rule 12), so an answer may take a while. Until then it is `checking`, and the event `answered` says when to ask again.
+   - The operations are octets for now. C44 gives them types before `aspis.surface` 1.0 is published, since [0010](0010-svg-core-primitive.md), rule 7 wants them in the interface.
+
+### Limits
+
+7. **Everything a client can use has a limit, counted before it is taken.** A server whose memory is full ends, and every window with it. All numbers are in one file, `crates/display-svg/src/limits.rs`:
+
+   | What | Limit |
+   |---|---|
+   | Surfaces | 32, one of them kept for the console |
+   | All documents | 8 MiB, of which 4 MiB are dm's |
+   | One client's documents | 2 MiB. 32 KiB are set aside for each surface, so two greedy clients don't keep a third from drawing |
+   | A batch | 64 KiB, and one waits for each surface |
+   | Events that wait | 128 for each surface |
+   | Batches, their octets, and texts to measure, for each surface | 125, 1,000,000 and 250 a second |
+
+8. **Drawing takes turns.** In each frame the root document comes first, then the pad, then the clients, beginning after the one that was served last. Each has a budget, in units of work and not in time. Whoever isn't done goes on in the next frame and keeps the last picture until then, so nothing half drawn is ever shown. dm's part is kept free, whatever clients do.
+
+### Who gets the keys
+
+9. **The attention key is F12, whatever else is held.** No interface changes it, and no client ever sees it. Display SVG acts in the call that brings the key, before it tells dm:
+   1. it takes the focus from every surface, and lifts the keys that were held;
+   2. it hides all surfaces but dm's own;
+   3. it drops every key that follows. None is kept for later, and the person sees no mark for it.
+10. **A pad gets the keys only after a press, and only once a person can see it.**
+    - dm gives its pad the focus. Keys flow once a frame is shown that was begun after that, and that has the pad and the root document as they are now, without any client's surface.
+    - One press is good for one entry. How often somebody may try in one entry is dm's to say.
+    - A window gets the focus only while the screen is open, or right after an entry. So after a press the only way back to a window leads through the pad, also if nothing was typed there.
+    - `lock` does what a press does, but isn't one. Display SVG starts locked.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Locked
+    Locked --> Pressed: F12
+    Pressed --> Waiting: dm focuses its pad
+    Waiting --> Entry: a new frame shows the pad
+    Waiting --> Pressed: F12, no focus, or the pad ends
+    Entry --> Open: dm focuses a window
+    Entry --> Pressed: F12
+    Entry --> Locked: dm focuses nothing, or the pad ends
+    Open --> Pressed: F12
+    Open --> Locked: lock
+```
+
+`lock`, and the end of dm, lead from every state to Locked.
+
+| State | Keys | Clients' surfaces |
+|---|---|---|
+| Open | To the surface with the focus. Reserved ones to dm | Drawn and shown |
+| Locked, Pressed, Waiting | Dropped, reserved ones too | Neither |
+| Entry | To the pad alone. Reserved ones to dm | Neither |
+
+11. **Only dm moves the focus, and nothing goes along with it.**
+    - When the focus goes, each key that the old surface was told is down is told up. A key that was down before the focus came is never told of at the new one.
+    - dm names up to 32 **reserved keys,** which come to it and to no surface.
+    - **A pointer event goes to the surface under the pointer,** whatever has the focus. There is no grab yet: a button may come up somewhere else than it went down, and its up goes there. It has no fixed order against keys, since the drawing half says what was hit.
+
+### Two halves, and secrets
+
+12. **The half that takes keys never waits for a document.** `Desk` has the surfaces, the focus and the events, on one thread. `Studio` has the documents and the drawing, on another. They exchange bounded messages. Each press begins a new epoch, and a frame says in which epoch it was begun, so a late message about an old frame never opens the way for keys.
+13. **A reader that doesn't read loses the newest, and is told so.** What waits stays. What comes past the limit is counted, until all that waits was read, and then comes one entry `lost`. So a client may have the beginning of what was typed, but never a text with a gap that it isn't told of. Moves of the pointer are merged, and one repeat of a key waits at most. What tells of a state, such as the focus or the size, is never lost.
+14. **What was typed lies in one place, and is wiped there.**
+    - It is wiped when its reader asks for what follows. At a pad it is also wiped when the entry ends, and everywhere when the surface ends.
+    - Keys and texts are marked `[sensitive]` in the interface. No `Debug` shows them, and nothing here writes a log.
+    - The pad's document has dots. `measure` is never asked about a passphrase.
+
+## Consequences
+
+- **D101 is settled, and D163 in part:** who gets which key and which click, on one screen with one keyboard path and one pointer. How the devices' events reach Display SVG is for the record on input, which is proposed beside this one. Seats, and several displays, stay open.
+- **These see a passphrase:** the keyboard's driver, Display SVG, dm, and whoever dm hands it to. On QEMU in a window, macOS and QEMU see it too.
+- **The program around this has more to wipe:** the messages and buffers that carried a key. The library can't reach them.
+- **A person who types right behind F12 loses those letters,** until the pad is up, and has to type them again. The pad has to show that it is ready.
+- **F12 in the middle of work hides everything** until dm gives the focus back. No keystroke is sent anywhere else in between.
+- **dm's end takes every window with it.** Programs that want to outlive it need another rule, when there are such programs.
+- **Pictures aren't counted yet.** 32 surfaces of 4,096 by 4,096 pixels would take 2 GiB. The program that draws has to bound them.
+- **Clients' sessions are on dm's account** in the call runtime. The limits are set so that a client at all its bounds leaves dm able to do everything. That holds while dm's grant is the only one.
+
+**Open:** the numbers of rules 7 and 8, which have to be measured; grabs of the pointer and of keys, which [0010](0010-svg-core-primitive.md), rule 9 leaves to dm's policy; layouts beside the American one; surfaces of clients on other nodes ([0010](0010-svg-core-primitive.md), rule 8), which come with the rest of C45; unlocking without a passphrase; and how assistive technology reads a surface (D142).
+
+## References
+
+- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rules 6 to 9 and 11, [0011](0011-dm-window-system.md), rules 1 and 5, [0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8, [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), rule 5, [0071](0071-the-call-runtime.md), [0080](0080-the-display-driver-interface-and-the-console-handoff.md)
+- [Design backlog, D101 and D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [node view §4](../design/node-components.md#4-graphics-and-the-console)
+- [HID Usage Tables 1.7](https://www.usb.org/hid), USB Implementers Forum: page 0x07, for the keys' numbers

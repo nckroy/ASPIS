@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The logic of Display SVG, the display server, without a screen and without
-//! the kernel, tested on the host (C45a, step D1; ADR 0010; ADR 0011): the
+//! the kernel, tested on the host (C45a, step D1; ADR 0010; ADR 0011;
+//! ADR 0103, Proposed): the
 //! surfaces and their owners, the limits for each client, the turns and budgets
 //! for drawing, the events, the focus, and the attention key with the pad for
 //! passphrases.
