@@ -16,7 +16,9 @@
 //!
 //! **When there is no clock to read,** since the device is another part or
 //! stands still, the driver says so once, reports that it failed, and stays.
-//! It never says that it is ready then.
+//! At its start it waits for the clock's next second, so it never says that
+//! it is ready then. A clock that stops later is noticed at the next reading,
+//! which isn't handed in.
 
 #![no_std]
 #![no_main]
@@ -28,7 +30,7 @@ use aspis_rt::start::Start;
 use aspis_rt::time;
 use aspis_rt::window::Mmio;
 use aspis_session::{Binder, Rt, Session, Until, Want};
-use aspis_time::pl031::{self, FIRST_WAIT, LONGEST_WAIT, READ_EVERY, Reading};
+use aspis_time::pl031::{self, FIRST_WAIT, LONGEST_WAIT, NotAClock, Pl031, READ_EVERY, Reading};
 use idl_rt::channel::CallOptions;
 use idl_rt::error::RpcError;
 use idl_rt::view::Str;
@@ -90,6 +92,17 @@ fn submit(client: &mut control::Client<Session<'_, Rt>>, reading: &Reading) -> H
     }
 }
 
+/// At least so many nanoseconds, in whole milliseconds.
+fn sleep(nanos: u64) {
+    sleep_ms(nanos.div_ceil(MS));
+}
+
+/// There is no clock to read, or none any more.
+fn no_clock(p: &Process<'_, '_>, why: NotAClock) -> ! {
+    say!(p, "no clock to read: {why:x?}");
+    failed(p)
+}
+
 /// Reports that the driver can't do its work, and does nothing more.
 fn failed(p: &Process<'_, '_>) -> ! {
     if let Err(e) = p.manager().report(Status::FAILED, 0, None, limit()) {
@@ -102,14 +115,15 @@ fn failed(p: &Process<'_, '_>) -> ! {
 /// service took one.
 fn serve(
     p: &Process<'_, '_>,
-    clock: &mut Clock,
+    clock: &mut Pl031<Clock>,
     client: &mut control::Client<Session<'_, Rt>>,
 ) -> bool {
     let (mut taken, mut dropped) = (false, false);
     loop {
-        let handed = match pl031::read(clock, &p.caller.timing) {
-            Some(reading) => submit(client, &reading),
-            None => Handed::Dropped,
+        let handed = match clock.read(&p.caller.timing, sleep) {
+            Ok(Some(reading)) => submit(client, &reading),
+            Ok(None) => Handed::Dropped,
+            Err(why) => no_clock(p, why),
         };
         match handed {
             Handed::Taken => {
@@ -130,16 +144,16 @@ fn serve(
             }
             Handed::Gone => return taken,
         }
-        sleep_ms(READ_EVERY / MS);
+        sleep(READ_EVERY);
     }
 }
 
 fn run(p: &mut Process<'_, '_>) -> u64 {
-    let mut clock = Clock(p.registers("mmio0", REGISTER_BITS));
-    if let Err(why) = pl031::check(&mut clock) {
-        say!(p, "no clock to read: {why:x?}");
-        failed(p);
-    }
+    let registers = Clock(p.registers("mmio0", REGISTER_BITS));
+    let mut clock = match Pl031::new(registers, sleep) {
+        Ok(clock) => clock,
+        Err(why) => no_clock(p, why),
+    };
     p.ready();
     say!(
         p,
@@ -164,7 +178,7 @@ fn run(p: &mut Process<'_, '_>) -> u64 {
                 wait = FIRST_WAIT;
             }
         }
-        sleep_ms(wait / MS);
+        sleep(wait);
         wait = (wait * 2).min(LONGEST_WAIT);
     }
 }
