@@ -17,13 +17,14 @@ Accepted records leave open how the PDP knows that a manager manages an object, 
 
 **One rule here is the project owner's decision,** of 2026-12-22 (Q15): when a person is revoked, the access that they passed on stays (rule 10). **Everything else is Claude's default,** and Claude drafted this record. Merging it accepts it.
 
-**This record says of each rule whether it is *built on the host*, *planned* or *open*.** Three libraries are built, and tested on the host:
+**This record says of each rule whether it is *built on the host*, *planned* or *open*.** Four libraries are built, and tested on the host:
 
 - `crates/policy` (`aspis-policy`), without Cedar. The realm registry (C36) uses it too, and may not have `std`.
 - `std-programs/policy-load` (`aspis-policy-load`), the one crate that hands Cedar anything ([0090](0090-a-small-std-for-the-policy-engine.md), rule 9).
 - `std-programs/pdp` (`aspis-pdp`), the PDP itself: one decision, a whole call, and the server of `aspis.pdp/1` around them. It runs in tests, on a model of the kernel.
+- `std-programs/policy-service` (`aspis-policy-service`), the policy service itself, over small traits for what is outside of it.
 
-**Nothing of this answers anybody on ASPIS yet.** The program `pdp` still asks itself three questions and ends. A later step of C32 starts the server in it.
+**Nothing of this answers anybody on ASPIS yet.** The program `pdp` still asks itself three questions and ends, and the policy service has none. A later step of C32 starts the PDP's server in its program.
 
 **Terms.** A **static policy** names everything itself. A **template** has blanks for a principal and an object. A **grant** is a template with the blanks filled in ([0018](0018-cedar-policy-language.md), rule 2). A **fragment** is the Cedar schema of one interface major ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 1).
 
@@ -37,7 +38,7 @@ Options weighed:
 
 ## Decision
 
-1. **Two servers over two shared libraries.** *The libraries and the PDP's server are built on the host. The policy service and both programs are planned.*
+1. **Two servers over two shared libraries.** *The shared libraries, the PDP's server and the policy service's own library are built on the host. Both programs are planned.*
    - What both servers must agree on is written once: how the tree is read, who may act, which groups somebody is in, which grants apply, what a schema says, and when one template narrows another.
    - Each server is a library first, tested on the host against a model of the kernel. Its program is thin.
    - `aspis-policy` reads through a trait, `Records`. A replica's tree has it, and so does a tree with a set of changes over it. So the policy service and the registry can ask about a tree that isn't there yet.
@@ -82,7 +83,7 @@ Options weighed:
    - `expires` is the end of the named grant or of one above it, whichever comes first. A denial has the epoch, and no reason.
    - **Decisions within a node aren't signed.** Signing waits for a user of it (C61). Then each node has a key for this alone, made by the key service and certified by the genesis key.
    - No text of a request or an answer is logged, only counts.
-8. **The policy service refuses thirteen things when a change is written.** *Planned. Built on the host: the strict validation of 1, the form of 2, the limits of 9, and the counts of 12.*
+8. **The policy service refuses thirteen things when a change is written.** *Built on the host, with a test of each refusal. The program is planned.*
 
    | No. | Refused |
    |---|---|
@@ -95,15 +96,18 @@ Options weighed:
    | 7 | A grant whose grantee or template is missing or revoked, or whose grantee isn't active |
    | 8 | A grant passed on that exceeds the one above it (rule 9) |
    | 9 | A text over a limit, a 49th static policy, or a set that doesn't load whole |
-   | 10 | A test with `in` on another manager's object, of which a PDP knows nothing above it ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13) |
+   | 10 | A question with `in` or `has` about another manager's object, or about an entity that the policy names itself. A PDP knows nothing of either, so the answer would always be no ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13) |
    | 11 | The name of an enum's value or a flag that no fragment declares ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 3) |
    | 12 | On one object and in one generation, more than 1,024 grants, more than 768 passed on, or more than 64 beneath one first grant. Revoked ones count |
    | 13 | A grant whose end is past, or that ends later than the one above it |
 
    - **Why `in ?principal`:** it holds for the principal itself and for every member of a group. With `==`, a grant to a group would give nobody anything.
    - **Why three numbers in 12:** a revoked grant leaves a marker that is never removed ([0016](0016-authorization-sparse-merkle-tree.md), rule 3). With one number alone, somebody who may pass access on could use up an object for everybody.
-   - **Its interface is `aspis.policy/1`,** with the number `0x021f`. In M4 whoever has a bind grant with the right role may call it, and no production manifest gives one before C36 needs it. From C39 on it asks its node's PDP about its callers, as any manager does.
-9. **A grant that was passed on stays within the one above it.** *The checks are built on the host. Writing such a grant is planned.*
+   - **Its interface is `aspis.policy/1`,** with the number `0x021f`. It is built, and stays unpublished until C39 has used it. `check` makes every check of a change and writes nothing.
+   - **A set of changes names the epoch that it makes.** If another writer came first, the service reads the tree and makes every check again, at most 4 times. If an answer is lost, the tree says what became of the set. The same set is never sent twice.
+   - **A new minor of a fragment only adds.** All that is stored has to stay valid with it. The same minor is taken again only if its methods apply to more types of objects.
+   - In M4 whoever has a bind grant with the right role may call it, and no production manifest gives one before C36 needs it. From C39 on it asks its node's PDP about its callers, as any manager does.
+9. **A grant that was passed on stays within the one above it.** *Built on the host. No session can pass a grant on before C39,* since nobody is known as a principal before then.
    - It is allowed only if the count of the grant above says so, and its own count is smaller.
    - Its template is the same one, or **narrows** the one above. All three of these hold then:
      - its head reaches no further: `resource in ?resource` is only allowed under the same form, since it would open everything below a directory;
@@ -111,14 +115,14 @@ Options weighed:
      - each of its actions is one that the other names, or is in a group that the other names. **A list of methods never covers a group,** since a later minor may add a method to the group ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 5).
    - **The PDP checks every link again at each decision,** the comparison too. So a policy service with a fault can't give more than the grant above gave. Templates never change, so the PDP may keep the result for a pair (planned).
    - A pair whose narrowing isn't seen is refused, though it might be harmless. The comparison knows no arithmetic and no logic.
-10. **Revoking a person leaves what they passed on.** *The project owner's decision (Q15). Built on the host, in the check of a chain. The list is planned.*
+10. **Revoking a person leaves what they passed on.** *The project owner's decision (Q15). Built on the host: the check of a chain, and the list.*
     - The check of a link looks at the grant above, never at the state of whoever issued or held it.
     - A revoked person's own grants give that person nothing. **Nobody may revoke them as a clean-up while anything is beneath them,** because that ends the whole branch ([0016](0016-authorization-sparse-merkle-tree.md), rule 2).
     - Revoking a grant is another act, and still ends everything beneath it.
-    - For a stolen account, the policy service lists what a person passed on, from each grant's `issuer`. An administrator can end any of it, or all.
-11. **No change may lock every administrator out.** *Planned. Built on the host: the shipped texts, and the check that an administrator is left. The first tree doesn't have the two new policies yet.*
-    - **Four policies ship and are protected:** the token ceiling; `external-principals`, which forbids external principals everything until C59; and two that let administrators ask the PDP and change policies. Only the text of a new release, or the emergency way, may take their place.
-    - **By form:** a static policy that could touch an administrator's call to the policy service is refused, unless it is a `permit` without conditions or its first condition leaves administrators out there. A sample request alone could miss a rule that denies only some tokens. The sample then confirms it.
+    - For a stolen account, the policy service lists what a person passed on, from each grant's `issuer`, in pages of 64 (`passed_on`). An administrator can end any of it, or all.
+11. **No change may lock every administrator out.** *Built on the host. The first tree has the four policies. The emergency way's tool is planned, and a test makes its set.*
+    - **Four policies ship and are protected:** the token ceiling; `external-principals`, which forbids external principals everything until C59; and two for the administrators. `administrators-ask` lets them find the PDP, ask for decisions and search, on it alone. `administrators-change` lets them find the policy service and call what its group `administer` has, and it says which group they are. Only the text of a new release, or the emergency way, may take their place.
+    - **By form:** a static policy that could touch an administrator's call to the policy service is refused, unless it is a `permit` without conditions or its first condition leaves administrators out there. A sample request alone could miss a rule that denies only some tokens. The sample then confirms it. **Both are asked of every change that can alter a static policy or a fragment,** also of one that takes a policy away.
     - **The price:** no rule of the realm can stop an administrator at the policy service, or ask a stronger login there. Suspending or revoking the person does.
     - The registry must not remove the last active administrator either. `aspis-policy` has the check, and it needs no Cedar. It counts only somebody who can ask a question. It also says no to a set that revokes or deletes `administrators-change`, the one policy that lets anybody change policies.
     - **The emergency way,** which M6 builds, works without Cedar and through neither server. In one set of changes it deletes every static policy that doesn't ship, writes the shipped ones again, and names an administrator. Nobody can tell without Cedar which policy did the harm. That is one reason for the limit of 48: with a group and a person that is 50 changes of the 64 that one set may have.
@@ -148,11 +152,12 @@ Options weighed:
     - **The count of restores** ([0090](0090-a-small-std-for-the-policy-engine.md), rule 8) is looked at before and after each call and each step. After a restore nothing is answered, and the process ends. So it does when the tree in memory is found damaged.
     - Each program asks for a heap of 48 MiB, 56 MiB in all. **What was measured on the host says that this is a little too small** when everything is at its limits at once (Consequences).
     - Both have the restart class `restart` ([0082](0082-supervision-of-system-servers.md), rule 2). Neither is critical in M4. The PDP becomes critical when binds need it (C39).
-13. **Tests.** *Built on the host, but for the policy service's.*
+13. **Tests.** *Built on the host.*
     - **The PDP is compared with unmodified Cedar** on 10,000 questions about made-up realms for each change, and on 400,000 in each night ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 9). The other side asks Cedar once, with everything, and never sees the tree. They agree on the decision, on what an answer names, on all that it rests on, and on its end. Each question is also asked with a clock that ends somewhere: then there is the same answer or none. Some call an object by a wrong type.
     - **The limits in time are tested with a clock of the test's,** on which each piece costs what the test says, so no result depends on the machine.
     - **The server is tested on a model of the kernel:** each refusal, policies that change while calls come, a restore at each point, up to three callers that ask slow questions without end beside one with the lowest priority, and one that makes up epochs.
-    - Two parsers get fuzz targets. **The reader of requests has its own, `authzen-request`,** with two judges: a second reader over `serde_json`, and the managers' library, whatever it writes. It still owes its hour of processor time. The target for a fragment's way to Cedar, `schema-text`, comes with C33.
+    - The policy service is tested against the real authorization service and a real replica of its tree, on the host.
+    - Two parsers get fuzz targets. **The reader of requests has its own, `authzen-request`,** with two judges: a second reader over `serde_json`, and the managers' library, whatever it writes. It still owes its hour of processor time. The target for a fragment's way to Cedar, with the forms of rules 8 and 11, is `schema-text`.
 
 ## Consequences
 
@@ -191,17 +196,15 @@ Options weighed:
   - **A question that rests on very many grants gets `limit` on ASPIS,** by these numbers. That is a no.
 - **64 questions about people in 16 groups don't fit into one answer.** 47 do, and 26 with 32 groups, since each answer names every group. The caller hears `limit`, and asks half.
 - **Records that changed with the PDP's library:** [0018](0018-cedar-policy-language.md), rule 5 (an error in a grant leaves out that grant alone); [0019](0019-authzen-decision-protocol.md), rule 7 (one grant is named); [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 7, 8 and 13 (one grant in `policies`, templates in `depends`, and errors in grants); and [0090](0090-a-small-std-for-the-policy-engine.md), rules 9 and 12. The two edits of accepted records, 0018 and 0019, are in one commit of their own.
-- **Records that change when the rest is built.** None of these edits is made here:
-  - [0018](0018-cedar-policy-language.md), rule 7 and Consequences: this record has the refusals.
+- **Records that change as the rest is built.** The edits for the policy service are made: [0018](0018-cedar-policy-language.md), rule 7 and Consequences; [0070](0070-the-object-id-format.md), rule 5, for the number `0x021f`; and [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 5, 9 and 13. This is left:
   - [0019](0019-authzen-decision-protocol.md), rule 5: a manager describes only the types in its role. Rule 7: which key signs.
   - [0051](0051-scheduling-timers-and-deadlines.md), rule 3: the PDP is active.
   - [0070](0070-the-object-id-format.md), rule 5: `0x021f` is the interface `aspis.policy`. The type of the same name needs a number of its own (rule 3).
   - [0078](0078-the-realm-namespace-and-path-resolution.md), rule 7: the name service sends directories' parents to the PDP.
   - [0082](0082-supervision-of-system-servers.md), rule 2: the restart classes of both.
-  - [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 5 and 9: how the audit log shows that access grew, and the shipped policies.
 - **A person who leaves can close things to others** as long as the question in rule 4 is open. No interface has an owner attribute yet.
 - **The emergency way has no chunk in the build plan yet.**
-- **`policy-text` owes its hour of processor time again,** since the crate behind it changed. So does `authzen-answer`, and `authzen-request` owes its first one.
+- **`policy-text` owes its hour of processor time again,** since the crate behind it changed. So does `authzen-answer`, and `authzen-request` owes its first one. **`schema-text` owes its first,** with its coverage review.
 
 ## References
 
