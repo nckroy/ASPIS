@@ -17,14 +17,14 @@ Accepted records leave open how the PDP knows that a manager manages an object, 
 
 **One rule here is the project owner's decision,** of 2026-12-22 (Q15): when a person is revoked, the access that they passed on stays (rule 10). **Everything else is Claude's default,** and Claude drafted this record.
 
-**This record says of each rule whether it is *built on the host*, *planned* or *open*.** Four libraries are built, and tested on the host:
+**This record says of each rule whether it is *built*, *built on the host*, *planned* or *open*.** Four libraries are built, and tested on the host:
 
 - `crates/policy` (`aspis-policy`), without Cedar. The realm registry (C36) uses it too, and may not have `std`.
 - `std-programs/policy-load` (`aspis-policy-load`), the one crate that hands Cedar anything ([0090](0090-a-small-std-for-the-policy-engine.md), rule 9).
 - `std-programs/pdp` (`aspis-pdp`), the PDP itself: one decision, a whole call, and the server of `aspis.pdp/1` around them. It runs in tests, on a model of the kernel.
 - `std-programs/policy-service` (`aspis-policy-service`), the policy service itself, over small traits for what is outside of it.
 
-**Nothing of this answers anybody on ASPIS yet.** The program `pdp` still asks itself three questions and ends, and the policy service has none. A later step of C32 starts the PDP's server in its program.
+**The PDP runs on ASPIS,** as the program `pdp`, in boot tests (C32). They have a stand-in for the authorization service, and a realm whose keys everybody has. No production image has the PDP, since no node has an authorization service yet. The policy service has no program.
 
 **Terms.** A **static policy** names everything itself. A **template** has blanks for a principal and an object. A **grant** is a template with the blanks filled in ([0018](0018-cedar-policy-language.md), rule 2). A **fragment** is the Cedar schema of one interface major ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 1).
 
@@ -38,16 +38,17 @@ Options weighed:
 
 ## Decision
 
-1. **Two servers over two shared libraries.** *The shared libraries, the PDP's server and the policy service's own library are built on the host. Both programs are planned.*
+1. **Two servers over two shared libraries.** *Built, but for the policy service's program.*
    - What both servers must agree on is written once: how the tree is read, who may act, which groups somebody is in, which grants apply, what a schema says, and when one template narrows another.
    - Each server is a library first, tested on the host against a model of the kernel. Its program is thin.
    - `aspis-policy` reads through a trait, `Records`. A replica's tree has it, and so does a tree with a set of changes over it. So the policy service and the registry can ask about a tree that isn't there yet.
-2. **The PDP is an active server with one thread, and calls nobody who asks it.** *Built on the host. The program is planned.*
+2. **The PDP is an active server with one thread, and calls nobody who asks it.** *Built.*
    - [0051](0051-scheduling-timers-and-deadlines.md), rule 3 wants it passive, on its caller's budget, unless a later record says why it can't be. **It can't:** a passive server takes no long messages and calls no other server. AuthZEN's texts are up to 65,536 octets, and the PDP needs the tree and the date. A caller's budget of 1 ms in 20 would also never pay for a long decision ([0090](0090-a-small-std-for-the-policy-engine.md), rule 12).
    - **It calls three servers:** the authorization service, the time service and, at its start, the entropy service. None of them, nor what they call, may ask a PDP anything. Two servers with one thread each would wait for each other. The name service will ask the PDP from C39 on, so the PDP never calls the name service.
    - **It answers one message, and then does one step of its own work,** also when the next message waits already. There are three sorts of step: one text of new policies is read, the date is asked for, or the replica of the tree takes a step. They take turns, so none can hold up another. A step is one call of at most 1 second, or one piece (rule 12).
+   - **That the tree changed** it hears by looking at the authorization service's eventcount five times a second. A process may not have one bound to its main thread.
    - **The date** is asked for every 10 seconds, and goes on with the node's count in between. It is used for at most 30 seconds. Then the PDP has none. A grant that ends some day gives nothing then, and a session with a token is denied, since nobody knows whether either has ended.
-3. **A manager may ask about the types that it manages.** *Built on the host.*
+3. **A manager may ask about the types that it manages.** *Built.*
    - The role in the manager's bind grant names a row of a table in `crates/policy`: at most 16 object types, and whether it may search. An unknown role is refused at the bind, and so is a bind for the searches where the row doesn't have them.
    - **One row ships,** for the policy service, which asks about `aspis.policy` and may not search. The chunk that brings a manager adds its row.
    - **What type an object has, the tree says, and not who asks.** The row has the ID of each type, and an object's record in the tree has the ID of its type. If they differ, the question is denied, whatever would permit it. Otherwise a manager could call somebody else's object one of its own, and learn who has access to it. An object without a record is of the type that the manager says. It has no grants, so only a static policy can permit something there.
@@ -55,13 +56,13 @@ Options weighed:
    - The types of the objects *above* come from the PDP's own table (rule 4), and the manager's word is compared with that.
    - A question about an object of another type is denied. An error would tell the caller more, and would break a batch.
    - **Two managers of one type can't be told apart.** One can ask about the other's objects, and learn who has access. It gains none, since each manager enforces answers for its own objects alone.
-4. **Principals, groups and parents.** *Built on the host.*
+4. **Principals, groups and parents.** *Built.*
    - Everything about a principal comes from the tree. A principal that is missing, revoked or not active is denied, and so is a question that names one. The same holds for a group that is missing or revoked. **One exception:** a node that is `admitted` may ask for `aspis.ca/1/enroll`, and for nothing else.
    - **An owner that was revoked closes the object to everybody.** That is [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 13 as it stands. *Open:* whether it should count as revoked and in no group, so that others keep their access. The project owner is asked. One function says it.
    - **If the question is about a principal or a group, its groups come from the tree too,** whoever asks. So `forbid (principal, action, resource in <a group>)` protects that group's members from everybody. Their state doesn't count there, or nobody could make a suspended person active again. One that is missing or revoked denies.
    - Groups go up 8 levels, by the shortest way. An answer rests on at most 512 records, and a question brings at most 8,192 memberships. Past a limit the call fails, and is never answered in part.
    - **The levels above an object's direct parents come from a table in the PDP's own memory.** The name service fills it from C39 on, and the PDP never asks for it. A directory that isn't in the table denies. So in M4 every object with a parent is denied. A chain has at most 64 levels.
-5. **Which policies Cedar gets, and in what order.** *Built on the host.*
+5. **Which policies Cedar gets, and in what order.** *Built.*
    - **Two sets.** The static policies are at most 48, those that ship included, and are built whole from the tree, in the order of their paths. The templates are a cache with half of the limits, which is emptied when it is full.
    - **The policy service builds the static set with the same function** before it writes. No earlier set and no template takes part. So what it accepts always fits a PDP.
    - **When a static policy or a fragment changes, the PDP drops the old ones at once,** and reads the new ones, one text in each step. Until it has all of them each call gets `overloaded`, with a wait of 100 ms. So the old rules are never used with a new tree, and old and new are never in memory together. A new tree that changes neither keeps both.
@@ -69,14 +70,14 @@ Options weighed:
    - **A template is asked once for each object in a question,** however many of its grants count there. Its conditions can't name the blanks, so each time would say the same.
    - **An error in a grant's condition leaves out that grant alone.** Otherwise somebody who may pass access on could shut a person out, with a condition that overflows. A `permit` left out gives nobody anything.
    - **A static policy or a fragment that can't be read stops everything:** each question is denied, and each search finds nothing, until a tree comes that can be read. What is missing might be a `forbid`. A template that can't be read gives nothing.
-6. **The schema, and questions.** *Built on the host.*
+6. **The schema, and questions.** *Built.*
    - All fragments are read and joined by one function, for both servers, with limits that are checked before Cedar sees a text ([0090](0090-a-small-std-for-the-policy-engine.md), rule 9).
    - An object's attributes become the types that the schema declares, by [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 3. An attribute that is missing, undeclared, of another type or too large denies. An action or a type that no fragment declares is a mistake of the request, `bad_request` with the fault `shape`.
    - `"@7"` becomes the name of the value 7, and `"@<bits>"` the names of the flags in it, if the PDP's schema has them. So a manager built at an older minor sends the same as a newer one.
    - **Such numbers can't make a question larger than a request may be.** One number can stand for 64 flags, so all values of an object's attributes count together, each name as one value. Past 2,560 the call fails with `limit`.
    - Cedar is given everything that an entity is in, and never works it out. The one gap is another manager's object, of which a PDP knows only the ID (rule 8, number 10).
    - **A fragment's methods are only in groups of their own interface and major.** Everything else is refused, since a method inside another one would widen a grant that names that one.
-7. **What an answer rests on.** *Built on the host. Signing is planned.*
+7. **What an answer rests on.** *Built. Signing is planned.*
    - `policies` names the static policies that permitted, or **one grant:** the one that ends last, then the one that was passed on least, then the first by its path. All of them could pass the limit on paths, and one that ends in a minute would end the session in a minute.
    - `depends` names the principal, every principal and group that was read, the template of the named grant, the grants above that one, and their templates. Revoking a template has to end the access.
    - **An answer is whole, or there is none.** More than 512 paths in `depends`, or more than 65,536 octets for a whole batch, end the call with `limit`.
@@ -133,7 +134,7 @@ Options weighed:
     - The registry must not remove the last active administrator either. `aspis-policy` has the check, and it needs no Cedar. It counts only somebody who can ask a question. It also says no to a set that revokes or deletes `administrators-change`, the one policy that lets anybody change policies.
     - **The emergency way,** which M6 builds, works without Cedar and through neither server. In one set of changes it deletes every static policy that doesn't ship, writes the shipped ones again, and names an administrator. Nobody can tell without Cedar which policy did the harm. That is one reason for the limit of 48: with a group and a person that is 50 changes of the 64 that one set may have.
     - **The emergency way writes no fragments.** All that ship don't fit in one set, and none has to be written again: a fragment only grows (rule 8), so what the shipped policies and a session need stays.
-12. **Time, memory and restarts.** *The limits in time are built on the host. The rest is planned. Every number is a guess until it is measured on ASPIS.*
+12. **Time, memory and restarts.** *Built for the PDP, and measured on ASPIS (Consequences). For the policy service it is planned.*
     - **The problem:** one thread decides for everybody, a call can't be put aside for another one, and Cedar can't be stopped inside one policy.
     - **The clock is looked at between two pieces.** A piece is what runs without a look: the reading of a request, one question's entities, one policy or template asked, one template loaded, one pair of templates compared, one object's grants read. After the last piece it is looked at once more.
     - **So are the tree's age, and what a permit rests on.** A call can take seconds. If the tree got too old meanwhile, the caller hears `tree_too_stale`. If the token or the grant that permitted something has ended, or the date is no longer known, it hears `limit`. When it asks again, it gets the answer that holds then.
@@ -151,28 +152,56 @@ Options weighed:
     - **Accounts.** What each call took is written down for its caller afterwards. For each 2 seconds that pass, 1 second is taken off again, in equal parts from all who have something written down. A caller is let in while all of them together have less than 8 seconds, or while it has less than its equal part of 8. So one can go over that by one call.
     - **However many callers ask the slowest questions without end, together they get half of the time.** The kernel hands out waiting calls by priority, but a caller that waits as it was told isn't among them. So whoever has the lowest priority gets the rest. If each caller had half for itself, two would have all of it. In the test, a caller that asks little waits at most 26 seconds beside two such callers with higher priorities, and 30 beside three.
     - **The order of refusals:** the caller's account, then policies that are being read, then a tree that is too old, then the request. Nothing of a request is read before the fourth.
-    - **How long a caller waits, if it comes next:** for the call under way, at most 4 seconds and one piece, and for one step of the PDP's own work. The kernel hands out waiting calls by priority. So the liveness check, which has the highest, comes next. By the numbers below that is about 5.5 seconds on QEMU on the development Mac, and 10 on CI. Both are estimates. The check ends a PDP that is silent for 60 seconds, which is more than twice as long.
-    - **No piece has a proven bound.** The slowest static policy that was found, and that strict validation accepts, takes 13 ms on the development Mac. A decision that never ends is ended with the process, by that check.
-    - **Whoever may write policies can slow a node down,** up to `limit` for every question. **But not the way back:** no policy that rule 11 lets in is evaluated for long when an administrator asks to change policies. That question took 0.2 to 0.3 ms with only the policies that ship, and as long beside 44 of the slowest. Whoever may write static policies can also change them again and again, and then the PDP reads them all the time and answers nobody. Only the policy service can stop that.
+    - **How long a caller waits, if it comes next:** for the call under way, at most 4 seconds and one piece, and for one step of the PDP's own work. The kernel hands out waiting calls by priority. So the liveness check, which has the highest, comes next. By what was measured that is 5.8 seconds on QEMU on the development Mac, and 5.0 was the longest seen. CI's runners need about 1.6 times that. The check ends a PDP that is silent for 40 seconds, which is four times as long as on such a runner.
+    - **No piece has a proven bound.** The slowest static policy that was found, and that strict validation accepts, takes 13 ms on the development Mac, and 0.3 s on ASPIS. A decision that never ends is ended with the process, by that check.
+    - **Whoever may write policies can slow a node down,** up to `limit` for every question. **But not the way back:** no policy that rule 11 lets in is evaluated for long when an administrator asks to change policies. That question took 0.2 to 0.3 ms with only the policies that ship, and as long beside 44 of the slowest. On ASPIS it takes 3 ms beside them. Whoever may write static policies can also change them again and again, and then the PDP reads them all the time and answers nobody. Only the policy service can stop that.
     - **What isn't prevented:** a caller with a high priority that ignores the time it was told, and calls again at once. Each call costs little, but a long message is copied before the account is looked at. Such a caller is a server of the boot manifest's. The liveness check still comes first.
     - **A caller that has seen a newer tree** than the PDP's hears `tree_too_stale` at once, and the replica looks for a new root in the next step, for such callers at most once a second. That there is a newer tree is only its word, and a look can take a second. So a caller whose tree doesn't come is heard again after 1 second, then after 2, 4 and so on, up to 30. Once the tree has the epoch that it asked for, it begins anew. Each caller has its own wait, so one that makes up epochs can't keep out one that is right.
     - **The count of restores** ([0090](0090-a-small-std-for-the-policy-engine.md), rule 8) is looked at before and after each call and each step. After a restore nothing is answered, and the process ends. So it does when the tree in memory is found damaged.
-    - Each program asks for a heap of 48 MiB, 56 MiB in all. **What was measured on the host says that this is a little too small** when everything is at its limits at once (Consequences).
-    - **Each new fragment has every stored policy and template checked again,** in one call, and meanwhile the policy service does nothing else, revoking included. So a realm has at most 256 templates, a guess like the others. On the development Mac, 200 small templates took about 47 ms. The slowest single one that is known takes 0.4 s there, so 256 of that kind would take almost two minutes. Only administrators write templates. It is measured on ASPIS once the program is there, and the limit may have to go down then.
-    - Both have the restart class `restart` ([0082](0082-supervision-of-system-servers.md), rule 2). Neither is critical in M4. The PDP becomes critical when binds need it (C39).
-13. **Tests.** *Built on the host.*
+    - **Memory:** the PDP has a heap of 48 MiB, and 56 MiB in all. A tree may have 8 MiB of records, for both servers. So everything fits at its limits at once, and at least 2 MiB stay free ([0090](0090-a-small-std-for-the-policy-engine.md), rule 11). The policy service is to have the same, and nobody measured it.
+    - **Each new fragment has every stored policy and template checked again,** in one call, and meanwhile the policy service does nothing else, revoking included. So a realm has a largest number of templates. 256 was a guess, and is what is built. It should end within 120 seconds, the least `staleness_s` that a realm may set. **By the measurement 256 don't always fit.** At 40 % of a core on ASPIS:
+
+      | Templates | Time |
+      |---|---|
+      | 64, 128 and 256 small ones, with an ordinary schema | 0.25, 0.4 and 0.9 s |
+      | One small one, with the slowest schema that is known | 0.46 s, so 119 s for 256 and 30 s for 64 |
+      | The slowest single one that is known, with that schema | 7.6 s, so 32 minutes for 256 |
+
+      **The proposal:** 64 templates, and a second limit on how long all of them take together, counted as the passes that Cedar's validator makes over each, and as large as eight of the slowest need, about a minute. By number alone only 15 would fit, too few for a realm. *Neither is built.* C33's last step brings them before `aspis.policy/1` is published. Only administrators write templates.
+    - Both have the restart class `restart` ([0082](0082-supervision-of-system-servers.md), rule 2). Neither is critical in M4. The PDP becomes critical when binds need it (C39). An end after a restore isn't counted (rule 1 there).
+13. **Tests.** *Built.*
     - **The PDP is compared with unmodified Cedar** on 10,000 questions about made-up realms for each change, and on 400,000 in each night ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 9). The other side asks Cedar once, with everything, and never sees the tree. They agree on the decision, on what an answer names, on all that it rests on, and on its end. Each question is also asked with a clock that ends somewhere: then there is the same answer or none. Some call an object by a wrong type.
     - **The limits in time are tested with a clock of the test's,** on which each piece costs what the test says, so no result depends on the machine.
     - **The server is tested on a model of the kernel:** each refusal, policies that change while calls come, a restore at each point, up to three callers that ask slow questions without end beside one with the lowest priority, and one that makes up epochs.
+    - **On ASPIS, in QEMU,** boot tests ask the program every kind of question, restore the machine in the middle of decisions, and have everything at its limits at once ([0036](0036-qemu-configuration-and-test-builds.md), rule 5).
     - The policy service is tested against the real authorization service and a real replica of its tree, on the host.
     - Two parsers get fuzz targets. **The reader of requests has its own, `authzen-request`,** with two judges: a second reader over `serde_json`, and the managers' library, whatever it writes. It still owes its hour of processor time. The target for a fragment's way to Cedar, with the forms of rules 8 and 11, is `schema-text`.
 
 ## Consequences
 
-- **The library has every answer that `aspis.pdp/1` can give, and no program gives them yet.** What is left of C32 is the program: the services that it calls, its place in the boot manifest, and all measurements on ASPIS.
+- **The PDP's program gives every answer that `aspis.pdp/1` can give.** Left of C32: its entry in production's boot manifest, once a node has an authorization service, and publishing the interface.
 - **D75 and D76 have a proposed answer.** They are settled when this record is accepted.
 - **Nobody can use either server as a person in M4.** The token ceiling refuses each request without a token, and tokens come with C38.
-- **Measured on the host, on 2026-12-23,** with ASPIS's heap and half of the program's stack of 1 MiB. Nothing of it ran on ASPIS:
+- **Measured on ASPIS, on 2026-12-24:** the PDP in QEMU on the development Mac, with 40 % of a core, while other work ran there. "At most" is of all runs, and the second time is with 66 % of a core. The boots `pdp-times` and `pdp-sizes` repeat it ([0036](0036-qemu-configuration-and-test-builds.md), rule 5):
+
+  | What | Time at 40 % | At 66 % |
+  |---|---|---|
+  | A small question of a client's, there and back | 2.2 ms at best | |
+  | An administrator's question beside 44 of the slowest policies | 3 ms, and 60 the first time | 3 ms |
+  | A question of somebody else beside the same policies | 0.5 to 0.6 s | 0.3 s |
+  | 64 ordinary questions in one call | 0.3 to 0.4 s | 0.2 s |
+  | A page of 64 principals | 0.07 s | 0.05 s |
+  | 8 of the slowest static policies that strict validation accepts | 2.1 to 2.3 s | 1.3 to 1.5 s |
+  | One object with 1,024 grants of 1,024 templates | 2.8 to 2.9 s | 1.5 to 1.6 s |
+  | 15 such objects above one another, the most that a tree has room for | 3.2 to 3.6 s | 2.3 to 2.7 s |
+  | **The largest question, with all else at its limits** (`pdp-sizes`) | 2.0 to 3.8 s | |
+  | The longest piece of a question: one object's grants, or a question's entities | 0.7 s | 0.6 s |
+  | The PDP's longest turn, a call and a step of its own | 5.0 s | |
+  | From a new root to answers from it, with the largest tree of 8 MiB | 13 to 15 s | |
+
+  - **The slowest questions known come close to the limit of 4 seconds.** On a machine that is a little slower they get `limit`, which is a no.
+  - **The heap has 45.0 MB of its 50.3 in use at most,** with everything at its limits and two trees ([0090](0090-a-small-std-for-the-policy-engine.md), rule 11). The most stack that one text needed was 428 KB of 1,048.
+- **Measured on the host, on 2026-12-23,** with ASPIS's heap and half of the program's stack of 1 MiB, one by one:
 
   | What | Heap at most | Kept | Time on the development Mac |
   |---|---|---|---|
@@ -181,12 +210,8 @@ Options weighed:
   | Strict validation of one policy, or of one template | 0.8 MB | nothing | 11 ms, and 344 to 438 ms |
   | Whether one template narrows another | 0.8 MB | nothing | 1 ms |
   | The largest questions, with the answer | 5.8 MB | nothing | 12 ms |
-  | A whole call of the PDP: the largest question, and on each of 15 objects above it 1,024 grants by one template | 4.4 MB | nothing | 22 to 26 ms |
-  | The same, each grant by a template of its own | 8.0 MB | the cache of templates | 0.8 s |
 
-  - **The least stack that was enough was 288 KiB,** for comparing two templates. No limit had to shrink for the stack.
-  - **At all limits at once,** static policies, templates, schemas, one load and one request take about 30 MB. Two full trees come on top, by a guess 24 MB. So 48 MiB is a little too small, and C32's last step has to choose what gives way. That the old policies are gone before new ones are read (rule 5) isn't in that sum, and leaves up to 9 MB. The memory's limit never grows quietly.
-- **What a call takes, on the development Mac alone,** on 2026-12-24, while other work ran there. Nothing of it ran on ASPIS. By what [0090](0090-a-small-std-for-the-policy-engine.md) measured, a millisecond there is 23 to 38 on QEMU, and CI may be four times slower still:
+- **What a call takes, on the development Mac alone,** on 2026-12-24, while other work ran there. The same took 10 to 50 times as long on ASPIS, at 40 % of a core:
 
   | What | Time |
   |---|---|
@@ -196,19 +221,17 @@ Options weighed:
   | The largest question's entities, the slowest piece of a call but for a policy | 8 ms |
   | The slowest static policy found that strict validation accepts | 10 to 13 ms. A set holds 8 of them |
   | One object with 1,024 grants of 1,024 templates | 0.1 to 0.2 s |
-  | 16 such objects above one another, the most that a tree allows | 1.6 to 1.8 s |
+  | 16 such objects above one another, in a larger tree than one may be now | 1.6 to 1.8 s |
   | Reading new policies: the longest step, a text that Cedar refuses | 36 to 42 ms |
   | The same: joining the fragments at their limits | 18 ms |
 
   - **One limit shrank for this:** a policy may have 1,000 words, and not 2,000 ([0090](0090-a-small-std-for-the-policy-engine.md), rule 9). A piece of over 60 ms on that Mac was called too long, and refusing 2,000 words took 210.
-  - **A question that rests on very many grants gets `limit` on ASPIS,** by these numbers. That is a no.
 - **64 questions about people in 16 groups don't fit into one answer.** 47 do, and 26 with 32 groups, since each answer names every group. The caller hears `limit`, and asks half.
 - **Records that changed with the PDP's library:** [0018](0018-cedar-policy-language.md), rule 5 (an error in a grant leaves out that grant alone); [0019](0019-authzen-decision-protocol.md), rule 7 (one grant is named); [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 7, 8 and 13 (one grant in `policies`, templates in `depends`, and errors in grants); and [0090](0090-a-small-std-for-the-policy-engine.md), rules 9 and 12. The two edits of accepted records, 0018 and 0019, are in one commit of their own.
-- **Records that change as the rest is built.** The edits for the policy service are made: [0018](0018-cedar-policy-language.md), rule 7 and Consequences; [0070](0070-the-object-id-format.md), rule 5, for the number `0x021f`; and [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 5, 9 and 13. This is left:
-  - [0019](0019-authzen-decision-protocol.md), rule 5: a manager describes only the types in its role. Rule 7: which key signs.
-  - [0051](0051-scheduling-timers-and-deadlines.md), rule 3: the PDP is active.
+- **Records that change as the rest is built.** The edits for the policy service are made: [0018](0018-cedar-policy-language.md), rule 7 and Consequences; [0070](0070-the-object-id-format.md), rule 5, for the number `0x021f`; and [0085](0085-cedar-schemas-and-the-authzen-profile.md), rules 5, 9 and 13. With the PDP's program came [0019](0019-authzen-decision-protocol.md), rule 5; [0036](0036-qemu-configuration-and-test-builds.md), rule 5; [0051](0051-scheduling-timers-and-deadlines.md), rule 3; and [0082](0082-supervision-of-system-servers.md), rules 1 and 2. All four are accepted, so each edit is in a commit of its own. This is left:
+  - [0019](0019-authzen-decision-protocol.md), rule 7: which key signs.
   - [0078](0078-the-realm-namespace-and-path-resolution.md), rule 7: the name service sends directories' parents to the PDP.
-  - [0082](0082-supervision-of-system-servers.md), rule 2: the restart classes of both.
+  - [0082](0082-supervision-of-system-servers.md), rule 2: the policy service's restart class.
 - **A person who leaves can close things to others** as long as the question in rule 4 is open. No interface has an owner attribute yet.
 - **The emergency way has no chunk in the build plan yet.**
 - **`policy-text` owes its hour of processor time again,** since the crate behind it changed. So does `authzen-answer`, and `authzen-request` owes its first one. **`schema-text` owes its first,** with its coverage review.
