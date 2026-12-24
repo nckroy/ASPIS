@@ -17,7 +17,11 @@
 //!   takes the place of one that nobody has read. A job has everything that is
 //!   to be written, so the main thread offers the newest alone, once the
 //!   keeper has taken the one before.
+//!
+//! **Before the process is ended** ([`Kept::last`]) the main thread waits for
+//! the keeper after all, within a few seconds.
 
+use aspis_interfaces::aspis::time::control::v1::types::StoreState;
 use aspis_rt::handoff::Handoff;
 
 use crate::{
@@ -31,6 +35,17 @@ pub const LOOK: u64 = SECOND;
 /// How soon the keeper offers a report again, when the main thread was at the
 /// place at the same moment.
 pub const AGAIN: u64 = SECOND / 100;
+/// How often the main thread looks for the last report before the end.
+pub const LAST_LOOK: u64 = SECOND / 20;
+
+/// Why something isn't on the disk at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The store refuses, or the node has no identity yet.
+    Failing,
+    /// The time was over first.
+    Late,
+}
 
 /// What is between the two threads (module docs).
 #[derive(Debug, Default)]
@@ -94,6 +109,43 @@ impl<'p> Kept<'p> {
         Turned {
             due: [service.due(), look].into_iter().flatten().min(),
             job,
+        }
+    }
+
+    /// Has the record written a last time, and waits for that until the count
+    /// `until`. With `wait` the program wakes the keeper if there is a new job,
+    /// and sleeps until a count.
+    ///
+    /// Without a date there is no more to write than what is under way, and
+    /// while the record is still being read there is nothing. After a failure
+    /// it doesn't wait for the next try, which may be minutes away.
+    pub fn last<O: Outside>(
+        &mut self,
+        service: &mut TimeService<O>,
+        until: u64,
+        mut wait: impl FnMut(&mut O, bool, u64),
+    ) -> Result<(), Unwritten> {
+        service.last();
+        loop {
+            let turned = self.turn(service);
+            if !service.unwritten() {
+                return Ok(());
+            }
+            let now = service.out.count();
+            let soon = service.count_of(service.moment().saturating_add(LAST_LOOK));
+            let refused = matches!(
+                service.shown().1.store,
+                StoreState::FAILING | StoreState::NO_IDENTITY
+            );
+            let ends = refused || now >= until;
+            let next = if ends { now } else { soon.min(until) };
+            wait(&mut service.out, turned.job, next);
+            if refused {
+                return Err(Unwritten::Failing);
+            }
+            if ends {
+                return Err(Unwritten::Late);
+            }
         }
     }
 }

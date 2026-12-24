@@ -139,6 +139,29 @@ impl Run {
         }
     }
 
+    /// The root server's `stop`, with a call that ends after so many counts.
+    /// The keeper has its turns, or hangs.
+    fn stop(&mut self, within: Option<u64>, hangs: bool) -> Result<(), u32> {
+        let Run {
+            node,
+            w,
+            keeping,
+            stored,
+            ..
+        } = self;
+        let by = within.map(|n| node.now() + n);
+        let mut wait = |until: u64| {
+            for _ in 0..40 {
+                let now = moment(node.now());
+                if hangs || keeping.turn(now, stored, &mut Itself) != Wait::No {
+                    break;
+                }
+            }
+            node.pass(until.saturating_sub(node.now()));
+        };
+        w.inside.borrow_mut().stop(by, &mut wait)
+    }
+
     fn client(&mut self) -> (Control, Read) {
         let c = self.w.client(CLOCK, &["read"], ALL);
         (Control::new(&c), Read::new(&c))
@@ -288,6 +311,68 @@ fn what_the_last_run_only_set_is_on_the_disk_before_it_counts() {
     r.pass(2 * S);
     r.read(&mut control, 30 * DAY + 120);
     assert!(reader.now().is_ok(), "the date is lost");
+}
+
+/// Before the node goes down the record is written once more, so the next run
+/// can't be told a date before that. It takes no longer than its call, and
+/// what isn't on the disk is said.
+#[test]
+fn the_end_of_a_run_is_on_the_disk() {
+    use Asked::*;
+    // Nothing is known yet, and then there is no date.
+    let mut r = Run::new(None);
+    r.w.inside.borrow_mut().turn();
+    assert_eq!(r.stop(Some(5 * S), false), Ok(()));
+    r.pass(2 * S);
+    r.storage.asked();
+    assert_eq!(r.stop(Some(5 * S), false), Ok(()));
+    assert_eq!(r.storage.asked(), []);
+
+    // Ten minutes after the last write.
+    let octets = confirmed();
+    let mut r = Run::new(Some(octets));
+    let (mut again, _) = r.client();
+    r.pass(2 * S);
+    r.read(&mut again, 31 * DAY);
+    r.pass(600 * S);
+    r.read(&mut again, 31 * DAY + 600);
+    r.storage.asked();
+    let start = r.node.now();
+    assert_eq!(r.stop(Some(5 * S), false), Ok(()));
+    assert!(r.node.now() - start <= S / 5, "it waits for nothing");
+    assert_eq!(r.storage.asked(), [Write, Commit]);
+    let floor = r.record().floor - (BUILD + 31 * DAY);
+    assert!((598..=600).contains(&floor), "{floor}");
+    assert!(r.record().trust.is_some());
+    // It serves on, and may be asked again.
+    assert!(again.clock().unwrap().trusted);
+    assert_eq!(r.stop(None, false), Ok(()));
+
+    // A person's answer that is still on its way.
+    let mut r = Run::new(None);
+    let (mut control, _) = r.client();
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY);
+    let confirm = |r: &mut Run, control: &mut Control, number| {
+        let at = r.node.now();
+        let confirmed = control.confirm(after(30 * DAY), at, false);
+        assert_eq!(confirmed, Ok(number));
+    };
+    confirm(&mut r, &mut control, 1);
+    assert_eq!(r.stop(Some(5 * S), false), Ok(()));
+    assert_eq!(control.clock().unwrap().durable, 1);
+
+    // The keeper hangs: 4 s, or until the call's end nears.
+    for (within, takes) in [(None, 4 * S), (Some(5 * S), 4 * S), (Some(S), S * 3 / 4)] {
+        let start = r.node.now();
+        assert_eq!(r.stop(within, true), Err(2));
+        assert_eq!(r.node.now() - start, takes, "{within:?}");
+    }
+    // The store fails: the next try is seconds away, so nobody waits.
+    r.storage.volume().next = [Some(How::Restarted)].into();
+    let start = r.node.now();
+    assert_eq!(r.stop(Some(5 * S), false), Err(1));
+    assert!(r.node.now() - start <= S, "it waited");
 }
 
 /// While a write takes 45 s, which is the storage server's longest turn, the

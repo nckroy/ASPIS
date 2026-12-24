@@ -4022,7 +4022,14 @@ const CLOCK: Run = Run {
     script_step: 100,
     also: &["ready pl031 run 2", "ready time run 2"],
     dates: Some("it is "),
-    reject: &[" panicked: ", ": fault ", "late ", "not started "],
+    // Each is started again once, by the script.
+    reject: &[
+        " panicked: ",
+        ": fault ",
+        "late ",
+        "not started ",
+        " run 3 ",
+    ],
     end: End::Line("t-clock: a new run says that it is "),
     ..EMPTY
 };
@@ -4066,6 +4073,7 @@ const TIME_KEPT: Run = Run {
     require: &[
         "storage: formatted a new volume of 16384 blocks, generation ",
         "t-kept: the disk has what a person confirmed",
+        TIME_FINISHED,
         STORE_FINISHED,
     ],
     store: Some(Store::Again(&TIME_KEPT_LATER)),
@@ -4087,6 +4095,7 @@ const TIME_KEPT_ALL: Run = Run {
         "late ",
         "not started ",
         "storage: the volume has stopped",
+        TWICE,
     ],
     script: &[(COMPLETE, "poweroff")],
     end: End::Off(OPERATOR),
@@ -4094,6 +4103,8 @@ const TIME_KEPT_ALL: Run = Run {
     limit_s: 360,
     ..EMPTY
 };
+/// Each boot has the record written once more (ADR 0088, rule 5).
+const TIME_FINISHED: &str = "shutdown: time: finished, after ";
 const STORE_FINISHED: &str = "storage: the volume is finished, generation ";
 
 /// The second boot of [`TIME_KEPT`]'s disk, a day later. Nobody confirms
@@ -4104,6 +4115,7 @@ const TIME_KEPT_LATER: Run = Run {
     require: &[
         "storage: mounted the volume of 16384 blocks, generation ",
         "t-kept: the date is there with nobody's help",
+        TIME_FINISHED,
         STORE_FINISHED,
     ],
     store: Some(Store::Again(&TIME_KEPT_BACK)),
@@ -4117,6 +4129,7 @@ const TIME_KEPT_BACK: Run = Run {
     require: &[
         "storage: mounted the volume of 16384 blocks, generation ",
         "t-kept: a clock that was set back gives no time",
+        TIME_FINISHED,
         STORE_FINISHED,
     ],
     dates: None,
@@ -4251,13 +4264,14 @@ const GROUP: &str = "t-udp: group ";
 /// network, or its link-local address.
 const ASSIGNED: &str = " sent again, to 2001:db8:c75:1:";
 const LINK_LOCAL: &str = " sent again, to fe80::";
-const NET_NEVER: [&str; 6] = [
+const NET_NEVER: [&str; 7] = [
     " panicked: ",
     ": fault ",
     "late ",
     "not started ",
     "ended ip-server ",
     "link-peer: failed",
+    TWICE,
 ];
 /// The IP server gave the card's driver up. **At the start of a boot an honest
 /// one may be slow:** on a machine at half of a laptop's speed `open` had no

@@ -592,6 +592,19 @@ impl Desk {
         }
     }
 
+    /// Has the floor written before the run ends, if there is a date: the last
+    /// write may be an hour old.
+    pub fn last(&mut self, clock: &mut Clock, now: u64) {
+        if clock.raise_floor(now) {
+            self.hold(clock, now);
+        }
+    }
+
+    /// Whether anything that was to be written isn't on the disk yet.
+    pub fn unwritten(&self) -> bool {
+        self.held.is_some() || self.sent > self.done
+    }
+
     /// When [`Desk::look`] has something to do: now, at the next hour, or
     /// None. An hourly write that is due while there is no date waits for
     /// one, and only a reading, a confirmation or a record brings that. So
@@ -634,6 +647,6 @@ impl Desk {
     /// Whether a report is expected. The main thread can't be woken by one,
     /// so it looks once a second while this holds.
     pub fn expects(&self) -> bool {
-        self.looking || self.held.is_some() || self.sent > self.done
+        self.looking || self.unwritten()
     }
 }
