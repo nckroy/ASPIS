@@ -273,8 +273,8 @@ fn several_in_one_call() {
 
     let again = [
         (interface(101), 1, heap),
-        (pile(), 1, PILE),
-        (pile(), 2, PILE),
+        (pile(), 1, &pile_of_tubs),
+        (pile(), 2, &pile_of_tubs),
     ];
     let change = put_fragments(&s, &again);
     bad(&mut s, &change, (2, FragmentFault::TWICE, None));
@@ -364,21 +364,26 @@ fn what_is_there_has_to_stay_sound() {
     let template = s.outside().stored.last().unwrap().changes()[0].clone();
     let policy = Key::policy("p").path();
 
-    // The name of a value goes.
-    let gone = PILE.replace(
-        "@values(\"1=red,2=blue\") \"shade\"",
-        "@values(\"1=rot,2=blue\") \"shade\"",
-    );
-    assert_ne!(gone, PILE);
-    let change = put(&s, 1, &gone);
+    // The method is for one more type, whose values have other names.
+    let lifts = |also: &str| {
+        let only = "resource: [org::example::pile], context";
+        assert_eq!(PILE.matches(only).count(), 1);
+        PILE.replace(
+            only,
+            &format!("resource: [org::example::pile, {also}], context"),
+        )
+    };
+    let can =
+        "entity can = { @values(\"1=tin\") \"shade\": String, \"height\": Long }; entity heap =";
+    let cans = lifts("org::example::can").replace("entity heap =", can);
+    let change = put(&s, 1, &cans);
     let why = refused(&mut s, &change);
     assert!(matches!(why, Refusal::NoSuchValue { .. }), "{why:?}");
     let line = s.outside().lines.last().unwrap();
     assert!(line.contains(&name_of(&policy)), "{line}");
 
-    // An attribute becomes optional, which strict validation minds.
-    let maybe = PILE.replace("\"height\": Long", "\"height\"?: Long");
-    let change = put(&s, 1, &maybe);
+    // And for one that has no height, which strict validation minds.
+    let change = put(&s, 1, &lifts("org::example::heap"));
     let Refusal::NotValid { at: Some(at), why } = refused(&mut s, &change) else {
         panic!()
     };
@@ -389,4 +394,179 @@ fn what_is_there_has_to_stay_sound() {
     let more = PILE.replace("\"height\": Long", "\"height\": Long, \"depth\"?: Long");
     let change = put(&s, 1, &more);
     made(&mut s, &change);
+}
+
+/// **What is there stays what it was,** whether or not a stored policy says
+/// anything of it: the numbers that a manager sends keep their names, and a
+/// question from a manager built at either minor still fits.
+#[test]
+fn nothing_becomes_another() {
+    let shade = "@values(\"1=red,2=blue\") \"shade\"";
+    let forbid = format!(
+        "forbid (principal, action == aspis::Action::\"{LIFT}\", resource) when {{ resource.shade == \"red\" }};"
+    );
+    let (lost, changed) = (FragmentFault::LOST, FragmentFault::CHANGED);
+    for with_a_policy in [false, true] {
+        let mut s = service();
+        let change = put(&s, 0, PILE);
+        made(&mut s, &change);
+        if with_a_policy {
+            made(&mut s, &put_policy("p", &forbid));
+        }
+        for (from, to, why, at) in [
+            (
+                shade,
+                "@values(\"1=blue,2=red\") \"shade\"",
+                changed,
+                "shade",
+            ),
+            (
+                shade,
+                "@values(\"1=rot,2=blue\") \"shade\"",
+                changed,
+                "shade",
+            ),
+            (shade, "@values(\"1=red\") \"shade\"", lost, "shade"),
+            ("\"team\"?: aspis::group,", "", lost, "team"),
+            ("\"team\"?:", "\"team\":", changed, "team"),
+            ("\"height\": Long,", "", lost, "height"),
+            ("\"height\": Long", "\"height\": String", changed, "height"),
+            (
+                "\"height\": Long",
+                "\"height\": Long, \"depth\": Long",
+                changed,
+                "depth",
+            ),
+        ] {
+            assert_eq!(PILE.matches(from).count(), 1, "{from}");
+            let change = put(&s, 1, &PILE.replace(from, to));
+            let name = format!("org.example.pile.{at}");
+            bad(&mut s, &change, (0, why, Some(&name)));
+        }
+        let change = put(&s, 1, &PILE.replace(" in [org::example::box]", ""));
+        bad(&mut s, &change, (0, lost, Some("org.example.pile")));
+        // More names, and an attribute that need not be there.
+        let more = PILE
+            .replace(shade, "@values(\"1=red,2=blue,3=green\") \"shade\"")
+            .replace("\"height\": Long", "\"height\": Long, \"depth\"?: Long");
+        let change = put(&s, 1, &more);
+        made(&mut s, &change);
+    }
+}
+
+/// **An interface has one ID.** Under a second one, a fragment could put a
+/// method into a group of the first, and nobody would be told: the record that
+/// it replaces is another one, or none.
+#[test]
+fn a_name_belongs_to_one_id() {
+    let mut s = service();
+    let change = put(&s, 0, &grouped(true, false));
+    made(&mut s, &change);
+    let sneaks = "namespace aspis {
+  action \"org.example.pile/1/wipe\" in [\"org.example.pile/1/@move\"] appliesTo {
+    principal: [aspis::principal],
+    resource: [org::example::pile],
+    context: aspis::Context
+  };
+}
+";
+    let (other, wipe) = (FragmentFault::OTHER_INTERFACE, "org.example.pile/1/wipe");
+    let change = put_fragments(&s, &[(interface(101), 0, sneaks)]);
+    bad(&mut s, &change, (0, other, Some(wipe)));
+    // The log says which one has the name.
+    let path = Key::schema(&pile(), 1).path();
+    let line = s.outside().lines.last().unwrap();
+    assert!(line.contains(&name_of(&path)), "{line}");
+
+    // Both in one call, on either side.
+    let mut s = service();
+    let (one, two) = ((pile(), 0, PILE), (interface(101), 0, sneaks));
+    for all in [[one, two], [two, one]] {
+        let change = put_fragments(&s, &all);
+        let Refusal::BadFragment { why, .. } = refused(&mut s, &change) else {
+            panic!()
+        };
+        assert_eq!(why, other);
+    }
+    assert!(s.outside().lines.is_empty(), "{:?}", s.outside().lines);
+
+    // The same text under the right ID is a new minor, and is said.
+    let change = put(&s, 0, &grouped(true, false));
+    made(&mut s, &change);
+    let action = sneaks
+        .split_once('\n')
+        .unwrap()
+        .1
+        .rsplit_once('}')
+        .unwrap()
+        .0;
+    let first = format!("namespace aspis {{\n{action}");
+    let whole = grouped(true, false).replacen("namespace aspis {\n", &first, 1);
+    let change = put(&s, 1, &whole);
+    let Do::Change(asked) = &change else { panic!() };
+    let joined = [Joined {
+        method: wipe.into(),
+        group: "org.example.pile/1/@move".into(),
+    }];
+    assert_eq!(s.check(asked).unwrap(), joined);
+
+    // Another interface whose name only begins like it is another one.
+    let longer = PILE
+        .replace("org.example.pile/1/", "org.example.pile.top/1/")
+        .replace("entity pile in", "entity top in")
+        .replace("entity heap =", "entity tub =")
+        .replace("org::example::pile]", "org::example::top]")
+        .replace(
+            "[org::example::pile, org::example::heap]",
+            "[org::example::top]",
+        );
+    let change = put_fragments(&s, &[(interface(102), 0, &longer)]);
+    made(&mut s, &change);
+}
+
+/// A place that was revoked stays empty, for each kind of record that this
+/// service writes under a name.
+#[test]
+fn a_revoked_place_stays_empty() {
+    let mut s = service();
+    let policy =
+        "permit (principal in aspis::group::\"g\", action, resource is org::example::box);";
+    made(&mut s, &put_policy("p", policy));
+    let change = put(&s, 0, PILE);
+    made(&mut s, &change);
+    let remove = remove_policy(&s, "p", false);
+    let again = put_again(&s, "p", policy);
+    let newer = put(&s, 1, PILE);
+    let text = permits(&[LOOK], "");
+    let (template, _, hash) = template_record("t", &[LOOK], &text, None);
+    made(&mut s, &put_template("t", &[LOOK], &text, None));
+    let places = [
+        Key::policy("p").path(),
+        Key::schema(&pile(), 1).path(),
+        template,
+    ];
+    for place in places {
+        let prefix = aspis_tree::Prefix::whole(&place);
+        let revoke = aspis_policy_service::outside::Change::Revoke { prefix };
+        s.outside_mut().change(&[revoke]);
+    }
+    // Whether the caller knows a record there or not.
+    for change in [
+        put_policy("p", policy),
+        again,
+        remove,
+        put(&s, 1, PILE),
+        newer,
+        put_template("t", &[LOOK], &text, None),
+    ] {
+        assert_eq!(refused(&mut s, &change), Refusal::Covered, "{change:?}");
+    }
+    let (part, state) = (
+        aspis_policy_service::refusal::Part::TEMPLATE,
+        aspis_policy_service::refusal::State::REVOKED,
+    );
+    assert_eq!(
+        refused(&mut s, &remove_template(&hash)),
+        Refusal::Unusable { part, state }
+    );
 }

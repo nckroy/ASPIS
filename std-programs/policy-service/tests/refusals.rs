@@ -9,7 +9,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use aspis_interfaces::aspis::policy::v1::types::Change as Asked;
+use aspis_interfaces::aspis::policy::v1::{consts, types::Change as Asked};
 use aspis_policy::limits;
 use aspis_policy_load::{TEXT, tree::STATICS};
 use aspis_policy_service::{Service, refusal::Refusal};
@@ -130,10 +130,13 @@ const TABLE: &[(&str, Case)] = &[
         let text = "permit (principal in aspis::group::\"g\", \
             action == aspis::Action::\"org.example.pile/1/lift\", resource) when { resource.height > 3 };";
         put_policy("p", text).make(s).unwrap();
-        let taller = PILE.replace("\"height\": Long", "\"height\": String");
-        let wider = PILE.replace("\"height\": Long", "\"height\": Long, \"depth\": Long");
+        // A heap has no height.
+        let heaps = PILE.replace("resource: [org::example::pile], context",
+            "resource: [org::example::pile, org::example::heap], context");
+        assert_ne!(heaps, PILE);
+        let wider = PILE.replace("\"height\": Long", "\"height\": Long, \"depth\"?: Long");
         assert_ne!(shelf, pile);
-        (put_fragments(s, &[(pile, 2, &taller)]), then(put_fragments(s, &[(pile, 2, &wider)])))
+        (put_fragments(s, &[(pile, 2, &heaps)]), then(put_fragments(s, &[(pile, 2, &wider)])))
     }),
 
     // 2. A grant's form.
@@ -239,7 +242,7 @@ const TABLE: &[(&str, Case)] = &[
     ("unusable 3 4", |s| {
         let good = Give::to(person(DAVE));
         give(s, &good);
-        (Give { object_type: object(9), ..good }.grant(), then(good.grant()))
+        (Give { object_type: realm::id(0x40_0001, aspis_object_id::Class::TYPE), ..good }.grant(), then(good.grant()))
     }),
     ("unusable 4 1", |s| {
         let first = Give { passes: 1, ..Give::to(person(DAVE)) };
@@ -333,6 +336,25 @@ const TABLE: &[(&str, Case)] = &[
         // Put there past every check.
         s.outside_mut().put(realm::policy("broken", "permit ("));
         (put_policy("p", &dave("")), then(remove_policy(s, "broken", false)))
+    }),
+
+    ("not_loaded 7", |s| {
+        // Three are there.
+        let model = s.outside_mut();
+        for n in 3..consts::MAX_TEMPLATES {
+            let of = template_record(&format!("t{n}"), &[LOOK], &permits(&[LOOK], ""), None);
+            model.there.put(two(of));
+        }
+        model.seen.clone_from(&model.there);
+        let last = template_record("t9", &[LOOK], &permits(&[LOOK], ""), None).2;
+        let one_more = put_template("one more", &[LOOK], &permits(&[LOOK], ""), None);
+        // One that is there may be written again, and one may be taken away.
+        put_template("t9", &[LOOK], &permits(&[LOOK], ""), None).make(s).unwrap();
+        let again = one_more.clone();
+        (one_more, Box::new(move |s| {
+            remove_template(&last).make(s).unwrap();
+            again.clone()
+        }))
     }),
 
     // 10. What a decision point has loaded.
@@ -467,6 +489,7 @@ const KINDS: &[&str] = &[
     "not_loaded 4",
     "not_loaded 5",
     "not_loaded 6",
+    "not_loaded 7",
     "unknown_above",
     "no_such_value 1",
     "no_such_value 2",

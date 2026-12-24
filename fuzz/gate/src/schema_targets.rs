@@ -21,7 +21,8 @@
 //!   has the types, methods and groups that Cedar's own functions give for the
 //!   same texts. Each method is in groups of its own interface alone.
 //! - **`widened`** says what a comparison of Cedar's JSON forms says: which
-//!   methods joined which groups, and whether something is lost.
+//!   methods joined which groups, whether something is lost, and whether a
+//!   type, an attribute, a value's number or the context is another now.
 //! - **A policy's forms promise something,** and Cedar's own answers to a few
 //!   requests are held to it:
 //!   - with a sound one (`misuse`), an object that nobody loaded, and a value
@@ -41,7 +42,7 @@ use std::sync::LazyLock;
 use aspis_policy_load::{
     Kind, Policies, Schemas, TEXT,
     forms::{Misuse, is_open},
-    growth::{Joined, Lost},
+    growth::{Changed, Joined, Lost},
     schema::{AllOf, FRAGMENT_LEVELS, FRAGMENT_WORDS, Fault, Invalid, NoSchema, Odd, Scan, scan},
     templates::{NoTemplate, unlike},
     widened, worst,
@@ -94,6 +95,10 @@ pub const SCHEMA_KINDS: &[&str] = &[
     "lost-action",
     "lost-group",
     "lost-type",
+    "lost-kind",
+    "lost-above",
+    "lost-attribute",
+    "changed-attribute",
     // A policy or a template.
     "over-a-limit",
     "unknown-name",
@@ -358,6 +363,82 @@ fn said(text: &str) -> Said {
     out
 }
 
+/// Everything else that a fragment says, from the same form, each thing by its
+/// place: `org.a.b` for a type, `org.a.b>org.a.c` for one that it may be in,
+/// `org.a.b<d<e` for a field of an attribute with what it holds, and
+/// `org.a.b<d(1` for a value's name. No name has one of the three signs.
+fn shapes(text: &str) -> BTreeMap<String, String> {
+    fn fields(at: &str, of: &Json, out: &mut BTreeMap<String, String>) {
+        for (name, of) in of["attributes"].as_object().into_iter().flatten() {
+            let at = format!("{at}<{name}");
+            let mut holds = String::new();
+            let mut inner = of;
+            while inner["type"] == "Set" {
+                holds += "a set of ";
+                inner = &inner["element"];
+            }
+            holds += match inner["type"].as_str() {
+                Some("Record") => "fields",
+                _ => {
+                    let name = inner["name"].as_str().expect("a type's name");
+                    name.strip_prefix("__cedar::").unwrap_or(name)
+                }
+            };
+            for (how, pairs) in of["annotations"].as_object().into_iter().flatten() {
+                let known = how == "values" || how == "flags";
+                for pair in pairs.as_str().filter(|_| known).into_iter() {
+                    holds += how;
+                    for (number, name) in pair.split(',').filter_map(|p| p.split_once('=')) {
+                        let number: u64 = number.parse().expect("a number");
+                        out.insert(format!("{at}({number}"), name.into());
+                    }
+                }
+            }
+            if of["required"] == false {
+                holds += ", or nothing";
+            }
+            out.insert(at.clone(), holds);
+            fields(&at, inner, out);
+        }
+    }
+    let read = SchemaFragment::from_cedarschema_str(text);
+    let json = read.expect("a text that was taken").0.to_json_value();
+    let json = json.expect("its other form");
+    let mut out = BTreeMap::new();
+    for (space, of) in json.as_object().into_iter().flatten() {
+        for (name, of) in of["commonTypes"].as_object().into_iter().flatten() {
+            out.insert(format!("{space}.{name}"), "the context".into());
+            fields(&format!("{space}.{name}"), of, &mut out);
+        }
+        for (name, of) in of["entityTypes"].as_object().into_iter().flatten() {
+            let at = format!("{space}.{name}").replace("::", ".");
+            for above in of["memberOfTypes"].as_array().into_iter().flatten() {
+                let above = above.as_str().expect("a type's name").replace("::", ".");
+                out.insert(format!("{at}>{above}"), String::new());
+            }
+            fields(&at, &of["shape"], &mut out);
+            out.insert(at, "a type".into());
+        }
+    }
+    out
+}
+
+/// The places that aren't what they were, or are gone, and those of a new
+/// attribute that has to be there though what it is in was there before.
+fn others(before: &str, after: &str) -> BTreeSet<String> {
+    let (old, new) = (shapes(before), shapes(after));
+    let gone = old.iter().filter(|(at, was)| new.get(*at) != Some(was));
+    let added = new.iter().filter(|(at, holds)| {
+        let place = at.rsplit_once('<').filter(|_| !at.contains(['>', '(']));
+        let was_there = place.is_some_and(|(within, _)| old.contains_key(within));
+        let may_lack =
+            holds.ends_with("or nothing") || ["a type", "the context"].contains(&&***holds);
+        !old.contains_key(*at) && was_there && !may_lack
+    });
+    let all = gone.chain(added);
+    all.map(|(at, _)| at.replace('<', ".")).collect()
+}
+
 fn two(before: &str, after: &str) -> &'static str {
     let answer = widened(before, after);
     assert_eq!(answer, widened(before, after), "twice");
@@ -401,9 +482,27 @@ fn two(before: &str, after: &str) -> &'static str {
             assert!(gone == 0 && out_of.is_empty());
             "lost-type"
         }
+        Some(why @ (Lost::Kind(_) | Lost::Above { .. } | Lost::Attribute(..))) => {
+            assert!(gone == 0 && out_of.is_empty() && no_longer.is_empty());
+            let (at, kind) = match why {
+                Lost::Kind(name) => (name.clone(), "lost-kind"),
+                Lost::Above { kind, above } => (format!("{kind}>{above}"), "lost-above"),
+                Lost::Attribute(at, Changed::Value(n)) => {
+                    (format!("{at}({n}"), "changed-attribute")
+                }
+                Lost::Attribute(at, Changed::NoValue(n)) => (format!("{at}({n}"), "lost-attribute"),
+                Lost::Attribute(at, why) if why.is_gone() => (at.clone(), "lost-attribute"),
+                Lost::Attribute(at, _) => (at.clone(), "changed-attribute"),
+                _ => unreachable!("above"),
+            };
+            let all = others(before, after);
+            assert!(all.contains(&at), "{why}, and not {all:?}");
+            kind
+        }
         Some(Lost::Before(_) | Lost::After(_)) => unreachable!("above"),
         None => {
             assert!(gone == 0 && out_of.is_empty() && no_longer.is_empty());
+            assert_eq!(others(before, after), BTreeSet::new());
             let growth = answer.expect("nothing is lost");
             let mut joined = Vec::new();
             for (method, (groups, _)) in &new {
@@ -908,6 +1007,7 @@ pub fn schema_seeds() -> Vec<(String, Vec<u8>)> {
         assert_ne!(after, SHELF, "{from}");
         format!("{SHELF}\0{after}")
     };
+    let chain = "namespace org::b { entity c in [org::b::d, org::b::e]; entity d; entity e; }";
     add("same", 2, SHELF);
     let shake = "action \"org.example.shelf/1/shake\"";
     for (name, text) in [
@@ -938,6 +1038,37 @@ pub fn schema_seeds() -> Vec<(String, Vec<u8>)> {
             grown(" in [\"org.example.shelf/1/@read\"]", ""),
         ),
         ("lost-type", grown("[org::example::box, ", "[")),
+        (
+            "lost-kind",
+            format!("{SHELF}namespace org::b {{ entity c; }}\0{SHELF}"),
+        ),
+        (
+            "lost-above",
+            format!(
+                "{chain}\0{}",
+                chain.replace("[org::b::d, org::b::e]", "[org::b::e]")
+            ),
+        ),
+        ("lost-attribute", grown("\"length\": Long", "\"b\"?: Long")),
+        (
+            "changed-attribute",
+            grown("\"length\": Long", "\"length\": String"),
+        ),
+        ("lost-value", grown("1=red,2=green", "1=red")),
+        ("changed-value", grown("1=red,2=green", "1=green,2=red")),
+        ("new-value", grown("1=red,2=green", "1=red,2=green,3=blue")),
+        (
+            "new-attribute",
+            grown("\"length\": Long", "\"length\": Long, \"b\": Long"),
+        ),
+        ("optional", grown("\"length\": Long", "\"length\"?: Long")),
+        (
+            "context-of-another",
+            format!(
+                "{PDP}\0{}",
+                PDP.replacen("\"acr\"?: String", "\"acr\"?: Long", 1)
+            ),
+        ),
         ("bad-before", format!("{{\0{SHELF}")),
         ("bad-after", format!("{SHELF}\0{{")),
     ] {
