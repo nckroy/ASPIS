@@ -19,7 +19,8 @@ const APART_MS: u64 = 130;
 /// How long the flood has to begin.
 const BEGINS_MS: u64 = 500;
 /// The most that one call may take beside the flood. A laptop needs a small
-/// part of it.
+/// part of it. The flood lasts for 4 s, so one whom it keeps out from the
+/// first of these calls on waits for some 3 s.
 const MOST_MS: u64 = 2_000;
 
 /// How long the calls took, in microseconds.

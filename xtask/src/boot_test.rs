@@ -3897,16 +3897,21 @@ const TIME: Run = Run {
         "t-admin: only go_back lowers the floor",
         "t-network: public servers may agree with a person, and not overrule one",
         "t-read: a reader may confirm nothing",
-        "t-flood: 80 calls of now took ",
+        "t-flood: asked without end for 4 s, ",
     ],
     order: &[
         ("ready time run 1", "started t-wait run 1"),
         ("time run 1 reports waiting", "time run 1 reports running"),
-        ("ready t-read run 1", "t-flood: 80 calls of now took "),
+        ("ready t-read run 1", "t-flood: asked without end for 4 s, "),
     ],
     reject: &[" panicked: ", ": fault ", "late ", "ended ", "not started "],
-    // Whichever of the two is done first.
-    also: &["t-read: the flood keeps nobody from the date"],
+    // Whichever is done first. The service reports at most once in 5 s. If
+    // it was in dispute at that moment, `running` comes 5 s later, and by
+    // then all the others may be done.
+    also: &[
+        "t-read: the flood keeps nobody from the date",
+        "time run 1 reports running",
+    ],
     end: End::Line("boot complete: 7 entries"),
     ..EMPTY
 };
