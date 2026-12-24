@@ -742,7 +742,7 @@ r-change---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
     ; constraint: not one of 0, 1, 2, 3, 4, 5, 6, 7, 8
 
 ; joined
-t-joined = t-joined--method t-joined--group t-joined---tail
+t-joined = t-joined--method t-joined--group
 t-joined--method = t-joined--method---len *326text-char
     ; constraint: exactly t-joined--method---len octets
 t-joined--method---len = len32
@@ -751,43 +751,10 @@ t-joined--group = t-joined--group---len *326text-char
     ; constraint: exactly t-joined--group---len octets
 t-joined--group---len = len32
     ; constraint: at most 326
-t-joined---unknown = t-joined---unknown-tag octets
-t-joined---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
-    ; constraint: at least 3
-t-joined---tail = tail-count *t-joined---opt
-    ; constraint: ascending tags
-    ; constraint: exactly tail-count t-joined---opt elements
-t-joined---opt = t-joined---unknown
-
-; joined, strict
-r-joined = r-joined--method r-joined--group %x00.00.00.00
-r-joined--method = r-joined--method---len *326text-char
-    ; constraint: exactly r-joined--method---len octets
-r-joined--method---len = len32
-    ; constraint: at most 326
-r-joined--group = r-joined--group---len *326text-char
-    ; constraint: exactly r-joined--group---len octets
-r-joined--group---len = len32
-    ; constraint: at most 326
 
 ; row
-t-row = u2--t-path object-id object-id u2--t-hash u64 u8 t-row---tail
-t-row--expires = %x00.07 %x00.00.00.0C u1--t-date
-t-row---unknown = t-row---unknown-tag octets
-t-row---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
-t-row---tail = tail-count *t-row---opt
-    ; constraint: ascending tags
-    ; constraint: exactly tail-count t-row---opt elements
-t-row---opt = t-row--expires / t-row---unknown
-
-; row, strict
-r-row = u2--t-path object-id object-id u2--t-hash u64 u8 r-row---tail
-r-row--expires = %x00.07 %x00.00.00.0C u1--t-date
-r-row---tail = tail-count *1r-row---opt
-    ; constraint: ascending tags
-    ; constraint: exactly tail-count r-row---opt elements
-r-row---opt = r-row--expires
+t-row = u2--t-path object-id object-id u2--t-hash u64 u8 t-row--expires
+t-row--expires = %x00 / %x01 u1--t-date
 
 ; load
 t-load = u8
