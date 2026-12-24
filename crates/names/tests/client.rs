@@ -16,7 +16,11 @@ use aspis_names::{
     client::{self, Directory, Failed, From, LOOKUP, Namespace},
     resolve::{End, Error},
     server::NETWORK_ROLE,
+    start as names_start,
+    testing::stored::{self, Memory},
+    tree::{Tree, make_root},
 };
+use aspis_object_id::Uuid;
 use aspis_rt::{slots::Slots, start::Start, untyped::Pool};
 use aspis_session::{
     Session, Until,
@@ -392,6 +396,47 @@ fn a_session_that_ended() {
     assert!(matches!(r, Err(Failed::Call { .. })), "{r:?}");
     l.c.process.k.take_ops();
     assert_eq!(l.walk("/etc").1, [0]);
+}
+
+/// Before a node's stored names are read a path leads nowhere yet: the client
+/// is told that it may work later, and its session is good then.
+#[test]
+fn names_that_arent_read_yet() {
+    let mut m = Memory::new();
+    make_root(&mut m, &stored::directory(0)).unwrap();
+    let tree: &'static mut Tree = Box::leak(Box::new(Tree::VACANT));
+    tree.start_waiting(5_000);
+    let p = Place::over(tree, m);
+    let c = p.client(MOST);
+    let mut n = known(&c, None, &[prefix("/", 0, true)]).unwrap();
+    let r = n.walk(b"/", From::Table, true, NEVER);
+    let not_ready =
+        directory::errors::Error::NotReady(directory::errors::detail::NotReady { unknown_: u() });
+    let later = Failed::Call {
+        outcome: Outcome::Refused,
+        disposition: Disposition::LATER,
+        key: idl_rt::error::AppError::key(&not_ready),
+    };
+    assert_eq!(r.err(), Some(later));
+    let mut start = names_start::Start::new(place::T);
+    for _ in 0..5 {
+        p.service.borrow_mut().go_on(&mut start, &mut Node);
+    }
+    assert_eq!(start.due(), None);
+    c.process.k.take_ops();
+    assert!(n.walk(b"/", From::Table, true, NEVER).is_ok());
+    let ops = c.process.k.take_ops();
+    let calls = ops.iter().filter(|o| matches!(o, Op::Call(_)));
+    assert_eq!(calls.count(), 1, "the same session");
+}
+
+/// Who knows the node's authority.
+struct Node;
+
+impl names_start::Authority for Node {
+    fn node(&mut self) -> Option<Uuid> {
+        Some(stored::node())
+    }
 }
 
 /// One deadline for every call of a resolution, the binds too.

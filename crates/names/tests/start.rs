@@ -674,8 +674,12 @@ fn a_call_before_the_names_are_read() {
         let mut run = at(stage);
         let c = run.p.client(MOST);
         let mut root = c.directory(MOST);
-        let before = run.faults.calls.get();
+        let (before, from) = (run.faults.calls.get(), run.p.node.now());
         let answers = methods(&c, &mut root);
+        // Each was told to come back after 2 s, and its runtime did so three
+        // times.
+        let waited = run.p.node.now() - from;
+        assert_eq!(waited, 6_000 * answers.len() as u64, "{stage:?}");
         let (own, plain) = answers.split_at(answers.len() - 2);
         assert!(
             own.iter().all(|r| *r == err("not_ready")),

@@ -33,7 +33,7 @@ use aspis_names::{
         clients::{Drawn, Sequence, Store},
     },
     start::{Authority, Start, Told},
-    stored::{LISTED, MARK, MARKED, PAGE},
+    stored::{Backing, LISTED, MARK, MARKED, PAGE},
     testing::stored::{Dump, dump, minted, node},
     tree::{Changed, Changes, DirId, Found, Refused, Tree},
 };
@@ -534,6 +534,27 @@ fn a_search_of_many_objects() {
     assert_eq!(dump(&next.tree), dump(&run.tree));
 }
 
+/// The count of an object's pages comes with its first page. Whoever writes
+/// into the buffer after that reads the page anew.
+#[test]
+fn the_buffer_has_a_page_until_it_is_given_away() {
+    let (_w, mut run) = sampled();
+    let id = run.tree.id(run.at("d")).unwrap();
+    run.kept.begin().unwrap();
+    assert_eq!(run.kept.pages(&id), Ok(2));
+    let calls = run.plan.calls.get();
+    run.kept.read(&id, 0).unwrap();
+    assert_eq!(run.plan.calls.get(), calls, "it was there");
+    let first = run.kept.buffer().to_vec();
+    run.kept.buffer().fill(7);
+    run.kept.read(&id, 0).unwrap();
+    assert!(run.kept.buffer() == first);
+    run.kept.read(&id, 1).unwrap();
+    run.kept.read(&id, 0).unwrap();
+    assert!(run.kept.buffer() == first);
+    assert_eq!(run.kept.pages(&object(50)), Ok(0), "there is none");
+}
+
 // ---- Seeded changes against a plain model ------------------------------------------
 
 const RUNS: u64 = 6;
@@ -893,6 +914,12 @@ fn a_message_that_goes_wrong() {
                     Fault::Refuse | Fault::TimeOutBefore | Fault::CancelBefore
                 );
                 assert!(!(at_commit && delivered), "{what}: {r:?}");
+                // It may work later, but where the kernel refuses to send.
+                let want = match way {
+                    Fault::Refuse => Refused::StorageFailed,
+                    _ => Refused::NotReady,
+                };
+                assert_eq!(r, Err(want), "{what}");
                 assert_eq!(dump(&run.tree), before, "{what}");
                 // Its revert may be owed, and the next change makes it.
                 run.with().link(ROOT, b"z", &object(5)).unwrap();
