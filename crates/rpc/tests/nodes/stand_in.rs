@@ -323,7 +323,7 @@ impl crypto::Session for Session {
                 self.stage = Stage::Done;
             }
             (Stage::Verdict, Answer::Approved { .. }) => self.ask(Stage::Sign),
-            _ => return Err(error(46, "refused")),
+            _ => return Err(error(49, "refused")),
         }
         self.go_on()?;
         Ok(true)
