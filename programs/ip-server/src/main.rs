@@ -30,7 +30,8 @@
 //!
 //! **With the tests' flows** (the feature `test-flows`) the variable `hurry`
 //! divides the limits of time that the server gives to the card's driver and to
-//! the entropy service. A production build has no code that reads it.
+//! the entropy service. With it the server also gives up a driver that works,
+//! once. A production build has no code that reads it.
 //!
 //! A call that can't fail on a node that works ends the run, as in a driver,
 //! and the log says why.
@@ -68,6 +69,7 @@ use aspis_net::settings::Setting;
 use aspis_net::stack::Config;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
+use aspis_rt::untyped::Object;
 use aspis_session::{Kernel, Manager, Rt, Turn, Until};
 
 use host::Host;
@@ -208,12 +210,24 @@ fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
         usable,
         reports: Reports::new(&caller.timing),
     };
-    let host = Host::new(p, thread, keep, octets, usable);
+    let own = (hurry > 1).then(|| p.make(Object::Eventcount));
+    let mut host = Host::new(p, thread, keep, octets, usable);
+    host.own = own;
     let mut worker = Worker::new(caller, grant, config, kept, &first, host);
     worker.name_servers(names);
-    worker.limits(Limits::default().divided_by(hurry));
+    let limits = Limits::default().divided_by(hurry);
+    worker.limits(limits);
+    // A boot test that hurries also takes all time away from the driver once,
+    // when the network works, and gives it back when the driver was given up.
+    // So the server leaves a driver that lives, and takes it up again.
+    let (mut takes, mut taken) = (hurry > 1, false);
     let mut buf = [0; MAX_INLINE];
     serve(&mut worker, |worker, due| {
+        if takes && usable.get() != taken {
+            taken = !taken;
+            takes = taken;
+            worker.limits(if taken { Limits::NONE } else { limits });
+        }
         let due = teller.send().map_or(due, |at| at.min(due));
         match server.turn_until(worker, &mut buf, Some(due)) {
             Turn::Message => {

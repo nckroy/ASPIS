@@ -302,7 +302,7 @@ impl<'c, K: Kernel, M: Machine> Worker<'c, K, M> {
     }
 
     /// How long the driver may take, in place of [`Limits::default`]. A program
-    /// calls it before its first turn.
+    /// calls it before a turn.
     pub fn limits(&mut self, limits: Limits) {
         self.side.link.limits = limits;
     }
