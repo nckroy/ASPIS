@@ -93,7 +93,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 5. **A group may grow in a minor (the project owner's decision of 2026-12-22, Q16).**
    - A grant names the group, so it covers a method that a later minor adds to the group.
    - `idlc check` and `idlc lock` print each method that a minor adds to a group an earlier minor has, so that a reviewer sees the widening. It is a note, never an error, and there is none for an interface without actions.
-   - The realm's audit log records the widening when the new fragment is written. C30a and C33 build that.
+   - The audit log's entry of the change holds the new fragment, and an earlier entry the old one, so the log shows each widening. The policy service also writes each method that joined a group to the kernel log.
 6. **`aspis.pdp/1` carries AuthZEN's JSON unchanged, as text.**
    - It has four methods: `evaluate`, `evaluations`, `search_subject` and `search_action`. Requests and answers are at most 65,536 octets each. A PDP that can't read a request, or can't answer it whole, gives the error `bad_request`. The interface takes the reserved number `0x021e` ([0070](0070-the-object-id-format.md), rule 5), and C32 serves and publishes it. Resource search has no method number yet ([0019](0019-authzen-decision-protocol.md), rule 9; C61).
    - Both sides are `[sensitive]`: they hold token claims and other people's access.
@@ -128,6 +128,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
    - **The PDP works out `action_scopes`**, the names that would cover the action: the method and each of its groups. It never takes them from the caller, and it ignores an `action_scopes` or an `epoch` that a caller sends. What a scope of `*` covers is D85's.
    - **`context has token` is needed.** With no token, the shorter form errors, and Cedar skips a `forbid` that errors. A request with no token is denied.
    - A grant's template lists its actions as methods and groups, never `*`.
+   - Three more policies ship: one that forbids external principals everything, and two that let administrators ask the PDP and change policies ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
 10. **A stale tree** gives the system error `tree_too_stale` over RPC ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 6). Over HTTPS, which has no such error, it is a denial whose `reason` is `tree_too_stale`.
 11. **A remote caller presents its token once,** when it binds to the PDP, and then uses the session. Calls carry no token, as [0015](0015-jwt-tokens-and-oidc-identity.md), rule 1 says.
 12. **Checked against Cedar itself, on the build host.**
@@ -138,7 +139,7 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 13. **The PDP denies when Cedar couldn't judge every policy as it was meant.** C32 built this, on the host.
     - **Any error that Cedar reports in a static policy,** a `permit` or a `forbid`, makes the answer a denial. A grant whose condition ends in an error gives nothing, and disturbs no other ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 5, proposed). Cedar skips a policy that errors, and strict validation can't rule errors out. Whoever sets an object's `size` could otherwise make `resource.size + resource.weight > 100` overflow, and so switch a `forbid` off.
     - **The PDP loads every principal and group** that the subject, an `[entity(...)]` attribute or `context.node` names, and the one that the question itself is about, with their groups at every level. It denies when it has no record of one. Cedar's errors aren't enough here: `resource.owner in aspis::group::"banned"` is false, without an error, when the owner isn't loaded.
-    - **An ID of any other type** names another manager's object, of which the PDP knows only the ID. A policy may compare it. Reading its attributes is an error, and so denies. A test of what it is `in` sees nothing above it, so C33 refuses a policy with such a test.
+    - **An ID of any other type** names another manager's object, of which the PDP knows only the ID. A policy may compare it. Reading its attributes is an error, and so denies. What it is `in`, and whether it `has` an attribute, Cedar answers with no and without an error. So the policy service refuses a policy that asks either, also of an entity that the policy names itself ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 8, number 10).
     - **The cost:** one static policy that errors denies every request it applies to, and an object whose owner is no longer in the tree is closed to everyone until its manager names another. C39 confirms that the second is bearable.
 
 ## Consequences
