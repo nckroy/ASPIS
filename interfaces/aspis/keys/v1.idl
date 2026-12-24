@@ -50,7 +50,9 @@ interface keys {
         /// It belongs to an identity that the node no longer has. A person
         /// may confirm it ([aspis.keys.manage/1.confirm]).
         locked = 2,
-        /// An operational key of a former identity. It signs nothing.
+        /// An operational key of a former identity. It signs nothing but the
+        /// statement that hands the node's name on
+        /// ([aspis.keys.manage/1.succession]).
         former = 3,
         /// Its row can't be read, or doesn't match itself.
         damaged = 4,
@@ -58,6 +60,10 @@ interface keys {
         destroyed = 5,
         /// Its row is of a kind that this version doesn't know.
         unknown = 6,
+        /// The operational key that is to take the present one's place. It
+        /// signs nothing but its own signing request
+        /// ([aspis.keys.manage/1.switch_key]).
+        next = 7,
     }
 
     /// Not at the moment.

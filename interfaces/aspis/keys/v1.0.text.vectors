@@ -76,8 +76,8 @@ ok@m-info--reply	failed aspis.keys/1!no_key
 ok@m-info--reply	failed aspis.keys/1!stopped
 ok@m-info--reply	refused aspis.rpc/1!malformed
 ok@m-info--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
-ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
-ok@m-info--reply	ok {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
+ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+ok@m-info--reply	ok {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
 ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 ok@m-info--reply	ok {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"rpc_ca","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
@@ -100,22 +100,24 @@ ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000
 ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"destroyed"}
 ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
 ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
+ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
 ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":255}
 ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":255}
 ok@m-info--results	{"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live","@5":"AQI"}
 ok@m-info--reply	ok {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live","@5":"AQI"}
-ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown","@5":"AQI"}
-ok@m-info--reply	ok {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown","@5":"AQI"}
+ok@m-info--results	{"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next","@5":"AQI"}
+ok@m-info--reply	ok {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next","@5":"AQI"}
 err@m-info--results	{ "key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 err@m-info--results	{"purpose":"operational","key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 err@m-info--reply	ok { "key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 err@m-info--reply	OK {"key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","purpose":"operational","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
 err@m-info--reply	ok {"purpose":"operational","key":"00000000-0000-0000-0000-000000000000-0000000000000000-00-0000-0000000000","algorithm":"mldsa65_rsa3072_pss_sha512","state":"live"}
-err@m-info--results	{ "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
-err@m-info--results	{"purpose":"tree","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
-err@m-info--reply	ok { "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
-err@m-info--reply	OK {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
-err@m-info--reply	ok {"purpose":"tree","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","algorithm":"mldsa65_rsa3072_pss_sha512","state":"unknown"}
+err@m-info--results	{ "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+err@m-info--results	{"purpose":"tree","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+err@m-info--reply	ok { "key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+err@m-info--reply	OK {"key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","purpose":"tree","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
+err@m-info--reply	ok {"purpose":"tree","key":"01122334-4556-6778-899a-abbccddeef00-1122334455667788-99-aabb-ccddeeff10","algorithm":"mldsa65_rsa3072_pss_sha512","state":"next"}
 ok@e-not-now	{"waits_for":"deciding"}
 ok@e-not-now	{"waits_for":"root_key"}
 ok@e-not-now	{"waits_for":"renewing"}
@@ -152,4 +154,5 @@ ok@t-key-state	"former"
 ok@t-key-state	"damaged"
 ok@t-key-state	"destroyed"
 ok@t-key-state	"unknown"
+ok@t-key-state	"next"
 ok@t-key-state	255

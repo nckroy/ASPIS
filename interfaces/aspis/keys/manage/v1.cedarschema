@@ -7,7 +7,10 @@
 namespace aspis {
   action "aspis.keys.manage/1/@certify";
   action "aspis.keys.manage/1/@confirm";
+  action "aspis.keys.manage/1/@emergency";
   action "aspis.keys.manage/1/@make";
+  action "aspis.keys.manage/1/@renounce";
+  action "aspis.keys.manage/1/@rotate";
   action "aspis.keys.manage/1/@watch";
   action "aspis.keys.manage/1/status" in ["aspis.keys.manage/1/@watch"];
   action "aspis.keys.manage/1/wait_points" in ["aspis.keys.manage/1/@watch"];
@@ -18,4 +21,10 @@ namespace aspis {
   action "aspis.keys.manage/1/certify_node" in ["aspis.keys.manage/1/@certify"];
   action "aspis.keys.manage/1/destroy_row" in ["aspis.keys.manage/1/@make"];
   action "aspis.keys.manage/1/public_key" in ["aspis.keys.manage/1/@watch"];
+  action "aspis.keys.manage/1/make_next" in ["aspis.keys.manage/1/@rotate"];
+  action "aspis.keys.manage/1/request" in ["aspis.keys.manage/1/@rotate"];
+  action "aspis.keys.manage/1/succession" in ["aspis.keys.manage/1/@rotate"];
+  action "aspis.keys.manage/1/switch_key" in ["aspis.keys.manage/1/@rotate"];
+  action "aspis.keys.manage/1/take_emergency" in ["aspis.keys.manage/1/@emergency"];
+  action "aspis.keys.manage/1/renounce" in ["aspis.keys.manage/1/@renounce"];
 }

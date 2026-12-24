@@ -63,6 +63,13 @@ fn emergency_tail() -> Vec<(u16, Vec<u8>)> {
     fields
 }
 
+/// The same with a next key.
+fn next_tail() -> Vec<(u16, Vec<u8>)> {
+    let mut fields = emergency_tail();
+    fields.push((17, vec![2]));
+    fields
+}
+
 /// An emergency key with the realm that it was given for.
 fn held(realm: &[u8], key: &[u8]) -> Vec<u8> {
     [long(realm), long(key)].concat()
@@ -120,6 +127,8 @@ fn the_format_is_the_one_written_by_hand() {
     assert!(first.octets() == golden("slot-first"));
     let emergency = full().with("tail", &tail(&emergency_tail()));
     assert!(emergency == golden("slot-emergency"));
+    let next = full().with("tail", &tail(&next_tail()));
+    assert!(next == golden("slot-next"));
 }
 
 #[test]
@@ -148,6 +157,12 @@ fn a_slot_reads_back() {
     assert_eq!(*key.digest(), sha3_256(key.octets()));
     assert_eq!(slot.realm.as_ref().unwrap().as_str(), REALM);
     assert!(encoded(&slot).unwrap() == golden("slot-emergency"));
+    assert_eq!(slot.next, None);
+
+    let slot = Slot::decode(&golden("slot-next")).unwrap();
+    assert_eq!(slot.next, Some(2));
+    assert_eq!(slot.emergency.as_ref().unwrap().realm.as_str(), REALM);
+    assert!(encoded(&slot).unwrap() == golden("slot-next"));
 
     let slot = Slot::decode(&golden("slot-first")).unwrap();
     assert_eq!(slot.incarnation, NonZeroU32::MIN);
@@ -273,7 +288,12 @@ fn each_field_is_checked() {
         ("tail", realm("none.invalid"), Malformed),
         ("tail", optional(15, long(b"realm\xff.test")), Malformed),
         // A field of a later minor, which would have a later format too.
-        ("tail", tail(&[(17, vec![1])]), Malformed),
+        ("tail", tail(&[(18, vec![1])]), Malformed),
+        // The next key's row is one of the eight, in one octet.
+        ("tail", tail(&[(17, vec![8])]), Malformed),
+        ("tail", tail(&[(17, vec![255])]), Malformed),
+        ("tail", tail(&[(17, vec![])]), Malformed),
+        ("tail", tail(&[(17, vec![0, 1])]), Malformed),
         ("tail", emergency(&[]), Malformed),
         ("tail", emergency(&public[1..]), Malformed),
         ("tail", emergency(&[&public[..], &[0]].concat()), Malformed),
@@ -318,6 +338,9 @@ fn each_field_is_checked() {
         ("tail", optional(12, long(b"x"))),
         ("tail", tail(&[])),
         ("tail", tail(&emergency_tail())),
+        ("tail", tail(&next_tail())),
+        ("tail", tail(&[(17, vec![0])])),
+        ("tail", tail(&[(17, vec![7])])),
         // Alone, and one with 3,328 for the last coefficient.
         ("tail", emergency(&public)),
         ("tail", emergency(&changed(1150, &[0x00, 0xd0]))),
@@ -379,13 +402,13 @@ fn lengths_are_bounded() {
     }
 }
 
-/// What a slot takes: 2,820 octets at first, 5,172 at most.
+/// What a slot takes: 2,820 octets at first, 5,179 at most.
 #[test]
 fn a_slot_is_far_under_its_bound() {
     let label = "a".repeat(63);
     let realm = format!("{label}.{label}.{label}.{}", "a".repeat(57));
     assert_eq!(realm.len(), 249);
-    let most = encoded(&emergency_slot(&realm)).unwrap();
+    let most = encoded(&next_slot(&realm)).unwrap();
     println!(
         "slot: first {}, full {}, most {}; rows {} and {}",
         golden("slot-first").len(),
@@ -396,7 +419,7 @@ fn a_slot_is_far_under_its_bound() {
     );
     assert_eq!(golden("slot-first").len(), 2_820);
     assert_eq!(encoded(&full_slot(&realm)).unwrap().len(), 3_693);
-    assert_eq!(most.len(), 5_172);
+    assert_eq!(most.len(), 5_179);
     assert!(Slot::decode(&most).is_ok());
 }
 
@@ -406,7 +429,8 @@ fn what_is_out_of_bounds_is_not_written() {
     let good = || full_slot(REALM);
     assert!(good().encode().is_some());
     type Change = (&'static str, fn(&mut Slot));
-    let changes: [Change; 6] = [
+    let changes: [Change; 7] = [
+        ("a next key in a ninth row", |s| s.next = Some(8)),
         ("no serial", |s| s.signs.disk_serial = Some(vec![])),
         ("a long serial", |s| {
             s.signs.disk_serial = Some(vec![1; 21]);
