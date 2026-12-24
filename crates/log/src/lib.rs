@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod counters;
+pub mod events;
 pub mod fixed;
 pub mod front;
 pub mod read;
