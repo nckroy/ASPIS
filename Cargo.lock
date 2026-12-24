@@ -420,6 +420,7 @@ dependencies = [
  "aspis-ksyms",
  "aspis-panic-record",
  "aspis-startup-block",
+ "aspis-version",
  "bootinfo",
  "fdt",
  "glyph-atlas",

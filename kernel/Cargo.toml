@@ -14,6 +14,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# The version's name, in the title and the first record (ADR 0101).
+aspis-version.workspace = true
 bootinfo.workspace = true
 kargs.workspace = true
 kmem.workspace = true

@@ -87,6 +87,7 @@ mod uart;
 #[cfg_attr(not(aspis_test_build), allow(dead_code))]
 mod vm;
 
+use aspis_version::NAME;
 use bootinfo::{BootInfo, MemoryType, initfs_check, start};
 use console::Console;
 use core::cell::UnsafeCell;
@@ -94,8 +95,6 @@ use core::fmt::Write as _;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use ksched::smp::stop::State;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct ConsoleSlot(UnsafeCell<Option<Console>>);
 // SAFETY: the kernel lock guards it: every log record is written under the
@@ -299,16 +298,14 @@ pub extern "C" fn kernel_main(boot_info_phys: u64) -> ! {
         unsafe { *CONSOLE.0.get() = Console::new(fb, s.cell) };
     }
     if s.console_fb {
-        let mut title = log::Line::new();
-        let _ = write!(title, "ASPIS {VERSION}");
         with_console(|c| {
             c.clear();
-            c.title(title.as_str(), "first light");
+            c.title(NAME, "first light");
             c.logo();
         });
     }
 
-    klog!(Notice, "kernel", "ASPIS {VERSION}: first light");
+    klog!(Notice, "kernel", "{NAME}: first light");
     report_boot(&info, &s, fdt.is_some());
     // Whether an earlier boot left its panic's report (C73; ADR 0082, rule
     // 8).
