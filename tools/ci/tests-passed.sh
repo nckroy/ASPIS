@@ -2,12 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-# Whether every job that a required check of ci.yml stands for has passed: the
-# host tests and the tests in QEMU for "Host and QEMU tests", and the two halves
-# of the fuzzing for "Fuzz targets". The main branch requires those checks by
-# their names. Each job must have succeeded. It may also have been skipped, but
-# only for a change that touches only documents (code-changed.sh). One that
-# failed, was canceled or was skipped for any other reason fails the check.
+# Whether every job that a check of ci.yml stands for has passed: the host tests
+# and the tests in QEMU for "Host and QEMU tests", which the main branch requires
+# by that name, and the two halves of the fuzzing for "Fuzz targets", which it
+# can require by its name too. Each job must have succeeded. It may also have
+# been skipped, but only for a change that touches only documents
+# (code-changed.sh). One that failed, was canceled or was skipped for any other
+# reason fails the check.
 #
 # GitHub gives a job with a matrix one result, which is success only if each
 # job of the matrix succeeded.

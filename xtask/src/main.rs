@@ -3970,8 +3970,8 @@ mod tests {
         assert_eq!(yml.matches("name: Host and QEMU tests\n").count(), 1);
     }
 
-    /// The fuzzing of a change is two jobs, and the check that the main branch
-    /// requires, "Fuzz targets", is the one that needs both and always runs.
+    /// The fuzzing of a change is two jobs, and "Fuzz targets", the check that
+    /// stands for them, is the one that needs both and always runs.
     /// Between them they do all that the one job did.
     #[test]
     fn ci_runs_both_halves_of_the_fuzzing() {
