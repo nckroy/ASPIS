@@ -178,6 +178,21 @@ impl Mmio {
     accesses!(u64, read16, write16, load16, store16, u16);
     accesses!(u64, read32, write32, load32, store32, u32);
 
+    /// Waits until every access before it is done, and lets nothing after it
+    /// begin sooner. Between a register's read and the node's count
+    /// ([`crate::time::now`]) it takes this, or the count may be read while
+    /// the register still is, and the other way round.
+    pub fn settle(&self) {
+        // SAFETY: barriers touch no memory, register or flag. The compiler
+        // moves no access of memory across them, since it isn't told that.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("dsb sy", "isb", options(nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Unmaps the window, and gives its area back (see [`Area`]'s `unmap`:
     /// on an error the area is dropped).
     pub fn unmap(self) -> Result<Area, SpaceError> {

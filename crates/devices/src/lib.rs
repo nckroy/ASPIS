@@ -49,6 +49,8 @@ use aspis_interfaces::aspis::device_authority::v1::consts::MAX_RESOURCES;
 pub mod entries {
     /// The PCIe driver.
     pub const PCIE: &str = "pcie";
+    /// The driver of Arm's real-time clock, the PL031.
+    pub const PL031: &str = "pl031";
     /// The power key's driver.
     pub const POWER_KEY: &str = "power-key";
     /// The watchdog's driver.
