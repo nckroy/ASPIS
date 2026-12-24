@@ -58,7 +58,7 @@ These come from the project brief and aren't re-decided here:
 | [0018](0018-cedar-policy-language.md) | Cedar as the realm's policy language and engine | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0019](0019-authzen-decision-protocol.md) | AuthZEN for requesting and receiving authorization decisions | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0020](0020-realm-certificate-authority.md) | The realm as its own certificate authority, with hybrid post-quantum certificates | Accepted | 2026-11-24, updated 2026-12-24 |
-| [0021](0021-entropy-before-keys.md) | Entropy: no key before the generator is seeded | Accepted | 2026-11-24, updated 2026-12-23 |
+| [0021](0021-entropy-before-keys.md) | Entropy: no key before the generator is seeded | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0022](0022-spiffe-and-wimse-workload-identity.md) | Workload identity that conforms to SPIFFE and WIMSE | Accepted | 2026-11-24, updated 2026-12-19 |
 | [0023](0023-copyright-notices.md) | Copyright notices | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0024](0024-diagrams-mermaid-and-c4.md) | Diagrams: Mermaid, with the C4 model for context diagrams | Accepted | 2026-11-24 |
