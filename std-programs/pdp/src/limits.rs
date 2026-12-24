@@ -14,7 +14,7 @@
 
 use aspis_policy_load::worst::{self, *};
 use aspis_policy_load::{
-    ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, Refused, TEXT, WORDS, context, count,
+    ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, Refused, TEXT, WORDS, context,
 };
 use aspis_rt::testing::{clear_stack, stack_used};
 use cedar_policy::{
@@ -214,7 +214,7 @@ fn full_sets(say: Say<'_>, most: &mut Most) {
     for (what, text) in of_words {
         let mut p = warm();
         let before = COUNTED.inner().now();
-        for n in 0..ALL_WORDS / count(text.as_bytes()) {
+        for n in 0..ALL_WORDS / WORDS {
             let load = || p.load(Kind::Policy, &n.to_string(), &text);
             let bound = (LOAD, LOAD_TIME);
             measured(say, most, &format!("{what}, {n}"), bound, load).expect("within the limits");

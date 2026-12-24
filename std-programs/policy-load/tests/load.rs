@@ -5,9 +5,9 @@
 //! one past it. What Cedar needs at the limits is worst.rs's to measure.
 
 use aspis_policy_load::{
-    ALL_LISTED, ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, LEVELS, LISTED, NoContext,
-    PATTERNS, POLICIES, Policies, REASON, REQUEST, Refused, STRING, Shape, Size, TEXT, VALUES,
-    WORDS, context, count, shape,
+    ALL_LISTED, ALL_PARTS, ALL_PATTERNS, ALL_TEXT, ALL_WORDS, DEPTH, Full, Kind, LEVELS, LISTED,
+    NoContext, PARTS, PATTERNS, POLICIES, Policies, REASON, REQUEST, Refused, STRING, Shape, Size,
+    TEXT, VALUES, WORDS, context, count, shape, worst,
 };
 use cedar_policy::{Authorizer, Context, Decision, Entities, Request};
 use serde_json::{Value, json};
@@ -95,6 +95,7 @@ fn a_text_at_a_limit_and_one_past_it() {
         policies: 2,
         words: WORDS + count(of_octets(TEXT).as_bytes()),
         octets: of_words(WORDS).len() + TEXT,
+        parts: 0,
         patterns: 0,
         listed: 0,
     };
@@ -174,6 +175,7 @@ fn a_name_is_free_again_once_its_policy_is_out() {
             policies: 2,
             words: 9 + count(template.as_bytes()),
             octets: ALL.len() + template.len(),
+            parts: 0,
             patterns: 0,
             listed: 0,
         }
@@ -294,6 +296,53 @@ fn the_length_of_patterns_and_strings() {
     assert_eq!(p.sizes().patterns, ALL_PATTERNS - PATTERNS + 1);
 }
 
+/// The parts of an expression are those that Cedar evaluates, each as often as
+/// it does.
+#[test]
+fn how_many_parts_an_expression_may_have() {
+    let of = |text: &str| {
+        let mut p = Policies::new();
+        p.load(Kind::Policy, "p", &when(text))
+            .map(|()| p.sizes().parts)
+    };
+    let list = worst::of_parts;
+    let twice = "(if true then principal else principal) is A in context.a";
+    for (text, want) in [
+        ("true".into(), Ok(1)),
+        ("context.a".into(), Ok(2)),
+        ("context.a == {b: [1, \"c\"]}".into(), Ok(7)),
+        // "Not" and the opposite.
+        ("1 != 2".into(), Ok(4)),
+        ("1 > 2".into(), Ok(4)),
+        ("principal is A".into(), Ok(2)),
+        // `principal is A && principal in resource`.
+        ("principal is A in resource".into(), Ok(6)),
+        (twice.into(), Ok(2 * 4 + 5)),
+        (worst::twice("true", 1), Ok(2 * 4 + 4)),
+        (worst::twice("true", 6), Ok(694)),
+        // 1,398, of which nobody counts more than the limit and one.
+        (worst::twice("true", 7), Err(Refused::ManyParts)),
+        (list(PARTS), Ok(PARTS)),
+        (list(PARTS + 1), Err(Refused::ManyParts)),
+    ] {
+        assert_eq!(of(&text), want, "{text:.80}");
+    }
+    let template = "permit(principal == ?principal, action, resource) when";
+    let text = format!("{template} {{ {} }};", list(PARTS + 1));
+    let answer = Policies::new().load(Kind::Template, "t", &text);
+    assert_eq!(answer, Err(Refused::ManyParts));
+
+    let mut p = Policies::new();
+    for n in 0..ALL_PARTS / PARTS {
+        let answer = p.load(Kind::Policy, &n.to_string(), &when(&list(PARTS)));
+        assert_eq!(answer, Ok(()));
+    }
+    let more = p.load(Kind::Policy, "more", &when("true"));
+    assert_eq!(more, Err(Refused::Full(Full::Parts)));
+    assert_eq!(p.replace(Kind::Policy, "0", &when("true")), Ok(()));
+    assert_eq!(p.sizes().parts, ALL_PARTS - PARTS + 1);
+}
+
 #[test]
 fn how_often_a_list_may_name_a_variable() {
     let of = |text: &str| {
@@ -379,7 +428,7 @@ fn what_ships_is_within_every_limit() {
     assert_eq!((sizes.policies, sizes.patterns, sizes.listed), (2, 0, 0));
     // Together they take well under half of what one policy may.
     assert!(
-        sizes.words < WORDS / 2 && sizes.octets < TEXT / 2,
+        sizes.words < WORDS / 2 && sizes.octets < TEXT / 2 && sizes.parts < PARTS / 2,
         "{sizes:?}"
     );
 }
@@ -410,6 +459,7 @@ fn a_refused_new_version_leaves_the_old_one() {
         (Kind::Policy, &of_octets(TEXT + 1)),
         (Kind::Policy, &of_words(WORDS + 1)),
         (Kind::Policy, &chain(2 * DEPTH)),
+        (Kind::Policy, &when(&worst::twice("true", 7))),
         (Kind::Policy, &when(&like(PATTERNS + 1))),
         (
             Kind::Policy,
