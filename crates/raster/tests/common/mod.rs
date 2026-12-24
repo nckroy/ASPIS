@@ -4,7 +4,10 @@
 //! What the tests share. Each uses a part of it.
 #![allow(dead_code)]
 
-use aspis_raster::{Factor, Num, Point};
+use aspis_raster::{
+    Canvas, Color, Factor, FillRule, Format, Num, Paint, Path, PixelRect, Point, Raster, Renderer,
+    Transform,
+};
 
 /// A document's number, which has to be a whole part of 1/4096.
 pub fn n(v: f64) -> Num {
@@ -42,6 +45,55 @@ impl Random {
     }
 
     pub fn one_in(&mut self, n: u64) -> bool {
-        self.next() % n == 0
+        self.next().is_multiple_of(n)
     }
+}
+
+/// A picture of its own octets, black at first and with no gaps between rows.
+pub struct Picture {
+    pub octets: Vec<u8>,
+    pub at: PixelRect,
+}
+
+impl Picture {
+    pub fn new(at: PixelRect) -> Self {
+        Self {
+            octets: vec![0; at.area() as usize * 4],
+            at,
+        }
+    }
+
+    pub fn canvas(&mut self, format: Format) -> Canvas<'_> {
+        let (w, h) = (self.at.width(), self.at.height());
+        Canvas::new(&mut self.octets, w, h, w as usize * 4, format)
+            .unwrap()
+            .at(self.at.x0, self.at.y0)
+            .unwrap()
+    }
+}
+
+pub const WHITE: Paint = Paint::new(Color::rgb(255, 255, 255));
+
+/// How much of each pixel of `area` a path covers, from 0 to 255: drawn in
+/// white on black by `raster`, and held to its own mask of the same.
+pub fn covers(
+    raster: &mut Raster,
+    path: &Path,
+    transform: &Transform,
+    rule: FillRule,
+    area: PixelRect,
+) -> Vec<u8> {
+    let mut picture = Picture::new(area);
+    let mut canvas = picture.canvas(Format::Rgbx8888);
+    raster
+        .fill_path(&mut canvas, path, transform, rule, &WHITE)
+        .unwrap();
+    let mut mask = vec![1; area.area() as usize];
+    raster
+        .cover_path(path, transform, rule, area, &mut mask)
+        .unwrap();
+    for (pixel, &cover) in picture.octets.chunks(4).zip(&mask) {
+        assert_eq!(pixel, [cover, cover, cover, 0]);
+    }
+    mask
 }

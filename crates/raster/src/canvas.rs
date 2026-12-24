@@ -116,9 +116,9 @@ impl<'a> Canvas<'a> {
         self.clip = self.area.intersect(&clip);
     }
 
-    /// The octets of row `y` of the screen, from `x0` up to `x1`, as far as
+    /// The pixels of row `y` of the screen, from `x0` up to `x1`, as far as
     /// they lie in the clip.
-    pub fn row(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u8] {
+    pub fn row(&mut self, y: i32, x0: i32, x1: i32) -> &mut [[u8; 4]] {
         let part = self
             .clip
             .intersect(&PixelRect::new(x0, y, x1, y.saturating_add(1)));
@@ -130,7 +130,7 @@ impl<'a> Canvas<'a> {
         let start = down * self.stride + right * OCTETS;
         self.octets
             .get_mut(start..start + part.width() as usize * OCTETS)
-            .unwrap_or(&mut [])
+            .map_or(&mut [], |octets| octets.as_chunks_mut().0)
     }
 
     /// Paints whole pixels.
@@ -151,10 +151,10 @@ impl<'a> Canvas<'a> {
         let skip = part.x0.abs_diff(x) as usize;
         for row in part.y0..part.y1 {
             let covers = mask.row(row.abs_diff(y)).get(skip..).unwrap_or(&[]);
-            let pixels = self.row(row, part.x0, part.x1).chunks_exact_mut(OCTETS);
-            for (pixel, &cover) in pixels.zip(covers) {
+            let pixels = self.row(row, part.x0, part.x1);
+            for (pixel, &cover) in pixels.iter_mut().zip(covers) {
                 if cover != 0 {
-                    blend(pixel, to, paint.t(cover));
+                    blend(core::slice::from_mut(pixel), to, paint.t(cover));
                 }
             }
         }

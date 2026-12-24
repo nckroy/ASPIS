@@ -28,12 +28,16 @@ extern crate std;
 
 mod angle;
 mod arc;
+mod band;
 mod canvas;
 mod error;
+mod flat;
 mod num;
 mod paint;
 mod path;
+mod raster;
 mod rect;
+mod render;
 mod shapes;
 mod transform;
 
@@ -42,5 +46,7 @@ pub use error::Error;
 pub use num::{Factor, Num, Point, Spot};
 pub use paint::{Color, Opacity, Paint};
 pub use path::{MAX_PIECES, Path, Piece, Pieces};
+pub use raster::Raster;
 pub use rect::PixelRect;
+pub use render::{FillRule, Renderer};
 pub use transform::Transform;

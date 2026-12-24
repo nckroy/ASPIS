@@ -99,27 +99,18 @@ fn t_of(cover: u32, strength: u32) -> u8 {
     ((u64::from(cover) * u64::from(strength) + WHOLE / 2) / WHOLE) as u8
 }
 
-/// The kernel's formula, on pixels of four octets. The fourth, which isn't
-/// shown, becomes 0. A part of a pixel at the end is left alone.
-pub(crate) fn blend(pixels: &mut [u8], to: [u8; 4], t: u8) {
+/// The kernel's formula. A pixel's fourth octet, which isn't shown, becomes 0.
+pub(crate) fn blend(pixels: &mut [[u8; 4]], to: [u8; 4], t: u8) {
     match t {
         0 => {}
-        255 => {
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.copy_from_slice(&to);
-            }
-        }
+        255 => pixels.fill(to),
         _ => {
             let (stays, comes) = (u32::from(255 - t), u32::from(t));
-            let to = to.map(|c| u32::from(c) * comes);
-            for pixel in pixels.chunks_exact_mut(4) {
-                let mut colors = pixel.iter_mut().zip(to);
-                for (from, to) in colors.by_ref().take(3) {
-                    *from = ((u32::from(*from) * stays + to) / 255) as u8;
-                }
-                for (unseen, _) in colors {
-                    *unseen = 0;
-                }
+            let [a, b, c, _] = to.map(|c| u32::from(c) * comes);
+            let mix = |from: u8, to: u32| ((u32::from(from) * stays + to) / 255) as u8;
+            for pixel in pixels {
+                let [x, y, z, _] = *pixel;
+                *pixel = [mix(x, a), mix(y, b), mix(z, c), 0];
             }
         }
     }
