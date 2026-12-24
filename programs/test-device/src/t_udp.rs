@@ -327,7 +327,8 @@ fn series(
     let start = now_ms();
     while back + lost < count {
         let events = u.count();
-        let under = sent - back - lost;
+        let done = back + lost;
+        let under = sent - done;
         let mut wanted = match way {
             Way::Steady(n) => n - under,
             Way::Bursts(n) if under == 0 => n,
@@ -373,7 +374,8 @@ fn series(
                 lost += 1;
             }
         }
-        if u.count() == events {
+        // With one that came, the next goes out at once.
+        if back + lost == done && u.count() == events {
             u.wait(events, 1_000)?;
         }
     }
