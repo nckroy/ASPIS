@@ -16,7 +16,7 @@ use aspis_policy::{
     grants::{Asked, count, counting},
     keeps_an_administrator,
     records::Place,
-    shipped::{ADMINISTRATORS_ASK, SHIPPED},
+    shipped::{ADMINISTRATORS_CHANGE, SHIPPED},
 };
 use aspis_tree::{
     Key, Path, Prefix,
@@ -93,15 +93,15 @@ fn plain(records: &dyn Records) -> Plain {
 #[test]
 fn a_replicas_tree_answers_too() {
     let model = Model::new(Papers::first());
-    let text = ADMINISTRATORS_ASK.text(&administrators());
-    let ask = Entry::Policy(StaticPolicy {
-        name: ADMINISTRATORS_ASK.name.into(),
+    let text = ADMINISTRATORS_CHANGE.text(&administrators());
+    let change = Entry::Policy(StaticPolicy {
+        name: ADMINISTRATORS_CHANGE.name.into(),
         text: (&*text).into(),
         unknown_: Unknown::default(),
     });
-    let ask = (
-        Key::policy(ADMINISTRATORS_ASK.name).path(),
-        encode(&ask).unwrap(),
+    let change = (
+        Key::policy(ADMINISTRATORS_CHANGE.name).path(),
+        encode(&change).unwrap(),
     );
     // Person 1 shares a photo with person 2, who passes it on to person 3.
     let place = r::Place(1, 1, 0, 0);
@@ -109,7 +109,7 @@ fn a_replicas_tree_answers_too() {
     let mut second = GrantAt::new(object(1), r::Place(1, 1, 1, 0), 2, 0);
     (first.grantee, second.grantee) = (person(2), person(3));
     let mut set = vec![
-        Ask::put(ask.0, ask.1, None),
+        Ask::put(change.0, change.1, None),
         Head::new(object(1), 1, 1).put(None),
         first.put(None),
         second.put(None),
