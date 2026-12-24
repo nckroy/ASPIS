@@ -561,6 +561,60 @@ fn the_whole_of_it_has_a_minute() {
 }
 
 /// The network server of the CA ends in the middle.
+/// A stranger that takes nothing of its answer holds its place, and the
+/// worker that has the answer, for a minute and no longer.
+#[test]
+fn an_answer_that_nobody_reads_has_a_minute_too() {
+    let mut s = Siege::new(27);
+    s.dials();
+    let from = s.town.now();
+    let body = u32::try_from(FIRST_ANSWER).unwrap().to_be_bytes();
+    s.says(Dir::Bi, &frame(SESSION, METHOD, &[], &body), true);
+    // It goes on saying that it is there.
+    while s.town.net.raws[0].lost.is_none() {
+        assert!(s.town.now() <= from + FIRST_CALL + SECOND);
+        s.town.net.raw(0, |r, _| r.quic().ping());
+        s.town.run_for(SECOND);
+    }
+    assert!(s.town.now() >= from + FIRST_CALL - 2 * SECOND);
+    assert_eq!(s.office.borrow().got.len(), 1);
+    assert_eq!(s.town.sides[CA].calls.held().first, [0, 0]);
+    assert_eq!(s.town.sides[CA].working(), 0);
+    // Another node gets its turn.
+    s.town.run_for(BETWEEN);
+    joins(&mut s.town, 6_000, 10_000);
+}
+
+/// The worker of a client that went away is busy until the CA has answered.
+/// Until then the next one's request waits, so that strangers never have two.
+#[test]
+fn strangers_have_one_worker() {
+    let (mut town, office) = realm::<StandIn>(28);
+    let to = town.place(CA);
+    office.borrow_mut().takes = 20 * SECOND;
+    town.wait_for_chain(NEW, G, to).unwrap();
+    assert_eq!(town.first_call(NEW, G, &[0; 4]), Err(NoFirst::NotYet));
+    let busy = |t: &Town| t.sides[CA].working();
+    assert!(town.run_until(5 * SECOND, |t| busy(t) == 1));
+    let from = town.now();
+    town.end_first(NEW, G);
+
+    let mut most = 0;
+    let mut got = Err(NoFirst::NotYet);
+    town.wait_for_chain(NEW, G, to).unwrap();
+    assert!(town.now() < from + 10 * SECOND);
+    town.run_until(100 * SECOND, |t| {
+        most = most.max(busy(t));
+        got = t.first_call(NEW, G, &[0, 0, 0, 9]);
+        got != Err(NoFirst::NotYet)
+    });
+    assert_eq!(got, Ok((false, answer_to(&[0, 0, 0, 9]))));
+    assert_eq!((most, office.borrow().got.len()), (1, 2));
+    assert!(town.now() >= from + 39 * SECOND);
+    office.borrow_mut().takes = MS;
+    rests(&mut town);
+}
+
 #[test]
 fn a_lost_connection_is_no_answer() {
     let (mut town, _office) = realm::<StandIn>(26);
