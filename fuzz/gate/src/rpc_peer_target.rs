@@ -12,6 +12,10 @@
 //! quinn-proto's and no engine. TLS is a stand-in, since `quic-handshake`
 //! tests that. Time is a number, and nothing is random.
 //!
+//! **A stranger** without a certificate may come too, for a first call (C36;
+//! ADR 0095). If the setting says so, the node is the realm's CA and has a
+//! manager that answers those.
+//!
 //! **An input** is a setting ([`setting`]) and then steps, each an octet for
 //! its kind ([`step`]) and what that needs. Where an octet picks something
 //! that there is, such as a stream, it counts from the first and begins again
@@ -26,6 +30,9 @@
 //!   no session that the peer didn't give, gives back none that it didn't
 //!   get, and none more often than it came.
 //! - The peer never has more than its share of any table.
+//! - The CA's manager gets nothing of a stranger's but the body of a whole
+//!   request to `enroll`. The stranger gets one answer to it, without a
+//!   capability, and the engine asks it nothing.
 //! - The desks of [`callers`] panic when a capability is used that is gone,
 //!   or a caller is answered twice. The engine always comes to an end of its
 //!   work.
@@ -43,8 +50,11 @@ use aspis_call::header::{Answer, Info, RequestId, ResponseHead};
 use aspis_call::testing::fixtures::{COUNTER, method as shop};
 use aspis_quic::config::transport;
 use aspis_quic::quinn_proto::{Dir, ReadError, StreamId, VarInt};
+use aspis_rpc::calls::first::{METHOD, SESSION};
 use aspis_rpc::calls::grant_of_manager;
-use aspis_rpc::calls::limits::{EXPORTS, IMPORTS, LEFT_OF_NODE, NOTES, WAITING, WORKERS};
+use aspis_rpc::calls::limits::{
+    EXPORTS, FIRST_REQUEST, IMPORTS, LEFT_OF_NODE, NOTES, WAITING, WORKERS,
+};
 use aspis_rpc::cap::{CapDesc, Caps};
 use aspis_rpc::codes::{Close, Reset};
 use aspis_rpc::frame::{Frame, MAX_FRAME};
@@ -53,6 +63,7 @@ use aspis_rpc::peer::{PeerMethod, PeerRequest};
 use aspis_rpc::peers::limits::SECOND;
 use callers::hub::{HUB, Hub, does};
 use callers::nodes::{MS, World};
+use callers::office::{Office, answer_to};
 use callers::{Call, Manager, On, Shared, Thing, Town, bind_body, who};
 use idl_rt::cap::Rights;
 use idl_rt::error::{Outcome, RpcError};
@@ -84,6 +95,8 @@ pub mod setting {
     pub const NO_HELLO: u8 = 8;
     /// It goes on sending when it is asked to stop.
     pub const HEEDLESS: u8 = 16;
+    /// The node is the realm's CA.
+    pub const CA: u8 = 32;
 }
 
 /// The kinds of steps, and what follows each. A length is two octets.
@@ -127,6 +140,27 @@ pub mod step {
     /// The peer comes again. If the octet is odd, it closes the connection
     /// that it has first.
     pub const AGAIN: u8 = 14;
+    /// Something that a stranger does ([`stranger`](super::stranger)).
+    pub const STRANGER: u8 = 15;
+}
+
+/// What a stranger does, and what follows each.
+pub mod stranger {
+    /// It comes. If it has a connection, it closes that one first.
+    pub const COMES: u8 = 0;
+    /// How, a session, a method, capabilities, and a body with its length: a
+    /// request.
+    pub const CALL: u8 = 1;
+    /// The same, but the body's octets come so many KiB times.
+    pub const LONG: u8 = 2;
+    /// How, and octets with their length: a stream with these.
+    pub const SAY: u8 = 3;
+    /// How, a pick of a stream and octets with their length: more on it.
+    pub const MORE: u8 = 4;
+    /// A pick of a stream, and a code: it is reset.
+    pub const RESET: u8 = 5;
+    /// The same: the engine is asked to stop.
+    pub const STOP: u8 = 6;
 }
 
 /// The bits of how a stream is written on.
@@ -181,10 +215,16 @@ pub const PEER_KINDS: &[&str] = &[
     // How a connection ends.
     "closed-protocol",
     "closed-otherwise",
+    // A stranger's first call.
+    "first-reply",
+    "first-refused",
+    "first-over",
 ];
 
 const A: usize = 0;
 const RAW: usize = 0;
+/// The peer without an engine that has no certificate.
+const STRANGER: usize = 1;
 /// The client's grant.
 const GRANT: u32 = 1;
 /// Enough to call a session.
@@ -252,6 +292,13 @@ struct Said {
 struct Run {
     town: Town,
     hub: Shared<Hub>,
+    /// The CA's manager, if this node has it.
+    office: Option<Shared<Office>>,
+    /// The stranger's streams, what came on them, and the bodies of its good
+    /// requests. It may have made others of octets.
+    strange: Vec<Said>,
+    bodies: Vec<Vec<u8>>,
+    any_bodies: bool,
     ids: u16,
     /// How often the peer has been given each session.
     given: BTreeMap<u64, u32>,
@@ -308,7 +355,10 @@ impl Run {
         let mut net = World::new(0);
         net.add(who(0));
         net.add_raw(who(1), transport());
-        net.raws[RAW].heeds = set & setting::HEEDLESS == 0;
+        net.add_raw(who(2), transport());
+        for raw in [RAW, STRANGER] {
+            net.raws[raw].heeds = set & setting::HEEDLESS == 0;
+        }
         let at = callers::nodes::location(net.raws[RAW].at);
         let id = who(1).id;
         net.hosts[A].locator.configure(id.authority(), at).unwrap();
@@ -327,11 +377,22 @@ impl Run {
                 hub.takes = SECOND;
             }
         }
+        let office = (set & setting::CA != 0).then(|| {
+            let office = town.office(A);
+            if set & setting::SLOW != 0 {
+                office.borrow_mut().takes = SECOND;
+            }
+            office
+        });
         town.sides[A].desk.any_errors = true;
         let node = town.node_of(A, GRANT, id);
         let mut run = Run {
             town,
             hub,
+            office,
+            strange: Vec::new(),
+            bodies: Vec::new(),
+            any_bodies: false,
             ids: 0,
             given: BTreeMap::new(),
             gives: BTreeMap::new(),
@@ -384,7 +445,11 @@ impl Run {
 
     /// Writes as much as the stream takes.
     fn writes(&mut self, stream: StreamId, octets: &[u8], ends: bool) {
-        self.town.net.raw(RAW, |r, _| {
+        self.writes_as(RAW, stream, octets, ends);
+    }
+
+    fn writes_as(&mut self, raw: usize, stream: StreamId, octets: &[u8], ends: bool) {
+        self.town.net.raw(raw, |r, _| {
             let mut to = r.quic().send_stream(stream);
             let all = to.write(octets) == Ok(octets.len());
             if ends && (all || octets.is_empty()) {
@@ -614,9 +679,153 @@ impl Run {
                 }
                 self.joins();
             }
+            step::STRANGER => self.stranger(input),
             _ => {}
         }
         self.town.run_for(ROUND);
+    }
+
+    // ---- The stranger ----------------------------------------------------------
+
+    fn stranger(&mut self, input: &mut Input<'_>) {
+        let does = input.octet();
+        if does == stranger::COMES {
+            self.strange.clear();
+            let to = self.town.net.hosts[A].at;
+            self.town.net.raw(STRANGER, |r, now| {
+                if r.connection.is_some() && r.lost.is_none() {
+                    r.close(now);
+                }
+            });
+            let come = |r: &mut callers::nodes::raw::Raw<_>, now| r.dial_first(now, to);
+            self.town.net.raw(STRANGER, come);
+            let there = |t: &mut Town| t.net.raws[STRANGER].connected;
+            self.town.run_until(SECOND, there);
+            return;
+        }
+        let raw = &self.town.net.raws[STRANGER];
+        if !raw.connected || raw.lost.is_some() {
+            return;
+        }
+        let streams: Vec<StreamId> = self.strange.iter().map(|s| s.stream).collect();
+        match does {
+            stranger::CALL | stranger::LONG => {
+                let (how, session) = (input.octet(), u64::from(input.octet()));
+                let method = input.two();
+                let caps = self.caps(input);
+                let body = if does == stranger::CALL {
+                    input.octets().to_vec()
+                } else {
+                    let kib = usize::from(input.octet()) % 64;
+                    let mut body = input.octets().to_vec();
+                    let one = body.len().max(1);
+                    body = body.into_iter().cycle().take(kib * KIB).collect();
+                    // A few more, so that the lengths aren't all whole.
+                    body.resize(body.len() + one % 8, 0);
+                    body
+                };
+                let head = Head::Request(self.head(session, method));
+                let octets = frame(&caps, head, &body);
+                let good = (session, method) == (SESSION, METHOD)
+                    && caps.iter().next().is_none()
+                    && body.len() <= FIRST_REQUEST as usize;
+                if good {
+                    self.bodies.push(body);
+                }
+                self.stranger_says(how, &octets);
+            }
+            stranger::SAY => {
+                let how = input.octet();
+                self.any_bodies = true;
+                self.stranger_says(how, input.octets());
+            }
+            stranger::MORE => {
+                let (how, stream) = (input.octet(), input.octet());
+                self.any_bodies = true;
+                if let Some(stream) = pick(&streams, stream) {
+                    self.writes_as(STRANGER, stream, input.octets(), how & how::ENDS != 0);
+                }
+            }
+            stranger::RESET | stranger::STOP => {
+                let (stream, code) = (input.octet(), input.octet());
+                if let Some(stream) = pick(&streams, stream) {
+                    self.town.net.raw(STRANGER, |r, _| {
+                        if does == stranger::RESET {
+                            let _ = r.quic().send_stream(stream).reset(code.into());
+                        } else {
+                            let _ = r.quic().recv_stream(stream).stop(VarInt::from(code));
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stranger_says(&mut self, how: u8, octets: &[u8]) {
+        let two = how & how::ONE_WAY == 0;
+        let dir = if two { Dir::Bi } else { Dir::Uni };
+        let open = |r: &mut callers::nodes::raw::Raw<_>, _| r.quic().streams().open(dir);
+        let Some(stream) = self.town.net.raw(STRANGER, open) else {
+            return;
+        };
+        let cut = octets.len() - usize::from(how & how::CUT != 0 && !octets.is_empty());
+        self.writes_as(STRANGER, stream, &octets[..cut], how & how::ENDS != 0);
+        if two {
+            self.strange.push(Said {
+                stream,
+                octets: Vec::new(),
+                asked: None,
+                done: false,
+            });
+        }
+    }
+
+    /// What the stranger is told, and what the CA's manager got of it.
+    fn looks_at_stranger(&mut self) {
+        let raw = &self.town.net.raws[STRANGER];
+        if raw.connected && raw.lost.is_some() {
+            self.kinds.insert("first-over");
+        }
+        for dir in [Dir::Bi, Dir::Uni] {
+            let asks = self.town.net.raw(STRANGER, |r, _| {
+                r.connection.as_mut()?.1.streams().accept(dir)
+            });
+            assert_eq!(asks, None, "the engine asks a stranger");
+        }
+        let mut all = std::mem::take(&mut self.strange);
+        for s in all.iter_mut().filter(|s| !s.done) {
+            match self.reads_as(STRANGER, s) {
+                None => {}
+                Some(Err(_)) => s.done = true,
+                Some(Ok(())) => {
+                    s.done = true;
+                    let f = Frame::decode(&s.octets, MAX_FRAME).expect("an answer decodes");
+                    let Head::Answer(head) = f.message.head else {
+                        panic!("no answer: {:?}", f.message.head);
+                    };
+                    assert_eq!(head.method, METHOD);
+                    assert!(f.caps.iter().next().is_none(), "{:?}", f.caps);
+                    let is_reply = matches!(head.answer, Answer::Reply { .. });
+                    if is_reply && !self.any_bodies {
+                        let is = |b: &Vec<u8>| answer_to(b) == f.message.body;
+                        assert!(self.bodies.iter().any(is), "another answer");
+                    }
+                    self.kinds.insert(if is_reply {
+                        "first-reply"
+                    } else {
+                        "first-refused"
+                    });
+                }
+            }
+        }
+        self.strange = all;
+        if let Some(office) = &self.office {
+            for (body, _) in &office.borrow().got {
+                let said = self.any_bodies || self.bodies.contains(body);
+                assert!(said, "the CA got {} octets that nobody sent", body.len());
+            }
+        }
     }
 
     fn joins(&mut self) {
@@ -766,7 +975,9 @@ impl Run {
                 }
             }
         }
+        self.looks_at_stranger();
         let held = self.town.held()[A];
+        assert!(held.first[0] <= 1 && held.first[1] == 0, "{held:?}");
         assert!(held.exports <= EXPORTS.most, "{held:?}");
         assert!(held.imports <= IMPORTS.most, "{held:?}");
         assert!(held.workers <= WORKERS, "{held:?}");
@@ -777,7 +988,11 @@ impl Run {
 
     /// Reads what there is: None if more is to come, or the code of a reset.
     fn reads(&mut self, s: &mut Said) -> Option<Result<(), u64>> {
-        self.town.net.raw(RAW, |r, _| {
+        self.reads_as(RAW, s)
+    }
+
+    fn reads_as(&mut self, raw: usize, s: &mut Said) -> Option<Result<(), u64>> {
+        self.town.net.raw(raw, |r, _| {
             r.connection.as_ref()?;
             let mut stream = r.quic().recv_stream(s.stream);
             let mut chunks = stream.read(true).ok()?;
@@ -978,6 +1193,16 @@ impl Script {
     fn bound(self) -> Script {
         let asked = self.add(&[step::BIND]).wait(1);
         asked.answer(how::ENDS, 0, &[(SENDER, 40)], &[]).wait(1)
+    }
+    fn stranger(self, does: &[u8]) -> Script {
+        self.add(&[step::STRANGER]).add(does)
+    }
+    /// A stranger comes and makes a request.
+    fn first(self, how: u8, session: u64, method: u16, caps: &[Cap], body: &[u8]) -> Script {
+        let [a, b] = method.to_be_bytes();
+        let came = self.stranger(&[stranger::COMES]);
+        let call = [stranger::CALL, how, session as u8, a, b];
+        came.stranger(&call).caps(caps).tail(body)
     }
     fn client(self, on: u8, method: u8, passes: &[u8], kib: u8) -> Script {
         let head = [step::CLIENT, on, method, passes.len() as u8];
@@ -1307,6 +1532,123 @@ pub fn peer_seeds() -> Vec<(String, Vec<u8>)> {
     ]
     .map(|(name, script)| (name.into(), script))
     .into();
+    // First calls. The body's first four octets say how long an answer the
+    // CA's manager gives.
+    let ca = || new(setting::CA);
+    let good = |script: Script, body: &[u8]| script.first(ENDS, SESSION, METHOD, &[], body);
+    let says = |script: Script, what: u8, how: u8, more: &[u8]| {
+        script.stranger(&[&[what, how], more].concat())
+    };
+    let long = |script: Script, kib: u8| {
+        let head = [
+            ENDS,
+            SESSION as u8,
+            0,
+            METHOD as u8,
+            0,
+            kib,
+            0,
+            4,
+            0,
+            1,
+            0,
+            0,
+        ];
+        let came = script.stranger(&[stranger::COMES]);
+        came.stranger(&[&[stranger::LONG][..], &head].concat())
+    };
+    let call_again = [ENDS, SESSION as u8, 0, METHOD as u8, 0, 0, 4, 0, 0, 0, 5];
+    let first = [
+        ("comes", ca().stranger(&[stranger::COMES]).wait(12)),
+        ("call", good(ca(), &[0, 0, 0, 9])),
+        (
+            "call-long-answer",
+            (0..12).fold(good(ca(), &[0, 3, 0, 0]), |s, _| s.wait(4)),
+        ),
+        ("call-longest", long(ca(), 31).wait(9)),
+        ("call-too-long", long(ca(), 33).wait(9)),
+        ("call-nowhere", good(new(0), &[0, 0, 0, 9])),
+        (
+            "call-beside-a-peer",
+            good(new(setting::CA | setting::SLOW).bind().wait(7), &[0; 4])
+                .call(ENDS, 1, does::NEW, &[], &[2])
+                .wait(9),
+        ),
+        ("another-session", ca().first(ENDS, 0, METHOD, &[], &[0; 4])),
+        ("another-method", ca().first(ENDS, SESSION, 2, &[], &[0; 4])),
+        (
+            "a-protocol-method",
+            ca().first(ENDS, SESSION, 0xFF04, &[], &[]),
+        ),
+        (
+            "a-capability",
+            ca().first(ENDS, SESSION, METHOD, &[(SENDER, 1)], &[0; 4]),
+        ),
+        (
+            "one-way",
+            ca().first(ENDS | ONE_WAY, SESSION, METHOD, &[], &[0; 4]),
+        ),
+        (
+            "begun",
+            ca().first(0, SESSION, METHOD, &[], &[0; 4]).wait(12),
+        ),
+        ("cut", ca().first(ENDS | CUT, SESSION, METHOD, &[], &[0; 4])),
+        (
+            "nonsense",
+            says(
+                ca().stranger(&[stranger::COMES]),
+                stranger::SAY,
+                ENDS,
+                &[0, 3, 1, 2, 3],
+            ),
+        ),
+        (
+            "in-parts",
+            says(
+                ca().first(CUT, SESSION, METHOD, &[], &[0; 4]),
+                stranger::MORE,
+                ENDS,
+                &[0, 0, 1, 0],
+            ),
+        ),
+        ("two-streams", {
+            let call = [ENDS, SESSION as u8, 0, METHOD as u8, 0, 0, 0];
+            let slow = good(new(setting::CA | setting::SLOW), &[0; 4]);
+            slow.stranger(&[&[stranger::CALL][..], &call].concat())
+        }),
+        (
+            "reset",
+            says(
+                ca().first(0, SESSION, METHOD, &[], &[0; 4]),
+                stranger::RESET,
+                0,
+                &[1],
+            ),
+        ),
+        (
+            "stop",
+            says(
+                good(new(setting::CA | setting::SLOW), &[0, 1, 0, 0]),
+                stranger::STOP,
+                0,
+                &[1],
+            )
+            .wait(9),
+        ),
+        (
+            "goes",
+            good(new(setting::CA | setting::SLOW), &[0; 4])
+                .stranger(&[stranger::COMES])
+                .wait(9)
+                .stranger(&[&[stranger::CALL][..], &call_again].concat())
+                .wait(9),
+        ),
+        (
+            "twice",
+            good(good(ca(), &[0; 4]).wait(8), &[0, 0, 0, 1]).wait(9),
+        ),
+    ];
+    seeds.extend(first.map(|(name, script)| (format!("first-{name}"), script)));
     // Exports as often as they are given, and calls that are reset.
     let mut many = bound();
     for _ in 0..12 {
@@ -1347,5 +1689,20 @@ pub fn peer_dict() -> Vec<Vec<u8>> {
     words.push(vec![step::BIND, step::WAIT, 1]);
     words.push(vec![step::OPEN, step::CLIENT, 0, 9, 1, 0, 0]);
     words.push(vec![step::AGAIN, 1]);
+    let first = [
+        how::ENDS,
+        SESSION as u8,
+        0,
+        METHOD as u8,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        9,
+    ];
+    words.push(vec![step::STRANGER, stranger::COMES]);
+    words.push([&[step::STRANGER, stranger::CALL][..], &first].concat());
     words
 }
