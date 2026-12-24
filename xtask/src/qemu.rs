@@ -5,7 +5,7 @@
 
 use crate::lines::{self, Phrase, Script, Send};
 use crate::link_peer::{self, Check, Peer};
-use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm};
+use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -124,6 +124,10 @@ pub struct Options {
     /// from the images and the machine: so two runs at once of one
     /// configuration don't share an ESP image or a QMP socket.
     pub work: Option<String>,
+    /// What the machine's hardware clock says at the start, in seconds from
+    /// the build's date (`source_date_epoch`). It runs on from there. Without
+    /// one it says the host's time.
+    pub rtc: Option<i64>,
     /// More arguments for QEMU, for one run's devices.
     pub qemu: Vec<String>,
     /// Whether the machine has a second disk, for tests to write to: see
@@ -183,6 +187,7 @@ impl Default for Options {
             gdb: None,
             log: None,
             work: None,
+            rtc: None,
             qemu: Vec::new(),
             scratch: false,
             stays: false,
@@ -299,6 +304,41 @@ impl Options {
         }
         Ok(o)
     }
+}
+
+/// The date `ahead` seconds after the build's, in seconds since 1970.
+pub fn from_build(ahead: i64) -> i64 {
+    let build = source_date_epoch();
+    match build.parse::<i64>() {
+        Ok(build) => build + ahead,
+        Err(_) => fail(format!("the build's date is no number: {build}")),
+    }
+}
+
+/// A date for QEMU's `-rtc base=`, in UTC: `2026-12-23T04:05:06`.
+fn rtc_base(seconds: i64) -> String {
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let (mut year, mut day) = (1970, days);
+    // A clock before 1970 isn't a test's to have.
+    while day >= 365 + i64::from(leap(year)) {
+        day -= 365 + i64::from(leap(year));
+        year += 1;
+    }
+    let february = 28 + i64::from(leap(year));
+    let mut month = 1;
+    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if day < length {
+            break;
+        }
+        day -= length;
+        month += 1;
+    }
+    let (hour, minute, second) = (rest / 3_600, rest / 60 % 60, rest % 60);
+    format!(
+        "{year:04}-{month:02}-{:02}T{hour:02}:{minute:02}:{second:02}",
+        day + 1
+    )
 }
 
 /// What a machine's network card is plugged into.
@@ -719,6 +759,10 @@ pub fn start(o: &Options) -> Qemu {
     .arg("-device")
     .arg(format!("virtio-rng-pci,{VIRTIO}"))
     .args(o.network.arguments())
+    .args(o.rtc.into_iter().flat_map(|ahead| {
+        let base = rtc_base(from_build(ahead));
+        ["-rtc".into(), format!("base={base}")]
+    }))
     .args([
         "-nodefaults",
         "-display",
@@ -1205,6 +1249,23 @@ fn screendump(sock: &Path, out: &Path, format: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dates are `date -u -r <seconds>`'s.
+    #[test]
+    fn a_clocks_date_for_qemu() {
+        for (seconds, base) in [
+            (0, "1970-01-01T00:00:00"),
+            (951_827_696, "2000-02-29T12:34:56"),
+            (1_798_761_599, "2026-12-31T23:59:59"),
+            (1_798_761_600, "2027-01-01T00:00:00"),
+            (1_835_395_200, "2028-02-29T00:00:00"),
+            (1_835_481_600, "2028-03-01T00:00:00"),
+            (4_107_542_400, "2100-03-01T00:00:00"),
+        ] {
+            assert_eq!(rtc_base(seconds), base);
+        }
+        assert_eq!(from_build(-5) + 5, from_build(0));
+    }
 
     /// A disk that exists boots what is on it, so nothing that makes a new
     /// one, or says what to put there, goes with it.
