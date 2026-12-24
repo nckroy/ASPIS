@@ -2405,6 +2405,7 @@ const SERVERS: Run = Run {
         "virtio-blk run 1 answered after ",
         "virtio-blk run 3 answered after ",
         "names run 2 answered after ",
+        "ip-server run 2 answered after ",
         // The one shutdown, and the watchdog guards it.
         " ms, for the shutdown",
     ],
@@ -2421,7 +2422,7 @@ const SERVERS: Run = Run {
     script: &[
         (COMPLETE, ""),
         ("ever:uses: pass ", ""),
-        ("ever:t-load-link: pass ", ""),
+        ("ever:ip-server: has the address fec0::", ""),
         (DISK_READ, "fault virtio-rng"),
         ("ended virtio-rng run 1: fault 2 at", ""),
         ("ready virtio-rng run 2", ""),
@@ -2434,7 +2435,7 @@ const SERVERS: Run = Run {
         (DISK_READ, "fault virtio-net"),
         ("ended virtio-net run 1: fault 2 at", ""),
         ("ready virtio-net run 2", ""),
-        ("t-load-link: pass ", ""),
+        ("ip-server: has the address fec0::", ""),
         (DISK_READ, "fault virtio-blk"),
         ("ended virtio-blk run 1: fault 2 at", ""),
         ("ready virtio-blk run 2", ""),
@@ -2451,12 +2452,16 @@ const SERVERS: Run = Run {
         (DISK_READ, "fault names"),
         ("ended names run 1: fault 2 at", ""),
         ("ready names run 2", ""),
+        (DISK_READ, "fault ip-server"),
+        ("ended ip-server run 1: fault 2 at", ""),
+        ("ready ip-server run 2", ""),
+        ("ip-server: has the address fec0::", ""),
         (DISK_READ, ""),
         ("uses: pass ", ""),
-        ("t-load-link: pass ", ""),
         // A new run is asked a quarter of its time after it is ready.
         ("ever:virtio-blk run 3 answered after ", ""),
         ("ever:names run 2 answered after ", ""),
+        ("ever:ip-server run 2 answered after ", ""),
         ("ever:pcie run 2 answered after ", "entries"),
         ("entry uses: ", "reboot"),
     ],
@@ -2472,8 +2477,8 @@ const SERVERS: Run = Run {
         "entry virtio-rng: ",
         "entry bootfb: ",
         "entry names: ",
+        "entry ip-server: ",
         "entry t-load-boot-disk: ",
-        "entry t-load-link: ",
         "entry uses: ",
     ],
     end: End::Reset(OPERATOR),
@@ -2499,6 +2504,7 @@ const QUIET: Run = Run {
         "virtio-blk run 1 answered after ",
         "bootfb run 1 answered after ",
         "names run 1 answered after ",
+        "ip-server run 1 answered after ",
     ],
     reject: &[
         "PANIC",
@@ -2512,11 +2518,12 @@ const QUIET: Run = Run {
     script: &[
         (COMPLETE, ""),
         ("ever:uses: pass ", ""),
-        ("ever:t-load-link: pass ", ""),
+        ("ever:ip-server: has the address fec0::", ""),
         (DISK_READ, ""),
         // Each is asked four times in its time.
         ("ever:bootfb run 1 answered after ", ""),
         ("ever:names run 1 answered after ", ""),
+        ("ever:ip-server run 1 answered after ", ""),
         ("ever:virtio-blk run 1 answered after ", ""),
         ("ever:pcie run 1 answered after ", ""),
         ("ever:memory run 1 answered after ", ""),
@@ -3816,6 +3823,12 @@ const NET_USER: Run = Run {
         "late ",
         "not started ",
         "ip-server: a copy of another machine",
+        // Each of them is started again once, as the script asks. One more
+        // run would be a restart after a crash.
+        "started ip-server run 3",
+        "started virtio-net run 3",
+        "started t-udp run 3",
+        "started t-udp-confined run 2",
     ],
     script: &[
         ("t-udp: round 1: 20 echoes", "restart t-udp"),
@@ -3839,7 +3852,12 @@ const NET_NONE: Run = Run {
         "not started t-udp: ",
         "not started t-udp-confined: ",
     ],
-    reject: &[" panicked: ", "started virtio-net", "ready ip-server"],
+    reject: &[
+        " panicked: ",
+        " run 2",
+        "started virtio-net",
+        "ready ip-server",
+    ],
     limit_s: NET_LIMIT,
     end: End::Line(COMPLETE),
     ..EMPTY
@@ -3883,6 +3901,7 @@ const NET_PLAIN: Run = Run {
         "not started ",
         "ip-server: the setting ",
         "is ignored",
+        " run 2",
     ],
     limit_s: NET_PLAIN_LIMIT,
     end: End::Line(PLAIN[0]),
@@ -3985,7 +4004,6 @@ const PDP_KEYS: Run = Run {
     name: "pdp-keys",
     images: Images::PdpKeys,
     config: "max-v3",
-    args: "root.restart-after-ms=500",
     order: &[
         ("the condition gate holds", "started pdp-keys run 1"),
         (

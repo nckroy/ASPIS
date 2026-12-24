@@ -44,11 +44,14 @@ use aspis_call::{
     stream::BatchWriter,
     streams::{Pulled, Source},
 };
-use aspis_interfaces::aspis::net::udp::v1::{
-    self as udp, consts,
-    errors::{Error as Named, detail},
-    methods::{open, receive, send, sent, state},
-    types,
+use aspis_interfaces::aspis::{
+    lifecycle::v1 as lifecycle,
+    net::udp::v1::{
+        self as udp, consts,
+        errors::{Error as Named, detail},
+        methods::{open, receive, send, sent, state},
+        types,
+    },
 };
 use aspis_net::{
     Keep, Mac, Stack,
@@ -58,7 +61,7 @@ use aspis_net::{
     stack::{AddressState, Config, Headers, Inbound, Line, Out, Outbound, Refused, Sent, Session},
 };
 use aspis_rt::slots::CSlot;
-use aspis_session::{Caller, Kernel};
+use aspis_session::{Caller, Kernel, lifecycle::Idle};
 use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail, Request, Responder},
@@ -72,7 +75,7 @@ use crate::{
     clients::{BATCH, Came, Clients, EACH_WAY, Error},
     link::{self, FRAME, Frame, Link, TOUCHES},
     machine::{Flow, Fresh, Machine, Note},
-    serving::Itself,
+    serving::{Itself, LIFECYCLE},
     small::{Chain, List},
 };
 
@@ -648,10 +651,16 @@ impl<K: Kernel, M: Machine> Service<CSlot> for Worker<'_, K, M> {
     fn dispatch(
         &mut self,
         host: &mut dyn Host<CSlot>,
-        _: u8,
+        served: u8,
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        if served == LIFECYCLE {
+            // It asks for nothing of the network, and is answered at once. It
+            // has nothing to finish either: what the next run is to know is in
+            // the keep memory after each change.
+            return lifecycle::dispatch(&mut Idle, req, resp);
+        }
         self.role = host.session().role;
         self.refresh();
         self.side.link.wakes(true);

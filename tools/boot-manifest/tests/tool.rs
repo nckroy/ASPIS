@@ -451,13 +451,14 @@ fn a_client_of_the_name_service_costs_six_calls() {
     }
 }
 
-/// The checks let a manager have 16 grants, but these two servers have room for
+/// The checks let a manager have 16 grants, but these servers have room for
 /// fewer. A grant too many would be refused at the boot, and its client never
 /// started.
 #[test]
 fn a_server_has_room_for_its_grants() {
     let names = aspis_names::server::LIMITS.grants;
     let storage = aspis_storage::wire::LIMITS.grants;
+    let network = aspis_ip_server::serving::LIMITS.grants;
     let tables = Table::ALL.map(|t| (t.name(), t.manifest()));
     let production = [("production", manifest(entries::production()))];
     for (table, m) in production.into_iter().chain(tables) {
@@ -465,6 +466,7 @@ fn a_server_has_room_for_its_grants() {
             let room = match &*e.executable {
                 entries::names::PROGRAM => names,
                 entries::storage::PROGRAM => storage,
+                entries::net::IP_SERVER => network,
                 _ => continue,
             };
             let clients = m.entries.iter();
@@ -719,7 +721,9 @@ fn the_ip_servers_row() {
     let last = m.entries.iter().last().expect("one");
     assert_eq!(&*last.name, "ip-server");
     assert_eq!(e.on_late, OnLate::GoOn);
-    assert!(!e.critical);
+    assert!(!e.critical && e.class == types::Class::Restart);
+    // The root server asks it, and gives it more than twice its longest turn.
+    assert!(e.lifecycle && e.liveness_ms.is_some_and(|ms| ms > 2 * 14_000));
 }
 
 fn test_entry() -> PathBuf {
