@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-test-tree"
+description = "A stand-in for the authorization service in the boot tests of the policy decision point (C32; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# The library makes a realm, and is tested on the host. The program around it
+# is a no_std, no_main user program for EL0 (aarch64-unknown-none), built only
+# for the boot test (ADR 0036, rule 6) and linked with the flags its build.rs
+# gives (ADR 0035, rule 5).
+autobins = false
+# Tests are declared below, not discovered (iCloud's conflict copies).
+autotests = false
+autobenches = false
+
+[features]
+# The program. xtask turns it on. Without it Cargo would build the program for
+# the library's tests too, on a host that can't.
+program = [
+    "dep:aspis-call",
+    "dep:aspis-driver",
+    "dep:aspis-rt",
+    "dep:aspis-session",
+    "dep:aspis-time",
+]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "aspis-test-tree"
+path = "src/main.rs"
+required-features = ["program"]
+test = false
+bench = false
+
+[dependencies]
+# The tree, its records and its signed roots.
+aspis-tree = { path = "../../crates/tree" }
+aspis-object-id.workspace = true
+# The static policies that ship.
+aspis-policy = { path = "../../crates/policy" }
+# What a reader asks for, and what it is told.
+aspis-tree-replica = { path = "../../crates/tree-replica" }
+# The certificate of the key that signs the tree, and the revocation list.
+# This is a test program, so it has the enterprise number for documentation.
+aspis-x509 = { workspace = true, features = ["example-number"] }
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-interfaces.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+# The feature `program`: the process and its log, the server with its long
+# messages, the heap, and the date.
+aspis-driver = { workspace = true, optional = true }
+aspis-session = { workspace = true, optional = true }
+aspis-call = { workspace = true, optional = true }
+aspis-rt = { workspace = true, features = ["heap"], optional = true }
+aspis-time = { workspace = true, optional = true }
+
+[build-dependencies]
+# The interface of its orders is generated here.
+idl.workspace = true
+idl-rt.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "realm"
+path = "tests/realm.rs"

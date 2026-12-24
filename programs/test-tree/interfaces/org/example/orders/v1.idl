@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: what a test's client has
+//! `programs/test-tree`, the stand-in for the authorization service, do. It
+//! lives beside its server, is never published, and has no lock.
+//! `programs/test-entry` has the clients.
+
+// Its object ID is an example, as org.example.counter's is.
+
+[id(org.example.orders), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca4-01-0006-ca11ca11ca), version(1.0), local]
+interface orders {
+    /// The realm has no such epoch.
+    [refused]
+    error no_epoch = 1 { last: u64 };
+
+    /// Serves the tree of this epoch from now on, and tells every reader. With
+    /// 0 it serves none, as each run does until it is told.
+    [idempotent]
+    @1 serve(epoch: u64) error(no_epoch);
+}

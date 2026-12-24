@@ -1178,6 +1178,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-tree"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-policy",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-time"
 version = "0.1.0"
 dependencies = [
