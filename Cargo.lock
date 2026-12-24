@@ -709,6 +709,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-registry"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-keys",
+ "aspis-object-id",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-root-server"
 version = "0.1.0"
 dependencies = [
