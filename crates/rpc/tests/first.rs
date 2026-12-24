@@ -10,6 +10,8 @@ use std::num::NonZeroU64;
 
 use aspis_call::extension::Extensions;
 use aspis_call::header::{Info, RequestId};
+use aspis_crypto::composite::{CompositeSigningKey, RANDOMNESS_LEN};
+use aspis_object_id::ObjectId;
 use aspis_quic::config::transport;
 use aspis_quic::quinn_proto::Dir;
 use aspis_rpc::calls::first::{METHOD, NoFirst, SESSION};
@@ -19,9 +21,18 @@ use aspis_rpc::codes::Close;
 use aspis_rpc::frame::{Frame, Front};
 use aspis_rpc::message::{Head, Message, RequestHead};
 use aspis_rpc::peers::limits::{BETWEEN, FIRST_CALL, HELLO, SECOND};
-use aspis_rpc::peers::{Event, Stage, Why};
+use aspis_rpc::peers::{Credentials, Event, Stage, Why};
+use aspis_x509::issue::{CaSpec, NodeSpec, RootSpec, Signable, Unsigned};
+use aspis_x509::request::CaRequestSpec;
+use aspis_x509::time::life;
+use aspis_x509::{
+    CaCertificate, CaName, EnterpriseNumber, RealmDomain, RealmPolicy, Role, Serial, TrustAnchor,
+    UnixTime, Validity,
+};
 use callers::nodes::stand_in::StandIn;
-use callers::nodes::{BAD, MS, Real, Rng, Sort, Who, World, address, golden, location, lock};
+use callers::nodes::{
+    BAD, DATE, MS, NODE, Real, Rng, Sort, Who, World, address, golden, key, location, lock,
+};
 use callers::office::{Office, answer_to, request_of};
 use callers::{ECHO, Echo, On, Shared, Town, body_of, who};
 use idl_rt::cap::Rights;
@@ -591,4 +602,106 @@ fn an_engine_without_calls_is_busy() {
         "{:?}",
         world.events(PEER)
     );
+}
+
+// ---- The longest certificates -----------------------------------------------------
+
+/// A realm whose domain is as long as one may be, with as many labels, and
+/// its CA's node.
+fn longest() -> Who {
+    let label = "a".repeat(27);
+    let mut domain = [label.as_str(); 8].join(".");
+    domain.extend(std::iter::repeat_n(
+        'a',
+        RealmDomain::MAX_LEN - domain.len(),
+    ));
+    let domain = RealmDomain::parse(&domain).unwrap();
+    assert_eq!(domain.as_str().split('.').count(), RealmDomain::MAX_LABELS);
+    let from = UnixTime::new(DATE - 3_600).unwrap();
+    let dates = |seconds| Validity::issued(from, seconds).unwrap();
+    let name = |role| CaName::new(domain.clone(), role, u32::MAX).unwrap();
+    let [root, ca, node] = ["root", "rpc-ca", "node"].map(key);
+    // The longest serial number: its first octet is all ones.
+    let serial = || Serial::from_random(&[0xFF; 16]).unwrap();
+    fn sign<T: Signable>(unsigned: &Unsigned<T>, by: &CompositeSigningKey) -> T {
+        let signature = by.sign_prehashed(&unsigned.prehash(), b"", &[7; RANDOMNESS_LEN]);
+        unsigned.finish(&signature.unwrap()).unwrap()
+    }
+    let spec = RootSpec {
+        name: &name(Role::Root),
+        key: root.verifying_key(),
+        validity: dates(life::ROOT),
+    };
+    let root_certificate = sign(&spec.unsigned(serial()).unwrap(), &root);
+    let anchor = TrustAnchor::from_root(&root_certificate, &domain).unwrap();
+    let realm = ObjectId::from_parts(
+        aspis_object_id::Uuid::v8_from_hash(&[0xFF; 16]),
+        ObjectId::FIRST_MINTED,
+        ObjectId::VERSION_1,
+        aspis_object_id::Class::REALM,
+        aspis_object_id::Random::from_octets([5, 4, 3, 2, 1]),
+    );
+    let policy = RealmPolicy::derive(EnterpriseNumber::new(u32::MAX).unwrap(), &realm).unwrap();
+    let request = CaRequestSpec {
+        name: &name(Role::RpcCa),
+        policy: &policy,
+        key: ca.verifying_key(),
+    };
+    let request = sign(&request.unsigned().unwrap(), &ca);
+    let spec = CaSpec {
+        anchor: &anchor,
+        request: &request.as_ca_request(&domain, &policy).unwrap(),
+        validity: dates(life::CA),
+    };
+    let ca_certificate = sign(&spec.unsigned(serial()).unwrap(), &root);
+    let spec = NodeSpec {
+        ca: &CaCertificate::from_certificate(&ca_certificate, &anchor).unwrap(),
+        node: NODE.id.authority(),
+        key: node.verifying_key(),
+        validity: dates(life::NODE),
+    };
+    let leaf = sign(&spec.unsigned(serial()).unwrap(), &ca);
+    Who {
+        id: NODE.id,
+        credentials: Credentials {
+            realm: domain,
+            root: anchor,
+            chain: vec![leaf.as_der().to_vec(), ca_certificate.as_der().to_vec()],
+            first_calls: Some(root_certificate.as_der().to_vec()),
+        },
+        key: node,
+        shows: None,
+    }
+}
+
+/// With the longest names there are, three certificates and a signature are
+/// within what a client takes in a handshake.
+#[test]
+fn the_longest_certificates_fit() {
+    let _one = lock();
+    let who: &'static Who = longest().kept();
+    let mut three = who.credentials.chain.clone();
+    three.extend(who.credentials.first_calls.clone());
+    let lengths: Vec<usize> = three.iter().map(Vec::len).collect();
+    let all: usize = lengths.iter().sum();
+    println!("{lengths:?}, {all} in all");
+    assert!(lengths.iter().all(|l| *l <= 10_240));
+    // What `aspis-quic` allows for them, with 2 KiB for the rest.
+    assert!(all <= aspis_quic::MAX_CHAIN_OCTETS);
+    let signature = Real::sign(who, &[1; 64]).len();
+    assert!(all + signature + 2_048 <= aspis_quic::MAX_HANDSHAKE_OCTETS);
+
+    let mut net = World::<Real>::new(40);
+    net.add(who);
+    net.add(callers::who(PEER));
+    net.add(callers::who(NEW));
+    net.credentials(NEW, false);
+    // The chain shown is the longest: the engine says that it answers.
+    net.credentials(CA, true);
+    let mut town = Town::of(net, 3);
+    town.office(CA);
+    let to = town.place(CA);
+    let shown = town.wait_for_chain(NEW, G, to).unwrap();
+    assert_eq!(shown.to_vec(), three);
+    town.wait_for_answer(NEW, G, &[0; 4]).unwrap();
 }
