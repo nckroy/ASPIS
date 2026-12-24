@@ -169,6 +169,8 @@ mod std_lib;
 mod store_disk;
 mod symbolize;
 mod tlc;
+#[cfg(test)]
+mod versions;
 mod way_out;
 
 use std::{
