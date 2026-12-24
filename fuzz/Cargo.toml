@@ -602,3 +602,10 @@ path = "fuzz_targets/log-ring.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "log-kept"
+path = "fuzz_targets/log-kept.rs"
+test = false
+doc = false
+bench = false
