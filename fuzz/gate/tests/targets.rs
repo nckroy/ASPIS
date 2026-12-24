@@ -603,6 +603,16 @@ fn decode_frames_pick_what_c07_picks() {
 /// 1,024 octets. The log service itself ends every answer at 8 KiB. Each
 /// bound alone is reached within 16 KiB, and
 /// [`the_longest_answer_of_the_log_is_judged`] judges all of them together.
+///
+/// The certification authority's (C36) are its request, with two
+/// certificates and an earlier key, and its answer, with certificates, a CRL
+/// and proofs. [`the_longest_request_and_answer_of_the_ca_are_judged`] judges
+/// both sides of every bound.
+///
+/// A node's own side of its realm (C36) answers with three certificates, and
+/// what it stores, which no message has, holds up to five.
+/// [`the_longest_credentials_of_a_node_are_judged`] judges both sides of every
+/// bound.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.audit 1.0 t-change-set",
     "aspis.audit 1.0 r-change-set",
@@ -618,9 +628,21 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.authz 1.0 set_crl request",
     "aspis.boot.manifest 1.0 t-entry",
     "aspis.boot.manifest 1.0 t-manifest",
+    "aspis.ca 1.0 enroll request",
+    "aspis.ca 1.0 enroll reply",
+    "aspis.ca 1.0 renew request",
+    "aspis.ca 1.0 renew reply",
+    "aspis.ca 1.0 t-request",
+    "aspis.ca 1.0 r-request",
+    "aspis.ca 1.0 t-answer",
+    "aspis.ca 1.0 r-answer",
     "aspis.ceremony.record 1.0 t-results",
     "aspis.ceremony.record 1.0 r-results",
     "aspis.log 1.0 read reply",
+    "aspis.identity 1.0 credentials reply",
+    "aspis.identity 1.0 t-stored-certificate",
+    "aspis.identity 1.0 t-stored",
+    "aspis.identity 1.0 r-stored",
     "aspis.pdp 1.0 evaluate request",
     "aspis.pdp 1.0 evaluate reply",
     "aspis.pdp 1.0 evaluations request",
@@ -915,6 +937,220 @@ fn the_longest_answer_of_the_log_is_judged() {
         let judged = idl_targets::differential_of(m, &s, grammar, &rule, 0, &octets);
         assert_eq!(judged, want, "{count} records, {name} and {text} octets");
     }
+}
+
+/// The longest request to the certification authority and its longest answer,
+/// past what `idl-decode` reads: the binding and the dynamic codec take every
+/// part at its bound, all of them at once, and refuse each that is an octet
+/// or an item longer. The wire grammar judges the requests too. An answer is
+/// longer than its limit.
+#[test]
+fn the_longest_request_and_answer_of_the_ca_are_judged() {
+    let run = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![0x5a; n]].concat();
+    let list = |n: usize, one: &[u8]| [&(n as u32).to_be_bytes()[..], &one.repeat(n)].concat();
+    // An address, whose port isn't checked here.
+    let addresses = |n| list(n, &[3; 18]);
+    // A tail with the field `earlier`, by its tag.
+    let earlier = |statement, key, signature| {
+        let body = [run(statement), run(key), run(signature)].concat();
+        let length = (body.len() as u32).to_be_bytes();
+        [&[0, 0, 0, 1, 0, 7][..], &length, &body].concat()
+    };
+    let proof = |record, proof| [&[1; 33][..], &[1], &run(record), &run(proof)].concat();
+    let proofs = |n| list(n, &proof(3_072, 8_876));
+    let none = vec![0; 4];
+    // Each part, and what is past its bounds.
+    type Part = (Vec<u8>, Vec<Vec<u8>>);
+    let runs = |n| -> Part { (run(n), vec![run(n + 1)]) };
+    let request: Vec<Part> = vec![
+        runs(2_350),
+        runs(7_168),
+        runs(7_168),
+        (vec![0, 0, 0, 0, 0, 0, 0, 9, 1], vec![]),
+        (addresses(4), vec![addresses(5)]),
+        (
+            earlier(319, 2_350, 3_693),
+            vec![
+                earlier(320, 2_350, 3_693),
+                earlier(319, 2_351, 3_693),
+                earlier(319, 2_350, 3_694),
+            ],
+        ),
+    ];
+    let one = |record, octets| list(1, &proof(record, octets));
+    let answer: Vec<Part> = vec![
+        runs(10_240),
+        runs(10_240),
+        runs(10_240),
+        runs(10_240),
+        runs(65_536),
+        runs(3_898),
+        (
+            proofs(6),
+            vec![proofs(7), one(3_073, 8_876), one(3_072, 8_877)],
+        ),
+        (none.clone(), vec![]),
+    ];
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.ca")
+        .unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.ca").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    let mut judged = [0; 2];
+    for top in s.tops() {
+        let rule = s.top_rule(top);
+        // A method's body has an empty tail of its own.
+        let (parts, end, is_request) = match (top, &rule[..]) {
+            (Top::Request(_), _) => (&request, &none[..], true),
+            (Top::Reply(_), _) => (&answer, &none[..], false),
+            (_, "t-request" | "r-request") => (&request, &[][..], true),
+            (_, "t-answer" | "r-answer") => (&answer, &[][..], false),
+            _ => continue,
+        };
+        let g = is_request.then_some(&grammar);
+        let judge = |octets: &[u8]| idl_targets::differential_of(m, &s, g, &rule, 0, octets);
+        let body = |past: Option<(usize, &Vec<u8>)>| {
+            let mut out = Vec::new();
+            for (at, (good, _)) in parts.iter().enumerate() {
+                out.extend(match past {
+                    Some((n, over)) if n == at => over,
+                    _ => good,
+                });
+            }
+            out.extend(end);
+            out
+        };
+        let good = body(None);
+        let most = if is_request { 32 << 10 } else { 192 << 10 };
+        assert!(good.len() <= most, "{rule}: {} octets", good.len());
+        assert_eq!(judge(&good), Judged::Accepted, "{rule}");
+        assert_eq!(judge(&good[..good.len() - 1]), Judged::Refused, "{rule}");
+        for (at, (_, past)) in parts.iter().enumerate() {
+            for over in past {
+                let octets = body(Some((at, over)));
+                assert_eq!(judge(&octets), Judged::Refused, "{rule}, part {at}");
+                judged[usize::from(is_request)] += 1;
+            }
+        }
+    }
+    assert_eq!(judged, [4 * 9, 4 * 7], "answers and requests");
+}
+
+/// What `aspis.identity` shows of a node, and what a node stores, with every
+/// certificate at its bound: the binding, the dynamic codec and the wire grammar take it, and
+/// refuse each part that is an octet or an item longer.
+#[test]
+fn the_longest_credentials_of_a_node_are_judged() {
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.identity")
+        .unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.identity").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    let run = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![b'a'; n]].concat();
+    let body = |domain, root, certificates: usize, certificate| {
+        let chain = run(certificate).repeat(certificates);
+        let mut out = [run(domain), vec![6; 32], run(root)].concat();
+        out.extend((certificates as u32).to_be_bytes());
+        out.extend([&chain[..], &[7; 32], &[0; 4]].concat());
+        out
+    };
+    let present = |octets: Vec<u8>| [vec![1], octets].concat();
+    // A certificate that is stored, with its CA's and a date.
+    let kept = |certificate, ca| {
+        let ca = present(run(ca));
+        [vec![7; 32], vec![8; 32], run(certificate), ca, vec![0; 12]].concat()
+    };
+    let realm = |root, emergency| {
+        let hash = present(vec![9; 32]);
+        [
+            vec![6; 32],
+            run(root),
+            2_u64.to_be_bytes().to_vec(),
+            hash.clone(),
+            7_u64.to_be_bytes().to_vec(),
+            hash.clone(),
+            vec![0],
+            600_u32.to_be_bytes().to_vec(),
+            present(run(emergency)),
+            hash,
+        ]
+        .concat()
+    };
+    let stored = |domain, addresses: usize, fields: [&[u8]; 3]| {
+        let mut out = [vec![0, 1], vec![5; 16], vec![0], run(domain), vec![4; 32]].concat();
+        out.extend([0, 0, 0, 1]);
+        out.extend((addresses as u32).to_be_bytes());
+        out.extend([3; 18].repeat(addresses));
+        out.extend([0, 0, 0, 3]);
+        for (tag, field) in (8..).zip(fields) {
+            out.extend([0, tag]);
+            out.extend((field.len() as u32).to_be_bytes());
+            out.extend(field);
+        }
+        out
+    };
+    let (r, k) = (realm(10_240, 1_216), kept(10_240, 10_240));
+    let over = [kept(10_241, 10_240), kept(10_240, 10_241)];
+    // Each shape's longest body, and those past a bound.
+    let shapes = [
+        (
+            "m-credentials--",
+            body(249, 10_240, 2, 10_240),
+            vec![
+                body(250, 10_240, 2, 10_240),
+                body(249, 10_241, 2, 10_240),
+                body(249, 10_240, 3, 100),
+                body(249, 10_240, 2, 10_241),
+            ],
+        ),
+        ("stored-certificate", k.clone(), over.to_vec()),
+        (
+            "stored",
+            stored(249, 4, [&r, &k, &k]),
+            vec![
+                stored(250, 4, [&r, &k, &k]),
+                stored(249, 5, [&r, &k, &k]),
+                stored(249, 4, [&realm(10_241, 1_216), &k, &k]),
+                stored(249, 4, [&realm(10_240, 1_217), &k, &k]),
+                stored(249, 4, [&r, &over[0], &k]),
+                stored(249, 4, [&r, &k, &over[1]]),
+            ],
+        ),
+    ];
+    let mut judged = 0;
+    for top in s.tops() {
+        let rule = s.top_rule(top);
+        let is_shape = |name: &str| match top {
+            Top::Reply(_) => rule.starts_with(name),
+            _ => rule == format!("t-{name}") || rule == format!("r-{name}"),
+        };
+        let Some((_, good, past)) = shapes.iter().find(|(name, ..)| is_shape(name)) else {
+            continue;
+        };
+        let judge =
+            |octets: &[u8]| idl_targets::differential_of(m, &s, Some(&grammar), &rule, 0, octets);
+        assert_eq!(judge(good), Judged::Accepted, "{rule}");
+        assert_eq!(judge(&good[..good.len() - 1]), Judged::Refused, "{rule}");
+        for (n, octets) in past.iter().enumerate() {
+            assert_eq!(judge(octets), Judged::Refused, "{rule}, {n}");
+            judged += 1;
+        }
+    }
+    assert_eq!(judged, 4 + 2 + 2 * 6);
 }
 
 #[test]
