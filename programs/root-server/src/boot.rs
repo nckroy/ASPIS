@@ -462,9 +462,11 @@ struct Supervision {
     scale: u32,
 }
 
-/// What a node says that stays as it is.
-const STAYS: &str = "the node stays as it is and waits for a person: restart it with the power \
-                     key or the console once the cause is gone";
+/// What a node says that stays as it is. It names only what works in every
+/// image: the power key's driver logs a press and no more until C72's step 5,
+/// and only a test image has commands on its console.
+const STAYS: &str = "the node stays as it is and waits for a person: once the cause is gone, turn \
+                     its power off and on again. A reset alone leaves it so";
 
 impl Supervision {
     /// Tells the plan and the log whether the boot is limited, if that has
