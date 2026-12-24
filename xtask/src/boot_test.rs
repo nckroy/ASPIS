@@ -31,7 +31,7 @@
 //!
 //! `cargo xtask test` runs the rows of every change, and `cargo xtask
 //! matrix`, nightly, the others. `cargo xtask boot-test [NAME...]` builds
-//! and runs the rows named, or all of them.
+//! and runs the rows named, or all of them but those that only measure.
 
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
@@ -301,11 +301,16 @@ enum End {
     Halted,
 }
 
+/// Looks at all that a run showed, and says what is wrong with it.
+type Look = fn(&str) -> Result<(), String>;
+
 /// When a run is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum When {
     Change,
     Nightly,
+    /// Only by its name. It measures, and shows nothing that could fail.
+    ByHand,
 }
 
 /// Entries that a run's script starts again, each once, in an order that a
@@ -506,6 +511,8 @@ struct Run {
     /// The beginnings of the monitor's answers to `entries`, whose last must
     /// say that the entry is running and ready.
     healthy: &'static [&'static str],
+    /// Looks at all that the run showed, after the rest.
+    look: Option<Look>,
     end: End,
     /// What the machine's hardware clock says at the start, in seconds from
     /// the build's date (`qemu::Options`).
@@ -625,6 +632,7 @@ const EMPTY: Run = Run {
     script_step: 60,
     steady: &[],
     healthy: &[],
+    look: None,
     end: End::Line(BOOTED),
     rtc: None,
     dates: None,
@@ -3413,6 +3421,20 @@ const RUNS: &[Run] = &[
     NET_DHCP_LIES,
     NET_FLOOD,
     NET_FLOOD_THIRD,
+    NET_RESTART,
+    Run {
+        name: "net-restart-1-core",
+        smp: 1,
+        ..NET_RESTART
+    },
+    Run {
+        name: "net-restart-8-cores",
+        config: "max-v3",
+        smp: 8,
+        ..NET_RESTART
+    },
+    NET_RESTART_LOAD,
+    NET_LOAD,
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -4426,6 +4448,152 @@ const NET_FLOOD_THIRD: Run = Run {
     ..NET_FLOOD
 };
 
+/// Everything under the IP server is started again, one after the other, on a
+/// network whose addresses come from DHCPv6 ([`link_peer::again`]): the server
+/// itself, the card's driver, the bus, which takes the driver with it, and the
+/// entropy service, right before the node is restored.
+///
+/// The client is quiet but for a round of echoes when its network changed, and
+/// the peer says nothing by itself. After each the client's next round must
+/// come with no other command, and `t-udp` checks that the address is the
+/// same.
+const NET_RESTART: Run = Run {
+    name: "net-restart",
+    when: When::Nightly,
+    peer: Some(link_peer::again),
+    args: "root.t-udp.port=7 root.t-udp.host=2001:db8:c75:1::2",
+    require: &["t-udp: round 1: 20 echoes", "ip-server: ready, again"],
+    reject: &["late ", "link-peer: failed"],
+    script: &[
+        ("", "peer:managed"),
+        ("link-peer: managed done", ""),
+        ("ever:t-udp: round 1: 20 echoes", "peer:quiet"),
+        ("link-peer: quiet done", "restart ip-server"),
+        ("ready ip-server run 2", ""),
+        (ROUND, "restart virtio-net"),
+        ("ready virtio-net run 2", ""),
+        (ROUND, "restart pcie"),
+        ("ready virtio-net run 3", ""),
+        (ROUND, "restart entropy"),
+        ("ready entropy run 2", "start t-restore"),
+        ("ready t-restore run 1", ""),
+        (ROUND, "peer:over"),
+    ],
+    whenever: &[STOP_CONFINED],
+    look: Some(|seen| {
+        nobody_fell(seen, &["ip-server"])?;
+        let drivers = ["virtio-net", "virtio-rng"];
+        match lines::fell(seen, &drivers, BUS_GOES.0, BUS_GOES.1) {
+            Some(line) => Err(format!("a driver ended by itself: \"{line}\"")),
+            None => Ok(()),
+        }
+    }),
+    limit_s: 600,
+    ..NET_SCENES
+};
+/// The beginning of each line of `t-udp` about a round.
+const ROUND: &str = "t-udp: round ";
+
+/// Whether none of `names`, nor of the entries that no row of the network's
+/// may lose, ended but by a stop.
+fn nobody_fell(seen: &str, names: &[&str]) -> Result<(), String> {
+    const ALL: [&str; 5] = [
+        "device-manager",
+        "pcie",
+        "entropy",
+        "t-udp",
+        "t-udp-confined",
+    ];
+    // No text is after this one, so all of them count.
+    let fell = |names| lines::fell(seen, names, "\0", "\0");
+    match fell(&ALL).or(fell(names)) {
+        Some(line) => Err(format!("ended by itself: \"{}\"", line.trim_end())),
+        None => Ok(()),
+    }
+}
+
+/// The card's driver is started again five times while datagrams flow. Its
+/// memory goes with it, and if the IP server touches that in the same moment,
+/// the server ends by a fault (ADR 0089, rule 18). The root server then starts
+/// it again, and the groups go on. [`ends_with_its_driver`] says how often.
+///
+/// The root server does so three times in 60 s at most
+/// (`aspis_boot::supervise`). So a minute passes before the driver's fourth
+/// restart, and the row passes however often the server ends.
+const NET_RESTART_LOAD: Run = Run {
+    name: "net-restart-load",
+    when: When::Nightly,
+    peer: Some(link_peer::drivers),
+    reject: &["late ", "link-peer: failed"],
+    script: &[
+        ("", "peer:open"),
+        ("link-peer: open done", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "restart virtio-net"),
+        ("ready virtio-net run 2", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "restart virtio-net"),
+        ("ready virtio-net run 3", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "restart virtio-net"),
+        ("ready virtio-net run 4", ""),
+        (ASSIGNED, "peer:minute"),
+        ("link-peer: minute done", ""),
+        (ASSIGNED, "restart virtio-net"),
+        ("ready virtio-net run 5", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "restart virtio-net"),
+        ("ready virtio-net run 6", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "peer:over"),
+    ],
+    whenever: &[STOP_CONFINED],
+    look: Some(|seen| {
+        let n = ends_with_its_driver(seen)?;
+        eprintln!(
+            "xtask: the IP server ended with its driver {n} times of 5, and went on {} times",
+            5 - n
+        );
+        Ok(())
+    }),
+    limit_s: 600,
+    ..NET_SCENES
+};
+
+/// How often the IP server ended by a fault. It may end in no other way, and
+/// nothing else may end but by a stop.
+fn ends_with_its_driver(seen: &str) -> Result<usize, String> {
+    nobody_fell(seen, &["virtio-net", "virtio-rng"])?;
+    if seen.contains("ip-server panicked") {
+        return Err("the IP server panicked".into());
+    }
+    let ends = seen.lines().filter(|l| l.contains("ended ip-server run "));
+    let (faults, others): (Vec<_>, Vec<_>) = ends.partition(|l| l.contains(": fault "));
+    match others.first() {
+        Some(line) => Err(format!("\"{}\"", line.trim_end())),
+        None if faults.len() > 5 => Err(format!("{} faults for 5 restarts", faults.len())),
+        None => Ok(faults.len()),
+    }
+}
+
+/// Numbers for the network server (C29): datagrams in a second, and how long
+/// each takes there and back. `t-udp` prints them, and nobody judges them.
+/// **They are QEMU's on this machine,** so run it with nothing else beside it.
+const NET_LOAD: Run = Run {
+    name: "net-load",
+    when: When::ByHand,
+    peer: Some(|t| match t.cut {
+        0 => Ok(()),
+        n => Err(format!("{n} frames that aren't whole")),
+    }),
+    args: "root.t-udp.mode=load root.t-udp.port=7 root.t-udp.host=2001:db8:c75:1::2",
+    require: &[],
+    whenever: &[STOP_CONFINED],
+    end: End::Line("t-udp: load: all is measured"),
+    limit_s: 900,
+    ..NET_SCENES
+};
+
 /// Three times what a run with the network takes on a developer's machine,
 /// for CI's runners.
 const NET_USER_LIMIT: u64 = 240;
@@ -4585,9 +4753,10 @@ pub fn run(names: &[String]) {
         fail(format!("no run named {n}; there are {}", known.join(", ")));
     }
     build(Flavor::Test);
-    let named = |name: &str| names.is_empty() || names.iter().any(|n| n == name);
-    let mut failed = boot_all(|r| named(r.name));
-    if named(PRODUCTION_PROMPT) {
+    let named = |r: &Run| names.iter().any(|n| n == r.name);
+    let all = |r: &Run| names.is_empty() && r.when != When::ByHand;
+    let mut failed = boot_all(|r| all(r) || named(r));
+    if names.is_empty() || names.iter().any(|n| n == PRODUCTION_PROMPT) {
         failed.extend(production_prompt());
     }
     if !failed.is_empty() {
@@ -5743,7 +5912,7 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         .or_else(counted);
     match bad.or_else(changed).or_else(sick) {
         Some(why) => Err(why),
-        None => Ok(()),
+        None => r.look.map_or(Ok(()), |look| look(seen)),
     }
 }
 
@@ -5844,13 +6013,12 @@ mod tests {
     fn every_row_is_in_one_shard() {
         for r in RUNS {
             let of = |when| (1..=SHARDS).filter(move |&i| r.runs(when, Some(i))).count();
-            let other = match r.when {
-                When::Change => When::Nightly,
-                When::Nightly => When::Change,
-            };
-            assert_eq!((of(r.when), of(other)), (1, 0), "{}", r.name);
-            // Without a shard, a command runs both.
-            assert!(r.runs(r.when, None) && !r.runs(other, None), "{}", r.name);
+            for when in [When::Change, When::Nightly] {
+                let is = when == r.when;
+                assert_eq!(of(when), usize::from(is), "{}", r.name);
+                // Without a shard, a command runs both.
+                assert_eq!(r.runs(when, None), is, "{}", r.name);
+            }
         }
         for when in [When::Change, When::Nightly] {
             for i in 1..=SHARDS {
