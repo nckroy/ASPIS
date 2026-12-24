@@ -166,6 +166,7 @@ dependencies = [
  "aspis-policy-load",
  "aspis-rt",
  "aspis-session",
+ "aspis-test-tree",
  "aspis-tree",
  "aspis-tree-replica",
  "aspis-x509",
@@ -267,6 +268,21 @@ name = "aspis-std-glue"
 version = "0.1.0"
 dependencies = [
  "aspis-rt",
+]
+
+[[package]]
+name = "aspis-test-tree"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-policy",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl",
+ "idl-rt",
 ]
 
 [[package]]

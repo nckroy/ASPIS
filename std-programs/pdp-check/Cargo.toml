@@ -41,6 +41,8 @@ abnf.workspace = true
 aspis-authz.workspace = true
 aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
 aspis-interfaces.workspace = true
+# The realm that the boot tests of the program have (tests/stand_in.rs).
+aspis-test-tree.workspace = true
 # The enterprise number for documentation, so that the tests can have a
 # realm. xtask has the list of who may turn it on.
 aspis-x509 = { workspace = true, features = ["example-number"] }
@@ -77,6 +79,11 @@ path = "tests/serve.rs"
 [[test]]
 name = "differential"
 path = "tests/differential.rs"
+
+# The boot tests' realm, and what their clients expect of it.
+[[test]]
+name = "stand_in"
+path = "tests/stand_in.rs"
 
 # How long each piece of a call takes at its limits. A program of its own,
 # without the test harness: the heap takes two threads.
