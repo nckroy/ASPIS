@@ -55,6 +55,8 @@ aspis-x509 = { workspace = true, optional = true }
 aspis-random.workspace = true
 # The client of the name service (C23).
 aspis-names = { workspace = true, features = ["client"] }
+# What the policy decision point's clients ask it, and what it answers (C32).
+aspis-authzen = { path = "../../crates/authzen" }
 # Dates, and the time service's client (C34a).
 aspis-time.workspace = true
 # The generated bindings of its own interfaces use it.

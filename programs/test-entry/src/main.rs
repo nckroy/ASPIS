@@ -71,6 +71,7 @@ mod paged;
 mod panics;
 mod passive;
 mod pause;
+mod pdp;
 mod pieces;
 mod prefix;
 mod randomness;
@@ -419,6 +420,10 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"panics" => panics::run(p),
         b"passive" => passive::run(p),
         b"pause" => pause::run(p),
+        b"pdp/p-alive" => pdp::p_alive::run(p),
+        b"pdp/p-asks" => pdp::p_asks::run(p),
+        b"pdp/p-restores" => pdp::p_restores::run(p),
+        b"pdp/restored" => pdp::restored::run(p),
         b"pieces" => pieces::run(p),
         b"prefix" => prefix::run(p),
         b"short" => short::run(p),

@@ -1126,6 +1126,7 @@ dependencies = [
 name = "aspis-test-entry"
 version = "0.1.0"
 dependencies = [
+ "aspis-authzen",
  "aspis-boot",
  "aspis-call",
  "aspis-crypto",
