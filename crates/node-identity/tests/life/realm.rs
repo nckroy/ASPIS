@@ -444,7 +444,7 @@ impl Realm {
 
     /// `enroll` and `renew`.
     pub fn ask(&mut self, octets: &[u8], now: i64) -> Result<Vec<u8>, Refusal> {
-        let proven = request::read(octets, &MADE.domain, Some(at(now)));
+        let proven = request::read(octets, &MADE.domain, self.server_node, Some(at(now)));
         let proven = proven.unwrap_or_else(|e| panic!("a node's own request: {e:?}"));
         let word = self.word.get(&proven.node).copied();
         word.unwrap_or(Err(Refusal::NotApproved))?;

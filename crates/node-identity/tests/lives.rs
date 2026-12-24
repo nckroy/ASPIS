@@ -354,6 +354,133 @@ fn a_certificate_that_ended_on_the_way() {
     assert!(m.at().notes.contains(&Note::KeyEnded));
 }
 
+/// A member of the realm poses as its CA, on a node's first call. It says
+/// that the key was used before, and keeps the request. The node gives that
+/// key up. **What was kept is worth nothing at the real CA:** otherwise the
+/// two keys would look like two copies of the node, and stop it.
+#[test]
+fn a_false_ca_keeps_the_request() {
+    let mut m = Machine::new(8);
+    let node = m.uuid();
+    m.approve();
+    // The other member's own certificate, whose key it has.
+    let member = Machine::member(9);
+    let leaf = {
+        let record = stored(&member).unwrap();
+        record.current.unwrap().certificate
+    };
+    m.at().chain = Some(Box::new(move |shown| shown.leaf = leaf.clone()));
+    m.at().false_ca = Some(Vec::new());
+    m.join();
+    m.until("another key", |m| m.at().notes.contains(&Note::KeyEnded));
+    let kept = m.at().false_ca.take().unwrap().remove(0);
+    m.at().chain = None;
+    m.until("settled", Machine::is_settled);
+    assert_eq!(m.certificates(), 1);
+
+    let now = Some(aspis_x509::UnixTime::new(m.date()).unwrap());
+    let real = common::node();
+    let read = |ca| aspis_registry::request::read(&kept, &domain(), ca, now);
+    assert_eq!(
+        read(real).unwrap_err(),
+        aspis_registry::request::Refusal::OtherCa
+    );
+    // It was a good one, for the node that posed as the CA.
+    let posed = member.at().slot().unwrap().authority();
+    let proven = read(posed).unwrap();
+    let present = stored(&m).unwrap().current.unwrap().key_hash;
+    assert_eq!(proven.node, node);
+    assert_ne!(
+        aspis_crypto::hash::sha3_256(&proven.key.to_bytes()),
+        present,
+        "the key that was given up"
+    );
+}
+
+/// The key service needs longer for a request than a server waits for it. The
+/// first try fails, and the next has the request at hand.
+#[test]
+fn a_slow_key_service() {
+    for (key_time, tries) in [(1_000, 1), (1_900, 2), (3_000, 2), (9_000, 2)] {
+        let mut m = Machine::new(8);
+        m.approve();
+        m.uuid();
+        m.at().key_time = key_time * (SECOND / 1_000);
+        let from = m.now();
+        m.join();
+        m.until("a member", |m| m.state() == State::Member);
+        let made = |op| m.at().trace.iter().filter(|was| **was == op).count();
+        assert_eq!(made(Op::Chain), tries, "{key_time} ms a call");
+        assert_eq!((made(Op::Enroll), made(Op::Request)), (tries, 1));
+        assert!((m.now() - from) / SECOND < 150, "{key_time} ms a call");
+    }
+}
+
+/// What the key service made for a request is used for a day at most.
+#[test]
+fn a_request_that_is_made_again() {
+    let mut m = Machine::new(8);
+    m.join();
+    let made = |m: &Machine| {
+        let inner = m.at();
+        let is_it = |op: &&Op| matches!(op, Op::Certify(_));
+        inner.trace.iter().filter(is_it).count()
+    };
+    let refused = |m: &mut Machine| m.problem() == Some(Problem::Ca(Refusal::NotApproved));
+    m.until("a refusal", refused);
+    let from = m.now();
+    let mut bound = Bound::new(20_000, 30);
+    while m.now() < from + 23 * HOUR {
+        bound.step();
+        m.turn();
+    }
+    assert_eq!(made(&m), 1);
+    while m.now() < from + 73 * HOUR {
+        bound.step();
+        m.turn();
+    }
+    assert_eq!(made(&m), 4, "once a day");
+    m.approve();
+    m.until("settled", Machine::is_settled);
+}
+
+/// One call to the key service fails, as at a start. The answers that come
+/// later are read when they come.
+#[test]
+fn one_failed_call_delays_nothing() {
+    for calls in 0..8 {
+        let mut m = Machine::new(8);
+        m.approve();
+        m.join();
+        let from = m.now();
+        let at = m.at().ops + 1 + calls;
+        m.at().fate = Some((at, Fate::Refused));
+        m.until("a member", |m| m.state() == State::Member);
+        let took = (m.now() - from) / SECOND;
+        // A far call that fails has its own wait.
+        let far = matches!(m.at().trace[at - 1], Op::Chain | Op::Enroll);
+        assert!(took < if far { 35 } else { 5 }, "call {calls}: {took} s");
+    }
+}
+
+/// The date of the new node is wrong, and it says so.
+#[test]
+fn a_node_with_a_wrong_date() {
+    for (wrong, right) in [(20 * DAY, 0), (0, 20 * DAY)] {
+        let mut m = Machine::new(3);
+        m.approve();
+        let date = life::realm::FOUNDED + right;
+        m.at().chain = Some(Box::new(move |shown| {
+            *shown = life::realm::Realm::new().chain(date);
+        }));
+        m.at().world.sim().now += wrong as u64 * SECOND;
+        m.join();
+        m.until("a problem", |m| m.problem().is_some());
+        assert_eq!(m.problem(), Some(Problem::WrongDate));
+        assert!(m.at().slot().unwrap().realm.is_none());
+    }
+}
+
 // ---- Renewing -----------------------------------------------------------------
 
 /// It renews its certificate 20 times, each time with a new key, and is a
@@ -479,9 +606,41 @@ fn a_certificate_that_is_not_taken() {
     }
     m.node.refused();
     assert_eq!(m.state(), State::Returning);
-    m.until("settled", Machine::is_settled);
+    m.until("a next one", |m| stored(m).unwrap().next.is_some());
     assert_eq!(m.certificates(), 3);
     assert!(m.now() - was < 60 * SECOND);
+    // Its old key is refused again, so it needn't go on.
+    for _ in 0..3 {
+        assert_eq!(m.state(), State::Member);
+        m.node.refused();
+    }
+    m.until("settled", Machine::is_settled);
+    assert!(m.now() - was < 60 * SECOND);
+}
+
+/// Somebody on the way forges three refusals. The node gets another
+/// certificate, and its old key goes on: nothing shows that others refuse it,
+/// and some of them may not know the new certificate yet.
+#[test]
+fn refusals_that_were_forged() {
+    let mut m = Machine::member(11);
+    m.until("settled", Machine::is_settled);
+    let old = stored(&m).unwrap().current.unwrap().key;
+    let was = m.now();
+    for _ in 0..3 {
+        m.node.refused();
+    }
+    m.until("a next one", |m| stored(m).unwrap().next.is_some());
+    let got = m.now();
+    assert!(got - was < 60 * SECOND);
+    m.until("the change", |m| {
+        assert_eq!(m.state(), State::Member);
+        let shown = m.node.credentials().map(|shown| *shown.key);
+        shown.is_ok_and(|key| key != old)
+    });
+    let waited = (m.now() - got) / SECOND;
+    assert!((600..=1_800).contains(&waited), "{waited} s");
+    m.until("settled", Machine::is_settled);
 }
 
 /// The CA says that the next key was used before.
@@ -534,6 +693,7 @@ fn a_new_identity() {
     m.restart(60);
     let new = m.uuid();
     assert_ne!(new, old);
+    m.join();
     m.until("asking", |m| {
         m.problem() == Some(Problem::Ca(Refusal::NotApproved))
     });
@@ -543,6 +703,95 @@ fn a_new_identity() {
     m.until("settled", Machine::is_settled);
     // The former key said it, and is gone now.
     assert_eq!(m.at().realm.nodes[&new].heard, [(Some(old), 1)]);
+}
+
+/// After `start_over` the node asks nobody for anything before a person says
+/// which realm it is to join. The first answer would tie it for good.
+#[test]
+fn a_new_identity_waits_for_a_person() {
+    for goes_elsewhere in [false, true] {
+        let mut m = Machine::member(13);
+        m.until("settled", Machine::is_settled);
+        let old = m.uuid();
+        let far = |m: &Machine| {
+            let inner = m.at();
+            let is_far = |op: &&Op| matches!(op, Op::Chain | Op::Enroll | Op::Renew);
+            inner.trace.iter().filter(is_far).count()
+        };
+        let was = far(&m);
+        assert_eq!(m.node.start_over(&old), Ok(()));
+        m.restart(60);
+        let new = m.uuid();
+        assert_ne!(new, old);
+        for turn in 0..200 {
+            m.turn();
+            // It stays so over another start.
+            if turn == 100 {
+                m.restart(60);
+                m.uuid();
+            }
+        }
+        assert_eq!((m.state(), m.problem()), (State::None, None));
+        assert_eq!(far(&m), was, "it asked somebody");
+        assert!(m.at().slot().unwrap().realm.is_none(), "it is tied");
+        // What it knew is still shown, and nothing can be changed about it.
+        assert_eq!(m.status().domain, Some(domain()));
+        assert_eq!(m.node.realm_moved(&[], 1), Err(Declined::NotNow));
+        if goes_elsewhere {
+            let other = RealmDomain::parse("other.example").unwrap();
+            let done = m.node.join(other.clone(), fingerprint(), 1, &[address(1)]);
+            assert_eq!(done, Ok(()));
+            assert_eq!(m.status().domain, Some(other));
+        } else {
+            // The realm that it was in, from the number that it saw.
+            m.approve();
+            m.join();
+            m.until("settled", Machine::is_settled);
+            assert_eq!(stored(&m).unwrap().ended, None);
+        }
+        assert_ne!(m.state(), State::None);
+    }
+}
+
+/// The key service itself gives up the identity of a copied disk. Nobody meant
+/// the node to leave its realm, so it asks there again.
+#[test]
+fn a_new_identity_that_nobody_ordered() {
+    let mut m = Machine::member(13);
+    m.until("settled", Machine::is_settled);
+    let old = m.uuid();
+    assert_eq!(m.at().keys.renounce(&old), Ok(()));
+    m.restart(60);
+    let new = m.uuid();
+    assert_ne!(new, old);
+    m.until("asking", |m| {
+        m.problem() == Some(Problem::Ca(Refusal::NotApproved))
+    });
+    m.approve();
+    m.until("settled", Machine::is_settled);
+}
+
+/// A row of the key table is damaged on a node that never had a key of the
+/// realm. It can't start over before that row is ended, and isn't told that it
+/// is a founding node.
+#[test]
+fn a_damaged_row_and_a_new_identity() {
+    let mut m = Machine::member(13);
+    m.until("settled", Machine::is_settled);
+    let old = m.uuid();
+    // No key of its own is there.
+    m.at().world.sim().disk.unreadable.insert(5);
+    m.restart(60);
+    m.until("settled again", |m| {
+        m.is_settled() && m.node.credentials().is_ok()
+    });
+    let before = m.at().record.clone();
+    assert_eq!(m.node.start_over(&old), Err(Declined::UnreadableKey));
+    assert_eq!(m.at().record, before, "nothing is left of the order");
+    assert_eq!(m.at().keys.destroy_row(5), Ok(()));
+    assert_eq!(m.node.start_over(&old), Ok(()));
+    m.restart(60);
+    assert_ne!(m.uuid(), old);
 }
 
 /// The realm was repaired. Its old founding node still runs, and has the same
@@ -562,7 +811,6 @@ fn a_repaired_realm() {
     m.until("a problem", |m| m.problem().is_some());
     assert_eq!(m.problem(), Some(Problem::OldKeyNumber));
     assert_eq!(m.state(), State::Member, "its certificate goes on");
-    assert_eq!(moved(&mut m, 1), Err(Declined::BadKeyNumber));
     let mut new = old.clone();
     new.repair(now);
     let node = m.uuid();
@@ -572,6 +820,8 @@ fn a_repaired_realm() {
     let kept = stored(&m).unwrap();
     assert_eq!((kept.key_number, kept.realm.unwrap().crl_number), (2, 2));
     assert_eq!(kept.addresses, [address(2)]);
+    // An answer has shown the number, so it doesn't go back.
+    assert_eq!(moved(&mut m, 1), Err(Declined::BadKeyNumber));
 
     // The old one can't win it back, though its proofs still hold.
     m.at().realm = old;
@@ -582,6 +832,52 @@ fn a_repaired_realm() {
     m.until("a problem", |m| m.problem().is_some());
     assert_eq!(m.problem(), Some(Problem::OldKeyNumber));
     assert_eq!(m.at().record, before);
+}
+
+/// The person mistypes the number of the tree's key, and corrects it. No answer
+/// has shown the wrong one, so nothing holds the node to it.
+#[test]
+fn a_key_number_that_was_mistyped() {
+    for days in [0, 8] {
+        let mut m = Machine::member(14);
+        m.until("settled", Machine::is_settled);
+        let before = m.at().record.clone();
+        assert_eq!(m.node.realm_moved(&[], 7), Ok(()));
+        m.until("a problem", |m| m.problem().is_some());
+        assert_eq!(m.problem(), Some(Problem::OldKeyNumber));
+        m.restart(days * DAY as u64);
+        m.uuid();
+        m.until("the record", |m| m.state() != State::None);
+        assert_eq!(m.node.realm_moved(&[], 0), Err(Declined::BadKeyNumber));
+        assert_eq!(m.node.realm_moved(&[], 6), Ok(()));
+        assert_eq!(m.node.realm_moved(&[], 1), Ok(()));
+        if days == 0 {
+            // Nothing of what it knew was lost.
+            assert_eq!(m.at().record, before);
+        }
+        let had = m.certificates();
+        m.until("settled", Machine::is_settled);
+        assert_eq!(m.status().key_number, Some(1));
+        assert_eq!(m.certificates() - had, usize::from(days > 0));
+    }
+}
+
+/// The same on the founding node, whose own services know the number. It takes
+/// no higher one.
+#[test]
+fn a_key_number_on_the_founding_node() {
+    let mut m = Machine::founding(16);
+    m.approve();
+    m.until("settled", Machine::is_settled);
+    let before = m.at().record.clone();
+    assert_eq!(m.node.realm_moved(&[], 7), Err(Declined::BadKeyNumber));
+    assert_eq!(m.at().record, before);
+    assert_eq!(m.node.realm_moved(&[], 1), Ok(()));
+    // It hears of a repair by itself.
+    let now = m.date();
+    m.at().realm.repair(now);
+    m.until("the new number", |m| m.status().key_number == Some(2));
+    assert_eq!(stored(&m).unwrap().realm.unwrap().key_number, 2);
 }
 
 /// It was repaired from an older copy, so its tree goes on from a lower epoch.
@@ -819,7 +1115,9 @@ fn a_service_that_does_not_answer() {
 // ---- Trouble at every call ----------------------------------------------------
 
 /// Runs a part of a life from `off` until `done`, once without trouble, and
-/// then with each trouble at each call of it.
+/// then with each trouble at each call of it. The most that one costs is a
+/// restart in the 600 s in which an old key goes on, or in its place a failed
+/// try and its wait.
 fn trouble_everywhere(
     what: &str,
     off: &Off,
@@ -827,8 +1125,11 @@ fn trouble_everywhere(
     done: fn(&mut Machine) -> bool,
 ) {
     let mut m = Machine::start_from(off.clone(), 23);
+    let from = m.now();
     begin(&mut m);
     m.until(what, done);
+    let without = m.now() - from;
+    let mut longest = 0;
     let ops = m.at().ops;
     let trace = m.at().trace.clone();
     println!("{what}: {ops} calls");
@@ -841,8 +1142,12 @@ fn trouble_everywhere(
             begin(&mut m);
             m.until(&label, done);
             assert!(m.at().ops > n || m.crashes == 1, "{label}: it never came");
+            let more = (m.now() - from).saturating_sub(without) / SECOND;
+            assert!(more <= 640, "{label}: {more} s more");
+            longest = more.max(longest);
         }
     }
+    println!("{what}: {longest} s more at most");
 }
 
 #[test]
@@ -916,6 +1221,7 @@ fn trouble_with_a_new_identity() {
             }
         }
         m.approve();
+        m.join();
     };
     trouble_everywhere("a new identity", &off, begin, |m| {
         m.at().realm.nodes.len() == 2 && m.is_settled()
@@ -1052,6 +1358,11 @@ fn one_life(seed: u64) -> [usize; 4] {
                 let _ = m.node.start_over(&node);
                 m.restart(60);
                 m.approve();
+                let number = m.status().key_number;
+                if m.uuid() != node {
+                    m.until("its record", |m| m.at().trace.last() != Some(&Op::Load));
+                    m.join_with(number.unwrap_or(1));
+                }
             }
             _ => {}
         }

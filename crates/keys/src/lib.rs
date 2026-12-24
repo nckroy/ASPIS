@@ -32,6 +32,7 @@
 //! - [`emergency`]: the public key that comes from that secret, in the slot.
 //! - [`succession`]: the statement by which an operational key names the one
 //!   after it.
+//! - [`asking`]: what a new operational key says of its own request.
 //! - [`purpose`]: the one thing that a key signs, and the context that every
 //!   signature by it has.
 //! - [`secret`]: the octets that clear themselves and never print
@@ -69,6 +70,7 @@
 
 extern crate alloc;
 
+pub mod asking;
 pub mod decide;
 pub mod emergency;
 pub mod job;
@@ -83,6 +85,7 @@ pub mod slot;
 pub mod succession;
 pub mod world;
 
+pub use asking::{Asked, Asking};
 pub use emergency::{Emergency, EmergencyDigest, EmergencyKey};
 pub use octets::Unknown;
 pub use purpose::Purpose;

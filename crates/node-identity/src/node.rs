@@ -35,8 +35,8 @@ use aspis_x509::{
 use crate::{
     answer::{self, Asked, Bad, Server},
     outside::{
-        Ca, EarlierKey, FarError, Founding, KeyError, Keys, Note, Outside, Problem, Refusal, Way,
-        Which,
+        Ca, EarlierKey, FarError, Founding, KeyError, Keys, Note, Outside, Problem, Refusal,
+        Signed, Way, Which,
     },
     request::Request,
     stored::{Address, Kept, MAX_ADDRESSES, Realm, Stored},
@@ -44,6 +44,7 @@ use crate::{
 
 const MINUTE: u64 = 60 * SECOND;
 const HOUR: u64 = 60 * MINUTE;
+const DAY: i64 = 86_400;
 
 /// How often the machine looks when nothing is to be done. A date that was
 /// changed is noticed then at the latest.
@@ -134,12 +135,16 @@ pub enum Declined {
     HasRealm,
     /// There is no address, too many, or one that no node can have.
     BadAddress,
-    /// The number is 0, or lower than the one it has.
+    /// The number is 0, or lower than one that a checked answer had. Or it is
+    /// a higher one, for a founding node.
     BadKeyNumber,
     /// It is another node.
     OtherNode,
     /// The node holds keys of the realm.
     FoundingNode,
+    /// The key service has a row that can't be read, which may be a key of the
+    /// realm.
+    UnreadableKey,
 }
 
 /// What is to be done next.
@@ -175,13 +180,37 @@ struct Try {
     until: Time,
     server: Option<Server>,
     key: Option<ObjectId>,
+    request: Option<Vec<u8>>,
+}
+
+/// What the key service gave for a request. **It outlives a try,** since
+/// making it can take longer than the 10 s that a server waits for a first
+/// call's request. The next try then has it at hand.
+struct Made {
+    /// The key that is to be certified.
+    key: ObjectId,
+    /// The node, and its realm.
+    node: Uuid,
+    domain: RealmDomain,
+    /// The node whose CA it is for.
+    ca: Uuid,
+    /// The date at which this was begun.
+    at: i64,
     genesis_certificate: Option<Vec<u8>>,
     genesis_key: Option<Vec<u8>>,
     key_hash: Option<[u8; 32]>,
-    signing_request: Option<Vec<u8>>,
+    signed: Option<Signed>,
     /// The outer one is whether it was asked for.
     earlier: Option<Option<EarlierKey>>,
-    request: Option<Vec<u8>>,
+}
+
+impl Made {
+    /// Whether it can still be used. The genesis key's certificate lasts 7
+    /// days, and none that is older than one goes out.
+    fn is_for(&self, key: &ObjectId, stored: &Stored, date: i64) -> bool {
+        let is_fresh = (self.at..=self.at.saturating_add(DAY)).contains(&date);
+        self.key == *key && self.node == stored.node && self.domain == stored.domain && is_fresh
+    }
 }
 
 /// Why a step wasn't done.
@@ -224,8 +253,12 @@ pub struct Node<W> {
     /// It has to be asked again first.
     look: bool,
     trying: Option<Box<Try>>,
+    made: Option<Box<Made>>,
     /// Nothing is done before.
     rest: Time,
+    /// It rests because the key service or the disk failed, so being woken
+    /// doesn't end that.
+    is_firm: bool,
     /// No certificate is asked for before.
     ask_at: Time,
     /// Tries in a row that failed.
@@ -257,7 +290,9 @@ impl<W: Outside> Node<W> {
             keys: None,
             look: true,
             trying: None,
+            made: None,
             rest: Time(0),
+            is_firm: false,
             ask_at: Time(0),
             tries: 0,
             refusals: 0,
@@ -292,6 +327,7 @@ impl<W: Outside> Node<W> {
         let used = self.in_use();
         let state = match stored {
             None => State::None,
+            Some(stored) if stored.is_waiting() => State::None,
             Some(stored) if stored.current.is_none() && stored.next.is_none() => State::Joining,
             Some(_) if self.is_member(date) => State::Member,
             Some(_) => State::Returning,
@@ -357,7 +393,7 @@ impl<W: Outside> Node<W> {
     /// answer.
     pub fn woken(&mut self) {
         self.look = true;
-        if self.lost == 0 {
+        if !self.is_firm {
             self.rest = Time(0);
         }
     }
@@ -412,6 +448,14 @@ impl<W: Outside> Node<W> {
             return Err(Declined::BadKeyNumber);
         }
         good(addresses)?;
+        // A former identity may have known this realm.
+        let known = self.stored.as_deref().filter(|stored| {
+            stored.domain == domain && stored.fingerprint == fingerprint && !stored.founding
+        });
+        let realm = known.and_then(|stored| stored.realm.clone());
+        if realm.as_ref().is_some_and(|r| key_number < r.key_number) {
+            return Err(Declined::BadKeyNumber);
+        }
         let stored = Stored {
             node,
             founding: false,
@@ -419,30 +463,33 @@ impl<W: Outside> Node<W> {
             fingerprint,
             key_number,
             addresses: addresses.to_vec(),
-            realm: None,
+            realm,
             current: None,
             next: None,
+            ended: None,
         };
         self.order(stored)
     }
 
-    /// `realm_moved`. Without addresses the old ones stay.
+    /// `realm_moved`. Without addresses the old ones stay. A number that is too
+    /// high can be taken back until an answer has shown that it is right.
     pub fn realm_moved(&mut self, addresses: &[Address], key_number: u32) -> Result<(), Declined> {
         self.known()?;
-        let mut stored = self.stored.as_deref().cloned().ok_or(Declined::NotNow)?;
-        if key_number < stored.key_number {
+        let stored = self.stored.as_deref().filter(|s| !s.is_waiting());
+        let mut stored = stored.cloned().ok_or(Declined::NotNow)?;
+        // What an answer proved doesn't go back.
+        let least = stored.realm.as_ref().map_or(1, |realm| realm.key_number);
+        // A founding node hears of a repair from its own authorization
+        // service. A person who mistyped would shut the whole realm out.
+        let is_too_high = stored.founding && key_number > stored.key_number;
+        if key_number < least || is_too_high {
             return Err(Declined::BadKeyNumber);
         }
         if !addresses.is_empty() {
             good(addresses)?;
             stored.addresses = addresses.to_vec();
         }
-        if key_number > stored.key_number {
-            stored.key_number = key_number;
-            if let Some(realm) = &mut stored.realm {
-                realm.forget_the_tree();
-            }
-        }
+        stored.key_number = key_number;
         self.order(stored)
     }
 
@@ -460,7 +507,8 @@ impl<W: Outside> Node<W> {
     }
 
     /// `start_over`: ends this node's identity. The key service then asks for
-    /// a reboot.
+    /// a reboot. **The new identity joins nothing by itself:** the person may
+    /// want it in another realm, and asking the old one would tie it there.
     pub fn start_over(&mut self, node: &Uuid) -> Result<(), Declined> {
         let keys = self.known()?;
         if keys.node.ok_or(Declined::NotNow)? != *node {
@@ -471,11 +519,25 @@ impl<W: Outside> Node<W> {
         }
         self.give_up();
         self.woken();
-        self.w.renounce(node).map_err(|e| match e {
-            KeyError::OtherNode => Declined::OtherNode,
-            KeyError::HasRealmKey => Declined::FoundingNode,
-            _ => Declined::NotNow,
-        })
+        // That a person wants it is stored first. If the identity then goes
+        // on, the next certificate takes it out again.
+        let was = self.stored.as_deref().cloned();
+        if let Some(mut stored) = was.clone().filter(|s| !s.is_waiting()) {
+            stored.ended = Some(*node);
+            self.save(stored).map_err(|_| Declined::NotNow)?;
+        }
+        let declined = match self.w.renounce(node) {
+            Ok(()) => return Ok(()),
+            Err(KeyError::OtherNode) => Declined::OtherNode,
+            Err(KeyError::HasRealmKey) => Declined::FoundingNode,
+            Err(KeyError::UnreadableKey) => Declined::UnreadableKey,
+            // It may have been done.
+            Err(_) => return Err(Declined::NotNow),
+        };
+        if let Some(was) = was {
+            let _ = self.save(was);
+        }
+        Err(declined)
     }
 
     // ---- What it does ------------------------------------------------------
@@ -487,9 +549,13 @@ impl<W: Outside> Node<W> {
         if now < self.rest {
             return self.rest;
         }
+        self.is_firm = false;
         let wait = match self.step(now) {
             Ok(wait) => wait,
-            Err(trouble) => self.failed(trouble, now),
+            Err(trouble) => {
+                self.is_firm = matches!(trouble, Trouble::Keys | Trouble::Storage);
+                self.failed(trouble, now)
+            }
         };
         self.rest = now.after(wait);
         self.tell();
@@ -628,6 +694,8 @@ impl<W: Outside> Node<W> {
                 let mut stored = self.record()?;
                 stored.current = stored.next.take();
                 self.save(stored)?;
+                // It was the former certificate that others refused.
+                self.refusals = 0;
                 self.w.note(Note::Switched);
             }
             Plan::DropNext => {
@@ -669,6 +737,9 @@ impl<W: Outside> Node<W> {
         if keys.node != Some(stored.node) {
             return Plan::NewIdentity;
         }
+        if stored.is_waiting() {
+            return Plan::Wait(now.after(IDLE));
+        }
         if keys.realm.as_ref().is_some_and(|r| *r != stored.domain) {
             return Plan::TiedElsewhere;
         }
@@ -707,8 +778,7 @@ impl<W: Outside> Node<W> {
         }
 
         // After a repair of the realm nothing of the old CA counts.
-        let is_known = |realm: &Realm| stored.founding || realm.tree_certificate.is_some();
-        let known = stored.realm.as_ref().is_some_and(is_known);
+        let known = stored.knows_the_tree();
         let way = if member && known {
             let due = |kept: &Kept| date.is_some_and(|now| kept.renew_at <= now.seconds());
             if !self.in_use().is_some_and(due) {
@@ -826,6 +896,7 @@ impl<W: Outside> Node<W> {
             realm: Some(Realm {
                 id: found.realm,
                 root_certificate: found.root_certificate,
+                key_number: found.key_number.max(1),
                 crl_number: 0,
                 tree_certificate: None,
                 root: None,
@@ -836,11 +907,13 @@ impl<W: Outside> Node<W> {
             }),
             current: kept.filter(|_| key_hash == own_hash),
             next: None,
+            ended: None,
         }))
     }
 
     /// The node has another identity than when the record was written. What it
-    /// knows of the realm stays, and it joins again.
+    /// knows of the realm stays, and it joins again, unless a person ended the
+    /// old one: then it waits for their word.
     fn new_identity(&mut self) -> Result<(), Trouble> {
         let node = self.keys.as_ref().and_then(|keys| keys.node);
         let node = node.ok_or(Trouble::Keys)?;
@@ -891,11 +964,6 @@ impl<W: Outside> Node<W> {
             until: now.after(FAR_LIMIT),
             server: None,
             key,
-            genesis_certificate: None,
-            genesis_key: None,
-            key_hash: None,
-            signing_request: None,
-            earlier: None,
             request: None,
         }));
     }
@@ -941,38 +1009,66 @@ impl<W: Outside> Node<W> {
             t.until = now.after(FAR_LIMIT);
             return Ok(None);
         }
-        if t.genesis_certificate.is_none() {
-            let date = self.w.date().ok_or(Trouble::NoDate)?;
-            self.look = true;
-            let made = self.w.certify(&stored.domain, date, t.which);
-            t.genesis_certificate = Some(made?);
-            return Ok(None);
-        }
-        if t.genesis_key.is_none() {
-            t.genesis_key = Some(self.w.public_key(None)?);
-            return Ok(None);
-        }
-        let Some(key_hash) = t.key_hash else {
-            t.key_hash = Some(sha3_256(&self.w.public_key(Some(&key))?));
-            return Ok(None);
-        };
-        if t.signing_request.is_none() {
-            t.signing_request = Some(self.w.request(t.which)?);
-            return Ok(None);
-        }
-        let Some(earlier) = &t.earlier else {
-            t.earlier = Some(match self.w.succession() {
-                Ok(said) => Some(said),
-                Err(KeyError::NoSuchKey) => None,
-                Err(e) => return Err(e.into()),
-            });
-            return Ok(None);
-        };
+        let own = self.keys.as_ref().and_then(|keys| keys.node);
+        let own = own.ok_or(Trouble::Keys)?;
         if t.request.is_none() {
-            let parts = (&t.genesis_key, &t.genesis_certificate, &t.signing_request);
-            let (Some(genesis_key), Some(genesis_certificate), Some(signing_request)) = parts
-            else {
-                return Err(Trouble::Keys);
+            // The CA is on the node that showed its certificates, or that gave
+            // the last one. A founding node asks itself.
+            let known = stored.realm.as_ref().and_then(|r| r.registry.as_ref());
+            let ca = match t.server.as_ref().map(|server| &server.node).or(known) {
+                Some(ca) if !stored.founding => ca.authority(),
+                _ => own,
+            };
+            let date = self.w.date().ok_or(Trouble::NoDate)?;
+            if !self
+                .made
+                .as_deref()
+                .is_some_and(|m| m.is_for(&key, stored, date))
+            {
+                self.made = None;
+            }
+            let made = self.made.get_or_insert_with(|| {
+                Box::new(Made {
+                    key,
+                    node: stored.node,
+                    domain: stored.domain.clone(),
+                    ca,
+                    at: date,
+                    genesis_certificate: None,
+                    genesis_key: None,
+                    key_hash: None,
+                    signed: None,
+                    earlier: None,
+                })
+            });
+            if made.ca != ca {
+                (made.ca, made.signed) = (ca, None);
+            }
+            let Some(genesis_certificate) = &made.genesis_certificate else {
+                self.look = true;
+                let vouched = self.w.certify(&stored.domain, date, t.which)?;
+                made.genesis_certificate = Some(vouched);
+                return Ok(None);
+            };
+            let Some(genesis_key) = &made.genesis_key else {
+                made.genesis_key = Some(self.w.public_key(None)?);
+                return Ok(None);
+            };
+            if made.key_hash.is_none() {
+                made.key_hash = Some(sha3_256(&self.w.public_key(Some(&key))?));
+                return Ok(None);
+            }
+            let Some(signed) = &made.signed else {
+                made.signed = Some(self.w.request(t.which, &ca)?);
+                return Ok(None);
+            };
+            let Some(earlier) = &made.earlier else {
+                made.earlier = Some(match self.w.succession() {
+                    Ok(said) => Some(said),
+                    Err(KeyError::NoSuchKey) => None,
+                    Err(e) => return Err(e.into()),
+                });
+                return Ok(None);
             };
             let keys = self.keys.as_ref().ok_or(Trouble::Keys)?;
             let mut addresses = self.w.addresses();
@@ -981,7 +1077,8 @@ impl<W: Outside> Node<W> {
             let request = Request {
                 genesis_key,
                 genesis_certificate,
-                signing_request,
+                signing_request: &signed.request,
+                asking: &signed.asking,
                 boots: keys.boots,
                 counted: keys.counted,
                 addresses: &addresses,
@@ -990,6 +1087,8 @@ impl<W: Outside> Node<W> {
             t.request = Some(request.encode().ok_or(Trouble::Keys)?);
             t.until = now.after(FAR_LIMIT);
         }
+        let key_hash = self.made.as_ref().and_then(|made| made.key_hash);
+        let key_hash = key_hash.ok_or(Trouble::Keys)?;
         let request = t.request.as_deref().ok_or(Trouble::Keys)?;
         let octets = match t.way {
             Way::Enroll => self.w.enroll(&ca, request),
@@ -1014,7 +1113,7 @@ impl<W: Outside> Node<W> {
             Ok(checked) => checked,
             // The key got its certificate in an earlier try whose answer was
             // lost, long ago.
-            Err(Bad::Ended) => return Err(self.end_key(&key, Problem::BadAnswer)),
+            Err(Bad::Ended) => return Err(self.end_key(&key, Problem::WrongDate)),
             Err(e) => return Err(bad(e)),
         };
         let kept = Kept::new(
@@ -1025,11 +1124,13 @@ impl<W: Outside> Node<W> {
         );
         let kept = kept.ok_or(Trouble::Try(Problem::BadAnswer))?;
         let mut new = stored.clone();
-        if checked.key_number > new.key_number {
-            self.w.note(Note::KeyNumber(checked.key_number));
+        let number = checked.realm.key_number;
+        if number > new.key_number {
+            self.w.note(Note::KeyNumber(number));
         }
-        new.key_number = checked.key_number;
+        new.key_number = number;
         new.realm = Some(checked.realm);
+        new.ended = None;
         match t.which {
             Which::Operational => (new.current, new.next) = (Some(kept), None),
             Which::Next => new.next = Some(kept),
@@ -1040,7 +1141,7 @@ impl<W: Outside> Node<W> {
     /// Ends a key for which the CA gives no certificate, so that the next try
     /// has another.
     fn end_key(&mut self, key: &ObjectId, problem: Problem) -> Trouble {
-        self.look = true;
+        (self.look, self.made) = (true, None);
         // If this isn't answered, the CA says the same again.
         if self.w.destroy(key).is_ok() {
             self.w.note(Note::KeyEnded);
@@ -1051,11 +1152,17 @@ impl<W: Outside> Node<W> {
     /// Stores what a try brought.
     fn finish(&mut self, stored: Stored, way: Way, now: Time) -> Result<(), Trouble> {
         self.give_up();
-        // Whoever had to come back has an old key that others refuse, so that
-        // one needn't go on.
-        let switch_at = match way {
-            Way::Renew => end_of_old_key(&stored, now),
-            Way::Enroll => now,
+        self.made = None;
+        // An old key goes on only with a certificate that is in force. **That
+        // the node was refused doesn't show that it isn't:** anybody on the way
+        // can forge a refusal, and other nodes may not know the new certificate
+        // yet. If the founding node refuses the old one again, the change comes
+        // at once ([`Self::plan`]).
+        let date = self.date();
+        let goes_on = |kept: &Kept| date.is_none_or(|now| kept.dates().contains(now));
+        let switch_at = match self.in_use().is_some_and(goes_on) {
+            true => end_of_old_key(&stored, now),
+            false => now,
         };
         self.save(stored)?;
         self.switch_at = Some(switch_at);
@@ -1116,6 +1223,7 @@ fn bad(e: Bad) -> Trouble {
     Trouble::Try(match e {
         Bad::OtherRealm => Problem::OtherRealm,
         Bad::OldKeyNumber => Problem::OldKeyNumber,
-        Bad::Ended | Bad::Wrong => Problem::BadAnswer,
+        Bad::Ended | Bad::Dates => Problem::WrongDate,
+        Bad::Wrong => Problem::BadAnswer,
     })
 }

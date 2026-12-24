@@ -7,12 +7,18 @@
 //!
 //! **Three keys take part.** The node's genesis key, whose hash is the node's
 //! authority, says in a certificate that the new key is its node's operational
-//! key. The new key signs the signing request, so whoever asks has it. And
-//! the operational key that the node had before may name the new one.
+//! key. The new key signs the signing request, so whoever asks has it, and
+//! says which node's CA the request is for. And the operational key that the
+//! node had before may name the new one.
+//!
+//! **A request counts at one CA alone.** Whoever poses as the realm's CA has
+//! another node's certificate, so what it was sent is for that node. It can't
+//! send it on, nor keep it until the node has another key: here that would
+//! look like a copy of the node.
 //!
 //! **It doesn't prove that the request is new,** nor that the node may have a
-//! certificate. Whoever kept an old request can send it again. The registry's
-//! memory of keys answers that, and it isn't here.
+//! certificate. This CA may hear the same one again. The registry's memory of
+//! keys answers that, and it isn't here.
 
 use alloc::vec::Vec;
 
@@ -21,7 +27,7 @@ use aspis_crypto::{
     hash::sha3_256,
 };
 use aspis_interfaces::aspis::ca::v1::{MINOR, types};
-use aspis_keys::{Succession, succession::CONTEXT};
+use aspis_keys::{Asking, Succession, asking, succession};
 use aspis_object_id::Uuid;
 use aspis_x509::{Certificate, RealmDomain, Request, UnixTime, genesis::verify_genesis};
 use idl_rt::wire::{DecodeCx, Mode, decode_all};
@@ -42,6 +48,8 @@ pub enum Refusal {
     Genesis,
     /// The signing request, or it is by another key than the certificate's.
     SigningRequest,
+    /// The new key didn't say that the request is for this CA.
+    OtherCa,
     /// The statement of the earlier key: what it says, or its signature.
     Statement,
 }
@@ -89,7 +97,12 @@ pub struct Proven {
 }
 
 /// Reads a request's octets, and checks it.
-pub fn read(octets: &[u8], realm: &RealmDomain, now: Option<UnixTime>) -> Result<Proven, Refusal> {
+pub fn read(
+    octets: &[u8],
+    realm: &RealmDomain,
+    ca: Uuid,
+    now: Option<UnixTime>,
+) -> Result<Proven, Refusal> {
     // Without a date nothing can be said, so nothing is looked at.
     if now.is_none() {
         return Err(Refusal::NoDate);
@@ -100,14 +113,15 @@ pub fn read(octets: &[u8], realm: &RealmDomain, now: Option<UnixTime>) -> Result
     let mut cx = DecodeCx::new(MINOR, Mode::Tolerant, 0);
     let request =
         decode_all(octets, &mut cx, types::Request::decode).map_err(|_| Refusal::Malformed)?;
-    check(&request, realm, now)
+    check(&request, realm, ca, now)
 }
 
-/// Checks a request for a certificate in `realm` at the time `now`: what is
-/// cheap first, and at most three signatures.
+/// Checks a request for a certificate in `realm`, by the CA on the node `ca`,
+/// at the time `now`: what is cheap first, and at most four signatures.
 pub fn check(
     request: &types::Request<'_>,
     realm: &RealmDomain,
+    ca: Uuid,
     now: Option<UnixTime>,
 ) -> Result<Proven, Refusal> {
     let now = now.ok_or(Refusal::NoDate)?;
@@ -145,6 +159,13 @@ pub fn check(
     if own != key {
         return Err(Refusal::SigningRequest);
     }
+    let said = Asking::new(ca, node, &key.to_bytes()).encode();
+    let asking = CompositeSignature::from_bytes(&request.asking);
+    let (Some(said), Ok(asking)) = (said, asking) else {
+        return Err(Refusal::OtherCa);
+    };
+    key.verify(&said, asking::CONTEXT, &asking)
+        .map_err(|_| Refusal::OtherCa)?;
     let earlier = match &request.earlier {
         Some(earlier) => Some(check_earlier(earlier, realm, node, &key).ok_or(Refusal::Statement)?),
         None => None,
@@ -177,7 +198,8 @@ fn check_earlier(
     }
     let key = CompositeVerifyingKey::from_bytes(&earlier.public_key).ok()?;
     let signature = CompositeSignature::from_bytes(&earlier.signature).ok()?;
-    key.verify(&earlier.statement, CONTEXT, &signature).ok()?;
+    key.verify(&earlier.statement, succession::CONTEXT, &signature)
+        .ok()?;
     Some(Earlier {
         node: said.earlier,
         key: sha3_256(&earlier.public_key),

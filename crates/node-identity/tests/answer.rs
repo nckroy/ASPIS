@@ -54,6 +54,7 @@ impl Case {
                 realm: None,
                 current: None,
                 next: None,
+                ended: None,
             },
             id: node_object(node).unwrap(),
             member,
@@ -97,7 +98,10 @@ fn a_good_answer() {
     let found = case.check(&answer).unwrap();
     assert_eq!(found.certificate, answer.certificate);
     assert_eq!(found.ca_certificate, answer.ca_certificate);
-    assert_eq!((found.key_number, found.realm.id), (1, MADE.ids.realm));
+    assert_eq!(
+        (found.realm.key_number, found.realm.id),
+        (1, MADE.ids.realm)
+    );
     // Somebody who knows the realm already takes it again.
     assert!(case.check_at(&octets, &case.member, case.now).is_ok());
 }
@@ -196,10 +200,11 @@ fn an_answer_for_somebody_else() {
     assert_eq!(at(case.now + 6 * DAY), Ok(()));
     assert_eq!(at(case.now + 8 * DAY), Err(Bad::Ended));
     // The clock of this node is late. The certificate will hold.
-    assert_eq!(at(case.now - DAY), Err(Bad::Wrong));
+    assert_eq!(at(case.now - DAY), Err(Bad::Dates));
+    assert_eq!(at(case.now - 120), Err(Bad::Dates), "by two minutes");
     assert_eq!(
         at(case.now + 1_200 * DAY),
-        Err(Bad::Wrong),
+        Err(Bad::Dates),
         "the CA has ended"
     );
 }
@@ -257,8 +262,9 @@ fn a_servers_chain() {
     };
     let founder = node_object(common::node()).unwrap();
     assert_eq!(look(&chain, case.now), Ok(founder));
-    assert_eq!(look(&chain, case.now + 8 * DAY), Err(Bad::Wrong));
-    assert_eq!(look(&chain, case.now - 8 * DAY), Err(Bad::Wrong));
+    assert_eq!(look(&chain, case.now + 8 * DAY), Err(Bad::Dates));
+    assert_eq!(look(&chain, case.now - 8 * DAY), Err(Bad::Dates));
+    assert_eq!(look(&chain, case.now + 9_000 * DAY), Err(Bad::Dates));
     assert!(is_root(&chain.root, &domain(), &fingerprint()));
     assert!(!is_root(&chain.root, &domain(), &[0; 32]));
     assert!(!is_root(&chain.ca, &domain(), &fingerprint()));

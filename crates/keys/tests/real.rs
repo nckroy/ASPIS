@@ -16,8 +16,8 @@ use aspis_keys::root::MAX_FILE;
 use aspis_keys::scheme::{Composite, MAX_CERTIFICATE, Scheme, Statement};
 use aspis_keys::service::{Client, Keys, ManageError, Phase, ROOT_PIECE, RootError, Which};
 use aspis_keys::succession::CONTEXT;
-use aspis_keys::{PrivateKey, Purpose, Succession};
-use aspis_object_id::ObjectId;
+use aspis_keys::{Asking, PrivateKey, Purpose, Succession, asking};
+use aspis_object_id::{ObjectId, authority};
 use aspis_time::Date;
 use aspis_x509::genesis::verify_genesis;
 use aspis_x509::time::life;
@@ -160,19 +160,29 @@ fn a_change_of_keys_with_real_keys() {
     // The four purposes' keys took the stock, but for one more spare.
     let (_, mut keys, made) = service();
     let realm = longest_realm();
-    let der = keys.request(Which::Operational).unwrap();
-    let own = Request::decode(&der).unwrap().verify().unwrap();
+    let ca = public("genesis").to_bytes();
+    let ca = authority::node(&ca);
+    let asked = keys.request(Which::Operational, &ca).unwrap();
+    let own = Request::decode(&asked.request).unwrap().verify().unwrap();
     assert_eq!(own.to_bytes(), public("node").to_bytes());
     keys.certify_node(&realm, NOW, None, Which::Operational)
         .unwrap();
     let next = keys.make_next().unwrap();
-    let der = keys.request(Which::Next).unwrap();
-    let request = Request::decode(&der).unwrap();
-    println!("a request: {} octets", der.len());
+    let asked = keys.request(Which::Next, &ca).unwrap();
+    let request = Request::decode(&asked.request).unwrap();
+    println!("a request: {} octets", asked.request.len());
     // It asks for nothing but the key.
     assert!(request.extensions().is_none() && request.subject().is_empty());
     let new = request.verify().unwrap();
     assert_eq!(new.to_bytes(), public("spare").to_bytes());
+    // The new key says which CA it is for, under its own context alone.
+    let node = keys.status().node.unwrap();
+    let said = Asking::new(ca, node, &new.to_bytes()).encode().unwrap();
+    let signature = CompositeSignature::from_bytes(&asked.asking).unwrap();
+    assert!(new.verify(&said, asking::CONTEXT, &signature).is_ok());
+    for context in [&b""[..], CONTEXT] {
+        assert!(new.verify(&said, context, &signature).is_err());
+    }
 
     let der = keys.certify_node(&realm, NOW, None, Which::Next).unwrap();
     let certificate = Certificate::decode(&der).unwrap();

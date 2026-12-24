@@ -124,6 +124,18 @@ t-earlier-key--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b6
 t-earlier-key--signature = %x22 %s"signature" %x22 ":" t-earlier-key--signature---value
 t-earlier-key--signature---value = %x22 ( *1230json-b64-4 [ json-b64-2 / json-b64-3 ] / 1231json-b64-4 ) %x22
 
+; asking
+t-asking = "{" t-asking--format "," t-asking--ca "," t-asking--node "," t-asking--key "}"
+t-asking--format = %x22 %s"format" %x22 ":" t-asking--format---value
+t-asking--format---value = json-uint
+    ; constraint: at most 65535
+t-asking--ca = %x22 %s"ca" %x22 ":" json-uuid
+t-asking--node = %x22 %s"node" %x22 ":" json-uuid
+t-asking--key = %x22 %s"key" %x22 ":" t-asking--key---value
+t-asking--key---value = "[" t-asking--key---value---elem 31( "," t-asking--key---value---elem ) "]"
+t-asking--key---value---elem = json-uint
+    ; constraint: at most 255
+
 ; request
 t-request = "{" t-request--genesis-key t-request---a1 "}"
 t-request--genesis-key = %x22 %s"genesis_key" %x22 ":" t-request--genesis-key---value
@@ -132,6 +144,8 @@ t-request--genesis-certificate = %x22 %s"genesis_certificate" %x22 ":" t-request
 t-request--genesis-certificate---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
 t-request--signing-request = %x22 %s"signing_request" %x22 ":" t-request--signing-request---value
 t-request--signing-request---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
+t-request--asking = %x22 %s"asking" %x22 ":" t-request--asking---value
+t-request--asking---value = %x22 ( *1230json-b64-4 [ json-b64-2 / json-b64-3 ] / 1231json-b64-4 ) %x22
 t-request--boots = %x22 %s"boots" %x22 ":" t-request--boots---value
 t-request--boots---value = %x22 t-request--boots---value---digits %x22
 t-request--boots---value---digits = json-uint
@@ -142,15 +156,16 @@ t-request--addresses---value = "[" [ t-address *3( "," t-address ) ] "]"
 t-request--earlier = %x22 %s"earlier" %x22 ":" t-earlier-key
 t-request---unknown = %x22 "@" t-request---unknown-tag %x22 ":" json-bytes
 t-request---unknown-tag = json-uint
-    ; constraint: in 8..65535
+    ; constraint: in 9..65535
 t-request---unknowns = t-request---unknown *( "," t-request---unknown )
 t-request---a1 = "," t-request--genesis-certificate t-request---a2
 t-request---a2 = "," t-request--signing-request t-request---a3
-t-request---a3 = "," t-request--boots t-request---a4
-t-request---a4 = "," t-request--counted t-request---a5
-t-request---a5 = "," t-request--addresses t-request---a6
-t-request---a6 = [ "," t-request--earlier ] t-request---a7
-t-request---a7 = *1( "," t-request---unknowns )
+t-request---a3 = "," t-request--asking t-request---a4
+t-request---a4 = "," t-request--boots t-request---a5
+t-request---a5 = "," t-request--counted t-request---a6
+t-request---a6 = "," t-request--addresses t-request---a7
+t-request---a7 = [ "," t-request--earlier ] t-request---a8
+t-request---a8 = *1( "," t-request---unknowns )
     ; constraint: ascending t-request---unknown-tag
 
 ; request, strict
@@ -161,6 +176,8 @@ r-request--genesis-certificate = %x22 %s"genesis_certificate" %x22 ":" r-request
 r-request--genesis-certificate---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
 r-request--signing-request = %x22 %s"signing_request" %x22 ":" r-request--signing-request---value
 r-request--signing-request---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
+r-request--asking = %x22 %s"asking" %x22 ":" r-request--asking---value
+r-request--asking---value = %x22 ( *1230json-b64-4 [ json-b64-2 / json-b64-3 ] / 1231json-b64-4 ) %x22
 r-request--boots = %x22 %s"boots" %x22 ":" r-request--boots---value
 r-request--boots---value = %x22 r-request--boots---value---digits %x22
 r-request--boots---value---digits = json-uint
@@ -171,10 +188,11 @@ r-request--addresses---value = "[" [ t-address *3( "," t-address ) ] "]"
 r-request--earlier = %x22 %s"earlier" %x22 ":" t-earlier-key
 r-request---a1 = "," r-request--genesis-certificate r-request---a2
 r-request---a2 = "," r-request--signing-request r-request---a3
-r-request---a3 = "," r-request--boots r-request---a4
-r-request---a4 = "," r-request--counted r-request---a5
-r-request---a5 = "," r-request--addresses r-request---a6
-r-request---a6 = [ "," r-request--earlier ]
+r-request---a3 = "," r-request--asking r-request---a4
+r-request---a4 = "," r-request--boots r-request---a5
+r-request---a5 = "," r-request--counted r-request---a6
+r-request---a6 = "," r-request--addresses r-request---a7
+r-request---a7 = [ "," r-request--earlier ]
 
 ; proof
 t-proof = "{" t-proof--path t-proof---a1 "}"

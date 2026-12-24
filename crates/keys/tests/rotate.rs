@@ -20,8 +20,8 @@ use aspis_keys::service::{
 };
 use aspis_keys::succession::{CONTEXT, MAX_STATEMENT, Succession};
 use aspis_keys::world::{Note, STORAGE_LIMIT};
-use aspis_keys::{Purpose, ROWS, Row, Slot, WrappingKey};
-use aspis_object_id::{ObjectId, Uuid};
+use aspis_keys::{Asking, Purpose, ROWS, Row, Slot, WrappingKey, asking};
+use aspis_object_id::{ObjectId, Uuid, authority};
 use common::model::*;
 use common::{about_root, emergency_octets};
 
@@ -46,6 +46,11 @@ fn with_next(seed: u64) -> (World, Service, ObjectId, ObjectId) {
     let next = keys.make_next().unwrap();
     settle(&mut keys);
     (world, keys, old, next)
+}
+
+/// The node whose CA is asked.
+fn ca() -> Uuid {
+    authority::node(&[0x5a; 2350])
 }
 
 fn operational(keys: &Service) -> ObjectId {
@@ -231,23 +236,34 @@ fn a_next_key_needs_a_spare_and_a_present_one() {
     let second = keys.make_next().unwrap();
     assert_ne!(second, first);
     for which in [Which::Operational, Which::Next] {
-        assert!(keys.request(which).is_ok());
+        assert!(keys.request(which, &ca()).is_ok());
     }
     keys.destroy(&second).unwrap();
-    assert_eq!(keys.request(Which::Next), Err(ManageError::NoSuchKey));
+    assert_eq!(
+        keys.request(Which::Next, &ca()),
+        Err(ManageError::NoSuchKey)
+    );
     assert_eq!(keys.switch_key(&second), Err(ManageError::NoSuchKey));
     let answer = keys.certify_node(REALM, NOW, None, Which::Next);
     assert_eq!(answer, Err(ManageError::NoSuchKey));
 }
 
-/// Each request and each certificate is for the key that was named.
+/// Each request and each certificate is for the key that was named, and each
+/// request for the CA that was named.
 #[test]
 fn each_key_asks_for_itself() {
     let (world, mut keys, old, next) = with_next(5);
     let genesis = slot(&world).public_key().to_vec();
     for (which, key) in [(Which::Operational, old), (Which::Next, next)] {
         let public = public_key(&world, &key);
-        assert_eq!(keys.request(which).unwrap(), cheap_request(&public));
+        let asked = keys.request(which, &ca()).unwrap();
+        assert_eq!(asked.request, cheap_request(&public));
+        let node = slot(&world).authority();
+        let said = Asking::new(ca(), node, &public).encode().unwrap();
+        let digest = sha512(&said);
+        let random = cheap_verify(&public, asking::CONTEXT, &digest, &asked.asking);
+        assert!(world.see().given.contains(&random.unwrap()));
+        assert!(cheap_verify(&public, CONTEXT, &digest, &asked.asking).is_none());
         let certificate = keys.certify_node(REALM, NOW, None, which).unwrap();
         assert_eq!(certificate, cheap_certificate(&genesis, &public, REALM));
     }
@@ -387,7 +403,7 @@ fn at_most_five_keys_are_open() {
             k.make_next().unwrap();
         }),
         ("the next spare", |k| drop(settle(k))),
-        ("request", |k| drop(k.request(Which::Next).unwrap())),
+        ("request", |k| drop(k.request(Which::Next, &ca()).unwrap())),
         ("certify_node", certify),
         ("succession", |k| drop(k.succession().unwrap())),
         ("switch_key", |k| {
@@ -445,7 +461,7 @@ fn nothing_beside_a_root_key() {
         most_open_keys();
         assert_eq!(keys.make_next(), Err(waits));
         for which in [Which::Operational, Which::Next] {
-            assert_eq!(keys.request(which), Err(waits));
+            assert_eq!(keys.request(which, &ca()), Err(waits));
             let certificate = keys.certify_node(REALM, NOW, None, which);
             assert_eq!(certificate, Err(waits));
         }
@@ -581,7 +597,11 @@ fn a_node_with_the_realms_keys_keeps_its_identity() {
             let mut keys = next_boot(&world, keys);
             let node = slot(&world).authority();
             let from = world.see().trace.len();
-            let refused = Err(ManageError::HasRealmKey);
+            // Whoever sees a damaged row can't know whose key it was.
+            let refused = Err(match name {
+                "live" | "locked" => ManageError::HasRealmKey,
+                _ => ManageError::UnreadableKey,
+            });
             assert_eq!(keys.renounce(&node), refused, "{name}");
             assert_eq!(changes(&world, from), [], "{name}");
             assert_eq!(keys.phase(), Phase::Serving);
@@ -628,7 +648,10 @@ fn a_damaged_next_key() {
             ManageError::Damaged
         };
         assert_eq!(keys.switch_key(&next), Err(gone));
-        assert_eq!(keys.request(Which::Next), Err(ManageError::NoSuchKey));
+        assert_eq!(
+            keys.request(Which::Next, &ca()),
+            Err(ManageError::NoSuchKey)
+        );
         // Any other write leaves its name, since it may come back.
         keys.take_emergency(REALM, &emergency(1)).unwrap();
         assert_eq!(slot(&world).next, Some(row as u8));
@@ -699,7 +722,10 @@ fn a_next_key_that_is_no_pair() {
     world.sim().disk.table_mut()[row] = page;
     let mut keys = next_boot(&world, keys);
     assert_eq!(state(&keys, &next), Some(KeyState::Next));
-    assert_eq!(keys.request(Which::Next), Err(ManageError::NoSuchKey));
+    assert_eq!(
+        keys.request(Which::Next, &ca()),
+        Err(ManageError::NoSuchKey)
+    );
     let from = world.see().trace.len();
     assert_eq!(keys.switch_key(&next), Err(ManageError::Damaged));
     assert_eq!(changes(&world, from), []);
@@ -732,7 +758,10 @@ fn a_name_without_a_key() {
             let mut keys = next_boot(&world, keys);
             assert_eq!(slot(&world).next, Some(row as u8), "a start counts alone");
             assert_eq!(keys.list().len(), 1);
-            assert_eq!(keys.request(Which::Next), Err(ManageError::NoSuchKey));
+            assert_eq!(
+                keys.request(Which::Next, &ca()),
+                Err(ManageError::NoSuchKey)
+            );
             // The key that takes row 1 isn't the next one.
             let tree = keys.create(Purpose::Tree).unwrap();
             assert_eq!(slot(&world).next, None);
@@ -830,7 +859,7 @@ const METHODS: [Method; 9] = [
         before: |_, keys| {
             keys.make_next().unwrap();
         },
-        call: |k| k.request(Which::Next).map(drop),
+        call: |k| k.request(Which::Next, &ca()).map(drop),
         done: |_, _| true,
     },
     Method {

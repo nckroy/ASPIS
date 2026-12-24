@@ -2703,9 +2703,16 @@ fn ca_request_checks_catch_a_wrong_judge() {
         Refusal::Malformed,
         Refusal::Genesis,
         Refusal::SigningRequest,
+        Refusal::OtherCa,
         Refusal::Statement,
     ];
-    let bads = [Bad::OtherRealm, Bad::OldKeyNumber, Bad::Ended, Bad::Wrong];
+    let bads = [
+        Bad::OtherRealm,
+        Bad::OldKeyNumber,
+        Bad::Ended,
+        Bad::Dates,
+        Bad::Wrong,
+    ];
     common::on_big_stack(move || {
         // What each description's first kind is.
         let first = |name: &str| {
@@ -2715,7 +2722,8 @@ fn ca_request_checks_catch_a_wrong_judge() {
         for (names, kind) in [
             (
                 "ask-good ask-earlier ask-former-node ask-other-realm ask-founder \
-                 ask-second-key ask-addresses ask-unknown-field request",
+                 ask-second-key ask-addresses ask-unknown-field ask-elsewhere-good \
+                 request",
                 "request",
             ),
             ("ask-no-date", "no-date"),
@@ -2728,6 +2736,11 @@ fn ca_request_checks_catch_a_wrong_judge() {
                 "genesis",
             ),
             ("ask-other-key ask-not-its-own", "signing-request"),
+            (
+                "ask-asking-signer ask-asking-another ask-asking-context ask-asking-node \
+                 ask-elsewhere",
+                "other-ca",
+            ),
             (
                 "ask-said-present ask-said-key ask-said-realm ask-said-shown ask-said-context",
                 "statement-refused",
@@ -2747,11 +2760,12 @@ fn ca_request_checks_catch_a_wrong_judge() {
                 "answer-raised answer-old-key answer-tree-newer",
                 "old-key-number",
             ),
-            ("answer-ended", "ended"),
+            ("answer-ended answer-ended-member", "ended"),
+            ("answer-early answer-all-ended", "dates"),
             (
                 "answer-suspended answer-server-gone answer-older-root answer-other-history \
                  answer-forked answer-other-node answer-other-key answer-no-number \
-                 answer-early answer-all-ended answer-leaf-server answer-leaf-none \
+                 answer-leaf-server answer-leaf-none \
                  answer-ca-other answer-crl-older answer-signed-other answer-proofs-newer \
                  answer-proofs-less answer-proofs-seven answer-too-long",
                 "wrong",
@@ -2789,7 +2803,7 @@ fn ca_request_checks_catch_a_wrong_judge() {
                         assert!((1..=2).contains(&passes), "{name}");
                         continue;
                     };
-                    assert!(taken && caught == [true; 5], "{name}");
+                    assert!(taken && caught == [true; 6], "{name}");
                     good[0] += 1;
                     said.boots += 1;
                     assert!(check(Ok(said)), "{name}");
@@ -2829,10 +2843,10 @@ fn ca_request_checks_catch_a_wrong_judge() {
                         assert!((1..=2).contains(&passes), "{name}");
                         continue;
                     };
-                    assert_eq!(caught, [true; 4], "{name}");
+                    assert_eq!(caught, [true; 5], "{name}");
                     good[2] += 1;
                     let mut other = said.clone();
-                    other.key_number += 1;
+                    other.realm.key_number += 1;
                     assert!(check(Ok(other)), "{name}");
                     let mut other = said.clone();
                     other.realm.crl_number = 0;
@@ -2846,7 +2860,7 @@ fn ca_request_checks_catch_a_wrong_judge() {
                 }
             }
         }
-        assert_eq!(good, [9, 1, 14]);
+        assert_eq!(good, [10, 1, 14]);
 
         // A judge that takes what it must refuse: the good result of the seed
         // `good` for the octets of `bad`.
@@ -2858,6 +2872,7 @@ fn ca_request_checks_catch_a_wrong_judge() {
             "ask-late",
             "ask-wrong-realm",
             "ask-not-its-own",
+            "ask-elsewhere",
             "ask-said-context",
         ] {
             let Case::Request(good, desk) = case("ask-good") else {

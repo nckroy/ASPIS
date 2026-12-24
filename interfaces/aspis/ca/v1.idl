@@ -104,6 +104,26 @@ interface ca {
         signature: bytes<signature_len>,
     }
 
+    /// Which CA a request is for. Its octets are what the new key signs, with
+    /// the context `aspis.asking/1`, which no other signature has. The key
+    /// service writes it.
+    ///
+    /// **So a request counts at one node's CA alone.** Whoever poses as the
+    /// CA is another node, and can't use there what it was sent: not later,
+    /// when the node has given that key up, and not to pass it on at once.
+    [closed]
+    struct asking {
+        /// Its version: 1.
+        format: u16,
+        /// The authority of the node whose CA is asked: the one that showed
+        /// its certificates on this connection.
+        ca: uuid,
+        /// The authority of the node that asks.
+        node: uuid,
+        /// The SHA3-256 of the new key's octets.
+        key: array<u8, 32>,
+    }
+
     /// What a node shows to get a certificate: at most 32 KiB.
     struct request {
         genesis_key: bytes<public_key_len>,
@@ -114,6 +134,10 @@ interface ca {
         /// CA takes the key from it and nothing else, so it asks for nothing
         /// else.
         signing_request: bytes<max_statement_certificate>,
+        /// The new key's signature under the `asking` for this CA. The CA
+        /// writes that one itself, with its own node's authority, so only the
+        /// signature is here.
+        asking: bytes<signature_len>,
         /// How often the node has started with this identity
         /// ([aspis.keys.manage/1.status]).
         boots: u64,

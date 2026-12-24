@@ -85,6 +85,7 @@ pub struct Request {
     pub genesis_key: Vec<u8>,
     pub genesis_certificate: Vec<u8>,
     pub signing_request: Vec<u8>,
+    pub asking: Vec<u8>,
     pub boots: u64,
     pub counted: bool,
     pub addresses: Vec<([u8; 16], u16)>,
@@ -116,6 +117,7 @@ impl Request {
             genesis_key: left.long(2_350)?.to_vec(),
             genesis_certificate: left.long(7_168)?.to_vec(),
             signing_request: left.long(7_168)?.to_vec(),
+            asking: left.long(3_693)?.to_vec(),
             boots: u64::from_be_bytes(left.array()?),
             counted: left.bool()?,
             addresses: Vec::new(),
@@ -124,7 +126,7 @@ impl Request {
         for _ in 0..left.u32().filter(|n| *n <= 4)? {
             request.addresses.push((left.array()?, left.u16()?));
         }
-        if let Some(body) = left.tail(6, true)? {
+        if let Some(body) = left.tail(7, true)? {
             let mut left = Left(body);
             request.earlier = Some(Shown {
                 statement: left.long(319)?.to_vec(),
@@ -143,6 +145,7 @@ impl Request {
         put(&mut out, &self.genesis_key);
         put(&mut out, &self.genesis_certificate);
         put(&mut out, &self.signing_request);
+        put(&mut out, &self.asking);
         out.extend(self.boots.to_be_bytes());
         out.push(self.counted.into());
         out.extend((self.addresses.len() as u32).to_be_bytes());
@@ -155,11 +158,17 @@ impl Request {
             put(&mut body, &shown.statement);
             put(&mut body, &shown.public_key);
             put(&mut body, &shown.signature);
-            (7, body)
+            (8, body)
         });
         put_tail(&mut out, earlier, pad);
         out
     }
+}
+
+/// An `asking`, of version 1: the CA's node, the node that asks, and the hash
+/// of the new key.
+pub fn asking(ca: &[u8; 16], node: &[u8; 16], key: &[u8; 32]) -> Vec<u8> {
+    [&[0, 1][..], ca, node, key].concat()
 }
 
 /// A `statement`.

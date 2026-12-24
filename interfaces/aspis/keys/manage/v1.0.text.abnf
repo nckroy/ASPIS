@@ -206,19 +206,23 @@ m-make-next--results---a1 = *1( "," m-make-next--results---unknowns )
 m-make-next--reply = %s"ok" [ SP m-make-next--results ] / outcome-word SP error-ref
 
 ; method 11 "request": the request, strict
-m-request--args = "{" m-request--args--which "}"
+m-request--args = "{" m-request--args--which "," m-request--args--ca "}"
 m-request--args--which = %x22 %s"which" %x22 ":" t-which
+m-request--args--ca = %x22 %s"ca" %x22 ":" json-uuid
 m-request--call = %s"aspis.keys.manage/1/request" SP object-id-text [ SP m-request--args ]
 
 ; method 11 "request": the reply
 m-request--results = "{" m-request--results--request m-request--results---a1 "}"
 m-request--results--request = %x22 %s"request" %x22 ":" m-request--results--request---value
 m-request--results--request---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
+m-request--results--asking = %x22 %s"asking" %x22 ":" m-request--results--asking---value
+m-request--results--asking---value = %x22 ( *1230json-b64-4 [ json-b64-2 / json-b64-3 ] / 1231json-b64-4 ) %x22
 m-request--results---unknown = %x22 "@" m-request--results---unknown-tag %x22 ":" json-bytes
 m-request--results---unknown-tag = json-uint
-    ; constraint: in 2..65535
+    ; constraint: in 3..65535
 m-request--results---unknowns = m-request--results---unknown *( "," m-request--results---unknown )
-m-request--results---a1 = *1( "," m-request--results---unknowns )
+m-request--results---a1 = "," m-request--results--asking m-request--results---a2
+m-request--results---a2 = *1( "," m-request--results---unknowns )
     ; constraint: ascending m-request--results---unknown-tag
 m-request--reply = %s"ok" [ SP m-request--results ] / outcome-word SP error-ref
 
@@ -419,6 +423,14 @@ e-has-realm-key---unknown = %x22 "@" e-has-realm-key---unknown-tag %x22 ":" json
 e-has-realm-key---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-has-realm-key---unknowns = e-has-realm-key---unknown *( "," e-has-realm-key---unknown )
+
+; error "unreadable_key": its detail
+e-unreadable-key = "{" *1( e-unreadable-key---unknowns ) "}"
+    ; constraint: ascending e-unreadable-key---unknown-tag
+e-unreadable-key---unknown = %x22 "@" e-unreadable-key---unknown-tag %x22 ":" json-bytes
+e-unreadable-key---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-unreadable-key---unknowns = e-unreadable-key---unknown *( "," e-unreadable-key---unknown )
 
 ; phase
 t-phase---number = json-uint

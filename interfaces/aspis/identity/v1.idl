@@ -45,8 +45,9 @@ interface identity {
 
     /// How the node stands.
     enum state: u8 {
-        /// The node belongs to no realm, and nobody has asked it to join one.
-        /// Or that isn't known yet, and `problem` says why.
+        /// The node belongs to no realm, and nobody has asked it to join one,
+        /// or not since `start_over`. Or that isn't known yet, and `problem`
+        /// says why.
         none = 1,
         /// It asks a realm for its first certificate, for as long as it
         /// takes.
@@ -98,6 +99,10 @@ interface identity {
         /// What is stored is damaged, or of a version that this program
         /// doesn't know. It is never written over.
         damaged = 15,
+        /// Certificates aren't in force at this node's date: the founding
+        /// node's, or the new one. The date of one of the two machines is
+        /// most likely wrong.
+        wrong_date = 16,
     }
 
     /// A certificate that is stored, with the key that it is for. It is
@@ -125,6 +130,9 @@ interface identity {
         realm: id,
         /// The root's own certificate, in DER.
         root_certificate: bytes<max_certificate>,
+        /// The number of the tree's key in the last answer that was checked.
+        /// `tree_certificate`, `epoch`, `root` and `forked` are of that key.
+        key_number: u32,
         /// The highest number of a CRL that was seen.
         crl_number: u64,
         /// The SHA3-256 of the tree key's certificate that was accepted last.
@@ -159,7 +167,8 @@ interface identity {
         /// The realm's fingerprint.
         fingerprint: array<u8, 32>,
         /// The lowest number of the tree's key that the node accepts: what a
-        /// person gave, or what it saw since.
+        /// person gave, or what it saw since. It is never lower than the
+        /// `key_number` of `realm`.
         key_number: u32,
         /// Where the founding node may be reached.
         addresses: seq<address, max_addresses>,
@@ -169,6 +178,11 @@ interface identity {
         current: stored_certificate?,
         /// The certificate of the key that is to take its place.
         next: stored_certificate?,
+        /// The identity that a person ended with
+        /// [aspis.identity/1.start_over]. Once the node has another one, it
+        /// keeps what it knows of the realm, and asks nobody for anything
+        /// before the next `join`.
+        ended: uuid?,
     }
 
     /// The program can't say yet, or something that it needs doesn't answer.
@@ -192,7 +206,8 @@ interface identity {
     [refused]
     error bad_address = 5;
 
-    /// The number of a tree's key is never 0, and never goes down.
+    /// The number of a tree's key is never 0, and never lower than one that a
+    /// checked answer had. A founding node takes no higher one either.
     [refused]
     error bad_key_number = 6;
 
@@ -205,6 +220,12 @@ interface identity {
     [refused]
     error founding_node = 8;
 
+    /// A row of the key service's table can't be read, so nobody knows whether
+    /// it holds a key of the realm. On a node that never had one, end that row
+    /// first ([aspis.keys.manage/1.destroy_row]).
+    [refused]
+    error unreadable_key = 9;
+
     /// How the node stands. It always answers.
     [group(watch), readonly]
     @1 status() -> (
@@ -213,7 +234,8 @@ interface identity {
         /// This node's UUID, which an administrator compares. Absent while
         /// the key service can't say.
         node: uuid?,
-        /// The realm that it belongs to or wants to join.
+        /// The realm that it belongs to or wants to join. In the state `none`
+        /// it is the one that it belonged to before `start_over`.
         domain: string<max_realm>?,
         /// That realm's fingerprint.
         fingerprint: array<u8, 32>?,
@@ -259,15 +281,20 @@ interface identity {
 
     /// The realm was repaired, or its founding node has other addresses.
     /// Without addresses the old ones stay. The number may be the present one.
+    /// **A number that was mistyped can be corrected** by another call, down to
+    /// the one that the last checked answer had. The founding node learns of a
+    /// repair from its own authorization service, and takes no higher number
+    /// here.
     [group(control)]
     @5 realm_moved(addresses: seq<address, max_addresses>, key_number: u32)
         error(not_now, bad_address, bad_key_number);
 
     /// Ends this node's identity, for good, and asks for a reboot. The node
     /// that starts then has another UUID, and an administrator has to approve
-    /// it. For a node that was removed, or whose disk was stolen. `node` is
-    /// the UUID that is to end, so that a call meant for another machine does
-    /// nothing.
+    /// it. For a node that was removed, or whose disk was stolen, or that is to
+    /// join another realm. **It then joins nothing before somebody calls
+    /// `join`.** `node` is the UUID that is to end, so that a call meant for
+    /// another machine does nothing.
     [group(control)]
-    @6 start_over(node: uuid) error(not_now, other_node, founding_node);
+    @6 start_over(node: uuid) error(not_now, other_node, founding_node, unreadable_key);
 }
