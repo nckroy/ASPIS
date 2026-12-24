@@ -9,9 +9,7 @@
 //! for those (the crate's documentation). A program without such isolation, as
 //! the boot stub is, runs the work through [`wiped`].
 
-use core::hint::black_box;
-
-use zeroize::Zeroize;
+use zeroize::zeroize_stack;
 
 /// Runs `work`, then overwrites the `OCTETS` octets of stack below the
 /// caller. That covers what `work` left there if it went less deep, which
@@ -26,7 +24,7 @@ pub fn wiped<const OCTETS: usize, T>(work: impl FnOnce() -> T) -> T {
     // Both of these start where this frame ends, so the second covers the
     // first.
     let done = below(work);
-    overwrite::<OCTETS>();
+    zeroize_stack::<OCTETS>();
     done
 }
 
@@ -34,11 +32,4 @@ pub fn wiped<const OCTETS: usize, T>(work: impl FnOnce() -> T) -> T {
 #[inline(never)]
 fn below<T>(work: impl FnOnce() -> T) -> T {
     work()
-}
-
-#[inline(never)]
-fn overwrite<const OCTETS: usize>() {
-    let mut below = [0u8; OCTETS];
-    below.zeroize();
-    black_box(&mut below);
 }
