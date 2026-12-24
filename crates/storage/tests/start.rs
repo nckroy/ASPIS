@@ -35,6 +35,9 @@ use aspis_store::{
     },
 };
 
+/// What a start says that handed the last one's seed in.
+const MIXED: &str = "the seed of the last run was mixed in";
+
 /// What a start that mounted came to.
 #[derive(Clone, PartialEq, Debug)]
 struct Up {
@@ -171,7 +174,8 @@ fn a_first_start_makes_the_volume_and_the_next_mounts_it() {
         assert!(lines[0].starts_with("mounted the volume of 2048 blocks"));
         // The page has the last run's witness, unless the boot is new.
         let resumed = "the volume is no older than the last run of the server left it";
-        assert_eq!(lines[1..], [resumed][..usize::from(!reboot)]);
+        assert_eq!(lines[1..lines.len() - 1], [resumed][..usize::from(!reboot)]);
+        assert_eq!(lines.last().unwrap(), MIXED);
         last = up;
     }
 }
@@ -679,7 +683,9 @@ fn an_entropy_service_that_ends_at_each_call() {
                 } else {
                     assert_eq!(up.seed, Ok(Seed::New), "{case}");
                     assert!(up.kept.is_some() && up.kept != had, "{case}");
-                    assert_eq!(lines.len(), 1, "{case}");
+                    let mixed = lines.iter().filter(|l| **l == MIXED).count();
+                    assert_eq!(mixed, usize::from(!next), "{case}");
+                    assert_eq!(lines.len(), 1 + mixed, "{case}");
                 }
             }
         }
@@ -714,7 +720,8 @@ fn a_seed_that_cant_be_written_stops_the_volume() {
             Ok(up) => {
                 stopped += 1;
                 assert_eq!(up.seed, Err(Error::Media), "{at}");
-                assert!(lines[1].starts_with("the new seed couldn't be written"));
+                assert_eq!(lines[1], MIXED);
+                assert!(lines[2].starts_with("the new seed couldn't be written"));
             }
         }
         disk.mend();
@@ -1059,6 +1066,7 @@ mod on_a_disk {
     /// one may be about a store that is there.
     #[test]
     fn few_ends_say_that_there_is_no_place() {
+        // `Unprotected` isn't among them: a store may be there.
         let none = [Table::ProtectiveMbr, Table::TooSmall, Table::NotFound];
         for e in Table::ALL {
             assert_eq!(End::Partition(e).is_no_place(), none.contains(&e), "{e}");
@@ -1086,6 +1094,36 @@ mod on_a_disk {
             );
             assert_eq!(r, Err(End::Partition(Table::ProtectiveMbr)));
         }
+    }
+
+    /// Sector 0 is lost, or another system's, and the table and the volume are
+    /// whole. That is no disk without a place for a store: a node that went on
+    /// quietly would hide that all it stored is out of reach.
+    #[test]
+    fn a_volume_behind_a_lost_sector_0() {
+        let s = disk(&[store(FIRST, LENGTH, 7)], 1);
+        let mut page = Page::new(None, true);
+        boot(&s, &mut page, &Outside::new(20)).unwrap();
+        let right = s.driver().shows(0, SECTOR_SIZE as u32 / 512);
+        let mut hybrid = right.clone();
+        hybrid[446 + 16 + 4] = 0x0c;
+        for sector in [hybrid, vec![0; SECTOR_SIZE]] {
+            s.world().driver.put(0, &sector);
+            let before = s.driver().shows(0, DISK as u32);
+            let out = Outside::new(21);
+            // The boot stub found nothing either, so there is no page.
+            let end = boot(&s, &mut Page::new(None, false), &out).unwrap_err();
+            assert_eq!(end, End::Partition(Table::Unprotected));
+            assert!(!end.is_no_place());
+            one_line(&out, "no partition for the store: unprotected");
+            assert!(s.driver().shows(0, DISK as u32) == before);
+        }
+        // With sector 0 as it was, the volume is there.
+        s.world().driver.put(0, &right);
+        let line = Line::new();
+        let d = Disk::open(s.clone(), &line).unwrap();
+        page.reboot(&mut partition(d, &mut Scratch::new(), &mut Outside::new(22)).unwrap());
+        assert!(!boot(&s, &mut page, &Outside::new(23)).unwrap().formatted);
     }
 
     /// No partition, two of them, and one that can't have a volume.

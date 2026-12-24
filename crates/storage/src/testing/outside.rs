@@ -21,6 +21,7 @@ use std::{
     vec::Vec,
 };
 
+use aspis_random::Heard;
 use aspis_seal::{
     Salt, Step,
     disk::DiskPage,
@@ -486,10 +487,10 @@ impl Watch for Outside {
 }
 
 impl SeedSink for Outside {
-    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered> {
         self.call(within_ms)?;
         self.0.asked.borrow_mut().push(Asked::Submit(seed.to_vec()));
-        Ok(())
+        Ok(Heard::Mixed)
     }
 }
 

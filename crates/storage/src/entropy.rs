@@ -26,7 +26,7 @@
 
 use core::cell::{Cell, RefCell};
 
-use aspis_random::{Error, KEYS, Page, PersistedSeed, Service, Waits as For};
+use aspis_random::{Error, Heard, KEYS, Page, PersistedSeed, Service, Waits as For};
 use aspis_rt::slots::CSlot;
 use aspis_session::{Caller, Kernel};
 use aspis_store::format::root::SEED_LEN;
@@ -163,14 +163,14 @@ impl<K: Kernel, P: Page> Watch for &Entropy<'_, '_, K, P> {
 impl<K: Kernel, P: Page> SeedSink for &Entropy<'_, '_, K, P> {
     /// The service drops the seed of a server that is started again in one
     /// boot, since it has mixed one in already. That is an answer too.
-    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered> {
         let limit = self.limit(within_ms);
         // The session's end is in here too.
         let heard = apart(&self.caller.kernel, limit, |_| {
             let mut source = PersistedSeed::new(&self.caller, self.grant, self.label);
             source.submit(seed, limit.count())
         });
-        heard.map(drop).map_err(why)
+        heard.map_err(why)
     }
 }
 

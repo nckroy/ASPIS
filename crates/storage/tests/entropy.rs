@@ -11,9 +11,13 @@
 #[path = "../../random/tests/common/mod.rs"]
 mod common;
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
-use aspis_random::SEED_LEN;
+use aspis_random::{Heard, SEED_LEN};
 use aspis_session::{Kernel, testing::Thread};
 use aspis_storage::{
     calls::{
@@ -125,7 +129,7 @@ fn start_with<S: SeedSink>(
 struct Itself<'w>(&'w World, Line);
 
 impl SeedSink for Itself<'_> {
-    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered> {
         (&client(self.0, &self.1)).submit(seed, within_ms)
     }
 }
@@ -309,9 +313,9 @@ fn no_clients_deadline_cuts_a_call_short() {
     w.c.takes.set(700);
     assert_eq!(e.generate_pr(&mut [0; 32], 1_000), Ok(()));
     assert_eq!(e.restores(), Some(0));
-    assert_eq!(e.submit(&[7; SEED_LEN], 1_000), Ok(()));
+    assert_eq!(e.submit(&[7; SEED_LEN], 1_000), Ok(Heard::Mixed));
     // It has one already, and says so. That is an answer.
-    assert_eq!(e.submit(&[8; SEED_LEN], 1_000), Ok(()));
+    assert_eq!(e.submit(&[8; SEED_LEN], 1_000), Ok(Heard::Dropped));
     assert_eq!(w.c.seeds.borrow().len(), 2);
 }
 
@@ -393,6 +397,84 @@ fn a_late_service_is_waited_for() {
     });
 }
 
+/// The signs are fetched again at each try of a start, not only at the first
+/// one. Here the first one gets no answer, or finds that the session has ended
+/// between two draws, and the service is back a moment later. A start that
+/// kept to its first answer would try in vain until its patience was over.
+#[test]
+fn a_start_fetches_the_signs_again() {
+    /// The service, whose sessions end once, right after the first draw that
+    /// isn't the volume's key.
+    struct Ends<'e, 'l>(&'e Client<'l>, &'e World, &'e Cell<bool>);
+    impl Random for Ends<'_, '_> {
+        fn generate_pr(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered> {
+            { self.0 }.generate_pr(out, within_ms)
+        }
+        fn generate(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered> {
+            let answer = { self.0 }.generate(out, within_ms);
+            if !self.2.replace(true) {
+                self.1.ends_sessions();
+                // The client learns of it from its next call.
+                let _ = { self.0 }.generate(&mut [0; 32], 1_000);
+            }
+            answer
+        }
+    }
+    impl Watch for Ends<'_, '_> {
+        fn generation(&mut self) -> u64 {
+            { self.0 }.generation()
+        }
+        fn restores(&mut self) -> Option<u64> {
+            { self.0 }.restores()
+        }
+        fn reseeds(&mut self) -> u64 {
+            { self.0 }.reseeds()
+        }
+        fn await_reseed(&mut self, past: u64, within_ms: u64) {
+            { self.0 }.await_reseed(past, within_ms);
+        }
+    }
+    const SOON_MS: u64 = 6_000;
+    const { assert!(SOON_MS < PATIENCE_MS / 4) };
+    both(|disk, page, new| {
+        // No answer to the first fetch, and then the service is there.
+        let mut disk_1 = SimDisk::from_image(disk.image().clone());
+        let mut page_1 = page.clone();
+        let w = Rc::new(world(1 + u64::from(new)));
+        w.c.bits();
+        w.stops();
+        let again = w.clone();
+        let when = w.node.now() + ENTROPY_MS + 500;
+        w.node.at(when, move || again.answers());
+        let (up, took) = time(&w, &mut disk_1, &mut page_1);
+        assert_eq!(up.unwrap().formatted, new);
+        assert!(took <= SOON_MS, "{took} ms");
+
+        // The session ends between two draws.
+        let (mut disk, mut page) = (disk, page);
+        let w = world(3 + u64::from(new));
+        w.c.bits();
+        let line = Line::new();
+        let entropy = client(&w, &line);
+        let ended = Cell::new(false);
+        let mut rooms = Rooms::new(MIN_BLOCKS);
+        let mut host = Host::new(&w);
+        let from = w.node.now();
+        let begun = begin(
+            &mut disk,
+            rooms.room(),
+            page.handed(),
+            Ends(&entropy, &w, &ended),
+            &line,
+            &mut host,
+        );
+        assert_eq!(begun.unwrap().formatted, new);
+        assert!(ended.get());
+        let took = w.node.now() - from;
+        assert!(took <= SOON_MS, "{took} ms");
+    });
+}
+
 /// The two halves of the seed's exchange share their time, whichever of them
 /// is slow, and also if the service dies between them. The volume keeps its
 /// seed then, and the start goes on.
@@ -401,7 +483,7 @@ fn the_exchange_has_one_limit() {
     /// A service that takes so long over the seed, and then maybe is gone.
     struct Slow<'w, 'l>(Itself<'w>, u64, bool, &'l RefCell<u64>);
     impl SeedSink for Slow<'_, '_> {
-        fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+        fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered> {
             let Slow(Itself(w, line), takes, dies, from) = self;
             *from.borrow_mut() = w.node.now();
             let r = (&client(w, line)).submit(seed, within_ms);

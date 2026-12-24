@@ -25,6 +25,7 @@ use core::{cell::Cell, fmt};
 
 use aspis_crypto::hash::Sha3_256;
 use aspis_object_id::Uuid;
+use aspis_random::Heard;
 use aspis_store::{KEY_LEN, format::root::SEED_LEN};
 
 use crate::{
@@ -153,8 +154,9 @@ impl Watch for Stream<'_> {
 }
 
 impl SeedSink for Stream<'_> {
-    fn submit(&mut self, _: &[u8; SEED_LEN], _: u64) -> Result<(), Unanswered> {
-        Ok(())
+    /// A test's numbers have no use for one.
+    fn submit(&mut self, _: &[u8; SEED_LEN], _: u64) -> Result<Heard, Unanswered> {
+        Ok(Heard::Dropped)
     }
 }
 
@@ -214,7 +216,7 @@ impl<E: Watch> Watch for Drawn<'_, E> {
 }
 
 impl<E: SeedSink> SeedSink for Drawn<'_, E> {
-    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered> {
         match self {
             Self::Stream(s) => s.submit(seed, within_ms),
             Self::Service(e) => e.submit(seed, within_ms),

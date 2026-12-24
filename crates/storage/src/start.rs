@@ -38,6 +38,7 @@ use core::fmt;
 
 use aspis_gpt::{self as gpt, Guid, Scratch};
 use aspis_object_id::Uuid;
+use aspis_random::Heard;
 use aspis_seal::Nonce;
 use aspis_store::{
     BlockDevice, Error, Numbers, Source, Store,
@@ -149,8 +150,9 @@ pub trait Random {
 
 /// The entropy service, as the source "persisted seed" sees it.
 pub trait SeedSink {
-    /// Mixes the last run's seed in. It earns no credit.
-    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered>;
+    /// Mixes the last run's seed in, and says whether it did. It earns no
+    /// credit.
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<Heard, Unanswered>;
 }
 
 /// The process: its clock and its log.
@@ -216,8 +218,9 @@ impl End {
     /// anything.
     ///
     /// **Every other end may be about a store that is there:** one behind a
-    /// table that is damaged, behind an error of the disk, or in one of two
-    /// partitions. Nobody shall overlook that.
+    /// table that is damaged, or whose sector 0 is lost
+    /// ([`gpt::Error::Unprotected`]), behind an error of the disk, or in one of
+    /// two partitions. Nobody shall overlook that.
     pub const fn is_no_place(&self) -> bool {
         use gpt::Error::{NotFound, ProtectiveMbr, TooSmall};
         matches!(self, Self::Partition(ProtectiveMbr | TooSmall | NotFound))
@@ -626,6 +629,9 @@ pub enum Seed {
 /// entropy service the last run's, and keeps a new one for the next. An
 /// error means that the volume has stopped.
 ///
+/// The log says what became of the last run's: from the disk alone nobody could
+/// tell whether it was handed in.
+///
 /// Both halves share [`SEED_MS`]. An exchange that is late does no harm: the
 /// volume keeps its seed, which is used once more.
 ///
@@ -640,8 +646,14 @@ pub fn exchange_seed<D: BlockDevice, S: Source>(
     let until = process.now_ms().saturating_add(SEED_MS);
     if let Some(seed) = store.seed() {
         // The store's own copy. No other is made.
-        if let Err(why) = sink.submit(seed, SEED_MS) {
-            return Ok(kept(why, process));
+        match sink.submit(seed, SEED_MS) {
+            Ok(Heard::Mixed) => {
+                process.log(format_args!("the seed of the last run was mixed in"));
+            }
+            Ok(Heard::Dropped) => {
+                process.log(format_args!("the seed of the last run was dropped"));
+            }
+            Err(why) => return Ok(kept(why, process)),
         }
     }
     match until.saturating_sub(process.now_ms()) {
