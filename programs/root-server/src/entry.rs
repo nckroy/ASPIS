@@ -255,7 +255,10 @@ impl<'b> Starts<'b> {
                 Outcome::Done
             }
 
-            Step::StopJob(run) => jobs::stop(self, run),
+            Step::StopJob(run) => {
+                self.lender.stops(run);
+                jobs::stop(self, run)
+            }
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),
             Step::ReadExit(run) => self.read_exit(run),
             Step::EndSessions(run) => done(cells::end_sessions(Some(&self.entry(run.entry)), run)),

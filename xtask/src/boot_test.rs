@@ -2326,6 +2326,46 @@ const QUIET: Run = Run {
     ..EMPTY
 };
 
+/// Production's table once more: the memory server faults, whose end is the
+/// node's. The root server says why, and reboots in order.
+const MEMORY_ENDS: Run = Run {
+    name: "memory-ends",
+    images: Images::Servers,
+    when: When::Nightly,
+    require: &[
+        "ended memory run 1: fault 2 at",
+        "user:1: rebooting: ended memory run 1: fault 2 at",
+        " ms, for the shutdown",
+    ],
+    reject: &["PANIC", "started memory run 2", "stays registered"],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:uses: pass ", ""),
+        (DISK_READ, "fault memory"),
+    ],
+    end: End::Reset(FAILURE),
+    off_within_s: 90,
+    ..EMPTY
+};
+
+/// The same with a memory server that the root server ends itself, as it does
+/// with one that hangs. Here a person asks for it, so the node goes on, and
+/// starts another server without it.
+const MEMORY_STOPPED: Run = Run {
+    name: "memory-stopped",
+    require: &["ended memory run 1: stopped", " ms, for the shutdown"],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:uses: pass ", ""),
+        (DISK_READ, "stop memory"),
+        ("ended memory run 1: stopped", "restart virtio-rng"),
+        ("ready virtio-rng run 2", ""),
+        (DISK_READ, "reboot"),
+    ],
+    end: End::Reset(OPERATOR),
+    ..MEMORY_ENDS
+};
+
 /// What the root server says once the watchdog is armed, in these runs.
 const ARMED: &str = "the watchdog is armed for 3000 ms, by watchdog run 1";
 /// What a boot says that may not restart the node.
@@ -2619,6 +2659,8 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..QUIET
     },
+    MEMORY_ENDS,
+    MEMORY_STOPPED,
     REGION,
     Run {
         name: "region-3g",

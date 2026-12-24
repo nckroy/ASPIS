@@ -168,6 +168,15 @@ impl Lender {
         self.run.set(run.run);
     }
 
+    /// The root server ends this run, whose threads it stops now. If it is the memory server's,
+    /// nobody asks it for anything from here on. K says nothing of such an
+    /// end, and a call would wait for its whole time, since the endpoint lasts.
+    pub fn stops(&self, run: Run) {
+        if self.server.is_some_and(|(place, _)| place == run.entry) {
+            self.run.set(0);
+        }
+    }
+
     /// The memory server's place and its session's, while it serves.
     fn session(&self) -> Option<(usize, u8)> {
         let (place, n) = self.server?;

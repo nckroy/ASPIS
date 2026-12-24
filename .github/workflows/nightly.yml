@@ -15,7 +15,8 @@
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in
 # each boot (C73), six runs of 14 to 80 s, with production's own table under
 # load (C73), with faults on 1, 4 and 8 cores and without any for a minute
-# on 1 and 4, five runs of about 100 s each, with the storage server (C22), its
+# on 1 and 4, five runs of about 100 s each, with a memory server that
+# ends (C73), two runs of 30 to 50 s, with the storage server (C22), its
 # clients on 1 and 8 cores and on the second configuration, an object larger
 # than its cache with the memory server, a partition that isn't its own, a
 # need for memory in the middle of a commit on 4 cores and on 1, and a loss of
