@@ -124,6 +124,9 @@
 //!                         or an earlier run wrote, with other --args. The
 //!                         images on it are booted, so --test-build must
 //!                         say what they are; what it writes stays
+//! --disk-serial <text>    the boot disk's serial number, at most 20 letters,
+//!                         digits and hyphens, or none for an empty text. By
+//!                         itself a disk has one made from its file's path
 //! --gdb                   start stopped, with QEMU's gdbstub on
 //!                         127.0.0.1:1234, write attach.lldb and attach.gdb
 //!                         into the run directory and print how to attach

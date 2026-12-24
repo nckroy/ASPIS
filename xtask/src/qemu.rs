@@ -6,6 +6,7 @@
 use crate::lines::{self, Phrase, Script, Send};
 use crate::link_peer::{self, Check, Peer};
 use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoch};
+use aspis_crypto::hash::Sha3_256;
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -32,6 +33,9 @@ pub const VIRTIO: &str = "disable-legacy=on,iommu_platform=on";
 pub const SCRATCH_SERIAL: &str = "ASPIS-SCRATCH-1";
 pub const SCRATCH_ID: &str = "scratch";
 const SCRATCH_SIZE: u64 = 16 << 20;
+
+/// The most octets of a disk's serial number: virtio's.
+const MAX_SERIAL: usize = 20;
 
 /// A picture of the screen that a run must give, once it has seen
 /// `expect`, and what must be true of it.
@@ -153,6 +157,11 @@ pub struct Options {
     /// Whether the disk is a USB stick, which the firmware boots from and for
     /// which ASPIS has no driver: a machine without a disk, for the node (C22).
     pub usb: bool,
+    /// The boot disk's serial number, in place of the one made from the path of
+    /// its file ([`serial_of`]): empty for a disk that has none. By it the key
+    /// service knows whether its volume is on another disk than before (ADR
+    /// 0087).
+    pub disk_serial: Option<String>,
     /// Have QEMU log every write to that disk, and every flush, in this new
     /// file, in their order: what a loss of power leaves is made from it (the
     /// `power` module). QEMU's block driver `blklogwrites` does it.
@@ -233,6 +242,7 @@ impl Default for Options {
             gpt: None,
             disk: None,
             usb: false,
+            disk_serial: None,
             write_log: None,
             gdb: None,
             log: None,
@@ -300,6 +310,7 @@ impl Options {
                 }
                 "--store-size" => o.gpt = Some(image::store_size(&value()?)?),
                 "--disk" => o.disk = Some(PathBuf::from(value()?)),
+                "--disk-serial" => o.disk_serial = Some(serial(value()?)?),
                 "--timeout" => {
                     o.timeout = Some(value()?.parse().map_err(|_| "bad --timeout")?);
                     o.timeout_given = true;
@@ -392,6 +403,42 @@ fn rtc_base(seconds: i64) -> String {
     )
 }
 
+/// A serial number that a disk of QEMU's can have.
+fn serial(text: String) -> Result<String, String> {
+    let goes = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    match text.len() <= MAX_SERIAL && text.chars().all(goes) {
+        true => Ok(text),
+        false => Err(format!(
+            "bad --disk-serial {text}; use at most {MAX_SERIAL} letters, digits and hyphens"
+        )),
+    }
+}
+
+/// The serial number of the disk in this file: 16 hexadecimal digits of a hash
+/// of the file's full path, whichever link leads there. So a disk has the same
+/// one at each boot, another disk another one, and a copy is another disk.
+pub fn serial_of(disk: &Path) -> io::Result<String> {
+    let full = fs::canonicalize(disk)?;
+    let mut hash = Sha3_256::new();
+    hash.update(b"aspis: the serial number of a disk\0");
+    hash.update(full.as_os_str().as_encoded_bytes());
+    let first = hash.finalize().into_iter().take(8);
+    Ok(first.map(|octet| format!("{octet:02x}")).collect())
+}
+
+/// The boot disk's device, for `-device`, when it isn't a USB stick.
+fn boot_device(o: &Options, disk: &Path) -> String {
+    let given = o.disk_serial.clone().map(serial);
+    let serial = given
+        .unwrap_or_else(|| serial_of(disk).map_err(|e| format!("{}: {e}", disk.display())))
+        .unwrap_or_else(|e| fail(e));
+    let serial = match serial.as_str() {
+        "" => String::new(),
+        serial => format!(",serial={serial}"),
+    };
+    format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0{serial}")
+}
+
 /// What a machine's network card is plugged into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -445,14 +492,13 @@ fn machine(config: &str) -> (&'static str, &'static str) {
 }
 
 /// The device that the boot disk is.
-fn boot_disk(usb: bool) -> Vec<String> {
-    let virtio = format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0");
-    let devices = match usb {
+fn boot_disk(o: &Options, disk: &Path) -> Vec<String> {
+    let devices = match o.usb {
         true => vec![
             "qemu-xhci,id=usb".into(),
             "usb-storage,bus=usb.0,drive=esp,bootindex=0".into(),
         ],
-        false => vec![virtio],
+        false => vec![boot_device(o, disk)],
     };
     let each = devices.into_iter();
     each.flat_map(|d| ["-device".into(), d]).collect()
@@ -848,7 +894,7 @@ pub fn start(o: &Options) -> Qemu {
     // unless `disable-legacy=on` takes it away. On a machine without an
     // IOMMU the property only offers `VIRTIO_F_ACCESS_PLATFORM`, and the
     // device uses bus addresses.
-    .args(boot_disk(o.usb))
+    .args(boot_disk(o, &disk))
     .args(if o.framebuffer {
         &["-device", "ramfb"][..]
     } else {
@@ -1455,6 +1501,40 @@ mod tests {
             }
         }
         assert!(parse("--disk").is_err());
+    }
+
+    /// A disk has the same serial number at each boot, whatever leads to it.
+    /// Another disk has another one, and a run can say which.
+    #[test]
+    fn a_disk_has_a_serial_number() {
+        let dir = std::env::temp_dir().join(format!("aspis-serial-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let [one, two, link] = ["one.img", "two.img", "link.img"].map(|name| dir.join(name));
+        fs::write(&one, b"a").unwrap();
+        fs::write(&two, b"a").unwrap();
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let first = serial_of(&one).unwrap();
+        assert!(first.len() == 16 && first.bytes().all(|c| c.is_ascii_hexdigit()));
+        fs::write(&one, b"written to").unwrap();
+        assert_eq!(serial_of(&one).unwrap(), first);
+        assert_eq!(serial_of(&link).unwrap(), first);
+        assert_ne!(serial_of(&two).unwrap(), first);
+
+        let device = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            Options::try_parse(&args).map(|o| boot_device(&o, &one))
+        };
+        let plain = format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0");
+        assert_eq!(device(&[]), Ok(format!("{plain},serial={first}")));
+        let given = device(&["--disk-serial", "DISK-2"]);
+        assert_eq!(given, Ok(format!("{plain},serial=DISK-2")));
+        assert_eq!(device(&["--disk-serial", ""]), Ok(plain));
+        for bad in ["123456789012345678901", "a,b=c", "a b", "\u{e9}"] {
+            assert!(device(&["--disk-serial", bad]).is_err(), "{bad}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(serial_of(&one).is_err());
     }
 
     #[test]
