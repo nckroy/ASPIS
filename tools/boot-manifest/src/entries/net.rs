@@ -115,8 +115,11 @@ pub const NETWORK_TIME: &str = "network-time";
 const DATAGRAMS: u32 = 4;
 const SEGMENTS: u32 = 5;
 
-/// The pages that a run may use. It never borrows. Of these its heap has 256.
-const TIME_PAGES: u32 = 1_024;
+/// The pages that a run may use. It never borrows. In the boot test it used
+/// 215 for a round. This is for all that it could ever touch: 508 of its
+/// image, 256 of which are the heap, 128 of its worker's stack, and the
+/// memory that it shares with the IP server.
+const TIME_PAGES: u32 = 768;
 
 /// In how long it must answer that it still takes calls, more than twice its
 /// longest turn: 15 s in the library, 5 s more for a draw of random octets,
