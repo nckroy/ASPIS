@@ -18,6 +18,7 @@ use core::net::Ipv6Addr;
 
 use crate::{
     Advertisement, Mac,
+    addresses::ADDRESSES,
     time::{Clock, Limit},
 };
 
@@ -36,6 +37,12 @@ pub const SOLICITATIONS: usize = 10;
 /// Most in a second for routers that haven't answered yet. Anybody can
 /// announce such routers without end.
 pub const SOLICITATIONS_NEW_ROUTERS: usize = ROUTERS;
+/// Most answers in a second to solicitations of neighbors that we know:
+/// routers that have answered us, and peers that we call. Nobody else's
+/// solicitation can use these up.
+pub const ANSWERS_KNOWN: usize = 8;
+/// So many of those are only for routers.
+pub const ANSWERS_FOR_ROUTERS: usize = 4;
 /// How long a neighbor that didn't answer is unreachable, in seconds.
 pub const DOWN_FOR: u64 = 3;
 /// How long the traffic to a stale neighbor goes on before it is asked
@@ -150,7 +157,13 @@ pub(crate) struct Neighbor {
     /// When it was last used.
     used: u64,
     unproved: bool,
+    /// Which of our addresses it was told of since when, one bit for each
+    /// place ([`Neighbors::answers`]).
+    told: (u64, u16),
 }
+
+// Each of our addresses has a bit.
+const _: () = assert!(ADDRESSES <= 16);
 
 impl Neighbor {
     /// One to look for at once.
@@ -164,6 +177,7 @@ impl Neighbor {
             asked: None,
             used: now,
             unproved,
+            told: (0, 0),
         }
     }
 
@@ -273,6 +287,7 @@ pub(crate) struct Neighbors {
     answered: Limit<SOLICITATIONS>,
     new_routers: Limit<SOLICITATIONS_NEW_ROUTERS>,
     new: Limit<SOLICITATIONS>,
+    known: Limit<ANSWERS_KNOWN>,
 }
 
 impl Neighbors {
@@ -283,6 +298,7 @@ impl Neighbors {
             answered: Limit::new(),
             new_routers: Limit::new(),
             new: Limit::new(),
+            known: Limit::new(),
         }
     }
 
@@ -342,6 +358,44 @@ impl Neighbors {
             Some(i) => Some(&mut self.router_mut(i)?.neighbor),
             None => self.others.get_mut(at.0 - ROUTERS)?.as_mut(),
         }
+    }
+
+    /// Whether a solicitation for our address in the place `own` gets one of
+    /// the answers that are kept for neighbors that we know. It says that it is
+    /// from `ip`, at the card `mac`.
+    ///
+    /// Anybody can write both, so **a neighbor has one such answer in a second
+    /// for each of our addresses.** That is as often as an honest one asks. The
+    /// answer goes to its card, so it gets it whoever asked. With another card
+    /// than the one that we know, the solicitation is a stranger's.
+    pub(crate) fn answers(
+        &mut self,
+        ip: &Ipv6Addr,
+        mac: Mac,
+        own: usize,
+        now: u64,
+        second: u64,
+    ) -> bool {
+        let known = self.iter().find(|(_, _, n)| n.ip == *ip);
+        let (at, kept) = match known {
+            Some((_, _, n)) if n.mac != Some(mac) => return false,
+            Some((at, Kind::Router, _)) => (at, 0),
+            Some((at, Kind::Known, _)) => (at, ANSWERS_FOR_ROUTERS),
+            _ => return false,
+        };
+        let Some(n) = self.get(at) else { return false };
+        let (since, told) = match n.told {
+            (since, told) if now < since.saturating_add(second) => (since, told),
+            _ => (now, 0),
+        };
+        let bit = 1 << own;
+        if told & bit != 0 || !self.known.allow(now, second, kept) {
+            return false;
+        }
+        if let Some(n) = self.get_mut(at) {
+            n.told = (since, told | bit);
+        }
+        true
     }
 
     /// Takes an entry away. A router's place is empty then.

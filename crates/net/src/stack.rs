@@ -85,8 +85,10 @@ const _: () = assert!(has_no_dhcp_port(&ROWS));
 pub const WAITING_FOR_ONE: usize = 4;
 /// Most of them that answer strangers.
 pub const WAITING_UNPROVED: usize = 8;
-/// Most answers to solicitations in a second. The defense of an address
-/// isn't counted.
+/// Most answers to solicitations in a second, but for those that only
+/// neighbors that we know can have
+/// ([`ANSWERS_KNOWN`](crate::neighbors::ANSWERS_KNOWN)). The defense of an
+/// address isn't counted.
 pub const ANSWERS: usize = 20;
 /// So many of those only answer probes for our addresses, so that a flood
 /// of other solicitations can't let another node take one of them.
@@ -406,6 +408,8 @@ pub struct Stack {
     /// The longest frame of a link that was refused.
     unfit: Option<usize>,
     mtu: usize,
+    /// The router that announced it. It ends with that.
+    mtu_from: Option<usize>,
     hop_limit: u8,
     times: Times,
     /// The router that announced them. They end with it.
@@ -461,6 +465,7 @@ impl Stack {
             link: None,
             unfit: None,
             mtu: MTU_MAX,
+            mtu_from: None,
             hop_limit: 64,
             times: Self::times(clock),
             times_from: None,
@@ -668,12 +673,12 @@ impl Stack {
         self.times = Self::times(self.clock);
         self.times_from = None;
         self.hop_limit = 64;
-        self.mtu = MTU_MAX;
-        let Some(link) = link else {
+        self.mtu = self.own_mtu();
+        self.mtu_from = None;
+        if link.is_none() {
             let line = unfit.map_or(Line::LinkDown, Line::LinkUnfit);
             return self.log(line, now, out);
-        };
-        self.mtu = link.max_frame - ETHER;
+        }
         self.log(Line::LinkUp(mac), now, out);
         let prefix = Prefix::slash_64(&Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0));
         self.add_address(LINK_LOCAL, prefix, None, now);
@@ -703,6 +708,11 @@ impl Stack {
     pub fn frame(&mut self, frame: &[u8], now: u64, out: &mut dyn Out) {
         self.hears(frame, now, out);
         self.dhcp_follows(now, out);
+    }
+
+    /// The link's own MTU.
+    fn own_mtu(&self) -> usize {
+        self.link.map_or(MTU_MAX, |l| l.max_frame - ETHER)
     }
 
     fn hears(&mut self, frame: &[u8], now: u64, out: &mut dyn Out) {
@@ -838,20 +848,21 @@ impl Stack {
             // RFC 4862, section 5.4.3: nobody hears of it yet.
             return;
         }
-        let kept = if source.is_unspecified() {
-            0
+        let second = self.clock.seconds(1);
+        let to = (source, s.link.unwrap_or(mac));
+        let (may, to) = if source.is_unspecified() {
+            (self.answers.allow(now, second, 0), None)
         } else {
-            ANSWERS_FOR_PROBES
+            // One that we know asks if we are still there. A flood of others
+            // must not cost it the answer.
+            let known = self.neighbors.answers(&to.0, to.1, at, now, second);
+            let may = known || self.answers.allow(now, second, ANSWERS_FOR_PROBES);
+            (may, Some(to))
         };
-        if !self.answers.allow(now, self.clock.seconds(1), kept) {
+        if !may {
             return count(&mut self.counts.unanswered);
         }
-        if source.is_unspecified() {
-            self.advertise(s.target, None, out);
-        } else {
-            let to = (source, s.link.unwrap_or(mac));
-            self.advertise(s.target, Some(to), out);
-        }
+        self.advertise(s.target, to, out);
     }
 
     /// Says that we have an address: to one node that asked, or to all.
@@ -1104,9 +1115,12 @@ impl Stack {
             self.times_from = router;
         }
 
+        if let Some(i) = router {
+            self.origins().for_each(|o| o.may_be_left_out(i));
+            self.announced_mtu(r, i);
+        }
         for option in r.options {
             match option {
-                NdOption::Mtu(mtu) => self.announced_mtu(mtu),
                 NdOption::Prefix(p) => {
                     if p.on_link {
                         self.announced_on_link(&p, router, now);
@@ -1135,12 +1149,31 @@ impl Stack {
         self.release(&source, now, out);
     }
 
-    fn announced_mtu(&mut self, mtu: u32) {
-        let most = self.link.map_or(MTU_MAX, |l| l.max_frame - ETHER);
-        if let Ok(mtu) = usize::try_from(mtu)
-            && (MTU_MIN..=most).contains(&mtu)
-            && mtu != self.mtu
-        {
+    /// The MTU that the router at `from` names, or that it names none any
+    /// more. One that can't be is none. Only a router that we have may set it,
+    /// and it goes with that router, so a lie doesn't outlast the next word of
+    /// the router in whose name it was told.
+    fn announced_mtu(&mut self, r: &RouterAdvertisement<'_>, from: usize) {
+        let own = self.own_mtu();
+        let named = r.options.filter_map(|o| match o {
+            NdOption::Mtu(mtu) => usize::try_from(mtu).ok(),
+            _ => None,
+        });
+        match named.filter(|mtu| (MTU_MIN..=own).contains(mtu)).last() {
+            Some(mtu) => {
+                self.mtu_from = Some(from);
+                self.set_mtu(mtu);
+            }
+            None if self.mtu_from == Some(from) => {
+                self.mtu_from = None;
+                self.set_mtu(own);
+            }
+            None => {}
+        }
+    }
+
+    fn set_mtu(&mut self, mtu: usize) {
+        if mtu != self.mtu {
             self.mtu = mtu;
             self.generation += 1;
         }
@@ -1160,9 +1193,14 @@ impl Stack {
     }
 
     /// The addresses of a prefix are on the link.
+    ///
+    /// **Only one link's prefix counts, of 64 bits, or a part of one,**
+    /// whoever announces it. Anybody can say in a router's name that whole
+    /// networks are on the link. The router doesn't know of that and never
+    /// takes it back, and for a day nothing would go through it.
     fn announced_on_link(&mut self, p: &PrefixInfo, router: Option<usize>, now: u64) {
         let ip = p.prefix.address();
-        if ip.is_unicast_link_local() || ip.is_multicast() {
+        if p.prefix.length() < 64 || ip.is_unicast_link_local() || ip.is_multicast() {
             return;
         }
         let known = |x: &Option<OnLink>| x.is_some_and(|x| x.prefix == p.prefix);
@@ -1333,6 +1371,10 @@ impl Stack {
         if self.times_from == Some(at) {
             self.times = Self::times(self.clock);
             self.times_from = None;
+        }
+        if self.mtu_from == Some(at) {
+            self.mtu_from = None;
+            self.set_mtu(self.own_mtu());
         }
     }
 
@@ -1548,17 +1590,13 @@ impl Stack {
 
     /// Whether `ip` is on the link. An announced prefix counts while a
     /// router that announced it is there, or while we have an address in
-    /// it: so nodes find each other without their router, and a router that
-    /// lied about whole networks takes the lie with it. A router that isn't a
+    /// it: so nodes find each other without their router. A router that isn't a
     /// default router can't be missed, so what it said counts for
-    /// [`SILENT_FOR`] seconds, and only for one link's prefix of 64 bits, or a
-    /// part of one.
+    /// [`SILENT_FOR`] seconds.
     fn is_on_link(&self, ip: &Ipv6Addr, now: u64) -> bool {
         let silent = self.clock.seconds(SILENT_FOR);
         let counts = |x: &OnLink| {
-            x.origin.is_alive()
-                || has_own(&self.own, &x.prefix)
-                || x.prefix.length() >= 64 && x.origin.is_told(now, silent)
+            x.origin.is_alive() || has_own(&self.own, &x.prefix) || x.origin.is_told(now, silent)
         };
         let fixed = self.config.address;
         ip.is_unicast_link_local()
@@ -1581,9 +1619,13 @@ impl Stack {
 
     /// The address to send from (RFC 6724, section 5, with rule 5.5, which
     /// RFC 10076 makes a must): one whose scope fits, one that isn't
-    /// deprecated, one in a prefix that the router on the way announced, one
-    /// that no DHCPv6 server gave, then the one that shares the most bits with
-    /// `to`. `wanted` is the client's choice, or `::`.
+    /// deprecated, one in a prefix that the router on the way announced, and
+    /// still does, one that no DHCPv6 server gave, then the one that shares the
+    /// most bits with `to`. `wanted` is the client's choice, or `::`.
+    ///
+    /// **A router that got another prefix often doesn't say that the old one
+    /// ended.** What it leaves out of its announcements comes after what it
+    /// names, or the node would send from the dead one for hours.
     ///
     /// **Nobody can check a DHCPv6 server,** so the bits of a leased address are
     /// never compared with another's. There is none while a fixed address is in
@@ -1614,11 +1656,16 @@ impl Stack {
                     gateway || same.any(|x| x.prefix == o.prefix && x.origin.is_from(at))
                 }
             };
+            let left_out = |at: usize| {
+                let life = o.lifetime.as_ref();
+                life.is_some_and(|life| life.origin.is_left_out(at))
+            };
             let shared = (o.ip.to_bits() ^ to.to_bits()).leading_zeros();
             (
                 near && !o.ip.is_unicast_link_local(),
                 o.is_deprecated(),
                 !router.is_some_and(announced),
+                router.is_some_and(left_out),
                 // Its own address comes first, as the project owner decided:
                 // see [`Stack::looks_for_a_lease`].
                 o.is_leased(),

@@ -15,7 +15,7 @@ use aspis_net::{
     testing::{
         Frame, OUR_MAC, PEER_MAC, group_of, link_option, neighbor, prefix_option, query,
         query_frame,
-        watch::{Seen, Watched},
+        watch::{Seen, Watched, to_stranger},
     },
 };
 use common::*;
@@ -343,6 +343,88 @@ fn a_flood_of_solicitations_has_a_limit() {
     assert_eq!(count_of(&taken(&mut w), 136), 1);
 }
 
+/// **A flood of solicitations costs a router and a peer that we know nothing.**
+/// Each asks if the node is still there, 3 times, a second apart (RFC 4861,
+/// section 7.3.3), and would send it nothing more without an answer.
+#[test]
+fn a_flood_of_solicitations_hides_the_node_from_nobody_it_knows() {
+    let mut w = settled(config());
+    w.frame(&announce(1, 1800, &prefix("2001:db8:1::")), w.now);
+    w.tick(w.now);
+    let frame = router_answer(&w, near(1), mac(1));
+    w.frame(&frame, w.now);
+    w.run(w.now + 3 * SECOND);
+    let (ours, own) = (w.address_in(ip("2001:db8:1::")).unwrap(), w.link_local());
+    let own = own.unwrap();
+    let peer = ip("2001:db8:1::5");
+    meet(&mut w, peer, mac(5));
+    // It answered too, and only a stranger's datagram went there.
+    let met = ip("2001:db8:1::6");
+    w.send(&to_stranger(met), b"x", w.now);
+    w.tick(w.now);
+    let frame = answer(&w, met, mac(6));
+    w.frame(&frame, w.now);
+    let start = w.now + 2 * SECOND;
+    // For whom, by address and card, an answer went out.
+    let told = |w: &mut Watched, who: Ipv6Addr, card| {
+        let frames = taken(w);
+        let seen = frames.iter().map(|f| Seen::new(f));
+        let to = |s: &Seen<'_>| s.kind == Some(136) && (s.destination, s.to) == (who, card);
+        seen.filter(to).count()
+    };
+    for round in 0..20 {
+        let t = start + round * SECOND;
+        w.run(t);
+        for n in 0..200u8 {
+            // Invented ones, and the router's and the peer's names with the
+            // liar's card.
+            for (of, who) in [(ours, near(n)), (own, near(1)), (ours, peer)] {
+                w.frame(&look(of, who, mac(200)), t);
+            }
+        }
+        taken(&mut w);
+        for (who, card) in [(near(1), mac(1)), (peer, mac(5))] {
+            for of in [ours, own] {
+                w.frame(&look(of, who, card), t);
+                assert_eq!(told(&mut w, who, card), 1, "{who} asked for {of}");
+                // Anybody can write this too, and it is no more than once.
+                w.frame(&look(of, who, card), t + 1);
+                assert_eq!(told(&mut w, who, card), 0);
+            }
+        }
+        w.frame(&look(ours, met, mac(6)), t + 1);
+        assert_eq!(told(&mut w, met, mac(6)), 0, "a stranger that answers");
+    }
+}
+
+/// Somebody asks in the names of all peers, with their cards. The answers
+/// among them stay under their own limit, and half are left for the routers.
+#[test]
+fn known_peers_leave_a_router_its_answers() {
+    let mut w = settled(config());
+    w.frame(&announce(1, 1800, &prefix("2001:db8:1::")), w.now);
+    w.tick(w.now);
+    let frame = router_answer(&w, near(1), mac(1));
+    w.frame(&frame, w.now);
+    let ours = w.link_local().unwrap();
+    for n in 10..40 {
+        w.run(w.now + SECOND);
+        meet(&mut w, near(n), mac(n));
+    }
+    let t = w.now + SECOND;
+    w.run(t);
+    for n in 0..200u8 {
+        w.frame(&look(ours, near(n), mac(200)), t);
+    }
+    taken(&mut w);
+    for n in 10..40 {
+        w.frame(&look(ours, near(n), mac(n)), t);
+    }
+    assert_eq!(count_of(&taken(&mut w), 136), 4);
+    w.frame(&look(ours, near(1), mac(1)), t);
+    assert_eq!(count_of(&taken(&mut w), 136), 1);
+}
+
 #[test]
 fn echoes_are_answered_and_have_a_limit() {
     let mut w = settled(config());
@@ -505,10 +587,11 @@ fn an_mtu_or_a_hop_limit_that_is_too_small_is_ignored() {
         (u32::MAX, 1452),
         (1280, 1232),
         (1500, 1452),
+        (100, 1452),
     ] {
         w.frame(&announce(1, 1800, &mtu(value)), w.now);
         assert_eq!(w.stack.max_payload(), payload, "MTU {value}");
-        let changed = value == 1280 || value == 1500;
+        let changed = value == 1280 || value == 1500 && payload == 1452;
         assert_eq!(w.stack.generation() != generation, changed);
         generation = w.stack.generation();
     }
@@ -527,6 +610,42 @@ fn an_mtu_or_a_hop_limit_that_is_too_small_is_ignored() {
         w.frame(&echo(near(9), ours, mac(9), b""), w.now);
         assert_eq!(taken(&mut w).last().unwrap()[21], used);
     }
+}
+
+/// An MTU goes with the router that named it: with its next announcement that
+/// names none, or with the router. So a lie in a router's name lasts until that
+/// router's next word. One that isn't in the table sets none.
+#[test]
+fn an_mtu_goes_with_its_router() {
+    let mtu = |mtu: u32| [&[5, 1, 0, 0][..], &mtu.to_be_bytes()].concat();
+    let mut w = settled(config());
+    let start = w.now;
+    let says = |w: &mut Watched, n, lifetime, options: &[u8]| {
+        w.frame(&announce(n, lifetime, options), w.now);
+        w.stack.max_payload()
+    };
+    // No default router, and none that there is a place for.
+    assert_eq!(says(&mut w, 9, 0, &mtu(1280)), 1452);
+    for n in 1..=4 {
+        assert_eq!(says(&mut w, n, 1800, &[]), 1452);
+    }
+    assert_eq!(says(&mut w, 5, 1800, &mtu(1280)), 1452);
+    // In the first one's name, whose next word mends it. Another's doesn't.
+    assert_eq!(says(&mut w, 1, 1800, &mtu(1280)), 1232);
+    assert_eq!(says(&mut w, 2, 1800, &[]), 1232);
+    assert_eq!(says(&mut w, 1, 1800, &[]), 1452);
+    // Of two that name one the last counts, and only its own end takes it away.
+    assert_eq!(says(&mut w, 1, 1800, &mtu(1280)), 1232);
+    assert_eq!(says(&mut w, 2, 1800, &mtu(1400)), 1352);
+    assert_eq!(says(&mut w, 1, 0, &[]), 1352);
+    assert_eq!(says(&mut w, 2, 0, &[]), 1452);
+    // Nobody answers, so the third is gone in time.
+    assert_eq!(says(&mut w, 3, 1800, &mtu(1300)), 1252);
+    w.run(start + 10 * SECOND);
+    assert_eq!(
+        (w.stack.routers().count(), w.stack.max_payload()),
+        (0, 1452)
+    );
 }
 
 /// 1,000 announcements with different prefixes: 6 addresses, and the rest is

@@ -676,6 +676,11 @@ impl World {
             self.digest = (self.digest ^ u64::from(*octet)).wrapping_mul(0x100_0000_01b3);
         }
         let to = Mac(frame[..6].try_into().unwrap());
+        if from < 2 && frame[54] == 135 && frame[20] == 58 {
+            // Whoever says that the whole Internet is on the link, a node
+            // sends to it through a router.
+            assert_ne!(Seen::new(&frame).target(), FAR, "looked for on the link");
+        }
         if from < 2 && !self.rng.chance(self.quality.loss) {
             self.learns(from, &frame);
         }
