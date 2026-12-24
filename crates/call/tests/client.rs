@@ -613,6 +613,8 @@ fn an_answer_can_be_cleared() {
 /// A request too long for a message goes in a memory object, which is sent
 /// again with a retry and deleted once the ID is spent.
 #[test]
+// An error is larger where another crate turns on idl-rt's `alloc`.
+#[allow(clippy::result_large_err)]
 fn a_long_request_spills() {
     let mut p = Pair::new();
     let client = p.desk.port.client_slots();
@@ -649,6 +651,8 @@ fn a_long_request_spills() {
 /// in memory, so the next one, or the end, could take it away unread. One
 /// that is too long for a message isn't sent.
 #[test]
+// An error is larger where another crate turns on idl-rt's `alloc`.
+#[allow(clippy::result_large_err)]
 fn a_long_one_way_request_is_refused() {
     let mut p = Pair::new();
     let client = p.desk.port.client_slots();
