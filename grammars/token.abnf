@@ -1,0 +1,84 @@
+; SPDX-FileCopyrightText: 2026 Nicole Roy
+; SPDX-License-Identifier: MPL-2.0
+; uses: identity-uri, json, names, object-id
+;
+; The realm's three signed tokens (ADR 0099): an access token, which says who
+; a person is; a workload identity token (WIT), which says which program this
+; is; and a workload proof token (WPT), by which the program proves that it
+; holds its key.
+;
+; Each has one exact text. The JSON has fixed members in the order of their
+; names' octets, no whitespace and no escapes. crates/token writes and reads
+; just this.
+;
+; What this grammar doesn't say, because the parts are in base64url or belong
+; to another token: that a token's header and claims are of one kind; how long
+; a token may live, and that its dates are in order; the class of an object
+; ID; that a key is one; and that the hashes, the names and the keys of the
+; three agree.
+
+; ---- The compact form (RFC 7515, section 7.1) ------------------------
+; The header, the claims and the signature, in base64url without padding.
+; The unused bits of the last character are zero.
+token           = token-part "." token-part "." token-signature
+token-part      = 1*json-b64-4 [ json-b64-2 / json-b64-3 ] / json-b64-2 / json-b64-3
+; The composite's 3,693 octets.
+token-signature = 1231json-b64-4
+
+; ---- Headers ----------------------------------------------------------
+access-header   = "{" token-alg "," token-kid "," %x22 %s"typ" %x22 ":" %x22 %s"at+jwt" %x22 "}"
+wit-header      = "{" token-alg "," token-kid "," %x22 %s"typ" %x22 ":" %x22 %s"wit+jwt" %x22 "}"
+; No kid: the key is the one in the WIT.
+proof-header    = "{" token-alg "," %x22 %s"typ" %x22 ":" %x22 %s"wpt+jwt" %x22 "}"
+
+; The composite id-MLDSA65-RSA3072-PSS-SHA512, by its OID (ADR 0015, rule 3).
+token-alg       = %x22 %s"alg" %x22 ":" %x22 %s"urn:oid:1.3.6.1.5.5.7.6.41" %x22
+token-kid       = %x22 %s"kid" %x22 ":" %x22 token-hash %x22
+
+; ---- Claims -----------------------------------------------------------
+access-claims   = "{" %x22 %s"acr" %x22 ":" %x22 token-acr %x22
+                  "," %x22 %s"aud" %x22 ":" %x22 token-realm %x22
+                  "," %x22 %s"auth_time" %x22 ":" token-date
+                  "," %x22 %s"client_id" %x22 ":" %x22 object-id-text %x22
+                  "," %x22 %s"cnf" %x22 ":{" %x22 %s"jkt" %x22 ":" %x22 token-hash %x22 "}"
+                  "," token-exp "," token-iat "," token-iss "," token-jti "," token-nbf
+                  "," %x22 %s"scope" %x22 ":" %x22 token-scope %x22
+                  "," %x22 %s"sub" %x22 ":" %x22 object-id-text %x22 "}"
+
+wit-claims      = "{" %x22 %s"cnf" %x22 ":{" %x22 %s"jwk" %x22 ":" token-jwk "}"
+                  "," token-exp "," token-iat "," token-iss "," token-jti "," token-nbf
+                  "," %x22 %s"sub" %x22 ":" %x22 identity-uri %x22 "}"
+
+proof-claims    = "{" %x22 %s"aud" %x22 ":" %x22 proof-audience %x22
+                  "," token-exp "," token-jti
+                  [ "," %x22 %s"oth" %x22 ":{" %x22 %s"access_token" %x22 ":" %x22 token-hash %x22 "}" ]
+                  "," %x22 %s"wth" %x22 ":" %x22 token-hash %x22 "}"
+
+token-exp       = %x22 %s"exp" %x22 ":" token-date
+token-iat       = %x22 %s"iat" %x22 ":" token-date
+token-iss       = %x22 %s"iss" %x22 ":" %x22 token-issuer %x22
+token-jti       = %x22 %s"jti" %x22 ":" %x22 token-id %x22
+token-nbf       = %x22 %s"nbf" %x22 ":" token-date
+
+; ---- Values -----------------------------------------------------------
+; How the person proved who they are. One closed table (ADR 0099, rule 5).
+token-acr       = %s"passphrase"
+; Seconds since 1970.
+token-date      = json-uint
+    ; constraint: at most 9223372036854775807
+token-issuer    = %s"https://" realm-domain
+token-realm     = %s"spiffe://" realm-domain
+token-scope     = scope-token *63( SP scope-token )
+    ; constraint: length at most 4096
+; 32 octets of SHA-256: a key's thumbprint (RFC 7638), or a token's hash.
+token-hash      = 10json-b64-4 json-b64-3
+; 16 random octets.
+token-id        = 5json-b64-4 json-b64-2
+; A key, in the form that its thumbprint is the hash of (RFC 7638; RFC 9964,
+; section 6). pub is RFC 10073's 2,350 octets.
+token-jwk       = "{" %x22 %s"alg" %x22 ":" %x22 %s"urn:oid:1.3.6.1.5.5.7.6.41" %x22
+                  "," %x22 %s"kty" %x22 ":" %x22 %s"AKP" %x22
+                  "," %x22 %s"pub" %x22 ":" %x22 token-pub %x22 "}"
+token-pub       = 783json-b64-4 json-b64-2
+; The object, the interface, and the version that a bind asks for.
+proof-audience  = object-id-text "/" object-id-text "/" major "." minor
