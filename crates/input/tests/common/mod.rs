@@ -3,6 +3,8 @@
 
 //! What the seeded tests share.
 
+pub mod model;
+
 /// SplitMix64.
 pub struct Rng(pub u64);
 
