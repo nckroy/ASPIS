@@ -226,23 +226,33 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           HOST: ${{ needs.host-tests.result }}
           QEMU: ${{ needs.qemu-tests.result }}
-        run: sh tools/ci/tests-passed.sh "$CODE" "$HOST" "$QEMU"
+        run: sh tools/ci/tests-passed.sh "$CODE" "Host tests" "$HOST" "Tests in QEMU" "$QEMU"
 
   # The fuzz targets (ADR 0068, rules 6 and 7; docs/design/call-language.md,
-  # "Per change"): build every target with the pinned cargo-fuzz, check
-  # the oracle, replay every seed, regression and cached corpus input
-  # once (the corpora of all eight nightly shards), fuzz the targets the change
-  # selects for 60 s each (600 s in all; each after its corpus load,
-  # which comes on top), and run the ABNF differential's self-test and
-  # 300 of its cases. Findings are uploaded for 7 days: until the first
-  # release, fuzzing runs in public and findings are fixed in the open
-  # (rule 13).
+  # "Per change"), in two jobs that run at the same time. Both build every
+  # target with the pinned cargo-fuzz and check the oracle. Then `replay`
+  # replays every seed, regression and cached corpus input once (the corpora
+  # of all eight nightly shards), and runs the ABNF differential's self-test and
+  # 300 of its cases; and `change` fuzzes the targets the change selects for
+  # 60 s each (600 s in all; each after its corpus load, which comes on top).
+  # Findings are uploaded for 7 days: until the first release, fuzzing runs in
+  # public and findings are fixed in the open (rule 13). The job `fuzz-passed`
+  # stands for both.
+  #
+  # As one job it took 31 min for 49 targets, 18 of them for the fuzzing, in
+  # pull request 63's run of 2026-12-23. For 62 targets `replay` is estimated
+  # at 18 min, and `change` at 42 if the fuzzing needs all of its own limit; on
+  # a slower runner at 25 and 48.
   fuzz:
-    name: Fuzz targets
+    name: Fuzzing (${{ matrix.part }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [replay, change]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -316,10 +326,12 @@ jobs:
           path: build/fuzz/corpus
           key: fuzz-corpus-v2-s8-none
           restore-keys: fuzz-corpus-v2-s8-
-      - run: cargo xtask fuzz replay
+      - if: matrix.part == 'replay'
+        run: cargo xtask fuzz replay
       # The seed is the run number, printed, so `cargo xtask fuzz run
       # <target> --time 60 --seed <n>` repeats a target's run.
       - name: Fuzz the targets the change selects
+        if: matrix.part == 'change'
         # Its own limit, under the job's, so a slow run fails this step and
         # the Findings upload still runs.
         timeout-minutes: 25
@@ -331,6 +343,7 @@ jobs:
           [ -x /usr/bin/time ] || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends time; }
           cargo xtask fuzz smoke --base "$BASE" --seed "$SEED"
       - name: The ABNF differential (ADR 0068, rule 6)
+        if: matrix.part == 'replay'
         run: |
           python3 -c 'import ensurepip' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-venv; }
           python3 -m venv "$RUNNER_TEMP/abnf"
@@ -342,13 +355,28 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-findings
+          name: fuzz-findings-${{ matrix.part }}
           path: |
             build/fuzz/artifacts
             build/fuzz/logs
             build/fuzz/differential
           retention-days: 7
           if-no-files-found: ignore
+
+  # The required check for both of them, by the name that the one job had. As
+  # above, it always runs, and passes only if each of the two succeeded.
+  fuzz-passed:
+    name: Fuzz targets
+    needs: [changes, fuzz]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          CODE: ${{ needs.changes.outputs.code }}
+          FUZZ: ${{ needs.fuzz.result }}
+        run: sh tools/ci/tests-passed.sh "$CODE" "Fuzz targets" "$FUZZ"
 
   # TLC over the TLA+ specs, with CI-sized constants, and trace validation
   # of ksched's donation, kipc's endpoints and eventcounts, kvm's pager

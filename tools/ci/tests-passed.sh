@@ -2,33 +2,35 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-# Whether both halves of `cargo xtask test` passed, for ci.yml's job "Host and
-# QEMU tests", which the main branch requires by that name. Each half is a job
-# of its own, and must have succeeded. It may also have been skipped, but only
-# for a change that touches only documents (code-changed.sh). A half that
-# failed, was canceled or was skipped for any other reason fails this one.
+# Whether every job that a required check of ci.yml stands for has passed: the
+# host tests and the tests in QEMU for "Host and QEMU tests", and the two halves
+# of the fuzzing for "Fuzz targets". The main branch requires those checks by
+# their names. Each job must have succeeded. It may also have been skipped, but
+# only for a change that touches only documents (code-changed.sh). One that
+# failed, was canceled or was skipped for any other reason fails the check.
 #
-# The tests in QEMU are a job with a matrix of two shards. GitHub gives them one
-# result, which is success only if each of the two succeeded.
+# GitHub gives a job with a matrix one result, which is success only if each
+# job of the matrix succeeded.
 #
-# A required check that GitHub skips passes. So that job always runs, and this
-# script decides.
+# A required check that GitHub skips passes. So those jobs always run, and
+# this script decides.
 #
-# Usage: tests-passed.sh <code> <result of the host tests> <of those in QEMU>
+# Usage: tests-passed.sh <code> (<name> <result>)...
 #
 # <code> is code-changed.sh's: "false" for a change of documents only, and
 # empty if that couldn't be told. The results are GitHub's words for a job
 # that has ended: success, failure, cancelled or skipped.
 
 set -eu
-if [ $# -ne 3 ]; then
-	echo "usage: tests-passed.sh <code> <host tests> <tests in QEMU>" >&2
+if [ $# -lt 3 ] || [ $(($# % 2)) -eq 0 ]; then
+	echo "usage: tests-passed.sh <code> (<name> <result>)..." >&2
 	exit 2
 fi
 code=$1
+shift
 
 status=0
-half() {
+while [ $# -gt 0 ]; do
 	case $2 in
 	success) echo "$1: passed" ;;
 	skipped)
@@ -44,7 +46,6 @@ half() {
 		status=1
 		;;
 	esac
-}
-half "Host tests" "$2"
-half "Tests in QEMU" "$3"
+	shift 2
+done
 exit $status

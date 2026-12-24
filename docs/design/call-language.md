@@ -2370,7 +2370,7 @@ The replay tests feed them every line of `grammars/idl.vectors`, `grammars/names
 
 ### Per change
 
-`ci.yml` has a `fuzz` job, "Fuzz targets", on `ubuntu-24.04-arm`, with a 75-minute limit. It:
+`ci.yml` has a `fuzz` job on `ubuntu-24.04-arm`, with a 60-minute limit. It runs twice at the same time, since M4's targets make one run too long: `replay` and `change`. Both install and build, `change` does the fuzzing, and `replay` the rest. The job "Fuzz targets", which the main branch requires, passes only if both did. Together they do this:
 
 - installs the pinned cargo-fuzz and cargo-deny, cached by their pins (`cargo xtask fuzz install`);
 - builds every target with `cargo fuzz build -s none`, after checking the tools, that the product lock holds no fuzz engine, and `cargo deny` on the fuzz lock; then runs the oracle probe, and writes the seeds (`cargo xtask fuzz build`);
