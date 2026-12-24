@@ -3,7 +3,7 @@
 
 # Contributing to ASPIS
 
-ASPIS is an open-source microkernel operating system for ARM64, written in Rust and modeled on Apollo AEGIS / Domain/OS. Most of it is still design: research notes, decision records and design notes. The first code, milestone M1 ("first light"), boots a UEFI stub and a kernel on QEMU and draws the kernel's console as text on the framebuffer ([build plan](docs/design/build-plan.md#m1-first-light)).
+ASPIS is an open-source microkernel operating system for ARM64, written in Rust and modeled on Apollo AEGIS / Domain/OS. It is being built, milestone by milestone, and isn't ready for use. The README says [what runs today](README.md#status), and the [build plan](docs/design/build-plan.md) what comes next.
 
 Contributions are welcome: corrections to the research and designs, discussion of open decisions, and code that follows the build plan. This guide says how the project works, how to build and test it, and what a pull request needs.
 
