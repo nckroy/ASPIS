@@ -175,7 +175,7 @@ The entropy service tests each source separately, with tests modeled on SP 800-9
      - Detecting a clone forces a new authority ([0001](../decisions/0001-object-identifiers.md), rule 5) and a reseed.
 4. **Time is the other first-boot gate.**
    - Certificates ([0020](../decisions/0020-realm-certificate-authority.md)) and tokens ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)) need trustworthy time, and the Pi 4 has no battery-backed clock.
-   - **Resolution:** enrollment waits for authenticated time as well as for the entropy gate. [0088](../decisions/0088-time-on-a-node-and-between-nodes.md) proposes how a node gets the time, and lists what waits for it (rule 8). Time between nodes is still to be built (C34b).
+   - **Resolution:** enrollment waits for authenticated time as well as for the entropy gate. [0088](../decisions/0088-time-on-a-node-and-between-nodes.md) proposes how a node gets the time, and lists what waits for it (rule 8). Of time between nodes, the clock's side is built, and the call isn't (C34b).
 5. **Reproducible tests versus real entropy.** Continuous integration wants repeatable runs, but a production node must never accept an injected seed.
    - **Resolution:** a seed hook in test builds only. Decided: [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rules 6–8.
      - Test builds are compiled with `--cfg aspis_test_build`, in a separate target directory, never as a Cargo feature.
