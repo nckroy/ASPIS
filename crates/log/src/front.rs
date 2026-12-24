@@ -24,7 +24,9 @@
 //! ```
 //!
 //! **Before [`Log::start`],** and for a server without a ring, a line goes
-//! to the kernel's ring alone, if its level is high enough for that.
+//! to the kernel's ring alone, if its level is high enough for that. The log
+//! service skips the lines there that the server's own ring has too, so a line
+//! that its ring doesn't have shows it ([`copied`]).
 //!
 //! A line takes some 1.4 KiB of stack.
 
@@ -52,6 +54,19 @@ pub const NAME: usize = MAX_WRITER as usize;
 pub const SERIAL: usize = 512;
 /// How many lines about calls a server writes in a minute.
 pub const CALLS_A_MINUTE: u64 = 10;
+
+/// What a line of the kernel's ring says after the server's name if the
+/// server's own ring dropped it.
+pub const ONLY_HERE: &str = "(only here) ";
+
+/// Whether a line of the kernel's ring is a copy of one in the ring of the
+/// server of this name, if it has one. What the server said before
+/// [`Log::start`] has no name before it, and what its ring dropped has
+/// [`ONLY_HERE`].
+pub fn copied(name: &str, line: &str) -> bool {
+    let text = line.strip_prefix(name).and_then(|l| l.strip_prefix(": "));
+    text.is_some_and(|text| !text.starts_with(ONLY_HERE))
+}
 
 /// What the front end needs of the kernel.
 pub trait Kernel {
@@ -267,11 +282,14 @@ impl<R: Words, C: Words, K: Kernel> Log<R, C, K> {
         // An error is the cut.
         let _ = text(&mut said);
         record.text = said.as_str().into();
-        if self.ring.started() {
+        let has_ring = self.ring.started();
+        let mut kept = false;
+        if has_ring {
             let mut octets = [0; RECORD];
             let length = record::encode(&record, &mut octets).unwrap_or(0);
             let octets = octets.get(..length).unwrap_or(&[]);
-            if !octets.is_empty() && self.ring.push(octets).is_some() {
+            kept = !octets.is_empty() && self.ring.push(octets).is_some();
+            if kept {
                 self.counters.add(LINES, 1);
             }
         }
@@ -280,16 +298,17 @@ impl<R: Words, C: Words, K: Kernel> Log<R, C, K> {
                 line.level,
                 said.as_str(),
                 failed.map(|f| (action.as_str(), f.outcome)),
+                has_ring && !kept,
             );
         }
     }
 
     /// Offers the line to the kernel's ring, once.
-    fn offer(&self, level: Level, text: &str, call: Option<(&str, Option<u32>)>) {
+    fn offer(&self, level: Level, text: &str, call: Option<(&str, Option<u32>)>, only_here: bool) {
         let refused = self.refused.swap(0, Relaxed);
         let mut line = Text::<SERIAL>::new(SERIAL);
         // An error is the cut.
-        let _ = self.serial_line(&mut line, refused, text, call);
+        let _ = self.serial_line(&mut line, refused, text, call, only_here);
         let line = if line.is_empty() { "-" } else { line.as_str() };
         if !self.kernel.offer(level, line) {
             self.refused.fetch_add(refused.saturating_add(1), Relaxed);
@@ -303,12 +322,16 @@ impl<R: Words, C: Words, K: Kernel> Log<R, C, K> {
         refused: u32,
         text: &str,
         call: Option<(&str, Option<u32>)>,
+        only_here: bool,
     ) -> fmt::Result {
         let len = usize::from(self.name_len.load(Acquire));
         if len > 0 {
             let name = to_octets(self.name.each_ref().map(|w| w.load(Relaxed)));
             let name = core::str::from_utf8(name.get(..len).unwrap_or(&[]));
             write!(to, "{}: ", name.unwrap_or("?"))?;
+        }
+        if only_here {
+            to.write_str(ONLY_HERE)?;
         }
         match refused {
             0 => {}
