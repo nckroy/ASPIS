@@ -210,6 +210,8 @@ pub struct Entry {
     conditions: Vec<Condition>,
     /// The timeout of the watchdog that it drives.
     watches: Option<u32>,
+    /// The core that it needs for itself.
+    trusts: Option<u16>,
 }
 
 impl Entry {
@@ -268,6 +270,7 @@ impl Entry {
             environment: Vec::new(),
             conditions: Vec::new(),
             watches: None,
+            trusts: None,
         }
     }
 
@@ -548,6 +551,14 @@ impl Entry {
         self.env("WATCHES", "1")
     }
 
+    /// What it does on `core` nobody may time, so the manifest names that
+    /// core as the trusted one: no untrusted program gets a share of it. A
+    /// node with fewer cores has none.
+    pub fn trusts(mut self, core: u16) -> Entry {
+        self.trusts = Some(core);
+        self
+    }
+
     pub fn stop_within_ms(mut self, ms: u32) -> Entry {
         self.record.stop_within_ms = ms;
         self
@@ -642,7 +653,12 @@ pub fn manifest_with(
     let mut previous = None;
     let mut records = Vec::new();
     let mut watchdog = None;
+    let mut trusted_core = None;
     for e in entries {
+        if let Some(core) = e.trusts {
+            let other = trusted_core.replace(core);
+            assert!(other.is_none_or(|c| c == core), "two trusted cores");
+        }
         if let Some(timeout_ms) = e.watches {
             let by = e.record.name.clone();
             let other = watchdog.replace(types::Watchdog { by, timeout_ms });
@@ -671,6 +687,6 @@ pub fn manifest_with(
             phase_ms: Array(seq(phases_ms.to_vec())),
         },
         watchdog,
-        trusted_core: None,
+        trusted_core,
     }
 }
