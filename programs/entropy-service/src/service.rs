@@ -9,19 +9,27 @@
 //! number of the grant. A session says none of that by itself. So [`Binds`],
 //! which decides each bind, gives the session a number of its own as its
 //! object, with the grant's in it ([`Asker`]).
+//!
+//! **In a shutdown** the root server's `stop` clears every secret of the
+//! logic and of this server, and there is no output after it (ADR 0081, rule
+//! 4.8). The interfaces say what clients and sources hear then. The kernel
+//! clears the rest of the process's memory when its job ends.
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use aspis_call::authorize::{Authorizer, Bootstrap, Decision, Denied, Objects};
 use aspis_call::grants::Grant;
 use aspis_call::limits::Served;
 use aspis_call::server::{Host, Service};
 use aspis_call::session::{Object, Session};
-use aspis_driver::server::{Itself, LIFECYCLE as LIFECYCLE_SERVED, idle};
+use aspis_driver::server::{Itself, LIFECYCLE as LIFECYCLE_SERVED};
 use aspis_driver::{no_streams, now_ms};
 use aspis_entropy::limits::OUTPUT;
 use aspis_entropy::source::ROWS;
 use aspis_entropy::{Entropy, Kind, Refusal, Refused, SourceStatus, State};
 use aspis_interfaces::aspis::bind::v1::methods::bind;
 use aspis_interfaces::aspis::entropy::{source::v1 as source, v1 as entropy};
+use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_rt::slots::CSlot;
 use idl_rt::cap::CapArg;
 use idl_rt::channel::{Ctx, Fail, Request, Responder};
@@ -51,9 +59,17 @@ pub static SERVED: [Served; 3] = [
     LIFECYCLE_SERVED,
 ];
 pub const SOURCE: u8 = 1;
-/// The root server's question whether the service still takes calls (ADR 0082,
-/// rule 7). No grant may give it (`crates/boot`, rule 23).
+/// What the root server asks: whether the service still takes calls (ADR 0082,
+/// rule 7), and in a shutdown to stop. No grant may give it (`crates/boot`, rule 23).
 pub const LIFECYCLE: u8 = 2;
+
+/// Whether the root server stopped the service. The sampler reads it: what its
+/// sources hear then says nothing of their tests.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_ending() -> bool {
+    ENDING.load(Ordering::Relaxed)
+}
 
 const _: () = {
     assert!(OUTPUT == entropy::consts::MAX_OUTPUT as usize);
@@ -209,8 +225,7 @@ impl Service<CSlot> for Randomness {
     ) {
         self.octets.zeroize();
         if served == LIFECYCLE {
-            // The logic never hears of it, nor does the seed hook.
-            return idle(req, resp);
+            return lifecycle::dispatch(self, req, resp);
         }
         self.asker = Asker::of(host.session());
         #[cfg(feature = "hook")]
@@ -415,5 +430,28 @@ impl source::Server for Randomness {
                 },
             ))),
         }
+    }
+}
+
+impl lifecycle::Server for Randomness {
+    type Cap = CSlot;
+
+    /// The last answer's secret is cleared already, as before every request.
+    fn stop<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::stop::Request<'a>,
+    ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        ENDING.store(true, Ordering::Relaxed);
+        self.entropy.stop();
+        aspis_session::lifecycle::stop()
+    }
+
+    fn alive<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: lifecycle::methods::alive::Request<'a>,
+    ) -> Result<lifecycle::methods::alive::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
+        aspis_session::lifecycle::alive()
     }
 }

@@ -17,6 +17,13 @@ edition 2026;
 //! credited entropy, and from a restore until its next full reseed, there is
 //! no output at all.
 //!
+//! **In a shutdown the service ends before the power goes.** It clears its
+//! state, and gives no output again in this boot (ADR 0081, rule 4.8). Every
+//! request for output is refused with `not_yet`, which names `gate`, and
+//! `status` says that the gate isn't open. `gate`'s eventcount doesn't
+//! advance again, so a client that waits for it waits until it is ended
+//! itself. A client's own generator may run on: the generation is the same.
+//!
 //! **The methods that give secrets are `[idempotent]`,** so that no server
 //! keeps an answer to send it again. A repeat gets other octets, which are as
 //! good.
@@ -38,7 +45,8 @@ interface entropy {
 
     /// What a refused request waits for.
     enum waits: u8 {
-        /// The generator's first seed. `wait_points`' `gate` advances once.
+        /// The generator's first seed. `wait_points`' `gate` advances with
+        /// it, once in a boot. After a shutdown's stop there is none to come.
         gate = 1,
         /// 256 bits from physical sources alone. `physical` advances when
         /// they are there.

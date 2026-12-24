@@ -10,7 +10,9 @@ use aspis_crypto::{drbg::HmacDrbg, hash::sha512};
 use aspis_entropy::{
     Kind, Refusal, Refused, Signal, State, Waits,
     pool::{CARRY, FIRST, Input, NEXT, Pool},
+    model::World,
     service::{PERSONALIZATION, RESEED, interval},
+    source::USED,
 };
 use common::{Bench, Rng};
 
@@ -503,5 +505,67 @@ fn the_persisted_seed_counts_at_once() {
         assert_ne!(none, one);
         assert_ne!(one, draw(Some(&[2; 64]), before));
         assert_eq!(one, draw(Some(&[1; 64]), before));
+    }
+}
+
+/// After the node's shutdown stopped it, the service gives nothing more,
+/// whatever its sources give and the platform does, and it tells nobody that
+/// it could. That holds before the gate, behind it, in a pause, and while a
+/// client waits for physical entropy.
+#[test]
+fn a_stop_is_for_good() {
+    type Before = fn(&mut Bench);
+    let befores: [(&str, Before); 4] = [
+        ("before the gate", |b| {
+            b.fresh(Kind::VirtioRng, 512).unwrap();
+            assert_eq!(b.draw(), Err(GATE));
+        }),
+        ("behind it", |b| b.opens()),
+        ("in a pause", |b| {
+            b.opens();
+            b.world.restores += 1;
+            assert_eq!(b.draw(), Err(Refusal::NotYet(Waits::Reseed)));
+        }),
+        ("waiting", |b| {
+            b.opens();
+            assert_eq!(b.draw_pr(), Err(PHYSICAL));
+        }),
+    ];
+    for (what, before) in befores {
+        let mut b = Bench::new();
+        before(&mut b);
+        let was = b.status();
+        b.signals();
+        for _ in 0..2 {
+            b.service.stop();
+            let s = b.status();
+            // No client waits for anything, and nothing is left.
+            assert_eq!((s.open, s.waits_for), (false, None), "{what}");
+            assert_eq!((s.credit, s.physical), (0, 0), "{what}");
+            // A client's own generator runs on.
+            assert_eq!(s.generation, was.generation, "{what}");
+            for _ in 0..10 {
+                b.now += 100_000;
+                for kind in USED {
+                    assert_eq!(b.fresh(kind, 512), Err(Refused::Stopped), "{what}");
+                }
+                assert_eq!((b.draw(), b.draw_pr()), (Err(GATE), Err(GATE)), "{what}");
+                let mut world = World::default();
+                world.restores = b.world.restores;
+                let child = b.service.child(0, b.now, &mut world);
+                assert_eq!(child.map(|_| ()), Err(GATE), "{what}");
+            }
+            assert_eq!(b.signals(), [], "{what}");
+            assert_eq!(b.status().waits_for, Some(Waits::Gate), "{what}");
+        }
+        // A bad length is still that.
+        let r = b.service.generate(0, &mut [], b.now, &mut b.world);
+        assert_eq!(r, Err(Refusal::BadLength));
+        // A restore is still told, since the clients' own generators have to
+        // stop at one, and it opens nothing.
+        b.world.restores += 1;
+        assert_eq!(b.fresh(Kind::Rndrrs, 512), Err(Refused::Stopped));
+        assert_eq!(b.signals(), [Signal::Generation(was.generation + 1)]);
+        assert_eq!(b.draw(), Err(GATE), "{what}");
     }
 }

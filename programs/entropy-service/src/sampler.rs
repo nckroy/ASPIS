@@ -34,6 +34,7 @@ use zeroize::Zeroize;
 
 use crate::code;
 use crate::outside::Points;
+use crate::service::is_ending;
 use crate::worker::Made;
 
 use source::errors::Error;
@@ -269,12 +270,15 @@ pub extern "C" fn sampler(_: u64) -> ! {
             && r.is_due(&kernel)
             && !r.round(&kernel, &mut samples, &g.log)
         {
-            say!(g.log, "RNDRRS failed its tests for good");
+            if !is_ending() {
+                say!(g.log, "RNDRRS failed its tests for good");
+            }
             register = None;
         }
         jitter(&mut samples);
         // It is the tick, whatever the answer.
-        if clock.submit(&mut samples) == Answer::Stopped && !clock_stopped {
+        let stopped = clock.submit(&mut samples) == Answer::Stopped;
+        if stopped && !clock_stopped && !is_ending() {
             say!(g.log, "the clock's jitter failed its tests for good");
             clock_stopped = true;
         }

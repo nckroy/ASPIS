@@ -23,10 +23,11 @@
 //! [`run`] makes every step on the service and on the
 //! [`model`](crate::model), and checks with `assert!` that they come to the
 //! same: each answer, each octet of output, each signal, and the status. The
-//! four rules of [`Pair`] are checked beside that, most of all that there is
+//! five rules of [`Pair`] are checked beside that, most of all that there is
 //! no output before 384 credited bits. At the end, a source that isn't
 //! stopped must get the service to answer within a number of submissions
-//! that has a limit.
+//! that has a limit, unless the service itself was stopped: then no source
+//! gets it to answer.
 
 use crate::{
     limits::SUBMISSION,
@@ -67,6 +68,8 @@ pub mod op {
     pub const RESUME: u8 = 6;
     /// The machine's generation ID becomes `a`, or goes away if `b` is odd.
     pub const MACHINE: u8 = 7;
+    /// The node shuts down.
+    pub const STOP: u8 = 8;
 }
 
 /// What a source hands in.
@@ -123,6 +126,8 @@ pub enum Event {
     NewMachine,
     /// Every source that earns credit is stopped at the end.
     Dead,
+    /// The service was stopped.
+    Ended,
 }
 
 /// A source's stream: 64-bit words, no two alike.
@@ -257,6 +262,10 @@ fn one(
             pair.world.machine = (b % 2 == 0).then_some([a; 16]);
             Event::NewMachine
         }
+        op::STOP => {
+            pair.stop();
+            Event::Ended
+        }
         _ => {
             pair.status();
             return;
@@ -268,9 +277,24 @@ fn one(
 /// Whatever happened, a source that isn't stopped gets the service to answer
 /// again, with fresh octets alone: at most a start-up test and a first seed,
 /// so three submissions of the longest length, and one more for the last one
-/// of its words that a short submission left.
+/// of its words that a short submission left. After a stop, nothing does.
 fn ends_well(pair: &mut Pair, streams: &mut [Stream; 8], events: &mut Vec<Event>) {
     let sources = pair.status().sources;
+    if pair.is_stopped() {
+        for of in 0..KINDS.len() {
+            streams[of].at = 1 << 40;
+            for _ in 0..4 {
+                let samples = streams[of].octets(of, SUBMISSION);
+                assert_eq!(pair.submit(KINDS[of], 9, &samples), Err(Refused::Stopped));
+            }
+        }
+        let refused = Err(Refusal::NotYet(Waits::Gate));
+        assert_eq!(pair.generate(32), refused);
+        assert_eq!(pair.generate_pr(32), refused);
+        assert_eq!(pair.child(), refused);
+        assert!(!pair.status().open);
+        return;
+    }
     let alive = sources
         .iter()
         .find(|s| s.kind.credit() > 0 && s.state != State::Stopped);

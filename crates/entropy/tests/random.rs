@@ -20,14 +20,19 @@ use common::{Rng, each, runs};
 /// Operations of a sequence.
 const STEPS: u64 = 200;
 
-/// A sequence in which most things go well, so that it gets past the gate.
+/// A sequence in which most things go well, so that it gets past the gate. In
+/// one of eight the service is stopped somewhere on the way.
 fn sequence(rng: &mut Rng) -> Vec<u8> {
+    let stop = (rng.below(8) == 0).then(|| rng.below(STEPS));
     let mut data = vec![rng.below(4) as u8 & (flags::FIRMWARE | flags::MACHINE)];
     // How often something goes wrong is each sequence's own.
     let trouble = [0, 40, 12, 4][rng.below(4) as usize];
     // So is what its hardware gives at a time.
     let lengths = [0, 0, 1, 2, 3, 4, 5, 6][rng.below(8) as usize];
-    for _ in 0..STEPS {
+    for step in 0..STEPS {
+        if stop == Some(step) {
+            data.extend([op::STOP, 0, 0, 0]);
+        }
         let wrong = trouble > 0 && rng.below(trouble) == 0;
         let step: [u8; STEP] = match rng.below(16) {
             0..=6 => {
@@ -103,6 +108,7 @@ fn sequences_against_the_model() {
         (Event::Resumed, n / 2),
         (Event::NewMachine, n / 2),
         (Event::Dead, n / 200),
+        (Event::Ended, n / 16),
     ] {
         let count = met.get(&event).copied().unwrap_or(0);
         assert!(count > least, "{event:?}: {count} in {n} runs");

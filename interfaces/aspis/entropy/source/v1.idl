@@ -35,8 +35,9 @@ interface source {
     [refused]
     error not_wanted = 1;
 
-    /// This source failed its health tests for good, and isn't used again in
-    /// this boot. The samples were dropped.
+    /// The service takes nothing more from this source in this boot: the
+    /// source failed its health tests for good, or the node shuts down and
+    /// the service has stopped. The samples were dropped.
     [refused]
     error stopped = 2;
 

@@ -130,6 +130,8 @@ pub struct Model {
     pool: Vec<u8>,
     drbg: Option<HmacDrbg>,
     paused: bool,
+    /// The service was stopped.
+    ended: bool,
     sources: [Source; ROWS],
     generation: u64,
     reseeded: u64,
@@ -154,6 +156,7 @@ impl Model {
             pool: FIRST.to_vec(),
             drbg: None,
             paused: false,
+            ended: false,
             sources: Default::default(),
             generation: 0,
             reseeded: 0,
@@ -214,6 +217,7 @@ impl Model {
         let s = &self.sources[at];
         USED[at].credit() > 0
             && !s.stopped
+            && !self.ended
             && (!s.healthy
                 || self.drbg.is_none()
                 || self.paused
@@ -291,7 +295,8 @@ impl Model {
         } else {
             RESEED_BITS
         };
-        if (self.drbg.is_none() || self.paused) && self.total() >= needs {
+        let blocked = self.drbg.is_none() || self.paused;
+        if blocked && !self.ended && self.total() >= needs {
             self.reseed(now);
         }
     }
@@ -331,7 +336,7 @@ impl Model {
             return Err(Refused::Stopped);
         };
         let s = &mut self.sources[at];
-        if s.stopped {
+        if s.stopped || self.ended {
             return Err(Refused::Stopped);
         }
         if s.session != Some(session) {
@@ -372,6 +377,19 @@ impl Model {
         }
         self.settle(now);
         Ok(self.wants(at, now))
+    }
+
+    /// Forgets all that gives output or credit. What `status` tells of the
+    /// sources' states and alarms stays.
+    pub fn stop(&mut self) {
+        self.ended = true;
+        self.pool = FIRST.to_vec();
+        (self.drbg, self.paused) = (None, false);
+        (self.waiting, self.refused) = (None, false);
+        for s in &mut self.sources {
+            s.earned = 0;
+            s.spent = s.run.len();
+        }
     }
 
     fn blocked(&mut self, now: u64) -> Option<Refusal> {
@@ -483,13 +501,14 @@ impl Model {
 /// The service beside its model. Each call is made on both, and must come to
 /// the same.
 ///
-/// Beside that it holds the service to four rules that don't rest on the
+/// Beside that it holds the service to five rules that don't rest on the
 /// model's way through a call:
 ///
 /// - the gate opens once, and not before a source gave 384 octets more than a
 ///   start-up test, counted from the start or the last restore; and there is
 ///   no output before it;
 /// - no output between a restore and 256 such octets;
+/// - no output, and no gate, after a stop;
 /// - no two outputs of eight octets or more are equal;
 /// - a source that was sent away finds demand's count moved once it is
 ///   wanted.
@@ -502,6 +521,7 @@ pub struct Pair {
     since: [u64; ROWS],
     /// Whether the gate is open, and the restores that were noticed.
     opened: bool,
+    ended: bool,
     seen: (u64, Option<[u8; 16]>),
     outputs: std::collections::BTreeSet<Vec<u8>>,
     /// Demand's counts, and each source's count when it was sent away.
@@ -524,6 +544,7 @@ impl Pair {
             now: 0,
             since: [0; ROWS],
             opened: false,
+            ended: false,
             outputs: Default::default(),
             demand: [0; ROWS],
             away: [None; ROWS],
@@ -542,6 +563,7 @@ impl Pair {
                     let most = self.most();
                     assert!(most >= GATE_BITS.into(), "the gate opens at {most} bits");
                     assert!(!self.opened, "the gate opens twice");
+                    assert!(!self.ended, "the gate opens after a stop");
                     self.opened = true;
                 }
                 _ => {}
@@ -603,6 +625,18 @@ impl Pair {
         got
     }
 
+    /// The node shuts down. It looks at nothing, and tells nobody.
+    pub fn stop(&mut self) {
+        self.model.stop();
+        self.service.stop();
+        self.ended = true;
+        self.same();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.ended
+    }
+
     /// The most bits that the sources can have earned.
     fn most(&self) -> u64 {
         let earned = |at: usize| match USED[at].credit() {
@@ -614,6 +648,7 @@ impl Pair {
 
     fn output(&mut self, got: &[u8]) {
         assert!(self.opened, "output before the gate");
+        assert!(!self.ended, "output after a stop");
         let most = self.most();
         assert!(most >= RESEED_BITS.into(), "output after {most} bits");
         if got.len() >= 8 {

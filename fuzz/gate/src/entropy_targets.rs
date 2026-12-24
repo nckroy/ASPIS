@@ -35,6 +35,7 @@ kinds! {
         Event::Resumed => "resumed",
         Event::NewMachine => "new-machine",
         Event::Dead => "dead",
+        Event::Ended => "ended",
     }
 }
 
@@ -210,6 +211,29 @@ pub fn entropy_core_seeds() -> Vec<(String, Vec<u8>)> {
                     [op::GENERATE, 1, 2, 0],
                     [op::GENERATE, 0, 2, 0],
                     [op::GENERATE_PR, 0, 3, 0],
+                ],
+            ),
+        ),
+        (
+            "ended",
+            script(
+                0,
+                &[
+                    opens,
+                    draw,
+                    physical,
+                    [op::STOP, 0, 0, 0],
+                    status,
+                    draw,
+                    physical,
+                    child,
+                    fresh(3, VIRTIO),
+                    resume,
+                    fresh(3, RNDRRS),
+                    draw,
+                    [op::STOP, 0, 0, 0],
+                    tick(60),
+                    draw,
                 ],
             ),
         ),

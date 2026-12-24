@@ -6,7 +6,7 @@
 
 mod common;
 
-use aspis_entropy::{Entropy, Kind, Refused, Signal, model::World};
+use aspis_entropy::{Entropy, Kind, Refusal, Refused, Signal, Waits, model::World};
 use common::{Bench, Rng, each};
 
 fn hooked(seed: &[u8]) -> Bench {
@@ -149,6 +149,23 @@ fn a_restore_doesnt_pause() {
     assert_ne!(run(1).0, run(0).0);
     assert_eq!(run(1).1, [Signal::Generation(2), Signal::Reseeded]);
     assert_eq!(run(1).2, 1);
+}
+
+/// A stop ends the hook too: its gate was open from the start, and closes.
+#[test]
+fn a_stop_ends_the_hook() {
+    let mut b = hooked(&[1; 64]);
+    b.draw().unwrap();
+    b.signals();
+    b.service.stop();
+    assert!(!b.status().open);
+    b.service.begin(3, [1; 16]);
+    let gate = Err(Refusal::NotYet(Waits::Gate));
+    assert_eq!((b.draw(), b.draw_pr()), (gate, gate));
+    assert_eq!(b.fresh(Kind::Jitter, 512), Err(Refused::Stopped));
+    b.world.restores += 1;
+    assert_eq!(b.draw(), gate);
+    assert_eq!(b.signals(), [Signal::Generation(2)]);
 }
 
 /// 32 to 64 octets are a seed.

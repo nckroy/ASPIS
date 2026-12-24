@@ -13,6 +13,8 @@
 //!    says that there is physical entropy.
 //!
 //! A submission does step 2 once more at its end, so its bits count at once.
+//!
+//! [`Entropy::stop`] ends all of it for good, when the node shuts down.
 
 use aspis_crypto::Zeroizing;
 
@@ -121,6 +123,8 @@ enum Root {
     /// A restore came, or one seed has answered all that it may. The
     /// generator waits for a full reseed.
     Paused(Generator),
+    /// The service was stopped ([`Entropy::stop`]). Nothing leads out of this.
+    Ended,
 }
 
 /// A source.
@@ -215,6 +219,28 @@ impl Entropy {
         Some(service)
     }
 
+    /// The node shuts down: clears every secret, and closes the gate for good
+    /// (ADR 0081, rule 4.8). From here on no request gets output, whatever a
+    /// source gives or the platform does, and every source is stopped. It
+    /// waits for nothing, and a second one changes nothing.
+    ///
+    /// Restores are noticed as before, since a client's own generator runs on
+    /// and must stop at one.
+    pub fn stop(&mut self) {
+        // What is replaced clears itself.
+        self.root = Root::Ended;
+        self.pool = Pool::new();
+        for (row, kind) in self.rows.iter_mut().zip(USED) {
+            row.health = Row::new(kind).health;
+        }
+        self.waiting = None;
+        self.refused = false;
+        #[cfg(feature = "hook")]
+        {
+            self.hook = None;
+        }
+    }
+
     /// The next call for `client` is its request `id`, which the client may
     /// have made before: then it gets the same octets again. Without the
     /// seed set, it does nothing.
@@ -244,6 +270,9 @@ impl Entropy {
         let Some(at) = kind.row() else {
             return Err(Refused::Stopped);
         };
+        if matches!(self.root, Root::Ended) {
+            return Err(Refused::Stopped);
+        }
         let row = &mut self.rows[at];
         if row.state == State::Stopped {
             return Err(Refused::Stopped);
@@ -388,12 +417,11 @@ impl Entropy {
     pub fn status(&mut self, now: u64, out: &mut impl Outside) -> Status {
         self.look(out);
         self.demands(now, out);
+        let open = matches!(self.root, Root::Open(_) | Root::Paused(_));
         #[cfg(feature = "hook")]
-        let open = self.hook.is_some() || !matches!(self.root, Root::Sealed);
-        #[cfg(not(feature = "hook"))]
-        let open = !matches!(self.root, Root::Sealed);
+        let open = open || self.hook.is_some();
         let waits_for = match self.root {
-            Root::Sealed if self.refused => Some(Waits::Gate),
+            Root::Sealed | Root::Ended if self.refused => Some(Waits::Gate),
             Root::Paused(_) if self.refused => Some(Waits::Reseed),
             _ => self.waiting.filter(|w| !w.told).map(|_| Waits::Physical),
         };
@@ -433,7 +461,7 @@ impl Entropy {
         }
         match &mut self.root {
             Root::Open(g) => Ok(g),
-            Root::Sealed => Err(Refusal::NotYet(Waits::Gate)),
+            Root::Sealed | Root::Ended => Err(Refusal::NotYet(Waits::Gate)),
             Root::Paused(_) => Err(Refusal::NotYet(Waits::Reseed)),
         }
     }
@@ -472,6 +500,10 @@ impl Entropy {
             Root::Paused(mut g) => {
                 g.reseed(&digest[..], RESEED);
                 (g, Some(Signal::Reseeded))
+            }
+            Root::Ended => {
+                self.root = Root::Ended;
+                return;
             }
         };
         self.root = Root::Open(root);
@@ -577,7 +609,7 @@ impl Entropy {
         let needs = match self.root {
             Root::Sealed => GATE_BITS,
             Root::Paused(_) => RESEED_BITS,
-            Root::Open(_) => return,
+            Root::Open(_) | Root::Ended => return,
         };
         if self.pool.total() >= needs {
             self.reseed(now, out);
@@ -599,7 +631,8 @@ impl Entropy {
             return false;
         }
         let row = &self.rows[at];
-        if USED[at].credit() == 0 || row.state == State::Stopped {
+        let stopped = row.state == State::Stopped || matches!(self.root, Root::Ended);
+        if USED[at].credit() == 0 || stopped {
             return false;
         }
         let starting = matches!(row.state, State::Absent | State::Starting);
