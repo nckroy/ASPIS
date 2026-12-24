@@ -4,7 +4,7 @@
 # 0086. Key records and the key service
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-23
+- **Date:** 2026-12-22, updated 2026-12-24
 
 ## Context
 
@@ -62,7 +62,7 @@ C25's work has six steps. The first two and the interface files of the third are
 ## Decision
 
 1. **One service on each node holds its keys.**
-   - The key service makes, stores and uses every private key that the node keeps. The CAs, the authorization service, and later signers hold a capability to sign with one key each, and never see it. Besides it, only the network server does cryptography ([0003](0003-hybrid-post-quantum-cryptography.md), rule 6).
+   - The key service makes, stores and uses every private key that the node keeps. The CAs, the authorization service, and later signers hold a capability to sign with one key each, and never see it. Others do cryptography only with keys that are their own: the network server for its connections, the storage server for its volume, and before the kernel runs the boot stub, which opens the disk ([0003](0003-hybrid-post-quantum-cryptography.md), rule 6).
    - **It is an active server, with processor time of its own.** [0051](0051-scheduling-timers-and-deadlines.md), rule 3 asks why. A signature is longer than one message between processes holds, and a passive server can't give a long reply. It takes about 3 ms, more than a client's usual budget of 1 or 2 ms, so a call on the client's time would be cut short. And the service calls the entropy and storage servers, which a passive server may not do.
    - The cost: clients wait in a queue, in order of priority, and the service needs a share of a core. One thread signs for everybody. Whoever starts many handshakes must limit how many ask at once (C29).
 2. **The genesis slot holds the node's identity.**
@@ -100,13 +100,16 @@ C25's work has six steps. The first two and the interface files of the third are
    - A row of a later version is neither used nor cleared.
 5. **Destroying a key takes its wrapping key away.**
    - The service first closes the key, so that it signs no more. It takes the wrapping key out of the slot, and then clears the row. When `destroy` has succeeded, both of the disk's copies of the slot have been written over. What may be left of the row then can't be opened.
-   - **What this can't reach: an earlier image of the disk, and a drive that keeps old blocks after they were written over,** as flash drives do. Both can still hold the old slot and the old row, and whoever has both has the key. Only sealing (rule 6) or destroying the drive helps there.
+   - **What this can't reach: an earlier image of the disk, and a drive that keeps old blocks after they were written over,** as flash drives do. Both can still hold the old slot and the old row. Whoever has both, and the passphrase that was in force at the time, has the key. The row lies in the encrypted volume (rule 6), so without the passphrase they have nothing of it.
    - It rests on the storage server writing over both copies before it answers (rule 12). If one copy may still be old, because the disk failed in the middle of any write of the slot or because the last run ended in between, the service writes the slot once more before it says that the key is gone, or clears its row. Reading the slot back doesn't settle it, since that shows one copy alone.
    - **A row that shows no key is destroyed by its number,** with `destroy_row`. A page that the disk can't read may be readable again later, and its key would then sign again. So it must be possible to end a key that can't be named.
-6. **Nothing is sealed yet.**
-   - The slot isn't encrypted. **Whoever has the disk has the node, and on the founding node also the realm's working CAs.** The wrapping keys don't change that, since they are in the slot. They are for destroying keys, and they keep a copy of the key table alone from being of any use.
-   - The Raspberry Pi 4 has no chip that keeps a key. The record names its sealing method, now `none`, and `status` gives it. So a later method, such as a passphrase or a chip, needs no other format. A node that ran unsealed should then make new keys.
-   - **The project owner decided on 2026-12-22 that a node asks for a passphrase at each start** (Q4). So its keys will be sealed under it, and no node will restart without a person, after a power cut either. `crates/seal` has the parts, and nothing on a node uses them yet. How the record and the start change is still to be written, and it replaces this rule.
+6. **The disk is sealed under a passphrase, and the genesis slot isn't yet.**
+   - **The project owner decided on 2026-12-22 that a node asks for a passphrase at each start** (Q4). The boot stub asks for it, and the storage server encrypts the node's volume under a key that it opens ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md); [0077](0077-the-object-store-and-the-storage-servers.md), rule 10). So a node with a storage server doesn't restart without a person, after a power cut either.
+   - The key table is an object in that volume. **Whoever has only the disk can't read its rows,** the realm's working CAs among them.
+   - **The slot is open.** It lies in the part of the root record that is read before there is a key. So whoever has the disk has the genesis private key and the wrapping keys, without the passphrase. And whoever can write the disk can put another record there.
+   - The slot is to be sealed under the same passphrase, and must be before a node keeps an identity that anybody relies on. `crates/seal` has the envelope, tested on the host, and nothing on a node uses it yet. How the record and the service's start change is still to be written (C25). The stub's record in the boot information has a place for a second page, for this service, which is always absent today ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 6). The root server's startup block has no room to name it yet.
+   - The wrapping keys are for destroying keys, and they keep a copy of the key table alone from being of any use.
+   - The Raspberry Pi 4 has no chip that keeps a key. The record names its sealing method, now `none`, and `status` gives it. So a later method, such as the passphrase or a chip, needs no other format. A node whose slot was open should then make new keys.
 7. **A key has one purpose.**
 
    | Purpose | Signs | Context |
@@ -202,8 +205,8 @@ C25's work has six steps. The first two and the interface files of the third are
     - An open key is a value of about 35 KiB that moves over the stack while it is opened. So the program wipes its stack after it opens keys, as the searching thread does after a search. The program is step 4's.
     - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it. It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
 16. **Its place on the node.** All of this waits for the program:
-    - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. If the storage server ends while the service reads or writes the key table, the service ends too, so C73 restarts the two together. Until C73 nothing restarts by itself.
-    - It is never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
+    - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. If the storage server ends while the service reads or writes the key table, the service ends too, so C73 restarts the two together. That needs nobody at the keyboard: the storage server gets the disk's key again at each of its runs ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 6). Only a restart of the node waits for a person.
+    - It is never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory, and the storage server has the disk's key. The disk's driver sees no other data of the volume in the open. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
     - The search runs on a core where no untrusted program has a share, core 3 if there are four. Nothing untrusted runs before C49. On a node with one core C49 must pause such programs while a search runs. The cache that the Raspberry Pi 4's cores share is a known gap.
 17. **Not here yet.**
     - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **On 2026-12-22 the project owner decided that this is final** (Q8). C49 builds it. Nothing in the rules above depends on it.
@@ -215,7 +218,7 @@ C25's work has six steps. The first two and the interface files of the third are
 
 ## Consequences
 
-- **D59 is answered** by rules 1 and 7 to 14, and **D58 in part**, by rules 6, 8 and 17, once this record is accepted. The project owner has answered Q4 and Q8 (rules 6 and 17). The sealing that Q4 asks for is still to be built.
+- **D59 is answered** by rules 1 and 7 to 14, and **D58 in part**, by rules 6, 8 and 17, once this record is accepted. The project owner has answered Q4 and Q8 (rules 6 and 17). Of the sealing that Q4 asks for, the disk's is built, and the slot's isn't.
 - **The format is hard to change** once a node keeps its identity in it: the slot's fields, the row's layout, what is authenticated, and one wrapping key for each row. The version comes first in both, so a later format can be told from this one. The interfaces, the limits and the number of rows are easy to change until they are published.
 - **A lost slot is a lost identity.** Nothing else holds the genesis key. The node then takes a new one, and enrolls again ([0087](0087-restores-copies-and-a-nodes-new-authority.md)).
 - **One process holds every key of the node.** A bug in it reaches them all. It parses only its three records, its clients' small requests and its servers' answers.

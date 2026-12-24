@@ -121,13 +121,13 @@ These come from the project brief and aren't re-decided here:
 | [0083](0083-the-certificate-profile-and-its-library.md) | The certificate profile and its library | Proposed | 2026-12-21, updated 2026-12-23 |
 | [0084](0084-the-authorization-trees-format.md) | The authorization tree's format | Proposed | 2026-12-21, updated 2026-12-22 |
 | [0085](0085-cedar-schemas-and-the-authzen-profile.md) | Cedar schemas from the IDL, and the ASPIS AuthZEN profile | Proposed | 2026-12-21, updated 2026-12-23 |
-| [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Proposed | 2026-12-22, updated 2026-12-23 |
-| [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22, updated 2026-12-23 |
-| [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22, updated 2026-12-23 |
+| [0086](0086-key-records-and-the-key-service.md) | Key records and the key service | Proposed | 2026-12-22, updated 2026-12-24 |
+| [0087](0087-restores-copies-and-a-nodes-new-authority.md) | Restores, copies and a node's new authority | Proposed | 2026-12-22, updated 2026-12-24 |
+| [0088](0088-time-on-a-node-and-between-nodes.md) | Time on a node and between nodes | Proposed | 2026-12-22, updated 2026-12-24 |
 | [0089](0089-node-networking.md) | Node networking | Proposed | 2026-12-22, updated 2026-12-24 |
 | [0090](0090-a-small-std-for-the-policy-engine.md) | A small std for the policy engine | Proposed | 2026-12-23 |
 | [0092](0092-the-node-pdp-and-the-policy-service.md) | The node PDP and the policy service | Proposed | 2026-12-23 |
 | [0093](0093-the-secure-rpc-transport.md) | The secure RPC transport | Proposed | 2026-12-22, updated 2026-12-23 |
 | [0096](0096-logs-crash-records-and-health-on-one-node.md) | Logs, crash records and health on one node | Proposed | 2026-12-23 |
 | [0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md) | A node's keys and disk are sealed under a passphrase | Proposed | 2026-12-23, updated 2026-12-24 |
-| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Proposed | 2026-12-23 |
+| [0098](0098-encrypted-copies-of-crashed-servers.md) | Encrypted copies of crashed servers' memory | Proposed | 2026-12-23, updated 2026-12-24 |
