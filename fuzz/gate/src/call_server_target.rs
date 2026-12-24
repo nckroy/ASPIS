@@ -369,8 +369,9 @@ struct Mint {
     /// The badge and the request ID that asked.
     by: u64,
     id: [u8; 16],
-    /// When no retry can come any more.
-    expires: u64,
+    /// The last count at which a retry can come. The deadline is the client's
+    /// choice, so this can lie past the end of a 64-bit count, and is exact.
+    expires: u128,
     token: Option<ConfirmToken>,
     /// Nobody got it the last time that it was sent.
     unheard: bool,
@@ -914,8 +915,8 @@ impl World<'_> {
                 by,
                 id,
                 expires: match r.head.deadline {
-                    0 => self.now() + T.window,
-                    d => d + T.allowance,
+                    0 => u128::from(self.now()) + u128::from(T.window),
+                    d => u128::from(d) + u128::from(T.allowance),
                 },
                 token,
                 unheard,
@@ -938,7 +939,7 @@ impl World<'_> {
         let net = self.desk.net.borrow();
         let (mut kinds, mut ended) = (Vec::new(), Vec::new());
         self.mints.retain(|m| {
-            let how = match now > m.expires {
+            let how = match u128::from(now) > m.expires {
                 true => "mint-ended",
                 false if !net.core.knows(m.by) => "mint-asker-ended",
                 false => return true,
@@ -1730,6 +1731,20 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         critical.splice(32..32, [0x89, 0, 0, 0, 0, 0, 0, 0]);
         s.raw(7, &[2, 2, 2, 2], &whole(1, &[0; 6]))
             .raw(7, &[], &critical)
+    });
+    // Deadlines at the end of the count, where a sum with one has no room in 64
+    // bits. Their answers and marks stay for good, a session may have two of
+    // each, and the refusal of a third says how long the first one stays.
+    add("far-deadlines", {
+        let far = |s: Script, method: u16, id: u8, short: u64| {
+            let octets = request(method, RequestId([id; 16]), u64::MAX - short, &[0; 6]);
+            s.raw(7, &[], &octets)
+        };
+        [method::RUN, method::NOTE].iter().fold(new(), |s, &m| {
+            let id = 0x60 + m as u8 * 8;
+            let s = (0..3).fold(s, |s, i| far(s, m, id + i, u64::from(i)));
+            far(s.pass(61_000), m, id, 0).shaped(7, 0, 0, 0, id)
+        })
     });
     add("raw-binds", {
         let b = bind_body(None);

@@ -146,7 +146,9 @@ struct Entry {
     /// The badges of the server's that the answer gave, and the rights of
     /// all that it gave.
     gave: Vec<(Option<Badge>, Rights)>,
-    expires: u64,
+    /// The last count at which a retry can come. A client chooses its deadline,
+    /// so this can lie past the end of a 64-bit count, and is exact here.
+    expires: u128,
     uses: Holds,
     /// Unlike that of any other entry.
     birth: u64,
@@ -157,6 +159,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// Whether a retry can still come.
+    fn is_alive(&self, now: u64) -> bool {
+        u128::from(now) <= self.expires
+    }
+
     /// The badges of the server's own that it gave.
     fn badges(&self) -> impl Iterator<Item = u64> + '_ {
         self.gave.iter().filter_map(|(b, _)| Some((*b)?.0))
@@ -288,13 +295,13 @@ impl Model {
     pub fn tick(&mut self, now: u64) {
         let nobodys = std::mem::take(&mut self.nobodys);
         self.take_back(nobodys, "unheard-ended");
-        let late = self.unheard_where(|_, e| now > e.expires);
+        let late = self.unheard_where(|_, e| !e.is_alive(now));
         self.take_back(late, "unheard-expired");
         let [cells, marks, streams] = self.tables;
         let swept = |lag: usize, table: usize, budget: u8| lag * usize::from(budget) >= table;
         let budget = self.limits.expiry_per_message;
         self.entries.retain(|_, e| {
-            e.lag += usize::from(now > e.expires);
+            e.lag += usize::from(!e.is_alive(now));
             let table = if e.first.is_some() { cells } else { marks };
             !swept(e.lag, table, budget)
         });
@@ -420,9 +427,9 @@ impl Model {
     /// and says whether it still had it.
     pub fn confirmed(&mut self, birth: u64, went: bool, now: u64) -> Checked {
         let found = self.entries.iter().find(|(_, e)| e.birth == birth);
-        match found.map(|(k, e)| (*k, e.expires)) {
-            Some((key, expires)) => {
-                ensure!(went || now > expires, "a confirmed answer stays");
+        match found.map(|(k, e)| (*k, e.is_alive(now))) {
+            Some((key, alive)) => {
+                ensure!(went || !alive, "a confirmed answer stays");
                 self.entries.remove(&key);
                 Ok(())
             }
@@ -441,7 +448,7 @@ impl Model {
             h.badges += s.badges.len() as u32;
         }
         for e in self.entries.values() {
-            if e.account == account && (stale || now <= e.expires) {
+            if e.account == account && (stale || e.is_alive(now)) {
                 h.add(&e.uses);
             }
         }
@@ -534,7 +541,7 @@ impl Model {
     /// How many requests of a badge's are remembered.
     fn of_badge(&self, badge: u64, one_way: bool, now: u64, stale: bool) -> usize {
         let mine = self.entries.iter().filter(|((b, _), e)| {
-            *b == badge && e.first.is_none() == one_way && (stale || now <= e.expires)
+            *b == badge && e.first.is_none() == one_way && (stale || e.is_alive(now))
         });
         mine.count()
     }
@@ -558,7 +565,7 @@ impl Model {
         let first = self
             .entries
             .iter()
-            .filter(|(_, e)| e.first.is_none() == one_way && now <= e.expires)
+            .filter(|(_, e)| e.first.is_none() == one_way && e.is_alive(now))
             .filter(|((b, _), e)| {
                 if whole {
                     *b == s.badge
@@ -569,8 +576,10 @@ impl Model {
             .map(|(_, e)| e.expires)
             .min()?;
         // An answer goes once the count is past it.
-        let wait = u128::from(first - now + 1) * 1_000_000_000;
-        Some(wait.div_ceil(u128::from(self.timing.hz)) as u64)
+        let wait = (first - u128::from(now) + 1) * 1_000_000_000;
+        let wait = wait.div_ceil(u128::from(self.timing.hz));
+        // The envelope's field ends there.
+        Some(wait.min(u64::MAX.into()) as u64)
     }
 
     /// The buffers that the server may take for a badge: every one that is
@@ -825,7 +834,7 @@ impl Model {
         // Nothing is remembered of a method that may run twice, and nothing
         // looked up.
         if let Some(e) = self.entries.get(&key).filter(|_| cached) {
-            if now <= e.expires {
+            if e.is_alive(now) {
                 ensure!(took.ran == 0, "it ran again");
                 if !same_request(&e.what, &s.what) {
                     return Must::No("request_id_conflict", Outcome::Refused).of(got);
@@ -997,8 +1006,8 @@ impl Model {
             first: (!one_way).then(|| got.clone()),
             gave,
             expires: match s.deadline {
-                0 => from + self.timing.window,
-                d => d + self.timing.allowance,
+                0 => u128::from(from) + u128::from(self.timing.window),
+                d => u128::from(d) + u128::from(self.timing.allowance),
             },
             uses,
             birth: self.births,
