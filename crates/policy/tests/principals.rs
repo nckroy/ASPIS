@@ -1,0 +1,331 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Who may ask, and the groups of a principal: each state and kind, the one
+//! exception, circles, and each bound at its limit and one past it.
+
+mod common;
+
+use aspis_object_id::{Class, ObjectId};
+use aspis_policy::{
+    Denial, Depends, No, People, limits, may_ask, may_be_named,
+    principals::{ENROLL, Principal},
+};
+use aspis_tree::{
+    Key,
+    record::{PrincipalKind as Kind, PrincipalState as State},
+};
+use common::*;
+
+const LOOK: &str = "org.example.shelf/1/look";
+
+/// Every state and kind there is, and some that no version knows yet.
+const STATES: [State; 5] = [
+    State(0),
+    State::ADMITTED,
+    State::ACTIVE,
+    State::SUSPENDED,
+    State(4),
+];
+const KINDS: [Kind; 6] = [
+    Kind(0),
+    Kind::PERSON,
+    Kind::SERVICE,
+    Kind::NODE,
+    Kind::EXTERNAL,
+    Kind(5),
+];
+
+/// The table of C36's plan, section 6, for every state, every kind and a list
+/// of actions.
+#[test]
+fn one_exception_and_no_other() {
+    assert_eq!(ENROLL, "aspis.ca/1/enroll");
+    let actions = [
+        "aspis.ca/1/enroll",
+        "aspis.ca/1/renew",
+        "aspis.ca/1/@enroll",
+        "aspis.ca/1/@renew",
+        "aspis.ca/1/*",
+        "aspis.ca/2/enroll",
+        "aspis.ca/1/enroll2",
+        "aspis.ca/1/enrol",
+        "aspis.ca/1/Enroll",
+        "aspis.ca/1/enroll ",
+        "aspis.cab/1/enroll",
+        "org.example.ca/1/enroll",
+        "enroll",
+        "",
+        "aspis.catalog/1/discover",
+        "aspis.pdp/1/evaluate",
+        "aspis.policy/1/put_policy",
+        LOOK,
+    ];
+    let mut excepted = 0;
+    for state in STATES {
+        for kind in KINDS {
+            let is_known = (1..=4).contains(&kind.0);
+            let counts = state.0 == 2 && is_known;
+            assert_eq!(may_be_named(state, kind), counts, "{state:?} {kind:?}");
+            for (n, action) in actions.iter().enumerate() {
+                let exception = state.0 == 1 && kind.0 == 3 && n == 0;
+                assert_eq!(
+                    may_ask(state, kind, action),
+                    counts || exception,
+                    "{state:?} {kind:?} {action}"
+                );
+                excepted += usize::from(exception);
+            }
+        }
+    }
+    assert_eq!(excepted, 1);
+}
+
+fn denied(why: Denial) -> No {
+    No::Denied(why)
+}
+
+/// The exception holds for who asks. The same node, named by an attribute or
+/// as the node that a question comes from, denies, also in the same question.
+#[test]
+fn a_node_that_isnt_active_may_be_the_subject_alone() {
+    let mut tree = Flat::default();
+    tree.put(principal(node(1), Kind::NODE, State::ADMITTED, &[]))
+        .put(principal(node(2), Kind::NODE, State::ACTIVE, &[]))
+        .put(principal(person(1), Kind::PERSON, State::ADMITTED, &[]));
+    let no = Err(denied(Denial::NotActive));
+
+    let mut people = People::new(&tree);
+    assert!(people.subject(&node(1), ENROLL).is_ok());
+    assert_eq!(people.named(&node(1)).map(|_| ()), no);
+    assert_eq!(people.node(&node(1)).map(|_| ()), no);
+    // Nor for another action in the same batch.
+    let renew = "aspis.ca/1/renew";
+    assert_eq!(people.subject(&node(1), renew).map(|_| ()), no);
+    // The other order.
+    let mut people = People::new(&tree);
+    assert_eq!(people.named(&node(1)).map(|_| ()), no);
+    assert!(people.subject(&node(1), ENROLL).is_ok());
+
+    assert_eq!(people.subject(&person(1), ENROLL).map(|_| ()), no);
+    assert!(people.subject(&node(2), renew).is_ok());
+    assert!(people.node(&node(2)).is_ok());
+}
+
+/// Who is missing, revoked, suspended or unknown denies, as the subject and
+/// as somebody named. So does a group that is missing or revoked, wherever it
+/// is above.
+#[test]
+fn whoever_isnt_known_denies() {
+    let mut tree = Flat::default();
+    tree.put(active(person(1), &[]))
+        .put(principal(person(2), Kind::PERSON, State::SUSPENDED, &[]))
+        .put(principal(person(3), Kind(9), State::ACTIVE, &[]))
+        .put(principal(person(4), Kind::PERSON, State(9), &[]))
+        .put(active(person(5), &[]))
+        .put(active(person(6), &[group(1)]))
+        .put(active(person(7), &[group(2)]))
+        .put(active(person(8), &[group(3)]))
+        .put(group_record(group(2), &[]))
+        .put(group_record(group(3), &[group(2)]))
+        .revoke_id(&person(5))
+        .revoke_id(&group(2));
+    // One whose record isn't at its place.
+    let (_, misplaced) = active(person(1), &[]);
+    tree.put((Key::Principal(person(9)).path(), misplaced));
+    let cases = [
+        (person(1), None),
+        (person(2), Some(Denial::NotActive)),
+        (person(3), Some(Denial::NotActive)),
+        (person(4), Some(Denial::NotActive)),
+        (person(5), Some(Denial::Revoked)),
+        (person(6), Some(Denial::Missing)),
+        (person(7), Some(Denial::Revoked)),
+        (person(8), Some(Denial::Revoked)),
+        (person(9), Some(Denial::Unreadable)),
+        (person(10), Some(Denial::Missing)),
+        // A group asks for nothing and owns nothing as a principal.
+        (group(3), Some(Denial::NotThat)),
+    ];
+    for (id, why) in cases {
+        let want = why.map(denied);
+        let mut people = People::new(&tree);
+        assert_eq!(people.subject(&id, LOOK).err(), want, "{id}");
+        assert_eq!(People::new(&tree).named(&id).err(), want, "{id}");
+        // A node is as strict, and none of these is one.
+        let of_a_node = want.or(Some(denied(Denial::NotThat)));
+        assert_eq!(People::new(&tree).node(&id).err(), of_a_node, "{id}");
+        // Nor does asking twice change it.
+        assert_eq!(people.named(&id).err(), want, "{id}");
+    }
+    for (id, why) in [
+        (group(1), Denial::Missing),
+        (group(2), Denial::Revoked),
+        (group(3), Denial::Revoked),
+        (person(1), Denial::NotThat),
+    ] {
+        let mut people = People::new(&tree);
+        assert_eq!(people.group(&id), Err(denied(why)), "{id}");
+    }
+    // A whole authority that was revoked.
+    let authority = aspis_tree::Prefix::new(&Key::Principal(person(1)).path(), 17 * 8).unwrap();
+    tree.revoke(authority);
+    let mut people = People::new(&tree);
+    let revoked = Some(denied(Denial::Revoked));
+    assert_eq!(people.subject(&person(1), LOOK).err(), revoked);
+    assert_eq!(people.named(&person(1)).err(), revoked);
+}
+
+fn groups_of(tree: &Flat, id: ObjectId) -> Result<Principal, No> {
+    People::new(tree).subject(&id, LOOK).cloned()
+}
+
+/// A chain of `levels` groups above person 1, from group `from` on.
+fn chain(tree: &mut Flat, from: u64, levels: u64) {
+    for n in from..from + levels {
+        let above = (n + 1 < from + levels).then_some(group(n + 1));
+        tree.put(group_record(group(n), above.as_slice()));
+    }
+}
+
+#[test]
+fn groups_go_up_eight_levels() {
+    let levels = limits::GROUP_LEVELS as u64;
+    assert_eq!(levels, 8);
+    for (n, passes) in [(0, true), (1, true), (levels, true), (levels + 1, false)] {
+        let mut tree = Flat::default();
+        chain(&mut tree, 1, n);
+        let direct = [group(1)];
+        tree.put(active(person(1), if n == 0 { &[] } else { &direct }));
+        let got = groups_of(&tree, person(1));
+        if passes {
+            let got = got.unwrap();
+            assert_eq!(got.all, (1..=n).map(group).collect());
+            assert_eq!(got.groups.len(), usize::from(n > 0));
+        } else {
+            assert_eq!(got, Err(No::Limit));
+        }
+        // A group that an attribute names has as many above it.
+        if n > 0 {
+            tree.put(group_record(group(100), &direct));
+            let want = if passes { Ok(()) } else { Err(No::Limit) };
+            assert_eq!(People::new(&tree).group(&group(100)), want);
+        }
+    }
+}
+
+/// A group's level is that of the shortest way to it, whichever of the ways
+/// is walked first. So a long way beside a short one does no harm, and what
+/// is above it counts from the short one.
+#[test]
+fn a_level_is_the_shortest_way() {
+    // One way of eight levels to group 8, and a short cut to it, by a group
+    // whose ID is before all others or after them.
+    for shortcut in [0, 50] {
+        let mut tree = Flat::default();
+        chain(&mut tree, 1, 7);
+        tree.put(group_record(group(7), &[group(8)]))
+            .put(group_record(group(shortcut), &[group(8)]))
+            .put(group_record(group(8), &[group(9)]))
+            .put(group_record(group(9), &[]));
+        // Without the short cut, group 9 is at the ninth level.
+        tree.put(active(person(1), &[group(1)]));
+        assert_eq!(groups_of(&tree, person(1)), Err(No::Limit));
+        tree.put(active(person(1), &[group(1), group(shortcut)]));
+        assert_eq!(groups_of(&tree, person(1)).unwrap().all.len(), 10);
+        // Six more above it fill the eight levels, and a seventh is too many.
+        tree.put(group_record(group(9), &[group(10)]));
+        chain(&mut tree, 10, 5);
+        assert_eq!(groups_of(&tree, person(1)).unwrap().all.len(), 15);
+        chain(&mut tree, 10, 6);
+        assert_eq!(groups_of(&tree, person(1)), Err(No::Limit));
+    }
+}
+
+#[test]
+fn a_circle_ends() {
+    let mut tree = Flat::default();
+    tree.put(group_record(group(1), &[group(2)]))
+        .put(group_record(group(2), &[group(3), group(4)]))
+        .put(group_record(group(3), &[group(1)]))
+        .put(group_record(group(4), &[group(2), group(3)]))
+        .put(active(person(1), &[group(1)]));
+    let got = groups_of(&tree, person(1)).unwrap();
+    assert_eq!(got.all, (1..=4).map(group).collect());
+    assert!(got.is_or_is_in(&group(4)) && got.is_or_is_in(&person(1)));
+    assert!(!got.is_or_is_in(&group(5)) && !got.is_or_is_in(&person(2)));
+    let mut people = People::new(&tree);
+    people.group(&group(3)).unwrap();
+    people.group(&group(3)).unwrap();
+    assert_eq!(people.groups().len(), 4);
+}
+
+/// Each record is named once, however often it is met, and one past the bound
+/// is `limit`.
+#[test]
+fn an_answer_rests_on_at_most_512_records() {
+    assert_eq!(limits::DEPENDS, 512);
+    let mut tree = Flat::default();
+    // 1 person, 255 groups, and 256 above the first of these.
+    let direct: Vec<_> = (0..255).map(group).collect();
+    let above: Vec<_> = (1_000..1_256).map(group).collect();
+    tree.put(active(person(1), &direct))
+        .put(active(person(2), &direct));
+    for id in direct.iter().chain(&above) {
+        tree.put(group_record(*id, &[]));
+    }
+    tree.put(group_record(group(0), &above));
+    let mut people = People::new(&tree);
+    assert_eq!(people.subject(&person(1), LOOK).unwrap().all.len(), 511);
+    assert_eq!(people.depends.len(), 512);
+    // What is there already takes no more room.
+    people.named(&person(1)).unwrap();
+    people.group(&group(5)).unwrap();
+    assert_eq!(people.depends.len(), 512);
+    assert!(
+        people
+            .depends
+            .contains(&Key::Principal(group(1_001)).path())
+    );
+    // One more person is one record too many.
+    assert_eq!(people.named(&person(2)).err(), Some(No::Limit));
+    // So is one more group.
+    tree.put(group_record(group(1), &[group(2_000)]))
+        .put(group_record(group(2_000), &[]));
+    assert_eq!(groups_of(&tree, person(1)), Err(No::Limit));
+
+    let mut depends = Depends::new();
+    assert!(depends.is_empty());
+    for n in 0..512 {
+        depends.add(Key::Principal(person(n)).path()).unwrap();
+    }
+    depends.add(Key::Principal(person(3)).path()).unwrap();
+    let more = Key::Principal(person(512)).path();
+    assert_eq!(depends.add(more), Err(No::Limit));
+    assert_eq!(depends.iter().len(), 512);
+    assert!(depends.iter().is_sorted());
+}
+
+/// What the policy engine needs of everybody who was read.
+#[test]
+fn everybody_who_was_read_is_listed() {
+    let mut tree = Flat::default();
+    tree.put(active(person(1), &[group(1)]))
+        .put(active(person(2), &[group(2)]))
+        .put(principal(node(1), Kind::NODE, State::ACTIVE, &[]))
+        .put(group_record(group(1), &[group(2)]))
+        .put(group_record(group(2), &[]));
+    let mut people = People::new(&tree);
+    people.subject(&person(1), LOOK).unwrap();
+    people.named(&person(2)).unwrap();
+    people.node(&node(1)).unwrap();
+    let mut kinds: Vec<_> = people.principals().map(|p| (p.id, p.kind.0)).collect();
+    kinds.sort_unstable();
+    let mut want = vec![(person(1), 1), (person(2), 1), (node(1), 3)];
+    want.sort_unstable();
+    assert_eq!(kinds, want);
+    let groups: Vec<_> = people.groups().map(|(id, up)| (*id, up.to_vec())).collect();
+    assert_eq!(groups, [(group(1), vec![group(2)]), (group(2), vec![])]);
+    assert_eq!(people.depends.len(), 5);
+    assert_eq!(node(1).class(), Class::NODE);
+}
