@@ -275,22 +275,91 @@ fn a_flood_cannot_push_an_honest_router_out() {
     }
 }
 
-/// A lie about the whole Internet being on the link goes with the router that
-/// told it.
+/// Nobody can say that whole networks are on the link, also in the name of a
+/// router that answers and never takes it back. Traffic goes on through the
+/// routers.
 #[test]
-fn a_false_on_link_prefix_ends_with_its_router() {
+fn a_false_on_link_prefix_is_never_believed() {
     let mut w = two_routers();
     wait(&mut w, 2000, &[1, 2]);
-    let all = prefix_option(ip("::"), 0, 0x80, u32::MAX, u32::MAX);
-    w.frame(&announce(66, 9000, &all), w.now);
-    assert_eq!(w.call(far(), w.now), Sent::Parked, "it is looked for");
-    wait(&mut w, 7000, &[1, 2]);
+    for (of, length) in [
+        ("::", 0),
+        ("2000::", 3),
+        ("2001:db8::", 32),
+        ("2001:db8:ffff::", 63),
+    ] {
+        let all = prefix_option(ip(of), length, 0x80, u32::MAX, u32::MAX);
+        for router in [66, 1, 2] {
+            w.frame(&announce(router, 9000, &all), w.now);
+            assert!(sent_far(&mut w).0 <= 2, "{of}/{length} from {router}");
+        }
+    }
+    // A single network can be named: that harms only the way there.
+    let one = prefix_option(ip("2001:db8:ffff::"), 64, 0x80, 0, 0);
+    w.frame(&announce(1, 1800, &one), w.now);
     assert!(sent_far(&mut w).0 <= 2);
     // Neighbors in a prefix of ours find each other without the router.
     w.frame(&announce(1, 0, &[]), w.now);
     assert_eq!(w.call(ip("2001:db8:1::5"), w.now), Sent::Parked);
     w.tick(w.now);
     assert!(asked(&taken(&mut w)).contains(&ip("2001:db8:1::5")));
+}
+
+/// The router gets another prefix, and never says that the old one ended. Its
+/// third announcement without that is enough: from then on new datagrams come
+/// from the new address. The old one still works for who names it.
+#[test]
+fn a_new_prefix_takes_over_without_a_goodbye() {
+    let old = "2001:db8:1::";
+    // One is closer to the far node than the old one, and one isn't.
+    for new in ["2001:db8:fffe::", "2001:db9::"] {
+        let mut w = settled(config());
+        w.frame(&announce(1, 1800, &prefix(old)), w.now);
+        wait(&mut w, 3000, &[1]);
+        let before = w.address_in(ip(old)).unwrap();
+        assert_eq!(sent_far(&mut w).1, before);
+        let mut from = Vec::new();
+        for _ in 0..4 {
+            w.frame(&announce(1, 1800, &prefix(new)), w.now);
+            wait(&mut w, 10_000, &[1]);
+            from.push(sent_far(&mut w).1);
+        }
+        let now = w.address_in(ip(new)).unwrap();
+        assert_eq!(from[2..], [now, now], "{new}");
+        assert!(w.uses(before));
+        let mut d = to(far());
+        d.local = before;
+        assert_eq!(w.send(&d, b"x", w.now).1, Sent::Out);
+        assert_eq!(datagrams(&taken(&mut w))[0].1, before);
+        // It is named again, beside the new one: then the bits count.
+        let both = [prefix(new), prefix(old)].concat();
+        w.frame(&announce(1, 1800, &both), w.now);
+        let best = if new == "2001:db9::" { before } else { now };
+        assert_eq!(sent_far(&mut w).1, best);
+    }
+}
+
+/// A router that spreads its prefixes over two announcements loses neither, and
+/// one with a single prefix keeps its address, whatever it leaves out.
+#[test]
+fn a_prefix_that_is_left_out_at_times_still_counts() {
+    let mut w = settled(config());
+    let far = ip("2001:db8:1:1::1");
+    let mut from = Vec::new();
+    for n in 0..20 {
+        let of = ["2001:db8:1::", "2001:db8:2::"][n % 2];
+        w.frame(&announce(1, 1800, &prefix(of)), w.now);
+        wait(&mut w, 3000, &[1]);
+        taken(&mut w);
+        w.call(far, w.now);
+        from.push(datagrams(&taken(&mut w))[0].1);
+    }
+    let near = w.address_in(ip("2001:db8:1::")).unwrap();
+    assert!(from.iter().all(|ip| *ip == near), "{from:?}");
+    for _ in 0..20 {
+        w.frame(&announce(1, 1800, &[]), w.now);
+        assert!([near, w.address_in(ip("2001:db8:2::")).unwrap()].contains(&sent_far(&mut w).1));
+    }
 }
 
 /// The fixed gateway comes first. When it fails, others take over, and it is
@@ -412,8 +481,7 @@ fn the_search_for_routers() {
 
 /// A router that is no default router may say what is on the link (RFC 4861,
 /// section 4.2). That counts for as long as it says so, and half an hour
-/// more. A network larger than one link's is believed only from a router
-/// that is there.
+/// more. A network larger than one link's is believed from nobody.
 #[test]
 fn an_on_link_prefix_from_a_router_that_is_no_default_router() {
     let mut w = settled(config());
