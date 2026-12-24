@@ -14,6 +14,8 @@ use crate::start::{Authority, Start, Told};
 /// What the program's log says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
+    /// A client has its first answer. Once in a run.
+    Used,
     /// What a piece of the start came to. [`Start`] tells a cause of waiting
     /// once.
     Start(Told),
@@ -38,9 +40,13 @@ pub fn serve<'s, K: Kernel, S: Storage, N: Numbers, R: Randoms, B: Kernel>(
 ) -> Option<Stop> {
     let mut start = Start::new(timing);
     let mut buf = [0; MAX_INLINE];
-    let mut strange = false;
+    let (mut strange, mut used) = (false, false);
     loop {
         let (came, told) = turn(names, directories, &mut start, authority, &mut buf);
+        if directories.is_used() && !used {
+            used = true;
+            tell(News::Used);
+        }
         if told != Told::Nothing {
             tell(News::Start(told));
         }

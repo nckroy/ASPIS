@@ -529,6 +529,9 @@ pub struct Directories<'t, 's, K, B = Volatile> {
     page: Page,
     /// A directory that couldn't be read can be now, by the next run.
     again: bool,
+    /// A client has called a method, and has its answer after this turn.
+    #[cfg(feature = "kept")]
+    called: bool,
 }
 
 impl<'t, 's, K: Kernel> Directories<'t, 's, K> {
@@ -563,7 +566,16 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
             bells: Bells { kernel, space },
             page: Page::new(),
             again: false,
+            #[cfg(feature = "kept")]
+            called: false,
         }
+    }
+
+    /// Whether a client has called a method of any object here. What the root
+    /// server asks, with a mint or whether the service lives, is none.
+    #[cfg(feature = "kept")]
+    pub fn is_used(&self) -> bool {
+        self.called
     }
 
     pub fn tree(&self) -> &Tree {
@@ -649,6 +661,10 @@ impl<K: Kernel, B: Backing> Service<CSlot> for Directories<'_, '_, K, B> {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
+        #[cfg(feature = "kept")]
+        if served != LIFECYCLE {
+            self.called = true;
+        }
         let object = host.session().object;
         let mut on = On {
             dir: directory_of(&object),

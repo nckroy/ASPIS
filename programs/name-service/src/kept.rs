@@ -29,6 +29,8 @@
 //! line has a name in it, and none comes for each message: a client could
 //! fill the log otherwise. The boot test waits for some of these lines.
 
+use core::cell::Cell;
+
 use aspis_driver::server::offer_lifecycle;
 use aspis_driver::{Process, limit, say};
 use aspis_interfaces::aspis::{sequence::v1 as sequence, store::v1 as store};
@@ -46,7 +48,7 @@ use aspis_session::{Binder, Buffer, Kernel as _, Long, Parts, Rt, Session, Until
 use idl_rt::cap::CapArg;
 use idl_rt::kernel::Slot;
 
-use crate::authority::{ARGUMENT, TestNode};
+use crate::authority::TestNode;
 use crate::{ENDPOINT, TREE};
 
 /// The capabilities, by their names in the boot manifest
@@ -154,11 +156,17 @@ pub fn serve(p: &mut Process<'_, '_>) {
     let backing = backing(p);
     let (kernel, space) = (p.caller.kernel, p.caller.space);
     let mut directories = Directories::stored(tree, backing, eventcounts, kernel, space);
-    let mut node = TestNode::read(p.text(ARGUMENT));
+    let from = Cell::new(None);
+    let mut node = TestNode::read(p, &from);
     let free = (space.available(), p.start.untyped.free() >> 10);
     say!(p, "stored: {} slots and {} KiB are free", free.0, free.1);
     let timing = p.caller.timing;
-    let news = |n| say(p, n);
+    let news = |n| {
+        if n == News::Used {
+            from.set(Some(p.caller.kernel.now()));
+        }
+        say(p, n);
+    };
     match serve::serve(&mut names, &mut directories, &mut node, timing, news) {
         Some(why) => say!(p, "the server stopped: {why:?}"),
         None => say!(p, "ends itself: only another run can read what is stored"),
@@ -168,6 +176,7 @@ pub fn serve(p: &mut Process<'_, '_>) {
 /// A line of the log.
 fn say(p: &Process<'_, '_>, news: News) {
     match news {
+        News::Used => say!(p, "a client has its first answer"),
         News::Start(told) => tell(p, told),
         News::Strange => say!(p, "one of its objects is no directory"),
         News::Trouble(t) => trouble(p, t),

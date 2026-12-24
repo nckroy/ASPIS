@@ -26,6 +26,7 @@ use std::{
     rc::Rc,
 };
 
+use aspis_interfaces::aspis::lifecycle::v1::methods::alive;
 use aspis_names::{
     kept::{
         self, CHANGE_MS, COMMIT_MS, Kept, LONGEST_TURN_MS, NoNumbers, Randoms, Storage, Trouble,
@@ -47,7 +48,7 @@ use aspis_store::{
         scan::{self, Kind},
     },
 };
-use place::{At, MOST, Place, Process, T};
+use place::{At, MOST, NOW, Place, Process, T, u};
 use storage::{BLOCKS, Bits, World};
 
 const ROOT: DirId = DirId::ROOT;
@@ -1222,6 +1223,22 @@ fn news(w: &World, node: Option<Uuid>, turns: u32) -> Vec<News> {
     all
 }
 
+/// What the root server asks is no use of the service, nor is a bind. A
+/// client's first call is.
+#[test]
+fn the_first_call_of_a_client_is_told_apart() {
+    let w = world();
+    let p = served(&w, &Rc::default());
+    let is_used = || p.service.borrow().is_used();
+    let mut root = p.lifecycle();
+    root.alive(&NOW, alive::Request { unknown_: u() }).unwrap();
+    let c = p.client(MOST);
+    let mut root = c.directory(MOST);
+    assert!(!is_used());
+    root.walk("d").unwrap_err();
+    assert!(is_used());
+}
+
 /// The loop runs a hundred turns, and says each thing once.
 #[test]
 fn the_loop_tells_each_thing_once() {
@@ -1312,14 +1329,18 @@ fn the_loop_ends_after_an_answer() {
         assert_eq!(p.service.borrow().must_end(), unknown);
         let posted = [(); 2].map(|()| c.process.k.post(on, &walk.octets));
         gone_after(&p.server.k, 5);
+        let mut told = Vec::new();
         let end = serve(
             &mut p.names.borrow_mut(),
             &mut *p.service.borrow_mut(),
             &mut Asked(None),
             T,
-            |_| {},
+            |n| told.push(n),
         );
         p.server.k.no_faults();
+        // That a client has an answer, once for all of them.
+        let used = told.iter().filter(|n| **n == News::Used).count();
+        assert_eq!(used, 1, "{told:?}");
         let answered = posted.map(|m| c.process.k.ended(m).is_some());
         assert_eq!(end.is_none(), unknown);
         assert_eq!(answered, [true, !unknown]);
