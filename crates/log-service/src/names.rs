@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The object's third page: whose each place is, and three things that
+//! change seldom. Each entry checks itself, so damage to one costs that one.
+//!
+//! | Octets | What |
+//! |---|---|
+//! | 0–1439 | 36 names of 40 octets: the check, and a string of at most 32 octets |
+//! | 1440–1459 | What is known of the boots that left the table ([`Bound`]) |
+//! | 1460–1503 | The authority of the object before this one, with the boot (u32) and the count (u64) at which this one took over |
+//! | 1504–1911 | The mark of an orderly end: the boot (u32) and its words (string of at most 384 octets) |
+
+use aspis_object_id::Uuid;
+
+use crate::boots::Bound;
+use crate::form::{BIG, KERNEL, KERNEL_NAME, NAMES_PAGE, PLACES, Page, ROOT, ROOT_NAME};
+use crate::form::{entry, put_entry};
+
+const EACH: usize = 40;
+const BOUND: usize = PLACES * EACH;
+const FORMER: usize = BOUND + Bound::ENTRY;
+const MARK: usize = FORMER + 44;
+const END: usize = MARK + 408;
+/// The longest words of a mark, in octets: those of a line in a ring.
+pub const MARK_WORDS: usize = 384;
+/// The longest name of a server, in octets.
+pub const NAME: usize = 32;
+
+const fn place(at: usize) -> u64 {
+    (NAMES_PAGE as u64) << 32 | at as u64
+}
+
+/// A text of at most `N` octets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Short<const N: usize> {
+    octets: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Default for Short<N> {
+    fn default() -> Self {
+        Short::EMPTY
+    }
+}
+
+impl<const N: usize> Short<N> {
+    pub const EMPTY: Self = Short {
+        octets: [0; N],
+        len: 0,
+    };
+
+    /// The text, or its start in whole characters.
+    pub fn of(text: &str) -> Self {
+        let mut short = Self::EMPTY;
+        short.len = text.floor_char_boundary(N);
+        for (to, from) in short.octets.iter_mut().zip(text.bytes().take(short.len)) {
+            *to = from;
+        }
+        short
+    }
+
+    pub fn as_str(&self) -> &str {
+        let octets = self.octets.get(..self.len).unwrap_or_default();
+        core::str::from_utf8(octets).unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// The object before this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Former {
+    pub authority: Uuid,
+    /// When this one took over.
+    pub boot: u32,
+    pub at: u64,
+}
+
+/// The page, taken apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Names {
+    list: [Option<Short<NAME>>; PLACES],
+    pub bound: Bound,
+    pub former: Option<Former>,
+    /// The last boot that ended in order, and its words.
+    pub mark: Option<(u32, Short<MARK_WORDS>)>,
+}
+
+impl Default for Names {
+    fn default() -> Names {
+        Names::new()
+    }
+}
+
+impl Names {
+    pub const fn new() -> Names {
+        Names {
+            list: [None; PLACES],
+            bound: Bound {
+                below: 0,
+                before: None,
+            },
+            former: None,
+            mark: None,
+        }
+    }
+
+    /// The writer's name, if the place is somebody's.
+    pub fn get(&self, writer: usize) -> Option<&str> {
+        match writer {
+            KERNEL => Some(KERNEL_NAME),
+            ROOT => Some(ROOT_NAME),
+            _ => self.list.get(writer - BIG)?.as_ref().map(Short::as_str),
+        }
+    }
+
+    /// The place of a server of the manifest.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let mut names = self.list.iter();
+        let at = names.position(|n| n.as_ref().is_some_and(|n| n.as_str() == name));
+        at.map(|i| i + BIG)
+    }
+
+    /// Gives a place to a server.
+    pub fn set(&mut self, writer: usize, name: &str) {
+        if let Some(to) = writer.checked_sub(BIG).and_then(|i| self.list.get_mut(i)) {
+            *to = (!name.is_empty()).then(|| Short::of(name));
+        }
+    }
+
+    pub fn write(&self, page: &mut Page) {
+        page.fill(0);
+        let (names, _) = page.split_at_mut(BOUND);
+        for (i, (name, to)) in self
+            .list
+            .iter()
+            .zip(names.as_chunks_mut::<EACH>().0)
+            .enumerate()
+        {
+            if let Some(name) = name {
+                put_entry(to, place(i), |w| w.str(name.as_str(), NAME as u32));
+            }
+        }
+        if self.bound != Bound::default()
+            && let Some(to) = page.get_mut(BOUND..FORMER)
+        {
+            self.bound.write(to, place(BOUND));
+        }
+        if let (Some(former), Some(to)) = (self.former, page.get_mut(FORMER..MARK)) {
+            put_entry(to, place(FORMER), |w| {
+                w.put(&former.authority.octets())?;
+                w.u32(former.boot)?;
+                w.u64(former.at)
+            });
+        }
+        if let (Some((boot, words)), Some(to)) = (&self.mark, page.get_mut(MARK..END)) {
+            put_entry(to, place(MARK), |w| {
+                w.u32(*boot)?;
+                w.str(words.as_str(), MARK_WORDS as u32)
+            });
+        }
+    }
+
+    pub fn read(page: &Page) -> Names {
+        let mut names = Names::new();
+        let (list, _) = page.split_at(BOUND);
+        for (i, from) in list.as_chunks::<EACH>().0.iter().enumerate() {
+            let name = entry(from, place(i)).and_then(|mut r| {
+                let name = r.str(NAME as u32).ok()?;
+                (!name.is_empty()).then(|| Short::of(&name))
+            });
+            // A name stands once: a second place of it is nobody's.
+            let twice = name.is_some_and(|n| names.find(n.as_str()).is_some());
+            if let Some(to) = names.list.get_mut(i) {
+                *to = name.filter(|_| !twice);
+            }
+        }
+        let part = |from: usize, to: usize| entry(page.get(from..to)?, place(from));
+        names.bound = page
+            .get(BOUND..FORMER)
+            .and_then(|from| Bound::read(from, place(BOUND)))
+            .unwrap_or_default();
+        names.former = part(FORMER, MARK).and_then(|mut r| {
+            Some(Former {
+                authority: Uuid::from_octets(*r.take(16).ok()?.first_chunk()?),
+                boot: r.u32().ok()?,
+                at: r.u64().ok()?,
+            })
+        });
+        names.mark = part(MARK, END)
+            .and_then(|mut r| Some((r.u32().ok()?, Short::of(&r.str(MARK_WORDS as u32).ok()?))));
+        names
+    }
+}
