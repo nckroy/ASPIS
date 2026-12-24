@@ -8,11 +8,17 @@
 //! doesn't answer makes the method fail with `internal`,** and the client
 //! may ask again.
 //!
+//! **It also makes a node's first call,** for `node-identity` alone: the two
+//! methods of the group `first_call`. What they take and give goes through
+//! memory that the two threads share for a moment ([`First`]), and stays with
+//! the engine until it is asked for again.
+//!
 //! **A grant is known by a number of this service's,** which the engine
 //! counts what the client has under. It isn't the grant's role, which two
 //! grants may share.
 
 use alloc::vec::Vec;
+use core::net::Ipv6Addr;
 
 use aspis_call::{
     accounts::Payer,
@@ -23,10 +29,13 @@ use aspis_call::{
     stream::BatchWriter,
     streams::{Pulled, Source},
 };
-use aspis_interfaces::aspis::rpc::peers::v1::{self as peers, errors, methods, types::NodeState};
+use aspis_interfaces::aspis::rpc::peers::v1::{
+    self as peers, consts, errors, methods, types::NodeState,
+};
+use aspis_net::locator::Location;
 use aspis_object_id::{ObjectId, well_known};
 use aspis_rt::slots::CSlot;
-use aspis_session::{Caller, Kernel};
+use aspis_session::{Buffer, Caller, Kernel};
 use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail, Request, Responder},
@@ -35,13 +44,25 @@ use idl_rt::{
     view::Unknown,
 };
 
-use super::{Ask, ENGINE_ANSWERS, ask::Told};
-use crate::calls::limits::BINDS_OF_GRANT;
+use super::{
+    Ask, ENGINE_ANSWERS,
+    ask::{NotFirst, Told},
+};
+use crate::calls::limits::{BINDS_OF_GRANT, FIRST_ANSWER, FIRST_REQUEST};
 use crate::calls::{NoNode, State};
+use crate::peers::tls::THREE;
+
+/// What a first call's octets go through.
+#[derive(Debug)]
+pub struct First<'a, K: Kernel> {
+    pub copier: K::Copier,
+    /// As long as [`FIRST_REQUEST`], with slots of the thread's own.
+    pub request: Buffer<'a, K>,
+}
 
 /// The service. It opens no stream.
 #[derive(Debug)]
-pub struct Nodes<'a, K> {
+pub struct Nodes<'a, K: Kernel> {
     /// With the thread's own slots.
     caller: Caller<'a, K>,
     /// The engine's endpoint, under the badge [`ASKS`](super::ASKS).
@@ -53,6 +74,9 @@ pub struct Nodes<'a, K> {
     /// The accounts of the grants that have asked for something, each at its
     /// number.
     grants: Vec<Payer>,
+    first: First<'a, K>,
+    /// What the engine lent last.
+    came: Vec<u8>,
 }
 
 impl<'a, K: Kernel> Nodes<'a, K> {
@@ -62,13 +86,21 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         highest_minor: peers::MINOR,
     }];
 
-    pub fn new(caller: Caller<'a, K>, engine: CSlot, receive: [CSlot; 3], changed: CSlot) -> Self {
+    pub fn new(
+        caller: Caller<'a, K>,
+        engine: CSlot,
+        receive: [CSlot; 3],
+        changed: CSlot,
+        first: First<'a, K>,
+    ) -> Self {
         Nodes {
             caller,
             engine,
             receive,
             changed,
             grants: Vec::new(),
+            first,
+            came: Vec::new(),
         }
     }
 
@@ -78,7 +110,7 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         let Some(grant) = self.number(client) else {
             return true;
         };
-        let told = self.ask(&Ask::EndGrant { grant });
+        let told = self.ask(&Ask::EndGrant { grant }, None);
         told.is_some_and(|(t, _)| t == Told::Done)
     }
 
@@ -87,9 +119,17 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         at.and_then(|i| u32::try_from(i).ok())
     }
 
+    /// The same, with a number for one that has none yet.
+    fn number_of(&mut self, client: Payer) -> Option<u32> {
+        if self.number(client).is_none() {
+            self.grants.push(client);
+        }
+        self.number(client)
+    }
+
     /// Asks the engine, and takes what comes with the answer. None: there
     /// is no answer.
-    fn ask(&self, ask: &Ask) -> Option<(Told, Option<CSlot>)> {
+    fn ask(&self, ask: &Ask, with: Option<CSlot>) -> Option<(Told, Option<CSlot>)> {
         let Caller {
             kernel: k,
             space,
@@ -100,17 +140,16 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         if let Some(d) = k.served_deadline() {
             until = until.min(d);
         }
-        let none = &[None; 3];
-        let got = k.call(self.engine, &ask.encode(), none, &self.receive, Some(until));
+        let caps = &[with, None, None];
+        let got = k.call(self.engine, &ask.encode(), caps, &self.receive, Some(until));
         let told = got
             .as_ref()
             .ok()
             .and_then(|d| Told::decode(d.data.as_slice()));
         let [first, ..] = self.receive;
-        let given = (told == Some(Told::Here))
-            .then(|| space.keep(k, first).ok())
-            .flatten();
-        if told.is_none() || (told == Some(Told::Here) && given.is_none()) {
+        let brings = matches!(told, Some(Told::Here | Told::Lent { .. }));
+        let given = brings.then(|| space.keep(k, first).ok()).flatten();
+        if told.is_none() || (brings && given.is_none()) {
             // Whatever came, the slots are empty for the next one.
             for slot in self.receive {
                 k.delete(slot);
@@ -119,10 +158,48 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         }
         told.map(|t| (t, given))
     }
+
+    /// Asks the engine about a first call, and copies what it lends.
+    fn first<'b>(
+        &mut self,
+        ask: &Ask,
+        with: Option<CSlot>,
+        most: usize,
+    ) -> Result<(bool, [usize; THREE]), Failed<'b>> {
+        // An answer may be long, and nobody asks for the last one again.
+        self.came = Vec::new();
+        let (failed, parts, from) = match self.ask(ask, with) {
+            Some((Told::Lent { failed, parts }, Some(from))) => (failed, parts, from),
+            Some((Told::First(no), _)) => return Err(no_first(no)),
+            _ => return Err(internal()),
+        };
+        let parts = parts.map(|p| usize::try_from(p).unwrap_or(usize::MAX));
+        let length = parts.iter().try_fold(0_usize, |n, p| n.checked_add(*p));
+        let Caller {
+            kernel: k, space, ..
+        } = &self.caller;
+        let copied = length.filter(|n| *n <= most).is_some_and(|n| {
+            self.came.resize(n, 0);
+            let copier = &mut self.first.copier;
+            let piece = usize::try_from(k.longest(copier)).unwrap_or(usize::MAX);
+            let mut at = 0;
+            self.came.chunks_mut(piece.max(1)).all(|part| {
+                let copied = k.copy_out(copier, from, at, part, &mut || true);
+                at = at.saturating_add(part.len() as u64);
+                copied.is_ok()
+            })
+        });
+        space.discard(k, from);
+        copied.then_some((failed, parts)).ok_or_else(internal)
+    }
 }
 
+/// The longest certificate that a method gives.
+const CERTIFICATE: usize = consts::MAX_CERTIFICATE as usize;
+const _: () = assert!(FIRST_REQUEST == consts::MAX_REQUEST && FIRST_ANSWER == consts::MAX_ANSWER);
+
 /// One request, with who asks.
-struct Asked<'s, 'a, K> {
+struct Asked<'s, 'a, K: Kernel> {
     nodes: &'s mut Nodes<'a, K>,
     client: Payer,
     /// The one node that the session is about.
@@ -161,7 +238,35 @@ fn no<'a>(why: NoNode) -> Failed<'a> {
     }
 }
 
+/// An error of the interface's own.
+macro_rules! own {
+    ($e:ident) => {
+        Fail::app(errors::Error::$e(errors::detail::$e {
+            unknown_: unknown_(),
+        }))
+    };
+}
+
+fn no_first<'a>(why: NotFirst) -> Failed<'a> {
+    match why {
+        NotFirst::NotYet => own!(NotYet),
+        NotFirst::NoPlace => own!(NoPlace),
+        NotFirst::NoConnection => own!(NoConnection),
+        NotFirst::NoAnswer => own!(NoAnswer),
+        NotFirst::BadCertificate => own!(BadCertificate),
+    }
+}
+
 impl<K: Kernel> Asked<'_, '_, K> {
+    /// The number of a client that may make a first call: one whose session
+    /// isn't about a node.
+    fn joins<'a>(&mut self) -> Result<u32, Failed<'a>> {
+        if self.only.is_some() {
+            return Err(no_such_object());
+        }
+        self.nodes.number_of(self.client).ok_or_else(internal)
+    }
+
     /// The node that a request names, if the session is about it.
     fn about<'a>(&self, id: [u8; 32]) -> Result<ObjectId, Failed<'a>> {
         match self.only {
@@ -180,14 +285,8 @@ impl<K: Kernel> peers::Server for Asked<'_, '_, K> {
         req: methods::node::Request<'a>,
     ) -> Result<methods::node::Reply<'a, CapArg<'a, CSlot>>, Failed<'a>> {
         let node = self.about(req.node)?;
-        let grant = match self.nodes.number(self.client) {
-            Some(n) => n,
-            None => {
-                self.nodes.grants.push(self.client);
-                self.nodes.number(self.client).ok_or_else(internal)?
-            }
-        };
-        match self.nodes.ask(&Ask::Node { grant, node }) {
+        let grant = self.nodes.number_of(self.client).ok_or_else(internal)?;
+        match self.nodes.ask(&Ask::Node { grant, node }, None) {
             Some((Told::Here, Some(bind))) => Ok(methods::node::Reply {
                 bind: CapArg::Move(bind),
                 unknown_: unknown_(),
@@ -203,7 +302,7 @@ impl<K: Kernel> peers::Server for Asked<'_, '_, K> {
         req: methods::state::Request<'a>,
     ) -> Result<methods::state::Reply<'a>, Failed<'a>> {
         let node = self.about(req.node)?;
-        let state = match self.nodes.ask(&Ask::State { node }) {
+        let state = match self.nodes.ask(&Ask::State { node }, None) {
             Some((Told::Is(state), _)) => state,
             Some((Told::No(why), _)) => return Err(no(why)),
             _ => return Err(internal()),
@@ -229,9 +328,60 @@ impl<K: Kernel> peers::Server for Asked<'_, '_, K> {
             unknown_: unknown_(),
         })
     }
+
+    fn first_chain<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::first_chain::Request<'a>,
+    ) -> Result<methods::first_chain::Reply<'a>, Failed<'a>> {
+        let grant = self.joins()?;
+        let mut ip = [0; 16];
+        ip.iter_mut()
+            .zip(req.to.ip.iter())
+            .for_each(|(o, i)| *o = i);
+        let to = Location::new(Ipv6Addr::from(ip), req.to.port);
+        // At an address that no node can have, there is none.
+        let to = to.ok_or_else(|| no_first(NotFirst::NoAnswer))?;
+        let ask = Ask::FirstChain { grant, to };
+        let most = CERTIFICATE.saturating_mul(THREE);
+        let (_, [server, ca, _]) = self.nodes.first(&ask, None, most)?;
+        let came = self.nodes.came.as_slice();
+        let (server, rest) = came.split_at_checked(server).ok_or_else(internal)?;
+        let (ca, root) = rest.split_at_checked(ca).ok_or_else(internal)?;
+        if [server, ca, root].iter().any(|c| c.len() > CERTIFICATE) {
+            return Err(no_first(NotFirst::BadCertificate));
+        }
+        Ok(methods::first_chain::Reply {
+            server: server.into(),
+            ca: ca.into(),
+            root: root.into(),
+            unknown_: unknown_(),
+        })
+    }
+
+    fn first_call<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: methods::first_call::Request<'a>,
+    ) -> Result<methods::first_call::Reply<'a>, Failed<'a>> {
+        let grant = self.joins()?;
+        let length = u32::try_from(req.request.len()).map_err(|_| internal())?;
+        let with = self.nodes.first.request.put(&req.request);
+        let with = with.map_err(|_| internal())?;
+        let ask = Ask::FirstCall { grant, length };
+        let got = self.nodes.first(&ask, Some(with), FIRST_ANSWER as usize);
+        let Caller { kernel, space, .. } = &self.nodes.caller;
+        space.discard(kernel, with);
+        let (failed, _) = got?;
+        Ok(methods::first_call::Reply {
+            failed,
+            answer: self.nodes.came.as_slice().into(),
+            unknown_: unknown_(),
+        })
+    }
 }
 
-impl<K> Objects for Nodes<'_, K> {
+impl<K: Kernel> Objects for Nodes<'_, K> {
     fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
         let Some(id) = object else {
             return Some(Object::Unnamed);
@@ -268,7 +418,7 @@ impl<K: Kernel> Service<CSlot> for Nodes<'_, K> {
 }
 
 /// It opens no stream.
-impl<K> Source for Nodes<'_, K> {
+impl<K: Kernel> Source for Nodes<'_, K> {
     fn pull(&mut self, _: u64, _: u64, _: &mut BatchWriter<'_>) -> Pulled {
         Pulled::Error(RpcError::NoSuchStream(detail::NoSuchStream {
             unknown_: unknown_(),

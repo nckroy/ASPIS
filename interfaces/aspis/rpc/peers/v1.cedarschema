@@ -5,7 +5,10 @@
 // and from every object type that implements it; don't edit (ADR 0085, rule 1).
 
 namespace aspis {
+  action "aspis.rpc.peers/1/@first_call";
   action "aspis.rpc.peers/1/node";
   action "aspis.rpc.peers/1/state";
   action "aspis.rpc.peers/1/wait_points";
+  action "aspis.rpc.peers/1/first_chain" in ["aspis.rpc.peers/1/@first_call"];
+  action "aspis.rpc.peers/1/first_call" in ["aspis.rpc.peers/1/@first_call"];
 }

@@ -39,7 +39,7 @@ mod worker;
 
 pub use ask::Ask;
 pub use engine::{Engine, Hands, Outside, Parts, REPLIES, Rooms};
-pub use nodes::Nodes;
+pub use nodes::{First, Nodes};
 pub use worker::{SLOTS, Worker};
 
 use crate::peers::limits::SECOND;

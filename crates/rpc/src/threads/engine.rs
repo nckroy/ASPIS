@@ -4,7 +4,7 @@
 //! [`Engine`]: one turn of the engine's thread, and [`Hands`], what it does
 //! to its own node.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use core::net::SocketAddr;
 
 use aspis_call::limits::Timing;
@@ -15,12 +15,13 @@ use idl_rt::{cap::Rights, error::LocalError, meta::Kind};
 
 use super::{
     ASKS, Ask,
-    ask::{Told, Whose},
+    ask::{NotFirst, Told, Whose},
     turn,
 };
-use crate::calls::limits::{WAITING, WORKERS};
+use crate::calls::first::NoFirst;
+use crate::calls::limits::{FIRST_REQUEST, PIECE, WAITING, WORKERS};
 use crate::calls::{self, Arrival, Calls, Done, FIRST_BADGE, Given, Job, Lent, Local, Served};
-use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn};
+use crate::peers::{Answer, Outgoing, Peers, Question, Tls, Turn, tls::THREE};
 
 /// A nanosecond's parts of a second.
 const NANOSECONDS: u128 = 1_000_000_000;
@@ -82,7 +83,9 @@ pub struct Parts<'a, K: Kernel, R> {
     pub replies: Vec<CSlot>,
     /// Copies as much as [`calls::limits::PIECE`] at once.
     pub copier: K::Copier,
-    /// Memory for the long answers of local clients, which they share.
+    /// Memory for the long answers of local clients, which they share. The
+    /// answer to a first call goes to the main thread this way too, and has
+    /// up to [`calls::limits::FIRST_ANSWER`] octets.
     pub answers: Vec<Buffer<'a, K>>,
     /// Memory for the long requests of other nodes: one for each worker.
     pub requests: Vec<Buffer<'a, K>>,
@@ -280,6 +283,12 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         has.replies.last().map(|r| (has.endpoint, *r, has.receive))
     }
 
+    /// The session of `aspis.ca/1` for other nodes' first calls
+    /// ([`Calls::serve_first_calls`]), on a node that is the realm's CA.
+    pub fn serve_first_calls(&mut self, session: Option<CSlot>) {
+        self.calls.serve_first_calls(session);
+    }
+
     /// How many of each thing it holds.
     pub fn held(&self) -> calls::Held {
         self.calls.held()
@@ -373,14 +382,15 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         let octets = d.data.as_slice();
         let count = usize::from(d.transferred).min(has.receive.len());
         if d.badge < FIRST_BADGE {
-            // None of the process's own messages brings a capability to keep.
-            for slot in has.receive.iter().take(count) {
-                has.kernel.delete(*slot);
-            }
             if d.badge == ASKS {
                 self.asked(now, d, reply, outside);
             } else {
                 self.hands.forget(reply);
+            }
+            // None of the process's own messages brings a capability to keep.
+            let has = &self.hands.has;
+            for slot in has.receive.iter().take(count) {
+                has.kernel.delete(*slot);
             }
             return;
         }
@@ -430,7 +440,7 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
 
     /// Answers another thread.
     fn asked(&mut self, now: u64, d: &Delivered, reply: CSlot, outside: &mut impl Outside) {
-        let (peers, hands) = (&self.peers, &mut self.hands);
+        let (peers, hands) = (&mut self.peers, &mut self.hands);
         let mut given = None;
         let told = match Ask::decode(d.data.as_slice()) {
             Some(Ask::Node { grant, node }) => match self.calls.node(peers, hands, grant, node) {
@@ -447,6 +457,8 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
             Some(Ask::State { .. }) => Told::No(calls::NoNode::NotANode),
             Some(Ask::EndGrant { grant }) => {
                 self.calls.end_grant(now, hands, grant);
+                let turn = a_turn!(now, self.locator, outside);
+                self.calls.end_first_of(peers, turn, grant);
                 Told::Done
             }
             Some(Ask::Whose) => {
@@ -456,11 +468,75 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
                 hands.reply(reply, &whose.encode(), &[]);
                 return;
             }
+            Some(Ask::FirstChain { grant, to }) => {
+                let turn = a_turn!(now, self.locator, outside);
+                let three = self.calls.first_chain(peers, turn, grant, to);
+                let parts = three.map(|three| {
+                    let parts = core::array::from_fn(|i| {
+                        let length = three.get(i).map_or(0, Vec::len);
+                        u32::try_from(length).unwrap_or(u32::MAX)
+                    });
+                    (false, parts, three.concat())
+                });
+                self.lends(now, parts, &mut given)
+            }
+            Some(Ask::FirstCall { grant, length }) => {
+                let turn = a_turn!(now, self.locator, outside);
+                let [from, ..] = hands.has.receive;
+                let here = d.transferred > 0 && d.unwrapped & 1 == 0;
+                let request = || {
+                    let length = usize::try_from(length).ok()?;
+                    let fits = here && length <= FIRST_REQUEST as usize;
+                    let mut body = fits.then(|| vec![0; length])?;
+                    let mut at = 0;
+                    let whole = body.chunks_mut(PIECE).all(|part| {
+                        let there = hands.fetch(from, at, part);
+                        at = at.saturating_add(part.len() as u64);
+                        there
+                    });
+                    whole.then_some(body)
+                };
+                let got = self.calls.first_call(peers, turn, grant, request);
+                let answer = got.map(|got| {
+                    let length = u32::try_from(got.body.len()).unwrap_or(u32::MAX);
+                    (got.failed, [length, 0, 0], got.body.to_vec())
+                });
+                self.lends(now, answer, &mut given)
+            }
             None => return hands.forget(reply),
         };
+        let hands = &mut self.hands;
         hands.reply(reply, &told.encode(), given.as_slice());
         if let Some(cap) = given {
             hands.delete(cap);
+        }
+    }
+
+    /// Lends another thread what there is for its first call.
+    fn lends(
+        &mut self,
+        now: u64,
+        what: Result<(bool, [u32; THREE], Vec<u8>), NoFirst>,
+        given: &mut Option<CSlot>,
+    ) -> Told {
+        let (failed, parts, octets) = match what {
+            Ok(there) => there,
+            // One that is no reason says that the engine itself is at fault.
+            Err(no) => {
+                let no = NotFirst::of(no);
+                return no.map_or(Told::No(calls::NoNode::NoRoom), Told::First);
+            }
+        };
+        match self.hands.lend(&octets, now) {
+            Lent::Here(cap) => {
+                *given = Some(cap);
+                Told::Lent { failed, parts }
+            }
+            Lent::Until(at) => {
+                self.calls.first_waits(at);
+                Told::First(NotFirst::NotYet)
+            }
+            Lent::Never => Told::No(calls::NoNode::NoRoom),
         }
     }
 }

@@ -16,7 +16,10 @@ mod site;
 
 use std::cell::Cell;
 
-use aspis_interfaces::aspis::rpc::peers::v1::{errors, methods, types::NodeState};
+use aspis_interfaces::aspis::rpc::peers::v1::{
+    self as peers, errors, methods,
+    types::{self, NodeState},
+};
 use aspis_object_id::{ObjectId, well_known};
 use aspis_rt::slots::CSlot;
 use aspis_session::testing::{Fault, Op, Thread};
@@ -28,10 +31,10 @@ use idl_rt::{
     cap::CapArg,
     channel::{CallOptions, Deadline},
     error::{CallError, Outcome},
-    view::Unknown,
+    view::{Array, Seq, Unknown},
 };
 use nodes::BAD;
-use site::Town;
+use site::{Joiner, Town};
 
 const A: usize = 0;
 const B: usize = 1;
@@ -390,4 +393,123 @@ fn the_nodes_that_there_are() {
     assert_eq!(state, NodeState::CONNECTED);
     drop(far);
     town.rest([1, 0]);
+}
+
+// ---- A node's first call -----------------------------------------------------------
+
+/// A client of the node B makes one at A, which is the realm's CA.
+#[test]
+fn a_first_call_through_the_service() {
+    let town = Town::new();
+    let mut client = Client::new(&town.node, 0);
+    let mut peers = town.sides[B].first_calls(&mut client, 60);
+    let ip = ip_of(A);
+    let chain = |peers: &mut peers::Client<Joiner>, port| {
+        let ip = Array(Seq::from(&ip[..]));
+        let to = types::Address { ip, port };
+        let req = methods::first_chain::Request { to, unknown_: u() };
+        let r = peers.first_chain(&within(&town, 1_000), req);
+        r.map(|r| [r.server, r.ca, r.root].map(|c| c.to_vec()))
+            .map_err(|e| what(&e))
+    };
+    let call = |peers: &mut peers::Client<Joiner>, request: &[u8]| {
+        let req = methods::first_call::Request {
+            request: request.into(),
+            unknown_: u(),
+        };
+        let r = peers.first_call(&within(&town, 1_000), req);
+        r.map(|r| (r.failed, r.answer.to_vec()))
+            .map_err(|e| what(&e))
+    };
+    // Something that has changed says when to ask again.
+    let wait = |ask: &mut dyn FnMut() -> bool| {
+        for _ in 0..100 {
+            if ask() {
+                return;
+            }
+            town.run_for(20);
+        }
+        panic!("nothing comes");
+    };
+    assert_eq!(call(&mut peers, &[0; 4]), Err("no_connection"));
+    let port = aspis_rpc::peers::limits::PORT;
+    let mut shown = Err("");
+    wait(&mut || {
+        shown = chain(&mut peers, port);
+        shown != Err("not_yet")
+    });
+    let golden = ["node.cer", "rpc-ca.cer", "root.cer"].map(|n| nodes::golden(n).to_vec());
+    assert_eq!(shown.unwrap(), golden);
+
+    // The method that stands for `enroll` counts its runs.
+    let ask = [desk::how::REPLY, 0, 0, 0, 0, 0];
+    let mut got = Err("");
+    wait(&mut || {
+        got = call(&mut peers, &ask);
+        got != Err("not_yet")
+    });
+    let (failed, answer) = got.clone().unwrap();
+    assert!(!failed && !answer.is_empty(), "{answer:?}");
+    assert_eq!(town.office.shop.borrow().total, 1);
+    // The answer stays, whatever is asked. The two buffers that lend it are
+    // on loan for a moment, and the eventcount says when one is back.
+    let changed = town.sides[B].changed();
+    assert_eq!(call(&mut peers, &[]), Err("not_yet"));
+    wait(&mut || call(&mut peers, &[]) == got);
+    assert!(town.sides[B].changed() > changed);
+    assert_eq!(town.office.shop.borrow().total, 1);
+
+    // The longest request there is goes all the way, and is wrong there.
+    town.run_for(3_000);
+    wait(&mut || chain(&mut peers, port).is_ok());
+    let long = vec![0; 32_768];
+    wait(&mut || {
+        got = call(&mut peers, &long);
+        got != Err("not_yet")
+    });
+    assert!(got.unwrap().0);
+
+    // Nobody is at another port.
+    town.run_for(3_000);
+    let mut no = Err("");
+    wait(&mut || {
+        no = chain(&mut peers, port + 1);
+        no != Err("not_yet") || {
+            town.run_for(1_000);
+            false
+        }
+    });
+    assert_eq!(no, Err("no_answer"));
+
+    // The client ends in the middle, and all of it goes.
+    assert_eq!(chain(&mut peers, port), Err("not_yet"));
+    assert_eq!(town.sides[B].held().first, [0, 1]);
+    drop(peers);
+    town.sides[B].client_ends();
+    assert_eq!(town.sides[B].held().first, [0, 0]);
+    town.run_for(30_000);
+    town.rest([0, 0]);
+}
+
+/// A session that is about one node makes no first call.
+#[test]
+fn a_first_call_is_about_no_node() {
+    let town = Town::new();
+    let mut client = Client::new(&town.node, 0);
+    let mut peers = town.sides[B].peers(&mut client, 1, Some(town.id(A).octets()));
+    let ip = ip_of(A);
+    let ip = Array(Seq::from(&ip[..]));
+    let to = types::Address { ip, port: 1 };
+    let req = methods::first_chain::Request { to, unknown_: u() };
+    let no = peers.first_chain(&within(&town, 1_000), req).unwrap_err();
+    assert_eq!(what(&no), "no_such_object");
+}
+
+fn what(e: &CallError<'_, errors::Error<'_>>) -> &'static str {
+    let own = e.app().and_then(|e| e.name());
+    own.or(e.rpc().and_then(|e| e.name())).unwrap_or("its own")
+}
+
+fn ip_of(side: usize) -> [u8; 16] {
+    nodes::location(nodes::address(side as u16)).ip().octets()
 }

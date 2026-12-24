@@ -51,6 +51,99 @@ m-wait-points--results---a1 = *1( "," m-wait-points--results---unknowns )
     ; constraint: ascending m-wait-points--results---unknown-tag
 m-wait-points--reply = %s"ok" [ SP m-wait-points--results ] / outcome-word SP error-ref
 
+; method 4 "first_chain": the request, strict
+m-first-chain--args = "{" m-first-chain--args--to "}"
+m-first-chain--args--to = %x22 %s"to" %x22 ":" t-address
+m-first-chain--call = %s"aspis.rpc.peers/1/first_chain" SP object-id-text [ SP m-first-chain--args ]
+
+; method 4 "first_chain": the reply
+m-first-chain--results = "{" m-first-chain--results--server m-first-chain--results---a1 "}"
+m-first-chain--results--server = %x22 %s"server" %x22 ":" m-first-chain--results--server---value
+m-first-chain--results--server---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
+m-first-chain--results--ca = %x22 %s"ca" %x22 ":" m-first-chain--results--ca---value
+m-first-chain--results--ca---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
+m-first-chain--results--root = %x22 %s"root" %x22 ":" m-first-chain--results--root---value
+m-first-chain--results--root---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
+m-first-chain--results---unknown = %x22 "@" m-first-chain--results---unknown-tag %x22 ":" json-bytes
+m-first-chain--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-first-chain--results---unknowns = m-first-chain--results---unknown *( "," m-first-chain--results---unknown )
+m-first-chain--results---a1 = "," m-first-chain--results--ca m-first-chain--results---a2
+m-first-chain--results---a2 = "," m-first-chain--results--root m-first-chain--results---a3
+m-first-chain--results---a3 = *1( "," m-first-chain--results---unknowns )
+    ; constraint: ascending m-first-chain--results---unknown-tag
+m-first-chain--reply = %s"ok" [ SP m-first-chain--results ] / outcome-word SP error-ref
+
+; method 5 "first_call": the request, strict
+m-first-call--args = "{" m-first-call--args--request "}"
+m-first-call--args--request = %x22 %s"request" %x22 ":" m-first-call--args--request---value
+m-first-call--args--request---value = %x22 *10922json-b64-4 [ json-b64-2 / json-b64-3 ] %x22
+m-first-call--call = %s"aspis.rpc.peers/1/first_call" SP object-id-text [ SP m-first-call--args ]
+
+; method 5 "first_call": the reply
+m-first-call--results = "{" m-first-call--results--failed m-first-call--results---a1 "}"
+m-first-call--results--failed = %x22 %s"failed" %x22 ":" json-bool
+m-first-call--results--answer = %x22 %s"answer" %x22 ":" m-first-call--results--answer---value
+m-first-call--results--answer---value = %x22 ( *65535json-b64-4 [ json-b64-2 / json-b64-3 ] / 65536json-b64-4 ) %x22
+m-first-call--results---unknown = %x22 "@" m-first-call--results---unknown-tag %x22 ":" json-bytes
+m-first-call--results---unknown-tag = json-uint
+    ; constraint: in 3..65535
+m-first-call--results---unknowns = m-first-call--results---unknown *( "," m-first-call--results---unknown )
+m-first-call--results---a1 = "," m-first-call--results--answer m-first-call--results---a2
+m-first-call--results---a2 = *1( "," m-first-call--results---unknowns )
+    ; constraint: ascending m-first-call--results---unknown-tag
+m-first-call--reply = %s"ok" [ SP m-first-call--results ] / outcome-word SP error-ref
+
+; error "not_yet": its detail
+e-not-yet = "{" *1( e-not-yet---unknowns ) "}"
+    ; constraint: ascending e-not-yet---unknown-tag
+e-not-yet---unknown = %x22 "@" e-not-yet---unknown-tag %x22 ":" json-bytes
+e-not-yet---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-not-yet---unknowns = e-not-yet---unknown *( "," e-not-yet---unknown )
+
+; error "no_place": its detail
+e-no-place = "{" *1( e-no-place---unknowns ) "}"
+    ; constraint: ascending e-no-place---unknown-tag
+e-no-place---unknown = %x22 "@" e-no-place---unknown-tag %x22 ":" json-bytes
+e-no-place---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-place---unknowns = e-no-place---unknown *( "," e-no-place---unknown )
+
+; error "no_connection": its detail
+e-no-connection = "{" *1( e-no-connection---unknowns ) "}"
+    ; constraint: ascending e-no-connection---unknown-tag
+e-no-connection---unknown = %x22 "@" e-no-connection---unknown-tag %x22 ":" json-bytes
+e-no-connection---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-connection---unknowns = e-no-connection---unknown *( "," e-no-connection---unknown )
+
+; error "no_answer": its detail
+e-no-answer = "{" *1( e-no-answer---unknowns ) "}"
+    ; constraint: ascending e-no-answer---unknown-tag
+e-no-answer---unknown = %x22 "@" e-no-answer---unknown-tag %x22 ":" json-bytes
+e-no-answer---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-no-answer---unknowns = e-no-answer---unknown *( "," e-no-answer---unknown )
+
+; error "bad_certificate": its detail
+e-bad-certificate = "{" *1( e-bad-certificate---unknowns ) "}"
+    ; constraint: ascending e-bad-certificate---unknown-tag
+e-bad-certificate---unknown = %x22 "@" e-bad-certificate---unknown-tag %x22 ":" json-bytes
+e-bad-certificate---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-bad-certificate---unknowns = e-bad-certificate---unknown *( "," e-bad-certificate---unknown )
+
+; address
+t-address = "{" t-address--ip "," t-address--port "}"
+t-address--ip = %x22 %s"ip" %x22 ":" t-address--ip---value
+t-address--ip---value = "[" t-address--ip---value---elem 15( "," t-address--ip---value---elem ) "]"
+t-address--ip---value---elem = json-uint
+    ; constraint: at most 255
+t-address--port = %x22 %s"port" %x22 ":" t-address--port---value
+t-address--port---value = json-uint
+    ; constraint: at most 65535
+
 ; node_state
 t-node-state---number = json-uint
     ; constraint: not one of 1, 2, 3, 4
