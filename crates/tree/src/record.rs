@@ -131,8 +131,9 @@ pub enum RecordError {
     /// An external principal without an issuer, or an issuer on another
     /// kind.
     Issuer,
-    /// A node without its genesis key, or with one that doesn't derive its
-    /// ID; or a genesis key or proof on another kind.
+    /// A node without its genesis key that is more than approved, or that
+    /// isn't a node's own object; one with a key that doesn't derive its ID;
+    /// or a genesis key or proof on another kind.
     GenesisKey,
     /// A node's friendly name that isn't one, or a name on another kind.
     NodeName,
@@ -320,10 +321,18 @@ fn principal(id: &ObjectId, record: &PrincipalRecord<'_>) -> Result<(), RecordEr
         RecordError::Issuer,
     )?;
     if kind == PrincipalKind::NODE {
-        let key = record.genesis_key.as_deref().unwrap_or_default();
-        let key = key.try_into().map_err(|_| RecordError::GenesisKey)?;
+        // An administrator approves a node by its UUID alone, and its key comes
+        // with its first request. Until then the ID is still a node object's.
+        let approved = record.state == PrincipalState::ADMITTED && record.genesis_proof.is_none();
+        let node = match record.genesis_key.as_deref() {
+            None if approved => id.authority(),
+            key => {
+                let key = key.unwrap_or_default().try_into();
+                authority::node(key.map_err(|_| RecordError::GenesisKey)?)
+            }
+        };
         need(
-            well_known::node_object(authority::node(key)) == Some(*id),
+            well_known::node_object(node) == Some(*id),
             RecordError::GenesisKey,
         )?;
         let name = record.name.as_deref();

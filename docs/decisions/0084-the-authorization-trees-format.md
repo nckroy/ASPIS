@@ -184,7 +184,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
     - a grant with epoch 0, for an ID of all zeros, or whose depth and remaining passes together are more than 3;
     - a principal or a group whose ID isn't its key or is a reserved ID ([0001](0001-object-identifiers.md), rule 7), a principal whose ID is of class `group`, a group whose ID isn't, a node whose ID isn't of class `node`, another kind of principal whose ID is, and a list of groups that isn't strictly ascending, names an ID of another class, or names the group itself;
     - an external principal without an issuer, or an issuer on another kind;
-    - a node without its genesis key, one whose key doesn't derive its ID, or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
+    - a node without its genesis key, but for one that is `admitted` and has no proof either, since an administrator approves it by its UUID before anybody has shown the key ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 1); one whose key doesn't derive its ID; or a genesis key or its proof on another kind. A node's ID is its node object's, number `0xf000` under the authority that the key gives ([0070](0070-the-object-id-format.md), rules 5 and 8), so the key gives the whole ID;
     - a friendly name that isn't in the form of `node-name`, or one on another kind than a node;
     - an end of an approval on an active or a suspended principal;
     - a template, a static policy, a schema fragment or an issuer head whose derived key isn't its key;

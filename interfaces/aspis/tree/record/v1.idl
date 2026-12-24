@@ -125,7 +125,9 @@ interface record {
         groups: seq<id, max_groups>,
         /// An external principal's trust registration, and nobody else's.
         issuer: id?,
-        /// A node's genesis public key, and nobody else's: 2,350 octets.
+        /// A node's genesis public key, and nobody else's: 2,350 octets. Only
+        /// an `admitted` node may be without it: an administrator approves it
+        /// by its UUID, and the key comes with its first request.
         genesis_key: bytes<4096>?,
         /// The hash of the proof that the node holds that key. The
         /// certificate authority keeps the proof.

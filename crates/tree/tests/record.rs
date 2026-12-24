@@ -566,6 +566,48 @@ fn a_node_is_its_genesis_key() {
     assert_eq!(principal_at(proof), refused);
 }
 
+/// An administrator approves a node by its UUID, before anybody has shown the
+/// key. It needs the key for everything after that.
+#[test]
+fn an_approved_node_may_have_no_key_yet() {
+    let refused = Err(RecordError::GenesisKey);
+    let approved = || PrincipalRecord {
+        state: PrincipalState::ADMITTED,
+        genesis_key: None,
+        ..node_record()
+    };
+    assert_eq!(principal_at(approved()), Ok(()));
+    for state in [
+        PrincipalState::ACTIVE,
+        PrincipalState::SUSPENDED,
+        PrincipalState(9),
+    ] {
+        let used = PrincipalRecord {
+            state,
+            ..approved()
+        };
+        assert_eq!(principal_at(used), refused, "{state:?}");
+    }
+    let proved = PrincipalRecord {
+        genesis_proof: Some(hash_of(&[1; 32])),
+        ..approved()
+    };
+    assert_eq!(principal_at(proved), refused);
+    // It is the node's own object all the same, and no other of its class.
+    for octet in [16, 23, 24, 31] {
+        let mut moved = approved();
+        moved.principal[octet] ^= 1;
+        assert_eq!(principal_at(moved), refused, "octet {octet}");
+    }
+    // A key that is there is the right one.
+    static OTHER: [u8; 2350] = [8; 2350];
+    let wrong = PrincipalRecord {
+        genesis_key: Some(Bytes::Borrowed(&OTHER)),
+        ..approved()
+    };
+    assert_eq!(principal_at(wrong), refused);
+}
+
 /// A friendly name is a node's alone, and in its one form. What a kind of a
 /// later version has isn't judged.
 #[test]
