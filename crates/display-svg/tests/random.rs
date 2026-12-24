@@ -22,6 +22,9 @@
 //! Of four runs one makes surfaces until there are too many, and one fills the
 //! memory.
 //!
+//! The studio always shows clients here, whatever the desk says. Who sees what
+//! and when, and who gets the keys, is `whole.rs`' to test.
+//!
 //! 2,000 seeds per change, `KSCHED_RUNS_SCALE` times as many nightly, as for the
 //! other seeded host tests.
 
@@ -31,10 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_display_svg::{
     Bound, Desk, Document, Kind, Limit, NotDone, Owner, PIXEL, Problem, Refusal, Size, Studio,
-    ToDesk, TooMany, Turn, Unchanged, Width,
+    ToDesk, ToStudio, TooMany, Turn, Unchanged, Whose, Width,
     testing::{Drawn, Element, Flat, Op, What, batch},
 };
-use common::{PATIENCE, Pictures, Rng, rect, shows, text};
+use common::{PATIENCE, Pictures, Reader, Rng, rect, shows, text};
 
 const STEPS: u32 = 300;
 
@@ -131,6 +134,8 @@ struct Model {
     manager: Option<(u64, u64, u8)>,
     held: BTreeMap<u64, Held>,
     ending: BTreeSet<u64>,
+    /// Those that ended by themselves, which the window manager hasn't read.
+    unread: BTreeSet<u64>,
     docs: BTreeMap<u64, Doc>,
     last: u64,
 }
@@ -218,6 +223,7 @@ impl Model {
 
     fn end_all(&mut self) {
         self.manager = None;
+        self.unread.clear();
         self.ending
             .extend(std::mem::take(&mut self.held).into_keys());
     }
@@ -236,6 +242,8 @@ struct Run {
     rng: Rng,
     mood: Mood,
     desk: Desk<u8>,
+    /// The window manager.
+    reader: Option<Reader>,
     studio: Studio<Flat>,
     pictures: Pictures,
     model: Model,
@@ -257,7 +265,13 @@ impl Run {
                 _ => Mood::Mixed,
             },
             desk: Desk::new(),
-            studio: Studio::new(),
+            reader: None,
+            studio: {
+                let mut studio = Studio::new();
+                let (epoch, clients) = (1, true);
+                studio.take(ToStudio::Show { epoch, clients });
+                studio
+            },
             pictures: Pictures::default(),
             model: Model::default(),
             now: 0,
@@ -276,11 +290,19 @@ impl Run {
 
     /// All that the desk has to say goes over.
     fn send(&mut self) {
+        if self.model.manager.is_some()
+            && let Some(reader) = &mut self.reader
+        {
+            reader.read(&mut self.desk);
+        }
+        self.model.unread.clear();
         while let Some(s) = self.desk.next_ended() {
             assert!(self.model.ending.contains(&s), "{s} hasn't ended");
         }
         while let Some(m) = self.desk.next_message() {
-            self.studio.take(m);
+            if !matches!(m, ToStudio::Show { .. }) {
+                self.studio.take(m);
+            }
         }
         let Model { held, docs, .. } = &mut self.model;
         docs.retain(|s, _| held.contains_key(s));
@@ -356,7 +378,7 @@ impl Run {
                     }
                 }
                 ToDesk::Overrun { .. } => self.saw("Overrun"),
-                ToDesk::Hit { .. } => {}
+                ToDesk::Hit { .. } | ToDesk::Placed { .. } | ToDesk::PadShown { .. } => {}
             }
         }
         gone
@@ -426,6 +448,9 @@ impl Run {
             m.manager = Some((badge, session, grant));
         }
         assert_eq!(got, want);
+        if want.is_ok() {
+            self.reader = Reader::open(&mut self.desk, Whose::Manager(badge), None);
+        }
     }
 
     /// One session ends, or somebody gives a surface up.
@@ -438,6 +463,9 @@ impl Run {
         self.desk.settle(|b| Some(b) != dead, |s| s != dropped);
         if self.model.manager.is_some_and(|(b, ..)| Some(b) == dead) {
             self.model.end_all();
+        }
+        if self.model.held.contains_key(&dropped) && self.model.manager.is_some() {
+            self.model.unread.insert(dropped);
         }
         self.model.end(dropped);
     }
@@ -514,11 +542,13 @@ impl Run {
     fn close(&mut self) {
         let (badge, surface) = (self.badge(), self.some_surface());
         let want = self.manages(badge).and_then(|()| {
-            let there = self.model.held.contains_key(&surface);
+            let read = !self.model.unread.contains(&surface);
+            let there = self.model.held.contains_key(&surface) || !read;
             there.then_some(()).ok_or(NotDone::NoSuchSurface)
         });
         assert_eq!(self.desk.close(badge, surface), want);
         if want.is_ok() {
+            self.model.unread.remove(&surface);
             self.model.end(surface);
         }
     }

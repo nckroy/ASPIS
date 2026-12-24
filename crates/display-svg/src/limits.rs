@@ -39,6 +39,13 @@ pub const SIDE: u32 = screen::MAX_SIDE;
 pub const EVENTS: usize = surface::MAX_EVENTS as usize;
 /// Most keys that the window manager keeps for itself.
 pub const CHORDS: usize = screen::MAX_CHORDS as usize;
+/// Most keys that count as held at one time: three times a person's fingers.
+/// Past it the one held longest is let go of.
+pub const HELD: usize = 32;
+/// Most pointer events that wait to be matched with an element. Moves are
+/// merged, so these are clicks, and turns of the wheel, while the studio does
+/// one piece of work.
+pub const POINTS: usize = 32;
 
 // ---- Memory --------------------------------------------------------------
 

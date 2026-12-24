@@ -2,24 +2,41 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The half on the thread that takes keys: who the window manager is, which
-//! surfaces there are, and the answers to their holders.
+//! surfaces there are, the answers to their holders, and who gets the keys
+//! ([`Mode`]) and hears of what ([`Desk::pull`]).
 //!
 //! It never touches a document, and nothing that it does grows with one, so a
 //! key never waits for a drawing.
 
-use alloc::vec::Vec;
+mod input;
+mod mode;
+mod reading;
+
+use alloc::{collections::VecDeque, vec::Vec};
+
+use aspis_interfaces::aspis::{
+    screen::v1::types::{Chord, Layout},
+    surface::v1::types::End,
+};
 
 use crate::{
     document::{Fixed, Size, Width},
+    events::Queue,
+    key::{Keys, plain},
     kind::{Kind, MANAGER},
     limits::{
-        BATCH, CHANGES, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS, OF_ONE_KIND,
-        SHORT_OF_MEMORY, SIDE, SURFACES,
+        ATTENTION, BATCH, CHANGES, CHORDS, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURES, OCTETS,
+        OF_ONE_KIND, POINTS, SHORT_OF_MEMORY, SIDE, SURFACES,
     },
     message::{Limit, Outbox, Question, ToDesk, ToStudio, Unchanged, Words},
     rate::Meter,
     refusal::{NotDone, Refusal, TooMany},
 };
+
+pub use input::Point;
+pub use mode::Mode;
+pub use reading::{Bell, Listening, Whose};
+use reading::{Ear, SCREEN_MARKS, ended_mark, overrun_mark, screen, surface};
 
 /// The session that is the window manager's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,10 +98,18 @@ impl<A: Copy> Asked<A> {
             self.answer = Some(answer);
         }
     }
+
+    /// The last number that has its answer.
+    fn answered_last(&self) -> u64 {
+        match self.answer {
+            Some(_) => self.last,
+            None => self.last.saturating_sub(1),
+        }
+    }
 }
 
 /// A surface that somebody may hold.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Live {
     client: u32,
     kind: Kind,
@@ -96,19 +121,42 @@ struct Live {
     measure_rate: Meter,
     shown: u64,
     overruns: u64,
+    /// The root document's last picture shows it.
+    placed: bool,
+    /// What its holder was last told of that ([`Desk::is_visible`]).
+    visible: bool,
+    events: Queue<{ surface::MARKS }>,
+    ear: Ear,
+}
+
+/// The last word to the holder of a surface that has ended.
+#[derive(Clone, Copy, Debug)]
+struct Farewell {
+    /// The stream that gets it.
+    stream: u64,
+    position: u64,
+    reason: End,
 }
 
 /// What a place for a surface holds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "nearly all are live when it counts"
+)]
 enum Place {
     Free,
     Live {
         surface: u64,
         live: Live,
     },
-    /// The surface has ended. The place is free once both have happened.
+    /// The surface has ended. The place is free once both have happened, and
+    /// the window manager has read of an end that it didn't ask for.
     Ending {
         surface: u64,
+        /// Its sessions are left as they are until it is read, or for as long
+        /// as nobody needs the place ([`Desk::hurry`]).
+        farewell: Option<Farewell>,
         /// The program was told to end its sessions ([`Desk::next_ended`]).
         told: bool,
         /// The studio has let its document go.
@@ -139,13 +187,37 @@ pub struct Described {
 /// session of one surface, and the program gives that surface's number here. No
 /// method takes a number from its caller. The methods of `aspis.screen` do, and
 /// so they take the badge that they came on first.
-#[derive(Debug)]
 pub struct Desk<G> {
     manager: Option<Owner<G>>,
     places: [Place; SURFACES],
     /// The last surface's number.
     last: u64,
     out: Outbox<ToStudio>,
+    mode: Mode,
+    /// Goes up whenever the screen gets darker, or a pad is to be shown. Each
+    /// frame has the one that it was begun in.
+    epoch: u64,
+    /// How often the attention key was pressed.
+    presses: u64,
+    /// The surface that gets the keys while the screen is open.
+    focus: Option<u64>,
+    keys: Keys,
+    chords: Vec<Chord>,
+    layout: Layout,
+    /// What the window manager is told.
+    events: Queue<SCREEN_MARKS>,
+    ear: Ear,
+    size: Size,
+    /// The pointer's events that wait for a hit test, the oldest first.
+    points: VecDeque<Point>,
+    /// The hit test that the studio was asked for, with its event, unless that
+    /// is to be dropped.
+    asked: Option<(u64, Option<Point>)>,
+    tickets: u64,
+    /// The last stream's cookie.
+    streams: u64,
+    /// Whose readers are to be woken.
+    rings: [bool; SURFACES + 1],
 }
 
 impl<G: Copy + Eq> Default for Desk<G> {
@@ -158,9 +230,27 @@ impl<G: Copy + Eq> Desk<G> {
     pub fn new() -> Self {
         Desk {
             manager: None,
-            places: [Place::Free; SURFACES],
+            places: [const { Place::Free }; SURFACES],
             last: 0,
             out: Outbox::new(),
+            mode: Mode::Locked,
+            epoch: 0,
+            presses: 0,
+            focus: None,
+            keys: Keys::new(),
+            chords: Vec::with_capacity(CHORDS),
+            layout: Layout::US,
+            events: Queue::at_start(),
+            ear: Ear::default(),
+            size: Size {
+                width: 0,
+                height: 0,
+            },
+            points: VecDeque::with_capacity(POINTS),
+            asked: None,
+            tickets: 0,
+            streams: 0,
+            rings: [false; SURFACES + 1],
         }
     }
 
@@ -249,8 +339,10 @@ impl<G: Copy + Eq> Desk<G> {
             .iter()
             .filter(|p| matches!(p, Place::Ending { .. }));
         if made + ending.count() >= MADE {
+            self.hurry();
             return Err(NotDone::Later);
         }
+        let events = Queue::new().ok_or(NotDone::Later)?;
         let place = self
             .places
             .iter_mut()
@@ -272,6 +364,10 @@ impl<G: Copy + Eq> Desk<G> {
                 measure_rate: Meter::default(),
                 shown: 0,
                 overruns: 0,
+                placed: false,
+                visible: false,
+                events,
+                ear: Ear::default(),
             },
         };
         self.out.push(ToStudio::Create {
@@ -285,14 +381,22 @@ impl<G: Copy + Eq> Desk<G> {
 
     /// A surface just made gets no session, so nobody will ever hold it.
     pub fn unmade(&mut self, surface: u64) {
-        self.end(surface);
+        self.end(surface, None);
     }
 
-    /// `close_surface`.
+    /// `close_surface`. One that ended by itself, which the window manager
+    /// hasn't read of, is closed too: then it needn't.
     pub fn close(&mut self, badge: u64, surface: u64) -> Result<(), NotDone> {
         self.managed_by(badge)?;
-        self.get(surface).ok_or(NotDone::NoSuchSurface)?;
-        self.end(surface);
+        if self.get(surface).is_some() {
+            self.end(surface, Some(End::CLOSED));
+            return Ok(());
+        }
+        let ending = |p: &Place| matches!(p, Place::Ending { surface: s, .. } if *s == surface);
+        let mark = self.places.iter().position(ending).map(ended_mark);
+        let mark = mark.filter(|m| self.events.is_marked(*m));
+        self.events.unmark(mark.ok_or(NotDone::NoSuchSurface)?);
+        self.free_places();
         Ok(())
     }
 
@@ -304,8 +408,60 @@ impl<G: Copy + Eq> Desk<G> {
         if live.size != size {
             live.size = size;
             self.out.push(ToStudio::Resize { surface, size });
+            self.tell(surface, surface::RESIZED);
         }
         Ok(())
+    }
+
+    /// `reserve`: all of these, or none if one of them won't do. A key that is
+    /// down stays with whoever was told of it.
+    pub fn reserve(
+        &mut self,
+        badge: u64,
+        chords: impl IntoIterator<Item = Chord>,
+    ) -> Result<(), NotDone> {
+        self.managed_by(badge)?;
+        let mut all = Vec::new();
+        all.try_reserve_exact(CHORDS)
+            .map_err(|_| NotDone::BadChords)?;
+        for chord in chords {
+            let chord = plain(&chord);
+            // Nobody is told of the attention key, whatever is held beside it.
+            if all.len() >= CHORDS || all.contains(&chord) || chord.usage == ATTENTION.usage {
+                return Err(NotDone::BadChords);
+            }
+            all.push(chord);
+        }
+        self.chords = all;
+        Ok(())
+    }
+
+    /// `set_layout`. It is kept here for the input side ([`Desk::layout`]).
+    pub fn set_layout(&mut self, badge: u64, layout: Layout) -> Result<(), NotDone> {
+        self.managed_by(badge)?;
+        if layout != Layout::US {
+            return Err(NotDone::NoSuchLayout);
+        }
+        self.layout = layout;
+        Ok(())
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The screen's size in pixels, which `open` answers with.
+    pub fn screen(&self) -> Size {
+        self.size
+    }
+
+    /// The screen has this size now. The program says it when it has a
+    /// display, before anybody calls, and whenever it changes.
+    pub fn set_screen(&mut self, size: Size) {
+        if self.size != size {
+            self.size = size;
+            self.tell_manager(screen::SIZE);
+        }
     }
 
     // ---- aspis.surface ---------------------------------------------------
@@ -402,41 +558,71 @@ impl<G: Copy + Eq> Desk<G> {
 
     // ---- Ends ------------------------------------------------------------
 
-    fn end(&mut self, number: u64) {
-        for p in &mut self.places {
-            if let Place::Live { surface, .. } = *p
-                && surface == number
-            {
-                *p = Place::Ending {
-                    surface,
-                    told: false,
-                    gone: false,
-                };
-                self.out.forget(surface);
-                self.out.push(ToStudio::Close { surface });
+    /// A surface ends, and what waits at it is wiped. Whoever reads its events
+    /// is told `why`, if there is a reason to tell.
+    fn end(&mut self, number: u64, why: Option<End>) {
+        self.lose(number);
+        let at = |p: &Place| matches!(p, Place::Live { surface, .. } if *surface == number);
+        let Some(at) = self.places.iter().position(at) else {
+            return;
+        };
+        let Some(place) = self.places.get_mut(at) else {
+            return;
+        };
+        let farewell = match place {
+            Place::Live { live, .. } => {
+                live.events.mark(surface::CLOSED);
+                let position = live.events.last();
+                live.ear.stream().zip(why).map(|(stream, reason)| Farewell {
+                    stream,
+                    position,
+                    reason,
+                })
             }
-        }
+            _ => None,
+        };
+        *place = Place::Ending {
+            surface: number,
+            farewell,
+            told: false,
+            gone: false,
+        };
+        self.events.unmark(overrun_mark(at));
+        self.ring(at);
+        self.out.forget(number);
+        self.out.push(ToStudio::Close { surface: number });
     }
 
     /// Ends all surfaces for which this holds, but for the console, which is
     /// the server's own.
-    fn end_which(&mut self, which: impl Fn(u64) -> bool) {
+    fn end_which(&mut self, why: Option<End>, which: impl Fn(u64) -> bool) {
         let next = |desk: &Self| {
-            desk.places.iter().find_map(|p| match p {
-                Place::Live { surface, live } if live.kind != Kind::Console && which(*surface) => {
-                    Some(*surface)
-                }
-                _ => None,
+            desk.places.iter().position(|p| match p {
+                Place::Live { surface, live } => live.kind != Kind::Console && which(*surface),
+                _ => false,
             })
         };
-        while let Some(surface) = next(self) {
-            self.end(surface);
+        while let Some(at) = next(self) {
+            let Some(Place::Live { surface, .. }) = self.places.get(at) else {
+                return;
+            };
+            self.end(*surface, why);
+            if why.is_none() && self.manager.is_some() {
+                self.tell_manager(ended_mark(at));
+            }
         }
     }
 
     fn end_manager(&mut self) {
+        self.go_dark(Mode::Locked);
+        self.end_which(Some(End::WINDOW_MANAGER), |_| true);
         self.manager = None;
-        self.end_which(|_| true);
+        self.chords.clear();
+        self.layout = Layout::US;
+        self.events = Queue::at_start();
+        self.ear = Ear::default();
+        self.ring(SURFACES);
+        self.free_places();
     }
 
     /// Ends what nobody holds any longer: all surfaces if the window manager's
@@ -452,30 +638,65 @@ impl<G: Copy + Eq> Desk<G> {
         {
             self.end_manager();
         }
-        self.end_which(|surface| !held(surface));
+        self.end_which(None, |surface| !held(surface));
+        for p in &mut self.places {
+            if let Place::Ending {
+                surface, farewell, ..
+            } = p
+                && !held(*surface)
+            {
+                *farewell = None;
+            }
+        }
+    }
+
+    /// Whoever hasn't read yet that its surface ended won't. Somebody needs
+    /// the places, or the sessions.
+    pub fn hurry(&mut self) {
+        for p in &mut self.places {
+            if let Place::Ending { farewell, .. } = p {
+                *farewell = None;
+            }
+        }
     }
 
     /// A surface that has ended, told once. The program ends the sessions that
     /// are left of it, which are on the window manager's account. It asks until
     /// there is none, after each [`Desk::settle`]: until then the surface's
     /// place isn't free.
+    ///
+    /// If its holder reads its events, it comes only once that has read
+    /// `closed`, or won't.
     pub fn next_ended(&mut self) -> Option<u64> {
-        for p in &mut self.places {
-            if let Place::Ending {
+        let next = self.places.iter_mut().find_map(|p| match p {
+            Place::Ending {
                 surface,
+                farewell: None,
                 told: told @ false,
-                gone,
-            } = p
-            {
-                let surface = *surface;
+                ..
+            } => {
                 *told = true;
-                if *gone {
-                    *p = Place::Free;
-                }
-                return Some(surface);
+                Some(*surface)
+            }
+            _ => None,
+        });
+        self.free_places();
+        next
+    }
+
+    /// Frees the places of the surfaces that nothing is left of.
+    fn free_places(&mut self) {
+        for (at, p) in self.places.iter_mut().enumerate() {
+            if let Place::Ending {
+                told: true,
+                gone: true,
+                ..
+            } = p
+                && !self.events.is_marked(ended_mark(at))
+            {
+                *p = Place::Free;
             }
         }
-        None
     }
 
     // ---- The studio ------------------------------------------------------
@@ -491,19 +712,13 @@ impl<G: Copy + Eq> Desk<G> {
         match m {
             ToDesk::Gone { surface: number } => {
                 for p in &mut self.places {
-                    if let Place::Ending {
-                        surface,
-                        told,
-                        gone,
-                    } = p
+                    if let Place::Ending { surface, gone, .. } = p
                         && *surface == number
                     {
                         *gone = true;
-                        if *told {
-                            *p = Place::Free;
-                        }
                     }
                 }
+                self.free_places();
             }
             ToDesk::Changed {
                 surface,
@@ -512,6 +727,7 @@ impl<G: Copy + Eq> Desk<G> {
             } => {
                 if let Some(live) = self.get_mut(surface) {
                     live.changes.answered(number, answer);
+                    self.tell(surface, surface::ANSWERED);
                 }
             }
             ToDesk::Measured {
@@ -521,22 +737,43 @@ impl<G: Copy + Eq> Desk<G> {
             } => {
                 if let Some(live) = self.get_mut(surface) {
                     live.measures.answered(number, width);
+                    self.tell(surface, surface::ANSWERED);
                 }
             }
             ToDesk::Shown { surface, change } => {
                 if let Some(live) = self.get_mut(surface) {
                     live.shown = change;
+                    self.tell(surface, surface::SHOWN);
                 }
             }
             ToDesk::Overrun { surface, frames } => {
-                if let Some(live) = self.get_mut(surface) {
+                let is = |p: &Place| matches!(p, Place::Live { surface: s, .. } if *s == surface);
+                let at = self.places.iter().position(is);
+                if let (Some(at), Some(live)) = (at, self.get_mut(surface)) {
                     live.overruns = frames;
+                    self.tell_manager(overrun_mark(at));
                 }
             }
-            // The desk asks for no hit test yet: the pointer's events are the
-            // next step's.
-            ToDesk::Hit { .. } => {}
+            ToDesk::Placed { surface, placed } => {
+                if let Some(live) = self.get_mut(surface) {
+                    live.placed = placed;
+                }
+                self.look();
+            }
+            ToDesk::PadShown { surface, epoch } => self.pad_shown(surface, epoch),
+            ToDesk::Hit { ticket, under } => self.hit(ticket, under),
         }
+    }
+}
+
+impl<G> core::fmt::Debug for Desk<G> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Desk")
+            .field("mode", &self.mode)
+            .field("places", &self.places)
+            .field("out", &self.out)
+            .field("events", &self.events)
+            .finish_non_exhaustive()
     }
 }
 

@@ -71,6 +71,14 @@ pub enum ToStudio {
         number: u64,
         question: Question,
     },
+    /// From now on frames are of this epoch, and show clients' surfaces or
+    /// don't. What was begun before is dropped. The studio makes a new frame
+    /// even if nothing else has changed, and answers with
+    /// [`ToDesk::PadShown`] once one shows the pad as it is now or was later.
+    Show {
+        epoch: u64,
+        clients: bool,
+    },
     /// What is at this place of the screen? The studio answers
     /// [`ToDesk::Hit`]. Until then no other comes.
     Hit {
@@ -141,6 +149,11 @@ pub enum ToDesk {
     /// In how many frames the surface's budget ended before its picture was
     /// done.
     Overrun { surface: u64, frames: u64 },
+    /// Whether the root document's last picture shows the surface.
+    Placed { surface: u64, placed: bool },
+    /// A frame that was begun in this epoch shows this pad, and the root
+    /// document around it, both whole.
+    PadShown { surface: u64, epoch: u64 },
     /// None if there is no root document.
     Hit { ticket: u64, under: Option<Under> },
 }
@@ -156,8 +169,9 @@ pub trait Message {
 }
 
 impl Message for ToStudio {
-    // A place's create, close, resize, change and measure, and one hit test.
-    const MOST: usize = 5 * SURFACES + 1;
+    // A place's create, close, resize, change and measure, one hit test, and
+    // the newest epoch.
+    const MOST: usize = 5 * SURFACES + 2;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -166,7 +180,7 @@ impl Message for ToStudio {
             | ToStudio::Resize { surface, .. }
             | ToStudio::Change { surface, .. }
             | ToStudio::Measure { surface, .. } => Some(surface),
-            ToStudio::Hit { .. } => None,
+            ToStudio::Hit { .. } | ToStudio::Show { .. } => None,
         }
     }
 
@@ -174,13 +188,19 @@ impl Message for ToStudio {
         matches!(
             (self, older),
             (ToStudio::Resize { surface: a, .. }, ToStudio::Resize { surface: b, .. }) if a == b
+        ) || matches!(
+            (self, older),
+            // The older one's place is as good: it only hides sooner, and a
+            // frame of the older epoch means nothing any more.
+            (ToStudio::Show { .. }, ToStudio::Show { .. })
         )
     }
 }
 
 impl Message for ToDesk {
-    // A place's gone, changed, measured, shown and overrun, and one hit test.
-    const MOST: usize = 5 * SURFACES + 1;
+    // A place's gone, changed, measured, shown, overrun and placed, one hit
+    // test, and the newest pad.
+    const MOST: usize = 6 * SURFACES + 2;
 
     fn surface(&self) -> Option<u64> {
         match *self {
@@ -188,7 +208,9 @@ impl Message for ToDesk {
             | ToDesk::Changed { surface, .. }
             | ToDesk::Measured { surface, .. }
             | ToDesk::Shown { surface, .. }
-            | ToDesk::Overrun { surface, .. } => Some(surface),
+            | ToDesk::Overrun { surface, .. }
+            | ToDesk::Placed { surface, .. }
+            | ToDesk::PadShown { surface, .. } => Some(surface),
             ToDesk::Hit { .. } => None,
         }
     }
@@ -197,7 +219,11 @@ impl Message for ToDesk {
         matches!(
             (self, older),
             (ToDesk::Shown { surface: a, .. }, ToDesk::Shown { surface: b, .. })
-            | (ToDesk::Overrun { surface: a, .. }, ToDesk::Overrun { surface: b, .. }) if a == b
+            | (ToDesk::Overrun { surface: a, .. }, ToDesk::Overrun { surface: b, .. })
+            | (ToDesk::Placed { surface: a, .. }, ToDesk::Placed { surface: b, .. }) if a == b
+        ) || matches!(
+            (self, older),
+            (ToDesk::PadShown { .. }, ToDesk::PadShown { .. })
         )
     }
 }

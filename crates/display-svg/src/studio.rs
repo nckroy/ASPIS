@@ -30,6 +30,17 @@
 //! A change to a document waits until its drawing is done, so a client that
 //! changes faster than it is drawn still gets drawn.
 //!
+//! # What is hidden
+//!
+//! While the screen is locked, or a passphrase is typed, no client's surface is
+//! drawn, shown or told that it was ([`ToStudio::Show`]). The changes are
+//! checked and done all the same. What was half drawn is dropped.
+//!
+//! Each such message begins an epoch. The studio then makes a frame even if no
+//! document has changed. Once one shows the pad, and the pad and the root
+//! document around it are at least as new as the epoch, it says
+//! [`ToDesk::PadShown`]. Before that no key reaches the pad.
+//!
 //! # Memory
 //!
 //! The sums are worked out from the documents that are there, each time, over
@@ -65,7 +76,8 @@ pub enum Turn {
     Frame {
         /// Counted from 1.
         number: u64,
-        /// Some picture is new. Otherwise there is nothing to show.
+        /// Some picture is new, or other surfaces are to be seen
+        /// ([`Studio::shown`]). Otherwise the screen has it all already.
         changed: bool,
     },
 }
@@ -77,6 +89,10 @@ struct Slot<D> {
     document: D,
     /// The document's drawing is in progress.
     drawing: bool,
+    /// Its picture is what the document was when the epoch began, or later.
+    fresh: bool,
+    /// The desk was told that the root document shows it.
+    told_placed: bool,
     /// The last change that is in the document.
     last: u64,
     /// The last one that is in the picture.
@@ -141,6 +157,14 @@ pub struct Studio<D> {
     slots: Vec<Slot<D>>,
     /// The surfaces that the root document's last picture shows.
     placed: Vec<u64>,
+    /// What the desk said last ([`ToStudio::Show`]).
+    epoch: u64,
+    clients: bool,
+    /// The desk was told of the pad in this epoch.
+    pad_told: bool,
+    /// A frame is to be made, though no document has changed: other surfaces
+    /// are to be seen than before.
+    owed: bool,
     hit: Option<(u64, Fixed, Fixed)>,
     /// Goes up with each turn that somebody gets.
     clock: u64,
@@ -160,6 +184,10 @@ impl<D: Document> Studio<D> {
         Studio {
             slots: Vec::with_capacity(SURFACES),
             placed: Vec::with_capacity(SURFACES),
+            epoch: 0,
+            clients: false,
+            pad_told: false,
+            owed: false,
             hit: None,
             clock: 0,
             frame: None,
@@ -183,6 +211,25 @@ impl<D: Document> Studio<D> {
     pub fn placed(&self) -> impl Iterator<Item = u64> {
         let there = |s: &&u64| self.get(**s).is_some();
         self.placed.iter().filter(there).copied()
+    }
+
+    /// Those that a frame shows now: without clients' while the screen is
+    /// locked or a passphrase is typed. The program puts only these on the
+    /// screen, and the root document below them.
+    pub fn shown(&self) -> impl Iterator<Item = u64> {
+        self.placed().filter(|s| {
+            let slot = self.get(*s);
+            slot.is_some_and(|s| self.may_show(s))
+        })
+    }
+
+    fn may_show(&self, s: &Slot<D>) -> bool {
+        self.clients || (s.client == MANAGER && s.kind != Kind::Console)
+    }
+
+    /// Whether the root document shows it, and nothing hides it.
+    fn is_seen(&self, s: &Slot<D>) -> bool {
+        s.kind == Kind::Root || (self.may_show(s) && self.placed.contains(&s.surface))
     }
 
     fn get(&self, surface: u64) -> Option<&Slot<D>> {
@@ -220,6 +267,8 @@ impl<D: Document> Studio<D> {
                     kind,
                     document: D::new(size, kind == Kind::Root),
                     drawing: false,
+                    fresh: false,
+                    told_placed: false,
                     last: 0,
                     picture: 0,
                     told: 0,
@@ -237,6 +286,8 @@ impl<D: Document> Studio<D> {
             // this answers for any.
             ToStudio::Close { surface } => {
                 let root = self.root().is_some_and(|r| r.surface == surface);
+                // What it showed goes from the screen.
+                self.owed |= self.get(surface).is_some_and(|s| self.is_seen(s));
                 self.slots.retain(|s| s.surface != surface);
                 // Without a root document nothing is shown.
                 self.placed.retain(|s| *s != surface && !root);
@@ -248,6 +299,7 @@ impl<D: Document> Studio<D> {
                 if let Some(s) = self.get_mut(surface) {
                     s.document.resize(size);
                     s.drawing = false;
+                    s.fresh = false;
                 }
             }
             ToStudio::Change {
@@ -268,6 +320,22 @@ impl<D: Document> Studio<D> {
                 if let Some(s) = self.get_mut(surface) {
                     debug_assert!(s.measure.is_none(), "one text of a surface waits");
                     s.measure = Some((number, question));
+                }
+            }
+            ToStudio::Show { epoch, clients } => {
+                self.epoch = epoch;
+                self.clients = clients;
+                self.pad_told = false;
+                self.owed = true;
+                // Nothing that was begun before goes into a frame of this
+                // epoch, the window manager's own neither.
+                self.frame = None;
+                for s in &mut self.slots {
+                    if s.drawing {
+                        s.document.drop_paint();
+                        s.drawing = false;
+                    }
+                    s.fresh = !s.document.damaged();
                 }
             }
             ToStudio::Hit { ticket, x, y } => {
@@ -421,18 +489,19 @@ impl<D: Document> Studio<D> {
     // ---- Drawing -----------------------------------------------------------
 
     fn wants_drawing(&self, s: &Slot<D>) -> bool {
-        s.document.damaged() && (s.kind == Kind::Root || self.placed.contains(&s.surface))
+        s.document.damaged() && self.is_seen(s)
     }
 
     /// One piece of a frame.
     fn draw<L: Layers<D::Canvas>>(&mut self, layers: &mut L) -> Turn {
         let mut frame = match self.frame.take() {
             Some(f) => f,
-            None if self.slots.iter().any(|s| self.wants_drawing(s)) => Frame {
+            None if self.owed || self.slots.iter().any(|s| self.wants_drawing(s)) => Frame {
                 stage: Stage::Root { left: ROOT_BUDGET },
                 clients: CLIENTS_BUDGET,
                 began: self.clock,
-                changed: false,
+                // Other surfaces are to be seen.
+                changed: core::mem::take(&mut self.owed),
             },
             None => return Turn::Idle,
         };
@@ -520,6 +589,7 @@ impl<D: Document> Studio<D> {
         s.drawing = !p.done;
         if p.done {
             s.picture = s.last;
+            s.fresh = true;
             if s.kind == Kind::Root {
                 self.place(at);
             }
@@ -583,6 +653,8 @@ impl<D: Document> Studio<D> {
     fn end_frame(&mut self, changed: bool) -> Turn {
         self.frames = self.frames.saturating_add(1);
         self.tell_shown();
+        self.tell_placed();
+        self.tell_pad();
         Turn::Frame {
             number: self.frames,
             changed,
@@ -591,15 +663,48 @@ impl<D: Document> Studio<D> {
 
     /// Tells which changes the screen shows, where that is news.
     fn tell_shown(&mut self) {
-        for s in &mut self.slots {
-            let shown = s.kind == Kind::Root || self.placed.contains(&s.surface);
-            if shown && s.picture > s.told {
+        for i in 0..self.slots.len() {
+            let Some(s) = self.slots.get(i) else { break };
+            if !self.is_seen(s) || s.picture <= s.told {
+                continue;
+            }
+            if let Some(s) = self.slots.get_mut(i) {
                 s.told = s.picture;
                 self.out.push(ToDesk::Shown {
                     surface: s.surface,
                     change: s.picture,
                 });
             }
+        }
+    }
+
+    /// Tells which surfaces the root document shows, where that is news.
+    fn tell_placed(&mut self) {
+        for s in &mut self.slots {
+            let placed = self.placed.contains(&s.surface);
+            if placed != s.told_placed {
+                s.told_placed = placed;
+                self.out.push(ToDesk::Placed {
+                    surface: s.surface,
+                    placed,
+                });
+            }
+        }
+    }
+
+    /// Tells that the pad is on the screen, once in an epoch: the root document
+    /// and the pad were both drawn whole since it began, or have nothing new.
+    fn tell_pad(&mut self) {
+        let Some(pad) = self.slots.iter().find(|s| s.kind == Kind::Pad) else {
+            return;
+        };
+        let whole = pad.fresh && self.root().is_some_and(|r| r.fresh) && self.is_seen(pad);
+        if whole && !self.pad_told {
+            self.pad_told = true;
+            self.out.push(ToDesk::PadShown {
+                surface: pad.surface,
+                epoch: self.epoch,
+            });
         }
     }
 }

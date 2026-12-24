@@ -7,12 +7,22 @@
 
 use std::collections::BTreeMap;
 
-use aspis_display_svg::{
-    Desk, Document, Kind, Layers, MANAGER, NotDone, Owner, PIXEL, Refusal, Size, Studio, ToDesk,
-    Turn, Width,
-    limits::SECOND,
-    testing::{Drawn, Element, Flat, Op, Picture, What, batch},
+use aspis_call::{
+    stream::{BatchWriter, EndReason, StreamBatch, StreamEntry},
+    streams::Pulled,
 };
+use aspis_display_svg::{
+    Action, Desk, Document, Key, Kind, Layers, MANAGER, Mode, NotDone, Owner, Refusal, Size,
+    Studio, ToDesk, Turn, Whose, Width,
+    limits::SECOND,
+    testing::{Drawn, Element, Flat, Picture, What, batch},
+};
+pub use aspis_display_svg::{PIXEL, testing::Op};
+use aspis_interfaces::aspis::{
+    screen::v1::types as screens,
+    surface::v1::types::{self as surfaces, KeyAction, Modifiers},
+};
+use idl_rt::wire::{DecodeCx, Mode as Reading, decode_all};
 
 /// The window manager's session in most tests.
 pub const DM: Owner<u8> = Owner {
@@ -39,8 +49,171 @@ impl Layers<Picture> for Pictures {
     }
 }
 
+/// What somebody read, as the interfaces have it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Told {
+    Down(u32, u8, String),
+    Repeat(u32, u8, String),
+    Up(u32, u8),
+    /// What it did, the place, the button, the wheel, the modifiers and the
+    /// element.
+    Pointer(u8, [i32; 2], u16, i32, u8, Option<u32>),
+    Focus(bool),
+    Resized(u32, u32),
+    Shown(u64),
+    Visible(bool),
+    Answered(u64, u64),
+    Closed(u8),
+    // The window manager's.
+    Attention(u64),
+    /// The key, what is held beside it, and whether it is down.
+    Reserved(u32, u8, bool),
+    Ended(u64),
+    Screen(u32, u32),
+    Overrun(u64, u64),
+    // The stream's own.
+    Lost(u64),
+    End(u8),
+}
+
+fn on_surface(octets: &[u8]) -> Told {
+    use surfaces::Happening as H;
+    let mut cx = DecodeCx::new(0, Reading::Strict, 0);
+    let e = decode_all(octets, &mut cx, surfaces::Event::decode).unwrap();
+    match e.what {
+        H::Key(k) => {
+            let (usage, held, text) = (k.usage, k.modifiers.0, k.text.to_string());
+            match k.action {
+                KeyAction::DOWN => Told::Down(usage, held, text),
+                KeyAction::REPEAT => Told::Repeat(usage, held, text),
+                _ => {
+                    assert_eq!(text, "");
+                    Told::Up(usage, held)
+                }
+            }
+        }
+        H::Pointer(p) => Told::Pointer(
+            p.action.0,
+            [p.x, p.y],
+            p.button,
+            p.wheel,
+            p.modifiers.0,
+            p.element,
+        ),
+        H::Focus(f) => Told::Focus(f.held),
+        H::Resized(s) => Told::Resized(s.width, s.height),
+        H::Shown(s) => Told::Shown(s.change),
+        H::Visible(v) => Told::Visible(v.visible),
+        H::Answered(a) => Told::Answered(a.change, a.measure),
+        H::Closed(c) => Told::Closed(c.reason.0),
+        H::Unknown_ { tag, .. } => panic!("{tag}"),
+    }
+}
+
+fn on_screen(octets: &[u8]) -> Told {
+    use screens::Happening as H;
+    let mut cx = DecodeCx::new(0, Reading::Strict, 0);
+    let e = decode_all(octets, &mut cx, screens::Event::decode).unwrap();
+    match e.what {
+        H::Attention(a) => Told::Attention(a.press),
+        H::ReservedKey(r) => Told::Reserved(r.key.usage, r.key.modifiers.0, r.down),
+        H::Ended(e) => Told::Ended(e.surface),
+        H::Screen(s) => Told::Screen(s.width, s.height),
+        H::Overrun(o) => Told::Overrun(o.surface, o.frames),
+        H::Unknown_ { tag, .. } => panic!("{tag}"),
+    }
+}
+
+/// Somebody who reads events, with the position up to which it has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reader {
+    pub whose: Whose,
+    pub cookie: u64,
+    pub after: u64,
+}
+
+impl Reader {
+    /// Opens a stream, as the program does.
+    pub fn open(desk: &mut Desk<u8>, whose: Whose, after: Option<u64>) -> Option<Reader> {
+        let l = match whose {
+            Whose::Manager(badge) => desk.listen_screen(badge).ok()?,
+            Whose::Surface(s) => desk.listen(s).ok()?,
+        };
+        let after = desk.listening(whose, l, l.cookie as u32, after);
+        let cookie = l.cookie;
+        Some(Reader {
+            whose,
+            cookie,
+            after,
+        })
+    }
+
+    /// One pull, whose answer may be lost: what it says, by position.
+    pub fn peek(&self, desk: &mut Desk<u8>, credit: u32) -> Vec<(u64, Told)> {
+        // As much as a message has room for.
+        let mut buf = [0; 700];
+        let mut out = BatchWriter::with_credit(&mut buf, credit).unwrap();
+        let end = |r: EndReason| vec![(u64::MAX, Told::End(r.0))];
+        match desk.pull(self.cookie, self.after, &mut out) {
+            Pulled::Batch => {}
+            Pulled::End(r) => return end(r),
+            Pulled::Error(e) => panic!("{e:?}"),
+        }
+        assert!(!(out.is_empty() && out.is_cramped()), "an entry fits");
+        let long = out.finish().unwrap();
+        let batch = StreamBatch::decode(&buf[..long]).unwrap();
+        let read = |e: StreamEntry<'_>| match (e, self.whose) {
+            (StreamEntry::Item { item, .. }, Whose::Surface(_)) => on_surface(item),
+            (StreamEntry::Item { item, .. }, Whose::Manager(_)) => on_screen(item),
+            (StreamEntry::Lost { count, .. }, _) => Told::Lost(count),
+            (e, _) => panic!("{e:?}"),
+        };
+        batch.iter().map(|e| (e.position(), read(e))).collect()
+    }
+
+    /// One pull, whose answer comes.
+    pub fn pull(&mut self, desk: &mut Desk<u8>, credit: u32) -> Vec<(u64, Told)> {
+        let all = self.peek(desk, credit);
+        if let Some((last, _)) = all.last()
+            && *last != u64::MAX
+        {
+            self.after = *last;
+        }
+        all
+    }
+
+    /// All there is, without the positions. What was read is wiped then.
+    pub fn read(&mut self, desk: &mut Desk<u8>) -> Vec<Told> {
+        let mut out = vec![];
+        for _ in 0..PATIENCE {
+            let more = self.pull(desk, u32::MAX);
+            if more.is_empty() {
+                return out;
+            }
+            out.extend(more.into_iter().map(|(_, t)| t));
+            if matches!(out.last(), Some(Told::End(_) | Told::Closed(_))) {
+                return out;
+            }
+        }
+        panic!("it never ends");
+    }
+}
+
+pub const NONE: Modifiers = Modifiers(0);
+/// F12.
+pub const F12: u32 = 0x7_0045;
+pub const F1: u32 = 0x7_003a;
+
+pub fn key(usage: u32, action: Action, text: &str) -> Key {
+    Key::new(usage, action, NONE, text).unwrap()
+}
+
 pub struct World {
     pub desk: Desk<u8>,
+    /// The window manager reads it whenever the halves talk.
+    screen: Reader,
+    /// What it was told, until a test takes it.
+    pub heard: Vec<Told>,
     pub studio: Studio<Flat>,
     pub pictures: Pictures,
     pub now: u64,
@@ -78,18 +251,83 @@ pub fn shows(surface: u64, x: i32, y: i32) -> Element {
 }
 
 impl World {
-    /// With a window manager.
+    /// With a window manager, and a screen that was opened: clients are shown.
     pub fn new() -> World {
-        let mut w = World {
-            desk: Desk::new(),
+        let mut w = World::locked();
+        let (root, pad) = w.with_pad(&[]);
+        w.enter(pad, root);
+        for s in [root, pad] {
+            w.desk.close(DM.badge, s).unwrap();
+        }
+        w.rest();
+        assert_eq!(w.desk.mode(), Mode::Open);
+        w.heard.clear();
+        (w.now, w.frames, w.turns) = (0, 0, 0);
+        w
+    }
+
+    /// With a window manager alone, as it starts.
+    pub fn locked() -> World {
+        let mut desk = Desk::new();
+        desk.open(DM).unwrap();
+        let screen = Reader::open(&mut desk, Whose::Manager(DM.badge), None).unwrap();
+        World {
+            desk,
+            screen,
+            heard: vec![],
             studio: Studio::new(),
             pictures: Pictures::default(),
             now: 0,
             frames: 0,
             turns: 0,
-        };
-        w.desk.open(DM).unwrap();
-        w
+        }
+    }
+
+    /// What the window manager was told since it was asked last.
+    pub fn heard(&mut self) -> Vec<Told> {
+        self.heard.extend(self.screen.read(&mut self.desk));
+        std::mem::take(&mut self.heard)
+    }
+
+    pub fn reads(&mut self, surface: u64) -> Reader {
+        Reader::open(&mut self.desk, Whose::Surface(surface), None).unwrap()
+    }
+
+    pub fn down(&mut self, usage: u32, text: &str) {
+        self.desk.key(&key(usage, Action::Down, text));
+    }
+
+    pub fn up(&mut self, usage: u32) {
+        self.desk.key(&key(usage, Action::Up, ""));
+    }
+
+    pub fn repeat(&mut self, usage: u32, text: &str) {
+        self.desk.key(&key(usage, Action::Repeat, text));
+    }
+
+    /// Types it, each letter down and up. Its usage is its code.
+    pub fn types(&mut self, text: &str) {
+        for c in text.chars() {
+            self.down(c.into(), &c.to_string());
+            self.up(c.into());
+        }
+    }
+
+    /// Makes a pad, and shows it and these windows. Returns the root and it.
+    pub fn with_pad(&mut self, windows: &[u64]) -> (u64, u64) {
+        let pad = self.make(MANAGER, Kind::Pad).unwrap();
+        let all: Vec<_> = windows.iter().copied().chain([pad]).collect();
+        (self.root(&all), pad)
+    }
+
+    /// The whole way to a window that gets the keys.
+    pub fn enter(&mut self, pad: u64, to: u64) {
+        self.down(F12, "");
+        self.up(F12);
+        self.desk.focus(DM.badge, Some(pad)).unwrap();
+        self.rest();
+        self.desk.focus(DM.badge, Some(to)).unwrap();
+        self.rest();
     }
 
     pub fn make(&mut self, client: u32, kind: Kind) -> Result<u64, NotDone> {
@@ -103,6 +341,9 @@ impl World {
     /// Hands every message over, both ways, and tells of the surfaces that
     /// ended.
     pub fn talk(&mut self) {
+        if self.desk.manager() == Some(DM) {
+            self.heard.extend(self.screen.read(&mut self.desk));
+        }
         while self.desk.next_ended().is_some() {}
         while let Some(m) = self.desk.next_message() {
             self.studio.take(m);

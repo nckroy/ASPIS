@@ -24,6 +24,11 @@ testing = []
 [dependencies]
 # The types, the bounds and the errors of `aspis.surface` and `aspis.screen`.
 aspis-interfaces.workspace = true
+# A stream's batches, and a server's runtime (`serve`).
+aspis-call.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# Each place that held a key is overwritten.
+zeroize.workspace = true
 
 [dev-dependencies]
 # Itself, with the document that its tests use.
@@ -35,6 +40,14 @@ workspace = true
 [[test]]
 name = "desk"
 path = "tests/desk.rs"
+
+[[test]]
+name = "events"
+path = "tests/events.rs"
+
+[[test]]
+name = "focus"
+path = "tests/focus.rs"
 
 [[test]]
 name = "studio"

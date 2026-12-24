@@ -57,6 +57,10 @@ pub enum NotDone {
     /// An old surface's place isn't free yet.
     Later,
     NoSuchKindHere,
+    /// The keys may not go there without a press of the attention key.
+    AttentionFirst,
+    NoSuchLayout,
+    BadChords,
 }
 
 impl TooMany {
@@ -155,6 +159,11 @@ impl From<NotDone> for ScreenError<'_> {
             NotDone::NoSuchKindHere => {
                 ScreenError::NoSuchKindHere(screen::NoSuchKindHere { unknown_ })
             }
+            NotDone::AttentionFirst => {
+                ScreenError::AttentionFirst(screen::AttentionFirst { unknown_ })
+            }
+            NotDone::NoSuchLayout => ScreenError::NoSuchLayout(screen::NoSuchLayout { unknown_ }),
+            NotDone::BadChords => ScreenError::BadChords(screen::BadChords { unknown_ }),
         }
     }
 }

@@ -3,15 +3,15 @@
 
 //! The logic of Display SVG, the display server, without a screen and without
 //! the kernel, tested on the host (C45a, step D1; ADR 0010; ADR 0011): the
-//! surfaces and their owners, the limits for each client, and the turns and
-//! budgets for drawing. The focus, the events and the attention key come with
-//! this step's second half.
+//! surfaces and their owners, the limits for each client, the turns and budgets
+//! for drawing, the events, the focus, and the attention key with the pad for
+//! passphrases.
 //!
 //! # Two halves
 //!
 //! | Half | Its thread | Has |
 //! |---|---|---|
-//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders |
+//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders, their events, the focus and the [`Mode`] |
 //! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is |
 //!
 //! They tell each other [`ToStudio`] and [`ToDesk`], and never wait for each
@@ -22,6 +22,13 @@
 //! [`Desk::measure`] take the question and say [`Refusal::Checking`]. The
 //! holder asks again with the same number, and gets the answer once the studio
 //! has given it.
+//!
+//! # Secrets
+//!
+//! **Each key goes to one reader at most,** and to nobody while the screen is
+//! locked or waits for a pad ([`Mode`]). What was typed into the pad, or into a
+//! window, lies in one place, which is wiped once its reader has asked for what
+//! follows. No `Debug` shows a key or a client's words.
 //!
 //! # Nobody is trusted
 //!
@@ -48,6 +55,8 @@ extern crate alloc;
 
 mod desk;
 mod document;
+mod events;
+mod key;
 mod kind;
 pub mod limits;
 mod message;
@@ -64,11 +73,13 @@ mod studio;
 )]
 pub mod testing;
 
-pub use desk::{Described, Desk, Owner};
+pub use desk::{Bell, Described, Desk, Listening, Mode, Owner, Point, Whose};
 pub use document::{
     Bound, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused, Size,
     Width,
 };
+pub use events::Pointer;
+pub use key::{Action, KEY_TEXT, Key};
 pub use kind::{Kind, MANAGER};
 pub use message::{Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
 pub use refusal::{NotDone, Refusal, TooMany};
