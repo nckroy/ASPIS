@@ -131,7 +131,8 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
    };
    ```
 
-   - **The PDP works out `action_scopes`**, the names that would cover the action: the method and each of its groups. It never takes them from the caller, and it ignores an `action_scopes` or an `epoch` that a caller sends. What a scope of `*` covers is D85's.
+   - **The PDP works out `action_scopes`**, the names that would cover the action: the method and each of its groups. It never takes them from the caller, and it ignores an `action_scopes` or an `epoch` that a caller sends.
+   - **A scope with `*` covers every method of its major,** in a group or not, and no other major ([0099](0099-the-token-profile-and-login.md), rule 10, proposed). So `action_scopes` also has `<interface>/<major>/*`. *Planned:* the PDP doesn't put it in yet, so such a scope covers nothing until then.
    - **`context has token` is needed.** With no token, the shorter form errors, and Cedar skips a `forbid` that errors. A request with no token is denied, but for the next one.
    - **A node asks for its certificate without a token** ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). It has none before it is in the realm. So the ceiling leaves the two actions of `aspis.ca/1` to nodes that show no token. It names actions, and not the connection that a question came over: the founding node asks on its own machine, and a node that joins has no node connection yet. A token that is there still counts, so one without the scope denies.
    - A grant's template lists its actions as methods and groups, never `*`.
