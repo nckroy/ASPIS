@@ -25,7 +25,9 @@ edition 2026;
 //!
 //! `info` and `changed` take either. A grant without one of them is refused
 //! at its bind. Each bind is counted, and each call that is refused for its
-//! role, and `readers` has the counts.
+//! role, and `readers` has the counts. What comes while the log isn't open is
+//! counted once it is. A session that stays open for days shows on the day of
+//! its bind alone.
 //!
 //! No reply is longer than 8 KiB. So a list says where to go on.
 //!
@@ -127,9 +129,12 @@ interface log {
         sequence: u64,
         /// The node's count when the log service read it.
         observed: u64,
-        /// How many equal lines came right after it, which aren't kept.
+        /// How many equal lines came right after it, which aren't kept. `read`
+        /// gives the record again once this has grown.
         repeated: u32,
-        /// How many of the server's records were lost before it.
+        /// How many of the server's records were lost before it. In the
+        /// kernel's records these are lines that were overwritten in the
+        /// kernel's log ring, whoever wrote them.
         lost_before: u32,
         record: written,
     }
@@ -183,7 +188,9 @@ interface log {
         /// What became of the copy of the server's memory. Nothing if nobody
         /// said.
         copied: string<max_copied>,
-        /// The octets of the kernel's report, which `crash_text` gives.
+        /// The octets of the kernel's report, which `crash_text` gives. If
+        /// lines of it are missing, the summary says so, and the report says
+        /// where.
         report: u32,
     }
 
@@ -253,6 +260,10 @@ interface log {
     /// least as important as `least`. One call looks at 16 pages of the log
     /// at most, so there may be none and still more to come. Records that
     /// wait for the next commit aren't here yet.
+    ///
+    /// A record that was repeated since `after` comes again, as the same
+    /// `boot` and `sequence` with a higher `repeated`. So whoever follows a
+    /// log learns that a server says the same again and again.
     [readonly]
     @2 read(writer: string<max_writer>, after: cursor?, least: level)
         -> (records: seq<kept, max_records>, next: cursor, more: bool)
