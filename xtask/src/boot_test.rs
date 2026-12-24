@@ -146,10 +146,13 @@ enum Images {
     TimeKept,
 }
 
-/// The jobs that CI gives the rows, of a change and of the night alike, to run
-/// at the same time: `--shard i/2` of `cargo xtask test --qemu` and of `cargo
-/// xtask matrix` runs the rows of shard i alone.
+/// The jobs that CI gives the rows of a change, to run at the same time:
+/// `--shard i/2` of `cargo xtask test --qemu` runs the rows of shard i alone.
 pub const SHARDS: usize = 2;
+
+/// The jobs that it gives those of the night, `--shard i/3` of `cargo xtask
+/// matrix`.
+pub const NIGHT_SHARDS: usize = 3;
 
 /// The name of the copy in the tool's table.
 const FORGED: &str = "test-entry-forged";
@@ -157,10 +160,13 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 18 of a change's 28 minutes on the development Mac. `ci.yml` and
-    /// `nightly.yml` say what each job takes.
-    fn shard(self) -> usize {
+    /// 18 of a change's 29 minutes on the development Mac. The night has a
+    /// third, for what is the longest there: the IP server's rows, and those of
+    /// production's own table. `ci.yml` and `nightly.yml` say what each job
+    /// takes.
+    fn shard(self, when: When) -> usize {
         match self {
+            Images::Servers | Images::Net if when == When::Nightly => 3,
             Images::Devices
             | Images::Faults
             | Images::Memory
@@ -566,7 +572,7 @@ impl Run {
     /// Whether it is one of a change's rows, or of the night's, and in this
     /// shard, if one is named.
     fn runs(&self, when: When, shard: Option<usize>) -> bool {
-        self.when == when && shard.is_none_or(|i| i == self.images.shard())
+        self.when == when && shard.is_none_or(|i| i == self.images.shard(when))
     }
 }
 
@@ -6051,17 +6057,18 @@ mod tests {
     /// change's or the night's.
     #[test]
     fn every_row_is_in_one_shard() {
+        let shards = [(When::Change, SHARDS), (When::Nightly, NIGHT_SHARDS)];
         for r in RUNS {
-            let of = |when| (1..=SHARDS).filter(move |&i| r.runs(when, Some(i))).count();
-            for when in [When::Change, When::Nightly] {
+            for (when, all) in shards {
+                let of = (1..=all).filter(|&i| r.runs(when, Some(i))).count();
                 let is = when == r.when;
-                assert_eq!(of(when), usize::from(is), "{}", r.name);
-                // Without a shard, a command runs both.
+                assert_eq!(of, usize::from(is), "{}", r.name);
+                // Without a shard, a command runs them all.
                 assert_eq!(r.runs(when, None), is, "{}", r.name);
             }
         }
-        for when in [When::Change, When::Nightly] {
-            for i in 1..=SHARDS {
+        for (when, all) in shards {
+            for i in 1..=all {
                 let rows = RUNS.iter().filter(|r| r.runs(when, Some(i))).count();
                 assert!(rows > 0, "shard {i} has no row");
             }
@@ -6069,11 +6076,11 @@ mod tests {
             // has them both.
             let drawn = || RUNS.iter().filter(|r| r.when == when && r.unlike.is_some());
             for (a, b) in drawn().flat_map(|a| drawn().map(move |b| (a, b))) {
-                let together = a.images.shard() == b.images.shard();
+                let together = a.images.shard(when) == b.images.shard(when);
                 assert!(together || a.unlike != b.unlike, "{}, {}", a.name, b.name);
             }
         }
-        const { assert!(PROMPT_SHARD >= 1 && PROMPT_SHARD <= SHARDS) };
+        const { assert!(PROMPT_SHARD >= 1 && PROMPT_SHARD <= NIGHT_SHARDS) };
     }
 
     #[test]
