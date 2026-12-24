@@ -20,7 +20,7 @@ use aspis_time::{
 };
 use real::*;
 
-const ALL: &[&str] = &["source", "confirm", "network"];
+const ALL: &[&str] = &["source", "confirm", "network", "realm"];
 
 /// A reading of a clock that is so many seconds after the build now.
 fn read(w: &World, c: &mut Control, seconds: i64) -> Result<(), No> {
@@ -175,6 +175,8 @@ fn each_refusal_has_its_name() {
     for none in [&nanos, &year_10000, &negative] {
         assert_eq!(control.confirm(none.clone(), now, true), Err(MALFORMED));
         assert_eq!(control.agreed(none.clone(), 0, now), Err(MALFORMED));
+        let r = control.realm_says(none.clone(), 0, now);
+        assert_eq!(r, Err(MALFORMED));
     }
     let future = now + second;
     let hours = now - 3_601 * second;
@@ -210,6 +212,7 @@ fn each_refusal_has_its_name() {
         NetworkState::NO_NAME_SERVER,
         NetworkState::NO_ANSWER,
         NetworkState::DISAGREE,
+        NetworkState::REALM,
     ] {
         assert_eq!(control.trying(what), Ok(()));
         assert_eq!(control.clock().unwrap().network, what);
@@ -223,6 +226,68 @@ fn each_refusal_has_its_name() {
     ] {
         assert_eq!(control.trying(what), Err(BAD_STATE));
     }
+}
+
+/// The realm's time, with a refusal of each kind, and what is shown of it.
+#[test]
+fn the_realm_s_time_comes_with_its_hops() {
+    let mut w = World::new();
+    let c = w.client(CLOCK, &["read"], ALL);
+    let mut control = Control::new(&c);
+    let mut reader = Read::new(&c);
+    w.pass(4_000 * SECOND);
+    let (now, second) = (w.now(), w.hz);
+    let minute = 60 * SECOND;
+    let old = now - 601 * second;
+    let refusals = |control: &mut Control| {
+        for (time, uncertainty, at, why) in [
+            (after(100), 0, old, BAD_MOMENT),
+            (after(100), 0, now + second, BAD_MOMENT),
+            (after(100), minute + 1, now, TOO_WIDE),
+            (after(-100), minute, now, BEFORE_FLOOR),
+        ] {
+            assert_eq!(control.realm_says(time, uncertainty, at), Err(why));
+        }
+    };
+    refusals(&mut control);
+    assert_eq!(reader.hops(), None);
+    assert_eq!(control.clock().unwrap().hops, 0);
+    // Five years on, and the first is taken all the same.
+    let years = 5 * 365 * 86_400;
+    assert_eq!(
+        control.realm_says(after(years), 0, now),
+        Ok((1, None)),
+        "a node without a time"
+    );
+    assert_eq!((reader.hops(), reader.now().unwrap().1), (Some(1), 0));
+    let s = control.clock().unwrap();
+    assert_eq!((s.hops, s.confirmed, s.by_person), (1, 1, 0));
+    assert_eq!(s.network, NetworkState::ABSENT, "of public servers");
+    // It agrees, and it moves the time by so many milliseconds.
+    assert_eq!(control.realm_says(after(years), SECOND, now), Ok((1, None)));
+    let earlier = Said {
+        nanos: 1_500_000,
+        ..after(years + 9)
+    };
+    assert_eq!(control.realm_says(earlier, 0, now), Ok((2, Some(9_001))));
+    let far = after(years + 401 * 86_400);
+    assert_eq!(control.realm_says(far, 0, now), Err(FAR_AHEAD));
+    let s = control.clock().unwrap();
+    assert_eq!(s.problem, Some(Problem::REALM_DIFFERS));
+    assert_eq!((reader.hops(), s.hops), (None, 1));
+    // A person has the time from no other node.
+    assert_eq!(control.confirm(after(years + 100), now, false), Ok(3));
+    assert_eq!((reader.hops(), control.clock().unwrap().hops), (Some(0), 0));
+    // They have insisted, so nothing the realm says stops the time.
+    let r = control.realm_says(after(years + 500), 0, now);
+    assert_eq!(r, Err(PERSON_DIFFERS));
+    assert_eq!(control.clock().unwrap().problem, None);
+    let r = control.realm_says(after(years + 101), 2 * SECOND, now);
+    assert_eq!((r, reader.hops()), (Ok((3, None)), Some(1)));
+    // The clock's first reading comes after the moment.
+    assert_eq!(control.submit(after(years + 100), 0, now, now), Ok(()));
+    let r = control.realm_says(after(years + 100), 0, now - second);
+    assert_eq!(r, Err(CLOCK_MOVED));
 }
 
 /// What a caller is follows from its grant's role, and what it may do from
@@ -263,6 +328,7 @@ fn a_grant_says_who_is_a_clock_and_who_may_confirm() {
         is(control.confirm(t.clone(), now, false).map(drop), "confirm");
         is(control.agreed(t.clone(), 0, now).map(drop), "network");
         is(control.trying(NetworkState::TRYING), "network");
+        is(control.realm_says(t.clone(), 0, now).map(drop), "realm");
     }
     // A reader has no session of the other interface at all.
     let c = w.client(CLOCK, &["read"], &[]);
@@ -290,6 +356,25 @@ fn a_count_comes_back_as_it_was() {
             // "Yes, the clock is right."
             control.confirm(s.time.unwrap(), s.at, true).unwrap();
         }
+    }
+}
+
+/// The realm's time is a change when it is taken, and not when it only
+/// agrees, although `hops` was another before.
+#[test]
+fn changed_says_nothing_of_a_realm_that_agrees() {
+    let mut w = World::new();
+    let c = w.client(None, &["read"], ALL);
+    let (mut control, mut reader) = (Control::new(&c), Read::new(&c));
+    let (start, now) = (w.changes(), w.now());
+    let ask = |control: &mut Control| control.realm_says(after(100), 0, now);
+    assert_eq!(ask(&mut control), Ok((1, None)));
+    assert_eq!((reader.hops(), w.changes()), (Some(1), start + 1));
+    control.confirm(after(100), now, false).unwrap();
+    assert_eq!((reader.hops(), w.changes()), (Some(0), start + 2));
+    for _ in 0..3 {
+        assert_eq!(ask(&mut control), Ok((2, None)));
+        assert_eq!((reader.hops(), w.changes()), (Some(1), start + 2));
     }
 }
 
@@ -329,7 +414,6 @@ fn changed_tells_of_changes_and_of_nothing_else() {
     w.pass(8 * 86_400 * SECOND);
     assert_eq!(reader.now(), Err(State::UNSYNCHRONIZED));
     assert_eq!(w.changes(), start + 5);
-
     // The client library wakes at a confirmation that comes while it waits.
     r.k.take_ops();
     let mut t = Time::new(&r.of, r.grant);

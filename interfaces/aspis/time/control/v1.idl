@@ -3,8 +3,9 @@
 edition 2026;
 
 //! Setting the clock (ADR 0088): what a driver of a hardware clock tells
-//! the time service, how public time servers vouch for a time (C34c), and
-//! how an administrator does.
+//! the time service, how public time servers vouch for a time (C34c), how
+//! the realm does on a node that belongs to one (C34b), and how an
+//! administrator does.
 //!
 //! C34a writes and serves it. It stays unpublished until C35, whose
 //! ceremony asks the administrator, has used it.
@@ -18,15 +19,15 @@ edition 2026;
 
 use aspis.time.date/1.0.{date};
 
-[id(aspis.time.control), object_id(reserved(0x0228)), version(1.0), local, groups(source, confirm, network)]
+[id(aspis.time.control), object_id(reserved(0x0228)), version(1.0), local, groups(source, confirm, network, realm)]
 interface control {
     /// Why the hardware clock's last reading wasn't taken, or what else is
     /// wrong with the time.
     enum problem: u8 {
         /// The reading is before the floor. At a start, the clock was set back or
         /// lost its time. Later, it is a little behind, and is passed over.
-        /// Or a stored floor turned out to be above the time that was
-        /// confirmed.
+        /// Or a stored floor turned out to be above the time that somebody
+        /// had vouched for.
         before_floor = 1,
         /// At a start, it is too far ahead of the floor to be believed.
         far_ahead = 2,
@@ -120,12 +121,12 @@ interface control {
     [refused]
     error before_build = 3 { build: date };
 
-    /// The time is before the floor. `go_back` lowers it.
+    /// The time is before the floor. `confirm`'s `go_back` lowers it.
     [refused]
     error before_floor = 4 { floor: date };
 
     /// `at` is in the future, or too long ago: over an hour for `confirm`,
-    /// over 10 minutes for `agreed`.
+    /// over 10 minutes for `agreed` and `realm_says`.
     [refused]
     error bad_moment = 5;
 
@@ -143,11 +144,12 @@ interface control {
     error clock_moved = 7;
 
     /// The time is over 400 days after the floor. Only a person may confirm
-    /// such a time.
+    /// such a time, or the realm if the node has none.
     [refused]
     error far_ahead_of_floor = 8 { floor: date };
 
-    /// The uncertainty is over a second.
+    /// The uncertainty is over a second for `agreed`, or over 60 s for
+    /// `realm_says`.
     [refused]
     error too_wide = 9;
 
@@ -186,7 +188,8 @@ interface control {
     /// - `store` says why nothing is stored yet, if nothing is.
     /// - `confirmed` is the number of the last confirmation in this run of
     ///   the service, and 0 before the first. An agreement of public time
-    ///   servers counts as one here and in `durable`.
+    ///   servers counts as one here and in `durable`, and so does a time of
+    ///   the realm's that was taken.
     /// - `durable` is the number of the last confirmation whose record is on
     ///   the disk, and 0 for none. `durable >= number` means that this
     ///   answer, or a later one that replaced it, is on the disk. It is this
@@ -198,7 +201,7 @@ interface control {
     ///   after the confirmation, some 10 s later, has agreed.
     /// - `by_person` is the number of the last confirmation that a person
     ///   gave, and 0 for none. If it is `confirmed`, a person vouched last.
-    ///   If it is lower, the servers did.
+    ///   If it is lower, the servers or the realm did.
     /// - `network` says what has become of asking them.
     /// - `hops` is what `now` of [aspis.time/1] gives: 1 if the time is the
     ///   realm's, else 0. It says so without a date too, and by itself it
@@ -231,10 +234,10 @@ interface control {
     /// With `go_back` the time may be before the floor, which it lowers. It
     /// is for someone who confirmed a date in the future by mistake.
     ///
-    /// **Whoever confirms while public time servers differ, and says another
-    /// time than they do, insists:** until the service starts again, those
-    /// servers can't change the time or stop `now` while they differ. More
-    /// than a minute from what the servers said is another time.
+    /// **Whoever confirms while public time servers or the realm differ, and
+    /// says another time than they do, insists:** until the service starts
+    /// again, those can't change the time or stop `now` while they differ.
+    /// More than a minute from what they said is another time.
     ///
     /// The answer is the confirmation's number, counted from 1 in each run
     /// of the service. It comes before the record is on the disk: whoever
@@ -279,4 +282,39 @@ interface control {
     [group(network)]
     @5 trying(what: network_state)
         error(bad_state);
+
+    /// The realm says that it was `time` at the count `at`, give or take
+    /// `uncertainty` nanoseconds, at most 60 s. The caller has checked that
+    /// it comes from the node that the realm asks, and that the time lies
+    /// within the lives of that node's certificates.
+    ///
+    /// The first of these that fits counts. The limits are the floor and 400
+    /// days after it:
+    ///
+    /// - A node without a time takes any that isn't below the floor, however
+    ///   far above it.
+    /// - If it is over a minute from the time that a person gave in this run,
+    ///   it isn't taken, and **`now` refuses**. `clock` shows
+    ///   `realm_differs`. A person who has insisted is left alone.
+    /// - If the hardware clock has jumped, or somebody differs, a time within
+    ///   the limits is taken and ends that. One outside them changes nothing.
+    /// - One that shares a moment with the node's time agrees with it, and the
+    ///   narrower of the two stays. Nothing is taken anew: `number` is the
+    ///   last one's, and 0 if there was none in this run.
+    /// - Any other within the limits is taken in place of the node's time,
+    ///   wherever that came from. `moved_ms` says by how many milliseconds
+    ///   the time moved, rounded towards zero, for the caller's log.
+    /// - Any other isn't taken. If it is over a minute from the node's time,
+    ///   `now` refuses, unless a person has insisted.
+    ///
+    /// After the third and the fifth the hardware clock's old offset is gone.
+    /// The clock is trusted anew only if this time is sure to 1.36 s, also
+    /// after the fourth if it wasn't trusted. From then on, `hops` is 1.
+    ///
+    /// `number` is from `confirm`'s counter. The same time every quarter of
+    /// an hour isn't written to the disk each time.
+    [group(realm)]
+    @6 realm_says(time: date, uncertainty: u64, at: u64) -> (number: u64, moved_ms: i64?)
+        error(before_floor, far_ahead_of_floor, bad_moment, too_wide, loading, clock_moved,
+            person_differs);
 }

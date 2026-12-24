@@ -325,6 +325,77 @@ err@m-trying--reply	OK {}
 err@m-trying--results	{ "@1":"AQI"}
 err@m-trying--reply	ok { "@1":"AQI"}
 err@m-trying--reply	OK {"@1":"AQI"}
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"0"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"0"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"1"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"1"}
+ok@m-realm-says--args	{"time":{"seconds":"1","nanos":1},"uncertainty":"0","at":"0"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"1","nanos":1},"uncertainty":"0","at":"0"}
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"18446744073709551615","at":"0"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"18446744073709551615","at":"0"}
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"0"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"0"}
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"18446744073709551615"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"18446744073709551615"}
+ok@m-realm-says--args	{"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"1"}
+ok@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"1"}
+err@m-realm-says--args	{ "time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"0"}
+err@m-realm-says--args	{"time":{"seconds":0,"nanos":0},"uncertainty":"0","at":"0"}
+errc@m-realm-says--args	{"time":{"seconds":"0","nanos":99999999999999999999},"uncertainty":"0","at":"0"}
+err@m-realm-says--args	{"uncertainty":"0","time":{"seconds":"0","nanos":0},"at":"0"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "time":{"seconds":"0","nanos":0},"uncertainty":"0","at":"0"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":0,"nanos":0},"uncertainty":"0","at":"0"}
+errc@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":99999999999999999999},"uncertainty":"0","at":"0"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"uncertainty":"0","time":{"seconds":"0","nanos":0},"at":"0"}
+err@m-realm-says--args	{ "time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"1"}
+err@m-realm-says--args	{"time":{"seconds":0,"nanos":0},"uncertainty":"1","at":"1"}
+errc@m-realm-says--args	{"time":{"seconds":"0","nanos":99999999999999999999},"uncertainty":"1","at":"1"}
+err@m-realm-says--args	{"uncertainty":"1","time":{"seconds":"0","nanos":0},"at":"1"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 { "time":{"seconds":"0","nanos":0},"uncertainty":"1","at":"1"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":0,"nanos":0},"uncertainty":"1","at":"1"}
+errc@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"time":{"seconds":"0","nanos":99999999999999999999},"uncertainty":"1","at":"1"}
+err@m-realm-says--call	aspis.time.control/1/realm_says 0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010000-01-0007-0102030405 {"uncertainty":"1","time":{"seconds":"0","nanos":0},"at":"1"}
+ok@m-realm-says--results	{"number":"0"}
+ok@m-realm-says--reply	ok {"number":"0"}
+ok@m-realm-says--reply	ok
+ok@m-realm-says--reply	failed aspis.time.control/1!before_floor
+ok@m-realm-says--reply	failed aspis.time.control/1!far_ahead_of_floor
+ok@m-realm-says--reply	failed aspis.time.control/1!bad_moment
+ok@m-realm-says--reply	failed aspis.time.control/1!too_wide
+ok@m-realm-says--reply	failed aspis.time.control/1!loading
+ok@m-realm-says--reply	failed aspis.time.control/1!clock_moved
+ok@m-realm-says--reply	failed aspis.time.control/1!person_differs
+ok@m-realm-says--reply	refused aspis.rpc/1!malformed
+ok@m-realm-says--reply	indeterminate ffffffff-ffff-ffff-ffff-ffffffffffff-0000000000000001-01-0006-0000000000/1!#17
+ok@m-realm-says--results	{"number":"1","moved_ms":"1"}
+ok@m-realm-says--reply	ok {"number":"1","moved_ms":"1"}
+ok@m-realm-says--results	{"number":"18446744073709551615"}
+ok@m-realm-says--reply	ok {"number":"18446744073709551615"}
+ok@m-realm-says--results	{"number":"1"}
+ok@m-realm-says--reply	ok {"number":"1"}
+ok@m-realm-says--results	{"number":"0","moved_ms":"-9223372036854775808"}
+ok@m-realm-says--reply	ok {"number":"0","moved_ms":"-9223372036854775808"}
+ok@m-realm-says--results	{"number":"0","moved_ms":"9223372036854775807"}
+ok@m-realm-says--reply	ok {"number":"0","moved_ms":"9223372036854775807"}
+ok@m-realm-says--results	{"number":"0","moved_ms":"1"}
+ok@m-realm-says--reply	ok {"number":"0","moved_ms":"1"}
+ok@m-realm-says--results	{"number":"0","@3":"AQI"}
+ok@m-realm-says--reply	ok {"number":"0","@3":"AQI"}
+ok@m-realm-says--results	{"number":"1","moved_ms":"1","@3":"AQI"}
+ok@m-realm-says--reply	ok {"number":"1","moved_ms":"1","@3":"AQI"}
+err@m-realm-says--results	{ "number":"0"}
+err@m-realm-says--results	{"number":0}
+err@m-realm-says--reply	ok { "number":"0"}
+err@m-realm-says--reply	OK {"number":"0"}
+err@m-realm-says--reply	ok {"number":0}
+err@m-realm-says--results	{ "number":"1","moved_ms":"1"}
+err@m-realm-says--results	{"number":1,"moved_ms":"1"}
+err@m-realm-says--results	{"moved_ms":"1","number":"1"}
+err@m-realm-says--reply	ok { "number":"1","moved_ms":"1"}
+err@m-realm-says--reply	OK {"number":"1","moved_ms":"1"}
+err@m-realm-says--reply	ok {"number":1,"moved_ms":"1"}
+err@m-realm-says--reply	ok {"moved_ms":"1","number":"1"}
 ok@e-not-a-clock	{}
 ok@e-not-a-clock	{"@1":"AQI"}
 err@e-not-a-clock	{ }

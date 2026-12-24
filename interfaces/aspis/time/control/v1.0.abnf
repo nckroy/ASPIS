@@ -71,6 +71,20 @@ m-trying--rep---tail = tail-count *m-trying--rep---opt
     ; constraint: exactly tail-count m-trying--rep---opt elements
 m-trying--rep---opt = m-trying--rep---unknown
 
+; method 6 "realm_says": the request, strict
+m-realm-says--req = u1--t-date u64 u64 %x00.00.00.00
+
+; method 6 "realm_says": the reply
+m-realm-says--rep = u64 m-realm-says--rep---tail
+m-realm-says--rep--moved-ms = %x00.02 %x00.00.00.08 i64
+m-realm-says--rep---unknown = m-realm-says--rep---unknown-tag octets
+m-realm-says--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+m-realm-says--rep---tail = tail-count *m-realm-says--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-realm-says--rep---opt elements
+m-realm-says--rep---opt = m-realm-says--rep--moved-ms / m-realm-says--rep---unknown
+
 ; error "not_a_clock": its detail
 e-not-a-clock = e-not-a-clock---tail
 e-not-a-clock---unknown = e-not-a-clock---unknown-tag octets

@@ -473,6 +473,24 @@ impl Control {
         r.map(|r| r.number).map_err(|e| no(&e))
     }
 
+    /// The number, and by how much the time moved.
+    #[allow(dead_code)] // Not every test has a realm.
+    pub fn realm_says(
+        &mut self,
+        time: Said,
+        uncertainty: u64,
+        at: u64,
+    ) -> Result<(u64, Option<i64>), No> {
+        let req = control::methods::realm_says::Request {
+            time,
+            uncertainty,
+            at,
+            unknown_: u(),
+        };
+        let r = self.0.realm_says(&NOW, req);
+        r.map(|r| (r.number, r.moved_ms)).map_err(|e| no(&e))
+    }
+
     pub fn trying(&mut self, what: control::types::NetworkState) -> Result<(), No> {
         let req = control::methods::trying::Request {
             what,

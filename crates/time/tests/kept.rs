@@ -50,7 +50,7 @@ use idl_rt::{
 use real::{BEFORE_FLOOR, BUILD, CLOCK, Control, Read, World, after};
 use store::{Asked, How, NODE, S, Storage, moment};
 
-const ALL: &[&str] = &["source", "confirm", "network"];
+const ALL: &[&str] = &["source", "confirm", "network", "realm"];
 const DAY: i64 = 86_400;
 
 /// A node with an identity.
@@ -268,6 +268,50 @@ fn a_confirmed_time_is_there_in_the_next_run() {
     let at = r.node.now();
     let r = control.confirm(after(29 * DAY), at, false);
     assert_eq!(r, Err(BEFORE_FLOOR));
+}
+
+/// The realm's time is there in the next run, which knows whose it was, and
+/// the floor waits for the realm's next answer.
+#[test]
+fn the_realm_s_time_is_there_in_the_next_run() {
+    let mut r = Run::new(None);
+    let (mut control, mut reader) = r.client();
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY);
+    let ask = |r: &Run, control: &mut Control, seconds| {
+        control.realm_says(after(seconds), 0, r.node.now())
+    };
+    assert_eq!(ask(&r, &mut control, 30 * DAY), Ok((1, None)));
+    r.pass(2 * S);
+    r.read(&mut control, 30 * DAY + 2);
+    r.pass(2 * S);
+    let s = control.clock().unwrap();
+    assert_eq!((s.durable, s.trust_stored, s.hops), (1, true, 1));
+    assert_eq!((r.record().hops, reader.hops()), (1, Some(1)));
+    let octets = r.storage.octets().unwrap();
+    let floor = r.record().floor;
+
+    let mut r = Run::new(Some(octets));
+    let (mut control, mut reader) = r.client();
+    r.pass(2 * S);
+    let mut start = 31 * DAY;
+    r.read(&mut control, start);
+    assert_eq!(reader.hops(), Some(1));
+    let hour = |r: &mut Run, control: &mut Control, start: &mut i64| {
+        for _ in 0..361 {
+            r.pass(10 * S);
+            *start += 10;
+            r.read(control, *start);
+        }
+        r.pass(S);
+        *start += 1;
+    };
+    hour(&mut r, &mut control, &mut start);
+    assert_eq!(r.record().floor, floor);
+    let within = ask(&r, &mut control, start);
+    assert_eq!(within, Ok((0, None)), "it agrees");
+    r.pass(2 * S);
+    assert!(r.record().floor > BUILD + 31 * DAY);
 }
 
 /// A run of the service ends after it set the record and before it committed

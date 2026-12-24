@@ -145,6 +145,40 @@ m-trying--results---unknown-tag = json-uint
 m-trying--results---unknowns = m-trying--results---unknown *( "," m-trying--results---unknown )
 m-trying--reply = %s"ok" [ SP m-trying--results ] / outcome-word SP error-ref
 
+; method 6 "realm_says": the request, strict
+m-realm-says--args = "{" m-realm-says--args--time "," m-realm-says--args--uncertainty "," m-realm-says--args--at "}"
+m-realm-says--args--time = %x22 %s"time" %x22 ":" u1--t-date
+m-realm-says--args--uncertainty = %x22 %s"uncertainty" %x22 ":" m-realm-says--args--uncertainty---value
+m-realm-says--args--uncertainty---value = %x22 m-realm-says--args--uncertainty---value---digits %x22
+m-realm-says--args--uncertainty---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-realm-says--args--at = %x22 %s"at" %x22 ":" m-realm-says--args--at---value
+m-realm-says--args--at---value = %x22 m-realm-says--args--at---value---digits %x22
+m-realm-says--args--at---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-realm-says--call = %s"aspis.time.control/1/realm_says" SP object-id-text [ SP m-realm-says--args ]
+
+; method 6 "realm_says": the reply
+m-realm-says--results = "{" m-realm-says--results--number m-realm-says--results---a1 "}"
+m-realm-says--results--number = %x22 %s"number" %x22 ":" m-realm-says--results--number---value
+m-realm-says--results--number---value = %x22 m-realm-says--results--number---value---digits %x22
+m-realm-says--results--number---value---digits = json-uint
+    ; constraint: at most 18446744073709551615
+m-realm-says--results--moved-ms = %x22 %s"moved_ms" %x22 ":" m-realm-says--results--moved-ms---value
+m-realm-says--results--moved-ms---value = %x22 ( "-" m-realm-says--results--moved-ms---value---neg / m-realm-says--results--moved-ms---value---digits ) %x22
+m-realm-says--results--moved-ms---value---neg = json-uint-nz
+    ; constraint: at most 9223372036854775808
+m-realm-says--results--moved-ms---value---digits = json-uint
+    ; constraint: at most 9223372036854775807
+m-realm-says--results---unknown = %x22 "@" m-realm-says--results---unknown-tag %x22 ":" json-bytes
+m-realm-says--results---unknown-tag = json-uint
+    ; constraint: in 3..65535
+m-realm-says--results---unknowns = m-realm-says--results---unknown *( "," m-realm-says--results---unknown )
+m-realm-says--results---a1 = [ "," m-realm-says--results--moved-ms ] m-realm-says--results---a2
+m-realm-says--results---a2 = *1( "," m-realm-says--results---unknowns )
+    ; constraint: ascending m-realm-says--results---unknown-tag
+m-realm-says--reply = %s"ok" [ SP m-realm-says--results ] / outcome-word SP error-ref
+
 ; error "not_a_clock": its detail
 e-not-a-clock = "{" *1( e-not-a-clock---unknowns ) "}"
     ; constraint: ascending e-not-a-clock---unknown-tag

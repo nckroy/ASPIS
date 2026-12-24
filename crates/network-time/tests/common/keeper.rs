@@ -250,6 +250,14 @@ impl control::Server for Keeper {
         })
     }
 
+    fn realm_says<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        _: c::realm_says::Request<'a>,
+    ) -> Sets<'a, c::realm_says::Reply<'a>> {
+        panic!("the program asks public servers, and no realm")
+    }
+
     fn trying<'a>(
         &'a mut self,
         _: &Ctx<'a, CSlot>,

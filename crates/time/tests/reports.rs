@@ -117,6 +117,43 @@ fn each_state_has_its_report_and_its_line() {
     assert!(is.to_string().contains("is trusted, it jumped;"), "{is}");
 }
 
+/// The one who vouched last is named, also when it is the realm that only
+/// agreed, which has no number of its own.
+#[test]
+fn the_realm_is_named() {
+    let (mut c, _) = clock();
+    c.trying(NetworkState::REALM).unwrap();
+    let line = |c: &Clock| told(c, 0).to_string();
+    let rest = "; the hardware clock isn't trusted; the record has no place; public time \
+                servers: not asked, the realm is";
+    c.realm_says(day(5), SECOND, 0, 0).unwrap();
+    let want = "the clock is in holdover, the realm vouched last (number 1)";
+    assert_eq!(line(&c), format!("{want}{rest}"));
+    c.confirm(day(5), 0, false, 0).unwrap();
+    assert!(line(&c).contains(", a person vouched last (number 2);"));
+    let before = told(&c, 0);
+    c.realm_says(day(5), 0, 0, 0).unwrap();
+    let want = "the clock is in holdover, the realm agreed last";
+    assert_eq!(line(&c), format!("{want}{rest}"));
+    // It is one line, and no report to the root server. The next answer that
+    // agrees is neither.
+    let mut reports = Reports::new();
+    let say = reports.take(&before, 0).unwrap();
+    reports.said(&say, true, 0);
+    let is = told(&c, GAP);
+    let say = reports.take(&is, GAP).unwrap();
+    assert!(!say.report);
+    reports.said(&say, false, GAP);
+    let later = Date::from_nanos(day(5).as_nanos() + i128::from(GAP)).unwrap();
+    assert_eq!(c.realm_says(later, 0, GAP, GAP).unwrap().number, 2);
+    assert_eq!(reports.due(&told(&c, GAP)), None);
+    // It differs.
+    c.realm_says(day(900), 0, GAP, GAP).unwrap_err();
+    let is = told(&c, GAP);
+    assert_eq!(is.report().0, Status::DEGRADED);
+    assert!(is.to_string().contains(", the realm differs;"), "{is}");
+}
+
 /// A clock that jumps and comes back with each of its readings is told of
 /// every 5 s at most, and in the end as it is.
 #[test]

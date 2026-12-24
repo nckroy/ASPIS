@@ -57,6 +57,7 @@ use crate::{
     clock::{BadReading, Clock, NotAgreed, Reading, Refused, Shown, Source, Status, Taken},
     keeper::{Desk, Job, Report},
     kept::Unwritten,
+    record::MILLISECOND,
 };
 
 /// The endpoint that it serves on, as the boot manifest names it.
@@ -632,6 +633,30 @@ impl<O: Outside> control::Server for TimeService<O> {
         match done {
             Ok(a) => Ok(m::agreed::Reply {
                 number: a.number,
+                unknown_: unknown(),
+            }),
+            Err(e) => Err(not_agreed(e)),
+        }
+    }
+
+    fn realm_says<'a>(
+        &'a mut self,
+        _: &Ctx<'a, CSlot>,
+        req: m::realm_says::Request<'a>,
+    ) -> Result<m::realm_says::Reply<'a>, ControlFail<'a>> {
+        let time = Date::try_from(req.time).map_err(|_| malformed())?;
+        let at = self.timing.nanoseconds(req.at);
+        let now = self.moment();
+        let done = self
+            .desk
+            .realm_says(&mut self.clock, time, req.uncertainty, at, now);
+        match done {
+            Ok(a) => Ok(m::realm_says::Reply {
+                number: a.number,
+                // Two dates are never so far apart that it doesn't fit.
+                moved_ms: a
+                    .moved
+                    .and_then(|ns| ns.checked_div(MILLISECOND.into())?.try_into().ok()),
                 unknown_: unknown(),
             }),
             Err(e) => Err(not_agreed(e)),
