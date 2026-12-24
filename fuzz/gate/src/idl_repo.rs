@@ -380,6 +380,8 @@ pub const INTERFACES: &[RepoInterface] = &[
         1,
         [0]
     ),
+    // A surface of Display SVG (C45a).
+    repo_interface!("aspis.surface", "interfaces/aspis/surface", 1, [0]),
     // The time service: dates for everyone, the `[local]` interface that sets
     // the clock, and the type of a date, alone (C34a).
     repo_interface!("aspis.time", "interfaces/aspis/time", 1, [0]),

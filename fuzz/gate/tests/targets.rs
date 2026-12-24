@@ -624,6 +624,9 @@ fn decode_frames_pick_what_c07_picks() {
 ///
 /// The policy service's (C33) are the requests with a policy's, a template's
 /// or a fragment's text of up to 48 KiB, and the same test judges them.
+///
+/// A surface's (C45a) is the request with a batch of 64 KiB, which
+/// [`the_longest_batch_of_a_surface_is_judged`] judges.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.audit 1.0 t-change-set",
     "aspis.audit 1.0 r-change-set",
@@ -679,6 +682,7 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.policy 1.0 r-new-template",
     "aspis.policy 1.0 r-fragment",
     "aspis.policy 1.0 r-change",
+    "aspis.surface 1.0 change request",
     "aspis.tree.record 1.0 t-template",
     "aspis.tree.record 1.0 r-template",
     "aspis.tree.record 1.0 t-static-policy",
@@ -1206,6 +1210,42 @@ fn the_longest_credentials_of_a_node_are_judged() {
         }
     }
     assert_eq!(judged, 4 + 2 + 2 * 7);
+}
+
+/// A surface's longest batch, past what `idl-decode` reads: the binding, the
+/// dynamic codec and the wire grammar take it, and refuse an octet more and
+/// one cut short.
+#[test]
+fn the_longest_batch_of_a_surface_is_judged() {
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.surface")
+        .unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.surface").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    // A number, the octets and an empty tail.
+    let body = |n: u32| {
+        let octets = vec![0x5a; n as usize];
+        [&[7; 8][..], &n.to_be_bytes(), &octets, &[0; 4]].concat()
+    };
+    let mut cut = body(65_536);
+    cut.pop();
+    let mut tops = s.tops().into_iter();
+    let request = tops
+        .find(|t| matches!(t, Top::Request(_)) && s.top_rule(*t).starts_with("m-change--"))
+        .unwrap();
+    let rule = s.top_rule(request);
+    let judge =
+        |octets: &[u8]| idl_targets::differential_of(m, &s, Some(&grammar), &rule, 0, octets);
+    assert_eq!(judge(&body(65_536)), Judged::Accepted);
+    assert_eq!(judge(&body(65_537)), Judged::Refused);
+    assert_eq!(judge(&cut), Judged::Refused);
 }
 
 /// The octets that a node's first call takes through its network server, past

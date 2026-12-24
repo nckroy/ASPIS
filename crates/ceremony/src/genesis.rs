@@ -163,6 +163,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.sequence", sequence, "sequence";
     "aspis.store", store, "store";
     "aspis.store.genesis", store::genesis, "store/genesis";
+    "aspis.surface", surface, "surface";
     "aspis.time", time, "time";
     "aspis.time.control", time::control, "time/control";
     "aspis.tree", tree, "tree";

@@ -247,6 +247,9 @@ pub const REGISTRY: u16 = 0x0221;
 /// `aspis.identity`, a node's own side of its place in the realm. C36 names
 /// it.
 pub const IDENTITY: u16 = 0x0231;
+/// `aspis.surface`, one surface of Display SVG (ADR 0010, rules 7 to 9). C45a
+/// names it.
+pub const SURFACE: u16 = 0x0232;
 /// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21;
 /// proposed). C38 names it.
 pub const LOGIN: u16 = 0x0236;
@@ -491,7 +494,8 @@ pub const TABLE: &[Assignment] = &[
     bound(CRASH_RECORD, "aspis.crash.record"),
     spare(0x0230, 0x0230),
     bound(IDENTITY, "aspis.identity"),
-    spare(0x0232, 0x0235),
+    bound(SURFACE, "aspis.surface"),
+    spare(0x0233, 0x0235),
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
     spare(0x0238, 0x0fff),

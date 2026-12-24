@@ -59,7 +59,9 @@
 //! `aspis.registry`, through which administrators approve and remove nodes,
 //! and `aspis.identity`, `[local]`, a node's own side of the first; C38's
 //! `aspis.login`, `[local]`, by which a person logs in (ADR 0099), and
-//! `aspis.people`, which tells who has an account and who is logged in; the `[local]`
+//! `aspis.people`, which tells who has an account and who is logged in;
+//! C45a's `aspis.surface`, through which a program draws one surface of
+//! Display SVG and gets its keys (ADR 0010); the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
 //! `[kernel]` interfaces, one

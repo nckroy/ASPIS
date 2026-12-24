@@ -1,0 +1,341 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A surface: one rectangle of Display SVG's, with a document that its holder
+//! draws and the keys and clicks that come to it (ADR 0010).
+//!
+//! The window manager makes surfaces ([aspis.screen/1]) and places them. The
+//! session is the capability. Whoever holds it reaches this one surface, and
+//! nothing here names another one, reads the screen, or reads anybody else's
+//! keys.
+//!
+//! **Changes.** `change` takes one batch of operations. It is shown at once or
+//! not at all, and a batch that is refused changes nothing. Each surface
+//! numbers its changes from 1, and also what it asks of `measure`. The server
+//! remembers the answer to the last number of each, so a call may be repeated:
+//! it runs once, and the answer is the same.
+//!
+//! **Answers that take a while.** Checking a batch and measuring a text wait
+//! for their turn between two pieces of drawing. Until then the answer is
+//! `checking`. The client calls again with the same number, best after the
+//! event `answered`, and gets the answer.
+//!
+//! **Turns, budgets and rates.** They are here from the first draft, since a
+//! client that is slow to draw or asks without end must not hold up another:
+//!
+//! - One change of a surface may wait. The next is answered `later` until the
+//!   first is in the document. That may take some frames if the document is
+//!   being drawn.
+//! - Clients take turns, one check or measurement each, and in each frame one
+//!   budget of drawing each, however many surfaces they have. The window
+//!   manager's own document and its pad come first in each frame.
+//! - A surface whose budget is used up is drawn further in the next frame,
+//!   and its last picture stays until it is done. What is half drawn is never
+//!   shown.
+//! - Changes, their octets and `measure` have rates. Past one the answer is
+//!   `later`, with the time to wait.
+//! - A surface that the window manager doesn't show isn't drawn. While its pad
+//!   for a passphrase is up, no client's is.
+//!
+//! `describe` tells the numbers. They are guesses until Display SVG has been
+//! measured.
+//!
+//! **Keys.** Only the window manager moves the focus, and only the surface that
+//! has it gets keys. A key that was down before the focus came is never told
+//! of here. When the focus goes, each key that was told down is told up. Some
+//! keys go to the window manager alone, and the attention key (Control, Alt
+//! and Escape) to no client: the server acts on it at once. It takes the focus
+//! away, and drops all that is typed until the window manager's pad is on the
+//! screen.
+//!
+//! **Events that are lost.** The server keeps `max_events` for a surface. If
+//! its holder doesn't read, what waits stays, and what comes then is counted
+//! and dropped until all of it has been read. Then the stream has one `lost`
+//! entry, and no key is down. So a client may have the beginning of what was
+//! typed, and never a text with a gap that it isn't told of. Moves of the
+//! pointer are merged, and so are a held key's repeats. What tells of a state
+//! (`focus`, `resized`, `shown`, `visible`, `answered`, `closed`) is never
+//! lost, and only its newest is kept.
+//!
+//! **Order.** Keys come in the order in which they were typed, and so does the
+//! focus among them. A pointer event waits until the server knows which
+//! element it hit, so **it has no fixed order against keys.**
+//!
+//! A pad is a surface of the window manager's for a passphrase. All its keys
+//! are secrets. The server wipes each one once the client has asked for what
+//! follows it, or when the pad loses the focus.
+//!
+//! Step D1 of C45a writes this draft. Before it is published, step S2 of C44a
+//! replaces `operations` by typed operations and `style` by typed styles, since
+//! the operations belong in the interface itself (ADR 0010, rule 7). It is
+//! published once Display SVG serves it to a real client.
+//!
+//! Its object ID is `reserved(0x0232)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.surface), object_id(reserved(0x0232)), version(1.0), groups(draw, input)]
+interface surface {
+    /// Most octets of one batch of operations.
+    const max_operations: u32 = 65536;
+    /// Most octets of a text to measure.
+    const max_measured: u32 = 1024;
+    /// Most octets of the text of one key.
+    const max_key_text: u32 = 32;
+    /// Most events that wait for a surface's holder.
+    const max_events: u32 = 128;
+    /// Places in a surface are whole numbers of 1/4096 of a pixel.
+    const pixel: u32 = 4096;
+
+    /// What a surface is for.
+    enum surface_kind: u8 {
+        /// The window manager's own document, which fills the screen and
+        /// places all the others.
+        root = 1,
+        /// A window's content.
+        window = 2,
+        /// The window manager's place for a passphrase. Its keys are secrets.
+        pad = 3,
+        /// The kernel's console, which the server itself draws.
+        console = 4,
+    }
+
+    /// How often something may be done.
+    [closed]
+    struct rate {
+        /// In each second.
+        per_second: u32,
+        /// At once, after a while without any.
+        burst: u32,
+    }
+
+    /// What holds for a surface now.
+    struct bounds {
+        /// Most octets of all documents of this surface's client together, as
+        /// the server counts them.
+        client_memory: u32,
+        /// How much is drawn for a client in one frame, in units of work. A
+        /// unit is the same on every machine, and no measure of time.
+        budget: u32,
+        changes: rate,
+        /// Of octets of operations.
+        octets: rate,
+        measures: rate,
+    }
+
+    /// What a client went past.
+    enum limit_kind: u8 {
+        /// The octets of one batch.
+        batch = 1,
+        /// The octets of all documents of this client together.
+        client_memory = 2,
+        /// The octets that all clients' documents have together, beyond the
+        /// part that the server sets aside for each surface.
+        shared_memory = 3,
+        /// The elements of one document.
+        elements = 4,
+        /// How deep elements lie in each other.
+        levels = 5,
+        /// The octets of text in one document.
+        text = 6,
+        /// How much work it is to draw the document once.
+        work = 7,
+    }
+
+    /// Why operations can't be done.
+    enum operations_problem: u8 {
+        /// They aren't what the document reads.
+        malformed = 1,
+        /// An element that isn't there.
+        no_such_element = 2,
+        /// An element of that number is there already.
+        element_exists = 3,
+        /// It isn't allowed there. An element that shows another surface is
+        /// allowed in the root document alone.
+        not_allowed = 4,
+    }
+
+    /// The surface has ended.
+    [refused]
+    error no_such_surface = 1;
+
+    /// Nothing was taken. The same call may be made again, after
+    /// `after_nanoseconds` at the earliest. That is 0 where the server can't
+    /// know it: the change before isn't in the document yet, and the event
+    /// `answered` tells when it is.
+    [refused, retry(later)]
+    error later = 2 { after_nanoseconds: u64 };
+
+    /// The call was taken, and its turn hasn't come. The same number again
+    /// gets the answer.
+    [retry(later)]
+    error checking = 3;
+
+    /// The number is neither the last one nor the next.
+    [refused]
+    error wrong_number = 4 { next: u64 };
+
+    /// The batch would go past this limit. The document is as it was, and the
+    /// number is used.
+    error over_limit = 5 { limit: limit_kind, maximum: u64 };
+
+    /// The batch can't be done. The document is as it was, and the number is
+    /// used.
+    error bad_operations = 6 {
+        problem: operations_problem,
+        /// Where in the batch, as octets from its start.
+        at: u32,
+    };
+
+    /// What the surface is now. `last_change` and `last_measure` are the last
+    /// numbers used, 0 before the first.
+    [group(draw), readonly]
+    @1 describe() -> (
+        kind: surface_kind,
+        width: u32,
+        height: u32,
+        last_change: u64,
+        last_measure: u64,
+        bounds: bounds,
+    ) error(no_such_surface);
+
+    /// Changes the document by one batch, whole or not at all.
+    ///
+    /// - `number` is one more than the last change's. With the last one's
+    ///   number the call is a repeat. It gets that one's answer, and its
+    ///   `operations` aren't read, so they may be left empty.
+    /// - It is answered without an error once the batch is in the document.
+    ///   The event `shown` says when it is on the screen. A client that
+    ///   changes its document faster than it is drawn has only its newest
+    ///   state drawn.
+    /// - The form of `operations` is the document's own. S2 replaces the octets
+    ///   by typed operations before this is published.
+    [group(draw), idempotent]
+    @2 change(number: u64, operations: bytes<max_operations>)
+        error(no_such_surface, later, checking, wrong_number, over_limit, bad_operations);
+
+    /// How wide a text is, and which letter is at a place in it.
+    ///
+    /// - `number` counts for itself, with the same rules as `change`'s.
+    /// - `style` is a number until S2 gives it a type. 0 is the console's
+    ///   letters, and so is any that the server doesn't know.
+    /// - `at` is a distance from the text's start.
+    /// - `letter` is there if `at` is: how many octets of the text lie before
+    ///   the gap between two letters that is nearest to `at`.
+    ///
+    /// A passphrase is never measured: a pad shows dots, and all are as wide.
+    [group(draw), idempotent]
+    @3 measure(number: u64, style: u32, [sensitive] text: string<max_measured>, at: i32?)
+        -> (width: i32, letter: u32?)
+        error(no_such_surface, later, checking, wrong_number);
+
+    /// The keys that are held beside another one. Left and right count alike.
+    flags modifiers: u8 {
+        shift = 1,
+        control = 2,
+        alt = 4,
+        /// The key with a logo, or Command.
+        meta = 8,
+        caps_lock = 16,
+        num_lock = 32,
+    }
+
+    enum key_action: u8 {
+        down = 1,
+        up = 2,
+        /// It is still down.
+        repeat = 3,
+    }
+
+    struct key {
+        /// The key, as the USB HID (Human Interface Device) Usage Tables
+        /// number it: the page in the upper 16 bits, the usage in the lower.
+        [sensitive] usage: u32,
+        [sensitive] action: key_action,
+        [sensitive] modifiers: modifiers,
+        /// What it types, in the layout that is set. Nothing for an up, and
+        /// for a key that types nothing.
+        [sensitive] text: string<max_key_text>,
+    }
+
+    enum pointer_action: u8 {
+        moved = 1,
+        down = 2,
+        up = 3,
+        wheel = 4,
+    }
+
+    struct pointer {
+        action: pointer_action,
+        /// The place in the surface.
+        x: i32,
+        y: i32,
+        /// Which button went down or up, from 1. Otherwise 0.
+        button: u16,
+        /// How far the wheel was turned, in lines. Away from the person is
+        /// above 0. Otherwise 0.
+        wheel: i32,
+        modifiers: modifiers,
+        /// The topmost element there, by the number that the client gave it.
+        element: u32?,
+    }
+
+    struct focus {
+        held: bool,
+    }
+
+    struct size {
+        width: u32,
+        height: u32,
+    }
+
+    struct shown {
+        /// The newest change that is on the screen, whole.
+        change: u64,
+    }
+
+    struct visible {
+        visible: bool,
+    }
+
+    /// The newest change, and the newest `measure`, that have an answer.
+    struct answered {
+        change: u64,
+        measure: u64,
+    }
+
+    enum end: u8 {
+        /// The window manager closed the surface.
+        closed = 1,
+        /// The window manager is gone, and all its surfaces with it.
+        window_manager = 2,
+    }
+
+    struct closed {
+        reason: end,
+    }
+
+    union happening {
+        @1 key: key,
+        @2 pointer: pointer,
+        @3 focus: focus,
+        @4 resized: size,
+        @5 shown: shown,
+        @6 visible: visible,
+        @7 answered: answered,
+        @8 closed: closed,
+    }
+
+    struct event {
+        what: happening,
+    }
+
+    /// The surface's events. Without `after`, those that wait now and what
+    /// follows. With it, those behind that position. The server wipes what the
+    /// client has asked past, so an older position gets `lost`.
+    ///
+    /// One stream has a surface's events. A newer one takes them over, and the
+    /// older one ends.
+    [group(input), readonly, lossy]
+    @4 events(after: u64?) -> stream<event> error(no_such_surface);
+}
