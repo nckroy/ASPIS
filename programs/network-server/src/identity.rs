@@ -18,7 +18,8 @@ use aspis_rpc::calls::Served;
 use aspis_rpc::peers::{Credentials, Identity, Nobody, Tree};
 use aspis_rt::slots::CSlot;
 
-/// The asker's stack. Its deepest call is a bind, at some 35 KB.
+/// The asker's stack. Its deepest call is a bind, as the network thread's is,
+/// which has used 41 KB. Its own isn't measured: the test's asker signs too.
 pub const STACK: u64 = 64 << 10;
 /// Its heap. It has as much as each other thread that calls.
 pub const HEAP: usize = 64 << 10;

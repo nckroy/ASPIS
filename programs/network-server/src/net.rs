@@ -22,7 +22,7 @@ use crate::record::{LOG, NAME};
 use crate::shared::{Bells, count, ring};
 use crate::threads::{PAGE, Place, begin};
 
-/// The deepest call is a bind, at some 35 KB.
+/// The deepest call is a bind. It has used 41 KB.
 pub const STACK: u64 = 64 << 10;
 /// For its session, the flow's two capabilities, and what a new one brings.
 pub const SLOTS: u64 = 24;

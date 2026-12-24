@@ -35,13 +35,22 @@ const fn share(budget_us: u32, period_us: u32, priority: u8) -> Share {
     }
 }
 
+// The shares were tried in QEMU on a laptop, with the calls of the boot test
+// `rpc-call`. A handshake takes the engine 60 to 90 ms of its time, so at
+// least 0.6 to 0.9 s with this share, and four at once under 4 s of their
+// 60. With 4 ms in place of the engine's 5, and twice as much for the network
+// thread or for each worker, no call was clearly faster: an ordinary one
+// takes one round trip, and most of that is the IP server's. What hardware
+// needs isn't known (MH).
+
 /// The main thread, which serves this node's programs.
 pub const MAIN: Share = share(1_000, 100_000, 126);
 /// The engine.
 pub const ENGINE: Share = share(5_000, 50_000, 126);
 /// The one that calls the IP server, whose clients are at 127 or below.
 pub const NET: Share = share(1_000, 50_000, 126);
-/// Each worker. Four of them have as much as one other thread or two: with one
+/// Each worker. An answer of 64 KiB takes one some 10 ms of its time, and so 2 s.
+/// Four of them have as much as one other thread or two: with one
 /// core there is no more left beside the rest of M3.
 pub const WORKER: Share = share(1_000, 200_000, 124);
 /// The one that may wait for the entropy service, the time service and the

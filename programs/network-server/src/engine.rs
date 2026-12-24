@@ -44,11 +44,12 @@ use crate::shared::{
 };
 use crate::threads::{Place, begin};
 
-/// Certificates are checked on it, and signatures over them.
+/// Certificates are checked on it, and signatures over them. It has used
+/// 148 KiB.
 pub const STACK: u64 = 256 << 10;
 /// For every badge of a session of another node's (128), every session that
 /// others have (128), each waiting body (32), each bind (32) and each session
-/// that waits to be closed (64), with a quarter more.
+/// that waits to be closed (64), with a third more. With one peer it used 14.
 pub const SLOTS: u64 = 512;
 
 /// How long it waits for random octets before it looks again.

@@ -20,7 +20,7 @@ use crate::measure;
 use crate::shared::{Bells, HEAP, JOBS, WORKER_ARENA, count, ring};
 use crate::threads::{Place, begin};
 
-/// The deepest call is a manager's, at some 35 KB.
+/// The deepest call is a manager's. It has used 24 KB.
 pub const STACK: u64 = 64 << 10;
 
 pub struct Given {

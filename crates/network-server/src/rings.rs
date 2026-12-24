@@ -18,7 +18,10 @@
 use core::net::Ipv6Addr;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-/// The datagrams that a ring holds.
+/// The datagrams that a ring holds. With one peer, an answer of 64 KiB fills
+/// the one going out nearly to the end: 21 to 32 of its places in QEMU. In one
+/// run of some 20 it dropped 2, which QUIC sent again. More places would only
+/// make datagrams wait longer, since the IP server is slower than the engine.
 pub const PLACES: usize = 32;
 /// The most octets of one, which is a slot of the IP server's.
 pub const OCTETS: usize = 2_048;

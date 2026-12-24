@@ -46,7 +46,9 @@ pub const BINDS: usize = 32;
 /// And those of one grant.
 pub const BINDS_OF_GRANT: usize = 8;
 
-/// The threads that call this node's managers for others.
+/// The threads that call this node's managers for others. Four is a guess:
+/// two peers can then have two each. In the boot test one peer had two at
+/// work, and a request waited for 0.2 s at most.
 pub const WORKERS: usize = 4;
 /// Of those, the ones that work for one peer at once.
 pub const WORKERS_OF_PEER: usize = 2;
@@ -64,6 +66,8 @@ pub const QUEUED: usize = 16;
 pub const LATE: u64 = SECOND;
 /// How long managers may take to be told of all the sessions of one message
 /// that go to another node, or to make new badges of those that come back.
+/// One takes 0.5 to 2.5 ms in QEMU, so a manager that needs longer than this
+/// is stuck, or waits for something.
 pub const MARK: u64 = 2 * SECOND;
 /// This many calls that ran and were reset, within [`RESETS_IN`], end the
 /// peer's connection.
@@ -115,7 +119,10 @@ pub const RELEASES: usize = 16;
 /// limit of time, since each ends with its connection.
 pub const LEFT_OF_NODE: usize = EXPORTS.most;
 
-/// How long the client of a call that found no place is told to wait.
+/// How long the client of a call that found no place is told to wait. This
+/// and the next are guesses: in the boot test nobody had to ask again. A call
+/// has its place for one round trip, 0.25 to 0.5 s in QEMU, and a long one its
+/// worker for 1.5 to 3 s.
 pub const RETRY: u64 = SECOND / 10;
 /// And the caller of a long request that found no worker.
 pub const RETRY_LONG: u64 = SECOND;

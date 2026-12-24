@@ -43,7 +43,8 @@ compile_error!("the feature `test-identity` is for test builds");
 /// In every program that holds a test identity.
 static MARKER: [u8; 16] = *b"ASPIS-TEST-IDENT";
 
-/// Signing takes far more of both than a call does.
+/// Signing takes far more of both than a call does: 335 KiB of the stack, and
+/// 187 of the heap.
 pub const STACK: u64 = 512 << 10;
 pub const HEAP: usize = 512 << 10;
 pub const SHARE: Share = TEST_ASKER;
