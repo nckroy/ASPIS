@@ -214,7 +214,7 @@ A service in a joined federation ([0017](../decisions/0017-openid-federation-mem
 - The ASPIS AuthZEN profile. Settled by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rules 6 to 11 and 13.
 - What re-evaluation for new `forbid` policies costs. Proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 8 says when: a change to any realm-wide policy makes every manager ask again about every session.
 - A per-principal index for resource search. Decided: [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 8. The catalog's index of published objects is that index.
-- Which realm invariants the policy service enforces at write time, and whether Cedar's analysis tools can check them automatically.
+- Which realm invariants the policy service enforces at write time, and whether Cedar's analysis tools can check them automatically. Answered by proposed [0092](../decisions/0092-the-node-pdp-and-the-policy-service.md): thirteen refusals (rule 8), and checks of a policy's form in the place of the analysis tools (rule 11).
 - Whether to sign every decision or only decisions sent across nodes.
 
 ## Sources

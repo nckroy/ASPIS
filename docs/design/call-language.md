@@ -1553,7 +1553,7 @@ What each attribute type becomes ([0085](../decisions/0085-cedar-schemas-and-the
 | `T?`, as a field | an optional attribute | left out when absent |
 
 - **Refused by the compiler**, wherever they sit, through aliases, structs and imports: floats, `bytes`, `array`, unions, capabilities, slots, a sequence of optional elements, and a struct with a `[sensitive]` field. So is an object type that no request could hold: over 63 attributes, a struct of over 64 fields, or structs and sequences nested over 8 deep in one attribute (`idl::cedar`'s `MAX_ATTRIBUTES`, `MAX_FIELDS` and `MAX_NESTING`).
-- **Names of values** are in the fragment, but Cedar doesn't check them. An annotation before each attribute or field that holds them lists them: `@values("1=red,2=green")` for an enum, `@flags("1=read,2=write")` for flags, also in a sequence (rule 3). An enum's value and a flag are plain strings to Cedar, so a misspelled one in a policy never matches, and nothing says so. C33 will refuse one, by the annotation. `aspis-policy-load` already turns `"@7"` and `"@<bits>"` into the names that a newer minor declares.
+- **Names of values** are in the fragment, but Cedar doesn't check them. An annotation before each attribute or field that holds them lists them: `@values("1=red,2=green")` for an enum, `@flags("1=read,2=write")` for flags, also in a sequence (rule 3). An enum's value and a flag are plain strings to Cedar, so a misspelled one in a policy never matches, and nothing says so. The policy service refuses one, by the annotation ([0092](../decisions/0092-the-node-pdp-and-the-policy-service.md), Proposed, rule 8, number 11). `aspis-policy-load` already turns `"@7"` and `"@<bits>"` into the names that a newer minor declares.
 - **Entity tags** aren't used.
 - **The manager writes its attributes** with `aspis-authzen` ([Crates](#crates)), which has one method for each row, and sends the object's direct parents as `@parents` beside them ([0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 6, proposed). It isn't the JSON mapping of [the call text](#the-json-mapping): an unknown enum value, unknown flag bits and an entity's ID are written another way.
 
@@ -2678,7 +2678,7 @@ What do scopes mean on top of `scope-token = action-ref`? Does the ceiling rule 
 A minor may add a method to an existing action group. Should that widen existing grants silently?
 
 - **Owner:** the project owner. It was question Q16 of milestone M4's list. D85 needs the answer too, for scopes that name a group.
-- **Decided, 2026-12-22:** yes, but not silently. A grant that names the group covers the new method, as [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, proposed, has it. Each widening is recorded and printed for review: `idlc check` and `idlc lock` print it, and the realm's audit log records it once C30a and C33 build that.
+- **Decided, 2026-12-22:** yes, but not silently. A grant that names the group covers the new method, as [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 5, proposed, has it. Each widening is recorded and printed for review: `idlc check` and `idlc lock` print it, and the realm's audit log holds the old fragment and the new one. The policy service (C33) also names each method that joined a group in the kernel log.
 - **To be looked at again before M7.** If the answer changes then, a grant has to record the minor it was made at, and rules 1 and 5 of that record change.
 - **From:** [Action groups](#action-groups).
 
