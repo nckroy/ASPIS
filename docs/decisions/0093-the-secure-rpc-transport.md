@@ -4,7 +4,7 @@
 # 0093. The secure RPC transport
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-23
+- **Date:** 2026-12-22, updated 2026-12-24
 
 ## Context
 
@@ -17,7 +17,7 @@ Two facts shaped this record:
 - **A TLS library wants a signature and a verdict on a certificate at once.** Here the key is in the key service ([0086](0086-key-records-and-the-key-service.md), proposed), and the verdict needs the date and the tree. Each is another server, which may take seconds. A TLS server signs before it knows who is there. So if the engine waited, any stranger could stop every call on the node.
 - **A full heap ends the process,** and with it every connection. So what others can make the node keep needs a bound.
 
-**It says of each rule whether it is built, planned or open.** What is built is two libraries, `crates/quic` (`aspis-quic`) and `crates/rpc` (`aspis-rpc`), tested on the host. The cryptography that rustls needs is in a third, `crates/tls` (`aspis-tls`), since the client for public time servers needs it too ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). **No program uses them yet, and nothing here has run on ASPIS.** Between two engines in one test process, clients call managers of the other node, and pass them sessions. Without a realm's certificates, which come with C36, a production node opens no connection and answers none.
+**It says of each rule whether it is built, planned or open.** What is built is two libraries, `crates/quic` (`aspis-quic`) and `crates/rpc` (`aspis-rpc`), tested on the host. The cryptography that rustls needs is in a third, `crates/tls` (`aspis-tls`), since the client for public time servers needs it too ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). **No program uses them yet, and nothing here has run on ASPIS.** Between two engines in one test process, clients call managers of the other node, and pass them sessions. Without a realm's certificates, which nobody can get before C36's registry is built, a production node opens no connection and answers none.
 
 Claude drafted this record. **Its choices are Claude's defaults. The project owner has decided one of them,** the list of ciphers in rule 2.
 
@@ -32,7 +32,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 2. **What TLS accepts is one choice of each kind.** *Built.*
    - TLS 1.3 alone. The key exchange is `X25519MLKEM768`, and the cipher ChaCha20-Poly1305 with SHA-256. QUIC itself fixes AES-128-GCM for a connection's first packets, whose keys are public.
    - The signature is the composite of ML-DSA-65 and RSA-3072 ([0020](0020-realm-certificate-authority.md), rule 1), with the private-use number **`0xFE10`** and an empty context, as in the draft `draft-ietf-tls-composite-mldsa-01` of 21 December 2026. When the draft becomes an RFC, its number replaces ours.
-   - Both ends show a certificate. There are no session tickets, no resumption and no early data. The server name is the fixed `node.invalid`, and isn't sent.
+   - Both ends show a certificate, but for rule 6's first call. There are no session tickets, no resumption and no early data. The server name is the fixed `node.invalid`, and isn't sent.
    - **AES-128-GCM is listed last, and nothing uses it.** The project owner decided this on 2026-12-22. rustls refuses to run over QUIC unless its list has that cipher. Nothing selects it: a server passes it over, and a client ends the handshake if a server picks it. [0069](0069-cryptography-libraries.md), rule 6 says the same.
 3. **A handshake that needs an answer is run again when the answer is there.** *Built.*
    - The run that lacks the answer fails and is dropped, and nothing of it leaves the node. The engine hands the question to another thread. Then the same handshake runs from its first octet, with the same octets from the peer and the same randomness, and gets further. So it ends in the same transcript, and the signature fits.
@@ -51,13 +51,23 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 5. **One connection for each pair of nodes, with calls both ways.** *Built.*
    - **Each end says hello first:** the method `peer_hello`, alone on the end's first one-way stream, with one number. The number stands for all that the end holds of its peer. It is drawn at random when the end holds nothing, and dropped with the last connection that carried it.
    - A server says hello when it is connected, so after its verdict. A client says it when the server's has come. **A connection is confirmed at an end once the peer's hello is there,** and only then does that end send calls on it.
-   - **If a second connection is confirmed, both ends keep the same one,** because they compare the same things. If the peer's number is a new one, the peer has lost what it held, and the new connection stays. If it is the same, both dialed at once: the one that the node with the lower ID opened stays, or the first of two by one node. Neither end uses the moment at which it saw something, since the two see it seconds apart.
+   - **If a second connection is confirmed, both ends keep the same one,** because they compare the same things. If the peer's number is a new one, the peer has lost what it held, and the new connection stays. If it is the same, the certificates decide that were shown on the two connections:
+     1. the connection with the later certificate of the node with the lower ID;
+     2. if those are equal, the one with the later certificate of the other node;
+     3. if those are equal too, both dialed at once, and the one that the node with the lower ID opened stays, or the first of two by one node.
+
+     Of two certificates, the later one has the later first date, then the later last date, then the higher serial number. So both ends agree also when the dates are equal. Neither end uses the moment at which it saw something, since the two see it seconds apart.
+   - **A connection keeps the certificates that it began with** (RFC 9001, section 4.4). So a node with a new certificate dials anew each peer that it needs, or that holds something of its, if their connection still shows an older one ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 9, proposed). It does that with rule 8's limits, two peers at a time.
    - The other connection takes no new calls. It ends after 30 seconds without traffic, or is closed after 90.
    - **Sessions belong to the peer and not to a connection.** So they go on over the connection that takes over, and end when the last one does. A call belongs to the connection that it was sent on. If that is lost, the client hears `unreachable` when its request wasn't fully written, and `indeterminate` when it was.
    - **Export numbers are the peer's too,** over every connection to it. They are drawn at random and never used again while the peer's connections live.
    - The first call to a node connects. It waits for at most 10 seconds, or until its deadline if that is sooner.
    - A peer has at most two connections. A third takes the place of one that is leaving, or is refused.
-6. **Three ALPN names.** `aspis-rpc/1` is for RPC. *Built.* `aspis-enroll/1` (C36) and `aspis-time/1` (C34b) are reserved for the two calls that come before a node has a certificate or a date. *Planned.*
+6. **Three ALPN names.**
+   - `aspis-rpc/1` is for RPC. *Built.*
+   - `aspis-enroll/1` is for a node's first call, before it has a certificate ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 6, proposed). *Built, on the host.* Only the server shows certificates: its own, its CA's and the root's. The connection has one stream with one call, and no hello. Whatever else comes on it ends it with the code 0x13. A request has at most 32 KiB, and an answer 192 KiB.
+   - `aspis-time/1` is for the first question for the time (C34b). *Planned.*
+   - **A client offers one name.** The name decides whether it is asked for a certificate, so a client that offers two is refused.
 7. **Codes that close a connection:** 0x10, another connection stays; 0x11, a certificate isn't in force; 0x12, no place; 0x13, a rule was broken. *Built.* The six codes that reset a stream are the [call-language note's](../design/call-language.md#quic-resets).
 8. **What a stranger can use up is small.** *Built.*
    - A first packet from an address without a valid token gets a Retry, and nothing is kept for it.
@@ -67,6 +77,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    - One signature is asked for at a time.
    - Questions that follow each other with nothing from the peer in between have 20 seconds together, since the peer gives up after 30 seconds of silence. A handshake has 60 seconds. At the end that dialed, that includes the peer's hello. A server waits 10 seconds for the client's.
    - A handshake message has at most 4 KiB, a chain of certificates at most 9 of them, and all handshake octets of an end 32 KiB.
+   - **A first call (rule 6) has the strangers' one place** until it is over. A known node gives up its own place for it. After the handshake the request must be whole within 10 seconds, and all is over after 60. At the end that makes the call, it takes one of the 2 places for dialing.
    - **A stranger with a real address can keep the one open place busy.** Known peers and the node's own dialing go on. So a node that this one has never met, and that nobody configured, may have to wait for as long as that goes on, or be dialed from here.
 9. **The limits of a connection.** *Built. None is part of the protocol, and each is one constant.*
 
@@ -85,7 +96,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 
    - **The bound on pieces counts all of a connection's streams together.** quinn counts each stream alone, so that one peer could make a connection keep 5.8 MiB. Now the most that was measured is 0.5 MiB. A peer that means well makes about 55 gaps when it loses every other packet of a full window.
    - **The bound on remembered packets is ours too.** quinn bounds the octets that are on their way, and not how many packets they are in. A peer that acknowledged nothing could fill the heap, even a stranger during its handshake.
-   - **The heap has 11 MiB. With every limit full at once, a quarter of it is still free.** A test runs the whole engine that way, with every call, session and long message of rules 11 and 14, and counts what the allocator takes for each piece, not only what was asked for. That is 7.4 MiB. 10 MiB would hardly do.
+   - **The heap has 11 MiB. With every limit full at once, a quarter of it is still free.** A test runs the whole engine that way, with every call, session and long message of rules 11 and 14, and a first call that holds all it may, and counts what the allocator takes for each piece, not only what was asked for. That is 7.8 MiB. 10 MiB wouldn't do.
    - An idle timeout of 30 seconds is shorter than the 38 for which a dead router can go unnoticed ([0089](0089-node-networking.md), Consequences). So the connection ends, and the next address is tried.
 10. **The port is UDP 51515,** for what a node dials too, so where a peer comes from is where it can be dialed. *Built in the engine. The IP server's table has the same number.*
 11. **Long messages.** *Built.* A message's body has at most 256 KiB between nodes. One of more than 952 octets, which is what fits in a message on one node, is long.
@@ -93,8 +104,8 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
     - A long message that isn't complete 30 seconds after it got the place is given up. So is a long answer that its peer hasn't taken 30 seconds after a worker brought it. The worker is free then, so a peer that never reads can't keep it.
     - A peer has at most 2 long requests that aren't answered. A long request needs a free worker (rule 12), since it doesn't wait in memory. Without one its caller gets `overloaded`.
 12. **The network server's threads that serve client calls are active.** *What each thread does is built and tested. No program starts them yet.* [0051](0051-scheduling-timers-and-deadlines.md), rule 3 has them passive unless a later record says why they can't be. **They can't:** a passive server answers without waiting for an event, and a call to another node waits for the network. A thread that ran on the caller's time would hold it for as long as another node wants. So the engine has a scheduling context of its own, and keeps the client's reply object until the answer comes. The limits on calls for each peer and each client stand in for the donated time.
-    - **Four workers call this node's managers,** since a manager may let its caller wait. One peer has at most 2 of them, and so have this node's own clients together. Up to 16 short requests of a peer wait for one.
-    - The main thread serves `aspis.rpc.peers/1`.
+    - **Four workers call this node's managers,** since a manager may let its caller wait. At most one of them has a stranger's request. One peer has at most 2 of them, and so have this node's own clients together. Up to 16 short requests of a peer wait for one.
+    - The main thread serves `aspis.rpc.peers/1`. Its group `first_call` is for `node-identity` alone, which makes a node's first call through it.
     - **The engine waits for nobody.** Whatever may wait goes to a worker as a numbered job, whose result may come late or never.
     - **A session is closed when its manager says so.** If the manager doesn't answer, the session is kept and closed again after 1 second, and then each time after twice as long, up to 60 seconds. One worker at most does that. When more than 64 wait, the one that was tried most often is given up.
 13. **Remote sessions.** *Built.*
@@ -123,6 +134,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 17. **Tests.**
     - *Built:* every rule marked built has tests on the host. Two engines meet over a network that loses, delays, repeats and reorders packets, with verdicts that take up to 5 seconds and with restarts: 2,000 seeded runs for each change and 40,000 nightly with a stand-in for TLS, and a few dozen with the real one. In the end both must have the same one connection, and nothing that both had confirmed may be lost without a cause. `aspis-quic` also meets the unmodified quinn-proto. The fuzz targets are `quic-datagram`, `quic-handshake`, `rpc-frame`, `rpc-translate` and `rpc-peer`.
     - *Built, for calls:* two nodes with clients and managers that bind, call, repeat, give up, pass sessions and end, over connections that are lost, 2,000 seeded runs for each change and 20,000 nightly. In every eighth run, clients wait for up to 65 seconds before they ask again. No request runs twice, no answer goes to another caller, and in the end neither node holds anything. Beside them are single cases of chains over three nodes, of one and two peers that keep no rule, and of whole network servers over a stand-in for the kernel. `rpc-peer` gives one node a peer with a good certificate that does whatever the input says.
+    - *Built, for certificates that change and for first calls:* two engines, of which one or both get new certificates, once or several times, and a node that joins, over the same kind of network, 200 seeded runs of each for a change and 10 times as many nightly. In the end both ends keep the same one connection, with the newest certificates.
     - *Owed:* each target's CPU-hour and coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5).
     - *Planned:* the program in QEMU, and a hostile peer there.
     - **Not tested against any other TLS library.** No other one has our signature's number.
@@ -134,9 +146,10 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 - **ASPIS carries a changed quinn-proto,** and has to move the changes to each new version. The tests against the unmodified one show that the two still understand each other.
 - **An approved node can still do harm within its limits:** it can end its own connections, keep its own places busy, and hold 2 of the 4 workers for as long as a manager lets a call wait, or for 30 seconds with long answers that it doesn't read. Three such nodes together can keep the three places for known nodes busy, until the tree revokes them. The node's own dialing goes on, with 2 places in which the nodes that it wants take turns. Which node may call what is C39's to decide.
 - **[0051](0051-scheduling-timers-and-deadlines.md), rule 3 gets a pointer to rule 12.** With the calls changed [0064](0064-the-call-header-and-wire-encoding.md), rule 8 and [0079](0079-base-discovery-and-enumeration.md) (`session_exported`), [0070](0070-the-object-id-format.md), rule 5 (two numbers), [0071](0071-the-call-runtime.md), rules 4 and 5, and [0072](0072-the-bind-interface-and-bootstrap-binding.md), rules 5 and 6. [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2 and [0082](0082-supervision-of-system-servers.md), rule 2 change with the program.
+- **A certificate that isn't later than the one before it doesn't come into use** while a connection with that earlier one stands. If the peer renews in the meantime, its new connection can lose as well, and it dials again about every 30 seconds until the old connection ends. The CA has to give each certificate a later first date ([0095](0095-admission-enrollment-and-the-rpc-ca.md), Consequences).
 - **A manager learns late that nobody has a session any more,** in three cases. A call whose client gave it up isn't answered to anybody, so a session that it carried stays at its manager until that client ends. And a session that can't be told from one that arrived stays until no repeat can come. A manager that answers no close keeps its sessions until it does.
 - **A manager's end is told, and a manager's word isn't.** When a manager ends a session that is exported, the other node hears it with the next call on it ([L07](../design/call-language.md#l07-sessions-across-reconnection)).
-- **Still open:** how much of a core the server gets, and how long a handshake takes on the target; what a session's life across a long break is; more than 256 KiB in a message; and whether the peer's certificate may be renewed without a new connection, which C36 has to say.
+- **Still open:** how much of a core the server gets, and how long a handshake takes on the target; what a session's life across a long break is; and more than 256 KiB in a message.
 
 ## References
 
