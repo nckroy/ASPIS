@@ -29,6 +29,8 @@ aspis-object-id = { workspace = true, features = ["authority"] }
 idl-rt.workspace = true
 cedar-policy.workspace = true
 serde_json.workspace = true
+# ASPIS's own heap, in which tests/slow.rs measures.
+aspis-rt = { workspace = true, features = ["heap"] }
 # The matcher of grammars/authzen.abnf, to which every answer is held.
 abnf.workspace = true
 # The realm that the replica's own tests read, whose helpers
@@ -62,3 +64,10 @@ path = "tests/time.rs"
 [[test]]
 name = "differential"
 path = "tests/differential.rs"
+
+# How long each piece of a call takes at its limits. A program of its own,
+# without the test harness: the heap takes two threads.
+[[test]]
+name = "slow"
+path = "tests/slow.rs"
+harness = false
