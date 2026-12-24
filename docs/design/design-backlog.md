@@ -779,7 +779,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 **D64. Node networking**
 
 - **Decide:** how a node configures IPv6 and finds its neighbors; how RPC fits QUIC's 1,200-byte datagram floor; DNS for realm names; how a node authority, the first location hint, becomes a transport address.
-- **Why open:** RPC runs over IPv6 and UDP ([0004](../decisions/0004-network-transparency-and-failure.md), rule 1; [0020](../decisions/0020-realm-certificate-authority.md), rule 3), and an ID's authority is the first hint of where it lives ([0004](../decisions/0004-network-transparency-and-failure.md), rule 5), but no decision covers addressing or name resolution.
+- **Why open:** RPC runs over UDP, on IPv6 or IPv4 ([0004](../decisions/0004-network-transparency-and-failure.md), rule 1; [0020](../decisions/0020-realm-certificate-authority.md), rule 3), and an ID's authority is the first hint of where it lives ([0004](../decisions/0004-network-transparency-and-failure.md), rule 5), but no decision covers addressing or name resolution.
 - **Options:** SLAAC or DHCPv6.
 - **IPv4** was added by the project owner on 2026-12-24. It is [D177](#m6-a-console-you-can-log-in-to)'s.
 - **Blocks:** C75, C29, C40. **Depends on:** D43.
@@ -1155,7 +1155,7 @@ D177 was added on 2026-12-24 too.
 
 **D177. IPv4 beside IPv6**
 
-- **Decide:** how a node gets and uses IPv4 addresses; how an interface writes one; which family is tried first, and how long one waits before the next address; what a node does on a network with IPv6 alone and a translator; whether C89 is built before or after the first login.
+- **Decide:** how a node gets and uses IPv4 addresses; how an interface writes one; which family is tried first, and how long one waits before the next address; what a node does on a network with IPv6 alone and a translator; whether a peer behind a translator, which is a stranger each time that it dials directly, gets a token that lets it in ([0093](../decisions/0093-the-secure-rpc-transport.md), rule 8); whether C89 is built before or after the first login.
 - **Why open:** ASPIS was designed for IPv6 alone. The project owner decided on 2026-12-24 that it also supports IPv4.
 - **Options:** the [IPv4 note, section 13](ipv4.md#13-what-was-considered-and-not-chosen).
 - **Blocks:** C89, C43. **Depends on:** D64, D66.

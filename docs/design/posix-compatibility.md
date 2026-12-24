@@ -3,7 +3,7 @@
 
 # POSIX compatibility on ASPIS
 
-*2026-11-24, updated 2026-12-23. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
+*2026-11-24, updated 2026-12-24. Input to the design session. The decisions it led to are recorded in [ADR 0012](../decisions/0012-posix-compatibility-layer.md), and the namespace's in [0078](../decisions/0078-the-realm-namespace-and-path-resolution.md).*
 
 1. [Goal](#1-goal)
 2. [How other systems did it](#2-how-other-systems-did-it)
