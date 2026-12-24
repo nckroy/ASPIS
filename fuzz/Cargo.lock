@@ -356,6 +356,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-node-identity"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-tree-replica",
+ "aspis-x509",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-nts"
 version = "0.1.0"
 dependencies = [
@@ -429,6 +442,18 @@ dependencies = [
  "aspis-session",
  "idl-rt",
  "zeroize",
+]
+
+[[package]]
+name = "aspis-registry"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-keys",
+ "aspis-object-id",
+ "aspis-x509",
+ "idl-rt",
 ]
 
 [[package]]
@@ -517,6 +542,18 @@ dependencies = [
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-object-id",
+ "idl-rt",
+]
+
+[[package]]
+name = "aspis-tree-replica"
+version = "0.1.0"
+dependencies = [
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-tree",
+ "aspis-x509",
  "idl-rt",
 ]
 
@@ -1403,12 +1440,14 @@ dependencies = [
  "aspis-log-service",
  "aspis-names",
  "aspis-net",
+ "aspis-node-identity",
  "aspis-nts",
  "aspis-object-id",
  "aspis-pci",
  "aspis-policy-load",
  "aspis-public-cert",
  "aspis-quic",
+ "aspis-registry",
  "aspis-rpc",
  "aspis-rt",
  "aspis-startup-block",

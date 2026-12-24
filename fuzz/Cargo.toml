@@ -609,3 +609,10 @@ path = "fuzz_targets/log-kept.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ca-request"
+path = "fuzz_targets/ca-request.rs"
+test = false
+doc = false
+bench = false

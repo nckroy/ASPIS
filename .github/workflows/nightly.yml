@@ -113,7 +113,7 @@ jobs:
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
   # ten shards: `--shard i/10` runs every tenth target from the i-th, 8 or 7
-  # of the 77 in each (C17a's 13 kernel interface rows took the table from 15,
+  # of the 78 in each (C17a's 13 kernel interface rows took the table from 15,
   # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
   # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
   # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
@@ -124,7 +124,7 @@ jobs:
   # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's three from 69;
   # C29's `rpc-peer` from 72, and the shards to 10; C75's `net-settings` from
   # 73; C26a's `policy-text` from 74; C74a's `log-ring` and `log-kept` from
-  # 75).
+  # 75; C36's `ca-request` from 77).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -543,6 +543,19 @@ jobs:
           --target-dir build/fuzz/target-host -p nts-peer --test joined seeded_runs
         env:
           KSCHED_RUNS_SCALE: "20"
+      # The first call of a node that has no certificate yet, the change of
+      # certificates between two nodes, and a node that joins and renews over
+      # both (C36). In shard 2, since shard 3, which builds the same crate, has
+      # no room for them. 10 times took 95 seconds of processor time on a
+      # developer's machine, half of it in two tests of one thread each, and
+      # the build 31 seconds. So about 1.5 minutes on cores that are 2.5 times
+      # slower, and 2 for the build. Unmeasured on CI.
+      - name: Seeded first calls and renewals, 10 times the per-change count
+        if: matrix.shard == 2
+        timeout-minutes: 6
+        run: cargo test --locked --release -p aspis-rpc --test first_random --test renewals_random --test joined
+        env:
+          KSCHED_RUNS_SCALE: "10"
       # Rust's own locks, as ASPIS's `std` has them, over a model of the
       # kernel's word waits (C26a). They are in the workspace of the programs
       # with `std`. The runs took 3 seconds on a developer's machine, after a
