@@ -12,7 +12,7 @@ Cedar is the realm's policy engine ([0018](0018-cedar-policy-language.md)). It i
 
 **The project owner decided on 2026-12-22** that these two programs, and no others, may be built with unstable Rust features, on the pinned stable compiler, and that the build checks this ([0035](0035-toolchain-image-linkage-and-esp-layout.md), rule 1). The same day the owner allowed the licenses 0BSD, Zlib and Unicode-3.0 ([0008](0008-mpl-2.0-license.md), rule 4).
 
-**Everything else here is Claude's default,** and Claude drafted this record. Merging it accepts it.
+**Everything else here is Claude's default,** and Claude drafted this record.
 
 **This record says of each rule whether it is built.** C26a built it, in four steps. Two things are not there yet:
 
