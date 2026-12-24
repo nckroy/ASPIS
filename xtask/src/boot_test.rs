@@ -203,27 +203,28 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 21 of a change's 35 minutes on the development Mac. On CI's runners a
+    /// 23 of a change's 37 minutes on the development Mac. On CI's runners a
     /// row takes 1.0 to 3.3 times as long, by how busy it keeps the guest's
     /// cores, and that is what the shards go by. The night has a third, for
     /// what is the longest there: the IP server's rows, those of the time from
     /// public servers, the calls between two nodes, and the rows of
     /// production's own table. The name service's rows with images of their own
     /// for one core, a full store and a late authority are in shard 1, for that
-    /// balance. `ci.yml` and `nightly.yml` say what each job takes.
+    /// balance, and so are those of the time from public servers with a disk.
+    /// `ci.yml` and `nightly.yml` say what each job takes.
     fn shard(self, when: When) -> usize {
         match self {
             Images::Servers
             | Images::Key
             | Images::Net
             | Images::Nts
-            | Images::NtsKept
             | Images::Rpc
             | Images::Full
                 if when == When::Nightly =>
             {
                 3
             }
+            Images::NtsKept if when == When::Nightly => 1,
             Images::Devices
             | Images::Faults
             | Images::Attack
@@ -5592,6 +5593,9 @@ const NTS_REFUSED: Run = Run {
         ahead: 10 * DAY,
     }),
     args: "root.t-date.mode=refused",
+    // Three rounds took up to 160 s on the development Mac.
+    limit_s: 400,
+    when: When::Nightly,
     order: &[
         (TOO_FEW, NO_AGREEMENT),
         (
@@ -5627,6 +5631,7 @@ const NTS_LATE: Run = Run {
         ahead: 10 * DAY,
     }),
     args: "root.t-date.mode=late root.t-date.days=10",
+    when: When::Nightly,
     require: &[
         "boot complete: 6 entries",
         "network-time: the servers agree, and the clock is set (number 3): ",
@@ -8054,13 +8059,23 @@ fn survived(seen: &str, last: &str) -> Result<(), String> {
 /// Whether the kernel took the machine down as it should: its last line is
 /// `last`, no panic came before it, and no core missed the stop. The status
 /// alone doesn't say so, since a crash of QEMU's guest can end with 0 too.
+///
+/// The programs beside the guest write into the same log, and one that writes
+/// each second can do so between the kernel's last line and QEMU's end. So
+/// their lines don't count.
 fn ended(seen: &str, last: &str) -> Result<(), String> {
     for bad in ["KERNEL PANIC", "other cores stopped in 100 ms"] {
         if seen.contains(bad) {
             return Err(format!("\"{bad}\""));
         }
     }
-    match seen.lines().map(str::trim_end).rfind(|l| !l.is_empty()) {
+    let beside = |l: &str| {
+        ["nts-peer: ", "link-peer: "]
+            .iter()
+            .any(|p| l.starts_with(p))
+    };
+    let mut lines = seen.lines().map(str::trim_end);
+    match lines.rfind(|l| !l.is_empty() && !beside(l)) {
         Some(l) if l.ends_with(last) => Ok(()),
         l => Err(format!(
             "the last line is \"{}\", not \"{last}\"",
@@ -8936,6 +8951,11 @@ mod tests {
         assert!(judge(off, 0, &OFF.replace("3186", "2")).is_err());
         assert!(judge(off, 0, &OFF.replace("3186", "31860")).is_err());
         assert!(judge(off, 0, &format!("{OFF}one more\n")).is_err());
+        // One of a program beside the guest doesn't count, and doesn't stand
+        // for the kernel's.
+        let beside = "nts-peer: its time is 1799006489\nlink-peer: there done\n";
+        assert_eq!(judge(off, 0, &format!("{OFF}{beside}")), Ok(()));
+        assert!(judge(off, 0, &format!("{crash}{beside}")).is_err());
         // A panic before it, and a core that missed the stop.
         assert!(judge(off, 0, &format!("KERNEL PANIC: a fault\n{OFF}")).is_err());
         let missed = "power: only 2 of 3 other cores stopped in 100 ms\n";
