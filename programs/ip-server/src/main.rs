@@ -48,6 +48,7 @@ use aspis_call::MAX_INLINE;
 use aspis_driver::worker::{self, Budget, Share};
 use aspis_driver::{Calls, Process, say, server};
 use aspis_interfaces::aspis::manager::v1::types::{Status, WaitingFor};
+use aspis_ip_server::reports::Reports;
 use aspis_ip_server::serving::{
     BUDGET_US, CORE, ENDPOINT, LIMITS, PERIOD_US, PRIORITY, SERVED, Tables,
 };
@@ -67,8 +68,7 @@ use random::Octets;
 /// says that it can't.
 const USABLE: u32 = 1;
 
-/// How long the root server may take with a report, and how long until the
-/// next try when it took longer.
+/// How long the root server may take with a report.
 const REPORT_MS: u64 = 2_000;
 
 const SHARE: Share = Share {
@@ -80,35 +80,25 @@ const SHARE: Share = Share {
     priority: PRIORITY,
 };
 
-/// What the root server has heard of the network. The worker's machine says
-/// how it is, and a turn passes it on before it waits: not at once, since a
-/// report takes the time of a call to the driver.
-struct Reports<'c, 'u> {
+/// Tells the root server how the network is ([`Reports`]). The worker's
+/// machine says it, and a turn passes it on before it waits: not at once,
+/// since a client may wait for the call that found out.
+struct Teller<'c, 'u> {
     manager: Manager<'c, Rt>,
     caller: &'c Calls<'c>,
     /// How it is.
     usable: &'u Cell<bool>,
-    /// What was reported last.
-    told: Option<bool>,
-    /// When to try again.
-    again: u64,
+    reports: Reports,
 }
 
-impl Reports<'_, '_> {
-    fn within(&self, ms: u64) -> u64 {
-        let counts = self.caller.timing.counts(ms * 1_000_000);
-        self.caller.kernel.now().saturating_add(counts)
-    }
-
-    /// Reports a change. It returns when to look again, if the root server
-    /// didn't take it.
+impl Teller<'_, '_> {
+    /// Sends the report that is due. It returns when the next one is.
     fn send(&mut self) -> Option<u64> {
-        let usable = self.usable.get();
-        if self.told == Some(usable) {
-            return None;
-        }
-        if self.caller.kernel.now() >= self.again {
-            let by = Until::At(self.within(REPORT_MS));
+        let now = self.caller.kernel.now();
+        self.reports.is(self.usable.get(), now);
+        if let Some(usable) = self.reports.take(now) {
+            let counts = self.caller.timing.counts(REPORT_MS * 1_000_000);
+            let by = Until::At(now.saturating_add(counts));
             let sent = match usable {
                 true => self.manager.report(Status::RUNNING, USABLE, None, by),
                 false => {
@@ -116,13 +106,10 @@ impl Reports<'_, '_> {
                     self.manager.report(Status::WAITING, 0, network, by)
                 }
             };
-            if sent.is_ok() {
-                self.told = Some(usable);
-                return None;
-            }
-            self.again = self.within(REPORT_MS);
+            let now = self.caller.kernel.now();
+            self.reports.sent(usable, sent.is_ok(), now);
         }
-        Some(self.again)
+        self.reports.due()
     }
 }
 
@@ -183,19 +170,18 @@ fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
         say!(p, "{mark}: it has the flows of the tests' clients");
     }
 
-    let mut reports = Reports {
+    let mut teller = Teller {
         manager: p.manager(),
         caller,
         usable,
-        told: None,
-        again: 0,
+        reports: Reports::new(&caller.timing),
     };
     let host = Host::new(p, thread, keep, octets, usable);
     let mut worker = Worker::new(caller, grant, config, kept, &first, host);
     worker.name_servers(names);
     let mut buf = [0; MAX_INLINE];
     serve(&mut worker, |worker, due| {
-        let due = reports.send().map_or(due, |at| at.min(due));
+        let due = teller.send().map_or(due, |at| at.min(due));
         match server.turn_until(worker, &mut buf, Some(due)) {
             Turn::Message => {
                 // Any message may have ended a session, and nothing else says

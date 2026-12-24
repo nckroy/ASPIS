@@ -12,6 +12,7 @@
 //! - [`clients`]: the clients' side: whose each slot of a flow is;
 //! - [`machine`]: what only a process can do, behind the trait [`Machine`],
 //!   and the lines for the log;
+//! - [`reports`]: when the root server hears how the network is;
 //! - [`serving`]: the limits and tables of the server that a program starts.
 //!
 //! **One worker owns everything,** so there are no locks. It takes one turn
@@ -51,6 +52,7 @@
 pub mod clients;
 pub mod link;
 pub mod machine;
+pub mod reports;
 pub mod serving;
 mod small;
 pub mod worker;
