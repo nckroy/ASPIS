@@ -109,19 +109,18 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
     # rows without a driver and the boots of production images. Shard 2 is the
-    # rows with the drivers, the memory server, the entropy service and the
-    # storage server. Shard 3 is the IP server's, and those of production's own
-    # table (`Images::shard` in
-    # `xtask/src/boot_test.rs`).
+    # rows with the drivers, the entropy service and the storage server, and
+    # the attack on the memory server. Shard 3 is the IP server's, and those of
+    # production's own table (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 78, 78 and 55 min: 35 of shard 1's for the kernel's
-    # tests, 5 to 9 of each for the builds, and the rest for the rows. A run
-    # in December 2026 took 26 for the kernel's tests here, and those of
-    # passive servers (C21) made each of the 26 runs about 21 s longer
-    # since. The rows take 20, 43 to 48 and 26 on the development Mac, by
-    # what else it does, and 1.4 to 1.6 times that here. A runner of the
-    # slower kind would take about 100, which leaves almost a quarter of the
-    # limit free.
+    # Estimated at 73, 74 and 58 min: 34 of shard 1's for the 26 runs of the
+    # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
+    # of each for the builds, and the rest for the rows. Those take 23, 41 and 29 on
+    # the development Mac, the boots of production images in shard 1's among
+    # them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run has
+    # shown. By the older estimates, 1.6 for all of them, it is 80, 74 and 55. A
+    # runner of the slower kind would take about 105, which leaves almost a fifth
+    # of the limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false

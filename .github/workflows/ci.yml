@@ -100,11 +100,15 @@ jobs:
   # A timeout catches a hang. Each job's limit is above the highest estimate
   # for it, which stands with the job. Most estimates take the time on the busy
   # development Mac with M4, 4 times over for builds and host work and 1.6
-  # times for boots. Some limits leave less than a third free. No run here has
-  # shown M4's times yet: the first one has to confirm them, so look at it.
-  # Runners come in two speeds, 1.3 to 1.5 times apart. Pull request 63's run
-  # of 2026-12-23, which had none of M4, took 9 min for lint and 6 for the two
-  # reproducible builds.
+  # times for boots. Some limits leave less than a third free. Those are the
+  # highest estimates. Pull request 68's run of 2026-12-24, with a part of M4,
+  # took much less: 13 min for lint, 10 to 12 for each of three jobs of host
+  # tests, 26 and 33 for the two in QEMU, 17 and 25 for the fuzz targets', and 8
+  # for the two reproducible builds. So builds and host work take about as long
+  # here as on the busy Mac, boots that wait 1.0 to 1.4 times as long, and
+  # boots that keep the guest's cores busy 1.5 to 2 times, those with the memory
+  # server's clients 3.3 times. Runners come in two speeds, 1.3 to 1.5 times
+  # apart.
   #
   # Since C26a the lint, the tests and the two reproducible builds also build
   # Rust's `std` and Cedar. On the development Mac `std` takes 9 to 12 s, and
@@ -145,9 +149,9 @@ jobs:
   #
   # They took about 10, 12, 10 and 7 min on the busy development Mac, with
   # the builds. Estimated at 4 times that here: 43, 50, 43 and 31 min with
-  # the job's setup. No run has shown it yet. In three jobs, the last one
-  # would have come to 60. In one job M3's took 16 and 21 min on 2026-12-23,
-  # and M4 has two to three times as much.
+  # the job's setup. In three jobs, the last one would have come to 60. Pull
+  # request 68's run of 2026-12-24 took 10 to 12 min for each of three, with a
+  # part of M4, so 8 to 14 is likelier. No run has had these four yet.
   host-tests:
     name: Host tests (shard ${{ matrix.shard }}/4)
     needs: changes
@@ -206,17 +210,18 @@ jobs:
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
   # test proves that every row of the boot test is in one: shard 1 has all
-  # else, and the shorter boots, 11 to 13 min of them on the Mac. Shard 2 has
-  # those with the drivers, the memory server, the entropy service, the
-  # storage server and the IP server, 18 to 20 min.
+  # else, the shorter boots and the memory server's two, which take 3.3 times
+  # as long here, 13 min of rows on the Mac. Shard 2 has those with the drivers,
+  # the entropy service, the storage server and the IP server, and the attack on
+  # the memory server, 18 min.
   #
-  # Estimated at 46 and 44 min: the boots at 1.6 times the Mac's time, which
-  # is what pull request 62's run of 2026-12-23 took, before any of this was
-  # split, and the builds at 4 times. That is 25 min of boots for shard 1,
-  # whose tests other than the boot test take 5 on the Mac, and 29 for shard
-  # 2; 18 and 12 of builds, Rust's `std` and Cedar for the policy decision
-  # point among them; and 3 of setup. No run of these jobs has shown any of
-  # it yet, so look at the first one.
+  # Estimated at 32 and 38 min by the rows' own times in the runs of
+  # 2026-12-24: 19 and 32 min of the boot test's rows, and 13 and 6 of all
+  # else, as pull request 68's took. By the older factors it is 50 and 44: the
+  # rows, and the 5 min that shard 1's other tests take on the Mac, at 1.6 times
+  # the Mac's time, and 18 and 12 of builds at 4 times, Rust's `std` and Cedar
+  # for the policy decision point among them, and 3 of setup. No run has had
+  # all of these rows yet.
   qemu-tests:
     name: Tests in QEMU (shard ${{ matrix.shard }}/2)
     needs: changes
@@ -278,8 +283,8 @@ jobs:
   #
   # As one job it took 31 min for 49 targets, 18 of them for the fuzzing, in
   # pull request 63's run of 2026-12-23. For 80 targets `replay` is estimated
-  # at 23 min, and `change` at 45 if the fuzzing needs all of its own limit. No
-  # run on CI has measured either yet.
+  # at 23 min, and `change` at 45 if the fuzzing needs all of its own limit.
+  # Pull request 68's run of 2026-12-24 took 17 and 25.
   fuzz:
     name: Fuzzing (${{ matrix.part }})
     needs: changes
