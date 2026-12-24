@@ -195,6 +195,11 @@ impl Memory {
         self.committed.insert(id, Object { pages, marked });
     }
 
+    /// Takes a committed object away.
+    pub fn remove(&mut self, id: &Id) {
+        self.committed.remove(id).expect("an object");
+    }
+
     /// Gives a committed object the mark of a root, or takes it.
     pub fn set_mark(&mut self, id: &Id, marked: bool) {
         self.committed.get_mut(id).expect("an object").marked = marked;
@@ -296,9 +301,8 @@ impl Memory {
         match self.faults.call() {
             None => Ok(()),
             Some(Fault::Damaged) => Err(Unread::Damaged),
-            Some(Fault::Fails | Fault::NoSpace | Fault::Busy | Fault::Unknown { .. }) => {
-                Err(Unread::Failed)
-            }
+            Some(Fault::Busy) => Err(Unread::Busy),
+            Some(Fault::Fails | Fault::NoSpace | Fault::Unknown { .. }) => Err(Unread::Failed),
             Some(Fault::Stops { .. }) => {
                 self.stopped = true;
                 Err(Unread::Failed)

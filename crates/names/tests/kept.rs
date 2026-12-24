@@ -22,7 +22,7 @@ mod storage;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -33,19 +33,27 @@ use aspis_names::{
         clients::{Drawn, Sequence, Store},
     },
     start::{Authority, Start, Told},
-    stored::{Backing, LISTED, MARK, MARKED, PAGE},
+    stored::{Backing, IN_PAGE, LISTED, MARK, MARKED, OWN_PAGES, PAGE, SLOTS},
     testing::stored::{Dump, dump, minted, node},
     tree::{Changed, Changes, DirId, Found, Refused, Tree},
 };
 use aspis_object_id::{Class, ObjectId, Uuid};
 use aspis_session::testing::{Fault, Op, Thread};
-use aspis_store::testing::disk::Loss;
+use aspis_store::{
+    Block, BlockDevice,
+    testing::{
+        disk::Loss,
+        scan::{self, Kind},
+    },
+};
 use place::{At, MOST, Place, Process, T};
 use storage::{BLOCKS, Bits, World};
 
 const ROOT: DirId = DirId::ROOT;
 const COUNT: u64 = 5_000;
 type Id = [u8; 32];
+/// The most pages of a directory, its header's among them.
+const LARGEST: u32 = 1 + (SLOTS / IN_PAGE) as u32;
 
 fn object(n: u64) -> Id {
     minted(Class::FILE, n)
@@ -73,8 +81,12 @@ struct Plan {
     /// The commits that the server had, and those whose answer never came.
     commits: Cell<u32>,
     unanswered: Cell<u32>,
-    /// Each object whose revert didn't work, until one does.
+    /// Each object whose revert didn't work, until one does or it can't.
     owed: RefCell<Vec<Id>>,
+    /// Objects of which no page is read, and why.
+    unreadable: RefCell<Vec<(Id, Why)>>,
+    /// Those that storage never reverts, whatever else it does.
+    stuck: RefCell<Vec<Id>>,
 }
 
 impl Plan {
@@ -151,6 +163,11 @@ impl Storage for Faulty {
         into: &mut [u8; PAGE],
         by: u64,
     ) -> Result<u64, Why> {
+        let bad = self.plan.unreadable.borrow();
+        if let Some((_, why)) = bad.iter().find(|(id, _)| id == object) {
+            return Err(*why);
+        }
+        drop(bad);
         self.call(by, |s| s.read_page(object, page, into, by))
     }
 
@@ -171,18 +188,26 @@ impl Storage for Faulty {
     }
 
     fn revert(&mut self, object: &Id, by: u64) -> Result<(), Why> {
-        let r = self.call(by, |s| s.revert(object, by));
+        let stuck = self.plan.stuck.borrow().contains(object);
+        let r = match stuck {
+            true => Err(Why::Failed),
+            false => self.call(by, |s| s.revert(object, by)),
+        };
         let mut owed = self.plan.owed.borrow_mut();
         owed.retain(|o| o != object);
-        if r.is_err_and(|e| e != Why::NoSuchObject) {
+        if matches!(r, Err(Why::Busy | Why::Undelivered | Why::Unsure)) {
             owed.push(*object);
         }
         r
     }
 
     fn commit(&mut self, objects: &[Id], by: u64) -> Result<(), Why> {
-        // Nothing that waits to be reverted goes along with another change.
+        // Nothing that waits to be reverted goes along with another change,
+        // and nothing that can't be is ever committed.
         assert!(self.plan.owed.borrow().is_empty());
+        let stuck = self.plan.stuck.borrow();
+        assert!(!objects.iter().any(|o| stuck.contains(o)));
+        drop(stuck);
         assert!(by - self.node.now() >= COMMIT_MS, "too late for a commit");
         let plan = self.plan.clone();
         let r = self.call(by, |s| {
@@ -1246,19 +1271,288 @@ fn a_run_that_ends_in_a_change() {
 }
 
 /// A new authority loses nothing. New directories have it in their IDs, and
-/// the old ones keep theirs.
+/// the old ones keep theirs. Their numbers come from its own counter, in the
+/// next run and in the same one.
 #[test]
 fn a_new_authority() {
-    let (w, mut run) = sampled();
-    let old: Dump = dump(&run.tree);
-    let new = Uuid::v8_from_hash(&[0x77; 16]);
-    w.add_authority(&new);
-    let told = start(&w, &mut run.tree, &mut run.kept, new);
-    assert_eq!(told[0], Told::Authority(new));
-    assert!(matches!(told[1], Told::Found(_)));
-    assert_eq!(dump(&run.tree), old);
-    run.with().make_directory(ROOT, b"n").unwrap();
+    let first = |id: ObjectId| id.sequence() == ObjectId::FIRST_MINTED;
     let of = |run: &Run, path| ObjectId::from_octets(run.tree.id(run.at(path)).unwrap());
-    assert_eq!(of(&run, "n").authority(), new);
-    assert_eq!(of(&run, "d").authority(), node());
+    for same_run in [false, true] {
+        let (w, mut run) = sampled();
+        assert!(!first(of(&run, "d")), "the old counter has begun");
+        let old: Dump = dump(&run.tree);
+        let new = Uuid::v8_from_hash(&[0x77; 16]);
+        if !same_run {
+            run = Run::waiting(&w);
+        }
+        let told = start(&w, &mut run.tree, &mut run.kept, new);
+        assert_eq!(told[0], Told::Authority(new));
+        assert!(matches!(told[1], Told::Found(_)));
+        assert_eq!(dump(&run.tree), old);
+        // Without the new counter there is no ID, though the old one is there
+        // and the last run had numbers left.
+        let r = run.with().make_directory(ROOT, b"n");
+        assert_eq!(r, Err(Refused::NotReady), "{same_run}");
+        let none = Trouble::Numbers(NoNumbers::NoSuchAuthority);
+        assert_eq!(run.kept.trouble(), Some(none));
+        w.add_authority(&new);
+        run.with().make_directory(ROOT, b"n").unwrap();
+        assert_eq!(of(&run, "n").authority(), new);
+        assert!(first(of(&run, "n")));
+        assert_eq!(of(&run, "d").authority(), node());
+    }
+}
+
+// ---- What fails for good, and what is only slow ---------------------------------
+
+/// Makes one piece of a start, when it is due.
+fn piece(w: &World, begun: &mut Start, run: &mut Run) -> Told {
+    let due = begun.due().expect("a start that isn't over");
+    w.node.pass(due.saturating_sub(w.node.now()));
+    let now = || w.node.now();
+    begun.piece(&mut run.tree, &mut run.kept, &mut Known(node()), now)
+}
+
+/// Goes on with a start until every directory is read or passed over.
+fn until_ready(w: &World, begun: &mut Start, run: &mut Run) -> Vec<Told> {
+    let mut all = Vec::new();
+    for _ in 0..500 {
+        let told = piece(w, begun, run);
+        if told != Told::Nothing {
+            all.push(told);
+        }
+        if matches!(all.last(), Some(Told::Ready { .. })) {
+            return all;
+        }
+    }
+    panic!("a start without an end: {all:?}");
+}
+
+/// An object that storage never reverts takes its own directory away, and no
+/// other. It is the same whether that is known at once or only when the
+/// revert that was owed is made.
+#[test]
+fn a_revert_that_never_works() {
+    for owed in [false, true] {
+        let (w, mut run) = sampled();
+        let [d, e] = run.ends();
+        let id = run.tree.id(d).unwrap();
+        let failed = Err(Refused::StorageFailed);
+        if owed {
+            // Storage has no time at first.
+            run.plan.from(1, Happens::Before(60_000));
+        } else {
+            run.plan.stuck.borrow_mut().push(id);
+            // The first call that writes, after a commit that can't be one.
+            let why = Why::NoSpace;
+            run.plan.after(2, Happens::Fails { why, done: false });
+        }
+        run.with().rename(d, b"f", b"e/g").unwrap_err();
+        run.plan.end();
+        if owed {
+            assert_eq!(run.kept.owed().count(), 2);
+            assert_eq!(run.kept.trouble(), Some(Trouble::Owed));
+            assert_eq!(run.tree.check(d), Ok(()), "it may still work");
+            run.plan.stuck.borrow_mut().push(id);
+            // The first change that comes finds out, and is of that directory.
+            assert_eq!(
+                run.with().link(d, b"n", &object(5)),
+                Err(Refused::StorageFailed)
+            );
+        }
+        assert_eq!(run.kept.owed().count(), 0);
+        assert_eq!(run.kept.trouble(), Some(Trouble::Lost));
+        assert_eq!(run.tree.check(d), failed);
+        assert!(!run.tree.is_unsure());
+        // The others go on, and what they had is there.
+        for at in [ROOT, e] {
+            run.with().link(at, b"new", &object(5)).unwrap();
+            run.with().make_directory(at, b"newer").unwrap();
+        }
+        assert!(run.tree.walk(e, b"a").is_ok());
+        // The next run reads it as it was committed.
+        let next = Run::new(&w);
+        assert!(next.tree.walk(ROOT, b"d/f").is_ok());
+        assert!(next.tree.walk(ROOT, b"d/e/newer").is_ok());
+        assert!(next.tree.walk(ROOT, b"d/e/g").is_err());
+    }
+}
+
+/// The same when a change that has nothing to do with it is the first to
+/// find out.
+#[test]
+fn another_change_finds_out() {
+    let (_w, mut run) = sampled();
+    let [d, e] = run.ends();
+    run.plan.from(1, Happens::Before(60_000));
+    run.with().rename(d, b"f", b"e/g").unwrap_err();
+    run.plan.end();
+    let id = run.tree.id(d).unwrap();
+    run.plan.stuck.borrow_mut().push(id);
+    run.with().link(e, b"new", &object(5)).unwrap();
+    assert_eq!(run.tree.check(d), Err(Refused::StorageFailed));
+    // Nor is a new directory made in it.
+    let drawn = run.bits.drawn.get();
+    let r = run.with().make_directory(d, b"n");
+    assert_eq!(r, Err(Refused::StorageFailed));
+    assert_eq!(run.bits.drawn.get(), drawn, "no number for nothing");
+}
+
+/// A start reads all but the directory that can't be reverted, and that one
+/// as soon as it can be: in the next run, for which this one ends.
+#[test]
+fn a_start_beside_a_revert_that_never_works() {
+    let (w, run) = sampled();
+    let id = run.tree.id(run.at("d/e/full")).unwrap();
+    let directories = dump(&run.tree).len();
+    let mut run = Run::waiting(&w);
+    run.plan.stuck.borrow_mut().push(id);
+    run.tree.start_waiting(COUNT);
+    let mut begun = Start::new(T);
+    let told = until_ready(&w, &mut begun, &mut run);
+    let full = run.tree.find(&id).unwrap();
+    let failed = Refused::StorageFailed;
+    assert!(told.contains(&Told::Unusable(full, failed)), "{told:?}");
+    assert_eq!(run.tree.unusable().count(), 1);
+    // The others change. A new entry takes the place of one that went, since
+    // nobody knows how many this one has (ADR 0078, rule 11).
+    let r = run.with().link(ROOT, b"new", &object(5));
+    assert_eq!(r, Err(Refused::Full));
+    let d = run.at("d");
+    run.with().unlink(d, b"f", false).unwrap();
+    run.with().link(ROOT, b"new", &object(5)).unwrap();
+    // Its search passed it over, and had the root.
+    assert!(told.iter().any(|t| matches!(t, Told::FoundIncomplete(_))));
+    for _ in 0..3 {
+        assert_eq!(piece(&w, &mut begun, &mut run), Told::Nothing);
+    }
+    run.plan.stuck.borrow_mut().clear();
+    assert_eq!(piece(&w, &mut begun, &mut run), Told::ReadAgain(full));
+    let next = Run::new(&w);
+    assert_eq!(next.tree.unusable().count(), 0);
+    assert!(next.tree.walk(ROOT, b"new").is_ok());
+    assert!(next.tree.walk(ROOT, b"d/e/full/x").is_ok());
+    assert_eq!(dump(&next.tree).len(), directories);
+}
+
+/// A node of the store's tree with other managers' objects alone is damaged,
+/// so no search comes to its end. The root was seen before it, and all names
+/// are there. When it wasn't, no root is made.
+#[test]
+fn a_damaged_node_of_another_managers() {
+    let (w, run) = sampled();
+    let before = dump(&run.tree);
+    drop(run);
+    w.store(|s| {
+        for n in 0..100 {
+            let id = ObjectId::from_octets(object(1_000 + n));
+            s.create(id, kept::MANAGER + 1, 0).unwrap();
+            for attribute in 0..14 {
+                s.set_attribute(id, 256 + attribute, &[7; 512]).unwrap();
+            }
+            s.commit(&[id]).unwrap();
+        }
+        s.checkpoint().unwrap();
+    });
+    let volume = aspis_store::format::Volume {
+        uuid: Uuid::from_octets([1; 16]),
+        blocks: BLOCKS,
+    };
+    let (image, nodes) = w.disk().sim(|d| {
+        let written = scan::writes(d, &aspis_store::testing::KEY, &volume);
+        let nodes = written.iter().filter(|(kind, _)| *kind == Kind::Node);
+        let nodes: BTreeSet<u64> = nodes.map(|(_, n)| n.address).collect();
+        (d.crash(d.events(), Loss::None), nodes)
+    });
+    let (mut incomplete, mut whole, mut without) = (0, 0, 0);
+    for node in nodes.into_iter().rev().step_by(3) {
+        let w = World::after(image.clone(), 1);
+        w.disk().sim(|d| d.write(node, &Block([5; PAGE])).unwrap());
+        let mut run = Run::waiting(&w);
+        run.tree.start_waiting(COUNT);
+        let mut begun = Start::new(T);
+        let told: Vec<_> = (0..40)
+            .map_while(|_| begun.due().map(|_| piece(&w, &mut begun, &mut run)))
+            .take_while(|t| !matches!(t, Told::Ready { .. }))
+            .collect();
+        assert!(!told.iter().any(|t| matches!(t, Told::Made(_))), "{told:?}");
+        if told.iter().any(|t| matches!(t, Told::FoundIncomplete(_))) {
+            incomplete += u32::from(dump(&run.tree) == before);
+        } else if told.iter().any(|t| matches!(t, Told::Found(_))) {
+            whole += 1;
+        } else {
+            without += 1;
+        }
+    }
+    println!("{incomplete} without the end, {whole} whole, {without} without a root");
+    assert!(
+        incomplete > 20 && whole > 0,
+        "{incomplete} {whole} {without}"
+    );
+}
+
+/// A storage server that answers each call within its time, but slowly, keeps
+/// no directory away, though none can be read in one turn.
+#[test]
+fn a_large_directory_from_a_slow_store() {
+    let (w, mut run) = sampled();
+    let d = run.at("d");
+    for n in 0..240 {
+        let name = format!("{n}");
+        run.with().link(d, name.as_bytes(), &object(n)).unwrap();
+    }
+    let before = dump(&run.tree);
+    let calls = {
+        let run = Run::new(&w);
+        run.plan.calls.get()
+    };
+    assert!(calls > 70, "{calls}");
+    for ms in [800, 3_000, 20_000] {
+        let mut run = Run::waiting(&w);
+        run.plan.from(0, Happens::Before(ms));
+        run.tree.start_waiting(COUNT);
+        let mut begun = Start::new(T);
+        let mut told = Vec::new();
+        for _ in 0..500 {
+            let from = w.node.now().max(begun.due().unwrap());
+            told.push(piece(&w, &mut begun, &mut run));
+            assert!(w.node.now() - from <= CHANGE_MS, "a piece that is too long");
+            if matches!(told.last(), Some(Told::Ready { .. })) {
+                break;
+            }
+        }
+        told.retain(|t| *t != Told::Nothing);
+        assert_eq!(told.len(), 4, "{told:?}");
+        assert!(told.contains(&Told::Slow));
+        assert_eq!(run.tree.unusable().count(), 0, "{ms}");
+        assert_eq!(dump(&run.tree), before, "{ms}");
+        // No page twice, but for the call that had no time.
+        assert!(run.plan.calls.get() < 2 * calls, "{}", run.plan.calls.get());
+        run.plan.end();
+        assert_eq!(run.kept.owed().count(), 0);
+    }
+    run.with().link(d, b"new", &object(5)).unwrap();
+}
+
+/// A directory whose first page can't be read counts as the largest, since
+/// nobody knows how many pages it has.
+#[test]
+fn an_unknown_size_is_the_largest() {
+    let (w, mut run) = sampled();
+    let full = run.at("d/e/full");
+    for n in 0..40 {
+        let name = format!("{n}");
+        run.with().link(full, name.as_bytes(), &object(n)).unwrap();
+    }
+    let (id, known) = (run.tree.id(full).unwrap(), run.tree.shared_pages());
+    assert!(known > 0);
+    for why in [Why::Damaged, Why::Failed] {
+        let mut run = Run::waiting(&w);
+        run.plan.unreadable.borrow_mut().push((id, why));
+        run.tree.start_waiting(COUNT);
+        until_ready(&w, &mut Start::new(T), &mut run);
+        assert_eq!(run.tree.unusable().count(), 1);
+        assert_eq!(run.tree.shared_pages(), LARGEST - OWN_PAGES, "{why:?}");
+    }
+    assert!(LARGEST - OWN_PAGES > known);
 }

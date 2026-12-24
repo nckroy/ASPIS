@@ -71,7 +71,7 @@ use crate::{
     },
 };
 pub(crate) use keep::store_root;
-use keep::{Keeping, Kept, Reading, Rows};
+use keep::{Keeping, Kept, Mark, Reading, Rows};
 pub use keep::{Read, make_root};
 
 /// Rows for entries, tombstones among them.
@@ -94,7 +94,7 @@ impl DirId {
     pub const NETWORK: DirId = DirId::new(1, 1);
 
     /// No directory: a used row counts from 1.
-    const NONE: DirId = DirId(0);
+    pub(crate) const NONE: DirId = DirId(0);
 
     const fn new(row: u32, generation: u32) -> DirId {
         DirId((generation as u64) << 32 | row as u64)
@@ -434,7 +434,9 @@ pub struct Tree<
     /// The node's authority, in a stored tree.
     node: [u8; 16],
     /// How far the stored directories are read, while they are.
-    reading: Option<Reading>,
+    reading: Reading,
+    /// The entries of the directory that is read just now, by their slots.
+    marks: [Mark; SLOTS],
     /// A commit ended without anybody knowing whether it was made.
     unsure: bool,
     texts: [Text; L],
@@ -464,7 +466,8 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             kept: [Kept::VACANT; D],
             unknown: Rows::NONE,
             node: [0; 16],
-            reading: None,
+            reading: Reading::NONE,
+            marks: [Mark::NONE; SLOTS],
             unsure: false,
             texts: [Text::VACANT; L],
         }
@@ -481,7 +484,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         self.kept.fill(Kept::VACANT);
         self.unknown = Rows::NONE;
         self.node = [0; 16];
-        self.reading = None;
+        self.reading = Reading::NONE;
         self.unsure = false;
         self.texts.fill(Text::VACANT);
         for root in [DirId::ROOT, DirId::NETWORK] {
@@ -524,7 +527,10 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
     fn dir(&self, id: DirId) -> Result<&Dir, Refused> {
         let d = self.there(id)?;
         if !self.is_ready() && id != DirId::NETWORK {
-            return Err(Refused::NotReady);
+            return Err(match self.reading.given_up {
+                true => Refused::Damaged,
+                false => Refused::NotReady,
+            });
         }
         self.kept(id).map_or(Ok(()), |k| k.how.usable())?;
         Ok(d)
@@ -584,7 +590,14 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
     /// Whether every stored directory was read. Until then all but `//` is
     /// [`Refused::NotReady`]. A volatile tree is ready from its start.
     pub fn is_ready(&self) -> bool {
-        self.reading.is_none()
+        !self.reading.on
+    }
+
+    /// Whether the stored directories will never be read in this run, since
+    /// nobody can say which object is the root's. All but `//` is
+    /// [`Refused::Damaged`] then.
+    pub fn has_given_up(&self) -> bool {
+        self.reading.given_up
     }
 
     /// Whether a commit ended without anybody knowing if it was made. Its
@@ -604,9 +617,23 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         self.all().filter(|d| self.is_stored(*d)).count()
     }
 
+    /// How many objects of the store the entries lead to, the root's among
+    /// them. An entry whose object isn't there leads to none, and two damaged
+    /// ones may lead to the same.
+    pub fn objects(&self) -> usize {
+        let there = |k: &&Kept| k.how != Keeping::Volatile && k.pages > 0;
+        let all = self.kept.iter().enumerate();
+        all.filter(|(row, k)| {
+            let mut before = self.kept.iter().take(*row).filter(there);
+            there(k) && before.all(|b| b.id != k.id)
+        })
+        .count()
+    }
+
     /// The pages of all stored directories above those that each may always
-    /// have.
-    fn shared_pages(&self) -> u32 {
+    /// have ([`SHARED_PAGES`]). One whose size the store couldn't say counts
+    /// as the largest.
+    pub fn shared_pages(&self) -> u32 {
         let pages = |d| self.kept(d).map_or(0, |k| u32::from(k.pages));
         let own = |d| pages(d).saturating_sub(OWN_PAGES);
         self.all().map(own).sum()
@@ -1212,9 +1239,17 @@ impl<B: Backing, const E: usize, const D: usize, const L: usize, const S: usize>
     /// Stores a change, and only then makes it.
     fn make(&mut self, c: Change<'_>) -> Result<Changed, Refused> {
         if self.tree.is_stored_change(&c) {
-            self.backing.begin().map_err(keep::refused)?;
+            self.begin(&c)?;
         }
         self.make_begun(c)
+    }
+
+    /// The store begins with a change that was worked out. What it lost in
+    /// that may be a directory of the change.
+    fn begin(&mut self, c: &Change<'_>) -> Result<(), Refused> {
+        let begun = self.tree.begin_with(self.backing);
+        self.tree.still_usable(c)?;
+        begun.map_err(keep::refused)
     }
 
     fn make_begun(&mut self, c: Change<'_>) -> Result<Changed, Refused> {
@@ -1271,15 +1306,15 @@ impl<B: Backing, const E: usize, const D: usize, const L: usize, const S: usize>
     /// Makes an empty directory, stored if the one it is in is.
     pub fn make_directory(&mut self, dir: DirId, name: &[u8]) -> Result<Changed, Refused> {
         let mut c = self.tree.work_out_make(dir, name, New::Directory)?;
-        if self.tree.is_stored(dir)
-            && let Some((_, object)) = &mut c.makes
-        {
-            self.backing.begin().map_err(keep::refused)?;
+        if self.tree.is_stored(dir) && c.makes.is_some() {
+            self.begin(&c)?;
             let id = self.backing.fresh().map_err(keep::refused)?;
             if !self.tree.may_be_new(&id) {
                 return Err(Refused::StorageFailed);
             }
-            *object = Some(id);
+            if let Some((_, object)) = &mut c.makes {
+                *object = Some(id);
+            }
             return self.make_begun(c);
         }
         self.make(c)

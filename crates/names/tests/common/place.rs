@@ -340,8 +340,15 @@ impl Client {
         match b.bind(&want, Until::Never) {
             Ok(s) => Ok(s),
             Err(NotBound::Call(e)) => {
-                assert_eq!(e.outcome, Outcome::Refused);
-                Err(e.rpc().and_then(|e| e.name()).unwrap())
+                let name = e.rpc().and_then(|e| e.name()).unwrap();
+                let failed = name == "internal";
+                let want = if failed {
+                    Outcome::Failed
+                } else {
+                    Outcome::Refused
+                };
+                assert_eq!(e.outcome, want, "{name}");
+                Err(name)
             }
             Err(e) => panic!("{e:?}"),
         }

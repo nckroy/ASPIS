@@ -40,13 +40,17 @@
 //! | The device failed | Failed | **Unknown** |
 //! | It refuses, for any other reason | Failed | Failed, not made |
 //!
-//! Only an unknown commit ends the process
+//! Of these, only an unknown commit ends the process
 //! ([`Directories::must_end`](crate::server::Directories::must_end)).
 //!
 //! **A revert may wait.** One for which there is no time is owed, of [`OWED`]
 //! objects at the most. It is made before anything else begins, so no commit
 //! takes along what was left. A change that comes while it can't be made isn't
 //! ready either, and nothing else suffers.
+//!
+//! **Waiting doesn't cure every failure.** A revert that storage refuses, or
+//! at which the device fails, is owed no more. Its directory alone is lost
+//! for this run ([`Backing::lost`]), and all others go on.
 
 pub mod clients;
 
@@ -213,6 +217,8 @@ pub enum Trouble {
     Randoms,
     /// A revert is owed.
     Owed,
+    /// One failed for good, and so did its directory.
+    Lost,
     /// A change had no time left for its commit.
     Late,
 }
@@ -225,6 +231,7 @@ impl Trouble {
             Trouble::Randoms => 4,
             Trouble::Owed => 8,
             Trouble::Late => 16,
+            Trouble::Lost => 32,
         }
     }
 }
@@ -245,6 +252,9 @@ pub struct Kept<S, N, R, K> {
     /// The count at which the time of the change that is under way is over.
     limit: u64,
     owed: [Option<Id>; OWED],
+    /// Of those that were owed, the ones that failed for good in the last
+    /// [`Backing::begin`].
+    lost: [Option<Id>; OWED],
     /// What happened and wasn't told, and what was, a bit for each cause.
     trouble: Option<Trouble>,
     told: u8,
@@ -272,7 +282,10 @@ const fn not_committed(why: Why) -> Outcome {
 const fn unread(why: Why) -> Unread {
     match why {
         Why::Damaged => Unread::Damaged,
-        _ => Unread::Failed,
+        Why::Busy | Why::Undelivered | Why::Unsure => Unread::Busy,
+        Why::NoSpace | Why::Offline | Why::Failed | Why::NoSuchObject | Why::Refused => {
+            Unread::Failed
+        }
     }
 }
 
@@ -295,6 +308,7 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Kept<S, N, R, K> {
             has: None,
             limit: 0,
             owed: [None; OWED],
+            lost: [None; OWED],
             trouble: None,
             told: 0,
         }
@@ -328,7 +342,8 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Kept<S, N, R, K> {
         (least < self.limit).then_some(self.limit)
     }
 
-    /// Reverts an object, or says that it is owed.
+    /// Reverts an object. [`NotDone::Busy`]: it may work later. Any other
+    /// error stays, however often it is asked.
     fn take_back(&mut self, id: &Id) -> Result<(), NotDone> {
         let r = match self.left(0) {
             Some(by) => self.storage.revert(id, by),
@@ -339,19 +354,27 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Kept<S, N, R, K> {
             Ok(()) | Err(Why::NoSuchObject) => Ok(()),
             // Storage has dropped it by the time it starts again.
             Err(Why::Offline) => Err(NotDone::Stopped),
-            Err(_) => Err(NotDone::Busy),
+            Err(Why::Busy | Why::Undelivered | Why::Unsure) => Err(NotDone::Busy),
+            Err(Why::NoSpace | Why::Failed | Why::Damaged | Why::Refused) => Err(NotDone::Failed),
         }
     }
 
-    /// Makes the reverts that are owed.
+    /// Makes the reverts that are owed, or finds out that they fail for good.
     fn settle(&mut self) -> Result<(), NotDone> {
         for i in 0..OWED {
             let Some(id) = self.owed.get(i).copied().flatten() else {
                 continue;
             };
-            self.take_back(&id)?;
-            if let Some(o) = self.owed.get_mut(i) {
-                *o = None;
+            let r = self.take_back(&id);
+            if matches!(r, Err(NotDone::Busy | NotDone::Stopped)) {
+                return r;
+            }
+            if let (Some(owed), Some(lost)) = (self.owed.get_mut(i), self.lost.get_mut(i)) {
+                *owed = None;
+                *lost = r.is_err().then_some(id);
+            }
+            if r.is_err() {
+                self.says(Trouble::Lost);
             }
         }
         Ok(())
@@ -384,7 +407,12 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Backing for Kept<S, N, R, K>
         let now = self.kernel.now();
         self.limit = now.saturating_add(self.counts(CHANGE_MS));
         self.has = None;
+        self.lost = [None; OWED];
         self.settle()
+    }
+
+    fn lost(&mut self) -> Option<Id> {
+        self.lost.iter_mut().find_map(Option::take)
     }
 
     /// The number is taken last, so that none is spent on an ID without
@@ -413,7 +441,7 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Backing for Kept<S, N, R, K>
     /// It reads the first page, which is the one that a reader wants next.
     fn pages(&mut self, id: &Id) -> Result<u32, Unread> {
         self.has = None;
-        let by = self.left(0).ok_or(Unread::Failed)?;
+        let by = self.left(0).ok_or(Unread::Busy)?;
         match self.storage.read_page(id, 0, &mut self.page, by) {
             Ok(size) if size.is_multiple_of(PAGE as u64) => {
                 self.has = Some((*id, 0));
@@ -435,7 +463,7 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Backing for Kept<S, N, R, K>
             return Ok(());
         }
         self.has = None;
-        let by = self.left(0).ok_or(Unread::Failed)?;
+        let by = self.left(0).ok_or(Unread::Busy)?;
         let r = self.storage.read_page(id, page, &mut self.page, by);
         r.map(drop).map_err(unread)
     }
@@ -466,6 +494,9 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Backing for Kept<S, N, R, K>
 
     fn revert(&mut self, id: &Id) -> Result<(), NotDone> {
         let r = self.take_back(id);
+        if r == Err(NotDone::Failed) {
+            self.says(Trouble::Lost);
+        }
         if r == Err(NotDone::Busy) && !self.owed().any(|o| o == id) {
             // A change has no more objects than there is room for, and none
             // begins before this is empty.
@@ -489,8 +520,11 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Backing for Kept<S, N, R, K>
 }
 
 impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Search for Kept<S, N, R, K> {
+    /// The rest of a block of another authority's numbers is of no use.
     fn has_authority(&mut self, node: &Uuid) {
-        self.node = Some(*node);
+        if self.node.replace(*node) != Some(*node) {
+            self.block = None;
+        }
     }
 
     fn objects(
@@ -498,13 +532,13 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Search for Kept<S, N, R, K> 
         from_start: bool,
         found: &mut [Id; LISTED],
     ) -> Result<(usize, bool), Unread> {
-        let by = self.left(0).ok_or(Unread::Failed)?;
+        let by = self.left(0).ok_or(Unread::Busy)?;
         let r = self.storage.objects(from_start, found, by);
         r.map_err(unread)
     }
 
     fn is_marked(&mut self, id: &Id) -> Result<Option<bool>, Unread> {
-        let by = self.left(0).ok_or(Unread::Failed)?;
+        let by = self.left(0).ok_or(Unread::Busy)?;
         match self.storage.has_attribute(id, MARK, &MARKED, by) {
             Ok(is) => Ok(Some(is)),
             Err(Why::NoSuchObject) => Ok(None),

@@ -160,7 +160,8 @@ interface directory {
     error not_storable = 9;
 
     /// What is stored of a directory on the path is damaged, or is more than
-    /// the manager has room for.
+    /// the manager has room for. Of the root it can also mean that the manager
+    /// has stored objects, and can't tell which one is its root directory.
     [refused]
     error damaged = 10;
 
@@ -184,7 +185,9 @@ interface directory {
     ///
     /// Where the manager doesn't know whether a change was made, each
     /// directory of that change answers this to everything until the manager
-    /// has started again and read what is stored. Any other directory goes
+    /// has started again and read what is stored. So does one of which the
+    /// storage can't take back a change that wasn't made, and one that it
+    /// couldn't read when the manager started. Any other directory goes
     /// on, though it may take no change as long as its storage is stopped.
     error storage_failed = 14;
 

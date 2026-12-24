@@ -19,8 +19,8 @@ use aspis_interfaces::aspis::{
 use aspis_names::{
     server::{self, NETWORK_ROLE},
     start::{
-        ASK_AGAIN_MS, Authority, CALLS, MESSAGES, OBJECTS, SEARCH_MS, Start, TRIES, TRY_AGAIN_MS,
-        Told, Why,
+        ASK_AGAIN_MS, Authority, CALLS, MESSAGES, OBJECTS, REST_MS, SEARCH_MS, STALLED_MS, Start,
+        TRIES, TRY_AGAIN_MS, Told, Why,
     },
     stored::{NotDone, PAGE},
     testing::stored::{Fault, Faults, Memory, directory as id, dump, entry, minted, node, written},
@@ -173,7 +173,7 @@ fn a_root_is_made_once() {
 }
 
 /// Where there is anything at all but no root, or more than one, none is made
-/// and `/` stays away.
+/// and `/` is damaged. That is for good, so nobody is told to come back.
 #[test]
 fn no_root_is_made_beside_anything() {
     let page = || written(None, 9, 5, &[]);
@@ -198,11 +198,30 @@ fn no_root_is_made_beside_anything() {
         let mut run = Run::over(m, Keys::with(node()));
         assert_eq!(run.finish().last(), Some(&Told::GaveUp(why)));
         assert_eq!(run.start.strange().is_some(), objects == 1);
-        assert_eq!(run.check(), Err(Refused::NotReady));
+        assert_eq!(run.check(), Err(Refused::Damaged));
+        assert!(!run.p.service.borrow().tree().is_ready());
         let c = run.p.client(MOST);
         let mut root = c.directory(MOST);
-        assert_eq!(root.walk("a"), err("not_ready"));
-        assert_eq!(root.make_directory(&"a"), err("not_ready"));
+        let from = run.p.node.now();
+        assert_eq!(root.walk("a"), err("damaged"));
+        assert_eq!(root.make_directory(&"a"), err("damaged"));
+        let mut l = c.collection();
+        assert_eq!(l.watch(None).map(drop), err("internal"));
+        // A bind by its ID, with a grant for it and with one that names none.
+        for (names, asks) in [(None, Some(id(0))), (Some(id(0)), None)] {
+            let c = run.p.client_with(None, names, &all());
+            for meta in ALL {
+                assert_eq!(c.bind_as(meta, asks, None).err(), Some("internal"));
+            }
+        }
+        // One for `//` binds no ID, and the service is as it was.
+        let net = run.p.client_with(Some(NETWORK_ROLE), None, &all());
+        let r = net.bind_as(&directory::META, Some(id(0)), None);
+        assert_eq!(r.err(), Some("no_such_object"));
+        assert_eq!(net.directory(&GROUPS).walk(""), Ok(At::Directory));
+        let me = run.p.client_with(None, None, &all());
+        me.bind_as(&base::META, Some(service()), None).unwrap();
+        assert_eq!(run.p.node.now(), from, "nobody waited");
         // Nor does it end itself, which would help nobody.
         assert!(!run.p.service.borrow().must_end());
         let m = run.store();
@@ -217,15 +236,34 @@ fn what_no_entry_leads_to_stays() {
     let mut m = sample();
     m.set(id(50), written(Some(id(0)), 9, 5, &[]));
     m.set(ID, vec![[0; PAGE]]);
-    let mut run = Run::over(m, Keys::with(node()));
+    let mut run = Run::over(m.clone(), Keys::with(node()));
     let told = run.finish();
-    let ready = Told::Ready {
+    let mut ready = Told::Ready {
         directories: 3,
         others: 2,
     };
     assert_eq!(told.last(), Some(&ready));
     assert_eq!(run.start.strange(), Some(&ID));
     assert_eq!(run.store().objects(), 5);
+    // An entry whose object isn't there leads to none, and hides none.
+    m.remove(&id(101));
+    let mut run = Run::over(m, Keys::with(node()));
+    let told = run.finish();
+    assert_eq!(told.last(), Some(&ready));
+    // The root's object, if two entries say that they lead to it, is one.
+    let mut m = sample();
+    let entries = [("x", 0), ("y", 50)];
+    let entries =
+        entries.map(|(n, to)| entry(n, 6 + u64::from(to == 50), Target::Directory(id(to))));
+    m.set(id(100), written(Some(id(0)), 60, 5, &entries));
+    let mut run = Run::over(m, Keys::with(node()));
+    let told = run.finish();
+    // `/`, `a`, and these two. What `a` led to has no entry now.
+    ready = Told::Ready {
+        directories: 4,
+        others: 1,
+    };
+    assert_eq!(told.last(), Some(&ready), "{told:?}");
 }
 
 /// The root's page may be damaged. Its mark isn't in the page, so it is still
@@ -320,8 +358,18 @@ fn a_search_ends() {
     let last = |mut run: Run, most: u32| {
         for pieces in 0..=most {
             if let Told::GaveUp(why) = run.piece() {
-                assert_eq!(run.start.due(), None);
-                assert_eq!(run.check(), Err(Refused::NotReady));
+                // More calls or more time may help another time, and then `/`
+                // isn't ready. Nothing helps with too many objects.
+                let again = matches!(why, Why::Calls | Why::Time);
+                let rest = T.counts(REST_MS * 1_000_000);
+                let due = again.then_some(run.p.node.now() + rest);
+                assert_eq!(run.start.due(), due);
+                let e = if again {
+                    Refused::NotReady
+                } else {
+                    Refused::Damaged
+                };
+                assert_eq!(run.check(), Err(e));
                 assert_eq!(run.p.service.borrow().backing().marked(), [[0; 32]; 0]);
                 return (why, pieces);
             }
@@ -349,6 +397,27 @@ fn a_search_ends() {
     assert_eq!(last(run, CALLS), (Why::Time, tries + 1));
 }
 
+/// A search that took too long isn't the last: the next one comes after a
+/// rest, and finds what is there. The cause is told once.
+#[test]
+fn a_search_comes_again() {
+    let mut run = Run::over(sample(), Keys::with(node()));
+    run.faults.from(0, Fault::Fails);
+    let from = run.p.node.now();
+    let mut told = Vec::new();
+    while run.p.node.now() < from + T.counts((3 * REST_MS + 2 * SEARCH_MS) * 1_000_000) {
+        assert!(told.len() < 2_000);
+        told.push(run.piece());
+        assert_eq!(run.check(), Err(Refused::NotReady));
+    }
+    told.retain(|t| *t != Told::Nothing);
+    let gave_up = Told::GaveUp(Why::Time);
+    assert_eq!(told, [Told::Authority(node()), Told::SearchFailed, gave_up]);
+    run.faults.end();
+    assert_eq!(run.finish()[0], Told::Found(id(0)));
+    assert_eq!(run.check(), Ok(()));
+}
+
 /// Each call of a start fails once, in each way. The search begins anew, a
 /// directory is read again, and all is there in the end. Nothing is ever
 /// made.
@@ -367,10 +436,24 @@ fn a_call_that_fails_is_made_again() {
                 assert!(call > 12, "a start of {call} calls");
                 break;
             }
+            // One that was late in the middle of a directory took its time.
             let waited = run.p.node.now() - began;
-            assert_eq!(waited, T.counts(TRY_AGAIN_MS * 1_000_000), "{call}");
-            let failed = told.contains(&Told::SearchFailed);
-            *if failed { &mut searches } else { &mut reads } += 1;
+            let late = waited == 0 && fault == Fault::Busy;
+            assert!(
+                late || waited == T.counts(TRY_AGAIN_MS * 1_000_000),
+                "{call}"
+            );
+            let slow = told.contains(&Told::Slow);
+            assert_eq!(slow, fault == Fault::Busy, "{call}: {told:?}");
+            let found = told.iter().position(|t| *t == Told::Found(id(0)));
+            let failed = told
+                .iter()
+                .position(|t| matches!(t, Told::SearchFailed | Told::Slow));
+            *if failed.is_some_and(|f| Some(f) < found) {
+                &mut searches
+            } else {
+                &mut reads
+            } += 1;
             assert!(told.contains(&Told::Found(id(0))));
             let ready = Told::Ready {
                 directories: 3,
@@ -402,14 +485,13 @@ fn three_tries_for_a_directory() {
     let Told::Unusable(dir, Refused::StorageFailed) = run.piece() else {
         panic!("three tries, and no end");
     };
-    run.faults.end();
-    let told = run.finish();
+    let told = run.piece();
     // What is below it isn't known.
     let ready = Told::Ready {
         directories: 2,
         others: 1,
     };
-    assert_eq!(told, [ready]);
+    assert_eq!(told, ready);
     let service = run.p.service.clone();
     assert_eq!(
         service.borrow().tree().check(dir),
@@ -419,6 +501,163 @@ fn three_tries_for_a_directory() {
     let mut root = c.directory(MOST);
     assert_eq!(root.walk("a"), err("storage_failed"));
     assert_eq!(root.walk("o"), Ok(At::Object(ID)));
+    // It is looked at from time to time. The run goes on until it can be read.
+    for _ in 0..5 {
+        let from = run.p.node.now();
+        assert_eq!(run.piece(), Told::Nothing);
+        assert_eq!(run.p.node.now() - from, T.counts(REST_MS * 1_000_000));
+        assert!(!run.p.service.borrow().must_end());
+        assert_eq!(root.walk("o"), Ok(At::Object(ID)));
+    }
+    run.faults.end();
+    assert_eq!(run.piece(), Told::ReadAgain(dir));
+    assert_eq!(run.start.due(), None);
+    assert!(run.p.service.borrow().must_end());
+    let mut m = run.store();
+    m.restart();
+    let mut run = Run::over(m, Keys::with(node()));
+    let told = run.finish();
+    let ready = Told::Ready {
+        directories: 3,
+        others: 0,
+    };
+    assert_eq!(told.last(), Some(&ready));
+}
+
+/// A store without time hasn't failed: a directory is waited for as long as
+/// it gets on, and for ten minutes when it doesn't.
+#[test]
+fn a_store_that_is_slow() {
+    // One page a piece, or none for almost as long as it may be.
+    for calls in [1, 0] {
+        let mut run = Run::over(sample(), Keys::with(node()));
+        while run.piece() != Told::Found(id(0)) {}
+        let mut told = Vec::new();
+        let end = if calls == 0 {
+            STALLED_MS / TRY_AGAIN_MS
+        } else {
+            40
+        };
+        for _ in 0..end {
+            // A directory needs a revert, its count, its header and a page.
+            run.faults.from(if calls == 0 { 0 } else { 3 }, Fault::Busy);
+            told.push(run.piece());
+            if run.start.due().is_none() {
+                break;
+            }
+        }
+        told.retain(|t| *t != Told::Nothing);
+        run.faults.end();
+        let ready = Told::Ready {
+            directories: 3,
+            others: 0,
+        };
+        match calls {
+            0 => assert_eq!(told, [Told::Slow]),
+            _ => assert_eq!(told, [Told::Slow, ready]),
+        }
+        let told = run.finish();
+        assert_eq!(told.last().or(Some(&ready)), Some(&ready));
+        assert_eq!(run.p.service.borrow().tree().unusable().count(), 0);
+    }
+    // No longer than that.
+    let mut run = Run::over(sample(), Keys::with(node()));
+    while run.piece() != Told::Found(id(0)) {}
+    let from = run.p.node.now();
+    run.faults.from(0, Fault::Busy);
+    let mut told = Told::Nothing;
+    for _ in 0..200 {
+        told = run.piece();
+        if !matches!(told, Told::Nothing | Told::Slow) {
+            break;
+        }
+    }
+    assert_eq!(told, Told::Unusable(DirId::ROOT, Refused::StorageFailed));
+    let waited = run.p.node.now() - from;
+    assert_eq!(waited, T.counts(STALLED_MS * 1_000_000));
+}
+
+/// What a search can't look at doesn't keep the root away: an object that
+/// can't be, and a list that ends too early. Without a root none is made.
+#[test]
+fn a_search_that_sees_the_root_alone() {
+    // The list, a revert and a look at each of three.
+    for (at, unread) in [(1, 0), (2, 0), (3, 100), (4, 100), (5, 101), (6, 101)] {
+        let mut run = Run::over(sample(), Keys::with(node()));
+        run.piece();
+        run.faults.after(at, Fault::Fails);
+        let mut told = vec![run.piece()];
+        for _ in 1..TRIES {
+            // The same call of the object. The look comes after its revert.
+            run.faults.after(u64::from(at % 2 == 0), Fault::Fails);
+            told.push(run.piece());
+        }
+        assert!(!run.faults.end());
+        assert_eq!(told[..], [Told::SearchFailed, Told::Nothing, Told::Nothing]);
+        if unread == 0 {
+            // That was the root. The others say nothing of it.
+            let told = run.finish();
+            assert!(told.contains(&Told::Found(id(0))), "{at}: {told:?}");
+        } else {
+            let told = run.finish();
+            assert_eq!(told[0], Told::FoundIncomplete(id(0)), "{at}");
+        }
+        let service = run.p.service.borrow();
+        assert_eq!(service.tree().stored(), 3);
+        assert_eq!(service.tree().unusable().count(), 0);
+        assert_eq!(service.backing().marked(), [id(0)]);
+    }
+    // The first list has the root, and the next ones fail.
+    let mut m = sample();
+    m.listed = 1;
+    for two in [false, true] {
+        if two {
+            m.set_mark(&id(100), true);
+        }
+        let mut run = Run::over(m.clone(), Keys::with(node()));
+        run.piece();
+        let mut told = Vec::new();
+        for _ in 0..TRIES {
+            assert_eq!(run.piece(), Told::Nothing);
+            if two {
+                assert_eq!(run.piece(), Told::Nothing);
+            }
+            run.faults.after(0, Fault::Fails);
+            told.push(run.piece());
+            if run.start.due().is_none() {
+                break;
+            }
+        }
+        if two {
+            // More than one is too many, whatever else there is.
+            assert_eq!(told, [Told::GaveUp(Why::Marked { roots: 2 })]);
+            assert_eq!(run.check(), Err(Refused::Damaged));
+            continue;
+        }
+        let found = Told::FoundIncomplete(id(0));
+        assert_eq!(told, [Told::SearchFailed, Told::Nothing, found]);
+        run.finish();
+        assert_eq!(run.check(), Ok(()));
+    }
+    // One that is seen again in a new search is the same one, and another one
+    // is another.
+    for (two, last) in [(false, Told::Found(id(0))), (true, Told::Nothing)] {
+        let mut m = sample();
+        m.listed = 1;
+        m.set_mark(&id(101), two);
+        let mut run = Run::over(m, Keys::with(node()));
+        run.piece();
+        run.piece();
+        run.faults.after(0, Fault::Fails);
+        run.piece();
+        let told = run.finish();
+        let last = if two {
+            Told::GaveUp(Why::Marked { roots: 2 })
+        } else {
+            last
+        };
+        assert_eq!(told[0], last);
+    }
 }
 
 /// A root that can't be made is tried again with the same ID, as often as it
@@ -807,6 +1046,60 @@ fn a_piece_after_so_many_messages() {
         }
     }
     assert_eq!(run.check(), Ok(()));
+}
+
+/// The store fails at a directory long after the start. It is looked at once
+/// the service has rested, though nobody calls, and the run ends when it can
+/// be read.
+#[test]
+fn a_directory_that_fails_in_mid_run() {
+    let mut run = Run::over(sample(), Keys::with(node()));
+    run.finish();
+    let c = run.p.client(MOST);
+    let mut a = c.directory(MOST);
+    c.process.k.take_ops();
+    a.walk("a").unwrap();
+    let ops = c.process.k.take_ops();
+    let walk = ops.iter().find_map(|o| match o {
+        Op::Call(s) => Some(s.octets.clone()),
+        _ => None,
+    });
+    let on = aspis_rt::slots::CSlot {
+        address: ops_session(&ops),
+        ..c.process.k.slot(1)
+    };
+    let (names, service) = (run.p.names.clone(), run.p.service.clone());
+    let turn = |run: &mut Run| {
+        server::turn(
+            &mut names.borrow_mut(),
+            &mut *service.borrow_mut(),
+            &mut run.start,
+            &mut run.keys,
+            &mut [0; 960],
+        )
+    };
+    c.process.k.post(on, walk.as_ref().unwrap());
+    assert_eq!(turn(&mut run), (Turn::Message, Told::Nothing));
+    assert_eq!(run.start.due(), None, "nothing is wrong");
+
+    run.faults.from(0, Fault::Fails);
+    assert_eq!(a.link(&"new", ID), err("storage_failed"));
+    assert_eq!(run.check(), Err(Refused::StorageFailed));
+    c.process.k.post(on, walk.as_ref().unwrap());
+    let from = run.p.node.now();
+    assert_eq!(turn(&mut run), (Turn::Message, Told::Nothing));
+    let rest = T.counts(REST_MS * 1_000_000);
+    assert_eq!(run.start.due(), Some(from + rest));
+    // It still can't be read, and then it can.
+    for n in 1..=3 {
+        assert_eq!(turn(&mut run), (Turn::TimedOut, Told::Nothing));
+        assert_eq!(run.p.node.now(), from + n * rest);
+        assert!(!run.p.service.borrow().must_end());
+    }
+    run.faults.end();
+    let told = Told::ReadAgain(DirId::ROOT);
+    assert_eq!(turn(&mut run), (Turn::TimedOut, told));
+    assert!(run.p.service.borrow().must_end());
 }
 
 /// The slot that the last call was made on.

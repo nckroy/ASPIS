@@ -18,7 +18,9 @@
 //! - A change that surely wasn't made is reverted, and its directories go on.
 //!   When nobody knows, or when the revert fails, they are as they are in
 //!   memory no more: they fail ([`Refused::StorageFailed`]) until the tree
-//!   starts again.
+//!   starts again. A revert that only has to wait is the store's to make, and
+//!   a directory whose revert fails then is lost then
+//!   ([`Backing::lost`]).
 //! - A store that has stopped has lost what wasn't committed, so there is
 //!   nothing to revert, and the directories can still be read.
 //!
@@ -45,7 +47,9 @@
 //!
 //! A program reads them one at a time ([`Tree::read_next`]), and answers calls
 //! in between. Until the last is read, everything but `//` is
-//! [`Refused::NotReady`], so nobody sees a tree that is half there.
+//! [`Refused::NotReady`], so nobody sees a tree that is half there. A
+//! directory for which one piece has too little time goes on in the next one
+//! where it stopped. So a store that is only slow keeps no directory away.
 //!
 //! **What isn't known.** That it fits again holds only while the store has no
 //! more than the rows say. Where it may have more, whatever else took the
@@ -128,6 +132,16 @@ impl Kept {
             id,
         }
     }
+
+    /// That of one that isn't read yet, in a tree of so many slots. It counts
+    /// as the largest until the store says how many pages it has, whatever
+    /// becomes of it: they are in the store.
+    fn unread(id: [u8; 32], slots: usize) -> Kept {
+        Kept {
+            pages: pages(slots) as u8,
+            ..Kept::new(id)
+        }
+    }
 }
 
 /// A number of rows of each table.
@@ -164,18 +178,18 @@ impl Rows {
 
 /// What tells an entry that was read from the others of its directory, in
 /// short: not all of them may have a row to compare.
-#[derive(Clone, Copy)]
-struct Mark {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Mark {
     /// 0 for a slot without an entry.
     position: u64,
-    /// The hash of its name.
-    name: u64,
+    /// Half of the hash of its name.
+    name: u32,
     /// That of the ID of the directory that it leads to, and 0 for others.
-    child: u64,
+    child: u32,
 }
 
 impl Mark {
-    const NONE: Mark = Mark {
+    pub(super) const NONE: Mark = Mark {
         position: 0,
         name: 0,
         child: 0,
@@ -184,8 +198,8 @@ impl Mark {
     fn of(dir: DirId, r: &Record<'_>) -> Mark {
         Mark {
             position: r.position,
-            name: Key::new(dir, r.name).hash,
-            child: child(r).map_or(0, |id| Key::new(dir, id).hash | 1),
+            name: Key::new(dir, r.name).hash as u32,
+            child: child(r).map_or(0, |id| Key::new(dir, id).hash as u32 | 1),
         }
     }
 }
@@ -198,34 +212,105 @@ fn child<'i>(r: &'i Record<'_>) -> Option<&'i [u8; 32]> {
     }
 }
 
+/// Why a directory isn't read yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    /// It can't be used, for this reason.
+    Unusable(Keeping),
+    /// The store had no time. What was read of it stays.
+    Later,
+}
+
 /// The page that a slot is in.
 pub(super) const fn page_of(slot: u8) -> u8 {
     1 + slot / IN_PAGE as u8
 }
 
-impl From<Unread> for Keeping {
-    fn from(e: Unread) -> Keeping {
+impl From<Keeping> for Halt {
+    fn from(how: Keeping) -> Halt {
+        Halt::Unusable(how)
+    }
+}
+
+impl From<Unread> for Halt {
+    fn from(e: Unread) -> Halt {
         match e {
-            Unread::Failed => Keeping::Failed,
-            Unread::Damaged => Keeping::Damaged,
+            Unread::Failed => Halt::Unusable(Keeping::Failed),
+            Unread::Damaged => Halt::Unusable(Keeping::Damaged),
+            Unread::Busy => Halt::Later,
         }
     }
 }
 
-impl From<Bad> for Keeping {
-    fn from(_: Bad) -> Keeping {
-        Keeping::Damaged
+impl From<NotDone> for Halt {
+    fn from(e: NotDone) -> Halt {
+        match e {
+            NotDone::Busy => Halt::Later,
+            NotDone::Failed | NotDone::NoSpace | NotDone::Stopped => {
+                Halt::Unusable(Keeping::Failed)
+            }
+        }
     }
 }
 
-/// How far a tree is read.
+impl From<Bad> for Halt {
+    fn from(_: Bad) -> Halt {
+        Halt::Unusable(Keeping::Damaged)
+    }
+}
+
+/// How far a tree is read. It has no `Option`, so that nothing of
+/// [`Tree::VACANT`] is another octet than 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reading {
-    /// The row of the directory that is next. None: nobody has said yet which
-    /// object is the root.
-    next: Option<usize>,
+    /// The stored directories aren't read yet.
+    pub(super) on: bool,
+    /// Nobody will read them in this run ([`Tree::give_up`]).
+    pub(super) given_up: bool,
+    /// The root's object is known.
+    root: bool,
+    /// The row of the directory that is next.
+    next: usize,
     /// The highest position so far.
     highest: u64,
+    part: Part,
+}
+
+impl Reading {
+    pub(super) const NONE: Reading = Reading {
+        on: false,
+        given_up: false,
+        root: false,
+        next: 0,
+        highest: 0,
+        part: Part::NONE,
+    };
+}
+
+/// What is read of the directory that is next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    /// The page that comes next. 0 before anything is read.
+    page: u32,
+    /// How many there are.
+    has: u32,
+    /// The header's.
+    highest: u64,
+    floor: u64,
+    /// What its entries need, and whether they found no room.
+    need: Rows,
+    short: bool,
+}
+
+impl Part {
+    const NONE: Part = Part {
+        page: 0,
+        has: 0,
+        highest: 0,
+        floor: 0,
+        need: Rows::NONE,
+        short: false,
+    };
 }
 
 /// What a piece of the start did ([`Tree::read_next`]).
@@ -236,6 +321,9 @@ pub enum Read {
     One(DirId, Result<(), Refused>),
     /// The store failed at this one. The next call reads it again.
     Again(DirId),
+    /// The store had no time for all of this one. The next call goes on where
+    /// this one stopped, which is further than before if it `got` anything.
+    Later { dir: DirId, got: bool },
     /// All are read, and the tree can be used.
     All,
 }
@@ -571,8 +659,12 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         self.has_root(root);
         // One for each directory, and one that says that there is no other.
         for _ in 0..=D {
-            if self.read_next(b, true) == Read::All {
-                break;
+            match self.read_next(b) {
+                Read::All => break,
+                Read::One(..) => {}
+                Read::Again(_) | Read::Later { .. } => {
+                    self.leave_next();
+                }
             }
         }
         // Nobody can have watched `//` yet, so its history starts with the
@@ -591,10 +683,11 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
     /// then, in this order.
     pub fn start_waiting(&mut self, count: u64) {
         self.start(count);
-        self.reading = Some(Reading {
-            next: None,
+        self.reading = Reading {
+            on: true,
             highest: count,
-        });
+            ..Reading::NONE
+        };
     }
 
     /// The node's authority is known now, and with it the ID `0xf001` of its
@@ -610,127 +703,246 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
 
     /// The object of this ID is the root directory's.
     pub fn has_root(&mut self, root: &[u8; 32]) {
-        if let (Some(k), Some(r)) = (self.kept.first_mut(), &mut self.reading) {
-            *k = Kept::new(*root);
-            r.next = Some(0);
+        if let Some(k) = self.kept.first_mut()
+            && self.reading.on
+        {
+            *k = Kept::unread(*root, S);
+            (self.reading.root, self.reading.next) = (true, 0);
         }
     }
 
-    /// Reads one directory, or says that there is no more. With `last`, one at
-    /// which the store fails isn't read again, and answers
-    /// [`Refused::StorageFailed`] until the tree starts again.
-    ///
-    /// Before [`has_root`](Tree::has_root) it does nothing.
-    pub fn read_next<B: Backing>(&mut self, b: &mut B, last: bool) -> Read {
-        let Some(Reading {
-            next: Some(from),
-            highest,
-        }) = self.reading
-        else {
-            return Read::All;
-        };
-        // A directory's children get rows after its own, so one pass over the
-        // rows meets them all.
+    /// Nobody knows which object is the root, and nobody will in this run. So
+    /// the stored directories are never read, and `/` is
+    /// [`Refused::Damaged`]: what is stored isn't what was written.
+    pub(crate) fn give_up(&mut self) {
+        self.reading.given_up = self.reading.on;
+    }
+
+    /// The directory that is read next, once the root is known. A directory's
+    /// children get rows after its own, so one pass over the rows meets them
+    /// all.
+    fn next_dir(&self) -> Option<DirId> {
+        let r = &self.reading;
         let rows = self.generations.iter().zip(&self.kept).enumerate();
         let mut left = rows
-            .skip(from)
-            .filter(|(_, (_, k))| k.how == Keeping::Stored);
-        let Some((row, (generation, _))) = left.next() else {
-            self.all_read(highest);
+            .skip(r.next)
+            .filter(|(_, (_, k))| r.on && r.root && k.how == Keeping::Stored);
+        let (row, (generation, _)) = left.next()?;
+        Some(DirId::new(row as u32, *generation))
+    }
+
+    /// Reads one directory, or as much of it as there is time for, or says
+    /// that there is no more. One at which the store fails is next again,
+    /// until it works or [`leave_next`](Tree::leave_next) passes it over.
+    ///
+    /// Before [`has_root`](Tree::has_root) it does nothing.
+    pub fn read_next<B: Backing>(&mut self, b: &mut B) -> Read {
+        let Some(dir) = self.next_dir() else {
+            if self.reading.root {
+                self.all_read();
+            }
             return Read::All;
         };
-        let dir = DirId::new(row as u32, *generation);
+        let was = self.reading.part.page;
         let read = match b.begin() {
             Ok(()) => self.load(b, dir),
-            Err(_) => Err(Keeping::Failed),
+            Err(e) => Err(e.into()),
         };
-        let mut done = Reading {
-            next: Some(row + 1),
-            highest,
-        };
-        let result = match read {
-            Ok(h) => {
-                if h < FAR {
-                    done.highest = highest.max(h);
+        match read {
+            Ok(highest) => {
+                if highest < FAR {
+                    self.reading.highest = self.reading.highest.max(highest);
                 }
+                self.passed(dir);
                 Read::One(dir, Ok(()))
             }
-            Err(how) => {
+            Err(Halt::Later) => Read::Later {
+                dir,
+                got: self.reading.part.page > was,
+            },
+            Err(Halt::Unusable(Keeping::Failed)) => {
+                self.forget(dir, Keeping::Stored);
+                self.reading.part = Part::NONE;
+                Read::Again(dir)
+            }
+            Err(Halt::Unusable(how)) => {
                 self.forget(dir, how);
-                if how == Keeping::Failed && !last {
-                    if let Some(k) = self.kept.get_mut(row) {
-                        k.how = Keeping::Stored;
-                    }
-                    return Read::Again(dir);
-                }
+                self.passed(dir);
                 Read::One(dir, how.usable())
             }
-        };
-        self.reading = Some(done);
-        result
+        }
+    }
+
+    /// Passes over the directory that is next, at which the store fails or
+    /// has no time. It answers [`Refused::StorageFailed`] until the tree
+    /// starts again. None if none is next.
+    pub fn leave_next(&mut self) -> Option<DirId> {
+        let dir = self.next_dir()?;
+        self.forget(dir, Keeping::Failed);
+        self.passed(dir);
+        Some(dir)
+    }
+
+    /// The one after this directory is next.
+    fn passed(&mut self, dir: DirId) {
+        self.reading.next = dir.row() + 1;
+        self.reading.part = Part::NONE;
     }
 
     /// Every directory is read, and the tree can be used.
-    fn all_read(&mut self, highest: u64) {
-        self.reading = None;
+    fn all_read(&mut self) {
+        let highest = self.reading.highest;
+        self.reading = Reading::NONE;
         if self.kept.iter().any(|k| k.how == Keeping::Failed) {
             self.unknown = self.unused();
         }
         self.position = Some(Position::starting_at(highest));
     }
 
-    /// Reads a directory, and gives those in it their rows. Its last position
-    /// comes back.
-    fn load<B: Backing>(&mut self, b: &mut B, dir: DirId) -> Result<u64, Keeping> {
+    /// Reads a directory from where the last piece stopped, and gives those in
+    /// it their rows. Its last position comes back.
+    ///
+    /// Nobody else changes its object or the tables between two pieces, so
+    /// what was read stays true.
+    fn load<B: Backing>(&mut self, b: &mut B, dir: DirId) -> Result<u64, Halt> {
         let id = self.id(dir).ok_or(Keeping::Damaged)?;
-        // Until then it may show what nobody committed.
-        b.revert(&id).map_err(|_| Keeping::Failed)?;
-        let has = b.pages(&id)?;
-        // Also of one that turns out to be damaged: they are in the store.
-        if let Some(k) = self.kept.get_mut(dir.row()) {
-            k.pages = has.min(u8::MAX.into()) as u8;
+        if self.reading.part.page == 0 {
+            self.load_header(b, dir, &id)?;
         }
-        if !(1..=pages(S)).contains(&has) {
-            return Err(Keeping::Damaged);
-        }
-        b.read(&id, 0)?;
-        let header = Header::read(b.buffer())?;
-        let parent = self.there(dir).map_err(|_| Keeping::Damaged)?.parent;
-        // The entry that led here is in this parent. A root's is none.
-        if header.parent != self.id(parent) {
-            return Err(Keeping::Damaged);
-        }
-        if let Some(d) = self.there_mut(dir) {
-            d.history = History::stored(header.highest, header.floor);
-        }
-        let (mut marks, mut need, mut fits) = ([Mark::NONE; SLOTS], Rows::NONE, true);
-        for page in 1..has {
-            b.read(&id, page)?;
+        let mut part = self.reading.part;
+        while part.page < part.has {
+            b.read(&id, part.page)?;
             let slots = b.buffer().as_chunks::<SLOT>().0.iter().take(IN_PAGE);
             for (i, slot) in slots.enumerate() {
-                let at = (page as usize - 1) * IN_PAGE + i;
-                let r = Record::read(slot, &self.node, header.highest)?;
+                let at = (part.page as usize - 1) * IN_PAGE + i;
+                let r = Record::read(slot, &self.node, part.highest)?;
                 // Such a tombstone is no entry.
-                let Some(r) = r.filter(|r| !r.gone || r.position > header.floor) else {
+                let Some(r) = r.filter(|r| !r.gone || r.position > part.floor) else {
                     continue;
                 };
-                if let Some(m) = marks.get_mut(at) {
+                if let Some(m) = self.marks.get_mut(at) {
                     *m = Mark::of(dir, &r);
                 }
                 if !r.gone {
                     let link = matches!(r.names, Names::Symbolic(_) | Names::Variant(_));
-                    need.add(child(&r).is_some(), link);
+                    part.need.add(child(&r).is_some(), link);
                 }
                 // Once one has no row, the rest is only checked.
-                fits = fits && self.take(dir, at as u8, &r)?;
+                part.short = part.short || !self.take(dir, at as u8, &r)?;
             }
+            part.page += 1;
+            self.reading.part = part;
         }
-        self.each_once(b, dir, &marks)?;
-        if !fits || need.dirs > self.free_dirs() {
-            return Err(Keeping::TooLarge(need));
+        self.each_once(b, dir, &self.marks)?;
+        if part.short || part.need.dirs > self.free_dirs() {
+            return Err(Keeping::TooLarge(part.need).into());
         }
         self.take_children(dir)?;
-        Ok(header.highest)
+        Ok(part.highest)
+    }
+
+    /// Begins with a directory: how many pages it has, and its header.
+    fn load_header<B: Backing>(
+        &mut self,
+        b: &mut B,
+        dir: DirId,
+        id: &[u8; 32],
+    ) -> Result<(), Halt> {
+        // Until then it may show what nobody committed.
+        b.revert(id)?;
+        let has = b.pages(id)?;
+        // Also of one that turns out to be damaged.
+        if let Some(k) = self.kept.get_mut(dir.row()) {
+            k.pages = has.min(u8::MAX.into()) as u8;
+        }
+        if !(1..=pages(S)).contains(&has) {
+            return Err(Keeping::Damaged.into());
+        }
+        b.read(id, 0)?;
+        let header = Header::read(b.buffer())?;
+        let parent = self.there(dir).map_err(|_| Keeping::Damaged)?.parent;
+        // The entry that led here is in this parent. A root's is none.
+        if header.parent != self.id(parent) {
+            return Err(Keeping::Damaged.into());
+        }
+        if let Some(d) = self.there_mut(dir) {
+            d.history = History::stored(header.highest, header.floor);
+        }
+        self.marks.fill(Mark::NONE);
+        self.reading.part = Part {
+            page: 1,
+            has,
+            highest: header.highest,
+            floor: header.floor,
+            ..Part::NONE
+        };
+        Ok(())
+    }
+
+    /// Whether the next run would read a directory that the store failed at:
+    /// true also if it turns out to be damaged. `Err` has the page to go on
+    /// from, since the store had no time for more.
+    ///
+    /// Nothing of the tree changes. Its sessions know the directories by
+    /// their rows, so only another run can read them anew.
+    pub(crate) fn would_read<B: Backing>(
+        &mut self,
+        b: &mut B,
+        dir: DirId,
+        mut page: u32,
+    ) -> Result<bool, u32> {
+        let Some(id) = self.id(dir) else {
+            return Ok(false);
+        };
+        let mut all = || {
+            self.begin_with(b)?;
+            b.revert(&id)?;
+            let has = b.pages(&id)?.min(pages(S));
+            while page < has {
+                b.read(&id, page)?;
+                page += 1;
+            }
+            Ok(())
+        };
+        match all() {
+            Ok(()) | Err(Halt::Unusable(Keeping::Damaged)) => Ok(true),
+            Err(Halt::Unusable(_)) => Ok(false),
+            Err(Halt::Later) => Err(page),
+        }
+    }
+
+    /// A directory at which the store failed: the next one after `last`, and
+    /// after the last of them the first again.
+    pub(crate) fn next_failed(&self, last: Option<DirId>) -> Option<DirId> {
+        let failed = |d: &DirId| self.kept(*d).is_some_and(|k| k.how == Keeping::Failed);
+        let after = |d: &DirId| last.is_none_or(|l| d.row() > l.row());
+        let all = || self.all().filter(failed);
+        all().find(after).or_else(|| all().next())
+    }
+
+    /// The store begins with a change, or with something else once the tree
+    /// is read. A directory whose object it can't take back is as in memory
+    /// no more.
+    pub(super) fn begin_with<B: Backing>(&mut self, b: &mut B) -> Result<(), NotDone> {
+        let begun = b.begin();
+        while let Some(id) = b.lost() {
+            for k in self.kept.iter_mut() {
+                if k.how == Keeping::Stored && k.id == id {
+                    k.how = Keeping::Failed;
+                }
+            }
+        }
+        begun
+    }
+
+    /// Whether the directories of a change can still be used, but for one that
+    /// it makes.
+    pub(super) fn still_usable(&self, c: &Change<'_>) -> Result<(), Refused> {
+        let mut set = Self::set_of(c).into_iter().flatten();
+        set.try_for_each(|d| match self.check(d) {
+            Err(Refused::Gone) => Ok(()),
+            r => r,
+        })
     }
 
     /// Whether the entries of a directory that was read have each a name, a
@@ -744,7 +956,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         b: &mut B,
         dir: DirId,
         marks: &[Mark; SLOTS],
-    ) -> Result<(), Keeping> {
+    ) -> Result<(), Halt> {
         let id = self.id(dir).ok_or(Keeping::Damaged)?;
         let all = || marks.iter().enumerate().filter(|(_, m)| m.position != 0);
         let in_row = |slot: usize| {
@@ -757,7 +969,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         for (i, a) in all() {
             for (j, o) in all().skip_while(|(j, _)| *j <= i) {
                 if a.position == o.position {
-                    return Err(Keeping::Damaged);
+                    return Err(Keeping::Damaged.into());
                 }
                 let names = a.name == o.name && !(in_row(i) && in_row(j));
                 if (names || (a.child != 0 && a.child == o.child))
@@ -787,7 +999,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
                             continue;
                         };
                         if a.name == o.name || (child(&a).is_some() && child(&a) == child(&o)) {
-                            return Err(Keeping::Damaged);
+                            return Err(Keeping::Damaged.into());
                         }
                     }
                 }
@@ -891,6 +1103,9 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
             let d = self.vacant_dir().map_err(|_| Keeping::Damaged)?;
             // Its header has its history.
             self.begin(d, dir, 1, Some(id));
+            if let Some(k) = self.kept.get_mut(d.row()) {
+                *k = Kept::unread(id, S);
+            }
             if let Some(e) = self.entries.get_mut(at) {
                 e.target = Target::Directory(d);
             }

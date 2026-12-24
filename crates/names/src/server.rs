@@ -301,12 +301,15 @@ impl Presents for Described {
 /// is stored. What names none is a root, and [`Roles`] says which.
 ///
 /// Until the directories are read nobody knows which there are. So any other
-/// ID comes back as an [`Object::Id`], which [`Roles`] refuses for now.
+/// ID comes back as an [`Object::Id`], which [`Roles`] refuses for now. When
+/// they never will be, it is the directory that isn't there, [`DirId::NONE`],
+/// which it refuses for good.
 impl<K, B> Objects for Directories<'_, '_, K, B> {
     fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
         match object {
             None => Some(Object::Unnamed),
             Some(id) if *id == service() => Some(Object::Id(*id)),
+            Some(_) if self.tree.has_given_up() => Some(DirId::NONE.into()),
             Some(id) if !self.tree.is_ready() => {
                 let nobodys = self.tree.authority().is_none() && is_a_root(id);
                 (!nobodys).then_some(Object::Id(*id))
@@ -346,6 +349,12 @@ impl Authorizer for Roles {
                 if id != service() && (grant.object.is_some() || role.is_none()) =>
             {
                 return Err(Denied::Later(overloaded(), TRY_AGAIN_NS));
+            }
+            // The same, when they will never be read.
+            (Object::Local(n), _, role)
+                if n == DirId::NONE.raw() && (grant.object.is_some() || role.is_none()) =>
+            {
+                return Err(Denied::Error(internal()));
             }
             // A stored directory, whose ID the grant names. A grant that names
             // none is for a root, and what is below that takes a session and
@@ -518,6 +527,8 @@ pub struct Directories<'t, 's, K, B = Volatile> {
     bells: Bells<'s, K>,
     /// The answer of the last `list`, while it is written.
     page: Page,
+    /// A directory that couldn't be read can be now, by the next run.
+    again: bool,
 }
 
 impl<'t, 's, K: Kernel> Directories<'t, 's, K> {
@@ -551,6 +562,7 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
             watched: Watched::new(eventcounts),
             bells: Bells { kernel, space },
             page: Page::new(),
+            again: false,
         }
     }
 
@@ -562,11 +574,15 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
         &self.backing
     }
 
-    /// Whether the program has to end itself now: nobody knows whether a
-    /// commit was made, and only another run can read it. The client of that
-    /// change is answered first, so the program looks after each message.
+    /// Whether the program has to end itself now, since only another run can
+    /// read what is stored:
+    ///
+    /// - Nobody knows whether a commit was made. The client of that change is
+    ///   answered first, so the program looks after each message.
+    /// - Or a directory at which the store failed can be read again
+    ///   ([`Told::ReadAgain`]).
     pub fn must_end(&self) -> bool {
-        self.tree.is_unsure()
+        self.tree.is_unsure() || self.again
     }
 
     /// How many more directories can be watched now.
@@ -589,7 +605,9 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
     {
         let kernel = &self.bells.kernel;
         let now = || kernel.now();
-        start.piece(self.tree, &mut self.backing, authority, now)
+        let told = start.piece(self.tree, &mut self.backing, authority, now);
+        self.again |= matches!(told, Told::ReadAgain(_));
+        told
     }
 
     /// The tree and its store, for a change.
@@ -645,8 +663,9 @@ impl<K: Kernel, B: Backing> Service<CSlot> for Directories<'_, '_, K, B> {
 
 /// A turn of a program's loop: a message, or the next piece of the start once
 /// nobody calls or enough were served ([`Start::served`]). When the start is
-/// over it waits for the next message, as [`Server::turn`] does. `buf` is as
-/// for that.
+/// over it waits for the next message, as [`Server::turn`] does, but that a
+/// directory at which the store failed is looked at from time to time. `buf`
+/// is as for that.
 ///
 /// The program ends itself when [`Directories::must_end`] says so after it.
 pub fn turn<'s, K: Kernel, B: Search>(
@@ -662,6 +681,9 @@ pub fn turn<'s, K: Kernel, B: Search>(
         Turn::Message => start.served(service.bells.kernel.now()),
         Turn::Advance(_) | Turn::Stop(_) => false,
     };
+    if service.tree.next_failed(None).is_some() {
+        start.has_failed(service.bells.kernel.now());
+    }
     let told = if piece && !service.must_end() {
         service.go_on(start, authority)
     } else {

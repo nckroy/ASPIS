@@ -72,6 +72,8 @@ pub(crate) const FAR: u64 = 1 << 62;
 pub enum Unread {
     /// The store failed. Another start may do better.
     Failed,
+    /// The store had no time for it, and it may work later.
+    Busy,
     /// What is there isn't what was written.
     Damaged,
 }
@@ -117,6 +119,14 @@ pub trait Backing {
         Ok(())
     }
 
+    /// An object whose revert was owed until the last
+    /// [`begin`](Backing::begin), and failed for good in it. It is owed no
+    /// more, and whoever began never commits that object again. Each comes
+    /// once. The start may leave them: it reverts what it reads.
+    fn lost(&mut self) -> Option<[u8; 32]> {
+        None
+    }
+
     /// An ID for a new directory, of the class `directory`, that nothing ever
     /// had. Whatever it fails with, nothing is stored.
     fn fresh(&mut self) -> Result<[u8; 32], NotDone>;
@@ -150,7 +160,8 @@ pub trait Backing {
     ///
     /// [`NotDone::Busy`]: it isn't done yet, and the store owes it. It is done
     /// before anything else [begins](Backing::begin), so no commit ever takes
-    /// those changes along.
+    /// those changes along. After any other error nobody owes it, since
+    /// waiting doesn't help.
     fn revert(&mut self, id: &[u8; 32]) -> Result<(), NotDone>;
 
     /// Makes every change of these objects durable, or none of them. There
