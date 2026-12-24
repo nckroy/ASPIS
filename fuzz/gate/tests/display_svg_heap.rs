@@ -156,10 +156,6 @@ fn every_limit_at_once() {
             Err(Refusal::Unchanged(Unchanged::Bad { .. }))
         ));
     }
-    println!(
-        "empty {empty}, documents {documents} of {MEMORY}, full {full}, \
-         with all that waits {waiting}, most {most}"
-    );
     let bound = documents + WAITING + MADE * MEASURED + OWN;
     assert!(empty <= OWN && most <= bound, "{most} of {bound}");
 
@@ -170,5 +166,10 @@ fn every_limit_at_once() {
     assert_eq!(s.studio.octets(), 0);
     drop(surfaces);
     let after = live() - begin - others;
+    // Not before the last count: the test runner keeps what is printed.
+    println!(
+        "empty {empty}, documents {documents} of {MEMORY}, full {full}, \
+         with all that waits {waiting}, most {most}"
+    );
     assert!(after <= empty, "{after} of {empty}");
 }
