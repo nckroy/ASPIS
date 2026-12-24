@@ -40,6 +40,13 @@ pub const PANIC: u64 = 101;
 /// The status of a start that failed before `main`.
 pub const START_FAILED: u64 = 102;
 
+/// The status of a process that ends because its machine was restored or
+/// resumed, or because nobody can say any more whether it was: it held a secret
+/// from before. The root server doesn't count such an end toward the bound of
+/// restarts, if it has seen a restore since it spawned the process (ADR 0082,
+/// rule 1).
+pub const RESTORED: u64 = 5;
+
 /// The exception class of a `brk` from AArch64 in `ESR_EL1` (Arm ARM,
 /// D23.2.41: `BRK` instruction execution in AArch64 state).
 const EC_BRK64: u64 = 0x3c;

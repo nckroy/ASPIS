@@ -25,10 +25,9 @@ pub const GRANT: &str = "entropy";
 /// How long the draw may take, with all that comes before it.
 const WITHIN_MS: u64 = 30_000;
 
-/// The status of a process whose machine was restored, or resumed, since it
-/// drew its key.
-pub const RESTORED: u64 = 5;
-/// That of one that got no key: not in time, or it was refused, or nobody could
+pub use aspis_rt::exit::RESTORED;
+
+/// The status of a process that got no key: not in time, or it was refused, or nobody could
 /// say how often the machine was restored.
 const NO_ANSWER: u64 = 4;
 
