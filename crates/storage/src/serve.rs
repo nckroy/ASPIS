@@ -74,7 +74,7 @@ use aspis_store::{
 use crate::{
     clock::{Clock, Next, Piece, WORK, Wants},
     ear::Asked,
-    open::{Open, ROWS},
+    open::{MANAGERS, Open, ROWS},
     pager::{Cached, Machine, PAGE, Pager, Storage, Undone},
     start::{Process, Seed, rewrite_seed},
     wire::Managers,
@@ -124,7 +124,7 @@ pub enum Refused {
     NoSuchAttribute,
     /// No attribute that a manager can set.
     InvalidAttribute,
-    /// Every row is taken, or the manager has its share.
+    /// Every row is taken or kept for others, or the manager has its share.
     TooManyOpen,
     /// The time was over before everything was written back, or before what an
     /// earlier commit left over was done. The next try goes on.
@@ -713,6 +713,17 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
     /// number.
     pub fn registered(&mut self, number: u32) {
         self.registry.registered(self.key, number);
+    }
+
+    /// The roles of the grants that there are now, which are the managers that
+    /// may call. The program says so after each message, since the call runtime
+    /// makes and ends grants without the server. See [`Table::room`].
+    ///
+    /// [`Table::room`]: crate::open::Table::room
+    pub fn grants(&mut self, roles: &[Option<u32>; MANAGERS]) {
+        if let Some(mut s) = self.storage() {
+            s.table.managers(roles);
+        }
     }
 
     /// The storage behind the server, for as long as nothing else has it.

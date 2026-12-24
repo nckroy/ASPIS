@@ -18,9 +18,10 @@ use aspis_call::{
 use aspis_interfaces::aspis::bind::grants::v1::{self as grants, methods as minting};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Caller, Kernel, Parts, Server, Session, Space, Stop, Turn, Until,
+    Buffer, Caller, Kernel, LongParts, Parts, Server, Session, Space, Stop, Turn, Until,
     testing::{Node, Thread},
 };
+use aspis_storage::wire;
 use idl_rt::{cap::Rights, channel::CallOptions, meta::InterfaceMeta, view::Unknown};
 
 /// 1,000 counts a second, so a count is a millisecond.
@@ -55,7 +56,11 @@ const LIMITS: Limits = Limits {
 };
 
 /// The root server's slot for the session that a run offers.
-const OFFERED: u64 = 9;
+const OFFERED: u64 = 20;
+/// The slots of a server's objects for long answers, from here on.
+const BUFFERS: u64 = 30;
+/// The pages of each, and of a long request with one more at its start.
+const PAGES: usize = wire::LONG / 4096;
 
 /// The server is one object, itself.
 pub struct Itself;
@@ -123,11 +128,12 @@ impl Site {
     /// Starts a run, which knows no session of an earlier one, and mints the
     /// grant again, which works from then on. `service` gets its thread.
     pub fn start<V: Service<CSlot> + 'static>(&self, service: impl FnOnce(&Thread) -> V) {
-        self.start_as::<1, 5, 40, 1, 24, 20, V>(LIMITS, &[None], service, |_| {});
+        self.start_as::<1, 5, 40, 1, 24, 20, V>(LIMITS, &[None], service, |_, _| {});
     }
 
     /// The same with other limits and tables, and with a grant for each
-    /// role. `after` runs after each message, as the rest of the loop does.
+    /// role. `after` runs after each message, as the rest of the loop does,
+    /// and gets the roles of the grants that there are then.
     pub fn start_as<
         const G: usize,
         const A: usize,
@@ -141,7 +147,7 @@ impl Site {
         limits: Limits,
         roles: &[Option<u32>],
         service: impl FnOnce(&Thread) -> V,
-        mut after: impl FnMut(&mut V) + 'static,
+        mut after: impl FnMut(&mut V, &[Option<u32>; G]) + 'static,
     ) {
         let k = self.node.process();
         let space: &'static Space = Box::leak(Box::new(Space::new(&mut k.slots())));
@@ -167,7 +173,7 @@ impl Site {
             limits,
             epoch: self.epoch.get(),
             served: self.served,
-            long: None,
+            long: Some(long_parts(&k, space, A as u16)),
         };
         let mut server = Server::<'static, Thread, Bootstrap, G, A, N, S, CELLS, MARKS>::start(
             parts, &caller, Bootstrap,
@@ -190,11 +196,14 @@ impl Site {
             self.node.give((&k, session), to, Rights(15), 0);
             space.discard(&k, session);
         }
-        let mut buf = vec![0; 2_048];
+        let mut buf = vec![0; wire::LONG];
         self.node.serve(&k, endpoint, move || {
             loop {
                 match server.turn(&mut service, &mut buf) {
-                    Turn::Message => after(&mut service),
+                    Turn::Message => {
+                        let roles = server.split().0.registry().roles();
+                        after(&mut service, &roles);
+                    }
                     Turn::Stop(Stop::Canceled) => return,
                     t => panic!("{t:?}"),
                 }
@@ -292,6 +301,34 @@ impl Site {
     pub fn send_right(&self, badge: u64, to: (&Thread, CSlot)) {
         let from = (&self.root, self.root.slot(1));
         self.node.give(from, to, Rights(14), badge);
+    }
+}
+
+/// The memory for long messages of a server with so many accounts, each
+/// buffer of which is an object of its own, as in the program.
+fn long_parts(
+    k: &Thread,
+    space: &'static Space,
+    accounts: u16,
+) -> LongParts<'static, 'static, Thread> {
+    // One for each client's account, and two for all.
+    let shares = Table {
+        total: accounts + 1,
+        ..wire::BUFFERS
+    };
+    let buffers = (0..u64::from(shares.total)).map(|i| {
+        let at = k.slot(BUFFERS + i);
+        k.memory(at, PAGES);
+        let window = k.map(at, 0, PAGES as u64, true).unwrap();
+        Buffer::new(k, space, at, window).unwrap()
+    });
+    let buffers: Vec<_> = buffers.collect();
+    LongParts {
+        copier: k.copier(PAGES as u64 + 1),
+        room: Vec::leak(vec![0; wire::LONG]),
+        loans: Vec::leak(vec![Default::default(); buffers.len()]),
+        buffers: Vec::leak(buffers),
+        shares,
     }
 }
 

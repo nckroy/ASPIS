@@ -23,16 +23,29 @@
 //!
 //! So a request that comes late, for an object that was closed since or from
 //! an earlier run, finds nothing.
+//!
+//! **No manager takes the rows that others count on** ([`Table::room`]). Each
+//! manager that has a grant now can have [`KEPT_EACH`] objects open, whatever
+//! the others do. The server is told who has one ([`Table::managers`]), since
+//! a manager that hasn't called yet counts too. A row that somebody has when
+//! another grant is made isn't taken back for it.
 
 use aspis_object_id::ObjectId;
 use aspis_pager::registry::Key;
 use aspis_rt::slots::CSlot;
+
+use crate::wire::LIMITS;
 
 /// The most objects that are open at once. The boot manifest gives the
 /// cache's untyped memory by this number (`aspis_boot::check::CACHE_ROWS`).
 pub const ROWS: usize = 32;
 /// The most that one manager has open at once.
 pub const MOST_EACH: usize = ROWS / 2;
+/// The rows that are kept for each manager with a grant.
+pub const KEPT_EACH: usize = 3;
+
+/// The most managers: as many as there can be grants.
+pub const MANAGERS: usize = LIMITS.grants as usize;
 
 const GENERATION_AT: u32 = 10;
 const EPOCH_AT: u32 = 48;
@@ -42,6 +55,9 @@ pub const MAX_EPOCH: u16 = (1 << 12) - 1;
 const MAX_GENERATION: u64 = (1 << (EPOCH_AT - GENERATION_AT)) - 1;
 
 const _: () = {
+    assert!(MANAGERS * KEPT_EACH <= ROWS);
+    // One of four managers can still have its half.
+    assert!(ROWS - 3 * KEPT_EACH >= MOST_EACH);
     assert!(ROWS <= 1 << GENERATION_AT);
     assert!(((MAX_EPOCH as u64) << EPOCH_AT) < Key::MARK);
     assert!(MAX_EPOCH == aspis_call::badge::MAX_EPOCH);
@@ -93,6 +109,8 @@ struct Row {
 pub struct Table {
     rows: [Row; ROWS],
     epoch: u16,
+    /// The managers that have a grant now, each once.
+    managers: [Option<u32>; MANAGERS],
 }
 
 impl Table {
@@ -107,7 +125,22 @@ impl Table {
         (epoch <= MAX_EPOCH).then(|| Self {
             rows: slots.map(row),
             epoch,
+            managers: [None; MANAGERS],
         })
+    }
+
+    /// These are the managers that have a grant now. Two grants may have one
+    /// role, which is one manager.
+    pub fn managers(&mut self, roles: &[Option<u32>; MANAGERS]) {
+        self.managers = [None; MANAGERS];
+        for &role in roles.iter().flatten() {
+            let mut places = self.managers.iter_mut();
+            // The first that is its own or free. There are as many places as
+            // roles.
+            if let Some(place) = places.find(|m| m.is_none_or(|m| m == role)) {
+                *place = Some(role);
+            }
+        }
     }
 
     /// The object in a row, with its slots.
@@ -136,16 +169,31 @@ impl Table {
         is.then_some(row)
     }
 
-    /// A free row for one more object of this manager. None if every row is
-    /// taken, or if the manager has [`MOST_EACH`].
-    pub fn room(&self, manager: u32) -> Option<usize> {
+    /// How many objects of this manager are open.
+    fn open_of(&self, manager: u32) -> usize {
         let open = self.rows.iter().filter_map(|r| r.open.as_ref());
-        if open.filter(|o| o.manager == manager).count() >= MOST_EACH {
+        open.filter(|o| o.manager == manager).count()
+    }
+
+    /// A free row for one more object of this manager. None if every row is
+    /// taken, if the manager has [`MOST_EACH`], or if it has [`KEPT_EACH`] and
+    /// the row is one of those that are kept for the others.
+    pub fn room(&self, manager: u32) -> Option<usize> {
+        let has = self.open_of(manager);
+        if has >= MOST_EACH {
             return None;
         }
         // A row whose generations are used up isn't used again.
-        let free = |r: &Row| r.open.is_none() && r.generation < MAX_GENERATION;
-        self.rows.iter().position(free)
+        let is_free = |r: &Row| r.open.is_none() && r.generation < MAX_GENERATION;
+        if has >= KEPT_EACH {
+            let others = self.managers.iter().flatten().filter(|m| **m != manager);
+            let kept = others.map(|m| KEPT_EACH.saturating_sub(self.open_of(*m)));
+            let free = self.rows.iter().filter(|r| is_free(r)).count();
+            if free <= kept.sum() {
+                return None;
+            }
+        }
+        self.rows.iter().position(is_free)
     }
 
     /// Puts an object into a free row. Gives the value of the badge for its

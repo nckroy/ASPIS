@@ -42,7 +42,7 @@ use aspis_storage::{
         cache::{Memory, Not, slots_from},
         whole::{Around, Disk},
     },
-    wire::{LIFECYCLE, LIMITS, SERVED},
+    wire::{BUFFERS, LIFECYCLE, LIMITS, SERVED},
 };
 use aspis_store::{
     Block, BlockDevice, IoError, format,
@@ -294,10 +294,17 @@ struct World {
     /// What happens at the next call of the disk's.
     at_disk: AtDisk,
     runs: Cell<u16>,
+    /// The roles of the grants, by their places.
+    roles: Vec<Option<u32>>,
 }
 
 impl World {
     fn new() -> World {
+        World::with(&ROLES)
+    }
+
+    /// One with a grant for each of these roles.
+    fn with(roles: &[Option<u32>]) -> World {
         testing_store::restart(0);
         let node = aspis_session::testing::Node::new();
         let w = World {
@@ -313,6 +320,7 @@ impl World {
             runs: Cell::new(0),
             ear: RefCell::new(None),
             at_disk: Rc::default(),
+            roles: roles.to_vec(),
         };
         w.start();
         w
@@ -348,9 +356,9 @@ impl World {
         let longest = self.longest.clone();
         let run = &self.run;
         let cache = self.around.cache.clone();
-        self.site.start_as::<4, 7, 50, 1, 40, 0, _>(
+        self.site.start_as::<8, 11, 58, 1, 40, 0, _>(
             LIMITS,
-            &ROLES,
+            &self.roles,
             |k| {
                 let memory = Slotted {
                     cache,
@@ -365,8 +373,9 @@ impl World {
                 server
             },
             // The rest of the program's loop, until it would wait.
-            move |server: &mut Server<'static, 'static, Real>| {
+            move |server: &mut Server<'static, 'static, Real>, roles| {
                 let now = || server_now.now();
+                server.grants(roles);
                 server.message();
                 for _ in 0..10_000 {
                     longest.set(server.longest());
@@ -1019,6 +1028,55 @@ fn too_many_open() {
     assert_eq!(open.count(), ROWS);
     a.close(3).unwrap();
     a.create(50, 0, 0).unwrap();
+}
+
+/// The sizes of the call runtime's tables are what the limits need, and the
+/// shares are of this many buffers.
+#[test]
+fn the_tables_are_as_large_as_the_limits_need() {
+    use aspis_call::limits::{Table as Shares, Tables};
+    let t = Tables::for_limits(&LIMITS).unwrap();
+    let sizes = (t.accounts, t.badges, t.streams, t.cells, t.marks);
+    println!("{sizes:?}, {LIMITS:?}");
+    assert_eq!((LIMITS.grants, sizes), (8, (11, 58, 0, 40, 0)));
+    let Shares { total, floor, max } = BUFFERS;
+    let clients = t.accounts as u16 - 1;
+    // Each account has one, and one that asks on more sessions gets two more.
+    assert_eq!((total, floor, max), (clients + 2, 1, 2));
+}
+
+/// With a grant for each of eight managers, each can always have its three
+/// objects open. One alone gets what the others may not need, and is told to
+/// come back later for more.
+#[test]
+fn every_manager_has_its_three_rows() {
+    let roles: Vec<_> = (1..=8).map(Some).collect();
+    let w = World::with(&roles);
+    let mut all: Vec<Client> = (0..8).map(|i| Client::new(&w, i)).collect();
+    let of = |manager: usize, i: u64| manager as u64 * 100 + i;
+    // Nobody else has called, and their rows are kept.
+    let mut greedy = 0;
+    while all[0].create(of(0, greedy), 0, 0).is_ok() {
+        greedy += 1;
+    }
+    assert_eq!(greedy, ROWS as u64 - 7 * 3);
+    let later = Said::refused("too_many_open");
+    assert_eq!(all[0].create(of(0, 50), 0, 0).map(|_| ()), Err(later));
+    for (manager, c) in all.iter_mut().enumerate().skip(1) {
+        for i in 0..3 {
+            c.create(of(manager, i), 0, 0).unwrap();
+        }
+        refused(c.create(of(manager, 3), 0, 0), "too_many_open");
+    }
+    // What the greedy one gives back is anybody's.
+    all[0].close(of(0, 0)).unwrap();
+    all[5].create(of(5, 3), 0, 0).unwrap();
+    refused(all[0].open(of(0, 0), 0), "too_many_open");
+    // What one of the others closes is kept for it.
+    all[3].close(of(3, 1)).unwrap();
+    refused(all[0].open(of(0, 0), 0), "too_many_open");
+    refused(all[5].create(of(5, 4), 0, 0), "too_many_open");
+    all[3].open(of(3, 1), 0).unwrap();
 }
 
 // ---- Time ------------------------------------------------------------------------

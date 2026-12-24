@@ -94,6 +94,10 @@ name = "objects"
 path = "tests/objects.rs"
 
 [[test]]
+name = "rows"
+path = "tests/rows.rs"
+
+[[test]]
 name = "pager"
 path = "tests/pager.rs"
 

@@ -87,11 +87,11 @@ pub static SERVED: [Served; 4] = [
     },
 ];
 
-/// Its limits, for four grants and the two sessions that it may offer.
+/// Its limits, for eight grants and the two sessions that it may offer.
 pub const LIMITS: Limits = Limits {
-    slots: 96,
+    slots: 116,
     runtime_slots: 32,
-    grants: 4,
+    grants: 8,
     issued: 2,
     // An object that is opened costs one, for its page errors.
     badges: Bound { floor: 2, max: 40 },
@@ -121,7 +121,18 @@ pub const LIMITS: Limits = Limits {
 /// The call runtime's server, with the tables that [`LIMITS`] needs. It
 /// serves a [`Server`] of this crate.
 pub type Sessions<'s, K = Rt> =
-    aspis_session::Server<'s, K, aspis_call::authorize::Bootstrap, 4, 7, 50, 1, 40, 0>;
+    aspis_session::Server<'s, K, aspis_call::authorize::Bootstrap, 8, 11, 58, 1, 40, 0>;
+
+/// The server's buffers for long answers: one for each account of a client,
+/// and two that any may borrow, one at a time.
+pub const BUFFERS: Table = Table {
+    total: 12,
+    floor: 1,
+    max: 2,
+};
+/// The octets of one of them, of the room for a long request, and of the
+/// loop's memory for an answer: what a page takes with what is around it.
+pub const LONG: usize = 2 * PAGE as usize;
 
 fn u() -> Unknown<'static> {
     Unknown::default()
