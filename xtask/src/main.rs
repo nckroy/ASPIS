@@ -1446,10 +1446,12 @@ const DRIVERS_READY: [&str; 10] = [
     "ip-server: has the address fec0::",
 ];
 
-/// What a production node with a store says when its power key is pressed (ADR
+/// How a production node ends when its power key is pressed, which is the only
+/// end that it has but for a power cut. This is what one with a store says (ADR
 /// 0081): its servers finish, the storage server among them, whose volume then
 /// has all that was committed, and the memory of the two that hold secrets is
-/// cleared. Nothing else shows the key with production's own programs.
+/// cleared. The nightly production boots end so too
+/// ([`boot_test::for_matrix`]).
 const KEY_ENDS: [&str; 13] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
     "shutdown: ip-server: finished, after ",
@@ -1480,6 +1482,21 @@ const KEY_ENDS_STORELESS: [&str; 11] = [
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
     "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 1 not running; ",
+];
+
+/// The same of one without any disk: the disk's driver never started either.
+const KEY_ENDS_DISKLESS: [&str; 11] = [
+    "shutdown: off, reason 2 (the power key), asked for by power-key; ",
+    "shutdown: ip-server: finished, after ",
+    "shutdown: time: finished, after ",
+    "shutdown: names: finished, after ",
+    "shutdown: storage: not running, after ",
+    "shutdown: bootfb: finished, after ",
+    "shutdown: virtio-blk: not running, after ",
+    "pcie: every function is off for good",
+    "shutdown: pcie: finished, after ",
+    "shutdown: entropy's memory is cleared, after ",
+    "6 finished, 0 unfinished, 0 no answer, 0 bad answer, 2 not running; ",
 ];
 
 /// The two halves of `cargo xtask test`. CI runs each in a job of its own, at

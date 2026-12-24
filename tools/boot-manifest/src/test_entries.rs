@@ -148,6 +148,7 @@ pub enum Table {
     Time,
     Clock,
     TimeKept,
+    Key,
     KeyTwice,
     KeyWaits,
     EntropyLoad,
@@ -160,7 +161,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 41] = [
+    pub const ALL: [Table; 42] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -199,6 +200,7 @@ impl Table {
         Table::Time,
         Table::Clock,
         Table::TimeKept,
+        Table::Key,
         Table::KeyTwice,
         Table::KeyWaits,
         Table::EntropyLoad,
@@ -244,6 +246,7 @@ impl Table {
             Table::Time => "time",
             Table::Clock => "clock",
             Table::TimeKept => "time-kept",
+            Table::Key => "key",
             Table::KeyTwice => "key-twice",
             Table::KeyWaits => "key-waits",
             Table::EntropyLoad => "entropy-load",
@@ -293,6 +296,7 @@ impl Table {
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
             Table::TimeKept => test_time::kept_client(),
+            Table::Key => key(),
             Table::KeyTwice => vec![holds()],
             Table::KeyWaits => vec![falls(), doing("last", "last", 2)],
             Table::EntropyLoad => entropy_load(),
@@ -347,7 +351,7 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 watched().into_iter().chain(clients).collect()
             }
-            Table::Servers => {
+            Table::Servers | Table::Key => {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 entries::production().into_iter().chain(clients).collect()
             }
@@ -438,6 +442,7 @@ impl Table {
             | Table::Time
             | Table::Clock
             | Table::TimeKept
+            | Table::Key
             | Table::EntropyLoad => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
@@ -1188,6 +1193,10 @@ fn watched() -> [Entry; 2] {
 /// runs', for the boot disk, and one for the memory server and the entropy
 /// service. All of production comes before them, with its watch over the node.
 /// The card's driver has the IP server, and takes one client at a time.
+///
+/// So has the boot disk (`aspis.block`), and one of these reads it all the
+/// time. So the storage server, which has it otherwise, must have nothing to
+/// write once it is ready: it has no client here.
 fn servers() -> Vec<(&'static str, Entry)> {
     let of_drivers = test_devices::load().into_iter();
     let mut all: Vec<_> = of_drivers
@@ -1207,6 +1216,19 @@ fn servers() -> Vec<(&'static str, Entry)> {
             .env("OBJECT", "3000")
             .env("EVERY_MS", "20")
     }));
+    all
+}
+
+/// The same without the reader of the boot disk, whose one client is the
+/// storage server then, as in a production image. That server has a client,
+/// whose object the disk's next boot must find.
+fn key() -> Vec<(&'static str, Entry)> {
+    let mut all = servers();
+    all.retain(|(name, _)| *name != "t-load-boot-disk");
+    // Less time than in its own table, so that all of it fits on one core.
+    let slow = |e: Entry| e.thread(Thread::on(1).budget_us(1_000, 40_000));
+    let first = test_store::first().into_iter();
+    all.extend(first.map(|(name, e)| (name, slow(e))));
     all
 }
 

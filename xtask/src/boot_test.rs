@@ -55,8 +55,9 @@ use crate::phrase::{self, FIXED, Secrets};
 use crate::ppm::Ppm;
 use crate::store_disk::{Change, Numbers, Unlocked, Volume};
 use crate::{
-    Flavor, build, build_dir, esp, fail, image, initfs, power, programs, qemu, read_boot_manifest,
-    root, store_disk, symbolize, untouched_screen, whole_screen_report,
+    Flavor, KEY_ENDS, KEY_ENDS_DISKLESS, KEY_ENDS_STORELESS, build, build_dir, esp, fail, image,
+    initfs, power, programs, qemu, read_boot_manifest, root, store_disk, symbolize,
+    untouched_screen, whole_screen_report,
 };
 
 /// The images of a run, by what their boot manifest is.
@@ -149,6 +150,9 @@ enum Images {
     Clock,
     /// The same with a storage server, on which the service keeps its record.
     TimeKept,
+    /// The same, but the storage server has the boot disk to itself, and has a
+    /// client (C72, C22).
+    Key,
     /// The power key's driver, and a server that holds a shutdown up until the
     /// key is pressed again (C72).
     KeyTwice,
@@ -178,7 +182,7 @@ impl Images {
     /// takes.
     fn shard(self, when: When) -> usize {
         match self {
-            Images::Servers | Images::Net if when == When::Nightly => 3,
+            Images::Servers | Images::Key | Images::Net if when == When::Nightly => 3,
             Images::Devices
             | Images::Faults
             | Images::Memory
@@ -242,6 +246,7 @@ impl Images {
             Images::Time => "time",
             Images::Clock => "clock",
             Images::TimeKept => "time-kept",
+            Images::Key => "key",
             Images::KeyTwice => "key-twice",
             Images::KeyWaits => "key-waits",
             Images::EntropyLoad => "entropy-load",
@@ -263,7 +268,7 @@ impl Images {
             }
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
-            Images::Servers => programs::SERVERS_TEST,
+            Images::Servers | Images::Key => programs::SERVERS_TEST,
             Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
             Images::PdpKeys => programs::PDP_KEYS_TEST,
             // The policy decision point is the other flavor's ([`Images::build`]).
@@ -2706,19 +2711,19 @@ const MEMORY_STOPPED: Run = Run {
 /// display's, the name service, the time service, the IP server, and the
 /// entropy service, whose memory is cleared.
 ///
-/// It takes over half a minute, nearly all of it the boot, so it is the
-/// night's, and on one core, where a server that starves shows best. With every
-/// change, the production boots of `cargo xtask test` end the same way on four
-/// cores, without clients.
+/// **Nothing that was committed is lost.** `kept` has its object from before the
+/// press, and [`KEY_AGAIN`], the disk's next boot, finds it.
+///
+/// Its two boots take over a minute, so it is the night's, and on one core,
+/// where a server that starves shows best. With every change, the production
+/// boots of `cargo xtask test` end the same way on four cores, without clients.
 const KEY: Run = Run {
-    name: "power-key",
-    images: Images::Servers,
-    smp: 1,
-    when: When::Nightly,
     require: &[
         KEY_OFF,
         "shutdown: ip-server: finished, after ",
         TIME_FINISHED,
+        "storage: formatted a new volume of 16384 blocks, generation ",
+        "kept: committed its object",
         "shutdown: names: finished, after ",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
@@ -2732,7 +2737,26 @@ const KEY: Run = Run {
         "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     types: FIRST_START,
-    store: Some(Store::Once),
+    store: Some(Store::Again(&KEY_AGAIN)),
+    ..KEY_AGAIN
+};
+
+/// The second boot of [`KEY`]'s disk, which ends as the first.
+const KEY_AGAIN: Run = Run {
+    name: "power-key",
+    images: Images::Key,
+    smp: 1,
+    when: When::Nightly,
+    types: LATER_START,
+    require: &[
+        KEY_OFF,
+        "storage: mounted the volume of 16384 blocks, generation ",
+        SEED_MIXED,
+        "kept: found what the last boot committed",
+        "storage: the volume is finished, generation ",
+        "shutdown: storage: finished, after ",
+        "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    ],
     limit_s: LONG,
     reject: &["PANIC", "panicked: ", "rebooting: ", "late "],
     script: &[
@@ -2741,7 +2765,6 @@ const KEY: Run = Run {
         ("ever:ready bootfb run 1", ""),
         ("ever:uses: pass ", ""),
         ("ever:ip-server: has the address fec0::", ""),
-        ("ever:t-load-boot-disk: pass ", ""),
         ("ever:ready power-key run 1", "qemu:system_powerdown"),
         (PRESSED, ""),
     ],
@@ -5205,7 +5228,7 @@ pub fn for_matrix(shard: Option<usize>) -> Vec<String> {
 
 /// The runs of production images, nightly. They aren't among [`RUNS`]: a
 /// production kernel has no monitor to shut the node down with, so each boot
-/// ends by a power cut.
+/// ends by the power key or by a power cut.
 type Production = (&'static str, fn() -> Result<(), String>);
 const PRODUCTION: [Production; 3] = [
     (PRODUCTION_PROMPT, production_prompt),
@@ -5259,7 +5282,24 @@ fn without_a_store(mut o: qemu::Options) -> qemu::Options {
         " panicked: ",
     ];
     o.reject.extend(refused.map(String::from));
+    ready_for_the_key(&mut o);
     o
+}
+
+/// Has a run that ends by the power key press it only once the key's driver is
+/// ready, and so are the other drivers that must finish then. The boot may be
+/// complete before the key's driver is, which forgets an earlier press.
+fn ready_for_the_key(o: &mut qemu::Options) {
+    if o.ends_by_key.is_empty() {
+        return;
+    }
+    o.also.push("power-key: ready: ".into());
+    for driver in ["virtio-blk", "bootfb"] {
+        let finishes = format!("shutdown: {driver}: finished, ");
+        if o.ends_by_key.iter().any(|l| l.starts_with(&finishes)) {
+            o.also.push(format!("{driver}: ready: "));
+        }
+    }
 }
 
 /// One production boot of every change, of the images that are built, with
@@ -5347,6 +5387,8 @@ impl Node {
         o.script = Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
             .typing(phrases.clone());
         o.timeout = Some(PROMPT_LIMIT);
+        ready_for_the_key(&mut o);
+        let ends_in_order = !o.ends_by_key.is_empty();
         let (status, seen) = qemu::run_capturing(&on_disk(o, &self.disk, None));
         if let Some(line) = phrase::shown(&seen, &phrases) {
             return Err(format!("line {line} of the log has a passphrase"));
@@ -5363,15 +5405,21 @@ impl Node {
         }
         let volume = store_disk::look(&self.disk, &keys.key)?;
         eprintln!("xtask: the disk has {volume:?}");
+        // After an orderly end the disk has what the server said last.
+        let said = last_number(&seen, "storage: the volume is finished, generation ");
+        if ends_in_order && said.map(u64::from) != Some(volume.generation) {
+            return Err(format!("the server finished generation {said:?}"));
+        }
         Ok(volume)
     }
 }
 
 /// The life of a production node with a store (C22): its first start, a boot
 /// with a wrong passphrase first, so that the log says how long a try takes,
-/// and one each on 1 and on 8 cores. Every boot mounts the volume that the one
-/// before left when its power was cut, and leaves another seed. The stub makes
-/// the lock at the real cost, and takes no other.
+/// and one each on 1 and on 8 cores. The first two end by a power cut, and the
+/// others by the power key (C72). Every boot mounts the volume that the one
+/// before left, and leaves another seed. The stub makes the lock at the real
+/// cost, and takes no other.
 fn production_prompt() -> Result<(), String> {
     let node = Node::new(PRODUCTION_PROMPT)?;
     let of = |n: u32| move |e: String| format!("boot {n}: {e}");
@@ -5383,6 +5431,7 @@ fn production_prompt() -> Result<(), String> {
     for (n, smp) in [(3, 1), (4, 8)] {
         let o = qemu::Options {
             smp,
+            ends_by_key: &KEY_ENDS,
             ..qemu::Options::default()
         };
         last = node.mounts(o, LATER_START, &last).map_err(of(n))?;
@@ -5392,7 +5441,8 @@ fn production_prompt() -> Result<(), String> {
 
 /// A production node without any disk of its own: the firmware boots it from a
 /// USB stick, for which there is no driver. Storage waits as long as a disk's
-/// driver may take, and then the boot goes on without it.
+/// driver may take, and then the boot goes on without it. The power key turns
+/// the node off in order all the same (C72).
 fn production_no_disk() -> Result<(), String> {
     from_usb(qemu::Options {
         work: Some(format!("boot-test/run-{PRODUCTION_NO_DISK}")),
@@ -5406,6 +5456,7 @@ fn from_usb(o: qemu::Options) -> Result<(), String> {
         flavor: Flavor::Production,
         usb: true,
         timeout: Some(LONG),
+        ends_by_key: &KEY_ENDS_DISKLESS,
         ..o
     };
     o.require.push("ready names run 1".into());
@@ -5427,7 +5478,8 @@ const ELSEWHERE: &str = ", which this version can't use.";
 
 /// A production node whose one store is on a disk that the storage server
 /// doesn't get. The stub says so, and asks nobody for a passphrase that nothing
-/// would use. The boot goes on without a store, and leaves that disk as it is.
+/// would use. The boot goes on without a store, ends by the power key (C72), and
+/// leaves that disk as it is.
 ///
 /// 1. On 8 cores, it is on the second virtio disk.
 /// 2. On 1 core, it is on the USB stick that the node boots from, which is all
@@ -5446,6 +5498,7 @@ fn production_elsewhere() -> Result<(), String> {
         smp: 8,
         qemu: second_disk(&file.display().to_string()).into(),
         timeout: Some(LONG),
+        ends_by_key: &KEY_ENDS_STORELESS,
         ..o()
     };
     let stick = qemu::Options {
@@ -5640,6 +5693,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Time
         | Images::Clock
         | Images::TimeKept
+        | Images::Key
         | Images::KeyTwice
         | Images::KeyWaits
         | Images::EntropyLoad => tool_manifest(&dir, &["--table", images.name()], &built),
@@ -6647,6 +6701,27 @@ mod tests {
             }
         }
         const { assert!(PRODUCTION_SHARD >= 1 && PRODUCTION_SHARD <= NIGHT_SHARDS) };
+    }
+
+    /// No press comes before the key's driver is ready, or before a driver
+    /// that must finish then.
+    #[test]
+    fn a_press_waits_for_the_drivers() {
+        let waits = |ends_by_key: &'static [&'static str]| {
+            let mut o = qemu::Options {
+                ends_by_key,
+                ..qemu::Options::default()
+            };
+            ready_for_the_key(&mut o);
+            o.also
+        };
+        let [key, disk, screen] =
+            ["power-key", "virtio-blk", "bootfb"].map(|d| format!("{d}: ready: "));
+        let all = [key.clone(), disk, screen.clone()];
+        assert_eq!(waits(&KEY_ENDS), all);
+        assert_eq!(waits(&KEY_ENDS_STORELESS), all);
+        assert_eq!(waits(&KEY_ENDS_DISKLESS), [key, screen]);
+        assert!(waits(&[]).is_empty());
     }
 
     #[test]

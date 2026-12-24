@@ -79,7 +79,8 @@ fn client(name: &'static str, role: u32, core: u16, budget_us: u32) -> (&'static
 }
 
 /// One client, whose object the next boot of the disk finds. Its table is
-/// [`with_entropy`]'s.
+/// [`with_entropy`]'s, or production's own
+/// ([`Table::Key`](crate::test_entries::Table::Key)).
 pub fn first() -> Vec<(&'static str, Entry)> {
     vec![client("kept", WORKER, 1, 4_000)]
 }
