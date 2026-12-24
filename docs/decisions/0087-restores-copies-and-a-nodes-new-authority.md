@@ -28,7 +28,7 @@ The options considered:
 - **A sign that was there and is gone.** It counts as a copy (chosen). A new identity can be enrolled, and a twin does harm. A warning alone would leave the twin running.
 - **A sign that is there for the first time.** It is taken in (chosen), since an update of the hypervisor or of ASPIS can bring one. If it counted as a copy, every node would lose its identity in that update.
 - **What a noticed copy may do until it has a new identity.** It signs nothing (chosen). If it went on with the old key, it would sign as the original for as long as a search takes.
-- **The realm's keys after a restore.** Locked until a person confirms (chosen, and open: rule 6). Usable at once would heal a realm without anybody, but a copy made by accident would split it.
+- **The realm's keys after a restore.** Locked until a person confirms (chosen: rule 6). Usable at once would heal a realm without anybody, but a copy made by accident would split it.
 
 Claude drafted this record. **The project owner decided one thing in it,** on 2026-12-22: the realm's keys stay locked after a restore until a person confirms them (rule 6; Q6 of the questions for M4). **Every other choice is Claude's default.**
 
