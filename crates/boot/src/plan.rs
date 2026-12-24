@@ -195,6 +195,13 @@
 //! Any other end of it is what it always is. So is every end if there is a
 //! page: the stub has seen a store then, or a place for one.
 //!
+//! **An entry that needs more cores than there are online**
+//! ([`Plan::on_cores`]) isn't started, and stays so: its turn ends as it
+//! comes, with a line, and so does each start that somebody asks for. The
+//! boot goes on without it, as without one that lacks its manager. The
+//! manifest's check leaves its shares out there (rule 39 of
+//! [`crate::check`]).
+//!
 //! **A [`Want::Fault`] makes a running process fault** ([`Step::Fault`]),
 //! for the test build's monitor. Nothing else follows from it here: the
 //! kernel reports the fault as any other, and the run ends by it.
@@ -445,6 +452,8 @@ pub enum Why {
     Manager(usize),
     /// A condition it waits for wasn't met in time, or stopped holding.
     Condition(usize),
+    /// It needs so many cores online, and there are fewer.
+    TooFewCores(u8),
     /// A step failed, with this error's number.
     Step(Step, u32),
     /// A step's call wasn't answered.
@@ -850,6 +859,9 @@ impl<'m> Text<'m> {
             Why::Condition(c) => {
                 write!(f, "the condition {} doesn't hold", self.condition(c))
             }
+            Why::TooFewCores(needs) => {
+                write!(f, "it needs {needs} cores, and this node has fewer")
+            }
             Why::Step(step, error) => {
                 self.step(f, step)?;
                 write!(f, " failed with error {error}")
@@ -1189,6 +1201,7 @@ pub struct View {
 #[derive(Clone, Copy, Debug)]
 struct Fixed {
     in_order: bool,
+    fewest_cores: u8,
     class: Class,
     critical: bool,
     go_on: bool,
@@ -1532,6 +1545,8 @@ pub struct Plan<P = Supervisor> {
     /// goes on without it if there is nothing for it to do.
     keyed: Option<usize>,
     spares_keyed: bool,
+    /// The cores online, if somebody said how many.
+    cores: Option<usize>,
     /// The watchdog, if the manifest names its driver.
     watchdog: Option<Watch>,
     /// The critical entry that is stuck, once a line has said so.
@@ -1582,6 +1597,7 @@ impl<P: Policy> Plan<P> {
             scale: times,
             keyed: None,
             spares_keyed: false,
+            cores: None,
             watchdog: None,
             stuck: None,
             cause: None,
@@ -1613,6 +1629,7 @@ impl<P: Policy> Plan<P> {
         for (i, e) in m.entries.iter().enumerate() {
             let mut fixed = Fixed {
                 in_order: e.start == Start::InOrder,
+                fewest_cores: e.fewest_cores,
                 class: e.class,
                 critical: e.critical,
                 go_on: e.on_late == OnLate::GoOn,
@@ -1735,6 +1752,12 @@ impl<P: Policy> Plan<P> {
     /// docs). Call it before the first [`Plan::next`].
     pub fn without_disk_key(&mut self) {
         self.spares_keyed = true;
+    }
+
+    /// Says how many cores are online, so that no entry starts that needs
+    /// more (module docs). Call it before the first [`Plan::next`].
+    pub fn on_cores(&mut self, cores: usize) {
+        self.cores = Some(cores);
     }
 
     /// Says `now` whether this boot may restart the node by itself
@@ -2779,7 +2802,7 @@ impl<P: Policy> Plan<P> {
             Why::Manager(m) => return Some(Lack::Up(m)),
             Why::Condition(c) => return Some(Lack::Condition(c)),
             Why::NoAnswer(step) | Why::Step(step, _) => step,
-            Why::RunsUsedUp | Why::NoMoreStarts => return None,
+            Why::TooFewCores(_) | Why::RunsUsedUp | Why::NoMoreStarts => return None,
         };
         let (Step::Mint { manager: m, .. }
         | Step::Allow { manager: m, .. }
@@ -3072,6 +3095,10 @@ impl<P: Policy> Plan<P> {
         let Some(fixed) = self.fixed(i) else {
             return Ready::Never(Why::NoMoreStarts);
         };
+        let needs = fixed.fewest_cores;
+        if self.cores.is_some_and(|online| online < needs.into()) {
+            return Ready::Never(Why::TooFewCores(needs));
+        }
         let since = self.live[i].since;
         let mut go = true;
         let mut late = None;

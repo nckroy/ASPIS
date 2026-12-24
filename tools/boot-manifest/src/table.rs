@@ -227,6 +227,7 @@ impl Entry {
                 executable: str(executable),
                 role: None,
                 start: types::Start::InOrder,
+                fewest_cores: 1,
                 waits: Seq::default(),
                 ready_within_ms: READY_WITHIN_MS,
                 on_late: types::OnLate::Hold,
@@ -290,6 +291,13 @@ impl Entry {
     pub fn on_request(mut self) -> Entry {
         self.record.start = types::Start::OnRequest;
         self.after_previous = false;
+        self
+    }
+
+    /// A node with fewer than `n` cores leaves it out, and its log says so.
+    /// For one that doesn't fit beside the others on fewer.
+    pub fn fewest_cores(mut self, n: u8) -> Entry {
+        self.record.fewest_cores = n;
         self
     }
 

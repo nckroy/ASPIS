@@ -572,6 +572,7 @@ fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
     if !supervision.keyed {
         plan.without_disk_key();
     }
+    plan.on_cores(starts.cores.len());
     let mut settling = Settling::new(m, scale, now_ms());
     if supervision.reboots.limit().is_none() {
         plan.may_arm(true, now_ms());

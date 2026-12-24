@@ -48,6 +48,9 @@ workspace = true
 name = "diskless"
 
 [[test]]
+name = "few_cores"
+
+[[test]]
 name = "check"
 path = "tests/check.rs"
 

@@ -141,6 +141,9 @@ kinds! {
         Reason::RemoteNotNetwork => "remote-not-network",
         Reason::RemoteNotTaken => "remote-not-taken",
         Reason::RemoteLocal => "remote-local",
+        Reason::BadFewestCores => "bad-fewest-cores",
+        Reason::CriticalLeftOut => "critical-left-out",
+        Reason::NeedsLeftOut => "needs-left-out",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
         Reason::RestoreWithoutService => "restore-without-service",
@@ -404,12 +407,18 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
     let bank = pieces.map(|p| p + (1 << JOB_BITS)).sum::<u64>();
     assert!(bank == sums.bank && bank <= 1 << BANK_BITS, "the bank");
 
-    // No core is promised more than all of its time.
+    // No core is promised more than all of its time, by the entries that a
+    // node with so many cores starts.
     let part = |(budget, period): (u64, u64)| budget as f64 / period as f64;
     for cores in cores {
         for core in 0..cores {
             let of = |e: &Entry<'_>| share_on(&e.jobs.shares, core, cores).map_or(0.0, part);
-            let mut all: f64 = entries.iter().map(of).sum();
+            let here = || {
+                entries
+                    .iter()
+                    .filter(|e| usize::from(e.fewest_cores) <= cores)
+            };
+            let mut all: f64 = here().map(of).sum();
             if core == 0 {
                 let monitor = (flavor == Flavor::Test).then_some(MONITOR_SHARE);
                 let root = ROOT_SHARES.into_iter().chain(monitor);
@@ -417,7 +426,7 @@ fn promises(m: &Manifest<'_>, sums: &Sums, cores: impl Iterator<Item = usize>, f
                 all += root.map(|(b, p)| part((b.into(), p.into()))).sum::<f64>();
             }
             assert!(all < 1.0 + 1e-6, "{all} of core {core} of {cores}");
-            entries.iter().for_each(|e| guarded(e, core, cores));
+            here().for_each(|e| guarded(e, core, cores));
         }
     }
 
@@ -535,6 +544,15 @@ fn supervision(m: &Manifest<'_>, entries: &[Entry<'_>], find: impl Fn(&str) -> u
         assert!(
             !e.critical || needs.iter().all(|&n| entries[n].critical),
             "left behind"
+        );
+        // One that starts has what it needs, whatever the node's cores.
+        assert!(e.fewest_cores > 0 && e.fewest_cores < 9, "never started");
+        assert!(!e.critical || e.fewest_cores == 1, "left out");
+        assert!(
+            needs
+                .iter()
+                .all(|&n| entries[n].fewest_cores <= e.fewest_cores),
+            "it needs one that is left out"
         );
         if let Some(ms) = e.liveness_ms {
             // A quarter of it is a second, and there is a session to ask on.
@@ -1098,6 +1116,21 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     ms[8] = 0;
     ms[7] = 499;
     add("short-phase", 0, &with_phases(manifest(), ms));
+
+    // A client that only a node with two cores starts, and each way to get
+    // that wrong.
+    let cores: &[(&str, usize, u8, bool)] = &[
+        ("fewest-cores", CLIENT, 2, false),
+        ("no-fewest-cores", CLIENT, 0, false),
+        ("too-many-fewest-cores", CLIENT, 9, false),
+        ("critical-left-out", CLIENT, 2, true),
+        ("needs-left-out", STORE, 2, false),
+    ];
+    for &(name, i, fewest, critical) in cores {
+        let mut e = entries();
+        (e[i].fewest_cores, e[i].critical) = (fewest, critical);
+        add(name, TEST, &manifest_of(e));
+    }
 
     // The storage server, last of all, and each way to get its page wrong.
     let storage: &[(&str, Change)] = &[

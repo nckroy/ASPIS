@@ -2409,6 +2409,7 @@ fn kind(line: Line) -> &'static str {
             How::NotStarted(why) => match why {
                 Why::Manager(_) => "not started: manager",
                 Why::Condition(_) => "not started: condition",
+                Why::TooFewCores(_) => "not started: cores",
                 Why::Step(..) => "not started: step",
                 Why::NoAnswer(_) => "not started: no answer",
                 Why::NoMoreStarts => "not started: no more",

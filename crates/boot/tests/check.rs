@@ -2077,6 +2077,81 @@ fn the_trusted_core() {
     }
 }
 
+#[test]
+fn rule_39_what_few_cores_leave_out() {
+    let with = |i: usize, change: fn(&mut Entry<'static>)| {
+        let mut e = entries();
+        change(&mut e[i]);
+        manifest_of(e)
+    };
+    // The client needs the store and the gate, and nobody needs the client.
+    passes(&with(CLIENT, |e| e.fewest_cores = 8));
+    for (i, change, reason) in [
+        (
+            CLIENT,
+            (|e| e.fewest_cores = 0) as fn(&mut Entry<'static>),
+            Reason::BadFewestCores,
+        ),
+        (CLIENT, |e| e.fewest_cores = 9, Reason::BadFewestCores),
+        (
+            CLIENT,
+            |e| (e.fewest_cores, e.critical) = (2, true),
+            Reason::CriticalLeftOut,
+        ),
+    ] {
+        assert_eq!(refusal(&with(i, change)), at(i, reason));
+    }
+    // Who can't start without one needs as many cores.
+    let both = |store, client| {
+        let mut e = entries();
+        (e[STORE].critical, e[STORE].class) = (false, Class::Restart);
+        (e[STORE].fewest_cores, e[CLIENT].fewest_cores) = (store, client);
+        manifest_of(e)
+    };
+    passes(&both(3, 3));
+    passes(&both(3, 4));
+    assert_eq!(refusal(&both(3, 2)), at(CLIENT, Reason::NeedsLeftOut));
+}
+
+/// The same for the maker of a condition, and not for one that is only waited
+/// for: such a wait is over when nothing starts it.
+#[test]
+fn rule_39_a_wait_for_what_is_left_out() {
+    let of = |w: Wait<'static>, waiter| {
+        let (mut made, mut waits) = (entry("made"), entry("waits"));
+        made.fewest_cores = 2;
+        waits.fewest_cores = waiter;
+        waits.waits = seq(vec![w]);
+        let mut m = manifest_of(vec![made, waits]);
+        m.conditions = seq(vec![Condition {
+            name: s("open"),
+            entry: s("made"),
+            detail: 1,
+            within_ms: 1_000,
+        }]);
+        m
+    };
+    let open = || Wait::Condition(s("open"));
+    assert_eq!(refusal(&of(open(), 1)), at(1, Reason::NeedsLeftOut));
+    passes(&of(open(), 2));
+    passes(&of(Wait::Ready(s("made")), 1));
+}
+
+/// An entry that a node leaves out takes nothing of its cores.
+#[test]
+fn rule_39_its_shares_count_where_it_starts() {
+    let with = |fewest| {
+        let mut big = entry("big");
+        big.fewest_cores = fewest;
+        big.jobs.shares = seq(vec![share(1, 90_000, 100_000)]);
+        manifest_of(vec![big])
+    };
+    // Beside the root server on the only core, 90% is too much.
+    let full = Reason::CoreFull { core: 0, cores: 1 };
+    assert_eq!(refusal(&with(1)), at(0, full));
+    passes(&with(2));
+}
+
 /// Each reason reads as a sentence after an entry's name, on one line.
 #[test]
 fn reasons_read_as_sentences() {
@@ -2122,6 +2197,9 @@ fn reasons_read_as_sentences() {
         Reason::RemoteNotNetwork,
         Reason::RemoteNotTaken,
         Reason::RemoteLocal,
+        Reason::BadFewestCores,
+        Reason::CriticalLeftOut,
+        Reason::NeedsLeftOut,
     ] {
         let t = r.to_string();
         assert!(

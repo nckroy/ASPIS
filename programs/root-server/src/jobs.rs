@@ -103,7 +103,10 @@ fn make(e: &Entry<'_>, place: usize, root: &Job, records: u64, rows: &Rows, core
     if let Err(e) = made {
         panic!("can't make the job of {name}: {e:?}");
     }
-    for (here, core) in cores.iter() {
+    // An entry that this node has too few cores for isn't started, so it gets
+    // no share, for which the checks saw to no room (`aspis_boot::check`).
+    let starts = usize::from(e.fewest_cores) <= cores.len();
+    for (here, core) in cores.iter().filter(|_| starts) {
         if let Some((budget, period)) = share_on(&e.jobs.shares, here, cores.len()) {
             let r = job::Calls::set_share(root, Slot(service), core.number, budget, period);
             if let Err(e) = r {

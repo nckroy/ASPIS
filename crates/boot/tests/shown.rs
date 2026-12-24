@@ -51,6 +51,10 @@ fn all() -> Vec<(Now, &'static str)> {
             Now::Ungranted(1),
             "ended: store never gave it its grants again",
         ),
+        (
+            Now::TooFewCores(2),
+            "not started: it needs 2 cores, and this node has fewer",
+        ),
     ]
 }
 

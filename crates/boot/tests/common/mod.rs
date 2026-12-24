@@ -112,6 +112,7 @@ pub fn entry(name: &str) -> Entry<'static> {
         executable: s("server"),
         role: None,
         start: Start::InOrder,
+        fewest_cores: 1,
         waits: Seq::default(),
         ready_within_ms: 5_000,
         on_late: OnLate::Hold,

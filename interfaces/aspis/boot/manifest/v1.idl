@@ -350,6 +350,10 @@ interface manifest {
         /// that table lists its role as a node service.
         [nonzero] role: u16?,
         start: start,
+        /// The fewest cores of a node on which it starts: 1, unless it doesn't
+        /// fit beside the others on fewer. A node with fewer cores leaves it
+        /// out, and its log says so.
+        fewest_cores: u8,
         waits: seq<wait, max_waits>,
         /// How long it may take to be ready, from its start.
         ready_within_ms: u32,

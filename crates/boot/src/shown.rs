@@ -40,6 +40,8 @@ pub enum Now {
     Unanswering,
     /// It wasn't started, for want of this.
     Without(On),
+    /// It wasn't started: it needs so many cores, and there are fewer.
+    TooFewCores(u8),
     /// It wasn't started: a step of the start didn't go well. The log says
     /// which.
     Failed,
@@ -88,6 +90,7 @@ impl From<View> for Shown {
                 How::NotStarted(why) => match why {
                     Why::Manager(m) => Now::Without(On::Ready(m)),
                     Why::Condition(c) => Now::Without(On::Condition(c)),
+                    Why::TooFewCores(needs) => Now::TooFewCores(needs),
                     Why::Step(..) | Why::NoAnswer(_) => Now::Failed,
                     Why::RunsUsedUp => Now::RunsUsedUp,
                     Why::NoMoreStarts => Now::NoMoreStarts,
@@ -125,6 +128,7 @@ impl Shown {
             Now::SaidFailed(detail) => (20, detail),
             Now::CutOff => (21, 0),
             Now::Ungranted(m) => (22, place(m)),
+            Now::TooFewCores(needs) => (23, needs.into()),
         };
         u64::from(n) << 32 | u64::from(kind) << 16 | u64::from(self.run)
     }
@@ -156,6 +160,7 @@ impl Shown {
             20 => Now::SaidFailed(n),
             21 => Now::CutOff,
             22 => Now::Ungranted(n as usize),
+            23 => Now::TooFewCores(u8::try_from(n).ok()?),
             _ => return None,
         };
         Some(Shown {
@@ -225,6 +230,12 @@ impl fmt::Display for Text<'_> {
                     On::Ready(e) => f.write_str(self.entries.get(e).copied().unwrap_or("?")),
                     On::Condition(_) => self.on(f, on),
                 }
+            }
+            Now::TooFewCores(needs) => {
+                write!(
+                    f,
+                    "not started: it needs {needs} cores, and this node has fewer"
+                )
             }
             Now::Failed => f.write_str("not started: the start failed"),
             Now::RunsUsedUp => f.write_str("not started: it has had every run there is"),

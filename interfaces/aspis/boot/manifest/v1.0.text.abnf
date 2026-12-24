@@ -188,6 +188,9 @@ t-entry--role---value = json-uint
     ; constraint: at most 65535
     ; constraint: not 0
 t-entry--start = %x22 %s"start" %x22 ":" t-start
+t-entry--fewest-cores = %x22 %s"fewest_cores" %x22 ":" t-entry--fewest-cores---value
+t-entry--fewest-cores---value = json-uint
+    ; constraint: at most 255
 t-entry--waits = %x22 %s"waits" %x22 ":" t-entry--waits---value
 t-entry--waits---value = "[" [ t-wait *7( "," t-wait ) ] "]"
 t-entry--ready-within-ms = %x22 %s"ready_within_ms" %x22 ":" t-entry--ready-within-ms---value
@@ -222,21 +225,22 @@ t-entry--never-debug = %x22 %s"never_debug" %x22 ":" json-bool
 t-entry---a1 = "," t-entry--executable t-entry---a2
 t-entry---a2 = [ "," t-entry--role ] t-entry---a3
 t-entry---a3 = "," t-entry--start t-entry---a4
-t-entry---a4 = "," t-entry--waits t-entry---a5
-t-entry---a5 = "," t-entry--ready-within-ms t-entry---a6
-t-entry---a6 = "," t-entry--on-late t-entry---a7
-t-entry---a7 = "," t-entry--jobs t-entry---a8
-t-entry---a8 = "," t-entry--thread t-entry---a9
-t-entry---a9 = "," t-entry--serves t-entry---a10
-t-entry---a10 = "," t-entry--grants t-entry---a11
-t-entry---a11 = "," t-entry--routes t-entry---a12
-t-entry---a12 = "," t-entry--namespace t-entry---a13
-t-entry---a13 = [ "," t-entry--systype ] t-entry---a14
-t-entry---a14 = "," t-entry--environment t-entry---a15
-t-entry---a15 = "," t-entry--class t-entry---a16
-t-entry---a16 = "," t-entry--critical t-entry---a17
-t-entry---a17 = [ "," t-entry--restart-bound ] t-entry---a18
-t-entry---a18 = [ "," t-entry--liveness-ms ] "," t-entry--stops "," t-entry--lifecycle "," t-entry--stop-within-ms "," t-entry--never-debug
+t-entry---a4 = "," t-entry--fewest-cores t-entry---a5
+t-entry---a5 = "," t-entry--waits t-entry---a6
+t-entry---a6 = "," t-entry--ready-within-ms t-entry---a7
+t-entry---a7 = "," t-entry--on-late t-entry---a8
+t-entry---a8 = "," t-entry--jobs t-entry---a9
+t-entry---a9 = "," t-entry--thread t-entry---a10
+t-entry---a10 = "," t-entry--serves t-entry---a11
+t-entry---a11 = "," t-entry--grants t-entry---a12
+t-entry---a12 = "," t-entry--routes t-entry---a13
+t-entry---a13 = "," t-entry--namespace t-entry---a14
+t-entry---a14 = [ "," t-entry--systype ] t-entry---a15
+t-entry---a15 = "," t-entry--environment t-entry---a16
+t-entry---a16 = "," t-entry--class t-entry---a17
+t-entry---a17 = "," t-entry--critical t-entry---a18
+t-entry---a18 = [ "," t-entry--restart-bound ] t-entry---a19
+t-entry---a19 = [ "," t-entry--liveness-ms ] "," t-entry--stops "," t-entry--lifecycle "," t-entry--stop-within-ms "," t-entry--never-debug
 
 ; condition
 t-condition = "{" t-condition--name "," t-condition--entry "," t-condition--detail "," t-condition--within-ms "}"

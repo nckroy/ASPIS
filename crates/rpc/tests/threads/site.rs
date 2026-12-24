@@ -485,7 +485,11 @@ impl Town {
             // It copies a request at once.
             copier: k.copier(FIRST[1] as u64 + 2),
             room: Vec::leak(vec![0; FIRST[1] * 4_096 + 64]),
-            buffers: Vec::leak((0..LIMITS.grants).map(|_| buffer(lent, FIRST[0]).0).collect()),
+            buffers: Vec::leak(
+                (0..LIMITS.grants)
+                    .map(|_| buffer(lent, FIRST[0]).0)
+                    .collect(),
+            ),
             loans: Vec::leak(vec![Loan::Lost; LIMITS.grants as usize]),
             shares: Table {
                 total: LIMITS.grants.into(),

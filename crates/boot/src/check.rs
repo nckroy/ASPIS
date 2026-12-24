@@ -48,6 +48,7 @@
 //! | 36 | A path prefix leads to the root that its path says. With a grant on the name service that names no object, `//` and what is below it takes the role [`NETWORK_ROLE`], and every other path no role |
 //! | 37 | The page with the disk's key goes to one entry, whose program is the storage server ([`DISK_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug` and stops in the phase `storage`, after which the page is cleared |
 //! | 38 | Only the network server has a grant marked `remote`, by its program ([`NETWORK_PROGRAM`]). The grant's endpoint takes such grants, and no interface that it allows is `[local]` or `[kernel]`: what comes with it comes from other nodes |
+//! | 39 | `fewest_cores` is 1 to 8, and 1 for a critical entry. An entry has no less than one it can't start without: a manager of its, one that offers it a session, or the maker of a condition it waits for. Rule 5 leaves an entry out where there are fewer cores than it needs |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -576,6 +577,14 @@ pub enum Reason {
     /// A grant marked `remote` allows an interface that is `[local]` or
     /// `[kernel]`.
     RemoteLocal,
+    // Rule 39.
+    /// `fewest_cores` isn't one of 1 to [`MAX_CORES`].
+    BadFewestCores,
+    /// The entry is critical, and a node with few cores leaves it out.
+    CriticalLeftOut,
+    /// A node starts the entry with fewer cores than one that it can't start
+    /// without.
+    NeedsLeftOut,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -707,6 +716,9 @@ impl fmt::Display for Reason {
             RemoteNotNetwork => "has a grant for other nodes' calls, and isn't the network server",
             RemoteNotTaken => "has a grant for other nodes' calls to a server that takes none",
             RemoteLocal => "has a grant for other nodes' calls of an interface of this node alone",
+            BadFewestCores => "needs a number of cores that isn't one of 1 to 8",
+            CriticalLeftOut => "is critical, and is left out of a node with few cores",
+            NeedsLeftOut => "needs an entry that is left out of a node with as few cores",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -736,6 +748,7 @@ struct Row<'a> {
     in_order: bool,
     once: bool,
     critical: bool,
+    fewest_cores: u8,
     stops: StopPhase,
     serves: Seq<'a, Served<'a>>,
 }
@@ -755,6 +768,7 @@ impl<'a> Rows<'a> {
                 in_order: e.start == Start::InOrder,
                 once: e.class == Class::Once,
                 critical: e.critical,
+                fewest_cores: e.fewest_cores,
                 stops: e.stops,
                 serves: e.serves,
             });
@@ -816,6 +830,12 @@ pub fn check(m: &Manifest<'_>, inputs: &Inputs<'_>) -> Result<Sums, Refusal> {
         is(restarts(&e))?;
         if e.class == Class::Reboot && !e.critical {
             return Err(at(i, Reason::RebootNotCritical));
+        }
+        if !(1..=MAX_CORES).contains(&e.fewest_cores.into()) {
+            return Err(at(i, Reason::BadFewestCores));
+        }
+        if e.critical && e.fewest_cores > 1 {
+            return Err(at(i, Reason::CriticalLeftOut));
         }
     }
     once(m)?;
@@ -1197,7 +1217,7 @@ fn restarts(e: &Entry<'_>) -> Result<(), Reason> {
     Ok(())
 }
 
-/// Rules 32 and 35, and rule 16 for managers. Every name is an entry's by now
+/// Rules 32, 35 and 39, and rule 16 for managers. Every name is an entry's by now
 /// ([`order`]), but for the watchdog's.
 fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
     let watchdog = match &m.watchdog {
@@ -1223,14 +1243,20 @@ fn critical(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
             if e.critical && !r.critical {
                 return Err(at(i, Reason::NeedsUncritical));
             }
+            if e.fewest_cores < r.fewest_cores {
+                return Err(at(i, Reason::NeedsLeftOut));
+            }
         }
-        for w in e.waits.iter().filter(|_| e.critical) {
+        for w in e.waits.iter() {
             let Wait::Condition(name) = w else { continue };
             let c = m.conditions.iter().find(|c| c.name == name);
             let c = c.ok_or(at(i, Reason::UnknownCondition))?;
             let maker = rows.find(&c.entry).ok_or(whole(Reason::UnknownEntry))?;
-            if !maker.1.critical {
+            if e.critical && !maker.1.critical {
                 return Err(at(i, Reason::NeedsUncritical));
+            }
+            if e.fewest_cores < maker.1.fewest_cores {
+                return Err(at(i, Reason::NeedsLeftOut));
             }
         }
     }
@@ -1645,7 +1671,8 @@ pub fn share_on<'a>(shares: &Seq<'a, EntryShare>, core: usize, cores: usize) -> 
 }
 
 /// Rule 5, and rule 30's room for a spare context, for `cores` cores online,
-/// by the kernel's own arithmetic (`ksched::share`).
+/// by the kernel's own arithmetic (`ksched::share`). An entry that isn't
+/// started with so few cores takes nothing (rule 39).
 fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal> {
     for core in 0..cores {
         let mut used = Used::EMPTY;
@@ -1659,7 +1686,8 @@ fn shares(m: &Manifest<'_>, cores: usize, flavor: Flavor) -> Result<(), Refusal>
                 add(b.into(), p.into()).map_err(|_| whole(full))?;
             }
         }
-        for (i, e) in m.entries.iter().enumerate() {
+        let entries = m.entries.iter().enumerate();
+        for (i, e) in entries.filter(|(_, e)| usize::from(e.fewest_cores) <= cores) {
             let share = share_on(&e.jobs.shares, core, cores);
             if let Some((b, p)) = share {
                 add(b, p).map_err(|_| at(i, full))?;
