@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use aspis_policy_load::worst::{self, *};
 use aspis_policy_load::{
-    ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, REQUEST, Refused, TEXT, WORDS, context,
-    count, shape,
+    ALL_PARTS, ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, REQUEST, Refused, TEXT, WORDS,
+    context, count, shape,
 };
 use aspis_rt::heap::{Arenas, Clearing, Counted, ThreadPointer};
 use aspis_rt::thread::{install_main_stack, stack_left};
@@ -213,13 +213,17 @@ fn loaded(text: &str, bound: usize) {
 fn full(text: &str) {
     let mut p = warm();
     let before = now();
-    let whole = ALL_WORDS / count(text.as_bytes());
+    let whole = ALL_WORDS / WORDS;
     let load = |p: &mut Policies, n: usize| p.load(Kind::Policy, &n.to_string(), text);
     let all = || (0..whole).try_for_each(|n| load(&mut p, n));
     measured("the full set", TOGETHER, all).unwrap();
     let kept = now() - before;
     say(&format!("    {:?}, which keep {kept} octets", p.sizes()));
-    assert!(p.sizes().words > ALL_WORDS - whole * 16, "{:?}", p.sizes());
+    let of = p.sizes();
+    assert!(
+        of.words > ALL_WORDS - whole * 16 || of.parts > ALL_PARTS - whole * 4,
+        "{of:?}"
+    );
     assert!(kept <= KEPT, "{kept} octets, more than {KEPT}");
 
     decide(&p, &filled(&long_names()));
@@ -290,7 +294,7 @@ fn large() {
 
 fn request_of(context: Context) -> Request {
     #[expect(clippy::disallowed_methods, reason = "a constant")]
-    let kind: EntityTypeName = "A".parse().unwrap();
+    let kind: EntityTypeName = "User".parse().unwrap();
     let uid = |id| EntityUid::from_type_name_and_id(kind.clone(), EntityId::new(id));
     Request::new(uid("a"), uid("b"), uid("c"), context, None).unwrap()
 }

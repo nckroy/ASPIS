@@ -3111,3 +3111,61 @@ fn tcp_client_checks_catch_a_wrong_client() {
         });
     }));
 }
+
+/// `policy-text`'s seeds at a limit are accepted, and those past it are
+/// refused for it. Policies that call Cedar's extensions are judged too.
+#[test]
+fn policy_text_knows_each_limit() {
+    use fuzz_gate::policy_targets::{text_kinds, text_seeds};
+    let seeds = text_seeds();
+    let kind = |name: &str| {
+        let seed = seeds.iter().find(|(n, _)| n == name);
+        text_kinds(&seed.unwrap_or_else(|| panic!("no seed {name}")).1)[0]
+    };
+    let mut names: Vec<_> = seeds.iter().map(|(n, _)| n.as_str()).collect();
+    for (limit, past) in [
+        ("octets", "too-long"),
+        ("words", "too-many-words"),
+        ("parts", "many-parts"),
+        ("doubled", "many-parts"),
+        ("pattern", "long-patterns"),
+        ("string", "long-string"),
+        ("listed", "many-listed"),
+        ("depth", "unreadable"),
+        ("context-octets", "context-too-long"),
+        ("context-values", "too-many-values"),
+        ("context-levels", "too-deep"),
+        ("context-text", "context-long-string"),
+        ("context-name", "context-long-string"),
+    ] {
+        let of = |end| format!("{limit}-{end}");
+        let good = if limit.starts_with("context") {
+            "context"
+        } else {
+            assert_eq!(kind(&format!("new-{}", of("past"))), past, "{limit}");
+            "policy"
+        };
+        assert_eq!(
+            (kind(&of("at")), kind(&of("past"))),
+            (good, past),
+            "{limit}"
+        );
+        names.retain(|n| *n != of("at") && *n != of("past") && *n != format!("new-{limit}-past"));
+    }
+    // Far past it, not one.
+    names.retain(|n| *n != "brackets-past");
+    let ends = |n: &&&str| n.ends_with("-at") || n.ends_with("-past");
+    assert_eq!(names.iter().find(ends), None, "a limit that isn't above");
+    for name in [
+        "ip",
+        "decimal",
+        "datetime",
+        "duration",
+        "extension-of-a-list",
+        "constants",
+        "conditions",
+        "is-in",
+    ] {
+        assert_eq!(kind(name), "policy", "{name}");
+    }
+}

@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 
 use crate::{
-    ALL_LISTED, ALL_PATTERNS, ALL_WORDS, LISTED, PATTERNS, REQUEST, STRING, TEXT, VALUES, WORDS,
-    count, shape,
+    ALL_LISTED, ALL_PARTS, ALL_PATTERNS, ALL_WORDS, Kind, LISTED, PARTS, PATTERNS, Policies,
+    REQUEST, Refused, STRING, Size, TEXT, VALUES, WORDS, count, shape,
 };
 
 /// Octets of heap that nothing may pass, worked out from Cedar's types: one
@@ -82,7 +82,23 @@ pub const NESTS: &[(&str, &str, &str)] = &[
     ("(", "context", ").a"),
     ("(", "context", " has a)"),
     ("(", "\"a\"", " like \"a\")"),
+    ("(", "principal", " is User)"),
+    // These double what is inside, so the parts end them, not the depth.
+    TWICE,
 ];
+
+/// Cedar evaluates what is inside of it twice. The principal is a `User`.
+pub const TWICE: (&str, &str, &str) = (
+    "(if ",
+    "true",
+    " then principal else principal) is User in principal",
+);
+
+/// `inner` inside `times` of [`TWICE`].
+pub fn twice(inner: &str, times: usize) -> String {
+    let (before, _, behind) = TWICE;
+    before.repeat(times) + inner + &behind.repeat(times)
+}
 
 /// The expression inside `times` of one of [`NESTS`].
 pub fn nested((before, inner, behind): (&str, &str, &str), times: usize) -> String {
@@ -96,10 +112,41 @@ pub fn nested_most(nest: (&str, &str, &str)) -> String {
     nested(nest, (WORDS - words(0)) / (words(1) - words(0)))
 }
 
-/// Short clauses, each a node of its own: `!` and a comparison.
+/// Short clauses, each a node of its own, as many as the parts let.
 pub fn comparisons() -> String {
-    let text = closed("[1<1", ",1<1", WORDS - 1);
-    text.replace(" };", "] };")
+    let text = |n: usize| format!("{INSIDE}[1<1{}] }};", ",1<1".repeat(n));
+    most(text)
+}
+
+/// An expression of `n` parts, in few words: a list of comparisons, and of
+/// numbers for the rest.
+pub fn of_parts(n: usize) -> String {
+    let more = n - 1;
+    let mut members = vec!["1<1"; more / 3];
+    members.extend(vec!["1"; more % 3]);
+    format!("[{}]", members.join(","))
+}
+
+/// What a text takes of the limits, if it is within them.
+fn size(text: &str) -> Result<Size, Refused> {
+    let mut p = Policies::new();
+    p.load(Kind::Policy, "p", text).map(|()| p.sizes())
+}
+
+/// The longest of the texts that `text` makes for a number from 1 on that is
+/// within every limit. Each step costs the same.
+fn most(text: impl Fn(usize) -> String) -> String {
+    let [one, two] = [1, 2].map(|n| size(&text(n)).expect("a small one"));
+    let left = |of: fn(Size) -> usize, all: usize| {
+        let each = of(two) - of(one);
+        (all - of(one)).checked_div(each).unwrap_or(usize::MAX)
+    };
+    // One more, since the first few can cost more than the rest.
+    let mut n = 2 + left(|s| s.words, WORDS).min(left(|s| s.parts, PARTS));
+    while size(&text(n)).is_err() {
+        n -= 1;
+    }
+    text(n)
 }
 
 /// Objects inside one another, as deep as a list in a request can hold them.
@@ -238,16 +285,25 @@ fn joined(more: &str, n: usize) -> String {
     groups.join("||")
 }
 
-/// A policy with `first`, and with `more` as often as the words let it, all
+/// A policy with `first`, and with `more` as often as the limits let it, all
 /// by "or". Each of them is evaluated, since none is true.
 pub fn either(first: &str, more: &str) -> String {
-    let text = |n| format!("{INSIDE}{first}||{} }};", joined(more, n));
-    let words = |n| count(text(n).as_bytes());
-    let mut n = (WORDS - words(1)) / count(more.as_bytes()) + 1;
-    while words(n) > WORDS {
-        n -= 1;
-    }
-    text(n)
+    most(|n| format!("{INSIDE}{first}||{} }};", joined(more, n)))
+}
+
+/// A policy with `first`, and with `more` as often as the limits let it, as
+/// the members of an object, which takes fewer parts than "or" and no depth.
+/// That is inside `times` of [`TWICE`], which evaluates it 2 to the power of
+/// `times` times. None of it is true.
+pub fn doubled(first: &str, more: &str, times: usize) -> String {
+    most(|n| {
+        let members: Vec<_> = (0..n).map(|i| format!("a{i}:{more}")).collect();
+        let object = format!("{{{}}}==1", members.join(","));
+        let inside = twice(&object, times);
+        // What doubles is true in the end.
+        let not = if times > 0 { "!" } else { "" };
+        format!("{INSIDE}{first}||{not}({inside}) }};")
+    })
 }
 
 /// A list whose members differ only behind all of the request, as many times
@@ -266,14 +322,32 @@ pub fn sorted(each: usize) -> String {
     format!("[{}]==1", all.join(","))
 }
 
+/// A list with one member that has all of the values that fit, in `a`, and
+/// `s`, if there is any.
+pub fn whole(part: &str, s: &str) -> String {
+    let more = if s.is_empty() {
+        String::new()
+    } else {
+        format!(",\"s\":\"{s}\"")
+    };
+    let (values, octets) = (VALUES - 3, REQUEST - 9 - more.len());
+    format!(r#"{{"a":[{}]{more}}}"#, object(part, values, octets, "1"))
+}
+
 /// Comparisons of large values, as many as fit into all policies: of objects
 /// that differ at their end, of lists that are the same, and lists that Cedar
-/// sorts. The last ones have the longest patterns as well.
+/// sorts. The last ones have the longest patterns as well, and are inside of
+/// what evaluates them more than once.
+///
+/// **`containsAll` costs most:** it compares the first and the last member of
+/// both lists, and an order between two values isn't quicker if they are one
+/// and the same, as `==` is.
 pub fn large() -> Vec<Slow> {
     const EQUAL: &str = "context.a==context.b";
     // Of what is the same, so that these aren't true either.
     const UNEQUAL: &str = "context.a!=context.b";
     const NOT_ALL_OF: &str = "!context.a.containsAll(context.b)";
+    const ALL_OF_ITSELF: &str = "context.a.containsAll(context.a)";
     let slow = |name: String, first: &str, more: &str, context: String| Slow {
         name,
         policies: vec![either(first, more); ALL_WORDS / WORDS],
@@ -308,13 +382,35 @@ pub fn large() -> Vec<Slow> {
         }
     }
     let pattern = format!("context.s like \"*{}c\"", "a".repeat(PATTERNS - 2));
+    let everything = format!("{pattern}||{}", sorted(1));
+    let long = "a".repeat(STRING);
     all.push(slow(
         "patterns, sorted by 1, ==".into(),
-        &format!("{pattern}||{}", sorted(1)),
+        &everything,
         EQUAL,
-        halves(&long_names(), &"a".repeat(STRING)),
+        halves(&long_names(), &long),
     ));
+    // One level less, since they are in a list too.
+    let names = long_names();
+    let (_, names) = names.split_once(':').expect("a name");
+    let names = names.strip_suffix('}').expect("an object");
+    for (what, first, part, times) in [
+        ("numbers", "false", "1", 0),
+        ("long names", "false", names, 0),
+        ("long names", "false", names, 1),
+        ("long names", "false", names, 3),
+        ("long names", "false", names, 5),
+        ("long names, patterns, sorted by 1", &everything, names, 0),
+        ("long names, patterns, sorted by 1", &everything, names, 1),
+    ] {
+        all.push(Slow {
+            name: format!("one member of {what}, containsAll, doubled {times} times"),
+            policies: vec![doubled(first, ALL_OF_ITSELF, times); ALL_WORDS / WORDS],
+            context: whole(part, &long),
+        });
+    }
     assert_eq!(ALL_PATTERNS / PATTERNS, ALL_WORDS / WORDS);
     assert_eq!(ALL_LISTED / LISTED, ALL_WORDS / WORDS);
+    assert_eq!(ALL_PARTS / PARTS, ALL_WORDS / WORDS);
     all
 }
