@@ -9,9 +9,9 @@ mod common;
 
 use aspis_ip_server::{
     Note,
-    link::{Lie as Known, TURN_MS, Why},
+    link::{CALL_MS, Lie as Known, ROUND, TURN_MS, Why},
 };
-use aspis_net::testing::{Frame, PEER_MAC, link_option, neighbor};
+use aspis_net::testing::{Frame, PEER_MAC, link_option, neighbor, udp};
 use aspis_session::testing::Fault;
 use common::{
     ACCEPTED, FAR, NEAR, NO_ADDRESS, NO_ROUTE, PORT, SECOND, World,
@@ -320,7 +320,7 @@ fn a_slow_driver_has_one_second_for_a_whole_request() {
 /// together. It is lost then, so that it can't do this again and again.
 #[test]
 fn a_slow_driver_has_two_seconds_for_a_whole_turn() {
-    for (delay, calls) in [(990, 3), (900, 3), (150, 14)] {
+    for (delay, calls) in [(990, 3), (900, 3), (450, 5)] {
         let mut w = World::up();
         solicit(&w);
         w.card.borrow_mut().delay = delay;
@@ -344,7 +344,7 @@ fn a_slow_driver_has_two_seconds_for_a_whole_turn() {
 fn a_driver_that_takes_its_time_is_kept() {
     let mut w = World::up();
     solicit(&w);
-    w.card.borrow_mut().delay = 120;
+    w.card.borrow_mut().delay = 300;
     let longest = longest_turn(&w, 20);
     assert!((SECOND..TURN_MS).contains(&longest), "{longest} ms");
     assert!(whys(&w).is_empty());
@@ -352,6 +352,63 @@ fn a_driver_that_takes_its_time_is_kept() {
     let mut c = w.tester();
     w.run_for(SECOND);
     crosses(&mut w, &mut c);
+}
+
+/// A slow machine, and somebody who fills every receive slot before each turn
+/// with frames that are dropped as bad. What the server spends on them, and
+/// on a client's request, is its own time and not the driver's: an honest
+/// driver is never lost for it, and the clients are served.
+#[test]
+fn a_flood_on_a_slow_machine_is_no_fault_of_the_drivers() {
+    let mut w = World::up();
+    let mut c = w.tester();
+    crosses(&mut w, &mut c);
+    let generation = c.state().generation;
+    let mac = w.card.borrow().mac;
+    let mut bad = Frame::new(w.address(), 64, 17, udp(PORT, 9, &[7; 1_400])).from(FAR);
+    (bad.sum, bad.to.0) = (false, mac);
+    // 32 copies are nearly two seconds, and the 16 of a request nearly one.
+    w.watch.cost.set(60);
+    w.card.borrow_mut().delay = 30;
+    let all: Vec<_> = (0..16).map(|n| go(32 + n, 1_000, NEAR)).collect();
+    let mut longest = 0;
+    for turn in 0..200 {
+        while w.arrive(&bad) {}
+        longest = longest.max(longest_turn(&w, 1));
+        assert!(whys(&w).is_empty(), "turn {turn}: {:?}", whys(&w));
+        if turn % 20 == 19 {
+            assert_eq!(c.send(&all).unwrap(), [ACCEPTED; 16], "turn {turn}");
+            assert!(whys(&w).is_empty(), "turn {turn}: {:?}", whys(&w));
+            w.answer();
+            all_sent(&mut c);
+        }
+    }
+    assert!(longest <= CALL_MS, "a client waits {longest} ms for a turn");
+    assert_eq!(w.inside.borrow().worker.counts().link.drivers, 0);
+    assert_eq!(c.state().generation, generation, "the link never fell");
+    w.watch.cost.set(0);
+    w.card.borrow_mut().delay = 0;
+    w.run_for(SECOND);
+    crosses(&mut w, &mut c);
+}
+
+/// One turn looks at a few frames of an answer, and the next turns at the
+/// others.
+#[test]
+fn a_turn_looks_at_a_few_frames() {
+    let w = World::up();
+    w.run();
+    // Nobody has this port.
+    while w.datagram(FAR, 9, b"stray") {}
+    let mut all = Vec::new();
+    for _ in 0..8 {
+        let before = w.watch.touched.get();
+        w.turns(1);
+        all.push(w.watch.touched.get() - before);
+    }
+    // The first turn only hears of the driver's advance.
+    let round = ROUND as u64;
+    assert_eq!(all, [0, round, round, round, round, 0, 0, 0]);
 }
 
 /// Each receive slot gets a frame that asks for the node's own card.
