@@ -36,7 +36,10 @@ interface power {
     /// halts, and the log says so.
     @1 system_off(reason: u32) error(invalid_capability, wrong_kind, invalid_argument);
 
-    /// Resets the machine: a cold reset, which keeps nothing of memory for
-    /// the next boot. Otherwise as `system_off`.
+    /// Resets the machine: a cold reset. Otherwise as `system_off`.
+    ///
+    /// **It promises nothing about memory.** A machine may keep it or lose it,
+    /// all or part. So whoever has a secret there clears it before the call,
+    /// and nobody counts on finding anything after it.
     @2 system_reset(reason: u32) error(invalid_capability, wrong_kind, invalid_argument);
 }
