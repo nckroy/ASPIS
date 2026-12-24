@@ -24,6 +24,10 @@
 //! ignored, since a kernel argument could otherwise keep a node off the
 //! network.
 //!
+//! **The root server asks it whether it still takes calls** (ADR 0082, rule
+//! 7), on a session of `aspis.lifecycle/1`. The worker answers, so a worker
+//! that hangs doesn't.
+//!
 //! A call that can't fail on a node that works ends the run, as in a driver,
 //! and the log says why.
 
@@ -163,6 +167,7 @@ fn run<'c>(p: &mut Process<'c, '_>, thread: CSlot, usable: &Cell<bool>) -> ! {
     let (config, names) = config(p);
     let grant = p.named("net");
     let (kept, keep) = host::kept(p);
+    server::offer_lifecycle(p, &mut server, &SERVED);
     p.ready();
     let again = if kept.is_some() { ", again" } else { "" };
     say!(p, "ready{again}");

@@ -22,9 +22,13 @@ use std::{
     rc::Rc,
 };
 
-use aspis_call::{MAX_INLINE, authorize::Bootstrap, limits::Timing};
+use aspis_call::{
+    MAX_INLINE, authorize::Bootstrap, grants::Groups, limits::Timing, server::Issue,
+    session::Object,
+};
 use aspis_interfaces::aspis::{
     bind::grants::v1::{self as grants, methods as minting},
+    lifecycle::v1 as lifecycle,
     net::udp::v1::{
         self as udp,
         errors::Error,
@@ -34,7 +38,7 @@ use aspis_interfaces::aspis::{
 };
 use aspis_ip_server::{
     Flow, Fresh, Machine, Note, Slots, Woken, Worker, clients, serve,
-    serving::{LIMITS, SERVED, Tables},
+    serving::{LIFECYCLE, LIMITS, SERVED, Tables},
 };
 use aspis_net::{
     Keep, Prefix,
@@ -521,6 +525,33 @@ impl World {
         };
         w.answers();
         w
+    }
+
+    /// The root server's session, to ask whether the server still takes calls.
+    pub fn lifecycle(&self) -> lifecycle::Client<Session<'static, Thread>> {
+        let issue = Issue {
+            served: LIFECYCLE,
+            groups: Groups::All,
+            object: Object::Unnamed,
+            label: "root server",
+        };
+        let mut inside = self.inside.borrow_mut();
+        let (core, port) = inside.server.split();
+        let payer = core.open_account().expect("an account");
+        let made = core.issue(payer, issue, port).expect("a session").cap;
+        // There is one for the root server, and no more.
+        assert!(core.open_account().is_none());
+        let its = self.root.slot(2);
+        self.node
+            .give((&self.k, made), (&self.root, its), Rights(15), 0);
+        self.space.discard(&self.k, made);
+        lifecycle::Client {
+            channel: Session::new(
+                &caller(&self.root, space(&self.root), || Some(*b"rootserv")),
+                its,
+                lifecycle::MINOR,
+            ),
+        }
     }
 
     /// The worker serves whoever calls: it takes turns until the message was

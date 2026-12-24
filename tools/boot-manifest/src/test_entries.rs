@@ -1069,14 +1069,14 @@ fn watched() -> [Entry; 2] {
     ]
 }
 
-/// The clients that keep a production image's servers busy: two of the fault
-/// runs', for the boot disk and the network, and one for the memory server and
-/// the entropy service. All of production comes before them, with its watch over
-/// the node.
+/// The clients that keep a production image's servers busy: one of the fault
+/// runs', for the boot disk, and one for the memory server and the entropy
+/// service. All of production comes before them, with its watch over the node.
+/// The card's driver has the IP server, and takes one client at a time.
 fn servers() -> Vec<(&'static str, Entry)> {
     let of_drivers = test_devices::load().into_iter();
     let mut all: Vec<_> = of_drivers
-        .filter(|(name, _)| ["t-load-boot-disk", "t-load-link"].contains(name))
+        .filter(|(name, _)| *name == "t-load-boot-disk")
         .collect();
     let draw = allows(
         randomness::ID,

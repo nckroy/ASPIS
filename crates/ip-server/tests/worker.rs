@@ -9,6 +9,7 @@ mod common;
 
 use core::net::Ipv6Addr;
 
+use aspis_interfaces::aspis::lifecycle::v1::methods::{alive, stop};
 use aspis_ip_server::{Note, Woken, link::Why, once, serving::Tables};
 use aspis_net::{
     Keep,
@@ -23,6 +24,32 @@ use common::{
     card::{INFO, RECEIVE, SENT},
     fixed,
 };
+use idl_rt::{channel::CallOptions, view::Unknown};
+
+/// The root server's question whether it still takes calls is answered with no
+/// call to the driver first, whether there is a network or not, and before and
+/// after a client's. Nobody but the root server gets a session for it.
+#[test]
+fn the_root_server_asks_whether_it_takes_calls() {
+    let mut w = World::new();
+    let mut root = w.lifecycle();
+    let alive = |unknown_| alive::Request { unknown_ };
+    let now = CallOptions::default();
+    root.alive(&now, alive(Unknown::default())).unwrap();
+    w.run_for(5 * SECOND);
+    assert!(w.is_usable());
+    let mut c = w.tester();
+    c.open().unwrap();
+    for _ in 0..20 {
+        root.alive(&now, alive(Unknown::default())).unwrap();
+        c.state();
+    }
+    let unknown_ = Unknown::default();
+    root.stop(&now, stop::Request { unknown_ }).unwrap();
+    // It has nothing to finish, and serves on.
+    c.state();
+    assert!(w.is_usable());
+}
 
 /// A flood of messages: each is followed by one round of the wire.
 #[test]

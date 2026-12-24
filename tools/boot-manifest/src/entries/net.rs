@@ -20,7 +20,7 @@ use aspis_ip_server::serving::{BUDGET_US, CORE, ENDPOINT, PERIOD_US, PRIORITY};
 
 use super::devices::{LINK, VIRTIO_NET};
 use super::entropy::{ENTROPY, GATE, MAIN};
-use crate::table::{Entry, Resource, Thread, allows, condition, ready};
+use crate::table::{Entry, Resource, StopPhase, Thread, allows, condition, ready};
 
 /// The entry's name, and its executable's.
 pub const IP_SERVER: &str = "ip-server";
@@ -34,12 +34,23 @@ const PAGES: u32 = 256;
 /// More than the 5 s that its first random octets may take.
 const READY_WITHIN_MS: u32 = 10_000;
 
+/// In how long it must answer that it still takes calls (ADR 0082, rule 7),
+/// more than twice its longest turn: 3 s for a driver that hangs, 4 s for a
+/// draw of random octets, 2 s for a report to the root server, and once 5 s
+/// more for a driver that never stops.
+const LIVENESS_MS: u32 = 30_000;
+/// How long it may take over the `stop` of a shutdown, which it answers at
+/// once, but after the turn that it is in.
+const STOPS_MS: u32 = 2_000;
+
 pub fn entries() -> Vec<Entry> {
     vec![ip_server()]
 }
 
 /// The IP server. When it ends, it is started again, and its keep page gives
-/// the next run the same addresses.
+/// the next run the same addresses. It isn't critical: a node with no network
+/// goes on (ADR 0082, rule 2). A shutdown has nothing to wait for, since the
+/// page is written at each change.
 pub fn ip_server() -> Entry {
     let thread = Thread::on(CORE).priority(PRIORITY);
     Entry::server(IP_SERVER, IP_SERVER)
@@ -66,4 +77,8 @@ pub fn ip_server() -> Entry {
         .keep_pages(1)
         .ready_within_ms(READY_WITHIN_MS)
         .may_be_late()
+        .lifecycle()
+        .liveness_ms(LIVENESS_MS)
+        .stop_within_ms(STOPS_MS)
+        .stops(StopPhase::Server)
 }
