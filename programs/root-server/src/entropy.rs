@@ -12,8 +12,11 @@ use aspis_interfaces::aspis::entropy::v1 as entropy;
 use aspis_object_id::well_known::ENTROPY_SERVICE;
 use aspis_random::{DRAW, Error, Service as Random};
 use aspis_rt::interfaces::cnode::v1::types::Rights;
+use aspis_rt::interfaces::eventcount::v1::Calls as _;
+use aspis_rt::kernel::Eventcount;
 use aspis_rt::slots::{CSlot, Slots};
 use aspis_rt::untyped::{Object, Pool};
+use idl_rt::kernel::Slot;
 
 use crate::boot::now_ms;
 use crate::entry::Starts;
@@ -207,6 +210,15 @@ pub fn make_restore<const N: usize>(slots: &mut Slots, memory: &mut Pool<N>) -> 
         panic!("can't make the restore eventcount: {e:?}");
     }
     s
+}
+
+/// How often the machine was restored in this boot, as far as anybody told.
+/// The plan compares it across a run (`Plan::restored`).
+pub fn restores(boot: &Boot) -> u64 {
+    match Eventcount::from(Slot(boot.restore.address)).read() {
+        Ok(n) => n,
+        Err(e) => panic!("the restore eventcount can't be read: {e:?}"),
+    }
 }
 
 /// The route of the restore eventcount, to read and to advance. The checks

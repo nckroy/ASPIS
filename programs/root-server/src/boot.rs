@@ -590,6 +590,9 @@ fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
         let refill = entropy::look(starts, plan.gate());
         #[cfg(aspis_test_build)]
         ask::check_own();
+        // After the read, so that the restore that a run ended of is counted
+        // when its end is news, and before the step that may spawn the next.
+        plan.restored(entropy::restores(&starts.boot));
         let action = plan.next(now_ms());
         #[cfg(aspis_test_build)]
         {
