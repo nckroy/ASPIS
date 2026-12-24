@@ -659,6 +659,14 @@ impl Entropy {
             g.requests = requests;
         }
     }
+
+    /// For tests: for each source that is tested, whether its tests hold
+    /// nothing of what it gave.
+    #[cfg(test)]
+    pub(crate) fn holds_nothing(&self) -> [Option<bool>; ROWS] {
+        let of = |row: &Row| row.health.as_ref().map(Health::holds_nothing);
+        [0, 1, 2, 3, 4].map(|at| of(&self.rows[at]))
+    }
 }
 
 impl Row {

@@ -71,6 +71,29 @@ fn fresh(from: &mut u64, octets: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Each source's tests keep its last words and its first ones, which are raw
+/// samples. A shutdown's `stop` leaves none of them, whatever the source had
+/// given: whole words, a part of one, or enough to pass its start-up test.
+#[test]
+fn a_stop_leaves_nothing_of_any_sample() {
+    let tested = [Kind::VirtioRng, Kind::Rndrrs, Kind::Jitter];
+    for octets in [3, 8, 61, 512] {
+        let mut world = World::default();
+        let mut s = Entropy::new(Some(&[7; 32]), &mut world);
+        let mut from = 0;
+        assert!(s.holds_nothing().iter().flatten().all(|nothing| *nothing));
+        for kind in tested {
+            let mut samples = fresh(&mut from, 512);
+            samples.truncate(octets);
+            s.submit(kind, 1, &samples, 1_000, &mut world).unwrap();
+        }
+        let held = |s: &Entropy| s.holds_nothing().into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(held(&s), [false; 3], "{octets} octets");
+        s.stop();
+        assert_eq!(held(&s), [true; 3], "{octets} octets");
+    }
+}
+
 /// One seed answers 2^48 requests. Then there is no output until a reseed,
 /// and `reseeded` says when.
 #[test]

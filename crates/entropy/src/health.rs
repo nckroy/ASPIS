@@ -160,6 +160,37 @@ impl Health {
             (false, false) => Verdict::Fine,
         }
     }
+
+    /// For tests: whether nothing of any sample is left, nor a count of them,
+    /// as before the first one. It names every field, so that a new one isn't
+    /// forgotten.
+    #[cfg(test)]
+    pub(crate) fn holds_nothing(&self) -> bool {
+        let Self {
+            cutoffs: _,
+            octets,
+            run,
+            seen,
+            equal,
+            words,
+            left,
+        } = self;
+        let no_words = words.as_ref().is_none_or(|w| {
+            let Words {
+                part,
+                octets,
+                recent,
+                held,
+                next,
+                first,
+                kept,
+                before,
+            } = w;
+            let clear = **part == 0 && **recent == [0; LOOK_BACK] && **first == [0; FIRST_WORDS];
+            clear && *octets == 0 && [held, next, kept, before] == [&0; 4]
+        });
+        **octets == [0; 2] && [run, seen, equal] == [&0; 3] && no_words && *left == START_UP
+    }
 }
 
 impl Words {
