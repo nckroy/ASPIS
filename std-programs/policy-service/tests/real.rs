@@ -33,7 +33,7 @@ use aspis_policy::{
     records::Place,
     shipped::{ADMINISTRATORS_CHANGE, SHIPPED, Same},
 };
-use aspis_policy_load::tree::STATICS;
+use aspis_policy_load::tree::{BOUNDS, STATICS};
 use aspis_policy_service::{
     Service,
     outside::{Authorization, Change, Clocks, Date, Epoch, Log, Made, NoTree, NotMade, Realm, Set},
@@ -45,7 +45,7 @@ use aspis_tree::{
     root::SignedRoot,
 };
 use aspis_tree_replica::{
-    Bounds, Next, Pins, Replica, Roots, Seen, Time, Tree,
+    Next, Pins, Replica, Roots, Seen, Time, Tree,
     source::{self, Newest, Page, Part, Proved, Refused, Source, Trust},
     tree::Held,
 };
@@ -63,10 +63,6 @@ use common::{
 };
 
 const DAY: i64 = 86_400;
-const BOUNDS: Bounds = Bounds {
-    nodes: 32_768,
-    octets: 8 << 20,
-};
 
 /// The authorization service on its machine, which the policy service and the
 /// replica both call.

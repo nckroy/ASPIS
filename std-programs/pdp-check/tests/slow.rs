@@ -15,6 +15,15 @@
 //! `slow CASE` runs one.
 
 mod common;
+mod heap;
+#[expect(
+    clippy::disallowed_methods,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "another workspace's helpers: they parse numbers, and print seeds"
+)]
+#[path = "../../../crates/tree-replica/tests/common/mod.rs"]
+mod replica;
 
 use std::{
     cell::{Cell, RefCell},
@@ -45,7 +54,8 @@ use aspis_rt::{
 use aspis_tree::Hash;
 use common::{shared::realm::Flat, *};
 
-const HEAP: usize = 24 << 20;
+/// The policy programs' heap, less what has to stay free of it ([`heap`]).
+const HEAP: usize = heap::WHOLE - heap::FREE;
 const STACK: usize = 512 << 10;
 /// For one case. They take seconds here.
 const LIMIT_OF_A_CASE: Duration = Duration::from_secs(300);
@@ -56,8 +66,10 @@ const PIECE: Duration = Duration::from_millis(60);
 const BOUND: Duration = Duration::from_millis(4 * 60);
 
 /// What one call may take of the heap, with everything at its limits and an
-/// empty cache of templates, which it fills. The program's heap is worked out
-/// from this (ADR 0092, Consequences), and running out of it ends the process.
+/// empty cache of templates, which it fills. A walk through the trees of these
+/// cases copies a list of all records, up to 3.5 MB, and a replica's doesn't.
+/// So [`heap`] says what the program's heap has to have, and running out of it
+/// ends the process.
 const HEAP_OF_A_CALL: usize = 9_000_000;
 
 #[global_allocator]
@@ -90,6 +102,12 @@ const CASES: &[(&str, fn())] = &[
     ("an administrator beside slow policies", administrator),
     ("a page of 64 principals", page),
     ("64 ordinary questions", ordinary),
+    ("a whole program, with many templates", || {
+        heap::at_its_limits(heap::Fill::Many)
+    }),
+    ("the same, with large templates", || {
+        heap::at_its_limits(heap::Fill::Large)
+    }),
 ];
 
 #[expect(clippy::print_stdout, reason = "a test program, on a host")]
@@ -754,26 +772,87 @@ enum Grants {
     Different,
 }
 
-/// 60 people in 128 groups, an object 64 levels down, and a full request.
-fn question(grants: Grants) {
-    let kinds = "namespace a { entity dir in [a::dir]; entity thing in [a::dir] = {
-        people: Set<aspis::principal>, more?: Set<Long>
-    }; }";
-    let action = "namespace aspis { action \"a.b/1/look\" appliesTo {
-        principal: [aspis::principal], resource: [a::thing], context: aspis::Context
-    }; }";
-    let schemas = Schemas::join([schemas::BASE, kinds, action]).unwrap();
-    let mut parents = Table::new();
-    for n in 1..=64 {
-        let parent = (n < 64).then(|| object(n + 1));
-        parents.put(
-            object(n),
-            &Directory {
-                kind: "a.dir",
-                parent,
+/// The types of the largest question, whose thing has many of `more`.
+fn kinds(more: &str) -> String {
+    format!(
+        "namespace a {{ entity dir in [a::dir]; entity thing in [a::dir] = {{
+            people: Set<aspis::principal>, more?: Set<{more}>
+        }}; }}"
+    )
+}
+
+const ACTION: &str = "namespace aspis { action \"a.b/1/look\" appliesTo {
+    principal: [aspis::principal], resource: [a::thing], context: aspis::Context
+}; }";
+
+/// 60 people in 128 groups, an object 64 levels down, and a request that is
+/// full of what `more` makes.
+struct Largest {
+    parents: Table,
+    role: Role<'static>,
+    request: String,
+}
+
+impl Largest {
+    fn new(more: Make<'_>) -> Self {
+        let mut parents = Table::new();
+        for n in 1..=64 {
+            let parent = (n < 64).then(|| object(n + 1));
+            parents.put(
+                object(n),
+                &Directory {
+                    kind: "a.dir",
+                    parent,
+                },
+            );
+        }
+        let list: Vec<_> = (1..=60)
+            .map(|n| entity("aspis.principal", person(n)).to_string())
+            .collect();
+        let text = |more: &str| {
+            format!(
+                r#"{{"subject":{},"action":{{"name":"a.b/1/look"}},"resource":{{"type":"a.thing","id":"{}","properties":{{"@parents":[{}],"people":[{}],"more":[{more}]}}}},"context":{{"aspis":{{"channel":"local"}}}}}}"#,
+                entity("aspis.principal", person(1)),
+                object(0),
+                entity("a.dir", object(1)),
+                list.join(","),
+            )
+        };
+        let more = filled(|t| request::evaluate(&text(t)).is_ok(), more);
+        Self {
+            parents,
+            role: Role {
+                number: 9,
+                types: &[Managed {
+                    name: "a.thing",
+                    id: None,
+                }],
+                may_search: true,
             },
-        );
+            request: text(&more),
+        }
     }
+
+    /// The people and the groups, in the tree.
+    fn people(tree: &mut Flat) {
+        let of = |level: u64, n: u64| group(1 + 100 * level + n);
+        for level in 0..8 {
+            let above: Vec<_> = (0..16)
+                .map(|n| of(level + 1, n))
+                .filter(|_| level < 7)
+                .collect();
+            for n in 0..16 {
+                tree.put(group_record(of(level, n), &above));
+            }
+        }
+        for n in 1..=60 {
+            tree.put(active(person(n), &[of(0, n % 16)]));
+        }
+    }
+}
+
+fn question(grants: Grants) {
+    let schemas = Schemas::join([schemas::BASE, &kinds("Long"), ACTION]).unwrap();
     let mut realm = Realm::new(&[]);
     let levels = if grants == Grants::None { 0 } else { 15 };
     let mut template = Hash::from_octets([0; 32]);
@@ -790,45 +869,18 @@ fn question(grants: Grants) {
         realm.grant_on(object(1 + on), at, person(1), template, 0, None);
     }
     let mut tree = realm.tree;
-    let of = |level: u64, n: u64| group(1 + 100 * level + n);
-    for level in 0..8 {
-        let above: Vec<_> = (0..16)
-            .map(|n| of(level + 1, n))
-            .filter(|_| level < 7)
-            .collect();
-        for n in 0..16 {
-            tree.put(group_record(of(level, n), &above));
-        }
-    }
-    let mut list = Vec::new();
-    for n in 1..=60 {
-        tree.put(active(person(n), &[of(0, n % 16)]));
-        list.push(entity("aspis.principal", person(n)).to_string());
-    }
+    Largest::people(&mut tree);
+    let Largest {
+        parents,
+        role,
+        request,
+    } = Largest::new(&|n| n.to_string());
     let mut timed = Timed {
         tree,
         parents,
-        role: Role {
-            number: 9,
-            types: &[Managed {
-                name: "a.thing",
-                id: None,
-            }],
-            may_search: true,
-        },
+        role,
         rules: Rules::new(schemas, no_statics()),
     };
-    let text = |more: &str| {
-        format!(
-            r#"{{"subject":{},"action":{{"name":"a.b/1/look"}},"resource":{{"type":"a.thing","id":"{}","properties":{{"@parents":[{}],"people":[{}],"more":[{more}]}}}},"context":{{"aspis":{{"channel":"local"}}}}}}"#,
-            entity("aspis.principal", person(1)),
-            object(0),
-            entity("a.dir", object(1)),
-            list.join(","),
-        )
-    };
-    let more = filled(|t| request::evaluate(&text(t)).is_ok(), |n| n.to_string());
-    let request = text(&more);
     for what in ["the largest question", "again"] {
         // It may end at its limit, on a slow host.
         match timed.ask(what, Rules::evaluate, &request) {

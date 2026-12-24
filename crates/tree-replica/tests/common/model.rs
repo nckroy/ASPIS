@@ -211,6 +211,55 @@ fn items(plain: &Plain) -> Vec<(Prefix, Item, Option<&Vec<u8>>)> {
     all
 }
 
+/// An item as a page has it. A longer record has to be asked for.
+fn listed(item: &Item, record: Option<&Vec<u8>>) -> Vec<u8> {
+    let cx = EncodeCx {
+        minor: MINOR,
+        ..EncodeCx::ANY
+    };
+    match item {
+        Item::Leaf { path, record: at } => {
+            let record = record.filter(|record| record.len() <= 2_048);
+            let leaf = Listed::Leaf(Leaf {
+                path: array(path.as_octets()),
+                hash: array(at.hash.as_octets()),
+                length: at.len,
+                record: record.map(|record| Bytes::from(&record[..])),
+            });
+            encode(|w| leaf.encode(w, &cx))
+        }
+        Item::Marker { prefix, epoch } => {
+            let octets = &prefix.as_octets()[..usize::from(prefix.bits() / 8)];
+            let marker = Listed::Marker(Marker {
+                prefix: Bytes::from(octets),
+                epoch: *epoch,
+            });
+            encode(|w| marker.encode(w, &cx))
+        }
+    }
+}
+
+/// Every page of a tree, each of at most `most` octets, with the records that
+/// aren't in it.
+pub fn pages(plain: &Plain, most: usize, mut each: impl FnMut(&[u8], &[(Path, &[u8])])) {
+    let (mut page, mut longer) = (Vec::new(), Vec::new());
+    for (_, item, record) in items(plain) {
+        let octets = listed(&item, record);
+        if !page.is_empty() && page.len() + octets.len() > most {
+            each(&page, &longer);
+            page.clear();
+            longer.clear();
+        }
+        page.extend(octets);
+        if let (Item::Leaf { path, .. }, Some(record)) = (item, record)
+            && record.len() > 2_048
+        {
+            longer.push((path, &record[..]));
+        }
+    }
+    each(&page, &longer);
+}
+
 fn build(plain: &Plain) -> (Store, Option<Link>) {
     let mut store = Store::default();
     let mut builder = Builder::new();
@@ -302,6 +351,13 @@ impl Inner {
         plain.apply(set, epoch);
         let what = what_of(epoch, set, &self.papers, kind);
         self.add(plain, what);
+    }
+
+    /// Makes an epoch with this tree, whatever was there before. The log is
+    /// erased up to it, so nobody can follow.
+    pub fn jump(&mut self, plain: Plain) {
+        self.add(plain, Vec::new());
+        self.erased = self.epoch();
     }
 
     /// A new key, or a new CRL if the generation stays.
@@ -483,42 +539,7 @@ impl Source for Model {
             if after.is_some_and(|after| place.first().octets() <= after) {
                 continue;
             }
-            let octets = match item {
-                Item::Leaf { path, record: at } => {
-                    let record = record.filter(|record| record.len() <= 2_048);
-                    let leaf = Listed::Leaf(Leaf {
-                        path: array(path.as_octets()),
-                        hash: array(at.hash.as_octets()),
-                        length: at.len,
-                        record: record.map(|record| Bytes::from(&record[..])),
-                    });
-                    encode(|w| {
-                        leaf.encode(
-                            w,
-                            &EncodeCx {
-                                minor: MINOR,
-                                ..EncodeCx::ANY
-                            },
-                        )
-                    })
-                }
-                Item::Marker { prefix, epoch } => {
-                    let octets = &prefix.as_octets()[..usize::from(prefix.bits() / 8)];
-                    let marker = Listed::Marker(Marker {
-                        prefix: Bytes::from(octets),
-                        epoch,
-                    });
-                    encode(|w| {
-                        marker.encode(
-                            w,
-                            &EncodeCx {
-                                minor: MINOR,
-                                ..EncodeCx::ANY
-                            },
-                        )
-                    })
-                }
-            };
+            let octets = listed(&item, record);
             if !page.items.is_empty() && page.items.len() + octets.len() > s.part {
                 page.more = true;
                 break;

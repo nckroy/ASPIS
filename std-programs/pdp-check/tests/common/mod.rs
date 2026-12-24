@@ -27,7 +27,7 @@ use aspis_policy::{
 use aspis_policy_load::{Schemas, tree::Statics};
 use aspis_tree::{
     Hash, Key, Path, Prefix, hash,
-    record::{Entry, Template, encode},
+    record::{Entry, SchemaFragment, Template, encode},
 };
 use aspis_tree_replica::{Damaged, tree::Held};
 use idl_rt::view::{Array, Seq, Unknown};
@@ -169,6 +169,19 @@ pub struct Realm {
 pub fn schemas() -> Schemas {
     let texts = [shared::committed(), shared::fixtures()].concat();
     Schemas::join(texts.iter().map(|t| &**t)).unwrap()
+}
+
+/// A fragment under an interface's ID that is made from `n`.
+pub fn fragment(n: usize, text: &str) -> (Path, Vec<u8>) {
+    let interface = shared::realm::id(0x50_0000 + n as u64, Class::INTERFACE);
+    let record = encode(&Entry::Schema(SchemaFragment {
+        interface: interface.octets(),
+        major: 1,
+        minor: 0,
+        text: text.into(),
+        unknown_: Unknown::default(),
+    }));
+    (Key::schema(&interface, 1).path(), record.unwrap())
 }
 
 /// A static policy with this effect and condition.

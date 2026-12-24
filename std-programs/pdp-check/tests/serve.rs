@@ -23,22 +23,17 @@ use std::{
 };
 
 use aspis_authzen::Asked;
-use aspis_object_id::Class;
 use aspis_pdp::{
     Piece, cost,
     serve::{Ended, State, Task},
 };
 use aspis_policy::grants::Moment;
-use aspis_policy_load::tree::{STATICS, Stopped};
+use aspis_policy_load::tree::{BOUNDS, STATICS, Stopped};
 use aspis_session::{Stop, Until};
-use aspis_tree::{
-    Key, Path,
-    record::{Entry, SchemaFragment, encode},
-};
+use aspis_tree::Key;
 use aspis_tree_replica::{Pins, Replica, Roots, Seen, Time, source::Refused};
 use aspis_x509::EnterpriseNumber;
 use common::*;
-use idl_rt::view::Unknown;
 use serde_json::json;
 use shared::realm::Flat;
 use site::*;
@@ -48,19 +43,6 @@ const MINUTE: u64 = 60 * S;
 
 fn ms(time: std::time::Duration) -> u64 {
     time.as_millis() as u64
-}
-
-/// A fragment under an interface's ID that is made from `n`.
-fn fragment(n: usize, text: &str) -> (Path, Vec<u8>) {
-    let interface = shared::realm::id(0x50_0000 + n as u64, Class::INTERFACE);
-    let record = encode(&Entry::Schema(SchemaFragment {
-        interface: interface.octets(),
-        major: 1,
-        minor: 0,
-        text: text.into(),
-        unknown_: Unknown::default(),
-    }));
-    (Key::schema(&interface, 1).path(), record.unwrap())
 }
 
 /// A tree with the schema of the tests.
@@ -1210,7 +1192,7 @@ fn with_a_replica() {
     let roots = Roots::new(model.clone(), number, &pins, 1).unwrap();
     let gone = |_: &mut _, _, _| replica::model::Fate::Refused(Refused::NotNow);
     model.hook(gone);
-    let site = Site::new(|_| Replica::new(roots, replica::BOUNDS, 1));
+    let site = Site::new(|_| Replica::new(roots, BOUNDS, 1));
     let mut client = site.client(0);
     // It has nothing yet.
     let heard = client.one(&asked(LOOK)).unwrap_err();

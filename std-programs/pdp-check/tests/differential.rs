@@ -42,7 +42,7 @@ use aspis_policy::{
     grants::Moment,
     parents::{Directory, Table},
 };
-use aspis_policy_load::tree::Statics;
+use aspis_policy_load::tree::{BOUNDS, Statics};
 use aspis_tree::{Key, Prefix, record::PrincipalState};
 use aspis_tree_replica::{Pins, Replica, Roots, Seen};
 use aspis_x509::EnterpriseNumber;
@@ -173,7 +173,7 @@ impl Signed {
         let roots = Roots::new(model.clone(), number, &pins, 1).unwrap();
         Self {
             model,
-            replica: Replica::new(roots, replica::BOUNDS, 1),
+            replica: Replica::new(roots, BOUNDS, 1),
             seconds: 5,
         }
     }

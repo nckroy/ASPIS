@@ -22,7 +22,7 @@ use aspis_tree::{
     key::Key,
     record::{Entry, check},
 };
-use aspis_tree_replica::tree::Held;
+use aspis_tree_replica::{Bounds, tree::Held};
 use cedar_policy::PolicySet;
 
 use crate::{Kind, Policies, Refused, Schemas, Size, schema};
@@ -30,6 +30,16 @@ use crate::{Kind, Policies, Refused, Schemas, Size, schema};
 /// Static policies in one realm, those that ship with ASPIS among them. So the
 /// emergency way can take all of them away in one set of changes.
 pub const STATICS: usize = 48;
+
+/// **The largest tree that the policy programs keep.** Each has a heap of 48
+/// MiB, with room for two of these and for everything else at its limits:
+/// `heap` in `aspis-pdp-check`'s tests measures it. The authorization service
+/// takes no larger tree (`aspis_authz::limits`). If it did, one record too many
+/// would leave the realm without decisions, and the same test compares the two.
+pub const BOUNDS: Bounds = Bounds {
+    nodes: 32_768,
+    octets: 8 << 20,
+};
 
 /// Why there is no set of static policies, or no schema. Then nothing is
 /// permitted: what is missing might be a `forbid`.
