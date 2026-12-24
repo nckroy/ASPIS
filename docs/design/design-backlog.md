@@ -891,6 +891,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** [0019](../decisions/0019-authzen-decision-protocol.md), rule 5 has the PDP check that an enforcement point manages the objects it describes, and rule 7 signs decisions sent across nodes "with the node's key" without naming the key. Signing local decisions is open ([policy note §7](policy-and-decisions.md#7-open-questions)).
 - **Options:** type to manager from the catalog replica; authority to deploy from the location service; ancestor chains supplied by managers; a decision-signing key certified by the genesis key.
 - **Blocks:** C32. **Depends on:** D62, D74.
+- **Proposed, 2026-12-23,** Claude's defaults, in [0092](../decisions/0092-the-node-pdp-and-the-policy-service.md), so it stays open until the project owner accepts that record. The role in a manager's bind grant names the object types that it manages (rule 3). Nested groups come from the node's replica of the tree, and directories' parents from a table in the PDP, which the name service fills from C39 on (rule 4). Decisions within a node aren't signed. Signing for other nodes waits for C61, with a key for that alone, certified by the genesis key (rule 7). Which key signs the AuthZEN metadata is still open, with C61. Groups, parents and grants are built, on the host only.
 
 **D76. Realm invariants and delegation**
 
@@ -898,6 +899,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** [0018](../decisions/0018-cedar-policy-language.md), rule 7 lets the policy service refuse changes that break invariants, and [0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 2 nests delegations under their grant. Neither says how.
 - **Options:** an administer or delegate action group declared in the IDL; a child's actions a subset of its parent's.
 - **Blocks:** C33. **Depends on:** D73.
+- **Proposed, 2026-12-23,** Claude's defaults, in [0092](../decisions/0092-the-node-pdp-and-the-policy-service.md), so it stays open until the project owner accepts that record. The policy service refuses thirteen things (rule 8), among them what could lock every administrator out (rule 11). No analysis tool runs in CI. Whoever holds a grant that may be passed on may do so, within it: the template is the same one, or narrows it by its head, its conditions and its actions, and a PDP checks that again (rule 9). **The project owner decided one part on 2026-12-22 (Q15):** revoking a person leaves what they passed on (rule 10). The comparison of templates and the check of a chain are built, on the host only.
 
 **D77. Authenticated time synchronization**
 

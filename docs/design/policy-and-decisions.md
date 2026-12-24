@@ -97,13 +97,13 @@ flowchart LR
 | Everything else the decision relied on | (none: the PDP works it out) | `context.aspis.depends` in the decision |
 | When a grant it relied on expires | (none) | `context.aspis.expires` in a permit |
 
-Illustrative policies. The second is the ceiling as [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 9 (proposed) has it, and `fuzz/cedar` checks it with Cedar. The names in the others are placeholders: no interface declares `aspis.io` yet, and principals have no `trust_marks` attribute.
+Illustrative policies. The second is the ceiling as [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md), rule 9 (proposed) has it, and `fuzz/cedar` checks it with Cedar. The names in the others are placeholders: no interface declares `aspis.io` yet, and principals have no `trust_marks` attribute. The template says `in ?principal`, which holds for a principal itself and for the members of a group, as [0092](../decisions/0092-the-node-pdp-and-the-policy-service.md), rule 8 (proposed) wants it.
 
 ```cedar
 // Grant template: the read group of version 1 of the io interface.
 @id("aspis-io-v1-read")
 permit (
-    principal == ?principal,
+    principal in ?principal,
     action in aspis::Action::"aspis.io/1/@read",
     resource == ?resource
 );
