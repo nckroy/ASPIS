@@ -100,6 +100,8 @@ pub struct Control {
     pub generation: Cell<u64>,
     /// The restores that it noticed.
     noticed: Cell<u64>,
+    /// How often it says that it noticed a new machine.
+    pub new_machines: Cell<u32>,
     /// Every eventcount advances at each refusal, though nothing changed.
     pub restless: Cell<bool>,
     /// The next answers, each this much later than the request.
@@ -364,7 +366,7 @@ impl entropy::Server for False {
             sources: Seq::Slice(&[]),
             generation: self.0.generation.get(),
             resumes: self.0.noticed.get() as u32,
-            new_machines: 0,
+            new_machines: self.0.new_machines.get(),
             detects_new_machine: false,
             unknown_: u(),
         })
@@ -511,6 +513,7 @@ fn serve(p: &Process, endpoint: CSlot) -> (Rc<Control>, Loop) {
         paused: Cell::new(false),
         generation: Cell::new(0),
         noticed: Cell::new(0),
+        new_machines: Cell::new(0),
         restless: Cell::new(false),
         takes: Cell::new(0),
         late: Cell::new(0),

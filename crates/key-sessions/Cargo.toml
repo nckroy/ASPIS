@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-key-sessions"
+description = "What the key service asks of the storage server and the entropy service, over the call protocol's sessions (ADR 0086)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[dependencies]
+aspis-interfaces.workspace = true
+# The traits that this implements.
+aspis-keys = { path = "../keys" }
+aspis-object-id.workspace = true
+aspis-random.workspace = true
+aspis-rt.workspace = true
+aspis-session.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[dev-dependencies]
+aspis-call.workspace = true
+# The fake kernel.
+aspis-session = { workspace = true, features = ["testing"] }
+# The room for long messages, which the storage server's tests give a server.
+aspis-storage.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "storage"
+path = "tests/storage.rs"
+
+[[test]]
+name = "lost"
+path = "tests/lost.rs"
+
+[[test]]
+name = "entropy"
+path = "tests/entropy.rs"

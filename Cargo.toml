@@ -59,6 +59,7 @@ members = [
     "crates/authz",
     "crates/tree-replica",
     "crates/keys",
+    "crates/key-sessions",
     "crates/ceremony",
     "crates/registry",
     "crates/node-identity",

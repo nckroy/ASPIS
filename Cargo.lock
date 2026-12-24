@@ -424,6 +424,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-key-sessions"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-keys",
+ "aspis-object-id",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-storage",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-keys"
 version = "0.1.0"
 dependencies = [

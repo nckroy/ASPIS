@@ -16,6 +16,7 @@ pub const PACKAGES: &[&str] = &[
     "crates/ceremony",
     "crates/crypto",
     "crates/entropy",
+    "crates/key-sessions",
     "crates/keys",
     "crates/random",
     "crates/seal",
