@@ -149,6 +149,23 @@ m-end--rep---tail = tail-count *m-end--rep---opt
     ; constraint: exactly tail-count m-end--rep---opt elements
 m-end--rep---opt = m-end--rep---unknown
 
+; method 10 "emergency": the request, strict
+m-emergency--req = %x00.00.00.00
+
+; method 10 "emergency": the reply
+m-emergency--rep = m-emergency--rep--public-key m-emergency--rep---tail
+m-emergency--rep--public-key = m-emergency--rep--public-key---len *1216OCTET
+    ; constraint: exactly m-emergency--rep--public-key---len octets
+m-emergency--rep--public-key---len = len32
+    ; constraint: at most 1216
+m-emergency--rep---unknown = m-emergency--rep---unknown-tag octets
+m-emergency--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-emergency--rep---tail = tail-count *m-emergency--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-emergency--rep---opt elements
+m-emergency--rep---opt = m-emergency--rep---unknown
+
 ; error "not_now": its detail
 e-not-now = u1--t-waits-for e-not-now---tail
 e-not-now---unknown = e-not-now---unknown-tag octets

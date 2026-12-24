@@ -11,6 +11,8 @@ use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Instant;
 
+use aspis_crypto::hash::sha3_256;
+use aspis_keys::emergency::EMERGENCY_KEY_LEN;
 use aspis_keys::service::{
     Client, ManageError, Phase, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, RootPublic,
     STAGED, WaitsFor, Which,
@@ -116,6 +118,14 @@ fn open(keys: &mut Service, client: Client, kept: &Kept) -> Result<Public, RootE
     opened.map(Public::of)
 }
 
+/// The emergency public key is the one that `make` or `open` gave the digest
+/// of.
+fn assert_emergency(keys: &mut Service, client: Client, public: &Public) {
+    let key = keys.root_emergency(client).unwrap();
+    assert_eq!(key.len(), EMERGENCY_KEY_LEN);
+    assert_eq!(sha3_256(key), public.emergency);
+}
+
 fn check(keys: &mut Service, client: Client, kept: &Kept) -> Result<(), RootError> {
     keys.check_root(client, kept.file.len() as u16, &kept.recovery)
 }
@@ -161,6 +171,7 @@ fn assert_gone(world: &World, keys: &mut Service, how: &str) {
         assert_eq!(keys.seal_root(client), Err(RootError::NoRoot), "{how}");
         assert_eq!(keys.sealed_root(client), Err(RootError::NoRoot), "{how}");
         assert_eq!(keys.root_recovery(client), Err(RootError::NoRoot), "{how}");
+        assert_eq!(keys.root_emergency(client), Err(RootError::NoRoot), "{how}");
         // The staging area is empty too.
         let empty = Err(RootError::OutOfOrder { filled: 0 });
         assert_eq!(open(keys, client, &old_file()), empty, "{how}");
@@ -180,6 +191,7 @@ fn assert_gone(world: &World, keys: &mut Service, how: &str) {
 fn a_root_key_is_saved_and_comes_back() {
     let (world, mut keys) = ready(1);
     let public = make(&mut keys, US, 1).unwrap();
+    assert_emergency(&mut keys, US, &public);
     assert!(keys.status().root_key);
     assert_eq!(keys.root_client(), Some(US));
     // It is in no row, and nothing on the disk changed.
@@ -203,6 +215,7 @@ fn a_root_key_is_saved_and_comes_back() {
     assert_eq!(open(&mut keys, US, &kept), empty);
     fill(&mut keys, US, &kept.file).unwrap();
     assert_eq!(open(&mut keys, US, &kept).unwrap(), public);
+    assert_emergency(&mut keys, US, &public);
     let signature = keys.sign_with_root(US, &DIGEST).unwrap();
     assert!(cheap_verify(&public.root, b"", &DIGEST, &signature).is_some());
     // It is saved already.
@@ -453,6 +466,7 @@ fn a_second_owner_is_refused() {
         busy(keys.seal_root(THEM));
         busy(keys.sealed_root(THEM).map(|_| ()));
         busy(keys.root_recovery(THEM).map(|_| ()));
+        busy(keys.root_emergency(THEM).map(|_| ()));
         busy(check(keys, THEM, &kept));
         busy(keys.end_root(THEM));
         keys.root_client_left(THEM);
@@ -622,11 +636,12 @@ fn the_third_hour() {
         (world, keys, since, kept)
     };
     type Call = fn(&mut Service, &Kept) -> Result<(), RootError>;
-    let calls: [(&str, Call); 7] = [
+    let calls: [(&str, Call); 8] = [
         ("sign", |k, _| k.sign_with_root(US, &DIGEST).map(|_| ())),
         ("seal", |k, _| k.seal_root(US)),
         ("sealed", |k, _| k.sealed_root(US).map(|_| ())),
         ("recovery", |k, _| k.root_recovery(US).map(|_| ())),
+        ("emergency", |k, _| k.root_emergency(US).map(|_| ())),
         ("check", check_ours),
         ("make", |k, _| make(k, US, 1).map(|_| ())),
         ("open", |k, kept| open(k, US, kept).map(|_| ())),
@@ -676,9 +691,18 @@ fn check_ours(keys: &mut Service, kept: &Kept) -> Result<(), RootError> {
 
 // ---- Resumes and copies ------------------------------------------------------
 
-/// The nine methods, called in a state in which each succeeds.
-const METHODS: [&str; 9] = [
-    "make", "fill", "open", "sign", "seal", "sealed", "recovery", "check", "end",
+/// The ten methods, called in a state in which each succeeds.
+const METHODS: [&str; 10] = [
+    "make",
+    "fill",
+    "open",
+    "sign",
+    "seal",
+    "sealed",
+    "recovery",
+    "check",
+    "end",
+    "emergency",
 ];
 
 /// A state for this method, and the file that it needs.
@@ -715,6 +739,7 @@ fn call(method: &str, keys: &mut Service, kept: &Kept) -> Result<Vec<u8>, RootEr
         "seal" => keys.seal_root(US).map(nothing),
         "sealed" => keys.sealed_root(US).map(<[u8]>::to_vec),
         "recovery" => keys.root_recovery(US).map(|k| k.to_vec()),
+        "emergency" => keys.root_emergency(US).map(<[u8]>::to_vec),
         "check" => check(keys, US, kept).map(nothing),
         _ => keys.end_root(US).map(nothing),
     }
@@ -1152,6 +1177,9 @@ impl Judge {
             None => self.draws().map(|()| true),
         });
         let got = make(&mut self.keys, client, generation);
+        if let Ok(public) = &got {
+            assert_emergency(&mut self.keys, client, public);
+        }
         assert_eq!(got.as_ref().map(|_| ()), want.as_ref().map(|_| ()));
         match (got, want) {
             (Ok(public), Ok(true)) => {

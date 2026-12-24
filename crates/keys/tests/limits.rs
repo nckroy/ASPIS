@@ -78,11 +78,12 @@ fn a_dropped_mark_keeps_the_server_from_starting() {
         "open",
         "sign",
         "sealed",
+        "emergency",
     ];
     assert_eq!(long, want);
 }
 
-/// Every mark of the root key's nine methods, long answer or not: a recovery
+/// Every mark of the root key's ten methods, long answer or not: a recovery
 /// key is short, and only its mark keeps it out of the cache.
 #[test]
 fn only_seals_empty_answer_is_kept() {
@@ -102,6 +103,7 @@ fn only_seals_empty_answer_is_kept() {
         ("recovery", readonly),
         ("check", idempotent),
         ("end", idempotent),
+        ("emergency", readonly),
     ];
     assert_eq!(marks, want.map(|(name, (i, r))| (name, i, r)));
     for m in root::META.methods {

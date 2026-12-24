@@ -122,6 +122,9 @@ fn calls() -> (Vec<Used>, [u8; 32]) {
     on("make", &mut || {
         digest = *keys.make_root(US, about_root()).unwrap().emergency;
     });
+    on("emergency", &mut || {
+        drop(black_box(keys.root_emergency(US).unwrap().to_vec()))
+    });
     on("seal", &mut || keys.seal_root(US).unwrap());
     let file = keys.sealed_root(US).unwrap().to_vec();
     let recovery = *keys.root_recovery(US).unwrap();

@@ -172,7 +172,7 @@ C25's work has six steps, and the first four are built. **A node in QEMU makes i
     - **`public_key` gives the public half of a key in the table, also a locked one's, and without an ID the genesis key's,** which no other method gives. Whoever writes a certificate or a record about a key needs it, and must not need a session of `aspis.keys`, which can also sign. A public key is no secret. Until the service is `serving` the method refuses with `not_now`, since a key would otherwise look as if it were gone. A damaged row shows no key, so its key is `no_such_key`. This is Claude's default (C35).
     - A damaged key doesn't hold its purpose: `create` makes another. If two live keys have one purpose, because a row couldn't be read for a while, the newer one counts, and the other shows as damaged. A key made under the present authority is newer than a confirmed one from an earlier authority. Sequence numbers are compared within one authority alone, since each authority has a counter of its own.
     - `destroy_row` takes a row that shows as damaged, and no other.
-    - **`aspis.keys.root/1`** (`0x022d`, C35) holds the realm's root key for one session. The root is offline ([0020](0020-realm-certificate-authority.md), rule 1), so no node stores it. Its nine methods have no groups: whoever may call one may call all, and the ceremony alone gets the interface.
+    - **`aspis.keys.root/1`** (`0x022d`, C35) holds the realm's root key for one session. The root is offline ([0020](0020-realm-certificate-authority.md), rule 1), so no node stores it. Its ten methods have no groups: whoever may call one may call all, and the ceremony alone gets the interface.
 
     | Methods | What they do |
     |---|---|
@@ -180,6 +180,7 @@ C25's work has six steps, and the first four are built. **A node in QEMU makes i
     | `seal`, `sealed`, `recovery` | Encrypt it under a new recovery key, and give the file and that key |
     | `fill`, `open` | Put a saved file into a staging area, in pieces of at most 768 octets, and open the key in it |
     | `check` | Compares a file that was read back with both secrets in memory |
+    | `emergency` | The emergency public key, 1,216 octets, which the ceremony writes into the realm's record |
     | `sign` | Signs a digest, 16 times in a session at most |
     | `end` | Erases both secrets, and refuses while a key that was made here is unchecked |
 

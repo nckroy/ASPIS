@@ -516,6 +516,14 @@ impl<W: World, S: Scheme> Keys<W, S> {
         Ok(self.last_sealed()?.recovery.octets())
     }
 
+    /// `emergency`: the emergency public key that goes with the root key.
+    pub fn root_emergency(&mut self, client: Client) -> Result<&[u8], RootError> {
+        let may = self.root_call(client);
+        self.tell();
+        may?;
+        Ok(self.root_key()?.emergency.octets())
+    }
+
     /// `check`: whether what is staged is a file of this root key, which this
     /// recovery key opens, with both of its secrets. Then the key may end.
     pub fn check_root(

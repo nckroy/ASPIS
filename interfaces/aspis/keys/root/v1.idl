@@ -168,4 +168,10 @@ interface root {
     /// nobody.
     [idempotent]
     @9 end() error(busy, unchecked);
+
+    /// The emergency public key whose digest `make` and `open` gave, an X-Wing
+    /// key. It is no secret: the realm's record carries it, for every node of
+    /// the realm (ADR 0098, rule 3).
+    [readonly]
+    @10 emergency() -> (public_key: bytes<1216>) error(not_now, stopped, busy, no_root);
 }

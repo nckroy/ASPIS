@@ -167,6 +167,22 @@ m-end--results---unknown-tag = json-uint
 m-end--results---unknowns = m-end--results---unknown *( "," m-end--results---unknown )
 m-end--reply = %s"ok" [ SP m-end--results ] / outcome-word SP error-ref
 
+; method 10 "emergency": the request, strict
+m-emergency--args = "{" "}"
+m-emergency--call = %s"aspis.keys.root/1/emergency" SP object-id-text [ SP m-emergency--args ]
+
+; method 10 "emergency": the reply
+m-emergency--results = "{" m-emergency--results--public-key m-emergency--results---a1 "}"
+m-emergency--results--public-key = %x22 %s"public_key" %x22 ":" m-emergency--results--public-key---value
+m-emergency--results--public-key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
+m-emergency--results---unknown = %x22 "@" m-emergency--results---unknown-tag %x22 ":" json-bytes
+m-emergency--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-emergency--results---unknowns = m-emergency--results---unknown *( "," m-emergency--results---unknown )
+m-emergency--results---a1 = *1( "," m-emergency--results---unknowns )
+    ; constraint: ascending m-emergency--results---unknown-tag
+m-emergency--reply = %s"ok" [ SP m-emergency--results ] / outcome-word SP error-ref
+
 ; error "not_now": its detail
 e-not-now = "{" e-not-now--waits-for e-not-now---a1 "}"
 e-not-now--waits-for = %x22 %s"waits_for" %x22 ":" u1--t-waits-for
