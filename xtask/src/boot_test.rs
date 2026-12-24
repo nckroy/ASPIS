@@ -40,8 +40,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
-use aspis_gpt::Guid;
+use aspis_gpt::{Guid, SECTOR_SIZE};
 use aspis_object_id::Uuid;
+use aspis_store::{
+    BLOCK_SIZE,
+    format::{DATA_START, root::SLOTS},
+};
 
 use crate::echo::Echo;
 use crate::erase_node::{self, Holds};
@@ -463,9 +467,9 @@ enum Store {
     /// A boot of [`MADE`] leaves a volume, and `cargo xtask erase-node` erases
     /// it. This boot must make another one.
     Erased,
-    /// QEMU is killed while the first start formats, [`CUTS`] times, each at
-    /// another place. This boot comes after each, and types what the disk
-    /// asks for by then.
+    /// QEMU is killed while the first start formats, once at each
+    /// place of [`CUTS`]. This boot comes after each, and types what the disk
+    /// asks for by then. One cut at least must have left a volume.
     Cut,
     /// The power goes when the run has seen its last line. Many disks that
     /// this could leave are judged ([`power::replay`]). Two of them boot again
@@ -1890,6 +1894,7 @@ const STORE_START: Run = Run {
         "storage: mounted ",
         "storage: the volume has stopped",
         " panicked: ",
+        SEED_KEPT,
         TWICE,
     ],
     script: STORE_SCRIPT,
@@ -1913,6 +1918,12 @@ const THIRD_TRY: &[(&str, &str)] = &[
     (phrase::PRESENT, "type:2"),
     (phrase::PRESENT, "type:0"),
 ];
+/// The storage server's line when the entropy service didn't take the last
+/// run's seed, or gave no new one, in time.
+const SEED_KEPT: &str = "storage: the seed wasn't exchanged";
+/// Its line when the service mixed the last run's seed in. That the disk has
+/// another one afterwards doesn't show it.
+const SEED_MIXED: &str = "storage: the seed of the last run was mixed in";
 /// What both kinds of prompt end with.
 const ASKS: &str = "assphrase: ";
 
@@ -1944,6 +1955,7 @@ const STORE_MOUNTS: Run = Run {
     types: LATER_START,
     require: &[
         "storage: mounted the volume of 16384 blocks, generation ",
+        SEED_MIXED,
         "storage: the start took ",
         "kept: found what the last boot committed",
         "storage: the volume is finished, generation ",
@@ -1962,6 +1974,7 @@ const STORE_MOUNTS: Run = Run {
         "storage: formatted ",
         "storage: the volume has stopped",
         " panicked: ",
+        SEED_KEPT,
         TWICE,
     ],
     script: &[(COMPLETE, "jobs"), ("jobs of storage: ", "reboot")],
@@ -2859,7 +2872,7 @@ const MADE: Run = Run {
     images: Images::StoreStart,
     types: FIRST_START,
     require: &["storage: formatted a new volume of 16384 blocks, generation "],
-    reject: &[" panicked: "],
+    reject: &[" panicked: ", SEED_KEPT],
     script: &[(COMPLETE, "poweroff")],
     end: End::Off(OPERATOR),
     off_within_s: 60,
@@ -2904,6 +2917,7 @@ const DISK_AGAIN: Run = Run {
         "That isn't it (try 1).",
         "That isn't it (try 2).",
         "storage: mounted the volume of 16384 blocks, generation ",
+        SEED_MIXED,
         "kept: found what the last boot committed",
         "shutdown: storage: finished, after ",
     ],
@@ -2955,6 +2969,7 @@ const DISK_RESTART: Run = Run {
     reject: &[
         " panicked: ",
         "storage: the volume has stopped",
+        SEED_KEPT,
         "started storage run 4",
         // For a disk that has a volume.
         "\nPassphrase: ",
@@ -2976,6 +2991,7 @@ const DISK_RESTART: Run = Run {
         ("storage: formatted ", 1),
         ("storage: mounted ", 2),
         (SAME_BOOT, 2),
+        (SEED_MIXED, 2),
         (KEY_CLEARED, 1),
     ],
     end: End::Off(OPERATOR),
@@ -5191,12 +5207,14 @@ pub fn for_matrix(shard: Option<usize>) -> Vec<String> {
 /// production kernel has no monitor to shut the node down with, so each boot
 /// ends by a power cut.
 type Production = (&'static str, fn() -> Result<(), String>);
-const PRODUCTION: [Production; 2] = [
+const PRODUCTION: [Production; 3] = [
     (PRODUCTION_PROMPT, production_prompt),
     (PRODUCTION_NO_DISK, production_no_disk),
+    (PRODUCTION_ELSEWHERE, production_elsewhere),
 ];
 const PRODUCTION_PROMPT: &str = "production-prompt";
 const PRODUCTION_NO_DISK: &str = "production-no-disk";
+const PRODUCTION_ELSEWHERE: &str = "production-elsewhere";
 /// The shard that has them.
 const PRODUCTION_SHARD: usize = 1;
 /// The limit of each of their boots, in seconds. The stub derives a key at the
@@ -5301,8 +5319,11 @@ impl Node {
         types: &[(&str, &str)],
         before: &Volume,
     ) -> Result<Volume, String> {
-        o.require
-            .push("storage: mounted the volume of 16384 blocks, generation ".into());
+        let says = [
+            "storage: mounted the volume of 16384 blocks, generation ",
+            SEED_MIXED,
+        ];
+        o.require.extend(says.map(String::from));
         o.reject.push("storage: formatted ".into());
         let now = self.boot(o, types)?;
         store_disk::went_on(before, &now)?;
@@ -5321,7 +5342,7 @@ impl Node {
             (GATE_OPEN, "started storage run 1"),
             ("ready storage run 1", "started names run 1"),
         ]));
-        let refused = ["KERNEL PANIC", " panicked: ", "storage run 2"];
+        let refused = ["KERNEL PANIC", " panicked: ", "storage run 2", SEED_KEPT];
         o.reject.extend(refused.map(String::from));
         o.script = Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
             .typing(phrases.clone());
@@ -5373,23 +5394,75 @@ fn production_prompt() -> Result<(), String> {
 /// USB stick, for which there is no driver. Storage waits as long as a disk's
 /// driver may take, and then the boot goes on without it.
 fn production_no_disk() -> Result<(), String> {
-    let o = qemu::Options {
+    from_usb(qemu::Options {
+        work: Some(format!("boot-test/run-{PRODUCTION_NO_DISK}")),
+        ..qemu::Options::default()
+    })
+}
+
+/// That boot, with the options `o`.
+fn from_usb(o: qemu::Options) -> Result<(), String> {
+    let mut o = qemu::Options {
         flavor: Flavor::Production,
         usb: true,
-        work: Some(format!("boot-test/run-{PRODUCTION_NO_DISK}")),
-        require: vec!["ready names run 1".into()],
-        reject: vec![
-            "KERNEL PANIC".into(),
-            "rebooting: ".into(),
-            "started storage ".into(),
-            "virtio-blk: ready".into(),
-        ],
         timeout: Some(LONG),
-        ..qemu::Options::default()
+        ..o
     };
+    o.require.push("ready names run 1".into());
+    let refused = [
+        "KERNEL PANIC",
+        "rebooting: ",
+        "started storage ",
+        "virtio-blk: ready",
+    ];
+    o.reject.extend(refused.map(String::from));
     match qemu::run(&without_a_store(o)) {
         0 => Ok(()),
         status => Err(format!("status {status}, not 0")),
+    }
+}
+
+/// The boot stub's line for a store that the storage server won't get.
+const ELSEWHERE: &str = ", which this version can't use.";
+
+/// A production node whose one store is on a disk that the storage server
+/// doesn't get. The stub says so, and asks nobody for a passphrase that nothing
+/// would use. The boot goes on without a store, and leaves that disk as it is.
+///
+/// 1. On 8 cores, it is on the second virtio disk.
+/// 2. On 1 core, it is on the USB stick that the node boots from, which is all
+///    that `cargo xtask image` writes.
+fn production_elsewhere() -> Result<(), String> {
+    let Node { dir, disk, .. } = Node::new(PRODUCTION_ELSEWHERE)?;
+    let before = store_disk::partition(&disk)?;
+    let file = std::path::absolute(&disk).map_err(|e| e.to_string())?;
+    let o = || qemu::Options {
+        flavor: Flavor::Production,
+        work: Some(dir.clone()),
+        require: vec![ELSEWHERE.into()],
+        ..qemu::Options::default()
+    };
+    let second = qemu::Options {
+        smp: 8,
+        qemu: second_disk(&file.display().to_string()).into(),
+        timeout: Some(LONG),
+        ..o()
+    };
+    let stick = qemu::Options {
+        smp: 1,
+        disk: Some(disk.clone()),
+        ..o()
+    };
+    let boots = [
+        ("the second disk", production(second, false)),
+        ("a USB stick", from_usb(stick)),
+    ];
+    for (of, booted) in boots {
+        booted.map_err(|e| format!("with the store on {of}: {e}"))?;
+    }
+    match store_disk::partition(&disk)? == before {
+        true => Ok(()),
+        false => Err(format!("{} was written to", disk.display())),
     }
 }
 
@@ -5875,16 +5948,18 @@ fn named(report: &str, frame: &str) -> Result<(), String> {
     }
 }
 
-/// The most time from the start of the storage server's first run until it is
-/// killed, for [`Store::Cut`], in milliseconds: about as long as the start
-/// with its format takes on a developer's machine. Each cut is in a part of
-/// it of its own. On a slower machine all of them come before the format's
-/// end, which is as good.
-const CUT_WITHIN_MS: u64 = 7_500;
-/// How many cuts there are.
-const CUTS: u32 = 3;
-/// The line that this time begins with.
-const CUT_FROM: &str = "started storage run 1";
+/// Where QEMU is killed, for [`Store::Cut`]: when the first block comes of each
+/// thing that a format writes, by its number in the store's partition. A format
+/// writes them in this order, with a flush after each (`aspis_store::mount::
+/// format`). So whatever the machine's speed, **the last cut leaves a volume,**
+/// of which the newer root record is torn or just whole. After the first the
+/// partition still counts as empty, and after the second it is one or the
+/// other.
+const CUTS: [(u64, &str); 3] = [
+    (DATA_START, "the format's tree"),
+    (SLOTS[1], "its first root record"),
+    (SLOTS[0], "its second root record"),
+];
 
 /// A run's disk, and its directory.
 struct Disk<'r> {
@@ -6066,11 +6141,23 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
         Store::LosesPower(next) => lose_power(&disk, next),
         Store::Cut => {
             let mut last = String::new();
-            for (n, place) in (1..).step_by(2).zip(0..CUTS) {
+            let mut volumes = 0;
+            for (n, place) in (1..).step_by(2).zip(CUTS) {
                 disk.blank();
-                let types = cut(&disk, n, place)?;
+                let types = match cut(&disk, n, place)? {
+                    Holds::Empty => FIRST_START,
+                    Holds::Encrypted(_) => {
+                        volumes += 1;
+                        LATER_START
+                    }
+                    is => return Err(format!("a format that was cut left {is:?}")),
+                };
                 last = disk.boot(&Run { types, ..*r }, n + 1)?;
                 disk.look(n + 1, &last)?;
+            }
+            // Otherwise no cut came within a format's writes.
+            if volumes == 0 {
+                return Err("no cut left a volume".into());
             }
             Ok(last)
         }
@@ -6172,28 +6259,18 @@ fn last_number(seen: &str, before: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Kills QEMU while boot `n` formats the disk, at a place that follows from
-/// `seed`. Gives what the next boot types.
-fn cut(
-    disk: &Disk<'_>,
-    n: u32,
-    seed: u32,
-) -> Result<&'static [(&'static str, &'static str)], String> {
-    let [a, b, ..] = test_value(disk.run.name, 1000 + seed);
-    let part = CUT_WITHIN_MS / u64::from(CUTS);
-    let after = u64::from(u16::from_be_bytes([a, b])) % part + part * u64::from(seed);
-    let first = disk.on(&MADE);
-    disk.boot_with(&first, n, |o| qemu::Options {
-        cut: Some((CUT_FROM.into(), Duration::from_millis(after))),
+/// Kills QEMU while boot `n` formats the disk, when something comes to `block` of
+/// the store's partition. Gives what the disk holds then.
+fn cut(disk: &Disk<'_>, n: u32, (block, what): (u64, &'static str)) -> Result<Holds, String> {
+    let place = image::partition(&disk.image, Guid::ASPIS_STORE)?;
+    let at = place.first * SECTOR_SIZE as u64 + block * BLOCK_SIZE as u64;
+    disk.boot_with(&disk.on(&MADE), n, |o| qemu::Options {
+        cut: Some(qemu::Cut { at, what }),
         ..o
     })?;
     let is = erase_node::look(&disk.image)?;
-    eprintln!("xtask: cut {after} ms after the server started: {is:?}");
-    match is {
-        Holds::Empty => Ok(FIRST_START),
-        Holds::Encrypted(_) => Ok(LATER_START),
-        is => Err(format!("a format that was cut left {is:?}")),
-    }
+    eprintln!("xtask: a cut at {what} left {is:?}");
+    Ok(is)
 }
 
 /// QEMU's arguments for a second disk, whose image `file` is.
@@ -6537,6 +6614,9 @@ fn ended(seen: &str, last: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use aspis_store::numbers::{Answer, Numbers, PREFIX_LEN, Source};
+    use aspis_store::{Block, IoError, KEY_LEN, LOCK_LEN, Work, mount};
+
     use super::*;
 
     /// The jobs of CI, which run a shard each, together run every row once: a
@@ -6720,6 +6800,49 @@ mod tests {
             let said = format!("{r:?} {:?}", options(r));
             assert_eq!(phrase::shown(&said, &phrase::phrases(FIXED)), None);
         }
+    }
+
+    /// A format writes the places of [`CUTS`] in that order, and each only once
+    /// a flush covers the one before. So a cut finds the machine where the row
+    /// says.
+    #[test]
+    fn a_format_comes_past_the_cuts_in_order() {
+        /// What each flush covers, by block.
+        struct Records(Vec<Vec<u64>>);
+        impl aspis_store::BlockDevice for Records {
+            fn blocks(&self) -> u64 {
+                16384
+            }
+            fn read(&mut self, _: u64, into: &mut Block) -> Result<(), IoError> {
+                into.0.fill(0);
+                Ok(())
+            }
+            fn write(&mut self, block: u64, _: &Block) -> Result<(), IoError> {
+                self.0.last_mut().unwrap().push(block);
+                Ok(())
+            }
+            fn flush(&mut self) -> Result<(), IoError> {
+                self.0.push(Vec::new());
+                Ok(())
+            }
+        }
+        struct Prefix;
+        impl Source for Prefix {
+            fn ask(&mut self, sealed: Option<u32>) -> Answer {
+                match sealed {
+                    None => Answer::New([7; PREFIX_LEN]),
+                    Some(_) => Answer::Keep,
+                }
+            }
+        }
+        let mut disk = Records(vec![Vec::new()]);
+        let mut work = Box::new(Work::NEW);
+        let mut numbers = Numbers::new(Prefix).unwrap();
+        let uuid = Uuid::from_octets(AUTHORITY);
+        let (key, lock) = ([1; KEY_LEN], [2; LOCK_LEN]);
+        mount::format(&mut disk, &mut work, uuid, &key, &lock, &mut numbers).unwrap();
+        let first = disk.0.iter().filter_map(|of| of.first().copied());
+        assert!(first.eq(CUTS.map(|(block, _)| block)), "{:?}", disk.0);
     }
 
     /// The authority that is looked for on a disk and in memory is the one

@@ -26,12 +26,12 @@
 # of the disks boot again, ten boots of 20 to 300 s and 16 to 20 minutes
 # together on the development Mac, by what else it does, with the
 # disk's passphrase (C22; ADR 0097), a first and a later start on 1 and 8
-# cores, a power cut in the first format, disks that are old, newer, damaged,
+# cores, power cuts in the first format, disks that are old, newer, damaged,
 # erased, two at once or beside a dead one, nine rows of 25 to 200 s, with true
 # production images (C22), which start for the first time, mount their volume
 # after a wrong passphrase, and mount it again on 1 and 8 cores, 175 s together,
-# and once boot from a USB stick on a node without a disk, 42 s,
-# and with clients that draw through the display driver (C24), on 1 and 8
+# once boot from a USB stick on a node without a disk, 42 s, and twice with a
+# store on a disk that ASPIS can't use, 67 s, and with clients that draw through the display driver (C24), on 1 and 8
 # cores, with a panic on 8, with one after the framebuffer is retired, and with
 # a client that starts while another draws, five boots of 12 to 30 s each, and
 # with the name service and its clients (C23), on the second configuration and
@@ -107,9 +107,10 @@ jobs:
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
-    # rows without a driver and the boots of production images. Shard 2 is the rows with the drivers, the memory server, the
-    # entropy service and the storage server. Shard 3 is the IP server's,
-    # and those of production's own table (`Images::shard` in
+    # rows without a driver and the boots of production images. Shard 2 is the
+    # rows with the drivers, the memory server, the entropy service and the
+    # storage server. Shard 3 is the IP server's, and those of production's own
+    # table (`Images::shard` in
     # `xtask/src/boot_test.rs`).
     #
     # Estimated at 70, 70 and 50 min: 35 of shard 1's for the kernel's
@@ -117,8 +118,9 @@ jobs:
     # in December 2026 took 26 for the kernel's tests here, and those of
     # passive servers (C21) made each of the 26 runs about 21 s longer
     # since. The rows take 15, 38 to 47 and 23 on the development Mac, by
-    # what else it does, and 1.4 to 1.6 times that here. A runner of the slower kind would take about 90,
-    # which leaves almost a third of the limit free.
+    # what else it does, and 1.4 to 1.6 times that here. A runner of the
+    # slower kind would take about 90, which leaves almost a third of the limit
+    # free.
     timeout-minutes: 130
     strategy:
       fail-fast: false

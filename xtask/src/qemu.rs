@@ -9,7 +9,10 @@ use crate::{Flavor, build_dir, esp, fail, gdb, image, ppm::Ppm, source_date_epoc
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::net::{UnixDatagram, UnixStream},
+    os::unix::{
+        fs::FileExt,
+        net::{UnixDatagram, UnixStream},
+    },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
@@ -45,6 +48,44 @@ pub struct Picture {
 /// when it is asked for one, but only once the firmware has set it up.
 const PICTURE_TRIES: u32 = 20;
 const PICTURE_WAIT: Duration = Duration::from_millis(250);
+
+/// A place on a disk, whose first write ends a run ([`Options::cut`]). It
+/// doesn't matter how fast the machine is.
+#[derive(Clone, Copy, Debug)]
+pub struct Cut {
+    /// Where it is in the image, in octets. It is zeros before.
+    pub at: u64,
+    /// What is written there, for the log.
+    pub what: &'static str,
+}
+
+impl Cut {
+    /// How much is looked at.
+    const LEN: usize = 4096;
+    /// How long to wait until the next look: less than the guest needs from one
+    /// flush to the next.
+    const PAUSE: Duration = Duration::from_millis(1);
+
+    /// Whether something is there, by now.
+    fn is_written(self, disk: &fs::File) -> bool {
+        let mut octets = [0; Self::LEN];
+        let read = disk.read_exact_at(&mut octets, self.at);
+        read.is_ok() && octets.iter().any(|o| *o != 0)
+    }
+
+    /// Looks for as long as the loop of a run pauses. `true` once something is
+    /// there.
+    fn comes(self, disk: &fs::File, within: Duration) -> bool {
+        let from = Instant::now();
+        while from.elapsed() < within {
+            if self.is_written(disk) {
+                return true;
+            }
+            thread::sleep(Self::PAUSE);
+        }
+        false
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -147,9 +188,9 @@ pub struct Options {
     /// From when this text first comes, the run may take that much longer,
     /// beside [`Self::timeout`].
     pub limit_from: Option<(String, Duration)>,
-    /// Kill QEMU that long after this text first came, as a power cut would. The
-    /// run ends with status 0 then.
-    pub cut: Option<(String, Duration)>,
+    /// Kill QEMU once something is written at this place of [`Self::disk`], as a
+    /// power cut would. The run ends with status 0 then.
+    pub cut: Option<Cut>,
     /// Once `expect` came and all else was looked at, the power key is pressed,
     /// and the node must turn itself off: the kernel's last line says so, and
     /// these texts come before it (C72). Empty for a run that ends with
@@ -1007,6 +1048,14 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
     let mut from: Option<Instant> = None;
     let mut pictured = false;
     let mut typed: Option<Instant> = None;
+    let cut_disk = o.cut.map(|_| {
+        let disk = o.disk.as_deref().map(fs::File::open);
+        match disk {
+            Some(Ok(disk)) => disk,
+            Some(Err(e)) => fail(format!("the disk to cut off: {e}")),
+            None => fail("a run that is cut off has no disk of its own"),
+        }
+    });
     let mut status = loop {
         if let Some(code) = q.exited() {
             if o.picture.is_some() {
@@ -1108,17 +1157,6 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             q.kill();
             break 0;
         }
-        if let Some((text, after)) = &o.cut
-            && seen.contains(text.as_str())
-        {
-            thread::sleep(*after);
-            q.kill();
-            eprintln!(
-                "xtask: killed QEMU {} ms after \"{text}\"",
-                after.as_millis()
-            );
-            break 0;
-        }
         if let Some((text, within)) = &o.limit_from
             && seen.contains(text.as_str())
         {
@@ -1140,7 +1178,17 @@ pub fn run_capturing(o: &Options) -> (i32, String) {
             }
             break 124;
         }
-        thread::sleep(Duration::from_millis(50));
+        const PAUSE: Duration = Duration::from_millis(50);
+        match (o.cut, &cut_disk) {
+            (Some(cut), Some(disk)) => {
+                if cut.comes(disk, PAUSE) {
+                    q.kill();
+                    eprintln!("xtask: killed QEMU once {} was written", cut.what);
+                    break 0;
+                }
+            }
+            _ => thread::sleep(PAUSE),
+        }
     };
     // Reap QEMU and join the reader first, which ends at the end of
     // QEMU's output, so every line the UART showed is in the channel
