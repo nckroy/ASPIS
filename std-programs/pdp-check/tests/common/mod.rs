@@ -22,7 +22,7 @@ use aspis_policy::{
     parents::{Directory, Table},
     records::Each,
     request::Fault,
-    roles::Role,
+    roles::{Managed, Role},
 };
 use aspis_policy_load::{Schemas, tree::Statics};
 use aspis_tree::{
@@ -44,8 +44,8 @@ pub mod shared;
 pub use shared::{
     LOOK, READ, SHAKE,
     realm::{
-        At as Place, Flat, GrantAt, Rng, active, group, group_record, head, object, person, policy,
-        principal,
+        At as Place, Flat, GrantAt, Rng, active, group, group_record, head, head_of, object,
+        person, policy, principal,
     },
 };
 
@@ -61,12 +61,31 @@ pub const NOW: Moment = Moment {
     nanos: 500,
 };
 
+const fn managed(name: &'static str, number: u64) -> Managed<'static> {
+    let id = shared::realm::id(number, Class::TYPE);
+    Managed { name, id: Some(id) }
+}
+
+/// The type of every object that doesn't say another ([`head`]).
+pub const ITEMS: Managed<'static> = managed(ITEM, 0x40_0000);
+pub const BOXES: Managed<'static> = managed(BOX, 0x40_0001);
+
 /// The tests' own row. It doesn't ship.
 pub static ROLE: Role<'static> = Role {
     number: 9,
-    types: &[ITEM, BOX, POLICY, "org.example.nothing"],
+    types: &[
+        ITEMS,
+        BOXES,
+        managed(POLICY, 0x40_0002),
+        managed("org.example.nothing", 0x40_0003),
+    ],
     may_search: true,
 };
+
+/// The head of an object of this type.
+pub fn head_as(object: ObjectId, of: &Managed<'_>, generation: u8) -> (Path, Vec<u8>) {
+    head_of(object, of.id.unwrap(), generation)
+}
 
 /// A clock that moves by steps: with each piece by what that costs, and in one
 /// piece, if a test says so, past every limit.

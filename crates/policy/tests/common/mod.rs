@@ -41,7 +41,7 @@ impl Rng {
     }
 }
 
-pub fn id(sequence: u64, class: Class) -> ObjectId {
+pub const fn id(sequence: u64, class: Class) -> ObjectId {
     let authority = Uuid::v8_from_hash(&[1; 16]);
     let random = Random::from_octets([1, 2, 3, 4, 5]);
     ObjectId::from_parts(authority, sequence, 1, class, random)
@@ -230,10 +230,19 @@ pub fn shipped(policy_of: &Shipped, administrators: ObjectId) -> (Path, Vec<u8>)
     policy(policy_of.name, &policy_of.text(&administrators))
 }
 
+/// The type of every object of these tests that doesn't say another.
+pub fn some_type() -> ObjectId {
+    id(0x40_0000, Class::TYPE)
+}
+
 pub fn head(object: ObjectId, generation: u8) -> (Path, Vec<u8>) {
+    head_of(object, some_type(), generation)
+}
+
+pub fn head_of(object: ObjectId, object_type: ObjectId, generation: u8) -> (Path, Vec<u8>) {
     let record = Entry::Object(ObjectHead {
         object: object.octets(),
-        object_type: id(0x40_0000, Class::TYPE).octets(),
+        object_type: object_type.octets(),
         generation,
         highest_grant: 0xff_ffff,
         unknown_: Unknown::default(),

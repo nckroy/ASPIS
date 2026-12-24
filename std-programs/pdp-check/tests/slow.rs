@@ -29,7 +29,7 @@ use aspis_policy::{
     limits::{OBJECT_GRANTS, PASSED_ON},
     parents::{Directory, Table},
     request,
-    roles::Role,
+    roles::{Managed, Role},
     shipped::SHIPPED,
 };
 use aspis_policy_load::{
@@ -770,7 +770,10 @@ fn question() {
         parents,
         role: Role {
             number: 9,
-            types: &["a.thing"],
+            types: &[Managed {
+                name: "a.thing",
+                id: None,
+            }],
             may_search: true,
         },
         rules: Rules::new(schemas, no_statics()),

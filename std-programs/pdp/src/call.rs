@@ -183,7 +183,7 @@ impl Rules {
             Some(token) => Some(principals_path(place_of(token, &tag)?)?),
         };
         let question = &read.question;
-        if !at.role.manages(&question.resource.object.kind) {
+        if at.role.manages(&question.resource.object.kind).is_none() {
             return Ok(answer::subjects(&[], None)?);
         }
         // Else a realm without principals would hide it.
@@ -242,7 +242,7 @@ impl Rules {
             Some(token) => Bound::Excluded(place_of(token, &tag)?),
         };
         let kind = &*read.resource.object.kind;
-        if !at.role.manages(kind) {
+        if at.role.manages(kind).is_none() {
             return Ok(answer::actions(&[], None)?);
         }
         self.are_declared(kind, None)?;

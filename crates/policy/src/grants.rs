@@ -38,6 +38,7 @@ use crate::{
     No, limits,
     principals::Principal,
     records::{At, Place, Records, read},
+    roles::Managed,
 };
 
 /// The bits of a path up to its object's generation: a tree's number, an
@@ -140,6 +141,18 @@ pub fn head<'a>(records: &'a dyn Records, object: &ObjectId) -> Result<Option<Ob
     })
 }
 
+/// Whether the tree knows this object as one of another type. **The type in a
+/// question is only what its asker says.** An object with no head is unknown
+/// here, and has no grants.
+pub fn is_of_another_type(
+    records: &dyn Records,
+    object: &ObjectId,
+    of: &Managed<'_>,
+) -> Result<bool, No> {
+    let head = head(records, object)?;
+    Ok(head.is_some_and(|head| of.id.is_none_or(|id| id.octets() != head.object_type)))
+}
+
 /// The grants that count, in the order of their paths. `Limit` if the object
 /// has more than [`limits::OBJECT_GRANTS`] grants and markers in its current
 /// generation.
@@ -158,12 +171,8 @@ pub fn counting<'a>(
     let mut grants: BTreeMap<Levels, Grant<'a>> = BTreeMap::new();
     walk(records, &object, generation, &mut |place| {
         // A marker needs no word: what it revokes isn't in the tree.
-        if let Place::Record { path, octets } = place
-            && let Some(Key::Grant { levels, .. }) = Key::parse(&path)
-            && let Ok(Entry::Grant(grant)) = check(&path, octets)
-            && are_about(asked.object, &head, &grant)
-        {
-            grants.insert(levels, grant);
+        if let Place::Record { path, octets } = place {
+            grants.extend(grant_in(&path, octets, asked.object, &head));
         }
     })?;
 
@@ -172,21 +181,88 @@ pub fn counting<'a>(
         read: BTreeMap::new(),
     };
     let mut out = Vec::new();
+    let of = Chain {
+        asked,
+        grants: &grants,
+        object,
+        generation,
+    };
     for (levels, grant) in &grants {
-        if !asked.who.is_or_is_in(&ObjectId::from_octets(grant.grantee)) {
+        if !of.is_for_who_asks(grant) {
             continue;
         }
-        let of = Chain {
-            asked,
-            grants: &grants,
-            object,
-            generation,
-        };
         if let Some(counting) = of.check(*levels, grant, &mut templates, narrows)? {
             out.push(counting);
         }
     }
     Ok(out)
+}
+
+/// The grant at a path, if it is one about this whole ID.
+fn grant_in<'a>(
+    path: &Path,
+    octets: &'a [u8],
+    object: &ObjectId,
+    head: &ObjectHead<'_>,
+) -> Option<(Levels, Grant<'a>)> {
+    let Some(Key::Grant { levels, .. }) = Key::parse(path) else {
+        return None;
+    };
+    match check(path, octets) {
+        Ok(Entry::Grant(grant)) if are_about(object, head, &grant) => Some((levels, grant)),
+        _ => None,
+    }
+}
+
+/// Reads one grant again that [`counting`] handed out, by its path. So nobody
+/// has to keep all that count, of which there can be thousands.
+///
+/// **It is for the same question and the same tree.** All is checked anew but
+/// the comparison of two templates, which was made then. None if the grant
+/// isn't one that counts.
+pub fn again<'a>(
+    records: &'a dyn Records,
+    asked: &Asked<'_>,
+    path: &Path,
+) -> Result<Option<Counting<'a>>, No> {
+    let object = ObjectKey::of(asked.object);
+    let Some(head) = head(records, asked.object)? else {
+        return Ok(None);
+    };
+    let (generation, levels) = match Key::parse(path) {
+        Some(Key::Grant {
+            object: of,
+            generation,
+            levels,
+        }) if of == object && generation.get() == head.generation => (generation, levels),
+        _ => return Ok(None),
+    };
+    let mut grants = BTreeMap::new();
+    let mut next = Some(levels);
+    // At most three, by the key's form.
+    while let Some(levels) = next {
+        let path = self::path(&object, generation, levels);
+        if let Held::Record(octets) = records.get(&path)? {
+            grants.extend(grant_in(&path, octets, asked.object, &head));
+        }
+        next = above(levels);
+    }
+    let mut templates = Templates {
+        records,
+        read: BTreeMap::new(),
+    };
+    let of = Chain {
+        asked,
+        grants: &grants,
+        object,
+        generation,
+    };
+    match grants.get(&levels) {
+        Some(grant) if of.is_for_who_asks(grant) => {
+            of.check(levels, grant, &mut templates, &mut |_, _| Ok(true))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Hands out everything in a generation of an object's grants, markers too.
@@ -257,7 +333,7 @@ impl<'a> Templates<'a> {
 
 /// The template whose record has this hash. A key holds 31 of the hash's 32
 /// octets, so the whole of it is compared.
-fn template<'a>(records: &'a dyn Records, of: Hash) -> Result<Option<TemplateAt<'a>>, No> {
+pub fn template<'a>(records: &'a dyn Records, of: Hash) -> Result<Option<TemplateAt<'a>>, No> {
     let path = Key::template(&of).path();
     let Held::Record(octets) = records.get(&path)? else {
         return Ok(None);
@@ -285,6 +361,11 @@ struct Chain<'c, 'a> {
 }
 
 impl<'a> Chain<'_, 'a> {
+    fn is_for_who_asks(&self, grant: &Grant<'_>) -> bool {
+        let grantee = ObjectId::from_octets(grant.grantee);
+        self.asked.who.is_or_is_in(&grantee)
+    }
+
     /// The grant, if it counts.
     fn check(
         &self,
