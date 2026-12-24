@@ -198,6 +198,14 @@ pub fn emergency_slot(realm: &str) -> Slot {
     slot
 }
 
+/// The same with a next operational key in row 2: the longest slot there is,
+/// but for the realm's name.
+pub fn next_slot(realm: &str) -> Slot {
+    let mut slot = emergency_slot(realm);
+    slot.next = Some(2);
+    slot
+}
+
 pub fn about(row: u8, purpose: Purpose) -> About {
     About {
         key: id(0x2_0000 + u64::from(row), 0x000f),
@@ -314,6 +322,7 @@ pub fn golden_records() -> Vec<(&'static str, Vec<u8>)> {
         ("row-operational", row(node_row())),
         ("row-tree", row(tree_row())),
         ("root-file", root_file().octets().unwrap().octets().to_vec()),
+        ("slot-next", slot(next_slot(REALM))),
     ]
 }
 

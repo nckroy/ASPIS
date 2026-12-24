@@ -614,7 +614,7 @@ pub fn key_record() -> Vec<Vec<u8>> {
     ] {
         d.push(len.to_be_bytes().to_vec());
     }
-    d.extend([10u16, 12, 13, 14, 15, 16].map(|tag| tag.to_be_bytes().to_vec()));
+    d.extend([10u16, 12, 13, 14, 15, 16, 17].map(|tag| tag.to_be_bytes().to_vec()));
     d.push(vec![1, 0, 0x0f]);
     d.push(vec![1, 0, 0x02]);
     d.push(vec![0, 1, 0, 1, 1]);

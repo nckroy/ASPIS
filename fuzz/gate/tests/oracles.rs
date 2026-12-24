@@ -2540,6 +2540,20 @@ fn key_record_checks_catch_a_wrong_reader() {
         for name in ["-cut", "-realm", "-first-over", "-last-over", "-short"] {
             assert_eq!(emergency(name), Err(damaged), "{name}");
         }
+        // And the next key's row.
+        for (name, want) in [
+            ("", Ok(Some(2))),
+            ("-0", Ok(Some(0))),
+            ("-7", Ok(Some(7))),
+            ("-8", Err(damaged)),
+            ("-255", Err(damaged)),
+            ("-cut", Err(damaged)),
+        ] {
+            let name = format!("slot-next{name}");
+            let (_, input) = record_seeds().into_iter().find(|s| s.0 == name).unwrap();
+            let next = Slot::decode(&input[2..]).map(|slot| slot.next);
+            assert_eq!(next, want, "{name}");
+        }
 
         // The pair of keys.
         let slot = golden("slot-full");

@@ -528,6 +528,14 @@ pub fn record_seeds() -> Seeds {
     let short = put(&emergency, key - 22, &1_233u32.to_be_bytes());
     let short = put(&short, key - 4, &1_215u32.to_be_bytes());
     push("slot-emergency-short", slot(&short[..short.len() - 1]));
+    // The next key's row is the slot's last octet.
+    let next = golden("slot-next");
+    let last = next.len() - 1;
+    push("slot-next", slot(&next));
+    push("slot-next-cut", slot(&next[..last]));
+    for row in [0, 7, 8, 255] {
+        push(&format!("slot-next-{row}"), slot(&put(&next, last, &[row])));
+    }
 
     let rows = [("operational", 0), ("tree", 3)];
     for (name, own) in rows {

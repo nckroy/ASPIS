@@ -229,9 +229,9 @@ u2--t-purpose---number = json-uint
     ; constraint: at most 255
 u2--t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" ) %x22 / u2--t-purpose---number
 u1--t-key-state---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" ) %x22 / u1--t-key-state---number
+u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" / %s"next" ) %x22 / u1--t-key-state---number
 u3--t-date = "{" u3--t-date--seconds "," u3--t-date--nanos "}"
 u3--t-date--seconds = %x22 %s"seconds" %x22 ":" u3--t-date--seconds---value
 u3--t-date--seconds---value = %x22 ( "-" u3--t-date--seconds---value---neg / u3--t-date--seconds---value---digits ) %x22

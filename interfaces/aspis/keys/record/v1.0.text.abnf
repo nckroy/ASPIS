@@ -84,9 +84,12 @@ t-genesis-record--vm-generation---value = %x22 ( *4json-b64-4 [ json-b64-2 / jso
 t-genesis-record--key-table = %x22 %s"key_table" %x22 ":" json-id
 t-genesis-record--realm = %x22 %s"realm" %x22 ":" json-string
 t-genesis-record--emergency = %x22 %s"emergency" %x22 ":" t-emergency
+t-genesis-record--next = %x22 %s"next" %x22 ":" t-genesis-record--next---value
+t-genesis-record--next---value = json-uint
+    ; constraint: at most 255
 t-genesis-record---unknown = %x22 "@" t-genesis-record---unknown-tag %x22 ":" json-bytes
 t-genesis-record---unknown-tag = json-uint
-    ; constraint: in 17..65535
+    ; constraint: in 18..65535
 t-genesis-record---unknowns = t-genesis-record---unknown *( "," t-genesis-record---unknown )
 t-genesis-record---a1 = "," t-genesis-record--sealing t-genesis-record---a2
 t-genesis-record---a2 = "," t-genesis-record--algorithm t-genesis-record---a3
@@ -103,7 +106,8 @@ t-genesis-record---a12 = [ "," t-genesis-record--vm-generation ] t-genesis-recor
 t-genesis-record---a13 = [ "," t-genesis-record--key-table ] t-genesis-record---a14
 t-genesis-record---a14 = [ "," t-genesis-record--realm ] t-genesis-record---a15
 t-genesis-record---a15 = [ "," t-genesis-record--emergency ] t-genesis-record---a16
-t-genesis-record---a16 = *1( "," t-genesis-record---unknowns )
+t-genesis-record---a16 = [ "," t-genesis-record--next ] t-genesis-record---a17
+t-genesis-record---a17 = *1( "," t-genesis-record---unknowns )
     ; constraint: ascending t-genesis-record---unknown-tag
 
 ; genesis_record, strict
@@ -137,6 +141,9 @@ r-genesis-record--vm-generation---value = %x22 ( *4json-b64-4 [ json-b64-2 / jso
 r-genesis-record--key-table = %x22 %s"key_table" %x22 ":" json-id
 r-genesis-record--realm = %x22 %s"realm" %x22 ":" json-string
 r-genesis-record--emergency = %x22 %s"emergency" %x22 ":" t-emergency
+r-genesis-record--next = %x22 %s"next" %x22 ":" r-genesis-record--next---value
+r-genesis-record--next---value = json-uint
+    ; constraint: at most 255
 r-genesis-record---a1 = "," r-genesis-record--sealing r-genesis-record---a2
 r-genesis-record---a2 = "," r-genesis-record--algorithm r-genesis-record---a3
 r-genesis-record---a3 = "," r-genesis-record--authority r-genesis-record---a4
@@ -151,7 +158,8 @@ r-genesis-record---a11 = [ "," r-genesis-record--disk-serial ] r-genesis-record-
 r-genesis-record---a12 = [ "," r-genesis-record--vm-generation ] r-genesis-record---a13
 r-genesis-record---a13 = [ "," r-genesis-record--key-table ] r-genesis-record---a14
 r-genesis-record---a14 = [ "," r-genesis-record--realm ] r-genesis-record---a15
-r-genesis-record---a15 = [ "," r-genesis-record--emergency ]
+r-genesis-record---a15 = [ "," r-genesis-record--emergency ] r-genesis-record---a16
+r-genesis-record---a16 = [ "," r-genesis-record--next ]
 
 ; row
 t-row = "{" t-row--format t-row---a1 "}"

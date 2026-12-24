@@ -162,6 +162,8 @@ pub fn slot(octets: &[u8], formed: impl Fn(&[u8]) -> bool) -> Verdict {
                 let mut held = Fields(value);
                 is_domain(held.long()) && is_xwing_public(held.long())
             }
+            // The next operational key's row.
+            17 => value[0] < 8,
             _ => true,
         };
     }
