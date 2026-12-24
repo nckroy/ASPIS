@@ -501,6 +501,29 @@ fn a_directory_needs_an_id() {
     run.is_stored(&w, "in the end");
 }
 
+/// A change without time for its commit, whose revert has none either, has two
+/// causes. Both are told, each once in a run.
+#[test]
+fn each_cause_of_a_change_is_told() {
+    let (_w, mut run) = sampled();
+    let [d, _] = run.ends();
+    for told in [&[Trouble::Late, Trouble::Owed][..], &[]] {
+        // Two writes leave less than a commit takes, and then the revert has
+        // no time either.
+        run.plan.from(0, Happens::Before(17_000));
+        let r = run.with().link(d, b"n", &object(5));
+        assert_eq!(r, Err(Refused::NotReady));
+        let all: Vec<_> = std::iter::from_fn(|| run.kept.trouble()).collect();
+        assert_eq!(all, told);
+        // Another change makes what is owed.
+        run.plan.end();
+        run.with().link(d, b"n", &object(5)).unwrap();
+        run.with().unlink(d, b"n", false).unwrap();
+        assert_eq!(run.kept.owed().count(), 0);
+    }
+    assert_eq!(run.kept.trouble(), None);
+}
+
 /// The random bits come from the entropy service, five octets for each ID and
 /// by a call of its own. None come before the service has its first seed, or
 /// when it doesn't answer, and then no draw takes longer than it may.

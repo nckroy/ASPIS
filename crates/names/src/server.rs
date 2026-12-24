@@ -574,6 +574,12 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
         &self.backing
     }
 
+    /// The same, to be asked what went wrong (`Kept::trouble`). Between two
+    /// turns nothing of it is under way.
+    pub fn backing_mut(&mut self) -> &mut B {
+        &mut self.backing
+    }
+
     /// Whether the program has to end itself now, since only another run can
     /// read what is stored:
     ///

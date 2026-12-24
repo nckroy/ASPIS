@@ -225,6 +225,15 @@ pub enum Trouble {
 }
 
 impl Trouble {
+    const ALL: [Trouble; 6] = [
+        Trouble::Numbers(NoNumbers::NoSuchAuthority),
+        Trouble::Numbers(NoNumbers::Other),
+        Trouble::Randoms,
+        Trouble::Late,
+        Trouble::Owed,
+        Trouble::Lost,
+    ];
+
     fn bit(self) -> u8 {
         match self {
             Trouble::Numbers(NoNumbers::NoSuchAuthority) => 1,
@@ -256,9 +265,10 @@ pub struct Kept<S, N, R, K> {
     /// Of those that were owed, the ones that failed for good in the last
     /// [`Backing::begin`].
     lost: [Option<Id>; OWED],
-    /// What happened and wasn't told, and what was, a bit for each cause.
-    trouble: Option<Trouble>,
-    told: u8,
+    /// What happened and wasn't asked for yet, and all that happened, a bit
+    /// for each cause.
+    untold: u8,
+    happened: u8,
 }
 
 /// What an error of a change that isn't committed means.
@@ -310,15 +320,19 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Kept<S, N, R, K> {
             limit: 0,
             owed: [None; OWED],
             lost: [None; OWED],
-            trouble: None,
-            told: 0,
+            untold: 0,
+            happened: 0,
         }
     }
 
-    /// What went wrong since the last time, if it is worth a line in the log.
-    /// Each cause comes once in a run.
+    /// What went wrong and wasn't told, for a line in the log. Each cause comes
+    /// once in a run. One change may have more than one, so this is asked until
+    /// there is none.
     pub fn trouble(&mut self) -> Option<Trouble> {
-        self.trouble.take()
+        let mut all = Trouble::ALL.into_iter();
+        let next = all.find(|t| self.untold & t.bit() != 0)?;
+        self.untold &= !next.bit();
+        Some(next)
     }
 
     /// The objects whose revert is owed.
@@ -327,10 +341,9 @@ impl<S: Storage, N: Numbers, R: Randoms, K: Kernel> Kept<S, N, R, K> {
     }
 
     fn says(&mut self, t: Trouble) {
-        if self.told & t.bit() == 0 {
-            self.told |= t.bit();
-            self.trouble = Some(t);
-        }
+        let new = t.bit() & !self.happened;
+        self.untold |= new;
+        self.happened |= new;
     }
 
     fn counts(&self, ms: u64) -> u64 {
