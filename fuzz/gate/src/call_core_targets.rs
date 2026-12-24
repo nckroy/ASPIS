@@ -217,6 +217,7 @@ tables![
     aspis_interfaces::aspis::people::v1,
     // And C45a's.
     aspis_interfaces::aspis::surface::v1,
+    aspis_interfaces::aspis::screen::v1,
 ];
 
 /// A channel whose every call an error reply answers.

@@ -61,7 +61,9 @@
 //! `aspis.login`, `[local]`, by which a person logs in (ADR 0099), and
 //! `aspis.people`, which tells who has an account and who is logged in;
 //! C45a's `aspis.surface`, through which a program draws one surface of
-//! Display SVG and gets its keys (ADR 0010); the `[local]`
+//! Display SVG and gets its keys, and `aspis.screen`, `[local]`, through
+//! which the window manager makes the surfaces and moves the focus (ADR
+//! 0010); the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
 //! `[kernel]` interfaces, one

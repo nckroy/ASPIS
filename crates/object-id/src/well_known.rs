@@ -250,6 +250,9 @@ pub const IDENTITY: u16 = 0x0231;
 /// `aspis.surface`, one surface of Display SVG (ADR 0010, rules 7 to 9). C45a
 /// names it.
 pub const SURFACE: u16 = 0x0232;
+/// `aspis.screen`, through which the window manager makes surfaces (ADR 0010,
+/// rule 8). C45a names it.
+pub const SCREEN: u16 = 0x0233;
 /// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21;
 /// proposed). C38 names it.
 pub const LOGIN: u16 = 0x0236;
@@ -495,7 +498,8 @@ pub const TABLE: &[Assignment] = &[
     spare(0x0230, 0x0230),
     bound(IDENTITY, "aspis.identity"),
     bound(SURFACE, "aspis.surface"),
-    spare(0x0233, 0x0235),
+    bound(SCREEN, "aspis.screen"),
+    spare(0x0234, 0x0235),
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
     spare(0x0238, 0x0fff),

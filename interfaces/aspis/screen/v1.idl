@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The screen, for the window manager alone: it makes the surfaces, says who
+//! gets the keys, and hears of the attention key (ADR 0010, rule 8; ADR 0011).
+//!
+//! **Who the window manager is.** One session at a time, the one that called
+//! `open`. A newer session of the same grant takes over, so that a window
+//! manager that starts again isn't locked out by its own dead session. An older
+//! one can't take the screen back, and another grant is refused. **When the
+//! window manager changes or is gone, all surfaces end,** those of its clients
+//! too, and no key goes anywhere.
+//!
+//! **Surfaces** are placed by the root document: an element there shows a
+//! surface, by its number, inside a window's frame. So a frame and what is in
+//! it move in one change, and this interface has no method that places
+//! anything. A surface's number is never used again while the server runs. The
+//! session that `create_surface` returns is what a program needs to draw into
+//! its surface ([aspis.surface/1]). The window manager may keep it, or pass it
+//! on. When nobody holds it any longer, the surface ends.
+//!
+//! **Clients.** Every surface is made here, so the server can't tell by itself
+//! which of them belong together. The window manager says it, with a number
+//! for each client. 0 is the window manager's own. What a client may use, its
+//! turns and its budget of drawing are counted by that number, never by
+//! surface. The window manager's part is kept free, whatever clients do.
+//!
+//! **The frame.** In each one the root document is drawn first, then the pad,
+//! then the clients in turn, beginning after the one that was served last. Each
+//! has a budget. Who isn't done goes on in the next frame, and keeps its last
+//! picture until then. The event `overrun` tells of it, so that the window
+//! manager can say which window is slow.
+//!
+//! **The attention key** is Control, Alt and Escape. No interface changes it or
+//! hands it to a client. The server acts on it itself, in the moment in which
+//! it sees it, before it tells the window manager:
+//!
+//! 1. it takes the focus away from every surface;
+//! 2. it hides all surfaces but the window manager's own;
+//! 3. it drops every key that follows. None is kept for later.
+//!
+//! Keys flow again only when the window manager has given the focus to its pad,
+//! **and** a frame that shows the pad, begun after the press, is on the screen.
+//! Then they go to the pad alone, and what is typed there is a secret. **A pad
+//! gets the focus only after a press of the attention key, and each press is
+//! good for one entry.** So a person who presses it before each passphrase
+//! types it to the window manager and to nobody else. From there the window
+//! manager gives the focus to a window, which opens the screen again, or to
+//! nothing, which locks it.
+//!
+//! The server starts locked. While it is locked, no client is drawn or shown,
+//! and no key goes anywhere.
+//!
+//! **Reserved keys** come here as events, and to no surface. A pointer event
+//! has no fixed order against keys ([aspis.surface/1]).
+//!
+//! **Events that are lost.** If the window manager doesn't read, the reserved
+//! keys that come past `max_events` are lost, and the stream says so with one
+//! `lost` entry. `attention`, `screen`, and for each surface `ended` and
+//! `overrun`, are never lost.
+//!
+//! Step D1 of C45a writes this draft. It is published once Display SVG serves
+//! it to the real window manager.
+//!
+//! Its object ID is `reserved(0x0233)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.surface/1.0.{surface_kind, modifiers};
+
+[id(aspis.screen), object_id(reserved(0x0233)), version(1.0), local, groups(manage)]
+interface screen {
+    /// Most surfaces at one time, the console's among them, which the server
+    /// makes. So the window manager makes one fewer.
+    const max_surfaces: u32 = 32;
+    /// Most pixels of a surface's width, and of its height.
+    const max_side: u32 = 4096;
+    /// Most reserved keys.
+    const max_chords: u32 = 32;
+    /// Most reserved keys that wait to be read.
+    const max_events: u32 = 128;
+
+    /// Which characters keys type.
+    enum layout: u16 {
+        us = 1,
+    }
+
+    /// A key with those that are held beside it. It is meant when at least
+    /// these modifiers are held. The two locks are never looked at.
+    [closed]
+    struct chord {
+        modifiers: modifiers,
+        /// The key, numbered as in [aspis.surface/1.key.usage].
+        usage: u32,
+    }
+
+    /// What is used up.
+    enum limit_kind: u8 {
+        /// Surfaces at one time.
+        surfaces = 1,
+        /// Root documents, or pads, at one time.
+        of_this_kind = 2,
+        /// The width or the height.
+        side = 3,
+    }
+
+    /// This session isn't the window manager's: it never called `open`, or a
+    /// newer one has.
+    [refused]
+    error not_the_window_manager = 1;
+
+    /// There is no surface of that number. It may have ended.
+    [refused]
+    error no_such_surface = 2;
+
+    /// The surface would go past this limit.
+    [refused]
+    error over_limit = 3 { limit: limit_kind, maximum: u32 };
+
+    /// A place for a surface is being cleared, or the server's memory is short
+    /// for a moment.
+    [refused, retry(later)]
+    error later = 4;
+
+    /// A surface of this kind isn't made so: the console is the server's own,
+    /// and the root and the pad belong to client 0.
+    [refused]
+    error no_such_kind_here = 5;
+
+    /// Keys may not go there now. A pad gets them only after a press of the
+    /// attention key, and a window only once the screen is open or the pad had
+    /// its entry.
+    [refused]
+    error attention_first = 6;
+
+    /// The server doesn't know this layout.
+    [refused]
+    error no_such_layout = 7;
+
+    /// Two of the keys are the same, or one is the attention key.
+    [refused]
+    error bad_chords = 8;
+
+    /// Takes the screen for this session, and returns its size in pixels. All
+    /// surfaces of the window manager before end. If it is this session's
+    /// already, nothing changes.
+    [group(manage), idempotent]
+    @1 open() -> (width: u32, height: u32) error(not_the_window_manager);
+
+    /// Makes a surface, empty and not shown. `surface` is its number, which
+    /// the root document shows it by.
+    [group(manage)]
+    @2 create_surface(client: u32, kind: surface_kind, width: u32, height: u32)
+        -> (surface: u64, session: cap<aspis.surface/1>)
+        error(not_the_window_manager, over_limit, later, no_such_kind_here);
+
+    /// Ends a surface. Its holder's stream gets `closed`.
+    [group(manage), idempotent]
+    @3 close_surface(surface: u64) error(not_the_window_manager, no_such_surface);
+
+    /// Gives a surface another size. Its document stays, and is drawn anew.
+    [group(manage), idempotent]
+    @4 resize_surface(surface: u64, width: u32, height: u32)
+        error(not_the_window_manager, no_such_surface, over_limit);
+
+    /// Gives the keys to a surface, or with none to nobody. With none after an
+    /// entry into the pad, the screen is locked.
+    [group(manage), idempotent]
+    @5 focus(surface: u64?) error(not_the_window_manager, no_such_surface, attention_first);
+
+    /// Locks the screen, as the attention key does, for when a person has been
+    /// away. It doesn't count as a press: a pad still needs one.
+    [group(manage), idempotent]
+    @6 lock() error(not_the_window_manager);
+
+    /// Which keys come here and to no surface. The list replaces the one
+    /// before.
+    [group(manage), idempotent]
+    @7 reserve(chords: seq<chord, max_chords>) error(not_the_window_manager, bad_chords);
+
+    /// Which characters the keys type from now on.
+    [group(manage), idempotent]
+    @8 set_layout(layout: layout) error(not_the_window_manager, no_such_layout);
+
+    struct attention {
+        /// How often it was pressed since the server started.
+        press: u64,
+    }
+
+    struct reserved_key {
+        /// The key, with all modifiers that were held.
+        [sensitive] key: chord,
+        /// It went down, or is still down.
+        [sensitive] down: bool,
+    }
+
+    enum end: u8 {
+        /// The window manager closed it.
+        closed = 1,
+        /// Nobody holds its session.
+        released = 2,
+    }
+
+    struct ended {
+        surface: u64,
+        reason: end,
+    }
+
+    struct size {
+        width: u32,
+        height: u32,
+    }
+
+    struct overrun {
+        surface: u64,
+        /// In how many frames its budget was used up before it was done, since
+        /// it was made.
+        frames: u64,
+    }
+
+    union happening {
+        @1 attention: attention,
+        @2 reserved_key: reserved_key,
+        @3 ended: ended,
+        @4 screen: size,
+        @5 overrun: overrun,
+    }
+
+    struct event {
+        what: happening,
+    }
+
+    /// What the window manager hears. Without `after`, what waits now and what
+    /// follows. One stream has them: a newer one ends the older.
+    [group(manage), readonly, lossy]
+    @9 events(after: u64?) -> stream<event> error(not_the_window_manager);
+}
