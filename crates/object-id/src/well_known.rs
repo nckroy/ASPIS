@@ -196,6 +196,9 @@ pub const AUDIT: u16 = 0x021d;
 /// `aspis.pdp`, the policy decision point's interface (ADR 0019, rule 2).
 /// C31 names it.
 pub const PDP: u16 = 0x021e;
+/// `aspis.policy`, the policy service's interface (ADR 0092, rule 8). C33
+/// names it.
+pub const POLICY: u16 = 0x021f;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -443,7 +446,7 @@ pub const TABLE: &[Assignment] = &[
     bound(AUTHZ, "aspis.authz"),
     bound(AUDIT, "aspis.audit"),
     bound(PDP, "aspis.pdp"),
-    spare(0x021f, 0x021f),
+    bound(POLICY, "aspis.policy"),
     bound(CA, "aspis.ca"),
     spare(0x0221, 0x0221),
     bound(LOG, "aspis.log"),
