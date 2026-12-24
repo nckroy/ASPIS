@@ -18,10 +18,11 @@ use aspis_policy::{
     records::{Each, Place},
 };
 use aspis_tree::{
-    Hash, Path, Prefix,
+    Hash, Path, Prefix, hash,
     key::Key,
     record::{Entry, check},
 };
+use aspis_tree_replica::tree::Held;
 use cedar_policy::PolicySet;
 
 use crate::{Kind, Policies, Refused, Schemas, Size, schema};
@@ -46,6 +47,8 @@ pub enum Stopped {
     Fragment(Path, schema::Fault),
     /// The fragments aren't taken together.
     Schema(schema::NoSchema),
+    /// The tree isn't the one that a [`Building`] began with. Begin again.
+    Changed,
 }
 
 impl fmt::Display for Stopped {
@@ -57,6 +60,7 @@ impl fmt::Display for Stopped {
             Self::Policy(at, why) => write!(f, "the static policy at {}: {why}", name_of(at)),
             Self::Fragment(at, why) => write!(f, "the schema fragment at {}: {why}", name_of(at)),
             Self::Schema(why) => write!(f, "{why}"),
+            Self::Changed => f.write_str("the tree changed while its policies were read"),
         }
     }
 }
@@ -88,26 +92,114 @@ pub fn path_of(name: &str) -> Option<Path> {
     Path::from_octets(octets)
 }
 
+/// Which records something was made from: their paths, in order, and their
+/// hashes. **Two trees with the same ones give the same set,** so whoever has
+/// it needn't build it again when another record of the tree changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources(Vec<(Path, Hash)>);
+
+impl Sources {
+    fn of(records: &[(Path, &[u8])]) -> Self {
+        let hashes = records.iter().map(|(at, r)| (*at, hash::record(r)));
+        Self(hashes.collect())
+    }
+
+    /// How many records there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// All static policies of a tree.
 #[derive(Debug)]
 pub struct Statics(Policies);
 
+/// The static policies of a tree, of which some are read. One text at its
+/// limits takes Cedar a while, so a server that has others to answer reads one
+/// between two calls. **What isn't whole yet can't be asked anything.**
+#[derive(Debug)]
+pub struct Building {
+    all: Policies,
+    sources: Sources,
+    read: usize,
+}
+
+/// A step of a [`Building`].
+#[derive(Debug)]
+pub enum Step {
+    /// There is more to read.
+    More(Building),
+    /// That was all.
+    Whole(Statics),
+}
+
+impl Building {
+    /// Finds every static policy of a tree. None is read yet.
+    pub fn begin(records: &dyn Records) -> Result<Self, Stopped> {
+        Ok(Self {
+            all: Policies::new(),
+            sources: Statics::sources(records)?,
+            read: 0,
+        })
+    }
+
+    /// Reads the next policy, in the order of their paths. `records` is the
+    /// tree that it began with, or one with the same static policies: a policy
+    /// that isn't what it was ends it, with [`Stopped::Changed`].
+    pub fn step(mut self, records: &dyn Records) -> Result<Step, Stopped> {
+        let Some((path, hash)) = self.sources.0.get(self.read).copied() else {
+            return Ok(Step::Whole(Statics(self.all)));
+        };
+        let octets = match records.get(&path).map_err(|_| Stopped::Damaged)? {
+            Held::Record(octets) if hash::record(octets) == hash => octets,
+            _ => return Err(Stopped::Changed),
+        };
+        let Ok(Entry::Policy(policy)) = check(&path, octets) else {
+            return Err(Stopped::Record(path));
+        };
+        (self.all)
+            .load(Kind::Policy, &name_of(&path), &policy.text)
+            .map_err(|why| Stopped::Policy(path, why))?;
+        self.read += 1;
+        Ok(if self.read < self.sources.len() {
+            Step::More(self)
+        } else {
+            Step::Whole(Statics(self.all))
+        })
+    }
+
+    /// What it began with, to compare with a newer tree's.
+    pub fn sources(&self) -> &Sources {
+        &self.sources
+    }
+}
+
 impl Statics {
     /// Reads every static policy of a tree, in the order of their paths. The
-    /// answer is all of them, or what stopped it.
+    /// answer is all of them, or what stopped it. It is a [`Building`] that
+    /// runs to its end.
     pub fn whole(records: &dyn Records) -> Result<Self, Stopped> {
+        let mut building = Building::begin(records)?;
+        // Each step reads one of at most `STATICS`.
+        loop {
+            building = match building.step(records)? {
+                Step::More(building) => building,
+                Step::Whole(all) => return Ok(all),
+            };
+        }
+    }
+
+    /// The records that a tree's set is made from.
+    pub fn sources(records: &dyn Records) -> Result<Sources, Stopped> {
         // Both kinds of key are a hash behind their first octets, and zeros
         // begin the order.
-        let texts = beneath(records, &Key::Policy([0; 31]), STATICS, Stopped::TooMany)?;
-        let mut all = Policies::new();
-        for (path, octets) in texts {
-            let Ok(Entry::Policy(policy)) = check(&path, octets) else {
-                return Err(Stopped::Record(path));
-            };
-            all.load(Kind::Policy, &name_of(&path), &policy.text)
-                .map_err(|why| Stopped::Policy(path, why))?;
-        }
-        Ok(Self(all))
+        let found = beneath(records, &Key::Policy([0; 31]), STATICS, Stopped::TooMany)?;
+        Ok(Sources::of(&found))
     }
 
     /// For `Authorizer::is_authorized`. A policy's name is its path
@@ -125,8 +217,7 @@ impl Statics {
 impl Schemas {
     /// Reads every schema fragment of a tree, and joins them.
     pub fn whole(records: &dyn Records) -> Result<Self, Stopped> {
-        let full = Stopped::Schema(schema::NoSchema::Full(schema::AllOf::Fragments));
-        let fragments = beneath(records, &Key::Schema([0; 31]), schema::FRAGMENTS, full)?;
+        let fragments = fragments(records)?;
         let mut texts = Vec::with_capacity(fragments.len());
         for (path, octets) in &fragments {
             let Ok(Entry::Schema(fragment)) = check(path, octets) else {
@@ -139,6 +230,16 @@ impl Schemas {
             why => Stopped::Schema(why),
         })
     }
+
+    /// The records that a tree's schema is made from.
+    pub fn sources(records: &dyn Records) -> Result<Sources, Stopped> {
+        Ok(Sources::of(&fragments(records)?))
+    }
+}
+
+fn fragments(records: &dyn Records) -> Result<Vec<(Path, &[u8])>, Stopped> {
+    let full = Stopped::Schema(schema::NoSchema::Full(schema::AllOf::Fragments));
+    beneath(records, &Key::Schema([0; 31]), schema::FRAGMENTS, full)
 }
 
 /// Every record with this kind of key in tree 3, in order: at most `most`, or
