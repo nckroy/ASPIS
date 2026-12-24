@@ -247,12 +247,18 @@ fn behind<R: SectorReader>(disk: &mut R, scratch: &mut Scratch, kind: Guid, last
             None => Error::ProtectiveMbr,
         },
         (Err(Error::Read), _) => Error::Read,
-        // No table at all. Without a right one before it, a last sector that
-        // can't be read says no more.
-        (
-            Err(Error::Signature | Error::TooSmall),
-            Err(Error::Signature | Error::TooSmall | Error::Read),
-        ) => Error::ProtectiveMbr,
+        // No table at all.
+        (Err(Error::Signature | Error::TooSmall), Err(Error::Signature | Error::TooSmall)) => {
+            Error::ProtectiveMbr
+        }
+        // A last sector that can't be read says no more, without a table at
+        // the start. One that can has a table, whose entries can't be read.
+        (Err(Error::Signature | Error::TooSmall), Err(Error::Read)) => {
+            match disk.read_checked(last, &mut scratch.sector) {
+                Err(_) => Error::ProtectiveMbr,
+                Ok(()) => Error::Unprotected,
+            }
+        }
         _ => Error::Unprotected,
     }
 }

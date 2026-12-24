@@ -512,6 +512,11 @@ pub fn gpt_read_seeds() -> Vec<(String, Vec<u8>)> {
             0,
             &[(one, 510, 0), (broken, 1, 0), (one, back, 0)],
         ),
+        (
+            "mbr-read-backup",
+            0,
+            &[(one, 510, 0), (one, head, 0), (broken, 1, 1)],
+        ),
         ("signature", 1, &[(one, head, 0)]),
         ("signature-both", 1, &[(one, head, 0), (one, back, 0)]),
         ("revision", 1, &[(four, head + 8, 0x2_0000)]),

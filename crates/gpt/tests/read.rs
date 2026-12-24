@@ -310,6 +310,11 @@ fn a_disk_without_its_protective_mbr() {
             none,
         ),
         (
+            "no first table, and a last one whose entries can't be read",
+            broken(without(Disk::usual(), &[FIRST]), &[LAST - 1]),
+            there,
+        ),
+        (
             "a first header that can't be read",
             broken(without(Disk::usual(), &[LAST]), &[FIRST]),
             Error::Read,
