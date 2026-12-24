@@ -20,6 +20,8 @@
 //! those stops answering. In half of these boots something else holds the
 //! root server up every few seconds, for good. In some boots two entries are
 //! those that the power key needs, and a node that would reboot stays as it is.
+//! In one boot of four the machine is restored now and then, and some entries
+//! end of it.
 //!
 //! After every step of the plan the model checks what it says at each
 //! check. It keeps its own account of what happened, and shares no code
@@ -28,6 +30,8 @@
 //! The policy is the root server's, [`Supervisor`], and so:
 //!
 //! - no entry has more counted restarts within a window than its bound;
+//! - each restore frees one end of each entry at most from counting, and only
+//!   one with the status for it, of a run that was spawned before the restore;
 //! - a client with `restart_with` never runs with an old run of its manager
 //!   once B has caught up, nor one that has an offered session of a server and
 //!   can't bind again;
@@ -49,7 +53,7 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -60,7 +64,7 @@ use aspis_boot::check::{Cores, DISK_KEY_PROGRAM, Flavor, Inputs, NOTHING_TO_DO, 
 use aspis_boot::env::MAX_RUN;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::{self, *};
-use aspis_boot::supervise::{DEFAULT_BOUND, Supervisor};
+use aspis_boot::supervise::{DEFAULT_BOUND, RESTORED, Supervisor};
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use common::*;
 
@@ -332,6 +336,10 @@ struct Instance {
     /// The manager of each grant with `restart_with`, and its run when this
     /// one was started.
     with: Vec<(usize, u16)>,
+    /// How many restores B knew of when it spawned it.
+    restores: u64,
+    /// Whether B knew of more when it read how it ended.
+    restored: bool,
     /// How it ended, if it did, for K.
     ended: Option<Option<u64>>,
     /// Its managers' tables: the grant's number and its allowed
@@ -466,6 +474,8 @@ struct Dog {
 type Restarts = Rc<RefCell<HashMap<usize, u64>>>;
 /// The policy's last verdict, with what it was on, until the model takes it.
 type Verdicts = Rc<RefCell<Option<(End, Verdict)>>>;
+/// How often the machine was restored.
+type Restores = Rc<Cell<u64>>;
 
 /// [`Supervisor`], with the model's own count of what it restarts.
 struct Watched {
@@ -481,6 +491,9 @@ struct Watched {
     /// When each entry ended, of the ends that count and that a restart came
     /// of.
     counted: Vec<Vec<u64>>,
+    restores: Restores,
+    /// How many ends of each entry were free since a restore came.
+    freed: Vec<u64>,
 }
 
 impl Watched {
@@ -502,6 +515,8 @@ impl Watched {
             },
             hung: vec![0; m.entries.len()],
             counted: vec![Vec::new(); m.entries.len()],
+            restores: w.restores.clone(),
+            freed: vec![0; m.entries.len()],
         }
     }
 }
@@ -529,8 +544,11 @@ impl Policy for Watched {
                 let within = all.iter().filter(|&&at| now - at <= window).count();
                 assert!(within <= most, "{within} restarts of e{i} in {window} ms");
                 assert!(self.hung[i] <= most, "e{i} hangs without end");
-            } else {
-                assert!(end.asked == AskedFor::Restart || end.with_manager);
+            } else if end.asked != AskedFor::Restart && !end.with_manager {
+                assert!(end.restored && end.how == How::Exit(RESTORED));
+                self.freed[i] += 1;
+                let restores = self.restores.get();
+                assert!(self.freed[i] <= restores, "e{i}: {restores} restores");
             }
         }
         if self.policy.past().is_some() {
@@ -632,6 +650,13 @@ struct World {
     /// failed.
     kinds: HashMap<&'static str, u64>,
     trace: String,
+    restores: Restores,
+    /// How many of them B knows of.
+    told: u64,
+    /// What draws the restores and what comes of them, in a boot that has any.
+    restorer: Option<Rng>,
+    /// Whether the last run of an entry was restored, as B read its end.
+    restored: HashMap<usize, bool>,
 }
 
 const DEADLINE_LOG: u64 = REPEAT_MS;
@@ -683,7 +708,35 @@ impl World {
             stepped: 0,
             kinds: HashMap::new(),
             trace: String::new(),
+            restores: Restores::default(),
+            told: 0,
+            restorer: None,
+            restored: HashMap::new(),
         }
+    }
+
+    /// The machine may be restored now. Most of what runs ends of it, at once
+    /// or a little later, and a few things end with that status for nothing.
+    fn restore(&mut self) {
+        let Some(mut rng) = self.restorer.take_if(|_| !self.quiet) else {
+            return;
+        };
+        let comes = rng.percent(2);
+        if comes {
+            self.restores.set(self.restores.get() + 1);
+            self.note(format_args!("the machine is restored"));
+        }
+        for r in &mut self.e {
+            let Some(p) = r.now.as_mut().filter(|p| p.spawned && !p.stopped) else {
+                continue;
+            };
+            if rng.percent(if comes { 60 } else { 1 }) {
+                let at = self.now + [0, rng.below(3_000)][rng.below(2) as usize];
+                let place = p.deeds.partition_point(|(t, _)| *t <= at);
+                p.deeds.insert(place, (at, Deed::End(Some(RESTORED))));
+            }
+        }
+        self.restorer = Some(rng);
     }
 
     fn entry(&self, i: usize) -> Entry<'static> {
@@ -1614,8 +1667,10 @@ impl World {
                 let deeds = self.deeds(i);
                 let now = self.now;
                 let with = self.with(i);
+                let told = self.told;
                 let p = self.instance(i);
                 p.with = with;
+                p.restores = told;
                 assert!(p.adopted && p.issued && !p.spawned);
                 p.spawned = true;
                 p.since = Some(now);
@@ -1656,7 +1711,10 @@ impl World {
             }
             Step::ReadExit(_) => {
                 assert!(self.instance(i).stopped, "its thread may still run");
-                let ended = self.instance(i).ended;
+                let told = self.told;
+                let p = self.instance(i);
+                p.restored = told > p.restores;
+                let ended = p.ended;
                 return Outcome::Exit(ended.flatten());
             }
             Step::EndSessions(_) => self.instance(i).issued = false,
@@ -1702,6 +1760,8 @@ impl World {
                 assert!(p.stopped && !p.spawned && !p.adopted && !p.issued);
                 let with = std::mem::take(&mut p.with);
                 let (failed, exit) = (p.says_failed.is_some(), p.ended);
+                let restored = p.restored;
+                self.restored.insert(i, restored);
                 self.said_failed.insert(i, failed);
                 if failed && exit == Some(Some(0)) {
                     *self.kinds.entry("said failed, exit 0").or_default() += 1;
@@ -1968,12 +2028,22 @@ impl World {
         let i = run.entry;
         let told = self.verdicts.borrow_mut().take();
         let (with, outlived) = self.outlived.remove(&i).unwrap_or_default();
+        let restored = self.restored.remove(&i).unwrap_or_default();
         let Some((end, verdict)) = told else {
             assert_eq!(how, How::NotStarted(Why::NoMoreStarts));
             self.e[i].over = true;
             return;
         };
         assert_eq!((end.run, end.how), (run, how));
+        assert_eq!(end.restored, restored, "e{i}");
+        if how == How::Exit(RESTORED) && end.class == Class::Restart {
+            let kind = match (restored, verdict) {
+                (true, Verdict::Restart { after_ms: 0 }) => "restored, and free",
+                (false, Verdict::Restart { .. }) => "restored, it says",
+                _ => "restored, and given up",
+            };
+            *self.kinds.entry(kind).or_default() += 1;
+        }
         assert!(!outlived || end.with_manager, "e{i} is blamed for its end");
         assert_eq!(end.spared, self.is_spared(i));
         // Nobody asked for what it needs. That is said, or the boot goes on
@@ -2324,7 +2394,9 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 57] = [
+const KINDS: [&str; 59] = [
+    "restored, and free",
+    "restored, it says",
     "spared, without a driver",
     "spared, with nothing to do",
     "nothing to do, a failure",
@@ -2659,6 +2731,8 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     watch_one(w, seed);
     key_one(w, seed);
     keep_the_key(w, seed);
+    let mut rng = Rng::new(seed ^ 0x4e57);
+    w.restorer = rng.percent(25).then_some(rng);
     let m = w.m.clone();
     let policy = Watched::new(&m, w);
     let mut plan = Plan::new(&m, 1, policy).expect("every name is one");
@@ -2676,9 +2750,12 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
             w.settle();
         }
         w.hold();
+        w.restore();
         w.look();
         w.count_grants(false);
         plan.read(w.now, &w.table);
+        w.told = w.restores.get();
+        plan.restored(w.told);
         if let Some(may) = w.may_arm() {
             plan.may_arm(may, w.now);
         }

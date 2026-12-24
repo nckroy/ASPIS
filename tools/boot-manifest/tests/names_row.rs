@@ -207,6 +207,7 @@ impl Ends {
                 with_manager: false,
                 unanswered: false,
                 spared: false,
+                restored: false,
             },
         }
     }

@@ -491,6 +491,10 @@ pub struct End {
     /// Whether this boot goes on without the entry if there is nothing for it
     /// to do ([`Plan::without_disk_key`]).
     pub spared: bool,
+    /// Whether the machine was restored between the spawn of the run and the
+    /// reading of its exit, by the root server's own count
+    /// ([`Plan::restored`]).
+    pub restored: bool,
 }
 
 /// What somebody asked for, that an end came of ([`Want`]).
@@ -1354,6 +1358,10 @@ struct Live {
     /// Its lasting objects are made.
     lasting: bool,
     made: Made,
+    /// The count of restores when its run was to be spawned.
+    restores: u64,
+    /// Whether it was another when the run's exit was read.
+    restored: bool,
     grants: [Granted; GRANTS],
     /// The run of the server that gave each duplicate, or 0 before the first.
     duplicates: [u16; ROUTES],
@@ -1418,6 +1426,8 @@ impl Live {
             stopped: false,
             read: false,
         },
+        restores: 0,
+        restored: false,
         grants: [Granted {
             run: 0,
             allowed: 0,
@@ -1567,6 +1577,8 @@ pub struct Plan<P = Supervisor> {
     lines: Lines,
     /// The number of the last spawn.
     spawns: u64,
+    /// How often the machine was restored, as the root server last said.
+    restores: u64,
     no_more: bool,
     complete: bool,
 }
@@ -1614,6 +1626,7 @@ impl<P: Policy> Plan<P> {
                 lost: 0,
             },
             spawns: 0,
+            restores: 0,
             no_more: false,
             complete: false,
         };
@@ -1734,6 +1747,16 @@ impl<P: Policy> Plan<P> {
             let since = live.to_end_since.or(NonZeroU64::new(now.max(1)));
             live.to_end_since = since.filter(|_| live.made.job && ends);
         }
+    }
+
+    /// How often the machine was restored so far, by the root server's own
+    /// count. **Call it between [`Plan::read`] and [`Plan::next`]:** a run is
+    /// compared with what this said last before its spawn, and a restore that
+    /// it ended of is in the count by the time that its end is news.
+    ///
+    /// Whoever never calls it has no restores, and every end counts.
+    pub fn restored(&mut self, restores: u64) {
+        self.restores = restores;
     }
 
     /// Why the node is to reboot, once [`Line::Halted`] says that it is, in
@@ -2176,6 +2199,7 @@ impl<P: Policy> Plan<P> {
             Step::Release(_) => live.made.adopted = false,
             Step::ReadExit(_) => {
                 live.made.read = true;
+                live.restored = self.restores != live.restores;
                 if let (How::Fault(_), Outcome::Exit(Some(status))) = (live.how, outcome) {
                     live.how = match live.failed {
                         // It said so itself, before it exited.
@@ -2723,6 +2747,7 @@ impl<P: Policy> Plan<P> {
             true if again => AskedFor::Restart,
             true => AskedFor::Stop,
         };
+        let restored = core::mem::take(&mut live.restored);
         live.made = Made::default();
         live.stop = None;
         live.ended = None;
@@ -2741,6 +2766,7 @@ impl<P: Policy> Plan<P> {
             with_manager,
             unanswered: matches!(lack, Some(Lack::Another(..))),
             spared: self.is_spared(i),
+            restored,
         };
         let verdict = match how {
             How::NotStarted(Why::NoMoreStarts) => return,
@@ -2866,6 +2892,7 @@ impl<P: Policy> Plan<P> {
         if let Some(step) = self.duplicate_step(i) {
             return Ok(step);
         }
+        self.live[i].restores = self.restores;
         self.spawns += 1;
         Ok(Step::Spawn {
             run,

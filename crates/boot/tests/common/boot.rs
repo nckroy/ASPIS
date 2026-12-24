@@ -30,6 +30,8 @@ pub struct Boot<P: Policy = Supervisor> {
     /// Shared with the threads that write to it, in one test.
     pub table: Arc<Table>,
     pub now: u64,
+    /// The root server's count of restores.
+    pub restores: u64,
     pub steps: Vec<Step>,
     pub log: Vec<String>,
     pub answer: Answer,
@@ -72,6 +74,7 @@ impl<P: Policy> Boot<P> {
             plan,
             table: Arc::new(Table::new()),
             now: 0,
+            restores: 0,
             steps: Vec::new(),
             log: Vec::new(),
             answer: Box::new(well),
@@ -83,6 +86,7 @@ impl<P: Policy> Boot<P> {
     pub fn go(&mut self) -> Option<u64> {
         for _ in 0..MOST {
             self.plan.read(self.now, &self.table);
+            self.plan.restored(self.restores);
             match self.plan.next(self.now) {
                 Action::Step(step) => {
                     if let Step::Issue(run) = step {

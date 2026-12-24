@@ -20,6 +20,7 @@
 //! | Class once, any other end | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
 //! | Class reboot | [`Verdict::Reboot`] | |
 //! | Class restart, all of its run numbers used | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
+//! | Class restart, exit status [`RESTORED`], and the machine was restored since the run was spawned | [`Verdict::Restart`] at once | No |
 //! | Class restart, within its bound | [`Verdict::Restart`] after the backoff | Yes |
 //! | Class restart, past its bound, or the last of a row of runs that hung | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`], and it stays stopped | |
 //!
@@ -47,6 +48,17 @@
 //! long as the window, and as its `liveness_ms`. To have been up isn't enough:
 //! each of them was.
 //!
+//! **An end after a restore.** A process whose secret came from before a
+//! restore of the machine has to end, and says so with [`RESTORED`]. That end
+//! is free if the root server's own count of restores has moved since it was to
+//! spawn the run ([`End::restored`]). No program can hide a crash behind it:
+//! only the entropy service, and one more holder of the route, can move the
+//! count, and the next run begins with the new one. So each restore frees one
+//! end of each entry at most, and an entry that ends with the status again and
+//! again is given up as any other is. A panic, a fault or a hang counts, restore
+//! or not. A free end changes no row, neither of failed starts nor of runs that
+//! hung.
+//!
 //! **The backoff** is `backoff_ms`, twice that for the second end within the
 //! window, and so on, but at most the window. [`waits_ms`] is what they come
 //! to. The manifest's check holds it to half of the window: a server that ends
@@ -61,6 +73,11 @@ use crate::env::MAX_RUN;
 use crate::manifest::types::{Class, Manifest, RestartBound};
 use crate::plan::{AskedFor, End, How, Past, Policy, Verdict, Why};
 use crate::{ENTRIES, PerEntry};
+
+/// The exit status of a process that ends because its machine was restored:
+/// `aspis_rt::exit::RESTORED`, which this crate doesn't depend on. The root
+/// server checks that they are one.
+pub const RESTORED: u64 = 5;
 
 /// The bound of an entry whose row in the manifest has none (ADR 0082,
 /// rule 1).
@@ -257,6 +274,9 @@ impl Policy for Supervisor {
             Class::Once => return lost(end),
             Class::Reboot => return Verdict::Reboot,
             Class::Restart if end.run.run >= MAX_RUN => return lost(end),
+            Class::Restart if end.restored && end.how == How::Exit(RESTORED) => {
+                return Verdict::Restart { after_ms: 0 };
+            }
             Class::Restart => {}
         }
         let ends = record.count(now);

@@ -12,7 +12,8 @@ use aspis_boot::check::{Cores, Flavor, Inputs, MIN_BACKOFF_MS, MIN_WINDOW_MS, Re
 use aspis_boot::env::MAX_RUN;
 use aspis_boot::manifest::types::*;
 use aspis_boot::plan::*;
-use aspis_boot::supervise::{DEFAULT_BOUND, MAX_RESTARTS, Supervisor};
+use aspis_boot::supervise::{DEFAULT_BOUND, MAX_RESTARTS, RESTORED, Supervisor};
+use common::boot::Boot;
 use common::*;
 
 /// A time long after the start, for what isn't about the clock.
@@ -59,6 +60,16 @@ fn crash() -> End {
         with_manager: false,
         unanswered: false,
         spared: false,
+        restored: false,
+    }
+}
+
+/// An entry that ends since its machine was restored, as the root server saw.
+fn restored() -> End {
+    End {
+        how: How::Exit(RESTORED),
+        restored: true,
+        ..crash()
     }
 }
 
@@ -486,6 +497,211 @@ fn class_restart_starts_again_whatever_it_ended_of() {
         ..crash()
     };
     assert_eq!(first(last), [Verdict::GoOn, Verdict::Reboot]);
+}
+
+/// ADR 0082, rule 1: an end after a restore is free, however often it comes.
+#[test]
+fn an_end_after_a_restore_doesnt_count() {
+    for critical in [false, true] {
+        for was_up in [true, false] {
+            let end = End {
+                critical,
+                was_up,
+                ..restored()
+            };
+            assert_eq!(first(end), [AT_ONCE; 2]);
+            assert!(!counts(end));
+            let mut p = policy(bound(1, 60_000, 100), 1);
+            for n in 0..100 {
+                assert_eq!(p.on_end(NOW + n, &end), AT_ONCE);
+                assert_eq!(p.past(), None);
+            }
+        }
+    }
+    // It ends no row of failed starts, and adds nothing to one.
+    let mut p = policy(bound(2, 1_000, 100), 1);
+    let fails = End {
+        was_up: false,
+        ..crash()
+    };
+    let free = End {
+        was_up: false,
+        ..restored()
+    };
+    for (n, end) in [fails, free, fails, free, fails].iter().enumerate() {
+        let verdict = p.on_end(n as u64 * 5_000, end);
+        assert_eq!(verdict == Verdict::GoOn, n == 4, "{n}: {verdict:?}");
+    }
+    assert_eq!(p.past(), Some(Past::NotStarted { times: 3 }));
+}
+
+/// Neither the status alone makes an end free, nor a restore alone.
+#[test]
+fn nothing_hides_behind_a_restore() {
+    let alone = End {
+        restored: false,
+        ..restored()
+    };
+    let others = [
+        FAULT,
+        How::Exit(0),
+        How::Exit(1),
+        How::Exit(4),
+        How::Exit(6),
+        // `aspis_rt::exit::PANIC`, and a start that failed.
+        How::Exit(101),
+        How::Exit(102),
+        How::Failed(5),
+        How::CutOff,
+        How::Unanswering,
+        How::NotStarted(Why::Step(MINT, 5)),
+    ];
+    let others = others.map(|how| End { how, ..restored() });
+    for end in others.into_iter().chain([alone]) {
+        assert_eq!(first(end), [after(100); 2], "{end:?}");
+        assert!(counts(end), "{end:?}");
+        let mut p = policy(None, 1);
+        for wait in [100, 200, 400] {
+            assert_eq!(p.on_end(NOW, &end), after(wait));
+        }
+        assert_eq!(p.on_end(NOW, &end), Verdict::GoOn);
+        assert!(p.past().is_some(), "it is given up");
+    }
+    // Free ends between them take none of the others away.
+    let mut p = policy(None, 1);
+    for wait in [100, 200, 400] {
+        assert_eq!(p.on_end(NOW, &restored()), AT_ONCE);
+        assert_eq!(p.on_end(NOW, &alone), after(wait));
+    }
+    assert_eq!(p.on_end(NOW, &restored()), AT_ONCE);
+    assert_eq!(p.on_end(NOW, &alone), Verdict::GoOn);
+}
+
+/// The rows of the table above it still come first.
+#[test]
+fn a_restore_changes_nothing_for_the_other_classes_or_the_last_run() {
+    let of = |class| End {
+        class,
+        ..restored()
+    };
+    let lost = [Verdict::GoOn, Verdict::Reboot];
+    assert_eq!(first(of(Class::Once)), lost);
+    assert_eq!(first(of(Class::Reboot)), [Verdict::Reboot; 2]);
+    let last = End {
+        run: Run {
+            entry: 0,
+            run: MAX_RUN,
+        },
+        ..restored()
+    };
+    assert_eq!(first(last), lost);
+    let asked = End {
+        asked: AskedFor::Stop,
+        ..restored()
+    };
+    assert_eq!(first(asked), [Verdict::GoOn; 2]);
+}
+
+// What the plan makes of the root server's count.
+
+/// `a` runs, and is ready, with this count of restores.
+fn up(count: u64) -> Boot {
+    let mut b = Boot::new(vec![after_none("a"), after_none("b")]);
+    b.restores = count;
+    b.go();
+    b.ready("a");
+    b.ready("b");
+    b
+}
+
+fn after_none(name: &str) -> Entry<'static> {
+    common::boot::after(name, &[])
+}
+
+/// It ends with the status, and is up again if it started again at once.
+fn ends_restored(b: &mut Boot, name: &str) -> bool {
+    let run = b.run_of(name);
+    b.exit(name, RESTORED);
+    let at_once = b.run_of(name) == run + 1;
+    if at_once {
+        b.ready(name);
+    }
+    at_once
+}
+
+#[test]
+fn each_restore_frees_one_end_of_each_entry() {
+    let mut b = up(7);
+    // Many more than the bound, and all at one time.
+    for n in 1..=50 {
+        b.restores += 1;
+        assert!(ends_restored(&mut b, "a"), "restore {n}");
+        assert!(ends_restored(&mut b, "b"), "restore {n}, the other entry");
+    }
+    assert_eq!((b.run_of("a"), b.run_of("b")), (51, 51));
+    // The next without one counts, and so on until it is given up.
+    let mut waits = Vec::new();
+    while !matches!(b.state("a"), State::Stopped(_)) || b.run_of("a") < 55 {
+        assert!(waits.len() < 10, "it is never given up: {:?}", b.log);
+        assert!(!ends_restored(&mut b, "a"));
+        let from = b.now;
+        let run = b.run_of("a");
+        b.pass(1_000);
+        if b.run_of("a") == run {
+            break;
+        }
+        waits.push(b.now - from);
+        b.ready("a");
+    }
+    assert_eq!((waits.len(), b.run_of("a")), (3, 54));
+    let last = b.lines().pop().unwrap();
+    assert!(last.contains("stays stopped"), "{last}");
+    // The other is as it was.
+    b.restores += 1;
+    assert!(ends_restored(&mut b, "b"));
+}
+
+#[test]
+fn a_restore_from_before_the_run_frees_nothing() {
+    let mut b = up(0);
+    b.restores = 1;
+    assert!(ends_restored(&mut b, "a"));
+    // Its new run began with the count of 1. That of the other didn't.
+    assert!(!ends_restored(&mut b, "a"));
+    assert!(ends_restored(&mut b, "b"));
+    // Two restores in one run free one end.
+    let mut b = up(0);
+    b.restores = 2;
+    assert!(ends_restored(&mut b, "a"));
+    assert!(!ends_restored(&mut b, "a"));
+    // One that comes while the entry is down frees nothing later.
+    let mut b = up(0);
+    b.exit("a", 1);
+    assert_eq!(b.run_of("a"), 1, "it waits for its backoff");
+    b.restores = 1;
+    b.pass(1_000);
+    b.ready("a");
+    assert_eq!(b.run_of("a"), 2);
+    assert!(!ends_restored(&mut b, "a"));
+}
+
+/// The restore may come in the same moment as the end that it causes, before
+/// the root server looks.
+#[test]
+fn a_restore_and_the_end_that_comes_of_it_are_one_piece_of_news() {
+    let mut b = up(3);
+    let before = b.run_of("a");
+    // Nothing calls `go` in between.
+    b.restores = 4;
+    b.exit("a", RESTORED);
+    assert_eq!(b.run_of("a"), before + 1);
+    // A panic after a restore counts.
+    b.ready("a");
+    b.restores = 5;
+    b.exit("a", 101);
+    assert_eq!(b.run_of("a"), before + 1);
+    b.pass(1_000);
+    assert_eq!(b.run_of("a"), before + 2);
 }
 
 /// The bound at its edges, wherever the clock is.

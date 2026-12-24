@@ -556,6 +556,9 @@ fn says_that_it_stays(plan: &Plan, m: &Manifest<'_>) {
     );
 }
 
+// The policy goes by the status that a program ends with.
+const _: () = assert!(aspis_boot::supervise::RESTORED == aspis_rt::exit::RESTORED);
+
 /// How long the power's thread has to begin the shutdown that B asks for,
 /// before the deadline scale.
 const ANSWER_MS: u64 = 5_000;
