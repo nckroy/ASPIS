@@ -179,7 +179,7 @@ fn has_its_name_alone(after: &dyn Records, new: &[Fragment<'_>]) -> Checked<()> 
             {
                 let why = FragmentFault::OTHER_INTERFACE;
                 let is_new = new.iter().any(|f| f.interface == other.interface);
-                let at = Some(&path).filter(|_| !is_new);
+                let at = (!is_new).then_some(&path);
                 return Err(bad(*index, why, Some(name.clone())).about(at));
             }
         }

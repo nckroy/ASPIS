@@ -161,7 +161,7 @@ fn contexts(node: Option<ObjectId>) -> Vec<Context> {
             acr: claims.then(String::new),
             auth_time: claims.then_some(0),
         }),
-        channel: channel.clone(),
+        channel: *channel,
         min_epoch: None,
     };
     let channels = channels.iter().flatten();
