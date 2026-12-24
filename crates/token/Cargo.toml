@@ -44,3 +44,11 @@ aspis-token = { path = ".", features = ["testing"] }
 abnf.workspace = true
 # aspis.rpc's binding, to compare the reasons with.
 idl-rt = { workspace = true, features = ["rpc"] }
+
+[[test]]
+name = "grammar"
+path = "tests/grammar.rs"
+
+[[test]]
+name = "write"
+path = "tests/write.rs"
