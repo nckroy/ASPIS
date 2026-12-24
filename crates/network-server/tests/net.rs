@@ -9,7 +9,6 @@ mod common;
 use aspis_interfaces::aspis::net::udp::v1::types::SendResult;
 use aspis_network_server::net::{GOOD_MS, LONGEST_MS, LOOK_MS, Lost, Note, OFFER_MS};
 use aspis_network_server::rings::{PLACES, Remote};
-use aspis_session::Kernel;
 use common::{FAR, Lie, PORT, World};
 
 fn octets(n: usize) -> Vec<u8> {
@@ -181,7 +180,7 @@ fn a_flow_that_is_lost_is_opened_again() {
                 w.end_sessions();
                 w.ip.borrow_mut().end_flow();
             },
-            Lost::Session,
+            Lost::NotOpen,
         ),
     ];
     for (name, happens, why) in ways {
@@ -200,9 +199,10 @@ fn a_flow_that_is_lost_is_opened_again() {
         assert_eq!(w.seat.mapped.get(), 1, "{name}");
         assert_eq!(w.space.available(), free, "{name}: a slot is lost");
         let notes = w.seat.notes.borrow().clone();
-        // An eventcount that is gone says so before any answer does.
-        let is_right = notes[1] == Note::Lost(why) || notes[1] == Note::Lost(Lost::Session);
-        assert!(is_right && notes.len() == 3, "{name}: {notes:?}");
+        assert!(
+            notes[1] == Note::Lost(why) && notes.len() == 3,
+            "{name}: {notes:?}"
+        );
         // What came is for whoever has the flow. What was to go is lost.
         w.ip.borrow_mut().hangs = false;
         send(&mut w, 7);
@@ -339,10 +339,49 @@ fn a_slow_ip_server() {
     w.run_for(100);
     assert_eq!(w.came(), [(FAR, octets(2))]);
     assert_eq!(w.ip.borrow().sent.len(), 1);
-    // One that is stuck costs the time of a call, and a session.
+    // One that is stuck costs the time of a call.
     w.ip.borrow_mut().slow = 40_000;
     w.ip.borrow_mut().arrive(FAR, &octets(2));
     w.net.round();
     assert!(!w.net.is_open());
-    assert!(w.server.now() > start);
+    let last = w.seat.notes.borrow().last().copied();
+    assert_eq!(last, Some(Note::Lost(Lost::NoAnswer)));
+}
+
+/// However often the IP server is stuck for longer than a call may take, there
+/// is a flow once it answers again. It gives this client four sessions at
+/// most, so none may be lost with an answer.
+#[test]
+fn an_ip_server_that_is_stuck_again_and_again() {
+    let mut w = open();
+    for n in 1..=8 {
+        let free = w.space.available();
+        w.ip.borrow_mut().slow = 40_000;
+        w.ip.borrow_mut().arrive(FAR, &octets(n));
+        for _ in 0..3 {
+            w.net.round();
+        }
+        assert!(!w.net.is_open(), "stall {n}");
+        w.ip.borrow_mut().slow = 0;
+        w.run_for(2 * LONGEST_MS);
+        assert!(w.net.is_open(), "after {n} stalls");
+        assert_eq!(w.space.available(), free, "after {n} stalls");
+        w.came();
+        send(&mut w, n);
+        w.ip.borrow_mut().arrive(FAR, &octets(n));
+        w.run_for(20);
+        assert_eq!(w.came().last(), Some(&(FAR, octets(n))));
+        assert_eq!(w.ip.borrow().sent.last().unwrap().1, octets(n));
+    }
+    // The same while it has no session yet, so that each bind is the call
+    // that gets no answer.
+    let mut w = World::new();
+    w.ip.borrow_mut().slow = 40_000;
+    for _ in 0..8 {
+        w.net.round();
+    }
+    assert!(!w.net.is_open());
+    w.ip.borrow_mut().slow = 0;
+    w.run_for(2 * LONGEST_MS);
+    assert!(w.net.is_open(), "after 8 binds without an answer");
 }

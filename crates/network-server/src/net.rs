@@ -15,10 +15,16 @@
 //! server answers. If something is left, the wait ends at once.
 //!
 //! **The flow is opened again** when the session or the flow is gone, when an
-//! answer makes no sense, and when the network's `generation` is another: at
-//! once, then after 100 ms, 200 ms and so on up to [`LONGEST_MS`]. A flow that
-//! was good for [`GOOD_MS`] starts from the beginning. What was under way in
-//! the old one is lost.
+//! answer makes no sense or doesn't come, and when the network's `generation`
+//! is another: at once, then after 100 ms, 200 ms and so on up to
+//! [`LONGEST_MS`]. A flow that was good for [`GOOD_MS`] starts from the
+//! beginning. What was under way in the old one is lost.
+//!
+//! **A session is given up only once it has ended,** and that is what a call
+//! on it says. The IP server allows few of them (`aspis_ip_server::serving`),
+//! and one that doesn't answer hears of no close either. If each stall cost a session,
+//! a few of them would keep this node off the network for good. An `open` on
+//! the old session takes the flow over just as well.
 //!
 //! **A datagram that finds no place in the ring stays in the IP server's
 //! slot,** until the engine has taken some out. With every slot full, the IP
@@ -38,10 +44,10 @@ use aspis_interfaces::aspis::net::udp::v1::{
     types::{Datagram, SendResult},
 };
 use aspis_rt::slots::CSlot;
-use aspis_session::{Binder, Caller, Kernel, Session, Until, Want};
+use aspis_session::{Binder, Caller, Kernel, NotBound, Session, Until, Want};
 use idl_rt::{
     channel::{CallOptions, WithCaps},
-    error::CallError,
+    error::{CallError, Outcome, RpcError},
     view::{Array, Seq, Unknown},
 };
 
@@ -112,6 +118,9 @@ pub enum Note {
 pub enum Lost {
     /// The IP server gave no session, or it has ended.
     Session,
+    /// A call got no answer that says what came of it, mostly since none came
+    /// in time.
+    NoAnswer,
     /// The session has no flow, or another took it over.
     NotOpen,
     /// The network is another.
@@ -125,7 +134,10 @@ impl Lost {
         match e.app() {
             Some(Error::NotOpen(_)) => Lost::NotOpen,
             Some(_) => Lost::Wrong,
-            None => Lost::Session,
+            None => match e.rpc() {
+                Some(RpcError::SessionEnded(_)) => Lost::Session,
+                _ => Lost::NoAnswer,
+            },
         }
     }
 }
@@ -320,8 +332,7 @@ impl<'a, 'r, K: Kernel, H: Host> Net<'a, 'r, K, H> {
             }
             self.host.detach(open.flow);
         }
-        if why != Lost::NotOpen && why != Lost::Moved {
-            // The drop closes it, if there is anybody to hear that.
+        if why == Lost::Session {
             self.client = None;
         }
         self.again = now.saturating_add(self.counts(self.pause));
@@ -335,14 +346,29 @@ impl<'a, 'r, K: Kernel, H: Host> Net<'a, 'r, K, H> {
         while self.from_engine.take(&mut self.octets).is_some() {}
     }
 
-    /// Opens the flow, on a session that is bound if there is none.
+    /// Opens the flow, on a session that is bound if there is none. If the
+    /// one that was there has ended, another is bound at once.
     fn begin(&mut self) -> Result<(Open<H::Flow>, u16), Lost> {
+        let had = self.client.is_some();
+        match self.opens() {
+            Err(Lost::Session) if had => {
+                self.client = None;
+                self.opens()
+            }
+            r => r,
+        }
+    }
+
+    fn opens(&mut self) -> Result<(Open<H::Flow>, u16), Lost> {
         let opts = self.limit();
         if self.client.is_none() {
             let until = Until::At(self.now().saturating_add(self.counts(CALL_MS)));
             let mut binder = Binder::new(&self.caller, self.grant);
             let bound = binder.bind(&Want::all(&udp::META, self.label), until);
-            let channel = bound.map_err(|_| Lost::Session)?;
+            let channel = bound.map_err(|e| match e {
+                NotBound::Call(e) if is_unanswered(&e) => Lost::NoAnswer,
+                _ => Lost::Session,
+            })?;
             self.client = Some(udp::Client { channel });
         }
         let client = self.client.as_mut().ok_or(Lost::Session)?;
@@ -407,7 +433,8 @@ impl<'a, 'r, K: Kernel, H: Host> Net<'a, 'r, K, H> {
         let (Some(open), Some(client)) = (&mut self.open, &mut self.client) else {
             return Ok(Left::Nothing);
         };
-        let events = self.host.events(&open.flow).ok_or(Lost::Session)?;
+        // Whether the session is gone too, the next `open` will say.
+        let events = self.host.events(&open.flow).ok_or(Lost::NotOpen)?;
         let has_news = open.seen != Some(events);
         open.seen = Some(events);
         // What the advance was for, as far as is known.
@@ -505,6 +532,13 @@ enum Left {
 
 fn u() -> Unknown<'static> {
     Unknown::default()
+}
+
+/// Whether nobody can say what came of a call, or it wasn't even begun in
+/// its time.
+fn is_unanswered<E>(e: &CallError<'_, E>) -> bool {
+    let is_late = matches!(e.rpc(), Some(RpcError::DeadlinePassed(_)));
+    is_late || e.outcome == Outcome::Indeterminate
 }
 
 fn generation<K: Kernel>(

@@ -182,6 +182,7 @@ impl Host for Seat<'_> {
                 fixed!(LOG, INFO, "it can use the network, on UDP port {}", port);
             }
             Note::Lost(Lost::Session) => fixed!(LOG, WARNING, "the IP server is gone"),
+            Note::Lost(Lost::NoAnswer) => fixed!(LOG, WARNING, "the IP server didn't answer"),
             Note::Lost(Lost::NotOpen) => fixed!(LOG, WARNING, "the IP server gives no flow"),
             Note::Lost(Lost::Moved) => fixed!(LOG, NOTICE, "the network has changed"),
             Note::Lost(Lost::Wrong) => {
