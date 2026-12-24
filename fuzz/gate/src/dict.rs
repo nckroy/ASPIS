@@ -711,6 +711,31 @@ pub fn log_ring() -> Vec<Vec<u8>> {
     d
 }
 
+/// `log-kept`: the script's steps, cursors and page numbers at the limits,
+/// and the parts of the other pages.
+pub fn log_kept() -> Vec<Vec<u8>> {
+    use crate::log_kept_target::op;
+    let mut d = words(&["ASPISLOG", "ALOG", "kernel", "root"]);
+    d.extend((0..op::COUNT).map(|step| vec![step, 1]));
+    for n in [1, 8, 15, 16, 1 << 62, (1 << 62) + 1, u64::MAX] {
+        d.push([&[op::NUMBER, 0][..], &n.to_be_bytes()].concat());
+        d.push([&[op::HEAD, 1, 1][..], &n.to_be_bytes()].concat());
+        d.push(n.to_be_bytes().to_vec());
+    }
+    d.push(vec![op::PAGE, 0, 1, op::LINE, 0, 0, 0]);
+    d.push(vec![op::PAGE, 1, 1, op::LINE, 1, 0, 0]);
+    d.push(vec![op::READ, 0, 0]);
+    d.push(vec![op::FRAME, 0, 2, 20]);
+    for sizes in [[16u32, 64, 1], [256, 1024, 4]] {
+        d.push(sizes.map(u32::to_be_bytes).concat());
+    }
+    // Where an entry's body begins, and its report's.
+    for at in [4u16, 64, 636, 1024, 1444, 1464, 1508] {
+        d.push(at.to_be_bytes().to_vec());
+    }
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

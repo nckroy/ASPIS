@@ -486,8 +486,8 @@ fn a_change_selects_its_targets() {
     // targets, whose oracles match against call-header.abnf, authz-state,
     // whose oracle matches against the audit log's, crash-copy, whose oracle
     // matches against its head's, net-settings, whose oracle matches against
-    // net-settings.abnf, and log-ring, whose oracle matches against the
-    // record's.
+    // net-settings.abnf, and log-ring and log-kept, whose oracles match
+    // against the record's.
     assert_eq!(
         names(&["crates/abnf/src/matcher.rs"]),
         [
@@ -523,7 +523,8 @@ fn a_change_selects_its_targets() {
             "authz-state",
             "crash-copy",
             "net-settings",
-            "log-ring"
+            "log-ring",
+            "log-kept"
         ]
     );
     // C07's crates and files (docs/design/call-language.md, "Per change").
@@ -573,6 +574,7 @@ fn a_change_selects_its_targets() {
         "authz-state",
         "crash-copy",
         "log-ring",
+        "log-kept",
     ];
     // The I-JSON check and action strings, which the reader of
     // authorization answers calls (C31).
@@ -581,7 +583,13 @@ fn a_change_selects_its_targets() {
     let rpc = ["rpc-frame", "rpc-translate"];
     idl_rt.extend(rpc);
     // And the network server's calls, with managers made of the runtime.
-    idl_rt.extend(["authz-state", "crash-copy", "rpc-peer", "log-ring"]);
+    idl_rt.extend([
+        "authz-state",
+        "crash-copy",
+        "rpc-peer",
+        "log-ring",
+        "log-kept",
+    ]);
     assert_eq!(names(&["crates/idl-rt/src/names.rs"]), idl_rt);
     let mut idl = with_kernel(&idl3);
     idl.extend(judged);
@@ -592,7 +600,7 @@ fn a_change_selects_its_targets() {
     interfaces.extend(runtime);
     interfaces.extend([DEVICE, "boot-manifest"]);
     interfaces.extend(&records[..4]);
-    interfaces.extend(["rpc-peer", "log-ring"]);
+    interfaces.extend(["rpc-peer", "log-ring", "log-kept"]);
     assert_eq!(names(&["crates/interfaces/build.rs"]), interfaces);
     assert_eq!(
         names(&["crates/idl-fixtures/build.rs"]),
@@ -614,7 +622,13 @@ fn a_change_selects_its_targets() {
         names(&["interfaces/aspis/time/date/v1.idl"]),
         and(
             &and(&idl3, judged),
-            &["tree-record", "authz-state", "crash-copy", "log-ring"]
+            &[
+                "tree-record",
+                "authz-state",
+                "crash-copy",
+                "log-ring",
+                "log-kept"
+            ]
         )
     );
     assert_eq!(
@@ -623,7 +637,7 @@ fn a_change_selects_its_targets() {
     );
     assert_eq!(
         names(&["interfaces/aspis/log/v1.idl"]),
-        and(&and(&idl3, judged), &["log-ring"])
+        and(&and(&idl3, judged), &["log-ring", "log-kept"])
     );
     assert_eq!(
         names(&["interfaces/aspis/audit/v1.idl"]),
@@ -839,7 +853,7 @@ fn a_change_selects_its_targets() {
     let mut core = and(&and(&idl_call, &["x509-certificate"]), &tree);
     core.extend(["authzen-answer", "key-record"]);
     core.extend(rpc);
-    core.extend(["authz-state", "crash-copy", "log-ring"]);
+    core.extend(["authz-state", "crash-copy", "log-ring", "log-kept"]);
     assert_eq!(names(&["grammars/core.abnf"]), with(&core));
     // The identity URI's grammar and vectors.
     for file in [
@@ -879,7 +893,8 @@ fn a_change_selects_its_targets() {
         );
     }
     // C74a's.
-    assert_eq!(names(&["crates/log/src/read.rs"]), ["log-ring"]);
+    assert_eq!(names(&["crates/log/src/read.rs"]), ["log-ring", "log-kept"]);
+    assert_eq!(names(&["crates/log-service/src/view.rs"]), ["log-kept"]);
     // C75's crate.
     let net = ["net-frame", "net-stack", "net-dhcp"];
     assert_eq!(
@@ -929,8 +944,9 @@ fn a_change_selects_its_targets() {
     // C18's targets that read a binding's names and numbers, C28's, whose
     // identities hold an ID, the tree- targets, whose keys are made of
     // them, key-record, whose keys have one each, authz-state, whose files
-    // do, rpc-peer, whose nodes are called by theirs, and net-settings, whose
-    // peers are.
+    // do, rpc-peer, whose nodes are called by theirs, net-settings, whose
+    // peers are, and log-kept, whose object names the authority of the one
+    // before.
     let id5: Vec<&str> = idl4.iter().copied().chain(["object-id-text"]).collect();
     let mut id = with_kernel(&id5);
     id.extend(judged);
@@ -941,6 +957,7 @@ fn a_change_selects_its_targets() {
     id.extend(tree);
     id.extend(["authzen-answer", "key-record", "authz-state"]);
     id.extend(["rpc-peer", "net-settings"]);
+    id.push("log-kept");
     assert_eq!(names(&["crates/object-id/src/text.rs"]), id);
     assert_eq!(names(&["crates/object-id/src/well_known.rs"]), id);
     assert!(names(&["crates/idl-other/src/lib.rs"]).is_empty());
@@ -1141,10 +1158,10 @@ fn nightly_shards() {
     // C75's `net-dhcp` to 68, 8 or 7 each; C85's `crash-copy` to 69, 8 or 7
     // each; C34c's three to 72, 8 each; C29's `rpc-peer` to 73, and the
     // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each;
-    // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` to 76, 8
-    // or 7 each. At 81 targets a shard would hold 9 (466 s), and an
-    // eleventh comes (docs/design/call-language.md, "Seams for later",
-    // `--shard`).
+    // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
+    // `log-kept` to 77, 8 or 7 each. At 81 targets a shard would hold 9
+    // (466 s), and an eleventh comes (docs/design/call-language.md, "Seams
+    // for later", `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1264,6 +1281,7 @@ fn coverage_is_counted_on_the_parsers() {
     assert_eq!(dirs("authz-state"), ["crates/authz/src"]);
     assert_eq!(dirs("crash-copy"), ["crates/crash-copy/src"]);
     assert_eq!(dirs("log-ring"), ["crates/log/src"]);
+    assert_eq!(dirs("log-kept"), ["crates/log-service/src"]);
     for name in ["net-frame", "net-stack", "net-dhcp", "net-settings"] {
         assert_eq!(dirs(name), ["crates/net/src"], "{name}");
     }
