@@ -204,8 +204,8 @@ jobs:
   # with 30 s until a lease is renewed. The name service's two, on 4 cores
   # and on 1, take 18 to 27 s each, and the two boots of one disk that show
   # its stored directories, which the test build alone has, 62 to 79 s
-  # together. The key service's two rows, of three boots, take 70 and 52 s. The
-  # time service's two take 19 to 34 s,
+  # together. The key service's two rows, of three boots, take 70 to 85
+  # and 52 to 60 s. The time service's two take 19 to 34 s,
   # each with a limit of 180 s. The second of these waits 10 s for a clock
   # that is read that often. The one whose power key is pressed twice (C72)
   # takes 12 to 16 s (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2;

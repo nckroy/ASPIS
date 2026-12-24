@@ -39,7 +39,7 @@ In QEMU on the same laptop, on 2026-12-24, with a client that waits for each ans
 
 | What | 4 cores | 1 core |
 |---|---|---|
-| A signature, with 12% of a core as in the boot tests, in some 30 runs beside other work. With 8 cores it took 0.2 to 0.65 s | 0.2 to 0.7 s | 0.25 to 0.45 s |
+| A signature, with 12% of a core as in the boot tests, beside other builds. With 8 cores it took 0.2 to 0.65 s | 0.2 to 0.65 s | 0.25 to 0.75 s |
 | A signature, with production's 4%, before the clearing of the stack was made faster | 950 to 1,160 ms | not measured |
 | A real search with 4% of a core, two each | 23.6 and 27.3 s | 36.9 and 5.0 s |
 | From the service's start to the node's identity, with a real search | 24.7 s | 37.4 s |
