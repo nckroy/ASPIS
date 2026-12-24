@@ -36,5 +36,13 @@ aspis-session.workspace = true
 aspis-rt.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
+# The directories in the node's store (`src/kept.rs`). Production has them once
+# the key service says which authority the node has, so until then only a test
+# build does.
+[target.'cfg(aspis_test_build)'.dependencies]
+aspis-names = { workspace = true, features = ["kept"] }
+aspis-interfaces.workspace = true
+aspis-object-id.workspace = true
+
 [lints]
 workspace = true

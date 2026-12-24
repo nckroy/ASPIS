@@ -537,7 +537,9 @@ version = "0.1.0"
 dependencies = [
  "aspis-call",
  "aspis-driver",
+ "aspis-interfaces",
  "aspis-names",
+ "aspis-object-id",
  "aspis-rt",
  "aspis-session",
  "idl-rt",
