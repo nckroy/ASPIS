@@ -491,6 +491,15 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         u8::try_from(row).ok().map(GrantId)
     }
 
+    /// The role of every grant that there is now, by the grants' rows. None is
+    /// a row without a grant, or a grant without a role.
+    ///
+    /// A server that keeps room for each of its clients learns here how many
+    /// there are, before one of them has made a call.
+    pub fn roles(&self) -> [Option<u32>; G] {
+        core::array::from_fn(|i| self.grants.get(i)?.as_ref()?.role)
+    }
+
     /// The account that pays for what a grant's client does.
     pub fn payer_of(&self, id: GrantId) -> Payer {
         Payer::of_grant(id.0)
