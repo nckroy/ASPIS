@@ -83,7 +83,7 @@ pub fn transform(r: &mut Random, side: i64) -> Transform {
     // The picture's middle stays in the middle.
     let middle = side * 2048;
     let stay = |m: Factor, n: Factor| {
-        let to = (i64::from(m.raw()) + i64::from(n.raw())) * middle >> 16;
+        let to = ((i64::from(m.raw()) + i64::from(n.raw())) * middle) >> 16;
         Num::from_raw((middle - to) as i32)
     };
     t.e = stay(t.a, t.c);

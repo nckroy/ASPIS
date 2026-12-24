@@ -332,24 +332,24 @@ impl Renderer for Raster {
         let mut steps = region.area();
         for edge in edges(path, transform) {
             let lines = 1u64 << edge.halvings();
-            // How far it goes up and down, and to the sides: a curve's lines
-            // together no further than its control points, but for the
-            // rounding of each place. A line of so many pixels touches two
-            // rows or columns more at most.
+            let hull = edge.hull();
+            // An edge turns around on an axis no more often than its degree
+            // less one, so it consists of so many runs that only go one way.
+            // Its places keep that when they are rounded.
+            let runs = (hull.len() as u64 - 1).min(lines);
+            // How far it goes on an axis, in whole pixels: no further than
+            // from control point to control point.
             let far = |on: fn(&Spot) -> i64| {
-                let hull = edge.hull();
-                let far: u64 = hull
-                    .iter()
-                    .zip(hull.iter().skip(1))
-                    .map(|(a, b)| on(a).abs_diff(on(b)))
-                    .sum();
-                (far >> SPOT_BITS) + 4 * lines
+                let sides = hull.iter().zip(hull.iter().skip(1));
+                let far: u64 = sides.map(|(a, b)| on(a).abs_diff(on(b))).sum();
+                far >> SPOT_BITS
             };
             // One step to look at the edge in each band, and one for each
-            // line. Each of a line's rows takes a step, and each column that
-            // it crosses there.
-            let down = far(|p| p.y).min(lines * height);
-            let across = far(|p| p.x).min(lines * (width + 1)) + down;
+            // line. A run takes a step in each of its rows, and one more where
+            // one line follows another in the same row; and a step for each
+            // border between two columns that it crosses.
+            let down = (far(|p| p.y) + 2 * lines).min(runs * height + lines);
+            let across = (far(|p| p.x) + lines).min(runs * (width + 1));
             steps += bands * (1 + lines) + down + across;
         }
         looked + steps

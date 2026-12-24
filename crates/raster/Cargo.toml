@@ -56,3 +56,11 @@ path = "tests/model.rs"
 [[test]]
 name = "cuts"
 path = "tests/cuts.rs"
+
+[[test]]
+name = "edges"
+path = "tests/edges.rs"
+
+[[test]]
+name = "hostile"
+path = "tests/hostile.rs"
