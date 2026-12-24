@@ -28,5 +28,9 @@ name = "evdev"
 path = "tests/evdev.rs"
 
 [[test]]
+name = "room"
+path = "tests/room.rs"
+
+[[test]]
 name = "secrets"
 path = "tests/secrets.rs"

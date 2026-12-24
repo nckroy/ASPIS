@@ -55,7 +55,8 @@ const SYN_DROPPED: u16 = 3;
 pub const EVENT_SIZE: usize = 8;
 
 /// The most events in a group, with its end. The devices that are known stay
-/// far below. Past it, a [`Reader`] says that events were lost.
+/// far below. [`Room`](crate::room::Room) rests on it: past it, a loss can't
+/// be noticed, so a [`Reader`] says that there was one.
 pub const GROUP: usize = 16;
 
 /// Keys and buttons by their code, in order.

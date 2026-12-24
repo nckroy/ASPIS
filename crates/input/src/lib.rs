@@ -6,7 +6,8 @@
 //! - [`usage`]: the common form of keys, buttons and axes, which every
 //!   driver pushes: the usages of the HID Usage Tables 1.7;
 //! - [`evdev`]: for the drivers of virtio devices, the way from Linux's codes
-//!   to usages.
+//!   to usages;
+//! - [`room`]: for them too, whether a device may have dropped events.
 //!
 //! **What was typed may be a passphrase.** No type here prints a key or a
 //! text with `Debug`, and no error names one. The state holds the keys that
@@ -26,4 +27,5 @@
 )]
 
 pub mod evdev;
+pub mod room;
 pub mod usage;
