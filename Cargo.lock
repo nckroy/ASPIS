@@ -348,6 +348,13 @@ name = "aspis-gpt"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-input"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "aspis-interfaces"
 version = "0.1.0"
 dependencies = [

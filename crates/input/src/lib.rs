@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The logic of keyboards and pointers, tested on the host.
+//!
+//! - [`usage`]: the common form of keys, buttons and axes, which every
+//!   driver pushes: the usages of the HID Usage Tables 1.7.
+//!
+//! **What was typed may be a passphrase.** No type here prints a key or a
+//! text with `Debug`, and no error names one. The state holds the keys that
+//! are down and no history, and each is overwritten when it ends. What a
+//! caller is given is the caller's to overwrite.
+//!
+//! Nothing here calls the kernel, allocates, reads a clock, or panics on
+//! what a driver says.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+pub mod usage;

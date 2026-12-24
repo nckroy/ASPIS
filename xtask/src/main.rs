@@ -1871,6 +1871,8 @@ fn product_tests() {
                 "-p",
                 "aspis-svg",
                 "-p",
+                "aspis-input",
+                "-p",
                 "aspis-store",
                 "-p",
                 "aspis-storage",
@@ -3729,6 +3731,8 @@ fn lint() {
         "-p",
         "aspis-display-svg",
         "-p",
+        "aspis-input",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -4059,7 +4063,8 @@ fn lint() {
     // with the seed hook that test builds turn on, aspis-random, its clients'
     // (C21), aspis-display, a display driver's (C24), aspis-raster, the
     // drawing library, and aspis-svg, the document that it draws (C44),
-    // aspis-seal, how a node's
+    // aspis-input, that of keyboards and pointers (C86), aspis-seal, how a
+    // node's
     // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
@@ -4104,7 +4109,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
-            .args(["-p", "aspis-display-svg"])
+            .args(["-p", "aspis-display-svg", "-p", "aspis-input"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

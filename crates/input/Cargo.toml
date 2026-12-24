@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-input"
+description = "The logic of keyboards and pointers: which keys are down, what they type, when they repeat, and which belong to the system, with the input drivers' code table"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/evdev 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# What was typed may be a passphrase: the state is overwritten when a key
+# ends.
+zeroize.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "secrets"
+path = "tests/secrets.rs"
