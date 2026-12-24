@@ -4121,6 +4121,8 @@ const NAMES_POWER: Run = Run {
         ("lives: made its name", POWER_GOES),
     ],
     reject: NAMES_KEPT_NEVER,
+    // Nobody restarts anything here, so a second run is of one that failed.
+    times: &[("names: start: made the root", 1), (TWICE, 0)],
     end: End::Line(POWER_GOES),
     // Some changes more, and one that is cut.
     linger_ms: 700,
@@ -7378,6 +7380,30 @@ mod tests {
         for r in [NAMES_POWER, NAMES_POWERED, NAMES_WAIT] {
             assert_eq!(r.args.split(' ').next(), Some(TEST_NODE), "{}", r.name);
         }
+    }
+
+    /// A boot with stored directories in which nobody restarts anything has no
+    /// second run of any entry: one that failed would hide behind it.
+    #[test]
+    fn a_second_run_is_no_accident() {
+        let mut boots = 0;
+        for r in RUNS {
+            let next = match r.store {
+                Some(Store::Names(next) | Store::NamesPower { next, .. }) => next,
+                Some(Store::Again(next)) if r.images == Images::NamesLate => next,
+                _ if r.images == Images::NamesFull => r,
+                _ => continue,
+            };
+            for r in [r, next] {
+                let restarts = r
+                    .script
+                    .iter()
+                    .any(|(_, send)| send.starts_with("restart "));
+                assert_ne!(r.times.contains(&(TWICE, 0)), restarts, "{}", r.name);
+                boots += 1;
+            }
+        }
+        assert_eq!(boots, 2 * 8);
     }
 
     #[test]

@@ -32,7 +32,9 @@ impl Kept {
     pub fn boot(&mut self, seen: &str) -> Result<(), String> {
         let (mut runs, mut made) = (0, 0);
         self.found = None;
-        for line in seen.lines().map(str::trim_end) {
+        // QEMU may be killed in the middle of a line, and of a number.
+        let whole = seen.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+        for line in whole.map(str::trim_end) {
             if let Some(n) = number(line, FOUND)? {
                 let right = match self.last {
                     None => n == 0,
@@ -137,6 +139,28 @@ mod tests {
             &[&[(0, &[])], &[]],
         ] {
             assert!(judge(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A line that the end of QEMU cut off says nothing. The next boot may find
+    /// its change, as any whose line was lost.
+    #[test]
+    fn a_line_that_was_cut_is_none() {
+        let whole = format!("{FOUND}0\r\n{MADE}1\r\n{MADE}2\r\n");
+        for cut in [
+            format!("{MADE}"),
+            format!("{MADE}1"),
+            format!("{MADE}3"),
+            format!("{MADE}3\r"),
+            format!("{FOUND}"),
+        ] {
+            for (found, right) in [(1, false), (2, true), (3, true), (4, false)] {
+                let mut kept = Kept::default();
+                kept.boot(&format!("{whole}{cut}"))
+                    .expect("its whole lines");
+                let next = kept.boot(&format!("{FOUND}{found}\r\n"));
+                assert_eq!(next.is_ok(), right, "{cut:?}, {found}");
+            }
         }
     }
 
