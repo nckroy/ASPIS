@@ -1080,7 +1080,7 @@ impl Service {
                 boot,
                 sequence: last.sequence,
                 // The counters have the last line's number, and come later.
-                observed: now.max(last.observed + 1),
+                observed: now.max(last.observed.saturating_add(1)),
             },
             lost: 0,
             written: &written,
