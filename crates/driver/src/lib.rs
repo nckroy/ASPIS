@@ -56,7 +56,7 @@ pub mod virtio;
 pub mod worker;
 
 pub use device::{Buffer, Device, Held};
-pub use process::{Calls, Log, Process, limit, now_ms, opts, sleep_ms, stay, with};
+pub use process::{Calls, Log, Process, limit, now_ms, opts, sleep_ms, stay, with, with_area};
 
 use aspis_rt::window::Mmio;
 
