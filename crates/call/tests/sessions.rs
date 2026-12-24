@@ -982,6 +982,48 @@ fn a_server_can_ask_whether_a_client_is_still_there() {
     assert_eq!((has(&w, client), has(&w, other)), (none, store));
 }
 
+/// A server can ask which sessions of an interface a role has, and which is
+/// the newest.
+#[test]
+fn a_server_can_ask_which_sessions_a_role_has() {
+    let mut w = World::new(0);
+    for (number, role) in [(1, Some(7)), (2, Some(8)), (3, None), (4, Some(7))] {
+        w.mint_as(number, Some(OBJECT), role).unwrap();
+        w.allow(number, STORE.id, 1, None).unwrap();
+    }
+    let numbers = |w: &World| {
+        let mut all: Vec<u64> = w.reg.numbers(0, 7).collect();
+        all.sort_unstable();
+        all
+    };
+    let open = |w: &mut World, grant| {
+        let c = w.bind(grant).unwrap();
+        let badge = w.badge(c);
+        (badge, w.reg.session_on(badge).unwrap().1.number)
+    };
+    assert_eq!(numbers(&w), []);
+    let (first, a) = open(&mut w, 1);
+    assert_eq!(numbers(&w), [a]);
+    // Of another role, of none, and none of another interface.
+    let ((_, other), _) = (open(&mut w, 2), open(&mut w, 3));
+    assert_eq!(numbers(&w), [a]);
+    assert_eq!(w.reg.numbers(0, 8).collect::<Vec<_>>(), [other]);
+    assert_eq!(w.reg.numbers(1, 7).count(), 0);
+    // Of another grant with this role.
+    let (second, b) = open(&mut w, 4);
+    assert!(b > a);
+    assert_eq!(numbers(&w), [a, b]);
+
+    // Each lasts as long as its last badge.
+    let copy = w.reg.dup(first, &w.port).unwrap().badge;
+    w.reg.close_badge(first, &w.port, &mut w.rest);
+    assert_eq!(numbers(&w), [a, b]);
+    w.reg.close_badge(copy, &w.port, &mut w.rest);
+    assert_eq!(numbers(&w), [b]);
+    w.reg.close_badge(second, &w.port, &mut w.rest);
+    assert_eq!(numbers(&w), []);
+}
+
 /// A released badge takes three steps, in order, and its slot comes back.
 #[test]
 fn every_kept_copy_ends_deleted() {

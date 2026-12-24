@@ -525,6 +525,17 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         all.any(|s| s.payer == payer && s.of == Of::Served(served))
     }
 
+    /// The numbers of the live sessions of the interface at this place in the
+    /// served list that grants with this role have, in no order
+    /// ([`Session::number`]). For a server that keeps something for one of
+    /// them alone, and has to let go of it as soon as that ends or another
+    /// begins ([`Registry::has_session`]).
+    pub fn numbers(&self, served: u8, role: u32) -> impl Iterator<Item = u64> + '_ {
+        let all = self.sessions.iter().flatten();
+        all.filter(move |s| s.of == Of::Served(served) && s.role == Some(role))
+            .map(|s| s.number)
+    }
+
     /// Whose message this badge brings. It is looked up before anything
     /// else of the message is read.
     pub fn lookup(&self, badge: Badge) -> Lookup {
