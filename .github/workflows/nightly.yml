@@ -548,15 +548,16 @@ jobs:
       # In shard 2 too, in a step of their own, since no other step has room
       # for them: aspis-tree's histories, damaged stores and spliced proofs
       # (C27) take 30 seconds at 20 times on a developer's machine,
-      # aspis-time's clock, lying drivers and keeper (C34a) 18 seconds, and
-      # aspis-net's link with an attacker (C75) 15 seconds, or 110 seconds of
-      # processor time on up to 16 threads, so about half a minute on four
-      # such cores, and aspis-ip-server's lying drivers and whole lives (C75)
-      # 43 seconds, on 4 threads. Unmeasured on CI, and estimated at about 4
-      # minutes with the builds.
+      # aspis-time's clock, lying drivers and keeper (C34a) and its realm
+      # that lies (C34b) 35 seconds, and aspis-net's link with an attacker
+      # (C75) 15 seconds, or 110 seconds of processor time on up to 16
+      # threads, so about half a minute on four such cores, and
+      # aspis-ip-server's lying drivers and whole lives (C75) 43 seconds, on
+      # 4 threads. Unmeasured on CI, and estimated at about 5 minutes with
+      # the builds.
       - name: Seeded authorization-tree, clock and network runs, 20 times the per-change count
         if: matrix.shard == 2
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: cargo test --locked --release -p aspis-tree -p aspis-time -p aspis-net -p aspis-ip-server
         env:
           KSCHED_RUNS_SCALE: "20"
