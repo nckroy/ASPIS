@@ -139,7 +139,7 @@ const WATCHDOG: Program = program("aspis-watchdog", "watchdog");
 const POWER_KEY: Program = program("aspis-power-key", "power-key");
 
 /// The entropy service (C21).
-const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-service");
+pub const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-service");
 /// Its seed hook, which a test build alone has ([`features`]).
 const SEED_HOOK: &str = "aspis-entropy-service/hook";
 
@@ -354,7 +354,20 @@ pub const STORE_TEST: &[Program] = &[
     STORAGE_SERVER,
 ];
 
-/// The same with the memory server (C22).
+/// The same with the entropy service, from which the storage server then draws,
+/// and the driver that is its source.
+pub const STORE_TEST_ENTROPY: &[Program] = &[
+    ROOT_SERVER,
+    TEST_ENTRY,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    STORAGE_SERVER,
+];
+
+/// The same with the memory server (C22), and no entropy service.
 pub const STORE_TEST_MEMORY: &[Program] = &[
     ROOT_SERVER,
     TEST_ENTRY,
@@ -411,6 +424,8 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(ENTROPY_TEST)
         .chain(ENTROPY_BUS_TEST)
         .chain(STORE_TEST)
+        .chain(STORE_TEST_ENTROPY)
+        .chain(STORE_TEST_MEMORY)
         .chain(DISPLAY_TEST)
         .chain(NAMES_TEST)
         .chain(SERVERS_TEST)

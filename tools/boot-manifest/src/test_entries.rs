@@ -32,7 +32,8 @@
 //! - [`Table::EntropyLoad`]: the same with eight clients that ask it at once.
 //! - [`Table::StoreStart`], [`Table::Store`], [`Table::StorePower`],
 //!   [`Table::StoreMemory`] and [`Table::StorePressure`]: the storage server,
-//!   the disk's drivers and the server's clients (`crate::test_store`).
+//!   the disk's drivers and the server's clients (`crate::test_store`). The
+//!   first has the entropy service too.
 //! - [`Table::DisplayNone`]: the display driver on a machine without a
 //!   framebuffer, and a client, which is another program's
 //!   (`crate::test_display`; C24).
@@ -330,7 +331,8 @@ impl Table {
             }
             Table::Devices => test_devices::table(),
             Table::Faults => test_devices::faults(),
-            Table::StoreStart | Table::Store | Table::StorePower => test_store::table(self.whole()),
+            Table::StoreStart => test_store::with_entropy(self.whole()),
+            Table::Store | Table::StorePower => test_store::table(self.whole()),
             Table::StoreMemory => test_store::with_memory(self.whole()),
             Table::StorePressure => test_store::pressure(self.whole()),
             Table::DisplayNone => test_display::table(self.whole()),

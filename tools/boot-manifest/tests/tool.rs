@@ -613,7 +613,7 @@ fn the_storage_servers_row() {
     let grants = e.grants.iter().map(|g| g.name.to_string());
     let served = e.serves.iter().map(|s| s.name.to_string());
     let names: Vec<String> = grants.chain(served).collect();
-    assert_eq!(names, ["disk", "store"]);
+    assert_eq!(names, ["disk", "entropy", "store"]);
     for name in names {
         assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
     }
@@ -654,7 +654,14 @@ fn the_storage_servers_program_and_its_entry_go_together() {
     record(&empty, Flavor::Test, &programs([storage])).expect_err("refused");
 
     let m = Table::StoreStart.manifest();
-    let others = [PROGRAM, "device-manager", "pcie", "virtio-blk"];
+    let others = [
+        PROGRAM,
+        "device-manager",
+        "pcie",
+        "virtio-blk",
+        "virtio-rng",
+        "entropy-service",
+    ];
     let why = record(&m, Flavor::Test, &programs(others)).expect_err("refused");
     assert_eq!(
         why,

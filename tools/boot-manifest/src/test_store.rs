@@ -8,7 +8,8 @@
 //!
 //! **They fit on one core** beside a test build's root server, which has 34%
 //! of core 0 with its monitor. The drivers have 9% and the server 10%, so 47%
-//! are left for the clients, or 30% beside the memory server's 17%.
+//! are left for the clients, or 30% beside the memory server's 17%. The entropy
+//! service and its driver take 5% where they are.
 //!
 //! **The clients' grants are without `restart_with`,** so a restart of the
 //! server ends none of them. One that has nothing mapped binds again and goes
@@ -77,7 +78,8 @@ fn client(name: &'static str, role: u32, core: u16, budget_us: u32) -> (&'static
     (name, e)
 }
 
-/// One client, whose object the next boot of the disk finds.
+/// One client, whose object the next boot of the disk finds. Its table is
+/// [`with_entropy`]'s.
 pub fn first() -> Vec<(&'static str, Entry)> {
     vec![client("kept", WORKER, 1, 4_000)]
 }
@@ -161,6 +163,21 @@ pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     behind(Vec::new(), server, clients)
 }
 
+/// The same with the entropy service, and the driver that is its source on a
+/// processor without RNDRRS, all as production has them. **Every other table
+/// here has neither.** Their server draws a test's numbers, which the kernel
+/// argument `root.storage.test-random` gives it: their rows measure times or
+/// replay writes, and more load on core 0 would change those.
+pub fn with_entropy(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    let server = storage::server().cache(1_024, 1_024, storage::CACHE_PIECE_BITS);
+    let mut all = entries::entropy::entries();
+    all.extend(drivers());
+    all.extend(entries::entropy::sources());
+    all.push(storage::drawing(server));
+    all.extend(clients.into_iter().map(|(_, e)| e));
+    all
+}
+
 /// The same with the memory server first, as in a production image, and with
 /// a cache job that borrows most of its pages.
 pub fn with_memory(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
@@ -177,13 +194,17 @@ pub fn pressure(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     behind(server, storage::server(), clients)
 }
 
-fn behind(first: Vec<Entry>, server: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
-    let mut all = first;
-    all.extend([
+fn drivers() -> [Entry; 3] {
+    [
         devices::device_manager(),
         devices::pcie(),
         devices::virtio_blk(devices::VIRTIO_BLK, role::BLK).critical(),
-    ]);
+    ]
+}
+
+fn behind(first: Vec<Entry>, server: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
+    let mut all = first;
+    all.extend(drivers());
     all.push(server);
     all.extend(clients.into_iter().map(|(_, e)| e));
     all

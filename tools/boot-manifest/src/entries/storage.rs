@@ -18,9 +18,14 @@
 
 use aspis_driver::storage::{PRIORITY, SHARE};
 use aspis_interfaces::aspis::block::v1 as block;
+use aspis_interfaces::aspis::entropy::{
+    source::v1 as source,
+    v1::{self as randomness, types::SourceKind},
+};
 
 use super::devices::{BLOCK, VIRTIO_BLK};
-use crate::table::{Entry, Resource, StopPhase, Thread, allows, ready};
+use super::entropy;
+use crate::table::{Entry, Resource, StopPhase, Thread, allows, condition, ready};
 
 /// The storage server's entry. The arguments `root.storage.` are its own.
 pub const STORAGE: &str = "storage";
@@ -30,6 +35,8 @@ pub const PROGRAM: &str = aspis_boot::check::DISK_KEY_PROGRAM;
 /// (`programs/storage-server/src/main.rs`).
 pub const STORE: &str = "store";
 pub const DISK: &str = "disk";
+/// The name of its grant on the entropy service.
+pub const RANDOM: &str = "entropy";
 /// The name of the page with the disk's key, among its capabilities.
 pub const DISK_KEY: &str = "disk_key";
 
@@ -53,6 +60,33 @@ const WITHIN_MS: u32 = 60_000;
 /// question waits for the turn under way, which takes 45 s at the most, and
 /// the limit has to be more than twice that (ADR 0082, rule 7).
 const LIVENESS_MS: u32 = 100_000;
+
+/// The server where there is an entropy service, which it draws from:
+/// production's, and the boot test's with that service.
+///
+/// - **It starts once the gate is open** (ADR 0076). So a new volume's key
+///   never waits in the server for the first seed, and the server's time to be
+///   ready isn't spent on that. A machine whose gate never opens has no
+///   storage, and the root server says every 30 s what it waits for.
+/// - **One grant is for both of the service's interfaces,** in the role of a
+///   seed that the last run kept. It is without `restart_with`: a node whose
+///   entropy service ends restarts.
+pub fn drawing(server: Entry) -> Entry {
+    server.waits_for(condition(entropy::GATE)).grant(
+        RANDOM,
+        entropy::ENTROPY,
+        entropy::MAIN,
+        Some(SourceKind::PERSISTED_SEED.0.into()),
+        vec![
+            allows(
+                randomness::ID,
+                randomness::META.major,
+                Some(&["draw", "keys"]),
+            ),
+            allows(source::ID, source::META.major, None),
+        ],
+    )
+}
 
 /// None until the server can run without a test's random numbers (module docs).
 pub fn entries() -> Vec<Entry> {

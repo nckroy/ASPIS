@@ -251,7 +251,8 @@ impl Images {
             Images::Memory | Images::Attack => programs::BOOT_TEST_MEMORY,
             Images::Entropy => programs::ENTROPY_TEST,
             Images::EntropyBus | Images::EntropyLoad => programs::ENTROPY_BUS_TEST,
-            Images::StoreStart | Images::Store | Images::StorePower => programs::STORE_TEST,
+            Images::StoreStart => programs::STORE_TEST_ENTROPY,
+            Images::Store | Images::StorePower => programs::STORE_TEST,
             Images::StoreMemory | Images::StorePressure => programs::STORE_TEST_MEMORY,
             Images::DisplayNone | Images::Display | Images::DisplayHold | Images::DisplayBusy => {
                 programs::DISPLAY_TEST
@@ -279,6 +280,16 @@ impl Images {
             built.extend(programs::build(Flavor::Production, programs::STD_PROGRAMS));
         }
         built
+    }
+
+    /// Whether its storage server draws from the entropy service, as a
+    /// production image's does. The others have none, and each boot gives
+    /// theirs a value for a test's random numbers ([`on_disk`]): they measure
+    /// times or replay writes, which that service's load would change, or are
+    /// about the clock.
+    fn draws(self) -> bool {
+        let has = |package| self.programs().iter().any(|p| p.package == package);
+        has(programs::STORAGE_SERVER.package) && has(programs::ENTROPY_SERVICE.package)
     }
 }
 
@@ -1850,7 +1861,8 @@ const REGION: Run = Run {
 };
 
 /// The storage server makes a volume on an empty partition, and finishes it
-/// when the node shuts down. `kept` commits an object, and finds it in the
+/// when the node shuts down. Its random numbers are the entropy service's, on a
+/// machine whose gate only the virtio device can open. `kept` commits an object, and finds it in the
 /// second boot. What `jobs` says of the server shows how many pages it has
 /// left: all that it needs, it has taken by then.
 const STORE_START: Run = Run {
@@ -1864,9 +1876,10 @@ const STORE_START: Run = Run {
         "kept: committed its object",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
-        "3 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "4 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     order: &[
+        (GATE_OPEN, "started storage run 1"),
         ("storage: formatted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
         ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
@@ -1909,6 +1922,9 @@ const STORE: &str = "store-start";
 /// Looks at the storage server's pages, and shuts the node down.
 const STORE_SCRIPT: &[(&str, &str)] = &[(COMPLETE, "jobs"), ("jobs of storage: ", "poweroff")];
 
+/// The root server's line once the entropy service has its first seed. The
+/// storage server draws from that, and isn't started before.
+const GATE_OPEN: &str = "the entropy service's gate is open: ";
 /// The kernel's line for the page that the boot stub hands over.
 const KEY_FROM_STUB: &str = "disk key: one page from the stub, not read";
 /// The storage server's line when the page has the witness of an earlier run
@@ -1934,6 +1950,7 @@ const STORE_MOUNTS: Run = Run {
         "shutdown: storage: finished, after ",
     ],
     order: &[
+        (GATE_OPEN, "started storage run 1"),
         ("storage: mounted ", "ready storage run 1"),
         ("ready storage run 1", COMPLETE),
         ("shutdown: storage's memory is cleared, after ", KEY_CLEARED),
@@ -5220,7 +5237,7 @@ fn production_boots() -> Result<(), String> {
             timeout: Some(PROMPT_LIMIT),
             ..qemu::Options::default()
         };
-        let o = on_disk(o, &disk, PRODUCTION_PROMPT, n);
+        let o = on_disk(o, &disk, None);
         let (status, seen) = qemu::run_capturing(&o);
         if let Some(line) = phrase::shown(&seen, &phrases) {
             return Err(format!("line {line} of boot {n}'s log has a passphrase"));
@@ -5777,7 +5794,8 @@ impl Disk<'_> {
         n: u32,
         with: impl FnOnce(qemu::Options) -> qemu::Options,
     ) -> Result<String, String> {
-        let o = with(on_disk(options(r), &self.image, r.name, n));
+        let random = random(r, n);
+        let o = with(on_disk(options(r), &self.image, random));
         let is_cut = o.cut.is_some();
         let began = Instant::now();
         let (status, seen) = qemu::run_capturing(&o);
@@ -5793,7 +5811,11 @@ impl Disk<'_> {
             return Err(of(format!("line {line} of the log has a passphrase")));
         }
         judged.map_err(of)?;
-        Ok(seen)
+        match (seen.contains(TEST_NUMBERS), random.is_some()) {
+            (true, false) => Err(of("it has a test's random numbers".into())),
+            (false, true) if !is_cut => Err(of("its random numbers aren't the test's".into())),
+            _ => Ok(seen),
+        }
     }
 
     /// Looks at the disk after boot `n`, which showed `seen`: the volume must
@@ -6178,18 +6200,30 @@ fn shows<'s>(seen: &'s str, key: &[u8; 32]) -> Option<&'s str> {
     })
 }
 
-/// The options of a run for boot `n` of its disk, with this boot's random
-/// numbers. The kernel logs its arguments, so they show in a test's log
-/// (`aspis_storage::test_start`).
-fn on_disk(o: qemu::Options, disk: &Path, run: &str, n: u32) -> qemu::Options {
-    let random = test_value(run, n);
-    let random: String = random.iter().map(|o| format!("{o:02x}")).collect();
+/// What the random numbers of the storage server follow from in boot `n` of a
+/// row's disk, or None if it draws them ([`Images::draws`]).
+fn random(r: &Run, n: u32) -> Option<[u8; 32]> {
+    (!r.images.draws()).then(|| test_value(r.name, n))
+}
+
+/// The options of a run for a boot of its disk. With `random` all of the storage
+/// server's random numbers follow from that. The kernel logs its arguments, so
+/// it shows in a test's log (`aspis_storage::test_start`).
+fn on_disk(o: qemu::Options, disk: &Path, random: Option<[u8; 32]>) -> qemu::Options {
+    let mut args = o.args;
+    if let Some(random) = random {
+        let random: String = random.iter().map(|o| format!("{o:02x}")).collect();
+        args = format!("{args} root.storage.test-random={random}");
+    }
     qemu::Options {
-        args: format!("{} root.storage.test-random={random}", o.args),
+        args,
         disk: Some(disk.into()),
         ..o
     }
 }
+
+/// What a storage server with such numbers says.
+const TEST_NUMBERS: &str = "storage: its random numbers are a test's";
 
 /// A value of a run's own for a number, the same each time, so that a run can
 /// be made again. No two of them are the same. For the number of a boot, it
@@ -6446,18 +6480,31 @@ mod tests {
         assert!(text.contains(&format!("\"{PASSPHRASE_NEXT}\"")));
     }
 
-    /// No two boots of a disk have the same random numbers, and no two disks.
-    /// So no two disks have one key, which is one of these numbers.
+    /// The storage server of an image with the entropy service draws from that,
+    /// and no boot gives it anything else. Of the others no two boots of a disk
+    /// have the same random numbers, and no two disks. So no two disks have one
+    /// key, which is one of these numbers.
     #[test]
     fn every_boot_of_a_disk_has_its_own_numbers() {
         let disk = Path::new("d");
         let mut seen = Vec::new();
         let mut longest = 0;
         let rows = || RUNS.iter().filter(|r| r.store.is_some());
+        let (mut draw, mut given) = (0, 0);
         for r in rows() {
+            match r.images.draws() {
+                true => draw += 1,
+                false => given += 1,
+            }
             for n in 1..=6 {
-                let o = on_disk(options(r), disk, r.name, n);
+                let random = random(r, n);
+                assert_eq!(random.is_none(), r.images.draws(), "{}", r.name);
+                let o = on_disk(options(r), disk, random);
                 assert_eq!(o.disk.as_deref(), Some(disk));
+                if random.is_none() {
+                    assert!(!o.args.contains("root.storage."), "{}", r.name);
+                    continue;
+                }
                 let name = "root.storage.test-random=";
                 let value = o.args.split(' ').find_map(|a| a.strip_prefix(name));
                 let value = value.expect("the value").to_string();
@@ -6478,10 +6525,33 @@ mod tests {
             }
             longest = longest.max(1 + rest.len());
         }
-        assert_eq!((rows().count(), longest), (23, 3));
+        assert_eq!((draw, given, longest), (13, 10, 3));
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 6 * 23, "two of one value");
+        assert_eq!(seen.len(), 6 * given, "two of one value");
+    }
+
+    /// Which images have which numbers. An image that has the storage server
+    /// and isn't one of these has no row with a disk.
+    #[test]
+    fn the_rows_without_the_entropy_service_have_a_tests_numbers() {
+        for r in RUNS.iter().filter(|r| r.store.is_some()) {
+            let given = matches!(
+                r.images,
+                Images::Store
+                    | Images::StorePower
+                    | Images::StoreMemory
+                    | Images::StorePressure
+                    | Images::TimeKept
+            );
+            assert_eq!(r.images.draws(), !given, "{}", r.name);
+        }
+        // Those without the server have no disk for it.
+        for r in RUNS.iter().filter(|r| !r.images.draws()) {
+            let server = programs::STORAGE_SERVER.package;
+            let has = r.images.programs().iter().any(|p| p.package == server);
+            assert_eq!(has, r.store.is_some(), "{}", r.name);
+        }
     }
 
     #[test]
