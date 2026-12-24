@@ -14,11 +14,57 @@ edition 2026;
 //! names none is for all of them. This node's own ID, and one that isn't a
 //! node's, are `no_such_object` too.
 //!
+//! **The group `first_call` is for `node-identity` alone** (C36). A node that
+//! joins has no certificate yet, and no other node talks to it but the
+//! realm's CA, by the one method [aspis.ca/1.enroll]. The two methods make
+//! that call for the program. They judge nothing: it checks the certificates
+//! that the server shows, and then the answer. Neither waits for the other
+//! node. Each answers `not_yet` until it has something, and the eventcount of
+//! `wait_points` says when to ask again.
+//!
 //! Its object ID is `reserved(0x022c)`, its number in ADR 0070's
 //! well-known table (rule 5).
 
-[id(aspis.rpc.peers), object_id(reserved(0x022c)), version(1.0), local]
+[id(aspis.rpc.peers), object_id(reserved(0x022c)), version(1.0), local, groups(first_call)]
 interface peers {
+    /// The longest certificate, in octets: `max_certificate` of `aspis.ca/1`.
+    const max_certificate: u32 = 10240;
+    /// The longest request of a first call, in octets.
+    const max_request: u32 = 32768;
+    /// The longest answer to one, in octets.
+    const max_answer: u32 = 196608;
+
+    /// Where a node may be reached.
+    [closed]
+    struct address {
+        /// The IPv6 address, in the network's order.
+        ip: array<u8, 16>,
+        /// The UDP port, never 0.
+        port: u16,
+    }
+
+    /// The first call goes on, and there is nothing to give yet.
+    [refused, retry(later)]
+    error not_yet = 1;
+
+    /// Another client's first call goes on, or this node dials too many
+    /// others.
+    [refused, retry(later)]
+    error no_place = 2;
+
+    /// There is no connection for the request. `first_chain` begins one.
+    [refused]
+    error no_connection = 3;
+
+    /// Nobody answered, or the connection was lost. The other node may have
+    /// had the request.
+    [retry(later)]
+    error no_answer = 4;
+
+    /// This end or the other one refused a certificate.
+    [retry(later)]
+    error bad_certificate = 5;
+
     /// How this node stands with another.
     enum node_state: u8 {
         /// There is a connection, and calls go on it.
@@ -52,4 +98,33 @@ interface peers {
     /// asks, and waits past it.
     [readonly]
     @3 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+
+    /// Connects to whoever is at an address, without showing a certificate,
+    /// and gives the three that it shows, in DER: its own, that of the CA
+    /// that signed it, and the realm's root's. **Nothing about them is
+    /// checked, but that the server has the first one's key.**
+    ///
+    /// The connection then stays for one `first_call`. The server waits 10
+    /// seconds for that. An error other than `not_yet` ends the attempt, and
+    /// the next call begins another. So does a call after an answer.
+    [group(first_call), idempotent]
+    @4 first_chain(to: address) -> (
+            server: bytes<max_certificate>,
+            ca: bytes<max_certificate>,
+            root: bytes<max_certificate>,
+        )
+        error(not_yet, no_place, no_answer, bad_certificate);
+
+    /// Makes the one call on that connection: [aspis.ca/1.enroll], with this
+    /// body of its request. The body goes out once, with the first call that
+    /// finds the connection there. The answer stays until the next
+    /// `first_chain`.
+    [group(first_call), idempotent]
+    @5 first_call(request: bytes<max_request>) -> (
+            /// Whether `answer` is an error's envelope, and not the body of
+            /// the reply.
+            failed: bool,
+            answer: bytes<max_answer>,
+        )
+        error(not_yet, no_connection, no_answer, bad_certificate);
 }

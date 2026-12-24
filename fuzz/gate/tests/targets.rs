@@ -613,6 +613,10 @@ fn decode_frames_pick_what_c07_picks() {
 /// what it stores, which no message has, holds up to five.
 /// [`the_longest_credentials_of_a_node_are_judged`] judges both sides of every
 /// bound.
+///
+/// The network server passes a node's first call on (C36): the three
+/// certificates, the request and its answer, which it doesn't read.
+/// [`the_longest_first_call_is_judged`] judges both sides of every bound.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.audit 1.0 t-change-set",
     "aspis.audit 1.0 r-change-set",
@@ -651,6 +655,9 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.pdp 1.0 search_subject reply",
     "aspis.pdp 1.0 search_action request",
     "aspis.pdp 1.0 search_action reply",
+    "aspis.rpc.peers 1.0 first_chain reply",
+    "aspis.rpc.peers 1.0 first_call request",
+    "aspis.rpc.peers 1.0 first_call reply",
     "aspis.tree.record 1.0 t-template",
     "aspis.tree.record 1.0 r-template",
     "aspis.tree.record 1.0 t-static-policy",
@@ -1151,6 +1158,79 @@ fn the_longest_credentials_of_a_node_are_judged() {
         }
     }
     assert_eq!(judged, 4 + 2 + 2 * 6);
+}
+
+/// The octets that a node's first call takes through its network server, past
+/// what `idl-decode` reads. The wire grammar judges all but the answer.
+#[test]
+fn the_longest_first_call_is_judged() {
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.rpc.peers")
+        .unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.rpc.peers").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    let run = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![0x5a; n]].concat();
+    let chain = |lengths: [usize; 3]| [&lengths.map(run).concat()[..], &[0; 4]].concat();
+    let request = |n| [&run(n)[..], &[0; 4]].concat();
+    let answer = |n| [&[1], &run(n)[..], &[0; 4]].concat();
+    let most = 10_240;
+    // Each body's longest, those past a bound, and whether the grammar sees
+    // them.
+    let shapes = [
+        (
+            "m-first-chain--",
+            false,
+            chain([most; 3]),
+            vec![
+                chain([most + 1, most, most]),
+                chain([most, most + 1, most]),
+                chain([most, most, most + 1]),
+            ],
+            true,
+        ),
+        (
+            "m-first-call--",
+            true,
+            request(32_768),
+            vec![request(32_769)],
+            true,
+        ),
+        (
+            "m-first-call--",
+            false,
+            answer(196_608),
+            vec![answer(196_609)],
+            false,
+        ),
+    ];
+    let mut judged = 0;
+    for top in s.tops() {
+        let rule = s.top_rule(top);
+        let is_request = matches!(top, Top::Request(_));
+        let is_body = is_request || matches!(top, Top::Reply(_));
+        let found = shapes
+            .iter()
+            .find(|(name, request, ..)| rule.starts_with(name) && *request == is_request);
+        let Some((_, _, good, past, by_grammar)) = found.filter(|_| is_body) else {
+            continue;
+        };
+        let grammar = by_grammar.then_some(&grammar);
+        let judge = |octets: &[u8]| idl_targets::differential_of(m, &s, grammar, &rule, 0, octets);
+        assert_eq!(judge(good), Judged::Accepted, "{rule}");
+        assert_eq!(judge(&good[..good.len() - 1]), Judged::Refused, "{rule}");
+        for octets in past {
+            assert_eq!(judge(octets), Judged::Refused, "{rule}");
+            judged += 1;
+        }
+    }
+    assert_eq!(judged, 3 + 1 + 1);
 }
 
 #[test]
