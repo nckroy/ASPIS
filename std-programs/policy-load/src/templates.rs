@@ -22,7 +22,7 @@ use cedar_policy::{
 };
 use cedar_policy_core::{ast, authorizer::Authorizer};
 
-use crate::{Kind, Made, Refused, Schemas, Size, read};
+use crate::{Kind, Made, Refused, Schemas, Size, read, schema::is_group};
 
 /// Grants that are linked at once.
 pub const LINKS: usize = 128;
@@ -280,7 +280,8 @@ impl Schemas {
     /// in it.
     fn covers(&self, head: &ActionConstraint, action: &EntityUid, exact: bool) -> bool {
         let name = action.id().unescaped();
-        let is_group = name.rsplit('/').next().is_some_and(|m| m.starts_with('@'));
+        // Nothing is in a method: no schema with that is taken.
+        let is_group = is_group(name);
         match head {
             ActionConstraint::Any => true,
             // A group behind `==` is the group itself, which nobody asks for,

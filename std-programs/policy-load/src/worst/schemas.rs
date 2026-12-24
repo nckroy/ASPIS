@@ -98,7 +98,7 @@ fn circle() -> Vec<String> {
 fn checks(types: usize, above: usize) -> Vec<String> {
     let list: Vec<_> = (0..types).map(|n| format!("a::b{n}")).collect();
     let applies = format!(
-        "in [\"g\"] appliesTo {{principal: [aspis::principal], resource: [{}], context: aspis::Context}};",
+        "in [\"@g\"] appliesTo {{principal: [aspis::principal], resource: [{}], context: aspis::Context}};",
         list.join(",")
     );
     let field = |n: usize| format!("f{n}: {{a: Long, b: Set<String>, c: {{d: String}}}},");
@@ -120,7 +120,7 @@ fn checks(types: usize, above: usize) -> Vec<String> {
     }
     let most = CHECKS / (types * 2 * (1 + above));
     filled("aspis", &[kinds + "}"], |n| match n {
-        0 => "action \"g\";".into(),
+        0 => "action \"@g\";".into(),
         n if n <= most => format!("action \"{n}\" {applies}"),
         // Nothing that applies to anything.
         n => format!("action \"{n}\";"),
@@ -134,7 +134,12 @@ pub fn sets() -> Vec<(&'static str, Vec<String>)> {
         format!("{before}{inner}{behind}")
     };
     let long = "x".repeat(50);
-    let values: String = (0..4_000).map(|n| format!("{n}=a,")).collect();
+    // Short names, each of its own: most of them for their octets.
+    let letter = |n: u32| char::from_digit(10 + n % 26, 36).expect("a letter");
+    let name = |n: u32| [n / 676, n / 26, n].map(letter);
+    let values: String = (0..4_000)
+        .map(|n| format!("{n}={},", String::from_iter(name(n))))
+        .collect();
     let values = values.trim_end_matches(',');
     vec![
         ("types", filled("a", &[], |n| format!("entity b{n};"))),
@@ -164,9 +169,9 @@ pub fn sets() -> Vec<(&'static str, Vec<String>)> {
             "actions in a group",
             filled("aspis", &[], |n| {
                 if n == 0 {
-                    "action \"g\";".into()
+                    "action \"@g\";".into()
                 } else {
-                    format!("action \"{n}\" in [\"g\"];")
+                    format!("action \"{n}\" in [\"@g\"];")
                 }
             }),
         ),
@@ -202,7 +207,7 @@ pub fn valid() -> Vec<(&'static str, Kind, String)> {
             "scopes",
             "context.action_scopes.containsAny(context.action_scopes)",
         ),
-        ("actions", "action in [aspis::Action::\"g\"]"),
+        ("actions", "action in [aspis::Action::\"@g\"]"),
     ];
     let mut all = Vec::new();
     for (name, member) in members {
@@ -249,7 +254,7 @@ pub fn invalid() -> Vec<(&'static str, String)> {
 /// A grant's template with these conditions.
 pub fn template(conditions: &str) -> String {
     format!(
-        "permit(principal in ?principal, action in [aspis::Action::\"g\"], resource in ?resource) {conditions};"
+        "permit(principal in ?principal, action in [aspis::Action::\"@g\"], resource in ?resource) {conditions};"
     )
 }
 
