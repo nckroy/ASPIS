@@ -148,8 +148,8 @@ interface identity {
         staleness_s: u32,
         /// The realm's emergency public key, if it has one.
         emergency: bytes<emergency_key_len>?,
-        /// The node that issued the certificate, or absent on the founding
-        /// node.
+        /// The realm's founding node, by the realm's record. It has the
+        /// registry and issues the certificates. Absent on that node itself.
         registry: id?,
     }
 

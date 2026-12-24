@@ -251,7 +251,20 @@ fn check_parts(
 
     let staleness_s = tree.staleness_s().ok_or(Bad::Wrong)?;
     // Its proof was checked just now, for the wait.
-    let emergency = emergency_key(answer)?;
+    let (emergency, founding) = of_the_realm(answer)?;
+    // Every node of a realm may answer, but the registry is on the founding
+    // node, which the realm's record names. One that names none is an older
+    // realm's, and then the node that answered counts, as it is the only one
+    // that could.
+    let answered = asked.server.map(|server| server.node);
+    let registry = match (founding, answered) {
+        (Some(founding), Some(answered)) if founding != answered => return Err(Bad::Wrong),
+        // A founding node asks itself.
+        _ if stored.founding => None,
+        (Some(founding), _) => Some(founding),
+        (None, Some(answered)) => Some(answered),
+        (None, None) => known.and_then(|realm| realm.registry),
+    };
     let seen = tree.roots().seen();
     Ok(Checked {
         realm: Realm {
@@ -264,25 +277,25 @@ fn check_parts(
             forked: seen.forked,
             staleness_s,
             emergency,
-            registry: match asked.server {
-                Some(server) => Some(server.node),
-                None => known.and_then(|realm| realm.registry),
-            },
+            registry,
         },
         certificate: answer.certificate.to_vec(),
         ca_certificate: answer.ca_certificate.to_vec(),
     })
 }
 
-/// The realm's emergency key, by its own record in an answer whose proofs were
-/// checked.
-fn emergency_key(answer: &types::Answer<'_>) -> Result<Option<Vec<u8>>, Bad> {
+/// The realm's emergency key and its founding node, by its own record in an
+/// answer whose proofs were checked.
+fn of_the_realm(answer: &types::Answer<'_>) -> Result<(Option<Vec<u8>>, Option<ObjectId>), Bad> {
     let path = Key::Realm.path();
     let mut proofs = answer.proofs.iter();
     let found = proofs.find(|proof| from_array::<33, 33>(&proof.path) == path.octets());
     let octets = found.and_then(|proof| proof.record).ok_or(Bad::Wrong)?;
     match record::check(&path, &octets) {
-        Ok(Entry::Realm(realm)) => Ok(realm.emergency_key.map(|key| key.to_vec())),
+        Ok(Entry::Realm(realm)) => Ok((
+            realm.emergency_key.map(|key| key.to_vec()),
+            realm.founding_node.map(ObjectId::from_octets),
+        )),
         _ => Err(Bad::Wrong),
     }
 }

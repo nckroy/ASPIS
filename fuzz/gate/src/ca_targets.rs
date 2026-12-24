@@ -796,7 +796,8 @@ pub fn check_answer(octets: &[u8], asker: &Asker, got: &Result<Checked, Bad>) {
         forked: false,
         staleness_s: 600,
         emergency: state.emergency.clone(),
-        registry: (!asker.no_server || asker.remembers.is_some()).then_some(MADE.ids.node),
+        // By the realm's own record, also if nobody showed a certificate.
+        registry: Some(MADE.ids.node),
     };
     assert_eq!(checked.realm, known, "what the node knows of its realm");
 }

@@ -157,7 +157,8 @@ pub struct Realm {
     pub staleness_s: u32,
     /// The realm's emergency public key.
     pub emergency: Option<Vec<u8>>,
-    /// The node that issued the certificate. None on the founding node.
+    /// The realm's founding node, which has the registry and issues the
+    /// certificates. None on that node itself.
     pub registry: Option<ObjectId>,
 }
 

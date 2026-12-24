@@ -192,7 +192,7 @@ impl Realm {
             word: HashMap::new(),
             used: None,
         };
-        realm.set_emergency_key(None);
+        realm.set_own_record(None, Some(made.ids.node));
         let ca = realm.ca.clone();
         realm.list(&ca, realm.id, made.ids.rpc_ca);
         realm.principal(&made.genesis_key, made.node.as_der());
@@ -205,13 +205,18 @@ impl Realm {
 
     /// Writes the realm's own record. It counts from the next signed root on.
     pub fn set_emergency_key(&mut self, key: Option<&[u8]>) {
+        self.set_own_record(key, Some(MADE.ids.node));
+    }
+
+    /// The same with the founding node that it names.
+    pub fn set_own_record(&mut self, key: Option<&[u8]>, founding: Option<ObjectId>) {
         let record = RealmRecord {
             realm: self.id.octets(),
             domain: Str::Borrowed(DOMAIN),
             staleness_s: 600,
             keep_log_days: 365,
             emergency_key: key.map(Into::into),
-            founding_node: None,
+            founding_node: founding.map(|node| node.octets()),
             unknown_: Unknown::default(),
         };
         self.put(Key::Realm, &Entry::Realm(record));

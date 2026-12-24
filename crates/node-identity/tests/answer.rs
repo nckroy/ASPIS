@@ -18,6 +18,11 @@ use life::{
     realm::{Answer, DAY, MADE, Realm, fingerprint},
 };
 
+/// The authority of a node that isn't the founding one.
+const ANOTHER: [u8; 16] = [
+    0x0e, 0x8a, 0x3c, 0x1f, 0x5b, 0x7d, 0x8e, 0x2a, 0x9c, 0x4f, 0x6d, 0x1b, 0x3a, 0x5e, 0x7c, 0x90,
+];
+
 /// A realm that has given a node its certificate, and what the node knows.
 struct Case {
     realm: Realm,
@@ -243,6 +248,55 @@ fn an_answer_of_the_wrong_realm() {
     let twice = |s: &mut Stored| realm(s, &|r| r.root.as_mut().unwrap().1[0] ^= 1);
     assert_eq!(with(&twice), wrong);
     assert_eq!(with(&|s| realm(s, &|r| r.forked = true)), wrong);
+}
+
+/// The realm's record names its founding node, where the registry is. An
+/// answer that came from another node isn't believed, though that node is one
+/// of the realm. If the record names none, the node that answered counts.
+#[test]
+fn the_founding_node_is_the_records() {
+    let founder = node_object(common::node()).unwrap();
+    let another = node_object(Uuid::from_octets(ANOTHER)).unwrap();
+    // What the record names, who answers, what the node knew, and what it
+    // takes the founding node to be.
+    let (yes, no) = (Some(founder), None);
+    let cases = [
+        (yes, true, None, Ok(yes)),
+        (yes, false, None, Ok(yes)),
+        (yes, false, Some(another), Ok(yes)),
+        (Some(another), true, None, Err(Bad::Wrong)),
+        (Some(another), true, Some(founder), Err(Bad::Wrong)),
+        (Some(another), false, Some(founder), Ok(Some(another))),
+        (no, true, None, Ok(yes)),
+        (no, true, Some(another), Ok(yes)),
+        (no, false, Some(another), Ok(Some(another))),
+        (no, false, None, Ok(None)),
+    ];
+    for (names, is_answered, knew, want) in cases {
+        let mut case = Case::new();
+        case.realm.set_own_record(None, names);
+        case.realm.publish();
+        let octets = case.answer().encode();
+        let mut stored = case.member.clone();
+        stored.realm.as_mut().unwrap().registry = knew;
+        let asked = Asked {
+            node: &case.id,
+            key_hash: &case.key_hash,
+            server: is_answered.then_some(&case.server),
+        };
+        let number = Some(EnterpriseNumber::example());
+        let found = check(&octets, &stored, &asked, number, time(case.now));
+        let found = found.map(|checked| checked.realm.registry);
+        assert_eq!(found, want, "{names:?}, {is_answered}, {knew:?}");
+        // The founding node knows nobody but itself.
+        (stored.founding, stored.realm.as_mut().unwrap().registry) = (true, None);
+        let asked = Asked {
+            server: None,
+            ..asked
+        };
+        let found = check(&octets, &stored, &asked, number, time(case.now));
+        assert_eq!(found.unwrap().realm.registry, None);
+    }
 }
 
 /// The founding node was removed, and poses as the CA for as long as its
