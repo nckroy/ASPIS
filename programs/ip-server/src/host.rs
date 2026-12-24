@@ -37,6 +37,9 @@ pub struct Host<'a, 'c, 's, 'u> {
     keep: Rw,
     octets: Octets<'c>,
     usable: &'u Cell<bool>,
+    /// Only for a boot test: an eventcount of our own, to see that the thread
+    /// has let the driver's go.
+    pub own: Option<CSlot>,
 }
 
 /// The record that the last run left in the entry's keep memory, if it is
@@ -69,6 +72,7 @@ impl<'a, 'c, 's, 'u> Host<'a, 'c, 's, 'u> {
             keep,
             octets,
             usable,
+            own: None,
         }
     }
 
@@ -208,6 +212,13 @@ impl<'c> Machine for Host<'_, 'c, '_, '_> {
 
     fn detach(&mut self, slots: Attached) {
         self.unbind();
+        if let Some(own) = &self.own {
+            // An honest driver takes its eventcount back, and then it is gone
+            // from here too. One that keeps it must not keep the thread.
+            let bound = thread::Calls::bind_eventcount(&self.thread, Slot(own.address));
+            assert!(bound.is_ok(), "the driver's eventcount is still bound");
+            self.unbind();
+        }
         self.unmap(slots.mapping);
         self.discard(slots.caps);
     }
