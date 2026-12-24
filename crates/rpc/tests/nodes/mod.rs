@@ -35,8 +35,11 @@ use aspis_rpc::peers::{
 };
 use aspis_time::{Date, Now};
 use aspis_x509::ext::GeneralName;
+use aspis_x509::issue::NodeSpec;
 use aspis_x509::path::{Listing, Lookup, TreeStatus, TreeStatuses};
-use aspis_x509::{Certificate, RealmDomain, TrustAnchor};
+use aspis_x509::{
+    CaCertificate, Certificate, RealmDomain, Serial, TrustAnchor, UnixTime, Validity,
+};
 use raw::Raw;
 use stand_in::StandIn;
 use zeroize::Zeroizing;
@@ -47,7 +50,9 @@ type Seed = Zeroizing<[u8; 32]>;
 pub const STEPS: usize = 20_000;
 pub const MS: u64 = SECOND / 1000;
 /// The date when the count is 0: an hour after the certificates were made.
-pub const DATE: i64 = 1_798_761_600 + 3600;
+pub const DATE: i64 = MIDNIGHT + 3600;
+/// When the golden certificates were made.
+const MIDNIGHT: i64 = 1_798_761_600;
 /// For how long the tree's answers stand, unless a test says otherwise.
 pub const STANDS: u64 = 600 * SECOND;
 
@@ -197,6 +202,37 @@ pub static PEER: LazyLock<Who> = LazyLock::new(|| who("peer"));
 /// One that doesn't.
 pub static BAD: LazyLock<Who> = LazyLock::new(|| who("bad-node"));
 
+/// The certificate that `who` gets when its realm's CA renews it, `minutes`
+/// after the golden one, with this first octet of the serial number. The key
+/// stays. Each is signed once in a process.
+pub fn renewed(who: &'static Who, minutes: i64, serial: u8) -> &'static Who {
+    type Made = Mutex<BTreeMap<(ObjectId, i64, u8), &'static Who>>;
+    static MADE: Made = Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    made.entry((who.id, minutes, serial)).or_insert_with(|| {
+        let ca = Certificate::decode(golden("rpc-ca.cer")).unwrap();
+        let first = UnixTime::new(MIDNIGHT + 60 * minutes).unwrap();
+        let last = UnixTime::new(MIDNIGHT + 60 * minutes + 7 * 86_400 - 1).unwrap();
+        let spec = NodeSpec {
+            ca: &CaCertificate::from_certificate(&ca, &root()).unwrap(),
+            node: who.id.authority(),
+            key: who.key.verifying_key(),
+            validity: Validity::new(first, last).unwrap(),
+        };
+        let mut random = [7; 16];
+        random[0] = serial;
+        let unsigned = spec.unsigned(Serial::from_random(&random).unwrap());
+        let unsigned = unsigned.unwrap();
+        let by = key("rpc-ca");
+        let signature = by.sign_prehashed(&unsigned.prehash(), b"", &[7; RANDOMNESS_LEN]);
+        let leaf = unsigned.finish(&signature.unwrap()).unwrap();
+        let name = [("node", &*NODE), ("peer", &*PEER), ("bad-node", &*BAD)];
+        let (name, _) = name.into_iter().find(|(_, w)| w.id == who.id).unwrap();
+        let chain = vec![leaf.as_der().to_vec(), golden("rpc-ca.cer").to_vec()];
+        Who::with(chain, key(name)).kept()
+    })
+}
+
 /// A TLS, with the signatures that go with it.
 pub trait Sort: Tls + Copy {
     /// The TLS that shows this node's certificates.
@@ -210,8 +246,8 @@ pub struct Real(&'static Who);
 
 impl Tls for Real {
     type Identity = <Quic as Tls>::Identity;
-    fn identity(&self, _: &[Vec<u8>]) -> Option<Self::Identity> {
-        Quic.identity(self.0.chain())
+    fn identity(&self, chain: &[Vec<u8>]) -> Option<Self::Identity> {
+        Quic.identity(self.0.shows.as_ref().map_or(chain, |c| c))
     }
     fn client(&self, of: &Self::Identity, seed: Seed, shared: &Shared) -> ClientConfig {
         Quic.client(of, seed, shared)
@@ -420,6 +456,8 @@ pub struct World<S: Sort> {
     pub rng: Rng,
     /// The percentage of datagrams that are lost.
     pub loss: u64,
+    /// The percentage of those that aren't, which come twice.
+    pub repeats: u64,
     /// The least and the most time that a datagram takes.
     pub latency: (u64, u64),
     /// Between these two nothing gets through.
@@ -458,6 +496,7 @@ impl<S: Sort> World<S> {
             raws: Vec::new(),
             rng: Rng::new(seed),
             loss: 0,
+            repeats: 0,
             latency: (5 * MS, 5 * MS),
             cut: BTreeSet::new(),
             steps: 0,
@@ -609,6 +648,20 @@ impl<S: Sort> World<S> {
         self.with(host, |peers, _| peers.set_credentials(who).unwrap());
     }
 
+    /// Gives a node another certificate, which its engine is told of.
+    pub fn renew(&mut self, host: usize, who: &'static Who) {
+        assert_eq!(self.hosts[host].who.id, who.id);
+        self.hosts[host].who = who;
+        self.credentials(host, true);
+    }
+
+    /// Whether these two have one connection, which shows the certificates
+    /// that both have now.
+    pub fn is_new(&self, a: usize, b: usize) -> bool {
+        let new = |host| self.links(host).iter().all(|l| !l.older);
+        self.is_one(a, b) && new(a) && new(b)
+    }
+
     /// Takes everything out of an engine: questions, events and datagrams.
     fn flush(&mut self, host: usize) {
         let now = self.now;
@@ -662,15 +715,18 @@ impl<S: Sort> World<S> {
                 continue;
             }
             let (least, most) = self.latency;
-            let at = now + least + self.rng.below(most - least + 1);
-            self.order += 1;
-            self.wire.push(Datagram {
-                at,
-                order: self.order,
-                from: h.at,
-                to: out.to,
-                octets,
-            });
+            let twice = self.repeats > 0 && self.rng.percent(self.repeats);
+            for _ in 0..1 + usize::from(twice) {
+                let at = now + least + self.rng.below(most - least + 1);
+                self.order += 1;
+                self.wire.push(Datagram {
+                    at,
+                    order: self.order,
+                    from: h.at,
+                    to: out.to,
+                    octets: octets.clone(),
+                });
+            }
         }
         assert!(h.peers.question().is_none(), "sending asks nothing");
         if self.trace {

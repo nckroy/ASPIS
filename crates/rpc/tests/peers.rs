@@ -281,7 +281,7 @@ fn the_tree_decides_on_both_certificates_and_the_node() {
             if dials == A {
                 assert_eq!(why, [Why::Certificate(error)]);
             } else {
-                assert_eq!(why, [Why::Handshake], "it hears a TLS alert");
+                assert_eq!(why, [Why::Refused], "it hears a TLS alert");
             }
             assert!(world.links(A).is_empty() && world.standing(B, A).is_none());
             // It was asked once, about all three.
@@ -997,6 +997,143 @@ fn certificates_that_go_and_come_back_change_no_choice() {
     }
     println!("{refused} times there was no connection without them");
     assert!((5..40).contains(&refused), "{refused}");
+}
+
+// ---- A new certificate ------------------------------------------------------------
+
+/// A node with a new certificate dials its peer anew, and calls go on there:
+/// neither end has lost what it held. The old connection isn't used again.
+#[test]
+fn a_new_certificate_takes_a_new_connection() {
+    let _lock = lock();
+    for renews in [A, B] {
+        let mut world = joined(60);
+        world.hold(B, A);
+        let old = [(A, B), (B, A)].map(|(h, o)| world.standing(h, o).unwrap());
+        let numbers = world.hosts[A].peers.numbers(&peer()).unwrap();
+        let who = renewed(world.hosts[renews].who, 1, 0);
+        world.renew(renews, who);
+        assert!(!world.is_new(A, B));
+        // An address may begin another handshake after two seconds.
+        assert!(world.run_until(5 * SECOND, |w| {
+            let new = |h: usize, o| w.standing(h, o).is_some_and(|l| l != old[h]);
+            new(A, B) && new(B, A)
+        }));
+        let link = world.standing(renews, 1 - renews).unwrap();
+        let mine = world.links(renews).into_iter().find(|l| l.link == link);
+        assert!(mine.is_some_and(|l| l.dialed && !l.older));
+        assert!(world.run_until(95 * SECOND, |w| w.is_new(A, B)));
+        assert_eq!(world.hosts[A].peers.numbers(&peer()), Some(numbers));
+        // It stays so, with one handshake for one certificate.
+        world.run_for(200 * SECOND);
+        assert_eq!(world.standing(renews, 1 - renews), Some(link));
+        for host in [A, B] {
+            let events = world.events(host);
+            assert_eq!(events.len(), 2, "{events:?}");
+            let stands = |e: &Event| matches!(e, Event::Standing { .. });
+            assert!(events.iter().all(stands), "{events:?}");
+        }
+        // The same certificate once more is no news.
+        world.credentials(renews, true);
+        world.run_for(20 * SECOND);
+        assert!(world.is_new(A, B) && world.links(renews).len() == 1);
+    }
+}
+
+/// Both at once: both dial, and one connection is left. Nothing is lost.
+#[test]
+fn two_new_certificates_leave_one_connection() {
+    let _lock = lock();
+    let mut world = joined(61);
+    world.hold(B, A);
+    for host in [A, B] {
+        world.renew(host, renewed(world.hosts[host].who, 1, 0));
+    }
+    assert!(world.run_until(100 * SECOND, |w| w.is_new(A, B)));
+    let ended = |e: &Event| matches!(e, Event::Ended { .. });
+    for host in [A, B] {
+        assert!(!world.events(host).iter().any(ended));
+    }
+}
+
+/// Two certificates with the same dates: the serial number decides, as it
+/// does at the other end. An older certificate is no reason to dial.
+#[test]
+fn of_two_certificates_with_the_same_dates_one_is_the_later() {
+    let _lock = lock();
+    let mut world = joined(62);
+    world.hold(B, A);
+    let who = |serial| renewed(&NODE, 2, serial);
+    world.renew(A, who(5));
+    assert!(world.run_until(100 * SECOND, |w| w.is_new(A, B)));
+    let link = world.standing(A, B);
+    world.renew(A, who(4));
+    world.run_for(60 * SECOND);
+    assert!(world.is_one(A, B) && world.standing(A, B) == link);
+    world.renew(A, who(6));
+    assert!(world.run_until(100 * SECOND, |w| w.is_new(A, B)));
+    assert_ne!(world.standing(A, B), link);
+}
+
+/// A node comes back from a backup: with an older certificate, and holding
+/// nothing. The other end still has the connection to what it was, which
+/// shows a later one. The new one stays at both ends.
+#[test]
+fn a_node_that_comes_back_with_an_older_certificate_is_heard() {
+    let _lock = lock();
+    for host in [A, B] {
+        let mut world = joined(63);
+        world.hold(B, A);
+        let old = world.hosts[host].who;
+        world.renew(host, renewed(old, 1, 0));
+        assert!(world.run_until(100 * SECOND, |w| w.is_new(A, B)));
+        world.hosts[host].who = old;
+        world.restart(host);
+        world.hold(host, 1 - host);
+        // Well before the idle timeout ends the dead connection.
+        assert!(world.run_until(5 * SECOND, |w| w.is_one(A, B)));
+        assert!(world.links(host)[0].dialed);
+        world.run_for(100 * SECOND);
+        assert!(world.is_one(A, B));
+    }
+}
+
+/// What a node learns when the other end refuses its certificate: that it
+/// was refused, and not only that there was no handshake.
+#[test]
+fn a_refusal_over_a_certificate_says_so() {
+    let _lock = lock();
+    let mut world = Net::pair(64);
+    let revoked = NODE.id.as_octets().to_vec();
+    world.hosts[B].tree.revoked.insert(revoked);
+    world.hold(A, B);
+    world.run_for(500 * MS);
+    let why = failures(&world, A);
+    assert_eq!(why, [Why::Refused]);
+    // This end refuses the other's, which counts too.
+    let mut world = Net::pair(65);
+    let revoked = PEER.id.as_octets().to_vec();
+    world.hosts[A].tree.revoked.insert(revoked);
+    world.hold(A, B);
+    world.run_for(500 * MS);
+    let [why] = failures(&world, A)[..] else {
+        panic!("one attempt")
+    };
+    assert!(matches!(why, Why::Certificate(_)));
+    assert!(why.is_over_a_certificate() && Why::Refused.is_over_a_certificate());
+    assert!(Why::NotInForce.is_over_a_certificate());
+    assert!(Why::Closed(Close::NotInForce.code()).is_over_a_certificate());
+    for other in [
+        Why::NoAnswer,
+        Why::TimedOut,
+        Why::Unanswered,
+        Why::Handshake,
+        Why::AnotherNode,
+        Why::Busy,
+        Why::Closed(Close::Busy.code()),
+    ] {
+        assert!(!other.is_over_a_certificate(), "{other:?}");
+    }
 }
 
 // ---- The hello ----------------------------------------------------------------------
