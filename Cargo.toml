@@ -78,6 +78,7 @@ members = [
     "crates/interfaces",
     "crates/idl-fixtures",
     "crates/ip-server",
+    "crates/log",
     "programs/root-server",
     "programs/device-manager",
     "programs/pcie",

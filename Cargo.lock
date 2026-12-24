@@ -472,6 +472,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-log"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-manager"
 version = "0.1.0"
 dependencies = [
