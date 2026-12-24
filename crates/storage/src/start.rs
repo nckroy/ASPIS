@@ -646,15 +646,12 @@ pub fn exchange_seed<D: BlockDevice, S: Source>(
     let until = process.now_ms().saturating_add(SEED_MS);
     if let Some(seed) = store.seed() {
         // The store's own copy. No other is made.
-        match sink.submit(seed, SEED_MS) {
-            Ok(Heard::Mixed) => {
-                process.log(format_args!("the seed of the last run was mixed in"));
-            }
-            Ok(Heard::Dropped) => {
-                process.log(format_args!("the seed of the last run was dropped"));
-            }
+        let became = match sink.submit(seed, SEED_MS) {
+            Ok(Heard::Mixed) => "mixed in",
+            Ok(Heard::Dropped) => "dropped",
             Err(why) => return Ok(kept(why, process)),
-        }
+        };
+        process.log(format_args!("the seed of the last run was {became}"));
     }
     match until.saturating_sub(process.now_ms()) {
         0 => Ok(kept(Unanswered::Gone, process)),

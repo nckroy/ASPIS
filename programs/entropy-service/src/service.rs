@@ -458,7 +458,12 @@ impl lifecycle::Server for Randomness {
         ENDING.store(true, Ordering::Relaxed);
         self.entropy.stop();
         #[cfg(aspis_test_build)]
-        aspis_driver::say!(self.log, "ended with {} rescues", crate::setup::rescues());
+        aspis_log::fixed!(
+            self.log,
+            INFO,
+            "ended with {} rescues",
+            crate::setup::rescues()
+        );
         aspis_session::lifecycle::stop()
     }
 

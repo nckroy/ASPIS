@@ -22,6 +22,8 @@ aspis-session.workspace = true
 aspis-call.workspace = true
 # The PCIe driver's report, and the virtio drivers' library.
 aspis-devices.workspace = true
+# The lines of a program that holds secrets.
+aspis-log = { path = "../log" }
 aspis-virtio.workspace = true
 # Clears copies of random octets.
 zeroize.workspace = true

@@ -48,5 +48,10 @@ zeroize.workspace = true
 # The entry point, the threads, the windows and RNDRRS.
 aspis-rt.workspace = true
 
+# A line of the log that only a test build has, of fixed words and integers
+# alone (`cargo xtask lint`).
+[target.'cfg(aspis_test_build)'.dependencies]
+aspis-log = { path = "../../crates/log" }
+
 [lints]
 workspace = true

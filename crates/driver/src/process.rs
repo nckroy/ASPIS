@@ -8,6 +8,8 @@ use core::sync::atomic::AtomicU64;
 
 use aspis_boot::env;
 use aspis_call::limits::Timing;
+use aspis_log::Number;
+use aspis_log::fixed::Filled;
 use aspis_rt::interfaces::{
     address_space::v1 as space, log_ring::v1 as log_ring, untyped::v1 as untyped,
 };
@@ -147,6 +149,14 @@ impl Log {
             }
             sleep_ms(TRY_MS);
         }
+    }
+
+    /// Logs a line of fixed words and integers, for [`aspis_log::fixed!`], as
+    /// [`Log::say`] does: a program that holds secrets logs nothing else. What
+    /// the line says before its text isn't kept, its level neither. The
+    /// kernel's ring gets every line of these programs as `info`.
+    pub fn fixed(&self, _: aspis_log::Line, text: &'static str, numbers: &[Number]) {
+        self.say(format_args!("{}", Filled { text, numbers }));
     }
 
     /// Logs a line, or gives up at once when the ring refuses it. Then it is

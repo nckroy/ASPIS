@@ -67,7 +67,7 @@ const OLD: &[(&str, usize)] = &[
     ("programs/entropy-service/src/seed.rs", 1),
     ("programs/entropy-service/src/setup.rs", 4),
     ("programs/entropy-service/src/worker.rs", 2),
-    ("programs/storage-server/src/main.rs", 17),
+    ("programs/storage-server/src/main.rs", 16),
 ];
 
 /// Fails if a package that holds secrets logs with anything but `fixed!`.

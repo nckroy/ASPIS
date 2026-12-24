@@ -40,6 +40,8 @@ aspis-boot.workspace = true
 aspis-call.workspace = true
 aspis-session.workspace = true
 aspis-interfaces.workspace = true
+# New lines of its log, of fixed words and integers alone (`cargo xtask lint`).
+aspis-log = { path = "../../crates/log" }
 # The entry point, the slots, the windows and the kernel's calls.
 aspis-rt.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }

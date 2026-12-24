@@ -168,7 +168,15 @@ fn a_fixed_line_has_words_and_integers() {
     ];
     assert_eq!(texts(&pages.0), want);
     assert_eq!(kernel.taken().len(), 2);
-    use aspis_log::fixed::{fits, places};
+    // The same words for a log of another kind.
+    use aspis_log::fixed::{Filled, fits, places};
+    let numbers = [1_024.into(), (-5).into()];
+    let text = "{} samples, error {}";
+    let filled = Filled {
+        text,
+        numbers: &numbers,
+    };
+    assert_eq!(filled.to_string(), want[1]);
     assert_eq!(places("{} and {}"), Some(2));
     assert_eq!(
         (places("{x}"), places("{"), places("}")),

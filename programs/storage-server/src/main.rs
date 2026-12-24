@@ -76,6 +76,7 @@ use aspis_driver::worker::{self, Beside};
 use aspis_driver::{Calls, Log, Process, now_ms, say, sleep_ms};
 use aspis_gpt::Scratch;
 use aspis_interfaces::aspis::manager::v1::types::Status;
+use aspis_log::fixed;
 use aspis_pager::registry::Done;
 use aspis_random::Mapped;
 use aspis_rt::handoff::InPlace;
@@ -411,7 +412,11 @@ fn run<'a, 'p: 'a>(
     let device = match start::partition(disk, take(&SCRATCH), &mut host) {
         Ok(d) => d,
         Err(why) if why.is_no_place() && key_page(p).is_none() => {
-            say!(p, "this node has no disk to store on, and goes on without");
+            fixed!(
+                p.log(),
+                INFO,
+                "this node has no disk to store on, and goes on without"
+            );
             ear::end_idle();
         }
         Err(_) => end(),
@@ -542,10 +547,14 @@ fn server(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     if let Some(text) = env::get(p.start.environment(), "test-random") {
         let count = Cell::new(0);
         let Some(value) = Value::read(core::str::from_utf8(text).ok()) else {
-            say!(p, "test-random is no value for a test's random numbers");
+            fixed!(
+                p.log(),
+                INFO,
+                "test-random is no value for a test's random numbers"
+            );
             end();
         };
-        say!(p, "its random numbers are a test's");
+        fixed!(p.log(), INFO, "its random numbers are a test's");
         let numbers = Drawn::Stream(Stream::new(&value, p.run.into(), &count));
         run(p, bell, &line, numbers);
     }

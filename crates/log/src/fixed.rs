@@ -10,9 +10,7 @@
 //! get into such a line by way of somebody's `{:?}`. **It is no proof:** an
 //! integer can be a piece of a key. Never pass one that comes from a secret.
 
-use core::fmt::{self, Write as _};
-
-use crate::text::Text;
+use core::fmt;
 
 /// An integer in a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +58,23 @@ pub const fn fits(text: &str, numbers: usize) -> bool {
     matches!(places(text), Some(n) if n == numbers)
 }
 
+/// Such a line, for a log that isn't [`Log`](crate::Log) but has a method
+/// `fixed`, which is all that [`fixed!`](crate::fixed!) calls.
+#[derive(Clone, Copy, Debug)]
+pub struct Filled<'a> {
+    pub text: &'static str,
+    pub numbers: &'a [Number],
+}
+
+impl fmt::Display for Filled<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        render(f, self.text, self.numbers)
+    }
+}
+
 /// Writes the text with its integers.
-pub(crate) fn render<const N: usize>(
-    to: &mut Text<N>,
+pub(crate) fn render(
+    to: &mut impl fmt::Write,
     text: &'static str,
     numbers: &[Number],
 ) -> fmt::Result {
