@@ -119,10 +119,36 @@ enum Images {
     Servers,
 }
 
+/// The jobs that CI gives a change's rows, to run at the same time: `cargo xtask
+/// test --qemu --shard i/2` runs those of shard i alone.
+pub const SHARDS: usize = 2;
+
 /// The name of the copy in the tool's table.
 const FORGED: &str = "test-entry-forged";
 
 impl Images {
+    /// The shard whose job boots them, for every row that does. Shard 1 has all
+    /// else that the command runs, so shard 2 has more of the rows, in seconds:
+    /// 11 of a change's 20 minutes on the development Mac. `ci.yml` says what
+    /// each job takes.
+    fn shard(self) -> usize {
+        match self {
+            Images::Devices
+            | Images::Faults
+            | Images::Memory
+            | Images::Attack
+            | Images::Entropy
+            | Images::EntropyBus
+            | Images::StoreStart
+            | Images::Store
+            | Images::StorePower
+            | Images::StoreMemory
+            | Images::StorePressure
+            | Images::Servers => 2,
+            _ => 1,
+        }
+    }
+
     /// Its directory's name under `build/boot-test/`.
     fn name(self) -> &'static str {
         match self {
@@ -422,6 +448,14 @@ struct Run {
     /// a digest of random octets. It is compared among the runs that are made
     /// together.
     unlike: Option<&'static str>,
+}
+
+impl Run {
+    /// Whether it is one of a change's rows, or of the night's, and in this
+    /// shard, if one is named.
+    fn runs(&self, when: When, shard: Option<usize>) -> bool {
+        self.when == when && shard.is_none_or(|i| i == self.images.shard())
+    }
 }
 
 /// What no run may show, whatever it is for: each is the root server's own
@@ -3323,15 +3357,15 @@ pub fn run(names: &[String]) {
     eprintln!("xtask: the boot test passed");
 }
 
-/// The rows of every change, for `cargo xtask test`, after a test build.
-/// Returns what failed.
-pub fn for_test() -> Vec<String> {
-    boot_all(|r| r.when == When::Change)
+/// The rows of every change, for `cargo xtask test`, after a test build: those
+/// of one shard, or all. Returns what failed.
+pub fn for_test(shard: Option<usize>) -> Vec<String> {
+    boot_all(|r| r.runs(When::Change, shard))
 }
 
 /// The other rows, for `cargo xtask matrix`, after a test build.
 pub fn for_matrix() -> Vec<String> {
-    boot_all(|r| r.when == When::Nightly)
+    boot_all(|r| r.runs(When::Nightly, None))
 }
 
 /// Builds the images of the runs that `which` picks, boots each run, and
@@ -3960,6 +3994,33 @@ fn ended(seen: &str, last: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The jobs of CI, which run a shard each, together run every row once: a
+    /// change's or the night's.
+    #[test]
+    fn every_row_is_in_one_shard() {
+        for r in RUNS {
+            let of = |when| (1..=SHARDS).filter(move |&i| r.runs(when, Some(i))).count();
+            let other = match r.when {
+                When::Change => When::Nightly,
+                When::Nightly => When::Change,
+            };
+            assert_eq!((of(r.when), of(other)), (1, 0), "{}", r.name);
+            // Without a shard, a command runs both.
+            assert!(r.runs(r.when, None) && !r.runs(other, None), "{}", r.name);
+        }
+        for when in [When::Change, When::Nightly] {
+            for i in 1..=SHARDS {
+                let rows = RUNS.iter().filter(|r| r.runs(when, Some(i))).count();
+                assert!(rows > 0, "shard {i} has no row");
+            }
+            // What two rows draw is compared, so one job has them both.
+            let drawn = RUNS.iter().filter(|r| r.when == when && r.unlike.is_some());
+            let mut shards: Vec<usize> = drawn.map(|r| r.images.shard()).collect();
+            shards.dedup();
+            assert!(shards.len() < 2, "{shards:?}");
+        }
+    }
 
     #[test]
     fn every_run_has_a_name_of_its_own() {

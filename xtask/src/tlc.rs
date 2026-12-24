@@ -335,7 +335,7 @@ impl Part {
 
 /// `--shard i/n`'s shard i, where n is the number of shards of the run
 /// it selects: [`CI_SHARDS`] per change, [`NIGHTLY_SHARDS`] nightly.
-fn parse_shard(spec: &str, shards: usize) -> Result<usize, String> {
+pub fn parse_shard(spec: &str, shards: usize) -> Result<usize, String> {
     let bad = || format!("--shard {spec}: give i/{shards}, 1 <= i <= {shards}");
     let (i, n) = spec.split_once('/').ok_or_else(bad)?;
     let (i, n): (usize, usize) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);

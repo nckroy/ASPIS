@@ -105,8 +105,8 @@ jobs:
       - run: cargo xtask lint
 
   # The tests of a change, `cargo xtask test`, in two halves that run at the
-  # same time: `--host` here and `--qemu` below. The job `test` stands for
-  # both.
+  # same time: `--host` here and `--qemu` below, which is two jobs. The job
+  # `test` stands for them all.
   #
   # The host tests: the grammars and the interfaces with the Rust checkers,
   # and the tests of every crate that builds on the host, the fuzz gate's
@@ -156,34 +156,44 @@ jobs:
   # itself 25 to 50 s, and the name service's two, on 4 cores and on 1, 18 to
   # 27 s each (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2; ADR 0073).
   #
-  # Estimated at 41 min here: about 10 for the setup, the builds and all but
-  # the boot test, and 31 for that. Both follow from pull request 62's run of
-  # 2026-12-23, before the job was split: 30 rows of its boot test took 1.4 to
-  # 1.6 times as long as on the Mac. A runner of the slower kind would take
-  # about 58, which leaves a third of the limit free, and one at a third of the
-  # Mac's speed about 76, which leaves little. So the storage server's row
-  # under pressure, 108 to 182 s on the Mac, runs in the nightly. No run of
-  # this job has shown any of it yet, so look at the first one.
+  # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
+  # test proves that every row of the boot test is in one: shard 1 has all else,
+  # and the shorter boots, 8 to 9 min of them on the Mac. Shard 2 has those with
+  # the drivers, the memory server, the entropy service and the storage server,
+  # 11 to 12 min.
+  #
+  # Estimated at 24 min each here: about 10 for shard 1's setup, builds and
+  # tests other than the boot test, about 5 for shard 2's setup and builds, and
+  # the rest for the boots, which take 1.4 to 1.6 times as long here as on the
+  # Mac (pull request 62's run of 2026-12-23, before any of this was split). A
+  # runner of the slower kind would take about 34, and one at a third of the
+  # Mac's speed about 45, which the limit has room for. No run of these jobs has
+  # shown any of it yet, so look at the first one.
   qemu-tests:
-    name: Tests in QEMU
+    name: Tests in QEMU (shard ${{ matrix.shard }}/2)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 85
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       # LLDB, for the test that attaches it to QEMU's gdbstub (ADR 0061,
-      # rule 1). Only this job runs that test, so the shared setup action,
+      # rule 1). Only shard 1 runs that test, so the shared setup action,
       # which the nightly matrix uses too, stays as it is.
-      - run: sudo apt-get install -y -qq --no-install-recommends lldb
-      - run: mkdir -p build && cargo xtask test --qemu 2>&1 | tee build/test.log
+      - if: matrix.shard == 1
+        run: sudo apt-get install -y -qq --no-install-recommends lldb
+      - run: mkdir -p build && cargo xtask test --qemu --shard ${{ matrix.shard }}/2 2>&1 | tee build/test.log
         shell: bash -o pipefail {0}
       - name: Screens and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: qemu-screens
+          name: qemu-screens-${{ matrix.shard }}
           path: |
             build/screen-*.png
             build/test.log
@@ -191,7 +201,8 @@ jobs:
 
   # The required check of the main branch for both halves, by this name. It
   # always runs, since GitHub lets a skipped check pass, and passes only if
-  # each half succeeded, or was skipped for a change of documents alone.
+  # each half succeeded, or was skipped for a change of documents alone. The
+  # second half has succeeded only if each of its two jobs has.
   test:
     name: Host and QEMU tests
     needs: [changes, host-tests, qemu-tests]

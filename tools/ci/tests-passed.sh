@@ -8,6 +8,9 @@
 # for a change that touches only documents (code-changed.sh). A half that
 # failed, was canceled or was skipped for any other reason fails this one.
 #
+# The tests in QEMU are a job with a matrix of two shards. GitHub gives them one
+# result, which is success only if each of the two succeeded.
+#
 # A required check that GitHub skips passes. So that job always runs, and this
 # script decides.
 #

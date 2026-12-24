@@ -10,14 +10,15 @@
 //!                                           build/<flavor>/aspis.img
 //!                                           (`image`'s module docs)
 //! cargo xtask run [options]                 boot in QEMU
-//! cargo xtask test [--host | --qemu | --keep-core | --no-iommu]
+//! cargo xtask test [--host | --qemu [--shard i/2] | --keep-core | --no-iommu]
 //!                                           host tests, then QEMU tests
 //!                                           (--host: the first half, which
 //!                                           is the grammars, the interfaces
 //!                                           and the host crates' tests;
 //!                                           --qemu: the second half, which
 //!                                           is the images' checks and all
-//!                                           that boots them;
+//!                                           that boots them, and with
+//!                                           --shard one job's part of it;
 //!                                           --keep-core: the in-QEMU
 //!                                           tests once, keeping the test
 //!                                           root program's crash dump in
@@ -207,7 +208,7 @@ fn main() {
         "test" if rest.iter().any(|a| a == "--keep-core") => keep_core(),
         "test" if rest.iter().any(|a| a == "--no-iommu") => no_iommu(),
         "test" => match halves(rest) {
-            Ok(halves) => test(halves),
+            Ok(halves) => test(&halves),
             Err(e) => fail(e),
         },
         "check-production" => {
@@ -1140,19 +1141,34 @@ const DRIVERS_READY: [&str; 7] = [
 enum Half {
     /// [`host_tests`].
     Host,
-    /// [`qemu_tests`].
-    Qemu,
+    /// [`qemu_tests`], or one shard of it.
+    Qemu(Option<usize>),
+}
+
+const TEST_USAGE: &str =
+    "usage: cargo xtask test [--host | --qemu [--shard i/2] | --keep-core | --no-iommu]";
+
+/// The shard that `--shard i/2` names: a job's part of a command, whose rows of
+/// the boot test [`boot_test::SHARDS`] jobs share. None for all of it.
+fn shard(args: &[String]) -> Result<Option<usize>, String> {
+    match args {
+        [] => Ok(None),
+        [flag, i] if flag == "--shard" => tlc::parse_shard(i, boot_test::SHARDS).map(Some),
+        _ => Err(format!("unknown arguments: {}", args.join(" "))),
+    }
 }
 
 /// The halves that `cargo xtask test` runs with these arguments. It refuses
 /// what it doesn't know, so a mistyped half isn't both.
-fn halves(args: &[String]) -> Result<&'static [Half], String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args[..] {
-        [] => Ok(&[Half::Host, Half::Qemu]),
-        ["--host"] => Ok(&[Half::Host]),
-        ["--qemu"] => Ok(&[Half::Qemu]),
-        _ => Err("usage: cargo xtask test [--host | --qemu | --keep-core | --no-iommu]".into()),
+fn halves(args: &[String]) -> Result<Vec<Half>, String> {
+    match args {
+        [] => Ok(vec![Half::Host, Half::Qemu(None)]),
+        [half] if half == "--host" => Ok(vec![Half::Host]),
+        [half, rest @ ..] if half == "--qemu" => {
+            let shard = shard(rest).map_err(|e| format!("{e}\n{TEST_USAGE}"))?;
+            Ok(vec![Half::Qemu(shard)])
+        }
+        _ => Err(TEST_USAGE.into()),
     }
 }
 
@@ -1161,15 +1177,16 @@ fn test(halves: &[Half]) {
     for half in halves {
         match half {
             Half::Host => host_tests(),
-            Half::Qemu => qemu_tests(),
+            Half::Qemu(shard) => qemu_tests(*shard),
         }
     }
     eprintln!(
         "xtask: {} passed",
         match halves {
-            [Half::Host] => "host tests",
-            [Half::Qemu] => "the images' checks and the tests in QEMU",
-            _ => "all tests",
+            [Half::Host] => "host tests".into(),
+            [Half::Qemu(None)] => "the images' checks and the tests in QEMU".into(),
+            [Half::Qemu(Some(i))] => format!("shard {i} of the tests in QEMU"),
+            _ => String::from("all tests"),
         }
     );
 }
@@ -1331,8 +1348,17 @@ fn host_tests() {
 }
 
 /// Both flavors' images with their checks, and everything that boots them. A
-/// boot that fails doesn't keep the next from running.
-fn qemu_tests() {
+/// boot that fails doesn't keep the next from running. Shard 1 is all of that
+/// but the boot test's rows of shard 2, which has those alone.
+fn qemu_tests(shard: Option<usize>) {
+    if shard.is_some_and(|i| i != 1) {
+        build(Flavor::Test);
+        let failed = boot_test::for_test(shard);
+        if !failed.is_empty() {
+            fail(format!("failed: {}", failed.join(", ")));
+        }
+        return;
+    }
     build(Flavor::Production);
     check_production();
     build(Flavor::Test);
@@ -1409,7 +1435,7 @@ fn qemu_tests() {
         }
     }
     // The root server's own boot test (C19).
-    failed.extend(boot_test::for_test());
+    failed.extend(boot_test::for_test(shard));
     // The kernel-call fuzzer's committed regressions and its golden
     // programs, in one boot of the test kernel in fuzz mode on max-v3 (ADR
     // 0068, rule 13). The programs are fixed, so this is no fuzzing (rule
@@ -2823,16 +2849,32 @@ mod tests {
 
     #[test]
     fn a_test_run_is_both_halves_or_the_named_one() {
-        let halves = |args: &[&str]| {
-            let args: Vec<String> = args.iter().map(|&a| a.into()).collect();
-            super::halves(&args).ok()
-        };
-        assert_eq!(halves(&[]), Some(&[Half::Host, Half::Qemu][..]));
-        assert_eq!(halves(&["--host"]), Some(&[Half::Host][..]));
-        assert_eq!(halves(&["--qemu"]), Some(&[Half::Qemu][..]));
-        for refused in [&["--quemu"][..], &["host"], &["--host", "--qemu"]] {
+        let args = |args: &[&str]| args.iter().map(|&a| a.into()).collect::<Vec<String>>();
+        let halves = |of: &[&str]| super::halves(&args(of)).ok();
+        assert_eq!(halves(&[]), Some(vec![Half::Host, Half::Qemu(None)]));
+        assert_eq!(halves(&["--host"]), Some(vec![Half::Host]));
+        assert_eq!(halves(&["--qemu"]), Some(vec![Half::Qemu(None)]));
+        for i in 1..=boot_test::SHARDS {
+            let named = format!("{i}/{}", boot_test::SHARDS);
+            let of = ["--qemu", "--shard", &named];
+            assert_eq!(halves(&of), Some(vec![Half::Qemu(Some(i))]));
+            assert_eq!(shard(&args(&of[1..])), Ok(Some(i)));
+        }
+        assert_eq!(shard(&[]), Ok(None));
+        for refused in [
+            &["--quemu"][..],
+            &["host"],
+            &["--host", "--qemu"],
+            &["--host", "--shard", "1/2"],
+            &["--shard", "1/2"],
+            &["--qemu", "--shard"],
+            &["--qemu", "--shard", "3/2"],
+            &["--qemu", "--shard", "1/3"],
+            &["--qemu", "--shard", "1/2", "--host"],
+        ] {
             assert_eq!(halves(refused), None, "{refused:?}");
         }
+        assert!(shard(&args(&["1/2"])).is_err());
     }
 
     /// A job of `ci.yml`: its lines, from its key to the next job's.
@@ -2860,6 +2902,12 @@ mod tests {
                 runs[0].contains(&format!("cargo xtask test {half} ")),
                 "{key}"
             );
+            assert_eq!(
+                runs[0].contains(SHARD),
+                half == "--qemu",
+                "{key}: {}",
+                runs[0]
+            );
             // A step that fails fails the job.
             assert!(
                 !job.iter().any(|l| l.starts_with("continue-on-error")),
@@ -2879,6 +2927,29 @@ mod tests {
             assert!(both.contains(&line), "the job `test` lacks `{line}`");
         }
         assert_eq!(yml.matches("name: Host and QEMU tests\n").count(), 1);
+    }
+
+    /// The step's part of a command that takes its shard from the job's matrix.
+    const SHARD: &str = " --shard ${{ matrix.shard }}/2 ";
+
+    /// `ci.yml` has a job for each shard of the boot test's rows, and one that
+    /// fails cancels no other. A job with a matrix has succeeded only if each of
+    /// them has, so the required check waits for them all.
+    #[test]
+    fn ci_has_a_job_for_every_shard_of_the_boot_test() {
+        assert!(SHARD.contains(&format!("/{} ", boot_test::SHARDS)));
+        let numbers: Vec<String> = (1..=boot_test::SHARDS).map(|i| i.to_string()).collect();
+        let shards = format!("shard: [{}]", numbers.join(", "));
+        let yml = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        let job = job(&yml, "qemu-tests");
+        assert!(job.contains(&&*shards), "no `{shards}`");
+        assert!(job.contains(&"fail-fast: false"));
+        // Nothing takes one of them out of the matrix, or adds to it.
+        let odd = |l: &&&str| l.starts_with("exclude:") || l.starts_with("include:");
+        assert!(!job.iter().any(|l| odd(&l)));
+        let step = format!("cargo xtask test --qemu{SHARD}");
+        let ends = |l: &&&str| format!("{l} ").contains(&step);
+        assert_eq!(job.iter().filter(ends).count(), 1, "no `{step}`");
     }
 
     /// The script passes only if each half succeeded, or was skipped for a
