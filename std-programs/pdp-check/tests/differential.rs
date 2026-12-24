@@ -449,8 +449,11 @@ fn the_same_as_cedar() {
     });
     show(&seen, seed);
     for (what, n) in &seen.0 {
-        // There are few searches.
-        let least = if *what == "found" { 10 } else { 50 };
+        // There are few searches, and one policy fails for a whole realm.
+        let least = match *what {
+            "found" | "denied by an error alone" => 10,
+            _ => 50,
+        };
         assert!(*n >= least * scale, "{what}: {n}");
     }
 }
@@ -490,6 +493,22 @@ fn some_realms(seed: u64, part: u64, realms: u64) -> Count {
             for question in &questions {
                 let right = oracle.answer(&session, question);
                 let one = std::slice::from_ref(question);
+                // **A clock that ends somewhere:** the right answer or none. First
+                // while nothing is loaded or compared yet, then once it is.
+                let cut = |rules: &mut Rules, seen: &mut Count, piece| {
+                    clock.anew();
+                    clock.ends_in.set(Some(piece));
+                    let got = case.ask(rules, &session, one, None);
+                    let is_right = got == Ok(vec![right.clone()]) || got == Err(LIMIT);
+                    assert!(is_right, "{what}: {session:?} {question:?}: {got:?}");
+                    seen.add("cut off", got.is_err());
+                    seen.add(
+                        "cut off, and else permitted",
+                        got.is_err() && right.is_some(),
+                    );
+                };
+                let before = 2 + world.statics.len();
+                cut(rules, &mut seen, before + rng.below(10));
                 clock.anew();
                 let got = case.ask(rules, &session, one, None);
                 assert_eq!(
@@ -497,26 +516,16 @@ fn some_realms(seed: u64, part: u64, realms: u64) -> Count {
                     Ok(vec![right.clone()]),
                     "{what}: {session:?} {question:?}"
                 );
+                seen.add("denied by an error alone", oracle.failed.get());
                 seen.add(
                     "denied before",
                     oracle.may_ask(&session, question).is_none(),
                 );
                 count(&mut seen, &world, &right);
 
-                // **A clock that ends somewhere:** the right answer or none.
                 let pieces = clock.begun.borrow().len();
-                clock.anew();
-                clock.ends_in.set(Some(rng.below(pieces + pieces / 8 + 1)));
-                let got = case.ask(rules, &session, one, None);
-                assert!(
-                    got == Ok(vec![right.clone()]) || got == Err(LIMIT),
-                    "{what}: {got:?}"
-                );
-                seen.add("cut off", got.is_err());
-                seen.add(
-                    "cut off, and else permitted",
-                    got.is_err() && right.is_some(),
-                );
+                let piece = rng.below(pieces + pieces / 8 + 1);
+                cut(rules, &mut seen, piece);
                 want.push(right);
             }
             clock.anew();
