@@ -2,21 +2,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! How much heap Display SVG's logic takes with every limit reached (C45a),
-//! for its program's row: all surfaces, all documents' memory, and a longest
-//! batch and a longest text that wait at each surface. It is here since
+//! for its program's row: all surfaces, all documents' memory, the places for
+//! events, and a longest batch and a longest text that wait at each surface.
+//! And that typing takes none, so no copy of a letter is left behind in a block
+//! that was given back. It is here since
 //! counting needs an allocator, which needs `unsafe`, and `fuzz-alloc` is one.
 //!
-//! The pictures' pixels aren't in it, nor the events that wait, which come with
-//! the step after.
+//! The pictures' pixels aren't in it.
 
 use aspis_display_svg::{
-    Desk, Kind, Layers, MANAGER, Owner, Refusal, Size, Studio, Turn, Unchanged,
+    Action, Desk, Key, Kind, Layers, MANAGER, Mode, Owner, Refusal, Size, Studio, ToDesk, ToStudio,
+    Turn, Unchanged,
     limits::{
-        BATCH, CLIENT_MEMORY, MADE, MANAGER_MEMORY, MEASURED, MEMORY, SECOND, SET_ASIDE,
-        SHARED_MEMORY, WAITING,
+        ATTENTION, BATCH, CLIENT_MEMORY, EVENTS, MADE, MANAGER_MEMORY, MEASURED, MEMORY, SECOND,
+        SET_ASIDE, SHARED_MEMORY, WAITING,
     },
     testing::{ELEMENT, EMPTY, Element, Flat, Op, Picture, TEXT, What, batch},
 };
+use aspis_interfaces::aspis::surface::v1::types::Modifiers;
 use fuzz_alloc::{Bounded, live, peak, reset_peak};
 
 #[global_allocator]
@@ -26,6 +29,10 @@ const DM: u64 = 1;
 /// What both halves may take beside the documents and what waits: their lists
 /// and queues.
 const OWN: usize = 64 * 1024;
+
+/// The places for events of a surface, or of the window manager: 32 octets of
+/// text each, a pointer event, and some numbers.
+const QUEUE: usize = EVENTS * 96;
 
 /// Nothing is shown, so nothing is drawn.
 struct Nowhere(Picture);
@@ -83,8 +90,59 @@ impl Server {
     }
 }
 
+/// Keys go to a pad and a window, more than wait, and nobody takes any memory
+/// for that.
+fn typing_takes_nothing() {
+    let mut desk: Desk<u8> = Desk::new();
+    let by = Owner {
+        badge: DM,
+        session: 1,
+        grant: 0,
+    };
+    desk.open(by).unwrap();
+    let size = Size {
+        width: 1,
+        height: 1,
+    };
+    let mut made = |client, kind| desk.create(DM, client, Some(kind), size).unwrap();
+    let (pad, window) = (made(MANAGER, Kind::Pad), made(1, Kind::Window));
+    let types = |desk: &mut Desk<u8>| {
+        for n in 1..3 * EVENTS as u32 {
+            for action in [Action::Down, Action::Repeat, Action::Up] {
+                let text = if action == Action::Up { "" } else { "secret" };
+                desk.key(&Key::new(n, action, Modifiers(0), text).unwrap());
+            }
+        }
+    };
+    let begin = live();
+    reset_peak();
+    let press = Key::new(ATTENTION.usage, Action::Down, Modifiers(0), "").unwrap();
+    desk.key(&press);
+    types(&mut desk);
+    desk.focus(DM, Some(pad)).unwrap();
+    let show = std::iter::from_fn(|| desk.next_message())
+        .filter_map(|m| match m {
+            ToStudio::Show { epoch, .. } => Some(epoch),
+            _ => None,
+        })
+        .last();
+    let surface = pad;
+    let epoch = show.unwrap();
+    desk.take(ToDesk::PadShown { surface, epoch });
+    assert_eq!(desk.mode(), Mode::Entry { pad });
+    types(&mut desk);
+    assert_eq!(desk.remains().len(), EVENTS);
+    // That list took some.
+    reset_peak();
+    desk.focus(DM, Some(window)).unwrap();
+    types(&mut desk);
+    assert_eq!((live(), peak()), (begin, begin));
+    assert!(desk.remains().iter().all(|(s, ..)| *s == window));
+}
+
 #[test]
 fn every_limit_at_once() {
+    typing_takes_nothing();
     let begin = live();
     let mut s = Server {
         desk: Desk::new(),
@@ -156,8 +214,8 @@ fn every_limit_at_once() {
             Err(Refusal::Unchanged(Unchanged::Bad { .. }))
         ));
     }
-    let bound = documents + WAITING + MADE * MEASURED + OWN;
-    assert!(empty <= OWN && most <= bound, "{most} of {bound}");
+    let bound = documents + WAITING + MADE * (MEASURED + QUEUE) + QUEUE + OWN;
+    assert!(empty <= QUEUE + OWN && most <= bound, "{most} of {bound}");
 
     // All of it comes back.
     s.desk.settle(|_| false, |_| true);
