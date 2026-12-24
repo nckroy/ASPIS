@@ -818,8 +818,14 @@ impl std::fmt::Display for Checked {
     }
 }
 
-/// Checks a built program (module docs): `aspis-elf` accepts it, and
-/// every `PT_LOAD` starts on a page in the file.
+/// The most zeros in a row that a program's writable data has in its file.
+/// The largest that one needs is a few KiB.
+const MOST_ZEROS: usize = 32 << 10;
+
+/// Checks a built program (module docs): `aspis-elf` accepts it, every
+/// `PT_LOAD` starts on a page in the file, and its file holds no large
+/// `static` that is almost all zeros. One octet that isn't 0, such as the tag
+/// of an `Option`, takes such a `static` out of `.bss` and into the image.
 pub fn check(file: &[u8]) -> Result<Checked, String> {
     let plan = aspis_elf::plan(file).map_err(|e| format!("aspis-elf refuses it: {e}"))?;
     for s in plan.segments() {
@@ -828,6 +834,16 @@ pub fn check(file: &[u8]) -> Result<Checked, String> {
                 "the PT_LOAD at {:#x} starts at file offset {:#x}, not on a page \
                  (-z separate-loadable-segments)",
                 s.vaddr, s.offset
+            ));
+        }
+        // `plan` checked that the file has it.
+        let data = &file[s.offset as usize..][..s.filesz as usize];
+        let zeros = data.split(|o| *o != 0).map(<[u8]>::len).max();
+        if let Some(n) = zeros.filter(|n| s.writable() && *n > MOST_ZEROS) {
+            return Err(format!(
+                "the PT_LOAD at {:#x} holds {n} zeros in a row in the file: a large \
+                 static has an octet that isn't 0",
+                s.vaddr
             ));
         }
     }
@@ -1206,6 +1222,29 @@ mod tests {
         w.relas.pop();
         w.set_tag(aspis_elf::DT_RELASZ, 3 * 24);
         assert!(check(&w.build()).unwrap_err().contains("not on a page"));
+
+        // A large static with one octet that isn't 0, and one without.
+        for (len, sound) in [(MOST_ZEROS, true), (MOST_ZEROS + 1, false)] {
+            let mut w = Writer::program();
+            let at = w.phdrs.iter().filter(|p| p.kind == PT_LOAD).nth(3).unwrap();
+            let from = (at.offset + at.filesz) as usize;
+            let mut file = w.build();
+            file.truncate(from);
+            file.push(1);
+            file.resize(from + 1 + len, 0);
+            file.push(1);
+            let d = w.phdrs.iter_mut().filter(|p| p.kind == PT_LOAD).nth(3);
+            let d = d.unwrap();
+            d.filesz += len as u64 + 2;
+            d.memsz = d.memsz.max(d.filesz);
+            // The headers alone are the new ones.
+            let headers = w.build();
+            let end = 64 + 56 * w.phdrs.len();
+            file[..end].copy_from_slice(&headers[..end]);
+            let r = check(&file);
+            assert_eq!(r.is_ok(), sound, "{r:?}");
+            assert!(sound || r.unwrap_err().contains("zeros in a row"));
+        }
 
         // Without RELRO, every relocation is outside it.
         let mut w = Writer::program();
