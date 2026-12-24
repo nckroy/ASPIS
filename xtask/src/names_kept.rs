@@ -148,11 +148,11 @@ mod tests {
     fn a_line_that_was_cut_is_none() {
         let whole = format!("{FOUND}0\r\n{MADE}1\r\n{MADE}2\r\n");
         for cut in [
-            format!("{MADE}"),
+            MADE.to_string(),
             format!("{MADE}1"),
             format!("{MADE}3"),
             format!("{MADE}3\r"),
-            format!("{FOUND}"),
+            FOUND.to_string(),
         ] {
             for (found, right) in [(1, false), (2, true), (3, true), (4, false)] {
                 let mut kept = Kept::default();
