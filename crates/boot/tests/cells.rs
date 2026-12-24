@@ -1031,8 +1031,8 @@ fn b_sees_each_wish_once() {
 
     // The count goes round without becoming 0, which is nothing asked.
     let mut words = row.words();
-    // The monitor's, before the device manager's and what is shown.
-    words[ROW_WORDS - 3] = u64::from(u32::MAX) << 32;
+    // Its word comes first of the askers', and `shown` after them.
+    words[ROW_WORDS - 1 - ASKERS.len()] = u64::from(u32::MAX) << 32;
     let row = Row::of_words(words);
     let mut seen = u32::MAX;
     row.ask(Asker::Monitor, Want::Start);
@@ -1346,4 +1346,24 @@ fn every_interleaving_of_a_survey_is_right() {
 fn the_model_sees_an_answer_to_another_question() {
     let broken = explore_survey(false).expect_err("answers to any question");
     assert!(broken.starts_with("M read"), "{broken}");
+}
+
+/// A shutdown asks a server only if its run is there: not one that K saw end,
+/// nor one that B ended, of which K hears nothing.
+#[test]
+fn a_run_that_b_ended_answers_nobody() {
+    let row = Row::new();
+    assert_eq!(row.answers(1), None);
+    for run in 1..4 {
+        row.open(run);
+        assert_eq!(row.answers(1), None);
+        row.latch(run, Mark::Offer(1));
+        assert_eq!((row.answers(1), row.answers(0)), (Some(run), None));
+        match run {
+            2 => row.end(run, Fault::default()),
+            _ => row.stops(run),
+        }
+        assert_eq!(row.answers(1), None);
+        assert_eq!(row.has_ended(run), run == 2);
+    }
 }

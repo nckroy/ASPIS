@@ -257,6 +257,9 @@ impl<'b> Starts<'b> {
 
             Step::StopJob(run) => {
                 self.lender.stops(run);
+                if let Some(row) = cells::TABLE.row(run.entry) {
+                    row.stops(run.run);
+                }
                 jobs::stop(self, run)
             }
             Step::Release(run) => done(cells::KERNEL.ask(Work::Drop, run)),

@@ -19,6 +19,7 @@
 //! | cache | B | the same of the run's cache job, if the entry has one |
 //! | cut off | S | the run of which the memory server cut a job off |
 //! | ended | K | the run's first fault, then the run |
+//! | stopped | B | the run that B ended itself, of which K hears nothing |
 //! | wanted | each [`Asker`] its own | what is asked of B |
 //!
 //! Two cells of the row go the other way. **Shown**, which B writes and M
@@ -386,6 +387,7 @@ pub struct Row {
     cut_off: AtomicU64,
     fault: [AtomicU64; 3],
     ended: AtomicU64,
+    stopped: AtomicU64,
     wanted: [AtomicU64; ASKERS.len()],
     shown: AtomicU64,
 }
@@ -402,6 +404,7 @@ impl Row {
             cut_off: AtomicU64::new(0),
             fault: [const { AtomicU64::new(0) }; 3],
             ended: AtomicU64::new(0),
+            stopped: AtomicU64::new(0),
             wanted: [const { AtomicU64::new(0) }; ASKERS.len()],
             shown: AtomicU64::new(0),
         }
@@ -531,16 +534,24 @@ impl Row {
 impl Row {
     /// The entry's run that can be asked something on the session it handed
     /// over at the place `offer`. None if no run was opened, or the last one
-    /// didn't hand it over, or K saw it end.
+    /// didn't hand it over, or K saw it end, or B ended it.
     pub fn answers(&self, offer: u8) -> Option<u16> {
         let l = Latched(self.latched.load(Acquire));
         let run = Some(l.run()).filter(|&run| run != 0)?;
-        (l.has(Mark::Offer(offer)) && !self.has_ended(run)).then_some(run)
+        let over = self.has_ended(run) || self.stopped.load(Acquire) == u64::from(run);
+        (l.has(Mark::Offer(offer)) && !over).then_some(run)
     }
 }
 
 /// B's half.
 impl Row {
+    /// B ends `run` itself, and says so before it stops the run's job. A
+    /// session outlives its server, so a call on it would wait for its whole
+    /// time.
+    pub fn stops(&self, run: u16) {
+        self.stopped.store(run.into(), Release);
+    }
+
     /// What `run` has said.
     pub fn latched(&self, run: u16) -> Option<Latched> {
         Some(Latched(self.latched.load(Acquire))).filter(|l| l.run() == run && run != 0)
@@ -639,6 +650,7 @@ impl Row {
             b,
             c,
             &self.ended,
+            &self.stopped,
             m,
             d,
             &self.shown,
@@ -659,6 +671,7 @@ impl Row {
             b,
             c,
             ended,
+            stopped,
             m,
             d,
             shown,
@@ -672,6 +685,7 @@ impl Row {
             cut_off: cut_off.into(),
             fault: [a.into(), b.into(), c.into()],
             ended: ended.into(),
+            stopped: stopped.into(),
             wanted: [m.into(), d.into()],
             shown: shown.into(),
         }
@@ -679,7 +693,7 @@ impl Row {
 }
 
 /// The words of a [`Row`].
-pub const ROW_WORDS: usize = 11 + ASKERS.len();
+pub const ROW_WORDS: usize = 12 + ASKERS.len();
 
 /// M's half.
 impl Row {
