@@ -3204,8 +3204,6 @@ const KEYS_RESTART: Run = Run {
         "started keys run 4",
         " no more signatures",
         "keys: the searches find no key",
-        // The disk has one, and it stays.
-        "keys: makes the node's identity\nkeys: makes",
     ],
     script: &[
         (SIGNED, "restart keys"),
@@ -3218,6 +3216,8 @@ const KEYS_RESTART: Run = Run {
         ("storage: formatted ", 1),
         ("storage: mounted ", 1),
         ("keys: the disk is new, and gets an identity", 1),
+        // Then the disk has one, and it stays.
+        ("keys: makes the node's identity", 1),
         (SIGNED, 3),
         (SAME_KEYS, 2),
     ],
@@ -7423,6 +7423,14 @@ mod tests {
             // line brings, which nothing brought before.
             if let (End::Line(end), Some(_)) = (r.end, r.script.last()) {
                 assert!(r.script.iter().all(|(when, _)| !when.contains(end)));
+            }
+            // Each line of a program has its number and its name in front,
+            // so no rule can go over the end of a line.
+            let rules = [r.require, r.reject].concat();
+            let rules = rules.into_iter().chain(r.times.iter().map(|t| t.0));
+            let rules = rules.chain(r.order.iter().flat_map(|(a, b)| [*a, *b]));
+            for rule in rules {
+                assert!(!rule.trim_start().contains('\n'), "{}: {rule:?}", r.name);
             }
             // A panic's row says which.
             assert!(!matches!(r.end, End::Panic) || !r.require.is_empty());
