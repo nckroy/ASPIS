@@ -41,7 +41,7 @@ use super::{
 use crate::{
     calls::LONGEST_TURN_MS,
     clock::Piece,
-    disk::Line,
+    disk::{HasSerial, Line, Serial},
     open::{Open, ROWS, Table},
     pager::{GROUP, Machine, Storage},
     serve::{Server, Step},
@@ -67,9 +67,22 @@ struct Shared {
     takes: Cell<u64>,
     /// Whether it was given a fault since it was mended.
     faulty: Cell<bool>,
+    serial: Cell<Result<Option<Serial>, IoError>>,
+}
+
+impl HasSerial for Disk {
+    fn serial(&mut self) -> Result<Option<Serial>, IoError> {
+        self.0.serial.get()
+    }
 }
 
 impl Disk {
+    /// What it says when it is asked for its serial number, which is none at
+    /// first.
+    pub fn says(&self, serial: Result<Option<Serial>, IoError>) {
+        self.0.serial.set(serial);
+    }
+
     /// The simulated disk, to give it a fault or to look at it.
     pub fn sim<R>(&self, f: impl FnOnce(&mut SimDisk) -> R) -> R {
         f(&mut self.0.disk.borrow_mut())
@@ -173,6 +186,7 @@ impl Around {
                 cache: cache.clone(),
                 takes: Cell::new(0),
                 faulty: Cell::new(false),
+                serial: Cell::new(Ok(None)),
             })),
             cache,
             outside,

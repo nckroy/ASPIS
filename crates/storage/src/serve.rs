@@ -697,6 +697,7 @@ impl<M: Machine> Storage<'_, M> {
     /// to make it durable. It still gives its pages. Asked again, it does
     /// what is left to do.
     pub fn finish(&mut self) -> Result<(), Unfinished> {
+        self.clear_staging();
         if self.finished {
             return Ok(());
         }
@@ -766,6 +767,9 @@ pub struct Server<'c, 'm, M: Machine> {
     round: Round,
     /// Whether it asked since the last commit.
     pressed: bool,
+    /// Whether the last message was one of the genesis slot's
+    /// ([`Server::forget_staged`]).
+    pub(crate) had_piece: bool,
 }
 
 /// A request to evict, over as many sweeps as it takes.
@@ -823,6 +827,7 @@ impl<'c, 'm, M: Machine> Server<'c, 'm, M> {
                 passed: false,
             },
             pressed: false,
+            had_piece: false,
         })
     }
 

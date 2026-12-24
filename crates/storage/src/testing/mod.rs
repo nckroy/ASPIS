@@ -36,3 +36,14 @@ pub use outside::{Asked, Outside, Page, Rooms};
 pub use reference::Reference;
 pub use session::{Hit, Session};
 pub use whole::{Disk, Plain, Whole};
+
+use aspis_store::{IoError, testing::SimDisk};
+
+use crate::disk::{HasSerial, Serial};
+
+/// The simulated disk itself has no serial number.
+impl HasSerial for SimDisk {
+    fn serial(&mut self) -> Result<Option<Serial>, IoError> {
+        Ok(None)
+    }
+}

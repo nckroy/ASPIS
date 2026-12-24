@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What clients and the kernel call: `aspis.store/1`, `aspis.sequence/1`,
-//! `aspis.page_error/1` and `aspis.kernel.pager/1`, over [`Server`]. And what
-//! the root server calls before it ends the process, and to see whether it
-//! hangs: `aspis.lifecycle/1`, on a session that the program offers it. The
-//! memory server has an endpoint and a thread of its own ([`crate::ear`]).
+//! `aspis.page_error/1` and `aspis.kernel.pager/1`, over [`Server`]. The key
+//! service alone calls `aspis.store.genesis/1` ([`genesis`]). And what the
+//! root server calls before it ends the process, and to see whether it hangs:
+//! `aspis.lifecycle/1`, on a session that the program offers it. The memory
+//! server has an endpoint and a thread of its own ([`crate::ear`]).
 //!
 //! **A session of the store is a manager.** Its role is the number that the
 //! store keeps with each of its objects. A session without a role has no
@@ -45,6 +46,7 @@ use aspis_interfaces::aspis::{
     lifecycle::v1 as lifecycle,
     page_error::v1 as page_error,
     sequence::v1 as sequence,
+    store::genesis::v1 as slot,
     store::v1::{
         self as store,
         errors::{Error, detail as own},
@@ -65,6 +67,7 @@ use idl_rt::{
 };
 
 use crate::{
+    genesis,
     pager::{Machine, PAGE},
     serve::{LARGEST, MOST_LISTED, Opened, PageRead, Refused, Server, Unfinished},
 };
@@ -76,9 +79,11 @@ pub const SEQUENCE: u8 = 1;
 const PAGE_ERROR: u8 = 2;
 /// The place of `aspis.lifecycle/1`, which the program offers.
 pub const LIFECYCLE: u8 = 3;
+/// The place of `aspis.store.genesis/1`, which only the key service may call.
+pub const GENESIS: u8 = 4;
 
 /// What the storage server serves.
-pub static SERVED: [Served; 4] = [
+pub static SERVED: [Served; 5] = [
     Served {
         meta: &store::META,
         highest_minor: store::MINOR,
@@ -94,6 +99,10 @@ pub static SERVED: [Served; 4] = [
     Served {
         meta: &lifecycle::META,
         highest_minor: lifecycle::MINOR,
+    },
+    Served {
+        meta: &slot::META,
+        highest_minor: slot::MINOR,
     },
 ];
 
@@ -228,6 +237,11 @@ impl<M: Machine> Service<CSlot> for Server<'_, '_, M> {
         // Its turn begins.
         if self.turn().is_none() {
             return;
+        }
+        if served == GENESIS {
+            let session = host.session();
+            let (role, number) = (session.role, session.number);
+            return genesis::dispatch(self, role, number, req, resp);
         }
         let mut on = On {
             server: self,

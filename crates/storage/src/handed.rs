@@ -285,6 +285,26 @@ pub enum NotKept {
     Store(Error),
 }
 
+#[cfg(feature = "testing")]
+impl<'p> Relock<'p> {
+    /// One of a page that has a key and nothing for a next lock.
+    pub fn nothing(octets: &'p mut [u8; PAGE_LEN]) -> Self {
+        octets.fill(0);
+        if let Some(disk) = octets.first_chunk_mut() {
+            let mut disk = DiskPage::make(disk);
+            disk.place().fill(1);
+            let _ = disk.keep_key();
+        }
+        let split = Page::open(octets).split();
+        #[allow(clippy::expect_used)]
+        let next = split.expect("a page with a key").next;
+        Self {
+            prepared: Prepared::Nothing,
+            next,
+        }
+    }
+}
+
 impl<'p, L: Locks> Relock<'p, L> {
     /// Prepares the next lock for a volume that was just mounted, if the
     /// page has what it is made with. `whole` says that the mount took the
@@ -327,10 +347,10 @@ impl<'p, L: Locks> Relock<'p, L> {
         matches!(self.prepared, Prepared::Withheld)
     }
 
-    /// Stores the key service's slot. **This is the one place that writes a
-    /// new lock.** With `relock` the slot is under the new passphrase, and
-    /// the new lock goes into the same root record. Then what it was made
-    /// with is cleared.
+    /// Stores the key service's slot. **This and [`Self::renew`] are the one
+    /// place that writes a new lock.** With `relock` the slot is under the new
+    /// passphrase, and the new lock goes into the same root record. Then what
+    /// it was made with is cleared.
     ///
     /// If this start prepared no lock because there is no new passphrase,
     /// `relock` changes nothing.
@@ -340,12 +360,34 @@ impl<'p, L: Locks> Relock<'p, L> {
         slot: &[u8],
         relock: bool,
     ) -> Result<(), NotKept> {
+        self.change(relock, |lock| store.set_genesis(slot, lock))
+    }
+
+    /// [`Self::keep`] for the slot of a new genesis identity, whose authority
+    /// gets its counter in the same root record
+    /// ([`Store::renew_genesis`]).
+    pub fn renew<D: BlockDevice, S: Source>(
+        &mut self,
+        store: &mut Store<'_, D, S>,
+        slot: &[u8],
+        authority: &Uuid,
+        relock: bool,
+    ) -> Result<(), NotKept> {
+        self.change(relock, |lock| store.renew_genesis(slot, authority, lock))
+    }
+
+    /// Writes the slot with the lock that goes with it, if there is to be one.
+    fn change(
+        &mut self,
+        relock: bool,
+        write: impl FnOnce(Option<&[u8; LOCK_LEN]>) -> Result<(), Error>,
+    ) -> Result<(), NotKept> {
         let lock = match &self.prepared {
             Prepared::Lock(lock) if relock => Some(lock),
             Prepared::Withheld if relock => return Err(NotKept::Withheld),
             _ => None,
         };
-        store.set_genesis(slot, lock).map_err(NotKept::Store)?;
+        write(lock).map_err(NotKept::Store)?;
         if lock.is_some() {
             self.next.following.clear();
             self.prepared = Prepared::Nothing;

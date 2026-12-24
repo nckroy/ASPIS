@@ -21,6 +21,7 @@
 //! - [`open`]: the table of open objects.
 //! - [`pager`]: their pages: requests, write-back and eviction.
 //! - [`serve`]: what clients can do with objects, and the server's loop.
+//! - [`genesis`]: the genesis slot, for the key service.
 //! - [`wire`]: the interfaces that clients, the kernel and the memory server
 //!   call.
 //!
@@ -48,6 +49,7 @@ pub mod clock;
 pub mod disk;
 pub mod ear;
 pub mod entropy;
+pub mod genesis;
 pub mod handed;
 pub mod open;
 pub mod pager;

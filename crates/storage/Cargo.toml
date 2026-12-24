@@ -126,6 +126,10 @@ name = "wire"
 path = "tests/wire.rs"
 
 [[test]]
+name = "genesis"
+path = "tests/genesis.rs"
+
+[[test]]
 name = "prefixes"
 path = "tests/prefixes.rs"
 

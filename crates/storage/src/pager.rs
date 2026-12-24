@@ -38,13 +38,14 @@ use core::cell::RefCell;
 use aspis_interfaces::aspis::page_error::v1::errors::{Error as Key, detail};
 use aspis_object_id::ObjectId;
 use aspis_pager::clock::{Object, Pages};
-use aspis_store::{BLOCK_SIZE, Block, BlockDevice, Error, Source, Store};
+use aspis_store::{BLOCK_SIZE, Block, Error, Source, Store};
 use idl_rt::view::Unknown;
 
 use crate::{
     calls::{LONGEST_TURN_MS, OPERATION_MS},
     clock::WORK,
-    disk::Line,
+    disk::{HasSerial, Line},
+    genesis::Slot,
     open::{Open, Slots, Table},
     start::{Process, Random},
 };
@@ -126,7 +127,7 @@ pub trait Window {
 /// What the program has for the server.
 pub trait Machine {
     /// The disk under the volume.
-    type Device: BlockDevice;
+    type Device: HasSerial;
     /// Where the volume's numbers come from.
     type Source: Source;
     /// The kernel's calls.
@@ -176,6 +177,9 @@ pub struct Storage<'m, M: Machine> {
     /// Whether the step of the sweep under way did a piece of what a commit
     /// left over, and so passed over pages (module docs).
     pub(crate) passed: bool,
+    /// What the genesis slot's changes need, if the slot is served
+    /// ([`Storage::with_slot`]).
+    pub(crate) slot: Option<Slot<'m>>,
 }
 
 /// How far the write-back of an object has come.
@@ -219,6 +223,7 @@ impl<'m, M: Machine> Storage<'m, M> {
             writes: 0,
             let_go: None,
             passed: false,
+            slot: None,
         }
     }
 

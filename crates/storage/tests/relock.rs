@@ -9,6 +9,7 @@
 
 use std::cell::Cell;
 
+use aspis_object_id::Uuid;
 use aspis_seal::{
     Nonce, Salt, SealCost, Step, UnlockKey,
     disk::DiskPage,
@@ -257,6 +258,16 @@ fn volume(seed: u64) -> (Image, Page, [u8; KEY_LEN]) {
     (disk.image().clone(), page, key)
 }
 
+/// Stores the second slot with the new lock: one of the same identity, or of
+/// a new one.
+fn change_to_2<D: BlockDevice>(begun: &mut Up<'_, '_, D>, renews: bool) -> Result<(), NotKept> {
+    let new = Uuid::from_octets([0x77; 16]);
+    match renews {
+        false => begun.relock.keep(&mut begun.store, b"slot 2", true),
+        true => begun.relock.renew(&mut begun.store, b"slot 2", &new, true),
+    }
+}
+
 /// The server ends at any write or flush of a change, and is started again
 /// in the same boot, with the page and the witness that it left. The key
 /// service then stores its new slot, if the volume doesn't have it. In the
@@ -266,11 +277,11 @@ fn volume(seed: u64) -> (Image, Page, [u8; KEY_LEN]) {
 fn a_restart_at_every_write_of_a_change() {
     let (image, page, key) = volume(2);
     let mut ends = [0; 3];
-    for flush in [false, true] {
+    for (flush, renews) in [(false, false), (true, false), (false, true), (true, true)] {
         for at in 0.. {
             assert!(at < 100, "no end");
             restart(0);
-            let case = format!("{at}, flush: {flush}");
+            let case = format!("{at}, flush: {flush}, renews: {renews}");
             let mut disk = SimDisk::from_image(image.clone());
             let mut page = page.clone();
             page.change(&mut disk);
@@ -282,7 +293,7 @@ fn a_restart_at_every_write_of_a_change() {
             let out = Outside::new(3);
             let kept = run(&mut disk, page.handed(), &out, |begun| {
                 assert!(begun.relock.is_prepared(), "{case}");
-                begun.relock.keep(&mut begun.store, b"slot 2", true)
+                change_to_2(begun, renews)
             });
             let done = kept == Ok(Ok(()));
             // The fields go once both root records have the new lock.
@@ -296,10 +307,11 @@ fn a_restart_at_every_write_of_a_change() {
                 let has_it = begun.store.genesis() == b"slot 2";
                 assert_eq!(begun.store.lock() != old, has_it, "{case}: torn apart");
                 assert_eq!(begun.relock.is_prepared(), !has_it, "{case}");
+                let counts = begun.store.has_authorities();
+                assert_eq!(counts, has_it && renews, "{case}");
                 ends[usize::from(has_it)] += 1;
                 if !has_it {
-                    let kept = begun.relock.keep(&mut begun.store, b"slot 2", true);
-                    assert_eq!(kept, Ok(()), "{case}");
+                    assert_eq!(change_to_2(begun, renews), Ok(()), "{case}");
                 }
                 begun.store.lock()
             });
@@ -418,6 +430,7 @@ fn a_fallback_after_a_change() {
                 let info = begun.store.info().generation;
                 let kept = begun.relock.keep(&mut begun.store, b"slot 3", true);
                 assert_eq!(kept, Err(NotKept::Withheld));
+                assert_eq!(change_to_2(begun, true), Err(NotKept::Withheld));
                 assert_eq!(begun.store.info().generation, info, "it was written");
             }
             // A slot under the passphrase of this state is stored.

@@ -232,7 +232,7 @@ impl World {
                 Server::new(storage).unwrap()
             },
             // The rest of the program's loop, until it would wait.
-            move |server: &mut Server<'static, 'static, Real>, roles| {
+            move |server: &mut Server<'static, 'static, Real>, roles, _| {
                 server.grants(roles);
                 server.message();
                 for _ in 0..10_000 {

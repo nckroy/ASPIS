@@ -32,7 +32,7 @@ use aspis_session::{
 };
 use aspis_storage::{
     calls::LONGEST_TURN_MS,
-    disk::Line,
+    disk::{HasSerial, Line, Serial},
     ear::{self, Listener},
     open::{MOST_EACH, ROWS, Slots, Table},
     pager::{Machine, Pager, Storage, Window},
@@ -140,6 +140,13 @@ impl BlockDevice for Slow {
     fn flush(&mut self) -> Result<(), IoError> {
         self.call();
         self.disk.flush()
+    }
+}
+
+impl HasSerial for Slow {
+    fn serial(&mut self) -> Result<Option<Serial>, IoError> {
+        self.call();
+        self.disk.serial()
     }
 }
 
@@ -378,7 +385,7 @@ impl World {
                 server
             },
             // The rest of the program's loop, until it would wait.
-            move |server: &mut Server<'static, 'static, Real>, roles| {
+            move |server: &mut Server<'static, 'static, Real>, roles, _| {
                 let now = || server_now.now();
                 server.grants(roles);
                 server.message();

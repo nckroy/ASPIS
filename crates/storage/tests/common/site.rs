@@ -128,12 +128,13 @@ impl Site {
     /// Starts a run, which knows no session of an earlier one, and mints the
     /// grant again, which works from then on. `service` gets its thread.
     pub fn start<V: Service<CSlot> + 'static>(&self, service: impl FnOnce(&Thread) -> V) {
-        self.start_as::<1, 5, 40, 1, 24, 20, V>(LIMITS, &[None], service, |_, _| {});
+        self.start_as::<1, 5, 40, 1, 24, 20, V>(LIMITS, &[None], service, |_, _, _| {});
     }
 
     /// The same with other limits and tables, and with a grant for each
     /// role. `after` runs after each message, as the rest of the loop does,
-    /// and gets the roles of the grants that there are then.
+    /// and gets the roles of the grants that there are then. It can ask too
+    /// which sessions of an interface a role has.
     pub fn start_as<
         const G: usize,
         const A: usize,
@@ -147,7 +148,7 @@ impl Site {
         limits: Limits,
         roles: &[Option<u32>],
         service: impl FnOnce(&Thread) -> V,
-        mut after: impl FnMut(&mut V, &[Option<u32>; G]) + 'static,
+        mut after: impl FnMut(&mut V, &[Option<u32>; G], &dyn Fn(u8, u32) -> Vec<u64>) + 'static,
     ) {
         let k = self.node.process();
         let space: &'static Space = Box::leak(Box::new(Space::new(&mut k.slots())));
@@ -201,8 +202,11 @@ impl Site {
             loop {
                 match server.turn(&mut service, &mut buf) {
                     Turn::Message => {
-                        let roles = server.split().0.registry().roles();
-                        after(&mut service, &roles);
+                        let (core, _) = server.split();
+                        let roles = core.registry().roles();
+                        after(&mut service, &roles, &|of, role| {
+                            core.registry().numbers(of, role).collect()
+                        });
                     }
                     Turn::Stop(Stop::Canceled) => return,
                     t => panic!("{t:?}"),
@@ -242,7 +246,11 @@ impl Site {
             };
             let mut got = to.mint(&now, req).unwrap();
             let cap = got.caps.take(got.reply.grant).unwrap();
-            for s in self.served {
+            // What a run offers comes by no grant, and a grant names four
+            // interfaces at the most.
+            let offered = self.offers.get().map(usize::from);
+            let bound = self.served.iter().enumerate();
+            for (_, s) in bound.filter(|(i, _)| Some(*i) != offered) {
                 let req = minting::allow::Request {
                     number,
                     allows: grants::types::Allowed {
