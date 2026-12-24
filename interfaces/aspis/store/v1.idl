@@ -21,7 +21,9 @@ edition 2026;
 //! **Whose objects.** A session sees the objects its manager created, and
 //! no others: any other ID is `no_such_object`.
 //!
-//! C22 writes it, and publishes 1.0 once a storage server serves it.
+//! C22 writes it, and the storage server serves it. It stays unpublished
+//! until C23b has used it: a published minor never changes, and nothing in
+//! production is its client yet (ADR 0077).
 //!
 //! Its object ID is `reserved(0x0212)`, its number in ADR 0070's
 //! well-known table (rule 5).

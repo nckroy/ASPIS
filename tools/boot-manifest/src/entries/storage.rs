@@ -101,12 +101,13 @@ pub fn entries() -> Vec<Entry> {
     vec![drawing(server())]
 }
 
-/// The storage server on the boot disk, for a table without an entropy service:
-/// one of the boot test's, where it draws a test's numbers. It gets 10% of core 2: 8% for the
-/// server, which is a worker (`aspis_driver::worker`), and 2% for the main
-/// thread, which hears the memory server meanwhile. Nothing that
-/// needs the store can go on without it, so the boot waits for it. A start
-/// that fails is tried again within the entry's bound, and then the boot stops.
+/// The storage server on the boot disk, for a table without an entropy
+/// service: one of the boot test's, where it draws a test's numbers. It gets
+/// 10% of core 2: 8% for the server, which is a worker
+/// (`aspis_driver::worker`), and 2% for the main thread, which hears the memory
+/// server meanwhile. Nothing that needs the store can go on without it, so the
+/// boot waits for it. A start that fails is tried again within the entry's
+/// bound, and then the boot stops.
 ///
 /// **It is critical** (ADR 0082, rule 2), and so is what it can't start
 /// without: the device manager, the PCIe driver and the boot disk's, which
