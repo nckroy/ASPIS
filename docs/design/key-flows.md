@@ -3,7 +3,7 @@
 
 # Key flows
 
-*2026-11-24, updated 2026-12-23. The dynamic views: thirteen flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together. For M3 they also follow [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md), and for the disk's passphrase [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md).*
+*2026-11-24, updated 2026-12-24. The dynamic views: thirteen flows that show how the parts in [Inside a realm](realm-containers.md), [Inside a node](node-components.md) and [Inside the kernel](kernel-components.md) work together. For M3 they also follow [0071](../decisions/0071-the-call-runtime.md) to [0082](../decisions/0082-supervision-of-system-servers.md), and for the disk's passphrase [0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md).*
 
 Each flow follows the accepted decisions it cites. Where a step depends on something not yet decided, the diagram says so in a note rather than guessing.
 
@@ -119,6 +119,8 @@ The diagram ends here. The IP server starts after the gate too, once the network
 
 Once its gate is open, a new node mints the key that names it, joins the realm and gets its first certificate. The genesis key is minted once, at first boot, and the certificate lives seven days at most and renews automatically. The founding node is the one exception: it gets its first certificate in [flow 3](#3-realm-creation-ceremony), and every later node enrolls as drawn here ([0029](../decisions/0029-founding-node-self-signed-certificate.md), rule 6).
 
+From step 4 on the flow is [0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md)'s, which is proposed. **The new node's own steps are built and tested on the host. The registry, the CA, their policies and all the programs aren't built,** so no node can go through this flow yet.
+
 ```mermaid
 ---
 config:
@@ -128,56 +130,68 @@ config:
 ---
 sequenceDiagram
     autonumber
+    actor A as Administrator
+    participant ES as Entropy<br/>service
     participant KS as Key service
-    participant ES as Entropy service
-    participant TC as Time client
-    participant RR as Realm registry
-    participant NS as Network server
-    participant CA as RPC CA
-    participant PDP as CA's node PDP
+    participant NI as node-identity
+    participant NS as Network<br/>server
+    participant CA as Registry<br/>and RPC CA
+    participant PDP as CA's node<br/>PDP
     participant AZ as Authorization<br/>service
-    participant OP as OpenID Provider
-    KS->>ES: prediction-resistant<br/>request
-    Note over KS,ES: Until healthy physical<br/>sources give 256 bits, the<br/>service refuses, names the<br/>eventcount, and reports why.<br/>The runtime waits on it.
+    KS->>ES: generate_pr
+    Note over ES,KS: Until healthy physical sources<br/>give 256 bits, the service refuses<br/>and reports why. The key<br/>service asks again.
     ES-->>KS: output after<br/>a fresh reseed
-    KS->>KS: composite genesis key,<br/>node UUID
-    KS->>KS: operational TLS key,<br/>certified by<br/>the genesis key
-    NS->>TC: wait for<br/>authenticated time
-    Note over TC: How time is<br/>authenticated<br/>is open
-    TC-->>NS: time
-    NS->>RR: enroll: genesis<br/>public key, proof<br/>of possession
-    Note over RR,NS: Which server enrolls, and<br/>how the call travels before<br/>the node has a certificate,<br/>are open
-    RR->>RR: UUID hashes the key,<br/>authority is new
-    RR-->>NS: enrolled
-    NS->>CA: CSR for the operational<br/>key, with the genesis<br/>key's certification
-    CA->>PDP: may this principal<br/>hold this<br/>identity URI?
+    KS->>KS: genesis key,<br/>node UUID,<br/>operational key
+    NI-->>A: shows the node's UUID
+    A->>CA: approve this<br/>UUID, with a name
+    CA->>AZ: principal, state admitted
+    A->>NI: domain, address,<br/>fingerprint, key number
+    NI->>NS: first_chain
+    NS->>CA: aspis-enroll/1:<br/>a handshake
+    Note over NS,CA: Every call to the CA goes through<br/>the founding node's network server.<br/>In this one, only that server<br/>shows certificates.
+    CA-->>NS: server's, CA's and<br/>root's certificates
+    NS-->>NI: the three<br/>certificates
+    NI->>NI: fingerprint,<br/>path, dates
+    Note over NI: The date comes from the<br/>time call before (C34b)
+    NI->>KS: certify_node,<br/>request
+    KS-->>NI: genesis key's certificate,<br/>signing request
+    NI->>NS: first_call
+    NS->>CA: enroll
+    CA->>CA: proofs, approval
+    CA->>PDP: may this node<br/>have it?
     PDP-->>CA: permit
-    CA->>AZ: record the certificate
-    CA-->>NS: X.509-SVID,<br/>seven days at most
-    NS->>OP: authenticate for<br/>the node's tokens
-    Note over OP: How the node<br/>authenticates<br/>is open
-    loop Before it expires
-        NS->>CA: renew: current<br/>certificate, new key
-        CA-->>NS: new X.509-SVID
+    CA->>AZ: active, and the certificate
+    AZ-->>CA: signed root
+    CA-->>NS: certificate, what to<br/>trust, proofs
+    NS-->>NI: the answer
+    NI->>NI: checks it from the<br/>fingerprint down,<br/>stores it
+    loop At each renewal
+        NI->>KS: make_next, certify_node,<br/>request, succession
+        NI->>CA: renew: the same proofs,<br/>and the present key's<br/>statement
+        CA-->>NI: the next certificate
+        Note over NI: Waits until no peer may<br/>decide from an older tree
+        NI->>KS: switch_key: the old<br/>key is destroyed
+        NS->>NS: dials its<br/>peers anew
     end
 ```
 
 **Notes**
 
-- **Steps 1–2.** The genesis key is long-lived, so it is generated only once a physical source has contributed to the generator's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P), since its sources aren't validated. With no healthy physical source, the service refuses the request at once with the eventcount to wait on, the key service's runtime waits, and the service reports what it is waiting for ([0021](../decisions/0021-entropy-before-keys.md), rule 5; [0076](../decisions/0076-the-entropy-service.md), rules 4 and 7). Requests for prediction resistance go to the root DRBG ([0021](../decisions/0021-entropy-before-keys.md), rule 7). As [0086](../decisions/0086-key-records-and-the-key-service.md), rule 8 proposes it, the key service itself doesn't wait: it is refused, and asks again. The diagram changes when the service runs.
-- **Step 3.** The genesis key is a composite of RSA-3072 and ML-DSA-65 ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2). The node's UUID is a UUIDv8 built from a truncated SHA3-256 hash of the genesis public key, and it is the node's authority in object IDs ([0001](../decisions/0001-object-identifiers.md), rule 3). Images carry no keys, so every node mints its own ([0021](../decisions/0021-entropy-before-keys.md), rule 11).
-- **Step 4.** The genesis key only certifies operational keys, so they rotate without changing the UUID ([0001](../decisions/0001-object-identifiers.md), rule 3). The RPC CA certifies an operational key that the genesis key has certified, never the genesis key itself ([0020](../decisions/0020-realm-certificate-authority.md), rule 4). The key service makes the genesis key's certificate only when it is asked, with the realm's name and the time ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 10, proposed).
-- **Steps 5–6.** Certificates and tokens depend on the clock, and the Pi 4 has no battery-backed clock, so enrollment also waits for authenticated time ([0021](../decisions/0021-entropy-before-keys.md), Consequences; [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7). Time never comes from firmware: on QEMU a driver reads the PL031 clock, and the Pi 4 has none to read ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 4).
-- **Steps 7–9.** The registry enrolls a node once it proves that it holds its genesis key ([0020](../decisions/0020-realm-certificate-authority.md), rule 4). It checks that the UUID is that key's hash, and refuses an authority it already knows, so authorities stay unique ([0001](../decisions/0001-object-identifiers.md), rule 6; [the CA note](realm-certificate-authority.md#61-enrolling-a-node-and-renewing-its-certificate)). The network server acts for the node here, as it does in [the entropy note](entropy-and-first-keys.md#3-where-the-first-keys-and-certificates-are-minted). No decision says which server does.
-- **Steps 10–14.** Issuing a certificate is an authorized call: the CA asks its node's PDP whether the caller may hold the identity URI it asks for ([0020](../decisions/0020-realm-certificate-authority.md), rule 6). The CA records every certificate it issues in the authorization tree, under its own branch (rule 7). The certificate is an X.509-SVID with one URI SAN, `spiffe://<realm-domain>/<object-id-text>` ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rules 2 and 3), signed with `id-MLDSA65-RSA3072-PSS-SHA512` ([0020](../decisions/0020-realm-certificate-authority.md), rule 2). It lives seven days at most and carries no revocation pointers (rule 7).
-- **Step 15.** Nodes, like other workloads, receive tokens bound to keys they hold, and a node bootstraps its identity from its genesis key ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2).
-- **Steps 16–17.** Certificates renew automatically. Renewal authenticates with the current certificate and uses a new key ([0020](../decisions/0020-realm-certificate-authority.md), rules 6 and 7).
+- **Steps 1–2.** The genesis key is long-lived, so it is generated only once a physical source has contributed to the generator's state, and immediately after a reseed that counts at least 256 bits from healthy physical sources alone. This is modeled on SP 800-90C's RBG2(P), Method 1, but ASPIS doesn't claim RBG2(P), since its sources aren't validated. With no healthy physical source, the service refuses the request at once with the eventcount to wait on, and the service reports what it is waiting for ([0021](../decisions/0021-entropy-before-keys.md), rule 5; [0076](../decisions/0076-the-entropy-service.md), rules 4 and 7). Requests for prediction resistance go to the root DRBG ([0021](../decisions/0021-entropy-before-keys.md), rule 7). As [0086](../decisions/0086-key-records-and-the-key-service.md), rule 8 proposes it, the key service itself doesn't wait: it is refused, and asks again.
+- **Step 3.** The genesis key is a composite of RSA-3072 and ML-DSA-65 ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), rule 2). The node's UUID is a UUIDv8 built from a truncated SHA3-256 hash of the genesis public key, and it is the node's authority in object IDs ([0001](../decisions/0001-object-identifiers.md), rule 3). Images carry no keys, so every node mints its own ([0021](../decisions/0021-entropy-before-keys.md), rule 11). The genesis key only certifies operational keys, so they rotate without changing the UUID.
+- **Steps 4–7.** A person compares two fingerprints. The node's is its UUID, which the node shows and an administrator approves. The realm's is given to the new node, with the number of the key that signs the authorization tree ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 1). The project owner decided that an administrator approves each node by its fingerprint, and that an unused approval ends after 7 days.
+- **Steps 8–11.** The node has no certificate yet, so this is one of the two calls on which only the server shows certificates ([0020](../decisions/0020-realm-certificate-authority.md), rule 3). `node-identity` makes it through its own network server, by two methods of `aspis.rpc.peers/1`.
+- **Step 12.** Nothing from the network is believed before this check, and only after it is the node's identity tied to the realm, which is for good ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 7). Certificates depend on the clock, and the Pi 4 has no battery-backed clock, so a node without a date waits ([0021](../decisions/0021-entropy-before-keys.md), Consequences). Time never comes from firmware ([0039](../decisions/0039-no-uefi-runtime-services.md), rule 4).
+- **Steps 13–14.** The RPC CA certifies an operational key that the genesis key has certified, never the genesis key itself ([0020](../decisions/0020-realm-certificate-authority.md), rule 4). The key service makes both proofs, and `node-identity` never has a private key ([0086](../decisions/0086-key-records-and-the-key-service.md), rules 7, 10 and 11, proposed).
+- **Steps 16–21.** The registry checks that the node holds its genesis key, that the UUID is that key's hash, and that the node is approved ([0020](../decisions/0020-realm-certificate-authority.md), rule 4; [0001](../decisions/0001-object-identifiers.md), rule 6). Issuing is an authorized call: the CA asks its node's PDP last ([0020](../decisions/0020-realm-certificate-authority.md), rule 6). It records every certificate in the authorization tree before it answers (rule 7). The certificate is an X.509-SVID with one URI SAN, `spiffe://<realm-domain>/<object-id-text>` ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rules 2 and 3), signed with `id-MLDSA65-RSA3072-PSS-SHA512` ([0020](../decisions/0020-realm-certificate-authority.md), rule 2). It carries no revocation pointers (rule 7).
+- **Step 24.** The answer has all that the node trusts from then on: the root's certificate and its list of revocations, the certificate of the tree's key, a signed root, and proofs from the tree. The node also takes the realm's emergency key from it ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 13).
+- **Steps 25–29.** A renewal starts when 40% to 50% of the certificate's life is over. It authenticates with the current certificate and uses a new key ([0020](../decisions/0020-realm-certificate-authority.md), rules 6 and 7). The old key goes on until every peer must know the new certificate. A certificate can't change on an open connection, so the network server dials anew ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rules 8 and 9).
+- **A node whose certificate has ended** goes through steps 8 to 24 again, with a new key and without a new approval, until someone revokes it (rule 10).
+- **Tokens come later.** Nodes, like other workloads, receive tokens bound to keys that they hold, and a node bootstraps its identity from its genesis key ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2). That is M5's.
 - **Open.**
-  - How the enrollment call travels before the node has a certificate, since RPC's secure channel needs a node certificate at each end ([0020](../decisions/0020-realm-certificate-authority.md), rule 3).
-  - What a new node knows before it enrolls, such as the realm's name and where to enroll, and what admits it. The registry needs proof that the node holds its genesis key ([0020](../decisions/0020-realm-certificate-authority.md), rule 4), and images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11), so a join credential can't come in a shared image.
+  - How people hand the realm's domain, fingerprint, key number and address to a new node (C76). Images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11), and none of these is one.
   - Time between nodes. Authenticated time is a requirement ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 7). [0088](../decisions/0088-time-on-a-node-and-between-nodes.md), rules 4 and 6, proposes the design, and C34b settles the protocol. How a realm's first node gets the time from public servers is rule 11's. It must not depend on a certificate the node can't validate before its clock is set ([0020](../decisions/0020-realm-certificate-authority.md), Consequences).
   - How the node authenticates to the provider. A node bootstraps its identity from its genesis key ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2), but that key only certifies operational keys ([0001](../decisions/0001-object-identifiers.md), rule 3), so the node authenticates with a key the genesis key has certified. The mechanism is open.
-  - Lifetimes under the seven-day ceiling, and when renewal starts ([the CA note's open questions](realm-certificate-authority.md#8-open-questions)).
 
 ## 3. Realm-creation ceremony
 
