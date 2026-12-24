@@ -45,7 +45,7 @@ use aspis_keys::{
     scheme::Signature,
     service::{ManageError, SignError, Status, WaitsFor, Which},
     succession::EarlierKey,
-    world::World,
+    world::{Time, World},
 };
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_rt::slots::CSlot;
@@ -305,6 +305,8 @@ pub struct Serve<'k, W: World, S: Scheme> {
     /// something else.
     changed: CSlot,
     clear: Clear,
+    /// A call has begun this turn.
+    called: bool,
 }
 
 impl<'k, W: World, S: Scheme> Serve<'k, W, S> {
@@ -315,7 +317,19 @@ impl<'k, W: World, S: Scheme> Serve<'k, W, S> {
             keys,
             changed,
             clear,
+            called: false,
         }
+    }
+
+    /// The service's own work ([`Keys::work`]), which the program has it do
+    /// after each message, and when nothing came. A call that came just now
+    /// and the work are one turn ([`Keys::begin_turn`]).
+    pub fn work(&mut self) -> Time {
+        let mut keys = self.keys.borrow_mut();
+        if !core::mem::take(&mut self.called) {
+            keys.begin_turn();
+        }
+        keys.work()
     }
 }
 
@@ -341,8 +355,7 @@ impl<W: World, S: Scheme> Service<CSlot> for Serve<'_, W, S> {
         self
     }
 
-    /// A turn begins with it, and the program's call of [`Keys::work`] after
-    /// it is a part of the same turn.
+    /// A turn begins with it, and [`Serve::work`] ends it.
     fn dispatch(
         &mut self,
         host: &mut dyn Host<CSlot>,
@@ -352,6 +365,7 @@ impl<W: World, S: Scheme> Service<CSlot> for Serve<'_, W, S> {
     ) {
         let mut keys = self.keys.borrow_mut();
         keys.begin_turn();
+        self.called = true;
         let object = host.session().object;
         let mut on = On {
             keys,

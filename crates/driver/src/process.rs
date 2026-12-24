@@ -59,8 +59,9 @@ pub fn with<R>(
 }
 
 /// The same, with these addresses for what the process maps. When `f` is
-/// done, `start` has its slots again.
-pub(crate) fn with_area<R>(
+/// done, `start` has its slots again. For a thread that takes the process over
+/// from the main one: it gets `start`, and what [`Process::rest`] left.
+pub fn with_area<R>(
     start: &mut Start<'_>,
     name: &'static str,
     area: Option<Area>,
@@ -268,7 +269,7 @@ impl<'p> Process<'p, '_> {
     }
 
     /// All the addresses that nothing uses yet, for another thread.
-    pub(crate) fn rest(&mut self) -> Option<Area> {
+    pub fn rest(&mut self) -> Option<Area> {
         self.area.take()
     }
 

@@ -88,8 +88,31 @@ fn opts() -> CallOptions {
     CallOptions::new(Until::Never.deadline())
 }
 
-/// The handlers, and a model that knows when the turn began.
-struct Timed(Serve<'static, World, Cheap>, World);
+/// The handlers, and a model that knows when the turn began. A message that
+/// is no call, such as a session's end, begins none.
+struct Timed(Serve<'static, World, Cheap>, World, bool);
+
+impl Timed {
+    fn begin(&mut self) {
+        let mut sim = self.1.sim();
+        sim.turn_ends = Some(sim.now + TURN_LIMIT);
+    }
+
+    /// The service's own work after a message, which is a part of its turn.
+    fn work(&mut self) {
+        if !std::mem::take(&mut self.2) {
+            self.begin();
+        }
+        let again = self.0.work();
+        let world = &self.1;
+        let (now, ends) = (world.see().now, world.see().turn_ends.unwrap());
+        assert!(now <= ends, "the turn took {} ns too long", now - ends);
+        if !world.search() {
+            let mut sim = world.sim();
+            sim.now = sim.now.max(again.0);
+        }
+    }
+}
 
 impl Source for Timed {
     fn pull(&mut self, a: u64, b: u64, w: &mut BatchWriter<'_>) -> Pulled {
@@ -113,22 +136,9 @@ impl Service<CSlot> for Timed {
         req: Request<'_, CSlot>,
         resp: &mut dyn Responder<Cap = CSlot>,
     ) {
-        let mut sim = self.1.sim();
-        sim.turn_ends = Some(sim.now + TURN_LIMIT);
-        drop(sim);
+        self.begin();
+        self.2 = true;
         self.0.dispatch(host, served, req, resp);
-    }
-}
-
-/// The service's own work after a message, which is a part of its turn.
-fn work(keys: &mut Keys<World, Cheap>) {
-    let again = keys.work();
-    let world = keys.world().clone();
-    let (now, ends) = (world.see().now, world.see().turn_ends.unwrap());
-    assert!(now <= ends, "the turn took {} ns too long", now - ends);
-    if !world.search() {
-        let mut sim = world.sim();
-        sim.now = sim.now.max(again.0);
     }
 }
 
@@ -222,7 +232,7 @@ impl Desk {
         node.give((&k, offered), to, Rights(15), 0);
 
         let world = keys.borrow_mut().world().clone();
-        let mut service = Timed(Serve::new(keys, changed, clear), world);
+        let mut service = Timed(Serve::new(keys, changed, clear), world, false);
         let works = self.works.clone();
         let mut buf = vec![0; ANSWER];
         node.serve(&k, endpoint, move || {
@@ -230,7 +240,7 @@ impl Desk {
                 match server.turn(&mut service, &mut buf) {
                     Turn::Message => {
                         if works.get() {
-                            work(&mut keys.borrow_mut());
+                            service.work();
                         }
                     }
                     Turn::Stop(Stop::Canceled) => return,
@@ -721,7 +731,7 @@ fn a_message_and_the_work_after_it_are_one_turn() {
     desk.world.sim().latency = 30 * SECOND;
     let began = desk.world.see().now;
     for _ in 0..20 {
-        // [`work`] checks each turn.
+        // [`Timed::work`] checks each turn.
         assert!(create(&mut manager, Purpose::Tree).is_err());
     }
     assert!(desk.world.see().now - began > 2 * TURN_LIMIT, "it tried");
