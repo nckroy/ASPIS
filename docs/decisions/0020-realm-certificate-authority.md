@@ -64,7 +64,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
 6. **Issuing a certificate is an authorized call.**
    - Each CA is an object with a versioned interface ([0014](0014-versioned-object-apis.md)), and enrollment and renewal are calls on it.
    - The CA asks its node's decision point ([0019](0019-authzen-decision-protocol.md)) whether the caller may obtain a certificate for the names it requests. The rules are Cedar policies in the authorization tree ([0018](0018-cedar-policy-language.md)).
-   - Renewal authenticates with the current certificate and uses a new key.
+   - Renewal authenticates with the current certificate and uses a new key. A node whose certificate has ended proves its genesis key instead ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 10, proposed).
    - No CA issues the founding node's initial certificate, so no decision point is asked for it. Its replacement is an ordinary renewal ([0029](0029-founding-node-self-signed-certificate.md)).
 7. **Short lives, with revocation through the tree.**
    - End-entity certificates live for seven days at most. They renew automatically and carry no revocation pointers. The tree-signing key's certificate (rule 1) is the exception: it lives for years, is renewed in a ceremony, and points to the root's CRL.
