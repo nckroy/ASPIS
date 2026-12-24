@@ -234,6 +234,32 @@ fn m3_fits_one_core() {
     println!("M3 takes {}.{}% of one core", taken / 10, taken % 10);
 }
 
+/// The power key's driver tells the root server of a press, so it has the route
+/// for that, and runs until the power goes: a second press turns that off (ADR
+/// 0081, rules 3 and 4.6). Nobody else has the route in production, and no
+/// other driver is left once the devices have stopped, but the watchdog's.
+#[test]
+fn the_power_keys_row() {
+    for m in [entries::production(), Table::KeyTwice.entries()].map(manifest) {
+        let to_power = |e: &types::Entry<'_>| {
+            let is_key = |r: &types::Route<'_>| r.resource == types::Resource::PowerKey;
+            e.routes.iter().any(|r| is_key(&r) && &*r.name == "power")
+        };
+        let who: Vec<String> = m
+            .entries
+            .iter()
+            .filter(|e| to_power(e))
+            .map(|e| e.name.to_string())
+            .collect();
+        assert_eq!(who, ["power-key"]);
+        assert_eq!(find(&m, "power-key").stops, StopPhase::Last);
+    }
+    let m = manifest(entries::production());
+    let last = m.entries.iter().filter(|e| e.stops == StopPhase::Last);
+    let last: Vec<String> = last.map(|e| e.name.to_string()).collect();
+    assert_eq!(last, ["memory", "watchdog", "power-key"]);
+}
+
 /// The boot test's tables pass for every number of cores. `short` alone
 /// needs its exception.
 #[test]

@@ -9,8 +9,10 @@
 //! device tree gives it, once it is ready itself. A machine without the
 //! device never starts it.
 //!
-//! **A shutdown** stops the watchdog's driver last of all, since the
-//! watchdog guards the shutdown too, and the others with the devices.
+//! **A shutdown** stops the drivers of the watchdog and of the power key last
+//! of all: the watchdog guards the shutdown too, and a second press of the key
+//! turns the power off while the shutdown runs. The others stop with the
+//! devices.
 
 use aspis_devices::entries::{PCIE, POWER_KEY, WATCHDOG};
 use aspis_devices::roles::role;
@@ -246,9 +248,13 @@ pub fn watchdog() -> Entry {
         .stops(StopPhase::Last)
 }
 
-/// The power key's driver, which only logs so far.
+/// The power key's driver, which tells the root server of each press (ADR
+/// 0081, rule 3). It runs until the power goes, since a second press while a
+/// shutdown runs turns the power off at once.
 pub fn power_key() -> Entry {
-    driver(POWER_KEY).stops(StopPhase::Device)
+    driver(POWER_KEY)
+        .route("power", Resource::PowerKey)
+        .stops(StopPhase::Last)
 }
 
 /// A driver, which the device manager asks for: it gets 1% of core 0.

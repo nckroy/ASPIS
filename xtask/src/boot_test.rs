@@ -144,6 +144,11 @@ enum Images {
     Clock,
     /// The same with a storage server, on which the service keeps its record.
     TimeKept,
+    /// The power key's driver, and a server that holds a shutdown up until the
+    /// key is pressed again (C72).
+    KeyTwice,
+    /// The driver behind a critical entry that fails in each boot (C72).
+    KeyWaits,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -229,6 +234,8 @@ impl Images {
             Images::Time => "time",
             Images::Clock => "clock",
             Images::TimeKept => "time-kept",
+            Images::KeyTwice => "key-twice",
+            Images::KeyWaits => "key-waits",
         }
     }
 
@@ -255,6 +262,7 @@ impl Images {
             Images::Time => programs::TIME_TEST,
             Images::Clock => programs::CLOCK_TEST,
             Images::TimeKept => programs::TIME_KEPT_TEST,
+            Images::KeyTwice | Images::KeyWaits => programs::BOOT_TEST_KEY,
             _ => programs::BOOT_TEST,
         }
     }
@@ -912,8 +920,10 @@ const UP: &str = "qemu:set_link {\"name\": \"net0\", \"up\": true}";
 /// - `t-watchdog` has the watchdog run out once and pets it, and later finds
 ///   it armed after a new run of its driver, which so has the same registers.
 ///   QEMU doesn't reset the machine when a slow host misses the pet.
-/// - QEMU presses the power key twice, once for each run of its driver, and
-///   each press is one line.
+/// - The power key's driver is started again. QEMU presses the key once all is
+///   done, and that turns the node off, in order: the PCIe driver, whose
+///   clients used every function, switches them off. [`KEY`] has the first
+///   run's press.
 /// - `t-report` begins a report to the device manager, which is then started
 ///   again. The report must start anew and go through, and the drivers keep
 ///   their runs.
@@ -978,6 +988,8 @@ const DEVICES: Run = Run {
         "entry t-pages: run ",
         "entry t-no-role: run 1, running and ready",
         "entry t-entropy: run 1, running and ready",
+        KEY_OFF,
+        "shutdown: pcie: finished, after ",
     ],
     order: &[
         ("ready device-manager run 1", "started power-key run 1"),
@@ -1016,13 +1028,11 @@ const DEVICES: Run = Run {
         ("jobs of t-watchdog: ", "restart watchdog"),
         ("the new run found it armed, and disarmed it", "entries"),
         ("entry power-key: run 1, running and ready", {
-            "qemu:system_powerdown"
+            "restart power-key"
         }),
-        (PRESSED, "restart power-key"),
-        ("power-key: ready: ", "qemu:system_powerdown"),
         // The disk's tests went on alongside. Now they have the machine for
         // themselves, until `t-pages` has its memory.
-        (PRESSED, "help"),
+        ("ready power-key run 2", "help"),
         ("ever:t-block: flushed, and the driver may end", {
             "restart virtio-blk-1"
         }),
@@ -1038,7 +1048,11 @@ const DEVICES: Run = Run {
         ("ever:t-block: the data is right after", "help"),
         ("ever:t-link: 10.0.2.2 answers again", "jobs"),
         ("jobs of t-entropy: ", "entries"),
-        ("entry virtio-rng: run 1, running and ready", "reboot"),
+        // The press waits for no answer of the monitor's, so all of this one
+        // must be out.
+        ("entry virtio-rng: run 1, running and ready", "help"),
+        (HELPED, "qemu:system_powerdown"),
+        (PRESSED, ""),
     ],
     whenever: &[
         ("t-link: the link may go down", DOWN, 1),
@@ -1051,7 +1065,7 @@ const DEVICES: Run = Run {
         ("t-pages: the new pages stayed", "start virtio-blk-1", 3),
     ],
     soon: &[(PRESSED, 10)],
-    times: &[(PRESSED, 2)],
+    times: &[(PRESSED, 1)],
     steady: &[
         "jobs of the root server: ",
         "jobs of device-manager: ",
@@ -1062,7 +1076,7 @@ const DEVICES: Run = Run {
         "jobs of t-no-role: ",
         "jobs of t-entropy: ",
     ],
-    end: End::Reset(OPERATOR),
+    end: End::Off(POWER_KEY),
     off_within_s: 60,
     qemu: &[
         "-action",
@@ -1163,6 +1177,7 @@ const DEVICES_PCI: Run = Run {
         "jobs of t-no-role: ",
         "jobs of t-entropy: ",
     ],
+    end: End::Reset(OPERATOR),
     ..DEVICES
 };
 
@@ -1200,6 +1215,10 @@ const FAULTS: Run = Run {
         "ended virtio-blk run 1: ",
         "ended virtio-blk-1 run 1: ",
         "ended virtio-net run 1: ",
+        // The key's driver has had another run, and so have the PCIe driver
+        // and its functions' drivers.
+        KEY_OFF,
+        "shutdown: pcie: finished, after ",
     ],
     order: &[],
     reject: &[
@@ -1267,10 +1286,12 @@ const FAULTS: Run = Run {
             ("t-load-boot-disk: pass ", ""),
             ("t-load-link: pass ", ""),
             ("t-load-watchdog: pass ", ""),
-            ("t-load-entropy: pass ", "qemu:system_powerdown"),
-            (PRESSED, "jobs"),
+            ("t-load-entropy: pass ", "jobs"),
             ("jobs of virtio-rng: ", "entries"),
-            ("entry virtio-rng: run ", "reboot"),
+            // As in [`DEVICES`].
+            ("entry virtio-rng: run ", "help"),
+            (HELPED, "qemu:system_powerdown"),
+            (PRESSED, ""),
         ],
     }),
     whenever: &[],
@@ -1302,7 +1323,7 @@ const FAULTS: Run = Run {
         "entry t-load-watchdog: ",
         "entry t-load-entropy: ",
     ],
-    end: End::Reset(OPERATOR),
+    end: End::Off(POWER_KEY),
     off_within_s: 60,
     ..DEVICES
 };
@@ -1576,7 +1597,8 @@ const POWER_FIRST: Run = Run {
     ..EMPTY
 };
 
-/// The power key, twice. The first press begins a shutdown, which a server
+/// The power key, twice, without its driver: [`KEY_TWICE`] has that. The first
+/// press begins a shutdown, which a server
 /// holds up for 30 s. The same press again changes nothing. The second turns
 /// the power off, and nothing is waited for.
 const POWER_PRESS: Run = Run {
@@ -2618,6 +2640,136 @@ const MEMORY_STOPPED: Run = Run {
     ..MEMORY_ENDS
 };
 
+/// Production's table once more, and the power key, by its own driver (C72;
+/// ADR 0081): the node goes off in order while its clients work. Every server
+/// that is asked to stop finishes: the drivers of the disk and of the PCIe bus,
+/// the display's, the name service, and the entropy service, whose memory is
+/// cleared.
+///
+/// It takes over half a minute, nearly all of it the boot, so it is the
+/// night's. With every change, the production boots of `cargo xtask test` end
+/// the same way, without clients.
+const KEY: Run = Run {
+    name: "power-key",
+    images: Images::Servers,
+    when: When::Nightly,
+    require: &[
+        KEY_OFF,
+        "shutdown: ip-server: finished, after ",
+        TIME_FINISHED,
+        "shutdown: names: finished, after ",
+        "shutdown: bootfb: finished, after ",
+        "shutdown: virtio-blk: finished, after ",
+        "shutdown: pcie: finished, after ",
+        "shutdown: entropy: finished, after ",
+        "shutdown: entropy's memory is cleared, after ",
+        "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    ],
+    reject: &["PANIC", "panicked: ", "rebooting: ", "late "],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:ready watchdog run 1", ""),
+        ("ever:ready bootfb run 1", ""),
+        ("ever:uses: pass ", ""),
+        ("ever:ip-server: has the address fec0::", ""),
+        ("ever:t-load-boot-disk: pass ", ""),
+        ("ever:ready power-key run 1", "qemu:system_powerdown"),
+        (PRESSED, ""),
+    ],
+    times: &[(PRESSED, 1)],
+    end: End::Off(POWER_KEY),
+    off_within_s: 90,
+    ..EMPTY
+};
+
+/// The power key twice, by its own driver (C72). The first press begins a
+/// shutdown, which `holds` holds up. It says so on the node's clock, and that
+/// brings the second press. The second turns the power off at once.
+const KEY_TWICE: Run = Run {
+    name: "power-key-twice",
+    images: Images::KeyTwice,
+    require: &[
+        KEY_OFF,
+        "holds: is asked to finish, and never",
+        "power-key: the node shuts down, and its power goes off",
+    ],
+    reject: &[
+        "PANIC",
+        "panicked: ",
+        "no answer",
+        "shutdown: phase 4",
+        "that is the same press",
+        "one more press turns it off",
+    ],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:ready power-key run 1", "qemu:system_powerdown"),
+        ("holds: never finishes, and its time to say so has come", {
+            "qemu:system_powerdown"
+        }),
+        (PRESSED, ""),
+    ],
+    times: &[(PRESSED, 2)],
+    end: End::Off(POWER_KEY_AGAIN),
+    off_within_s: 25,
+    ..EMPTY
+};
+
+/// A node that waits for a person, as in [`BOOT_LOOP`], and never came to the
+/// device manager (C72; ADR 0082, rule 1). In the boot that stays, the device
+/// manager and the power key's driver start all the same, and nothing else. The
+/// node says that the key works, and the key turns it off in order. Four boots,
+/// so it is a row of the night.
+const KEY_WAITS: Run = Run {
+    name: "power-key-waits",
+    images: Images::KeyWaits,
+    when: When::Nightly,
+    require: &[
+        "rebooting: falls ended 2 times in 10 s",
+        "this node would reboot: falls ended 2 times in 10 s",
+        "once the cause is gone, cut its power, and then start it again",
+        "starting device-manager without falls, which isn't ready",
+        "can't start watchdog: nothing starts any more",
+        KEY_OFF,
+    ],
+    order: &[
+        (LIMITED, "started device-manager run 1"),
+        ("started device-manager run 1", "started power-key run 1"),
+    ],
+    reject: &[
+        "PANIC",
+        "panicked: ",
+        "started falls run 3",
+        "started watchdog",
+        "started last",
+    ],
+    script: &[
+        (LIMITED, ""),
+        ("this node would reboot: ", ""),
+        ("press its power key, or cut its power", {
+            "qemu:system_powerdown"
+        }),
+        (PRESSED, ""),
+    ],
+    times: &[
+        (STARTS, 4),
+        ("power: reset, reason 4", 3),
+        ("started device-manager run 1", 1),
+        ("started power-key run 1", 1),
+        (PRESSED, 1),
+    ],
+    end: End::Off(POWER_KEY),
+    off_within_s: 20,
+    ..EMPTY
+};
+
+/// The root server's first line of a shutdown that the power key's driver asks
+/// for.
+const KEY_OFF: &str = "shutdown: off, reason 2 (the power key), asked for by power-key; ";
+/// The end of what the monitor answers to `help`, in the root server's own
+/// lines (`aspis_boot::command::HELP`).
+const HELPED: &str = "reboots the node, in order";
+
 /// What the root server says once the watchdog is armed, in these runs.
 const ARMED: &str = "the watchdog is armed for 5000 ms, by watchdog run 1";
 /// What a boot says that may not restart the node.
@@ -3540,6 +3692,9 @@ const RUNS: &[Run] = &[
         ..PDP_KEYS
     },
     PDP_PRODUCTION,
+    KEY,
+    KEY_TWICE,
+    KEY_WAITS,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -4773,6 +4928,8 @@ const FAILURE: u32 = 4;
 const TEST: u32 = 6;
 /// The reason of a power-off that a second press of the power key asked for.
 const POWER_KEY_AGAIN: u32 = 7;
+/// `power_key`: somebody pressed the key once.
+const POWER_KEY: u32 = 2;
 
 /// How the last line of a boot begins.
 const COMPLETE: &str = "boot complete: ";
@@ -5105,7 +5262,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Net
         | Images::Time
         | Images::Clock
-        | Images::TimeKept => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::TimeKept
+        | Images::KeyTwice
+        | Images::KeyWaits => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -5175,6 +5334,11 @@ fn limit(r: &Run, on_ci: bool) -> u64 {
 
 /// What [`qemu`] is asked for a run.
 fn options(r: &Run) -> qemu::Options {
+    // Such a run may have rebooted before, by shutdowns of its own.
+    let request = match r.require.contains(&KEY_OFF) {
+        true => KEY_OFF,
+        false => REQUEST,
+    };
     let o = qemu::Options {
         flavor: Flavor::Test,
         config: r.config.into(),
@@ -5185,7 +5349,7 @@ fn options(r: &Run) -> qemu::Options {
         work: Some(format!("boot-test/run-{}", r.name)),
         timeout: Some(limit(r, env::var_os("CI").is_some())),
         limit_from: (r.off_within_s > 0)
-            .then(|| (REQUEST.into(), Duration::from_secs(r.off_within_s))),
+            .then(|| (request.into(), Duration::from_secs(r.off_within_s))),
         qemu: r.qemu.iter().map(|&a| a.into()).collect(),
         scratch: r.scratch,
         framebuffer: r.framebuffer,

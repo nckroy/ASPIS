@@ -68,6 +68,7 @@ use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIM
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
 use aspis_boot::plan::SLOW_ANSWER_MS;
+use aspis_boot::shutdown::PRESS_MS;
 use aspis_boot::watchdog::PETS;
 use aspis_devices::entries::WATCHDOG;
 use aspis_interfaces::aspis::base::v1 as base;
@@ -145,6 +146,8 @@ pub enum Table {
     Time,
     Clock,
     TimeKept,
+    KeyTwice,
+    KeyWaits,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -154,7 +157,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 38] = [
+    pub const ALL: [Table; 40] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -193,6 +196,8 @@ impl Table {
         Table::Time,
         Table::Clock,
         Table::TimeKept,
+        Table::KeyTwice,
+        Table::KeyWaits,
     ];
 
     pub fn name(self) -> &'static str {
@@ -235,6 +240,8 @@ impl Table {
             Table::Time => "time",
             Table::Clock => "clock",
             Table::TimeKept => "time-kept",
+            Table::KeyTwice => "key-twice",
+            Table::KeyWaits => "key-waits",
         }
     }
 
@@ -281,6 +288,8 @@ impl Table {
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
             Table::TimeKept => test_time::kept_client(),
+            Table::KeyTwice => vec![holds()],
+            Table::KeyWaits => vec![falls(), doing("last", "last", 2)],
         }
     }
 
@@ -344,6 +353,28 @@ impl Table {
             Table::Time => test_time::table(),
             Table::Clock => test_time::clock_table(),
             Table::TimeKept => test_time::kept_table(),
+            Table::KeyTwice => {
+                let server = self.whole().into_iter().map(|(_, e)| e);
+                [devices::device_manager(), devices::power_key()]
+                    .into_iter()
+                    .chain(server)
+                    .collect()
+            }
+            // The device manager's turn comes after what fails. It asks for
+            // the watchdog's driver too, which gets no start.
+            Table::KeyWaits => {
+                let mut clients = self.whole().into_iter().map(|(_, e)| e);
+                let first = clients.next();
+                first
+                    .into_iter()
+                    .chain([
+                        devices::device_manager(),
+                        devices::watchdog(),
+                        devices::power_key(),
+                    ])
+                    .chain(clients)
+                    .collect()
+            }
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -390,9 +421,9 @@ impl Table {
             | Table::TimeKept => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
-            Table::Press => servers(DEAF_MS),
+            Table::Press | Table::KeyTwice => servers(DEAF_MS),
             Table::Due => servers(SLOW_MS),
-            Table::Loop | Table::Watched | Table::Unwatched => SHORT,
+            Table::Loop | Table::Watched | Table::Unwatched | Table::KeyWaits => SHORT,
         }
     }
 
@@ -1128,6 +1159,21 @@ fn storms() -> (&'static str, Entry) {
             .restart_bound(1, 10_000, 100)
     })
 }
+
+/// A critical entry that is never ready, so that the boot never gets past it.
+fn falls() -> (&'static str, Entry) {
+    doing("falls", "crash", 2).with(|e| e.critical().restart_bound(1, 10_000, 100))
+}
+
+/// A server that holds up the shutdown that the power key began, until the key
+/// is pressed once more. By then it is another press for certain, on the node's
+/// own clock: `aspis_boot::shutdown::PRESS_MS` have passed since the
+/// server was asked, which was after the first press.
+fn holds() -> (&'static str, Entry) {
+    stopping("holds", 0, "never", HOLDS_MS, DEAF_MS).with(|e| e.env("TURN_MS", "0"))
+}
+const HOLDS_MS: u32 = 1_500;
+const _: () = assert!(HOLDS_MS as u64 > PRESS_MS);
 
 /// One whose every end is a reboot.
 fn dies() -> (&'static str, Entry) {

@@ -31,6 +31,10 @@ aspis-driver.workspace = true
 # The pin that the device tree's reader takes for the power key.
 aspis-devices.workspace = true
 aspis-rt.workspace = true
+# The root server's interface, and the session that a press goes through.
+aspis-interfaces.workspace = true
+aspis-session.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
 
 [lints]
 workspace = true

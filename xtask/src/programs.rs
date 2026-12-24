@@ -264,6 +264,10 @@ pub const BOOT_TEST_MEMORY: &[Program] = &[ROOT_SERVER, TEST_ENTRY, MEMORY_SERVE
 /// Those of the boots with a watchdog (C73).
 pub const BOOT_TEST_WATCHDOG: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, WATCHDOG, TEST_ENTRY];
 
+/// Those of the boots with the power key's driver and little else (C72).
+pub const BOOT_TEST_KEY: &[Program] =
+    &[ROOT_SERVER, DEVICE_MANAGER, WATCHDOG, POWER_KEY, TEST_ENTRY];
+
 /// The programs of the boot test's runs with the entropy service (C21).
 pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY];
 
@@ -402,6 +406,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(KERNEL_FUZZ)
         .chain(BOOT_TEST_MEMORY)
         .chain(BOOT_TEST_WATCHDOG)
+        .chain(BOOT_TEST_KEY)
         .chain(DEVICE_TEST)
         .chain(ENTROPY_TEST)
         .chain(ENTROPY_BUS_TEST)

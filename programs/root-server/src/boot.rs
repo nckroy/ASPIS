@@ -611,9 +611,7 @@ fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
                         plan.stays(now_ms());
                     }
                     // The key works from here on.
-                    Line::Ready { run }
-                        if supervision.reboots.waits() && has_key(m, run.entry) =>
-                    {
+                    Line::Ready { run } if supervision.reboots.waits() && has_key(m, run.entry) => {
                         says_that_it_stays(plan, m);
                     }
                     _ => {}

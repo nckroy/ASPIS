@@ -690,7 +690,10 @@ version = "0.1.0"
 dependencies = [
  "aspis-devices",
  "aspis-driver",
+ "aspis-interfaces",
  "aspis-rt",
+ "aspis-session",
+ "idl-rt",
 ]
 
 [[package]]

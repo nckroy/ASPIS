@@ -96,7 +96,10 @@ impl lifecycle::Server for Stopping<'_, '_, '_> {
                     unknown_,
                 },
             ))),
-            "never" => hang(),
+            "never" => {
+                say!(self.p, "never finishes, and its time to say so has come");
+                hang()
+            }
             "spins" => spin(),
             "faults" => fault(),
             _ => panic!("what is {does}?"),
