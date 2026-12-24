@@ -20,6 +20,11 @@
 //! has the same. The storage server gives each volume a UUID of its own
 //! when it formats the partition (ADR 0077, rule 9).
 //!
+//! **A production image with a store partition asks for the disk's passphrase at
+//! every start,** on the screen and the serial line. Nobody can reset a
+//! forgotten one, and everything on that disk is lost then
+//! (`docs/design/a-forgotten-passphrase.md`).
+//!
 //! `cargo xtask run --gpt` boots such an image, a new one for each run, and
 //! `run --disk` one that is there already ([`rewrite_esp`]). `cargo xtask
 //! test` boots the ESP alone, without a partition table, but for the runs of

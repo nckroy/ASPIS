@@ -38,6 +38,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). Repor
 |---|---|
 | `cargo xtask build [--test-build]` | Builds `aspis.efi` and `initfs.img` into `build/production` or `build/test` |
 | `cargo xtask run [options]` | Boots in QEMU, through GRUB by default |
+| `cargo xtask image [options]` | Writes `aspis.img`, a disk image with a partition table and an empty partition for what the node stores |
 | `cargo xtask test` | Host tests, the production-image check, in-QEMU tests on two configurations, boots through GRUB, LLDB attached to QEMU's gdbstub, and a forced panic. `--host` runs only the first half, the host tests, and `--qemu` only the second, all the rest |
 | `cargo xtask test --no-iommu` | The in-QEMU tests on machines without the SMMUv3, where a device uses bus addresses. The nightly runs it on `max-v3`; run it when you change DMA or MSI code |
 | `cargo xtask lint` | `rustfmt` and `clippy` for every crate, each on the target it builds for |
@@ -54,6 +55,7 @@ Useful `run` options:
 - `--args "<kernel arguments>"` passes kernel arguments through GRUB, for example `--args "console.cell=32"` for the 32-pixel console. The grammar is in [grammars/kernel-args.abnf](grammars/kernel-args.abnf).
 - `--config a72-v2|a72-v3|max-v2|max-v3` picks the CPU and GIC version. `--smp`, `--memory` and `--virtualization` set the cores, the memory and EL2 firmware.
 - `--test-build` boots a test build, which runs the in-QEMU tests and exits. `--direct` boots `aspis.efi` straight from the firmware, without GRUB.
+- `--gpt` boots a new disk image with a store partition, and `--disk <file>` one that exists, whose store stays between runs. **A production image on such a disk asks for the disk's passphrase at every start,** so it needs a terminal or `--window`. In a terminal you type it on the node's serial line. A test build's fixed passphrase is typed by `xtask`, unless you give `--ask-passphrase` to type yourself. Nobody can reset a forgotten one: everything on that disk is lost ([A forgotten passphrase](docs/design/a-forgotten-passphrase.md)).
 - `--expect "<text>"`, `--screenshot <file>` and `--timeout <seconds>` script a run: it succeeds once the UART shows the text, and saves the screen as it does.
 - `--gdb` starts QEMU stopped, waiting for a debugger, and `--gdb-port <port>` picks its port. The next section says how to use them.
 
