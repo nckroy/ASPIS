@@ -4,7 +4,7 @@
 # 0020. The realm as its own certificate authority, with hybrid post-quantum certificates
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -46,7 +46,7 @@ Facts this decision relies on (details and sources in the [design note](../desig
    - The components of a composite key are never used on their own.
 3. **TLS 1.3 secures RPC and HTTPS.**
    - **RPC.** RPC's secure channel is TLS 1.3 (RFC 9846) over QUIC (RFC 9000, RFC 9001), which fits [0004](0004-network-transparency-and-failure.md)'s IPv6 and UDP transport. It has its own ALPN identifier.
-   - **Mutual authentication.** Both network servers present node certificates.
+   - **Mutual authentication.** Both network servers present node certificates. Two calls are the exceptions: a node's enrollment, and its first question for the time. There only the server does ([0095](0095-admission-enrollment-and-the-rpc-ca.md), rule 6, proposed).
    - **HTTPS** inside the realm uses the same TLS stack.
    - **Cipher suites** follow [0003](0003-hybrid-post-quantum-cryptography.md) rule 4: `TLS_CHACHA20_POLY1305_SHA256` by default, and `TLS_AES_256_GCM_SHA384` where hardware AES exists. QUIC's Initial packets and Retry tags use AES-128-GCM, and an Initial packet's header protection uses AES-128, as RFC 9001 requires and [0003](0003-hybrid-post-quantum-cryptography.md) rule 4 admits.
    - **Hashes.** TLS 1.3's key schedule keeps SHA-256 or SHA-384, and RFC 10073 pre-hashes with SHA-512. [0003](0003-hybrid-post-quantum-cryptography.md), rule 3 admits the hashes a standard protocol specifies.
