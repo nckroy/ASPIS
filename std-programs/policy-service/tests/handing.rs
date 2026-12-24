@@ -9,11 +9,17 @@ mod common;
 
 use std::time::Duration;
 
-use aspis_interfaces::aspis::policy::v1::types::{Lockout, WaitsFor};
+use aspis_interfaces::aspis::{
+    authz::v1::{
+        errors::{Error, detail},
+        types as theirs,
+    },
+    policy::v1::types::{Lockout, WaitsFor},
+};
 use aspis_object_id::ObjectId;
 use aspis_policy_service::{
     Service,
-    outside::Change,
+    outside::{Change, Date, NotMade},
     refusal::Refusal,
     service::{BEHIND, SOON, TRIES},
 };
@@ -322,4 +328,74 @@ fn no_space_and_a_fault() {
     };
     assert!(line.contains("refused a checked set"), "{line}");
     assert!(s.outside().stored.is_empty());
+}
+
+/// What each error of the authorization service is to this one. Its first
+/// three are the only ones after which a set may be on the disk, or has to be
+/// checked again.
+#[test]
+fn what_the_authorization_service_answers() {
+    let u = idl_rt::view::Unknown::default;
+    let after = Some(Duration::from_secs(3));
+    let of = |e: Error<'_>| NotMade::of(&e, after);
+    let moved = Error::Moved(detail::Moved {
+        epoch: 7,
+        unknown_: u(),
+    });
+    assert_eq!(of(moved), NotMade::Moved(7));
+    let unsigned = Error::Unsigned(detail::Unsigned {
+        epoch: 7,
+        unknown_: u(),
+    });
+    assert_eq!(of(unsigned), NotMade::Unsigned(7));
+    assert_eq!(
+        of(Error::Unfinished(detail::Unfinished { unknown_: u() })),
+        NotMade::Unfinished
+    );
+    for (n, waits_for) in (1..=8).map(|n| (n, theirs::WaitsFor(n))) {
+        let not_now = Error::NotNow(detail::NotNow {
+            waits_for,
+            unknown_: u(),
+        });
+        let waits_for = match waits_for {
+            theirs::WaitsFor::RATE => WaitsFor::RATE,
+            _ => WaitsFor::AUTHORIZATION,
+        };
+        let retry_after = after;
+        assert_eq!(
+            of(not_now),
+            NotMade::NotNow {
+                waits_for,
+                retry_after
+            },
+            "{n}"
+        );
+    }
+    for full in [
+        Error::NoSpace(detail::NoSpace { unknown_: u() }),
+        Error::LogFull(detail::LogFull { unknown_: u() }),
+        Error::Spread(detail::Spread { unknown_: u() }),
+    ] {
+        assert_eq!(of(full), NotMade::NoSpace);
+    }
+    let covered = Error::Covered(detail::Covered {
+        index: 3,
+        unknown_: u(),
+    });
+    assert!(matches!(of(covered), NotMade::Fault(why) if why.contains("Covered")));
+}
+
+/// The latest that it can be, with the nanoseconds carried over, and never
+/// past the last second there is.
+#[test]
+fn the_latest_that_it_can_be() {
+    let latest = |seconds, nanos, within| {
+        let at = aspis_policy::grants::Moment { seconds, nanos };
+        let latest = Date { at, within }.latest();
+        (latest.seconds, latest.nanos)
+    };
+    assert_eq!(latest(5, 999_999_999, Duration::from_nanos(1)), (6, 0));
+    assert_eq!(latest(5, 1, Duration::new(2, 999_999_999)), (8, 0));
+    assert_eq!(latest(-5, 0, Duration::from_secs(1)), (-4, 0));
+    assert_eq!(latest(i64::MAX, 5, Duration::MAX), (i64::MAX, 4));
 }
