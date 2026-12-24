@@ -4,7 +4,7 @@
 # 0015. Security tokens: JWTs, with OpenID Connect for user and workload identity
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-22
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -61,10 +61,10 @@ The [security tokens design note](../design/security-tokens.md) works through th
 - **The realm's provider becomes critical infrastructure.** It must be replicated, and nodes need cached keys so they can keep verifying tokens during a partition.
 - **The standards are still settling.** No JOSE name covers the composite, so its name is ASPIS's own until one is registered (rule 3). Algorithm identifiers must stay agile.
 - **JSON parsing enters every manager's trust boundary.** Verification therefore lives in one hardened, shared library.
-- **The token profile is still to be specified.** It must say what claims each token carries, and how an access token travels with a WPT-form proof (rule 2).
+- **The token profile is specified in [0099](0099-the-token-profile-and-login.md)** (proposed): what claims each token carries, and how an access token travels with a WPT-form proof (rule 2).
   - Under the pinned WPT draft, a proof binds to a WIT ([0022](0022-spiffe-and-wimse-workload-identity.md), rule 10).
   - So programs that bind on a user's behalf, such as those dm starts, need WITs too.
-  - The profile must say how the user's access token travels with them.
+  - The proof names both by their hashes: the WIT, and the user's access token beside it.
 
 ## References
 
