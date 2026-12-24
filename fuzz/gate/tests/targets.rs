@@ -1038,8 +1038,8 @@ fn the_longest_request_and_answer_of_the_ca_are_judged() {
         runs(65_536),
         runs(3_898),
         (
-            proofs(6),
-            vec![proofs(7), one(3_073, 8_876), one(3_072, 8_877)],
+            proofs(7),
+            vec![proofs(8), one(3_073, 8_876), one(3_072, 8_877)],
         ),
         (none.clone(), vec![]),
     ];
@@ -1302,19 +1302,21 @@ fn the_longest_row_of_the_registry_is_judged() {
     let list = |n: usize, one: &[u8]| [&(n as u32).to_be_bytes()[..], &one.repeat(n)].concat();
     // A key that was pushed aside, with a date and an address.
     let key = [&[7; 32][..], &[0, 1], &[0; 12], &[0; 12], &[1], &[3; 18]].concat();
-    let row = |genesis: usize, certificate: usize, keys: usize, addresses: usize| {
-        let mut out = [vec![0, 1], vec![5; 16], vec![1], list(keys, &key), vec![1]].concat();
+    let row = |genesis: [usize; 2], certificate: usize, keys: usize, addresses: usize| {
+        let mut out = [vec![0, 1], vec![5; 16], list(keys, &key), vec![1]].concat();
         out.extend([0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 2, 0x0f]);
         out.extend(list(addresses, &[3; 18]));
         let former = [&[6; 16][..], &[1], &[0; 12]].concat();
         let tail = [
-            (3, run(genesis)),
-            (4, run(certificate)),
-            (7, key.clone()),
-            (9, vec![1]),
-            (12, vec![0; 12]),
-            (14, vec![0; 12]),
-            (15, former),
+            (3, run(genesis[0])),
+            (4, run(genesis[1])),
+            (5, run(certificate)),
+            (6, vec![1]),
+            (8, key.clone()),
+            (10, vec![1]),
+            (13, vec![0; 12]),
+            (15, vec![0; 12]),
+            (16, former),
         ];
         out.extend((tail.len() as u32).to_be_bytes());
         for (tag, field) in tail {
@@ -1324,13 +1326,15 @@ fn the_longest_row_of_the_registry_is_judged() {
         }
         out
     };
-    let good = row(7_168, 10_240, 6, 4);
+    let genesis = [2_350, 7_168];
+    let good = row(genesis, 10_240, 6, 4);
     assert!(good.len() <= 24 << 10, "{} octets", good.len());
     let past = [
-        row(7_169, 10_240, 6, 4),
-        row(7_168, 10_241, 6, 4),
-        row(7_168, 10_240, 7, 4),
-        row(7_168, 10_240, 6, 5),
+        row([2_351, 7_168], 10_240, 6, 4),
+        row([2_350, 7_169], 10_240, 6, 4),
+        row(genesis, 10_241, 6, 4),
+        row(genesis, 10_240, 7, 4),
+        row(genesis, 10_240, 6, 5),
         good[..good.len() - 1].to_vec(),
     ];
     let mut judged = 0;
@@ -1343,7 +1347,7 @@ fn the_longest_row_of_the_registry_is_judged() {
             judged += 1;
         }
     }
-    assert_eq!(judged, 10);
+    assert_eq!(judged, 2 * 6);
 }
 
 #[test]
