@@ -1,0 +1,114 @@
+<!-- SPDX-FileCopyrightText: 2026 Nicole Roy -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0100. Input from keyboards and pointers
+
+- **Status:** Proposed
+- **Date:** 2026-12-24
+
+## Context
+
+People log in on a node's screen from M6 on. Until now ASPIS has no driver for a keyboard or a mouse, and no record says how what they do reaches a program. [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8 left it to [D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to), with server streams from the drivers as the starting point.
+
+Three things make input harder than it looks:
+
+- **Events get lost.** A virtio device may drop them when its driver is slow, and gives no sign of it. A driver can crash while a key is held. If a key's release is lost, the key would stay down: a letter that repeats for ever, or a Control that turns the next letter into a command.
+- **What is typed is secret.** Two passphrases are typed on this path, one for the disk and one for the person.
+- **A program must not be able to imitate the login.** So one key has to belong to the system, whatever a program does.
+
+**The project owner decided on 2026-12-24 which keys are the system's:** "F12, and function keys for windows" (rule 7). **Everything else here is Claude's default,** and Claude drafted this record.
+
+**This record says of each rule whether it is built.** The logic is built and tested on the host: `crates/input` (`aspis-input`), with the server's side of the interface `aspis.input.source`. **No driver and no server uses it yet.** Those are the next steps of chunk C86 and of C45.
+
+**Terms.** A **source** is one device: a keyboard, a mouse, a tablet. The **focus** is the surface that gets the keys. **dm** is the display manager ([0011](0011-dm-window-system.md)), and **Display SVG** the server that has the screen ([0010](0010-svg-core-primitive.md)). HID is the USB forum's Human Interface Device standard.
+
+## Decision
+
+1. **Drivers push. They publish no stream.** *Built, but for the driver.*
+   - A driver calls the server that has the input: `describe` once, and then `submit` with a batch of up to 32 events, or `lost`. That is the interface `aspis.input.source/1` (`0x0234`), which is `[local]` and stays unpublished until a driver has used it.
+   - **Why not a stream** ([0066](0066-capability-parameters-and-server-streams.md), rules 6 to 8), with which D163 began:
+     - A machine without a keyboard starts as before. A server that needs a grant on a driver which never starts wouldn't start either.
+     - A keyboard that is plugged in later comes the same way.
+     - The driver keeps no history of keys for a reader that is slow. So a passphrase can be overwritten as soon as it was handed over.
+     - The server that has the screen waits for no driver, and binds to none.
+   - The answer to each call has the lights that are to be on. So the driver needs no way back.
+   - One full batch and all else of the call fit in one message of the kernel.
+2. **The common form of an event is a HID usage and a value.** *Built.*
+   - It has the usage's page and number and a signed 32-bit value, after the HID Usage Tables 1.7: keys on page 0x07, buttons on 0x09, and X, Y and the wheel on 0x01. So a USB keyboard's driver, which the Raspberry Pi 4 needs later, has nothing to translate.
+   - Codes of consumer pages, such as play and mail, joysticks and touch come later. The interface needs no change for them, and the server ignores a usage that it doesn't know.
+3. **The first devices are virtio's**, after VIRTIO 1.4 (Committee Specification 01, 8 April 2026), section 5.8. *The translation is built, the driver isn't.*
+   - That standard leaves the meaning of a code to Linux's `input-event-codes.h`. `aspis-input` has a table from these codes to usages. Every code of a keyboard or mouse is in it, or is ignored for a reason that stands beside it. A test compares it with keycodemapdb's.
+   - Events come in groups that end with `SYN_REPORT`. A driver pushes a group whole or not at all.
+4. **No key stays down.** *Built.*
+   - **A loss lifts.** When events of a source are missing, all that it held goes up at once, and a client that gets text hears `lost`. A person then presses again what they hold. So does a restart of the driver, and the end of its session, which is no loss and only lifts.
+   - **A driver sees a loss in its device** by counting. The device may drop a group only when buffers are short. So with 64 buffers and groups of 16 at most, more than 48 buffers taken in two polls count as a loss, after the events of the second poll.
+   - **The server sees a loss between it and the driver** by a number on each call. An old number changes nothing. One that leaves some out lifts first, and then its events count.
+   - **A release that nobody saw missing** ends too. A second press after 2 seconds without a sign of the key is a new one. A source that says nothing for 30 seconds holds nothing. And a keyboard holds at most 16 keys beside the modifiers: one more lifts the oldest.
+   - Whoever holds a key for 30 seconds without the device saying so has to press it again. That is the price.
+5. **Keys repeat by the server's clock.** *Built.* The last key pressed repeats after 500 ms, 30 times a second. The host's or the device's own repeats are dropped. No second repeat is made before the first was taken, so a slow program never gets a backlog.
+6. **What a key types comes from a layout,** a table from usages to signs, with dead keys in its form. *Built, with the American layout alone.* A client gets the usage, the modifiers that count for it, and the text. Text never has a control character in it: Enter, Tab and Backspace are usages. A key pressed with Control, Alt or the GUI key types nothing. A third sign on a key, which many European layouts need, isn't in the form yet.
+7. **The system's keys are in one table,** and no program gets any of them. *Decided by the project owner on 2026-12-24. Built.*
+   - **F12 is the attention key.** It always leads to the real login. All keys go up first, dm hears of it, and what is typed behind it, even in the same batch, comes after that.
+   - **F1 to F11 and F13 to F24 are dm's,** for commands on windows.
+   - **It makes no difference what else is held.** So a modifier that is stuck can't keep anybody from the real login.
+   - All other keys are the programs', also with Control and Alt.
+   - A key whose press went to dm goes up at dm, whatever has the focus by then.
+8. **When the focus moves, nothing goes along.** *Built.* All keys go up where they went down. A key that is still held counts for nobody until it is pressed again, but dm sees with its own keys that Shift is still held.
+9. **What was typed leaves no trace here.** *Built.*
+   - Usages and values are marked `[sensitive]` in the interface. No type prints a key or a text for debugging, and no error names one.
+   - The server's part keeps the keys that are down and no history, and overwrites each when it ends. Callers have to overwrite their own copies, the driver its buffers and the server its messages and outputs.
+   - Whether a key went to dm can be seen in a debug output. Which one it was can't.
+10. **A driver that floods costs little.** *Built.*
+    - At most 8 sources, one for each grant.
+    - An event costs 1 and a call 8 more. A driver may spend 512 at once and earns 12,500 a second, by the server's clock, over all its sessions. So it can bring at most 10,000 events or 1,562 calls a second for long. A mouse that reports 1,000 times a second, with three events in a call each time, needs 11,000.
+    - Past that a call is answered with `too_fast` and how long to wait, at most 41 ms, and changes nothing. The driver sends the same call again, or says `lost` in its place.
+    - Each event gives two outputs at most, beside one release for each key that was down. The movements of one batch are joined, up to a button or the wheel.
+    - The state has a fixed size, 3,856 octets for all sources, and no memory is allocated.
+    - **What a driver says of time counts for nothing.**
+11. **Seats and several displays stay open.** This record is for one keyboard path and one pointer on one screen. All keyboards act as one, and so do all mice and tablets.
+
+```mermaid
+sequenceDiagram
+    participant K as Keyboard
+    participant D as Its driver
+    participant S as The server with the input
+    participant F as The surface with the focus
+    participant M as dm
+
+    D->>S: describe: a keyboard with three lights
+    S-->>D: the lights to turn on
+    K->>D: Shift down, A down
+    D->>S: submit 1: two usages
+    S->>F: Shift down, A down with the text "A"
+    K->>D: Shift up, A up
+    Note over D,S: Batch 2 gets lost
+    K->>D: E down
+    D->>S: submit 3: one usage
+    Note over S: A number is missing, so all goes up
+    S->>F: Shift up, A up, lost, E down with "e"
+    K->>D: F12 down
+    D->>S: submit 4: one usage
+    S->>F: E up
+    S->>M: attention
+```
+
+## Consequences
+
+- **D163 is settled in part:** how events of one keyboard path and one pointer reach the server, and in which form. Seats, several displays' policy and the Pi 4's drivers stay open.
+- **The path can't promise that nothing is lost.** It promises that a loss leaves no key down, and that a field for a passphrase hears of it.
+- **A person may have to press again** what they held during a loss, or for longer than 30 seconds.
+- **Programs lose the function keys,** which some expect. That comes with the project owner's choice.
+- **A Mac's laptop needs fn with F12.** Whether macOS hands F12 and the others to QEMU wasn't tried. The driver's step tries it. If F12 doesn't come through, the project owner hears of it before the login is built on it.
+- **The 2 seconds of rule 4 rest on hosts that repeat faster than that.** Nobody has measured it on macOS yet.
+- **Whoever runs a driver sees what is typed on its device.** A driver has no other secret, and can't see another's device.
+- **A refused call still costs its answer.** The rate bounds what is done with calls, not how many a driver may make. The server's thread and its priority have to bound that.
+
+**Open:** which rate macOS's repeat has; how long input takes from the key to the screen; layouts beside the American one, and who chooses them; the third sign on a key; joysticks and touch.
+
+## References
+
+- [0009](0009-text-as-graphics-console.md), [0010](0010-svg-core-primitive.md), rule 9, [0011](0011-dm-window-system.md), [0066](0066-capability-parameters-and-server-streams.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0070](0070-the-object-id-format.md), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6, [0080](0080-the-display-driver-interface-and-the-console-handoff.md), rule 8
+- [Design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to); [node view §4](../design/node-components.md#4-graphics-and-the-console)
+- [HID Usage Tables 1.7](https://www.usb.org/hid), USB Implementers Forum, 26 January 2026: pages 0x01, 0x07 and 0x09
+- [VIRTIO 1.4, OASIS Committee Specification 01, 8 April 2026](https://docs.oasis-open.org/virtio/virtio/v1.4/cs01/virtio-v1.4-cs01.html): §5.8, the input device
+- [keycodemapdb](https://gitlab.com/keycodemap/keycodemapdb), whose table from Linux's codes to usages the test compares with
