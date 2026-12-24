@@ -19,16 +19,19 @@ const MADE: &str = "kept: made ";
 const ALL: &str = "all of its ";
 
 /// How far the client's changes have come, over all boots of a disk.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Kept {
     /// The last change that is known to be made.
     last: Option<u32>,
+    /// What the first run of the last boot found.
+    found: Option<u32>,
 }
 
 impl Kept {
     /// Reads what the disk's next boot showed.
     pub fn boot(&mut self, seen: &str) -> Result<(), String> {
         let (mut runs, mut made) = (0, 0);
+        self.found = None;
         for line in seen.lines().map(str::trim_end) {
             if let Some(n) = number(line, FOUND)? {
                 let right = match self.last {
@@ -43,6 +46,7 @@ impl Kept {
                 }
                 runs += 1;
                 self.last = Some(n);
+                self.found = self.found.or(self.last);
             } else if let Some(n) = number(line, MADE)? {
                 // It makes them in order, so this holds unless a line is lost.
                 if self.last.is_none_or(|last| n != last + 1) {
@@ -59,6 +63,19 @@ impl Kept {
         match runs {
             0 => Err(format!("no \"{FOUND}\"")),
             _ => Ok(()),
+        }
+    }
+}
+
+impl Kept {
+    /// What a disk is held to that lost its power one flush of a change before
+    /// the one that this boot found: that change may be on it or not, and every
+    /// one before it is. A change that isn't had no answer by then, since an
+    /// answer comes after the last flush.
+    pub fn before_the_last(&self) -> Kept {
+        Kept {
+            last: self.found.map(|n| n.saturating_sub(1)),
+            found: None,
         }
     }
 }
@@ -120,6 +137,23 @@ mod tests {
             &[&[(0, &[])], &[]],
         ] {
             assert!(judge(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A disk from before the last flush may lack the change that the boot
+    /// before found, and no other.
+    #[test]
+    fn an_earlier_disk_lacks_one_change_at_most() {
+        let mut kept = Kept::default();
+        let boot = |of: &mut Kept, found: u32, made: u32| {
+            of.boot(&format!("{FOUND}{found}\r\n{MADE}{made}\r\n"))
+        };
+        boot(&mut kept, 0, 1).unwrap();
+        // What it made after that isn't on the other disk.
+        boot(&mut kept, 2, 3).unwrap();
+        for (found, right) in [(0, false), (1, true), (2, true), (3, false)] {
+            let mut other = kept.before_the_last();
+            assert_eq!(boot(&mut other, found, found + 1).is_ok(), right, "{found}");
         }
     }
 

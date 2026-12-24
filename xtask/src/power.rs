@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What a loss of power leaves of a volume (C22; ADR 0077, rule 3), for the
-//! boot test's run `store-power`.
+//! boot test's run `store-power`, and for `names-power` (C23b).
 //!
 //! **Ending QEMU isn't a loss of power.** What the guest wrote is in the
 //! host's cache then, and stays there. A test that did only that would pass
@@ -72,11 +72,66 @@ enum Entry {
     Flush,
 }
 
+/// Why there is no entry at a place.
+enum Bad {
+    NotWhole,
+    Other(String),
+}
+
+impl Entry {
+    /// The entry at `at` in a log, and where it ends.
+    fn read(file: &[u8], at: usize, partition: &Partition) -> Result<(Entry, usize), Bad> {
+        let field = |i: usize| {
+            let octets = file.get(at + 8 * i..).and_then(|f| f.first_chunk());
+            octets.map(|o| u64::from_le_bytes(*o)).ok_or(Bad::NotWhole)
+        };
+        let (sector, sectors, flags, octets) = (field(0)?, field(1)?, field(2)?, field(3)?);
+        // The rest of its sector is there too.
+        let data = at + SECTOR_SIZE;
+        if data > file.len() {
+            return Err(Bad::NotWhole);
+        }
+        // QEMU leaves the last field at 0, with data or without.
+        if octets != 0 || (flags == FLUSH) != (sectors == 0) || flags > FLUSH {
+            return Err(Bad::Other(format!(
+                "is neither a write nor a flush: {sectors} sectors, flags {flags:#x}, {octets} \
+                 octets"
+            )));
+        }
+        if flags == FLUSH {
+            return Ok((Entry::Flush, data));
+        }
+        let octets = sectors.checked_mul(SECTOR_SIZE as u64);
+        let octets = octets.and_then(|o| usize::try_from(o).ok());
+        let end = octets.and_then(|o| data.checked_add(o));
+        let end = end.filter(|end| *end <= file.len()).ok_or(Bad::NotWhole)?;
+        let last = sector.checked_add(sectors - 1);
+        if sector < partition.first || last.is_none_or(|last| last > partition.last) {
+            return Err(Bad::Other(format!(
+                "writes {sectors} sectors at {sector}, which the store's partition ({} to {}) \
+                 doesn't have",
+                partition.first, partition.last
+            )));
+        }
+        let at = (sector - partition.first) as usize * SECTOR_SIZE;
+        Ok((
+            Entry::Write {
+                at,
+                data: data..end,
+            },
+            end,
+        ))
+    }
+}
+
 /// The writes to the store's partition, and the flushes.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Log {
     file: Vec<u8>,
     entries: Vec<Entry>,
+    /// What came after the last flush: QEMU has logged it too, and hasn't
+    /// counted it.
+    later: Vec<Entry>,
 }
 
 impl Log {
@@ -92,15 +147,20 @@ impl Log {
 
     /// Everything of the log up to the count of its entries, which QEMU
     /// brings up to date with each flush. So a log whose start is still zeros
-    /// is one with no flush, and nothing of it counts. **Nothing but the
+    /// is one with no flush, and nothing of it counts. What comes after those
+    /// is kept apart, for [`at_the_end`]. **Nothing but the
     /// store's partition may be written to.**
     fn parse(file: Vec<u8>, partition: &Partition) -> Result<Log, String> {
         if file
             .get(..SECTOR_SIZE)
             .is_some_and(|s| s.iter().all(|o| *o == 0))
         {
-            let entries = Vec::new();
-            return Ok(Log { file, entries });
+            let (entries, later) = (Vec::new(), Vec::new());
+            return Ok(Log {
+                file,
+                entries,
+                later,
+            });
         }
         let word = |at: usize| {
             let octets = file.get(at..)?.first_chunk()?;
@@ -122,45 +182,24 @@ impl Log {
         let mut entries = Vec::new();
         let mut at = SECTOR_SIZE;
         for n in 0..count {
-            let torn = || format!("entry {n} of {count} isn't whole");
-            let field = |i: usize| word(at + 8 * i).ok_or_else(torn);
-            let (sector, sectors, flags, octets) = (field(0)?, field(1)?, field(2)?, field(3)?);
-            // The rest of its sector is there too.
-            let data = at + SECTOR_SIZE;
-            if data > file.len() {
-                return Err(torn());
-            }
-            // QEMU leaves the last field at 0, with data or without.
-            if octets != 0 || (flags == FLUSH) != (sectors == 0) || flags > FLUSH {
-                return Err(format!(
-                    "entry {n} is neither a write nor a flush: {sectors} sectors, flags \
-                     {flags:#x}, {octets} octets"
-                ));
-            }
-            if flags == FLUSH {
-                entries.push(Entry::Flush);
-                at = data;
-                continue;
-            }
-            let octets = sectors.checked_mul(SECTOR_SIZE as u64);
-            let octets = octets.and_then(|o| usize::try_from(o).ok());
-            let end = octets.and_then(|o| data.checked_add(o));
-            let end = end.filter(|end| *end <= file.len()).ok_or_else(torn)?;
-            let last = sector.checked_add(sectors - 1);
-            if sector < partition.first || last.is_none_or(|last| last > partition.last) {
-                return Err(format!(
-                    "entry {n} writes {sectors} sectors at {sector}, which the store's partition \
-                     ({} to {}) doesn't have",
-                    partition.first, partition.last
-                ));
-            }
-            entries.push(Entry::Write {
-                at: (sector - partition.first) as usize * SECTOR_SIZE,
-                data: data..end,
-            });
+            let (entry, end) = Entry::read(&file, at, partition).map_err(|e| match e {
+                Bad::NotWhole => format!("entry {n} of {count} isn't whole"),
+                Bad::Other(why) => format!("entry {n} {why}"),
+            })?;
+            entries.push(entry);
             at = end;
         }
-        Ok(Log { file, entries })
+        // The last of these may be cut anywhere, with QEMU.
+        let mut later = Vec::new();
+        while let Ok((entry, end)) = Entry::read(&file, at, partition) {
+            later.push(entry);
+            at = end;
+        }
+        Ok(Log {
+            file,
+            entries,
+            later,
+        })
     }
 
     /// Does the entry `n` to `disk`, but for the sectors that `lands` says no
@@ -622,6 +661,69 @@ pub fn replay(
     Ok(Found { images, said })
 }
 
+/// The disks that a loss of power at the end of a run leaves, for a row that
+/// boots them and doesn't judge here what is on them.
+#[derive(Debug)]
+pub struct Lost {
+    /// Every write up to the last flush, and nothing after it.
+    pub flushed: Vec<u8>,
+    /// Of the writes after a flush some are there, some are torn and some are
+    /// gone. All before it are there.
+    pub torn: Vec<u8>,
+    /// That flush is the one before the last, since nothing came after the last
+    /// one. So `torn` is a disk from before the end of the run.
+    pub is_earlier: bool,
+    /// One line about both.
+    pub said: String,
+}
+
+/// What is left of a disk that had `before` in the store's partition, if the
+/// power goes at the end of `log`.
+pub fn at_the_end(mut log: Log, before: Vec<u8>, seed: u64) -> Result<Lost, String> {
+    let later = std::mem::take(&mut log.later);
+    log.entries.extend(later);
+    let (log, all) = (&log, log.entries.len());
+    let flush_in = |of: Range<usize>| of.into_iter().rfind(|n| log.is_flush(*n));
+    let last = flush_in(0..all).ok_or("the write log has no flush")?;
+    // The last write, and the flush before it.
+    let write = (0..all).rfind(|n| !log.is_flush(*n));
+    let write = write.ok_or("the write log has no write")?;
+    let from = flush_in(0..write).map_or(0, |n| n + 1);
+
+    let play = |disk: &mut Vec<u8>, mut of: Range<usize>| {
+        let bad = of.find(|n| !log.play(disk, *n, || true));
+        bad.map_or(Ok(()), |n| {
+            Err(format!("entry {n} doesn't fit on the disk"))
+        })
+    };
+    let mut flushed = before;
+    play(&mut flushed, 0..from)?;
+    let mut torn = flushed.clone();
+    let cut = Cut {
+        at: write + 1,
+        fate: Fate::Thirds,
+        seed,
+        boots: true,
+    };
+    let count = lose(log, &mut torn, from..write + 1, &cut);
+    let is_earlier = write < last;
+    if is_earlier {
+        play(&mut flushed, from..write + 1)?;
+    }
+    let when = if is_earlier { "before" } else { "after" };
+    let said = format!(
+        "{all} entries, the last flush is {last}, and {} writes {when} it, {count} of them torn, \
+         seed {seed}",
+        write + 1 - from
+    );
+    Ok(Lost {
+        flushed,
+        torn,
+        is_earlier,
+        said,
+    })
+}
+
 /// Replays all of the log, and looks at the disk at each flush. What it shows
 /// stays or goes up by one from each to the next.
 fn at_each_flush(
@@ -1026,6 +1128,116 @@ mod tests {
         let mut changed = entries;
         changed[flushes[flushes.len() / 2].0 - 1][SECTOR_SIZE + 9] ^= 1;
         assert!(judged(&changed, 7).is_err());
+    }
+
+    /// Block `n` of the partition, each of whose octets is `n` + 1.
+    fn block(n: u8) -> Vec<u8> {
+        write(FIRST + u64::from(n) * 8, &[n + 1; BLOCK_SIZE])
+    }
+
+    /// What a loss of power at the end of this log leaves of an empty disk of
+    /// 16 blocks.
+    fn end(count: u64, entries: &[Vec<u8>], seed: u64) -> Result<Lost, String> {
+        let read = Log::parse(log(count, entries), &partition(FIRST, 16 * 8)).unwrap();
+        at_the_end(read, vec![0; 16 * BLOCK_SIZE], seed)
+    }
+
+    /// Whether all of block `n` is there, some of it (None), or nothing.
+    fn there(disk: &[u8], n: u8) -> Option<bool> {
+        let at = usize::from(n) * BLOCK_SIZE;
+        let sectors = disk[at..at + BLOCK_SIZE].chunks(SECTOR_SIZE);
+        let mut whole = sectors.map(|s| {
+            assert!(s.iter().all(|o| *o == s[0]) && (s[0] == 0 || s[0] == n + 1));
+            s[0] != 0
+        });
+        let first = whole.next();
+        whole.all(|w| Some(w) == first).then_some(first?)
+    }
+
+    /// All that came before the last flush is there, and of what came after it
+    /// nothing, or by the seed some. QEMU doesn't count that, and its last write
+    /// may be cut.
+    #[test]
+    fn the_end_of_a_log_keeps_what_was_flushed() {
+        let mut entries = vec![block(0), flush(), block(1), block(2), flush()];
+        entries.extend((3..9).map(block));
+        let mut cut = block(9);
+        cut.truncate(cut.len() - 1);
+        entries.push(cut);
+        let mut seen = [0; 3];
+        for seed in 0..50 {
+            let lost = end(5, &entries, seed).unwrap();
+            assert!(!lost.is_earlier, "{}", lost.said);
+            for n in 0..16 {
+                assert_eq!(there(&lost.flushed, n), Some(n < 3), "block {n}");
+                match (n, there(&lost.torn, n)) {
+                    (0..3, is) => assert_eq!(is, Some(true), "block {n}"),
+                    (3..9, is) => seen[is.map_or(1, |w| usize::from(w) * 2)] += 1,
+                    (_, is) => assert_eq!(is, Some(false), "block {n}"),
+                }
+            }
+        }
+        // Each is a third of 300.
+        assert!(seen.iter().all(|n| *n > 50), "{seen:?}");
+    }
+
+    /// Nothing came after the last flush. Then the writes before it are the ones
+    /// that were on their way, and none that an earlier one covers.
+    #[test]
+    fn a_log_that_ends_with_a_flush_loses_what_came_before_it() {
+        let entries = [block(0), flush(), block(1), block(2), flush(), flush()];
+        let mut torn = 0;
+        for seed in 0..50 {
+            let lost = end(6, &entries, seed).unwrap();
+            assert!(lost.is_earlier, "{}", lost.said);
+            for n in 0..16 {
+                assert_eq!(there(&lost.flushed, n), Some(n < 3), "block {n}");
+            }
+            assert_eq!(there(&lost.torn, 0), Some(true));
+            torn += u32::from(lost.torn != lost.flushed);
+        }
+        assert!(torn > 30, "{torn}");
+        for (entries, why) in [
+            (&[block(0)][..], "no flush"),
+            (&[flush(), flush()][..], "no write"),
+        ] {
+            let e = end(entries.len() as u64, entries, 1).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        let read = Log::parse(log(6, &entries), &partition(FIRST, 16 * 8)).unwrap();
+        let e = at_the_end(read, vec![0; BLOCK_SIZE], 1).unwrap_err();
+        assert!(e.contains("entry 2 doesn't fit"), "{e}");
+    }
+
+    /// The same over the store: wherever the log ends, both disks mount, and
+    /// show what the last flush left, or one commit more on the one with torn
+    /// writes.
+    #[test]
+    fn the_store_comes_back_from_the_end_of_any_log() {
+        let entries = run(4, true);
+        let part = partition(FIRST, BLOCKS * 8);
+        let read = |to: usize| {
+            let of = &entries[..to];
+            let flushes = of.iter().rposition(|e| *e == flush()).map_or(0, |n| n + 1);
+            Log::parse(log(flushes as u64, of), &part).unwrap()
+        };
+        let before = vec![0; BLOCKS as usize * BLOCK_SIZE];
+        let all = read(entries.len());
+        let flushes = at_each_flush(&all, before.clone(), &KEY, &SHORT).unwrap();
+        // The first covers the format's.
+        let first = flushes[0].0 + 2;
+        for to in (first..=entries.len()).step_by(7) {
+            let mut stages = flushes.iter().filter(|f| f.0 < to).map(|f| f.1);
+            let is = stages.next_back().unwrap();
+            let lost = at_the_end(read(to), before.clone(), to as u64).unwrap();
+            assert_eq!(look(lost.flushed, &KEY, &SHORT), Ok(is), "{to}");
+            let torn = look(lost.torn, &KEY, &SHORT).unwrap();
+            let least = match lost.is_earlier {
+                true => stages.next_back().unwrap_or(Stage::NOTHING),
+                false => is,
+            };
+            assert!(torn == least || torn == least.next(), "{to}: {torn}");
+        }
     }
 
     /// Half of the places at least are in the large commits, and each flush

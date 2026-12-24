@@ -474,6 +474,12 @@ enum Store {
     /// As `Again`, and what the client `kept` of the name service finds is
     /// compared with what it had made, in both boots ([`names_kept`]).
     Names(&'static Run),
+    /// The power goes when the run has seen its last line, while `kept` goes on
+    /// with its changes. `next` boots the disk as the last flush left it, and
+    /// must find every change that was answered. With `torn` it boots another
+    /// one too, on which the last writes are whole, torn or gone
+    /// ([`power::at_the_end`]).
+    NamesPower { next: &'static Run, torn: bool },
     /// The store's partition is empty at first, and this one boot must leave a
     /// volume there.
     Once,
@@ -509,7 +515,7 @@ impl Store {
     /// The size of the store's partition, in MiB.
     fn mib(self) -> u64 {
         match self {
-            Store::LosesPower(_) => POWER_MIB,
+            Store::LosesPower(_) | Store::NamesPower { .. } => POWER_MIB,
             _ => STORE_MIB,
         }
     }
@@ -3802,8 +3808,29 @@ const RUNS: &[Run] = &[
         limit_s: LONGER,
         ..NAMES_KEPT
     },
+    NAMES_POWER,
     NAMES_FULL,
     NAMES_LATE,
+    Run {
+        name: "names-power-1-core",
+        images: Images::NamesKeptSlow,
+        smp: 1,
+        limit_s: LONGER,
+        store: Some(Store::NamesPower {
+            next: &NAMES_POWERED_1,
+            torn: false,
+        }),
+        ..NAMES_POWER
+    },
+    Run {
+        name: "names-power-8-cores",
+        smp: 8,
+        store: Some(Store::NamesPower {
+            next: &NAMES_POWERED,
+            torn: false,
+        }),
+        ..NAMES_POWER
+    },
     DISK_FIRST,
     Run {
         name: "disk-first-1-core",
@@ -4073,6 +4100,59 @@ const NAMES_KEPT_1: Run = Run {
 const NAMES_FOUND_1: Run = Run {
     images: Images::NamesKeptSlow,
     ..NAMES_FOUND
+};
+
+/// A loss of power while `kept` makes one change after the other. What had its
+/// answer is there in the next boot, and at most one change more
+/// ([`names_kept`]).
+///
+/// The first boot took 40 s on the development Mac, and each later one 33. On
+/// one core, with the share of production, they took 62 and 45, and on 8
+/// cores 39 and 35.
+const NAMES_POWER: Run = Run {
+    name: "names-power",
+    images: Images::NamesKept,
+    when: When::Nightly,
+    args: "root.names.test-node=61737069732d8074806573742d617574 root.kept.changes=0",
+    types: FIRST_START,
+    require: &["storage: formatted a new volume of 2048 blocks, generation "],
+    order: &[
+        ("names: start: made the root", "kept: found 0"),
+        ("lives: made its name", POWER_GOES),
+    ],
+    reject: NAMES_KEPT_NEVER,
+    end: End::Line(POWER_GOES),
+    // Some changes more, and one that is cut.
+    linger_ms: 700,
+    limit_s: LONG,
+    store: Some(Store::NamesPower {
+        next: &NAMES_POWERED,
+        torn: true,
+    }),
+    ..EMPTY
+};
+
+/// In the middle of the script's third round.
+const POWER_GOES: &str = "kept: made 40";
+
+/// A boot after that. It finds the names, and makes ten changes more.
+const NAMES_POWERED: Run = Run {
+    name: "names-power",
+    args: "root.names.test-node=61737069732d8074806573742d617574 root.kept.changes=10",
+    require: &[
+        "storage: mounted the volume of 2048 blocks, generation ",
+        "lives: found its name from the last boot",
+    ],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:kept: made all of its 10", "poweroff"),
+    ],
+    ..NAMES_FOUND
+};
+
+const NAMES_POWERED_1: Run = Run {
+    images: Images::NamesKeptSlow,
+    ..NAMES_POWERED
 };
 
 /// Another manager of the store takes all of its room, and then its time, in
@@ -6481,6 +6561,7 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             Ok(seen)
         }
         Store::LosesPower(next) => lose_power(&disk, next),
+        Store::NamesPower { next, torn } => lose_names(&disk, next, torn),
         Store::Cut => {
             let mut last = String::new();
             let mut volumes = 0;
@@ -6539,43 +6620,22 @@ const LOSSES: u64 = 0xc22;
 /// from two of these disks. The first boot's log and its disk as it was before
 /// are kept in the run's directory.
 fn lose_power(disk: &Disk<'_>, next: Option<&Run>) -> Result<String, String> {
-    let seed = match env::var(SEED) {
-        Ok(seed) => seed.parse().map_err(|e| format!("{SEED}: {e}"))?,
-        Err(_) => LOSSES,
-    };
-    let before = disk.dir.join("before.img");
-    let copy = |from: &Path, to: &Path| {
-        let done = fs::copy(from, to).map(drop);
-        done.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
-    };
-    copy(&disk.image, &before)?;
-    let log = disk.dir.join("writes.log");
-    let seen = disk.boot_with(disk.run, 1, |o| qemu::Options {
-        write_log: Some(log.clone()),
-        ..o
-    })?;
-    let key = store_disk::unlock(&disk.image, FIXED)?.key;
-    if let Some(line) = shows(&seen, &key) {
-        return Err(format!("the disk's key is in the log: \"{line}\""));
-    }
-    let told = last_number(&seen, "power: commit ").ok_or("no commit is done")?;
+    let lost = Losing::boot(disk)?;
+    let (seen, key, seed) = (&lost.seen, &lost.key, lost.seed);
+    let told = last_number(seen, "power: commit ").ok_or("no commit is done")?;
     eprintln!("xtask: the power goes after commit {told}");
 
     let began = Instant::now();
-    let place = image::partition(&before, Guid::ASPIS_STORE)?;
-    let writes = power::Log::read(&log, &place)?;
-    let was = store_disk::partition(&before)?;
-    let found = power::replay(&writes, was, &key, &power::SET, told, seed)?;
+    let found = power::replay(&lost.log, lost.was()?, key, &power::SET, told, seed)?;
     let s = began.elapsed().as_secs_f32();
     eprintln!("xtask: {}, judged in {s:.1} s", found.said);
 
     let Some(next) = next else {
-        return Ok(seen);
+        return Ok(lost.seen);
     };
     for (n, (what, partition, commit)) in (2..).zip(found.images) {
         eprintln!("xtask: boots again after {what}, at commit {commit}");
-        copy(&before, &disk.image)?;
-        store_disk::put(&disk.image, &partition)?;
+        lost.put(&partition)?;
         let end = commit + MORE;
         let finds = [
             format!("power: found commit {commit}"),
@@ -6585,13 +6645,100 @@ fn lose_power(disk: &Disk<'_>, next: Option<&Run>) -> Result<String, String> {
             .boot(&disk.on(next), n)
             .and_then(|seen| lines::missing(&seen, &finds, &[]).map_or(Ok(()), Err))
             .and_then(|()| store_disk::partition(&disk.image))
-            .and_then(|left| power::look(left, &key, &power::SET));
+            .and_then(|left| power::look(left, key, &power::SET));
         match passed.map_err(|e| format!("boot {n}, after {what}: {e}"))? {
             is if is == power::Stage::commit(end) => {}
             is => return Err(format!("boot {n}, after {what}, left {is}, not {end}")),
         }
     }
-    Ok(seen)
+    Ok(lost.seen)
+}
+
+/// Boots the disk until the run's last line, ends that QEMU, and boots what a
+/// loss of power left ([`Store::NamesPower`]).
+fn lose_names(disk: &Disk<'_>, next: &Run, torn: bool) -> Result<String, String> {
+    let mut lost = Losing::boot(disk)?;
+    let mut kept = names_kept::Kept::default();
+    kept.boot(&lost.seen)?;
+    let (was, log) = (lost.was()?, std::mem::take(&mut lost.log));
+    let left = power::at_the_end(log, was, lost.seed)?;
+    eprintln!("xtask: the power goes: {}", left.said);
+    let again = |n: u32, what: &str, partition: &[u8], mut kept: names_kept::Kept| {
+        let of = |e| format!("after a loss of power, {what}: {e}");
+        lost.put(partition)?;
+        let seen = disk.boot(&disk.on(next), n).map_err(of)?;
+        kept.boot(&seen).map_err(of)?;
+        disk.look(n, &seen).map_err(of)?;
+        Ok::<_, String>(kept)
+    };
+    let found = again(2, "at the last flush", &left.flushed, kept.clone())?;
+    if torn {
+        let from = if left.is_earlier {
+            found.before_the_last()
+        } else {
+            kept
+        };
+        again(3, "with the last writes torn", &left.torn, from)?;
+    }
+    Ok(lost.seen)
+}
+
+/// A boot that ended with a loss of power.
+struct Losing<'d> {
+    disk: &'d Disk<'d>,
+    /// What it showed.
+    seen: String,
+    key: [u8; 32],
+    log: power::Log,
+    /// The disk as it was before.
+    before: PathBuf,
+    seed: u64,
+}
+
+impl<'d> Losing<'d> {
+    fn boot(disk: &'d Disk<'d>) -> Result<Losing<'d>, String> {
+        let seed = match env::var(SEED) {
+            Ok(seed) => seed.parse().map_err(|e| format!("{SEED}: {e}"))?,
+            Err(_) => LOSSES,
+        };
+        let before = disk.dir.join("before.img");
+        copy(&disk.image, &before)?;
+        let log = disk.dir.join("writes.log");
+        let seen = disk.boot_with(disk.run, 1, |o| qemu::Options {
+            write_log: Some(log.clone()),
+            ..o
+        })?;
+        let key = store_disk::unlock(&disk.image, FIXED)?.key;
+        if let Some(line) = shows(&seen, &key) {
+            return Err(format!("the disk's key is in the log: \"{line}\""));
+        }
+        let place = image::partition(&before, Guid::ASPIS_STORE)?;
+        let log = power::Log::read(&log, &place)?;
+        Ok(Losing {
+            disk,
+            seen,
+            key,
+            log,
+            before,
+            seed,
+        })
+    }
+
+    /// The store's partition as it was before.
+    fn was(&self) -> Result<Vec<u8>, String> {
+        store_disk::partition(&self.before)
+    }
+
+    /// Makes the disk as it was before, with this in the store's partition.
+    fn put(&self, partition: &[u8]) -> Result<(), String> {
+        copy(&self.before, &self.disk.image)?;
+        store_disk::put(&self.disk.image, partition)
+    }
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    let done = fs::copy(from, to).map(drop);
+    done.map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))
 }
 
 /// The number after the last `before` in `seen`.
@@ -7092,7 +7239,12 @@ mod tests {
                 assert_eq!(o.args.matches("root.storage.").count(), 1);
                 seen.push(value);
             }
-            if let Some(Store::Searched(next) | Store::LosesPower(Some(next))) = r.store {
+            if let Some(
+                Store::Searched(next)
+                | Store::LosesPower(Some(next))
+                | Store::NamesPower { next, .. },
+            ) = r.store
+            {
                 assert_eq!(next.images, r.images);
                 assert!(next.store.is_none());
             }
@@ -7110,7 +7262,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (26, 10, 3));
+        assert_eq!((draw, given, longest), (29, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -7223,7 +7375,9 @@ mod tests {
         // And the node's, in the rows of the name service.
         let digits: String = AUTHORITY.iter().map(|o| format!("{o:02x}")).collect();
         assert_eq!(TEST_NODE, format!("root.names.test-node={digits}"));
-        assert_eq!(NAMES_WAIT.args.split(' ').next(), Some(TEST_NODE));
+        for r in [NAMES_POWER, NAMES_POWERED, NAMES_WAIT] {
+            assert_eq!(r.args.split(' ').next(), Some(TEST_NODE), "{}", r.name);
+        }
     }
 
     #[test]
