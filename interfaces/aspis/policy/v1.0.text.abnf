@@ -747,9 +747,9 @@ t-row---a6 = [ "," t-row--expires ]
 
 ; load
 t-load---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-t-load = %x22 ( %s"text" / %s"together" / %s"policies" / %s"unreadable" / %s"unjoined" / %s"stored" ) %x22 / t-load---number
+t-load = %x22 ( %s"text" / %s"together" / %s"policies" / %s"unreadable" / %s"unjoined" / %s"stored" / %s"templates" ) %x22 / t-load---number
 
 ; misfit
 t-misfit---number = json-uint
@@ -801,9 +801,9 @@ t-end-fault = %x22 ( %s"past" / %s"after_above" / %s"no_date" ) %x22 / t-end-fau
 
 ; fragment_fault
 t-fragment-fault---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: not one of 1, 2, 3, 4, 5
     ; constraint: at most 255
-t-fragment-fault = %x22 ( %s"not_newer" / %s"lost" / %s"other_interface" / %s"twice" ) %x22 / t-fragment-fault---number
+t-fragment-fault = %x22 ( %s"not_newer" / %s"lost" / %s"other_interface" / %s"twice" / %s"changed" ) %x22 / t-fragment-fault---number
 
 ; waits_for
 t-waits-for---number = json-uint

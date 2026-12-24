@@ -725,22 +725,23 @@ ok@e-exceeds	{"how":"template","@2":"AQI"}
 err@e-exceeds	{ "how":"not_yours"}
 err@e-exceeds	{ "how":"template"}
 ok@e-not-loaded	{"what":"text","why":""}
-ok@e-not-loaded	{"what":"stored","why":"aspis"}
+ok@e-not-loaded	{"what":"templates","why":"aspis"}
 ok@e-not-loaded	{"what":"together","why":""}
 ok@e-not-loaded	{"what":"policies","why":""}
 ok@e-not-loaded	{"what":"unreadable","why":""}
 ok@e-not-loaded	{"what":"unjoined","why":""}
 ok@e-not-loaded	{"what":"stored","why":""}
+ok@e-not-loaded	{"what":"templates","why":""}
 ok@e-not-loaded	{"what":255,"why":""}
 ok@e-not-loaded	{"what":"text","why":"aspis"}
 ok@e-not-loaded	{"what":"text","why":"\xf0\x9f\x98\x80"}
 ok@e-not-loaded	{"what":"text","why":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
 ok@e-not-loaded	{"what":"text","why":"","@3":"AQI"}
-ok@e-not-loaded	{"what":"stored","why":"aspis","@3":"AQI"}
+ok@e-not-loaded	{"what":"templates","why":"aspis","@3":"AQI"}
 err@e-not-loaded	{ "what":"text","why":""}
 err@e-not-loaded	{"why":"","what":"text"}
-err@e-not-loaded	{ "what":"stored","why":"aspis"}
-err@e-not-loaded	{"why":"aspis","what":"stored"}
+err@e-not-loaded	{ "what":"templates","why":"aspis"}
+err@e-not-loaded	{"why":"aspis","what":"templates"}
 ok@e-unknown-above	{"left":""}
 ok@e-unknown-above	{"left":"aspis"}
 ok@e-unknown-above	{"left":"\xf0\x9f\x98\x80"}
@@ -818,25 +819,26 @@ errc@e-in-use	{"grant":[99999999999999999999,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 err@e-in-use	{ "grant":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 errc@e-in-use	{"grant":[99999999999999999999,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
 ok@e-bad-fragment	{"index":0,"why":"not_newer"}
-ok@e-bad-fragment	{"index":1,"why":"twice","name":"aspis"}
+ok@e-bad-fragment	{"index":1,"why":"changed","name":"aspis"}
 ok@e-bad-fragment	{"index":65535,"why":"not_newer"}
 ok@e-bad-fragment	{"index":1,"why":"not_newer"}
 ok@e-bad-fragment	{"index":0,"why":"lost"}
 ok@e-bad-fragment	{"index":0,"why":"other_interface"}
 ok@e-bad-fragment	{"index":0,"why":"twice"}
+ok@e-bad-fragment	{"index":0,"why":"changed"}
 ok@e-bad-fragment	{"index":0,"why":255}
 ok@e-bad-fragment	{"index":0,"why":"not_newer","name":""}
 ok@e-bad-fragment	{"index":0,"why":"not_newer","name":"aspis"}
 ok@e-bad-fragment	{"index":0,"why":"not_newer","name":"\xf0\x9f\x98\x80"}
 ok@e-bad-fragment	{"index":0,"why":"not_newer","name":"a\\"\\\\\\n\\u0001/\xc3\xa9"}
 ok@e-bad-fragment	{"index":0,"why":"not_newer","@4":"AQI"}
-ok@e-bad-fragment	{"index":1,"why":"twice","name":"aspis","@4":"AQI"}
+ok@e-bad-fragment	{"index":1,"why":"changed","name":"aspis","@4":"AQI"}
 err@e-bad-fragment	{ "index":0,"why":"not_newer"}
 errc@e-bad-fragment	{"index":99999999999999999999,"why":"not_newer"}
 err@e-bad-fragment	{"why":"not_newer","index":0}
-err@e-bad-fragment	{ "index":1,"why":"twice","name":"aspis"}
-errc@e-bad-fragment	{"index":99999999999999999999,"why":"twice","name":"aspis"}
-err@e-bad-fragment	{"why":"twice","index":1,"name":"aspis"}
+err@e-bad-fragment	{ "index":1,"why":"changed","name":"aspis"}
+errc@e-bad-fragment	{"index":99999999999999999999,"why":"changed","name":"aspis"}
+err@e-bad-fragment	{"why":"changed","index":1,"name":"aspis"}
 ok@e-bad-change	{}
 ok@e-bad-change	{"@1":"AQI"}
 err@e-bad-change	{ }
@@ -1167,6 +1169,7 @@ ok@t-load	"policies"
 ok@t-load	"unreadable"
 ok@t-load	"unjoined"
 ok@t-load	"stored"
+ok@t-load	"templates"
 ok@t-load	255
 ok@t-misfit	"effect"
 ok@t-misfit	"principal"
@@ -1207,6 +1210,7 @@ ok@t-fragment-fault	"not_newer"
 ok@t-fragment-fault	"lost"
 ok@t-fragment-fault	"other_interface"
 ok@t-fragment-fault	"twice"
+ok@t-fragment-fault	"changed"
 ok@t-fragment-fault	255
 ok@t-waits-for	"start"
 ok@t-waits-for	"authorization"

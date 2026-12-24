@@ -3971,7 +3971,13 @@ fn schema_text_knows_each_form() {
         assert_eq!(kinds(name), ["joined"], "{name}");
     }
     for (name, want) in [
-        ("policy-all", &["sound", "harmless", "open"][..]),
+        ("lost-value", &["lost-attribute"][..]),
+        ("changed-value", &["changed-attribute"]),
+        ("new-value", &["other-growth"]),
+        ("new-attribute", &["changed-attribute"]),
+        ("optional", &["changed-attribute"]),
+        ("context-of-another", &["changed-attribute"]),
+        ("policy-all", &["sound", "harmless", "open"]),
         ("policy-none", &["sound", "could-stop"]),
         ("policy-way", &["sound", "harmless"]),
         ("policy-late-way", &["sound", "could-stop"]),

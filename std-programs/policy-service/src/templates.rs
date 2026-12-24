@@ -6,7 +6,7 @@
 
 use std::ops::ControlFlow;
 
-use aspis_interfaces::aspis::policy::v1::types::NewTemplate;
+use aspis_interfaces::aspis::policy::v1::{consts, types::NewTemplate};
 use aspis_policy::records::Place;
 use aspis_policy_load::{Kind, templates::unlike};
 use aspis_tree::{
@@ -18,21 +18,23 @@ use aspis_tree_replica::{Damaged, tree::Held};
 use idl_rt::view::{Str, Unknown};
 
 use crate::{
-    look::{Look, Plan, hash_of, put},
+    look::{Look, Plan, all_of, hash_of, put},
     outside::Change,
     policies::schemas_now,
     refusal::{
-        Checked, Excess, NoTemplates, Part, Refusal, State, cut, invalid, misuse, no_template,
+        Checked, Excess, Load, NoTemplates, Part, Refusal, State, cut, invalid, misuse,
+        no_template, not_loaded,
     },
 };
 
 /// Octets of an action string.
-const ACTION: u32 = aspis_interfaces::aspis::policy::v1::consts::MAX_ACTION;
+const ACTION: u32 = consts::MAX_ACTION;
 
 /// Writes a template, unless it is there. Its checks: its name; whether it
 /// loads (9) and is valid (1); whether it has a grant's form, and the actions
-/// that it says (2); what a decision point can't judge (10, 11); and whether
-/// it narrows the one that it says (7, 8).
+/// that it says (2); what a decision point can't judge (10, 11); whether it
+/// narrows the one that it says (7, 8); and whether there is room for one more
+/// (9).
 pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash>> {
     if new.name.is_empty() {
         return Err(Refusal::BadChange.into());
@@ -76,9 +78,29 @@ pub fn put_template(look: &Look<'_>, new: &NewTemplate<'_>) -> Checked<Plan<Hash
         // Two records whose hashes share 31 octets: nobody can make them.
         Held::Record(_) => return Err(Damaged.into()),
         Held::Revoked { .. } => return Err(Refusal::Covered.into()),
-        Held::Absent => vec![put(&key, &record, None)?],
+        Held::Absent => {
+            has_room(look)?;
+            vec![put(&key, &record, None)?]
+        }
     };
     Ok(Plan::new(changes, named))
+}
+
+/// Whether the realm may have one more template. **Whoever writes a fragment has
+/// all of them checked again,** and meanwhile nobody can revoke anything.
+fn has_room(look: &Look<'_>) -> Checked<()> {
+    let mut there = 0;
+    all_of(look.tree, &Key::Template([0; 31]), |_, _| {
+        there += 1;
+        match there < consts::MAX_TEMPLATES {
+            true => Ok(()),
+            false => {
+                let most = consts::MAX_TEMPLATES;
+                let why = format!("the realm has {most} templates, and may have no more");
+                Err(not_loaded(Load::TEMPLATES, why))
+            }
+        }
+    })
 }
 
 /// Takes a template away that no grant uses.
