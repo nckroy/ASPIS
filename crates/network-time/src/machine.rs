@@ -29,7 +29,9 @@ pub trait Machine {
 
     /// Maps the first `octets` of a memory object to read and write. The
     /// capability stays where it is until [`Machine::unmap`] has returned. At
-    /// most two are mapped at once.
+    /// most two are mapped at once, each with [`MOST_MAPPED`] octets at most.
+    ///
+    /// [`MOST_MAPPED`]: crate::MOST_MAPPED
     fn map(&mut self, object: CSlot, octets: usize) -> Option<Self::Memory>;
     /// Ends the mapping.
     fn unmap(&mut self, memory: Self::Memory);

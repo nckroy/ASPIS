@@ -35,6 +35,8 @@ const SLOT: usize = consts::SLOT_SIZE as usize;
 const BATCH: usize = consts::MAX_BATCH as usize;
 /// The most slots of a kind that the server may have. Its own number is 32.
 const MOST_SLOTS: u16 = 64;
+/// The most octets that are mapped at once for one flow ([`Machine::map`]).
+pub const MOST_MAPPED: usize = 2 * MOST_SLOTS as usize * SLOT;
 /// How often `sent` is asked before one packet goes: more often than it can
 /// have something to give.
 const SENTS: usize = 5;

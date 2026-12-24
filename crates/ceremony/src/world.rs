@@ -383,10 +383,10 @@ pub enum Network {
 
 /// The time service's `clock` (`aspis.time.control`).
 ///
-/// **Two of its fields aren't in that interface yet:** `by_person` and
-/// `network` come with the program that asks public time servers. Until then
-/// the ceremony's program fills in what is true without one: `by_person` is
-/// `confirmed`, and `network` is [`Network::Absent`].
+/// `by_person` and `network` are fields of `clock` too, for the program that
+/// asks public time servers. The ceremony's program hands both on as the time
+/// service gave them, and makes up neither: [`Network::Absent`] is only for a
+/// node on which nobody has said that they ask.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shown {
     /// What the hardware clock says, corrected, if it was read.

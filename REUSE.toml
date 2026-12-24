@@ -55,6 +55,13 @@ path = [
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
+# The roots of the boot tests' time servers (C34c), which `fuzz/nts-peer`
+# makes with a test key that protects nothing. DER has no room for a comment.
+[[annotations]]
+path = "programs/network-time/roots/*.der"
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Noto Sans Mono and its license file, vendored unmodified from the Noto
 # project's release (ADR 0034, rules 1 and 2; assets/fonts/fonts.lock).
 [[annotations]]

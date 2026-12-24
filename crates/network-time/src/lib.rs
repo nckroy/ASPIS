@@ -14,7 +14,7 @@
 //! | [`Program`], the loop, in which every wait has an end | |
 //! | The [`Line`]s of its log | [`Machine`], its process |
 //!
-//! **No program runs it yet.** That is C34c's step 4.
+//! `programs/network-time` is the program around it.
 //!
 //! **Whatever is gone is waited for.** A session that is lost is bound again
 //! after a wait that grows ([`FIRST_WAIT`], [`LONGEST_WAIT`]). While the
@@ -74,6 +74,7 @@ mod verifier;
 
 pub use again::{BEHAVED, FIRST_WAIT, LONGEST_WAIT};
 pub use dice::SEED_MS;
+pub use flow::MOST_MAPPED;
 pub use log::Line;
 pub use machine::{Machine, Memory};
 pub use program::{

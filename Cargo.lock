@@ -667,6 +667,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-network-time-program"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-network-time",
+ "aspis-public-cert",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-node-identity"
 version = "0.1.0"
 dependencies = [
