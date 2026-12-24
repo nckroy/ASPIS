@@ -591,6 +591,144 @@ fn nothing_that_lacks_something_starts_after_a_reboot() {
     assert!(!b.runs("client"));
 }
 
+/// A critical entry, the device manager after it, the power key's driver, and
+/// another driver. What waits for `first` waits for the whole boot.
+fn with_a_key() -> Vec<Entry<'static>> {
+    let mut manager = critical(after("manager", &["first"]));
+    manager.routes = seq(vec![route("authority", Resource::DeviceAuthority)]);
+    let mut key = on_request(after("key", &[]));
+    key.routes = seq(vec![route("power", Resource::PowerKey)]);
+    key.stops = StopPhase::Last;
+    vec![
+        critical(after("first", &[])),
+        manager,
+        key,
+        on_request(after("disk", &[])),
+        after("last", &[]),
+    ]
+}
+
+/// The first entry ends as often as it takes.
+fn give_up(b: &mut Boot, name: &str) {
+    for _ in 0..4 {
+        b.fault(name);
+        b.pass(1_000);
+    }
+    assert!(b.said("is critical, and nothing more starts"));
+}
+
+/// The device manager's turn never came, since it waits for the entry that
+/// failed. It starts all the same, and then the power key's driver, which it
+/// asks for. Nothing else does, and no end brings a second start.
+#[test]
+fn the_power_key_works_in_a_node_that_stays() {
+    let mut b = Boot::new(with_a_key());
+    b.go();
+    give_up(&mut b, "first");
+    // The node may still be about to reset.
+    b.pass(1_000);
+    assert!(!b.runs("manager"));
+    b.ask("key", Want::Start);
+    assert!(b.said("can't start key: nothing starts any more"));
+
+    b.plan.stays(b.now);
+    b.go();
+    assert!(b.said("starting manager without first, which isn't ready"));
+    assert!(b.runs("manager") && !b.runs("key"));
+    b.ready("manager");
+    for name in ["disk", "key", "first"] {
+        b.ask(name, Want::Start);
+    }
+    b.ask("last", Want::Restart);
+    b.ready("key");
+    assert!(b.said("ready key run 1"));
+    b.pass(1_000_000);
+    let runs = |b: &Boot| ["first", "manager", "key", "disk", "last"].map(|n| b.runs(n));
+    assert_eq!(runs(&b), [false, true, true, false, false]);
+
+    // Each has had its start. The end of a critical one is no second stop.
+    b.lines();
+    b.fault("key");
+    b.fault("manager");
+    b.ask("key", Want::Start);
+    b.pass(1_000_000);
+    assert_eq!(runs(&b), [false; 5]);
+    assert_eq!((b.run_of("manager"), b.run_of("key")), (1, 1));
+    assert!(b.said("can't start key: nothing starts any more"));
+    assert!(!b.said("is critical"));
+}
+
+/// The entry that the node stays for gets no other start. What runs goes on,
+/// and a driver that waits to start again does.
+#[test]
+fn a_node_that_stays_for_its_device_manager_keeps_the_keys_driver() {
+    for ends in [false, true] {
+        let mut b = Boot::new(with_a_key());
+        b.go();
+        b.ready("first");
+        b.ready("manager");
+        b.ask("key", Want::Start);
+        b.ready("key");
+        for _ in 0..3 {
+            b.fault("manager");
+            b.pass(1_000);
+        }
+        if ends {
+            b.fault("key");
+            assert!(!b.runs("key"));
+        }
+        b.stays = true;
+        b.fault("manager");
+        b.pass(1_000_000);
+        assert!(b.said("boot stopped: manager is critical, and nothing more starts"));
+        assert!(b.runs("key") && !b.runs("manager"));
+        assert_eq!((b.run_of("manager"), b.run_of("key")), (4, 1 + u16::from(ends)));
+    }
+}
+
+/// A start under way goes on, and a late entry that holds the boot holds
+/// neither of the two.
+#[test]
+fn a_last_start_is_held_up_by_nobody() {
+    let mut e = with_a_key();
+    e.insert(1, after("holds", &[]));
+    let mut b = Boot::new(e);
+    b.go();
+    // It is late, and the device manager's turn is held.
+    b.pass(6_000);
+    b.ready("first");
+    assert!(b.said("late holds run 1: not ready in time, holding the boot"));
+    assert!(!b.runs("manager"));
+    b.stays = true;
+    give_up(&mut b, "first");
+    assert!(b.runs("manager") && b.runs("holds"));
+
+    // The boot stops in the middle of the device manager's start.
+    let mut b = Boot::new(with_a_key());
+    b.stays = true;
+    b.go();
+    for _ in 0..3 {
+        b.fault("first");
+        b.pass(1_000);
+    }
+    let table = b.table.clone();
+    b.answer = Box::new(move |step| {
+        if let Step::Lend(Run { entry: 1, .. }) = step {
+            table.row(0).unwrap().end(4, FAULT);
+        }
+        well(step)
+    });
+    b.took();
+    b.ready("first");
+    assert!(b.said("boot stopped: first is critical, and nothing more starts"));
+    assert_eq!((b.runs("manager"), b.run_of("manager")), (true, 1));
+    let steps = b.took();
+    let at = |s: Step| steps.iter().position(|x| *x == s).expect("a step");
+    let lent = at(Step::Lend(r(1, 1)));
+    let ends = at(Step::EndJob(r(0, 4)));
+    assert!(lent < ends && ends < at(Step::Issue(r(1, 1))));
+}
+
 #[test]
 fn a_run_that_says_it_failed_is_ended() {
     let mut b = Boot::new(vec![after("a", &[])]);

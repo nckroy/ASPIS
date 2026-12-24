@@ -33,6 +33,8 @@ pub struct Boot<P: Policy = Supervisor> {
     pub steps: Vec<Step>,
     pub log: Vec<String>,
     pub answer: Answer,
+    /// Whether the node stays as it is where others reboot.
+    pub stays: bool,
 }
 
 /// Every step's outcome when all goes well. The process ends by a fault.
@@ -73,6 +75,7 @@ impl<P: Policy> Boot<P> {
             steps: Vec::new(),
             log: Vec::new(),
             answer: Box::new(well),
+            stays: false,
         }
     }
 
@@ -89,7 +92,12 @@ impl<P: Policy> Boot<P> {
                     let outcome = (self.answer)(&step);
                     self.plan.done(self.now, outcome);
                 }
-                Action::Log(line) => self.log.push(line.text(&self.m).to_string()),
+                Action::Log(line) => {
+                    self.log.push(line.text(&self.m).to_string());
+                    if self.stays && matches!(line, Line::Halted { .. }) {
+                        self.plan.stays(self.now);
+                    }
+                }
                 Action::Wait { until } => return until,
             }
         }

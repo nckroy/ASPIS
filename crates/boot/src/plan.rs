@@ -81,6 +81,14 @@
 //! reset, unless the boot is one that may not do that ([`crate::reboots`]).
 //! What runs goes on.
 //!
+//! **A node that stays as it is waits for a person, who may press the power
+//! key.** So two entries may still start there, once each ([`Plan::stays`]):
+//! the device manager, which is the entry with a route `device_authority`, and
+//! the power key's driver, the one with a route `power_key`. The device manager
+//! asks for the driver, as ever. Neither waits for another entry, since what
+//! it waits for may be what failed. One that ends then stays stopped, and one
+//! that made the node stop gets no other start.
+//!
 //! # What the plan ends and starts by itself
 //!
 //! Before it asks the policy what an end means, the plan brings some ends
@@ -1178,6 +1186,9 @@ struct Fixed {
     tied: u16,
     /// Whether it gets something for good: the seed or the pool.
     given: bool,
+    /// Whether the power key needs it, in a node that waits for a person
+    /// ([`Plan::stays`]).
+    for_key: bool,
 }
 
 /// A grant of the manifest's.
@@ -1260,6 +1271,9 @@ struct Live {
     again: bool,
     /// Somebody asked for it to stop, and for nothing since.
     stay: bool,
+    /// It has one more start, though nothing else starts any more
+    /// ([`Plan::stays`]).
+    last_start: bool,
     /// When the policy starts it again.
     restart_at: Option<u64>,
     /// What it lacked when it wasn't started, if it waits for that.
@@ -1334,6 +1348,7 @@ impl Live {
         fault: false,
         again: false,
         stay: false,
+        last_start: false,
         restart_at: None,
         lacks: None,
         failed: None,
@@ -1579,6 +1594,7 @@ impl<P: Policy> Plan<P> {
                 offers: [None; ROUTES],
                 tied: 0,
                 given: false,
+                for_key: false,
             };
             for (w, place) in e.waits.iter().zip(&mut fixed.waits) {
                 *place = Some(match w {
@@ -1603,6 +1619,8 @@ impl<P: Policy> Plan<P> {
                 // disk's key isn't: each run of its entry gets it, and the
                 // root server clears it in a shutdown, so it keeps its own.
                 fixed.given |= matches!(r.resource, Resource::Seed | Resource::Pool);
+                fixed.for_key |=
+                    matches!(r.resource, Resource::DeviceAuthority | Resource::PowerKey);
                 if let Some(o) = r.offer {
                     *place = Some(small(&o.by)?);
                     let binds_again = e.grants.iter().any(|g| g.manager == o.by);
@@ -1741,11 +1759,31 @@ impl<P: Policy> Plan<P> {
         self.no_more = true;
         for i in 0..self.count {
             let live = &mut self.live[i];
+            live.last_start = false;
             live.restart_at = None;
             live.lacks = None;
             live.again = false;
             if live.state == State::Waiting {
                 live.state = State::Stopped(How::NotStarted(Why::NoMoreStarts));
+            }
+        }
+    }
+
+    /// The node stays as it is after [`Line::Halted`], from `now` on, and waits
+    /// for a person. What the power key needs may still start, once: what isn't
+    /// running of it, but for the entry that is why nothing starts. One that
+    /// starts on request and was never asked for waits for that.
+    pub fn stays(&mut self, now: u64) {
+        let cause = self.cause.map(|(entry, _)| entry);
+        for i in (0..self.count).filter(|&i| cause != Some(i)) {
+            let Some(fixed) = self.fixed[i].filter(|f| f.for_key) else {
+                continue;
+            };
+            let live = &mut self.live[i];
+            let is_new = live.state == State::Idle;
+            live.last_start = matches!(live.state, State::Starting | State::Stopped(_)) || is_new;
+            if live.last_start && live.state != State::Starting && (fixed.in_order || !is_new) {
+                live.wait(now);
             }
         }
     }
@@ -1905,6 +1943,7 @@ impl<P: Policy> Plan<P> {
                 }
             }
             Step::Spawn { run, spawn } => {
+                live.last_start = false;
                 live.made.spawned = true;
                 live.spawn = spawn;
                 live.state = State::Running;
@@ -2114,6 +2153,7 @@ impl<P: Policy> Plan<P> {
         self.ending = Some(i);
         let expected = self.fixed(i).map(|f| f.expected).unwrap_or_default();
         let live = &mut self.live[i];
+        live.last_start = false;
         live.state = State::Ending;
         live.how = how;
         live.asked = how == How::Stopped && live.stop == Some(Stop::Wanted);
@@ -2132,8 +2172,8 @@ impl<P: Policy> Plan<P> {
     /// Something is asked of B from outside ([`crate::cells::Row::ask`]).
     fn want(&mut self, now: u64, i: usize, want: Want) {
         let in_order = self.fixed(i).is_some_and(|f| f.in_order);
-        let no_more = self.no_more;
         let live = &mut self.live[i];
+        let no_more = self.no_more && !(live.last_start && want == Want::Start);
         let refused = match want {
             Want::Start if in_order => Some(Refused::NotOnRequest),
             Want::Start | Want::Restart if no_more => Some(Refused::NoMoreStarts),
@@ -2222,7 +2262,7 @@ impl<P: Policy> Plan<P> {
                 return Some(Step::Fault(self.run(i)));
             }
             if let Some(i) = self.starting {
-                if self.no_more {
+                if self.no_more && !self.live[i].last_start {
                     self.fail_start(i, Why::NoMoreStarts);
                 } else if self.live[i].stop.is_some() {
                     self.starting = None;
@@ -2793,7 +2833,7 @@ impl<P: Policy> Plan<P> {
         if let Some(m) = fixed.managers().find(|&m| !self.is_up(m)) {
             return Some(Why::Manager(m));
         }
-        fixed.waits.iter().flatten().find_map(|w| match *w {
+        self.waits(fixed).find_map(|w| match w {
             On::Condition(c) if !self.is_met(c) => Some(Why::Condition(c)),
             _ => None,
         })
@@ -2956,6 +2996,13 @@ impl<P: Policy> Plan<P> {
         }
     }
 
+    /// What the entry waits for. In a node that stays as it is, nothing: what
+    /// it waits for may never come.
+    fn waits(&self, fixed: &Fixed) -> impl Iterator<Item = On> {
+        let waits = (!self.no_more).then_some(fixed.waits);
+        waits.into_iter().flatten().flatten()
+    }
+
     /// Whether the entry can start now.
     fn can_start(&self, now: u64, i: usize) -> Ready {
         let Some(fixed) = self.fixed(i) else {
@@ -2966,7 +3013,7 @@ impl<P: Policy> Plan<P> {
         let mut late = None;
         let mut until: Option<u64> = None;
         let managers = fixed.managers().map(|m| (On::Ready(m), true));
-        let waits = fixed.waits.iter().flatten().map(|w| (*w, false));
+        let waits = self.waits(fixed).map(|w| (w, false));
         for (on, needed) in waits.chain(managers) {
             let standing = match on {
                 On::Ready(e) => self.ready_standing(now, since, e),
@@ -3081,9 +3128,11 @@ impl<P: Policy> Plan<P> {
         }
     }
 
-    /// Whether the entry waits, and isn't held.
+    /// Whether the entry waits, and isn't held. No late entry holds up one that
+    /// may start when nothing else does.
     fn may_start(&self, i: usize) -> bool {
-        self.live[i].state == State::Waiting && !(i == self.turn && self.is_held())
+        let is_held = i == self.turn && !self.no_more && self.is_held();
+        self.live[i].state == State::Waiting && !is_held
     }
 
     /// Begins the first start that can begin, or gives up on one that

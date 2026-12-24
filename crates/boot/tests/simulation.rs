@@ -18,7 +18,8 @@
 //! they wait, and the memory server cuts their jobs off. In one boot of ten
 //! the root server asks some of them whether they still answer, and one of
 //! those stops answering. In half of these boots something else holds the
-//! root server up every few seconds, for good.
+//! root server up every few seconds, for good. In some boots two entries are
+//! those that the power key needs, and a node that would reboot stays as it is.
 //!
 //! After every step of the plan the model checks what it says at each
 //! check. It keeps its own account of what happened, and shares no code
@@ -35,6 +36,9 @@
 //! - no manager is ended more often for leaving one running client without its
 //!   grants than the client's bound says, before one run serves all of them;
 //! - a run that said that it failed never counts as a success;
+//! - after a critical end nothing starts, but for what the power key needs in a
+//!   node that stays: once each, not held up by any wait, and never the entry
+//!   that the node stays for;
 //! - a server that went on without an answer for its `liveness_ms` is ended
 //!   before anything else is asked of it, and none is ended sooner;
 //! - no server goes without an answer for longer than four times its
@@ -574,6 +578,11 @@ struct World {
     starts: bool,
     /// B has seen a critical end, or a critical entry not started.
     halted: bool,
+    /// The entries that the power key needs, if this node stays as it is where
+    /// others reboot.
+    for_key: Vec<usize>,
+    /// Those of them that have a start left after that.
+    last_starts: HashSet<usize>,
     /// Nothing happens any more but what B does.
     quiet: bool,
     spawns: HashSet<u64>,
@@ -636,6 +645,8 @@ impl World {
             ending: None,
             starts: false,
             halted: false,
+            for_key: Vec::new(),
+            last_starts: HashSet::new(),
             quiet: false,
             spawns: HashSet::new(),
             runs: HashSet::new(),
@@ -967,7 +978,8 @@ impl World {
     /// Checks that `i` may start: each wait holds, or is over.
     fn check_waits(&self, i: usize) {
         let since = self.e[i].waits_since.expect("it wasn't waiting to start");
-        for w in self.entry(i).waits.iter() {
+        // A last start waits for nobody but its managers.
+        for w in self.entry(i).waits.iter().filter(|_| !self.halted) {
             match w {
                 Wait::Condition(name) => {
                     let c = self
@@ -1452,7 +1464,8 @@ impl World {
             // Everything else is part of a start: what the last run's end
             // still owes comes first.
             _ => {
-                assert!(!self.halted, "a start goes on after a critical end");
+                let last = self.last_starts.contains(&i);
+                assert!(!self.halted || last, "a start goes on after a critical end");
                 assert!(self.ending.is_none(), "a start goes on during an end");
                 match self.starting {
                     Some(j) => assert_eq!(i, j, "two starts at once"),
@@ -1568,6 +1581,9 @@ impl World {
                 self.starting = None;
                 self.e[i].waits_since = None;
                 self.e[i].said = now;
+                if self.last_starts.remove(&i) {
+                    *self.kinds.entry("started in a node that stays").or_default() += 1;
+                }
             }
             Step::DropGiven { .. } => {}
             Step::Alive { .. } => unreachable!("it takes its own time"),
@@ -1847,6 +1863,7 @@ impl World {
     /// An end is over: nothing of the run may be left.
     fn ended(&mut self, run: Run, how: How) {
         let i = run.entry;
+        self.last_starts.remove(&i);
         assert!(self.e[i].now.is_none(), "a part of e{i} is left");
         assert_eq!(run.run, self.e[i].run);
         let class = self.entry(i).class;
@@ -1954,7 +1971,7 @@ impl World {
             if !begun || self.e[i].waits_since.is_some() || self.e[i].now.is_some() {
                 continue;
             }
-            if !self.e[i].had_turn && self.entry(i).start == Start::InOrder {
+            if !self.e[i].had_turn && self.entry(i).start == Start::InOrder && !self.halted {
                 for j in 0..i {
                     let earlier = self.entry(j).start == Start::InOrder;
                     assert!(!earlier || self.e[j].had_turn, "e{i} before e{j}");
@@ -1969,6 +1986,15 @@ impl World {
             }
             self.restarts.borrow_mut().remove(&i);
         }
+    }
+
+    /// The boot stopped for the end of the entry `cause`, and the node stays as
+    /// it is.
+    fn stays(&mut self, cause: usize) {
+        let runs = |r: &Record| r.now.as_ref().is_some_and(|p| p.spawned);
+        let left = self.for_key.iter().copied();
+        let left = left.filter(|&i| i != cause && !runs(&self.e[i]));
+        self.last_starts = left.collect();
     }
 
     /// B waits, with nothing left to do. So nothing that can start is
@@ -2019,6 +2045,12 @@ impl World {
                     "grant {n} of e{i} isn't whole"
                 );
             }
+        }
+        for &i in &self.last_starts {
+            let idle = plan.view(i).unwrap().state == State::Idle;
+            let asked_for = self.entry(i).start == Start::OnRequest;
+            let waits = !self.needs(i).into_iter().all(|m| self.is_up(m));
+            assert!(idle && asked_for || waits, "e{i} has a start left");
         }
         if self.halted {
             return;
@@ -2187,7 +2219,7 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 51] = [
+const KINDS: [&str; 52] = [
     "hung in a row",
     "may still reset",
     "armed",
@@ -2215,6 +2247,7 @@ const KINDS: [&str; 51] = [
     "with its manager",
     "a restart called off",
     "made to fault",
+    "started in a node that stays",
     "owed, and it never started",
     "started",
     "ready",
@@ -2422,6 +2455,44 @@ fn watch_one(w: &mut World, seed: u64) {
     w.note(format_args!("e{i} drives the watchdog: {dog:?}"));
 }
 
+/// In one run of three, one entry that starts in its turn has the device
+/// manager's route, and one that starts on request the power key's, where there
+/// are such entries. The node then stays as it is where others reboot.
+fn keep_the_key(w: &mut World, seed: u64) {
+    let mut rng = Rng::new(seed ^ 0x9e7);
+    let mut entries: Vec<Entry<'static>> = w.m.entries.iter().collect();
+    if !rng.percent(33) {
+        return;
+    }
+    let kinds = [
+        (Start::InOrder, Resource::DeviceAuthority),
+        (Start::OnRequest, Resource::PowerKey),
+    ];
+    for (start, resource) in kinds {
+        let all = (0..entries.len()).filter(|&i| entries[i].start == start);
+        let all: Vec<usize> = all.collect();
+        if all.is_empty() {
+            continue;
+        }
+        let i = all[rng.below(all.len() as u64) as usize];
+        let e = &mut entries[i];
+        e.routes = seq(e.routes.iter().chain([route("key", resource)]).collect());
+        if resource == Resource::PowerKey {
+            e.stops = StopPhase::Last;
+        }
+        w.for_key.push(i);
+    }
+    let before = std::mem::replace(&mut w.m.entries, seq(entries));
+    if !passes(&w.m) {
+        // Such as one with too many routes, or that another one uses.
+        w.m.entries = before;
+        w.for_key.clear();
+        return;
+    }
+    let who = w.for_key.clone();
+    w.note(format_args!("the power key needs {who:?}"));
+}
+
 /// One run of the simulation. Returns the world as it ended.
 fn simulate(seed: u64, m: Manifest<'static>) -> World {
     assert!(passes(&m), "the manifest passes the checks");
@@ -2430,6 +2501,7 @@ fn simulate(seed: u64, m: Manifest<'static>) -> World {
     hang_for_one(w);
     mute_one(w, seed);
     watch_one(w, seed);
+    keep_the_key(w, seed);
     let m = w.m.clone();
     let policy = Watched::new(&m, w);
     run(w, Plan::new(&m, 1, policy).expect("every name is one"))
@@ -2469,6 +2541,12 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
             }
             Action::Log(line) => {
                 w.line(line);
+                if let Line::Halted { entry } = line
+                    && !w.for_key.is_empty()
+                {
+                    plan.stays(w.now);
+                    w.stays(entry);
+                }
                 waits_in_a_row = 0;
             }
             Action::Wait { until } => {
@@ -2499,6 +2577,7 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                         Some(i) => {
                             plan.no_more_starts();
                             w.halted = true;
+                            w.last_starts.clear();
                             w.ask(i, Asker::Monitor, Want::Stop);
                         }
                         None => {

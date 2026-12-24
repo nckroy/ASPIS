@@ -28,7 +28,7 @@ use aspis_boot::check::{Cores as Online, Flavor, Inputs, ROOT_SHARES, Sums, chec
 #[cfg(aspis_test_build)]
 use aspis_boot::command::Part;
 use aspis_boot::env::{DEADLINE_SCALE, RootKey, deadline_scale, root_key};
-use aspis_boot::manifest::types::Manifest;
+use aspis_boot::manifest::types::{Manifest, Resource};
 use aspis_boot::plan::{Action, Level, Line, Plan};
 use aspis_boot::reboots::{self, Due, Reboots};
 use aspis_boot::settled::Settling;
@@ -464,11 +464,11 @@ struct Supervision {
     scale: u32,
 }
 
-/// What a node says that stays as it is. It names only what works in every
-/// image: the power key's driver logs a press and no more until C72's step 5,
-/// and only a test image has commands on its console.
-const STAYS: &str = "the node stays as it is and waits for a person: once the cause is gone, turn \
-                     its power off and on again. A reset alone leaves it so";
+/// Whether the entry at `entry` says that the power key was pressed.
+fn has_key(m: &Manifest<'_>, entry: usize) -> bool {
+    let e = m.entries.iter().nth(entry);
+    e.is_some_and(|e| e.routes.iter().any(|r| r.resource == Resource::PowerKey))
+}
 
 impl Supervision {
     /// Tells the plan and the log whether the boot is limited, if that has
@@ -508,7 +508,7 @@ impl Supervision {
         if let Some(why) = plan.cause(m) {
             log!(ERROR, "this node would reboot: {why}");
         }
-        log!(ERROR, "{STAYS}");
+        says_that_it_stays(plan, m);
     }
 
     /// The plan wants a reboot. It returns if this boot may not do that.
@@ -535,6 +535,22 @@ impl Supervision {
         );
         shutdown::go(&self.power, Kind::Reset, Reason::FAILURE)
     }
+}
+
+/// What a node says that stays as it is. It names only what works now: a power
+/// cut always does, and the power key while its driver is up. Only a test image
+/// has commands on its console.
+fn says_that_it_stays(plan: &Plan, m: &Manifest<'_>) {
+    let is_up = |i: usize| plan.view(i).is_some_and(|v| v.up);
+    let key = match (0..m.entries.len()).any(|i| has_key(m, i) && is_up(i)) {
+        true => "press its power key, or ",
+        false => "",
+    };
+    log!(
+        ERROR,
+        "the node stays as it is and waits for a person: once the cause is gone, {key}cut its \
+         power, and then start it again"
+    );
 }
 
 /// How long the power's thread has to begin the shutdown that B asks for,
@@ -588,8 +604,19 @@ fn boot(starts: &mut Starts<'_>, mut supervision: Supervision) -> ! {
                     Level::Error => log::Level::ERROR,
                 };
                 log::line(level, format_args!("{}", line.text(m)));
-                if let Line::Halted { .. } = line {
-                    supervision.reboot(plan, m);
+                match line {
+                    Line::Halted { .. } => {
+                        supervision.reboot(plan, m);
+                        // It didn't. What the power key needs may still start.
+                        plan.stays(now_ms());
+                    }
+                    // The key works from here on.
+                    Line::Ready { run }
+                        if supervision.reboots.waits() && has_key(m, run.entry) =>
+                    {
+                        says_that_it_stays(plan, m);
+                    }
+                    _ => {}
                 }
             }
             Action::Wait { until } => {
