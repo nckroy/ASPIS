@@ -1582,7 +1582,7 @@ D164 was added on 2026-12-14, with D163 and D165, when [0081](../decisions/0081-
 **D164. Power management beyond WFI**
 
 - **Decide:** CPU idle states deeper than WFI; taking cores offline and back (CPU hotplug); suspend and hibernate; the Pi 4's thermal throttling.
-- **Why open:** [0081](../decisions/0081-shutdown-reboot-and-power.md) settles D56 for M3 only: M3 idles with WFI, and a resume advances an eventcount that the entropy service waits on (rule 5). [0039](../decisions/0039-no-uefi-runtime-services.md) puts reset and power-off through PSCI (rule 3), and on the Pi 4 `SYSTEM_OFF` only halts the board (Consequences). [0021](../decisions/0021-entropy-before-keys.md), rule 9 reseeds after a resume.
+- **Why open:** [0081](../decisions/0081-shutdown-reboot-and-power.md) settles D56 for M3 only: M3 idles with WFI, and a resume advances an eventcount that the entropy service waits on (rule 5). [0039](../decisions/0039-no-uefi-runtime-services.md) puts reset and power-off through PSCI (rule 3), and on the Pi 4 `SYSTEM_OFF` only halts the board (Consequences). [0021](../decisions/0021-entropy-before-keys.md), rule 9 reseeds after a resume. **Whatever first tells ASPIS of a resume or a restore also has to close a gap in the date:** the time service doesn't know that the machine stood still, so for about 20 seconds, or for good without a hardware clock, the policy decision point can permit by a grant or a token that has ended ([0092](../decisions/0092-the-node-pdp-and-the-policy-service.md), rule 2, proposed).
 - **Options:** none named.
 - **Blocks:** C63, for the Pi 4's thermal throttling; the rest has no chunk yet. **Depends on:** D56.
 

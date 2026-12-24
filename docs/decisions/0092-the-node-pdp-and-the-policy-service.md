@@ -45,9 +45,10 @@ Options weighed:
 2. **The PDP is an active server with one thread, and calls nobody who asks it.** *Built.*
    - [0051](0051-scheduling-timers-and-deadlines.md), rule 3 wants it passive, on its caller's budget, unless a later record says why it can't be. **It can't:** a passive server takes no long messages and calls no other server. AuthZEN's texts are up to 65,536 octets, and the PDP needs the tree and the date. A caller's budget of 1 ms in 20 would also never pay for a long decision ([0090](0090-a-small-std-for-the-policy-engine.md), rule 12).
    - **It calls three servers:** the authorization service, the time service and, at its start, the entropy service. None of them, nor what they call, may ask a PDP anything. Two servers with one thread each would wait for each other. The name service will ask the PDP from C39 on, so the PDP never calls the name service.
-   - **It answers one message, and then does one step of its own work,** also when the next message waits already. There are three sorts of step: one text of new policies is read, the date is asked for, or the replica of the tree takes a step. They take turns, so none can hold up another. A step is one call of at most 1 second, or one piece (rule 12).
-   - **That the tree changed** it hears by looking at the authorization service's eventcount five times a second. A process may not have one bound to its main thread.
+   - **It answers one message, and then does one step of its own work,** also when the next message waits already. There are three sorts of step: one text of new policies is read, the date is asked for, or the replica of the tree takes a step. They take turns, so none can hold up another. A step is one piece (rule 12), or one call of at most 1 second. If the session of that call is gone, closing it can take 1 second more.
+   - **That the tree changed** it hears by looking at the authorization service's eventcount five times a second. A process may not have one bound to its main thread. Each run of the service has an eventcount of its own, and what the new run began with moved none. So the PDP asks for the newest root after each new session, and takes an eventcount that is gone for one that moved. If the service is gone for longer, the PDP tries again after 1 second, then after 2, 4 and so on, and at most 30 seconds apart. A revocation can wait for that try.
    - **The date** is asked for every 10 seconds, and goes on with the node's count in between. It is used for at most 30 seconds. Then the PDP has none. A grant that ends some day gives nothing then, and a session with a token is denied, since nobody knows whether either has ended.
+   - ***Open:* after a restore or a resume of the machine the date can be too early,** by as long as the machine stood still, and the time service doesn't say so ([0088](0088-time-on-a-node-and-between-nodes.md); `now` in `aspis.time/1`). That lasts until the service has read its hardware clock again, some 10 seconds, and for good on a node without one. The PDP's new run starts at once and keeps a date for up to 10 seconds more, so for about 20 seconds it may permit by a grant or a token that has ended meanwhile. No machine that ASPIS runs on tells it of a restore yet, so today only a boot test can bring this about. It has to be closed with the first that does ([D164](../design/design-backlog.md)). The place is the time service, which could have no date after a restore until it has read its clock again.
 3. **A manager may ask about the types that it manages.** *Built.*
    - The role in the manager's bind grant names a row of a table in `crates/policy`: at most 16 object types, and whether it may search. An unknown role is refused at the bind, and so is a bind for the searches where the row doesn't have them.
    - **One row ships,** for the policy service, which asks about `aspis.policy` and may not search. The chunk that brings a manager adds its row.
@@ -152,14 +153,14 @@ Options weighed:
     - **Accounts.** What each call took is written down for its caller afterwards. For each 2 seconds that pass, 1 second is taken off again, in equal parts from all who have something written down. A caller is let in while all of them together have less than 8 seconds, or while it has less than its equal part of 8. So one can go over that by one call.
     - **However many callers ask the slowest questions without end, together they get half of the time.** The kernel hands out waiting calls by priority, but a caller that waits as it was told isn't among them. So whoever has the lowest priority gets the rest. If each caller had half for itself, two would have all of it. In the test, a caller that asks little waits at most 26 seconds beside two such callers with higher priorities, and 30 beside three.
     - **The order of refusals:** the caller's account, then policies that are being read, then a tree that is too old, then the request. Nothing of a request is read before the fourth.
-    - **How long a caller waits, if it comes next:** for the call under way, at most 4 seconds and one piece, and for one step of the PDP's own work. The kernel hands out waiting calls by priority. So the liveness check, which has the highest, comes next. By what was measured that is 5.8 seconds on QEMU on the development Mac, and 5.0 was the longest seen. CI's runners need about 1.6 times that. The check ends a PDP that is silent for 40 seconds, which is four times as long as on such a runner.
+    - **How long a caller waits, if it comes next:** for the call under way, at most 4 seconds and one piece, and for one step of the PDP's own work. The kernel hands out waiting calls by priority. So the liveness check, which has the highest, comes next. By the longest pieces that were measured on QEMU, that is 5.8 seconds on the development Mac alone, and 7.6 beside much other work. The longest turns seen took 5.0 and 6.2. CI's runners need about 1.6 times as long, so 12 seconds. The check ends a PDP that is silent for 40 seconds, over three times that. It has to be more than twice ([0082](0082-supervision-of-system-servers.md), rule 7).
     - **No piece has a proven bound.** The slowest static policy that was found, and that strict validation accepts, takes 13 ms on the development Mac, and 0.3 s on ASPIS. A decision that never ends is ended with the process, by that check.
     - **Whoever may write policies can slow a node down,** up to `limit` for every question. **But not the way back:** no policy that rule 11 lets in is evaluated for long when an administrator asks to change policies. That question took 0.2 to 0.3 ms with only the policies that ship, and as long beside 44 of the slowest. On ASPIS it takes 3 ms beside them. Whoever may write static policies can also change them again and again, and then the PDP reads them all the time and answers nobody. Only the policy service can stop that.
     - **What isn't prevented:** a caller with a high priority that ignores the time it was told, and calls again at once. Each call costs little, but a long message is copied before the account is looked at. Such a caller is a server of the boot manifest's. The liveness check still comes first.
     - **A caller that has seen a newer tree** than the PDP's hears `tree_too_stale` at once, and the replica looks for a new root in the next step, for such callers at most once a second. That there is a newer tree is only its word, and a look can take a second. So a caller whose tree doesn't come is heard again after 1 second, then after 2, 4 and so on, up to 30. Once the tree has the epoch that it asked for, it begins anew. Each caller has its own wait, so one that makes up epochs can't keep out one that is right.
     - **The count of restores** ([0090](0090-a-small-std-for-the-policy-engine.md), rule 8) is looked at before and after each call and each step. After a restore nothing is answered, and the process ends. So it does when the tree in memory is found damaged.
     - **Memory:** the PDP has a heap of 48 MiB, and 56 MiB in all. A tree may have 8 MiB of records, for both servers. So everything fits at its limits at once, and at least 2 MiB stay free ([0090](0090-a-small-std-for-the-policy-engine.md), rule 11). The policy service is to have the same, and nobody measured it.
-    - **Each new fragment has every stored policy and template checked again,** in one call, and meanwhile the policy service does nothing else, revoking included. So a realm has a largest number of templates. 256 was a guess, and is what is built. It should end within 120 seconds, the least `staleness_s` that a realm may set. **By the measurement 256 don't always fit.** At 40 % of a core on ASPIS:
+    - **Each new fragment has every stored policy and template checked again,** in one call, and meanwhile the policy service does nothing else, revoking included. So a realm has a largest number of templates. 256 was a guess, and is what is built. It should end within 120 seconds, the least `staleness_s` that a realm may set. **By the measurement 256 don't always fit.** At 40 % of a core on ASPIS, with the Mac quiet. When it was busy, all of it took about twice as long:
 
       | Templates | Time |
       |---|---|
@@ -182,24 +183,25 @@ Options weighed:
 - **The PDP's program gives every answer that `aspis.pdp/1` can give.** Left of C32: its entry in production's boot manifest, once a node has an authorization service, and publishing the interface.
 - **D75 and D76 have a proposed answer.** They are settled when this record is accepted.
 - **Nobody can use either server as a person in M4.** The token ceiling refuses each request without a token, and tokens come with C38.
-- **Measured on ASPIS, on 2026-12-24:** the PDP in QEMU on the development Mac, with 40 % of a core, while other work ran there. "At most" is of all runs, and the second time is with 66 % of a core. The boots `pdp-times` and `pdp-sizes` repeat it ([0036](0036-qemu-configuration-and-test-builds.md), rule 5):
+- **Measured on ASPIS, on 2026-12-24:** the PDP in QEMU on the development Mac, with 40 % of a core, and in the last column with 66 %. The Mac has 18 cores. "Quiet" is with a load of 3 to 10 on it, from other builds and boots, and "busy" with 11 to 38. The boots `pdp-times` and `pdp-sizes` repeat it ([0036](0036-qemu-configuration-and-test-builds.md), rule 5):
 
-  | What | Time at 40 % | At 66 % |
-  |---|---|---|
-  | A small question of a client's, there and back | 2.2 ms at best | |
-  | An administrator's question beside 44 of the slowest policies | 3 ms, and 60 the first time | 3 ms |
-  | A question of somebody else beside the same policies | 0.5 to 0.6 s | 0.3 s |
-  | 64 ordinary questions in one call | 0.3 to 0.4 s | 0.2 s |
-  | A page of 64 principals | 0.07 s | 0.05 s |
-  | 8 of the slowest static policies that strict validation accepts | 2.1 to 2.3 s | 1.3 to 1.5 s |
-  | One object with 1,024 grants of 1,024 templates | 2.8 to 2.9 s | 1.5 to 1.6 s |
-  | 15 such objects above one another, the most that a tree has room for | 3.2 to 3.6 s | 2.3 to 2.7 s |
-  | **The largest question, with all else at its limits** (`pdp-sizes`) | 2.0 to 3.8 s | |
-  | The longest piece of a question: one object's grants, or a question's entities | 0.7 s | 0.6 s |
-  | The PDP's longest turn, a call and a step of its own | 5.0 s, and 6.2 on a busier machine | |
-  | From a new root to answers from it, with the largest tree of 8 MiB | 13 to 15 s | |
+  | What | At 40 %, quiet | At 40 %, busy | At 66 %, quiet |
+  |---|---|---|---|
+  | A small question of a client's, there and back | 2.2 to 2.8 ms at best | 3.4 to 4.9 ms at best | |
+  | An administrator's question beside 44 of the slowest policies | 3 ms, and 60 the first time | 20 ms, and 120 | 3 ms |
+  | A question of somebody else beside the same policies | 0.5 to 0.6 s | 0.9 s | 0.3 s |
+  | 64 ordinary questions in one call | 0.3 to 0.4 s | 0.8 s | 0.2 s |
+  | A page of 64 principals | 0.07 s | 0.2 s | 0.05 s |
+  | 8 of the slowest static policies that strict validation accepts | 2.1 to 2.3 s | 4.0 s, or `limit` | 1.3 to 1.5 s |
+  | One object with 1,024 grants of 1,024 templates | 2.8 to 2.9 s | `limit` | 1.5 to 1.6 s |
+  | 15 such objects above one another, the most that a tree has room for | 3.2 to 3.6 s | `limit` | 2.3 to 2.7 s |
+  | **The largest question, with all else at its limits** (`pdp-sizes`) | 2.0 to 3.9 s | 2.5 to 5.4 s in the test, which gives it 20. Over 4 s it is `limit` on a node | |
+  | The longest piece: a question's entities | 0.7 s | 1.6 s | 0.6 s |
+  | One object's grants | 0.7 s | 1.1 s | 0.6 s |
+  | The PDP's longest turn, a call and a step of its own | 5.0 s | 6.2 s | |
+  | From a new root to answers from it, with the largest tree of 8 MiB | 13 to 15 s | 19 to 42 s | |
 
-  - **The slowest questions known come close to the limit of 4 seconds.** On a machine that is a little slower they get `limit`, which is a no.
+  - **The slowest questions known come close to the limit of 4 seconds.** On a machine that is busy or a little slower they get `limit`, which is a no.
   - **The heap has 45.0 MB of its 50.3 in use at most,** with everything at its limits and two trees ([0090](0090-a-small-std-for-the-policy-engine.md), rule 11). The most stack that one text needed was 428 KB of 1,048.
 - **Measured on the host, on 2026-12-23,** with ASPIS's heap and half of the program's stack of 1 MiB, one by one:
 
