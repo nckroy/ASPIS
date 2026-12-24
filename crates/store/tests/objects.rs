@@ -375,6 +375,33 @@ fn a_deleted_object_is_gone_for_every_call() {
     assert_eq!(check_volume(&mut store).records.len(), 1);
 }
 
+/// A look at one object says whose it is, and goes no further: a deletion that
+/// nobody committed still has its manager, and one that is committed has none.
+#[test]
+fn a_look_at_one_object_goes_no_further() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    assert_eq!(store.next_owner(None), Ok(None));
+    let [first, second] = [a().min(b()), a().max(b())];
+    store.create(first, 8, PAGE).unwrap();
+    store.create(second, 9, 0).unwrap();
+    assert_eq!(store.next_owner(None), Ok(Some((first, Some(8)))));
+    store.commit(&[first]).unwrap();
+    store.delete(first).unwrap();
+    // A search for what calls can use passes it, and this doesn't.
+    let next = store.next_object(None).unwrap();
+    assert_eq!(next.map(|(id, _)| id), Some(second));
+    assert_eq!(store.next_owner(None), Ok(Some((first, Some(8)))));
+    store.commit(&[first]).unwrap();
+    assert_eq!(store.info().promoting, 1);
+    assert_eq!(store.next_owner(None), Ok(Some((first, None))));
+    assert_eq!(store.next_owner(Some(first)), Ok(Some((second, Some(9)))));
+    assert_eq!(store.next_owner(Some(second)), Ok(None));
+    finish(&mut store);
+    assert_eq!(store.next_owner(None), Ok(Some((second, Some(9)))));
+}
+
 #[test]
 fn another_managers_number_gets_nothing() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);

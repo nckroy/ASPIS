@@ -439,12 +439,33 @@ impl Model {
         }
         assert_eq!(store.next_object(after), Ok(None));
 
+        self.check_owners(store);
+
         if store.info().promoting == 0 {
             let all = self.objects.values().map(Object::reserved);
             let all = all.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
             assert_eq!((store.reserved.pages, store.reserved.octets), all);
         }
         found
+    }
+
+    /// Looks at one object after the other ([`Store::next_owner`]), and finds
+    /// each of these once, with its manager, in the order of their IDs. Any
+    /// other is one whose deletion is committed and not yet done.
+    fn check_owners<D: BlockDevice, S: Source>(&self, store: &mut Store<'_, D, S>) {
+        let (mut owned, mut nobodys) = (Vec::new(), 0);
+        let mut after = None;
+        while let Some((id, owner)) = store.next_owner(after).unwrap() {
+            assert!(after < Some(id), "{id} comes after {after:?}");
+            after = Some(id);
+            match owner {
+                Some(manager) => owned.push((id, manager)),
+                None => nobodys += 1,
+            }
+        }
+        let all = self.objects.iter().map(|(id, o)| (*id, o.manager));
+        assert_eq!(owned, all.collect::<Vec<_>>());
+        assert!(nobodys <= store.info().promoting, "{nobodys} are nobody's");
     }
 }
 

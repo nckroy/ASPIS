@@ -144,6 +144,27 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         Ok(None)
     }
 
+    /// Looks at one object: the first after `after`, or the first of all, in
+    /// the order of their IDs. Says whose it is, as [`owner`](Self::owner)
+    /// does. An object whose deletion is committed is nobody's, `None`, for as
+    /// long as something of it is left in the tree.
+    ///
+    /// So a caller that searches for a manager's objects can stop after any of
+    /// them, however many of the others there are.
+    /// [`next_object`](Self::next_object) passes over every deleted one in the
+    /// same call.
+    pub fn next_owner(
+        &mut self,
+        after: Option<ObjectId>,
+    ) -> Result<Option<(ObjectId, Option<u32>)>, Error> {
+        let from = after.map_or(Key::MIN, past);
+        let Some((key, _)) = self.engine.tree.at_or_after(&from)? else {
+            return Ok(None);
+        };
+        let id = key.object;
+        Ok(Some((id, self.owner(id)?)))
+    }
+
     /// Makes the object longer, with zeros, or shorter, uncommitted.
     ///
     /// `NoSpace` if it grows and the volume can't reserve the space.
