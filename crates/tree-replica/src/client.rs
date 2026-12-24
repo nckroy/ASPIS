@@ -15,9 +15,11 @@
 //! its own. The client asks for it right after the bind, before the call that
 //! the bind was for, and gives it to its owner. **The order matters:** the
 //! owner reads its count, or binds it to its thread, then the replica asks for
-//! the newest root, and then the owner waits. So it misses no change. If it
-//! missed one all the same, the tree would be late and never wrong: the
-//! replica asks again by itself.
+//! the newest root, and then the owner waits. So it misses no change. **The
+//! call that the bind was for needn't be that question,** so whoever makes no
+//! use of [`Bell`](crate::bell::Bell) has to see to it. If a change is missed
+//! all the same, the tree is late and never wrong: the replica asks again by
+//! itself.
 //!
 //! **Nothing that the service says is believed here.** The replica checks it.
 //! What the client adds is [`Client::trouble`], why the last call got no

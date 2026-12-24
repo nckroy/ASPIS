@@ -14,7 +14,9 @@
 //!   proofs. So a program that needs only that keeps no tree.
 //! - [`source`]: the traits for the service that they read from, and for the
 //!   date.
-//! - `client`, a feature: the source over a session of `aspis.tree/1`.
+//! - `client`, a feature: the source over a session of `aspis.tree/1`, and
+//!   `bell` with it, for an owner that has to look whether there is a newer
+//!   root.
 //!
 //! **It has no thread and no storage.** Its owner calls `step` with the time
 //! of its monotonic clock, whenever [`Next`] says so and when the service's
@@ -37,6 +39,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "client")]
+pub mod bell;
 pub mod certificates;
 #[cfg(feature = "client")]
 pub mod client;

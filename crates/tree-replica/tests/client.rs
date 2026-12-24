@@ -21,6 +21,7 @@ use aspis_session::{
 use aspis_tree::Key;
 use aspis_tree_replica::{
     Next, Pins, Problem, Replica, Roots, Seen,
+    bell::{Bell, LOOK},
     client::{CALL, Client, Failure, ROOM, Trouble},
     source::{Both, Refused, Source},
     tree::Held,
@@ -53,11 +54,19 @@ type World<F> = Both<Client<'static, Thread, F>, Model>;
 struct Program<F> {
     site: Site,
     told: Told,
+    /// Of the same sessions. Only [`Program::looks`] uses it.
+    bell: Rc<Bell<Thread>>,
     replica: Replica<World<F>>,
 }
 
 fn program(site: &Site) -> Program<impl FnMut(CSlot) + use<>> {
-    let (told, tell) = telling();
+    let (told, mut tell) = telling();
+    let bell = Rc::new(Bell::new(site.client.clone()));
+    let too = bell.clone();
+    let tell = move |changed| {
+        tell(changed);
+        too.tell(changed);
+    };
     let world = Both {
         source: site.source(tell),
         clock: site.model.clone(),
@@ -73,6 +82,7 @@ fn program(site: &Site) -> Program<impl FnMut(CSlot) + use<>> {
     Program {
         site: site.clone(),
         told,
+        bell,
         replica: Replica::new(roots, BOUNDS, 1),
     }
 }
@@ -125,6 +135,29 @@ impl<F: FnMut(CSlot)> Program<F> {
                 }
             }
         }
+    }
+
+    /// Goes on as a program does that looks at the eventcount, until it has this
+    /// epoch, for so many milliseconds at most.
+    #[track_caller]
+    fn looks(&mut self, epoch: u64, most: u64) {
+        let began = self.site.node.now();
+        for _ in 0..50_000 {
+            let now = self.site.now();
+            if let Next::At(at) = self.bell.next(self.replica.next(now), now)
+                && at > now
+            {
+                if self.epoch() == Some(epoch) {
+                    return;
+                }
+                let took = self.site.node.now() - began;
+                assert!(took <= most, "{:?}", self.replica.problem());
+                self.site.client.sleep_until(at.0.div_ceil(MS));
+                continue;
+            }
+            self.bell.step(&mut self.replica, now);
+        }
+        panic!("it never comes to rest");
     }
 
     fn epoch(&self) -> Option<u64> {
@@ -539,6 +572,189 @@ fn no_change_is_missed() {
     site.restart();
     p.until(2, 60);
     assert_eq!(p.told.borrow().len(), 2);
+}
+
+/// One look, in counts.
+const A_LOOK: u64 = LOOK / MS;
+
+/// **A program that looks at the eventcount** hears of a new epoch at its next
+/// look, whatever it does when that comes.
+#[test]
+fn a_look_misses_no_change() {
+    let calls = {
+        let site = site();
+        let mut p = program(&site);
+        p.looks(1, 0);
+        site.model.calls().len()
+    };
+    assert!(calls > 4);
+    for n in 0..calls {
+        let site = site();
+        let mut p = program(&site);
+        let of = site.clone();
+        site.model.hook(move |model, number, _| {
+            if number == n {
+                model.make(&person(1));
+                of.advance();
+            }
+            Fate::Well
+        });
+        p.looks(2, A_LOOK);
+        p.is_whole();
+        // And of one that comes while it rests.
+        site.client.sleep_until(site.node.now() + 7);
+        site.model.at().make(&person(2));
+        site.advance();
+        p.looks(3, A_LOOK);
+        site.model.at().make(&person(3));
+        site.advance();
+        p.looks(4, A_LOOK);
+    }
+}
+
+/// **A new run of the service, and then a change.** The first run's eventcount
+/// never moved, or did, and the new one's stands at 0 as well.
+#[test]
+fn a_look_tells_a_dead_eventcount_from_one_at_nothing() {
+    for moved in [false, true] {
+        for rests in [0, 1, 3 * A_LOOK] {
+            let site = site();
+            let mut p = program(&site);
+            p.looks(1, 0);
+            let mut epoch = 1;
+            if moved {
+                site.model.at().make(&person(1));
+                site.advance();
+                p.looks(2, A_LOOK);
+                epoch = 2;
+            }
+            site.restart();
+            // It may have a session with the new run by the time of the change.
+            if rests > 0 {
+                p.looks(epoch, 0);
+                site.client.sleep_until(site.node.now() + rests);
+                p.looks(epoch, 0);
+            }
+            site.model.at().make(&person(9));
+            site.advance();
+            p.looks(epoch + 1, A_LOOK);
+            p.is_whole();
+            assert_eq!(p.told.borrow().len(), 2);
+        }
+    }
+    // While nobody serves, it looks at nothing and waits as the replica says.
+    let site = site();
+    let mut p = program(&site);
+    p.looks(1, 0);
+    site.stop();
+    site.model.at().make(&person(1));
+    site.called();
+    p.replica.changed();
+    let end = site.node.now() + 20_000;
+    while site.node.now() < end {
+        let now = site.now();
+        match p.bell.next(p.replica.next(now), now) {
+            Next::At(at) if at > now => {
+                site.client.sleep_until(at.0.div_ceil(MS));
+            }
+            _ => p.bell.step(&mut p.replica, now),
+        }
+    }
+    let called = site.called().len();
+    assert!((3..=10).contains(&called), "{called} calls");
+}
+
+/// **At each call of a change that is followed** the service starts again, and
+/// the new run begins with one more epoch. Its eventcount never moves, and the
+/// session may be made for any call.
+#[test]
+fn a_look_hears_of_what_a_new_run_begins_with() {
+    // How many calls the change takes.
+    let calls = {
+        let site = site_in_parts();
+        let mut p = program(&site);
+        p.looks(12, 0);
+        site.called();
+        change_in_parts(&site);
+        p.looks(13, A_LOOK);
+        site.called()
+    };
+    assert_eq!(calls[0], NEWEST);
+    assert!(calls.iter().any(|call| *call != NEWEST));
+    for n in 0..calls.len() {
+        let site = site_in_parts();
+        let mut p = program(&site);
+        p.looks(12, 0);
+        change_in_parts(&site);
+        fn at(site: Site, n: usize) {
+            let client = site.client.clone();
+            client.before(
+                |op| matches!(op, Op::Call(_)),
+                move || {
+                    if n > 0 {
+                        at(site, n - 1);
+                    } else {
+                        site.model.at().make(&person(20));
+                        site.restart();
+                    }
+                    None
+                },
+            );
+        }
+        at(site.clone(), n);
+        p.looks(14, A_LOOK);
+        p.is_whole();
+        assert_eq!(p.told.borrow().len(), 2, "at call {n}");
+        // Then it is quiet again: a look costs no call.
+        site.called();
+        site.client.sleep_until(site.node.now() + 5 * A_LOOK);
+        p.looks(14, 0);
+        assert!(site.called().is_empty(), "at call {n}");
+    }
+}
+
+/// An epoch whose changes come in several parts.
+fn change_in_parts(site: &Site) {
+    site.model.at().make(&long(3_000));
+    site.advance();
+}
+
+/// A service that ends at each question for the newest root is asked at the
+/// replica's pace, and not at once again and again.
+#[test]
+fn a_look_doesnt_hurry_after_a_service_that_keeps_ending() {
+    fn always(site: Site) {
+        let client = site.client.clone();
+        assert_eq!(site.grant().address, GRANT);
+        client.before(
+            // A bind has the same number, on the grant.
+            |op| matches!(op, Op::Call(sent) if sent.on != GRANT && sent.method() == NEWEST),
+            move || {
+                site.restart();
+                always(site);
+                Some(Fault::Exit)
+            },
+        );
+    }
+    let site = site();
+    let mut p = program(&site);
+    always(site.clone());
+    let end = site.node.now() + 20_000;
+    for _ in 0..1_000 {
+        let now = site.now();
+        if site.node.now() >= end {
+            break;
+        }
+        match p.bell.next(p.replica.next(now), now) {
+            Next::At(at) if at > now => {
+                site.client.sleep_until(at.0.div_ceil(MS));
+            }
+            _ => p.bell.step(&mut p.replica, now),
+        }
+    }
+    assert!(site.node.now() >= end, "it asks without a pause");
+    let binds = site.called().iter().filter(|m| **m == BIND).count();
+    assert!((3..=10).contains(&binds), "{binds} binds");
 }
 
 /// Whatever it lies in, no tree of its making is used, and the replica says
