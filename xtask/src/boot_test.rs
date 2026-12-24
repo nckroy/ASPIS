@@ -151,8 +151,8 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 12 of a change's 21 minutes on the development Mac, and 35 of the
-    /// night's 47. `ci.yml` and `nightly.yml` say what each job takes.
+    /// 18 of a change's 28 minutes on the development Mac. `ci.yml` and
+    /// `nightly.yml` say what each job takes.
     fn shard(self) -> usize {
         match self {
             Images::Devices
@@ -166,7 +166,8 @@ impl Images {
             | Images::StorePower
             | Images::StoreMemory
             | Images::StorePressure
-            | Images::Servers => 2,
+            | Images::Servers
+            | Images::Net => 2,
             _ => 1,
         }
     }
