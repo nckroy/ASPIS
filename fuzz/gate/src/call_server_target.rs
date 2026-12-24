@@ -41,10 +41,12 @@
 //!    badge has ended;
 //! 7. the kernel's own message never gets an error reply, and the reply
 //!    objects held are counted;
-//! 8. at the end every session ends, and nothing is left: no answer, no
+//! 8. the badges of an answer that nobody got end when no retry can ask for
+//!    them, and not before. So does a grant that allows nothing yet;
+//! 9. at the end every session ends, and nothing is left: no answer, no
 //!    mark, no stream, and no slot more than at the start.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use aspis_call::{
     MAX_CAPS, MAX_INLINE,
@@ -91,7 +93,9 @@ pub mod op {
     /// `badge method how n id deadline(u16) fate`, then what each
     /// capability is. A bind's `how` picks the groups it asks for.
     pub const SHAPED: u8 = 0;
-    /// `badge caps`, then the message's octets.
+    /// `badge caps`, then the message's octets. Of `caps`, bit 7 says that a
+    /// body in memory comes too, bit 6 that nobody gets the answer, and the
+    /// rest, modulo 5, how many capabilities do.
     pub const RAW: u8 = 1;
     /// `counts(u32)`: the clock goes on.
     pub const PASS: u8 = 2;
@@ -144,6 +148,8 @@ pub const SERVER_KINDS: &[&str] = &[
     "minted",
     "allowed",
     "minter-ended",
+    "mint-ended",
+    "mint-asker-ended",
     // What a message is, and what it got.
     "raw-refused",
     "raw-accepted",
@@ -164,6 +170,9 @@ pub const SERVER_KINDS: &[&str] = &[
     "reply-spilled",
     "gave-3",
     "lost",
+    "unheard-ended",
+    "unheard-expired",
+    "unheard-closed",
     "method-0",
     // Long bodies, and the buffers for them.
     "stored",
@@ -343,8 +352,33 @@ struct Lent {
 /// answer, and how many methods the message ran, before they are checked.
 pub type Wrong<'w> = &'w dyn Fn(&mut Vec<u8>, &mut u32);
 
+/// What the server hears of an answer that nobody got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// Which answer it was, as the transport says it.
+    Right,
+    /// Nothing, as if the transport had forgotten.
+    Nothing,
+    /// Not that the answer is kept.
+    NotKept,
+}
+
+/// The kept answer of a mint, whose grant allows nothing yet.
+struct Mint {
+    number: u32,
+    /// The badge and the request ID that asked.
+    by: u64,
+    id: [u8; 16],
+    /// When no retry can come any more.
+    expires: u64,
+    token: Option<ConfirmToken>,
+    /// Nobody got it the last time that it was sent.
+    unheard: bool,
+}
+
 struct World<'w> {
     wrong: Wrong<'w>,
+    told: Told,
     desk: Desk,
     limits: Limits,
     /// None once the server took something that the model has no words for.
@@ -353,8 +387,14 @@ struct World<'w> {
     minter: u64,
     /// The first three grants', minted or not.
     grants: Vec<u64>,
-    /// The numbers of all that were.
+    /// The numbers of all that are there.
     minted: Vec<u32>,
+    /// Those that ended.
+    gone: BTreeSet<u32>,
+    /// The answers that gave them, as long as they matter.
+    mints: Vec<Mint>,
+    /// The badges of the session that mints.
+    minters: Vec<u64>,
     /// The badges that clients had, the newest last.
     sessions: Vec<u64>,
     streams: VecDeque<Watched>,
@@ -381,7 +421,7 @@ enum Fate {
 }
 
 impl World<'_> {
-    fn new(first: u8, wrong: Wrong<'_>) -> World<'_> {
+    fn new(first: u8, wrong: Wrong<'_>, told: Told) -> World<'_> {
         let (limits, variant) = (profile(first), first / 3 % 3);
         let mut desk = Desk::new(limits);
         let port = desk.port.clone();
@@ -420,12 +460,16 @@ impl World<'_> {
         let minter = desk.badge(minter).0;
         World {
             wrong,
+            told,
             desk,
             limits,
             model: Some(model),
             minter,
             grants,
             minted,
+            gone: BTreeSet::new(),
+            mints: Vec::new(),
+            minters: vec![minter],
             sessions: Vec::new(),
             streams: VecDeque::new(),
             counts: BTreeMap::new(),
@@ -485,7 +529,7 @@ impl World<'_> {
             op::RAW => {
                 let badge = self.badge(at(0));
                 let caps = p.get(2..).unwrap_or(&[]);
-                let n = usize::from(at(1) % 5).min(caps.len());
+                let n = usize::from((at(1) & 0x3F) % 5).min(caps.len());
                 let (picks, octets) = caps.split_at(n);
                 let mut caps: Vec<_> = picks.iter().map(|n| self.cap(*n)).collect();
                 let octets = &octets[..octets.len().min(2048)];
@@ -494,7 +538,11 @@ impl World<'_> {
                     let object = self.desk.port.new_body(&vec![0x5A; 1200], false);
                     caps.push((self.desk.port.arrive(object), Some(object)));
                 }
-                self.message(badge, octets, caps, None, Fate::Confirmed, sample);
+                let fate = match at(1) & 0x40 {
+                    0 => Fate::Confirmed,
+                    _ => Fate::Lost,
+                };
+                self.message(badge, octets, caps, None, fate, sample);
             }
             op::PASS => {
                 let by = u32::from_be_bytes([at(0), at(1), at(2), at(3)]);
@@ -684,6 +732,7 @@ impl World<'_> {
         let brought = caps.len();
         let (caps, made): (Vec<_>, Vec<_>) = caps.into_iter().unzip();
         let from = self.now();
+        self.end_mints(from);
         let anyone = self.desk.net.borrow().core.knows(badge);
         let (came, ran) = {
             let mut net = self.desk.net.borrow_mut();
@@ -764,14 +813,11 @@ impl World<'_> {
             to: self.now(),
             ran,
         };
-        // A grant is there from now on, whether anyone has the answer.
-        for c in &got.caps {
-            if let Some(BadgeKind::Grant(n)) = port.badge(*c).and_then(Badge::kind)
-                && !self.minted.contains(&n)
-            {
-                self.minted.push(n);
-            }
+        if self.minters.contains(&badge) {
+            self.minted(badge, octets, &got, fate, confirm);
         }
+        self.end_mints(from);
+        self.check_grants();
         if badge == self.minter {
             self.saw_minter(&got);
         }
@@ -798,12 +844,23 @@ impl World<'_> {
             }
             (None, _) => {}
         }
+        self.saw_ended();
         port.take_readied();
         if let Some(c) = spare {
             port.client_delete_any(c);
         }
         if fate == Fate::Lost {
             self.kinds.push("lost");
+            let badges = got.caps.iter().filter_map(|c| port.badge(*c));
+            if let Some(m) = &mut self.model {
+                m.unheard(confirm.and(birth), badges);
+            }
+            let core = &mut self.desk.net.borrow_mut().core;
+            match self.told {
+                Told::Right => core.unheard(confirm),
+                Told::Nothing => {}
+                Told::NotKept => core.unheard(None),
+            }
         } else {
             self.learn(badge, octets, &got);
         }
@@ -822,6 +879,90 @@ impl World<'_> {
             if self.tokens.len() > 16 {
                 self.tokens.pop_front();
             }
+        }
+    }
+
+    /// What the session that mints was answered.
+    fn minted(
+        &mut self,
+        by: u64,
+        octets: &[u8],
+        got: &Got,
+        fate: Fate,
+        token: Option<ConfirmToken>,
+    ) {
+        let Ok(Message::Request(r)) = Message::decode(octets) else {
+            return;
+        };
+        let (id, unheard) = (r.head.id.0, fate == Fate::Lost);
+        for b in got.caps.iter().filter_map(|c| self.desk.port.badge(*c)) {
+            let Some(BadgeKind::Grant(number)) = b.kind() else {
+                self.minters.push(b.0);
+                continue;
+            };
+            if got.replayed {
+                let mut all = self.mints.iter_mut();
+                if let Some(m) = all.find(|m| (m.by, m.id) == (by, id)) {
+                    m.unheard = unheard;
+                }
+                continue;
+            }
+            assert!(!self.minted.contains(&number), "{number} is given twice");
+            self.minted.push(number);
+            self.mints.push(Mint {
+                number,
+                by,
+                id,
+                expires: match r.head.deadline {
+                    0 => self.now() + T.window,
+                    d => d + T.allowance,
+                },
+                token,
+                unheard,
+            });
+        }
+        // Whoever allows it something knows it, with its answer or without.
+        if got.method == minter::allow::NUMBER && got.is_reply() {
+            let n = r
+                .body
+                .inline()
+                .first_chunk()
+                .map(|n| u32::from_be_bytes(*n));
+            self.mints.retain(|m| Some(m.number) != n);
+        }
+    }
+
+    /// The grants of answers that nobody got, and that nobody can ask for any
+    /// more at `now`, end with this message.
+    fn end_mints(&mut self, now: u64) {
+        let net = self.desk.net.borrow();
+        let (mut kinds, mut ended) = (Vec::new(), Vec::new());
+        self.mints.retain(|m| {
+            let how = match now > m.expires {
+                true => "mint-ended",
+                false if !net.core.knows(m.by) => "mint-asker-ended",
+                false => return true,
+            };
+            if m.unheard {
+                kinds.push(how);
+                ended.push(m.number);
+            }
+            false
+        });
+        self.minted.retain(|n| !ended.contains(n));
+        self.gone.extend(ended);
+        self.kinds.extend(kinds);
+    }
+
+    /// The grants that are there are those that the script knows.
+    fn check_grants(&self) {
+        let net = self.desk.net.borrow();
+        let reg = net.core.registry();
+        for n in &self.minted {
+            assert!(reg.grant_of(*n).is_some(), "grant {n} ended");
+        }
+        for n in self.gone.iter().filter(|n| !self.minted.contains(n)) {
+            assert!(reg.grant_of(*n).is_none(), "grant {n} stays");
         }
     }
 
@@ -1054,6 +1195,9 @@ impl World<'_> {
         let now = self.now();
         let port = self.desk.port.clone();
         let went = self.desk.net.borrow_mut().core.confirmed(t, &port);
+        if went {
+            self.mints.retain(|m| m.token != Some(t));
+        }
         self.kinds
             .push(if went { "confirmed" } else { "confirmed-late" });
         if let (Some(m), Some(birth)) = (&mut self.model, birth)
@@ -1167,6 +1311,16 @@ impl World<'_> {
         );
         if let Some(m) = &mut self.model {
             m.tick(now);
+        }
+        self.end_mints(now);
+        self.check_grants();
+        self.saw_ended();
+    }
+
+    /// Names how the badges that nobody has ended.
+    fn saw_ended(&mut self) {
+        if let Some(m) = &mut self.model {
+            self.kinds.extend(m.took_back());
         }
     }
 
@@ -1306,11 +1460,11 @@ fn records(mut script: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     })
 }
 
-fn run_server(data: &[u8], wrong: Wrong<'_>) -> Vec<&'static str> {
+fn run_server(data: &[u8], wrong: Wrong<'_>, told: Told) -> Vec<&'static str> {
     let Some((&first, script)) = data.split_first() else {
         return vec![];
     };
-    let mut w = World::new(first, wrong);
+    let mut w = World::new(first, wrong, told);
     for (i, (op, payload)) in records(script).enumerate() {
         if i == RECORDS {
             w.kinds.push("too-many-records");
@@ -1327,17 +1481,23 @@ fn run_server(data: &[u8], wrong: Wrong<'_>) -> Vec<&'static str> {
 
 /// `call-server`: a script against a server's runtime (module docs).
 pub fn server(data: &[u8]) {
-    run_server(data, &|_, _| {});
+    run_server(data, &|_, _| {}, Told::Right);
 }
 
 /// [`server`], against a wrong server (`tests/oracles.rs`).
 pub fn server_with(data: &[u8], wrong: Wrong<'_>) {
-    run_server(data, wrong);
+    run_server(data, wrong, Told::Right);
+}
+
+/// [`server`], against one that hears something else of the answers that nobody
+/// got (`tests/oracles.rs`).
+pub fn server_told(data: &[u8], told: Told) {
+    run_server(data, &|_, _| {}, told);
 }
 
 /// The kinds an input reaches in `call-server`.
 pub fn server_kinds(data: &[u8]) -> Vec<&'static str> {
-    run_server(data, &|_, _| {})
+    run_server(data, &|_, _| {}, Told::Right)
 }
 
 /// A script, record by record.
@@ -1367,6 +1527,11 @@ impl Script {
 
     fn pass(self, counts: u32) -> Script {
         self.add(op::PASS, &counts.to_be_bytes())
+    }
+
+    /// The same, whose answer nobody gets.
+    fn lost(self, badge: u8, pick: u8, id: u8) -> Script {
+        self.add(op::SHAPED, &[badge, pick, 0, 0, id, 0, 0, 3])
     }
 
     fn raw(self, badge: u8, caps: &[u8], octets: &[u8]) -> Script {
@@ -1501,6 +1666,28 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
         let s = s.shaped(7, 16, 0, 0, 5).shaped(7, 15, 0, 0, 6);
         let s = s.shaped(7, 0, 0, 0, 5).add(op::END, &[0]).bound();
         (0..7).fold(s, |s, b| s.shaped(b, 0, 0, 0, 9))
+    });
+    // Badges in answers that nobody got: one that isn't kept, and some that
+    // are until they expire.
+    add("lost-badges", {
+        let s = (0..10).fold(new(), |s, i| s.lost(7, 14, 5 + i));
+        (0..3).fold(s, |s, i| {
+            let s = s.lost(7, 5, 20 + i).lost(0, 12, 30 + i);
+            s.shaped(7, 1, 0, 0, 40 + i).pass(61_000)
+        })
+    });
+    // One that a retry gets. Then its answer is lost once more, and with it
+    // go those that nobody got through it.
+    add("lost-then-had", {
+        let s = new().lost(7, 5, 5).shaped(7, 5, 0, 0, 5).pass(61_000);
+        let s = s.shaped(8, 1, 0, 0, 6).lost(7, 5, 7).shaped(7, 5, 0, 0, 7);
+        let s = s.lost(7, 5, 7).lost(9, 5, 8).lost(9, 14, 9);
+        s.pass(61_000).shaped(9, 1, 0, 0, 10).shaped(8, 1, 0, 0, 11)
+    });
+    // The badge that asked goes.
+    add("lost-then-closed", {
+        let s = new().shaped(0, 12, 0, 0, 2).lost(7, 5, 5).lost(7, 5, 6);
+        s.shaped(7, 15, 0, 0, 7).shaped(8, 1, 0, 0, 8)
     });
     add("no-room", {
         [4, 5, 6, 7, 14, 22].iter().fold(new(), |s, &pick| {
@@ -1652,6 +1839,39 @@ pub fn server_seeds() -> Vec<(String, Vec<u8>)> {
             .fold(s, |s, how| s.shaped(8, 12, *how, 0, 20 + how));
         let s = s.shaped(9, 10, 0, 0, 9).shaped(9, 0, 0, 0, 10);
         ask(ask(s, 3, 2, &ends(7)), 4, 2, &ends(0)).shaped(9, 10, 0, 0, 11)
+    });
+    let lost = |s: Script, badge: u8, id: u8, body: &[u8]| {
+        let octets = request(1, RequestId([id; 16]), 0, body);
+        s.add(op::RAW, &[&[badge, 0x40][..], &octets].concat())
+    };
+    // Its number is free again, and it isn't once a retry has the answer.
+    add("mint-lost", {
+        let s = (0..3).fold(Script::new(two).bound(), |s, i| {
+            // The number is in use as long as a retry can come.
+            let s = lost(s, 5, 1 + i, &mint(7)).pass(59_000);
+            let s = ask(s, 0x10 + i, 1, &mint(7));
+            let s = lost(s, 5, 1 + i, &mint(7)).pass(2_000);
+            s.shaped(7, 1, 0, 0, 5 + i)
+        });
+        let s = ask(lost(s, 5, 8, &mint(7)), 8, 1, &mint(7));
+        let s = s.pass(61_000).shaped(7, 1, 0, 0, 9);
+        ask(s, 9, 1, &mint(7)).add(op::KERNEL, &[1, 1])
+    });
+    // One that is allowed something stays.
+    add("mint-lost-and-allowed", {
+        let s = lost(Script::new(two).bound(), 5, 1, &mint(7));
+        let s = ask(s, 2, 3, &allow(7, counter, 1, None));
+        let s = s.pass(61_000).add(op::KERNEL, &[1, 1]);
+        ask(s, 3, 1, &mint(7))
+    });
+    add("mint-lost-by-a-dup", {
+        let of = |p: ProtocolRequest| p.method().number();
+        let dup = of(ProtocolRequest::SessionDup);
+        let close = of(ProtocolRequest::SessionClose);
+        let s = ask(Script::new(two), 1, dup, &[]);
+        let s = lost(s, 7, 2, &mint(7));
+        let s = s.raw(7, &[], &request(close, RequestId([3; 16]), 0, &[]));
+        ask(s, 4, 1, &mint(7))
     });
     add("minter-no-room", {
         (0..2).fold(Script::new(two), |s, room| {

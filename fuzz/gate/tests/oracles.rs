@@ -862,7 +862,7 @@ fn call_stream_checks_catch_wrong_codecs() {
 /// `call-server`'s checks, against servers that answer wrongly.
 #[test]
 fn call_server_checks_catch_a_wrong_server() {
-    use fuzz_gate::call_server_target::{Wrong, server_seeds, server_with};
+    use fuzz_gate::call_server_target::{Told, Wrong, server_seeds, server_told, server_with};
     common::on_big_stack(|| {
         let seeds = server_seeds();
         // Whether a wrong server fails some seed. The right one passes all.
@@ -871,6 +871,20 @@ fn call_server_checks_catch_a_wrong_server() {
             all.any(|(_, d)| panics(|| server_with(d, wrong)))
         };
         assert!(!caught(&|_, _| {}));
+        // One that doesn't hear that nobody got an answer keeps the badges in
+        // it, and one that takes it for an answer it didn't keep ends them, or
+        // none, whatever a retry finds.
+        for told in [Told::Nothing, Told::NotKept] {
+            let fails = |name: &str| {
+                let (_, d) = seeds.iter().find(|s| s.0 == name).unwrap();
+                panics(|| server_told(d, told))
+            };
+            for name in ["lost-then-closed", "mint-lost", "mint-lost-by-a-dup"] {
+                assert!(fails(name), "{name}, {told:?}");
+            }
+            let unkept = fails("lost-badges");
+            assert!(unkept, "{told:?}");
+        }
         // A method runs twice, or a refused one runs.
         assert!(caught(&|_, ran| *ran *= 2));
         assert!(caught(&|a, ran| *ran |= u32::from(a[1] == 3)));
@@ -1000,6 +1014,37 @@ fn call_client_checks_catch_a_wrong_runtime() {
         assert!(caught(&|s, _| second(s, moves)));
         assert!(caught(&|s, _| by_hand(s, flip)));
         assert!(caught(&|s, _| by_hand(s, moves)));
+
+        // A request that is too long, or that there is no memory for: it says
+        // that it was sent, that it may have run, that there is a retry, or
+        // the other reason. And one that is as long as may be is refused.
+        for why in ["too_large", "no_memory"] {
+            let refused = |seen: &Seen| seen.name == Some(why);
+            assert!(caught(&|_, seen| seen.ok |= refused(seen)));
+            assert!(caught(&|_, seen| {
+                if refused(seen) {
+                    seen.outcome = Outcome::Indeterminate;
+                }
+            }));
+            assert!(caught(&|_, seen| {
+                if refused(seen) {
+                    seen.name = Some("internal");
+                }
+            }));
+        }
+        let too_large = |len: usize| {
+            move |s: &mut Vec<Send>, seen: &mut Seen| {
+                let long = |s: &Send| s.long.as_ref().is_some_and(|b| b.len() == len);
+                if s.iter().any(long) || s.iter().any(|s| s.octets.len() == len) {
+                    s.clear();
+                    seen.ok = false;
+                    (seen.outcome, seen.name, seen.sent) =
+                        (Outcome::Refused, Some("too_large"), None);
+                }
+            }
+        };
+        assert!(caught(&too_large(8_192)));
+        assert!(caught(&too_large(960)));
 
         // A reply in memory that it calls unusable, or reads as empty, and
         // capabilities that it hands out in the wrong order.

@@ -743,6 +743,20 @@ pub fn call<'c, C: Channel<Cap = Cap>>(
     ask: Ask,
     args: &'c [CapArg<'c, Cap>],
 ) -> Result<Gave, Failed> {
+    let more = if method == STORE { ask.n } else { 0 };
+    call_filled(chan, method, opts, ask, more, args)
+}
+
+/// The same, with this many octets of [`filling`] after what it asks. Only
+/// `store` takes any.
+pub fn call_filled<'c, C: Channel<Cap = Cap>>(
+    chan: &mut C,
+    method: u16,
+    opts: &CallOptions,
+    ask: Ask,
+    more: u32,
+    args: &'c [CapArg<'c, Cap>],
+) -> Result<Gave, Failed> {
     let m = COUNTER.method(method).unwrap();
     let encode = |w: &mut Writer<'_>, _: &EncodeCx, caps: &mut dyn CapSink<'c, CapArg<'c, Cap>>| {
         w.u8(ask.how)?;
@@ -751,10 +765,7 @@ pub fn call<'c, C: Channel<Cap = Cap>>(
         for (c, ty) in args.iter().zip(&TAKES) {
             w.u8(caps.put(c, ty)?)?;
         }
-        if method == STORE {
-            filling(ask.n).try_for_each(|b| w.u8(b))?;
-        }
-        Ok(())
+        filling(more).try_for_each(|b| w.u8(b))
     };
     if m.oneway {
         let told = Told {

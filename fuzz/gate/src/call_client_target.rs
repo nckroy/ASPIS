@@ -11,8 +11,11 @@
 //! result = kind caps length(u16) octets        ; at most 16 of them
 //! ```
 //!
-//! Octet 0 picks what the client calls ([`STUBS`]), octet 1 its deadline,
-//! how often it tries again by hand, and what happens meanwhile. Each
+//! Octet 0, modulo the number of [`STUBS`], picks what the client calls.
+//! Divided by it, bits 0 to 2 pick how long the request of a stub that takes
+//! any filling is ([`FILLINGS`]), and bit 3 says that the kernel has no memory
+//! for a long one. Octet 1 picks the call's deadline, how often it tries again
+//! by hand, and what happens meanwhile. Each
 //! result is what the next message gets ([`results`]). Once the script is
 //! used up, every message is canceled before it leaves.
 //!
@@ -33,7 +36,8 @@
 //!    message are in a memory object, whole, which the server can only read.
 //!    Every send of an ID, one by hand included, has the same octets and the
 //!    same capabilities, and that object as it was; and one by hand leaves whenever its time
-//!    isn't up; the kernel's deadline is the header's, or for a resend
+//!    isn't up; a request that is longer than the runtime's own room, or than
+//!    a message if it is one-way, is refused with nothing sent; the kernel's deadline is the header's, or for a resend
 //!    without one 55 seconds after the first send; and none leaves after its
 //!    deadline;
 //! 4. the runtime sent again by itself only after an error that says
@@ -57,14 +61,14 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use aspis_call::{
     client::{ClientChannel, Pull, Slots, Stopped, Transport},
     extension::Extensions,
-    header::{Answer, Cancel, Info, Message, RequestHead, RequestId, ResponseHead},
+    header::{Answer, Cancel, Info, Message, REQUEST_WORDS, RequestHead, RequestId, ResponseHead},
     ids::{CANCELED, DEADLINE_PASSED, MAX_AUTO_RETRIES},
     port::Port,
     protocol::ProtocolMethod,
     spill::SpillRef,
     stream::StreamEntry,
     testing::{
-        fixtures::{self, COUNTER, ask, call, method},
+        fixtures::{self, COUNTER, ask, call_filled, method},
         net::{T, request},
         port::{Cap, EVENTCOUNT, Ledger, MEMORY},
     },
@@ -127,8 +131,46 @@ pub const STUBS: [Stub; 13] = [
     Stub::Store,
 ];
 
-/// The filling of `store`'s request.
-const STORED: u32 = 3_000;
+/// How many octets follow what `store` and `note` ask, which is 6 octets: a
+/// long request, none, the most that a message takes and one more, the most
+/// that the runtime has room for and one more, and two between. `note` has
+/// none for the first, too.
+pub const FILLINGS: [u32; 8] = [3_000, 0, 922, 923, 8_186, 8_187, 100, 6_000];
+/// The octets of a message, and of the runtime's own room for a body.
+const INLINE: usize = 960;
+const ROOM: usize = 8_192;
+
+/// What octet 0 says beside the stub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Request {
+    filling: u32,
+    no_memory: bool,
+}
+
+impl Request {
+    fn of(stub: Stub, which: u8) -> Request {
+        let n = usize::from(which) / STUBS.len();
+        Request {
+            filling: match stub {
+                Stub::Note if n & 7 == 0 => 0,
+                Stub::Note | Stub::Store => FILLINGS[n & 7],
+                _ => 0,
+            },
+            no_memory: n & 8 != 0,
+        }
+    }
+
+    /// Whether a body of the stub's goes in memory, and the error that keeps
+    /// it from being sent.
+    fn long(self, stub: Stub, body: &[u8]) -> Result<bool, &'static str> {
+        let long = usize::from(REQUEST_WORDS) * 8 + body.len() > INLINE;
+        match long {
+            true if stub == Stub::Note || body.len() > ROOM => Err("too_large"),
+            true if self.no_memory => Err("no_memory"),
+            _ => Ok(long),
+        }
+    }
+}
 
 /// What a message gets, by a result's low four bits. The next three say how
 /// long it takes, and the last whether the sessions that come with an answer
@@ -194,6 +236,9 @@ pub const CLIENT_KINDS: &[&str] = &[
     "short-session",
     "long-request",
     "long-again",
+    "long-refused",
+    "long-no-memory",
+    "one-way-long",
 ];
 
 /// What an answer says, read here apart from the runtime.
@@ -453,6 +498,8 @@ struct Wire {
     ids: u64,
     serving: Option<u64>,
     waits: bool,
+    /// The kernel makes no object for a long request.
+    no_memory: bool,
     answer: Vec<u8>,
     slots: Slots<Cap>,
     body: Option<Rc<[u8]>>,
@@ -886,6 +933,12 @@ impl Transport for Wire {
     }
 
     fn spill(&mut self, body: &[u8]) -> Result<Cap, LocalError> {
+        if self.no_memory {
+            return Err(LocalError {
+                outcome: Outcome::Refused,
+                error: RpcError::NoMemory(detail::NoMemory { unknown_: u() }),
+            });
+        }
         Ok(self.port.new_body(body, false))
     }
 
@@ -1011,6 +1064,8 @@ struct Asked {
     on: Cap,
     /// Its arguments, and which of its capabilities the dup made.
     body: Vec<u8>,
+    /// Whether they go in memory, or why they can't be sent.
+    long: Result<bool, &'static str>,
     dup: Option<Cap>,
     moved: Cap,
     /// The earlier of the caller's deadline and that of what it serves.
@@ -1028,8 +1083,9 @@ fn check_first(a: &Asked, first: &Send) {
     assert_eq!(first.on, a.on, "on another session");
     let deadline = a.deadline.unwrap_or(0);
     assert_eq!(first.deadline, deadline, "with another deadline");
+    let long = a.long.expect("it can't be sent");
     let (want, long) = match a.stub {
-        Stub::Store => {
+        _ if long => {
             let head = RequestHead {
                 info: Info::NONE,
                 method: number(a.stub),
@@ -1061,7 +1117,7 @@ fn check_first(a: &Asked, first: &Send) {
         "it puts something else in memory"
     );
     match a.stub {
-        Stub::Store => {
+        _ if long.is_some() => {
             let rights: Vec<_> = first.caps.iter().map(|c| c.1).collect();
             assert_eq!(rights, [Rights::READ], "the body's object");
         }
@@ -1083,6 +1139,20 @@ fn check_unsent(a: &Asked, dup: Option<&Send>, seen: &Seen, kinds: &mut Kinds) {
     kinds.push("never-sent");
     assert!(!seen.ok, "an answer to nothing");
     let refused = dup.and_then(|d| end_of(Stub::Dup, d).err());
+    if a.prior.is_none()
+        && let Err(why) = a.long
+        && a.deadline.is_none_or(|u| a.over < u)
+    {
+        kinds.push(match (a.stub, why) {
+            (Stub::Note, _) => "one-way-long",
+            (_, "too_large") => "long-refused",
+            _ => "long-no-memory",
+        });
+        assert_eq!((seen.outcome, seen.name), (Outcome::Refused, Some(why)));
+        // It left nothing to try again.
+        assert_eq!(seen.sent, None);
+        return;
+    }
     let (outcome, name) = match (a.prior, refused) {
         (None, Some((outcome, name))) => {
             // The dup may have run, and the call hasn't.
@@ -1343,7 +1413,7 @@ fn bind_request() -> BindRequest<'static> {
 }
 
 /// The arguments that each stub is called with.
-fn body(s: Stub) -> Vec<u8> {
+fn body(s: Stub, r: Request) -> Vec<u8> {
     match s {
         Stub::Bind => {
             let mut buf = vec![0; 900];
@@ -1355,8 +1425,12 @@ fn body(s: Stub) -> Vec<u8> {
             buf
         }
         Stub::Take => vec![0, 0, 0, 0, 3, 3, 0, 1, 2],
-        Stub::Store => fixtures::body(method::STORE, &ask(0, STORED)),
-        Stub::Run | Stub::Give | Stub::Note | Stub::Big => vec![0, 0, 0, 0, 3, 0],
+        Stub::Store => fixtures::body(method::STORE, &ask(0, r.filling)),
+        Stub::Note => {
+            let more = fixtures::filling(r.filling);
+            [0, 0, 0, 0, 3, 0].into_iter().chain(more).collect()
+        }
+        Stub::Run | Stub::Give | Stub::Big => vec![0, 0, 0, 0, 3, 0],
         Stub::Dup | Stub::Close | Stub::SessionClose => vec![],
         // Stream 3, after position 9, at most 5 entries.
         Stub::StreamNext => [&[0, 0, 0, 3][..], &[0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 5]].concat(),
@@ -1395,6 +1469,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         return vec![];
     };
     let stub = STUBS[usize::from(which) % STUBS.len()];
+    let request = Request::of(stub, which);
     let mut kinds = Kinds::new();
     let port = Ledger::new();
     port.set_now(1_000);
@@ -1408,6 +1483,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         ids: 0,
         serving: served.then_some(now + 30_000),
         waits: options & 0x20 == 0,
+        no_memory: request.no_memory,
         answer: Vec::new(),
         slots: [None; 3],
         body: None,
@@ -1447,12 +1523,20 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         calls += 1;
         let before = log.borrow().sends.len();
         starts();
-        let counter =
-            |ch: &mut Chan, given: &mut Vec<Cap>, m: u16, args: &[CapArg<'_, Cap>]| match call(
+        let counter = |ch: &mut Chan, given: &mut Vec<Cap>, m: u16, args: &[CapArg<'_, Cap>]| {
+            match call_filled(
                 ch,
                 m,
                 &opts,
-                ask(0, if m == method::STORE { STORED } else { 3 }),
+                ask(
+                    0,
+                    if m == method::STORE {
+                        request.filling
+                    } else {
+                        3
+                    },
+                ),
+                request.filling,
                 args,
             ) {
                 Ok(g) if m == method::NOTE => {
@@ -1467,7 +1551,8 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                     let name = Some(e.name).filter(|n| *n != "foreign");
                     Seen::no(e.outcome, name, e.sent, true)
                 }
-            };
+            }
+        };
         let mut seen = match stub {
             Stub::Run => counter(&mut ch, &mut given, method::RUN, &[]),
             Stub::Give => counter(&mut ch, &mut given, method::GIVE, &[]),
@@ -1565,7 +1650,8 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
         let mut a = Asked {
             stub,
             on: if stub == Stub::Dup { shared } else { own },
-            body: body(stub),
+            long: request.long(stub, &body(stub, request)),
+            body: body(stub, request),
             dup: None,
             moved,
             deadline: asked,
@@ -1579,6 +1665,7 @@ fn run_client(data: &[u8], wrong: Wrong<'_>) -> Kinds {
                 stub: Stub::Dup,
                 on: shared,
                 body: vec![],
+                long: Ok(false),
                 sent: None,
                 ..a
             };
@@ -1740,6 +1827,14 @@ fn input(stub: Stub, options: u8, all: &[Item<'_>]) -> Vec<u8> {
     out
 }
 
+/// The same, with one of the [`FILLINGS`], and no memory for a long one if the
+/// place is 8 more.
+fn filled(stub: Stub, filling: u8, options: u8, all: &[Item<'_>]) -> Vec<u8> {
+    let mut out = input(stub, options, all);
+    out[0] += filling * STUBS.len() as u8;
+    out
+}
+
 /// `call-client`'s generated seeds: for each stub, its right answer and
 /// each result; each reason to send again, up to the last time; retries by
 /// hand, past the window and after another call; closes that fail; every
@@ -1819,6 +1914,16 @@ pub fn client_seeds() -> Vec<(String, Vec<u8>)> {
                 input(s, options, &after(&lead, &r)),
             );
         }
+    }
+    // Every length, with and without memory for it, and then once more by hand.
+    let retried = [(TIMED_OUT_AFTER, 0, &[][..]), (REPLY, 0, &told(0))];
+    for s in [Stub::Store, Stub::Note] {
+        let stem = format!("{s:?}").to_lowercase();
+        for n in 0..16 {
+            add(format!("{stem}-length-{n}"), filled(s, n, 4, &retried));
+        }
+        // One that is too long has no time left either.
+        add(format!("{stem}-length-late"), filled(s, 5, 3, &retried));
     }
     let long = [&[0, 0, 0, 1, 0, 0, 0, 0x10, 0][..], &vec![0x5A; 4096]].concat();
     add(
