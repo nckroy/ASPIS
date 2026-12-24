@@ -6,6 +6,7 @@
 
 use aspis_input::evdev::{Reader, meaning};
 use aspis_input::keys::{Keys, To};
+use aspis_input::layout::{AMERICAN, Text, Typing};
 use aspis_input::usage::{BUTTON, Event, KEYBOARD, Modifiers, Usage};
 
 /// All of these print the same.
@@ -60,4 +61,22 @@ fn the_keys_that_are_down_show_nothing() {
             .map(|usage| held(usage).down(0, usage, u64::MAX)),
     );
     same("up", all().map(|usage| held(usage).up(0, usage)));
+}
+
+#[test]
+fn text_and_a_dead_key_that_waits_show_nothing() {
+    same("text", ('a'..='z').map(Text::one).chain([Text::NONE]));
+    same(
+        "typing",
+        [Typing::new(), {
+            let mut typing = Typing::new();
+            typing.toggle(aspis_input::usage::keys::CAPS_LOCK);
+            typing
+        }],
+    );
+    let mut typing = Typing::new();
+    same(
+        "what a key typed",
+        (0..=0xdf).map(|id| typing.press(&AMERICAN, Usage::key(id), Modifiers::NONE)),
+    );
 }

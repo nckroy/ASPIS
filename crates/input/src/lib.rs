@@ -9,6 +9,7 @@
 //!   to usages;
 //! - [`room`]: for them too, whether a device may have dropped events;
 //! - [`keys`]: which keys and buttons are down, and that none stays down;
+//! - [`layout`]: what they type;
 //! - [`pointer`]: where the pointer is.
 //!
 //! **What was typed may be a passphrase.** No type here prints a key or a
@@ -30,6 +31,7 @@
 
 pub mod evdev;
 pub mod keys;
+pub mod layout;
 pub mod pointer;
 pub mod room;
 pub mod usage;

@@ -32,6 +32,10 @@ name = "keys"
 path = "tests/keys.rs"
 
 [[test]]
+name = "layout"
+path = "tests/layout.rs"
+
+[[test]]
 name = "pointer"
 path = "tests/pointer.rs"
 
