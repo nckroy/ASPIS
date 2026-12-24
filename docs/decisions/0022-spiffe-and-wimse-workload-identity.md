@@ -58,7 +58,9 @@ The analysis finds the two compatible with ASPIS, given the rules below.
    - The realm serves a SPIFFE bundle endpoint, using the `https_web` profile and its edge certificate ([0020](0020-realm-certificate-authority.md), rule 11).
    - The bundle holds the realm's root certificate (`x509-svid`) and the keys that sign tokens for external peers (`jwt-svid`, `wit-svid`).
    - ASPIS realms still trust one another through OpenID Federation and cross-certification ([0017](0017-openid-federation-membership.md), [0020](0020-realm-certificate-authority.md)).
-10. **WIMSE drafts are pinned.** The identifier, credentials and proof-token drafts are pinned by revision. ASPIS departs from the credentials draft in how a WIT names its key's algorithm. A WIT's `cnf.jwk.alg`, and so its WPT's `alg`, is the private name of [0015](0015-jwt-tokens-and-oidc-identity.md), rule 3, where the draft allows only names registered with IANA (revision -03, section 5.1, at `cnf`). Such WITs never leave the realm or an ASPIS-native federation.
+10. **WIMSE drafts are pinned,** by revision: the identifier draft at -04 (2026-10-23), the credentials draft at -03 (2026-10-30) and the proof-token draft at -02 (2026-08-27). ASPIS departs from them in two points. Such WITs and proofs never leave the realm or an ASPIS-native federation.
+    - **How a WIT names its key's algorithm.** A WIT's `cnf.jwk.alg`, and so its WPT's `alg`, is the private name of [0015](0015-jwt-tokens-and-oidc-identity.md), rule 3, where the credentials draft allows only names registered with IANA (section 5.1, at `cnf`).
+    - **A claim that nobody knows is refused.** Both the credentials draft (section 5.1.2) and the proof-token draft (section 2.3) say that a recipient must ignore it. In ASPIS a token has one exact text ([0099](0099-the-token-profile-and-login.md), rules 2 and 13, proposed).
 
 ## Consequences
 
