@@ -31,7 +31,7 @@ use aspis_pdp::{
 };
 use aspis_policy::{
     grants::Moment,
-    roles::{Role, Roles},
+    roles::{Managed, Role, Roles},
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
@@ -66,7 +66,10 @@ pub static ROLES: &[Role<'static>] = &[
     },
     Role {
         number: 11,
-        types: &["org.example.other"],
+        types: &[Managed {
+            name: "org.example.other",
+            id: None,
+        }],
         may_search: true,
     },
 ];

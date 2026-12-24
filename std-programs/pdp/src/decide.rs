@@ -153,7 +153,7 @@ impl Rules {
         asked: &Question<'_>,
     ) -> Result<Decided, Stop> {
         // Before anything is read about an object that isn't the caller's.
-        if !at.role.manages(&asked.resource.object.kind) {
+        if at.role.manages(&asked.resource.object.kind).is_none() {
             return Ok(Decided::Denied);
         }
         if has_ended(context.token.as_ref(), at.date) {

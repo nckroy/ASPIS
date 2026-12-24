@@ -7,15 +7,18 @@
 
 mod common;
 
-use std::{cell::Cell, num::NonZeroU8};
+use std::{cell::Cell, collections::BTreeMap, num::NonZeroU8};
 
-use aspis_object_id::{ObjectId, Random};
+use aspis_object_id::{Class, ObjectId, Random};
 use aspis_policy::{
     Denial, No, People, Records,
-    grants::{Asked, Counting, Counts, Moment, TemplateAt, count, counting},
+    grants::{
+        Asked, Counting, Counts, Moment, TemplateAt, again, count, counting, is_of_another_type,
+    },
     limits,
     principals::Principal,
     records::Each,
+    roles::Managed,
 };
 use aspis_tree::{Hash, Key, Path, Prefix, key::ObjectKey};
 use aspis_tree_replica::{Damaged, tree::Held};
@@ -106,7 +109,22 @@ impl Shop {
             names: &NAMES,
             now,
         };
-        counting(&self.tree, &asked, &mut narrows)
+        let found = counting(&self.tree, &asked, &mut narrows)?;
+        self.read_again(&asked, &found);
+        Ok(found)
+    }
+
+    /// Every grant of the tree by itself: the same as among all of them, where
+    /// each template narrows the one above.
+    fn read_again(&self, asked: &Asked<'_>, found: &[Counting<'_>]) {
+        let said = |c: &Counting<'_>| (c.path, format!("{c:?}"));
+        let all = counting(&self.tree, asked, &mut |_, _| Ok(true)).unwrap();
+        let all: BTreeMap<_, _> = all.iter().map(said).collect();
+        for path in self.tree.records.keys() {
+            let one = again(&self.tree, asked, path).unwrap();
+            assert_eq!(one.as_ref().map(said).as_ref().map(|s| &s.1), all.get(path));
+        }
+        assert!(found.iter().map(said).all(|(p, s)| all.get(&p) == Some(&s)));
     }
 
     /// The levels of the grants that count, where nothing narrows anything.
@@ -253,6 +271,28 @@ fn another_object_with_the_same_key_gets_nothing() {
     };
     shop.put(&grant);
     assert_eq!((about(&shop, &one), about(&shop, &twin)), (1, 0));
+}
+
+/// The type in a question is its asker's word, and the head of an object's
+/// grants has the true one.
+#[test]
+fn an_object_of_another_type() {
+    let shop = Shop::new();
+    let one = object(OBJECT);
+    let of = |id| Managed { name: "a", id };
+    let is_other = |id, of| is_of_another_type(&shop.tree, &id, &of).unwrap();
+    assert!(!is_other(one, of(Some(some_type()))));
+    assert!(is_other(one, of(Some(id(0x40_0001, Class::TYPE)))));
+    // A type without an ID has no object with a head.
+    assert!(is_other(one, of(None)));
+    // Nothing is known of an object without one, or of one whose key is that of
+    // another object's head.
+    let twin = Random::from_octets([9; 5]);
+    let twin = ObjectId::from_parts(one.authority(), one.sequence(), 1, one.class(), twin);
+    for unknown in [object(2), twin] {
+        assert!(!is_other(unknown, of(Some(id(0x40_0001, Class::TYPE)))));
+        assert!(!is_other(unknown, of(None)));
+    }
 }
 
 /// A grant has expired when the latest that it can be now reaches its end.

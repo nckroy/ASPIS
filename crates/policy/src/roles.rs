@@ -13,9 +13,18 @@
 //! that, since a manager enforces answers for its own objects alone, but it can
 //! learn who has access.
 //!
+//! **What a manager says of an object's type is checked, as far as the realm's
+//! tree knows it:** the head of an object's grants has the ID of its type, and
+//! a row has the ID beside each name. An object of another type is denied, and
+//! so is every object with a head if the row's type has no ID yet. So whoever
+//! adds a row for a manager whose objects can have grants needs a number for
+//! their type first (ADR 0070, rule 5).
+//!
 //! The table is code, and is reviewed with the boot manifest. Whoever serves
 //! gets it as a parameter, so a test brings rows of its own and none of them
 //! ships.
+
+use aspis_object_id::{Class, ObjectId};
 
 /// Types in one row.
 pub const TYPES: usize = 16;
@@ -26,22 +35,32 @@ pub const LAST: u32 = 65_535;
 /// The policy service (C33).
 pub const POLICY_SERVICE: u32 = 1;
 
+/// An object type whose objects a role's holder manages.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Managed<'a> {
+    /// Its name, as a question and the schema have it.
+    pub name: &'a str,
+    /// Its ID, as the head of an object's grants has it. **None if the type has
+    /// none yet: then no object of it can have a head.**
+    pub id: Option<ObjectId>,
+}
+
 /// What one role may ask.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Role<'a> {
     /// Its number, from 1 to [`LAST`], as a bind grant has it.
     pub number: u32,
-    /// The names of the object types whose objects its holder manages, at most
-    /// [`TYPES`]. A question about any other is denied.
-    pub types: &'a [&'a str],
+    /// The object types whose objects its holder manages, at most [`TYPES`]. A
+    /// question about any other is denied.
+    pub types: &'a [Managed<'a>],
     /// Whether it may search for principals and for actions, too.
     pub may_search: bool,
 }
 
-impl Role<'_> {
-    /// Whether its holder manages objects of this type.
-    pub fn manages(&self, kind: &str) -> bool {
-        self.types.contains(&kind)
+impl<'a> Role<'a> {
+    /// The type with this name, if the role's holder manages its objects.
+    pub fn manages(&self, name: &str) -> Option<&'a Managed<'a>> {
+        self.types.iter().find(|managed| managed.name == name)
     }
 }
 
@@ -51,30 +70,41 @@ pub struct Roles<'a>(&'a [Role<'a>]);
 
 /// The roles that ship. C36 adds the certificate authority's and the
 /// registry's, and C39 the rest.
+///
+/// `aspis.policy` has no ID: nobody can grant anything on the policy service
+/// before C39.
 pub const SHIPPED: Roles<'static> = Roles(&[Role {
     number: POLICY_SERVICE,
-    types: &["aspis.policy"],
+    types: &[Managed {
+        name: "aspis.policy",
+        id: None,
+    }],
     may_search: false,
 }]);
 
 impl<'a> Roles<'a> {
     /// A table with these rows. None if a number is 0, too large or there
-    /// twice, or if a row has no type, too many, or one twice.
+    /// twice, if a row has no type, too many, or one twice, by its name or its
+    /// ID, or if an ID isn't a type's.
     pub fn new(rows: &'a [Role<'a>]) -> Option<Self> {
         let mut before: &[Role<'_>] = &[];
         for (n, row) in rows.iter().enumerate() {
             let known = before.iter().any(|b| b.number == row.number);
             let types = row.types;
-            let twice = types
-                .iter()
-                .enumerate()
-                .any(|(n, kind)| types.iter().skip(n + 1).any(|other| other == kind));
+            let twice = types.iter().enumerate().any(|(n, one)| {
+                let same = |other: &Managed<'_>| {
+                    other.name == one.name || one.id.is_some() && other.id == one.id
+                };
+                types.iter().skip(n + 1).any(same)
+            });
+            let is_type = |one: &Managed<'_>| one.id.is_none_or(|id| id.class() == Class::TYPE);
             if row.number == 0
                 || row.number > LAST
                 || known
                 || types.is_empty()
                 || types.len() > TYPES
                 || twice
+                || !types.iter().all(is_type)
             {
                 return None;
             }
