@@ -5,6 +5,7 @@
 //! prints the same.
 
 use aspis_input::evdev::{Reader, meaning};
+use aspis_input::keys::{Keys, To};
 use aspis_input::usage::{BUTTON, Event, KEYBOARD, Modifiers, Usage};
 
 /// All of these print the same.
@@ -40,4 +41,23 @@ fn a_driver_s_table_and_reader_show_nothing() {
             reader
         }),
     );
+}
+
+#[test]
+fn the_keys_that_are_down_show_nothing() {
+    let all = || (0x04..=0xe7).map(Usage::key);
+    let held = |usage| {
+        let mut keys = Keys::new();
+        keys.press(0, usage, Some(To::Focus), 0);
+        keys
+    };
+    same("keys", all().map(held));
+    // A modifier only stays down, so its second down isn't a press.
+    same(
+        "down",
+        (0x04..0xe0)
+            .map(Usage::key)
+            .map(|usage| held(usage).down(0, usage, u64::MAX)),
+    );
+    same("up", all().map(|usage| held(usage).up(0, usage)));
 }

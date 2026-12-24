@@ -28,6 +28,14 @@ name = "evdev"
 path = "tests/evdev.rs"
 
 [[test]]
+name = "keys"
+path = "tests/keys.rs"
+
+[[test]]
+name = "pointer"
+path = "tests/pointer.rs"
+
+[[test]]
 name = "room"
 path = "tests/room.rs"
 
