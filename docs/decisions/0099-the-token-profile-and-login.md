@@ -187,7 +187,7 @@ What was read, on 2026-12-24:
     - **What is forgotten:** for a login passphrase an administrator makes a new code (rule 17), and the person's things stay as they are. If it is the only administrator's, the emergency way needs the root key's file, the recovery key and the founding node together. It isn't built either, and until it is, that realm is over. For the disk's, 0097 holds.
 
 20. **A node without a date, and a restored one.** *Not built: L7 and L9.*
-    - **No date, no token** (rule 7). But only a person can confirm the date, and nobody could log in to do it. So the provider checks the passphrase, which needs no date. If the person is an administrator, the pad shows the hardware clock's time and asks. The provider hands the answer to the time service, and then issues tokens.
+    - **No date, no token** (rule 7). Public time servers may give one ([0088](0088-time-on-a-node-and-between-nodes.md), rule 11, proposed). Where they don't, only a person can confirm the date, and nobody could log in to do it. So the provider checks the passphrase, which needs no date. If the person is an administrator, the pad shows the hardware clock's time and asks. The provider hands the answer to the time service, and then issues tokens.
     - For that the provider looks up the group `administrators` in the tree by itself. **It is the one decision that it takes without the PDP.** [0088](0088-time-on-a-node-and-between-nodes.md), rule 3, proposed, has to let the provider confirm a time. L7 proposes that edit.
     - Lowering the clock's floor is a second question, and never the same one.
     - **After a restore the provider's key and dm's are locked,** as the realm's others are ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 6, proposed). The pad then says that the node was restored and what to do, and takes no passphrase. Only the session with the root key's file and the recovery key unlocks them. Nothing at the login pad can.
@@ -208,7 +208,8 @@ What was read, on 2026-12-24:
 
 ## Consequences
 
-- **A bind with a person's authority carries about 21 KB**: an access token of some 5.8 KB, a WIT of 9.6 KB and a proof of 5.4 KB.
+- **A bind with a person's authority carries about 21 KB**: an access token of 5,671 octets with two scopes, a WIT of 9,621 and a proof of 5,434. At the limits it is 27.5 KB.
+- **Checking the three takes about a millisecond on the development Mac,** nearly all of it for signatures. How long it takes in QEMU isn't measured, since no program checks one yet. The library, with the names that it needs, adds about 25 KB of code to a program that has the cryptography already, and its writers 12 KB more.
 - **A program that binds for a person needs a WIT too**, dm first of all.
 - A change of the claims is a change of every manager. That is easy within one realm on one node, and gets harder with every node.
 - The managers need the time, the realm's token keys, and a place to remember `jti`s.
