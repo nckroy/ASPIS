@@ -1416,15 +1416,19 @@ fn crypto_tests() {
     );
 }
 
-/// What the drivers and the IP server say in every production boot, before
-/// the boot is complete or after it, and what the root server says once it has
-/// armed the watchdog.
-const DRIVERS_READY: [&str; 8] = [
+/// What the drivers, the time service and the IP server say in every production
+/// boot, before the boot is complete or after it, and what the root server says
+/// once it has armed the watchdog.
+const DRIVERS_READY: [&str; 10] = [
     "pcie: ready: 4 functions, scanned in ",
     "virtio-blk: ready: ",
     "virtio-net: ready: the link is up, behind an IOMMU",
     "watchdog: ready: the watchdog is not armed",
     "power-key: ready: ",
+    // The hardware clock's driver found the service, and the service trusts
+    // no clock that nobody vouched for (ADR 0088).
+    "pl031: the time service takes the clock's readings",
+    "time run 1 reports waiting, detail 1, for an operator",
     // The firmware's mode. This one is no driver of the device manager's: it
     // starts in its turn, after the bus's (C24). In a production image
     // nothing claims the display yet (ADR 0080, Consequences), the driver at
@@ -1869,6 +1873,12 @@ fn qemu_tests(shard: Option<usize>) {
             flavor: Flavor::Production,
             config: config.into(),
             expect: Some(boot_test::PRODUCTION_BOOTED.into()),
+            // With this argument a test build's time service trusts the
+            // hardware clock. It means nothing to production's.
+            args: match config {
+                "max-v3" => "root.time.trust=1".into(),
+                _ => String::new(),
+            },
             also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
             // No storage server, so nobody is asked for a passphrase, and there
             // is no page for the disk's key.
@@ -1876,6 +1886,7 @@ fn qemu_tests(shard: Option<usize>) {
                 "KERNEL PANIC".into(),
                 "disk key: ".into(),
                 "assphrase".into(),
+                "time run 1 reports running".into(),
             ],
             // QEMU's budget minimums are the unmeasured ones, and the boot
             // log says so (ADR 0051, rule 1; kernel specification K94).
@@ -1890,6 +1901,7 @@ fn qemu_tests(shard: Option<usize>) {
                 "ready bootfb run 1".into(),
                 // The last to start, once the entropy gate is open.
                 "ready names run 1".into(),
+                "ready time run 1".into(),
                 "ready ip-server run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
@@ -3782,14 +3794,12 @@ fn lint() {
     // give (`programs`' module docs). aspis-rt too, in both flavors, even
     // with no program: its entry point, exit trap and start are target
     // code, and its test trap module exists only in test builds
-    // (`cfg(aspis_test_build)`). The time service, which no production image
-    // has yet, is checked in both flavors too, and reads the build's date.
+    // (`cfg(aspis_test_build)`). The time service reads the build's date.
     for flavor in [Flavor::Production, Flavor::Test] {
         let list = programs::programs(flavor);
         let mut c = cargo();
         c.args(["clippy", "--locked", "--profile", "user"])
             .args(["--target", "aarch64-unknown-none", "-p", "aspis-rt"])
-            .args(["-p", "aspis-time-service"])
             .env("SOURCE_DATE_EPOCH", source_date_epoch())
             .env(
                 "CARGO_TARGET_DIR",
@@ -3812,7 +3822,8 @@ fn lint() {
                 .chain(programs::DISPLAY_TEST)
                 .chain(programs::NAMES_TEST)
                 .chain(programs::NET_TEST)
-                .chain(programs::TIME_TEST);
+                .chain(programs::TIME_TEST)
+                .chain(programs::CLOCK_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }

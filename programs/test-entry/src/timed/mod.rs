@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The time service's clients, over `aspis.time/1` and
-//! `aspis.time.control/1` (C34a; ADR 0088). There is no hardware clock in
-//! this test: [`t_admin`] plays one, and the person who vouches for it.
+//! `aspis.time.control/1` (C34a; ADR 0088). [`t_clock`] is the client of the
+//! test with a hardware clock. The others' has none: [`t_admin`] plays one,
+//! and the person who vouches for it.
 //!
 //! Each behavior is a module, which panics if what it finds isn't right. The
 //! only dates are counted from the service's own build date, which its floor
 //! is at the start.
 
 pub mod t_admin;
+pub mod t_clock;
 pub mod t_flood;
 pub mod t_network;
 pub mod t_no_role;

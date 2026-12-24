@@ -224,7 +224,7 @@ fn m3_fits_one_core() {
         check(&m, &one).map(drop).map_err(|r| r.reason)
     };
     assert_eq!(fits(0), Ok(()));
-    // What is left, in tenths of a percent. It is told, not held to: 84.5%
+    // What is left, in tenths of a percent. It is told, not held to: 86.0%
     // is taken when all goes by the plans.
     let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
     let left = left.last().unwrap_or(0);
@@ -256,6 +256,7 @@ fn the_boot_tests_tables_pass() {
         PDP,
         "ip-server",
         entries::time::TIME_SERVICE,
+        "pl031",
         entries::names::PROGRAM,
     ];
     // An image has the storage server's program exactly when its table has
@@ -302,6 +303,9 @@ fn a_driver_has_time_to_get_ready_under_load() {
             assert_eq!(find(&m, name).ready_within_ms, 20_000, "{name}");
         }
         assert_eq!(find(&m, "pcie").ready_within_ms, 30_000);
+    }
+    for m in [entries::production(), Table::Clock.entries()].map(manifest) {
+        assert_eq!(find(&m, "pl031").ready_within_ms, 20_000);
     }
     let of = [
         entries::production(),
@@ -434,17 +438,20 @@ fn the_memory_servers_row() {
 }
 
 /// The name service looks for its endpoint by the row's name, and has no
-/// other capability of its own. In production only the IP server comes after
-/// it, and it starts once the entropy gate is open.
+/// other capability of its own. In production only the time service, the
+/// clock's driver and the IP server come after it, and it starts once the entropy gate is open.
 #[test]
 fn the_name_services_row() {
     let program = entries::names::PROGRAM;
     let production = manifest(entries::production());
-    let order: Vec<_> = production.entries.iter().map(|e| e.name).collect();
-    let [.., before, after] = &order[..] else {
-        panic!("{order:?}");
-    };
-    assert_eq!([&**before, &**after], [entries::names::NAMES, "ip-server"]);
+    let order: Vec<_> = production
+        .entries
+        .iter()
+        .map(|e| e.name.to_string())
+        .collect();
+    let at = order.len().checked_sub(4).expect("four at least");
+    let after = [entries::names::NAMES, "time", "pl031", "ip-server"];
+    assert_eq!(order[at..], after);
     let last = find(&production, entries::names::NAMES);
     let gate = condition(entries::entropy::GATE);
     assert!(last.waits.iter().any(|w| w == gate));
@@ -763,11 +770,10 @@ fn the_ip_servers_row() {
     assert!(e.lifecycle && e.liveness_ms.is_some_and(|ms| ms > 2 * 14_000));
 }
 
-/// The time service's row says what the service itself expects, and no
-/// production image has it yet: that comes with its clock's driver (C34a).
+/// The time service's row says what the service itself expects.
 #[test]
 fn the_time_services_row() {
-    let m = manifest(entries::time::entries());
+    let m = manifest(entries::production());
     let e = find(&m, "time");
     let source = programs_dir().join("time-service/src/main.rs");
     let text = std::fs::read_to_string(source).expect("read");
@@ -776,32 +782,66 @@ fn the_time_services_row() {
     let served = e.serves.iter().next().expect("an endpoint");
     assert_eq!(&*served.name, aspis_time::service::ENDPOINT);
     // It serves above every client, and below the drivers.
-    let driver = manifest(entries::devices::entries());
-    let below = find(&driver, "virtio-net").thread.priority;
+    let below = find(&m, "virtio-net").thread.priority;
     assert!(e.thread.priority > 127 && e.thread.priority < below);
     assert_eq!((e.thread.budget_us, e.thread.period_us), (1_000, 100_000));
-    // It keeps nothing yet, and holds up neither the boot nor the node.
+    // Production has no storage server, so it keeps nothing, and it holds up neither the boot nor the node.
     assert_eq!(e.grants.iter().count(), 0);
     assert_eq!(e.on_late, OnLate::GoOn);
     assert!(!e.critical);
-    let production = manifest(entries::production());
-    assert!(production.entries.iter().all(|e| &*e.name != "time"));
+}
+
+/// The hardware clock's driver may hand in readings, as a clock, and nothing
+/// else. The device manager asks for it by this name, and nothing waits for
+/// it. The boot test has production's row.
+#[test]
+fn the_hardware_clocks_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "pl031");
+    assert_eq!(e, find(&Table::Clock.manifest(), "pl031"));
+    let source = programs_dir().join("pl031/src/main.rs");
+    let text = std::fs::read_to_string(source).expect("read");
+    assert!(text.contains("with(start, \"pl031\", run)"));
+    let grant = e.grants.iter().next().expect("one");
+    assert_eq!(e.grants.iter().count(), 1);
+    assert!(text.contains(&format!("const GROUP: &str = \"{}\";", &*grant.name)));
+    assert_eq!((&*grant.manager, grant.role), ("time", Some(1)));
+    let allowed = grant.allows.iter().next().expect("one");
+    assert_eq!(grant.allows.iter().count(), 1);
+    let groups = allowed.groups.as_ref().expect("names its groups");
+    let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+    assert_eq!(groups, ["source"]);
+
+    assert_eq!(e.serves.iter().count(), 0);
+    let t = &e.thread;
+    assert_eq!((t.budget_us, t.period_us), (1_000, 200_000));
+    assert!(t.priority < find(&m, "time").thread.priority);
+    // It stops with the service, and so before it.
+    assert_eq!(e.stops, find(&m, "time").stops);
+    assert_eq!(e.on_late, OnLate::GoOn);
+    assert!(!e.critical);
+    let waits_for_it = |w: &Wait<'_>| matches!(w, Wait::Ready(n) if &**n == "pl031");
+    assert!(
+        !m.entries
+            .iter()
+            .any(|e| e.waits.iter().any(|w| waits_for_it(&w)))
+    );
 }
 
 /// Whom the test's grants let do what: the role alone makes a clock.
 #[test]
 fn the_time_services_clients() {
+    let groups = |g: &types::Grant<'_>| {
+        let mut all = Vec::new();
+        for allowed in g.allows.iter() {
+            let named = allowed.groups.as_ref().expect("names its groups");
+            all.extend(named.iter().map(|g| g.to_string()));
+        }
+        all
+    };
     let m = Table::Time.manifest();
     let of = |name: &str| -> Vec<(Option<u32>, Vec<String>)> {
         let e = find(&m, name);
-        let groups = |g: &types::Grant<'_>| {
-            let mut all = Vec::new();
-            for allowed in g.allows.iter() {
-                let named = allowed.groups.as_ref().expect("names its groups");
-                all.extend(named.iter().map(|g| g.to_string()));
-            }
-            all
-        };
         e.grants.iter().map(|g| (g.role, groups(&g))).collect()
     };
     let read = (None, vec!["read".to_owned()]);
@@ -809,7 +849,18 @@ fn the_time_services_clients() {
         assert_eq!(of(name), std::slice::from_ref(&read), "{name}");
     }
     assert_eq!(of("t-no-role"), [(None, vec!["source".to_owned()])]);
-    assert_eq!(of("t-network"), [read, (None, vec!["network".to_owned()])]);
+    let network = (None, vec!["network".to_owned()]);
+    assert_eq!(of("t-network"), [read.clone(), network]);
+    let m = Table::Clock.manifest();
+    let e = find(&m, "t-clock");
+    let person = (None, vec!["confirm".to_owned()]);
+    assert_eq!(
+        e.grants
+            .iter()
+            .map(|g| (g.role, groups(&g)))
+            .collect::<Vec<_>>(),
+        [read, person]
+    );
 }
 
 fn test_entry() -> PathBuf {
