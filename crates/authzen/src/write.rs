@@ -18,7 +18,7 @@ use idl_rt::{
 
 use crate::{
     Channel, Context, Entity, MAX_ATTRIBUTES, MAX_EVALUATIONS, MAX_NESTING, MAX_PAGE_TOKEN,
-    MAX_PARENTS, MAX_SCOPES, MAX_TEXT, PRINCIPAL, Principal, Semantic,
+    MAX_PARENTS, MAX_SCOPES, MAX_STRING, MAX_TEXT, MAX_VALUES, PRINCIPAL, Principal, Semantic,
 };
 
 /// Why there is no request. The caller asks nothing, and treats that as no:
@@ -40,8 +40,9 @@ pub enum WriteError {
     Number,
     /// Over a limit: a batch of none or of more than [`MAX_EVALUATIONS`],
     /// too many scopes, parents, attributes or fields, structs and
-    /// sequences nested too deep, a page token that is empty or too long, or
-    /// a request over [`MAX_TEXT`] octets.
+    /// sequences nested too deep, a page token that is empty or too long, a
+    /// string of more than [`MAX_STRING`] octets, or a request of more than
+    /// [`MAX_VALUES`] values or over [`MAX_TEXT`] octets.
     Limit,
 }
 
@@ -458,6 +459,32 @@ impl<'w, 'b> Attributes<'w, 'b> {
     }
 }
 
+/// The JSON values of a text that the writer wrote, and the octets of its
+/// longest string or name. `aspis_policy_load::shape` counts the same way,
+/// before the policy engine sees the text.
+fn shape(text: &[u8]) -> (usize, usize) {
+    let mut octets = text.iter().copied();
+    let (mut values, mut longest) = (1, 0);
+    // Behind a bracket: what comes next is a first member, or closes it.
+    let mut open = false;
+    while let Some(b) = octets.next() {
+        let first = open && !matches!(b, b']' | b'}');
+        values += usize::from(first || b == b',');
+        open = matches!(b, b'[' | b'{');
+        if b == b'"' {
+            let mut n = 0;
+            while let Some(b) = octets.next().filter(|b| *b != b'"') {
+                n += 1;
+                if b == b'\\' {
+                    n += usize::from(octets.next().is_some());
+                }
+            }
+            longest = longest.max(n);
+        }
+    }
+    (values, longest)
+}
+
 /// Writes one request, or erases what it wrote of one.
 fn request(buf: &mut [u8], write: impl FnOnce(&mut Out<'_>)) -> Result<&str, WriteError> {
     let whole = buf.len() >= MAX_TEXT;
@@ -471,7 +498,14 @@ fn request(buf: &mut [u8], write: impl FnOnce(&mut Out<'_>)) -> Result<&str, Wri
     out.json.end_object();
     let end = match (out.error, out.json.finish()) {
         (Some(e), _) => Err(e),
-        (None, Ok(text)) => Ok(text.len()),
+        (None, Ok(text)) => {
+            let (values, longest) = shape(text);
+            if values > MAX_VALUES || longest > MAX_STRING {
+                Err(WriteError::Limit)
+            } else {
+                Ok(text.len())
+            }
+        }
         // A longer buffer would help only if this one was short.
         (None, Err(_)) if whole => Err(WriteError::Limit),
         (None, Err(_)) => Err(WriteError::Full),
