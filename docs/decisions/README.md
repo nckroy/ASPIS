@@ -49,7 +49,7 @@ These come from the project brief and aren't re-decided here:
 | [0009](0009-text-as-graphics-console.md) | Console: text as graphics from the first kernel message | Accepted | 2026-11-24 |
 | [0010](0010-svg-core-primitive.md) | SVG as a core primitive: the native SVG layer and Display SVG | Accepted | 2026-11-24 |
 | [0011](0011-dm-window-system.md) | dm: the window system, built on Display SVG | Accepted | 2026-11-24 |
-| [0012](0012-posix-compatibility-layer.md) | POSIX compatibility: a user-space personality on ASPIS APIs | Accepted | 2026-11-24, updated 2026-12-19 |
+| [0012](0012-posix-compatibility-layer.md) | POSIX compatibility: a user-space personality on ASPIS APIs | Accepted | 2026-11-24, updated 2026-12-24 |
 | [0013](0013-abnf-for-protocols-and-calls.md) | ABNF for protocols, formats, and every RPC and IPC call | Accepted | 2026-11-24, updated 2026-12-22 |
 | [0014](0014-versioned-object-apis.md) | Versioned object APIs | Accepted | 2026-11-24, updated 2026-11-25 |
 | [0015](0015-jwt-tokens-and-oidc-identity.md) | Security tokens: JWTs, with OpenID Connect for user and workload identity | Accepted | 2026-11-24, updated 2026-12-22 |

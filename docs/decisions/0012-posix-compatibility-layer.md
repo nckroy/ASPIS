@@ -4,7 +4,7 @@
 # 0012. POSIX compatibility: a user-space personality on ASPIS APIs
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-19
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -25,7 +25,7 @@ The [POSIX compatibility design note](../design/posix-compatibility.md) maps 21 
    - libc inside each POSIX process;
    - a POSIX process server;
    - a TTY server;
-   - the network stack server.
+   - the network stack server, whose sockets serve both `AF_INET6` and `AF_INET` ([0089](0089-node-networking.md), rule 19, proposed).
 
    The kernel gains no POSIX-specific features. What POSIX needs from it is general-purpose (design note §5).
 2. **Source compatibility first.** The target is POSIX.1-2024 system interfaces, shell and utilities, plus widely used Linux and BSD extensions. Running unmodified Linux binaries is a separate, later personality, on the Starnix model.

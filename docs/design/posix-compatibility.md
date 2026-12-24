@@ -228,7 +228,7 @@ Each entry gives what POSIX expects, what ASPIS does, and the proposed resolutio
 
 ### 4.20 Sockets
 
-- **Resolution:** a user-space TCP/IP stack serves sockets. `AF_UNIX` with `SCM_RIGHTS` carries capabilities. ASPIS RPC is not exposed as a socket family.
+- **Resolution:** a user-space TCP/IP stack serves sockets, over IPv6 and IPv4 ([0012](../decisions/0012-posix-compatibility-layer.md), rule 1; [IPv4 note, section 7](ipv4.md#7-the-time-and-peoples-programs)). `AF_UNIX` with `SCM_RIGHTS` carries capabilities. ASPIS RPC is not exposed as a socket family.
 - **SPIFFE Workload Endpoint.** For unmodified software that expects SPIFFE, the personality also serves the SPIFFE Workload Endpoint on an `AF_UNIX` socket. Native interfaces back it ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8).
 
 ### 4.21 Graphics
