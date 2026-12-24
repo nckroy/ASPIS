@@ -14,6 +14,7 @@
 
 use aspis_driver::{Calls, Process, sleep_ms};
 use aspis_ip_server::Fresh;
+use aspis_ip_server::draws::Tries;
 use aspis_random::{DRAW, Error, Mapped, Service, Waits};
 use aspis_rt::slots::CSlot;
 use aspis_session::{Kernel, Rt};
@@ -23,26 +24,22 @@ use aspis_session::{Kernel, Rt};
 /// it: a bind that is cut off starts again from nothing.
 const FIRST_MS: u64 = 5_000;
 const PAUSE_MS: u64 = 100;
-/// How long each other draw may take, with all of its requests. A client may
-/// wait for it, so it is no more than [`aspis_ip_server::Machine::fresh`]
-/// allows. It is no less either: when the entropy service was started again,
-/// it has to hold a whole bind.
-const AGAIN_MS: u64 = 1_000;
 
-/// Both limits, in milliseconds.
+/// How long the draws may take, with all of their requests.
 #[derive(Clone, Copy)]
 pub struct Limits {
     first_ms: u64,
-    again_ms: u64,
+    /// Each after the first.
+    again: Tries,
 }
 
 impl Limits {
-    /// The two above, or for a boot test so many times shorter ones
+    /// The usual ones, or for a boot test so many times shorter ones
     /// (`main.rs`'s `hurry`).
     pub fn divided_by(n: u64) -> Limits {
         Limits {
             first_ms: FIRST_MS / n,
-            again_ms: AGAIN_MS / n,
+            again: Tries::divided_by(n),
         }
     }
 }
@@ -56,7 +53,7 @@ pub struct Octets<'c> {
     /// How often the service has found itself in another machine. None if it
     /// can't tell.
     machines: Option<u32>,
-    again_ms: u64,
+    again: Tries,
 }
 
 struct Drawn {
@@ -68,7 +65,7 @@ struct Drawn {
 impl<'c> Octets<'c> {
     /// The first draw, through the grant `entropy`. The run ends without it.
     pub fn draw(p: &mut Process<'c, '_>, limits: Limits) -> (Octets<'c>, [u8; 32]) {
-        let Limits { first_ms, again_ms } = limits;
+        let Limits { first_ms, again } = limits;
         let page = Mapped::new(p.addresses(1));
         let grant: CSlot = p.named("entropy");
         let mut octets = Octets {
@@ -76,7 +73,7 @@ impl<'c> Octets<'c> {
             service: Service::new(p.caller, grant, DRAW, p.name, page),
             at: None,
             machines: None,
-            again_ms,
+            again,
         };
         let limit = octets.service.within(first_ms);
         loop {
@@ -124,10 +121,17 @@ impl<'c> Octets<'c> {
             return Fresh::Same;
         }
         self.at = None;
-        let by = self.service.within(self.again_ms);
-        let Ok(d) = self.once(by) else {
-            return Fresh::NotYet;
+        let by = self.service.within(self.again.limit_ms());
+        let d = match self.once(by) {
+            Ok(d) => d,
+            Err(e) => {
+                if e == Error::Late {
+                    self.again.late();
+                }
+                return Fresh::NotYet;
+            }
         };
+        self.again.done();
         // One that can't tell counts as the same machine.
         let copied = match (self.machines, d.machines) {
             (Some(before), Some(now)) => before != now,
