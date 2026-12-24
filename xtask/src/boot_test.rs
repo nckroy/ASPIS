@@ -17,10 +17,11 @@
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], for the display driver's of
 //! [`programs::DISPLAY_TEST`], for the policy decision point's of
-//! [`programs::PDP_TEST`], or for the IP server's of [`programs::NET_TEST`],
-//! with a manifest of its own. A test build's stub waives the whole image's
-//! digest, so an image can be changed after the build. Each run has its own
-//! directory, `build/boot-test/run-<name>/`.
+//! [`programs::PDP_TEST`] and [`programs::PDP_KEYS_TEST`], or for the IP
+//! server's of [`programs::NET_TEST`], with a manifest of its own. A test
+//! build's stub waives the whole image's digest, so an image can be changed
+//! after the build. Each run has its own directory,
+//! `build/boot-test/run-<name>/`.
 //!
 //! **A run may keep a disk** ([`Store`]): the storage server's runs boot a
 //! disk image with a store partition, and what the server writes stays there
@@ -131,6 +132,10 @@ enum Images {
     PdpEnds,
     /// The same, which measures the worst inputs known.
     PdpLimits,
+    /// The same with the entropy service, and a key of its own.
+    PdpKeys,
+    /// The entropy service, and the policy decision point as it will ship.
+    PdpProduction,
     /// The IP server, what it needs, and its clients (C75).
     Net,
 }
@@ -204,11 +209,13 @@ impl Images {
             Images::Pdp => "pdp",
             Images::PdpEnds => "pdp-ends",
             Images::PdpLimits => "pdp-limits",
+            Images::PdpKeys => "pdp-keys",
+            Images::PdpProduction => "pdp-production",
             Images::Net => "net",
         }
     }
 
-    /// The programs that its initial image holds.
+    /// The programs of the test flavor that its initial image holds.
     fn programs(self) -> &'static [programs::Program] {
         match self {
             Images::Devices | Images::Faults => programs::DEVICE_TEST,
@@ -224,9 +231,21 @@ impl Images {
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
             Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
+            Images::PdpKeys => programs::PDP_KEYS_TEST,
+            // The policy decision point is the other flavor's ([`Images::build`]).
+            Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
             _ => programs::BOOT_TEST,
         }
+    }
+
+    /// Builds its programs.
+    fn build(self) -> Vec<programs::Built> {
+        let mut built = programs::build(Flavor::Test, self.programs());
+        if self == Images::PdpProduction {
+            built.extend(programs::build(Flavor::Production, programs::STD_PROGRAMS));
+        }
+        built
     }
 }
 
@@ -504,9 +523,9 @@ struct Run {
     /// How long the run goes on after its last line, in milliseconds, to
     /// show that nothing of `reject` follows.
     linger_ms: u64,
-    /// The text that comes before a word which no two boots may share, such as
-    /// a digest of random octets. It is compared among the runs that are made
-    /// together.
+    /// The text that comes before a word which must be another each time, such
+    /// as a digest of random octets: in one boot, and among the runs that are
+    /// made together.
     unlike: Option<&'static str>,
 }
 
@@ -3407,6 +3426,14 @@ const RUNS: &[Run] = &[
     },
     PDP_ENDS,
     PDP_LIMITS,
+    PDP_KEYS,
+    Run {
+        name: "pdp-keys-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..PDP_KEYS
+    },
+    PDP_PRODUCTION,
 ];
 
 /// The entropy service and its clients: `sources`, which is ready once it has
@@ -3944,6 +3971,64 @@ const PDP_LIMITS: Run = Run {
     ..EMPTY
 };
 
+/// The policy decision point with the secret key of its hash maps from the
+/// entropy service, on real randomness (C26a; ADR 0090, rule 8). It answers,
+/// then the machine is restored in the middle of a decision, and there is no
+/// answer. The root server starts it again, and the new run answers with
+/// another key: no two runs have the same word after [`KEYS_WORD`].
+///
+/// `max-v3` has RNDRRS, which opens the gate, and ends the pause after the
+/// restore, without a device.
+const PDP_KEYS: Run = Run {
+    name: "pdp-keys",
+    images: Images::PdpKeys,
+    config: "max-v3",
+    args: "root.restart-after-ms=500",
+    order: &[
+        ("the condition gate holds", "started pdp-keys run 1"),
+        (
+            "pdp: a restore in the middle of a decision: no answer",
+            "ended pdp-keys run 1: exit status 5",
+        ),
+        (
+            "ended pdp-keys run 1: exit status 5",
+            "started pdp-keys run 2",
+        ),
+    ],
+    times: &[
+        (KEYS_WORD, 2),
+        ("pdp: ada read plans: allow, by readers", 2),
+        ("pdp: bob read plans: deny, by plans", 2),
+    ],
+    reject: &[
+        " panicked: ",
+        "ended entropy ",
+        "ended pdp-keys run 2",
+        "late ",
+    ],
+    end: End::Line("pdp: another run has answered"),
+    here_s: 60,
+    unlike: Some(KEYS_WORD),
+    ..EMPTY
+};
+const KEYS_WORD: &str = "pdp: its key makes ";
+
+/// The policy decision point as it will ship: it has no other key than the
+/// entropy service's, and ends with status 0 only if its three answers were
+/// right (C26a). No production image has it before C32.
+const PDP_PRODUCTION: Run = Run {
+    name: "pdp-production",
+    images: Images::PdpProduction,
+    config: "max-v3",
+    when: When::Nightly,
+    require: &["ended pdp run 1: exit status 0"],
+    order: &[("the condition gate holds", "started pdp run 1")],
+    reject: &[" panicked: ", "ended entropy ", " run 2", "late "],
+    end: End::Line("boot complete: 2 entries"),
+    here_s: 60,
+    ..EMPTY
+};
+
 /// The kernel's last line before `test.panic=reset`'s reset, and before
 /// `test.on-panic=halt`'s halt.
 const RESETTING: &str = "panic: resetting, as test.panic=reset asks";
@@ -4185,7 +4270,7 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
     images.sort_unstable();
     images.dedup();
     for i in images {
-        make(i, &programs::build(Flavor::Test, i.programs()));
+        make(i, &i.build());
     }
     let mut failed = Vec::new();
     let mut unlike: Vec<(&str, String)> = Vec::new();
@@ -4193,12 +4278,7 @@ fn boot_all(which: impl Fn(&Run) -> bool) -> Vec<String> {
         eprintln!("xtask: boot test {}", r.name);
         let start = Instant::now();
         let passed = boot(r).and_then(|seen| match r.unlike {
-            Some(before) => {
-                let word = word_after(&seen, before).ok_or(format!("no word after {before}"))?;
-                let shared = unlike.iter().find(|(_, w)| *w == word).map(|(of, _)| *of);
-                unlike.push((r.name, word));
-                shared.map_or(Ok(()), |of| Err(format!("{before}what it was in {of}")))
-            }
+            Some(before) => differ(&mut unlike, r.name, &seen, before),
             None => Ok(()),
         });
         match passed {
@@ -4233,7 +4313,7 @@ pub fn net_image() -> Vec<u8> {
 }
 
 fn image(images: Images) -> Vec<u8> {
-    make(images, &programs::build(Flavor::Test, images.programs()));
+    make(images, &images.build());
     let file = out().join(images.name()).join("initfs.img");
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
@@ -4296,6 +4376,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Pdp
         | Images::PdpEnds
         | Images::PdpLimits
+        | Images::PdpKeys
+        | Images::PdpProduction
         | Images::Net => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
@@ -4481,11 +4563,32 @@ fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
     of.iter().map(|&(a, b)| (a.into(), b.into())).collect()
 }
 
-/// The word that follows the first `before` in `seen`.
-fn word_after(seen: &str, before: &str) -> Option<String> {
-    let (_, rest) = seen.split_once(before)?;
-    let word = rest.split_whitespace().next()?;
-    Some(word.to_string())
+/// The words that follow `before` in `seen`.
+fn words_after<'s>(seen: &'s str, before: &str) -> Vec<&'s str> {
+    let each = seen.split(before).skip(1);
+    each.filter_map(|rest| rest.split_whitespace().next())
+        .collect()
+}
+
+/// Whether each word that follows `before` in what the run `name` showed is
+/// another than all others, those of the runs in `known` too, which it joins.
+fn differ<'r>(
+    known: &mut Vec<(&'r str, String)>,
+    name: &'r str,
+    seen: &str,
+    before: &str,
+) -> Result<(), String> {
+    let words = words_after(seen, before);
+    if words.is_empty() {
+        return Err(format!("no word after {before}"));
+    }
+    for word in words {
+        if let Some((of, _)) = known.iter().find(|(_, w)| w == word) {
+            return Err(format!("{before}what it was in {of}"));
+        }
+        known.push((name, word.to_string()));
+    }
+    Ok(())
 }
 
 /// Boots one run, and returns what it showed.
@@ -5161,11 +5264,13 @@ mod tests {
                 let rows = RUNS.iter().filter(|r| r.runs(when, Some(i))).count();
                 assert!(rows > 0, "shard {i} has no row");
             }
-            // What two rows draw is compared, so one job has them both.
-            let drawn = RUNS.iter().filter(|r| r.when == when && r.unlike.is_some());
-            let mut shards: Vec<usize> = drawn.map(|r| r.images.shard()).collect();
-            shards.dedup();
-            assert!(shards.len() < 2, "{shards:?}");
+            // What two rows draw after the same words is compared, so one job
+            // has them both.
+            let drawn = || RUNS.iter().filter(|r| r.when == when && r.unlike.is_some());
+            for (a, b) in drawn().flat_map(|a| drawn().map(move |b| (a, b))) {
+                let together = a.images.shard() == b.images.shard();
+                assert!(together || a.unlike != b.unlike, "{}, {}", a.name, b.name);
+            }
         }
         const { assert!(PROMPT_SHARD >= 1 && PROMPT_SHARD <= SHARDS) };
     }
@@ -5281,6 +5386,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_random_word_comes_once() {
+        let mut known = Vec::new();
+        let mut run = |name, seen| differ(&mut known, name, seen, "key ");
+        assert_eq!(run("a", "x: key 12 of it\r\nx: key 34 of it"), Ok(()));
+        let e = Err("key what it was in b".into());
+        assert_eq!(run("b", "x: key 56 of it\r\nx: key 56 of it"), e);
+        let e = Err("key what it was in a".into());
+        assert_eq!(run("c", "x: key 34"), e);
+        assert_eq!(run("d", "x: nothing"), Err("no word after key ".into()));
+    }
+
     /// Each entry is started again once, in the order that the seed gives,
     /// and every row has an order of its own.
     #[test]
@@ -5365,12 +5482,13 @@ mod tests {
     }
 
     #[test]
-    fn the_word_after_a_text() {
+    fn the_words_after_a_text() {
         let seen = "user:4: draws: its first draw is 0f1e\r\nuser:4: ready draws run 1\r\n";
-        let word = |before| word_after(seen, before);
-        assert_eq!(word("draws: its first draw is ").as_deref(), Some("0f1e"));
-        assert_eq!(word("draws-too: its first draw is "), None);
-        assert_eq!(word("run 1"), None);
+        let words = |before| words_after(seen, before);
+        assert_eq!(words("draws: its first draw is "), ["0f1e"]);
+        assert_eq!(words("draws-too: its first draw is "), [""; 0]);
+        assert_eq!(words("run 1"), [""; 0]);
+        assert_eq!(words("user:4: "), ["draws:", "ready"]);
     }
 
     #[test]
