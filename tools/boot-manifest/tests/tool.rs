@@ -310,8 +310,6 @@ fn each_entry_has_a_behavior() {
     let tables = Table::ALL
         .into_iter()
         .filter(|t| others.iter().all(|(o, _)| o != t));
-    // The policy decision point is a program of its own, with one behavior.
-    let tables = tables.filter(|t| ![Table::Pdp, Table::PdpEnds, Table::PdpLimits].contains(t));
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");
