@@ -7,16 +7,18 @@
 
 mod common;
 
-use std::num::NonZeroU8;
+use std::{cell::Cell, num::NonZeroU8};
 
 use aspis_object_id::{ObjectId, Random};
 use aspis_policy::{
-    Denial, No, People,
+    Denial, No, People, Records,
     grants::{Asked, Counting, Counts, Moment, TemplateAt, count, counting},
     limits,
     principals::Principal,
+    records::Each,
 };
 use aspis_tree::{Hash, Key, Path, Prefix, key::ObjectKey};
+use aspis_tree_replica::{Damaged, tree::Held};
 use common::*;
 
 const LOOK: &str = "org.example.shelf/1/look";
@@ -579,4 +581,48 @@ fn an_object_has_room_for_so_many() {
         assert_eq!(counts.are_within_limits(), n <= 64);
     }
     assert_eq!(No::from(Denial::Parent), No::Denied(Denial::Parent));
+}
+
+/// Counts what a walk hands out.
+struct Watched<'a>(&'a Flat, Cell<usize>);
+
+impl Records for Watched<'_> {
+    fn get(&self, path: &Path) -> Result<Held<'_>, Damaged> {
+        self.0.get(path)
+    }
+
+    fn walk<'a>(
+        &'a self,
+        under: Prefix,
+        after: Option<Path>,
+        each: Each<'_, 'a>,
+    ) -> Result<(), Damaged> {
+        self.0.walk(under, after, &mut |place| {
+            self.1.set(self.1.get() + 1);
+            each(place)
+        })
+    }
+}
+
+/// However many grants an object has, one past the bound is the last that is
+/// read.
+#[test]
+fn a_walk_ends_one_past_the_bound() {
+    let mut shop = Shop::new();
+    for first in 1..=2_000 {
+        let grant = shop.grant(first);
+        shop.put(&grant);
+    }
+    let who = shop.who();
+    let watched = Watched(&shop.tree, Cell::new(0));
+    let counts = count(&watched, &object(OBJECT), NonZeroU8::new(2).unwrap());
+    assert_eq!((counts, watched.1.take()), (Err(No::Limit), 1_025));
+    let asked = Asked {
+        object: &object(OBJECT),
+        who: &who,
+        names: &NAMES,
+        now: None,
+    };
+    let found = counting(&watched, &asked, &mut |_, _| Ok(true)).map(|f| f.len());
+    assert_eq!((found, watched.1.take()), (Err(No::Limit), 1_025));
 }
