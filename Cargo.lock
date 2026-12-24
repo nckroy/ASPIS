@@ -1036,6 +1036,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-time-service"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-tls"
 version = "0.1.0"
 dependencies = [

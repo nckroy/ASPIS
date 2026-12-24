@@ -143,6 +143,11 @@ const ENTROPY_SERVICE: Program = program("aspis-entropy-service", "entropy-servi
 /// Its seed hook, which a test build alone has ([`features`]).
 const SEED_HOOK: &str = "aspis-entropy-service/hook";
 
+/// The time service (C34a). No production image has it yet.
+const TIME_SERVICE: Program = program("aspis-time-service", "time-service");
+/// Its time hook, which a test build alone has ([`features`]).
+const TIME_HOOK: &str = "aspis-time-service/hook";
+
 /// The storage server (C22).
 pub const STORAGE_SERVER: Program = program("aspis-storage-server", "storage-server");
 
@@ -258,6 +263,9 @@ pub const BOOT_TEST_WATCHDOG: &[Program] = &[ROOT_SERVER, DEVICE_MANAGER, WATCHD
 
 /// The programs of the boot test's runs with the entropy service (C21).
 pub const ENTROPY_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, TEST_ENTRY];
+
+/// The programs of the boot test's runs with the time service (C34a).
+pub const TIME_TEST: &[Program] = &[ROOT_SERVER, TIME_SERVICE, TEST_ENTRY];
 
 /// The programs of its runs with the service and with the driver that is its
 /// source (C21).
@@ -382,6 +390,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(PDP_TEST)
         .chain(PDP_KEYS_TEST)
         .chain(NET_TEST)
+        .chain(TIME_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -389,6 +398,8 @@ fn all() -> impl Iterator<Item = &'static Program> {
 ///
 /// - the entropy service's seed hook, with which all "randomness" comes from
 ///   the kernel's command line (ADR 0036, rule 7);
+/// - the time service's hook, with which that command line stands for the
+///   administrator, or makes the clock wrong (ADR 0088, rule 10);
 /// - the flows of the IP server's test clients (ADR 0089, rule 13);
 /// - the policy decision point's fixed hash key.
 ///
@@ -397,6 +408,7 @@ pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
     let has = |p: Program| list.iter().any(|q| q.package == p.package);
     [
         (ENTROPY_SERVICE, SEED_HOOK),
+        (TIME_SERVICE, TIME_HOOK),
         (IP_SERVER, TEST_FLOWS),
         (PDP, FIXED_KEY),
     ]
@@ -861,14 +873,16 @@ fn link_block(build_rs: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// The seed hook is in the entropy service of a test build, and the test
-    /// flows in its IP server. No production program has either.
+    /// The seed hook is in the entropy service of a test build, the time hook
+    /// in its time service, and the test flows in its IP server. No production
+    /// program has any of them.
     #[test]
     fn only_a_test_build_has_what_is_for_tests() {
         for (list, has) in [
             (PRODUCTION, &[SEED_HOOK, TEST_FLOWS][..]),
             (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
+            (TIME_TEST, &[TIME_HOOK]),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
             (BOOT_TEST, &[]),
