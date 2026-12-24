@@ -3938,3 +3938,67 @@ fn policy_text_knows_each_limit() {
         assert_eq!(kind(name), "policy", "{name}");
     }
 }
+
+/// `schema-text`'s seeds reach what they are named for, so each promise that
+/// the target holds a policy to is held at least once.
+#[test]
+fn schema_text_knows_each_form() {
+    use fuzz_gate::schema_targets::{SCHEMA_KINDS, schema_kinds, schema_seeds};
+    let seeds = schema_seeds();
+    let kinds = |name: &str| {
+        let seed = seeds.iter().find(|(n, _)| n == name);
+        schema_kinds(&seed.unwrap_or_else(|| panic!("no seed {name}")).1)
+    };
+    for (name, _) in &seeds {
+        let bare = name.trim_start_matches("policy-");
+        if let Some(kind) = SCHEMA_KINDS.iter().find(|k| **k == bare) {
+            assert!(kinds(name).contains(kind), "{name}: {:?}", kinds(name));
+        }
+    }
+    for name in [
+        "shelf",
+        "pile",
+        "pdp",
+        "least",
+        "nothing",
+        "octets",
+        "words",
+        "levels",
+        "enum",
+        "applies-to",
+        "string-in-a-comment",
+    ] {
+        assert_eq!(kinds(name), ["joined"], "{name}");
+    }
+    for (name, want) in [
+        ("policy-all", &["sound", "harmless", "open"][..]),
+        ("policy-none", &["sound", "could-stop"]),
+        ("policy-way", &["sound", "harmless"]),
+        ("policy-late-way", &["sound", "could-stop"]),
+        ("policy-ceiling", &["sound", "could-stop"]),
+        ("policy-ask", &["sound", "harmless"]),
+        ("policy-one", &["sound", "harmless"]),
+        ("policy-in-a-box", &["sound", "harmless"]),
+        ("policy-owner", &["sound", "harmless"]),
+        ("policy-next", &["sound", "harmless"]),
+        ("policy-next-size", &["sound", "harmless"]),
+        ("policy-node", &["sound", "harmless"]),
+        ("policy-shade", &["sound", "harmless"]),
+        ("policy-marks", &["sound", "harmless"]),
+        ("policy-drop", &["sound", "harmless"]),
+        ("policy-next-in", &["unknown-above", "harmless"]),
+        ("policy-next-has", &["unknown-above", "harmless"]),
+        ("policy-either", &["unknown-above", "harmless"]),
+        ("policy-number", &["no-such-value", "harmless"]),
+        ("policy-value-in-a-record", &["value-form", "harmless"]),
+        ("policy-tag", &["unknown-form", "harmless"]),
+        ("template-grant", &["sound", "alike"]),
+        ("template-grant-of-one", &["sound", "alike"]),
+        ("template-group-alone", &["sound", "unlike"]),
+        ("template-any-action", &["sound", "no-grant"]),
+        ("template-forbids", &["sound", "no-grant"]),
+        ("template-misused", &["no-such-value", "alike"]),
+    ] {
+        assert_eq!(kinds(name), want, "{name}");
+    }
+}
