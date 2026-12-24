@@ -27,7 +27,9 @@ use aspis_policy_load::{
 };
 use cedar_policy::{Authorizer, Decision, Entities, Request};
 
-/// The tree in memory, IDs and records of `crates/policy`'s own tests.
+/// The tree in memory, IDs and records of `crates/policy`'s own tests. A program
+/// that includes this file may have them for itself too.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../product/crates/policy/tests/common/mod.rs"]
 mod realm;
 
@@ -56,8 +58,11 @@ const LINKED: usize = 1_000_000;
 /// How many cases there are.
 pub const CASES: usize = 7;
 
-/// All of them, by their names.
-pub fn cases<M: Meter>() -> [(&'static str, fn(&mut M)); CASES] {
+/// A case, and its name.
+pub type Case<M> = (&'static str, fn(&mut M));
+
+/// All of them.
+pub fn cases<M: Meter>() -> [Case<M>; CASES] {
     [
         ("all committed fragments", committed),
         ("fragments at the limits", fragments),

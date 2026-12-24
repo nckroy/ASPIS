@@ -336,7 +336,7 @@ fn in_time(most: Duration, slow: &Slow) {
 }
 
 /// The cases of C32 (`worst/cases.rs`), which have half of the stack.
-fn half() -> [(&'static str, fn(&mut Host)); cases::CASES] {
+fn half() -> [cases::Case<Host>; cases::CASES] {
     cases::cases()
 }
 
