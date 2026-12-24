@@ -7,7 +7,8 @@
 //! A stored record with a floor below, inside and above what is confirmed
 //! arrives before a confirmation and after it, up to 40 days after. The
 //! node's UUID comes at once, late, or not before the end. The store is
-//! offline, hangs, or says that the record is damaged. The bench checks
+//! offline, hangs, or says that the record is damaged. The record may be one
+//! that the last run set and didn't commit. The bench checks
 //! every step (common/bench.rs), and this file what the clock says.
 
 mod common;
@@ -19,7 +20,7 @@ use aspis_interfaces::aspis::time::{
 use aspis_time::{
     clock::{LARGEST_READING, PERSON, Refused, Taken},
     keeper::{Failure, LAST_DELAY, TRY},
-    record::Trust,
+    record::{Record, Trust},
 };
 use common::{
     DAY, HOUR, MINUTE, Rng, S, World,
@@ -58,6 +59,8 @@ struct Seen {
     /// reading was taken again.
     misled: u64,
     loading: u64,
+    /// Records that the last run set and didn't commit.
+    only_set: u64,
     /// Answers about a moment before the clock's first reading.
     unseen: u64,
     durable: u64,
@@ -235,7 +238,7 @@ impl Run<'_> {
             // The second one fails as well, and the third finds it.
             self.b.disk().mode = OFFLINE;
             for _ in 0..LAST_DELAY / S {
-                if self.b.ops().iter().filter(|op| **op == Op::Read).count() >= 2 {
+                if self.b.ops().iter().filter(|op| **op == Op::Settle).count() >= 2 {
                     break;
                 }
                 self.pass(S);
@@ -311,6 +314,7 @@ fn a_late_record_never_loses_a_higher_floor() {
         seen.third,
         seen.refused,
         seen.loading,
+        seen.only_set,
         seen.unseen,
         seen.durable,
     ] {
@@ -343,6 +347,13 @@ fn run(seed: u64, seen: &mut Seen) {
     let record = rng.below(10);
     if record == 0 {
         disk.holds(&[3; 9]);
+    }
+    // The bench keeps the disk's own behind what was set.
+    let only_set = record > 1 && rng.one_in(3);
+    if only_set {
+        let floor = common::build().seconds();
+        let kept = Record { floor, trust: None }.encode().unwrap();
+        (disk.object, disk.kept) = (true, Some(kept.octets().to_vec()));
     }
     let mut b = Bench::new(world, disk);
     if record > 1 {
@@ -399,4 +410,5 @@ fn run(seed: u64, seen: &mut Seen) {
         }
     }
     run.settle();
+    run.seen.only_set += u64::from(only_set && run.late);
 }

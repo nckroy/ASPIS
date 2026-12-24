@@ -60,7 +60,9 @@ impl Store for Kept {
         if self.fails {
             return Err(Failure::Unavailable);
         }
-        self.record = self.staged.take();
+        if let Some(staged) = self.staged.take() {
+            self.record = Some(staged);
+        }
         Ok(())
     }
 }

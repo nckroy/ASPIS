@@ -31,6 +31,8 @@ const NODE: Uuid = Uuid::from_octets([7; 16]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Node,
+    /// The commit before a read.
+    Settle,
     Read,
     Create,
     Write,
@@ -91,6 +93,13 @@ impl Disk {
         self.kept = self.written.clone();
     }
 
+    /// The same, as an earlier run left it that ended before its commit. The
+    /// disk has this one.
+    pub fn only_set(&mut self, octets: &[u8], kept: &[u8]) {
+        self.holds(octets);
+        self.kept = Some(kept.to_vec());
+    }
+
     /// The record on the disk, if it is one.
     pub fn record(&self) -> Option<Record> {
         Record::decode(self.kept.as_deref()?).ok()
@@ -131,6 +140,16 @@ impl Disk {
 }
 
 impl Store for Disk {
+    fn settle(&mut self, node: &Uuid, until: u64) -> Result<(), Failure> {
+        assert_eq!(*node, NODE);
+        self.call(Op::Settle, until)?;
+        if !self.object {
+            return Err(self.fails(Failure::NoObject));
+        }
+        self.kept = self.written.clone();
+        Ok(())
+    }
+
     fn read(
         &mut self,
         node: &Uuid,
@@ -188,6 +207,10 @@ impl Identity for Disk {
 struct Shared(RefCell<Disk>);
 
 impl Store for &Shared {
+    fn settle(&mut self, node: &Uuid, until: u64) -> Result<(), Failure> {
+        self.0.borrow_mut().settle(node, until)
+    }
+
     fn read(
         &mut self,
         node: &Uuid,
@@ -610,8 +633,12 @@ impl Bench {
             _ => time,
         };
         let floor = (near + off).div_euclid(S.into()) as i64;
-        let record = Record { floor, trust };
-        self.disk().holds(record.encode().unwrap().octets());
+        let record = Record { floor, trust }.encode().unwrap();
+        let disk = self.disk();
+        match disk.kept.clone().filter(|_| disk.kept != disk.written) {
+            Some(kept) => disk.only_set(record.octets(), &kept),
+            None => disk.holds(record.octets()),
+        }
         self.chosen = self.disk().written.clone();
     }
 
@@ -625,11 +652,18 @@ impl Bench {
         for (at, op, result) in new {
             let job = self.given;
             match op {
+                Op::Settle => {
+                    assert!(!self.known && !self.unreadable, "settled again");
+                    self.known = result == Err(Failure::NoObject);
+                    self.last_damaged = result == Err(Failure::Damaged);
+                    self.damaged += u32::from(self.last_damaged);
+                }
                 Op::Read => {
                     assert!(!self.known && !self.unreadable, "read again");
                     self.last_damaged = result == Err(Failure::Damaged);
                     self.damaged += u32::from(self.last_damaged);
                     if result.is_ok() {
+                        assert_eq!(disk.written, disk.kept, "read, and not on the disk");
                         let octets = disk.written.as_deref();
                         self.unreadable = octets.is_some_and(|o| Record::decode(o).is_err());
                         self.known = !self.unreadable;
