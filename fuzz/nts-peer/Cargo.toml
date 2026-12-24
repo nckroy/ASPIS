@@ -22,6 +22,7 @@ publish = false
 rust-version = "1.100"
 # Declare each new file in tests/ here: iCloud's conflict copies would
 # otherwise be built as tests.
+autobins = false
 autotests = false
 
 [lints]
@@ -32,9 +33,17 @@ path = "src/lib.rs"
 test = false
 doctest = false
 
+# The time servers beside a boot test's guest, which `cargo xtask` starts.
+[[bin]]
+name = "nts-peer"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 aspis-crypto = { path = "../../crates/crypto", features = ["outside"] }
 aspis-nts = { path = "../../crates/nts" }
+# The list of servers that the test build of the program has.
+aspis-public-cert = { path = "../../crates/public-cert" }
 aspis-tls = { path = "../../crates/tls" }
 rustls = { version = "=0.24.0-dev.4", default-features = false }
 # It signs as a time server does. aspis-crypto can only check an RSA signature
@@ -46,7 +55,6 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 aspis-network-time = { path = "../../crates/network-time" }
-aspis-public-cert = { path = "../../crates/public-cert" }
 # What a block takes in a program's own allocator.
 aspis-rt = { path = "../../crates/rt", features = ["heap"] }
 fuzz-alloc = { path = "../alloc" }
@@ -74,3 +82,11 @@ path = "tests/heap.rs"
 [[test]]
 name = "joined"
 path = "tests/joined.rs"
+
+[[test]]
+name = "roots"
+path = "tests/roots.rs"
+
+[[test]]
+name = "process"
+path = "tests/process.rs"
