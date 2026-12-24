@@ -106,7 +106,7 @@ pub const NETWORK_SERVER: &str = "network-server";
 /// it has is there before it is ready. The engine's heap takes 2,816 of them,
 /// and the bodies of long messages, on their way from memory to memory, 384.
 /// In all it had 3,608 when it was ready (measured in QEMU).
-const PEERS_PAGES: u32 = 3_840;
+pub const PEERS_PAGES: u32 = 3_840;
 
 /// The network server. A crash ends the calls to other nodes and every
 /// session with them, and it is started again.
@@ -116,13 +116,19 @@ const PEERS_PAGES: u32 = 3_840;
 /// **A node with one core leaves it out.** Beside the other servers, one core
 /// has no room for it, and nobody on the node needs it to work.
 pub fn network_server() -> Entry {
+    network_server_of(peers::BUDGET_US)
+}
+
+/// The same with this share for all of its threads, in microseconds for each
+/// [`peers::PERIOD_US`]: a test build has more.
+pub fn network_server_of(budget_us: u32) -> Entry {
     let main = peers::MAIN;
     let thread = Thread::on(peers::CORE).priority(main.priority);
     Entry::server(NETWORK_SERVER, NETWORK_SERVER)
         .fewest_cores(2)
         .waits_for(condition(GATE))
         .thread(thread.budget_us(main.budget_us, main.period_us))
-        .share(peers::CORE, peers::BUDGET_US, peers::PERIOD_US)
+        .share(peers::CORE, budget_us, peers::PERIOD_US)
         .serves(peers::ENDPOINT, main.priority)
         .grant(
             "net",

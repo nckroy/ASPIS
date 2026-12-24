@@ -66,6 +66,9 @@
 //! - [`Table::Keys`] and [`Table::KeysWait`]: the key service with the storage
 //!   server, the entropy service and its clients (`crate::test_keys`).
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
+//! - [`Table::Rpc`]: the network server as a node of the test realm, with a
+//!   manager for the other node and a client of the other one's
+//!   (`crate::test_rpc`).
 //! - [`Table::Time`]: the time service and its clients (`crate::test_time`).
 //! - [`Table::Clock`]: the time service with the driver of the hardware clock,
 //!   and a client.
@@ -93,7 +96,9 @@ use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
-use crate::{test_devices, test_display, test_keys, test_names, test_net, test_store, test_time};
+use crate::{
+    test_devices, test_display, test_keys, test_names, test_net, test_rpc, test_store, test_time,
+};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -155,6 +160,7 @@ pub enum Table {
     PdpKeys,
     PdpProduction,
     Net,
+    Rpc,
     Time,
     Clock,
     TimeKept,
@@ -173,7 +179,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 48] = [
+    pub const ALL: [Table; 49] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -213,6 +219,7 @@ impl Table {
         Table::PdpKeys,
         Table::PdpProduction,
         Table::Net,
+        Table::Rpc,
         Table::Time,
         Table::Clock,
         Table::TimeKept,
@@ -265,6 +272,7 @@ impl Table {
             Table::PdpKeys => "pdp-keys",
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
+            Table::Rpc => "rpc",
             Table::Time => "time",
             Table::Clock => "clock",
             Table::TimeKept => "time-kept",
@@ -320,6 +328,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
+            Table::Rpc => test_rpc::clients(),
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
             Table::TimeKept => test_time::kept_client(),
@@ -394,6 +403,7 @@ impl Table {
             Table::PdpKeys => vec![service::entropy(), pdp_keys()],
             Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
+            Table::Rpc => test_rpc::table(),
             Table::Time => test_time::table(),
             Table::Clock => test_time::clock_table(),
             Table::TimeKept => test_time::kept_table(),
@@ -478,6 +488,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction
             | Table::Net
+            | Table::Rpc
             | Table::Time
             | Table::Clock
             | Table::TimeKept

@@ -35,6 +35,8 @@ aspis-time.workspace = true
 aspis-ip-server.workspace = true
 # The network server's shares and its endpoint.
 aspis-network-server.workspace = true
+# The interface of the test's manager for other nodes.
+aspis-rpc-trial.workspace = true
 aspis-net = { workspace = true, features = ["test-flows"] }
 # What a spawn of each executable writes and makes.
 aspis-elf.workspace = true

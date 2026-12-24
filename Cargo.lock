@@ -1135,6 +1135,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-test-rpc"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-object-id",
+ "aspis-rpc-trial",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-time"
 version = "0.1.0"
 dependencies = [
@@ -1345,6 +1360,7 @@ dependencies = [
  "aspis-net",
  "aspis-network-server",
  "aspis-object-id",
+ "aspis-rpc-trial",
  "aspis-spawn",
  "aspis-storage",
  "aspis-time",

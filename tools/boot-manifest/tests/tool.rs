@@ -20,7 +20,7 @@ use boot_manifest::table::{
     condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PDP, PROGRAM, STORE_ID, Table};
-use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display};
+use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display, test_rpc};
 use idl_rt::view::Seq;
 
 /// The packages that hold secrets, as `cargo xtask lint` knows them.
@@ -319,7 +319,8 @@ fn the_boot_tests_tables_pass() {
         test_display::PROGRAM,
         PDP,
         "ip-server",
-        "network-server",
+        entries::net::NETWORK_SERVER,
+        test_rpc::PROGRAM,
         entries::time::TIME_SERVICE,
         "pl031",
         entries::names::PROGRAM,
@@ -400,6 +401,7 @@ fn each_entry_has_a_behavior() {
         (Table::DisplayHold, "test-display"),
         (Table::DisplayBusy, "test-display"),
         (Table::Net, "test-device"),
+        (Table::Rpc, "test-rpc"),
     ];
     let known = |program: &str, does: &str| {
         let file = format!("{}.rs", does.replace('-', "_"));
@@ -1060,6 +1062,38 @@ fn the_network_servers_row() {
         .map(|s| s.budget_us * (share.period_us / s.period_us))
         .sum();
     assert_eq!((share.core, share.budget_us), (CORE, all));
+}
+
+/// The test's row differs from production's in the asker's share, which signs
+/// there, and in the grants for other nodes. The program names each.
+#[test]
+fn the_network_servers_test_row() {
+    use aspis_network_server::serving::{ASKER, GRANTS, PERIOD_US, TEST_ASKER};
+    let (test, real) = (Table::Rpc.manifest(), manifest(entries::production()));
+    let (test, mut real) = (find(&test, "network-server"), find(&real, "network-server"));
+    let share = |e: &types::Entry<'_>| e.jobs.shares.iter().next().expect("a share").budget_us;
+    let part = |s: aspis_network_server::serving::Share| s.budget_us * (PERIOD_US / s.period_us);
+    assert_eq!(share(&test) - share(&real), part(TEST_ASKER) - part(ASKER));
+
+    let file = programs_dir().join("network-server/src/test_identity.rs");
+    let text = std::fs::read_to_string(file).expect("read");
+    let (far, own): (Vec<_>, Vec<_>) = test.grants.iter().partition(|g| g.remote);
+    assert_eq!(own, real.grants.iter().collect::<Vec<_>>());
+    assert_eq!(far.len(), GRANTS);
+    for (n, g) in far.iter().enumerate() {
+        assert_eq!(&*g.name, format!("peer_{n}"));
+        assert!(text.contains(&format!("\"{}\"", &*g.name)), "{}", &*g.name);
+    }
+    // Its stack and its heap are larger, too.
+    assert!(test.jobs.pages > real.jobs.pages);
+    // Its table has room for it on one core.
+    assert_eq!((test.fewest_cores, real.fewest_cores), (1, 2));
+    // And in nothing else.
+    real.fewest_cores = test.fewest_cores;
+    real.jobs = test.jobs.clone();
+    real.grants = test.grants.clone();
+    real.waits = test.waits.clone();
+    assert_eq!(test, real);
 }
 
 /// No manager of a production node is open to other nodes yet, and none takes
