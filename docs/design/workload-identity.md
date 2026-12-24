@@ -3,7 +3,7 @@
 
 # Workload identity: SPIFFE and WIMSE
 
-*2026-11-24, updated 2026-12-19. Input to the design session. The decisions it led to are recorded in [ADR 0022](../decisions/0022-spiffe-and-wimse-workload-identity.md).*
+*2026-11-24, updated 2026-12-24. Input to the design session. The decisions it led to are recorded in [ADR 0022](../decisions/0022-spiffe-and-wimse-workload-identity.md).*
 
 1. [The question](#1-the-question)
 2. [The specifications](#2-the-specifications)
@@ -149,7 +149,7 @@ C4Context
 - **Lifetimes.** SPIFFE practice is hours; [0020](../decisions/0020-realm-certificate-authority.md) sets a ceiling of seven days. How long should workload certificates and WITs live?
 - **Bundle endpoint profiles:** `https_web` only, or `https_spiffe` as well.
 - **The native Workload API:** whether native programs should also be offered SPIFFE's API itself, alongside the native interface.
-- **Composite JOSE algorithms:** whether to ask the JOSE working group for a composite with RSA ([D86](design-backlog.md#m5-two-nodes-one-realm)), and whether to propose adding it to JWT-SVID and WIT-SVID once it is registered.
+- **Composite JOSE algorithms:** whether to ask the JOSE working group for a composite with RSA ([D86](design-backlog.md#m6-a-console-you-can-log-in-to)), and whether to propose adding it to JWT-SVID and WIT-SVID once it is registered.
 - **Pinning:** which WIMSE draft revisions to pin.
 
 ## Sources

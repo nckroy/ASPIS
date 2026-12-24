@@ -4,7 +4,7 @@
 # 0072. The bind interface and bootstrap binding
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -19,7 +19,7 @@ A bind is how a client gets a session from an object's manager ([0002](0002-capa
 What stays open is in the [design backlog](../design/design-backlog.md#m3-node-user-space-and-the-entropy-gate) and the call-language specification:
 
 - **D39 and [L05](../design/call-language.md#l05-the-bind-message):** what the bind message carries and where it is sent, whether it lists the methods it needs, the bind interface's number, the interface of RPC session 0, and how a forwarded bind tells the manager that the session is remote (with [D66](../design/design-backlog.md#m4-a-founding-node-with-an-identity)).
-- **D41:** how servers below the bootstrap line bind to each other before any PDP (policy decision point) runs. The build plan puts C18 to C30 below that line. Binds with tokens start with C39, in M5.
+- **D41:** how servers below the bootstrap line bind to each other before any PDP (policy decision point) runs. The build plan puts C18 to C30 below that line. Binds with tokens start with C39a, in M6.
 - **The manager session.** The [kernel specification's startup block](../design/kernel-specification.md#the-startup-block) keeps a spawned process's root slot 6 "for the manager session (C18)", and its SELF record has a field for that session, "0 until C18". No record says what the session speaks.
 
 Accepted records constrain the answers:

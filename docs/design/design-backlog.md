@@ -5,7 +5,7 @@
 
 *2026-11-24, updated 2026-12-24. Every open design decision, in the order the build needs them. The companion to the [build plan](build-plan.md).*
 
-This note lists the design decisions that ASPIS still has to make. Each sits under the milestone it must be settled before, and the entries are numbered D01, D02, … in that order. Within a milestone they follow the order in which the build reaches them. The [build plan](build-plan.md) splits the build into chunks (C01, C02, …) and milestones, and says which chunk each decision unblocks.
+This note lists the design decisions that ASPIS still has to make. Each sits under the milestone it must be settled before, and the entries are numbered D01, D02, … in that order. An entry keeps its number when its milestone's place changes, or when the entry moves to another milestone. The milestones are in the order in which they are done: M1 to M4, M6, M7, M5, M8, M9. Within a milestone they follow the order in which the build reaches them. The [build plan](build-plan.md) splits the build into chunks (C01, C02, …) and milestones, and says which chunk each decision unblocks. A chunk that is split has letters there, and the plan says what an older name without a letter means.
 
 An entry has a title and these parts:
 
@@ -23,9 +23,9 @@ Once made, each decision becomes an ADR, or a change to one. On 2026-11-25 the p
 2. [M2. Kernel objects](#m2-kernel-objects)
 3. [M3. Node user space and the entropy gate](#m3-node-user-space-and-the-entropy-gate)
 4. [M4. A founding node with an identity](#m4-a-founding-node-with-an-identity)
-5. [M5. Two nodes, one realm](#m5-two-nodes-one-realm)
-6. [M6. A console you can log in to](#m6-a-console-you-can-log-in-to)
-7. [M7. Workloads and discovery](#m7-workloads-and-discovery)
+5. [M6. A console you can log in to](#m6-a-console-you-can-log-in-to)
+6. [M7. Workloads and discovery](#m7-workloads-and-discovery)
+7. [M5. Two nodes, one realm](#m5-two-nodes-one-realm)
 8. [M8. Twelve-factor apps on a multi-node realm](#m8-twelve-factor-apps-on-a-multi-node-realm)
 9. [M9. Federation and extension](#m9-federation-and-extension)
 10. [MH. Hardware and hardening](#mh-hardware-and-hardening)
@@ -420,7 +420,7 @@ D150 to D160 were added on 2026-11-25, after D149, so they break the numbering o
 - **Decide:** whether the capability-table copy is defined only for a stopped source (K09); how a spawner knows the job it spawns into (K62); what a runtime needs to make its own threads (K64); the startup block's layout (K65); how the tail of a writable segment is zeroed, and the segment alignment (K66); and how a process named after it starts learns its ID (K67); relocations in user programs (K79); loading the root server's image (K80); how a process ends itself (K81); how a spawner reads an executable a pager backs (K82); and how a spawner serves callers it doesn't trust, who keep the capabilities its windows derive from (K83).
 - **Why open:** [0060](../decisions/0060-processes-native-spawn-and-elf.md), rules 2 to 4 and 7 and [0049](../decisions/0049-capability-spaces-rights-and-revocation.md), rule 7 decide spawn and the copy, and leave these to the specification ([Native spawn and program loading](kernel-specification.md#native-spawn-and-program-loading); [The startup block](kernel-specification.md#the-startup-block)).
 - **Options:** a kernel check of an untyped capability's job, a handle from the process manager, or a child job made on request; little-endian tagged records or a fixed header; see the specification for the rest.
-- **Blocks:** C49, for K62's child-job request and badged handle, for K82 and K83, and for how a spawned process's capability space grows (K65). **Depends on:** D29, D30.
+- **Blocks:** C49b, for K62's child-job request and badged handle, for K82 and K83, and for how a spawned process's capability space grows (K65). **Depends on:** D29, D30.
 - **Settled in part:** K62's kernel half with C16, in the [kernel specification](kernel-specification.md#k62-how-a-spawner-knows-the-job): a job operation with the read right, JOB_OWNS, says whether untyped memory is the job's or a descendant's, from the job the untyped capability carries and at most 32 steps up. How a caller gets a job to spawn into was left to C17 and C49; the project owner decided it on 2026-12-12, for C17b, C19 and C49 (K62). C17a settled K09, and the project owner decided K64 to K67 on 2026-12-12, for C17b.
 - **Settled in part:** K09 with C17a, in the [kernel specification](kernel-specification.md#copying-a-capability-table): a per-slot copy, safe under change and consistent only while the caller holds the source still, shaped by a layout the caller gives. The project owner decided K62 to K67, and the new K79 to K81 (relocations, the root server's image and exit), on 2026-12-12; the specification records the answers, which C17b builds.
 - **Settled in part:** K62's spawn-engine half, K64 to K67 and K79 to K81 with C17b, on the project owner's decisions of 2026-12-12 and 2026-12-13, in the [kernel specification](kernel-specification.md#native-spawn-and-program-loading). The engine checks the spawn memory with JOB_OWNS, takes it whole and gives the process the rest as untyped pieces and a copy of its main scheduling context (K62, K64). The startup block is little-endian tagged records with no grammar, its decoder canonical and a fuzz target (K65). The spawner zeroes a tail only where it doesn't read zero, and clones a read-only segment that has one (K66), and writes a late ID into the block's ID record before it advances an eventcount (K67). User programs link with `-z text` and fat LTO, and `aspis-elf` is the load policy, with no RELR (K79). The stub places and relocates the root server, the initial image's `root-server` entry, with `aspis-elf` (K80). A process exits with `brk #0x0e00` (K81). A manager reads an exit's status only from the main thread, stopped at the fault's `brk`; another thread's exit ends the process with its status unknown (K81). The engine refuses a pager-backed executable for now (K82), and relies on its caller not to revoke the executable or the memory its windows derive from, and to state the memory's true size (K83), both added with C17b's review. Still open, with C49: K62's child-job request, and a badged handle beside the memory that names the job; K82, loading executables a file server pages; K83, serving callers a spawner doesn't trust; and how a spawned process's capability space grows, since its root CNode resolves all 64 bits in one level and so leaves it slots 128 to 255 for life (K65).
@@ -431,7 +431,7 @@ D150 to D160 were added on 2026-11-25, after D149, so they break the numbering o
 - **Decide:** the panic symbol table's format and the build ID's hash (K68); how a debugger reads a page that isn't resident (K69); hardware breakpoints, watchpoints and single steps (K70); the breakpoint clone's extent (K71); what a crash dump contains (K72); and what detach leaves in place (K84).
 - **Why open:** [0061](../decisions/0061-debugging.md), rules 2 to 5 decide the debugger's authority and tools, and leave these details to the specification ([Debugger access to threads and memory](kernel-specification.md#debugger-access-to-threads-and-memory); [The panic symbol table](kernel-specification.md#the-panic-symbol-table)).
 - **Options:** SHA-512, SHA-256 or BLAKE3; the manager touches the page, a cross-address-space page request, or absent pages; see the specification for the rest.
-- **Blocks:** C49, for K84 and for K72's storage, policy, limit and child generator state of people's and apps' programs; C85, for the same of the node's own servers, until its record is accepted. **Depends on:** D31.
+- **Blocks:** C49b, for K84 and for K72's storage, policy, limit and child generator state of people's and apps' programs; C85, for the same of the node's own servers, until its record is accepted. **Depends on:** D31.
 - **Settled in part:** K70's minimum with C12, in the [kernel specification](kernel-specification.md#k70-hardware-debug-state): no thread has hardware debug state, `MDSCR_EL1` and `PMUSERENR_EL0` are 0 on every core, and a `BRK` from EL0 is a debug fault. Breakpoints, watchpoints and single steps stay with C70, with K68, K69, K71 and K72.
 - **Settled in part with C70:** K68 to K71, and K72 in part, in the [kernel specification](kernel-specification.md#debugging). K68: SHA3-256 of the kernel's ELF, a table of demangled names by offset in the stub's `.ksyms` section, and boot-information record 12, from 1.2, with frame pointers in the kernel. K69: a page that isn't resident fails at once, and dumps leave it out. K70: per-thread state, counts read at boot and published once every core is up, lazy loading, and single steps that keep the hardware's step state, with seL4's count. K71: the whole code mapping, cloned eagerly at attach from the manager's own capability to the executable. K72's contents: Linux's AArch64 core layout with ASPIS notes, absent pages left out, the library's code included, and a size limit. Left open then: where dumps are stored, the policy that asks for one, the limit's value, whether a dump ever fetches absent pages, and whether a dump leaves out a process's child generator state ([0076](../decisions/0076-the-entropy-service.md), rule 8).
 - **Proposed for the node's own servers with C85** ([0098](../decisions/0098-encrypted-copies-of-crashed-servers.md); 2026-12-23): encrypted copies in a partition of their own, without a policy decision, of at most 8,323,072 octets, with absent pages left out and a generator's state left in. The project owner decided that M4 saves them, encrypted, of all servers. People's and apps' programs wait for C49.
@@ -505,7 +505,7 @@ D161 was added on 2026-11-25, with D150 to D160, and is numbered out of order. I
 - **Decide:** whether a bind lists the methods it needs or implies all of them; the reply when no compatible major is served; the bind interface's own numbering; how about 20 KB of WIT, proof and access token reach the manager.
 - **Why open:** [0014](../decisions/0014-versioned-object-apis.md), rule 4 names an object, an interface, a major and a minimum minor, and [0019](../decisions/0019-authzen-decision-protocol.md), rule 1 checks "a bind … that needs several methods" in one batch. Under [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 a bind carries a token with a WPT-form proof, each about 5 to 10 KB with composite signatures.
 - **Options:** length-prefixed `bytes` fields ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 4); the credentials in a shared memory object.
-- **Blocks:** C18, C39. **Depends on:** D25, D20.
+- **Blocks:** C18, C39a. **Depends on:** D25, D20.
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md), [0064](../decisions/0064-the-call-header-and-wire-encoding.md), [0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: the replies, and how large credentials travel. A bind names an interface reference with a major and a minimum minor ([0063](../decisions/0063-names-and-the-canonical-call-text.md), rule 5). A bind to a major that isn't served, or with a minimum minor above what is served, gets `version_unsupported`, listing what is served ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12). A denied bind answers `no_such_object` or `bind_refused` (rule 7). A bind returns the session's first badge ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5), and over RPC the remote network server mints the session ID ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 12). A body too big for an IPC message spills into a memory object, and network servers send it inline over QUIC, up to 16 MiB (rules 11, 13 and 14). The specification assumes the bind travels that way. Still open ([L05](call-language.md#l05-the-bind-message)): what the bind message carries, including whether it lists the methods it needs; the bind interface's numbering; the session-0 forwarding interface; and how a forwarded bind tells the manager that the session is remote (with D66).
 - **Settled in part:** [0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), accepted 2026-12-19. A bind is a call of `aspis.bind/1`, number `0x0003`, on a badged bind capability. Its request names the object, the interface, the major, the minimum minor, the action groups or "all", optional credentials and a label for logs, and its reply gives the first badge and the minor spoken (rules 1 and 3). The manager evaluates the methods the action groups cover in one batch, all or nothing. Remoteness comes from the capability a bind arrives on, never from a field the client writes, and `0x0004` is held for the session-0 interface, whose methods C29 defines (rule 6). C18 wrote the interface, and the request's bounds are in the call-language specification ([Binding](call-language.md#binding)). Still open, for C39: how the token, its proof and the WIT travel in a bind, and their size ([L05](call-language.md#l05-the-bind-message)).
 
@@ -551,7 +551,7 @@ D161 was added on 2026-11-25, with D150 to D160, and is numbered out of order. I
 - **Why open:** the kernel writes its console to the serial UART as well as the framebuffer ([0009](../decisions/0009-text-as-graphics-console.md), rule 3), but nothing reads commands there. dm is the console and login happens in a dm pad ([0011](../decisions/0011-dm-window-system.md), rule 5), and the POSIX shell comes with the POSIX personality ([0012](../decisions/0012-posix-compatibility-layer.md), rule 2), both in M6. Until then, bring-up and CI see only output. Before the first PDP, authority comes only from the root server's capabilities ([0018](../decisions/0018-cedar-policy-language.md), rule 5), which bounds what such an interpreter could do. The project owner has ruled out ABNF as its language, as [0031](../decisions/0031-abnf-is-not-a-command-language.md), rule 1 records.
 - **Options:** none named. Without one, interactive use of a node waits for dm's pads (C46).
 - **Blocks:** C19a, C19. **Depends on:** D40, D43.
-- **Settled in part:** [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), accepted 2026-12-19, for test builds only (rule 11). A boot monitor in the root server reads the kernel's UART through a kernel call that only test builds carry, which C19a built ([K92](kernel-specification.md#k92-the-test-build-uart-read)). C19 built the monitor. It has a fixed handful of commands, in a word syntax of its own, which is neither ABNF nor D102's language ([0031](../decisions/0031-abnf-is-not-a-command-language.md)). [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 6 lists it among what only test builds carry. Still open, with D102: whether production nodes get an interpreter before dm. A second PL011 that a user-space driver owns would be one path to it, which no record has chosen.
+- **Settled in part:** [0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), accepted 2026-12-19, for test builds only (rule 11). A boot monitor in the root server reads the kernel's UART through a kernel call that only test builds carry, which C19a built ([K92](kernel-specification.md#k92-the-test-build-uart-read)). C19 built the monitor. It has a fixed handful of commands, in a word syntax of its own, which is neither ABNF nor D102's language ([0031](../decisions/0031-abnf-is-not-a-command-language.md)). [0036](../decisions/0036-qemu-configuration-and-test-builds.md), rule 6 lists it among what only test builds carry. Still open: whether production nodes get an interpreter before dm. D102 doesn't answer it, since ASPIS's interpreter runs in a pad, after a login. A second PL011 that a user-space driver owns would be one path to it, which no record has chosen.
 
 **D45. Entropy credit rates and the reseed interval**
 
@@ -690,7 +690,7 @@ D171 was added on 2026-12-22, with C20b, and is numbered out of order.
 
 ## M4. A founding node with an identity
 
-Chunks C25, C26a, C27 to C36, C74 and C75 ([build plan](build-plan.md#m4-a-founding-node-with-an-identity)).
+Chunks C23b, C25, C26a, C27, C28, C29a, C30a, C31 to C36, C74, C75 and C85 ([build plan](build-plan.md#m4-a-founding-node-with-an-identity)).
 
 D169 was added on 2026-12-22, with C18's calls-only endpoints, and is numbered out of order.
 
@@ -721,7 +721,7 @@ D172 was added on 2026-12-22 and is numbered out of order.
 - **Settled in part:** [0069](../decisions/0069-cryptography-libraries.md), rule 5, by the project owner's choice of 2026-12-19: every process that holds a composite private key clears the memory it frees, with an allocator that C25 builds.
 - **Direction** (the project owner, 2026-12-19): the key service makes instances' keys ahead of need and signs for each instance, which holds a capability to sign with its own key. It is final when C25 builds the key service. `aspis-crypto` already has a signing call that takes only a digest, meant for this. The records still say that an instance holds its key ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2; [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 4; [0025](../decisions/0025-twelve-factor-app-contract.md), rule 11; [0026](../decisions/0026-realm-as-cloud-provider.md), rule 11; [security tokens note §4.2](security-tokens.md#42-workload-identity)). That wording changes when this entry is settled.
 - **Proposed in part:** [0086](../decisions/0086-key-records-and-the-key-service.md), 2026-12-22, as Claude's defaults. The key table lies in the encrypted volume, the genesis slot is open so far, and its record names a sealing method so that one can be added (rule 6). Every stored key waits for fresh physical entropy, later federation keys too, with no second ceremony (rule 8). Every stored key is encrypted under a wrapping key of its own, and destroying the key takes that away (rules 4 and 5). The project owner decided on 2026-12-22 that a node asks for a passphrase at each start, so its keys will be sealed, and that the direction above is final (rules 6 and 17). The disk's sealing is built ([0097](../decisions/0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md)), and the slot's isn't. The realm's root key is stored on no node: the key service holds it for one session, and saves it encrypted (rule 11, C35). The ceremony's run does this on the host: it saves the key with its recovery key, reads both back, has the service compare them and erases the key, all before the realm exists. The project owner decided on 2026-12-22 that the root key is kept as an encrypted file on removable media, with a long random recovery key that is shown once. The rest is Claude's default.
-- **Blocks:** C25, C35, C49. **Depends on:** D46.
+- **Blocks:** C25, C35, C49b. **Depends on:** D46.
 
 **D59. The key service, and where signing happens**
 
@@ -942,7 +942,7 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rule 7 sets a seven-day ceiling and automatic renewal, and rule 8 a policy OID and an RFC 3647 policy. The values are open ([CA note §8](realm-certificate-authority.md#8-open-questions)).
 - **Options:** an IANA Private Enterprise Number with arcs per realm; ~~OIDs derived from UUIDs under 2.25~~. None named for lifetimes. The second option doesn't work: such an OID has a 128-bit number in it, and `const-oid`, which every RustCrypto format crate uses, holds each number of an OID in 32 bits, so the whole certificate would be unreadable to ASPIS's own parser.
 - **Blocks:** C35, C36. **Depends on:** none.
-- **Proposed in part in [0083](../decisions/0083-the-certificate-profile-and-its-library.md),** rules 5, 8 and 9. The answers are Claude's defaults. The root lives 20 years, a CA and the tree-signing key 3 years, a node or an HTTPS server 7 days, and a workload 1 day. A realm's policy numbers come from its realm ID, under one enterprise number. The CRL is at `http://pki.<realm>/root-g<n>.crl`, with `<n>` the root's generation. **Open, and the project owner's to answer (Q3): whether ASPIS registers an enterprise number.** Until then no real realm can be made, because the library takes the number for documentation, 32473, in tests only. Also open: when renewal starts (C36), and the policy's assurance and audit. C35 makes a CRL that lasts 366 days, and its record is to propose a new one every 11 months, as Claude's defaults.
+- **Proposed in part in [0083](../decisions/0083-the-certificate-profile-and-its-library.md),** rules 5, 8 and 9. The answers are Claude's defaults. The root lives 20 years, a CA and the tree-signing key 3 years, a node or an HTTPS server 7 days, and a workload 1 day. A realm's policy numbers come from its realm ID, under one enterprise number. The CRL is at `http://pki.<realm>/root-g<n>.crl`, with `<n>` the root's generation. ASPIS registers an enterprise number of its own. The project owner has applied for it, and it hasn't come yet (2026-12-24). Until then no real realm can be made, because the library takes the number for documentation, 32473, in tests only. Also open: when renewal starts (C36), and the policy's assurance and audit. C35 makes a CRL that lasts 366 days, and its record is to propose a new one every 11 months, as Claude's defaults.
 
 **D81. Enrollment proofs, the CA's interface and certificate records**
 
@@ -978,16 +978,16 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md) and [0064](../decisions/0064-the-call-header-and-wire-encoding.md), accepted 2026-11-25: how trace context crosses RPC, and what a call's log record holds. W3C trace context travels as a request header extension, in binary ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 10), and network servers pass extensions through unchanged (rule 13). An action string is the OpenTelemetry span name and `rpc.method` ([0063](../decisions/0063-names-and-the-canonical-call-text.md), rule 8). A log record or span carries the canonical call text, with the request ID, deadline, trace context, bound version and reply as separate fields (rule 9). The kernel log ring's tail is a lossy server stream ([call-language specification](call-language.md#worked-fits)). Still open: where system servers log; their health and metrics; how a headless node reports what it is waiting for; and, in [L09](call-language.md#l09-tracing), when trace context is set and sampled, tracestate's layout and size, how baggage is carried, whether trace context is stripped at the realm edge, and the log record around the call text.
 - **Proposed for one node:** [0096](../decisions/0096-logs-crash-records-and-health-on-one-node.md): a ring for each server, a log service that keeps the lines, crash records, counters, and a status line. Its logic is built on the host. Traces and other nodes stay open (C74b).
 
-## M5. Two nodes, one realm
+## M6. A console you can log in to
 
-Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
+Chunks C26b, C37a, C38a, C39a, C41, C42a, C43, C44a, C44b, C45a, C46a, C46b, C47, C48, C49a and C86 to C88 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)). The entries from D85 to D103 come first, since the first stage needs them, for one node. D85, D86, D89, D92, D93 and D168 moved here from M5 on 2026-12-24, when the project owner changed the order of the milestones.
 
 **D85. The token profile**
 
 - **Decide:** the claims of `at+jwt`, `wit+jwt` and `wpt+jwt`, and their ABNF; scope syntax; the forms of `aud` and of the realm's `iss`; access-token, refresh and session lifetimes, and clock skew; how an access token travels with a WPT-form proof, and the `oth` key in ASPIS's RPC binding; what programs that bind on a user's behalf present; whether the token-scope ceiling applies to a bind made with a WIT; whether tokens still carry an issue epoch or attached proofs; replay protection for proofs.
 - **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md) leaves the profile to be specified, including how a user's access token travels with a proof that binds to a WIT ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rules 4 and 10), so programs dm starts need WITs too (Consequences). [0016](../decisions/0016-authorization-sparse-merkle-tree.md), rule 5's attached proofs predate tokens losing their grant keys ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8; see [Conflicts](#conflicts-between-accepted-adrs)).
 - **Options:** scopes in the canonical call text, such as `aspis.io/1/read`; the access token covered by the WPT's `oth`; exchanging the WIT for an access token before each bind; a `jti` cache per manager, bounded by a short proof lifetime; a nonce the manager supplies; attached proofs kept only for grants checked against another realm's roots.
-- **Blocks:** C37, C39. **Depends on:** D12, D34.
+- **Blocks:** C37a, C39a. **Depends on:** D12, D34.
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: scope syntax, and when a session's token matters. A scope-token is an action string, `interface/major/method`; a group, `interface/major/@group`; or all of a major's methods, `interface/major/*`. It never carries the minor ([0063](../decisions/0063-names-and-the-canonical-call-text.md), rules 7 and 8), and every action string is an RFC 6749 scope-token with no escaping (rule 1). A session ends when its token expires ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5). A capability passed as a parameter carries the exporting session's authority, and a party that needs its own authority takes the object ID and binds (rule 4). The [call-language specification](call-language.md#translation-between-nodes) adds that such a capability crosses as a proxy, not as a delegation that needs a token, and that the party binds with an RFC 8693 delegated token where needed. A rejected token answers `token_rejected`, outcome refused ([call-language specification](call-language.md#the-system-errors)). Still open: the claims and their ABNF; the forms of `aud` and `iss`; lifetimes and clock skew; `oth` and how an access token travels with its proof; what programs that bind for a user present; the ceiling for binds made with a WIT; issue epochs and attached proofs; replay protection; and, in the specification, what scopes mean, including whether the ceiling rule expands `@group` and `*` ([L10](call-language.md#l10-scope-semantics)), whether a group that grows in a minor widens grants ([L11](call-language.md#l11-groups-that-grow-in-a-minor)), and the reasons `token_rejected` gives ([L13](call-language.md#l13-token-rejected-reasons)).
 
 **D86. Draft revisions and composite JOSE identifiers**
@@ -995,22 +995,8 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 - **Decide:** which revisions to pin (the WIMSE identifier, credentials, proof token and mutual-TLS drafts; the JOSE composite draft); the composite `alg` string and its JWK form.
 - **Why open:** [0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 10 pins drafts by revision without choosing the revisions, and no JOSE name covers the composite of [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 ([workload identity note §7](workload-identity.md#7-open-questions)).
 - **Options:** the current revisions: identifier -04, credentials -03, proof token -02, mutual TLS -03, JOSE composite -07 (2026-11-23). No revision of that draft has an RSA pair, so none names the composite.
-- **Blocks:** C37. **Depends on:** D33.
+- **Blocks:** C37a. **Depends on:** D33.
 - **Settled in part:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 3 sets `alg` to the composite's own OID, `urn:oid:1.3.6.1.5.5.7.6.41`, and the JWK form to AKP. Inside the realm nothing falls back to ML-DSA-65 alone. The project owner chose the private name on 2026-12-19. Still open: the revisions to pin, and whether to ask the JOSE working group for an RSA pair.
-
-**D87. The lease and coherence protocol**
-
-- **Decide:** leases or tokens for shared remote objects; duration, renewal, grace and how far they depend on clocks; whether immutable objects are exempt; what singleton leases, availability leases and POSIX advisory locks reuse; how a lease is sure to lapse before its replacement starts.
-- **Why open:** [0005](../decisions/0005-single-level-store.md), rule 4 leaves the protocol to the design session, and [0025](../decisions/0025-twelve-factor-app-contract.md), rule 9, [0026](../decisions/0026-realm-as-cloud-provider.md), rules 4 and 5 and [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5 depend on it. [0032](../decisions/0032-stateful-services-run-as-platform-deploys.md), rule 3 runs a stateful service's primary under a singleton lease, and leaves how those leases behave across partitions and clock skew open (Consequences). The unread AEGIS sources on lock modes and remote page validation may inform it ([research notes §6](../research/aegis-domain-os.md#6-gaps-and-next-sources)). [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 9 leaves coherence between nodes to a later record, and a lock word in a page shared between nodes doesn't work, so locks across nodes need this protocol ([0053](../decisions/0053-eventcounts.md), rule 6). Until it exists, a writable memory object can't cross nodes ([L27](call-language.md#l27-writable-memory-across-nodes)). [0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10 model-checks the availability leases of [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5 in TLA+, with C40 and C50.
-- **Options:** leases; tokens ([0005](../decisions/0005-single-level-store.md), rule 4).
-- **Blocks:** C40, C42, C50, C54. **Depends on:** D77.
-
-**D88. Placement and replication of realm services**
-
-- **Decide:** which nodes run the registry, the provider, the CAs, the federation entity, the catalog service and the app platform's services; how each replicates; where their keys live; how CA serial numbers stay unique.
-- **Why open:** the router runs on edge nodes ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 6), and every node runs a PDP and a catalog replica ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3; [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 3). The rest must be replicated ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), [0016](../decisions/0016-authorization-sparse-merkle-tree.md) and [0026](../decisions/0026-realm-as-cloud-provider.md), Consequences), and no decision says how. In M4's single-node realm every realm service runs on the founding node, so placement and replication come due with the second node.
-- **Options:** designated nodes, with keys in the key service; active and passive replicas under a singleton lease; one signer with read replicas; a signing key per replica; threshold signing.
-- **Blocks:** C38, C40, C50, C54. **Depends on:** D58, D87.
 
 **D89. The provider's signing keys**
 
@@ -1018,28 +1004,23 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 - **Why open:** nodes need cached keys to keep verifying tokens in a partition ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), Consequences), and the external keys rotate separately ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 5 and Consequences). None of them is in [0021](../decisions/0021-entropy-before-keys.md), rule 5's list.
 - **Options:** an ASPIS-native federation key minted at the ceremony; an online key certified by a ceremony key; a key-set object with a well-known ID.
 - **Constraint:** the external classical key is RSA of at least 3,072 bits, never ECDSA or EdDSA ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 6).
-- **Blocks:** C38. **Depends on:** D58, D88.
+- **Blocks:** C38a. **Depends on:** D58, and D88 for copies of the provider only (C38b).
 
-**D90. Token exchange and delegation**
+**D105. Native login, user credentials and step-up**
 
-- **Decide:** who may exchange what (subject and actor tokens, `may_act`, narrowing, chain depth); how `act` chains and transaction tokens are represented.
-- **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 4 adopts token exchange and the transaction-tokens draft as models, and [0026](../decisions/0026-realm-as-cloud-provider.md), rule 10 uses `act`. The rules for each are open.
-- **Options:** a Cedar action on the provider for each kind of exchange; nested `act` claims; a transaction-token profile once the draft becomes an RFC.
-- **Blocks:** C38. **Depends on:** D85.
-
-**D91. How a node authenticates to the provider**
-
-- **Decide:** the mechanism.
-- **Why open:** the key is settled: an operational key that the genesis key has certified ([0001](../decisions/0001-object-identifiers.md), rule 3; [0020](../decisions/0020-realm-certificate-authority.md), rule 4). The mechanism isn't ([key flows §2](key-flows.md#2-first-boot-genesis-identity-and-enrollment)).
-- **Options:** a client assertion signed with that key ([security tokens note §4.2](security-tokens.md#42-workload-identity)); mutual TLS with the node certificate (RFC 8705).
-- **Blocks:** C38. **Depends on:** D81.
+- **Decide:** the login protocol between dm and the provider; how passwords, passkeys over USB HID and smart cards are stored and checked; which key a user's tokens bind to; `acr` values and the step-up flow.
+- **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 names the credentials, [0019](../decisions/0019-authzen-decision-protocol.md), rule 7 the step-up hints, and the realm's CA certifies no people ([0020](../decisions/0020-realm-certificate-authority.md), rule 4).
+- **Options:** a native IDL interface on the provider; a per-session dm key in the key service; a typed error carrying `acr_values`; smart-card keys registered with the provider, as passkeys are, or certified by an external PKI configured per realm.
+- **Constraint:** passkeys and smart cards commonly sign with `ES256`, and some with Ed25519. No post-quantum half protects such a login, so the decision must say which algorithms are accepted, for which `acr` values, and what replaces them ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), Consequences).
+- **Blocks:** C38a and C46a, for passphrases. The rest comes later. **Depends on:** D85.
+- **Settled in part:** by the project owner on 2026-12-24: the first login takes a name and a passphrase, and security keys and smart cards come later. There are two passphrases, one for the node's disk at each start and one for the person. The first realms are for trying out and may be erased, and the login pad says so. The record comes with C38a. Still open: the login protocol, how a passphrase is stored and checked, and which key a person's tokens bind to, all before C38a; and for later, passkeys, smart cards, `acr` values and step-up.
 
 **D92. Sessions: channel binding and the cost of a bind**
 
 - **Decide:** the renewal call; how a remote session is bound to its secure channel; session IDs, migration and resumption; how a local capability ends when its token expires; how a POSIX `open()` stays cheap when each bind needs a token, a composite-signed proof and a PDP batch.
 - **Why open:** a session ends when its token expires or a branch holding something its decision relied on is revoked, and renews with a fresh token ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 1). Nothing says how a session is tied to its channel, or what a bind may cost.
 - **Options:** channel binding through the TLS exporter; a manager timer that revokes the capability at `exp`; broad-scope tokens reused across binds; directory-scoped binds that yield child capabilities.
-- **Blocks:** C39, C42. **Depends on:** D39, D85.
+- **Blocks:** C39a, C42a; and C39b, for the secure channel. **Depends on:** D39, D85.
 - **Settled in part:** [0049](../decisions/0049-capability-spaces-rights-and-revocation.md), [0064](../decisions/0064-the-call-header-and-wire-encoding.md) and [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: session IDs, and what ends a local capability. A remote session is named by a session ID that the remote network server mints at bind, scoped to the peer ([0064](../decisions/0064-the-call-header-and-wire-encoding.md), rule 12). When a session's token expires, the session ends, and its manager releases every badge by revoking the copies it kept, which deletes the client's copies wherever they were passed ([0049](../decisions/0049-capability-spaces-rights-and-revocation.md), rule 5; [0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5). Still open: the renewal call, channel binding, migration and resumption ([L07](call-language.md#l07-sessions-across-reconnection), which D66 carries), and the cost of a bind.
 
 **D93. Re-evaluating sessions after a new `forbid`**
@@ -1047,15 +1028,8 @@ Chunks C37 to C40 and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
 - **Decide:** when a new root's `forbid` policies trigger re-evaluation of live sessions, and what that may cost.
 - **Why open:** a new `forbid` doesn't appear as a revoked branch, so managers must re-evaluate the sessions it could affect ([0019](../decisions/0019-authzen-decision-protocol.md), Consequences).
 - **Options:** re-evaluate the sessions a new `forbid` could affect when the root touches the relevant branches.
-- **Blocks:** C39. **Depends on:** D74.
+- **Blocks:** C39a. **Depends on:** D74.
 - **Narrowed by proposed [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md),** rule 8: a change to any realm-wide policy, a new one included, makes a manager ask again about every session. What that may cost stays open.
-
-**D94. Node provisioning before enrollment**
-
-- **Decide:** where a new node's realm domain, enrollment endpoint, anchor hash, network settings, time sources and friendly name come from; how an administrator admits it.
-- **Why open:** images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11) and cloned SD cards must stay safe (Consequences), so per-node settings and any join credential arrive out of band ([key flows §2](key-flows.md#2-first-boot-genesis-identity-and-enrollment)). Kernel arguments are now defined: ASCII only, at most 4096 bytes, with keys under `root.` passed to the root server unread ([0041](../decisions/0041-boot-abi.md), rule 5). So settings that are passed as kernel arguments can't carry text that isn't ASCII, such as some friendly names.
-- **Options:** kernel arguments, a file on the ESP or a console prompt; an administrator approves the genesis-key fingerprint the node shows on its console.
-- **Blocks:** C76, C40, C63. **Depends on:** D64, D82.
 
 D168 was added on 2026-12-20, with C18, and is numbered out of order.
 
@@ -1064,12 +1038,48 @@ D168 was added on 2026-12-20, with C18, and is numbered out of order.
 - **Decide:** who tells a manager that a client is gone, so that it ends the client's sessions and frees what they hold: badges, open streams and cached answers; and whether a manager also runs down idle sessions, and after how long.
 - **Why open:** [0066](../decisions/0066-capability-parameters-and-server-streams.md), rule 5 has no idle rundown in M3. There the root server starts every client, knows when it ends, and calls each manager's `end_sessions` for its bind grant ([0072](../decisions/0072-the-bind-interface-and-bootstrap-binding.md), rule 5). A process that the process manager starts, or a client that binds with a token, has no such grant. If it dies without closing its sessions, nothing ends them before the token expires, and nothing at all ends one that has no token. Whether a badge was moved to a process that still runs also matters: ending a session ends every badge of it.
 - **Options:** the process manager does as the root server does, with a grant for each process or a call that names one; a session ends with its token, and is renewed while in use; an idle rundown, with a time that a client can keep off by calling; or more than one of these.
-- **Blocks:** C39 (sessions bound with a token), C49 (processes the process manager starts). **Depends on:** D39, D66.
-- **Sessions that no bind made,** such as the routes the boot manifest names (C19): the root server keeps the session its server offered, gives each run of a client a duplicate, and closes the duplicate when the run ends. **Open, for C49:** a badge that the client duplicated for itself stays until the server ends. `session_close` releases one badge, and no method ends the others: C18's `Core::end_sessions_of` ends them inside a server, and nothing outside can ask for it.
+- **Blocks:** C39a (sessions bound with a token), C49b (processes the process manager starts). **Depends on:** D39, D66.
+- **Sessions that no bind made,** such as the routes the boot manifest names (C19): the root server keeps the session its server offered, gives each run of a client a duplicate, and closes the duplicate when the run ends. **Open, for C49b:** a badge that the client duplicated for itself stays until the server ends. `session_close` releases one badge, and no method ends the others: C18's `Core::end_sessions_of` ends them inside a server, and nothing outside can ask for it.
 
-## M6. A console you can log in to
+D163 was added on 2026-12-14, after D162, when [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md) split input, seats and several displays out of D55, and is numbered out of order.
 
-Chunks C26b and C41 to C48 ([build plan](build-plan.md#m6-a-console-you-can-log-in-to)).
+**D163. Input, seats and several displays**
+
+- **Decide:** how keyboard and pointer events reach Display SVG and dm; which input drivers exist on QEMU and on the Pi 4; what a seat is, and how inputs and outputs are grouped into seats; the policy for several displays.
+- **Why open:** [0009](../decisions/0009-text-as-graphics-console.md), rule 4 and [0010](../decisions/0010-svg-core-primitive.md), rules 6 and 9 fix the behavior, not the interfaces. [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md) settles D55's display half for M3 and moves the rest here (rule 8). `aspis.display/1` lists outputs from 1.0, so several displays need no new major (rule 1). M3 builds no input drivers ([0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md), rule 6).
+- **Options:** input drivers that publish server streams ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rules 6 to 8) of HID (human interface device) usages and pointer events, the starting point [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md), rule 8 names.
+- **Blocks:** C86, C45a. **Depends on:** D55.
+
+**D100. The ASPIS SVG profile, the renderer and the text stack**
+
+- **Decide:** the exact SVG 2 static subset, filter subset and CSS subset; the CPU renderer; text shaping, with fonts as objects; what must work in `no_std`.
+- **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 2 leaves the profile to the design session, and rule 10 the library. The fonts are settled: the SVG layer uses Noto Sans Mono and Noto Sans, with other Noto families as fallbacks for other scripts ([0034](../decisions/0034-noto-fonts-under-ofl.md), rule 1).
+- **Options:** resvg with usvg and tiny-skia (0.47); `vello_cpu` (alpha); `vello_hybrid` (0.0.x) ([0010](../decisions/0010-svg-core-primitive.md), rule 10).
+- **Blocks:** C44a, and C44b for what the profile takes later. **Depends on:** D06.
+- **Settled in part:** by the project owner on 2026-12-24: the renderer. ASPIS gets a small one of its own, in whole numbers and without `unsafe` code. None of the three libraries above is used. [0010](../decisions/0010-svg-core-primitive.md), rule 10 still names them as candidates. The pull request that brings the renderer (C44a) edits that rule. Still open: the profile and the text stack. Their record comes with C44a too.
+
+**D101. Element handles in the DOM protocol**
+
+- **Decide:** how the DOM protocol names elements, and so what "the ID of the element hit" in an input event is.
+- **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 9 tags input events "with the ID of the element hit", but SVG elements aren't objects in [0001](../decisions/0001-object-identifiers.md)'s sense (see [Conflicts](#conflicts-between-accepted-adrs)). The handles may also serve assistive technology (D142).
+- **Options:** handles assigned by the client or by the server, scoped to the client's document.
+- **Blocks:** C45a. **Depends on:** D28.
+
+**D102. A native command interpreter, and accepting ADR 0031**
+
+- **Decide:** whether ASPIS has a native command interpreter besides dm's commands and the POSIX shell; if so, what its language is, and how that language is specified, which [0031](../decisions/0031-abnf-is-not-a-command-language.md), rule 1 says is not ABNF; whether to accept 0031.
+- **Why open:** [0011](../decisions/0011-dm-window-system.md), rule 6 leaves dm's command language to the design session, and [0012](../decisions/0012-posix-compatibility-layer.md) brings the POSIX.1-2024 shell (rule 2). No accepted record says whether ASPIS has an interpreter of its own beside them. The project owner decided that ABNF is a protocol specification metalanguage, not the language of a command interpreter people use. [0031](../decisions/0031-abnf-is-not-a-command-language.md) records that decision and frames this question (Consequences). [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2 leaves the command interpreter's language, dm's included, out of the formats ABNF describes, and rule 5 makes the canonical call text machine-facing, not the syntax people type at the command line.
+- **Options:** for 0031, accept it as written or with changes to its wording. None named yet for the interpreter or its language.
+- **Blocks:** C87. **Depends on:** none.
+- **Settled.** Whether to accept 0031: [0031](../decisions/0031-abnf-is-not-a-command-language.md) was accepted 2026-11-25. The rest: by the project owner on 2026-12-24. ASPIS has a command interpreter of its own, and its commands are "short, as on Apollo": short names such as `ld` and `pst`, options that begin with `-`, and plain text handed on through pipes, as in `pst -s | fpat -x running`. The project owner knows the cost: a changed column can break a script. The language is neither ABNF nor the canonical call text (0031, rules 1 and 3). It is specified by a description, a table of the commands and a list of example lines that the parser's tests read, which is Claude's default. The record comes with C87, which builds it.
+
+**D103. dm's detailed design**
+
+- **Decide:** the command language, and how it is specified; key bindings; pad types, including terminal mode and the login pad; window policies; the catalog browser, and how IDL documentation is rendered.
+- **Why open:** [0011](../decisions/0011-dm-window-system.md), rule 6 leaves these to the design session, and [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 10 adds the catalog browser. [0031](../decisions/0031-abnf-is-not-a-command-language.md), rule 2 takes the dm command language off [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2's list of formats ABNF describes, and leaves the language's design to choose how it is specified (D102).
+- **Options:** none named for the language or the pads.
+- **Blocks:** C46a. **Depends on:** D100, D102.
+- **Settled in part:** by the project owner on 2026-12-24: the keys and the look. F12 is the attention key: it leads to the real login pad, is pressed before a passphrase is typed, and no program ever sees it. The other function keys are dm's, for commands on windows, near to Apollo's keyboard, and programs can't use them. On a Mac laptop they need fn. Whether macOS hands all of them to QEMU is still to be tried (C86). dm's own commands have the form that D102 settles. Colors, frames and the pointer follow Apollo's Display Manager, drawn anew, with ASPIS's own fonts. The record comes with C46a. Still open: the rest of dm's design, such as pad types and window policies. The catalog browser comes with C53.
 
 **D95. `fork`, `exec`, and credentials that must not be inherited**
 
@@ -1088,15 +1098,6 @@ D162 was added on 2026-11-25, with D150 to D161, and is numbered out of order. I
 - **Options:** a user-space linker in the process, named by the executable's `PT_INTERP` header, as on Linux and Fuchsia.
 - **Blocks:** C47. **Depends on:** D30.
 
-D163 was added on 2026-12-14, after D162, when [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md) split input, seats and several displays out of D55, and is numbered out of order.
-
-**D163. Input, seats and several displays**
-
-- **Decide:** how keyboard and pointer events reach Display SVG and dm; which input drivers exist on QEMU and on the Pi 4; what a seat is, and how inputs and outputs are grouped into seats; the policy for several displays.
-- **Why open:** [0009](../decisions/0009-text-as-graphics-console.md), rule 4 and [0010](../decisions/0010-svg-core-primitive.md), rules 6 and 9 fix the behavior, not the interfaces. [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md) settles D55's display half for M3 and moves the rest here (rule 8). `aspis.display/1` lists outputs from 1.0, so several displays need no new major (rule 1). M3 builds no input drivers ([0075](../decisions/0075-the-device-manager-the-smmuv3-and-dma.md), rule 6).
-- **Options:** input drivers that publish server streams ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rules 6 to 8) of HID (human interface device) usages and pointer events, the starting point [0080](../decisions/0080-the-display-driver-interface-and-the-console-handoff.md), rule 8 names.
-- **Blocks:** C45, C46. **Depends on:** D55.
-
 **D96. POSIX instances, signals, pids, `errno` and extensions**
 
 - **Decide:** who starts the default instance on each node, and as which principal; pid 1 and the re-parenting of orphans; which processes get `SIGTERM` on a stop notice; which policy decides whether one process may signal another; whether pids reach other nodes; the `errno` mapping table, and the call that returns the original typed error; which Linux and BSD extensions are in scope (`epoll`, `kqueue`, `/proc`, `ptrace`, `inotify`, `eventfd`).
@@ -1110,65 +1111,28 @@ D163 was added on 2026-12-14, after D162, when [0080](../decisions/0080-the-disp
 - **Decide:** who owns uid numbers; whether an object stores uid and gid numbers or owner and group principals; which subjects stand for group and other; which templates map to read, write and execute for each type; how `chmod` becomes template links; when a listing shows the marker for a richer ACL; setuid, setgid and the sticky bit; id mapping between federated realms.
 - **Why open:** mode bits are a view onto ACLs ([0012](../decisions/0012-posix-compatibility-layer.md), rule 6; [0016](../decisions/0016-authorization-sparse-merkle-tree.md), Consequences), so they aren't stored. Rule 6's registry-assigned uids sit beside rule 3's per-instance map (see [Conflicts](#conflicts-between-accepted-adrs)), and the [POSIX note §3](posix-compatibility.md#3-proposed-architecture) stores uid and gid as attributes.
 - **Options:** IDL action groups mapped to the bits; "other" as a realm-wide group principal; realm-wide numbers that each instance's map projects; NFSv4-style id mapping.
-- **Blocks:** C42. **Depends on:** D62, D73.
+- **Blocks:** C42a. **Depends on:** D62, D73.
 
 **D98. Failure policy, locks, `/dev` and pipes**
 
 - **Decide:** where a subtree's failure policy is recorded; the advisory-lock protocol and the lock owner; which component serves `/dev`, and how `ioctl`s map to typed calls; who serves pipes and FIFOs.
 - **Why open:** [0012](../decisions/0012-posix-compatibility-layer.md), rule 7 gives each subtree a failure policy without saying where it lives, and locks rest on leases ([0025](../decisions/0025-twelve-factor-app-contract.md), rule 9; [POSIX note §4.13](posix-compatibility.md#413-locks)).
 - **Options:** a directory attribute, a mount option, a Cedar policy or the instance's configuration, for the failure policy.
-- **Blocks:** C42. **Depends on:** D87.
+- **Blocks:** C42a. **Depends on:** D87, for the locks.
 
 **D99. `AF_UNIX`, and the default for outbound traffic**
 
 - **Decide:** which server implements `AF_UNIX`; how socket files appear in the namespace; how `SCM_RIGHTS` becomes a capability transfer; whether a deploy's processes reach only their bound services by default.
 - **Why open:** sockets' details are open ([POSIX note §4.20](posix-compatibility.md#420-sockets)), and so is the egress default ([twelve-factor note §9](twelve-factor-apps.md#9-open-questions)). The Workload Endpoint identifies its callers through the POSIX process server ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8).
 - **Options:** none named.
-- **Blocks:** C43, C49. **Depends on:** D66.
-
-**D100. The ASPIS SVG profile, the renderer and the text stack**
-
-- **Decide:** the exact SVG 2 static subset, filter subset and CSS subset; the CPU renderer; text shaping, with fonts as objects; what must work in `no_std`.
-- **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 2 leaves the profile to the design session, and rule 10 the library. The fonts are settled: the SVG layer uses Noto Sans Mono and Noto Sans, with other Noto families as fallbacks for other scripts ([0034](../decisions/0034-noto-fonts-under-ofl.md), rule 1).
-- **Options:** resvg with usvg and tiny-skia (0.47); `vello_cpu` (alpha); `vello_hybrid` (0.0.x) ([0010](../decisions/0010-svg-core-primitive.md), rule 10).
-- **Blocks:** C44. **Depends on:** D06.
-
-**D101. Element handles in the DOM protocol**
-
-- **Decide:** how the DOM protocol names elements, and so what "the ID of the element hit" in an input event is.
-- **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 9 tags input events "with the ID of the element hit", but SVG elements aren't objects in [0001](../decisions/0001-object-identifiers.md)'s sense (see [Conflicts](#conflicts-between-accepted-adrs)). The handles may also serve assistive technology (D142).
-- **Options:** handles assigned by the client or by the server, scoped to the client's document.
-- **Blocks:** C45. **Depends on:** D28.
-
-**D102. A native command interpreter, and accepting ADR 0031**
-
-- **Decide:** whether ASPIS has a native command interpreter besides dm's commands and the POSIX shell; if so, what its language is, and how that language is specified, which [0031](../decisions/0031-abnf-is-not-a-command-language.md), rule 1 says is not ABNF; whether to accept 0031.
-- **Why open:** [0011](../decisions/0011-dm-window-system.md), rule 6 leaves dm's command language to the design session, and [0012](../decisions/0012-posix-compatibility-layer.md) brings the POSIX.1-2024 shell (rule 2). No accepted record says whether ASPIS has an interpreter of its own beside them. The project owner decided that ABNF is a protocol specification metalanguage, not the language of a command interpreter people use. [0031](../decisions/0031-abnf-is-not-a-command-language.md) records that decision and frames this question (Consequences). [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2 leaves the command interpreter's language, dm's included, out of the formats ABNF describes, and rule 5 makes the canonical call text machine-facing, not the syntax people type at the command line.
-- **Options:** for 0031, accept it as written or with changes to its wording. None named yet for the interpreter or its language.
-- **Blocks:** C46. **Depends on:** none.
-- **Settled in part:** whether to accept 0031. [0031](../decisions/0031-abnf-is-not-a-command-language.md) was accepted 2026-11-25. Whether ASPIS has a native interpreter, what its language is and how that language is specified are still open.
-
-**D103. dm's detailed design**
-
-- **Decide:** the command language, and how it is specified; key bindings; pad types, including terminal mode and the login pad; window policies; the catalog browser, and how IDL documentation is rendered.
-- **Why open:** [0011](../decisions/0011-dm-window-system.md), rule 6 leaves these to the design session, and [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 10 adds the catalog browser. [0031](../decisions/0031-abnf-is-not-a-command-language.md), rule 2 takes the dm command language off [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2's list of formats ABNF describes, and leaves the language's design to choose how it is specified (D102).
-- **Options:** none named for the language or the pads.
-- **Blocks:** C46. **Depends on:** D100, D102.
+- **Blocks:** C43, C49b. **Depends on:** D66.
 
 **D104. Terminal pads**
 
 - **Decide:** window size and `SIGWINCH`; `SIGHUP` when a pad closes; how `termios` settings reach the pad. Whether bring-up and CI get an interpreter on the serial console before dm is D44.
 - **Why open:** the emulator is a pad mode the POSIX layer provides ([0011](../decisions/0011-dm-window-system.md), rule 3), and the TTY server, one of the personality's parts ([0012](../decisions/0012-posix-compatibility-layer.md), rule 1), provides the pseudo-terminals that dm pads back (rule 8). The rest is open ([node view §3](node-components.md#3-the-posix-personality)).
 - **Options:** none named.
-- **Blocks:** C41, C46. **Depends on:** D96.
-
-**D105. Native login, user credentials and step-up**
-
-- **Decide:** the login protocol between dm and the provider; how passwords, passkeys over USB HID and smart cards are stored and checked; which key a user's tokens bind to; `acr` values and the step-up flow.
-- **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 2 names the credentials, [0019](../decisions/0019-authzen-decision-protocol.md), rule 7 the step-up hints, and the realm's CA certifies no people ([0020](../decisions/0020-realm-certificate-authority.md), rule 4).
-- **Options:** a native IDL interface on the provider; a per-session dm key in the key service; a typed error carrying `acr_values`; smart-card keys registered with the provider, as passkeys are, or certified by an external PKI configured per realm.
-- **Constraint:** passkeys and smart cards commonly sign with `ES256`, and some with Ed25519. No post-quantum half protects such a login, so the decision must say which algorithms are accepted, for which `acr` values, and what replaces them ([0003](../decisions/0003-hybrid-post-quantum-cryptography.md), Consequences).
-- **Blocks:** C46. **Depends on:** D85.
+- **Blocks:** C41, C46b. **Depends on:** D96.
 
 **D106. The userland, the base and conformance**
 
@@ -1177,16 +1141,32 @@ D163 was added on 2026-12-14, after D162, when [0080](../decisions/0080-the-disp
 - **Options:** the Open POSIX Test Suite; parts of the Linux Test Project; formal certification later ([POSIX note §8](posix-compatibility.md#8-open-questions)).
 - **Blocks:** C47, C55. **Depends on:** D30.
 
+D175 was added on 2026-12-24, with the new order of the milestones, and is numbered out of order.
+
+**D175. A native manager of text files**
+
+- **Decide:** whether pads can save before POSIX files exist.
+- **Why open:** no manager of plain files exists, and none is planned before C42a's POSIX files, in M6's third stage. dm's pads come in the first stage, so what is edited in them can't be kept.
+- **Options:** a small native manager of text files, for pads; or wait for C42a.
+- **Blocks:** nothing in stage 1. **Depends on:** none.
+
 ## M7. Workloads and discovery
 
-Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
+Chunks C49b, C50a, C51a, C52 and C53 ([build plan](build-plan.md#m7-workloads-and-discovery)). D90 moved here from M5 on 2026-12-24.
+
+**D90. Token exchange and delegation**
+
+- **Decide:** who may exchange what (subject and actor tokens, `may_act`, narrowing, chain depth); how `act` chains and transaction tokens are represented.
+- **Why open:** [0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), rule 4 adopts token exchange and the transaction-tokens draft as models, and [0026](../decisions/0026-realm-as-cloud-provider.md), rule 10 uses `act`. The rules for each are open.
+- **Options:** a Cedar action on the provider for each kind of exchange; nested `act` claims; a transaction-token profile once the draft becomes an RFC.
+- **Blocks:** C49b. **Depends on:** D85.
 
 **D107. The app contract's interfaces, variables and namespace**
 
 - **Decide:** the IDL of the environment block, the binding, lifecycle and listener interfaces and the native workload identity interface, with rotation signaling; the exact `ASPIS_*` names; the values of `SERVICE_BINDING_ROOT`, the Workload Endpoint socket, `TMPDIR`, `HOME` and `PORT`; what a process reaches beyond its four namespace entries; how an instance signs with its key, which D58's direction has the key service make and hold.
 - **Why open:** [0025](../decisions/0025-twelve-factor-app-contract.md) lists these as new interfaces (Consequences). Rule 4's documented variables omit `TMPDIR` and `HOME`, which rule 6 sets, and rule 3's four entries omit the Workload Endpoint socket ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8) and the entropy devices ([0021](../decisions/0021-entropy-before-keys.md), rule 10) (see [Conflicts](#conflicts-between-accepted-adrs)). Rule 11 says only "a key the instance holds". The environment block now arrives in the startup block at spawn ([0060](../decisions/0060-processes-native-spawn-and-elf.md), rules 2 and 4). C19's root server gives its entries one in an interim format: `NAME=value` with a zero octet after each, one page at most, where names that start with `ASPIS_` are the root server's, such as `ASPIS_RUN`, the number of the run.
 - **Options:** an eventcount per credential set; `ASPIS_PROCESS_TYPE`, `ASPIS_INSTANCE` and `ASPIS_RELEASE`; `TMPDIR` and `HOME` added to the documented set; platform services listed as capabilities outside the namespace.
-- **Blocks:** C49. **Depends on:** D28, D30, D58.
+- **Blocks:** C49b. **Depends on:** D28, D30, D58.
 
 **D108. Workload credential lifetimes, X.509-SVIDs and cutting off one instance**
 
@@ -1194,21 +1174,21 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Why open:** [0020](../decisions/0020-realm-certificate-authority.md), rule 4 gives workload certificates only to workloads that need mutual TLS with parties outside ASPIS, while the Workload Endpoint serves SVIDs to unmodified programs ([0022](../decisions/0022-spiffe-and-wimse-workload-identity.md), rule 8; see [Conflicts](#conflicts-between-accepted-adrs)). Instances share their type's identity URI ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 11).
 - **Options:** lifetimes of hours, as in SPIFFE practice ([workload identity note §7](workload-identity.md#7-open-questions)); Cedar deciding per principal whether the endpoint serves an X.509-SVID; instance keys, WIT `jti`s or certificate serials recorded under the principal's branch; very short WIT lifetimes.
 - **RSA's cost (D167).** Each rotation of an instance's composite key costs an RSA search ([0069](../decisions/0069-cryptography-libraries.md), rule 3). That argues against very short lives, unless the keys are made ahead of need (D58). The SPIFFE Workload API hands an X.509-SVID's or WIT-SVID's private key to the program. Once the Workload Endpoint does that for an unmodified program, the key is outside the key service.
-- **Blocks:** C49, C60. **Depends on:** D58, D81, D85.
+- **Blocks:** C49b, C60. **Depends on:** D58, D81, D85.
 
 **D109. The location service**
 
 - **Decide:** where it runs and how it replicates; how it resolves a node authority, a deploy authority and a moved object; which component asks it during a bind; how it picks an instance; what happens to sessions when an instance fails; shard locations and their leases; partitions; moving a deploy's authority to a successor deploy.
 - **Why open:** [0004](../decisions/0004-network-transparency-and-failure.md), rule 5 names the service, and [0027](../decisions/0027-applications-extend-the-system.md), rule 5 and [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5 give it jobs. Both list its protocol as new work (Consequences), and no decision says which component asks it ([key flows §5](key-flows.md#5-binding-and-calling-across-nodes)).
 - **Options:** none named for the protocol. Process managers lease instances and sharding managers lease their shards; both registrations hold ([0027](../decisions/0027-applications-extend-the-system.md), rule 5; [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5).
-- **Blocks:** C50. **Depends on:** D37, D87.
+- **Blocks:** C50a, C50b. **Depends on:** D37, D87. The model of D87's protocol comes before C50a.
 
 **D110. What a publisher is, and who mints an application's interfaces and types** (blocking)
 
 - **Decide:** what a publisher is; which authority mints an application's interface and type objects; which publisher may register which prefix, and how ownership is checked; whether names are unique in a realm; where `aspis.` is enforced; registrants outside the app platform.
 - **Why open:** accepted records conflict: [What a publisher is](#what-a-publisher-is-and-who-mints-an-applications-interfaces-and-types). Cedar actions are keyed by name ([0019](../decisions/0019-authzen-decision-protocol.md), rule 4) while binds use IDs ([0027](../decisions/0027-applications-extend-the-system.md), rule 7), so names must not collide either.
 - **Options:** listed with the conflict.
-- **Blocks:** C51, C54. **Depends on:** D37 (settled: [0070](../decisions/0070-the-object-id-format.md), rule 9 reserves the authority kind `publisher` and leaves its input to this entry).
+- **Blocks:** C51a, C54. **Depends on:** D37 (settled: [0070](../decisions/0070-the-object-id-format.md), rule 9 reserves the authority kind `publisher` and leaves its input to this entry).
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md) and [0067](../decisions/0067-the-aspis-idl.md), accepted 2026-11-25: the form of names, not who owns them. Interface and type names share one grammar: lowercase, dotted and reverse-DNS, with at least two labels, no hyphens and no Cedar reserved words, so every type name is a Cedar entity-type path and every action string a scope-token ([0063](../decisions/0063-names-and-the-canonical-call-text.md), rule 1). Publishers transliterate DNS names the D-Bus way (rule 2). `aspis.` is reserved by ASPIS policy, and `aspis` isn't a top-level domain (rule 3). One action string names the Cedar action, the AuthZEN action and the scope (rule 8). Each IDL file gives its interface's full name in `id(...)` and its 32-octet object ID in `object_id(...)` ([0067](../decisions/0067-the-aspis-idl.md), rule 2). Still open ([L03](call-language.md#l03-minting-application-ids-and-prefix-ownership)): what a publisher is; who mints an application's interface and type IDs, and whether IDs derive from names, which would make `object_id(...)` optional; who owns a prefix, and how that is checked; whether names are unique in a realm; where the `aspis.` reservation is enforced; and registrants outside the app platform. The conflict in [What a publisher is](#what-a-publisher-is-and-who-mints-an-applications-interfaces-and-types) stands.
 
 **D111. Catalog registration and its lifecycle**
@@ -1216,21 +1196,21 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Decide:** the interfaces for registering types, interfaces and published objects; what a refused registration does to a release; whether each release re-registers, and whether replacement is atomic; what happens to withdrawn versions and their definitions; whether a release may drop a major inside its support period; whether a type has one manager or several.
 - **Why open:** [0027](../decisions/0027-applications-extend-the-system.md) lists interfaces for registering types as new work (Consequences), and rule 6 registers a release's exports when it goes live. In rule 4 the type object names "the type's manager", while [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 2 lists each type "with its managers" (see [Conflicts](#conflicts-between-accepted-adrs)). The catalog checks each registered minor against its major's published minors, as the IDL compiler does in CI ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 13; [0067](../decisions/0067-the-aspis-idl.md), rule 7). How interfaces are registered, and where documentation revisions live beside the hashed canonical form, are the call-language specification's [L17](call-language.md#l17-registration-documentation-revisions-and-support-periods), which this entry shares with D114 and D115.
 - **Options:** none named for the interfaces. For managers: one manager per type, whose instances the location service finds.
-- **Blocks:** C51. **Depends on:** D28, D110.
+- **Blocks:** C51a. **Depends on:** D28, D110.
 
 **D112. The catalog branch, sequence numbers and delay targets**
 
 - **Decide:** the keys and records for interfaces, versions, types, published objects, mounts, defaults and service plans; how definitions are made canonical before hashing; who assigns sequence numbers, so that a watcher can resume on another replica; how long history is kept; how quickly changes reach replicas and watchers.
 - **Why open:** [0028](../decisions/0028-discovery-and-realm-catalog.md), rules 4 and 6 fix the branch and the 64-bit sequence numbers, and leave the delay targets to the design session. Catalog watches are server streams that resume from a position, and a lossless stream ends `expired` when history is gone ([0066](../decisions/0066-capability-parameters-and-server-streams.md), rules 6 and 9). So how long history is kept decides when a watcher must list again ([L18](call-language.md#l18-stream-history-and-replicas), which D54 shares). [0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10 model-checks sequence numbers and list-then-watch in TLA+, with C51.
 - **Options:** one realm-wide sequencer in the catalog service; sequences per replica, anchored to epochs.
-- **Blocks:** C51. **Depends on:** D61, D68.
+- **Blocks:** C51a, C51b. **Depends on:** D61, D68.
 
 **D113. Catalog queries, defaults and resolution**
 
 - **Decide:** fixed kinds of query, or queries composed of selectors as IDL values; how many default providers an interface major may have in a realm; the error when several providers exist and none is the default; minor-version mismatches; what happens to pinned releases when a provider is revoked.
 - **Why open:** [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 7 says what a query can select, that a query is an IDL value ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 7), and that queries have text forms; [0027](../decisions/0027-applications-extend-the-system.md), rules 8 and 9 add default providers and resolution when a release is made.
 - **Options:** fixed kinds of query; selectors combined as an IDL value, such as a union with `all` and `any` arms ([discovery note §8](extensibility-and-discovery.md#8-open-questions)). A query is never a string in a query language ([0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 7).
-- **Blocks:** C51. **Depends on:** D12.
+- **Blocks:** C51a. **Depends on:** D12.
 - **Settled in part:** [0063](../decisions/0063-names-and-the-canonical-call-text.md), accepted 2026-11-25: how a query names a minor version. In a query, as in any requirement, an interface reference's minor means that minor or later; in a catalog result, it means exactly that version (rule 5). A bind to a major or minor that isn't served gets `version_unsupported`, listing what is served ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 12). [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 7: a query is an IDL value, and its text form is the canonical text of its call, so there is no query language. Still open: fixed kinds of query or composed selectors; how many default providers an interface major may have, and the error when none is the default; and what happens to pinned releases when a provider is revoked.
 
 **D114. The catalog's own entries, routing to replicas, and where definitions live**
@@ -1238,7 +1218,7 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Decide:** how ASPIS's own interfaces and types, and the catalog itself, get entries, and who their publisher is; how a bind to the catalog's reserved ID reaches the local replica while registrations reach the realm's service; how another realm's catalog is reached; which manager holds interface and type objects; where IDL, ABNF, Cedar schema, OpenAPI and test vectors are stored; the test-vector format for third parties.
 - **Why open:** the catalog's ID is the same on every node ([0001](../decisions/0001-object-identifiers.md), rule 7; [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 3), yet a realm can query another realm's catalog (rule 11; see [Conflicts](#conflicts-between-accepted-adrs)). Interface objects hold their definitions ([0014](../decisions/0014-versioned-object-apis.md), rule 2).
 - **Options:** entries seeded at realm creation, or built into replicas; reads to the local replica, writes forwarded to the realm's catalog service, and other realms reached through the endpoint in their federation metadata.
-- **Blocks:** C51. **Depends on:** D35, D79.
+- **Blocks:** C51a, C51b. **Depends on:** D35, D79.
 - **Settled in part:** [0062](../decisions/0062-core-rules-big-endian-fixed-width.md), accepted 2026-11-25: the test-vector format. Vectors use the call-language specification's [vector files](call-language.md#vector-files), which both grammar checkers run, and the catalog runs C06's checker on publishers' grammars (rule 8). Each minor's generated grammars come with vectors ([0067](../decisions/0067-the-aspis-idl.md), rule 9). On registration, the catalog's compatibility check requires each minor's reply, error-detail and stream-item vectors to match the previous minor's grammar ([0065](../decisions/0065-typed-errors-and-minor-versions-on-the-wire.md), rule 13). [0001](../decisions/0001-object-identifiers.md), rule 7, as edited with [0070](../decisions/0070-the-object-id-format.md) on 2026-11-29: a reserved node-service ID, the catalog object's `0x8000` among them (0070, rule 5), always means the local node's service, and the location service never resolves it off-node. So a bind to the catalog's reserved ID reaches the local replica. Still open: the catalog's own entries and their publisher, how registrations reach the realm's service and how other realms are reached, which manager holds interface and type objects, and where definitions and documentation revisions are stored ([L17](call-language.md#l17-registration-documentation-revisions-and-support-periods)).
 
 **D115. Support periods and deprecation**
@@ -1246,7 +1226,7 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Decide:** the support period in the API policy, the kernel interface library's included; where an app declares a major version's period; whether the catalog enforces it; what end of support means, and how clients learn of it; the realm's deprecation policy for realm functions.
 - **Why open:** [0014](../decisions/0014-versioned-object-apis.md), rule 7 leaves the period to the API policy, and [0027](../decisions/0027-applications-extend-the-system.md), rules 2 and 8 add declared periods and a realm deprecation policy.
 - **Options:** none named.
-- **Blocks:** C51, C79. **Depends on:** D111.
+- **Blocks:** C51a, C79. **Depends on:** D111.
 - **Settled in part:** [0067](../decisions/0067-the-aspis-idl.md), accepted 2026-11-25: where a major's period is declared. Support periods aren't IDL attributes but registration data in the catalog, since dates in the source would change its hash (rule 5); the IDL carries only a deprecation mark ([Doc comments](call-language.md#doc-comments)). The kernel interface library carries every major version still in its period ([0059](../decisions/0059-the-kernel-interface-library.md), rule 6). Still open: the period itself, the library's included ([kernel specification K61](kernel-specification.md#k61-support-period-of-the-librarys-major-versions)); whether the catalog enforces it; what end of support means, and how clients learn of it; and the realm's deprecation policy. How periods are recorded is the call-language specification's [L17](call-language.md#l17-registration-documentation-revisions-and-support-periods).
 
 **D116. HTTPS bindings, OpenAPI and the JSON mapping**
@@ -1278,7 +1258,7 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Decide:** TCP and UDP routes; HTTP/3; whether the router starts traces; how a connection is framed to its instance, and what client metadata the app sees; internal-route addressing, and the form of the network server's vouching; how the router, as an enforcement point, passes the PDP's check that it manages what it describes ([0019](../decisions/0019-authzen-decision-protocol.md), rule 5); how the router learns which instances are ready; who requests route certificates.
 - **Why open:** [0026](../decisions/0026-realm-as-cloud-provider.md), rule 6 fixes the router's role, including as the enforcement point for internal routes. The [twelve-factor note §7.1](twelve-factor-apps.md#71-deploying-a-change) has the scheduler tell the router about ready instances, where availability leases could serve instead ([0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5; [key flows §9](key-flows.md#9-deploying-a-change)). That question is decided with the location service (C50), so that the router (C56) inherits the answer ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Options:** one QUIC stream per connection; PROXY protocol v2; `Forwarded` headers; internal hostnames under a realm subdomain; a watch on the location service.
-- **Blocks:** C50, C56. **Depends on:** D109, D117.
+- **Blocks:** C50a, C56. **Depends on:** D109, D117.
 
 **D120. Watching over HTTPS, and who sees the api-catalog**
 
@@ -1287,6 +1267,40 @@ Chunks C49 to C53 ([build plan](build-plan.md#m7-workloads-and-discovery)).
 - **Options:** server-sent events, WebSockets or long polling ([discovery note §8](extensibility-and-discovery.md#8-open-questions)); a Linkset of public APIs only, with authenticated callers using the catalog's HTTPS binding.
 - **Blocks:** C53. **Depends on:** D116.
 - **Settled in part:** [0066](../decisions/0066-capability-parameters-and-server-streams.md), accepted 2026-11-25: what an HTTPS watch must carry. Catalog watches and log tails are server streams (Consequences). Each resumes from a u64 position given as `after`, and is lossless unless declared otherwise, ending `expired` when history is gone (rule 6). Its entries are items, progress bookmarks or counts of lost items, and it ends with an open-enum reason (rule 7). The catalog watch is `aspis.catalog/1/watch` ([call-language specification](call-language.md#worked-fits)). Still open: how streams appear at the HTTPS edge, which the specification frames as OpenAPI 3.2's sequential media types or server-sent events ([L16](call-language.md#l16-streams-over-https)); and whether `/.well-known/api-catalog` is filtered per caller or lists only the APIs exported to the public.
+
+## M5. Two nodes, one realm
+
+Chunks C29b, C30b, C37b, C38b, C39b, C40, C42b, C45b, C50b, C51b, C74b and C76 ([build plan](build-plan.md#m5-two-nodes-one-realm)).
+
+**D87. The lease and coherence protocol**
+
+- **Decide:** leases or tokens for shared remote objects; duration, renewal, grace and how far they depend on clocks; whether immutable objects are exempt; what singleton leases, availability leases and POSIX advisory locks reuse; how a lease is sure to lapse before its replacement starts.
+- **Why open:** [0005](../decisions/0005-single-level-store.md), rule 4 leaves the protocol to the design session, and [0025](../decisions/0025-twelve-factor-app-contract.md), rule 9, [0026](../decisions/0026-realm-as-cloud-provider.md), rules 4 and 5 and [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5 depend on it. [0032](../decisions/0032-stateful-services-run-as-platform-deploys.md), rule 3 runs a stateful service's primary under a singleton lease, and leaves how those leases behave across partitions and clock skew open (Consequences). The unread AEGIS sources on lock modes and remote page validation may inform it ([research notes §6](../research/aegis-domain-os.md#6-gaps-and-next-sources)). [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 9 leaves coherence between nodes to a later record, and a lock word in a page shared between nodes doesn't work, so locks across nodes need this protocol ([0053](../decisions/0053-eventcounts.md), rule 6). Until it exists, a writable memory object can't cross nodes ([L27](call-language.md#l27-writable-memory-across-nodes)). [0068](../decisions/0068-the-fuzzing-and-differential-testing-gate.md), rule 10 model-checks the availability leases of [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 5 in TLA+, with C40 and C50.
+- **Options:** leases; tokens ([0005](../decisions/0005-single-level-store.md), rule 4).
+- **Blocks:** C40, C42b, C50b, C54 (and C42a and C50a in part, as the last line says). **Depends on:** D77.
+- **Before the second node:** C42a and C50a come before a second node, since the order of the milestones changed on 2026-12-24. So the protocol's model in TLA+ is written before C50a, and what D98 needs of the protocol is decided before C42a. Neither needs a second node.
+
+**D88. Placement and replication of realm services**
+
+- **Decide:** which nodes run the registry, the provider, the CAs, the federation entity, the catalog service and the app platform's services; how each replicates; where their keys live; how CA serial numbers stay unique.
+- **Why open:** the router runs on edge nodes ([0026](../decisions/0026-realm-as-cloud-provider.md), rule 6), and every node runs a PDP and a catalog replica ([0019](../decisions/0019-authzen-decision-protocol.md), rule 3; [0028](../decisions/0028-discovery-and-realm-catalog.md), rule 3). The rest must be replicated ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md), [0016](../decisions/0016-authorization-sparse-merkle-tree.md) and [0026](../decisions/0026-realm-as-cloud-provider.md), Consequences), and no decision says how. In M4's single-node realm every realm service runs on the founding node, so placement and replication come due with the second node.
+- **Options:** designated nodes, with keys in the key service; active and passive replicas under a singleton lease; one signer with read replicas; a signing key per replica; threshold signing.
+- **Blocks:** C38b, C40, C50b, C54. **Depends on:** D58, D87.
+- **Before the second node:** C38a comes first, so the provider's key has an ID in its record from the start.
+
+**D91. How a node authenticates to the provider**
+
+- **Decide:** the mechanism.
+- **Why open:** the key is settled: an operational key that the genesis key has certified ([0001](../decisions/0001-object-identifiers.md), rule 3; [0020](../decisions/0020-realm-certificate-authority.md), rule 4). The mechanism isn't ([key flows §2](key-flows.md#2-first-boot-genesis-identity-and-enrollment)).
+- **Options:** a client assertion signed with that key ([security tokens note §4.2](security-tokens.md#42-workload-identity)); mutual TLS with the node certificate (RFC 8705).
+- **Blocks:** C38b. **Depends on:** D81.
+
+**D94. Node provisioning before enrollment**
+
+- **Decide:** where a new node's realm domain, enrollment endpoint, anchor hash, network settings, time sources and friendly name come from; how an administrator admits it.
+- **Why open:** images carry no secrets ([0021](../decisions/0021-entropy-before-keys.md), rule 11) and cloned SD cards must stay safe (Consequences), so per-node settings and any join credential arrive out of band ([key flows §2](key-flows.md#2-first-boot-genesis-identity-and-enrollment)). Kernel arguments are now defined: ASCII only, at most 4096 bytes, with keys under `root.` passed to the root server unread ([0041](../decisions/0041-boot-abi.md), rule 5). So settings that are passed as kernel arguments can't carry text that isn't ASCII, such as some friendly names.
+- **Options:** kernel arguments, a file on the ESP or a console prompt; an administrator approves the genesis-key fingerprint the node shows on its console.
+- **Blocks:** C76, C40, C63. **Depends on:** D64, D82.
 
 ## M8. Twelve-factor apps on a multi-node realm
 
@@ -1620,7 +1634,8 @@ The reading phase collected the open items and the conflicts between the documen
 ### By the project owner's decisions
 
 - **The founding node's first certificate.** The project owner decided that the founding node signs its initial certificate itself, with its genesis key. [0029](../decisions/0029-founding-node-self-signed-certificate.md) records the decision and spells it out. The project owner accepted it on 2026-11-25, which settles D78. [0020](../decisions/0020-realm-certificate-authority.md), rules 4 and 6 make the founding node's initial certificate the exception. What remains is designing the ceremony and the genesis state (D79).
-- **ABNF and the command language.** The project owner decided that ABNF is a protocol specification metalanguage, never the language of a command interpreter people use. [0031](../decisions/0031-abnf-is-not-a-command-language.md) records the decision, and the project owner accepted it on 2026-11-25. [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2 leaves the command interpreter's language, dm's included, out of the formats ABNF describes, and rule 5 makes the canonical text form of calls machine-facing only ([0031](../decisions/0031-abnf-is-not-a-command-language.md), rules 2 and 3). What remains is deciding on a native interpreter (D102), dm's design (D103), and any interpreter on the serial console before dm (D44).
+- **The order of the milestones.** The project owner decided on 2026-12-24 that logging in on one node comes before two nodes in one realm. First come the parts of M4 that a login uses, then M6's first stage, the login. After it come the rest of M4 with M6's second stage, then POSIX, M7, and M5 last. The milestones and the chunks keep their numbers. The [build plan](build-plan.md#milestone-overview) carries the decision, and no record does. The answers of the same day about commands, the renderer, the login and the keys are in D100, D102, D103 and D105. The records that carry those come with the chunks that build them.
+- **ABNF and the command language.** The project owner decided that ABNF is a protocol specification metalanguage, never the language of a command interpreter people use. [0031](../decisions/0031-abnf-is-not-a-command-language.md) records the decision, and the project owner accepted it on 2026-11-25. [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rule 2 leaves the command interpreter's language, dm's included, out of the formats ABNF describes, and rule 5 makes the canonical text form of calls machine-facing only ([0031](../decisions/0031-abnf-is-not-a-command-language.md), rules 2 and 3). What remains is dm's design (D103), and any interpreter on the serial console before dm (D44). The native interpreter is settled (D102).
 - **Revoking a read-through clone's capability.** [0049](../decisions/0049-capability-spaces-rights-and-revocation.md), rule 4 asked every lasting reference from a presented capability to hold a copy of it, and C15's read-through clone held none. The project owner decided on 2026-11-29 that the read-through is a binding: the clone holds a read-only copy of the capability it was made from, and revoking it cuts the read-through ([kernel specification K78](kernel-specification.md#k78-revoking-the-capability-a-read-through-clone-was-made-from)). 0049, rule 4 and [0057](../decisions/0057-memory-objects-and-the-pager-protocol.md), rule 4 now say so. A clone of a clone keeps its copy beside the cloned clone's, so chains of clones have no bound (the project owner's decision of 2026-11-29; [0047](../decisions/0047-the-kernel-follows-sel4.md), rule 3).
 - **Whose historical-keys endpoint marks a revoked workload's keys.** [0017](../decisions/0017-openid-federation-membership.md), rule 11 stands: revoking a workload marks its keys revoked in the realm's historical-keys endpoint. It had been questioned because OpenID Federation 1.1 lists an entity's own past keys at its own endpoint. It isn't open.
 
@@ -1629,7 +1644,7 @@ The reading phase collected the open items and the conflicts between the documen
 On 2026-11-25 the project owner accepted sixteen records. Each settled or narrowed these items:
 
 - **[0029](../decisions/0029-founding-node-self-signed-certificate.md), the founding node's initial certificate.** Settles D78. [0020](../decisions/0020-realm-certificate-authority.md), rules 4 and 6 make the founding node's initial certificate the exception. The ceremony and the genesis state stay in D79.
-- **[0031](../decisions/0031-abnf-is-not-a-command-language.md), ABNF is not a command language.** Settles D102's question whether to accept it. [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rules 2 and 5 keep the command interpreter's language out of ABNF and the canonical text form machine-facing. The native interpreter stays in D102, and dm's command language in D103.
+- **[0031](../decisions/0031-abnf-is-not-a-command-language.md), ABNF is not a command language.** Settles D102's question whether to accept it. [0013](../decisions/0013-abnf-for-protocols-and-calls.md), rules 2 and 5 keep the command interpreter's language out of ABNF and the canonical text form machine-facing. The native interpreter is D102's, and dm's command language has the same form.
 - **[0033](../decisions/0033-contributions-docs-license-and-notice-years.md), contributions, the documentation license and notice years.** Settles D01: the DCO 1.1, CC BY 4.0 for documents, a REUSE check in CI and years as ranges. [0023](../decisions/0023-copyright-notices.md), rules 1 and 2 give the notices' years and tags to match. It also answers the two licensing questions [0008](../decisions/0008-mpl-2.0-license.md), rule 5 and [0023](../decisions/0023-copyright-notices.md)'s Consequences had left open. [0008](../decisions/0008-mpl-2.0-license.md), rule 5 was edited on 2026-11-25 to name CC BY 4.0.
 - **[0034](../decisions/0034-noto-fonts-under-ofl.md), the fonts.** Settles D06: Noto Sans Mono and Noto Sans, with atlases 16, 24 and 32 pixels high. [0008](../decisions/0008-mpl-2.0-license.md), rule 4 admits OFL-1.1 for fonts only, which closes [the font's license](#conflicts-that-dont-block-the-build) conflict. Gives D100 its fonts.
 - **[0035](../decisions/0035-toolchain-image-linkage-and-esp-layout.md), the toolchain, image linkage and the ESP layout.** Settles D02: pinned stable Rust 1.100.0, the kernel as a position-independent ELF payload in the stub's `.kernel` section, `no_std` user space, and two ESP slots. [0006](../decisions/0006-uefi-boot-image.md), rule 3 names slot `a`'s paths, such as `/aspis/a/aspis.efi`. Narrows D146 (the slots), D60 (no std port yet, but a small one for two programs), D145 (randomizing the kernel's placement is decided with C78), D14 (the kernel linked in the upper half) and D30 (`no_std` user space).
