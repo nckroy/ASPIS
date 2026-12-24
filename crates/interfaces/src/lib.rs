@@ -51,9 +51,10 @@
 //! `aspis.ceremony.record`, what the realm ceremony reads and writes on its
 //! disk, which has no methods (ADR 0029, C35); `aspis.crash.record`, the head
 //! of an encrypted copy of a crashed server's memory, which has none either
-//! (ADR 0061, rule 5); the `[local]` interfaces of messages the kernel sends
-//! (`aspis.kernel.fault`, `aspis.kernel.pager` and
-//! `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
+//! (ADR 0061, rule 5); `aspis.log`, the record that a server writes into its
+//! log, without methods until the log service's come (C74a); the `[local]`
+//! interfaces of messages the kernel sends (`aspis.kernel.fault`,
+//! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's `[kernel]` interfaces, one
 //! per kernel object and the clock, whose modules hold plain values, a
 //! `buffer` module of codecs for the values that travel in the IPC buffer,
 //! and a `Calls` trait that aspis-rt implements (ADR 0059, rule 1).

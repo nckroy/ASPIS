@@ -1349,7 +1349,7 @@ fn the_call_tables_are_the_bindings() {
     };
     let have: BTreeSet<_> = TABLES.iter().map(|t| name(t.module)).collect();
     assert_eq!(have.len(), TABLES.len());
-    // aspis.ceremony.record, aspis.crash.record, aspis.keys.record,
+    // aspis.ceremony.record, aspis.crash.record, aspis.keys.record, aspis.log,
     // aspis.time.date and aspis.tree.record declare neither methods nor errors,
     // so no reply can name an error of theirs. Nor do aspis.boot.manifest (C19) and
     // aspis.directory.record (C23), which have rows all the same: an input
