@@ -9,7 +9,7 @@
 //! So a request that another node was sent, whatever that one said it was, is
 //! no request here.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use aspis_crypto::hash;
 use aspis_interfaces::aspis::ca::v1::types;
@@ -71,6 +71,7 @@ impl Asking {
 pub struct Asked {
     /// The signing request, in DER.
     pub request: Vec<u8>,
-    /// The key's signature under an [`Asking`], with [`CONTEXT`].
-    pub asking: Signature,
+    /// The key's signature under an [`Asking`], with [`CONTEXT`]. On the heap,
+    /// since a key is opened further up on the same stack.
+    pub asking: Box<Signature>,
 }

@@ -105,10 +105,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let asked = self.with_key(row, |key| {
             let request = S::request(key, &random[0])?;
             let asking = S::sign(key, &digest, asking::CONTEXT, &random[1])?;
-            Some(Asked {
-                request,
-                asking: *asking,
-            })
+            Some(Asked { request, asking })
         })?;
         self.may_answer()?;
         Ok(asked)
