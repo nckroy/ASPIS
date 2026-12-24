@@ -21,6 +21,7 @@ use aspis_interfaces::aspis::rpc::peers::v1::{
     types::{self, NodeState},
 };
 use aspis_object_id::{ObjectId, well_known};
+use aspis_rpc::calls::Held;
 use aspis_rt::slots::CSlot;
 use aspis_session::testing::{Fault, Op, Thread};
 use aspis_session::{Binder, Kernel, NotBound, Session, Until, Want};
@@ -184,6 +185,77 @@ fn a_client_that_ends() {
     town.rest([0, 0]);
 }
 
+/// A restore from a snapshot: no octet goes out under the old keys, what
+/// was under way ends, and what comes next is new.
+#[test]
+fn an_engine_that_forgets() {
+    let (town, mut client, grant, mut far) = bound();
+    call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    town.run_for(5_000);
+    let (before, numbers) = (town.net.sent.get(), town.sides[A].held());
+    assert_eq!(numbers.imports, 1);
+    town.sides[A].forget();
+    assert_eq!(town.sides[A].held().imports, 0);
+    town.run_for(100);
+    assert_eq!(town.net.sent.get(), before, "a word of the old connection");
+    let no = call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap_err();
+    no.is("session_ended", Outcome::Unreachable);
+    drop(far);
+    // The bind capability is the client's as before.
+    let mut far = bind(&town, &mut client, grant).unwrap();
+    call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap();
+    // While a call is under way, nobody knows what became of it.
+    town.net.cut.set(true);
+    let (start, side) = (town.node.now(), town.sides[A].clone());
+    town.node.at(start + 500, move || side.forget());
+    let no = call(&mut far, RUN, &within(&town, 5_000), ask(0), &[]).unwrap_err();
+    assert_eq!(no.outcome, Outcome::Indeterminate);
+    assert_eq!(town.node.now(), start + 500);
+    town.net.cut.set(false);
+    drop(far);
+    // The other node gives up what it had by itself.
+    town.run_for(60_000);
+    assert!(!town.has_session(B));
+    let held = [A, B].map(|side| town.sides[side].held());
+    let bind = Held {
+        binds: 1,
+        ..Held::default()
+    };
+    assert_eq!(held, [bind, Held::default()]);
+    let slots = [A, B].map(|side| town.sides[side].slots());
+    assert_eq!((slots, town.node.lost()), ([1, 0], 0));
+}
+
+/// The main thread hears of no session's end, so it looks.
+#[test]
+fn clients_that_have_no_session_left() {
+    let town = Town::new();
+    let mut client = Client::new(&town.node, 0);
+    let side = &town.sides[A];
+    let mut peers = side.peers(&mut client, 1, None);
+    let mut node = |town: &Town| {
+        let node = town.id(B).octets();
+        let unknown_ = u();
+        let req = methods::node::Request { node, unknown_ };
+        let mut got = peers.node(&NOW, req).unwrap();
+        got.caps.take(got.reply.bind).unwrap()
+    };
+    let grant = node(&town);
+    assert!(side.drop_ended());
+    assert_eq!(side.held().binds, 1, "it has a session");
+    client.process.space.discard(&client.k, grant);
+    drop(node);
+    drop(peers);
+    // The engine doesn't answer: it is asked again.
+    side.main.fault([Fault::TimeOutBefore]);
+    assert!(!side.drop_ended());
+    assert_eq!(side.held().binds, 1);
+    assert!(side.drop_ended());
+    assert_eq!(side.held().binds, 0);
+    side.main.fault([Fault::TimeOutBefore]);
+    assert!(side.drop_ended(), "there is nothing left to ask");
+}
+
 #[test]
 fn a_manager_that_ends() {
     let (town, mut client, grant, mut far) = bound();
@@ -195,6 +267,22 @@ fn a_manager_that_ends() {
     assert_eq!(no, ("unreachable", Outcome::Unreachable));
     drop(far);
     town.rest([1, 0]);
+}
+
+/// What other nodes passed to a manager goes back once it has ended.
+#[test]
+fn what_a_manager_had_when_it_ended() {
+    let (town, client, _, mut far) = bound();
+    let own = client.cap(&town.managers[A], 0);
+    town.managers[B].shop.borrow_mut().keeps = true;
+    let args = [(Is::Own, CapArg::Move(own))];
+    call(&mut far, TAKE, &within(&town, 5_000), ask(0), &args).unwrap();
+    assert_eq!(town.sides[B].held().imports, 1);
+    assert!(town.sides[B].service.borrow().manager_ended(1), "another");
+    assert_eq!(town.sides[B].held().imports, 1);
+    assert!(town.sides[B].service.borrow().manager_ended(0));
+    town.run_for(5_000);
+    assert_eq!(town.sides[B].held().imports, 0);
 }
 
 #[test]

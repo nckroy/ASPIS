@@ -87,6 +87,8 @@ interface peers {
     /// It answers at once and connects to nobody: the first call does. The
     /// capability doesn't leave this node. It goes on when the connection
     /// to the other node ends, unlike the sessions that were bound on it.
+    /// It goes, with those sessions, once the client has no session of this
+    /// interface any more. So a client keeps one for as long.
     @1 node(node: id) -> (bind: cap<aspis.bind/1>);
 
     /// How this node stands with another, now.

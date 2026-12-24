@@ -49,7 +49,7 @@ use super::{
     ask::{NotFirst, Told},
 };
 use crate::calls::limits::{BINDS_OF_GRANT, FIRST_ANSWER, FIRST_REQUEST};
-use crate::calls::{NoNode, State};
+use crate::calls::{NoNode, State, grant_of_manager};
 use crate::peers::tls::THREE;
 
 /// What a first call's octets go through.
@@ -73,10 +73,18 @@ pub struct Nodes<'a, K: Kernel> {
     changed: CSlot,
     /// The accounts of the grants that have asked for something, each at its
     /// number.
-    grants: Vec<Payer>,
+    grants: Vec<Client>,
     first: First<'a, K>,
     /// What the engine lent last.
     came: Vec<u8>,
+}
+
+/// The client of a grant.
+#[derive(Clone, Copy, Debug)]
+struct Client {
+    account: Payer,
+    /// It may have something of the engine's.
+    has: bool,
 }
 
 impl<'a, K: Kernel> Nodes<'a, K> {
@@ -110,21 +118,54 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         let Some(grant) = self.number(client) else {
             return true;
         };
+        let gone = self.end(grant);
+        for c in self.grants.iter_mut().filter(|c| c.account == client) {
+            c.has = !gone;
+        }
+        gone
+    }
+
+    /// Ends what the clients had that `lives` says no to. A server isn't told
+    /// when a session ends, so this is asked after each message. False: it is
+    /// to be asked again, since the engine didn't answer.
+    pub fn drop_ended(&mut self, lives: impl Fn(Payer) -> bool) -> bool {
+        let gone: Vec<Payer> = self
+            .grants
+            .iter()
+            .filter(|c| c.has)
+            .map(|c| c.account)
+            .collect();
+        // An engine that doesn't answer isn't waited for twice.
+        let mut ended = gone.into_iter().filter(|c| !lives(*c));
+        ended.all(|c| self.grant_ended(c))
+    }
+
+    /// The manager at this place in the list of
+    /// [`Served`](crate::calls::Served) has ended: whatever other nodes
+    /// passed it goes back. False: it is to be asked again.
+    pub fn manager_ended(&self, served: usize) -> bool {
+        self.end(grant_of_manager(served))
+    }
+
+    fn end(&self, grant: u32) -> bool {
         let told = self.ask(&Ask::EndGrant { grant }, None);
         told.is_some_and(|(t, _)| t == Told::Done)
     }
 
     fn number(&self, client: Payer) -> Option<u32> {
-        let at = self.grants.iter().position(|p| *p == client);
+        let at = self.grants.iter().position(|c| c.account == client);
         at.and_then(|i| u32::try_from(i).ok())
     }
 
-    /// The same, with a number for one that has none yet.
-    fn number_of(&mut self, client: Payer) -> Option<u32> {
-        if self.number(client).is_none() {
-            self.grants.push(client);
+    /// The number of a client that is about to get something.
+    fn begins(&mut self, account: Payer) -> Option<u32> {
+        if self.number(account).is_none() {
+            self.grants.push(Client { account, has: true });
         }
-        self.number(client)
+        for c in self.grants.iter_mut().filter(|c| c.account == account) {
+            c.has = true;
+        }
+        self.number(account)
     }
 
     /// Asks the engine, and takes what comes with the answer. None: there
@@ -264,7 +305,7 @@ impl<K: Kernel> Asked<'_, '_, K> {
         if self.only.is_some() {
             return Err(no_such_object());
         }
-        self.nodes.number_of(self.client).ok_or_else(internal)
+        self.nodes.begins(self.client).ok_or_else(internal)
     }
 
     /// The node that a request names, if the session is about it.
@@ -285,7 +326,7 @@ impl<K: Kernel> peers::Server for Asked<'_, '_, K> {
         req: methods::node::Request<'a>,
     ) -> Result<methods::node::Reply<'a, CapArg<'a, CSlot>>, Failed<'a>> {
         let node = self.about(req.node)?;
-        let grant = self.nodes.number_of(self.client).ok_or_else(internal)?;
+        let grant = self.nodes.begins(self.client).ok_or_else(internal)?;
         match self.nodes.ask(&Ask::Node { grant, node }, None) {
             Some((Told::Here, Some(bind))) => Ok(methods::node::Reply {
                 bind: CapArg::Move(bind),

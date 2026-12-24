@@ -1777,3 +1777,34 @@ fn a_node_that_shuts_down_says_so() {
     );
     assert_eq!(world.hosts[A].at.port(), PORT);
 }
+
+/// A node that was restored from a snapshot: another copy of it may have the
+/// same keys and packet numbers.
+#[test]
+fn a_node_that_forgets_everything_says_nothing_of_it() {
+    let _lock = lock();
+    let mut world = joined(42);
+    let sent = world.hosts[A].sent.len();
+    let id = PEER.id;
+    world.with(A, |p, turn| {
+        p.hold(id, false).unwrap();
+        // The words that end the connection are waiting to be sent.
+        p.shut_down(turn);
+        p.forget(turn);
+    });
+    assert_eq!(world.hosts[A].sent.len(), sent);
+    assert!(world.links(A).is_empty());
+    let lost = Event::Ended { node: PEER.id };
+    assert_eq!(world.events(A).last(), Some(&lost));
+    // It has certificates again, and knows nothing of what the peer still
+    // has: a stateless reset under the new key says nothing to anybody.
+    world.credentials(A, true);
+    world.hold(B, A);
+    assert!(world.run_until(30 * SECOND, |w| w.hosts[A].sent.len() > sent));
+    assert!(world.links(A).is_empty());
+    assert!(world.hosts[A].sent[sent].3);
+    // It listens as before.
+    assert!(world.run_until(200 * SECOND, |w| w.is_one(A, B)));
+    world.with(A, |p, turn| p.forget(turn));
+    assert!(world.run_until(200 * SECOND, |w| w.is_one(A, B)));
+}

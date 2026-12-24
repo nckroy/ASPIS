@@ -115,7 +115,9 @@ impl Outside for Out {
     fn transmit(&mut self, to: &Outgoing, datagram: &[u8]) {
         let (town, from) = (self.town.clone(), self.site.upgrade().unwrap().at);
         let (to, octets) = (to.to, datagram.to_vec());
-        let node = self.town.upgrade().unwrap().node.clone();
+        let net = self.town.upgrade().unwrap();
+        net.sent.set(net.sent.get() + 1);
+        let node = net.node.clone();
         node.at(node.now() + FAR, move || {
             let Some(town) = town.upgrade() else { return };
             let sites = town.sites.borrow();
@@ -209,6 +211,12 @@ impl Site {
                 site.wake();
             }
         });
+    }
+
+    /// The node was restored from a snapshot.
+    pub fn forget(&self) {
+        self.engine.borrow_mut().forget(&mut *self.out.borrow_mut());
+        self.wake();
     }
 
     fn wake(&self) {
@@ -320,6 +328,14 @@ impl Site {
         };
         assert!(self.service.borrow_mut().grant_ended(payer));
     }
+
+    /// Lets the main thread see which of its clients have ended.
+    pub fn drop_ended(&self) -> bool {
+        let mut server = self.server.borrow_mut();
+        let registry = server.split().0.registry();
+        let lives = |p| registry.has_session(p, 0);
+        self.service.borrow_mut().drop_ended(lives)
+    }
 }
 
 /// Mints a grant that allows all of an interface, as a spawner does. It is
@@ -365,6 +381,8 @@ pub struct Net {
     pub sites: RefCell<Vec<Rc<Site>>>,
     /// Nothing gets through.
     pub cut: Cell<bool>,
+    /// Datagrams that were sent.
+    pub sent: Cell<u32>,
 }
 
 pub struct Town {
@@ -385,6 +403,7 @@ impl Town {
             node: node.clone(),
             sites: RefCell::default(),
             cut: Cell::new(false),
+            sent: Cell::new(0),
         });
         let both: [&'static Who; 2] = [&NODE, &PEER];
         let mut town = Town {

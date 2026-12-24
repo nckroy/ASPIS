@@ -40,9 +40,10 @@ macro_rules! a_turn {
 /// What the engine reaches beside its endpoint. **None of it waits.**
 /// Whoever leaves something there for the engine wakes it.
 pub trait Outside {
-    /// Octets of the entropy service's ([`Turn::random`]). It has no error,
-    /// but `aspis_random::Random::fill` waits or fails after a restore until
-    /// the reseed. What the program does then isn't decided yet.
+    /// Octets of the entropy service's ([`Turn::random`]). It has no error.
+    /// One that has none left gives anything, sends nothing of this turn
+    /// from then on, and has the engine forget what it made of them
+    /// ([`Engine::forget`]) before its next turn.
     fn random(&mut self, out: &mut [u8]);
     /// The next datagram that came, in the place of what `buffer` holds, and
     /// where it is from.
@@ -372,6 +373,14 @@ impl<'a, K: Kernel, R: Rooms, T: Tls> Engine<'a, K, R, T> {
         let due = [calls.wake(now), peers.wake(now)];
         let due = due.into_iter().flatten().min()?;
         Some(hands.has.timing.counts(due))
+    }
+
+    /// Forgets every connection without a word to the peers
+    /// ([`Peers::forget`]): the node was restored from a snapshot, or there
+    /// were no random octets. The next turn ends the calls that were on them.
+    pub fn forget(&mut self, outside: &mut impl Outside) {
+        let now = self.hands.now();
+        self.peers.forget(a_turn!(now, self.locator, outside));
     }
 
     fn message(&mut self, now: u64, d: &Delivered, outside: &mut impl Outside) {

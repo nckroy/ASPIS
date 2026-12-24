@@ -227,6 +227,8 @@ pub enum Why {
     Handshake,
     /// This node has closed everything.
     Shutdown,
+    /// This node has forgotten everything ([`Peers::forget`]).
+    Forgotten,
 }
 
 impl Why {
@@ -355,22 +357,13 @@ impl<T: Tls> Peers<T> {
     /// nothing.
     pub fn new(tls: T, turn: &mut Turn<'_>) -> Self {
         let tick = Arc::new(Tick::default());
-        let config = config::endpoint(EndpointSeeds {
-            generator: turn.seed(),
-            connection_ids: turn.seed(),
-            reset_key: turn.seed(),
-        });
-        let shared = Shared {
-            tokens: Arc::new(EndpointKey::new(turn.seed())),
-            clock: tick.clone(),
-            transport: Arc::new(config::transport()),
-        };
+        let (endpoint, shared) = fresh(&tick, turn);
         Self {
             tls,
             local: None,
             shared,
             tick,
-            endpoint: Endpoint::new(Arc::new(config), None, true, None),
+            endpoint,
             links: BTreeMap::new(),
             peers: BTreeMap::new(),
             wanted: BTreeMap::new(),
@@ -1301,6 +1294,30 @@ impl<T: Tls> Peers<T> {
         }
     }
 
+    /// Forgets every connection and every seed, and takes new ones. **It sends
+    /// nothing,** and none of what was still to be sent goes out: after a
+    /// restore, another copy of this machine may send the same packets with
+    /// other contents, under the same keys. The peers notice when
+    /// nothing answers them any more.
+    ///
+    /// Who this node is stays, and so does whom it wants to reach.
+    pub fn forget(&mut self, turn: &mut Turn<'_>) {
+        for at in self.links.keys().copied().collect::<Vec<_>>() {
+            self.over(turn, at, Why::Forgotten);
+        }
+        self.links.clear();
+        debug_assert!(self.peers.is_empty(), "a peer without a connection");
+        self.stateless.clear();
+        self.questions.clear();
+        self.signing = None;
+        self.sent = 0;
+        (self.endpoint, self.shared) = fresh(&self.tick, turn);
+        if let Some(local) = &self.local {
+            let listen = self.tls.listen(&local.tls, &self.shared);
+            self.endpoint.set_server_config(Some(Arc::new(listen)));
+        }
+    }
+
     // ---- Time -----------------------------------------------------------------
 
     /// Does what is due: timers, limits, questions and dialing.
@@ -1612,6 +1629,22 @@ impl<T: Tls> Peers<T> {
         }
         None
     }
+}
+
+/// An endpoint that has seen nothing, and what its handshakes share, with
+/// seeds of their own.
+fn fresh(tick: &Arc<Tick>, turn: &mut Turn<'_>) -> (Endpoint, Shared) {
+    let config = config::endpoint(EndpointSeeds {
+        generator: turn.seed(),
+        connection_ids: turn.seed(),
+        reset_key: turn.seed(),
+    });
+    let shared = Shared {
+        tokens: Arc::new(EndpointKey::new(turn.seed())),
+        clock: tick.clone(),
+        transport: Arc::new(config::transport()),
+    };
+    (Endpoint::new(Arc::new(config), None, true, None), shared)
 }
 
 /// The places in [`Peers`]'s and a link's pairs for the tree and the date.
