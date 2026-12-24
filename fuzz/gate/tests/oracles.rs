@@ -4085,3 +4085,69 @@ fn token_read_checks_catch_a_wrong_reader() {
     caught("plain-alg-of-ml-dsa-65-alone", &|_| Err(Reason::Form));
     caught("plain-crit", &|_| Err(Reason::Type));
 }
+
+/// `token-check`'s model (C37) catches a checker that takes what it must
+/// refuse, refuses a good token, gives another reason, or says that another
+/// token of the three is wrong.
+#[test]
+fn token_check_model_catches_a_wrong_checker() {
+    use aspis_token::{Kind, Reason};
+    use fuzz_gate::token_check_target::{check_kinds, check_seeds, judge_broken};
+    type Said = Result<(), (Kind, Reason)>;
+    let seeds = check_seeds();
+    let seed = |name: &str| &*seeds.iter().find(|(n, _)| n == name).unwrap().1;
+    let caught = |name: &str, alter: &dyn Fn(Said) -> Said| {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            judge_broken(seed(name), alter);
+        }));
+        assert!(r.is_err(), "{name} passed the model");
+    };
+    // The library's own verdicts pass.
+    judge_broken(seed("good"), &|said| said);
+
+    // Each reason that a seed reaches, taken for none and for another.
+    let mut met = std::collections::BTreeSet::new();
+    for (name, bytes) in &seeds {
+        let refusals = std::cell::RefCell::new(Vec::new());
+        judge_broken(bytes, &|said| {
+            refusals.borrow_mut().extend(said.err());
+            said
+        });
+        for (kind, reason) in refusals.into_inner() {
+            if !met.insert(format!("{kind:?} {reason:?}")) {
+                continue;
+            }
+            let this = |said: &Said| *said == Err((kind, reason));
+            caught(name, &|said| if this(&said) { Ok(()) } else { said });
+            let other = match reason {
+                Reason::Form => Reason::Signature,
+                _ => Reason::Form,
+            };
+            caught(name, &|said| match this(&said) {
+                true => Err((kind, other)),
+                false => said,
+            });
+            let next = match kind {
+                Kind::Access => Kind::Workload,
+                Kind::Workload => Kind::Proof,
+                Kind::Proof => Kind::Access,
+            };
+            caught(name, &|said| match this(&said) {
+                true => Err((next, reason)),
+                false => said,
+            });
+        }
+    }
+    // Each reason that the library has for each of the three.
+    let of = |kind: &str| met.iter().filter(|m| m.starts_with(kind)).count();
+    let counts = [of("Access"), of("Workload"), of("Proof")];
+    assert_eq!(counts, [13, 14, 12], "{met:?}");
+
+    // A good token refused.
+    for name in ["good", "alone", "later-1"] {
+        for reason in [Reason::Signature, Reason::Expired] {
+            caught(name, &|said| said.and(Err((Kind::Access, reason))));
+        }
+    }
+    assert!(check_kinds(seed("good")).contains(&"proof"));
+}

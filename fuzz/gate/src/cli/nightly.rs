@@ -28,7 +28,7 @@
 //! `net-settings` to 74, C26a's `policy-text` to 75, C74a's `log-ring` and
 //! `log-kept` to 77, C36's `ca-request` to 78, C32's `authzen-request` to 79,
 //! C33's `schema-text` to 80, and the shards went to eleven for the targets
-//! of M6, C37's `token-read` first, to 81, 8 or 7 targets each.
+//! of M6, C37's two first, to 82, 8 or 7 targets each.
 
 use std::{fs, process::Command};
 

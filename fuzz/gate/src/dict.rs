@@ -1586,3 +1586,34 @@ pub fn token_read() -> Vec<Vec<u8>> {
     ]));
     d
 }
+
+/// `token-check`: `token-read`'s, what a line's `$` may stand for, and dates
+/// near the good tokens'.
+pub fn token_check() -> Vec<Vec<u8>> {
+    let mut d = token_read();
+    d.extend(words(&[
+        "$K0",
+        "$K1",
+        "$K2",
+        "$K3",
+        "$P0",
+        "$P1",
+        "$P2",
+        "$P3",
+        "$X",
+        "$H",
+        "$W",
+        "\"oth\":{\"access_token\":\"$H\"},",
+        "\"wth\":\"$W\"",
+        "\"cnf\":{\"jkt\":\"$K2\"}",
+        "1797940800",
+        "1797940860",
+        "1797941400",
+        "1797944400",
+        "https://partner.test",
+        "spiffe://partner.test",
+        "-01-0003-0102030405",
+        "-01-0004-0102030405",
+    ]));
+    d
+}

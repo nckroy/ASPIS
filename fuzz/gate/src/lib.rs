@@ -111,6 +111,7 @@ pub mod schema_targets;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
+pub mod token_check_target;
 pub mod token_model;
 pub mod token_read_target;
 pub mod tree_model;
@@ -2351,6 +2352,39 @@ pub const TOKEN_READ: Target = Target {
     dict: dict::token_read,
 };
 
+/// Three tokens before the checker, with a stand-in for signatures (C37),
+/// against a second checker written from the record's rules
+/// ([`token_check_target`]).
+pub const TOKEN_CHECK: Target = Target {
+    name: "token-check",
+    chunk: "C37",
+    adr: "0099, rules 5 to 9, 11 and 12; 0068, rules 1, 4 and 5",
+    paths: &["crates/token"],
+    // The parsers of the values, the hashes and the lengths, and the test
+    // keys.
+    extra_paths: &[
+        "crates/crypto",
+        "crates/idl-rt",
+        "crates/object-id",
+        "crates/x509/src/identity.rs",
+        "crates/x509/src/name.rs",
+        "crates/x509/tests/data/keys.json",
+        // The version of `base64ct`.
+        "Cargo.toml",
+    ],
+    max_len: token_check_target::CHECK_MAX,
+    timeout_s: TIMEOUT_S,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: MALLOC_LIMIT_MB,
+    // What a token may say is `token-read`'s.
+    grammar: None,
+    run: token_check_target::check,
+    kinds: token_check_target::CHECK_KINDS,
+    kinds_of: token_check_target::check_kinds,
+    seeds: token_check_target::check_seeds,
+    dict: dict::token_check,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2389,7 +2423,8 @@ pub const TOKEN_READ: Target = Target {
 /// [`log_target`]), the log service's `log-kept` (C74a; [`log_kept_target`]),
 /// C36's `ca-request` ([`ca_targets`]), C32's `authzen-request`
 /// ([`request_target`]), and C33's `schema-text` ([`schema_targets`]). M6's
-/// come after them: C37's `token-read` ([`token_read_target`]), which is last.
+/// come after them: C37's `token-read` ([`token_read_target`]) and
+/// `token-check` ([`token_check_target`]), which is last.
 /// The order matters: the nightly deals the rows out to its shards in turn
 /// ([`harness::in_shard`]), so a row inserted mid-table moves the rows after
 /// it to other shards. Each shard restores every shard's corpus cache and
@@ -2476,12 +2511,13 @@ pub const TARGETS: &[Target] = &[
     AUTHZEN_REQUEST,
     SCHEMA_TEXT,
     TOKEN_READ,
+    TOKEN_CHECK,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 81
+/// files against it). Eleven, since M6's first targets, hold 8 or 7 of the 82
 /// targets each, so each gets 525 s or the full 600 s inside its shard's
 /// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and a
 /// twelfth comes, at 89 targets (docs/design/call-language.md, "Seams for
