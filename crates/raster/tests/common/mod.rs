@@ -4,6 +4,7 @@
 //! What the tests share. Each uses a part of it.
 #![allow(dead_code)]
 
+pub mod lines;
 pub mod paths;
 
 use aspis_raster::{

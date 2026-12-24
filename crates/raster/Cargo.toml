@@ -68,3 +68,7 @@ path = "tests/hostile.rs"
 [[test]]
 name = "seam"
 path = "tests/seam.rs"
+
+[[test]]
+name = "resvg"
+path = "tests/resvg.rs"
