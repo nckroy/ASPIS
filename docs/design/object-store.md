@@ -34,7 +34,8 @@ C22 is built in two parts. **A production node with a store partition runs the s
 |---|---|
 | The prompt for the passphrase, in the boot stub | Built. `mount::records` reads the root records' open part without a key, `crates/unlock` decides what a disk leads to, and `crates/seal` has the prompt |
 | Whoever hands the storage server its page, and keeps it while the server restarts | Built: the boot stub makes the page, and the root server keeps it, gives it to each run, and clears it at a shutdown ([0073](../decisions/0073-the-root-server-and-the-boot-manifest.md), rule 5; [0081](../decisions/0081-shutdown-reboot-and-power.md), rule 4) |
-| The call by which the key service writes its slot, and a new lock with it | Not built. `set_genesis` takes both, and `crates/storage` has the function that such a call will use. The prompt doesn't offer a change before that (C25) |
+| The call by which the key service writes its slot | Built (C25), in test images: `aspis.store.genesis/1`, which the storage server serves to a grant with the key service's role alone |
+| A new lock with that call | Not built. `set_genesis` and `renew_genesis` take one, and `crates/storage` has the function that such a call will use. No call asks for it, and the prompt doesn't offer a change before that (C25) |
 
 The second part is the storage server, in six steps, the first two on the host:
 
@@ -265,7 +266,7 @@ A root record takes 16,384 octets, four blocks. The record of generation g goes 
 | 16336–16351 | Its tag |
 | 16352–16383 | SHA3-256 of octets 0 to 16,351, as they are on the disk |
 
-**Octets 112 to 1,839 are encrypted:** where the tree and the log are, the counters and the seed. The rest is open. What is bound to them is the hash of octets 0 to 111 and then 1,840 to 16,319, the open ones. The genesis record is open here, since its owner, the key service, encrypts it. The lock is open too, since it is read before there is a key.
+**Octets 112 to 1,839 are encrypted:** where the tree and the log are, the counters and the seed. The rest is open. What is bound to them is the hash of octets 0 to 111 and then 1,840 to 16,319, the open ones. **The genesis record is open here, and nothing seals it yet.** So whoever has the disk has the node's genesis key, without the passphrase ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 6, proposed). The lock is open too, since it is read before there is a key.
 
 **A record is checked twice.**
 
@@ -509,9 +510,11 @@ Gaps are allowed, and reuse never is ([0001](../decisions/0001-object-identifier
 
 ### The seed and the genesis record
 
-Neither is ever in the log. A change of either goes to both root records before the call returns, so no slot keeps the old one. The blocks of a root record are the only ones that hold them, and no `Debug` output prints them. The seed is in the encrypted part. The genesis record is in the open part, sealed by the key service, and the store doesn't know what it says ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4).
+Neither is ever in the log. A change of either goes to both root records before the call returns, so no slot keeps the old one. The blocks of a root record are the only ones that hold them, and no `Debug` output prints them. The seed is in the encrypted part. The genesis record is in the open part. The store doesn't know what it says, and nothing seals it yet ([0077](../decisions/0077-the-object-store-and-the-storage-servers.md), rule 4).
 
-**A new lock** goes into the same write as a new genesis record: `set_genesis` takes both. After a crash, each root record has the old two or the new two, never one of each. The volume's key stays as it is. So an old lock, on an older copy of the disk or in a place that a flash drive kept, still opens today's volume with the old passphrase ([D173](design-backlog.md#mh-hardware-and-hardening)).
+**Two calls write the genesis record.** `set_genesis` replaces it. `renew_genesis` is for a node with a new identity: it also gives the new authority its row in the counter table, at mark 0. The record, the row and a new lock, if there is one, go into one root record, and that is written to both places before the call returns. After a crash, each root record has all of the old or all of the new. It refuses an authority that has a row already, since a mark never goes back, and a 65th authority. After a refusal nothing has changed.
+
+**A new lock** goes into the same write as a new genesis record: both calls take one. After a crash, each root record has the old two or the new two, never one of each. The volume's key stays as it is. So an old lock, on an older copy of the disk or in a place that a flash drive kept, still opens today's volume with the old passphrase ([D173](design-backlog.md#mh-hardware-and-hardening)).
 
 ### Formatting
 
@@ -845,11 +848,11 @@ So in the build that ships, encryption takes less than a third of the checksum's
 - **What the storage server still doesn't hear** ([section 5](#what-the-memory-server-and-the-manifest-ask-of-it)): the store's own commit and one step of an eviction. On a host 3 times slower than the one measured they come near the memory server's 5 s. Steps of 16 pages would shorten the second. And a full cache of pages that were written again right after a large commit can hold a request up for longer than that, if the commit had no time for its promotions.
 - **The image in CI.** `tools/ci/reproducible.sh` doesn't build it yet. Two builds here gave the same octets.
 - **The fuzz gate** for the three targets: a CPU-hour each, and the coverage reviews. `store-format` and `store-mount` owe theirs on the encrypted format, once, on its final code.
-- **The rest of the encryption** ([section 1](#1-what-is-built)): the call that writes a new lock with the key service's slot, for a change of the passphrase (C25).
+- **The rest of the encryption** ([section 1](#1-what-is-built)): sealing the genesis record, and the call that writes a new lock with it, for a change of the passphrase (C25).
 - **Erasing a real disk.** `cargo xtask erase-node` takes image files alone.
 - **A review of the construction** by somebody outside the project, before the first realm that anybody keeps.
 - **An older state at the first mount after a start** ([section 4](#what-encryption-protects-and-what-it-doesnt)). The boot stub reads a root record for the lock, before any driver of ASPIS runs. But nothing is planned that compares what it saw with what the driver shows the storage server later. The stub could write it into the witness. A volume whose newest tree is damaged would then need a rule of its own, since a mount with a witness never goes back.
 - **A new key for a volume** that keeps its data ([D173](design-backlog.md#mh-hardware-and-hardening)), **and a repair tool** ([D174](design-backlog.md#mh-hardware-and-hardening)), which the build plan proposes as C84.
 - **Time on the Raspberry Pi 4,** of a page's encryption and of a mount, is unmeasured (C63).
-- **The storage server's half of `aspis.store.genesis`,** the genesis record's interface. The interface is written, and unpublished. 8,192 octets are enough for C25's record ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 2, proposed).
+- **Publishing `aspis.store.genesis`,** the genesis record's interface, which is built on both sides ([0086](../decisions/0086-key-records-and-the-key-service.md), rule 12, proposed). It waits for C36. How deep the storage server's calls go with a piece of the record on the stack wasn't measured. It clears 128 KiB.
 - **Later tools and features:** growing a volume to fill its card (C76), a space map on the disk, snapshots, several volumes, compression and replication.
