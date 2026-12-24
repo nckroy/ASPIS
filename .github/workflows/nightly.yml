@@ -40,37 +40,40 @@
 # 55 to 170 s each and about 16 minutes together, and with the time service
 # (C34a), its clients on 1 core with a clock that falls silent, a clock that
 # was set back, and a disk that is booted three times to find the time that it
-# was given, five boots of 25 to 65 s each and about 3 minutes together. Two
-# jobs share all of it.
+# was given, five boots of 25 to 65 s each and about 3 minutes together.
+# Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in ten shards, and the ABNF differential on 20,000 generated
 # cases; the policy decision point's answers against Cedar's own, on 40,000
-# generated realms (C32; ADR 0092, rule 5); the in-QEMU kernel-call fuzzer (C71; ADR 0068, rule 11): its
-# self-test, then four seeds of 10 minutes each, which must reach every
-# method and fault kind together; TLC with the nightly constants (C12, C14,
-# C15, C16; ADR 0068, rule 10), in three shards; and the seeded host tests, in
-# three shards of their own: the first has crates/ksched's, crates/kipc's, crates/kvm's, crates/kjob's,
-# crates/kinterface's, crates/klog's, crates/spawn's, crates/ksyms's,
-# crates/core-dump's, crates/call's, crates/session's and crates/boot's
-# seeded host tests at 20 times their per-change runs, and crates/keys' lives
-# of the key service (C25) and crates/crash-copy's lives of a disk's places
-# (C85) at 3 times, crates/ceremony's runs of a realm's founding at 15 times
-# (C35) and the model of the locks in ASPIS's `std` (C26a) and of a server's
-# log ring (C74a) at 20 times, the second crates/memory-server's,
-# crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
-# and crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
-# crates/net's and crates/ip-server's at 20 times, and crates/nts's time from
-# public servers (C34c), fuzz/nts-peer's runs of the whole client for it with
-# the IP server's logic and the clock's (C34c), and crates/keys' root-key
-# sessions (C35), and crates/log-service's crashes of the disk (C74a), at 20
-# times too, and the third crates/devices's,
-# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
-# crates/names's and crates/display's at 20 times and crates/store's at 5
-# times, crates/rpc's runs of two network servers at 20 times and those of
-# their calls at 10 times (C29), and crates/authz's and crates/tree-replica's
-# lives at 10 times (C30a).
+# generated realms (C32; ADR 0092, rule 5), in two jobs; the in-QEMU
+# kernel-call fuzzer (C71; ADR 0068, rule 11): its self-test, then four
+# seeds of 10 minutes each, which must reach every method and fault kind
+# together; TLC with the nightly constants (C12, C14, C15, C16; ADR 0068,
+# rule 10), in three shards; and the seeded host tests, in three shards of
+# their own: the first has crates/ksched's, crates/kipc's, crates/kvm's,
+# crates/kjob's, crates/kinterface's, crates/klog's, crates/spawn's,
+# crates/ksyms's, crates/core-dump's, crates/call's, crates/session's and
+# crates/boot's seeded host tests at 20 times their per-change runs, and
+# crates/keys' lives of the key service (C25) and crates/crash-copy's lives
+# of a disk's places (C85) at 3 times, crates/ceremony's runs of a realm's
+# founding at 15 times (C35) and the model of the locks in ASPIS's `std`
+# (C26a) and of a server's log ring (C74a) at 20 times, the second
+# crates/memory-server's, crates/pager's (C83), crates/entropy's and
+# crates/random's (C21) at 20 times and crates/storage's at 5 times (C22),
+# and crates/tree's, crates/time's, crates/net's and crates/ip-server's at
+# 20 times, and crates/nts's time from public servers (C34c),
+# fuzz/nts-peer's runs of the whole client for it with the IP server's logic
+# and the clock's (C34c), and crates/keys' root-key sessions (C35), and
+# crates/log-service's crashes of the disk (C74a), at 20 times too, and
+# crates/rpc's first calls and renewals (C36) at 10 times, and the third
+# crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
+# crates/manager's, crates/names's and crates/display's at 20 times and
+# crates/store's at 5 times, crates/rpc's runs of two network servers at 20
+# times and those of their calls at 10 times (C29), and crates/authz's and
+# crates/tree-replica's lives at 10 times (C30a), and crates/node-identity's
+# lives of a node at 6 times (C36).
 
 name: Nightly
 
@@ -93,31 +96,32 @@ env:
 
 jobs:
   matrix:
-    name: QEMU matrix (shard ${{ matrix.shard }}/2)
+    name: QEMU matrix (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'matrix' }}
     runs-on: ubuntu-24.04-arm
-    # Shard 1 is the kernel's tests on each machine, the boot test's nightly rows
-    # without a driver and the production build with the storage server. Shard 2
-    # is the rows with the drivers, the memory server, the entropy service, the
-    # storage server, production's own table and the IP server (`Images::shard`
-    # in `xtask/src/boot_test.rs`).
+    # Shard 1 is the kernel's tests on each machine, the boot test's nightly
+    # rows without a driver and the production build with the storage
+    # server. Shard 2 is the rows with the drivers, the memory server, the
+    # entropy service and the storage server. Shard 3 is the IP server's,
+    # and those of production's own table (`Images::shard` in
+    # `xtask/src/boot_test.rs`).
     #
-    # Estimated at 65 min each: 35 of shard 1's for the kernel's tests, 5 to 9
-    # of each for the builds, and the rest for the rows. A run in December 2026
-    # took 26 for the kernel's tests here, and those of passive servers (C21)
-    # made each of the 26 runs about 21 s longer since. The rows take 14 and 36
-    # on the development Mac, and 1.4 to 1.6 times that here. A runner of the
-    # slower kind would take about 90, which leaves almost a third of the limit
-    # free.
+    # Estimated at 70, 70 and 50 min: 35 of shard 1's for the kernel's
+    # tests, 5 to 9 of each for the builds, and the rest for the rows. A run
+    # in December 2026 took 26 for the kernel's tests here, and those of
+    # passive servers (C21) made each of the 26 runs about 21 s longer
+    # since. The rows take 14, 36 and 22 on the development Mac, and 1.4 to
+    # 1.6 times that here. A runner of the slower kind would take about 90,
+    # which leaves almost a third of the limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - run: cargo xtask matrix --shard ${{ matrix.shard }}/2
+      - run: cargo xtask matrix --shard ${{ matrix.shard }}/3
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
@@ -403,37 +407,41 @@ jobs:
 
   # The policy decision point against Cedar's own authorizer (C32; ADR 0092,
   # rule 5): 40 times a change's 1,000 generated realms, each with 10
-  # questions, on 4 threads. The seed is the run number, and it is printed:
-  # `PDP_CHECK_SEED=<n> KSCHED_RUNS_SCALE=40 cargo test -p aspis-pdp-check
-  # --test differential -- --nocapture` in std-programs/ repeats a night, and
+  # questions, on 4 threads, half of them in each of two jobs. The seed is
+  # the run number with the job's number behind it, and it is printed:
+  # `PDP_CHECK_SEED=<n> KSCHED_RUNS_SCALE=20 cargo test -p aspis-pdp-check
+  # --test differential -- --nocapture` in std-programs/ repeats a job, and
   # a failure says which realm it was. A change's run takes 12 to 16 seconds
-  # on the development Mac, so 40 of them 8 to 11 minutes there. That is an
-  # estimated 16 to 32 minutes here, on runners that are 2 to 3 times slower,
-  # and 50 with the build on one that is 4 times slower. The step's timeout
-  # keeps a third of itself free over that. Unmeasured on CI.
+  # on the development Mac, so 20 of them 4 to 6 minutes there. That is an
+  # estimated 8 to 16 minutes here, on runners that are 2 to 3 times slower,
+  # and 30 with the build on one that is 4 times slower. Unmeasured on CI.
   policy-differential:
-    name: Policy differential
+    name: Policy differential (shard ${{ matrix.shard }}/2)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'policy-differential' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 85
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
           qemu: "false"
       - name: The policy decision point against Cedar
-        timeout-minutes: 75
+        timeout-minutes: 45
         run: cargo test --locked --manifest-path std-programs/Cargo.toml -p aspis-pdp-check --test differential -- --nocapture
         env:
-          KSCHED_RUNS_SCALE: "40"
-          PDP_CHECK_SEED: ${{ github.run_number }}
+          KSCHED_RUNS_SCALE: "20"
+          PDP_CHECK_SEED: ${{ github.run_number }}${{ matrix.shard }}
           CARGO_TARGET_DIR: build/target-std-programs-host
 
   # The seeded host tests of the crates whose logic TLC or a model checks,
   # with many more runs than a change has, in a matrix of three shards. Each
   # step says what it has and where its number comes from. They ran before
   # TLC, in its job, until M4's made that job too long. The steps' limits
-  # come to 47, 43 and 40 of the job's 55 minutes.
+  # come to 47, 49 and 47 of the job's 55 minutes.
   seeded:
     name: Seeded host tests (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'seeded' }}
