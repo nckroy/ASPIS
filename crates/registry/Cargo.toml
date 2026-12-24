@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-registry"
+description = "The logic of the realm's registry of nodes and people and of its certificate authority for calls between nodes: so far what a request for a certificate proves by itself (ADR 0020, ADR 0029)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/request 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[dependencies]
+# The keys and signatures in a request (ADR 0069, rule 1), and SHA3-256.
+aspis-crypto = { workspace = true, features = ["composite"] }
+# The binding of `aspis.ca/1`, and the runtime that decodes it.
+aspis-interfaces.workspace = true
+idl-rt.workspace = true
+# The statement of the earlier key, as the key service writes it.
+aspis-keys = { path = "../keys" }
+# A node's authority.
+aspis-object-id = { workspace = true, features = ["authority"] }
+# The genesis key's certificate and the signing request (ADR 0083). Never its
+# feature `testing`.
+aspis-x509 = { path = "../x509" }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "request"
+path = "tests/request.rs"
