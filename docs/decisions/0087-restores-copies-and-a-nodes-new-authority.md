@@ -4,7 +4,7 @@
 # 0087. Restores, copies and a node's new authority
 
 - **Status:** Proposed
-- **Date:** 2026-12-22, updated 2026-12-23
+- **Date:** 2026-12-22, updated 2026-12-24
 
 ## Context
 
@@ -59,6 +59,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
    - **So a disk image that is copied to a second machine without a serial number gives two running twins with one genesis key.** Neither can notice. Only another node that meets both can (rule 8).
    - **`status` says which signs a node has,** in `detects`. A node with neither of the first two says so in its log at each start.
    - **These can't be noticed at all:** an exact copy written back to its own disk; a copy made while the sign was not there yet; and a hostile disk that gives an old slot, since nothing outside the disk remembers the newer one.
+   - **An older image of the disk opens with the passphrase that was in force when it was made** ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), Consequences). A copy has the same volume key as the disk that it was made from. So the passphrase neither shows a restore nor prevents one.
    - A board's serial number would be another sign. Nothing gives ASPIS one today. C63 finds out whether the Raspberry Pi 4 can. A new sign is a new version of the slot's format.
 2. **ASPIS's own snapshots, backups and replicas never hold the genesis slot,** as they never hold the persisted seed. So a volume that is restored from one of them shows itself, by the third sign above. A raw image of the whole disk does hold both, and ASPIS can't prevent that. Whoever wants to keep a realm's keys exports them in a step of its own (C80).
 3. **At a start, the first row that applies counts.**
@@ -74,6 +75,7 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
    | Holds an identity | No sign does | The same machine, as far as can be told | Go on, and count the start |
 
    - The service reads the restore eventcount first, then asks the entropy service and the storage server. **If one doesn't answer, it stays undecided and asks again.** Nothing is ever signed on a guess.
+   - **A disk that was erased is a first boot,** with a new passphrase and a new identity ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 10).
    - If the start can't be counted because the disk can't be written, the node serves all the same, and says so in the log.
 4. **Each sign is compared by itself.**
 
@@ -94,14 +96,14 @@ The decisions of rules 3 to 7 are built in `crates/keys`, and tested on the host
 6. **What becomes of the old identity's keys.** Each row of the key table names the incarnation it belongs to, and the slot the present one.
    - **The realm's keys are locked:** the two certificate authorities' (CAs) and the tree's. `sign` refuses them until somebody confirms the key. `confirm` encrypts the same key again, under the present incarnation. Locking writes nothing, so no crash can undo it.
    - Only a holder of the action group `confirm` can do that, and no other group brings it. A locked key holds its purpose, so nobody makes a second one beside it by mistake.
-   - **What the lock doesn't do: stop a thief.** The keys aren't sealed ([0086](0086-key-records-and-the-key-service.md), rule 6), so whoever has the disk has them. It keeps a copy made by accident from acting as the realm.
+   - **What the lock doesn't do: stop a thief.** The passphrase does that. Whoever has the disk and its passphrase has the keys ([0086](0086-key-records-and-the-key-service.md), rule 6). The lock keeps a copy made by accident from acting as the realm.
    - The cost: a restored founding node doesn't bring its realm back by itself. Certificates last seven days at most, so an unattended realm stops within about a week.
    - **The project owner decided on 2026-12-22 that the keys are locked** (Q6).
-   - **The old operational key is kept, and signs nothing.** It is for the statement of rule 8. Only the newest one is kept. Until C36 deletes it, whoever has the disk can open it.
+   - **The old operational key is kept, and signs nothing.** It is for the statement of rule 8. Only the newest one is kept. Until C36 deletes it, whoever has the disk and its passphrase can open it.
 7. **While the node runs.**
    - **A resume isn't a restore.** Keys, sessions and the identity stay. Signing is refused until the entropy service has its new seed, and then goes on with the same keys. A call that was under way is refused, since a copy may have drawn the same random octets.
    - **A key that isn't stored yet doesn't outlast a resume:** neither a new identity's, nor the spare key, nor one that is being searched for. A saved state that is resumed twice has it twice, and where the hypervisor gives no generation, a resume is all that anybody sees. The cost is one search. **The realm's root key goes too, also one that was opened from its file** ([0086](0086-key-records-and-the-key-service.md), rule 11): no node stores it, and one that isn't saved yet is lost with it. A key that is stored stays, also if nobody had answered for that yet when the machine was resumed. What is left is a resume between the last look and the end of the change. It has the same effect as a copy made just after it.
-   - **A new machine stops the service.** It forgets every key at once, marks the slot "must renew", trying 3 times at most, and asks for an orderly reboot, which C72 provides. The next start makes the new identity. If the slot can't be marked, the service stops all the same, and says that the next start may not know. Then only another sign can tell. A shutdown that comes before the mark is stored tries it once more.
+   - **A new machine stops the service.** It forgets every key at once, marks the slot "must renew", trying 3 times at most, and asks for an orderly reboot, which C72 provides. The next start makes the new identity. On a node with a sealed disk that start waits for somebody who types the passphrase. If the slot can't be marked, the service stops all the same, and says that the next start may not know. Then only another sign can tell. A shutdown that comes before the mark is stored tries it once more.
    - **Around each signature,** the service first asks the entropy service for the random octets, because the entropy service looks for a new machine when it handles a request. Then it reads the restore eventcount, signs, and reads the eventcount again before the answer leaves. If it moved, the signature is dropped. What is left is a copy made between the entropy service's look and the answer: a signature on its way can't be called back.
    - The same look comes before every nonce, every wrapping key and every new identity. In between, the service looks every 5 seconds.
 8. **What only other nodes can notice** is C36's.
