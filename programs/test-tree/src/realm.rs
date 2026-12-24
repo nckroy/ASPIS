@@ -37,8 +37,8 @@ use idl_rt::{
 use crate::{
     papers::{DOMAIN, Failed, Keys, need},
     who::{
-        ANN, BOB, BOOK, BOX, CROWD, GIVEN, ITEM_TYPE, MANY, READ, READERS, REALM, SHELF, STAFF,
-        TAKEN, WHOLE, one_of_many,
+        ANN, BOB, BOOK, BOX, CROWD, ENDED, GIVEN, ITEM_TYPE, MANY, READ, READERS, REALM, SHELF,
+        STAFF, TAKEN, WHOLE, one_of_many,
     },
 };
 
@@ -253,6 +253,7 @@ fn changes(epoch: u64) -> Result<Vec<Change>, Failed> {
         }
         TAKEN => vec![(grant_path(BOOK, 1)?, None)],
         GIVEN => vec![grant(BOOK, 2, BOB, &reader()?.2)?],
+        ENDED => vec![(grant_path(BOOK, 2)?, None)],
         _ => return Err(Failed("an epoch")),
     })
 }
@@ -356,7 +357,7 @@ pub fn epochs(keys: &Keys) -> Result<Vec<Epoch>, Failed> {
     let key = TreeKey::new(NonZeroU32::MIN, keys.tree.verifying_key().clone());
     let mut all: Vec<Epoch> = Vec::new();
     let mut last = None;
-    for epoch in 1..=GIVEN {
+    for epoch in 1..=ENDED {
         let mut records = all.last().map_or_else(Records::new, |e| e.records.clone());
         let mut changes = changes(epoch)?;
         changes.sort_by_key(|(at, _)| Prefix::whole(at));

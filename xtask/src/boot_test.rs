@@ -6413,7 +6413,9 @@ const PDP_TIMES: Run = Run {
 /// The largest tree that the policy decision point keeps, read a second time to
 /// its last page, while it answers the largest question about the first, with
 /// policies and a schema at their limits (C32; ADR 0090, rule 11). It holds its
-/// heap, its stack and its longest turn to bounds, and panics over one.
+/// heap, its stack and its longest turn to bounds, and panics over one. Each of
+/// the questions has to be decided to its end, for which it may take longer here
+/// than on a node.
 const PDP_SIZES: Run = Run {
     name: "pdp-sizes",
     images: Images::PdpSizes,
@@ -6455,7 +6457,8 @@ const PDP_SIZES: Run = Run {
 /// the questions, and panics if an answer isn't what the realm says.
 ///
 /// The stand-in is started again, and the decision point follows the new run.
-/// In the end that one is stopped, whom nobody else needs.
+/// It has to hear of a grant that is gone by itself, from each run, sooner than
+/// it would ask without being told. In the end that one is stopped, whom nobody else needs.
 ///
 /// `max-v3` has RNDRRS, which opens the entropy service's gate without a
 /// device.
@@ -6476,7 +6479,9 @@ const PDP_SERVES: Run = Run {
         "p-asks: a role that may not search: decides, and binds no search",
         "p-asks: an unknown role: no session",
         "p-asks: ann looks at the book, whose grant is gone: deny",
+        "p-asks: that was heard after ",
         "p-asks: bob looks at the book, by the next run's tree: permit",
+        "p-asks: bob looks at the book no more: deny, after ",
     ],
     order: &[
         ("the condition gate holds", "started pdp run 1"),

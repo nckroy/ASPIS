@@ -42,6 +42,12 @@ const POLICY_SERVICE: u32 = 1;
 /// The most pages of the stand-in with the largest tree, whose heap has 10,240.
 const LARGE_PAGES: u32 = 11_264;
 
+/// How long the decision point of `pdp-sizes` may take for one question, in
+/// milliseconds: five times what it takes on a quiet machine. On a node it is 4 s
+/// (`aspis_pdp::cost::QUESTION`), and on a busy or slow machine the largest one
+/// would end there, before it has taken all of the heap that it needs.
+const QUESTION_MS: &str = "20000";
+
 /// How often the root server asks the decision point of `pdp-production`
 /// whether it still takes calls.
 const LIVENESS_MS: u32 = 4_000;
@@ -88,14 +94,16 @@ pub fn serves() -> Vec<Entry> {
     with(stand_in(), decides::pdp(TREE, TREE), serves_clients())
 }
 
-/// The stand-in has the largest tree. Of the decision point nothing differs.
+/// The stand-in has the largest tree. Of the decision point nothing differs but
+/// how long a question may take.
 pub fn sizes() -> Vec<Entry> {
     // All that is left of a machine with one core: it hashes 16,384 records.
     let share = Thread::on(1).priority(130).budget_us(3_600, 20_000);
     let large = stand_in().thread(share).pages(512, LARGE_PAGES);
     // It takes 20 s, and has taken more than 60 on a busy machine.
     let large = large.ready_within_ms(180_000).env("REALM", "full");
-    with(large, decides::pdp(TREE, TREE), sizes_clients())
+    let pdp = decides::pdp(TREE, TREE).env("QUESTION_MS", QUESTION_MS);
+    with(large, pdp, sizes_clients())
 }
 
 pub fn restore() -> Vec<Entry> {

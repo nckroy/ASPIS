@@ -6,8 +6,11 @@
 //! second one, so that the decision point has nearly two of them while it
 //! answers. How much that takes the decision point says itself
 //! (`std-programs/pdp/src/peaks.rs`).
-
-use aspis_interfaces::aspis::pdp::v1::types::Fault;
+//!
+//! **Each question has to be decided to its end,** since the most of the heap is
+//! in use near it. So the decision point of this boot may take longer for one
+//! than a node's (`QUESTION_MS` in `tools/boot-manifest/src/test_pdp.rs`), and a
+//! question that is over its time fails the test.
 
 use super::{
     Asker, By, Method, No, Orders, REQUEST, WAIT_MS,
@@ -48,8 +51,8 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     orders.serve(p, 2);
     let ms = is_read(p, &mut asker, 2);
     say!(p, "the next tree after {ms} ms");
-    let (ms, end) = ask(p, &mut asker, &mut text);
-    say!(p, "and its largest question: {ms} ms, {end}");
+    let ms = ask(p, &mut asker, &mut text);
+    say!(p, "and its largest question: {ms} ms, deny");
     sleep_ms(SAID_MS);
     say!(p, "all of it was as it should be");
     stay()
@@ -68,32 +71,22 @@ fn is_read<'p>(p: &Process<'p, '_>, asker: &mut Client<'p>, epoch: u64) -> u64 {
         ..SMALL
     };
     text.write(&question);
-    until(p, asker, text.as_str(), 100).0
+    until(p, asker, text.as_str(), 100)
 }
 
 fn largest<'p>(p: &Process<'p, '_>, asker: &mut Client<'p>, text: &mut Text<'_>, what: &str) {
-    let (ms, end) = ask(p, asker, text);
-    say!(p, "the largest question, {what}: {ms} ms, {end}");
+    let ms = ask(p, asker, text);
+    say!(p, "the largest question, {what}: {ms} ms, deny");
 }
 
-fn ask<'p>(
-    p: &Process<'p, '_>,
-    asker: &mut Client<'p>,
-    text: &mut Text<'_>,
-) -> (u64, &'static str) {
+fn ask<'p>(p: &Process<'p, '_>, asker: &mut Client<'p>, text: &mut Text<'_>) -> u64 {
     text.write(&LARGEST);
     until(p, asker, text.as_str(), 1_000)
 }
 
-/// Asks again and again until there is an answer: a denial, or that the
-/// question takes too long, on a slow machine. Says how many milliseconds went
-/// by, and which it was. Those of the largest question are its last call's.
-fn until<'p>(
-    p: &Process<'p, '_>,
-    asker: &mut Client<'p>,
-    text: &str,
-    pause_ms: u64,
-) -> (u64, &'static str) {
+/// Asks again and again until there is an answer, which is a denial. Says how
+/// many milliseconds went by. Those of the largest question are its last call's.
+fn until<'p>(p: &Process<'p, '_>, asker: &mut Client<'p>, text: &str, pause_ms: u64) -> u64 {
     let ms = |from: u64| (now() - from) * 1_000 / p.caller.timing.counts(1_000_000_000);
     let (by, first) = (By::ms(WAIT_MS), now());
     loop {
@@ -103,8 +96,7 @@ fn until<'p>(
         });
         let from = if pause_ms < 1_000 { first } else { began };
         match answer {
-            Ok(()) => return (ms(from), "deny"),
-            Err((No::Bad(Fault::LIMIT), _)) => return (ms(from), "over its time"),
+            Ok(()) => return ms(from),
             Err((No::Stale | No::Overloaded, _)) => {}
             Err((no, _)) => panic!("the question: {no:?}"),
         }

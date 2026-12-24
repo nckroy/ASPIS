@@ -122,7 +122,7 @@ impl Rules {
     }
 
     fn one(&mut self, at: &At<'_>, request: &str) -> Result<String, Stop> {
-        let turn = Turn::new(at.look, QUESTION);
+        let turn = Turn::new(at.look, at.look.question());
         turn.begin(Piece::Read)?;
         let read = request::evaluate(request)?;
         is_new_enough(at, &read.context)?;

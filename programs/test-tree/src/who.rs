@@ -14,6 +14,7 @@
 //! | 2, [`WHOLE`] | The people in [`CROWD`]: one set of changes has room for 64 |
 //! | [`TAKEN`] | [`STAFF`]'s grant is gone |
 //! | [`GIVEN`] | Bob gets a grant on [`BOOK`] |
+//! | [`ENDED`] | That grant is gone again |
 
 #![allow(dead_code)] // Whoever includes it uses its own part of it.
 
@@ -92,15 +93,17 @@ pub const UNKNOWN_ROLE: u32 = 60_009;
 pub const WHOLE: u64 = 3;
 /// The one that takes a grant away.
 pub const TAKEN: u64 = 4;
-/// The one that gives another. It is the last.
+/// The one that gives another.
 pub const GIVEN: u64 = 5;
+/// The one that takes that away. It is the last.
+pub const ENDED: u64 = 6;
 
 /// Whether this person may [`LOOK`] at this thing in the tree of an epoch from
 /// [`WHOLE`] on, by the table above. Nobody may [`SHAKE`] anything.
 pub fn may_look(person: &ObjectId, thing: &ObjectId, epoch: u64) -> bool {
     let is = |a: &ObjectId, b: ObjectId| *a == b;
     if is(thing, BOOK) {
-        is(person, ANN) && epoch < TAKEN || is(person, BOB) && epoch >= GIVEN
+        is(person, ANN) && epoch < TAKEN || is(person, BOB) && epoch == GIVEN
     } else if is(thing, BOX) {
         is(person, BOB)
     } else {

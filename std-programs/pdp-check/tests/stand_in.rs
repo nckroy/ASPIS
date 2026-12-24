@@ -27,8 +27,8 @@ use aspis_test_tree::{
     papers::EARLIEST,
     site::Site,
     who::{
-        ANN, BOB, BOOK, BOX, CASE, EVE, GIVEN, ITEM, ITEM_TYPE, LOOK, MANY, READ, SHAKE, SHELF,
-        WHOLE, may_look, one_of_many,
+        ANN, BOB, BOOK, BOX, CASE, ENDED, EVE, GIVEN, ITEM, ITEM_TYPE, LOOK, MANY, READ, SHAKE,
+        SHELF, WHOLE, may_look, one_of_many,
     },
 };
 use aspis_tree_replica::{
@@ -147,7 +147,7 @@ fn permits(rules: &mut Rules, at: &At<'_>, who: ObjectId, action: &str, what: &T
 #[test]
 fn everybody_gets_what_the_table_says() {
     let people = [ANN, BOB, EVE, one_of_many(0), one_of_many(MANY - 1)];
-    for epoch in WHOLE..=GIVEN {
+    for epoch in WHOLE..=ENDED {
         let permitted = with(epoch, |rules, at| {
             let mut permitted = 0;
             for who in people {
@@ -163,7 +163,7 @@ fn everybody_gets_what_the_table_says() {
             }
             permitted
         });
-        // Both of the crowd, Bob, and one more for the book but in between.
+        // Both of the crowd, Bob, and one more while somebody has the book.
         assert_eq!(
             permitted,
             if epoch == WHOLE || epoch == GIVEN {

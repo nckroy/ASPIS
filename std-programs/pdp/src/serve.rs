@@ -100,7 +100,7 @@ use idl_rt::{
 use crate::{
     accounts::Accounts,
     call::{Method, deny},
-    cost::{DATE, DATE_AGAIN, DATE_KEPT, DRIFT, READING},
+    cost::{DATE, DATE_AGAIN, DATE_KEPT, DRIFT, QUESTION, READING},
     decide::{At, End},
     life::{Life, Machine, Restored},
     look::{Look, Piece},
@@ -265,6 +265,7 @@ impl<K: Kernel> Watch<K> {
 struct Seen<'a, K, N> {
     watch: &'a Watch<K>,
     node: &'a N,
+    question: Duration,
 }
 
 impl<K: Kernel, N: Node> Look for Seen<'_, K, N> {
@@ -279,6 +280,10 @@ impl<K: Kernel, N: Node> Look for Seen<'_, K, N> {
 
     fn begins(&self, piece: Piece) {
         self.node.begins(piece);
+    }
+
+    fn question(&self) -> Duration {
+        self.question
     }
 }
 
@@ -526,6 +531,7 @@ impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
             last: Task::Tree,
             newer: Newer::default(),
             counts: Counts::default(),
+            question: QUESTION,
         };
         Self {
             life,
@@ -619,6 +625,12 @@ impl<'r, K: Kernel, N: Node, T: Trees, M: Machine> Pdp<'r, K, N, T, M> {
         &mut self.rest.parents
     }
 
+    /// How long one question alone may take. **It is [`QUESTION`],** but in the
+    /// boot test of the largest one ([`Look::question`]).
+    pub fn question_mut(&mut self) -> &mut Duration {
+        &mut self.rest.question
+    }
+
     /// Answers a question of a caller with this role, or says why not. **Nothing
     /// is answered on another machine than the one that the key was drawn on.**
     fn answer(
@@ -655,6 +667,8 @@ struct Rest<'r, K, N, T> {
     /// Who asked for a newer tree.
     newer: Newer,
     counts: Counts,
+    /// [`Pdp::question_mut`] says who changes it.
+    question: Duration,
 }
 
 impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
@@ -771,6 +785,7 @@ impl<K: Kernel, N: Node, T: Trees> Rest<'_, K, N, T> {
         let look = Seen {
             watch: &self.watch,
             node: &self.node,
+            question: self.question,
         };
         let epoch = tree.epoch;
         let at = At {

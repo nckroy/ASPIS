@@ -13,6 +13,7 @@ use aspis_boot::{decode, env};
 use aspis_elf::writer::{Writer, layout};
 use aspis_interfaces::aspis::entropy::source::v1 as source;
 use aspis_interfaces::aspis::entropy::v1::{self as randomness, types::SourceKind};
+use aspis_interfaces::aspis::{entropy::v1 as entropy, time::v1 as time, tree::v1 as tree};
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::devices;
 use boot_manifest::table::{
@@ -1411,6 +1412,11 @@ fn the_policy_decision_points_row() {
     says(&main, "const TIME: &str = \"time\";");
     says(&entropy, "pub const GRANT: &str = \"entropy\";");
     says(&main, "const GRANTS: usize = 8;");
+    // The longest turn that a test build lets pass. The root server may not
+    // take a server for hung that is within it.
+    let peaks = read("../std-programs/pdp/src/peaks.rs");
+    says(&peaks, "const TURN: Duration = Duration::from_secs(10);");
+    const TURN_MS: u32 = 10_000;
     let who = read("test-tree/src/who.rs");
     for (name, role) in [
         ("MAY_SEARCH", test_pdp::MAY_SEARCH),
@@ -1435,6 +1441,33 @@ fn the_policy_decision_points_row() {
             e.grants.iter().map(|g| g.role).collect::<Vec<_>>(),
             [None, None, Some(32)]
         );
+        // What it may do through each, and no more.
+        let allowed: Vec<_> = (e.grants.iter())
+            .map(|g| {
+                let all = g.allows.iter().map(|a| {
+                    let groups = a.groups.map(|all| {
+                        let all = all.iter().map(|g| g.to_string());
+                        all.collect::<Vec<_>>()
+                    });
+                    (a.interface, a.major, groups)
+                });
+                all.collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            allowed,
+            [
+                vec![(entropy::ID, 1, Some(vec!["draw".to_owned()]))],
+                vec![(time::ID, 1, Some(vec!["read".to_owned()]))],
+                vec![(tree::ID, 1, None)],
+            ],
+            "{}",
+            table.name()
+        );
+        // `pdp-production` asks more often, to see an answer.
+        if !matches!(table, Table::PdpProduction) {
+            assert!(e.liveness_ms.is_some_and(|ms| ms >= 4 * TURN_MS));
+        }
         // It outlives a run of each of them.
         assert!(e.grants.iter().all(|g| !g.restart_with));
         assert!(

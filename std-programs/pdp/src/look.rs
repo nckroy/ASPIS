@@ -5,6 +5,8 @@
 
 use core::time::Duration;
 
+use crate::cost::QUESTION;
+
 /// What runs without a look at the clock. **None has a proven bound.** Each is
 /// measured at its limits, and the supervisor's check for life ends a process
 /// that hangs in one.
@@ -39,6 +41,12 @@ pub trait Look {
 
     /// A piece begins. For whoever counts them.
     fn begins(&self, _: Piece) {}
+
+    /// How long one question alone may take. **Only the boot test of the
+    /// largest one has another,** which has to see its end on any machine.
+    fn question(&self) -> Duration {
+        QUESTION
+    }
 }
 
 /// The time is up: the call's own, or the caller's.

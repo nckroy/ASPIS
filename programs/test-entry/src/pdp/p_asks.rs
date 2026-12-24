@@ -13,8 +13,8 @@ use aspis_object_id::ObjectId;
 use super::{
     Asker, By, LONG, Method, No, Orders, REQUEST, Thing, WAIT_MS, context, now, one, permits,
     who::{
-        ANN, BOB, BOOK, BOX, CASE, EVE, GIVEN, ITEM, LOOK, MANY, SHELF, TAKEN, WHOLE, may_look,
-        one_of_many,
+        ANN, BOB, BOOK, BOX, CASE, ENDED, EVE, GIVEN, ITEM, LOOK, MANY, SHELF, TAKEN, WHOLE,
+        may_look, one_of_many,
     },
 };
 use crate::{Process, sleep_ms, stay};
@@ -80,8 +80,9 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
 
     // An epoch without the grant.
     orders.serve(p, TAKEN);
-    assert!(!searcher.looks(p, ANN, BOOK, TAKEN));
+    let ms = is_heard(p, &mut searcher, ANN, TAKEN);
     say!(p, "ann looks at the book, whose grant is gone: deny");
+    say!(p, "that was heard after {ms} ms, without a word of ours");
 
     // Another run of the service, and an epoch with another grant.
     say!(p, "waits for another run of the tree");
@@ -93,8 +94,35 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
     orders.serve(p, GIVEN);
     assert!(searcher.looks(p, BOB, BOOK, GIVEN));
     say!(p, "bob looks at the book, by the next run's tree: permit");
+    // The decision point has a session with that run now, and hears of its
+    // changes too.
+    orders.serve(p, ENDED);
+    let ms = is_heard(p, &mut searcher, BOB, ENDED);
+    say!(p, "bob looks at the book no more: deny, after {ms} ms");
     say!(p, "all of it was as it should be");
     stay()
+}
+
+/// How long the decision point may take to hear by itself that the tree changed.
+/// It looks five times a second, and would ask within 30 s without that.
+const HEARD_MS: u64 = 10_000;
+
+/// Asks whether somebody may look at the book until the answer is this epoch's,
+/// a denial, and says how many milliseconds went by. **The question names no
+/// epoch:** one that did would have the decision point look for it.
+fn is_heard<'p, const BUF: usize>(
+    p: &Process<'p, '_>,
+    asker: &mut Asker<'p, BUF>,
+    who: ObjectId,
+    epoch: u64,
+) -> u64 {
+    assert!(!may_look(&who, &BOOK, epoch) && may_look(&who, &BOOK, epoch - 1));
+    let (from, by) = (now(), By::ms(HEARD_MS));
+    while asker.may(p, who, Thing(ITEM, BOOK), 0) {
+        assert!(!by.is_over(), "nobody heard of epoch {epoch}");
+        sleep_ms(50);
+    }
+    (now() - from) * 1_000 / p.caller.timing.counts(1_000_000_000)
 }
 
 /// How long one small question takes, there and back, for people to read. An

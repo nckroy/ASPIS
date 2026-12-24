@@ -38,11 +38,8 @@ use aspis_pdp::{
 use aspis_policy::{grants::Moment, roles::Roles};
 use aspis_policy_load::tree::BOUNDS;
 use aspis_rt::{
-    interfaces::{
-        eventcount::v1::Calls as _,
-        log_ring::v1::{Calls as _, types::Level},
-    },
-    kernel::{Eventcount, LogRing, Memory},
+    interfaces::log_ring::v1::{Calls as _, types::Level},
+    kernel::{LogRing, Memory},
     slots::CSlot,
     untyped::Object as Kind,
     window::{Area, Copier, Rw},
@@ -51,6 +48,7 @@ use aspis_session::{Buffer, Caller, Kernel as _, LongParts, Manager, Parts, Rt, 
 use aspis_time::{SECOND, client};
 use aspis_tree_replica::{
     Next, Problem, Replica, Roots, Stale, Time,
+    bell::Bell,
     client::{Client, ROOM, Trouble},
     source::{Both, Clock},
 };
@@ -203,7 +201,10 @@ impl Node for Date<'_> {
         let now = self.time.now(by).ok()?;
         let count = self.caller.timing.nanoseconds(now.at);
         self.last.set(Some((now.time.as_nanos(), count)));
-        // The latest that it can be.
+        // The latest that it can be, if the service's clock went on all the
+        // time. After a restore or a resume of the machine it can be later than
+        // that, until the time service has read its hardware clock again: the
+        // service doesn't say so yet (ADR 0092, rule 2).
         let latest = now.time.plus(now.uncertainty).ok()?.as_nanos();
         Some(Moment {
             seconds: latest.div_euclid(i128::from(SECOND)).try_into().ok()?,
@@ -235,26 +236,15 @@ impl Clock for LastKnown<'_> {
 
 type World<'p, F> = Both<Client<'p, Rt, F>, LastKnown<'p>>;
 
-/// How often the service's eventcount is looked at. A thread can hear of an
-/// advance while it waits for a message, but only if somebody with the right to
-/// write to the thread binds the eventcount to it, and no process has that right
-/// to its main thread (kernel specification, K63).
-const LOOK: u64 = SECOND / 5;
-
-/// The eventcount that the service's last session came with, and its count
-/// when it was last looked at.
-type Bell = Cell<Option<(CSlot, u64)>>;
-
-/// The count of an eventcount. 0 if there is none any more: the replica then
-/// hears from its session what is wrong.
-fn count(bell: CSlot) -> u64 {
-    Eventcount::from(Slot(bell.address)).read().unwrap_or(0)
-}
-
 /// The node's copy of the tree, which says in the log how it is doing.
+///
+/// **It looks at the service's eventcount.** A thread can hear of an advance
+/// while it waits for a message, but only if somebody with the right to write to
+/// the thread binds the eventcount to it, and no process has that right to its
+/// main thread (kernel specification, K63).
 struct Followed<'p, F> {
     replica: Replica<World<'p, F>>,
-    bell: &'p Bell,
+    bell: &'p Bell<Rt>,
     log: &'p Log,
     /// What the log has of its troubles.
     said: (Option<Problem>, Option<Trouble>),
@@ -270,23 +260,11 @@ impl<F: FnMut(CSlot)> Trees for Followed<'_, F> {
     }
 
     fn next(&self, now: Time) -> Next {
-        let next = self.replica.next(now);
-        match self.bell.get() {
-            Some((bell, seen)) if count(bell) != seen => Next::Now,
-            Some(_) => next.min(Next::At(Time(now.0.saturating_add(LOOK)))),
-            None => next,
-        }
+        self.bell.next(self.replica.next(now), now)
     }
 
     fn step(&mut self, now: Time) {
-        if let Some((bell, seen)) = self.bell.get() {
-            let count = count(bell);
-            self.bell.set(Some((bell, count)));
-            if count != seen {
-                self.replica.changed();
-            }
-        }
-        Trees::step(&mut self.replica, now);
+        self.bell.step(&mut self.replica, now);
         let problem = self.replica.problem();
         let trouble = self.replica.roots_mut().world().source.trouble();
         if self.said != (problem, trouble)
@@ -401,11 +379,25 @@ fn limit(caller: &Caller<'_, Rt>) -> Until {
 fn run_number(environment: &'static [u8]) -> Option<u16> {
     let mut each = environment.split(|&octet| octet == 0);
     let run = each.find_map(|entry| entry.strip_prefix(b"ASPIS_RUN="))?;
-    let digits = run.iter().map(|octet| octet.wrapping_sub(b'0'));
-    digits.into_iter().try_fold(0u16, |n, digit| {
+    decimal(run)?.try_into().ok()
+}
+
+/// A number in the environment.
+fn decimal(text: &[u8]) -> Option<u32> {
+    let mut digits = text.iter().map(|octet| octet.wrapping_sub(b'0'));
+    digits.try_fold(0u32, |n, digit| {
         let n = n.checked_mul(10)?.checked_add(digit.into())?;
         (digit < 10).then_some(n)
     })
+}
+
+/// How long one question alone may take, if the boot test says that it is
+/// another time than a node's.
+#[cfg(feature = "fixed-key")]
+fn longest_question(environment: &'static [u8]) -> Option<Duration> {
+    let ms = crate::fixed::variable(environment, b"QUESTION_MS")?;
+    let ms = decimal(ms).expect("QUESTION_MS");
+    Some(Duration::from_millis(ms.into()))
 }
 
 /// Gives the root server the server's grant minter, and a session on which it
@@ -481,9 +473,8 @@ pub fn run(life: Life<Here<'_>>, mut p: Process<'_, '_>, area: Area) -> u64 {
     announce(&p, &mut server);
 
     // The node's copy of the tree.
-    let bell = Bell::default();
-    // The client asks for the newest root after this.
-    let tell = |changed: CSlot| bell.set(Some((changed, count(changed))));
+    let bell = Bell::new(caller.kernel);
+    let tell = |changed: CSlot| bell.tell(changed);
     let mut answer = vec![0; ROOM];
     let copier = Copier::new(views.take(ROOM.div_ceil(PAGE) + 1));
     let source = Client::new(caller, named(&p, TREE), copier, &mut answer, tell);
@@ -511,6 +502,9 @@ pub fn run(life: Life<Here<'_>>, mut p: Process<'_, '_>, area: Area) -> u64 {
     #[cfg(feature = "fixed-key")]
     {
         *pdp.parents_mut() = crate::times::folders();
+        if let Some(most) = longest_question(p.start.environment()) {
+            *pdp.question_mut() = most;
+        }
     }
     let mut buf = vec![0; GETS + MAX_INLINE];
     let mut diary = Diary::default();
@@ -518,7 +512,7 @@ pub fn run(life: Life<Here<'_>>, mut p: Process<'_, '_>, area: Area) -> u64 {
     manager.ready(limit(caller)).expect("ready");
     log.say(format_args!("run {epoch} is ready"));
     #[cfg(feature = "fixed-key")]
-    let mut peaks = crate::peaks::Peaks::default();
+    let mut peaks = crate::peaks::Peaks::new(*pdp.question_mut());
     let ended = loop {
         if let Some(ended) = pdp.round(&mut server, &mut buf) {
             break ended;

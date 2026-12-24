@@ -9,7 +9,7 @@
 use aspis_test_tree::{
     papers::{EARLIEST, Keys, Papers},
     site::Site,
-    who::{ANN, BOB, BOOK, GIVEN, MANY, REALM, TAKEN, WHOLE, one_of_many, person},
+    who::{ANN, BOB, BOOK, ENDED, MANY, REALM, TAKEN, WHOLE, one_of_many, person},
     worlds::World,
 };
 use aspis_tree::{Key, key::ObjectKey};
@@ -83,7 +83,7 @@ fn a_replica_reads_each_epoch_and_follows() {
     let mut reader = reader(site(1), EARLIEST);
     settle(&mut reader, &mut now);
     assert_eq!(epoch(&reader, now), None, "nothing is served yet");
-    for number in WHOLE..=GIVEN {
+    for number in WHOLE..=ENDED {
         serve(&mut reader, number);
         settle(&mut reader, &mut now);
         assert_eq!(epoch(&reader, now), Some(number));
@@ -155,9 +155,9 @@ fn a_reader_goes_on_with_the_next_run() {
     settle(&mut reader, &mut now);
     // It serves nothing yet, and the tree is still good for a while.
     assert_eq!(epoch(&reader, now), Some(TAKEN));
-    serve(&mut reader, GIVEN);
+    serve(&mut reader, ENDED);
     settle(&mut reader, &mut now);
-    assert_eq!((epoch(&reader, now), reader.problem()), (Some(GIVEN), None));
+    assert_eq!((epoch(&reader, now), reader.problem()), (Some(ENDED), None));
 }
 
 /// A boot test must not stop working on a day.
@@ -200,7 +200,7 @@ fn it_answers_as_the_interface_says() {
     assert_eq!(site.list(1, None).unwrap_err(), Refused::NotNow);
     assert_eq!(site.prove(&book).unwrap_err(), Refused::NotNow);
 
-    assert!(!site.serve(GIVEN + 1));
+    assert!(!site.serve(ENDED + 1));
     assert!(site.serve(2));
     assert!(site.newest().unwrap().current);
     // The tree is the newest alone. The log has every epoch so far.

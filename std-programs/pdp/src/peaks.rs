@@ -10,7 +10,7 @@
 
 use std::{fmt, time::Duration};
 
-use aspis_pdp::serve::Counts;
+use aspis_pdp::{cost::QUESTION, serve::Counts};
 use aspis_rt::testing::stack_used;
 
 use crate::{COUNTED, HEAP};
@@ -21,7 +21,8 @@ const HEAP_LEFT: usize = 2 << 20;
 const STACK: u64 = (1 << 20) / 2;
 /// The longest turn: a call, and a step of the server's own after it. A quarter
 /// of the time in which the entry's row has it answer the root server
-/// (`tools/boot-manifest/src/entries/pdp.rs`).
+/// (`tools/boot-manifest/src/entries/pdp.rs`). Where a question may take longer
+/// than [`QUESTION`], a turn may take as much more.
 const TURN: Duration = Duration::from_secs(10);
 
 /// How long nothing has to grow before the log gets a line, and how often the
@@ -37,8 +38,8 @@ struct Most {
     stack: u64,
 }
 
-#[derive(Default)]
 pub struct Peaks {
+    turn: Duration,
     most: Most,
     since: Duration,
     /// When the stack was measured.
@@ -47,6 +48,17 @@ pub struct Peaks {
 }
 
 impl Peaks {
+    /// Of a service in which one question alone may take so long.
+    pub fn new(question: Duration) -> Self {
+        Self {
+            turn: TURN + question.saturating_sub(QUESTION),
+            most: Most::default(),
+            since: Duration::ZERO,
+            measured: Duration::ZERO,
+            is_said: false,
+        }
+    }
+
     /// Looks at all of them, some time after the node began to count. `say`
     /// tells whether the log took the line.
     pub fn look(
@@ -72,7 +84,7 @@ impl Peaks {
             most.heap
         );
         assert!(most.stack <= STACK, "{} octets of stack", most.stack);
-        assert!(turn <= TURN, "a turn of {turn:?}");
+        assert!(turn <= self.turn, "a turn of {turn:?}");
         if most != self.most {
             (self.most, self.since, self.is_said) = (most, now, false);
         }

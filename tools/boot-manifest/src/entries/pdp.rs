@@ -37,12 +37,14 @@ use crate::table::{Entry, Resource, Thread, allows, condition};
 pub const PDP: &str = "pdp";
 
 const SERVES_AT: u8 = 130;
-/// In how long it must answer that it still takes calls: over four times its
-/// longest turn, on CI's runners, which are 1.6 times slower than the
-/// development Mac. A turn is a call and a step of its own. By its limits and
-/// the longest pieces that were measured there on QEMU (C32) it takes 5.8 s: 4 s
-/// for the question, 0.7 s for the piece in which its time is up, and 1.1 s. The
-/// longest one seen took 5.0 s, and 6.2 beside much other work.
+/// In how long it must answer that it still takes calls. That has to be more
+/// than twice its longest turn (ADR 0082, rule 7), and is over three times it on
+/// CI's runners, which are 1.6 times slower than the development Mac. A turn is
+/// a call and a step of its own. By its limits and the longest pieces that were
+/// measured on that Mac on QEMU (C32) it takes 7.6 s beside much other work: 4 s
+/// for the question, 1.6 s for the piece in which its time is up, and 2.0 s for
+/// the step. On the Mac alone it is 5.8 s. The longest one seen took 5.0 s, and
+/// 6.2 beside much other work.
 const LIVENESS_MS: u32 = 40_000;
 /// The pages that are reserved, and the most that it may have. With everything
 /// at its limits it had 45.0 MB of its heap of 50.3 (C32).
