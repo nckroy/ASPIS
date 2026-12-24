@@ -253,6 +253,9 @@ pub const SURFACE: u16 = 0x0232;
 /// `aspis.screen`, through which the window manager makes surfaces (ADR 0010,
 /// rule 8). C45a names it.
 pub const SCREEN: u16 = 0x0233;
+/// `aspis.input.source`, through which the drivers of keyboards and pointers
+/// push what happened. C86 names it.
+pub const INPUT_SOURCE: u16 = 0x0234;
 /// `aspis.login`, by which a person logs in (ADR 0099, rules 15 to 21;
 /// proposed). C38 names it.
 pub const LOGIN: u16 = 0x0236;
@@ -499,7 +502,8 @@ pub const TABLE: &[Assignment] = &[
     bound(IDENTITY, "aspis.identity"),
     bound(SURFACE, "aspis.surface"),
     bound(SCREEN, "aspis.screen"),
-    spare(0x0234, 0x0235),
+    bound(INPUT_SOURCE, "aspis.input.source"),
+    spare(0x0235, 0x0235),
     bound(LOGIN, "aspis.login"),
     bound(PEOPLE, "aspis.people"),
     spare(0x0238, 0x0fff),
