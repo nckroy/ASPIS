@@ -94,6 +94,18 @@ pub const FATES: [Fate; 4] = [
 /// How a call to another node ends, if the test wants something else.
 type Far = Box<dyn FnMut(&mut Realm, Way, &mut Vec<u8>) -> Option<FarError>>;
 
+/// Real connections to the realm, in the place of the modeled way
+/// (`crates/rpc/tests/joined.rs`).
+pub trait Wire {
+    fn chain(&mut self) -> Result<Chain, FarError>;
+    fn enroll(&mut self, request: &[u8]) -> Result<Vec<u8>, FarError>;
+    fn renew(&mut self, request: &[u8]) -> Result<Vec<u8>, FarError>;
+    fn hang_up(&mut self);
+    /// Lets the time go on to this count, or until something comes for the
+    /// machine. It says when that is, and whether something came.
+    fn wait(&mut self, until: u64) -> (u64, bool);
+}
+
 /// What a node keeps when it is off.
 #[derive(Clone)]
 pub struct Off {
@@ -115,6 +127,7 @@ pub struct Inner {
     pub has_date: bool,
     /// The realm can't be reached.
     pub is_away: bool,
+    pub wire: Option<Box<dyn Wire>>,
     /// Changes the server's chain.
     pub chain: Option<OnChain>,
     /// Changes an answer, or loses it.
@@ -204,6 +217,15 @@ impl Inner {
 impl Around {
     pub fn at(&self) -> RefMut<'_, Inner> {
         self.0.borrow_mut()
+    }
+
+    /// Does something with the wire, if there is one. The realm is at its
+    /// other end, so the rest isn't borrowed meanwhile.
+    fn wired<R>(&self, f: impl FnOnce(&mut dyn Wire) -> R) -> Option<R> {
+        let mut wire = self.at().wire.take()?;
+        let result = f(&mut *wire);
+        self.at().wire = Some(wire);
+        Some(result)
     }
 
     /// One call to the key service.
@@ -354,6 +376,10 @@ impl Outside for Around {
     }
 
     fn chain(&mut self, ca: &Ca<'_>) -> Result<Chain, FarError> {
+        if let Some(shown) = self.wired(|wire| wire.chain()) {
+            self.at().saw_realm |= shown.is_ok();
+            return shown;
+        }
         let mut inner = self.at();
         assert!(!ca.is_here, "nobody connects to this node");
         if let Some((begun, _)) = &inner.begun {
@@ -385,11 +411,17 @@ impl Outside for Around {
     }
 
     fn enroll(&mut self, ca: &Ca<'_>, request: &[u8]) -> Result<Vec<u8>, FarError> {
+        if let Some(answer) = self.wired(|wire| wire.enroll(request)) {
+            return answer;
+        }
         assert!(ca.is_here || self.at().connected, "there is no connection");
         self.far(Op::Enroll, Way::Enroll, request)
     }
 
     fn renew(&mut self, _: &Ca<'_>, request: &[u8]) -> Result<Vec<u8>, FarError> {
+        if let Some(answer) = self.wired(|wire| wire.renew(request)) {
+            return answer;
+        }
         // The connection shows the certificate that the machine gives out.
         {
             let mut inner = self.at();
@@ -407,6 +439,7 @@ impl Outside for Around {
     }
 
     fn hang_up(&mut self) {
+        self.wired(|wire| wire.hang_up());
         let mut inner = self.at();
         inner.begun = None;
         inner.given = None;
@@ -557,6 +590,7 @@ impl Machine {
             founding: off.founding,
             has_date: true,
             is_away: false,
+            wire: None,
             chain: None,
             far: None,
             begun: None,
@@ -659,16 +693,24 @@ impl Machine {
             Ok(again) => {
                 let ready = std::mem::take(&mut self.at().ready);
                 assert!(again.0 <= now + IDLE, "it sleeps for ever");
+                let mut wait = again.0.saturating_sub(now);
+                // Days in which nothing is to be done go by in larger steps,
+                // as if it had been woken late.
+                if wait == IDLE && self.node.status().state == State::Member {
+                    wait = 600 * SECOND;
+                }
+                let wired = self.around.wired(|wire| wire.wait(now + wait));
+                if let Some((then, came)) = wired {
+                    self.at().world.sim().now = then;
+                    if came {
+                        self.node.woken();
+                    }
+                    return self.judge();
+                }
                 if ready {
                     self.at().world.sim().now += SECOND / 20;
                     self.node.woken();
                 } else {
-                    let mut wait = again.0.saturating_sub(now);
-                    // Days in which nothing is to be done go by in larger
-                    // steps, as if it had been woken late.
-                    if wait == IDLE && self.node.status().state == State::Member {
-                        wait = 600 * SECOND;
-                    }
                     self.at().world.sim().now += wait;
                 }
             }

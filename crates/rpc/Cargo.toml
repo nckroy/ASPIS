@@ -49,6 +49,17 @@ zeroize = { workspace = true, features = ["alloc"] }
 aspis-call = { workspace = true, features = ["testing"] }
 # A kernel for the threads' tests.
 aspis-session = { workspace = true, features = ["testing"] }
+# A node that joins and renews over these connections: its own state machine
+# over its key service, and the realm's papers, which are the ceremony's.
+aspis-ceremony = { path = "../ceremony" }
+aspis-keys = { path = "../keys" }
+aspis-node-identity = { path = "../node-identity" }
+aspis-registry = { path = "../registry" }
+aspis-tree = { path = "../tree" }
+aspis-tree-replica = { path = "../tree-replica" }
+# That realm needs an enterprise number. xtask has the list of who may turn
+# it on.
+aspis-x509 = { path = "../x509", features = ["example-number"] }
 # The reference matcher, for grammars/call-header.abnf.
 abnf.workspace = true
 
@@ -66,6 +77,10 @@ path = "tests/deadline.rs"
 [[test]]
 name = "frame"
 path = "tests/frame.rs"
+
+[[test]]
+name = "joined"
+path = "tests/joined.rs"
 
 [[test]]
 name = "grammar"
