@@ -4,7 +4,7 @@
 # 0075. The device manager, the SMMUv3 and DMA
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-22
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -64,6 +64,7 @@ Claude drafted this record from the options set out for the project owner, who a
    - The device manager reads the device tree beyond what the kernel reads. It finds the devices, and decides which driver serves each.
    - It doesn't spawn drivers. It asks the root server, through `aspis.device_authority/1`, to start a driver's manifest entry, to give the driver's job its device pieces, and to make its interrupt handlers ([0073](0073-the-root-server-and-the-boot-manifest.md), rules 6 and 7).
    - It matches drivers to devices with a table in its own code: by `compatible` for a device in the tree, and by vendor and device ID for a PCIe function, which the PCIe driver reports to it through `aspis.devices/1`. Where two functions are alike, the order of their requester IDs decides. In M3 it looks only at the children of the tree's root, and takes only a power key on pin 3 of the GPIO controller.
+   - **It passes over a device that the tree says is `disabled`,** with one exception (C34a): the PL031 real-time clock on QEMU's `virt` machine, which it knows by the root's `compatible`, `linux,dummy-virt`. The clock is `disabled` in the tree that the firmware hands on, probably because the firmware keeps it for its own runtime services. ASPIS calls none of those ([0039](0039-no-uefi-runtime-services.md), rule 1), so nobody else uses the clock. On another machine a disabled clock may have no power, and reading it could stop the node.
 2. **The kernel programs the SMMUv3.**
    - **It keeps the SMMUv3's register frames.** None is given out as device untyped memory ([0048](0048-kernel-memory-and-address-spaces.md), rule 1).
    - **Every stream aborts from boot.** Before user space runs, and before it hands any memory out, the kernel sets every enabled SMMUv3 so that a stream no device capability has set up reaches no memory, and stops the boot if it can't. It drives one SMMUv3, and any other keeps aborting.
@@ -96,9 +97,10 @@ Claude drafted this record from the options set out for the project owner, who a
    - the virtio-rng, virtio-blk and virtio-net drivers;
    - `bootfb` ([0080](0080-the-display-driver-interface-and-the-console-handoff.md));
    - a power-key driver for QEMU's `gpio-keys` GPIO (general-purpose input/output) button, so continuous integration (CI) can test an orderly shutdown. It tells the root server that the key was pressed, and when, and may ask it for nothing else. No phase of a shutdown stops it, so that it still sees a second press ([0081](0081-shutdown-reboot-and-power.md), rule 3);
-   - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7).
+   - the watchdog driver, for QEMU's `sbsa-gwdt` ([0082](0082-supervision-of-system-servers.md), rule 7);
+   - since M4, `pl031`, the driver of the PL031 real-time clock (C34a). It reads the clock every 10 seconds, without an interrupt, and hands each reading to the time service, its only user ([0088](0088-time-on-a-node-and-between-nodes.md), proposed). It never writes the clock. On a machine without one it isn't started.
 
-   Input drivers come in M6, with the input decisions ([design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to)). There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11). The PL031 real-time clock's driver waits for M4's time chunk.
+   Input drivers come in M6, with the input decisions ([design backlog, D163](../design/design-backlog.md#m6-a-console-you-can-log-in-to)). There is no driver for the serial port (UART): the kernel keeps the only one, and the test builds' boot monitor reads it through the kernel ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 11).
 7. **An SError from a driver's MMIO still panics the node in M3.** Containing an asynchronous SError needs RAS (reliability, availability and serviceability) support and real hardware. C63 and C78 revisit it.
 8. **The virtio-pci library always accepts `VIRTIO_F_ACCESS_PLATFORM`** (feature bit 33, VIRTIO 1.4, §6). Every QEMU virtio device has `iommu_platform=on`, in [0036](0036-qemu-configuration-and-test-builds.md), rule 2 and in `xtask` (Consequences). Without the property, QEMU's virtio DMA bypasses the SMMUv3. A device that offers the bit may stop working if its driver refuses it (VIRTIO 1.4, §6), and QEMU's do. The library leaves it to each driver to say that it needs the bit. A driver whose device is translated must do so, since a device without the bit goes past the SMMUv3.
 9. **The device manager and the drivers present no objects with IDs in M3.** Devices are objects that [0050](0050-ids-for-kernel-objects.md), rule 2 would name once a server presents them, and that needs the node authority, which comes in M4. The chunk that first needs devices as objects presents them.
