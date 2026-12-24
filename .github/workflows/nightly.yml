@@ -11,7 +11,7 @@
 # and the first on the second configuration, with the entropy service (C21),
 # nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, and that
 # service under the load of eight clients on 1, 4 and 8 cores, three boots of
-# 23 to 39 s each, with the
+# 23 to 49 s each, with the
 # panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
@@ -44,7 +44,7 @@
 # was set back, and a disk that is booted three times to find the time that it
 # was given, five boots of 25 to 65 s each and about 3 minutes together, and
 # with the power key (C72), pressed on production's own table on 1 core, 30 to
-# 38 s, and in a node that waits for a person after three reboots, 43 to 55 s.
+# 48 s, and in a node that waits for a person after three reboots, 43 to 55 s.
 # Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target

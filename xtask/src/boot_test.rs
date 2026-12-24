@@ -3891,9 +3891,10 @@ const OUTPUT: &str = "pause: the output is back, from a new seed";
 /// The entropy service under load (C21; `programs/test-entry/src/load.rs`):
 /// eight clients ask it at once, 200 times each, and one of them gives its
 /// requests so little time that many are cut. Each of the seven others sees
-/// that its requests are answered within 2 s, and no two of them alike. The
-/// service says at its end how often its guardian had to finish a request,
-/// and [`load`] judges that.
+/// that its requests are answered within 2 s, and no two of them alike. A
+/// request for a key may be refused for want of physical entropy, and many
+/// are. The service says at its end how often its guardian had to finish a
+/// request, and [`load`] judges that.
 const ENTROPY_LOAD: Run = Run {
     images: Images::EntropyLoad,
     when: When::Nightly,
