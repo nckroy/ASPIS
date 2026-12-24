@@ -22,10 +22,10 @@
 //!   or calls [`Arenas::claim`], and keeps it for as long as the process
 //!   lives. **So the main thread claims its arena before it starts the
 //!   second thread;**
-//! - a third thread gets no memory;
+//! - a third thread gets no memory ([`crossing`] has more arenas);
 //! - a block is freed in the arena that its address is in. A thread that
 //!   frees another's block ends the process, so no heap object may pass
-//!   from one thread to the other.
+//!   from one thread to the other. In [`crossing`]'s arenas it may.
 //!
 //! The arenas' memory is part of the static, so a program that is loaded
 //! has its heap. Allocation fails when the thread's arena is full, and that
@@ -44,6 +44,8 @@ use core::marker::PhantomData;
 use core::ops::Range;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, compiler_fence};
+
+pub mod crossing;
 
 /// The allocator of a program with at most two threads that use the heap:
 /// the first one's arena has `MAIN` octets, and the second's `SECOND`.

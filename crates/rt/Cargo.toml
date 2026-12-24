@@ -193,6 +193,11 @@ path = "tests/heap.rs"
 required-features = ["heap"]
 
 [[test]]
+name = "crossing"
+path = "tests/crossing.rs"
+required-features = ["heap"]
+
+[[test]]
 name = "heap_key"
 path = "tests/heap_key.rs"
 required-features = ["heap"]
