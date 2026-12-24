@@ -11,13 +11,17 @@
 #[path = "common/volume.rs"]
 mod volume;
 
+use std::cell::Cell;
+
+use aspis_call::limits::Timing;
 use aspis_names::{
     name::MAX_TARGET,
+    start::{Authority, Start, Told},
     stored::{Backing, SLOTS},
     testing::stored::{Dump, agrees, directory, dump, minted, node},
     tree::{Changed, DirId, Found, Refused, Tree, make_root},
 };
-use aspis_object_id::Class;
+use aspis_object_id::{Class, Uuid};
 use aspis_store::{
     memory::MIN_FRAMES,
     testing::{Loss, Rng, Room, SimDisk, runs},
@@ -362,4 +366,117 @@ fn a_crash_at_the_last_slot() {
         }
     }
     assert!(seen[0] > 4 && seen[1] > 4, "{seen:?}");
+}
+
+// ---- The first start -----------------------------------------------------------
+
+/// The node's authority, which is there from the start.
+struct Known;
+
+impl Authority for Known {
+    fn node(&mut self) -> Option<Uuid> {
+        Some(node())
+    }
+}
+
+/// A start in its pieces, to its end: whether it made the root.
+fn begin(v: &mut Volume<'_>, t: &mut Small) -> bool {
+    let now = Cell::new(0);
+    let mut start = Start::new(Timing::at(1_000));
+    t.start_waiting(COUNT);
+    let mut made = None;
+    for _ in 0..40 {
+        let Some(due) = start.due() else {
+            return made.expect("a root");
+        };
+        now.set(due.max(now.get()));
+        match start.piece(t, v, &mut Known, || now.get()) {
+            Told::Made(_) => made = Some(true),
+            Told::Found(_) => made = Some(false),
+            Told::Nothing | Told::Authority(_) | Told::Ready { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("a start without an end");
+}
+
+/// What a start does on a disk that a crash left, and then a change: the
+/// disk with its journal, whether the root was made, and when.
+struct First {
+    disk: SimDisk,
+    made: bool,
+    /// When the root's commit returned, and the change's.
+    done: [usize; 2],
+}
+
+fn first(room: &mut Room, mut disk: SimDisk, next: u64) -> First {
+    let made;
+    let done;
+    {
+        let mut v = Volume::mount(&mut disk, room, next);
+        v.disk().settle();
+        let mut t: Box<Small> = Box::new(Tree::VACANT);
+        made = begin(&mut v, &mut t);
+        let root = v.disk().events();
+        if t.walk(ROOT, b"d").is_err() {
+            Do::Make("d".into()).on(&mut t, &mut v).unwrap();
+        }
+        done = [root, v.disk().events()];
+        assert_eq!(dump(&t).len(), 2);
+    }
+    First { disk, made, done }
+}
+
+/// A crash at each operation of a first start, and at each of the start after
+/// that. There is never more than one root, one that is there is never made
+/// again, and none is empty that had a name.
+#[test]
+fn a_crash_at_any_write_of_a_first_start() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let start = {
+        let disk = empty(&mut room);
+        first(&mut room, disk, 100)
+    };
+    assert!(start.made);
+    let (mut seen, mut again) = ([0; 2], [0; 2]);
+    let mut points = start.disk.crashes();
+    loop {
+        let point = points.point();
+        for loss in LOSSES {
+            let second = first(&mut room, left(points.image(loss)), 200);
+            // One that was acknowledged is found.
+            assert!(!second.made || point < start.done[0], "{point} {loss:?}");
+            seen[usize::from(second.made)] += 1;
+            // Not each of them, since all of them take long.
+            if point % 3 != 0 || loss == Loss::AllButLast {
+                continue;
+            }
+            let mut points = second.disk.crashes();
+            loop {
+                let mut disk = left(points.image(loss));
+                let third = {
+                    let mut v = Volume::mount(&mut disk, &mut room, 300);
+                    let mut t: Box<Small> = Box::new(Tree::VACANT);
+                    let made = begin(&mut v, &mut t);
+                    let found = t.walk(ROOT, b"d").is_ok();
+                    // What was answered is there.
+                    assert!(found || points.point() < second.done[1]);
+                    made
+                };
+                assert!(!third || (second.made && points.point() < second.done[0]));
+                again[usize::from(third)] += 1;
+                if !points.advance() {
+                    break;
+                }
+            }
+        }
+        if !points.advance() {
+            break;
+        }
+    }
+    println!("{seen:?}, then {again:?}");
+    assert!(
+        seen.iter().chain(&again).all(|n| *n > 5),
+        "{seen:?} {again:?}"
+    );
 }

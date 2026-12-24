@@ -76,6 +76,11 @@ path = "tests/random.rs"
 required-features = ["server"]
 
 [[test]]
+name = "start"
+path = "tests/start.rs"
+required-features = ["server"]
+
+[[test]]
 name = "stored"
 path = "tests/stored.rs"
 required-features = ["server"]

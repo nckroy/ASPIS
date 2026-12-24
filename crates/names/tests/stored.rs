@@ -8,7 +8,7 @@
 use aspis_interfaces::aspis::directory::record::v1::types::{Entry, Target};
 use aspis_manager::feed::{MemberKind, start};
 use aspis_names::{
-    stored::{IN_PAGE, PAGE, PAGES, SLOT, SLOTS},
+    stored::{IN_PAGE, OWN_PAGES, PAGE, PAGES, SHARED_PAGES, SLOT, SLOTS},
     testing::stored::{
         Fault, Memory, Page, agrees, directory, dump, entry, minted, node, put_entry, put_header,
         read_again, written,
@@ -1464,4 +1464,245 @@ fn a_tombstone_in_memory_alone_goes() {
     let read = read_again::<4, 4, 2, 16>(&m, COUNT);
     agrees(&dump(&t), &dump(&read)).unwrap();
     assert_eq!(read.unusable().count(), 0);
+}
+
+// ---- A store that is busy ------------------------------------------------------
+
+/// A change for which the store has no time surely wasn't made, at whichever
+/// of its calls, and the client may try again. That holds too when the revert
+/// has to wait: it is made before the next change, so no commit takes along
+/// what was left, and no directory fails.
+#[test]
+fn a_change_that_the_store_has_no_time_for() {
+    for (name, _, change) in KINDS {
+        for lasts in [false, true] {
+            for call in 0..20 {
+                assert!(call < 19, "{name}: a change of so many calls");
+                let (mut m, mut t) = sample();
+                let before = dump(&t);
+                match lasts {
+                    false => m.faults.after(call, Fault::Busy),
+                    true => m.faults.from(call, Fault::Busy),
+                }
+                let of = ends(&t);
+                let r = change(&mut t.with(&mut m), of);
+                if m.faults.end() && !lasts {
+                    r.unwrap();
+                    break;
+                }
+                let what = format!("{name}, call {call}, {lasts}");
+                if r.is_ok() {
+                    // It was over before.
+                    assert!(call > 2, "{what}");
+                    break;
+                }
+                assert_eq!(r, Err(Refused::NotReady), "{what}");
+                assert_eq!(dump(&t), before, "{what}");
+                assert!(m.uncommitted().is_empty(), "{what}");
+                assert!(!t.is_unsure());
+                same(&t, &m);
+                // Another change comes first, and then the same one.
+                let _ = t.with(&mut m).link(ROOT, b"other", &object(8)).unwrap();
+                same(&t, &m);
+                change(&mut t.with(&mut m), of).unwrap();
+                same(&t, &m);
+            }
+        }
+    }
+}
+
+/// Only a commit of which nobody knows says that the program has to end.
+#[test]
+fn only_an_unknown_commit_leaves_a_tree_unsure() {
+    let all = [
+        (Fault::Fails, false),
+        (Fault::NoSpace, false),
+        (Fault::Busy, false),
+        (Fault::Stops { made: true }, true),
+        (Fault::Unknown { made: true }, true),
+        (Fault::Unknown { made: false }, true),
+    ];
+    for (fault, unsure) in all {
+        // Two pages of the one directory, and the commit.
+        for call in 0..3 {
+            let (mut m, mut t) = sample();
+            assert!(!t.is_unsure());
+            m.faults.after(call, fault);
+            t.with(&mut m).link(ROOT, b"n", &object(9)).unwrap_err();
+            assert_eq!(t.is_unsure(), unsure && call == 2, "{fault:?} in {call}");
+            // The next start knows again.
+            m.restart();
+            t.start_stored(&mut m, COUNT, &node(), &directory(0));
+            assert!(!t.is_unsure() && t.is_ready());
+        }
+    }
+}
+
+// ---- The bound on pages --------------------------------------------------------
+
+/// How many pages a directory's object has in the store.
+fn pages_of(t: &Tree, m: &Memory, dir: DirId) -> u32 {
+    m.get(&t.id(dir).unwrap()).unwrap().len() as u32
+}
+
+/// The pages of all of them above two each.
+fn shared(t: &Tree, m: &Memory, dirs: &[DirId]) -> u32 {
+    let of = |d: &DirId| pages_of(t, m, *d).saturating_sub(OWN_PAGES);
+    of(&ROOT) + dirs.iter().map(of).sum::<u32>()
+}
+
+/// Links objects until none fits, and says how many did.
+fn fill_up(t: &mut Tree, m: &mut Memory, dir: DirId) -> usize {
+    for n in 0..=SLOTS {
+        let name = format!("{n}");
+        match t.with(m).link(dir, name.as_bytes(), &object(n as u64)) {
+            Ok(_) => {}
+            Err(e) => {
+                assert_eq!(e, Refused::Full);
+                return n;
+            }
+        }
+    }
+    panic!("more entries than slots");
+}
+
+fn empty_out(t: &mut Tree, m: &mut Memory, dir: DirId, entries: usize) {
+    for n in 0..entries {
+        let name = format!("{n}");
+        t.with(m).unlink(dir, name.as_bytes(), false).unwrap();
+    }
+}
+
+/// One client that fills and empties directories in turn uses the shared
+/// pages up, and nothing else. Every other directory still takes four
+/// entries, a new one can be made, and one that is removed gives its pages
+/// back.
+#[test]
+fn directories_share_their_pages() {
+    let (mut m, mut t) = fresh();
+    let mut dirs = Vec::new();
+    let mut last = 0;
+    // Each full one takes 63 of the 896: 14 of them. The root has three for
+    // its 15 entries, and the last of the 15 gets the 11 that are left.
+    for n in 0..15 {
+        let name = format!("d{n}");
+        t.with(&mut m)
+            .make_directory(ROOT, name.as_bytes())
+            .unwrap();
+        let d = at(&t, &name);
+        dirs.push(d);
+        let entries = fill_up(&mut t, &mut m, d);
+        assert_eq!(entries, if n < 14 { SLOTS } else { 48 }, "{n}");
+        assert_eq!(pages_of(&t, &m, d) as usize, 1 + entries / IN_PAGE);
+        if n < 14 {
+            empty_out(&mut t, &mut m, d, entries);
+            assert_eq!(pages_of(&t, &m, d), PAGES, "emptying gives nothing back");
+        }
+        last = entries;
+    }
+    assert_eq!(pages_of(&t, &m, ROOT), 5);
+    assert!(shared(&t, &m, &dirs) <= SHARED_PAGES);
+    assert_eq!(shared(&t, &m, &dirs), 14 * 63 + 11 + 3);
+    let full = *dirs.last().unwrap();
+    let before = dump(&t);
+    assert_eq!(
+        t.with(&mut m).link(full, b"n", &object(9)),
+        Err(Refused::Full)
+    );
+    assert_eq!(dump(&t), before);
+    same(&t, &m);
+    // One that goes gives its slot to the next, though the tombstone is young.
+    t.with(&mut m).unlink(full, b"0", false).unwrap();
+    t.with(&mut m).link(full, b"n", &object(9)).unwrap();
+    assert_eq!(
+        t.with(&mut m).link(full, b"o", &object(9)),
+        Err(Refused::Full)
+    );
+    // The ones that were emptied take as many as they have slots.
+    t.with(&mut m).link(dirs[0], b"n", &object(9)).unwrap();
+    // New ones take four each. The root has one slot left, so one of the old
+    // ones holds them.
+    for n in 0..20 {
+        let name = format!("e{n}");
+        t.with(&mut m)
+            .make_directory(dirs[1], name.as_bytes())
+            .unwrap();
+        let d = at(&t, &format!("d1/{name}"));
+        assert_eq!(fill_up(&mut t, &mut m, d), IN_PAGE);
+        assert_eq!(pages_of(&t, &m, d), OWN_PAGES);
+        dirs.push(d);
+    }
+    assert_eq!(shared(&t, &m, &dirs), SHARED_PAGES);
+    same(&t, &m);
+    // What is read again has the same bound.
+    let mut u = started(&mut m);
+    assert_eq!(
+        u.with(&mut m).link(full, b"o", &object(9)),
+        Err(Refused::Full)
+    );
+    // One goes, and its 63 pages can be had.
+    t.with(&mut m).unlink(ROOT, b"d2", true).unwrap();
+    dirs.remove(2);
+    assert_eq!(shared(&t, &m, &dirs), SHARED_PAGES - 63);
+    let name = format!("{last}");
+    t.with(&mut m)
+        .link(full, name.as_bytes(), &object(9))
+        .unwrap();
+    assert_eq!(pages_of(&t, &m, full), 14);
+    same(&t, &m);
+}
+
+/// A store with more pages than that is read, also where its directories are
+/// damaged. They take entries in the pages they have, and don't grow.
+#[test]
+fn a_store_with_more_pages_is_read() {
+    let mut m = Memory::new();
+    let names: Vec<String> = (0..20).map(|n| format!("d{n:02}")).collect();
+    let entries: Vec<_> = names
+        .iter()
+        .zip(1..)
+        .map(|(name, n)| entry(name, 5 + n, Target::Directory(directory(n))))
+        .collect();
+    m.set(directory(0), written(None, 80, 5, &entries));
+    for n in 1..=20 {
+        let mut pages = vec![[0; PAGE]; PAGES as usize];
+        put_header(&mut pages[0], Some(directory(0)), 9, 5);
+        if n > 10 {
+            // Not the header's form.
+            pages[0][2] ^= 1;
+        }
+        m.set(directory(n), pages);
+    }
+    let small = {
+        let mut pages = written(Some(directory(1)), 9, 5, &[]);
+        pages.truncate(1);
+        pages
+    };
+    m.set(directory(21), small);
+    let mut pages = m.get(&directory(1)).unwrap();
+    put_entry(
+        &mut pages[1],
+        0,
+        &entry("s", 7, Target::Directory(directory(21))),
+    );
+    m.set(directory(1), pages);
+    let mut t = started(&mut m);
+    assert_eq!(t.unusable().count(), 10);
+    let s = at(&t, "d00/s");
+    // It has no page of slots yet, and may have one.
+    assert_eq!(fill_up(&mut t, &mut m, s), IN_PAGE);
+    let d = at(&t, "d00");
+    assert_eq!(fill_up(&mut t, &mut m, d), SLOTS - 1);
+    assert_eq!(pages_of(&t, &m, ROOT), 6);
+    // The root has 20 of 20, so it can't take another.
+    assert_eq!(
+        t.with(&mut m).link(ROOT, b"n", &object(9)),
+        Err(Refused::Full)
+    );
+    same(&t, &m);
+    // Ten of the sound ones go, and it can, but for the damaged ones' pages.
+    for name in names.iter().take(10).skip(1) {
+        t.with(&mut m).unlink(ROOT, name.as_bytes(), true).unwrap();
+    }
+    t.with(&mut m).link(ROOT, b"n", &object(9)).unwrap();
 }

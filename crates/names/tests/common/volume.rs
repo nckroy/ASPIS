@@ -7,12 +7,13 @@
 //! made from one that nobody can speak for.
 
 use aspis_names::{
-    stored::{Backing, NotDone, Outcome, PAGE, Unread},
+    stored::{Backing, LISTED, MARK, MARKED, NotDone, Outcome, PAGE, Search, Unread},
     testing::stored::directory,
 };
 use aspis_object_id::{ObjectId, Uuid};
 use aspis_store::{
     BLOCK_SIZE, Block, Error, Store,
+    format::record::MAX_ATTRIBUTE,
     testing::{Image, Room, Seeded, SimDisk, format, mount, objects::device},
 };
 
@@ -29,6 +30,8 @@ pub struct Volume<'m> {
     page: Block,
     /// The number of the next new directory.
     next: u64,
+    /// Where a search goes on.
+    place: Option<ObjectId>,
     /// The journal's length when each commit began and returned.
     pub commits: Vec<(usize, usize)>,
 }
@@ -58,6 +61,7 @@ impl<'m> Volume<'m> {
             store,
             page: Block::ZERO,
             next,
+            place: None,
             commits: Vec::new(),
         }
     }
@@ -88,9 +92,9 @@ fn not_done(e: Error) -> NotDone {
 }
 
 impl Backing for Volume<'_> {
-    fn fresh(&mut self) -> Option<[u8; 32]> {
+    fn fresh(&mut self) -> Result<[u8; 32], NotDone> {
         self.next += 1;
-        Some(directory(self.next - 1))
+        Ok(directory(self.next - 1))
     }
 
     fn pages(&mut self, of: &[u8; 32]) -> Result<u32, Unread> {
@@ -132,6 +136,11 @@ impl Backing for Volume<'_> {
         self.store.delete(id(of)).map_err(not_done)
     }
 
+    fn mark(&mut self, of: &[u8; 32]) -> Result<(), NotDone> {
+        let r = self.store.set_attribute(id(of), MARK, &MARKED);
+        r.map_err(not_done)
+    }
+
     fn revert(&mut self, of: &[u8; 32]) -> Result<(), NotDone> {
         match self.store.revert(id(of)) {
             Ok(()) | Err(Error::NoSuchObject) => Ok(()),
@@ -153,6 +162,39 @@ impl Backing for Volume<'_> {
             // It stopped in this commit: the disk may have it.
             Err(_) if self.offline() => Outcome::Unknown,
             Err(e) => Outcome::Not(not_done(e)),
+        }
+    }
+}
+
+impl Search for Volume<'_> {
+    fn objects(
+        &mut self,
+        from_start: bool,
+        found: &mut [[u8; 32]; LISTED],
+    ) -> Result<(usize, bool), Unread> {
+        if from_start {
+            self.place = None;
+        }
+        let mut n = 0;
+        while n < found.len() {
+            let Some((id, manager)) = self.store.next_owner(self.place).map_err(unread)? else {
+                return Ok((n, true));
+            };
+            self.place = Some(id);
+            if manager == Some(MANAGER) {
+                found[n] = id.octets();
+                n += 1;
+            }
+        }
+        Ok((n, false))
+    }
+
+    fn is_marked(&mut self, of: &[u8; 32]) -> Result<Option<bool>, Unread> {
+        let mut value = [0; MAX_ATTRIBUTE];
+        match self.store.attribute(id(of), MARK, &mut value) {
+            Ok(v) => Ok(Some(v == Some(&MARKED[..]))),
+            Err(Error::NoSuchObject) => Ok(None),
+            Err(e) => Err(unread(e)),
         }
     }
 }

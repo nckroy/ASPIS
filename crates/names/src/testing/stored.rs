@@ -42,7 +42,9 @@ use aspis_object_id::{Class, ObjectId, Random, Uuid, well_known};
 use idl_rt::wire::EncodeCx;
 
 use crate::{
-    stored::{Backing, IN_PAGE, NotDone, Outcome, PAGE, SLOT, Unread, get, pages, put},
+    stored::{
+        Backing, IN_PAGE, LISTED, NotDone, Outcome, PAGE, SLOT, Search, Unread, get, pages, put,
+    },
     tree::{Changed, DirId, Found, Refused, Tree},
 };
 
@@ -72,6 +74,9 @@ pub enum Fault {
     /// This call, and nothing else.
     Fails,
     NoSpace,
+    /// The store has no time for this call. A revert is owed then, and made
+    /// when something else begins.
+    Busy,
     /// The page isn't what was written.
     Damaged,
     /// The store stops in this call. If it is a commit, nobody is told
@@ -126,7 +131,12 @@ impl Faults {
     }
 }
 
-type Object = Vec<Rc<Page>>;
+/// An object's pages, and whether it has the mark of a root.
+#[derive(Debug, Clone, Default)]
+struct Object {
+    pages: Vec<Rc<Page>>,
+    marked: bool,
+}
 
 /// A store in memory.
 #[derive(Clone)]
@@ -137,6 +147,12 @@ pub struct Memory {
     buffer: Box<Page>,
     stopped: bool,
     next: u64,
+    /// What isn't reverted yet.
+    owed: Vec<Id>,
+    /// Where a search goes on.
+    place: Option<Id>,
+    /// The most IDs that a call of a search gives.
+    pub listed: usize,
     pub faults: Rc<Faults>,
     /// Asked at each commit, before anything of it is done.
     pub at_commit: Option<Rc<dyn Fn()>>,
@@ -164,6 +180,9 @@ impl Memory {
             buffer: Box::new([0; PAGE]),
             stopped: false,
             next: 100,
+            owed: Vec::new(),
+            place: None,
+            listed: LISTED,
             faults: Rc::default(),
             at_commit: None,
         }
@@ -172,13 +191,25 @@ impl Memory {
     /// Puts an object there, committed.
     pub fn set(&mut self, id: Id, pages: Vec<Page>) {
         let pages = pages.into_iter().map(Rc::new).collect();
-        self.committed.insert(id, pages);
+        let marked = self.committed.get(&id).is_some_and(|o| o.marked);
+        self.committed.insert(id, Object { pages, marked });
+    }
+
+    /// Gives a committed object the mark of a root, or takes it.
+    pub fn set_mark(&mut self, id: &Id, marked: bool) {
+        self.committed.get_mut(id).expect("an object").marked = marked;
+    }
+
+    /// The committed objects with the mark of a root.
+    pub fn marked(&self) -> Vec<Id> {
+        let all = self.committed.iter().filter(|(_, o)| o.marked);
+        all.map(|(id, _)| *id).collect()
     }
 
     /// A committed object's pages.
     pub fn get(&self, id: &Id) -> Option<Vec<Page>> {
-        let pages = self.committed.get(id)?;
-        Some(pages.iter().map(|p| **p).collect())
+        let object = self.committed.get(id)?;
+        Some(object.pages.iter().map(|p| **p).collect())
     }
 
     /// How many objects are committed.
@@ -191,11 +222,14 @@ impl Memory {
     pub fn restart(&mut self) {
         self.working.clear();
         self.stopped = false;
+        self.owed.clear();
+        self.place = None;
         self.faults = Rc::default();
     }
 
     /// The manager starts again, and the store doesn't.
     pub fn crash_of_the_manager(&mut self) {
+        self.owed.clear();
         self.faults = Rc::default();
     }
 
@@ -212,7 +246,7 @@ impl Memory {
     /// undoes it. The object's ID comes back, if it has a page.
     fn damage(&mut self, object: usize, page: usize, octet: usize) -> Option<Id> {
         let n = object % self.committed.len().max(1);
-        let (id, pages) = self.committed.iter_mut().nth(n)?;
+        let (id, Object { pages, .. }) = self.committed.iter_mut().nth(n)?;
         let page = page % pages.len().max(1);
         let page = Rc::make_mut(pages.get_mut(page)?);
         page[octet % PAGE] ^= 1;
@@ -222,7 +256,8 @@ impl Memory {
     /// The objects with changes that a commit could still take along.
     pub fn uncommitted(&self) -> Vec<Id> {
         let all = self.working.keys().copied();
-        all.filter(|_| !self.stopped).collect()
+        all.filter(|id| !self.stopped && !self.owed.contains(id))
+            .collect()
     }
 
     fn object(&self, id: &Id) -> Option<&Object> {
@@ -248,6 +283,7 @@ impl Memory {
         match fault {
             None => Ok(()),
             Some(Fault::NoSpace) => Err(NotDone::NoSpace),
+            Some(Fault::Busy) => Err(NotDone::Busy),
             Some(Fault::Fails | Fault::Damaged | Fault::Unknown { .. }) => Err(NotDone::Failed),
             Some(Fault::Stops { .. }) => {
                 self.stopped = true;
@@ -260,7 +296,9 @@ impl Memory {
         match self.faults.call() {
             None => Ok(()),
             Some(Fault::Damaged) => Err(Unread::Damaged),
-            Some(Fault::Fails | Fault::NoSpace | Fault::Unknown { .. }) => Err(Unread::Failed),
+            Some(Fault::Fails | Fault::NoSpace | Fault::Busy | Fault::Unknown { .. }) => {
+                Err(Unread::Failed)
+            }
             Some(Fault::Stops { .. }) => {
                 self.stopped = true;
                 Err(Unread::Failed)
@@ -270,18 +308,28 @@ impl Memory {
 }
 
 impl Backing for Memory {
-    fn fresh(&mut self) -> Option<Id> {
+    fn begin(&mut self) -> Result<(), NotDone> {
+        for id in core::mem::take(&mut self.owed) {
+            self.working.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn fresh(&mut self) -> Result<Id, NotDone> {
         if let Some(fault) = self.faults.call() {
             self.stopped |= matches!(fault, Fault::Stops { .. });
-            return None;
+            return Err(match fault {
+                Fault::Busy => NotDone::Busy,
+                _ => NotDone::Failed,
+            });
         }
         self.next += 1;
-        Some(directory(self.next - 1))
+        Ok(directory(self.next - 1))
     }
 
     fn pages(&mut self, id: &Id) -> Result<u32, Unread> {
         self.reading()?;
-        Ok(self.object(id).map_or(0, |o| o.len() as u32))
+        Ok(self.object(id).map_or(0, |o| o.pages.len() as u32))
     }
 
     fn buffer(&mut self) -> &mut [u8] {
@@ -291,7 +339,8 @@ impl Backing for Memory {
     fn read(&mut self, id: &Id, page: u32) -> Result<(), Unread> {
         self.faults.reads.set(self.faults.reads.get() + 1);
         self.reading()?;
-        let page = self.object(id).and_then(|o| o.get(page as usize)).cloned();
+        let object = self.object(id);
+        let page = object.and_then(|o| o.pages.get(page as usize)).cloned();
         *self.buffer = *page.expect("a page past the object's end was read");
         Ok(())
     }
@@ -300,7 +349,7 @@ impl Backing for Memory {
         self.change()?;
         let new = Rc::new(*self.buffer);
         let object = self.changing(id)?;
-        let to = object.get_mut(page as usize);
+        let to = object.pages.get_mut(page as usize);
         *to.expect("a page past the object's end was written") = new;
         Ok(())
     }
@@ -309,16 +358,19 @@ impl Backing for Memory {
         self.change()?;
         assert!(self.object(id).is_none(), "{id:?} is there");
         let zero = Rc::new([0; PAGE]);
-        let zeros = (0..pages).map(|_| zero.clone()).collect();
-        self.working.insert(*id, Some(zeros));
+        let object = Object {
+            pages: (0..pages).map(|_| zero.clone()).collect(),
+            marked: false,
+        };
+        self.working.insert(*id, Some(object));
         Ok(())
     }
 
     fn resize(&mut self, id: &Id, pages: u32) -> Result<(), NotDone> {
         self.change()?;
         let object = self.changing(id)?;
-        assert!(object.len() < pages as usize, "it doesn't grow");
-        object.resize(pages as usize, Rc::new([0; PAGE]));
+        assert!(object.pages.len() < pages as usize, "it doesn't grow");
+        object.pages.resize(pages as usize, Rc::new([0; PAGE]));
         Ok(())
     }
 
@@ -329,8 +381,18 @@ impl Backing for Memory {
         Ok(())
     }
 
-    fn revert(&mut self, id: &Id) -> Result<(), NotDone> {
+    fn mark(&mut self, id: &Id) -> Result<(), NotDone> {
         self.change()?;
+        self.changing(id)?.marked = true;
+        Ok(())
+    }
+
+    fn revert(&mut self, id: &Id) -> Result<(), NotDone> {
+        let r = self.change();
+        if r == Err(NotDone::Busy) {
+            self.owed.push(*id);
+        }
+        r?;
         self.working.remove(id);
         Ok(())
     }
@@ -342,12 +404,14 @@ impl Backing for Memory {
         self.faults.commits.set(self.faults.commits.get() + 1);
         let once: BTreeSet<_> = ids.iter().collect();
         assert!((1..=3).contains(&ids.len()) && once.len() == ids.len());
+        assert!(self.owed.is_empty(), "a revert is owed");
         if self.stopped {
             return Outcome::Not(NotDone::Stopped);
         }
         let (made, known) = match self.faults.call() {
             None => (true, true),
             Some(Fault::NoSpace) => return Outcome::Not(NotDone::NoSpace),
+            Some(Fault::Busy) => return Outcome::Not(NotDone::Busy),
             Some(Fault::Fails | Fault::Damaged) => return Outcome::Not(NotDone::Failed),
             Some(Fault::Stops { made }) => {
                 self.stopped = true;
@@ -368,6 +432,39 @@ impl Backing for Memory {
             true => Outcome::Done,
             false => Outcome::Unknown,
         }
+    }
+}
+
+impl Search for Memory {
+    fn objects(
+        &mut self,
+        from_start: bool,
+        found: &mut [Id; LISTED],
+    ) -> Result<(usize, bool), Unread> {
+        self.reading()?;
+        if from_start {
+            self.place = None;
+        }
+        // Also what isn't committed, whether it was made or deleted.
+        let all: BTreeSet<Id> = self
+            .committed
+            .keys()
+            .chain(self.working.keys())
+            .copied()
+            .collect();
+        let left: Vec<Id> = all
+            .into_iter()
+            .filter(|id| self.place.is_none_or(|p| *id > p))
+            .collect();
+        let now = left.len().min(self.listed);
+        found[..now].copy_from_slice(&left[..now]);
+        self.place = left[..now].last().copied().or(self.place);
+        Ok((now, now == left.len()))
+    }
+
+    fn is_marked(&mut self, id: &Id) -> Result<Option<bool>, Unread> {
+        self.reading()?;
+        Ok(self.object(id).map(|o| o.marked))
     }
 }
 
@@ -576,7 +673,7 @@ pub const NAMES: [&[u8]; 6] = [b"a", b"b", b"c", b"dd", b"x.y", &[b'n'; 255]];
 
 /// The kinds that a script reaches: what was read, and what became of
 /// changes.
-pub const KINDS: [&str; 21] = [
+pub const KINDS: [&str; 22] = [
     "usable",
     "damaged",
     "object",
@@ -596,6 +693,7 @@ pub const KINDS: [&str; 21] = [
     "limit-reached",
     "not-storable",
     "storage-failed",
+    "not-ready",
     "started-again",
     "too-large",
 ];
@@ -614,6 +712,7 @@ fn kind_of(r: Refused) -> &'static str {
         Refused::NotStorable => "not-storable",
         Refused::Damaged => "damaged",
         Refused::StorageFailed => "storage-failed",
+        Refused::NotReady => "not-ready",
         Refused::Gone | Refused::InvalidPath | Refused::UnknownVariable | Refused::Fixed => {
             panic!("no script does that: {r:?}")
         }
@@ -918,9 +1017,15 @@ impl Script {
                 3 => Fault::Stops { made: true },
                 4 => Fault::Unknown { made: false },
                 5 => Fault::Unknown { made: true },
+                6 => Fault::Busy,
                 _ => Fault::Fails,
             };
-            m.faults.after(u64::from(with & 0xf), fault);
+            let after = u64::from(with & 0xf);
+            match with >> 4 & 7 {
+                // So the store has no time for the revert either.
+                7 => m.faults.from(after, Fault::Busy),
+                _ => m.faults.after(after, fault),
+            }
         }
         let mut dirs = vec![DirId::ROOT];
         let mut at = 0;

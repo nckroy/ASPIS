@@ -42,6 +42,23 @@ pub(crate) const fn pages(slots: usize) -> u32 {
     1 + slots.div_ceil(IN_PAGE) as u32
 }
 
+/// The attribute that the object of a root directory has, and no other object
+/// of the name service. The service finds its root by it, whatever authority
+/// the node has by then (ADR 0078, rule 11).
+pub const MARK: u32 = 0x100;
+/// The value of [`MARK`]. Any other is no mark.
+pub const MARKED: [u8; 1] = [1];
+/// How many pages every stored directory may have: its header, and one page
+/// of slots.
+pub const OWN_PAGES: u32 = 2;
+/// How many more all stored directories may have together. The object of a
+/// directory never gets shorter, so without a bound one client could fill the
+/// store by making and removing names. A store that already has more is still
+/// read.
+pub const SHARED_PAGES: u32 = 896;
+/// The most IDs that one call of [`Search::objects`] gives.
+pub const LISTED: usize = 16;
+
 /// Every position is below this, given or stored. A change that would need
 /// another is refused, so nothing is written that can't be read.
 pub(crate) const POSITIONS: u64 = 1 << 63;
@@ -66,6 +83,8 @@ pub enum NotDone {
     NoSpace,
     /// The store failed.
     Failed,
+    /// The store had no time for it, and it may work later.
+    Busy,
     /// The store takes no change until it starts again, and has then lost
     /// everything that wasn't committed.
     Stopped,
@@ -90,9 +109,17 @@ pub enum Outcome {
 /// - A page is read into one buffer, and written from it. The buffer is the
 ///   store's, since on a node it is memory that the storage server sees too.
 pub trait Backing {
+    /// Says that a change begins, or a piece of the start: what comes until
+    /// the next one shares one limit on its time. A store that still owes a
+    /// [`revert`](Backing::revert) makes it here, and nothing begins before
+    /// that is done.
+    fn begin(&mut self) -> Result<(), NotDone> {
+        Ok(())
+    }
+
     /// An ID for a new directory, of the class `directory`, that nothing ever
-    /// had. None if there is none now.
-    fn fresh(&mut self) -> Option<[u8; 32]>;
+    /// had. Whatever it fails with, nothing is stored.
+    fn fresh(&mut self) -> Result<[u8; 32], NotDone>;
 
     /// How many pages an object has, and 0 if there is no such object.
     fn pages(&mut self, id: &[u8; 32]) -> Result<u32, Unread>;
@@ -114,14 +141,43 @@ pub trait Backing {
 
     fn delete(&mut self, id: &[u8; 32]) -> Result<(), NotDone>;
 
+    /// Gives an object the mark of a root directory ([`MARK`]).
+    fn mark(&mut self, id: &[u8; 32]) -> Result<(), NotDone>;
+
     /// Drops every change of an object since its last commit. One that was
     /// never committed is gone. That there is no such object, or no change of
     /// it, is no error.
+    ///
+    /// [`NotDone::Busy`]: it isn't done yet, and the store owes it. It is done
+    /// before anything else [begins](Backing::begin), so no commit ever takes
+    /// those changes along.
     fn revert(&mut self, id: &[u8; 32]) -> Result<(), NotDone>;
 
     /// Makes every change of these objects durable, or none of them. There
     /// are 1 to 3, and none twice.
     fn commit(&mut self, ids: &[[u8; 32]]) -> Outcome;
+}
+
+/// What the start asks of a store besides, to find the root directory
+/// ([`Start`](crate::start::Start)).
+pub trait Search: Backing {
+    /// The IDs of the service's own next objects, how many there are, and
+    /// whether there are no more after them. It goes on where the last call
+    /// ended, or begins again. An object is there if a commit or a revert
+    /// would take it: also one that was never committed, or whose deletion
+    /// wasn't.
+    ///
+    /// No IDs and no end is an answer too: the store looked at other
+    /// managers' objects alone.
+    fn objects(
+        &mut self,
+        from_start: bool,
+        found: &mut [[u8; 32]; LISTED],
+    ) -> Result<(usize, bool), Unread>;
+
+    /// Whether an object has the mark of a root directory ([`MARK`]). None if
+    /// there is no such object.
+    fn is_marked(&mut self, id: &[u8; 32]) -> Result<Option<bool>, Unread>;
 }
 
 /// No store: for a tree whose directories are all volatile, which asks it
@@ -130,8 +186,8 @@ pub trait Backing {
 pub struct Volatile;
 
 impl Backing for Volatile {
-    fn fresh(&mut self) -> Option<[u8; 32]> {
-        None
+    fn fresh(&mut self) -> Result<[u8; 32], NotDone> {
+        Err(NotDone::Stopped)
     }
 
     fn pages(&mut self, _: &[u8; 32]) -> Result<u32, Unread> {
@@ -159,6 +215,10 @@ impl Backing for Volatile {
     }
 
     fn delete(&mut self, _: &[u8; 32]) -> Result<(), NotDone> {
+        Err(NotDone::Stopped)
+    }
+
+    fn mark(&mut self, _: &[u8; 32]) -> Result<(), NotDone> {
         Err(NotDone::Stopped)
     }
 

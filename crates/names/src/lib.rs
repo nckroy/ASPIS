@@ -45,6 +45,8 @@ pub mod resolve;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
+pub mod start;
+#[cfg(feature = "server")]
 pub mod stored;
 #[cfg(feature = "testing")]
 #[allow(

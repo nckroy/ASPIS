@@ -35,7 +35,23 @@
 //!   its methods answer `internal`, and its streams end. `aspis.base` says
 //!   what it is, without its attributes.
 //! - When a change ends without anybody knowing what is stored, those who
-//!   watch its directories are woken, to find their streams at an end.
+//!   watch its directories are woken, to find their streams at an end. Then
+//!   the program ends too, once its client is answered
+//!   ([`Directories::must_end`]), and its next run reads what is true.
+//! - A change that the store had no time for wasn't made: `not_ready`.
+//!
+//! # Before the directories are read
+//!
+//! The service serves from its start, while [`Start`] finds and reads what is
+//! stored, between calls. Until then:
+//!
+//! | A call | Its answer |
+//! |---|---|
+//! | A bind of `/` without an ID, `//`, the service itself, `alive` | As ever. The session is good afterward |
+//! | A bind by any other ID that the grant lets the client ask for | `overloaded`, with a time to try again, whether or not there is such a directory. `no_such_object` would say that it is gone |
+//! | A bind by a root directory's `0xf001`, while the node has no authority | `no_such_object`: nobody has that ID yet (ADR 0050, rule 6) |
+//! | Any method of `aspis.directory` on `/` | `not_ready` |
+//! | `list` and `watch` on `/` | `overloaded`, with a time to try again |
 //!
 //! # Nobody gains by `open`
 //!
@@ -89,9 +105,9 @@ use aspis_manager::{
     feed::{self, Cookie, MemberKind, NotOpened, Page, Signal, Watched},
     registry::{Base, Info, Presents, Type},
 };
-use aspis_object_id::well_known;
+use aspis_object_id::{ObjectId, well_known};
 use aspis_rt::slots::CSlot;
-use aspis_session::{Kernel, Rt, Server, Space, lifecycle::Idle};
+use aspis_session::{Kernel, Rt, Server, Space, Turn, lifecycle::Idle};
 use idl_rt::{
     cap::{CapArg, Rights},
     channel::{Ctx, Fail, Request, Responder},
@@ -105,7 +121,8 @@ use idl_rt::{
 };
 
 use crate::{
-    stored::{Backing, Volatile},
+    start::{Authority, Start, Told},
+    stored::{Backing, Search, Volatile},
     tree::{Changed, Changes, DirId, Found, Refused, Tree},
 };
 
@@ -123,6 +140,10 @@ const _: () = assert!(
 /// The role of a grant that binds `//`. One without a role binds `/`. No
 /// other means anything.
 pub const NETWORK_ROLE: u32 = 1;
+
+/// When a client may try again that came before the directories were read, or
+/// whose change the store had no time for: after 2 s, in nanoseconds.
+pub const TRY_AGAIN_NS: u64 = 2_000_000_000;
 
 /// The interfaces, by their places in [`SERVED`].
 const DIRECTORY: u8 = 0;
@@ -278,14 +299,27 @@ impl Presents for Described {
 
 /// The objects a bind may name: the service itself, and each directory that
 /// is stored. What names none is a root, and [`Roles`] says which.
+///
+/// Until the directories are read nobody knows which there are. So any other
+/// ID comes back as an [`Object::Id`], which [`Roles`] refuses for now.
 impl<K, B> Objects for Directories<'_, '_, K, B> {
     fn resolve(&self, object: Option<&[u8; 32]>) -> Option<Object> {
         match object {
             None => Some(Object::Unnamed),
             Some(id) if *id == service() => Some(Object::Id(*id)),
+            Some(id) if !self.tree.is_ready() => {
+                let nobodys = self.tree.authority().is_none() && is_a_root(id);
+                (!nobodys).then_some(Object::Id(*id))
+            }
             Some(id) => self.tree.find(id).map(Object::from),
         }
     }
+}
+
+/// Whether an ID is the well-known one of some node's root directory.
+fn is_a_root(id: &[u8; 32]) -> bool {
+    let id = ObjectId::from_octets(*id);
+    well_known::root_directory(id.authority()) == Some(id)
 }
 
 /// Decides binds: [`Bootstrap`] checks one against its grant, and this gives
@@ -305,7 +339,14 @@ impl Authorizer for Roles {
         let d = Bootstrap.authorize(grant, req, served, objects)?;
         let object = match (d.object, d.served, grant.role) {
             // The service, which is no directory.
-            (Object::Id(_), BASE, _) => Some(d.object),
+            (Object::Id(id), BASE, _) if id == service() => Some(d.object),
+            // Any other ID, before the directories are read. A grant for `/`
+            // may name it by its own, and one for `//` binds nothing by an ID.
+            (Object::Id(id), _, role)
+                if id != service() && (grant.object.is_some() || role.is_none()) =>
+            {
+                return Err(Denied::Later(overloaded(), TRY_AGAIN_NS));
+            }
             // A stored directory, whose ID the grant names. A grant that names
             // none is for a root, and what is below that takes a session and
             // the right to look up.
@@ -354,6 +395,10 @@ fn no_such_object() -> RpcError<'static> {
     RpcError::NoSuchObject(rpc::NoSuchObject { unknown_: u() })
 }
 
+fn overloaded() -> RpcError<'static> {
+    RpcError::Overloaded(rpc::Overloaded { unknown_: u() })
+}
+
 fn internal() -> RpcError<'static> {
     RpcError::Internal(rpc::Internal { unknown_: u() })
 }
@@ -389,16 +434,18 @@ fn fail<'a>(r: Refused) -> Fail<'a, Error<'a>> {
         Refused::NotStorable => own!(NotStorable),
         Refused::Damaged => own!(Damaged),
         Refused::StorageFailed => own!(StorageFailed),
+        Refused::NotReady => own!(NotReady).after(TRY_AGAIN_NS),
         Refused::Limit { maximum } => own!(LimitReached, maximum: maximum as u32),
     }
 }
 
 /// The same where the interface has no errors of its own.
 fn fail_plainly<'a, E>(r: Refused) -> Fail<'a, E> {
-    Fail::rpc(match r {
-        Refused::Gone => no_such_object(),
-        _ => internal(),
-    })
+    match r {
+        Refused::Gone => Fail::rpc(no_such_object()),
+        Refused::NotReady => Fail::rpc(overloaded()).after(TRY_AGAIN_NS),
+        _ => Fail::rpc(internal()),
+    }
 }
 
 /// Refuses a version that isn't served, and lists what is.
@@ -511,6 +558,17 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
         self.tree
     }
 
+    pub fn backing(&self) -> &B {
+        &self.backing
+    }
+
+    /// Whether the program has to end itself now: nobody knows whether a
+    /// commit was made, and only another run can read it. The client of that
+    /// change is answered first, so the program looks after each message.
+    pub fn must_end(&self) -> bool {
+        self.tree.is_unsure()
+    }
+
     /// How many more directories can be watched now.
     pub fn free_watches(&self) -> usize {
         self.watched.free()
@@ -521,6 +579,17 @@ impl<'t, 's, K: Kernel, B: Backing> Directories<'t, 's, K, B> {
         for d in dirs {
             self.watched.changed(&self.bells, d.raw());
         }
+    }
+
+    /// Makes the next piece of the start (`start`'s module docs). It may take
+    /// as long as a change.
+    pub fn go_on(&mut self, start: &mut Start, authority: &mut impl Authority) -> Told
+    where
+        B: Search,
+    {
+        let kernel = &self.bells.kernel;
+        let now = || kernel.now();
+        start.piece(self.tree, &mut self.backing, authority, now)
     }
 
     /// The tree and its store, for a change.
@@ -572,6 +641,33 @@ impl<K: Kernel, B: Backing> Service<CSlot> for Directories<'_, '_, K, B> {
             }
         }
     }
+}
+
+/// A turn of a program's loop: a message, or the next piece of the start once
+/// nobody calls or enough were served ([`Start::served`]). When the start is
+/// over it waits for the next message, as [`Server::turn`] does. `buf` is as
+/// for that.
+///
+/// The program ends itself when [`Directories::must_end`] says so after it.
+pub fn turn<'s, K: Kernel, B: Search>(
+    names: &mut Names<'s, K>,
+    service: &mut Directories<'_, 's, K, B>,
+    start: &mut Start,
+    authority: &mut impl Authority,
+    buf: &mut [u8],
+) -> (Turn, Told) {
+    let turn = names.turn_until(service, buf, start.due());
+    let piece = match turn {
+        Turn::TimedOut => true,
+        Turn::Message => start.served(service.bells.kernel.now()),
+        Turn::Advance(_) | Turn::Stop(_) => false,
+    };
+    let told = if piece && !service.must_end() {
+        service.go_on(start, authority)
+    } else {
+        Told::Nothing
+    };
+    (turn, told)
 }
 
 /// One request on a session of a directory.
