@@ -4,7 +4,7 @@
 # 0078. The realm namespace and path resolution
 
 - **Status:** Accepted
-- **Date:** 2026-12-14, updated 2026-12-23
+- **Date:** 2026-12-14, updated 2026-12-24
 
 ## Context
 
@@ -92,6 +92,7 @@ Claude drafted this record from the options set out for the project owner, who a
 7. **A directory has exactly one parent. Other objects may have several.**
    - Each object's manager keeps the IDs of its parents, as part of the object. The name service's link and unlink update them. That is how a manager gives the PDP a resource's parent ([0018](0018-cedar-policy-language.md), rule 3), with no change to that rule or to [0002](0002-capability-security-model.md), rule 3.
    - A directory's ancestors are its path, which its name service knows.
+   - **A directory and an object of another manager are never in one commit.** So after a crash or a restore an entry may name an object that isn't there, and a bind says so. A program that creates commits the object first and then links it. One that deletes unlinks first (C23b's default).
    - The protocol by which link and unlink reach the other manager is C39's. Parents reach the PDP with each request: the manager sends the object's direct parents, and the PDP completes the chain above them ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6, proposed).
 8. **`..` is lexical, in the client runtime.**
    - The runtime keeps each directory capability's resolved path, with symbolic links already expanded. `..` drops the last component.
