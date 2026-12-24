@@ -39,8 +39,10 @@ aspis-driver.workspace = true
 # The turns of its loop.
 aspis-call.workspace = true
 aspis-session.workspace = true
-# The entry point, the slots and the eventcount.
+# The entry point, the keeper's thread, the slots and the eventcounts.
 aspis-rt.workspace = true
+# The node's UUID.
+aspis-object-id.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
 [lints]

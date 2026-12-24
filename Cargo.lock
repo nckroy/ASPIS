@@ -1055,6 +1055,7 @@ version = "0.1.0"
 dependencies = [
  "aspis-call",
  "aspis-driver",
+ "aspis-object-id",
  "aspis-rt",
  "aspis-session",
  "aspis-time",
