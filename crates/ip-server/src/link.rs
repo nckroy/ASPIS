@@ -102,6 +102,12 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// No time at all: the next call has no answer in time.
+    pub const NONE: Limits = Limits {
+        call_ms: 0,
+        turn_ms: 0,
+    };
+
     /// So many times shorter, and at least a millisecond.
     pub fn divided_by(self, n: u64) -> Limits {
         let part = |ms: u64| (ms / n.max(1)).max(1);
