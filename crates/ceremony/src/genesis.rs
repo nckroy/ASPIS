@@ -62,6 +62,8 @@ pub const ADMINISTRATORS_ASK: &str = "administrators-ask";
 /// The name of the policy that lets administrators change policies and
 /// grants. The realm's programs read who the administrators are from it.
 pub const ADMINISTRATORS_CHANGE: &str = "administrators-change";
+/// The name of the policy that lets nodes ask for their certificates.
+pub const NODES_CERTIFY: &str = "nodes-certify";
 
 /// Where a policy's text names the administrators' group.
 const PLACEHOLDER: &str = "{{administrators}}";
@@ -74,6 +76,11 @@ pub const fn token_ceiling() -> &'static str {
 /// [`EXTERNAL_PRINCIPALS`]' text.
 pub const fn external_principals() -> &'static str {
     include_str!("../policies/external-principals.cedar")
+}
+
+/// [`NODES_CERTIFY`]'s text.
+pub const fn nodes_certify() -> &'static str {
+    include_str!("../policies/nodes-certify.cedar")
 }
 
 /// [`ADMINISTRATORS_ASK`]'s text for this group.
@@ -354,6 +361,7 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
         (EXTERNAL_PRINCIPALS, external_principals()),
         (ADMINISTRATORS_ASK, ask.as_str()),
         (ADMINISTRATORS_CHANGE, change.as_str()),
+        (NODES_CERTIFY, nodes_certify()),
     ] {
         let policy = StaticPolicy {
             name: Str::Borrowed(name),

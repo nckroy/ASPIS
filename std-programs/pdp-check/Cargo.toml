@@ -53,6 +53,11 @@ workspace = true
 name = "decide"
 path = "tests/decide.rs"
 
+# Who gets a certificate, by the policies that ship.
+[[test]]
+name = "nodes"
+path = "tests/nodes.rs"
+
 # Batches, and the two searches with their pages.
 [[test]]
 name = "calls"

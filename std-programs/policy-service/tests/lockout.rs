@@ -9,7 +9,8 @@ mod common;
 
 use aspis_interfaces::aspis::policy::v1::types::{Load, Lockout};
 use aspis_policy::shipped::{
-    ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, Kept, Shipped, TOKEN_CEILING,
+    ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, Kept, NODES_CERTIFY, Shipped,
+    TOKEN_CEILING,
 };
 use aspis_policy_service::{Service, outside::Change, refusal::Refusal};
 use common::*;
@@ -300,6 +301,32 @@ fn a_release_that_would_lock_everybody_out() {
         let mut s = service_with(list.leak());
         assert_eq!(refused(&mut s, &put_policy("bad", text)), NOBODY, "{text}");
     }
+}
+
+/// The policy that lets nodes ask for their certificates goes only if the
+/// caller says that it means that, and comes back as it ships or not at all.
+/// Nobody else could write it, since it is for whoever is a node.
+#[test]
+fn the_nodes_policy_can_be_taken_away() {
+    let mut s = service();
+    let name = NODES_CERTIFY.name;
+    let text = NODES_CERTIFY.text(&group(ADMINS));
+    let other = text.replace("node\"", "person\"");
+    let change = remove_policy(&s, name, false);
+    assert_eq!(refused(&mut s, &change), Refusal::Needed);
+    let change = put_again(&s, name, &other);
+    assert_eq!(refused(&mut s, &change), Refusal::Protected);
+    let change = remove_policy(&s, name, true);
+    made(&mut s, &change);
+    assert_eq!(
+        refused(&mut s, &put_policy(name, &other)),
+        Refusal::Protected
+    );
+    assert_eq!(
+        refused(&mut s, &put_policy("ours", &text)),
+        Refusal::OpenPermit
+    );
+    made(&mut s, &put_policy(name, &text));
 }
 
 /// A bad policy got there past every check. Nothing else can be changed, the

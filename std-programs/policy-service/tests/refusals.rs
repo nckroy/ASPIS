@@ -10,7 +10,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use aspis_interfaces::aspis::policy::v1::{consts, types::Change as Asked};
-use aspis_policy::limits;
+use aspis_policy::{limits, shipped::SHIPPED};
 use aspis_policy_load::{TEXT, tree::STATICS};
 use aspis_policy_service::{Service, refusal::Refusal};
 use aspis_tree::Hash;
@@ -317,7 +317,7 @@ const TABLE: &[(&str, Case)] = &[
         (put_policy(&last, &many(400)), then(put_policy(&last, &dave(""))))
     }),
     ("not_loaded 3", |s| {
-        for n in 4..STATICS {
+        for n in SHIPPED.len()..STATICS {
             let policy = realm::policy(&format!("p{n}"), &dave(""));
             s.outside_mut().there.put(policy);
         }

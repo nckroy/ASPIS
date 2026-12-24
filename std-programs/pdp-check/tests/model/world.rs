@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aspis_object_id::ObjectId;
-use aspis_policy::shipped::{EXTERNAL_PRINCIPALS, SHIPPED, TOKEN_CEILING};
+use aspis_policy::shipped::{EXTERNAL_PRINCIPALS, NODES_CERTIFY, SHIPPED, TOKEN_CEILING};
 use aspis_tree::{
     Hash, Key, Path, Prefix, hash,
     record::{Entry, PrincipalKind, PrincipalState, encode},
@@ -408,8 +408,8 @@ impl World {
     }
 
     fn policies(&mut self, rng: &mut Rng) {
-        // Two that ship, as they ship. The others name administrators.
-        for shipped in [TOKEN_CEILING, EXTERNAL_PRINCIPALS] {
+        // Three that ship, as they ship. The others name administrators.
+        for shipped in [TOKEN_CEILING, EXTERNAL_PRINCIPALS, NODES_CERTIFY] {
             if chance(rng, 30) {
                 self.statics.push(Static {
                     name: shipped.name.into(),
@@ -417,7 +417,7 @@ impl World {
                 });
             }
         }
-        assert!(SHIPPED.len() == 4);
+        assert!(SHIPPED.len() == 5);
         for n in 0..rng.below(5) {
             let text = self.static_text(rng);
             let name = format!("policy-{n}");

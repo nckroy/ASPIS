@@ -47,7 +47,13 @@ ADMINISTRATORS = b"administrators"
 PERSON, SERVICE, NODE = 1, 2, 3
 ACTIVE = 2
 STALENESS_S, KEEP_LOG_DAYS = 600, 365
-POLICIES = ("token-ceiling", "external-principals", "administrators-ask", "administrators-change")
+POLICIES = (
+    "token-ceiling",
+    "external-principals",
+    "administrators-ask",
+    "administrators-change",
+    "nodes-certify",
+)
 
 
 def sha3(octets: bytes) -> bytes:

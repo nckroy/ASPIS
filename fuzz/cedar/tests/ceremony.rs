@@ -11,7 +11,8 @@ mod common;
 use std::{collections::BTreeSet, sync::LazyLock};
 
 use aspis_ceremony::genesis::{
-    FRAGMENTS, administrators_ask, administrators_change, external_principals, token_ceiling,
+    FRAGMENTS, administrators_ask, administrators_change, external_principals, nodes_certify,
+    token_ceiling,
 };
 use aspis_object_id::ObjectId;
 use cedar_policy::{ActionConstraint, Decision, Entities, PolicySet, Schema};
@@ -24,6 +25,7 @@ const CEILING: &str = include_str!("../../../crates/ceremony/policies/token-ceil
 const ASK: &str = include_str!("../../../crates/ceremony/policies/administrators-ask.cedar");
 const EXTERNAL: &str = include_str!("../../../crates/ceremony/policies/external-principals.cedar");
 const CHANGE: &str = include_str!("../../../crates/ceremony/policies/administrators-change.cedar");
+const CERTIFY: &str = include_str!("../../../crates/ceremony/policies/nodes-certify.cedar");
 
 static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     let texts: Vec<_> = FRAGMENTS
@@ -54,9 +56,9 @@ fn change_text() -> String {
 /// All that a new realm has.
 fn first_tree() -> PolicySet {
     let (ask, change) = (ask_text(), change_text());
-    let all = [token_ceiling(), external_principals(), &ask, &change];
-    let set = valid(&SCHEMA, &all.concat());
-    assert_eq!(set.policies().count(), 4);
+    let own = [token_ceiling(), external_principals(), nodes_certify()];
+    let set = valid(&SCHEMA, &format!("{}{ask}{change}", own.concat()));
+    assert_eq!(set.policies().count(), 5);
     set
 }
 
@@ -110,10 +112,11 @@ const SCOPES: [&str; 2] = ["aspis.pdp/1/@decide", "aspis.pdp/1/@search"];
 fn strict_validation_takes_every_policy() {
     assert_eq!(token_ceiling(), CEILING);
     assert_eq!(external_principals(), EXTERNAL);
+    assert_eq!(nodes_certify(), CERTIFY);
     let whole = |text: &str| text.replace("{{administrators}}", &group().to_string());
     assert_eq!(ask_text(), whole(ASK));
     assert_eq!(change_text(), whole(CHANGE));
-    for text in [CEILING, EXTERNAL, &ask_text(), &change_text()] {
+    for text in [CEILING, EXTERNAL, CERTIFY, &ask_text(), &change_text()] {
         assert_eq!(valid(&SCHEMA, text).policies().count(), 1);
     }
     first_tree();
@@ -150,6 +153,24 @@ fn the_policies_have_this_scope_and_no_other() {
     let context = json!({ "Var": "context" });
     let of = |left: &Value, attr: &str| json!({ ".": { "left": left, "attr": attr } });
     let scopes = of(&of(&context, "token"), "scopes");
+    let has = json!({ "has": { "left": context, "attr": "token" } });
+    let covered = json!({ "&&": {
+        "left": has,
+        "right": { "containsAny": { "left": scopes, "right": of(&context, "action_scopes") } },
+    } });
+    // The way through without a token, for a node's certificate.
+    let two = ["aspis.ca/1/@enroll", "aspis.ca/1/@renew"].map(action);
+    let set = two
+        .each_ref()
+        .map(|a| json!({ "Value": { "__entity": a } }));
+    let is_node = json!({ "==": {
+        "left": of(&json!({ "Var": "principal" }), "kind"),
+        "right": { "Value": "node" },
+    } });
+    let a_node_without = json!({ "&&": {
+        "left": { "&&": { "left": { "!": { "arg": has } }, "right": is_node } },
+        "right": { "in": { "left": { "Var": "action" }, "right": { "Set": set } } },
+    } });
     let ceiling = json!({
         "effect": "forbid",
         "principal": { "op": "All" },
@@ -157,16 +178,19 @@ fn the_policies_have_this_scope_and_no_other() {
         "resource": { "op": "All" },
         "conditions": [{
             "kind": "unless",
-            "body": { "&&": {
-                "left": { "has": { "left": context, "attr": "token" } },
-                "right": { "containsAny": {
-                    "left": scopes,
-                    "right": of(&context, "action_scopes"),
-                } },
-            } },
+            "body": { "||": { "left": covered, "right": a_node_without } },
         }],
     });
     assert_eq!(parsed(CEILING), ceiling);
+
+    let certify = json!({
+        "effect": "permit",
+        "principal": { "op": "All" },
+        "action": { "op": "in", "entities": two },
+        "resource": { "op": "is", "entity_type": "aspis::ca" },
+        "conditions": [{ "kind": "when", "body": is_node }],
+    });
+    assert_eq!(parsed(CERTIFY), certify);
 }
 
 /// Of all the actions in the tree's schema, the list covers discovery, the two
@@ -229,9 +253,11 @@ fn without_the_ceiling_a_decision_changes() {
 }
 
 /// **What a new realm permits, whole:** every method that any type of object
-/// has, asked by each sort of principal, with a token that covers it.
+/// has, asked by each sort of principal, with a token that covers it, with one
+/// that doesn't, and with none. Nodes get through for their certificate, with
+/// no token, and nobody else does without one.
 #[test]
-fn administrators_ask_and_change_and_nobody_else_does_anything() {
+fn administrators_ask_and_change_nodes_certify_and_nobody_else_does_anything() {
     let p = first_tree();
     let administer = [
         "check",
@@ -259,11 +285,14 @@ fn administrators_ask_and_change_and_nobody_else_does_anything() {
     .into_iter()
     .collect();
     assert_eq!(want.len(), 16);
+    let certify: BTreeSet<_> = on("aspis::ca", "aspis.ca/1", &["enroll", "renew"])
+        .into_iter()
+        .collect();
 
     let actions = SCHEMA.action_entities().unwrap();
     let mut asked = BTreeSet::new();
     for who in ["admin", "eve", "service", "node", "external"] {
-        let mut permitted = BTreeSet::new();
+        let (mut permitted, mut without) = (BTreeSet::new(), BTreeSet::new());
         for action in SCHEMA.actions() {
             let name = action.id().unescaped();
             let groups = actions.ancestors(action).unwrap();
@@ -289,18 +318,26 @@ fn administrators_ask_and_change_and_nobody_else_does_anything() {
                 }
                 // A token for something else, and none.
                 assert_eq!(ask(Some(&["aspis.other/1/@all"])), Decision::Deny);
-                assert_eq!(ask(None), Decision::Deny);
+                assert_eq!(ask(Some(&[])), Decision::Deny);
+                if ask(None) == Decision::Allow {
+                    without.insert(pair.clone());
+                }
                 asked.insert(pair);
             }
         }
         match who {
             "admin" => assert_eq!(permitted, want),
+            "node" => assert_eq!(permitted, certify),
             _ => assert!(permitted.is_empty(), "{who}: {permitted:?}"),
         }
+        match who {
+            "node" => assert_eq!(without, certify),
+            _ => assert!(without.is_empty(), "{who}: {without:?}"),
+        }
     }
-    // `pass_on` is for whoever holds a grant. The CA and the registry have
-    // bind grants, and a directory is for nobody yet. No other type of object
-    // is there to ask about.
+    // `pass_on` is for whoever holds a grant, and the CA for nodes. The
+    // registry has bind grants, and a directory is for nobody yet. No other
+    // type of object is there to ask about.
     let rest: Vec<_> = asked.difference(&want).cloned().collect();
     let registry = [
         "addresses",
@@ -321,6 +358,29 @@ fn administrators_ask_and_change_and_nobody_else_does_anything() {
         on("aspis::registry", "aspis.registry/1", &registry),
     ];
     assert_eq!(rest, others.concat());
+}
+
+/// The ceiling alone lets no node in: without `nodes-certify` none gets a
+/// certificate. And that one alone, without the ceiling's way through, doesn't
+/// either.
+#[test]
+fn a_certificate_takes_both_policies() {
+    let old = "forbid (principal, action, resource) unless { context has token && \
+               context.token.scopes.containsAny(context.action_scopes) };";
+    for (texts, want) in [
+        ([CEILING, CERTIFY], Decision::Allow),
+        ([CEILING, ""], Decision::Deny),
+        ([old, CERTIFY], Decision::Deny),
+    ] {
+        let p = valid(&SCHEMA, &texts.concat());
+        for method in ["enroll", "renew"] {
+            let covers = [method, &format!("@{method}")].map(|m| format!("aspis.ca/1/{m}"));
+            let context = json!({ "channel": "local", "action_scopes": covers });
+            let (node, ca) = (uid("aspis.principal", "node"), uid("aspis.ca", "ca"));
+            let q = request(&SCHEMA, node, &covers[0], ca, context).unwrap();
+            assert_eq!(decide(&q, &p, &entities()), (want, vec![]), "{method}");
+        }
+    }
 }
 
 /// A principal of another provider may do nothing, whatever permits it.

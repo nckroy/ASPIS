@@ -20,8 +20,7 @@ use serde_json::{Value, json};
 static SCHEMA: LazyLock<Schema> = LazyLock::new(|| join(&Set::Both.texts()).unwrap());
 
 /// ADR 0085, rule 9: a token's scopes bound every decision.
-const CEILING: &str = "forbid (principal, action, resource)
-unless { context has token && context.token.scopes.containsAny(context.action_scopes) };";
+const CEILING: &str = include_str!("../../../crates/ceremony/policies/token-ceiling.cedar");
 
 /// The same without the test for a token.
 const NO_TEST: &str = "forbid (principal, action, resource)

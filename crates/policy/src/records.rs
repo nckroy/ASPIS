@@ -287,6 +287,7 @@ fn may_have_a_marker(prefix: &Prefix) -> bool {
 
 /// What a reader finds under a key.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant, reason = "there is one, for a moment")]
 pub enum At<'a> {
     /// A record that means something at this path. A head or a grant may
     /// still be about another object: `aspis_tree::record::are_about`.

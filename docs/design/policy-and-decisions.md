@@ -111,7 +111,12 @@ permit (
 // Realm rule: no decision exceeds the token's scopes.
 @id("token-scope-ceiling")
 forbid (principal, action, resource)
-unless { context has token && context.token.scopes.containsAny(context.action_scopes) };
+unless {
+    (context has token && context.token.scopes.containsAny(context.action_scopes))
+    || (!(context has token)
+        && principal.kind == "node"
+        && action in [aspis::Action::"aspis.ca/1/@enroll", aspis::Action::"aspis.ca/1/@renew"])
+};
 
 // Realm rule: external principals need the realm's required trust mark.
 @id("external-needs-trust-mark")
@@ -120,7 +125,7 @@ when { principal.kind == "external" }
 unless { principal.trust_marks.contains("https://federation.example/marks/incident-response") };
 ```
 
-The ceiling tests for the token first. Without a token, the shorter form errors, and Cedar skips a `forbid` that errors, so the ceiling would fail open.
+The ceiling tests for the token first. Without a token, the shorter form errors, and Cedar skips a `forbid` that errors, so the ceiling would fail open. Only a node may go without one, to ask for its certificate ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md)).
 
 An AuthZEN exchange, in the profile of [0085](../decisions/0085-cedar-schemas-and-the-authzen-profile.md) (proposed), rules 6 to 8. A manager asks:
 

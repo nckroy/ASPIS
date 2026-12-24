@@ -661,7 +661,8 @@ fn cedar_lets_administrators_through_behind_the_line() {
 
 /// What ships is judged as anything else, and only the ceiling and the rule
 /// on external principals could stop somebody. They may, since they are
-/// protected.
+/// protected. `nodes-certify` permits something to every node, so its head
+/// names nobody. No other name could have such a text.
 #[test]
 fn what_ships_has_good_forms() {
     let mut stop = Vec::new();
@@ -669,7 +670,8 @@ fn what_ships_has_good_forms() {
         let text = shipped.text(&common::realm::group(1));
         SCHEMAS.validate(Kind::Policy, &text).unwrap();
         assert_eq!(SCHEMAS.misuse(Kind::Policy, &text), Ok(()), "{text}");
-        assert_eq!(is_open(&text), Ok(false), "{text}");
+        let open = shipped == aspis_policy::shipped::NODES_CERTIFY;
+        assert_eq!(is_open(&text), Ok(open), "{text}");
         if could_stop(&text) {
             stop.push(shipped.name);
         }

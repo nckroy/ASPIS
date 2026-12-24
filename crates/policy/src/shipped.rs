@@ -22,7 +22,7 @@ pub enum Kept {
     /// Never. Only the emergency way can.
     Protected,
     /// By somebody who says that the realm needs it, and wants it gone all the
-    /// same. No policy is of this sort yet.
+    /// same.
     Needed,
 }
 
@@ -65,12 +65,21 @@ pub const ADMINISTRATORS_CHANGE: Shipped = Shipped {
     kept: Kept::Protected,
 };
 
+/// Lets every node ask the certificate authority for its own certificate (ADR
+/// 0095). A realm that wants no node to come back by itself takes it away.
+pub const NODES_CERTIFY: Shipped = Shipped {
+    name: "nodes-certify",
+    text: include_str!("../../ceremony/policies/nodes-certify.cedar"),
+    kept: Kept::Needed,
+};
+
 /// All of them.
-pub const SHIPPED: [Shipped; 4] = [
+pub const SHIPPED: [Shipped; 5] = [
     TOKEN_CEILING,
     EXTERNAL_PRINCIPALS,
     ADMINISTRATORS_ASK,
     ADMINISTRATORS_CHANGE,
+    NODES_CERTIFY,
 ];
 
 /// What a text is that is the one that ships.

@@ -122,13 +122,19 @@ The project owner decided on 2026-12-22 that dependencies may also be under 0BSD
 
    ```cedar
    forbid (principal, action, resource)
-   unless { context has token && context.token.scopes.containsAny(context.action_scopes) };
+   unless {
+     (context has token && context.token.scopes.containsAny(context.action_scopes))
+     || (!(context has token)
+         && principal.kind == "node"
+         && action in [aspis::Action::"aspis.ca/1/@enroll", aspis::Action::"aspis.ca/1/@renew"])
+   };
    ```
 
    - **The PDP works out `action_scopes`**, the names that would cover the action: the method and each of its groups. It never takes them from the caller, and it ignores an `action_scopes` or an `epoch` that a caller sends. What a scope of `*` covers is D85's.
-   - **`context has token` is needed.** With no token, the shorter form errors, and Cedar skips a `forbid` that errors. A request with no token is denied.
+   - **`context has token` is needed.** With no token, the shorter form errors, and Cedar skips a `forbid` that errors. A request with no token is denied, but for the next one.
+   - **A node asks for its certificate without a token** ([0095](0095-admission-enrollment-and-the-rpc-ca.md)). It has none before it is in the realm. So the ceiling leaves the two actions of `aspis.ca/1` to nodes that show no token. It names actions, and not the connection that a question came over: the founding node asks on its own machine, and a node that joins has no node connection yet. A token that is there still counts, so one without the scope denies.
    - A grant's template lists its actions as methods and groups, never `*`.
-   - Three more policies ship: one that forbids external principals everything, and two that let administrators ask the PDP and change policies ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11).
+   - Four more policies ship: one that forbids external principals everything, two that let administrators ask the PDP and change policies ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 11), and `nodes-certify`, which permits every node those two actions. A realm that wants no node to come back by itself takes the last one away. The policy service asks it to say that it means that (`needed`).
 10. **A stale tree** gives the system error `tree_too_stale` over RPC ([0065](0065-typed-errors-and-minor-versions-on-the-wire.md), rule 6). Over HTTPS, which has no such error, it is a denial whose `reason` is `tree_too_stale`.
 11. **A remote caller presents its token once,** when it binds to the PDP, and then uses the session. Calls carry no token, as [0015](0015-jwt-tokens-and-oidc-identity.md), rule 1 says.
 12. **Checked against Cedar itself, on the build host.**

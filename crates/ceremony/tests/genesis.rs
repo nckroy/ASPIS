@@ -12,8 +12,8 @@ use std::{collections::BTreeMap, path::Path as FilePath};
 use aspis_ceremony::genesis::{
     ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, Error, FRAGMENTS, FileKind,
     Genesis, MAX_CERTIFICATE, MAX_CHANGES, MAX_CRL, MAX_FILE_OCTETS, MAX_FILES, MAX_RECORDS,
-    TOKEN_CEILING, administrators_ask, administrators_change, build, external_principals, profile,
-    token_ceiling,
+    NODES_CERTIFY, TOKEN_CEILING, administrators_ask, administrators_change, build,
+    external_principals, nodes_certify, profile, token_ceiling,
 };
 use aspis_crypto::hash::sha3_256;
 use aspis_object_id::{ObjectId, well_known};
@@ -128,8 +128,8 @@ fn a_whole_genesis_with_real_keys() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
     let entries = entries(&genesis);
-    // 15 of its own, and one for each of the 43 schema fragments.
-    assert_eq!(entries.len(), 58);
+    // 16 of its own, and one for each of the 43 schema fragments.
+    assert_eq!(entries.len(), 59);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
         record::check(path, record).unwrap();
@@ -189,6 +189,7 @@ fn the_records_are_the_plans() {
         other => panic!("{other:?}"),
     };
     assert_eq!(policy(TOKEN_CEILING), token_ceiling());
+    assert_eq!(policy(NODES_CERTIFY), nodes_certify());
     assert_eq!(policy(EXTERNAL_PRINCIPALS), external_principals());
     let ask = administrators_ask(&ids.administrators);
     assert_eq!(policy(ADMINISTRATORS_ASK), ask);
@@ -274,10 +275,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (15, 5_274));
-    let records = "690f3a35a0e5cb111645ddd1efbd126d48b4b5a4c6f9908433e89bc1830f9315";
+    assert_eq!((own.len(), octets.len()), (16, 6_179));
+    let records = "c4d18f3bfd4b72491c5969434f64ea3723e9055a3735e6e666a877a05ac7291b";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "f9f3e18e7818cd2b3cf317ecd8f7b5ed52b7ef268d43f89ad68bfeb5e3373646";
+    let top = "183fcc7262ff43e54855f2ceacfb447a351726b830edbb3a6c5aa89521efd3ce";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -458,15 +459,26 @@ fn the_policies_grant_this_and_nothing_else() {
     assert_eq!(plain(&administrators_change(&id)), change);
     let external = "forbid (principal, action, resource) when { principal.kind == \"external\" };";
     assert_eq!(plain(external_principals()), external);
-    let ceiling = "forbid (principal, action, resource) unless { context has token && \
-                   context.token.scopes.containsAny(context.action_scopes) };";
+    // Without a token nobody gets past it but a node, for these two actions.
+    let two = "action in [aspis::Action::\"aspis.ca/1/@enroll\", \
+               aspis::Action::\"aspis.ca/1/@renew\"]";
+    let ceiling = format!(
+        "forbid (principal, action, resource) unless {{ (context has token && \
+         context.token.scopes.containsAny(context.action_scopes)) || (!(context has token) && \
+         principal.kind == \"node\" && {two}) }};"
+    );
     assert_eq!(plain(token_ceiling()), ceiling);
+    let certify = format!(
+        "permit ( principal, {two}, resource is aspis::ca ) \
+         when {{ principal.kind == \"node\" }};"
+    );
+    assert_eq!(plain(nodes_certify()), certify);
 }
 
 #[test]
 fn only_an_object_id_is_put_into_a_policy() {
     let id = ids().administrators;
-    for text in [token_ceiling(), external_principals()] {
+    for text in [token_ceiling(), external_principals(), nodes_certify()] {
         assert!(!text.contains("{{") && !text.contains("::group"));
     }
     let quoted = format!("aspis::group::\"{id}\"");
