@@ -6,6 +6,9 @@
 //!
 //! **An answer is whole, or there is none.** A search has pages, and each says
 //! where the next one goes on.
+//!
+//! [`deny`] is for a realm whose policies can't be read: every question gets a
+//! denial, and it isn't an error.
 
 use core::ops::{Bound, ControlFlow};
 
@@ -52,7 +55,67 @@ fn is_new_enough(at: &At<'_>, context: &request::Context) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A method of `aspis.pdp/1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// One decision.
+    Evaluate,
+    /// Several about one principal.
+    Evaluations,
+    /// A page of principals.
+    SearchSubject,
+    /// A page of actions.
+    SearchAction,
+}
+
+/// Denies whatever is asked, since nothing says what isn't forbidden. A request
+/// that can't be read is refused all the same, and so is a caller that has seen
+/// a newer tree.
+pub fn deny(at: &At<'_>, method: Method, request: &str) -> Result<String, End> {
+    Ok(denied(at, method, request)?)
+}
+
+fn denied(at: &At<'_>, method: Method, request: &str) -> Result<String, Stop> {
+    let turn = Turn::new(at.look, QUESTION);
+    turn.begin(Piece::Read)?;
+    let answer = match method {
+        Method::Evaluate => {
+            is_new_enough(at, &request::evaluate(request)?.context)?;
+            answer::decision(&Decided::Denied, at.epoch)?
+        }
+        Method::Evaluations => {
+            let read = request::evaluations(request)?;
+            is_new_enough(at, &read.context)?;
+            let answers = match read.semantic {
+                Semantic::DenyOnFirstDeny => 1,
+                Semantic::ExecuteAll | Semantic::PermitOnFirstPermit => read.questions.len(),
+            };
+            answer::decisions(&vec![Decided::Denied; answers], at.epoch)?
+        }
+        Method::SearchSubject => {
+            is_new_enough(at, &request::search_subject(request)?.context)?;
+            answer::subjects(&[], None)?
+        }
+        Method::SearchAction => {
+            is_new_enough(at, &request::search_action(request)?.context)?;
+            answer::actions(&[], None)?
+        }
+    };
+    turn.look()?;
+    Ok(answer)
+}
+
 impl Rules {
+    /// What this method answers.
+    pub fn call(&mut self, method: Method, at: &At<'_>, request: &str) -> Result<String, End> {
+        match method {
+            Method::Evaluate => self.evaluate(at, request),
+            Method::Evaluations => self.evaluations(at, request),
+            Method::SearchSubject => self.search_subject(at, request),
+            Method::SearchAction => self.search_action(at, request),
+        }
+    }
+
     /// One decision.
     pub fn evaluate(&mut self, at: &At<'_>, request: &str) -> Result<String, End> {
         Ok(self.one(at, request)?)

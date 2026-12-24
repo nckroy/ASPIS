@@ -30,6 +30,17 @@ pub struct Rules {
     pub(crate) statics: Statics,
     pub(crate) templates: Cache,
     pub(crate) pairs: Pairs,
+    pub(crate) decided: Decisions,
+}
+
+/// How many questions were decided. A batch has several, and a search one for
+/// each of its places.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Decisions {
+    /// All of them.
+    pub all: u64,
+    /// Those that weren't permitted.
+    pub denied: u64,
 }
 
 impl Rules {
@@ -40,6 +51,7 @@ impl Rules {
             statics,
             templates: Cache::default(),
             pairs: Pairs::default(),
+            decided: Decisions::default(),
         }
     }
 
@@ -51,6 +63,11 @@ impl Rules {
     /// The static policies.
     pub fn statics(&self) -> &Statics {
         &self.statics
+    }
+
+    /// What was decided since this was last asked.
+    pub fn take_decisions(&mut self) -> Decisions {
+        core::mem::take(&mut self.decided)
     }
 
     /// Drops all but the schema, for new static policies. The old ones and the

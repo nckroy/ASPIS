@@ -12,11 +12,13 @@
 //!   answer's;
 //! - [`decide`]: one question, and what a call can end with;
 //! - `answer`: the writer of answers;
-//! - [`look`] and [`cost`]: the clock, and what a call may cost.
+//! - [`look`] and [`cost`]: the clock, and what a call may cost;
+//! - [`serve`]: the server, on any kernel, and what its program brings;
+//! - [`life`]: the end of a server whose machine was restored.
 //!
 //! **The program doesn't use that yet.** It has two fixed policies, and three
-//! questions that it asks itself (C26a). They are in this file, with [`life`],
-//! until C32's last step.
+//! questions that it asks itself (C26a). They are in this file until C32's last
+//! step.
 
 #![forbid(unsafe_code)]
 
@@ -27,10 +29,12 @@ pub mod decide;
 pub mod life;
 pub mod look;
 pub mod rules;
+pub mod serve;
 
 pub use decide::{At, End};
 pub use look::{Look, Piece};
 pub use rules::Rules;
+pub use serve::Pdp;
 
 use std::str::FromStr as _;
 
