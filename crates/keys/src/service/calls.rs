@@ -6,6 +6,7 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use aspis_crypto::{Zeroizing, aead, composite};
+use aspis_interfaces::aspis::keys::manage::v1::types;
 use aspis_object_id::ObjectId;
 use aspis_x509::{RealmDomain, Serial, UnixTime, Validity, time::life};
 
@@ -63,6 +64,31 @@ pub enum ManageError {
     BadDate,
     /// No emergency public key of that digest is here.
     NoEmergency,
+    /// It isn't an emergency public key.
+    BadKey,
+    /// The node has another authority.
+    OtherNode,
+    /// A row holds a key of the realm, or may.
+    HasRealmKey,
+}
+
+/// One of the node's operational keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Which {
+    /// The one that signs.
+    Operational,
+    /// The one that is to take its place.
+    Next,
+}
+
+impl Which {
+    /// Its number on the wire.
+    pub const fn number(self) -> types::Which {
+        match self {
+            Which::Operational => types::Which::OPERATIONAL,
+            Which::Next => types::Which::NEXT,
+        }
+    }
 }
 
 impl From<Trouble> for SignError {
@@ -98,7 +124,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
     }
 
     /// Fails unless something can be stored now.
-    fn may_change(&mut self) -> Result<(), Trouble> {
+    pub(super) fn may_change(&mut self) -> Result<(), Trouble> {
         self.serving()?;
         if self.world.now() < self.rest {
             return Err(Trouble::Offline);
@@ -228,7 +254,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if self.spare.is_none() || self.table.is_none() {
             return Err(ManageError::NoSpare);
         }
-        match self.make_key(purpose)? {
+        match self.make_key(purpose, false)? {
             Made::Key(key) => {
                 // The next spare isn't waited for.
                 self.due = self.rest;
@@ -271,9 +297,11 @@ impl<W: World, S: Scheme> Keys<W, S> {
 
     /// Takes a row's wrapping key out of the slot, then clears the row.
     pub(super) fn end_key(&mut self, row: usize) -> Result<(), Trouble> {
-        let slot = self.slot.as_ref().ok_or(Trouble::Stopped)?;
-        let mut new = Box::new(slot.again());
+        let mut new = self.edited()?;
         new.wrapping_keys.set(row, None);
+        if new.next.map(usize::from) == Some(row) {
+            new.next = None;
+        }
         // From here on it doesn't sign.
         let open = match self.places.get_mut(row) {
             Some(Place::Key(entry)) => entry.key.take(),
@@ -341,11 +369,11 @@ impl<W: World, S: Scheme> Keys<W, S> {
             }
             return Err(ManageError::Damaged);
         };
-        Ok(self.write_key(row, new, open)?)
+        Ok(self.write_key(row, new, Some(open))?)
     }
 
     /// `certify_node`: the genesis key's certificate for the operational key,
-    /// in DER, for 7 days from a minute before `at`, which is in seconds since
+    /// or for the next one, in DER, for 7 days from a minute before `at`, which is in seconds since
     /// 1970. It opens the genesis key, so it waits while a root key is there.
     ///
     /// With `emergency`, the slot also gets the emergency public key of that
@@ -358,8 +386,9 @@ impl<W: World, S: Scheme> Keys<W, S> {
         realm: &str,
         at: i64,
         emergency: Option<&EmergencyDigest>,
+        which: Which,
     ) -> Result<Vec<u8>, ManageError> {
-        let certificate = self.try_certify(realm, at, emergency);
+        let certificate = self.try_certify(realm, at, emergency, which);
         self.tell();
         certificate
     }
@@ -369,6 +398,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         realm: &str,
         at: i64,
         emergency: Option<&EmergencyDigest>,
+        which: Which,
     ) -> Result<Vec<u8>, ManageError> {
         self.serving()?;
         if self.has_root_key() {
@@ -378,8 +408,10 @@ impl<W: World, S: Scheme> Keys<W, S> {
         let at = UnixTime::new(at).map_err(|_| ManageError::BadDate)?;
         let validity = Validity::issued(at, life::NODE).map_err(|_| ManageError::BadDate)?;
         let bound = self.to_store(&realm, emergency)?.is_none();
-        self.live(Purpose::Operational)
-            .ok_or(ManageError::NoSpare)?;
+        self.row_that(which).ok_or(match which {
+            Which::Operational => ManageError::NoSpare,
+            Which::Next => ManageError::NoSuchKey,
+        })?;
         let parts = [Serial::LEN, 32, 32, 48];
         let mut octets = Zeroizing::new([0; Serial::LEN + composite::RANDOMNESS_LEN]);
         if !bound {
@@ -393,7 +425,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
         let certificate = self
             .fresh(&mut octets[..], false, &parts)
-            .and_then(|()| self.certify(&realm, at, validity, &octets));
+            .and_then(|()| self.certify(&realm, at, validity, which, &octets));
         match certificate {
             // Something was stored in this call, so it wasn't refused.
             Err(_) if !bound => Err(ManageError::Unfinished),
@@ -431,7 +463,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if slot.realm.is_some() && emergency == slot.emergency {
             return Ok(None);
         }
-        let mut new = Box::new(slot.again());
+        let mut new = self.edited()?;
         new.realm = Some(realm.clone());
         new.emergency = emergency;
         Ok(Some(new))
@@ -442,14 +474,20 @@ impl<W: World, S: Scheme> Keys<W, S> {
         realm: &RealmDomain,
         at: UnixTime,
         validity: Validity,
+        which: Which,
         octets: &[u8; Serial::LEN + composite::RANDOMNESS_LEN],
     ) -> Result<Vec<u8>, Trouble> {
         let slot = self.slot.as_ref().ok_or(Trouble::Stopped)?;
-        let row = self.live(Purpose::Operational).ok_or(Trouble::Stopped)?;
+        let row = self.row_that(which).ok_or(Trouble::Stopped)?;
         let Some(Place::Key(entry)) = self.places.get(row) else {
             return Err(Trouble::Stopped);
         };
-        if entry.key.is_none() {
+        // A key whose end was asked for isn't certified. A next key is never
+        // open.
+        if match which {
+            Which::Operational => entry.key.is_none(),
+            Which::Next => self.unsettled.is_some(),
+        } {
             return Err(Trouble::NotNow(WaitsFor::Storage));
         }
         let (Some(serial), Some(random)) = (octets.first_chunk(), octets.last_chunk()) else {

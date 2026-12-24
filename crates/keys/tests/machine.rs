@@ -16,7 +16,10 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use aspis_keys::service::{Client, KeyState, ManageError, Phase};
+use aspis_crypto::hash::{sha3_256, sha512};
+use aspis_keys::scheme::Signature;
+use aspis_keys::service::{Client, KeyState, ManageError, Phase, Which};
+use aspis_keys::succession::{CONTEXT, Succession};
 use aspis_keys::world::{SECOND, STORAGE_LIMIT};
 use aspis_keys::{About, EmergencyDigest, Page, Purpose, ROWS};
 use aspis_object_id::{ObjectId, Uuid};
@@ -95,6 +98,10 @@ struct Judge {
     emergency: Option<(EmergencyDigest, String)>,
     /// The random octets of every signature.
     used: BTreeSet<Vec<u8>>,
+    /// The identity was given up, and the answer said so.
+    renounced: Option<Uuid>,
+    /// Somebody asked for that, and there was no answer.
+    asked: Option<Uuid>,
     signatures: u64,
 }
 
@@ -112,6 +119,8 @@ impl Judge {
             named: BTreeSet::new(),
             emergency: None,
             used: BTreeSet::new(),
+            renounced: None,
+            asked: None,
             signatures: 0,
         };
         judge.start();
@@ -122,13 +131,15 @@ impl Judge {
     fn start(&mut self) {
         let sim = self.world.see();
         self.expected = expected(&sim);
+        self.asked = None;
         self.found = sim.disk.slot[0].clone();
     }
 
     /// Whether a key may sign: the node has its identity, and nobody noticed
     /// a new machine.
     fn may_act(&self) -> bool {
-        self.has_identity() && self.world.see().new_machines == 0
+        let node = self.world.see().disk.slot().map(|s| s.authority());
+        self.has_identity() && self.world.see().new_machines == 0 && node != self.renounced
     }
 
     /// Whether the slot's identity is this node's: the start kept it, or it
@@ -143,7 +154,7 @@ impl Judge {
             Expected::Keep(node) => slot.authority() == node,
             Expected::Renew => {
                 sim.disk.slot[0] != self.found
-                    && !slot.must_renew
+                    && (!slot.must_renew || self.asked == Some(slot.authority()))
                     && sim.disk.counters.contains_key(&slot.authority())
             }
         }
@@ -176,7 +187,22 @@ impl Judge {
             assert!(self.world.see().given.contains(&random), "its own octets");
             assert!(self.used.insert(random.to_vec()), "octets used twice");
         }
+        // One operational key signs at most, and the next one doesn't.
+        let mut operational = 0;
+        for listed in keys.list() {
+            let Some(about) = listed.about else { continue };
+            let is_operational = about.purpose == Purpose::Operational;
+            operational += u32::from(listed.state == KeyState::Live && is_operational);
+            if listed.state == KeyState::Next {
+                let slot = self.world.see().disk.slot().unwrap();
+                // The disk may be further than the service knows.
+                let named = slot.next.map(usize::from);
+                assert!(is_operational && named.is_none_or(|n| n == listed.row));
+            }
+        }
+        assert!(operational <= 1, "two operational keys");
         let status = keys.status();
+        assert!(status.node.is_none() || status.node != self.renounced);
         if let Some(node) = status.node {
             let sim = self.world.see();
             assert!(
@@ -261,6 +287,95 @@ impl Judge {
         Ok(())
     }
 
+    /// Changes the operational key, or a part of that.
+    fn rotate(&mut self, keys: &mut Service, part: u64) -> Result<(), ManageError> {
+        let next = |keys: &Service| {
+            let listed = keys.list();
+            let next = listed.iter().find(|l| l.state == KeyState::Next);
+            next.and_then(|l| l.about.as_ref()).map(|a| a.key)
+        };
+        let public = |judge: &Judge, key: &ObjectId| {
+            let held = judge.world.see().disk.keys();
+            let row = held.iter().find(|k| k.1.about().key == *key).unwrap();
+            row.1.public_key().to_vec()
+        };
+        match part {
+            0..3 => {
+                let made = keys.make_next()?;
+                assert!(self.may_act());
+                assert_eq!(next(keys), Some(made));
+            }
+            3 => {
+                let request = keys.request(Which::Next)?;
+                assert!(self.may_act());
+                let key = next(keys).unwrap();
+                assert_eq!(request, cheap_request(&public(self, &key)));
+            }
+            4 => {
+                let said = keys.succession()?;
+                assert!(self.may_act());
+                let slot = self.world.see().disk.slot().unwrap();
+                let statement = Succession::decode(&said.statement).unwrap();
+                let new = next(keys).unwrap_or_else(|| keys.bind(Purpose::Operational).unwrap());
+                assert_eq!(statement.key, sha3_256(&public(self, &new)));
+                assert_eq!(statement.present, slot.authority());
+                assert_eq!(Some(&statement.realm), slot.realm.as_ref());
+                let signature: &Signature = said.signature[..].try_into().unwrap();
+                let digest = sha512(&said.statement);
+                let by = &said.public_key;
+                let random = cheap_verify(by, CONTEXT, &digest, signature).unwrap();
+                assert!(self.world.see().given.contains(&random), "its own octets");
+                assert!(self.used.insert(random.to_vec()), "octets used twice");
+                // Whose key it was, the disk still says.
+                let held = self.world.see().disk.keys();
+                let row = held.iter().find(|k| k.1.public_key() == by).unwrap();
+                assert_eq!(row.1.about().key.authority(), statement.earlier);
+            }
+            _ => {
+                let Some(key) = next(keys) else {
+                    return Err(ManageError::NoSuchKey);
+                };
+                let old = keys.bind(Purpose::Operational).ok();
+                keys.switch_key(&key)?;
+                assert!(self.may_act());
+                assert_eq!(keys.bind(Purpose::Operational), Ok(key));
+                self.ended.extend(old);
+            }
+        }
+        Ok(())
+    }
+
+    /// Stores an emergency key for the realm that the slot has.
+    fn take_emergency(&mut self, keys: &mut Service, n: u8) -> Result<(), ManageError> {
+        let realm = self.world.see().disk.slot().and_then(|s| s.realm);
+        let realm = realm.map_or(REALMS[0].to_string(), |r| r.as_str().to_string());
+        let mut key = common::emergency_octets().1;
+        *key.last_mut().unwrap() = n;
+        self.named.insert((sha3_256(&key), realm.clone()));
+        keys.take_emergency(&realm, &key)
+    }
+
+    /// Gives the identity up.
+    fn renounce(&mut self, keys: &mut Service) -> Result<(), ManageError> {
+        let Some(node) = keys.status().node else {
+            return Err(ManageError::OtherNode);
+        };
+        let answer = keys.renounce(&node);
+        if answer == Err(ManageError::Unfinished) {
+            self.asked = Some(node);
+        }
+        answer?;
+        assert!(keys.wants_reboot());
+        let held = self.world.see().disk.keys();
+        let of_the_realm = |k: &&(usize, aspis_keys::Row)| {
+            let about = k.1.about();
+            about.purpose != Purpose::Operational
+        };
+        assert_eq!(held.iter().find(of_the_realm), None);
+        self.renounced = Some(node);
+        Ok(())
+    }
+
     /// Has a root key made, saved and erased, and the node certified for it.
     fn found(&mut self, keys: &mut Service, realm: &str) -> Result<(), String> {
         let us = Client(1);
@@ -271,7 +386,8 @@ impl Judge {
         }
         let digest = saved?.emergency;
         self.named.insert((digest, realm.to_string()));
-        let certificate = keys.certify_node(realm, 1_800_000_000, Some(&digest));
+        let certificate =
+            keys.certify_node(realm, 1_800_000_000, Some(&digest), Which::Operational);
         certificate.map_err(|e| format!("{e:?}"))?;
         let stored = self.world.see().disk.slot().unwrap().emergency.unwrap();
         assert_eq!(
@@ -494,6 +610,11 @@ struct Totals {
     rows: u64,
     unfinished: u64,
     founded: u64,
+    /// The calls of a change of keys that succeeded, and of those the changes
+    /// themselves.
+    rotated: u64,
+    switched: u64,
+    renounced: u64,
 }
 
 impl Totals {
@@ -528,10 +649,12 @@ fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut 
         }
         28..34 => {
             let realm = REALMS[rng.below(2) as usize];
-            if rng.percent(30) {
+            if rng.percent(45) {
                 totals.founded += u64::from(judge.found(keys, realm).is_ok());
             }
-            if let Ok(certificate) = keys.certify_node(realm, 1_800_000_000, None) {
+            if let Ok(certificate) =
+                keys.certify_node(realm, 1_800_000_000, None, Which::Operational)
+            {
                 assert!(judge.may_act());
                 let sim = world.see();
                 let slot = sim.disk.slot().unwrap();
@@ -601,6 +724,23 @@ fn something(rng: &mut Rng, judge: &mut Judge, keys: &mut Service, totals: &mut 
                 _ => SECOND / 100,
             }
         }
+        63..79 => {
+            // Half of the changes go on with one that was begun.
+            let part = rng.below(10);
+            let answer = judge.rotate(keys, part);
+            totals.rotated += u64::from(answer.is_ok());
+            totals.switched += u64::from(answer.is_ok() && part > 4);
+            totals.count(answer.err());
+        }
+        79..81 => {
+            let answer = judge.take_emergency(keys, rng.below(3) as u8);
+            totals.count(answer.err());
+        }
+        81 if rng.percent(25) => {
+            let answer = judge.renounce(keys);
+            totals.renounced += u64::from(answer.is_ok());
+            totals.count(answer.err());
+        }
         _ => {}
     }
 }
@@ -610,6 +750,9 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
     let world = judge.world.clone();
     world.reboot();
     let mut sim = world.sim();
+    // Whoever makes another next key ends the one that can't be read, and so
+    // does a new identity.
+    let next = sim.disk.slot().and_then(|s| s.next).map(usize::from);
     sim.physical = true;
     sim.entropy_answers = true;
     sim.finds_nothing = 0;
@@ -646,7 +789,9 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
                 if let Some(held) = judge.unreadable.get_mut(row) {
                     held.clone_from(&page);
                 }
-                judge.damaged.insert(*row, (key.about().clone(), page));
+                if next != Some(*row) {
+                    judge.damaged.insert(*row, (key.about().clone(), page));
+                }
             }
         }
         11..13 => {
@@ -658,7 +803,9 @@ fn between_boots(rng: &mut Rng, judge: &mut Judge) {
                 let row = keys[rng.below(keys.len() as u64) as usize].0;
                 let page = sim.disk.table().unwrap()[row].to_vec();
                 sim.disk.unreadable.insert(row);
-                judge.unreadable.insert(row, page);
+                if next != Some(row) {
+                    judge.unreadable.insert(row, page);
+                }
             }
         }
         _ => {}
@@ -771,6 +918,9 @@ fn seeded_runs() {
     assert!(totals.renewals > count, "{totals:?}");
     assert!(totals.destroyed > count / 10, "{totals:?}");
     assert!(totals.rows > count / 200, "{totals:?}");
+    assert!(totals.rotated > count / 5, "{totals:?}");
+    assert!(totals.switched > count / 40, "{totals:?}");
+    assert!(totals.renounced > count / 100, "{totals:?}");
     assert!(totals.unfinished > count / 20, "{totals:?}");
     assert!(totals.founded > count / 20, "{totals:?}");
 }

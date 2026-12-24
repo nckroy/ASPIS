@@ -22,9 +22,20 @@
 //! the key, takes its wrapping key out of the slot, and only then clears its
 //! row. `create` puts a new wrapping key into the slot first, and then writes
 //! the row.
+//!
+//! **There is one operational key that signs.** The slot says which row holds
+//! the one that is to take its place, and `switch_key` is one write of the
+//! slot: it takes the old key's wrapping key out, and the name of the row.
+//!
+//! **At most five keys are ever open:** those of the four purposes, and one
+//! more, which is the genesis key, the realm's root key, the next operational
+//! key or a former one. Each call opens such a key for itself and closes it
+//! before it returns, but for the root key. While that is there, the calls that
+//! would open another wait.
 
 mod calls;
 mod root;
+mod rotate;
 mod start;
 mod store;
 
@@ -34,7 +45,7 @@ use aspis_interfaces::aspis::keys::{manage::v1::types as manage, v1::types as ke
 use aspis_object_id::{Block, ObjectId, Uuid};
 use aspis_x509::RealmDomain;
 
-pub use calls::{ManageError, SignError};
+pub use calls::{ManageError, SignError, Which};
 pub use root::{Client, ROOT_LIFE, ROOT_PIECE, ROOT_SIGNATURES, RootError, RootPublic, STAGED};
 use store::Unsettled;
 
@@ -74,7 +85,8 @@ pub enum Phase {
     Renewing,
     /// It signs, and makes and changes keys.
     Serving,
-    /// This machine is a copy. The next start makes a new identity.
+    /// This machine is a copy, or its identity was given up. The next start
+    /// makes a new identity.
     Stopping,
     /// It can't go on in this boot.
     Failed,
@@ -107,6 +119,8 @@ pub enum Problem {
     NoKeyFound,
     /// The volume has no room for another authority.
     AuthoritiesFull,
+    /// Somebody gave the node's identity up.
+    Renounced,
 }
 
 impl Problem {
@@ -118,6 +132,7 @@ impl Problem {
             Problem::UnknownFormat => manage::Problem::UNKNOWN_FORMAT,
             Problem::NoKeyFound => manage::Problem::NO_KEY_FOUND,
             Problem::AuthoritiesFull => manage::Problem::AUTHORITIES_FULL,
+            Problem::Renounced => manage::Problem::RENOUNCED,
         }
     }
 }
@@ -170,6 +185,8 @@ pub enum KeyState {
     Destroyed,
     /// A later version may have written it. Nothing writes over it.
     Unknown,
+    /// The operational key that is to take the present one's place.
+    Next,
 }
 
 impl KeyState {
@@ -182,6 +199,7 @@ impl KeyState {
             KeyState::Damaged => keys::KeyState::DAMAGED,
             KeyState::Destroyed => keys::KeyState::DESTROYED,
             KeyState::Unknown => keys::KeyState::UNKNOWN,
+            KeyState::Next => keys::KeyState::NEXT,
         }
     }
 }
@@ -279,8 +297,8 @@ enum Stage {
 /// A key as a row holds it.
 struct Entry<K> {
     row: Row,
-    /// Open, if it is live. A live key that isn't open is being destroyed,
-    /// and nobody knows yet whether that was stored.
+    /// Open, if it is live. A live key that isn't open is being destroyed or
+    /// replaced, and nobody knows yet whether that was stored.
     key: Option<Box<K>>,
 }
 
@@ -420,10 +438,12 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
     }
 
-    /// Whether this machine is a copy, and all that could be done about it is
-    /// done. The program then asks for a reboot, and ends.
+    /// Whether this machine is a copy, or its identity was given up, and all
+    /// that could be done about it is done. The program then asks for a
+    /// reboot, and ends.
     pub fn wants_reboot(&self) -> bool {
-        matches!(self.stage, Stage::Over) && self.problem == Some(Problem::NewMachine)
+        let new_identity = matches!(self.problem, Some(Problem::NewMachine | Problem::Renounced));
+        matches!(self.stage, Stage::Over) && new_identity
     }
 
     /// Whether a search takes so long that something must be wrong with it.
@@ -517,7 +537,11 @@ impl<W: World, S: Scheme> Keys<W, S> {
                 let about = entry.row.about();
                 let now = self.slot.as_ref().map(|s| s.incarnation);
                 Some(if Some(about.incarnation) == now {
-                    KeyState::Live
+                    if self.slot.as_ref().is_some_and(|s| is_next(s, row, about)) {
+                        KeyState::Next
+                    } else {
+                        KeyState::Live
+                    }
                 } else if about.purpose == Purpose::Operational {
                     KeyState::Former
                 } else {
@@ -552,6 +576,25 @@ impl<W: World, S: Scheme> Keys<W, S> {
             })
         };
         find(true).or_else(|| find(false))
+    }
+
+    /// The slot again, to be changed. A next key that isn't one, since its row
+    /// was never written or is cleared, isn't named any more. A row that can't
+    /// be read may hold one.
+    fn edited(&self) -> Result<Box<Slot>, Trouble> {
+        let mut slot = Box::new(self.slot.as_ref().ok_or(Trouble::Stopped)?.again());
+        if matches!(self.stage, Stage::Serve)
+            && let Some(row) = slot.next
+        {
+            let state = self.state(row.into());
+            if !matches!(
+                state,
+                Some(KeyState::Next | KeyState::Damaged | KeyState::Unknown)
+            ) {
+                slot.next = None;
+            }
+        }
+        Ok(slot)
     }
 
     /// Clears everything that is secret but the slot, with what a root key's
@@ -697,6 +740,14 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
         answer
     }
+}
+
+/// Whether this key, in this row, is the one that is to take the operational
+/// key's place.
+fn is_next(slot: &Slot, row: usize, about: &About) -> bool {
+    slot.next.map(usize::from) == Some(row)
+        && about.incarnation == slot.incarnation
+        && about.purpose == Purpose::Operational
 }
 
 /// It says what the service is doing, and nothing of any key.

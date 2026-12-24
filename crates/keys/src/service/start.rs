@@ -309,6 +309,11 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if let Some(old) = &self.slot {
             // The locked keys must stay readable.
             new.wrapping_keys = old.wrapping_keys.again();
+            // A next key that never signed is nobody's. With it there would be
+            // two operational keys of the former identity.
+            if let Some(next) = old.next {
+                new.wrapping_keys.set(next.into(), None);
+            }
             new.incarnation = old.incarnation.checked_add(1)?;
             new.former = core::iter::once(old.authority())
                 .chain(old.former.iter().copied())
@@ -411,7 +416,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
         if self.spare.is_some() && self.live(Purpose::Operational).is_none() {
             // With no room there is no operational key until a row is free.
-            return Ok(match self.make_key(Purpose::Operational)? {
+            return Ok(match self.make_key(Purpose::Operational, false)? {
                 Made::NoRoom => {
                     self.due = self.world.now().after(WAKE);
                     Next::Sleep
@@ -455,7 +460,7 @@ impl<W: World, S: Scheme> Keys<W, S> {
         };
         let slot = self.slot.as_ref().ok_or(Trouble::Stopped)?;
         if slot.key_table != Some(table) {
-            let mut new = Box::new(slot.again());
+            let mut new = self.edited()?;
             new.key_table = Some(table);
             self.storage(|w, until| w.make_table(&table, until))
                 .map_err(|_| Trouble::Offline)?;
