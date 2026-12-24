@@ -74,6 +74,11 @@ fn a_warning_in_both_rings_is_kept_once() {
     rig.node.server("old").has_ring = false;
     let warning = "the disk is slow";
     rig.node.say("names", Level::WARNING, warning);
+    // The kernel's numbers are ahead, so they tell nothing.
+    for _ in 0..9 {
+        rig.node
+            .kernel(From::Nobody, Level::INFO, "somebody else's");
+    }
     rig.node.kernel(From::Entry(1), Level::WARNING, warning);
     rig.node.kernel(From::Entry(2), Level::WARNING, warning);
     rig.node.kernel(From::Nobody, Level::WARNING, warning);

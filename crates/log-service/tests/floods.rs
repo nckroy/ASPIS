@@ -6,7 +6,12 @@
 mod common;
 
 use aspis_log::Level;
-use aspis_log_service::{Service, form, limits};
+use aspis_log_service::{
+    Service,
+    form::{self, Layout},
+    limits, view,
+    who::{ENTRIES, Who},
+};
 use common::*;
 
 /// The most commits in any stretch of so many milliseconds, and the most
@@ -114,6 +119,42 @@ fn nor_when_the_node_does() {
         rig.run(12_000);
         rig.reboot();
     });
+}
+
+/// The days go on over boots and restarts, by the time that the node ran.
+#[test]
+fn a_day_goes_on_over_a_restart() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    let hours = |rig: &mut Rig<Plain>, hours: u64| {
+        for _ in 0..hours * 6 {
+            rig.node.now += 600_000 - 20_000;
+            rig.run(20_000);
+        }
+        rig.node
+            .say("names", Level::INFO, &format!("at {}", rig.node.now));
+        rig.run(20_000);
+    };
+    let day = |rig: &mut Rig<Plain>| {
+        let label = format!("reader {}", rig.node.now);
+        rig.service.bound(&label, false, rig.node.now);
+        rig.run(20_000);
+        let mut who = Who::new();
+        let mut of = Of(&mut rig.storage, log_id(AUTHORITY));
+        view::who(&mut of, &Layout::SMALL, &mut who).unwrap();
+        let all = (0..ENTRIES).filter_map(|i| who.get(i));
+        all.map(|r| r.day).max().unwrap()
+    };
+    hours(&mut rig, 20);
+    assert_eq!(day(&mut rig), 0);
+    rig.restart();
+    hours(&mut rig, 14);
+    assert_eq!(day(&mut rig), 1);
+    rig.reboot();
+    hours(&mut rig, 13);
+    assert_eq!(day(&mut rig), 1);
+    rig.reboot();
+    hours(&mut rig, 2);
+    assert_eq!(day(&mut rig), 2);
 }
 
 /// 36 servers warn without end for ten minutes.

@@ -131,6 +131,24 @@ fn a_reader_gets_every_line_in_pieces() {
     );
 }
 
+/// A call that finds nothing in 16 pages says that there is more, and the
+/// next goes on where it stopped.
+#[test]
+fn a_reader_that_looks_for_errors_comes_to_the_last_page() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    let long = "z".repeat(900);
+    for i in 0..200 {
+        rig.node
+            .kernel(From::Kernel, Level::INFO, &format!("line {i} {long}"));
+        rig.run(20_000);
+    }
+    rig.node.kernel(From::Kernel, Level::ERROR, "the last line");
+    rig.run(20_000);
+    let (found, calls) = whole(&mut rig, "kernel", Level::ERROR);
+    assert_eq!(found, ["the last line"]);
+    assert!(calls >= 3, "{calls}");
+}
+
 /// Whoever reads on gets each new line once, however the calls and the
 /// commits fall.
 #[test]
