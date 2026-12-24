@@ -96,13 +96,14 @@ t-thread--period-us---value = json-uint
     ; constraint: at most 4294967295
 
 ; served
-t-served = "{" t-served--name "," t-served--serves-at "," t-served--by-main "," t-served--passive "}"
+t-served = "{" t-served--name "," t-served--serves-at "," t-served--by-main "," t-served--passive "," t-served--remote "}"
 t-served--name = %x22 %s"name" %x22 ":" t-name
 t-served--serves-at = %x22 %s"serves_at" %x22 ":" t-served--serves-at---value
 t-served--serves-at---value = json-uint
     ; constraint: at most 255
 t-served--by-main = %x22 %s"by_main" %x22 ":" json-bool
 t-served--passive = %x22 %s"passive" %x22 ":" json-bool
+t-served--remote = %x22 %s"remote" %x22 ":" json-bool
 
 ; allowed
 t-allowed = "{" t-allowed--interface t-allowed---a1 "}"
@@ -128,10 +129,11 @@ t-grant--label = %x22 %s"label" %x22 ":" json-string
 t-grant--allows = %x22 %s"allows" %x22 ":" t-grant--allows---value
 t-grant--allows---value = "[" [ t-allowed *3( "," t-allowed ) ] "]"
 t-grant--restart-with = %x22 %s"restart_with" %x22 ":" json-bool
+t-grant--remote = %x22 %s"remote" %x22 ":" json-bool
 t-grant---a1 = "," t-grant--manager t-grant---a2
 t-grant---a2 = "," t-grant--endpoint t-grant---a3
 t-grant---a3 = [ "," t-grant--object ] t-grant---a4
-t-grant---a4 = [ "," t-grant--role ] "," t-grant--label "," t-grant--allows "," t-grant--restart-with
+t-grant---a4 = [ "," t-grant--role ] "," t-grant--label "," t-grant--allows "," t-grant--restart-with "," t-grant--remote
 
 ; offer
 t-offer = "{" t-offer--by "," t-offer--number "," t-offer--interface "," t-offer--major "}"

@@ -47,6 +47,7 @@
 //! | 35 | The watchdog's entry is critical, since nobody else could pet an armed one. Its timeout is at least every manager's `ready_within_ms`: the root server pets it, and waits as long for a manager |
 //! | 36 | A path prefix leads to the root that its path says. With a grant on the name service that names no object, `//` and what is below it takes the role [`NETWORK_ROLE`], and every other path no role |
 //! | 37 | The page with the disk's key goes to one entry, whose program is the storage server ([`DISK_KEY_PROGRAM`]), and each entry of that program gets it. The entry has `never_debug` and stops in the phase `storage`, after which the page is cleared |
+//! | 38 | Only the network server has a grant marked `remote`, by its program ([`NETWORK_PROGRAM`]). The grant's endpoint takes such grants, and no interface that it allows is `[local]` or `[kernel]`: what comes with it comes from other nodes |
 //!
 //! `lifecycle` counts as the entry's offer number 0, of `aspis.lifecycle`,
 //! for rules 4 and 10. So do the pool as number 1, of `aspis.memory.manage`,
@@ -72,6 +73,7 @@ use crate::manifest::types::{
 };
 use crate::shutdown::{self, Phase};
 use crate::supervise::{MAX_RESTARTS, waits_ms};
+use aspis_interfaces::LOCAL;
 use aspis_interfaces::aspis::lifecycle::v1 as lifecycle;
 use aspis_interfaces::aspis::memory::manage::v1 as manage;
 use aspis_interfaces::aspis::watchdog::v1 as watchdog;
@@ -203,6 +205,10 @@ pub const MIN_BACKOFF_MS: u32 = 10;
 /// The capability table's sizes, as a power of two in slots: from what the
 /// spawn engine makes to what the network server may need.
 pub const TABLE_BITS: core::ops::RangeInclusive<u8> = 8..=12;
+
+/// The program that calls from other nodes come through, and which alone may
+/// have grants marked `remote`.
+pub const NETWORK_PROGRAM: &str = "network-server";
 
 /// The capabilities an entry with a keep node, or with keep memory, gets
 /// besides its own.
@@ -562,6 +568,14 @@ pub enum Reason {
     DiskKeyPhase,
     /// The entry is of [`DISK_KEY_PROGRAM`], and doesn't get the page.
     StorageWithoutDiskKey,
+    // Rule 38.
+    /// A grant is marked `remote`, and the entry isn't the network server.
+    RemoteNotNetwork,
+    /// A grant marked `remote` is for an endpoint that takes none.
+    RemoteNotTaken,
+    /// A grant marked `remote` allows an interface that is `[local]` or
+    /// `[kernel]`.
+    RemoteLocal,
     // The marks of C25, C29 and C49.
     /// The capability table's size isn't in [`TABLE_BITS`].
     BadTable,
@@ -690,6 +704,9 @@ impl fmt::Display for Reason {
             StorageWithoutDiskKey => {
                 "is the storage server, and doesn't get the page with the disk's key"
             }
+            RemoteNotNetwork => "has a grant for other nodes' calls, and isn't the network server",
+            RemoteNotTaken => "has a grant for other nodes' calls to a server that takes none",
+            RemoteLocal => "has a grant for other nodes' calls of an interface of this node alone",
             BadTrustedCore => "has a trusted core that isn't one of 1 to 7",
         })
     }
@@ -1373,6 +1390,7 @@ fn managers(m: &Manifest<'_>, rows: &Rows<'_>) -> Result<(), Refusal> {
                 .find(|s| s.name == g.endpoint)
                 .ok_or(at(i, Reason::UnknownEndpoint))?;
             serves(i, &e, j, s.serves_at)?;
+            remote(&e, &g, &s).map_err(|reason| at(i, reason))?;
         }
         for o in e.routes.iter().filter_map(|r| r.offer) {
             let (j, r) = rows.find(&o.by).ok_or(at(i, Reason::UnknownEntry))?;
@@ -1429,6 +1447,23 @@ fn roots(m: &Manifest<'_>) -> Result<(), Refusal> {
                 return Err(at(i, Reason::WrongRoot));
             }
         }
+    }
+    Ok(())
+}
+
+/// Rule 38, for a grant of the entry's to the endpoint `s`.
+fn remote(e: &Entry<'_>, g: &Grant<'_>, s: &Served<'_>) -> Result<(), Reason> {
+    if !g.remote {
+        return Ok(());
+    }
+    if *e.executable != *NETWORK_PROGRAM {
+        return Err(Reason::RemoteNotNetwork);
+    }
+    if !s.remote {
+        return Err(Reason::RemoteNotTaken);
+    }
+    if g.allows.iter().any(|a| LOCAL.contains(&a.interface)) {
+        return Err(Reason::RemoteLocal);
     }
     Ok(())
 }

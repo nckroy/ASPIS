@@ -403,7 +403,18 @@ impl Entry {
             serves_at,
             by_main,
             passive,
+            remote: false,
         });
+        self
+    }
+
+    /// The last endpoint takes grants marked `remote`: its server gives
+    /// sessions to other nodes, through the network server.
+    pub fn takes_remote(mut self) -> Entry {
+        let name = &self.record.name;
+        let last = self.serves.last_mut();
+        last.unwrap_or_else(|| panic!("{}: no endpoint before takes_remote", &**name))
+            .remote = true;
         self
     }
 
@@ -426,7 +437,18 @@ impl Entry {
             label: self.record.name.clone(),
             allows: seq(allows),
             restart_with: false,
+            remote: false,
         });
+        self
+    }
+
+    /// What comes with the last grant comes from other nodes. For the
+    /// network server alone.
+    pub fn remote(mut self) -> Entry {
+        let name = &self.record.name;
+        let last = self.grants.last_mut();
+        last.unwrap_or_else(|| panic!("{}: no grant before remote", &**name))
+            .remote = true;
         self
     }
 

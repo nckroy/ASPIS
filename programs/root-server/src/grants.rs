@@ -224,8 +224,7 @@ pub fn mint(
         object: row.object,
         role: row.role,
         label: row.label,
-        // C29 adds the network server, and with it a mark in the manifest.
-        remote: false,
+        remote: row.remote,
         unknown_: Unknown::default(),
     };
     let began = now();

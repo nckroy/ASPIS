@@ -201,9 +201,9 @@ interface manifest {
         /// from it. 0 without a cache job.
         cache_piece_bits: u8,
         /// The slots of the capability table of the entry's process, as a
-        /// power of two. The spawn engine makes a table of 8, half of it
-        /// free, and nothing honors another size yet: the network server
-        /// (C29) needs one.
+        /// power of two, from 8 to 12. Half of a table of 8 is free as the
+        /// process starts. A larger one takes more of the run's piece: the
+        /// memory server's and the network server's (C29) have 10.
         table_bits: u8,
         shares: seq<share, max_shares>,
     }
@@ -234,6 +234,10 @@ interface manifest {
         by_main: bool,
         /// Whether that thread is passive.
         passive: bool,
+        /// Whether the server takes grants marked `remote`. It has to take
+        /// them itself too: else it refuses to mint one, and the entry with
+        /// the grant doesn't start.
+        remote: bool,
     }
 
     /// An interface a grant allows its holder to bind.
@@ -270,6 +274,12 @@ interface manifest {
         /// the manager is up. Such an end doesn't count against the entry's
         /// `restart_bound`.
         restart_with: bool,
+        /// Whether what comes with the grant comes from other nodes (ADR
+        /// 0066, rule 1). The manager then gives it no `[local]` method.
+        /// The network server alone has such grants, to servers whose
+        /// `served` says that they take them, and for no interface that is
+        /// `[local]` or `[kernel]`.
+        remote: bool,
     }
 
     /// Which session of another entry's a route gives.

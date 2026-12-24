@@ -50,6 +50,7 @@ pub fn served(name: &str, serves_at: u8) -> Served<'static> {
         serves_at,
         by_main: true,
         passive: false,
+        remote: false,
     }
 }
 
@@ -71,6 +72,7 @@ pub fn grant(name: &str, manager: &str, endpoint: &str) -> Grant<'static> {
         label: s("a client"),
         allows: seq(vec![allowed(1, 1, None)]),
         restart_with: false,
+        remote: false,
     }
 }
 

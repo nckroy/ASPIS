@@ -12,13 +12,14 @@ use aspis_boot::env;
 use aspis_boot::manifest::types::*;
 use common::*;
 use idl_rt::view::{Bytes, Seq};
+use idl_rt::wire::Id;
 use ksched::share::{Share as Bandwidth, Used};
 
 const ALL: Cores = Cores::Any;
 
 fn inputs<'i>() -> Inputs<'i> {
     Inputs {
-        executable: &|n| n == "server",
+        executable: &|n| ["server", NETWORK_PROGRAM].contains(&n),
         cores: ALL,
         flavor: Flavor::Test,
         spawn: None,
@@ -1992,6 +1993,60 @@ fn rule_35_the_watchdogs_entry() {
     );
 }
 
+/// A grant for other nodes' calls: `how` says what is wrong with it.
+#[test]
+fn rule_38_a_remote_grant() {
+    let with = |program: &str, taken: bool, interface: Id| {
+        let mut e = entries();
+        e[STORE].serves = seq(vec![
+            Served {
+                remote: taken,
+                ..served("main", 100)
+            },
+            Served {
+                by_main: false,
+                ..served("other", 120)
+            },
+        ]);
+        e[CLIENT].executable = s(program);
+        let allows = [allowed(1, 1, None).interface, interface].map(|interface| Allowed {
+            interface,
+            ..allowed(1, 1, None)
+        });
+        e[CLIENT].grants = seq(vec![Grant {
+            remote: true,
+            allows: seq(allows.into()),
+            ..grant("files", "store", "main")
+        }]);
+        manifest_of(e)
+    };
+    // What peers may call, and three things that they may not.
+    let base = aspis_interfaces::aspis::base::v1::ID;
+    let peers = aspis_interfaces::aspis::rpc::peers::v1::ID;
+    let thread = aspis_interfaces::aspis::kernel::thread::v1::ID;
+    let fault = aspis_interfaces::aspis::kernel::fault::v1::ID;
+    let network = NETWORK_PROGRAM;
+    passes(&with(network, true, base));
+    let refused = |m| refusal(&m).reason;
+    assert_eq!(
+        refusal(&with("server", true, base)),
+        at(CLIENT, Reason::RemoteNotNetwork)
+    );
+    assert_eq!(refused(with(network, false, base)), Reason::RemoteNotTaken);
+    for local in [peers, thread, fault] {
+        assert_eq!(refused(with(network, true, local)), Reason::RemoteLocal);
+    }
+    // Another grant of the network server's isn't marked, and a server that
+    // takes remote grants gives others too.
+    let mut e = entries();
+    e[CLIENT].executable = s(network);
+    e[STORE].serves = seq(vec![Served {
+        remote: true,
+        ..served("main", 100)
+    }]);
+    passes(&manifest_of(e));
+}
+
 // The marks of later chunks.
 
 #[test]
@@ -2064,6 +2119,9 @@ fn reasons_read_as_sentences() {
         Reason::WatchdogNotCritical,
         Reason::ShortWatchdog,
         Reason::WrongRoot,
+        Reason::RemoteNotNetwork,
+        Reason::RemoteNotTaken,
+        Reason::RemoteLocal,
     ] {
         let t = r.to_string();
         assert!(

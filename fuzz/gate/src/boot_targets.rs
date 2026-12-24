@@ -29,8 +29,8 @@ use aspis_boot::badge::grant_number;
 use aspis_boot::check::{
     BANK_BITS, BOOT_PRIORITY, Cores, DEVICES_SHARE, Flavor, Inputs, LIFECYCLE_OFFER, MANAGE_OFFER,
     MAX_CORES, MAX_GIVEN, MAX_MANAGER_GRANTS, MAX_OFFERS, MAX_PAGES, MAX_PRIORITY, MIN_BUDGET_US,
-    MONITOR_SHARE, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums, WATCHDOG_OFFER,
-    check, is_segment, reserved_pages, share_on,
+    MONITOR_SHARE, NETWORK_PROGRAM, ROOT_SHARES, Reason, Refusal, SHUTDOWN_SHARE, Spawn, Sums,
+    WATCHDOG_OFFER, check, is_segment, reserved_pages, share_on,
 };
 use aspis_boot::manifest::types::{Class, Entry, Manifest, Resource, Start, StopPhase, Wait};
 use aspis_boot::plan::Plan;
@@ -138,6 +138,9 @@ kinds! {
         Reason::LongRestartWaits => "long-restart-waits",
         Reason::WatchdogNotCritical => "watchdog-not-critical",
         Reason::ShortWatchdog => "short-watchdog",
+        Reason::RemoteNotNetwork => "remote-not-network",
+        Reason::RemoteNotTaken => "remote-not-taken",
+        Reason::RemoteLocal => "remote-local",
         Reason::BadTable => "bad-table",
         Reason::BadTrustedCore => "bad-trusted-core",
         Reason::RestoreWithoutService => "restore-without-service",
@@ -685,6 +688,16 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
         e.jobs.shares = seq(vec![share(1, 2_000, 100_000)]);
     }
 
+    /// A grant marked `remote`, for the interface `n`.
+    fn remote(e: &mut Entry<'static>, program: &str, n: u8) {
+        e.executable = s(program);
+        e.grants = seq(vec![Grant {
+            remote: true,
+            allows: seq(vec![allowed(n, 1, None)]),
+            ..grant("files", "store", "main")
+        }]);
+    }
+
     // One entry changed.
     type Change = fn(&mut Entry<'static>);
     let changes: &[(&str, usize, Change)] = &[
@@ -900,6 +913,10 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
                 ..grant("files", "store", "main")
             }]);
         }),
+        ("remote-not-network", CLIENT, |e| remote(e, "server", 1)),
+        ("remote-not-taken", CLIENT, |e| {
+            remote(e, NETWORK_PROGRAM, 1);
+        }),
         ("restart-with-class", CLIENT, |e| {
             e.class = Class::Once;
             e.grants = seq(vec![Grant {
@@ -960,6 +977,27 @@ pub fn boot_manifest_seeds() -> Vec<(String, Vec<u8>)> {
     e[STORE].serves = seq(vec![served("main", BOOT_PRIORITY - 1)]);
     e[CLIENT].thread.calls_at = 10;
     add("serves-root-too-low", TEST, &manifest_of(e));
+    // The network server's grant for other nodes, to a server that takes it:
+    // of an interface that may cross, and of one that may not.
+    for (name, interface) in [
+        ("remote", common::interface(1)),
+        ("remote-local", aspis_boot::manifest::ID),
+    ] {
+        let mut e = entries();
+        e[STORE].serves = seq(vec![Served {
+            remote: true,
+            ..served("main", 100)
+        }]);
+        remote(&mut e[CLIENT], NETWORK_PROGRAM, 1);
+        let mut grants: Vec<_> = e[CLIENT].grants.iter().collect();
+        for g in &mut grants {
+            let mut allows: Vec<_> = g.allows.iter().collect();
+            allows[0].interface = interface;
+            g.allows = seq(allows);
+        }
+        e[CLIENT].grants = seq(grants);
+        add(name, TEST, &manifest_of(e));
+    }
     // The power key's driver, and another that may ask for a shutdown.
     let mut e = entries();
     e[DRIVER].routes = seq(vec![route("key", Resource::PowerKey)]);
