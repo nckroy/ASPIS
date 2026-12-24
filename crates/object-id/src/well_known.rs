@@ -203,6 +203,12 @@ pub const POLICY: u16 = 0x021f;
 /// what it keeps (ADR 0092, rule 3; proposed). [`TABLE`] doesn't name it, as
 /// it doesn't name [`DIRECTORY_TYPE`].
 pub const POLICY_TYPE: u16 = 0x1002;
+/// The built-in type `aspis.ca`, whose one object is the realm's certificate
+/// authority for calls between nodes (ADR 0095, proposed).
+pub const CA_TYPE: u16 = 0x1003;
+/// The built-in type `aspis.registry`, whose one object is the realm's
+/// registry (ADR 0095, proposed).
+pub const REGISTRY_TYPE: u16 = 0x1004;
 /// `aspis.tree.record`, the records of the authorization tree (ADR 0084,
 /// rule 9). C27 names it.
 pub const TREE_RECORD: u16 = 0x0224;
@@ -229,8 +235,12 @@ pub const CRASH_RECORD: u16 = 0x022f;
 /// log service's interface (ADR 0042, rule 5). C74a names it.
 pub const LOG: u16 = 0x0222;
 /// `aspis.ca`, the realm's certificate authority for calls between nodes (ADR
-/// 0020, rule 6). C36 names it.
+/// 0020, rule 6). C36 names it. The type of the same name is [`CA_TYPE`].
 pub const CA: u16 = 0x0220;
+/// `aspis.registry`, through which a realm's nodes are approved, listed and
+/// removed (ADR 0095, proposed). C36 names it. The type of the same name is
+/// [`REGISTRY_TYPE`].
+pub const REGISTRY: u16 = 0x0221;
 /// `aspis.identity`, a node's own side of its place in the realm. C36 names
 /// it.
 pub const IDENTITY: u16 = 0x0231;
@@ -452,7 +462,7 @@ pub const TABLE: &[Assignment] = &[
     bound(PDP, "aspis.pdp"),
     bound(POLICY, "aspis.policy"),
     bound(CA, "aspis.ca"),
-    spare(0x0221, 0x0221),
+    bound(REGISTRY, "aspis.registry"),
     bound(LOG, "aspis.log"),
     spare(0x0223, 0x0223),
     bound(TREE_RECORD, "aspis.tree.record"),
@@ -473,7 +483,9 @@ pub const TABLE: &[Assignment] = &[
     built_in(0x1000, 0x1000),
     built_in(DIRECTORY_TYPE, DIRECTORY_TYPE),
     built_in(POLICY_TYPE, POLICY_TYPE),
-    built_in(0x1003, 0x1fff),
+    built_in(CA_TYPE, CA_TYPE),
+    built_in(REGISTRY_TYPE, REGISTRY_TYPE),
+    built_in(0x1005, 0x1fff),
     row(0x2000, 0x7fff, None, None, Use::Unassigned, None),
     service(CATALOG),
     service(ENTROPY_SERVICE),
@@ -587,6 +599,18 @@ pub const fn directory_type() -> ObjectId {
 /// `reserved(0x021f)`.
 pub const fn policy_type() -> ObjectId {
     well_known(RESERVED_AUTHORITY, POLICY_TYPE, Class::TYPE)
+}
+
+/// The ID of the built-in type `aspis.ca`. The interface's is
+/// `reserved(0x0220)`.
+pub const fn ca_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, CA_TYPE, Class::TYPE)
+}
+
+/// The ID of the built-in type `aspis.registry`. The interface's is
+/// `reserved(0x0221)`.
+pub const fn registry_type() -> ObjectId {
+    well_known(RESERVED_AUTHORITY, REGISTRY_TYPE, Class::TYPE)
 }
 
 /// The catalog object's ID (ADR 0028, rule 3). Not the `aspis.catalog`

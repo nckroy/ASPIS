@@ -177,15 +177,42 @@ fn rows_are_consistent() {
     assert_eq!((ty.first, ty.last, ty.usage), (0x1002, 0x1002, Use::Type));
     assert_eq!(ty.name, None);
     assert_eq!(well_known::number_of("aspis.policy"), Some(0x021f));
+    for (ty, number, id, name, interface) in [
+        (
+            well_known::CA_TYPE,
+            0x1003,
+            well_known::ca_type(),
+            "aspis.ca",
+            0x0220,
+        ),
+        (
+            well_known::REGISTRY_TYPE,
+            0x1004,
+            well_known::registry_type(),
+            "aspis.registry",
+            0x0221,
+        ),
+    ] {
+        let row = well_known::lookup(ty);
+        assert_eq!(
+            (row.first, row.last, row.usage),
+            (number, number, Use::Type)
+        );
+        assert_eq!(row.name, None);
+        assert_eq!(well_known::number_of(name), Some(interface));
+        assert_eq!(well_known::reserved(number), Some(id));
+    }
     // M4's records take numbers of their own, past those that M3's take. C27
     // binds the authorization tree's records, C31 the policy decision point,
     // C34a the time service's three, C25 the key service's, with the genesis
     // slot, C75 a node's UDP, C35 the root key's session and the record of
     // the realm ceremony, and C30a the authorization service's three. C29
     // binds 0x0004, which M3 held, and one of its own. C33 binds the policy
-    // service. C36 binds the certificate authority's and a node's identity's.
+    // service. C36 binds the certificate authority's, the registry's and a
+    // node's identity's.
     assert_eq!(well_known::name_of(0x021f), Some("aspis.policy"));
     assert_eq!(well_known::name_of(0x0220), Some("aspis.ca"));
+    assert_eq!(well_known::name_of(0x0221), Some("aspis.registry"));
     assert_eq!(well_known::name_of(0x0231), Some("aspis.identity"));
     assert_eq!(well_known::name_of(0x0004), Some("aspis.rpc.node"));
     assert_eq!(well_known::name_of(0x022c), Some("aspis.rpc.peers"));
@@ -207,12 +234,7 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
-    for (first, last) in [
-        (0x0221, 0x0221),
-        (0x0223, 0x0223),
-        (0x0230, 0x0230),
-        (0x0232, 0x0fff),
-    ] {
+    for (first, last) in [(0x0223, 0x0223), (0x0230, 0x0230), (0x0232, 0x0fff)] {
         assert_eq!(well_known::lookup(first).usage, Use::Spare, "{first:#06x}");
         assert_eq!(well_known::lookup(first).last, last);
     }

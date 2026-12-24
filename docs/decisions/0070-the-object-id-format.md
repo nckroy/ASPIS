@@ -160,7 +160,7 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x021e | reserved | interface | interface | `aspis.pdp` | The policy decision point, asked in AuthZEN's messages ([0019](0019-authzen-decision-protocol.md), rule 2). C31 writes it and C32 serves it. It is published once C39a has used it |
    | 0x021f | reserved | interface | interface | `aspis.policy` | The policy service, which checks each change of a policy, a grant or a schema ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 8, proposed). C33 writes it |
    | 0x0220 | reserved | interface | interface | `aspis.ca` | The realm's certificate authority for calls between nodes, asked for a node's certificate ([0020](0020-realm-certificate-authority.md), rule 6). C36 writes it |
-   | 0x0221 | reserved | interface | spare | — | System interfaces |
+   | 0x0221 | reserved | interface | interface | `aspis.registry` | The realm's registry, through which nodes are approved, listed and removed ([0095](0095-admission-enrollment-and-the-rpc-ca.md), proposed). C36 writes it |
    | 0x0222 | reserved | interface | interface | `aspis.log` | What a server writes into its log ([0042](0042-log-ring-and-panic-path.md), rule 5), and reading the kept logs. C74a writes it |
    | 0x0223 | reserved | interface | spare | — | System interfaces |
    | 0x0224 | reserved | interface | interface | `aspis.tree.record` | The records of the authorization tree ([0084](0084-the-authorization-trees-format.md), rule 9, proposed). It has no methods. C27 writes it, and it is published once C35 has founded the first realm that is kept |
@@ -181,7 +181,9 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x1000 | reserved | type | type | — | Built-in types, such as `aspis.file` and `aspis.principal` |
    | 0x1001 | reserved | type | type | — | The type `aspis.directory` ([0078](0078-the-realm-namespace-and-path-resolution.md)). It has the name of the interface `0x0210`, so the Name column leaves it out: a name there belongs to one number |
    | 0x1002 | reserved | type | type | — | The type `aspis.policy`, of the policy service and what it keeps ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 3, proposed). It has the name of the interface `0x021f`, so the Name column leaves it out too |
-   | 0x1003–0x1fff | reserved | type | type | — | Built-in types |
+   | 0x1003 | reserved | type | type | — | The type `aspis.ca`, of the realm's certificate authority for calls between nodes ([0095](0095-admission-enrollment-and-the-rpc-ca.md), proposed). It has the name of the interface `0x0220`, so the Name column leaves it out too |
+   | 0x1004 | reserved | type | type | — | The type `aspis.registry`, of the realm's registry ([0095](0095-admission-enrollment-and-the-rpc-ca.md), proposed). It has the name of the interface `0x0221`, so the Name column leaves it out too |
+   | 0x1005–0x1fff | reserved | type | type | — | Built-in types |
    | 0x2000–0x7fff | — | — | unassigned | — | |
    | 0x8000 | reserved | node_service | node service | — | The catalog object ([0028](0028-discovery-and-realm-catalog.md), rule 3), not the `aspis.catalog` interface |
    | 0x8001 | reserved | node_service | node service | — | The entropy service |

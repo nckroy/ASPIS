@@ -35,6 +35,14 @@ pub const LAST: u32 = 65_535;
 /// The policy service (C33).
 pub const POLICY_SERVICE: u32 = 1;
 
+/// The certificate authority for calls between nodes (C36), which asks before
+/// it signs a node's certificate.
+pub const CERTIFICATE_AUTHORITY: u32 = 2;
+
+/// The registry (C36). One program serves it and the certificate authority,
+/// with a grant for each.
+pub const REGISTRY: u32 = 3;
+
 /// An object type whose objects a role's holder manages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Managed<'a> {
@@ -68,16 +76,33 @@ impl<'a> Role<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Roles<'a>(&'a [Role<'a>]);
 
-/// The roles that ship. C36 adds the certificate authority's and the
-/// registry's, and C39 the rest.
-pub const SHIPPED: Roles<'static> = Roles(&[Role {
-    number: POLICY_SERVICE,
-    types: &[Managed {
-        name: "aspis.policy",
-        id: Some(well_known::policy_type()),
-    }],
-    may_search: false,
-}]);
+/// The roles that ship. C39 adds the rest.
+pub const SHIPPED: Roles<'static> = Roles(&[
+    Role {
+        number: POLICY_SERVICE,
+        types: &[Managed {
+            name: "aspis.policy",
+            id: Some(well_known::policy_type()),
+        }],
+        may_search: false,
+    },
+    Role {
+        number: CERTIFICATE_AUTHORITY,
+        types: &[Managed {
+            name: "aspis.ca",
+            id: Some(well_known::ca_type()),
+        }],
+        may_search: false,
+    },
+    Role {
+        number: REGISTRY,
+        types: &[Managed {
+            name: "aspis.registry",
+            id: Some(well_known::registry_type()),
+        }],
+        may_search: false,
+    },
+]);
 
 impl<'a> Roles<'a> {
     /// A table with these rows. None if a number is 0, too large or there

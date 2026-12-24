@@ -4,7 +4,9 @@
 //! The table of roles: what ships, and which tables aren't taken.
 
 use aspis_object_id::{Class, ObjectId, Random, Uuid, well_known};
-use aspis_policy::roles::{LAST, Managed, POLICY_SERVICE, Role, Roles, SHIPPED, TYPES};
+use aspis_policy::roles::{
+    CERTIFICATE_AUTHORITY, LAST, Managed, POLICY_SERVICE, REGISTRY, Role, Roles, SHIPPED, TYPES,
+};
 use idl_rt::names::is_name;
 
 const fn row<'a>(number: u32, types: &'a [Managed<'a>]) -> Role<'a> {
@@ -24,14 +26,20 @@ fn id(n: u64, class: Class) -> Option<ObjectId> {
     Some(ObjectId::from_parts(Uuid::MAX, n, 0, class, random))
 }
 
-/// **One row ships, and no test's.** Whoever adds one changes this test.
+/// **Three rows ship, and no test's.** Whoever adds one changes this test.
 #[test]
 fn what_ships() {
-    let policy = [Managed {
-        name: "aspis.policy",
-        id: Some(well_known::policy_type()),
-    }];
-    assert_eq!(SHIPPED.rows(), [row(POLICY_SERVICE, &policy)]);
+    let one = |name, id| [Managed { name, id: Some(id) }];
+    let policy = one("aspis.policy", well_known::policy_type());
+    let ca = one("aspis.ca", well_known::ca_type());
+    let registry = one("aspis.registry", well_known::registry_type());
+    let rows = [
+        row(POLICY_SERVICE, &policy),
+        row(CERTIFICATE_AUTHORITY, &ca),
+        row(REGISTRY, &registry),
+    ];
+    assert_eq!(SHIPPED.rows(), rows);
+    assert_eq!(rows.map(|row| row.number), [1, 2, 3]);
     // It is a table that `new` takes, and each type is a name.
     assert_eq!(Roles::new(SHIPPED.rows()), Some(SHIPPED));
     let mut types = SHIPPED.rows().iter().flat_map(|row| row.types);
