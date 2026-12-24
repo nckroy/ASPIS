@@ -11,7 +11,8 @@
 //! **It also makes a node's first call,** for `node-identity` alone: the two
 //! methods of the group `first_call`. What they take and give goes through
 //! memory that the two threads share for a moment ([`First`]), and stays with
-//! the engine until it is asked for again.
+//! the engine until it is asked for again. A server that has no such memory
+//! serves [`Nodes::WITHOUT_FIRST`], which leaves the two out.
 //!
 //! **A grant is known by a number of this service's,** which the engine
 //! counts what the client has under. It isn't the grant's role, which two
@@ -40,6 +41,7 @@ use idl_rt::{
     cap::CapArg,
     channel::{Ctx, Fail, Request, Responder},
     error::RpcError,
+    meta::{InterfaceMeta, MethodMeta},
     rpc::v1::{errors::detail, types::LimitKind},
     view::Unknown,
 };
@@ -51,6 +53,15 @@ use super::{
 use crate::calls::limits::{BINDS_OF_GRANT, FIRST_ANSWER, FIRST_REQUEST};
 use crate::calls::{NoNode, State, grant_of_manager};
 use crate::peers::tls::THREE;
+
+/// The methods before those of the group `first_call`, which are the last two.
+const BEFORE_FIRST: &[MethodMeta] = {
+    let [before @ .., chain, call] = peers::META.methods else {
+        panic!("no first call");
+    };
+    assert!(chain.number == 4 && call.number == 5 && before.len() == 3);
+    before
+};
 
 /// What a first call's octets go through.
 #[derive(Debug)]
@@ -74,7 +85,7 @@ pub struct Nodes<'a, K: Kernel> {
     /// The accounts of the grants that have asked for something, each at its
     /// number.
     grants: Vec<Client>,
-    first: First<'a, K>,
+    first: Option<First<'a, K>>,
     /// What the engine lent last.
     came: Vec<u8>,
 }
@@ -94,12 +105,23 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         highest_minor: peers::MINOR,
     }];
 
+    /// The same without a node's first call, whose messages are long.
+    pub const WITHOUT_FIRST: [Served; 1] = [Served {
+        meta: &InterfaceMeta {
+            groups: &[],
+            methods: BEFORE_FIRST,
+            ..peers::META
+        },
+        highest_minor: peers::MINOR,
+    }];
+
+    /// Without `first`, a first call finds no place.
     pub fn new(
         caller: Caller<'a, K>,
         engine: CSlot,
         receive: [CSlot; 3],
         changed: CSlot,
-        first: First<'a, K>,
+        first: Option<First<'a, K>>,
     ) -> Self {
         Nodes {
             caller,
@@ -219,9 +241,12 @@ impl<'a, K: Kernel> Nodes<'a, K> {
         let Caller {
             kernel: k, space, ..
         } = &self.caller;
+        let Some(First { copier, .. }) = &mut self.first else {
+            space.discard(k, from);
+            return Err(no_first(NotFirst::NoPlace));
+        };
         let copied = length.filter(|n| *n <= most).is_some_and(|n| {
             self.came.resize(n, 0);
-            let copier = &mut self.first.copier;
             let piece = usize::try_from(k.longest(copier)).unwrap_or(usize::MAX);
             let mut at = 0;
             self.came.chunks_mut(piece.max(1)).all(|part| {
@@ -407,7 +432,10 @@ impl<K: Kernel> peers::Server for Asked<'_, '_, K> {
     ) -> Result<methods::first_call::Reply<'a>, Failed<'a>> {
         let grant = self.joins()?;
         let length = u32::try_from(req.request.len()).map_err(|_| internal())?;
-        let with = self.nodes.first.request.put(&req.request);
+        let Some(First { request, .. }) = &mut self.nodes.first else {
+            return Err(no_first(NotFirst::NoPlace));
+        };
+        let with = request.put(&req.request);
         let with = with.map_err(|_| internal())?;
         let ask = Ask::FirstCall { grant, length };
         let got = self.nodes.first(&ask, Some(with), FIRST_ANSWER as usize);

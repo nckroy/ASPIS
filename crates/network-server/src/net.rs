@@ -130,20 +130,6 @@ impl Lost {
     }
 }
 
-impl core::fmt::Display for Note {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Note::Open { port } => write!(f, "it can use the network, on UDP port {port}"),
-            Note::Lost(why) => f.write_str(match why {
-                Lost::Session => "the IP server is gone",
-                Lost::NotOpen => "the IP server gives no flow",
-                Lost::Moved => "the network has changed",
-                Lost::Wrong => "the IP server gave an answer that can't be",
-            }),
-        }
-    }
-}
-
 /// A few of something, in their order.
 #[derive(Clone, Copy, Debug)]
 struct List<T, const N: usize> {

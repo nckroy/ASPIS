@@ -229,10 +229,18 @@ fn productions_watch_over_itself() {
     assert!(!watched(Table::Devices) && !watched(Table::Faults));
 }
 
-/// All of M3 fits on one core, by the real check, in a test build's image,
-/// which takes the most.
+/// What a node with one core starts fits there, by the real check, in a test
+/// build's image, which takes the most. The network server doesn't, so it is
+/// left out, and nothing else is.
 #[test]
-fn m3_fits_one_core() {
+fn a_node_with_one_core_has_room() {
+    let left_out: Vec<String> = manifest(entries::production())
+        .entries
+        .iter()
+        .filter(|e| e.fewest_cores > 1)
+        .map(|e| format!("{} {}", &*e.name, e.fewest_cores))
+        .collect();
+    assert_eq!(left_out, ["network-server 2"]);
     // Whether it fits with `rest` more.
     let fits = |rest: u32| {
         let stand_in = |share| {
@@ -250,14 +258,18 @@ fn m3_fits_one_core() {
         check(&m, &one).map(drop).map_err(|r| r.reason)
     };
     assert_eq!(fits(0), Ok(()));
-    // What is left, in tenths of a percent. It is told, not held to: 86.0%
+    // What is left, in tenths of a percent. It is told, not held to: 99.9%
     // is taken when all goes by the plans.
     let left = (1..=1_000).take_while(|&n| fits(n).is_ok());
     let left = left.last().unwrap_or(0);
     let past = fits(left + 1).expect_err("a core has an end");
     assert_eq!(past, Reason::CoreFull { core: 0, cores: 1 });
     let taken = 1_000 - left;
-    println!("M3 takes {}.{}% of one core", taken / 10, taken % 10);
+    println!(
+        "Production takes {}.{}% of one core",
+        taken / 10,
+        taken % 10
+    );
 }
 
 /// The power key's driver tells the root server of a press, so it has the route
@@ -307,6 +319,7 @@ fn the_boot_tests_tables_pass() {
         test_display::PROGRAM,
         PDP,
         "ip-server",
+        "network-server",
         entries::time::TIME_SERVICE,
         "pl031",
         entries::names::PROGRAM,
@@ -492,7 +505,8 @@ fn the_memory_servers_row() {
 
 /// The name service looks for its endpoint by the row's name, and has no
 /// other capability of its own. In production only the time service, the
-/// clock's driver and the IP server come after it, and it starts once the entropy gate is open.
+/// clock's driver, the IP server and the network server come after it, and it
+/// starts once the entropy gate is open.
 #[test]
 fn the_name_services_row() {
     let program = entries::names::PROGRAM;
@@ -502,8 +516,14 @@ fn the_name_services_row() {
         .iter()
         .map(|e| e.name.to_string())
         .collect();
-    let at = order.len().checked_sub(4).expect("four at least");
-    let after = [entries::names::NAMES, "time", "pl031", "ip-server"];
+    let at = order.len().checked_sub(5).expect("five at least");
+    let after = [
+        entries::names::NAMES,
+        "time",
+        "pl031",
+        "ip-server",
+        "network-server",
+    ];
     assert_eq!(order[at..], after);
     let last = find(&production, entries::names::NAMES);
     let gate = condition(entries::entropy::GATE);
@@ -988,13 +1008,68 @@ fn the_ip_servers_row() {
     assert_eq!(e.jobs.keep_pages, 1);
     let at = |name: &str| find(&m, name).thread.priority;
     assert!(at("ip-server") > 127 && at("ip-server") < at("virtio-net"));
-    // It is the last, and doesn't hold the boot or the node.
-    let last = m.entries.iter().last().expect("one");
-    assert_eq!(&*last.name, "ip-server");
+    // Only its client comes after it, and it doesn't hold the boot or the
+    // node.
+    let names: Vec<String> = m.entries.iter().map(|e| e.name.to_string()).collect();
+    assert!(names.ends_with(&["ip-server".into(), "network-server".into()]));
     assert_eq!(e.on_late, OnLate::GoOn);
     assert!(!e.critical && e.class == types::Class::Restart);
     // The root server asks it, and gives it more than twice its longest turn.
     assert!(e.lifecycle && e.liveness_ms.is_some_and(|ms| ms > 2 * 14_000));
+}
+
+/// The network server looks for what its row gives by the row's names, never
+/// borrows, runs below the servers that it calls, and has the shares that its
+/// threads ask for.
+#[test]
+fn the_network_servers_row() {
+    use aspis_network_server::serving::{ASKER, CORE, ENGINE, MAIN, NET, WORKER, WORKERS};
+    let m = manifest(entries::production());
+    let e = find(&m, "network-server");
+    let file = programs_dir().join("network-server/src/main.rs");
+    let text = std::fs::read_to_string(file).expect("read");
+    let grants: Vec<String> = e.grants.iter().map(|g| g.name.to_string()).collect();
+    assert_eq!(grants, ["net", "entropy", "time"]);
+    for name in grants {
+        assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+    }
+    let net = e.grants.iter().next().expect("the first");
+    assert_eq!(net.role, Some(aspis_net::policy::NETWORK_SERVER.role));
+
+    assert_eq!((e.jobs.pages, e.jobs.limit_pages), (3_840, 3_840));
+    assert_eq!(e.jobs.table_bits, 10);
+    assert!(e.never_debug && !e.critical);
+    assert_eq!(e.on_late, OnLate::GoOn);
+
+    let at = |name: &str| find(&m, name).thread.priority;
+    let first = MAIN.priority;
+    assert_eq!((e.thread.priority, e.thread.max_priority), (first, first));
+    assert!(
+        [ENGINE, NET, WORKER, ASKER]
+            .iter()
+            .all(|s| s.priority <= first)
+    );
+    assert!(first < at("ip-server"), "it calls the IP server");
+    assert!(ASKER.priority < at("entropy") && ASKER.priority < at("time"));
+
+    // The kernel refuses a thread more than what the others leave.
+    let share = e.jobs.shares.iter().next().expect("a share");
+    let threads = [MAIN, ENGINE, NET, ASKER].into_iter();
+    let threads = threads.chain([WORKER; WORKERS]);
+    let all: u32 = threads
+        .map(|s| s.budget_us * (share.period_us / s.period_us))
+        .sum();
+    assert_eq!((share.core, share.budget_us), (CORE, all));
+}
+
+/// No manager of a production node is open to other nodes yet, and none takes
+/// what comes from them (ADR 0093, proposed).
+#[test]
+fn production_gives_nothing_to_other_nodes() {
+    for e in manifest(entries::production()).entries.iter() {
+        assert!(e.grants.iter().all(|g| !g.remote), "{:?}", e.name);
+        assert!(e.serves.iter().all(|s| !s.remote), "{:?}", e.name);
+    }
 }
 
 /// The time service's row says what the service itself expects.

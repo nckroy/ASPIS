@@ -33,6 +33,8 @@ aspis-names = { workspace = true, features = ["kept"] }
 aspis-time.workspace = true
 # The IP server's share and its endpoint, and the roles of its clients.
 aspis-ip-server.workspace = true
+# The network server's shares and its endpoint.
+aspis-network-server.workspace = true
 aspis-net = { workspace = true, features = ["test-flows"] }
 # What a spawn of each executable writes and makes.
 aspis-elf.workspace = true

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entry of the IP server, which owns the node's network card (ADR
-//! 0089, proposed; C75).
+//! The entries of the IP server, which owns the node's network card (ADR
+//! 0089, proposed; C75), and of the network server, which carries calls
+//! between nodes over it (ADR 0093, proposed; C29).
 //!
-//! **It comes after everything that needs no network.** It waits for the
+//! **The IP server comes after everything that needs no network.** It waits for the
 //! PCIe driver, since the device manager has asked for the card's driver by
 //! then, or there is no card. The grant `net` then has it wait for that
 //! driver. On a node with no card, or whose driver is late or ends, the root
@@ -12,14 +13,25 @@
 //!
 //! **It is ready without a network,** and reports the detail 1 once it can
 //! be used.
+//!
+//! **The network server comes right after it,** and isn't started without it.
+//! A node with one core leaves it out: the full system needs two cores or
+//! more. It is ready without an identity, a date or a peer, and does nothing until
+//! it has them. No manager is given to other nodes yet: whoever adds a grant
+//! for them marks it [`remote`](Entry::remote).
 
 use aspis_devices::entries::PCIE;
 use aspis_interfaces::aspis::entropy::v1 as entropy;
 use aspis_interfaces::aspis::net::link::v1 as link;
+use aspis_interfaces::aspis::net::udp::v1 as udp;
+use aspis_interfaces::aspis::time::v1 as time;
 use aspis_ip_server::serving::{BUDGET_US, CORE, ENDPOINT, PERIOD_US, PRIORITY};
+use aspis_net::policy;
+use aspis_network_server::serving as peers;
 
 use super::devices::{LINK, VIRTIO_NET};
 use super::entropy::{ENTROPY, GATE, MAIN};
+use super::time::TIME;
 use crate::table::{Entry, Resource, StopPhase, Thread, allows, condition, ready};
 
 /// The entry's name, and its executable's.
@@ -43,9 +55,12 @@ const LIVENESS_MS: u32 = 30_000;
 /// once, but after the turn that it is in. That took up to 910 ms, on a laptop
 /// whose cores had many times more to do than they could.
 const STOPS_MS: u32 = 5_000;
+/// The network server writes to every page of its memory before it is ready,
+/// at a tenth of a core.
+const PEERS_READY_WITHIN_MS: u32 = 30_000;
 
 pub fn entries() -> Vec<Entry> {
-    vec![ip_server()]
+    vec![ip_server(), network_server()]
 }
 
 /// The IP server. When it ends, it is started again, and its keep page gives
@@ -82,4 +97,59 @@ pub fn ip_server() -> Entry {
         .liveness_ms(LIVENESS_MS)
         .stop_within_ms(STOPS_MS)
         .stops(StopPhase::Server)
+}
+
+/// The network server's entry, and its executable.
+pub const NETWORK_SERVER: &str = "network-server";
+
+/// The pages that a run may use. It never borrows either, and every page that
+/// it has is there before it is ready. The engine's heap takes 2,816 of them,
+/// and the bodies of long messages, on their way from memory to memory, 384.
+/// In all it had 3,608 when it was ready (measured in QEMU).
+const PEERS_PAGES: u32 = 3_840;
+
+/// The network server. A crash ends the calls to other nodes and every
+/// session with them, and it is started again.
+///
+/// It is never dumped: its memory holds the keys of its connections.
+///
+/// **A node with one core leaves it out.** Beside the other servers, one core
+/// has no room for it, and nobody on the node needs it to work.
+pub fn network_server() -> Entry {
+    let main = peers::MAIN;
+    let thread = Thread::on(peers::CORE).priority(main.priority);
+    Entry::server(NETWORK_SERVER, NETWORK_SERVER)
+        .fewest_cores(2)
+        .waits_for(condition(GATE))
+        .thread(thread.budget_us(main.budget_us, main.period_us))
+        .share(peers::CORE, peers::BUDGET_US, peers::PERIOD_US)
+        .serves(peers::ENDPOINT, main.priority)
+        .grant(
+            "net",
+            IP_SERVER,
+            ENDPOINT,
+            Some(policy::NETWORK_SERVER.role),
+            vec![allows(udp::ID, udp::META.major, None)],
+        )
+        .grant(
+            "entropy",
+            ENTROPY,
+            MAIN,
+            None,
+            vec![allows(entropy::ID, entropy::META.major, Some(&["draw"]))],
+        )
+        .grant(
+            "time",
+            TIME,
+            aspis_time::service::ENDPOINT,
+            None,
+            vec![allows(time::ID, time::META.major, Some(&["read"]))],
+        )
+        .route("log", Resource::LogWrite)
+        .table_bits(10)
+        .pages(PEERS_PAGES, PEERS_PAGES)
+        .pieces(20, 19)
+        .ready_within_ms(PEERS_READY_WITHIN_MS)
+        .may_be_late()
+        .never_debug()
 }

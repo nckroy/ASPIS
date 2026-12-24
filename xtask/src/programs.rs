@@ -174,7 +174,7 @@ pub const KEY_SERVICE: Program = program("aspis-key-service", "key-service");
 /// cargo of their own: one build has one set of features for each library, and
 /// a library that uses `alloc` can't be linked into a program without an
 /// allocator, as all others are.
-const HEAP_PROGRAMS: &[Program] = &[KEY_SERVICE, TEST_ENTRY_KEYS];
+const HEAP_PROGRAMS: &[Program] = &[KEY_SERVICE, TEST_ENTRY_KEYS, NETWORK_SERVER];
 
 /// The policy decision point (C26a).
 const PDP: Program = program("aspis-pdp", "pdp");
@@ -202,6 +202,13 @@ const IP_SERVER: Program = program("aspis-ip-server-program", "ip-server");
 /// The flows of its tests' clients, which a test build alone has.
 const TEST_FLOWS: &str = "aspis-ip-server-program/test-flows";
 
+/// The network server (C29). The crate with its parts has the shorter name.
+///
+/// **It is built by a cargo of its own** ([`apart`]), since QUIC turns on
+/// `aspis-crypto/quic`. Built beside it, every program would have AES-128 (ADR
+/// 0069, rule 2).
+const NETWORK_SERVER: Program = program("aspis-network-server-program", "network-server");
+
 /// The production image's programs: the root server, and the executables of
 /// the boot manifest's entries.
 const PRODUCTION: &[Program] = &[
@@ -221,6 +228,7 @@ const PRODUCTION: &[Program] = &[
     TIME_SERVICE,
     PL031,
     IP_SERVER,
+    NETWORK_SERVER,
 ];
 
 /// The test image's programs: the test root program, as the root server;
@@ -368,6 +376,7 @@ pub const SERVERS_TEST: &[Program] = &[
     TIME_SERVICE,
     PL031,
     IP_SERVER,
+    NETWORK_SERVER,
     TEST_DEVICE,
     TEST_ENTRY,
 ];
@@ -545,6 +554,17 @@ pub struct Built {
     pub file: PathBuf,
 }
 
+/// The programs without `std`, in the groups that a cargo builds at once:
+/// those without a heap, the [`HEAP_PROGRAMS`] but [`NETWORK_SERVER`], and that
+/// one. No group is empty.
+pub fn apart(list: &[Program]) -> Vec<Vec<Program>> {
+    let has_quic = |p: &Program| p.package == NETWORK_SERVER.package;
+    let (quic, others): (Vec<Program>, Vec<Program>) = list.iter().copied().partition(has_quic);
+    let (heap, plain) = others.into_iter().partition(Program::has_heap);
+    let groups = [plain, heap, quic].into_iter();
+    groups.filter(|g| !g.is_empty()).collect()
+}
+
 /// Builds `list`, programs of `flavor`'s (module docs), and returns the
 /// files they were copied to, `build/<flavor>/programs/<name>.elf`, in
 /// the list's order, each followed by its dirty-tail copy if it has
@@ -557,11 +577,9 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
     }
     let (with_std, without): (Vec<Program>, Vec<Program>) =
         list.iter().copied().partition(Program::has_std);
-    let (heap, plain): (Vec<Program>, Vec<Program>) =
-        without.iter().copied().partition(Program::has_heap);
-    // Both write into one directory, so what one build of a package leaves
-    // under its name, the other replaces.
-    for list in [plain, heap].iter().filter(|l| !l.is_empty()) {
+    // All write into one directory, so what one build of a package leaves
+    // under its name, the others replace.
+    for list in &apart(&without) {
         let mut cmd = cargo(
             &root(),
             &target_dir(flavor),

@@ -10,22 +10,32 @@
 
 /// The packages, by their folders. **A package whose code comes to hold a
 /// secret goes onto this list in the same change**, and a program with its
-/// entry in the boot manifest. Storage has the disk's key,
-/// and `aspis-unlock` the passphrase that opens it.
+/// entry in the boot manifest. Storage has the disk's key, `aspis-unlock` the
+/// passphrase that opens it, and the network server the keys of its
+/// connections, with the random numbers that they are made of.
 pub const PACKAGES: &[&str] = &[
     "crates/ceremony",
     "crates/crypto",
     "crates/entropy",
     "crates/key-sessions",
     "crates/keys",
+    "crates/network-server",
+    "crates/quic",
     "crates/random",
+    "crates/rpc",
     "crates/seal",
     "crates/storage",
     "crates/unlock",
     "programs/entropy-service",
     "programs/key-service",
+    "programs/network-server",
     "programs/storage-server",
 ];
 
 /// The executables among them that a table of the boot manifest has.
-pub const PROGRAMS: &[&str] = &["entropy-service", "key-service", "storage-server"];
+pub const PROGRAMS: &[&str] = &[
+    "entropy-service",
+    "key-service",
+    "network-server",
+    "storage-server",
+];

@@ -90,6 +90,7 @@ members = [
     "programs/virtio-blk",
     "programs/virtio-net",
     "programs/ip-server",
+    "programs/network-server",
     "programs/virtio-rng",
     "programs/bootfb",
     "programs/entropy-service",

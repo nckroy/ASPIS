@@ -3658,10 +3658,17 @@ const RUNS: &[Run] = &[
         ..SERVERS
     },
     QUIET,
+    // A node with one core leaves the network server out, and says so.
     Run {
         name: "quiet-1-core",
         config: "max-v3",
         smp: 1,
+        require: &[
+            "not started network-server: it needs 2 cores, and this node has fewer",
+            "the watchdog is armed for 60000 ms, by watchdog run 1",
+            "names run 1 answered after ",
+            "ip-server run 1 answered after ",
+        ],
         when: When::Nightly,
         ..QUIET
     },

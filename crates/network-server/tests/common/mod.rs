@@ -533,7 +533,6 @@ impl Host for Seat {
         self.shown.woken.set(self.shown.woken.get() + 1);
     }
     fn note(&mut self, note: Note) {
-        let _ = note.to_string();
         self.shown.notes.borrow_mut().push(note);
     }
 }

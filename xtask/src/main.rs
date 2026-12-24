@@ -1469,10 +1469,10 @@ fn crypto_tests() {
     );
 }
 
-/// What the drivers, the time service and the IP server say in every production
-/// boot, before the boot is complete or after it, and what the root server says
-/// once it has armed the watchdog.
-const DRIVERS_READY: [&str; 10] = [
+/// What the drivers, the time service, the IP server and the network server say
+/// in every production boot, before the boot is complete or after it, and what
+/// the root server says once it has armed the watchdog.
+const DRIVERS_READY: [&str; 12] = [
     "pcie: ready: 4 functions, scanned in ",
     "virtio-blk: ready: ",
     "virtio-net: ready: the link is up, behind an IOMMU",
@@ -1490,6 +1490,9 @@ const DRIVERS_READY: [&str; 10] = [
     "the watchdog is armed for 60000 ms, by watchdog run 1",
     // From QEMU's user network, which announces this prefix.
     "ip-server: has the address fec0::",
+    // It has no identity before C36 (C29).
+    "network-server: ready: ",
+    "network-server run 1 reports waiting, detail 0, for its identity",
 ];
 
 /// How a production node ends when its power key is pressed, which is the only
@@ -2019,6 +2022,7 @@ fn qemu_tests(shard: Option<usize>) {
                 "ready names run 1".into(),
                 "ready time run 1".into(),
                 "ready ip-server run 1".into(),
+                "ready network-server run 1".into(),
             ],
             screenshot: Some(build_dir().join(format!("screen-{config}.png"))),
             // The display driver has the framebuffer mapped by now, and has
@@ -3945,8 +3949,18 @@ fn lint() {
     // with no program: its entry point, exit trap and start are target
     // code, and its test trap module exists only in test builds
     // (`cfg(aspis_test_build)`). The time service reads the build's date.
-    for flavor in [Flavor::Production, Flavor::Test] {
-        let list = programs::programs(flavor);
+    // The network server on its own, as it is built (`programs::apart`).
+    for (flavor, list) in [Flavor::Production, Flavor::Test]
+        .into_iter()
+        .flat_map(|flavor| {
+            let groups = programs::apart(programs::programs(flavor));
+            groups
+                .into_iter()
+                .enumerate()
+                .map(move |(i, g)| ((flavor, i), g))
+        })
+    {
+        let (flavor, group) = flavor;
         let mut c = cargo();
         c.args(["clippy", "--locked", "--profile", "user"])
             .args(["--target", "aarch64-unknown-none", "-p", "aspis-rt"])
@@ -3962,7 +3976,7 @@ fn lint() {
         for p in list {
             c.args(["-p", p.package]);
         }
-        if flavor == Flavor::Test {
+        if flavor == Flavor::Test && group == 0 {
             let more = programs::KERNEL_FUZZ
                 .iter()
                 .chain(programs::BOOT_TEST_MEMORY)
@@ -3984,7 +3998,10 @@ fn lint() {
             }
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
-        // Those with a heap, which are built apart (`programs::build`).
+        if group > 0 {
+            continue;
+        }
+        // Those with a heap that no list above has (`programs::apart`).
         let heap: Vec<_> = match flavor {
             Flavor::Production => vec![programs::KEY_SERVICE],
             Flavor::Test => programs::KEYS_TEST

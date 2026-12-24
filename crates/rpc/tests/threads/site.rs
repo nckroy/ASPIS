@@ -564,7 +564,7 @@ impl Town {
 
         let main = node.thread(&k);
         let caller = desk::caller(&main, mains, desk::PREFIXES[1]);
-        let service = Nodes::new(caller.clone(), asks, takes, seen, first);
+        let service = Nodes::new(caller.clone(), asks, takes, seen, Some(first));
         let parts = ServerParts {
             endpoint: desk,
             reply,

@@ -625,6 +625,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-network-server-program"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-log",
+ "aspis-net",
+ "aspis-network-server",
+ "aspis-random",
+ "aspis-rpc",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-network-time"
 version = "0.1.0"
 dependencies = [
@@ -1309,6 +1327,7 @@ dependencies = [
  "aspis-memory",
  "aspis-names",
  "aspis-net",
+ "aspis-network-server",
  "aspis-object-id",
  "aspis-spawn",
  "aspis-storage",
