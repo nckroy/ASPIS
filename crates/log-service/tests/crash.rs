@@ -144,13 +144,15 @@ fn check(run: &Run, image: Image, point: usize, room: &mut Room, goes_on: bool) 
     assert!(new.boot > highest);
 }
 
-/// The node loses its power at each write of the disk's.
-#[test]
-fn a_crash_at_each_write_loses_no_stored_line() {
+/// The threads that share the seeds.
+const THREADS: usize = 4;
+
+/// The crashes of every fourth seed from this one on.
+fn crashes_from(first: u64) -> usize {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
     let new = formatted(&mut room, BLOCKS);
     let mut points = 0;
-    for seed in 0..runs(60) {
+    for seed in (first..runs(60)).step_by(THREADS) {
         // A new disk first, and then one that has a log.
         let (mut image, mut said) = (new.clone(), Said::new());
         for (boot, commits) in [(0, 3), (1, 9)] {
@@ -170,6 +172,18 @@ fn a_crash_at_each_write_loses_no_stored_line() {
             said = run.said;
         }
     }
+    points
+}
+
+/// The node loses its power at each write of the disk's.
+#[test]
+fn a_crash_at_each_write_loses_no_stored_line() {
+    let points: usize = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..THREADS as u64)
+            .map(|first| s.spawn(move || crashes_from(first)))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
     println!("{points} crashes");
     assert!(points > 100);
 }
