@@ -2090,15 +2090,17 @@ const BOOT_LOOP: Run = Run {
         expect: "the node stays as it is and waits for a person",
     },
     // Past the watchdog's two timeouts.
-    linger_ms: 6_500,
+    linger_ms: 10_500,
     ..EMPTY
 };
 
 /// The boot thread hangs, and the hardware resets the node. The next boot says
-/// that the last one ended without a word, and goes well.
+/// that the last one ended without a word, and goes well. [`HUNG_KERNEL`] shows
+/// the same with every change.
 const HUNG: Run = Run {
     name: "hung",
     images: Images::Watched,
+    when: When::Nightly,
     require: &["1 boots in a row before this one didn't settle"],
     reject: &["user:1: rebooting: ", REQUEST],
     script: &[
@@ -2112,8 +2114,8 @@ const HUNG: Run = Run {
         after: SILENT,
         expect: ARMED,
     },
-    // The second boot's watchdog is petted.
-    linger_ms: 8_000,
+    // The second boot's watchdog is petted: its two timeouts are over.
+    linger_ms: 11_000,
     ..EMPTY
 };
 
@@ -2121,6 +2123,7 @@ const HUNG: Run = Run {
 /// nothing to do: the boot thread asks it before each pet.
 const HUNG_KERNEL: Run = Run {
     name: "hung-kernel",
+    when: When::Change,
     once: &[" hasn't done "],
     script: &[
         (ARMED, "hang kernel"),
@@ -2166,6 +2169,8 @@ const HUNG_SHUTDOWN: Run = Run {
 
 /// The boot thread hangs in each boot. After three resets by the hardware the
 /// next boot leaves the watchdog off, and is there well past its two timeouts.
+/// It can do without the watchdog's driver then: that faults in each run until
+/// it stays stopped, and the node still starts what ends.
 const WATCHDOG_LOOP: Run = Run {
     name: "watchdog-loop",
     when: When::Nightly,
@@ -2175,6 +2180,25 @@ const WATCHDOG_LOOP: Run = Run {
         (ARMED, "hang boot"),
         (ARMED, "hang boot"),
         (LIMITED, ""),
+        (COMPLETE, ""),
+        (
+            "ever:the watchdog is off, by watchdog run 1",
+            "fault watchdog",
+        ),
+        ("the watchdog is off, by watchdog run 2", "fault watchdog"),
+        ("the watchdog is off, by watchdog run 3", "fault watchdog"),
+        ("the watchdog is off, by watchdog run 4", "fault watchdog"),
+        (
+            "watchdog ended 4 times in 60 s, and stays stopped",
+            "restart last",
+        ),
+        ("ready last run 2", ""),
+    ],
+    reject: &[
+        "user:1: rebooting: ",
+        REQUEST,
+        "nothing more starts",
+        "may still reset this node",
     ],
     times: &[(ARMED, 3), (SILENT, 3), (LIMITED, 1)],
     end: End::Boots {
@@ -2367,7 +2391,7 @@ const MEMORY_STOPPED: Run = Run {
 };
 
 /// What the root server says once the watchdog is armed, in these runs.
-const ARMED: &str = "the watchdog is armed for 3000 ms, by watchdog run 1";
+const ARMED: &str = "the watchdog is armed for 5000 ms, by watchdog run 1";
 /// What a boot says that may not restart the node.
 const LIMITED: &str = "so this node won't restart by itself, and its watchdog stays off";
 

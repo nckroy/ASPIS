@@ -47,11 +47,13 @@
 //! - [`Table::Loop`], [`Table::Watched`] and [`Table::Unwatched`]: a node
 //!   that restarts itself, in order or by its watchdog (C73). They have the
 //!   device manager and the watchdog's driver as a production image has them,
-//!   but for a timeout of 3 s, or no watchdog, and no PCIe driver.
+//!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
 
 use aspis_boot::check::{KEEP_ORIGINAL, NETWORK_ROLE, POOL_ORIGINALS, SERVICE_LIMIT};
 use aspis_boot::manifest::types;
 use aspis_boot::manifest::types::{Class, Manifest};
+use aspis_boot::plan::SLOW_ANSWER_MS;
+use aspis_boot::watchdog::PETS;
 use aspis_devices::entries::WATCHDOG;
 use aspis_interfaces::aspis::base::v1 as base;
 use aspis_interfaces::aspis::directory::v1 as directory;
@@ -917,7 +919,18 @@ fn supervise() -> Vec<(&'static str, Entry)> {
 /// out, in milliseconds: the hardware resets the node after two of them. A
 /// production node's waits longer, but there the PCIe driver has more time to
 /// be ready, and nobody waits for the reset.
-const WATCH_MS: u32 = 3_000;
+///
+/// The run `hung-kernel` needs a line of the boot thread's before that reset,
+/// and only one. It comes 5 s (`SLOW_ANSWER_MS`) after the thread asked for the
+/// next pet, a quarter of this time after the last: so 3.7 s before the reset,
+/// on a machine that takes no time itself. The next line would come 1.2 s after
+/// it.
+const WATCH_MS: u32 = 5_000;
+const _: () = {
+    let (watch, slow) = (WATCH_MS as u64, SLOW_ANSWER_MS);
+    let asked = watch / PETS;
+    assert!(asked + slow + 3_000 <= 2 * watch && asked + 2 * slow > 2 * watch);
+};
 
 /// The watchdog's driver, and the device manager that asks for it.
 fn watched() -> [Entry; 2] {
