@@ -1763,9 +1763,9 @@ const MEMORY: Run = Run {
     ..EMPTY
 };
 
-/// The limit of the tables `memory` and `attack`, in seconds: over three times
-/// the 88 s that the longest took on a developer's machine. CI's runners take
-/// two to three times as long as that.
+/// The limit of the tables `memory`, `attack` and `names-kept`, in seconds:
+/// over three times the 88 s that the longest took on a developer's machine.
+/// CI's runners take two to three times as long as that.
 const LONG: u64 = 300;
 
 /// A script's step that waits for a whole boot with the passphrase and the
@@ -3961,6 +3961,9 @@ const NAMES: Run = Run {
 ///
 /// The authority of the node comes from the command line
 /// (`programs/name-service/src/authority.rs`).
+///
+/// On the development Mac the first boot took 49 s and the second 28 s, on
+/// 2026-12-24. The limit is four times the longer one, and a third more.
 const NAMES_KEPT: Run = Run {
     name: "names-kept",
     images: Images::NamesKept,
@@ -3994,6 +3997,8 @@ const NAMES_KEPT: Run = Run {
         ("names: start: read ", 3),
         ("ended lives ", 0),
     ],
+    script_step: LONG - 10,
+    limit_s: LONG,
     end: End::Off(OPERATOR),
     off_within_s: 60,
     store: Some(Store::Names(&NAMES_FOUND)),
@@ -4018,6 +4023,8 @@ const NAMES_FOUND: Run = Run {
         ("names: start: found the root", 1),
         (TWICE, 0),
     ],
+    script_step: LONG - 10,
+    limit_s: LONG,
     end: End::Off(OPERATOR),
     off_within_s: 60,
     ..EMPTY
