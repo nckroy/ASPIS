@@ -36,20 +36,22 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 
 ## Decision
 
-**What is built.** C34a's interfaces and logic are built and tested on the host: `interfaces/aspis/time/` and `crates/time` (`aspis-time`). So are the check of public certificates and the client for public time servers, of C34c: `crates/public-cert` and `crates/nts`. So are its TLS, `crates/tls` (`aspis-tls`, shared with C29), its way through the IP server ([0089](0089-node-networking.md), rule 1, proposed), and all of the program `network-time` but its entry point: the library `crates/network-time` (`aspis-network-time`). On the host, that library gets the time over a modeled link from servers written for the tests, and the clock's logic takes it. **No program uses any of this yet, so no node asks a time server.** The time service, the PL031's driver and the stored object come with the rest of C34a, after the root server, the drivers and the storage server. The program itself comes with the rest of C34c. Nothing of C34b is built.
+**What is built.** C34a is: the interfaces in `interfaces/aspis/time/`, the logic in `crates/time` (`aspis-time`), the time service, `programs/time-service`, and the driver of the PL031, `programs/pl031`. A production image starts both, and QEMU's tests run them. **But a production node keeps no time over a restart yet.** The service's record needs a storage server, and no production image has one until a node's disk key is handed over (C22). It also needs the node's UUID, which the key service is to make (C25). Until both are there, the service gets no grant on storage in production, and somebody has to vouch for the time after each start. Before M6 an ordinary image has no way to ask a person, so in practice such a node has no date. In test builds the record is stored, under the test authority.
 
-| Rule | Whose | Built on the host | Not built |
+The logic of C34c is built and tested on the host: the check of public certificates and the client for public time servers, `crates/public-cert` and `crates/nts`; its TLS, `crates/tls` (`aspis-tls`, shared with C29); its way through the IP server ([0089](0089-node-networking.md), rule 1, proposed); and all of the program `network-time` but its entry point: the library `crates/network-time` (`aspis-network-time`). On the host, that library gets the time over a modeled link from servers written for the tests, and the clock's logic takes it. **No program uses any of this yet, so no node asks a time server.** The program itself comes with the rest of C34c. Nothing of C34b is built.
+
+| Rule | Whose | Built | Not built |
 |---|---|---|---|
 | 1. The date | C34a | The type and its check, and its use in the tree's records | A program that stores a date, and a published interface that uses the type |
-| 2. The time service | C34a | The interface, the states, the client | The service |
-| 3. The first node's time | C34a, C34c | What a confirmation and an agreement do | The screen that asks a person (C35), and the program that asks servers |
+| 2. The time service | C34a | The interface, the states, the client, and the service, in production too | |
+| 3. The first node's time | C34a, C34c | What a confirmation and an agreement do, and the service that takes them | The screen that asks a person (C35), and the program that asks servers |
 | 4. The first call | C34b | | All of it |
-| 5. The floor and the window | C34a | The rules, the record's form, its reading and writing | The driver, the stored object |
+| 5. The floor and the window | C34a | The rules, the driver, and the stored record in test builds | The stored record in production: it waits for a storage entry (C22) and the node's UUID (C25) |
 | 6. Several sources | C34b | | All of it |
 | 7. Tolerance | C34a | The leeway | Its users: C29, C36, C37 |
-| 8. What waits | Each chunk in the table | | All of it |
+| 8. What waits | Each chunk in the table | The boot, which goes on without a time | The rest |
 | 9. Leases | C40, C50 | | All of it |
-| 10. Tests | C34a, C34b, C34c | The seeded tests, with public servers that lie | QEMU's part, the hook, lying servers of the realm |
+| 10. Tests | C34a, C34b, C34c | The seeded tests, with public servers that lie; QEMU's clock at another date; the hook | Lying servers of the realm |
 | 11. Public time servers | C34c | The check of certificates, the protocols, the choice, the rounds, what the time service does, TLS, the IP server's part, and the program's loop | The program itself, its entry in the boot manifest, the ceremony's wait. No real server was asked by it |
 
 1. **One type for a date.**
@@ -100,6 +102,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
      - around a confirmation, give an offset that is wrong by any amount. It has to tell the same lie before the question, beside the answer and after it, and the person has to confirm a time that the clock doesn't show. One false reading isn't enough. **Such an offset outlives the driver that lied:** when the clock then says the truth, that is a jump, but a new run believes it;
      - **at a start, choose any time from the floor to 400 days above it.** The floor follows, and is stored. It can do that again at the next start. On a first node only a person who looks can tell, and `go_back` undoes it.
    - **What is stored** is the floor, in seconds, and how to trust the hardware clock: its offset and the offset's error. It is attribute `0x100` of the node's own object `0xf002`, which has size 0, so no memory is mapped from it. Its manager's number in the store is `0x0218`, the interface's own.
+   - **Nobody who calls the time service waits for the disk.** A second thread of the service, the *keeper*, reads and writes the record, and only it calls storage. The main thread hands it what to write, and looks once a second for what became of it. So `confirm` answers before the record is on the disk, and `durable` says when it is. The keeper keeps one session with the storage server, and makes another only when that one is gone.
    - **A record that nobody has read isn't overwritten,** since it may hold a higher floor. Only a person's confirmation or an agreement of public servers may replace one that can't be read: one that doesn't decode, or one that the store calls damaged twice. The damaged record may have held a higher floor, which is then lost. But without the servers' part in this, a node that has nobody to confirm a time could store nothing any more. A failed try is repeated after 5 seconds, then after twice as long each time, up to 5 minutes, for as long as the service runs. During the first try, at most 120 seconds, `confirm` and `agreed` are refused as `loading`.
    - **A stored record may arrive after a confirmation,** when the disk or the node's identity was late. Then the record's trust is dropped, and its floor is held against **the latest that it could be when the person confirmed, as it was then**:
 
@@ -135,7 +138,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 10. **Tests make clocks wrong in four ways.**
     - Seeded tests on the host run the clock and its record in a model of the world: clocks that drift and jump, machines that pause at any moment, also while a person is being asked, disks that fail, and drivers that lie.
     - QEMU's `-rtc base=` starts the PL031 at another date. A test counts it from the build date, never from a fixed one, which would be in the past one day.
-    - A hook in the time service makes the date wrong without its knowing. Only test builds have it.
+    - A hook in the time service makes the date wrong without its knowing, or vouches for the hardware clock in a person's place. Only test builds have it. Its kernel arguments are `root.time.offset-ms`, `root.time.rate-ppm` and `root.time.trust`.
     - Servers that lie about the time. For public servers, seeded tests on the host have them: servers that are wrong by any amount, alone or two together, that stop, answer late or send anything at all, over links that lose and reorder (C34c). For the realm's own, they are C34b's.
 11. **The first node asks five public servers, and believes what three agree on (C34c).** They speak NTS: a server gives out keys over TLS on TCP, and then the time over the Network Time Protocol ([RFC 5905](https://www.rfc-editor.org/rfc/rfc5905)), with a tag on every packet. **No program does this yet.** `network-time` will, a program of its own.
     - **The servers,** in `crates/public-cert/src/servers.rs`, which is the one place for the list:
@@ -189,6 +192,8 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
 ## Consequences
 
 - **D77 is settled in part if this record is accepted,** and L34 and L38 with it. The exact protocol of rules 4 and 6 is C34b's to write down.
+- **A production node keeps no time over a restart yet,** whatever its hardware clock says (Decision, "What is built"). What it takes is one line of the boot manifest's table and one source file of the service, once a production image has a storage server and a key service.
+- **The time service has 1% of a core,** 1 ms in 100 ms. In QEMU, on a developer's machine, one call of `now` takes under 1 ms, and the share holds some 25 to 35 calls in a second. If one program asks without end, everybody else's call waits up to 0.2 seconds. Nobody has measured this on hardware. So a program that needs many dates, such as C29's, shouldn't ask for each one.
 - **A realm on a single Pi 4 needs a person after every power cut,** for the disk's passphrase in any case ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 9). As long as no program asks public servers, or where none can be reached, that person has to give the time too. Its clock is gone when the power is, and there is no other node to ask.
 - **No node can count on another that comes back by itself** to ask it for the time. Every restart of a node with a sealed disk waits for a person. In a realm whose nodes all lost power, the first one up has nobody to ask. A small add-on with a battery-backed clock helps too.
 - **Before M6, an ordinary image has no way to ask a person** ([build plan](../design/build-plan.md), C46). A node that servers left with a floor in the future stays without a date until then, or until its disk is cleared.
@@ -210,7 +215,7 @@ How it is done, in rules 3 and 11, is Claude's default like the rest. The edits 
   - [0062](0062-core-rules-big-endian-fixed-width.md), Consequences, says where L34 is answered.
 
   [0070](0070-the-object-id-format.md), rule 5 got its rows with the interfaces: `0x0218`, `0x0228`, `0x0229` and the node object `0xf002`.
-- **Three more edits wait for the programs:** [0036](0036-qemu-configuration-and-test-builds.md), rules 2 and 6 (rule 10's test settings), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rule 6 (the PL031's driver) and [0082](0082-supervision-of-system-servers.md), rule 2 (what happens when the service or the driver ends).
+- **Four more were edited with the programs:** [0036](0036-qemu-configuration-and-test-builds.md), rules 2, 5, 6 and 8 (rule 10's test settings and the boots), [0073](0073-the-root-server-and-the-boot-manifest.md), Consequences (the two entries), [0075](0075-the-device-manager-the-smmuv3-and-dma.md), rules 1 and 6 (the PL031's driver, and a clock that the tree calls disabled) and [0082](0082-supervision-of-system-servers.md), rule 2 (what happens when the service or the driver ends).
 - **More edits wait for C34c's program:** [0089](0089-node-networking.md) (TCP segments and two flows), [0082](0082-supervision-of-system-servers.md), rule 2 and [0073](0073-the-root-server-and-the-boot-manifest.md) (its entry).
 - **Still open:**
   - which nodes a node asks, and where it learns of them (C34b, C76);
