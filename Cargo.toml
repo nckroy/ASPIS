@@ -22,6 +22,7 @@ members = [
     "crates/kil-format",
     "crates/kinterface",
     "crates/klog",
+    "crates/version",
     "crates/ksyms",
     "crates/panic-record",
     "crates/kdebug",
@@ -162,6 +163,9 @@ kabi = { path = "crates/kabi" }
 aspis-kil-format = { path = "crates/kil-format" }
 kinterface = { path = "crates/kinterface" }
 klog = { path = "crates/klog" }
+# The name of ASPIS's version, and the notice with its rights legend (ADR
+# 0101). Nothing else reads CARGO_PKG_VERSION.
+aspis-version = { path = "crates/version" }
 # The panic symbol table's format, which the build writes and the stub
 # and the kernel read (ADR 0061, rule 2; C70).
 aspis-ksyms = { path = "crates/ksyms" }

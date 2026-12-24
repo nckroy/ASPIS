@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-version"
+description = "The name of ASPIS's version, such as ASPIS SR β1.0, and the notice that a boot and a login show"
+# This line is the source of the name: Cargo gives the crate its own
+# workspace's version, also when std-programs/ or fuzz/ builds it by path.
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/names 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# No dependencies: the kernel, dm and the build tool all take it.
+[dependencies]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "names"
+path = "tests/names.rs"
+
+[[test]]
+name = "notice"
+path = "tests/notice.rs"

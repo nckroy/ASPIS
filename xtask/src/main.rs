@@ -1829,6 +1829,8 @@ fn product_tests() {
                 "-p",
                 "klog",
                 "-p",
+                "aspis-version",
+                "-p",
                 "aspis-ksyms",
                 "-p",
                 "aspis-panic-record",
@@ -3689,6 +3691,8 @@ fn lint() {
         "-p",
         "klog",
         "-p",
+        "aspis-version",
+        "-p",
         "aspis-ksyms",
         "-p",
         "aspis-panic-record",
@@ -4089,8 +4093,9 @@ fn lint() {
     // aspis-net, a node's IPv6 and UDP, without its `testing` feature (C75),
     // aspis-ip-server, the IP server's logic (C75), without its own,
     // aspis-network-server, what the network server is beside its engine
-    // (C29a), and aspis-token, the realm's signed tokens, without its own
-    // (C37).
+    // (C29a), aspis-token, the realm's signed tokens, without its own (C37),
+    // and aspis-version, the version's name, which the kernel shows (ADR
+    // 0101).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -4098,6 +4103,7 @@ fn lint() {
             .args(["-p", "kipc", "-p", "kvm", "-p", "kjob", "-p", "kmsg"])
             .args(["-p", "kabi", "-p", "aspis-kil-format", "-p", "kinterface"])
             .args(["-p", "klog", "-p", "aspis-ksyms", "-p", "aspis-kdebug"])
+            .args(["-p", "aspis-version"])
             .args(["-p", "aspis-panic-record"])
             .args(["-p", "aspis-interfaces", "-p", "aspis-crypto"])
             .args(["-p", "aspis-object-id", "-p", "aspis-rt", "-p", "aspis-elf"])
