@@ -6,14 +6,31 @@
 //! network, or as a node of the link peer's, whose address is then in the
 //! variable `host`. The port there is in the variable `port`.
 //!
-//! 1. A session opens the flow and ends. What it was given must be gone soon
-//!    after, though nobody else opens the flow.
-//! 2. In its first round it sends 20 datagrams of rising lengths and gets
+//! What it does at first is the same in each mode: a session opens the flow
+//! and ends. What it was given must be gone soon after, though nobody else
+//! opens the flow. Then the variable `mode` counts.
+//!
+//! **`rounds`, or no `mode`:**
+//!
+//! 1. In its first round it sends 20 datagrams of rising lengths and gets
 //!    each back. Another round, of 5, follows whenever the network has
 //!    changed: after a restore of the node, or after the IP server or the
 //!    card's driver was started again.
-//! 3. The node's address is the same in every round. A new run of the IP
+//! 2. The node's address is the same in every round. A new run of the IP
 //!    server has it from its keep memory.
+//!
+//! **`steady`,** for a network that changes and lies: groups of 5 echoes
+//! without end, and a line for each group, with the address that the node had
+//! in it.
+//!
+//! 1. They go to `host` and to `far` in turn, or while the node has only its
+//!    link-local address to `near`. A variable that isn't there is left out.
+//! 2. With the variable `dead`, one datagram for that address goes out before
+//!    each group, from a slot of its own. A line says how many echoes came back
+//!    while it still waited for its card.
+//! 3. Any address of the node will do, and a new one too.
+//! 4. A datagram that it didn't ask for ends it with a panic: one from
+//!    elsewhere, or with other octets than one that it sent there.
 
 use core::net::Ipv6Addr;
 
@@ -22,7 +39,7 @@ use aspis_interfaces::aspis::net::udp::v1::types::SendResult;
 use aspis_session::Binder;
 
 use crate::disk::until;
-use crate::udp::{Gone, Udp, read};
+use crate::udp::{Came, Gone, Network, Udp, read};
 
 /// The host, on QEMU's user network.
 const HOST: Ipv6Addr = Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 2);
@@ -36,6 +53,9 @@ const LONGER: usize = 60;
 /// A datagram that doesn't come back is sent again, for so long in all.
 const TRY_MS: u64 = 1_000;
 const TRIES: u32 = 30;
+/// The same in a steady group: a router that dies is found out in 38 s, and a
+/// made-up one keeps the honest one away for up to 60 s.
+const TRIES_STEADY: u32 = 120;
 
 /// Whom this run's `t-udp` talks to. The kernel's command line may say it.
 pub fn host(p: &Process<'_, '_>) -> Ipv6Addr {
@@ -54,20 +74,42 @@ struct Rounds {
 
 /// Sends datagram number `n` to `to` until it is back, and gives the tries.
 pub fn echo(u: &mut Udp<'_>, to: (Ipv6Addr, u16), round: u32, n: u32) -> Result<u32, Gone> {
-    let mut data = [n as u8; (ECHOES as usize - 1) * LONGER];
-    let data = &mut data[..(n as usize * LONGER).max(8)];
+    // An earlier one may come twice, or late.
+    until_back(u, to, round, n, TRIES, |_| ())
+}
+
+/// Datagram number `n` of a round.
+fn made(room: &mut [u8; LONGEST], round: u32, n: u32) -> &[u8] {
+    room.fill(n as u8);
+    let data = &mut room[..(n as usize * LONGER).max(8)];
     data[..4].copy_from_slice(&round.to_be_bytes());
     data[4..8].copy_from_slice(&n.to_be_bytes());
-    for n in 1..=TRIES {
+    data
+}
+const LONGEST: usize = (ECHOES as usize - 1) * LONGER;
+
+/// [`echo`] with `tries` at most, which has `look` see each datagram that
+/// comes.
+fn until_back(
+    u: &mut Udp<'_>,
+    to: (Ipv6Addr, u16),
+    round: u32,
+    n: u32,
+    tries: u32,
+    mut look: impl FnMut(&Came<'_>),
+) -> Result<u32, Gone> {
+    let mut room = [0; LONGEST];
+    let data = made(&mut room, round, n);
+    for n in 1..=tries {
         let start = now_ms();
         let mut count = u.count();
         let result = u.send(to.0, to.1, data)?;
         let accepted = result == SendResult::ACCEPTED;
         let mut back = false;
         while let Some(ms) = TRY_MS.checked_sub(now_ms() - start) {
-            u.receive(|ip, from, octets| {
-                // An earlier one may come twice, or late.
-                back |= (ip, from) == to && octets == data;
+            u.receive(|came| {
+                look(came);
+                back |= came.from == to && came.data == data;
             })?;
             if back {
                 break;
@@ -88,7 +130,7 @@ pub fn echo(u: &mut Udp<'_>, to: (Ipv6Addr, u16), round: u32, n: u32) -> Result<
 fn rounds(p: &Process<'_, '_>, u: &mut Udp<'_>, r: &mut Rounds, port: u16) -> Result<(), Gone> {
     let to = (host(p), port);
     loop {
-        let network = |n: &crate::udp::Network| n.address.map(|ip| (n.generation, ip));
+        let network = |n: &Network| n.address.map(|ip| (n.generation, ip));
         let (generation, ip) = u.until("an address", network)?;
         assert!(r.address.is_none_or(|had| had == ip), "{ip} is another");
         r.address = Some(ip);
@@ -111,6 +153,124 @@ fn rounds(p: &Process<'_, '_>, u: &mut Udp<'_>, r: &mut Rounds, port: u16) -> Re
                 break;
             }
             u.wait(count, 10_000)?;
+        }
+    }
+}
+
+/// The steady mode: whom it talks to, and what it has seen so far.
+#[derive(Default)]
+struct Steady {
+    host: Option<Ipv6Addr>,
+    far: Option<Ipv6Addr>,
+    near: Option<Ipv6Addr>,
+    dead: Option<Ipv6Addr>,
+    groups: u32,
+    name_server: Option<Ipv6Addr>,
+    /// It said that the node has no address that will do.
+    without: bool,
+}
+
+/// What a steady run sends to in a group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Wide,
+    Near,
+}
+
+impl Steady {
+    fn new(p: &Process<'_, '_>) -> Steady {
+        let ip = |name| match p.text(name) {
+            "" => None,
+            ip => match ip.parse() {
+                Ok(ip) => Some(ip),
+                Err(_) => panic!("{name}: {ip} is no address"),
+            },
+        };
+        Steady {
+            host: ip("host"),
+            far: ip("far"),
+            near: ip("near"),
+            dead: ip("dead"),
+            ..Steady::default()
+        }
+    }
+
+    /// Whether this is a datagram that it sent, on its way back.
+    fn asked_for(&self, came: &Came<'_>, port: u16) -> bool {
+        let peers = [self.host, self.far, self.near];
+        let word = |at: usize| match came.data.get(at..at + 4) {
+            Some(&[a, b, c, d]) => u32::from_be_bytes([a, b, c, d]),
+            _ => u32::MAX,
+        };
+        let (group, n) = (word(0), word(4));
+        let mut room = [0; LONGEST];
+        peers.contains(&Some(came.from.0))
+            && came.from.1 == port
+            && (1..=self.groups + 1).contains(&group)
+            && n < FEWER
+            && came.data == made(&mut room, group, n)
+    }
+
+    /// Waits for an address that will do, and says what is new.
+    fn reach(&mut self, p: &Process<'_, '_>, u: &mut Udp<'_>) -> Result<Reach, Gone> {
+        let reach = |s: &Steady, n: &Network| match n {
+            Network { wide: true, .. } if s.host.or(s.far).is_some() => Some(Reach::Wide),
+            Network { near: true, .. } if s.near.is_some() => Some(Reach::Near),
+            _ => None,
+        };
+        let now = u.network()?;
+        if reach(self, &now).is_none() && !self.without {
+            self.without = true;
+            say!(p, "no address will do for now");
+        }
+        let (reach, name_server) = u.until("an address that will do", |n| {
+            Some((reach(self, n)?, n.name_server))
+        })?;
+        self.without = false;
+        if name_server != self.name_server {
+            self.name_server = name_server;
+            match name_server {
+                Some(ip) => say!(p, "the name server is {ip}"),
+                None => say!(p, "there is no name server"),
+            }
+        }
+        Ok(reach)
+    }
+
+    fn run(&mut self, p: &Process<'_, '_>, u: &mut Udp<'_>, port: u16) -> Result<(), Gone> {
+        loop {
+            let reach = self.reach(p, u)?;
+            if let Some(dead) = self.dead.filter(|_| reach == Reach::Wide) {
+                u.send_aside(dead, port, b"dead")?;
+            }
+            let (group, start) = (self.groups + 1, now_ms());
+            let (mut again, mut beside) = (0, 0);
+            let mut node = Ipv6Addr::UNSPECIFIED;
+            for n in 0..FEWER {
+                let to = match (reach, n % 2) {
+                    (Reach::Near, _) => self.near,
+                    (Reach::Wide, 0) => self.host.or(self.far),
+                    (Reach::Wide, _) => self.far.or(self.host),
+                };
+                let Some(to) = to else {
+                    panic!("nobody to talk to");
+                };
+                let look = |came: &Came<'_>| {
+                    assert!(self.asked_for(came, port), "not asked for: {came:?}");
+                    node = came.to;
+                };
+                again += until_back(u, (to, port), group, n, TRIES_STEADY, look)? - 1;
+                beside += u32::from(u.is_waiting_aside()?);
+            }
+            self.groups = group;
+            let ms = now_ms() - start;
+            say!(
+                p,
+                "group {group}: {FEWER} echoes in {ms} ms, {again} sent again, to {node}"
+            );
+            if let Some(dead) = self.dead.filter(|_| beside > 0) {
+                say!(p, "{beside} of them while a datagram for {dead} waited");
+            }
         }
     }
 }
@@ -142,10 +302,18 @@ pub fn run(p: &mut Process<'_, '_>) -> u64 {
     let mut b = Binder::new(p.caller, p.named("udp"));
     ends_a_session(p, &mut b);
     let mut r = Rounds::default();
+    let mut steady = match p.text("mode") {
+        "" | "rounds" => None,
+        "steady" => Some(Steady::new(p)),
+        mode => panic!("{mode} is no mode"),
+    };
     loop {
         let mut u = until("the IP server", || Udp::bind(&mut b));
         let there = Udp::room(p);
-        let gone = u.open(there).and_then(|()| rounds(p, &mut u, &mut r, port));
+        let gone = u.open(there).and_then(|()| match &mut steady {
+            None => rounds(p, &mut u, &mut r, port),
+            Some(steady) => steady.run(p, &mut u, port),
+        });
         assert_eq!(gone, Err(Gone));
         say!(p, "the IP server is gone");
         if let Some(events) = u.end() {
