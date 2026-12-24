@@ -49,6 +49,13 @@ pub use write::{
 /// The longest request or answer, in octets: `aspis.pdp/1`'s `max_request`
 /// and `max_answer`.
 pub const MAX_TEXT: usize = 65_536;
+/// Most JSON values of one request, its objects and lists included. Each one
+/// costs the policy engine memory, which bounds a text's octets much less.
+pub const MAX_VALUES: usize = 2_560;
+/// Most octets of one string of a request, as it is written there: a
+/// character that is escaped counts as its escape. A policy may match a
+/// pattern against it, which takes as long as the two multiplied.
+pub const MAX_STRING: usize = 4_096;
 /// Most questions in one batch.
 pub const MAX_EVALUATIONS: usize = 64;
 /// Most scopes a token may have.
