@@ -210,6 +210,8 @@ tables![
     aspis_interfaces::aspis::identity::v1,
     // And C33's.
     aspis_interfaces::aspis::policy::v1,
+    // And C36's registry.
+    aspis_interfaces::aspis::registry::v1,
 ];
 
 /// A channel whose every call an error reply answers.

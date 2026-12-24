@@ -618,6 +618,10 @@ fn decode_frames_pick_what_c07_picks() {
 /// certificates, the request and its answer, which it doesn't read.
 /// [`the_longest_first_call_is_judged`] judges both sides of every bound.
 ///
+/// The registry's row of a node (C36), which no message has either, holds two
+/// certificates. [`the_longest_row_of_the_registry_is_judged`] judges both
+/// sides of every bound.
+///
 /// The policy service's (C33) are the requests with a policy's, a template's
 /// or a fragment's text of up to 48 KiB, and the same test judges them.
 const OUT_OF_REACH: &[&str] = &[
@@ -658,6 +662,8 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.pdp 1.0 search_subject reply",
     "aspis.pdp 1.0 search_action request",
     "aspis.pdp 1.0 search_action reply",
+    "aspis.registry 1.0 t-stored-row",
+    "aspis.registry 1.0 r-stored-row",
     "aspis.rpc.peers 1.0 first_chain reply",
     "aspis.rpc.peers 1.0 first_call request",
     "aspis.rpc.peers 1.0 first_call reply",
@@ -1273,6 +1279,71 @@ fn the_longest_first_call_is_judged() {
         }
     }
     assert_eq!(judged, 3 + 1 + 1);
+}
+
+/// What the registry stores of a node, with everything at its bound: the
+/// binding, the dynamic codec and the wire grammar take it, and refuse each
+/// part that is an octet or an item longer.
+#[test]
+fn the_longest_row_of_the_registry_is_judged() {
+    let i = idl_repo::LOADED
+        .iter()
+        .find(|i| i.repo.name == "aspis.registry")
+        .unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.registry").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    let run = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![b'a'; n]].concat();
+    let list = |n: usize, one: &[u8]| [&(n as u32).to_be_bytes()[..], &one.repeat(n)].concat();
+    // A key that was pushed aside, with a date and an address.
+    let key = [&[7; 32][..], &[0, 1], &[0; 12], &[0; 12], &[1], &[3; 18]].concat();
+    let row = |genesis: usize, certificate: usize, keys: usize, addresses: usize| {
+        let mut out = [vec![0, 1], vec![5; 16], vec![1], list(keys, &key), vec![1]].concat();
+        out.extend([0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 2, 0x0f]);
+        out.extend(list(addresses, &[3; 18]));
+        let former = [&[6; 16][..], &[1], &[0; 12]].concat();
+        let tail = [
+            (3, run(genesis)),
+            (4, run(certificate)),
+            (7, key.clone()),
+            (9, vec![1]),
+            (12, vec![0; 12]),
+            (14, vec![0; 12]),
+            (15, former),
+        ];
+        out.extend((tail.len() as u32).to_be_bytes());
+        for (tag, field) in tail {
+            out.extend([0, tag]);
+            out.extend((field.len() as u32).to_be_bytes());
+            out.extend(field);
+        }
+        out
+    };
+    let good = row(7_168, 10_240, 6, 4);
+    assert!(good.len() <= 24 << 10, "{} octets", good.len());
+    let past = [
+        row(7_169, 10_240, 6, 4),
+        row(7_168, 10_241, 6, 4),
+        row(7_168, 10_240, 7, 4),
+        row(7_168, 10_240, 6, 5),
+        good[..good.len() - 1].to_vec(),
+    ];
+    let mut judged = 0;
+    for rule in ["t-stored-row", "r-stored-row"] {
+        let judge =
+            |octets: &[u8]| idl_targets::differential_of(m, &s, Some(&grammar), rule, 0, octets);
+        assert_eq!(judge(&good), Judged::Accepted, "{rule}");
+        for octets in &past {
+            assert_eq!(judge(octets), Judged::Refused, "{rule}");
+            judged += 1;
+        }
+    }
+    assert_eq!(judged, 10);
 }
 
 #[test]

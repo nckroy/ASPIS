@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The realm's registry (ADR 0095): which nodes the realm has, who approved
+//! them and under which names, and how a node or an account ends.
+//!
+//! C36 writes it, and the registry's program on the founding node serves it,
+//! beside `aspis.ca`. It stays unpublished until an administrator has
+//! approved a node through it.
+//!
+//! **What counts is in the authorization tree,** and the registry changes it
+//! through the authorization service. Here is what the tree has no field for,
+//! and what one can't ask the tree for.
+//!
+//! **There is no list of nodes that wait for an approval.** Anybody could
+//! fill it. An administrator reads a node's UUID on that node's own screen.
+//!
+//! **Removing is for good.** Nothing takes it back, and a UUID that was
+//! removed never comes again (ADR 0001, rule 6).
+//!
+//! **After a lost answer** ask again, or look with `node`: each change can be
+//! sent twice. The two errors that say that something may have been done are
+//! `unsigned` and `unfinished`, as in [aspis.authz/1].
+//!
+//! | Group | For whom |
+//! |---|---|
+//! | `admit` | Whoever approves nodes |
+//! | `revoke` | Whoever ends nodes and accounts, and decides on a suspended node |
+//! | `read` | Whoever looks after the realm's nodes |
+//! | `peers` | The realm's nodes, which need one another's addresses |
+//!
+//! Its object ID is `reserved(0x0221)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.ca/1.0.{address};
+use aspis.time.date/1.0.{date};
+use aspis.tree/1.0.{path};
+
+[id(aspis.registry), object_id(reserved(0x0221)), version(1.0), groups(admit, revoke, read, peers)]
+interface registry {
+    /// Most nodes in a realm, the founding one and those approved included.
+    /// The audit log sets it, which keeps a year of what is done.
+    const max_nodes: u32 = 32;
+    /// The longest friendly name of a node, in octets (ADR 0078, rule 2).
+    const max_node_name: u32 = 63;
+    /// The longest that an approval lasts, in days.
+    const max_days: u8 = 7;
+    /// Most operational keys of one node that the registry remembers.
+    const max_keys: u32 = 6;
+    /// Most addresses of a node.
+    const max_addresses: u32 = 4;
+    /// Most nodes on a page.
+    const max_page: u32 = 16;
+    /// Most grants on a page.
+    const max_grants: u32 = 64;
+    /// Most principals and groups that the answer of `revoke` names.
+    const max_staying: u32 = 32;
+    /// The longest certificate, in octets.
+    const max_certificate: u32 = 10240;
+    /// The longest certificate that a genesis key signs, in octets.
+    const max_genesis_certificate: u32 = 7168;
+
+    /// The realm's registry. Approving and removing are actions like any
+    /// other, which policy allows or not. It has no parents, so no rule about
+    /// a directory reaches it.
+    [type(aspis.registry), implements(aspis.registry/1)]
+    object registry {
+    }
+
+    /// How a node stands.
+    enum node_state: u8 {
+        /// Approved, and it has no certificate yet. The approval may have
+        /// ended: `ends` says when.
+        admitted = 1,
+        /// It has had a certificate, and may ask for others.
+        active = 2,
+        /// Nothing by it is accepted until `resume` or `revoke`.
+        suspended = 3,
+    }
+
+    /// Why a node was suspended.
+    enum suspension: u8 {
+        /// A key asked for a certificate that another of the node's keys had
+        /// pushed aside. So two machines have the node's identity, and both
+        /// are running.
+        two_machines = 1,
+        /// Keys of the node were pushed aside too often, `max_keys` of them
+        /// within 14 days.
+        too_often = 2,
+    }
+
+    /// What was odd about a request of a node.
+    flags warning: u8 {
+        /// It proved an earlier key that wasn't the newest: the node's disk
+        /// was restored, or there is a copy of it.
+        other_key = 0x1,
+        /// It proved no earlier key: the node lost its store, or there is a
+        /// copy of it.
+        no_key = 0x2,
+        /// The node counted fewer starts than before.
+        fewer_starts = 0x4,
+        /// It was refused, because an administrator chose another key with
+        /// `resume`.
+        refused = 0x8,
+    }
+
+    /// An operational key that a node has or had, by the SHA3-256 of its
+    /// octets. A node's own screen shows the first 8 digits of its key's.
+    [closed]
+    struct known_key {
+        key: array<u8, 32>,
+        /// Whether it is the newest that has a certificate.
+        newest: bool,
+        /// When another key pushed it aside that didn't prove it. Absent for
+        /// one that the node itself replaced.
+        left: date?,
+        /// When a request last proved it, or was for it.
+        asked: date,
+        /// Where that request said that the node may be reached.
+        address: address?,
+    }
+
+    /// A node, in the list.
+    struct node_row {
+        /// The node's authority, which is the hash of its genesis key.
+        node: uuid,
+        /// Absent if it has none, as the founding node until it gets one.
+        name: string<max_node_name>?,
+        state: node_state,
+        /// When the approval ends or ended, for a node that is `admitted`.
+        ends: date?,
+        /// When the newest certificate ends or ended.
+        certificate_ends: date?,
+        /// How often the node came back without a certificate in force.
+        returns: u32,
+        /// When it did last.
+        returned: date?,
+        /// What was odd about the last request that was.
+        warning: warning,
+        /// When that was.
+        warned: date?,
+    }
+
+    /// Which node this one says that it was before it took a new identity
+    /// (ADR 0087). It has no meaning for what either may do.
+    [closed]
+    struct former_node {
+        node: uuid,
+        /// Whether a key signed it that the realm knew as that node's.
+        /// Without it, this is only what the node says.
+        proved: bool,
+        /// When it said so.
+        said: date,
+    }
+
+    /// All that the registry knows of a node.
+    struct node_detail {
+        row: node_row,
+        /// Absent unless the node is suspended.
+        why: suspension?,
+        /// The keys that it remembers, the oldest first. The last is the
+        /// newest.
+        keys: seq<known_key, max_keys>,
+        /// The key of the last request that was refused, or that suspended the
+        /// node, if it isn't one of `keys`. `resume` takes it too.
+        other: known_key?,
+        /// Whether only the newest key counts, since an administrator chose
+        /// one with `resume`.
+        bound: bool,
+        /// How often the node has started, by its own count.
+        boots: u64,
+        former: former_node?,
+    }
+
+    /// Where a node may be reached. Each address is a hint, and says nothing
+    /// of who answers there.
+    struct peer {
+        node: uuid,
+        name: string<max_node_name>?,
+        addresses: seq<address, max_addresses>,
+    }
+
+    /// A grant that an account gave.
+    [closed]
+    struct given {
+        /// Its path in the tree, by which [aspis.policy/1.revoke] ends it.
+        grant: path,
+        object: id,
+        grantee: id,
+        expires: date?,
+    }
+
+    /// What the registry stores of one node, in one change each time. It holds
+    /// no secret. It is never on the wire.
+    struct stored_row {
+        /// The format's version: 1.
+        format: u16,
+        node: uuid,
+        /// The certificate by which the node's genesis key vouched for the
+        /// newest key, in DER. Its hash was in the tree when the node came
+        /// (ADR 0084, rule 9). Absent until then.
+        genesis_certificate: bytes<max_genesis_certificate>?,
+        /// The newest key's certificate, in DER. Absent before the first one,
+        /// and once an administrator chose a key that has none.
+        certificate: bytes<max_certificate>?,
+        /// Whether the tree is known to have what this row says. If not, the
+        /// registry compares the two before it answers this node.
+        recorded: bool,
+        /// The keys, the oldest first. The last is the newest.
+        keys: seq<known_key, max_keys>,
+        other: known_key?,
+        bound: bool,
+        suspended: suspension?,
+        boots: u64,
+        returns: u32,
+        returned: date?,
+        warning: warning,
+        warned: date?,
+        former: former_node?,
+        addresses: seq<address, max_addresses>,
+    }
+
+    /// What a call that is refused for now waits for.
+    enum waits_for: u8 {
+        /// The registry hasn't read the tree yet.
+        start = 1,
+        /// The authorization service isn't there, or takes no changes now.
+        authorization = 2,
+        /// There is no date. Nobody is approved without one. `revoke` needs
+        /// none.
+        date = 3,
+        /// Other changes came first, several times in a row.
+        others = 4,
+        /// The registry's own store doesn't answer.
+        storage = 5,
+    }
+
+    /// Not at the moment. Nothing was changed.
+    [refused, retry(later)]
+    error not_now = 1 { waits_for: waits_for };
+
+    /// The realm has no such node, or no such account.
+    [refused]
+    error unknown = 2;
+
+    /// It was removed, for good.
+    [refused]
+    error removed = 3;
+
+    /// The node is in the realm already. An approval that nobody used is
+    /// taken back with `withdraw`, and one that ended can simply be given
+    /// again.
+    [refused]
+    error known = 4;
+
+    /// The name isn't one that a node may have: 1 to 63 lowercase letters,
+    /// digits and hyphens, with no hyphen at an end, and not in the form of a
+    /// UUID.
+    [refused]
+    error bad_name = 5;
+
+    /// Another node has the name, suspended ones included.
+    [refused]
+    error name_taken = 6 { node: uuid };
+
+    /// `days` isn't 1 to `max_days`.
+    [refused]
+    error bad_days = 7;
+
+    /// The realm has `max_nodes` nodes.
+    [refused]
+    error too_many = 8;
+
+    /// The node has used its approval. `revoke` ends it.
+    [refused]
+    error in_use = 9;
+
+    /// Nobody could change the realm's rules any more: this is the last
+    /// administrator who can.
+    [refused]
+    error last_administrator = 10;
+
+    /// It is the founding node, on which the registry runs. Only the repair of
+    /// a realm replaces that one.
+    [refused]
+    error own_node = 11;
+
+    /// It is a part of the realm itself, such as the registry's own account
+    /// or the policy service's.
+    [refused]
+    error needed = 12;
+
+    /// The node isn't suspended, and no administrator has chosen a key for
+    /// it.
+    [refused]
+    error not_suspended = 13;
+
+    /// The registry doesn't know the key as one of this node's. `node` has
+    /// those that it knows.
+    [refused]
+    error unknown_key = 14;
+
+    /// The tree, the disk or the audit log is full. Revoking may still work.
+    [refused]
+    error no_space = 15;
+
+    /// The change is stored as this epoch, and isn't signed yet. It will be.
+    error unsigned = 16 { epoch: u64 };
+
+    /// Whether the change was stored isn't known yet. Look with `node` before
+    /// anything else.
+    error unfinished = 17;
+
+    /// The authorization service refused what the registry had checked. One of
+    /// the two has a fault, which the kernel log names. Nothing was changed.
+    [refused]
+    error internal = 18;
+
+    /// Approves a node for `days` days, under a name. It then asks for its
+    /// certificate by itself. An approval that has ended is given anew, with
+    /// this name.
+    [group(admit)]
+    @1 admit(node: uuid, name: string<max_node_name>, days: u8) -> (epoch: u64, ends: date)
+        error(
+            not_now, removed, known, bad_name, name_taken, bad_days, too_many, no_space,
+            unsigned, unfinished, internal
+        );
+
+    /// Takes back an approval that the node hasn't used.
+    [group(admit)]
+    @2 withdraw(node: uuid) -> (epoch: u64)
+        error(not_now, unknown, removed, in_use, no_space, unsigned, unfinished, internal);
+
+    /// Ends a node or an account, for good. A node's connections close as soon
+    /// as its peers hear of the epoch, and the services made under its
+    /// authority end with it: `ended` counts them.
+    ///
+    /// **Nothing else ends.** What the account gave to others stays, and
+    /// `given` counts it: `passed_on` lists it. The people and groups that
+    /// were made under a node's authority stay too. `staying` names the first
+    /// of them, and `staying_all` counts all.
+    [group(revoke)]
+    @3 revoke(principal: id)
+        -> (epoch: u64, ended: u32, given: u32, staying: seq<id, max_staying>, staying_all: u32)
+        error(
+            not_now, unknown, removed, last_administrator, own_node, needed, no_space,
+            unsigned, unfinished, internal
+        );
+
+    /// Ends a suspension, for the machine that has this key and for no other.
+    /// From then on a request counts only if it proves the node's newest key.
+    /// **If the other machine may have been stolen, use `revoke`:** whoever
+    /// has it still has the node's genesis key.
+    ///
+    /// It also chooses again, for a node that was restored after an earlier
+    /// `resume` and is refused since.
+    [group(revoke)]
+    @4 resume(node: uuid, key: array<u8, 32>) -> (epoch: u64)
+        error(
+            not_now, unknown, removed, not_suspended, unknown_key, no_space, unsigned,
+            unfinished, internal
+        );
+
+    /// The realm's nodes, by their UUIDs. The first page has no `after`, and
+    /// each next one the last node of the page before. `more` says whether
+    /// others follow.
+    [group(read), readonly, idempotent]
+    @5 nodes(after: uuid?) -> (epoch: u64, rows: seq<node_row, max_page>, more: bool)
+        error(not_now);
+
+    /// One node, with its keys.
+    [group(read), readonly, idempotent]
+    @6 node(node: uuid) -> (epoch: u64, node: node_detail)
+        error(not_now, unknown, removed);
+
+    /// The grants that this account gave to others and that still hold, for
+    /// one that was revoked too, in the order of their paths. The first page
+    /// has no `after`, and each next one `next` of the page before. No `next`
+    /// is the end.
+    ///
+    /// **A page may have few rows or none, and others follow all the same:**
+    /// the registry looks at so many grants for each page.
+    [group(read), readonly, idempotent]
+    @7 passed_on(principal: id, after: path?)
+        -> (epoch: u64, rows: seq<given, max_grants>, next: path?)
+        error(not_now);
+
+    /// Where the realm's active nodes may be reached, by their UUIDs. The
+    /// pages are as in `nodes`.
+    [group(peers), readonly, idempotent]
+    @8 addresses(after: uuid?) -> (rows: seq<peer, max_page>, more: bool)
+        error(not_now);
+}

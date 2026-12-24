@@ -5,8 +5,17 @@
 // and from every object type that implements it; don't edit (ADR 0085, rule 1).
 
 namespace aspis {
+  entity ca;
   action "aspis.ca/1/@enroll";
   action "aspis.ca/1/@renew";
-  action "aspis.ca/1/enroll" in ["aspis.ca/1/@enroll"];
-  action "aspis.ca/1/renew" in ["aspis.ca/1/@renew"];
+  action "aspis.ca/1/enroll" in ["aspis.ca/1/@enroll"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::ca],
+    context: aspis::Context
+  };
+  action "aspis.ca/1/renew" in ["aspis.ca/1/@renew"] appliesTo {
+    principal: [aspis::principal],
+    resource: [aspis::ca],
+    context: aspis::Context
+  };
 }

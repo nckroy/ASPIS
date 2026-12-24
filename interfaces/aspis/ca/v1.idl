@@ -61,6 +61,13 @@ interface ca {
     /// The longest proof, in octets.
     const max_proof: u32 = 8876;
 
+    /// The realm's CA for calls between nodes. Asking it for a certificate is
+    /// an action like any other, which policy allows or not. It has no
+    /// parents, so no rule about a directory reaches it.
+    [type(aspis.ca), implements(aspis.ca/1)]
+    object ca {
+    }
+
     /// Where a node may be reached. It is a hint, and says nothing of who
     /// answers there.
     [closed]

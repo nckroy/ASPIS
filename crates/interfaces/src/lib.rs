@@ -55,8 +55,9 @@
 //! of an encrypted copy of a crashed server's memory, which has none either
 //! (ADR 0061, rule 5); `aspis.log`, the record that a server writes into its
 //! log, and what the log service hands out of it (C74a); C36's `aspis.ca`,
-//! through which a node asks the realm for its certificate, and
-//! `aspis.identity`, `[local]`, a node's own side of that; the `[local]`
+//! through which a node asks the realm for its certificate,
+//! `aspis.registry`, through which administrators approve and remove nodes,
+//! and `aspis.identity`, `[local]`, a node's own side of the first; the `[local]`
 //! interfaces of messages the kernel sends (`aspis.kernel.fault`,
 //! `aspis.kernel.pager` and `aspis.kernel.memory_request`); and C17a's
 //! `[kernel]` interfaces, one

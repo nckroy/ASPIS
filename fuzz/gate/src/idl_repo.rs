@@ -352,6 +352,8 @@ pub const INTERFACES: &[RepoInterface] = &[
     repo_interface!("aspis.pdp", "interfaces/aspis/pdp", 1, [0]),
     // The policy service, `[local]` (C33).
     repo_interface!("aspis.policy", "interfaces/aspis/policy", 1, [0]),
+    // The realm's registry of nodes (C36).
+    repo_interface!("aspis.registry", "interfaces/aspis/registry", 1, [0]),
     // The root server's interface for shutdown (C72).
     repo_interface!("aspis.root", "interfaces/aspis/root", 1, [0]),
     // The bootstrap protocol; its binding is committed in idl-rt.

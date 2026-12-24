@@ -860,23 +860,8 @@ fn a_question_about_a_principal_or_a_group() {
 
 /// A node that was admitted and isn't active yet may ask to be enrolled, and
 /// for nothing else: the rule gets the action that was asked for (C36).
-///
-/// The committed fragment of `aspis.ca` names no type of object that its
-/// methods apply to, until C36's program brings one. So this one is here in its
-/// place.
 #[test]
 fn an_admitted_node_may_ask_for_its_enrollment_alone() {
-    let applies = "appliesTo { principal: [aspis::principal], resource: [aspis::ca], context: aspis::Context };";
-    let mut texts = common::committed();
-    texts.retain(|text| !text.contains("\"aspis.ca/1/enroll\""));
-    texts.push(format!(
-        "namespace aspis {{
-            entity ca;
-            action \"aspis.ca/1/enroll\" {applies}
-            action \"aspis.ca/1/renew\" {applies}
-        }}"
-    ));
-    let schemas = Schemas::join(texts.iter().map(|t| &**t)).unwrap();
     let mut tree = tree();
     let state = PrincipalState::ADMITTED;
     tree.put(principal(node(8), PrincipalKind::NODE, state, &[]))
@@ -887,7 +872,7 @@ fn an_admitted_node_may_ask_for_its_enrollment_alone() {
         request["subject"]["id"] = json!(who.to_string());
         request["action"]["name"] = json!(action);
         request["resource"] = json!({ "type": "aspis.ca", "id": object(1).to_string() });
-        put(&schemas, &tree, &Table::new(), &request, |q, _| {
+        put(&SCHEMAS, &tree, &Table::new(), &request, |q, _| {
             decide(&q.request, set.set(), &q.entities)
         })
     };
@@ -900,9 +885,10 @@ fn an_admitted_node_may_ask_for_its_enrollment_alone() {
     }
     assert_eq!(ask(node(8), enroll), yes);
     assert_eq!(ask(node(8), renew), no);
-    // `discover` is for the types that its fragment lists, so it is the type
-    // that denies here, and not the node's state.
-    assert_eq!(ask(node(8), discover), Err(denied(Denial::Action)));
+    // `discover` is for the type `aspis.ca` too, so it is the node's state that
+    // denies here.
+    assert_eq!(ask(node(7), discover), yes);
+    assert_eq!(ask(node(8), discover), no);
 }
 
 /// A number of a few octets may stand for many names. All that an object's

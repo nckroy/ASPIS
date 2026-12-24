@@ -298,12 +298,27 @@ fn administrators_ask_and_change_and_nobody_else_does_anything() {
             _ => assert!(permitted.is_empty(), "{who}: {permitted:?}"),
         }
     }
-    // `pass_on` is for whoever holds a grant, and a directory for nobody yet.
-    // No other type of object is there to ask about.
+    // `pass_on` is for whoever holds a grant. The CA and the registry have
+    // bind grants, and a directory is for nobody yet. No other type of object
+    // is there to ask about.
     let rest: Vec<_> = asked.difference(&want).cloned().collect();
+    let registry = [
+        "addresses",
+        "admit",
+        "node",
+        "nodes",
+        "passed_on",
+        "resume",
+        "revoke",
+        "withdraw",
+    ];
     let others = [
+        on("aspis::ca", "aspis.ca/1", &["enroll", "renew"]),
+        on("aspis::ca", "aspis.catalog/1", &["discover"]),
         on("aspis::directory", "aspis.catalog/1", &["discover"]),
         on("aspis::policy", "aspis.policy/1", &["pass_on"]),
+        on("aspis::registry", "aspis.catalog/1", &["discover"]),
+        on("aspis::registry", "aspis.registry/1", &registry),
     ];
     assert_eq!(rest, others.concat());
 }
