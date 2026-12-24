@@ -128,7 +128,7 @@ enum Controller {
 
 pub struct Pcie<'c, 'p, 's> {
     /// For the log.
-    p: &'c Process<'p, 's>,
+    pub p: &'c Process<'p, 's>,
     /// The bus's configuration space: 4 KiB for each function.
     space: Mmio,
     node: Node,

@@ -140,8 +140,9 @@ const PCIE_WITHIN_MS: u32 = 30_000;
 const PCIE_LIVENESS_MS: u32 = 20_000;
 
 /// How long the PCIe driver and the boot disk's may take over their `stop` in a
-/// shutdown. The devices' phase has 5 s for all who are asked in it. Both answer
-/// at once until C72's step 5, which measures them.
+/// shutdown. The devices' phase has 5 s for all who are asked in it. In QEMU on a
+/// laptop the first took up to 180 ms, to turn 6 functions off, and the second
+/// answers at once.
 const PCIE_STOPS_MS: u32 = 3_000;
 const BLK_STOPS_MS: u32 = 1_000;
 

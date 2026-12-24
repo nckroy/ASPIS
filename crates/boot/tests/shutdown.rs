@@ -245,7 +245,7 @@ fn every_time_is_scaled() {
         }
     }
     // A scale of 0 is 1, and no scale overflows.
-    assert_eq!(begin(&m, None, 0, 0).longest_ms(), 82_000);
+    assert_eq!(begin(&m, None, 0, 0).longest_ms(), 80_000 + WORK_MS);
     let mut order = begin(&m, None, u32::MAX, u64::MAX - 5);
     let mut now = u64::MAX - 5;
     for _ in 0..MOST_STEPS {

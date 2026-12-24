@@ -57,10 +57,11 @@ use crate::{ENTRIES, PerEntry};
 
 /// What the steps themselves may take beside the questions, before the
 /// scale: a job's stop for each entry, the ends of the jobs with secrets,
-/// and a log line for each step. The boot test's shutdowns took up to 150 ms
-/// of it on a laptop, most of that to clear one small entry. The real
-/// servers with secrets aren't measured.
-pub const WORK_MS: u64 = 2_000;
+/// and a log line for each step. Nearly all of it is the clearing of memory. In
+/// QEMU on a laptop the entropy service's took up to 170 ms, and the storage
+/// server's up to 260, which is 430 for a node that has both. A machine for
+/// tests is 1.6 times slower, and this is over 3 times that.
+pub const WORK_MS: u64 = 3_000;
 /// How long the end of an entry's jobs may take, in milliseconds, before a line
 /// says that the clear was slow: half a second, and 1 ms for each page that
 /// its service and cache jobs may hold. The storage server's 2,048 pages took

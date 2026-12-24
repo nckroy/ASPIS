@@ -13,7 +13,7 @@
 //! **The root server's question** whether it still takes calls waits as they do
 //! (`aspis.lifecycle`; ADR 0082, rule 7), so its row gives it more than twice
 //! that time. It answers `stop` at once: what a client wrote and didn't flush
-//! is the client's to finish (C72's step 5).
+//! is the client's to finish.
 //!
 //! **The disk reaches only the entry's keep memory,** which no other process
 //! ever gets: a request that is in flight when this run ends may still write

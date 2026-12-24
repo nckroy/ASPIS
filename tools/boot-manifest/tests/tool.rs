@@ -1275,7 +1275,7 @@ fn a_shutdowns_part_is_written_out() {
     assert!(names.restart_bound.is_none() && names.liveness_ms.is_none());
     let ms: Vec<u32> = m.shutdown.phase_ms.iter().collect();
     assert_eq!(ms, PHASES_MS);
-    assert_eq!(ms.iter().sum::<u32>(), 80_000);
+    assert_eq!(ms.iter().sum::<u32>(), 85_000);
 }
 
 #[test]

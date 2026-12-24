@@ -989,6 +989,7 @@ const DEVICES: Run = Run {
         "entry t-no-role: run 1, running and ready",
         "entry t-entropy: run 1, running and ready",
         KEY_OFF,
+        "pcie: every function is off for good",
         "shutdown: pcie: finished, after ",
     ],
     order: &[
@@ -1218,6 +1219,7 @@ const FAULTS: Run = Run {
         // The key's driver has had another run, and so have the PCIe driver
         // and its functions' drivers.
         KEY_OFF,
+        "pcie: every function is off for good",
         "shutdown: pcie: finished, after ",
     ],
     order: &[],
@@ -1467,7 +1469,7 @@ const POWER_OFF: Run = Run {
     name: "power-off",
     images: Images::Power,
     require: &[
-        "shutdown: off, reason 6 (a test), asked for by off; it takes 15500 ms at the most",
+        "shutdown: off, reason 6 (a test), asked for by off; it takes 16500 ms at the most",
         "shutdown: half: unfinished 7, after ",
         "names: is asked to finish, and finishes",
         "off: asked again, and is told: under way, off, reason 6",
@@ -1564,7 +1566,7 @@ const POWER_NOW: Run = Run {
     name: "power-now",
     images: Images::Power,
     require: &[
-        "asked for by now; it takes 6000 ms at the most",
+        "asked for by now; it takes 7000 ms at the most",
         "shutdown: card: finished, after ",
         "shutdown: vault: finished, after ",
         "2 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
@@ -2647,11 +2649,13 @@ const MEMORY_STOPPED: Run = Run {
 /// cleared.
 ///
 /// It takes over half a minute, nearly all of it the boot, so it is the
-/// night's. With every change, the production boots of `cargo xtask test` end
-/// the same way, without clients.
+/// night's, and on one core, where a server that starves shows best. With every
+/// change, the production boots of `cargo xtask test` end the same way on four
+/// cores, without clients.
 const KEY: Run = Run {
     name: "power-key",
     images: Images::Servers,
+    smp: 1,
     when: When::Nightly,
     require: &[
         KEY_OFF,
@@ -2660,6 +2664,7 @@ const KEY: Run = Run {
         "shutdown: names: finished, after ",
         "shutdown: bootfb: finished, after ",
         "shutdown: virtio-blk: finished, after ",
+        "pcie: every function is off for good",
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: entropy's memory is cleared, after ",

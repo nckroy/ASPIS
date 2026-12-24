@@ -138,7 +138,10 @@ impl lifecycle::Server for Asked<'_, '_, '_, '_> {
     ) -> Result<lifecycle::methods::stop::Reply<'a>, Fail<'a, lifecycle::errors::Error<'a>>> {
         use lifecycle::errors::{Error, detail};
         match self.0.units.stop(&mut self.0.machine) {
-            0 => aspis_session::lifecycle::stop(),
+            0 => {
+                say!(self.0.machine.p, "every function is off for good");
+                aspis_session::lifecycle::stop()
+            }
             left => {
                 let unknown_ = Unknown::default();
                 Err(Fail::app(Error::Unfinished(detail::Unfinished {

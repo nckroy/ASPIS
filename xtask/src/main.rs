@@ -1442,13 +1442,14 @@ const DRIVERS_READY: [&str; 10] = [
 /// What a production node says when its power key is pressed (ADR 0081): its
 /// servers finish, and the entropy service's memory is cleared. Nothing else
 /// shows the key with production's own programs.
-const KEY_ENDS: [&str; 9] = [
+const KEY_ENDS: [&str; 10] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
     "shutdown: ip-server: finished, after ",
     "shutdown: time: finished, after ",
     "shutdown: names: finished, after ",
     "shutdown: bootfb: finished, after ",
     "shutdown: virtio-blk: finished, after ",
+    "pcie: every function is off for good",
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
     "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
