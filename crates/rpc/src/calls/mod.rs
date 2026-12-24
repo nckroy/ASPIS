@@ -202,6 +202,19 @@ pub struct Repeats {
     pub after: u64,
 }
 
+/// The calls that another node answered, beside the round trip that was taken
+/// off their deadlines ([`deadline::to_send`](crate::deadline::to_send)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trips {
+    pub answered: u64,
+    /// Those whose whole answer was there in less time than that round trip.
+    /// A client with no more time than the round trip would have been
+    /// refused, though the answer would have come.
+    pub sooner: u64,
+    /// By how much at most, in nanoseconds.
+    pub by: u64,
+}
+
 /// How many of each thing the engine holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
@@ -334,6 +347,7 @@ pub struct Calls<L: Local> {
     number: u64,
     order: u64,
     repeats: Repeats,
+    trips: Trips,
     /// Something was left for the next turn.
     later: bool,
     /// [`Calls::state`] may say something else than before.
@@ -371,6 +385,7 @@ impl<L: Local> Calls<L> {
             number: 0,
             order: 0,
             repeats: Repeats::default(),
+            trips: Trips::default(),
             later: false,
             changed: false,
         }
@@ -536,6 +551,11 @@ impl<L: Local> Calls<L> {
     /// How often a client asked again so far.
     pub fn repeats(&self) -> Repeats {
         self.repeats
+    }
+
+    /// How long other nodes took to answer, so far.
+    pub fn trips(&self) -> Trips {
+        self.trips
     }
 
     /// How many of each thing there are.

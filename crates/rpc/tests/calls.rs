@@ -356,6 +356,17 @@ fn the_round_trip_is_taken_off() {
     assert_eq!(got.at, now, "it isn't sent");
     town.run_for(5 * SECOND);
     assert_eq!(echo.borrow().total(), ran);
+    // What is taken off is what the way took lately. Once it is shorter, an
+    // answer is there sooner than that.
+    let trips = |town: &Town| town.sides[A].calls.trips();
+    let before = trips(&town);
+    town.net.latency = (5 * MS, 5 * MS);
+    let call = town.call(session, 1, Some(10 * SECOND), &body_of(4, 4));
+    assert!(town.wait(call).got.is_reply());
+    let after = trips(&town);
+    assert_eq!(after.answered, before.answered + 1);
+    assert_eq!(after.sooner, before.sooner + 1);
+    assert!((700 * MS..1_000 * MS).contains(&after.by), "{after:?}");
 }
 
 /// Nothing is held of the other node but a call, for longer than a connection

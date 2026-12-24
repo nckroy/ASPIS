@@ -158,6 +158,8 @@ struct Road<C> {
     cut: bool,
     /// The whole answer is here.
     answered: bool,
+    /// When it was sent, and the round trip that was taken off its deadline.
+    sent: (u64, u64),
 }
 
 /// A call that waits for its answer.
@@ -1168,6 +1170,13 @@ impl<L: Local> Calls<L> {
         let Some(out) = self.outs.get(i) else {
             return;
         };
+        if let Some(road) = &out.road {
+            let (sent, round_trip) = road.sent;
+            let by = round_trip.saturating_sub(now.saturating_sub(sent));
+            self.trips.answered += 1;
+            self.trips.sooner += u64::from(by > 0);
+            self.trips.by = self.trips.by.max(by);
+        }
         let (node, grant, is_bind) = (out.node, out.grant, out.session == 0);
         let checked = self.check(node, out.ask.method, is_bind, frame, body.as_deref());
         let mut kept = self.kept.iter();
@@ -1732,6 +1741,7 @@ impl<L: Local> Calls<L> {
                     reading: Reading::new(),
                     cut: false,
                     answered: false,
+                    sent: (now, round_trip),
                 });
             }
         }

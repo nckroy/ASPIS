@@ -330,6 +330,11 @@ impl<'a, K: Kernel, T: Tls> Engine<'a, K, T> {
         self.calls.repeats()
     }
 
+    /// How long other nodes took to answer so far, beside the round trip.
+    pub fn trips(&self) -> calls::Trips {
+        self.calls.trips()
+    }
+
     /// How many of each thing it holds.
     pub fn held(&self) -> calls::Held {
         self.calls.held()

@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use aspis_driver::{Calls, Process};
 use aspis_log::fixed;
-use aspis_rpc::calls::{Held, Repeats, What};
+use aspis_rpc::calls::{Held, Repeats, Trips, What};
 use aspis_rpc::peers::{Ask, LinkId, Quic};
 use aspis_rpc::threads::Engine;
 use aspis_rt::handoff::Handoff;
@@ -151,12 +151,13 @@ struct Report {
     handshake: [u64; 3],
     datagrams: [u64; 2],
     /// The smoothed round trip in microseconds: after the handshake, the
-    /// longest, and the last.
-    rtt: [u64; 3],
+    /// shortest, the longest, and the last.
+    rtt: [u64; 4],
     lost: u64,
     /// Messages of this node's programs, and the calls that were repeats.
     messages: u64,
     repeats: Repeats,
+    trips: Trips,
     /// The fewest slots that it ever had left.
     slots: u64,
 }
@@ -197,6 +198,7 @@ impl Watch {
         r.slots = r.slots.min(slots);
         r.messages += u64::from(got.is_some_and(|d| !d.advance));
         r.repeats = engine.repeats();
+        r.trips = engine.trips();
         for l in engine.peers.links() {
             if self.last.is_none_or(|last| l.link > last) {
                 self.last = Some(l.link);
@@ -214,9 +216,10 @@ impl Watch {
             if r.handshake[0] == 0 {
                 r.handshake = [now - self.began, ran(ENGINE), ran(ASKER)];
                 r.datagrams = [l.stats.udp_tx.datagrams, l.stats.udp_rx.datagrams];
-                r.rtt[0] = rtt;
+                r.rtt = [rtt; 4];
             }
-            r.rtt = [r.rtt[0], r.rtt[1].max(rtt), rtt];
+            let [first, least, most, _] = r.rtt;
+            r.rtt = [first, least.min(rtt), most.max(rtt), rtt];
             r.lost = l.stats.path.lost_packets;
         }
         let held = engine.held();
@@ -333,16 +336,26 @@ impl Says {
             sent,
             came
         );
-        let [first, most, last] = r.rtt;
+        let [first, least, most, last] = r.rtt;
         fixed!(
             LOG,
             INFO,
-            "measured round trip in us: {} after the handshake, {} at most, {} at the end; {} \
-             packets lost",
+            "measured round trip in us: {} after the handshake, {} at least, {} at most, {} at \
+             the end; {} packets lost",
             first,
+            least,
             most,
             last,
             r.lost
+        );
+        fixed!(
+            LOG,
+            INFO,
+            "measured answers to this node: {}, of which {} came sooner than the round trip that \
+             was taken off the deadline, by {} us at most",
+            r.trips.answered,
+            r.trips.sooner,
+            r.trips.by / 1_000
         );
         macro_rules! took {
             ($text:literal, $took:expr) => {{
