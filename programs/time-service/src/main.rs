@@ -11,9 +11,10 @@
 //! wait, once in 5 s at most, and for 2 s at most ([`Teller`]). So nobody
 //! who asks for the date waits for a disk or for another server.
 //!
-//! **The stored record has no place yet** ([`Unkept`]). With a grant on
-//! storage, named `store`, a second thread is to keep it, and this one
-//! hands it jobs. That is C34a's next part, and [`run`] says where.
+//! **With a grant on storage, a second thread keeps the record** ([`keeping`]),
+//! and this one hands it jobs. Without one there is no such thread, and
+//! nothing outlives the run ([`Unkept`]). No production image has that grant
+//! yet: the storage server isn't in one.
 //!
 //! **It is ready before there is a time.** Everything on a node starts
 //! without one, and only what needs a date is refused.
@@ -34,12 +35,16 @@
 #[cfg(all(feature = "hook", not(aspis_test_build)))]
 compile_error!("the time hook is for test builds: xtask gives the feature with their cfg");
 
+mod identity;
+mod keeping;
+
 use aspis_call::MAX_INLINE;
 use aspis_driver::{Calls, Log, Process, say, server, with};
 use aspis_rt::{slots::CSlot, start::Start, untyped::Object};
 use aspis_session::{Kernel, Manager, Rt, Turn, Until};
 use aspis_time::{
     Date,
+    kept::Kept,
     reports::{REPORT, Reports, Told},
     service::{ENDPOINT, LIMITS, Outside, SERVED, Tables, TimeService, build_date},
     unkept::Unkept,
@@ -119,13 +124,47 @@ fn service(p: &mut Process<'_, '_>) -> TimeService<Node> {
     service
 }
 
+/// Who keeps the record.
+enum Keeper {
+    /// Nobody: there is no grant on storage.
+    Nobody(Unkept),
+    /// The keeper's thread, and the eventcount that wakes it.
+    Thread(Kept<'static>, CSlot),
+}
+
+impl Keeper {
+    fn start(p: &mut Process<'_, '_>) -> Keeper {
+        let grant = p.start.cap(keeping::STORE).and_then(|a| p.start.slot(a));
+        match grant {
+            Some(grant) => {
+                let (kept, bell) = keeping::start(p, grant);
+                Keeper::Thread(kept, bell)
+            }
+            None => Keeper::Nobody(Unkept::new()),
+        }
+    }
+
+    /// Does what is due in the service, and exchanges jobs and reports. It
+    /// returns the count at which it is due again, if nothing comes before.
+    fn turn(&mut self, service: &mut TimeService<Node>) -> Option<u64> {
+        match self {
+            Keeper::Nobody(k) => k.turn(service),
+            Keeper::Thread(kept, bell) => {
+                let turned = kept.turn(service);
+                if turned.job {
+                    let advanced = service.out.kernel.advance(*bell);
+                    assert!(advanced, "the kernel refused the keeper's eventcount");
+                }
+                turned.due
+            }
+        }
+    }
+}
+
 fn run(p: &mut Process<'_, '_>) -> ! {
     let mut server: Tables<'_, Rt> = server::announced(p, ENDPOINT, &SERVED, LIMITS);
     let mut service = service(p);
-    // The place for the keeper's thread: if CAPS names the grant `store`, it
-    // is made here, and the loop below exchanges jobs and reports with it
-    // instead of taking the keeper's turns itself.
-    let mut keeper = Unkept::new();
+    let mut keeper = Keeper::start(p);
     let mut due = keeper.turn(&mut service);
     p.ready();
     say!(p, "ready");

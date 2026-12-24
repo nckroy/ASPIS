@@ -152,14 +152,16 @@ fn the_marker_is_the_one_that_is_looked_for() {
 }
 
 /// The boot test's clients mint under the authority that the server has a row
-/// for. Nothing in the store asks for that so far, so only this says when one
-/// of the two is changed.
+/// for, and so does the time service of a test build. Nothing in the store
+/// asks for that so far, so only this says when one of them is changed.
 #[test]
 fn the_clients_have_the_servers_authority() {
     let clients = include_str!("../../../programs/test-entry/src/stored/mod.rs");
+    let time = include_str!("../../../programs/time-service/src/identity.rs");
     let server = include_str!("../src/test_start.rs");
     let octets = "Uuid::from_octets(*b\"aspis-\\x80t\\x80est-aut\")";
     assert!(clients.contains(octets) && server.contains(octets));
+    assert!(time.contains(octets));
     assert_eq!(AUTHORITY.octets(), *b"aspis-\x80t\x80est-aut");
     assert!(AUTHORITY.is_v8());
 }
