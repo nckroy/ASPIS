@@ -14,8 +14,24 @@
 //! - [`FAR`] is behind [`GATEWAY`], in a prefix of its own.
 //! - The neighbor and the far node send each UDP datagram for [`ECHO`] back.
 //!
+//! **A script can ask for more** with a step `peer:NAME` (`lines::Send`): the
+//! scenes of the `scenes` module, in which routers come and go, a DHCPv6
+//! server answers, or somebody lies. When a scene is over, the line
+//! `link-peer: NAME done` joins what the run has seen, and `link-peer: failed`
+//! if it can't be. Such a line has no fixed place among the node's, so a run
+//! may only judge what comes after it.
+//!
 //! **It reads and writes frames by itself,** with no code of `crates/net`,
-//! which it tests. Its own tests compare the two.
+//! which it tests. Its own tests compare the two, and play each scene with the
+//! node's own stack.
+
+mod dhcp;
+mod frames;
+mod lies;
+mod link;
+#[cfg(test)]
+mod played;
+mod scenes;
 
 use std::io::{self, ErrorKind};
 use std::net::Ipv6Addr;
@@ -23,10 +39,26 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nix::sys::socket::{setsockopt, sockopt};
+
+use dhcp::{Did, Heard};
+use frames::Mac;
+use link::Link;
+pub use scenes::{floods, lease, lease_lies, peer, routers};
+
+/// Each check, and the scenes that it is for.
+#[cfg(test)]
+pub const CHECKED: [(Check, &[&str]); 5] = [
+    (peer, scenes::PEER),
+    (routers, scenes::ROUTERS),
+    (lease, scenes::LEASE),
+    (lease_lies, scenes::LEASE_LIES),
+    (floods, scenes::FLOODS),
+];
 
 /// QEMU's socket and the peer's, in the run's directory. Their paths are
 /// relative to it, since macOS limits a socket's path to 104 octets.
@@ -46,23 +78,25 @@ pub const FAR: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 3, 0, 0, 0, 1);
 /// The echo port (RFC 862).
 pub const ECHO: u16 = 7;
 
-type Mac = [u8; 6];
-/// Whom a solicitation finds, and by which card.
-const CARDS: [(Ipv6Addr, Mac); 3] = [
-    (ROUTER, [2, 0, 0, 0xc7, 5, 0xa]),
-    (GATEWAY, GATEWAY_CARD),
-    (NEIGHBOR, NEIGHBOR_CARD),
-];
-const GATEWAY_CARD: Mac = [2, 0, 0, 0xc7, 5, 0xb];
-const NEIGHBOR_CARD: Mac = [2, 0, 0, 0xc7, 5, 2];
+/// The port of the node's client that talks to [`ECHO`] (`t-udp`).
+const CLIENT: u16 = 51516;
 
-const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
-const ALL_NODES_CARD: Mac = [0x33, 0x33, 0, 0, 0, 1];
+// Only with scenes.
+/// The neighbor's link-local address.
+pub const NEAR: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 2);
+/// A node that the announced routers lead to, in a prefix of its own.
+pub const BEYOND: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 4, 0, 0, 0, 1);
+/// The second router that announces [`PREFIX`].
+pub const ROUTER_2: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xc75, 0xc);
+/// An address in [`PREFIX`] that nobody has.
+pub const DEAD: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0xc75, 1, 0, 0, 0, 0xdead);
 
 /// How often the router speaks when nobody asks.
 const ANNOUNCED_EVERY: Duration = Duration::from_secs(10);
 /// How often the thread looks whether it is still needed.
 const LOOK: Duration = Duration::from_millis(100);
+/// The same during a flood.
+const LOOK_FLOOD: Duration = Duration::from_millis(1);
 /// The most frames that it sends in one run.
 const FRAMES_MAX: usize = 20_000;
 /// What its own socket holds. On macOS a UNIX datagram socket holds 4,096
@@ -72,13 +106,6 @@ const HOLDS: usize = 1 << 20;
 /// and how long between tries.
 const ROOM_WITHIN: Duration = Duration::from_secs(1);
 const TRY_EVERY: Duration = Duration::from_millis(1);
-
-const ETHER: usize = 14;
-const IPV6: usize = 40;
-const UDP: u8 = 17;
-const ICMPV6: u8 = 58;
-const ROUTER_SOLICITATION: u8 = 133;
-const SOLICITATION: u8 = 135;
 
 /// What the peer saw and did.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -101,6 +128,45 @@ pub struct Tally {
     pub lost: usize,
     /// Frames over [`FRAMES_MAX`], which weren't sent.
     pub over: usize,
+
+    // For the scenes.
+    /// The node's card.
+    card: Mac,
+    /// Solicitations for a router.
+    asked: usize,
+    /// Each solicitation but checks for duplicates: when, and for whom.
+    solicited: Vec<(Duration, Ipv6Addr)>,
+    /// Addresses that the node wanted and another node had.
+    taken: Vec<Ipv6Addr>,
+    /// The node told all others that it has this address.
+    defenses: Vec<(Duration, Ipv6Addr)>,
+    /// Echo replies that aren't for the peer's own numbered requests, and
+    /// ICMPv6 errors.
+    replies: usize,
+    errors: usize,
+    /// Frames for the liar's card.
+    to_liar: usize,
+    /// The numbered echo requests.
+    barriers: u16,
+    /// What came for the DHCPv6 servers, and what each did: when, who and
+    /// what.
+    dhcp: Vec<Heard>,
+    unread: usize,
+    did: Vec<(Duration, Ipv6Addr, Did)>,
+    /// When the honest router came after made-up ones.
+    honest: Option<Duration>,
+    /// How many frames of each flood QEMU took.
+    floods: Vec<(lies::Kind, u16)>,
+    scenes: Vec<Took>,
+    failed: Option<String>,
+}
+
+/// A scene that is done: when it began, and when what it waited for was there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Took {
+    scene: &'static str,
+    began: Duration,
+    met: Duration,
 }
 
 /// A datagram of the node's.
@@ -108,6 +174,8 @@ pub struct Tally {
 pub struct Echoed {
     pub from: (Ipv6Addr, u16),
     pub to: (Ipv6Addr, u16),
+    /// The card that it went to.
+    card: Mac,
 }
 
 /// Says what is wrong with what the peer saw in a run.
@@ -119,9 +187,14 @@ impl Tally {
         self.echoes.iter().filter(move |e| e.to.0 == to)
     }
 
+    /// The messages of one kind that the DHCPv6 servers heard.
+    fn dhcp_of(&self, kind: u8) -> impl Iterator<Item = &Heard> {
+        self.dhcp.iter().filter(move |h| h.asked.kind == kind)
+    }
+
     /// For a run's log.
     pub fn said(&self) -> String {
-        format!(
+        let mut said = format!(
             "the link peer saw {} frames of IPv6, {} of them cut, and {} others; it sent {} announcements, found {} nodes for solicitations and sent {} datagrams of a neighbor and {} of a far node back; {} datagrams went elsewhere, {} frames were lost",
             self.frames,
             self.cut,
@@ -132,7 +205,29 @@ impl Tally {
             self.of(FAR).count(),
             self.strays.len(),
             self.lost + self.over,
-        )
+        );
+        if self.scenes.is_empty() {
+            return said;
+        }
+        said += &format!(
+            "; behind the announced routers {} came back, and by a link-local address {}; the node looked for a router {} times, for others {} times, and defended {} addresses",
+            self.of(BEYOND).count(),
+            self.of(NEAR).count(),
+            self.asked,
+            self.solicited.len(),
+            self.defenses.len(),
+        );
+        for t in &self.scenes {
+            let (began, took) = (t.began.as_secs_f32(), (t.met - t.began).as_secs_f32());
+            said += &format!("; {} at {began:.1} s took {took:.1} s", t.scene);
+        }
+        for (at, _, did) in &self.did {
+            said += &format!("; a DHCPv6 server {did:?} at {:.1} s", at.as_secs_f32());
+        }
+        for (kind, taken) in &self.floods {
+            said += &format!("; QEMU took {taken} frames of {kind:?}");
+        }
+        said
     }
 }
 
@@ -144,6 +239,7 @@ pub fn in_prefix(ip: Ipv6Addr) -> bool {
 /// The peer, whose thread ends when this is dropped, or by [`Peer::end`].
 pub struct Peer {
     over: Arc<AtomicBool>,
+    scenes: Sender<&'static scenes::Scene>,
     thread: Option<JoinHandle<Tally>>,
 }
 
@@ -163,18 +259,28 @@ pub fn bind(dir: &Path) -> io::Result<UnixDatagram> {
 }
 
 impl Peer {
-    /// Starts it on [`bind`]'s socket, once that is connected to QEMU's.
-    pub fn start(socket: UnixDatagram) -> io::Result<Peer> {
+    /// Starts it on [`bind`]'s socket, once that is connected to QEMU's. It
+    /// calls `say` with each of its lines, and the line's end.
+    pub fn start(socket: UnixDatagram, say: impl Fn(String) + Send + 'static) -> io::Result<Peer> {
         socket.set_read_timeout(Some(LOOK))?;
         // Linux waits for room by itself, for so long.
         socket.set_write_timeout(Some(TRY_EVERY))?;
         let over = Arc::<AtomicBool>::default();
         let stop = Arc::clone(&over);
-        let thread = thread::spawn(move || serve(&socket, &stop));
+        let (scenes, asked) = channel();
+        let thread = thread::spawn(move || serve(&socket, &stop, &asked, &say));
         Ok(Peer {
             over,
+            scenes,
             thread: Some(thread),
         })
+    }
+
+    /// Has the peer play the scene `name`.
+    pub fn scene(&self, name: &str) -> Result<(), String> {
+        let scene = scenes::named(name).ok_or(format!("the link peer has no scene {name}"))?;
+        let sent = self.scenes.send(scene);
+        sent.map_err(|_| "the link peer's thread is gone".into())
     }
 
     /// Ends the thread, and gives what it saw. None if the thread panicked.
@@ -194,40 +300,61 @@ impl Drop for Peer {
     }
 }
 
-fn serve(socket: &UnixDatagram, over: &AtomicBool) -> Tally {
-    let mut t = Tally::default();
+fn serve(
+    socket: &UnixDatagram,
+    over: &AtomicBool,
+    asked: &Receiver<&'static scenes::Scene>,
+    say: &impl Fn(String),
+) -> Tally {
+    let start = Instant::now();
+    let mut link = Link::new();
     let mut sent = 0;
-    // The first announcement is a node's to ask for.
-    let mut announced = Instant::now();
     let mut data = [0; 2048];
+    let mut look = LOOK;
     while !over.load(Ordering::Relaxed) {
-        let answer = match socket.recv(&mut data) {
-            Ok(n) => answer(&data[..n], &mut t),
+        if let Ok(scene) = asked.try_recv() {
+            link.play(scene, start.elapsed());
+        }
+        let mut answers = match socket.recv(&mut data) {
+            Ok(n) => link.hears(&data[..n], start.elapsed()),
             Err(e) => {
                 // Another error comes at once, and may come again.
                 if !is_wait(&e) {
                     thread::sleep(LOOK);
                 }
-                None
+                Vec::new()
             }
         };
-        let due = announced.elapsed() >= ANNOUNCED_EVERY;
-        let unasked = due.then(|| {
-            announced = Instant::now();
-            t.announcements += 1;
-            announcement()
-        });
-        for frame in answer.into_iter().chain(unasked) {
+        answers.extend(link.tick(start.elapsed()));
+        for frame in answers {
             if sent == FRAMES_MAX {
-                t.over += 1;
+                link.t.over += 1;
             } else if send(socket, &frame, over) {
                 sent += 1;
             } else {
-                t.lost += 1;
+                link.t.lost += 1;
             }
         }
+        // **One of a flood that finds no room is dropped at once,** so that it
+        // never holds an honest frame up.
+        let junk = link.junk().filter(|_| sent < FRAMES_MAX);
+        if let Some(junk) = &junk
+            && socket.send(junk).is_ok()
+        {
+            sent += 1;
+            link.junk_taken();
+        }
+        let wanted = if junk.is_some() { LOOK_FLOOD } else { LOOK };
+        if wanted != look && socket.set_read_timeout(Some(wanted)).is_ok() {
+            look = wanted;
+        }
+        for line in link.lines.drain(..) {
+            println!("{line}");
+            say(line + "\n");
+        }
     }
-    t
+    link.t.card = link.node.card;
+    link.t
 }
 
 /// Whether nothing came in time, or no room did.
@@ -258,173 +385,6 @@ fn send(socket: &UnixDatagram, frame: &[u8], over: &AtomicBool) -> bool {
     }
 }
 
-/// The octets of an IPv6 packet's upper layer, and who sent it to whom.
-struct Packet<'a> {
-    card: Mac,
-    to_card: Mac,
-    from: Ipv6Addr,
-    to: Ipv6Addr,
-    next: u8,
-    upper: &'a [u8],
-}
-
-fn ip(octets: &[u8]) -> Option<Ipv6Addr> {
-    Some(Ipv6Addr::from(<[u8; 16]>::try_from(octets).ok()?))
-}
-
-fn u16_at(octets: &[u8], at: usize) -> Option<u16> {
-    let two = octets.get(at..at + 2)?;
-    Some(u16::from_be_bytes(two.try_into().ok()?))
-}
-
-/// Reads a frame's headers. None if there is no IPv6 in it, or if its length
-/// isn't the packet's.
-fn read<'a>(frame: &'a [u8], t: &mut Tally) -> Option<Packet<'a>> {
-    if u16_at(frame, 12) != Some(0x86dd) {
-        t.others += 1;
-        return None;
-    }
-    t.frames += 1;
-    let length = u16_at(frame, ETHER + 4).map(usize::from);
-    if length.map(|n| ETHER + IPV6 + n) != Some(frame.len()) {
-        t.cut += 1;
-        return None;
-    }
-    Some(Packet {
-        to_card: frame.get(..6)?.try_into().ok()?,
-        card: frame.get(6..12)?.try_into().ok()?,
-        next: *frame.get(ETHER + 6)?,
-        from: ip(frame.get(ETHER + 8..ETHER + 24)?)?,
-        to: ip(frame.get(ETHER + 24..ETHER + 40)?)?,
-        upper: frame.get(ETHER + IPV6..)?,
-    })
-}
-
-/// What the link says to a frame of the node's.
-fn answer(frame: &[u8], t: &mut Tally) -> Option<Vec<u8>> {
-    let p = read(frame, t)?;
-    match (p.next, *p.upper.first()?) {
-        (ICMPV6, ROUTER_SOLICITATION) => {
-            t.announcements += 1;
-            Some(announcement())
-        }
-        (ICMPV6, SOLICITATION) => {
-            let target = ip(p.upper.get(8..24)?)?;
-            let &(target, card) = CARDS.iter().find(|(ip, _)| *ip == target)?;
-            // From `::` it is a check for duplicates, and none of these
-            // addresses is anybody's to take.
-            if p.from.is_unspecified() {
-                return None;
-            }
-            t.found += 1;
-            let router = target != NEIGHBOR;
-            // Asked for, and it replaces what the node knew.
-            let flags = u8::from(router) << 7 | 0x60;
-            let mut body = vec![136, 0, 0, 0, flags, 0, 0, 0];
-            body.extend(target.octets());
-            body.extend([2, 1]);
-            body.extend(card);
-            Some(packet((card, p.card), (target, p.from), ICMPV6, 255, body))
-        }
-        (UDP, _) => {
-            let (from, to) = (u16_at(p.upper, 0)?, u16_at(p.upper, 2)?);
-            let seen = Echoed {
-                from: (p.from, from),
-                to: (p.to, to),
-            };
-            let takes = [(NEIGHBOR, NEIGHBOR_CARD), (FAR, GATEWAY_CARD)];
-            if to != ECHO || !takes.contains(&(p.to, p.to_card)) {
-                t.strays.push(seen);
-                return None;
-            }
-            t.echoes.push(seen);
-            let mut body = Vec::with_capacity(p.upper.len());
-            body.extend(to.to_be_bytes());
-            body.extend(from.to_be_bytes());
-            // The length stays. The checksum is made anew, though a swap
-            // doesn't change it.
-            body.extend(p.upper.get(4..6)?);
-            body.extend([0, 0]);
-            body.extend(p.upper.get(8..)?);
-            Some(packet((p.to_card, p.card), (p.to, p.from), UDP, 64, body))
-        }
-        _ => None,
-    }
-}
-
-/// The router's announcement (RFC 4861, section 4.2): it is a default
-/// router for half an hour, addresses in [`PREFIX`] are on the link, and a
-/// node makes its own there.
-fn announcement() -> Vec<u8> {
-    let (_, card) = CARDS[0];
-    // The hop limit to start with, neither M nor O, 1,800 s, and nothing
-    // about the two timers.
-    let mut body = vec![134, 0, 0, 0, 64, 0];
-    body.extend(1800_u16.to_be_bytes());
-    body.extend([0; 8]);
-    body.extend([1, 1]);
-    body.extend(card);
-    // The MTU.
-    body.extend([5, 1, 0, 0]);
-    body.extend(1500_u32.to_be_bytes());
-    // The prefix, with L and A, for a day, and preferred for four hours.
-    body.extend([3, 4, 64, 0xc0]);
-    body.extend(86_400_u32.to_be_bytes());
-    body.extend(14_400_u32.to_be_bytes());
-    body.extend([0; 4]);
-    body.extend(PREFIX.octets());
-    packet(
-        (card, ALL_NODES_CARD),
-        (ROUTER, ALL_NODES),
-        ICMPV6,
-        255,
-        body,
-    )
-}
-
-/// A frame around `body`, whose checksum is 0 and is filled in.
-fn packet(
-    (from_card, to_card): (Mac, Mac),
-    (from, to): (Ipv6Addr, Ipv6Addr),
-    next: u8,
-    hop_limit: u8,
-    mut body: Vec<u8>,
-) -> Vec<u8> {
-    let sum = match (next, checksum(from, to, next, &body)) {
-        // Zero says that a datagram has none (RFC 8200, section 8.1).
-        (UDP, 0) => 0xffff,
-        (_, sum) => sum,
-    };
-    let at = if next == UDP { 6 } else { 2 };
-    body[at..at + 2].copy_from_slice(&sum.to_be_bytes());
-    let mut f = Vec::with_capacity(ETHER + IPV6 + body.len());
-    f.extend(to_card);
-    f.extend(from_card);
-    f.extend([0x86, 0xdd]);
-    f.extend([0x60, 0, 0, 0]);
-    f.extend((body.len() as u16).to_be_bytes());
-    f.extend([next, hop_limit]);
-    f.extend(from.octets());
-    f.extend(to.octets());
-    f.extend(body);
-    f
-}
-
-/// The checksum of ICMPv6 and UDP (RFC 8200, section 8.1).
-fn checksum(from: Ipv6Addr, to: Ipv6Addr, next: u8, body: &[u8]) -> u16 {
-    let length = (body.len() as u32).to_be_bytes();
-    let (from, to) = (from.octets(), to.octets());
-    let parts: [&[u8]; 5] = [&from, &to, &length, &[0, 0, 0, next], body];
-    let pairs = parts.iter().flat_map(|p| p.chunks(2));
-    let mut sum: u32 = pairs
-        .map(|p| u32::from(p[0]) << 8 | u32::from(*p.get(1).unwrap_or(&0)))
-        .sum();
-    while sum > 0xffff {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -433,7 +393,15 @@ mod tests {
     use aspis_net::send::{Outgoing, Path as Way, write};
     use aspis_net::{Address, Local, Message, Prefix, Received, receive};
 
+    use super::frames::{ALL_NODES, ETHER, IPV6};
+    use super::link::{GATEWAY_CARD, NEIGHBOR_CARD, ROUTER_CARD};
     use super::*;
+
+    const CARDS: [(Ipv6Addr, Mac); 3] = [
+        (ROUTER, ROUTER_CARD),
+        (GATEWAY, GATEWAY_CARD),
+        (NEIGHBOR, NEIGHBOR_CARD),
+    ];
 
     const CARD: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
     /// The node's address in [`PREFIX`].
@@ -473,6 +441,13 @@ mod tests {
         sent(aspis_net::Mac::of_group(&group).0, from, group, &what)
     }
 
+    /// The link's one answer to a frame, with no scene.
+    fn answer(link: &mut Link, frame: &[u8]) -> Option<Vec<u8>> {
+        let mut all = link.hears(frame, Duration::ZERO);
+        assert!(all.len() <= 1);
+        all.pop()
+    }
+
     /// Has the stack's own reader check a frame of the peer's.
     fn heard(frame: &[u8]) -> Received<'_> {
         let own = [Address {
@@ -492,8 +467,8 @@ mod tests {
         let what = Outgoing::RouterSolicitation { link: None };
         let all = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 2);
         let asked = sent([0x33, 0x33, 0, 0, 0, 2], Ipv6Addr::UNSPECIFIED, all, &what);
-        let mut t = Tally::default();
-        let frame = answer(&asked, &mut t).unwrap();
+        let mut l = Link::new();
+        let frame = answer(&mut l, &asked).unwrap();
         let r = heard(&frame);
         assert_eq!(
             (r.source, r.destination, r.mac.0),
@@ -516,14 +491,14 @@ mod tests {
         };
         assert_eq!(p.prefix, Prefix::slash_64(&PREFIX));
         assert!(p.on_link && p.autonomous && p.preferred < p.valid);
-        assert_eq!((t.announcements, t.frames), (1, 1));
+        assert_eq!((l.t.announcements, l.t.frames), (1, 1));
     }
 
     #[test]
     fn a_solicitation_finds_each_card() {
-        let mut t = Tally::default();
+        let mut l = Link::new();
         for (ip, card) in CARDS {
-            let frame = answer(&solicitation(NODE, ip), &mut t).unwrap();
+            let frame = answer(&mut l, &solicitation(NODE, ip)).unwrap();
             let r = heard(&frame);
             assert_eq!((r.source, r.destination, r.mac.0), (ip, NODE, card));
             let Message::Advertisement(a) = r.message else {
@@ -533,7 +508,7 @@ mod tests {
             assert!(a.solicited && a.replaces);
             assert_eq!(a.link.unwrap().0, card);
         }
-        assert_eq!(t.found, 3);
+        assert_eq!(l.t.found, 3);
         // Nobody has these, and a check for duplicates gets no answer.
         for (from, target) in [
             (NODE, FAR),
@@ -541,17 +516,17 @@ mod tests {
             (Ipv6Addr::UNSPECIFIED, NODE),
             (Ipv6Addr::UNSPECIFIED, NEIGHBOR),
         ] {
-            assert_eq!(answer(&solicitation(from, target), &mut t), None);
+            assert_eq!(answer(&mut l, &solicitation(from, target)), None);
         }
-        assert_eq!((t.found, t.frames), (3, 7));
+        assert_eq!((l.t.found, l.t.frames), (3, 7));
     }
 
     #[test]
     fn a_datagram_comes_back_by_the_right_card_only() {
-        let mut t = Tally::default();
+        let mut l = Link::new();
         for data in [&b""[..], b"odd", &[7; 1452]] {
             for (to, card) in [(NEIGHBOR, NEIGHBOR_CARD), (FAR, GATEWAY_CARD)] {
-                let frame = answer(&datagram(card, to, ECHO, data), &mut t).unwrap();
+                let frame = answer(&mut l, &datagram(card, to, ECHO, data)).unwrap();
                 let r = heard(&frame);
                 assert_eq!((r.source, r.destination, r.mac.0), (to, NODE, card));
                 let Message::Datagram(d) = r.message else {
@@ -561,38 +536,42 @@ mod tests {
                 assert_eq!((ports, d.data), ((ECHO, 51516), data));
             }
         }
-        assert_eq!((t.of(NEIGHBOR).count(), t.of(FAR).count()), (3, 3));
-        // The announced router passes nothing on.
+        assert_eq!((l.t.of(NEIGHBOR).count(), l.t.of(FAR).count()), (3, 3));
+        // The announced router passes nothing on, and nobody else is there.
         for (card, to, port) in [
             (CARDS[0].1, FAR, ECHO),
+            (CARDS[0].1, BEYOND, ECHO),
+            (CARDS[0].1, NEIGHBOR, ECHO),
+            (NEIGHBOR_CARD, NEAR, ECHO),
+            (frames::ALL_NODES_CARD, dhcp::SERVERS, dhcp::SERVER_PORT),
             (GATEWAY_CARD, NEIGHBOR, ECHO),
             (NEIGHBOR_CARD, NEIGHBOR, 9),
         ] {
-            assert_eq!(answer(&datagram(card, to, port, b"stray"), &mut t), None);
+            assert_eq!(answer(&mut l, &datagram(card, to, port, b"stray")), None);
         }
-        assert_eq!((t.echoes.len(), t.strays.len(), t.cut), (6, 3, 0));
+        assert_eq!((l.t.echoes.len(), l.t.strays.len(), l.t.cut), (6, 7, 0));
     }
 
     #[test]
     fn what_is_no_whole_frame_is_counted_and_not_answered() {
-        let mut t = Tally::default();
+        let mut l = Link::new();
         let whole = datagram(NEIGHBOR_CARD, NEIGHBOR, ECHO, b"datagram");
         let two = [&whole[..], &whole[..]].concat();
         for n in 0..whole.len() {
-            assert_eq!(answer(&whole[..n], &mut t), None, "{n}");
+            assert_eq!(answer(&mut l, &whole[..n]), None, "{n}");
         }
-        assert_eq!(answer(&two, &mut t), None);
-        assert_eq!((t.cut, t.others), (whole.len() + 1 - 14, 14));
+        assert_eq!(answer(&mut l, &two), None);
+        assert_eq!((l.t.cut, l.t.others), (whole.len() + 1 - 14, 14));
         let mut other = whole.clone();
         other[12..14].copy_from_slice(&[8, 0]);
-        assert_eq!(answer(&other, &mut t), None);
-        assert_eq!((t.others, t.echoes.len()), (15, 0));
+        assert_eq!(answer(&mut l, &other), None);
+        assert_eq!((l.t.others, l.t.echoes.len()), (15, 0));
         // Random octets behind a good header.
         for next in 0..=255 {
             let mut f = whole.clone();
             f[20] = next;
             f[ETHER + IPV6] = next.wrapping_mul(7);
-            answer(&f, &mut t);
+            answer(&mut l, &f);
         }
     }
 
@@ -638,7 +617,7 @@ mod tests {
         for _ in 0..first {
             qemu.send(&frame).unwrap();
         }
-        let peer = Peer::start(ours).unwrap();
+        let peer = Peer::start(ours, |_| {}).unwrap();
         let mut back = 0;
         let mut data = [0; 2048];
         let mut take = |back: &mut usize| {
@@ -668,7 +647,7 @@ mod tests {
         let (ours, qemu) = dir.cable();
         qemu.set_write_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        let peer = Peer::start(ours).unwrap();
+        let peer = Peer::start(ours, |_| {}).unwrap();
         let frame = datagram(NEIGHBOR_CARD, NEIGHBOR, ECHO, &[7; 1452]);
         for _ in 0..600 {
             // Linux's socket holds fewer, and is full once the peer waits.
@@ -683,11 +662,38 @@ mod tests {
         assert!(t.lost >= 1, "{}", t.said());
     }
 
+    /// A scene that a script asks for says that it is done, and a name that is
+    /// none is refused.
+    #[test]
+    fn a_scene_is_asked_for_by_its_name() {
+        let dir = Dir::new("scene");
+        let (ours, qemu) = dir.cable();
+        let (lines, said) = channel();
+        let peer = Peer::start(ours, move |line| lines.send(line).unwrap()).unwrap();
+        let why = peer.scene("nonsense").unwrap_err();
+        assert_eq!(why, "the link peer has no scene nonsense");
+        peer.scene("open").unwrap();
+        let next = || said.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(next(), "link-peer: open done\n");
+        // The next one needs the node's address.
+        peer.scene("bad").unwrap();
+        assert!(next().starts_with("link-peer: failed: bad: "));
+        // The neighbor has its link-local address now.
+        let mut data = [0; 2048];
+        let asks = datagram(NEIGHBOR_CARD, NEAR, ECHO, b"near");
+        qemu.send(&asks).unwrap();
+        let n = qemu.recv(&mut data).unwrap();
+        assert_eq!(heard(&data[..n]).source, NEAR);
+        let t = peer.end().unwrap();
+        assert_eq!((t.of(NEAR).count(), t.scenes.len()), (1, 1));
+        assert!(t.failed.is_some() && t.said().contains("; open at "));
+    }
+
     #[test]
     fn it_ends_when_nobody_is_there_and_when_it_is_dropped() {
         let dir = Dir::new("gone");
         let (ours, qemu) = dir.cable();
-        let peer = Peer::start(ours).unwrap();
+        let peer = Peer::start(ours, |_| {}).unwrap();
         qemu.send(b"no frame").unwrap();
         drop(qemu);
         let start = Instant::now();
@@ -695,7 +701,7 @@ mod tests {
         let t = peer.end().unwrap();
         assert_eq!((t.others, t.frames), (1, 0));
         let ours = bind(&dir.0).unwrap();
-        drop(Peer::start(ours).unwrap());
+        drop(Peer::start(ours, |_| {}).unwrap());
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
