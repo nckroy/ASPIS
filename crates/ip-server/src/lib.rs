@@ -12,6 +12,7 @@
 //! - [`clients`]: the clients' side: whose each slot of a flow is;
 //! - [`machine`]: what only a process can do, behind the trait [`Machine`],
 //!   and the lines for the log;
+//! - [`draws`]: how long it may ask for new random octets;
 //! - [`reports`]: when the root server hears how the network is;
 //! - [`serving`]: the limits and tables of the server that a program starts.
 //!
@@ -50,6 +51,7 @@
 )]
 
 pub mod clients;
+pub mod draws;
 pub mod link;
 pub mod machine;
 pub mod reports;

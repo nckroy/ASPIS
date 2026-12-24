@@ -37,7 +37,9 @@ use aspis_interfaces::aspis::{
     },
 };
 use aspis_ip_server::{
-    Flow, Fresh, Machine, Note, Slots, Woken, Worker, clients, serve,
+    Flow, Fresh, Machine, Note, Slots, Woken, Worker, clients,
+    draws::Tries,
+    serve,
     serving::{LIFECYCLE, LIMITS, SERVED, Tables},
 };
 use aspis_net::{
@@ -130,6 +132,9 @@ pub struct Entropy {
     /// Draws, each of which gives other octets, and when each was asked for.
     pub draws: u32,
     pub asked: Vec<u64>,
+    /// How long a draw takes, the bind and all, and the limits of the tries.
+    /// Without them it takes no time.
+    pub takes: Option<(u64, Tries)>,
 }
 
 impl Entropy {
@@ -138,11 +143,31 @@ impl Entropy {
         self.restores += 1;
     }
 
-    fn fresh(&mut self, now: u64) -> Fresh {
+    /// Whether the octets are still good, or else how long the next draw
+    /// takes, and whether it has that long.
+    fn draw(&mut self) -> Option<(u64, bool)> {
         if !self.waits && self.restores == self.seen {
-            return Fresh::Same;
+            return None;
         }
+        let Some((takes, tries)) = &mut self.takes else {
+            return Some((0, true));
+        };
+        let limit = tries.limit_ms();
+        if *takes <= limit {
+            tries.done();
+            Some((*takes, true))
+        } else {
+            tries.late();
+            Some((limit, false))
+        }
+    }
+
+    fn fresh(&mut self, now: u64, in_time: bool) -> Fresh {
         self.asked.push(now);
+        if !in_time {
+            self.waits = true;
+            return Fresh::NotYet;
+        }
         self.waits = self.quiet || self.meanwhile > 0;
         if self.meanwhile > 0 {
             self.meanwhile -= 1;
@@ -316,7 +341,13 @@ impl Machine for Host {
     }
 
     fn fresh(&mut self) -> Fresh {
-        self.entropy.borrow_mut().fresh(self.k.now())
+        let start = self.k.now();
+        let Some((takes, in_time)) = self.entropy.borrow_mut().draw() else {
+            return Fresh::Same;
+        };
+        // One count is a millisecond here.
+        self.k.node().pass(takes);
+        self.entropy.borrow_mut().fresh(start, in_time)
     }
 
     fn log(&mut self, note: Note) {

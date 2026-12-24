@@ -13,6 +13,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use aspis_ip_server::Note;
+use aspis_ip_server::draws::{TRY_MOST_MS, TRY_MS, Tries, rest};
 use common::{ACCEPTED, NEAR, SECOND, World};
 
 /// The worker's first draw in these tests.
@@ -282,4 +283,90 @@ fn a_driver_that_ends_meanwhile() {
     w.run_for(10 * SECOND);
     check_fresh(&w, then);
     assert!(w.is_usable());
+}
+
+/// The entropy service was started again, and a bind takes longer than the
+/// first tries have. They grow, so one of them holds it.
+#[test]
+fn a_bind_that_takes_longer_than_the_first_tries() {
+    for (takes, tries) in [
+        (900, &[1_000][..]),
+        (1_900, &[1_000, 2_000]),
+        (3_900, &[1_000, 2_000, 4_000]),
+    ] {
+        let mut w = managed();
+        w.run_for(10 * SECOND);
+        let then = so_far(&w);
+        let start = w.now();
+        {
+            let mut entropy = w.entropy.borrow_mut();
+            entropy.takes = Some((takes, Tries::divided_by(1)));
+            entropy.asked.clear();
+            entropy.restore();
+        }
+        w.run_for(30 * SECOND);
+        check_fresh(&w, then);
+        assert!(w.is_usable());
+        let asked = w.entropy.borrow().asked.clone();
+        // Each rests for as long as it took.
+        let mut at = asked[0];
+        assert!(at < start + 3 * SECOND, "{at} is late");
+        for (asked, limit) in asked.iter().zip(tries) {
+            assert!((at..=at + 100).contains(asked), "{asked}, not {at}");
+            at = asked + 2 * limit;
+        }
+        assert_eq!(asked.len(), tries.len(), "{asked:?}");
+    }
+}
+
+/// A bind that takes longer than any try has never comes about, and the
+/// clients are served meanwhile, for at least half of the time.
+#[test]
+fn a_bind_that_takes_too_long_leaves_half_of_the_time() {
+    let mut w = managed();
+    w.run_for(10 * SECOND);
+    let mut c = w.network_server();
+    c.open().unwrap();
+    {
+        let mut entropy = w.entropy.borrow_mut();
+        entropy.takes = Some((60 * SECOND, Tries::divided_by(1)));
+        entropy.asked.clear();
+        entropy.restore();
+    }
+    let start = w.now();
+    let (mut worst, mut waited) = (0, 0);
+    while w.now() < start + 300 * SECOND {
+        let before = w.now();
+        assert!(!c.state().link_up);
+        let took = w.now() - before;
+        worst = worst.max(took);
+        waited += took;
+        w.run_for(100);
+    }
+    let asked = w.entropy.borrow().asked.len();
+    assert!((36..=40).contains(&asked), "asked {asked} times");
+    assert!(worst <= TRY_MOST_MS + 100, "a client waited {worst} ms");
+    assert!(2 * waited <= 300 * SECOND, "waited {waited} ms in all");
+}
+
+#[test]
+fn the_limits_of_the_tries() {
+    let limits = |mut t: Tries, n| -> Vec<u64> {
+        let mut next = || {
+            let limit = t.limit_ms();
+            t.late();
+            limit
+        };
+        (0..n).map(|_| next()).collect()
+    };
+    let all = [1_000, 2_000, 4_000, 4_000, 4_000];
+    assert_eq!(limits(Tries::divided_by(1), 5), all);
+    assert_eq!(limits(Tries::divided_by(0), 5), all);
+    assert_eq!(limits(Tries::divided_by(3), 4), [333, 666, 1_332, 1_333]);
+    let mut t = Tries::divided_by(1);
+    t.late();
+    t.late();
+    t.done();
+    assert_eq!(t.limit_ms(), TRY_MS);
+    assert_eq!([rest(5, 1_000), rest(4_000, 1_000)], [1_000, 4_000]);
 }
