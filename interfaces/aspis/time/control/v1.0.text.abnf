@@ -58,9 +58,12 @@ m-clock--results--by-person---value = %x22 m-clock--results--by-person---value--
 m-clock--results--by-person---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 m-clock--results--network = %x22 %s"network" %x22 ":" t-network-state
+m-clock--results--hops = %x22 %s"hops" %x22 ":" m-clock--results--hops---value
+m-clock--results--hops---value = json-uint
+    ; constraint: at most 255
 m-clock--results---unknown = %x22 "@" m-clock--results---unknown-tag %x22 ":" json-bytes
 m-clock--results---unknown-tag = json-uint
-    ; constraint: in 11..65535
+    ; constraint: in 12..65535
 m-clock--results---unknowns = m-clock--results---unknown *( "," m-clock--results---unknown )
 m-clock--results---b0 = m-clock--results--time m-clock--results---a1 / m-clock--results--at m-clock--results---a2
 m-clock--results---a1 = "," m-clock--results--at m-clock--results---a2
@@ -72,7 +75,8 @@ m-clock--results---a6 = "," m-clock--results--durable m-clock--results---a7
 m-clock--results---a7 = "," m-clock--results--trust-stored m-clock--results---a8
 m-clock--results---a8 = "," m-clock--results--by-person m-clock--results---a9
 m-clock--results---a9 = "," m-clock--results--network m-clock--results---a10
-m-clock--results---a10 = *1( "," m-clock--results---unknowns )
+m-clock--results---a10 = "," m-clock--results--hops m-clock--results---a11
+m-clock--results---a11 = *1( "," m-clock--results---unknowns )
     ; constraint: ascending m-clock--results---unknown-tag
 m-clock--reply = %s"ok" [ SP m-clock--results ] / outcome-word SP error-ref
 
@@ -237,15 +241,15 @@ e-bad-state---unknowns = e-bad-state---unknown *( "," e-bad-state---unknown )
 
 ; problem
 t-problem---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4
+    ; constraint: not one of 1, 2, 3, 4, 5
     ; constraint: at most 255
-t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" / %s"network_differs" ) %x22 / t-problem---number
+t-problem = %x22 ( %s"before_floor" / %s"far_ahead" / %s"jumped" / %s"network_differs" / %s"realm_differs" ) %x22 / t-problem---number
 
 ; network_state
 t-network-state---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
     ; constraint: at most 255
-t-network-state = %x22 ( %s"absent" / %s"off" / %s"trying" / %s"no_address" / %s"no_name_server" / %s"no_answer" / %s"disagree" / %s"agreed" / %s"refused" ) %x22 / t-network-state---number
+t-network-state = %x22 ( %s"absent" / %s"off" / %s"trying" / %s"no_address" / %s"no_name_server" / %s"no_answer" / %s"disagree" / %s"agreed" / %s"refused" / %s"realm" ) %x22 / t-network-state---number
 
 ; store_state
 t-store-state---number = json-uint

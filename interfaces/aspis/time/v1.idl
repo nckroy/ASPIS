@@ -6,7 +6,9 @@ edition 2026;
 //! of it.
 //!
 //! C34a writes and serves it. It stays unpublished until C29, its first
-//! user, has used it. Whoever sets the clock speaks
+//! user, has used it, and until a second node of a realm has asked the
+//! founding one, which is the first real use of `hops`. So C35 or C36,
+//! whichever ends last, publishes it. Whoever sets the clock speaks
 //! [aspis.time.control/1] instead.
 //!
 //! **It is for dates.** `now` may step back a little from one call to the
@@ -17,7 +19,8 @@ edition 2026;
 //! may be from the time that the realm's administrator vouched for, not
 //! from true UTC. On a realm's first node there is nothing else to compare
 //! with. A clock that was set 10 minutes wrong, and has kept to that since,
-//! says that it is sure.
+//! says that it is sure. A realm's other nodes take their time from the
+//! first, and are as wrong as it is.
 //!
 //! Durations are in nanoseconds. The interface isn't [local]: another node
 //! may call `now` and `status`. `wait_points` carries a capability of the
@@ -65,8 +68,13 @@ interface time {
     /// The answer may be a little earlier than the last one. It was right
     /// when the service gave it, so a caller adds the time that the answer
     /// took. `aspis_time::client` does that.
+    ///
+    /// `hops` says how far from its source the time is: 0 if a person or
+    /// public time servers vouched for it last on this node, and 1 if it is
+    /// the realm's, which this node had from another. A node takes the time
+    /// only from one that says 0, so no two can confirm each other's.
     [group(read), readonly, idempotent]
-    @1 now() -> (time: date, uncertainty: u64) error(no_time);
+    @1 now() -> (time: date, uncertainty: u64, hops: u8) error(no_time);
 
     /// The state, and the best guess at the date even when it may not be
     /// relied on: for people and for logs. `time` and `uncertainty` are

@@ -86,6 +86,7 @@ fn problem(p: Problem) -> &'static str {
         Problem::FAR_AHEAD => "it is far ahead of the floor",
         Problem::JUMPED => "it jumped",
         Problem::NETWORK_DIFFERS => "public time servers differ",
+        Problem::REALM_DIFFERS => "the realm differs",
         _ => "it has an unknown problem",
     }
 }
@@ -110,6 +111,7 @@ fn network(n: NetworkState) -> Option<&'static str> {
         NetworkState::DISAGREE => "they disagree",
         NetworkState::AGREED => "they agreed",
         NetworkState::REFUSED => "they agreed, and were refused",
+        NetworkState::REALM => "not asked, the realm is",
         _ => return None,
     })
 }

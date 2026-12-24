@@ -358,6 +358,8 @@ pub struct Shown {
     /// The last confirmation that a person gave.
     pub by_person: u64,
     pub network: NetworkState,
+    /// 1 if the time is the realm's, else 0.
+    pub hops: u8,
 }
 
 /// What became of a stored record.
@@ -538,7 +540,13 @@ impl Clock {
             trust_stored: self.trust_stored,
             by_person: self.by_person,
             network: self.network,
+            hops: self.hops,
         }
+    }
+
+    /// How far from its source the time is: 1 if it is the realm's, else 0.
+    pub fn hops(&self) -> u8 {
+        self.hops
     }
 
     /// The first moment after this one at which the state changes by itself,
@@ -951,7 +959,8 @@ impl Clock {
             | NetworkState::NO_ADDRESS
             | NetworkState::NO_NAME_SERVER
             | NetworkState::NO_ANSWER
-            | NetworkState::DISAGREE => {
+            | NetworkState::DISAGREE
+            | NetworkState::REALM => {
                 self.network = what;
                 Ok(())
             }

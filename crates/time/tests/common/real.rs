@@ -510,6 +510,13 @@ impl Read {
         }
     }
 
+    /// How far from its source the date is, or None if there is no date.
+    #[allow(dead_code)] // Not every test looks at it.
+    pub fn hops(&mut self) -> Option<u8> {
+        let req = time::methods::now::Request { unknown_: u() };
+        self.0.now(&NOW, req).ok().map(|r| r.hops)
+    }
+
     pub fn status(&mut self) -> (time::types::State, Option<(i128, u64)>, i128) {
         let req = time::methods::status::Request { unknown_: u() };
         let r = self.0.status(&NOW, req).expect("a status");

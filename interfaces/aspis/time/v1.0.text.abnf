@@ -15,12 +15,16 @@ m-now--results--uncertainty = %x22 %s"uncertainty" %x22 ":" m-now--results--unce
 m-now--results--uncertainty---value = %x22 m-now--results--uncertainty---value---digits %x22
 m-now--results--uncertainty---value---digits = json-uint
     ; constraint: at most 18446744073709551615
+m-now--results--hops = %x22 %s"hops" %x22 ":" m-now--results--hops---value
+m-now--results--hops---value = json-uint
+    ; constraint: at most 255
 m-now--results---unknown = %x22 "@" m-now--results---unknown-tag %x22 ":" json-bytes
 m-now--results---unknown-tag = json-uint
-    ; constraint: in 3..65535
+    ; constraint: in 4..65535
 m-now--results---unknowns = m-now--results---unknown *( "," m-now--results---unknown )
 m-now--results---a1 = "," m-now--results--uncertainty m-now--results---a2
-m-now--results---a2 = *1( "," m-now--results---unknowns )
+m-now--results---a2 = "," m-now--results--hops m-now--results---a3
+m-now--results---a3 = *1( "," m-now--results---unknowns )
     ; constraint: ascending m-now--results---unknown-tag
 m-now--reply = %s"ok" [ SP m-now--results ] / outcome-word SP error-ref
 

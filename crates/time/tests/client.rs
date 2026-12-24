@@ -63,6 +63,17 @@ fn an_answer_has_half_its_trip_added() {
 }
 
 #[test]
+fn an_answer_says_how_far_it_came() {
+    for hops in [0, 1, u8::MAX] {
+        let w = World::new();
+        w.script().hops = hops;
+        let caller = w.caller();
+        let mut t = Time::new(&caller, w.grant);
+        assert_eq!(t.now(LATE).unwrap().hops, hops);
+    }
+}
+
+#[test]
 fn a_huge_uncertainty_stays_the_largest() {
     let w = World::new();
     w.script().uncertainty = u64::MAX;

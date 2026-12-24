@@ -45,6 +45,9 @@ pub const MOST_LEEWAY: u64 = 60 * SECOND;
 /// The client's name in the service's log.
 const LABEL: &str = "aspis-time";
 
+/// An answer of the service, without what this client doesn't know of it.
+type Reply = methods::now::Reply<'static>;
+
 /// The date at one moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Now {
@@ -53,6 +56,9 @@ pub struct Now {
     /// for, on either side, in nanoseconds. It isn't measured against true
     /// UTC (`aspis.time/1`).
     pub uncertainty: u64,
+    /// How far from its source the time is: 0 if somebody vouched for it on
+    /// this node, 1 if it is the realm's.
+    pub hops: u8,
     /// The node's count that this holds at.
     pub at: u64,
 }
@@ -152,11 +158,11 @@ impl<'a, K: Kernel> Time<'a, K> {
         for _ in 0..=TRIES {
             let before = self.caller.kernel.now();
             let ended = match self.ask(deadline) {
-                Ok((time, uncertainty)) => {
+                Ok(reply) => {
                     let at = self.caller.kernel.now();
                     let trip = self.caller.timing.nanoseconds(at.saturating_sub(before));
                     if trip <= LONGEST_TRIP {
-                        return arrived(time, uncertainty, trip, at);
+                        return arrived(reply, trip, at);
                     }
                     slow = slow.saturating_add(1);
                     if slow >= TRIES {
@@ -265,14 +271,17 @@ impl<'a, K: Kernel> Time<'a, K> {
     }
 
     /// One call of `now`, on the session that is there.
-    fn ask(&mut self, deadline: u64) -> Result<(time::types::u1::Date, u64), Ended> {
+    fn ask(&mut self, deadline: u64) -> Result<Reply, Ended> {
         let req = methods::now::Request {
             unknown_: Unknown::default(),
         };
         let client = self.session.as_mut().ok_or(NO_SESSION)?;
         let r = client.now(&options(deadline), req);
-        r.map(|r| (r.time, r.uncertainty))
-            .map_err(|e| Ended::of(&e))
+        r.map(|r| Reply {
+            unknown_: Unknown::default(),
+            ..r
+        })
+        .map_err(|e| Ended::of(&e))
     }
 
     /// The eventcount of the session's changes, with a new bind if the
@@ -329,19 +338,15 @@ fn options(deadline: u64) -> CallOptions {
 }
 
 /// An answer that took `trip` nanoseconds, as it stands at the count `at`.
-fn arrived(
-    time: time::types::u1::Date,
-    uncertainty: u64,
-    trip: u64,
-    at: u64,
-) -> Result<Now, Error> {
+fn arrived(reply: Reply, trip: u64, at: u64) -> Result<Now, Error> {
     let half = trip / 2;
     // The larger half, so that the two reach from no delay to all of it.
     let rest = trip.saturating_sub(half);
-    let time = Date::try_from(time).and_then(|t| t.plus(half));
+    let time = Date::try_from(reply.time).and_then(|t| t.plus(half));
     Ok(Now {
         time: time.map_err(|_| Error::NotADate)?,
-        uncertainty: uncertainty.saturating_add(rest),
+        uncertainty: reply.uncertainty.saturating_add(rest),
+        hops: reply.hops,
         at,
     })
 }

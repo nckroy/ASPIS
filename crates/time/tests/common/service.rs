@@ -79,6 +79,7 @@ pub struct Script {
     /// None: it has the time.
     pub state: Option<State>,
     pub uncertainty: u64,
+    pub hops: u8,
     /// This date instead of the true one.
     pub says: Option<Wire>,
     /// Refuses each bind.
@@ -128,6 +129,7 @@ impl World {
                 takes: VecDeque::new(),
                 state: None,
                 uncertainty: 0,
+                hops: 0,
                 says: None,
                 no_binds: false,
                 ends_all: false,
@@ -343,6 +345,7 @@ fn answer(
                     let rep = now::Reply {
                         time: s.says.clone().unwrap_or(at.into()),
                         uncertainty: s.uncertainty,
+                        hops: s.hops,
                         unknown_: u(),
                     };
                     rep.encode(w, &EncodeCx::ANY).unwrap();

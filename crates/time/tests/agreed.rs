@@ -749,7 +749,8 @@ fn only_the_asker_s_states_can_be_said() {
         (7, true),
         (8, false),
         (9, false),
-        (10, false),
+        (10, true),
+        (11, false),
         (255, false),
     ] {
         let before = network(&clock);

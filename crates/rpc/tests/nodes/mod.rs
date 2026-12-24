@@ -383,6 +383,7 @@ impl Clock for Watch {
         Some(Now {
             time: Date::new(seconds, nanos).unwrap(),
             uncertainty: SECOND,
+            hops: 0,
             at: self.1,
         })
     }

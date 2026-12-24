@@ -41,6 +41,8 @@ interface control {
         /// outside the limits. `now` refuses
         /// until somebody confirms a time, or the servers' can be taken.
         network_differs = 4,
+        /// The same with the realm's time, on a node that asks its realm.
+        realm_differs = 5,
     }
 
     /// What has become of asking public time servers.
@@ -65,6 +67,9 @@ interface control {
         agreed = 8,
         /// They agreed, and their time was refused.
         refused = 9,
+        /// They aren't asked: the node belongs to a realm, or is joining
+        /// one, and asks the realm.
+        realm = 10,
     }
 
     /// What has become of the stored record.
@@ -177,7 +182,7 @@ interface control {
     ///   confirmation it can be false: there was no reading in the last 35
     ///   s, or the next one didn't agree.
     /// - `problem` says why its last reading wasn't taken, if it wasn't, or
-    ///   that public time servers differ.
+    ///   that public time servers or the realm differ.
     /// - `store` says why nothing is stored yet, if nothing is.
     /// - `confirmed` is the number of the last confirmation in this run of
     ///   the service, and 0 before the first. An agreement of public time
@@ -195,6 +200,9 @@ interface control {
     ///   gave, and 0 for none. If it is `confirmed`, a person vouched last.
     ///   If it is lower, the servers did.
     /// - `network` says what has become of asking them.
+    /// - `hops` is what `now` of [aspis.time/1] gives: 1 if the time is the
+    ///   realm's, else 0. It says so without a date too, and by itself it
+    ///   doesn't advance `changed`.
     [group(confirm), readonly, idempotent]
     @2 clock() -> (
         time: date?,
@@ -207,6 +215,7 @@ interface control {
         trust_stored: bool,
         by_person: u64,
         network: network_state,
+        hops: u8,
     );
 
     /// The administrator vouches that it was `time` at the count `at`. "Yes,

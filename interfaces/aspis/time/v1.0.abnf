@@ -8,10 +8,10 @@
 m-now--req = %x00.00.00.00
 
 ; method 1 "now": the reply
-m-now--rep = u1--t-date u64 m-now--rep---tail
+m-now--rep = u1--t-date u64 u8 m-now--rep---tail
 m-now--rep---unknown = m-now--rep---unknown-tag octets
-m-now--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
-    ; constraint: at least 3
+m-now--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
 m-now--rep---tail = tail-count *m-now--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-now--rep---opt elements

@@ -454,6 +454,7 @@ impl<O: Outside> time::Server for TimeService<O> {
             Ok(a) => Ok(time::methods::now::Reply {
                 time: self.told(a.time, now).into(),
                 uncertainty: a.uncertainty,
+                hops: self.clock.hops(),
                 unknown_: unknown(),
             }),
             Err(state) => Err(Fail::app(time::errors::Error::NoTime(
@@ -592,6 +593,7 @@ impl<O: Outside> control::Server for TimeService<O> {
             trust_stored: c.trust_stored,
             by_person: c.by_person,
             network: c.network,
+            hops: c.hops,
             unknown_: unknown(),
         })
     }

@@ -21,12 +21,12 @@ m-submit--rep---opt = m-submit--rep---unknown
 m-clock--req = %x00.00.00.00
 
 ; method 2 "clock": the reply
-m-clock--rep = u64 bool t-store-state u64 u64 bool u64 t-network-state m-clock--rep---tail
+m-clock--rep = u64 bool t-store-state u64 u64 bool u64 t-network-state u8 m-clock--rep---tail
 m-clock--rep--time = %x00.01 %x00.00.00.0C u1--t-date
 m-clock--rep--problem = %x00.04 %x00.00.00.01 t-problem
 m-clock--rep---unknown = m-clock--rep---unknown-tag octets
-m-clock--rep---unknown-tag = %x00 %x0B-FF / %x01-FF OCTET
-    ; constraint: at least 11
+m-clock--rep---unknown-tag = %x00 %x0C-FF / %x01-FF OCTET
+    ; constraint: at least 12
 m-clock--rep---tail = tail-count *m-clock--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-clock--rep---opt elements
