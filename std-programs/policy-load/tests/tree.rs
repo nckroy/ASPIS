@@ -333,7 +333,8 @@ fn a_history_leaves_no_trace() {
             }
             // A template now and then, as decisions bring them.
             let n = rng.below(most.min(1_000)) + 40;
-            let text = takes(limit, n.min(most)).replace(
+            // Its head is a little longer than a static policy's.
+            let text = takes(limit, n.min(most.max(40) - 20)).replace(
                 "permit (principal, action, resource)",
                 "permit (principal in ?principal, action in [], resource == ?resource)",
             );

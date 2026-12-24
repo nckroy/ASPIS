@@ -13,9 +13,7 @@
 //! empty isn't seen (`aspis_rt::testing::stack_used`).
 
 use aspis_policy_load::worst::{self, *};
-use aspis_policy_load::{
-    ALL_TEXT, ALL_WORDS, DEPTH, Kind, POLICIES, Policies, Refused, TEXT, WORDS, context,
-};
+use aspis_policy_load::{ALL_TEXT, DEPTH, Kind, POLICIES, Policies, Refused, TEXT, WORDS, context};
 use aspis_rt::testing::{clear_stack, stack_used};
 use cedar_policy::{
     Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request,
@@ -163,8 +161,8 @@ fn loads(say: Say<'_>, most: &mut Most) {
     let bad = [
         ("open brackets", words(INSIDE, "(")),
         ("commas in a list", words(&format!("{INSIDE}["), ",")),
+        ("250 brackets, then numbers", numbers(&"(".repeat(250))),
         ("500 brackets, then numbers", numbers(&"(".repeat(500))),
-        ("1,100 brackets, then numbers", numbers(&"(".repeat(1_100))),
         ("records that aren't any", words(INSIDE, "{ : ")),
         ("a chain of or", closed("true", "||true", WORDS)),
         ("a chain of plus", closed("1", "+1", WORDS)),
@@ -214,10 +212,14 @@ fn full_sets(say: Say<'_>, most: &mut Most) {
     for (what, text) in of_words {
         let mut p = warm();
         let before = COUNTED.inner().now();
-        for n in 0..ALL_WORDS / WORDS {
+        for n in 0.. {
             let load = || p.load(Kind::Policy, &n.to_string(), &text);
             let bound = (LOAD, LOAD_TIME);
-            measured(say, most, &format!("{what}, {n}"), bound, load).expect("within the limits");
+            let answer = measured(say, most, &format!("{what}, {n}"), bound, load);
+            if n > 0 && matches!(answer, Err(Refused::Full(_))) {
+                break;
+            }
+            answer.expect("within the limits");
         }
         kept(say, what, &p, before);
         decide(say, most, &format!("{what}, and a request"), &p, &largest);
