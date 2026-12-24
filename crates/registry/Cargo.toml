@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-registry"
-description = "The logic of the realm's registry of nodes and people and of its certificate authority for calls between nodes: so far what a request for a certificate proves by itself, the memory of a node's keys and the registry's own rows (ADR 0020, ADR 0029, ADR 0095)"
+description = "The logic of the realm's registry of nodes and people and of its certificate authority for calls between nodes: who is approved, the CA's checks and its answers, the memory of a node's keys, and the registry's own rows (ADR 0020, ADR 0029, ADR 0095)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,20 +17,40 @@ autotests = false
 
 [dependencies]
 # The keys and signatures in a request (ADR 0069, rule 1), and SHA3-256.
-aspis-crypto = { workspace = true, features = ["composite"] }
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
 # The binding of `aspis.ca/1`, and the runtime that decodes it.
 aspis-interfaces.workspace = true
-idl-rt.workspace = true
+idl-rt = { workspace = true, features = ["alloc"] }
 # The statement of the earlier key, as the key service writes it.
 aspis-keys = { path = "../keys" }
+# The form of a node's friendly name (ADR 0078, rule 2).
+aspis-names = { path = "../names" }
 # A node's authority.
 aspis-object-id = { workspace = true, features = ["authority"] }
+# Who may enroll, and whether an administrator is left. **Neither is written
+# again here.**
+aspis-policy = { path = "../policy" }
+# The tree's paths and records, and this node's signed copy of it.
+aspis-tree = { path = "../tree" }
+aspis-tree-replica = { path = "../tree-replica" }
 # The genesis key's certificate and the signing request (ADR 0083). Never its
 # feature `testing`.
 aspis-x509 = { path = "../x509" }
 
+[dev-dependencies]
+# The realm that the tests ask is founded by the ceremony's own code, with the
+# real authorization service, key service and tree on its first node. A realm
+# needs an enterprise number. xtask has the list of who may turn it on.
+aspis-authz = { path = "../authz" }
+aspis-ceremony = { path = "../ceremony" }
+aspis-x509 = { path = "../x509", features = ["example-number"] }
+
 [lints]
 workspace = true
+
+[[test]]
+name = "ca"
+path = "tests/ca.rs"
 
 [[test]]
 name = "history"

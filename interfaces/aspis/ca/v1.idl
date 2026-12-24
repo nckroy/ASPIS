@@ -53,9 +53,11 @@ interface ca {
     const max_crl: u32 = 65536;
     /// The longest signed root of the tree, in octets.
     const max_root: u32 = 3898;
-    /// Most proofs in an answer: of the realm's record, of the CA's, the
-    /// server's and the node's certificates, and of both nodes' records.
-    const max_proofs: u32 = 6;
+    /// Most proofs in an answer: of the realm's record, of the CA's and the
+    /// node's certificates, of both nodes' records, and of two certificates of
+    /// the server. For some minutes after it got another key, a server still
+    /// shows the certificate of the one before.
+    const max_proofs: u32 = 7;
     /// The longest record in a proof, in octets.
     const max_proved: u32 = 3072;
     /// The longest proof, in octets.
@@ -192,8 +194,8 @@ interface ca {
     [refused]
     error refused = 1;
 
-    /// No administrator has approved this node, or this realm doesn't know
-    /// it. It can ask again later.
+    /// No administrator has approved this node, this realm doesn't know it, or
+    /// its policy doesn't let it have a certificate. It can ask again later.
     [refused, retry(later)]
     error not_approved = 2;
 

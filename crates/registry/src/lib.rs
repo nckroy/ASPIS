@@ -5,12 +5,20 @@
 //! of the certificate authority (CA) for calls between nodes, which is a part
 //! of it (ADR 0020, rules 4 and 6).
 //!
-//! **Three pieces are built,** each without a call to anybody: [`request`],
-//! what a request for a certificate proves by itself; [`history`], what the
-//! registry remembers of a node's keys, and what that says to a request; and
-//! [`rows`], the registry's own store. Who was approved, what the policy
-//! decision point says and the issuing of the certificate are the rest of
-//! C36. So nothing here issues one.
+//! - [`service`]: the state machine, which its caller turns, and how what it
+//!   decides gets into the store and then into the tree;
+//! - [`ca`]: `aspis.ca/1`, the CA's checks in their order, and the answer;
+//! - [`admin`]: `aspis.registry/1`, for administrators and for nodes;
+//! - [`outside`]: what the program brings: the tree, the authorization
+//!   service, the key service, the policy decision point, the store;
+//! - [`request`]: what a request for a certificate proves by itself;
+//! - [`history`]: what the registry remembers of a node's keys, and what that
+//!   says to a request;
+//! - [`rows`]: its own store.
+//!
+//! **What counts is in the authorization tree.** The registry writes trees 2
+//! and 4, of principals and certificates, and works from a signed copy of the
+//! whole. No program runs it yet: that is C36's fifth step.
 //!
 //! What a request holds comes from anybody who can reach the founding node.
 
@@ -27,6 +35,13 @@
 
 extern crate alloc;
 
+pub mod admin;
+pub mod ca;
 pub mod history;
+mod look;
+pub mod outside;
 pub mod request;
 pub mod rows;
+pub mod service;
+
+pub use service::{Realm, Registry};

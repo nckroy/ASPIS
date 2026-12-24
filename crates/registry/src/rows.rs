@@ -16,6 +16,7 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
+pub use aspis_interfaces::aspis::registry::v1::types::Pending;
 use aspis_interfaces::aspis::registry::v1::{MINOR, consts, types};
 use aspis_object_id::Uuid;
 use aspis_x509::UnixTime;
@@ -57,13 +58,15 @@ pub struct Former {
 pub struct Row {
     /// The node.
     pub node: Uuid,
+    /// Its genesis key, for a node that joins, until the tree has it.
+    pub genesis_key: Option<Vec<u8>>,
     /// The certificate by which its genesis key vouched for its newest key,
     /// in DER.
     pub genesis_certificate: Option<Vec<u8>>,
     /// The newest key's certificate, in DER.
     pub certificate: Option<Vec<u8>>,
-    /// Whether the tree is known to have what this row says.
-    pub recorded: bool,
+    /// What the tree isn't known to have yet of what this row says.
+    pub pending: Option<Pending>,
     /// Its keys.
     pub history: History,
     /// Which node it was before.
@@ -77,9 +80,10 @@ impl Row {
     pub fn new(node: Uuid) -> Self {
         Self {
             node,
+            genesis_key: None,
             genesis_certificate: None,
             certificate: None,
-            recorded: false,
+            pending: None,
             history: History::default(),
             former: None,
             addresses: Vec::new(),
@@ -90,6 +94,19 @@ impl Row {
         self.history.is_sound()
             && (self.certificate.is_none() || self.history.newest().is_some())
             && self.addresses.iter().all(|address| address.port != 0)
+            && self.genesis_key.as_ref().is_none_or(|key| {
+                key.len() == consts::GENESIS_KEY_LEN as usize
+                    && self.pending == Some(Pending::CERTIFICATE)
+            })
+            && match self.pending {
+                None => true,
+                Some(Pending::CERTIFICATE) => {
+                    self.certificate.is_some() && self.genesis_certificate.is_some()
+                }
+                Some(Pending::SUSPENSION) => self.history.suspended.is_some(),
+                Some(Pending::RESUMPTION) => self.history.bound,
+                Some(_) => false,
+            }
     }
 
     /// The whole slot, or None if a part is out of its bounds or the row
@@ -106,9 +123,10 @@ impl Row {
         let record = types::StoredRow {
             format: FORMAT,
             node: self.node.octets(),
+            genesis_key: self.genesis_key.as_deref().map(Bytes::from),
             genesis_certificate: self.genesis_certificate.as_deref().map(Bytes::from),
             certificate: self.certificate.as_deref().map(Bytes::from),
-            recorded: self.recorded,
+            pending: self.pending,
             keys: Seq::from(&keys[..]),
             other: history.other.as_ref().map(write),
             bound: history.bound,
@@ -145,9 +163,10 @@ impl Row {
         let keys = keys.map(|(n, known)| read_key(&known, n + 1 == count));
         let row = Self {
             node: Uuid::from_octets(read.node),
+            genesis_key: read.genesis_key.as_ref().map(|key| key.to_vec()),
             genesis_certificate: read.genesis_certificate.as_ref().map(|c| c.to_vec()),
             certificate: read.certificate.as_ref().map(|c| c.to_vec()),
-            recorded: read.recorded,
+            pending: read.pending,
             history: History {
                 keys: keys.collect::<Option<_>>()?,
                 other: maybe(read.other.as_ref(), |other| read_key(other, false))?,
@@ -313,6 +332,25 @@ fn write_address(address: &Address) -> types::Address<'_> {
     types::Address {
         ip: Array(Seq::from(&address.ip[..])),
         port: address.port,
+    }
+}
+
+/// An address for the wire, which borrows nothing.
+pub(crate) fn owned_address(address: &Address) -> types::Address<'static> {
+    types::Address {
+        ip: Array(Seq::Owned(address.ip.to_vec())),
+        port: address.port,
+    }
+}
+
+/// A key for the wire, likewise.
+pub(crate) fn owned_key(known: &KnownKey, newest: Option<KeyHash>) -> types::KnownKey<'static> {
+    types::KnownKey {
+        key: Array(Seq::Owned(known.key.to_vec())),
+        newest: newest == Some(known.key),
+        left: known.left.map(write_date),
+        asked: write_date(known.asked),
+        address: known.address.as_ref().map(owned_address),
     }
 }
 

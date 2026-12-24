@@ -524,17 +524,25 @@ t-given---a1 = "," t-given--object t-given---a2
 t-given---a2 = "," t-given--grantee t-given---a3
 t-given---a3 = [ "," t-given--expires ]
 
+; pending
+t-pending---number = json-uint
+    ; constraint: not one of 1, 2, 3
+    ; constraint: at most 255
+t-pending = %x22 ( %s"certificate" / %s"suspension" / %s"resumption" ) %x22 / t-pending---number
+
 ; stored_row
 t-stored-row = "{" t-stored-row--format t-stored-row---a1 "}"
 t-stored-row--format = %x22 %s"format" %x22 ":" t-stored-row--format---value
 t-stored-row--format---value = json-uint
     ; constraint: at most 65535
 t-stored-row--node = %x22 %s"node" %x22 ":" json-uuid
+t-stored-row--genesis-key = %x22 %s"genesis_key" %x22 ":" t-stored-row--genesis-key---value
+t-stored-row--genesis-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
 t-stored-row--genesis-certificate = %x22 %s"genesis_certificate" %x22 ":" t-stored-row--genesis-certificate---value
 t-stored-row--genesis-certificate---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
 t-stored-row--certificate = %x22 %s"certificate" %x22 ":" t-stored-row--certificate---value
 t-stored-row--certificate---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
-t-stored-row--recorded = %x22 %s"recorded" %x22 ":" json-bool
+t-stored-row--pending = %x22 %s"pending" %x22 ":" t-pending
 t-stored-row--keys = %x22 %s"keys" %x22 ":" t-stored-row--keys---value
 t-stored-row--keys---value = "[" [ t-known-key *5( "," t-known-key ) ] "]"
 t-stored-row--other = %x22 %s"other" %x22 ":" t-known-key
@@ -555,24 +563,25 @@ t-stored-row--addresses = %x22 %s"addresses" %x22 ":" t-stored-row--addresses---
 t-stored-row--addresses---value = "[" [ u1--t-address *3( "," u1--t-address ) ] "]"
 t-stored-row---unknown = %x22 "@" t-stored-row---unknown-tag %x22 ":" json-bytes
 t-stored-row---unknown-tag = json-uint
-    ; constraint: in 17..65535
+    ; constraint: in 18..65535
 t-stored-row---unknowns = t-stored-row---unknown *( "," t-stored-row---unknown )
 t-stored-row---a1 = "," t-stored-row--node t-stored-row---a2
-t-stored-row---a2 = [ "," t-stored-row--genesis-certificate ] t-stored-row---a3
-t-stored-row---a3 = [ "," t-stored-row--certificate ] t-stored-row---a4
-t-stored-row---a4 = "," t-stored-row--recorded t-stored-row---a5
-t-stored-row---a5 = "," t-stored-row--keys t-stored-row---a6
-t-stored-row---a6 = [ "," t-stored-row--other ] t-stored-row---a7
-t-stored-row---a7 = "," t-stored-row--bound t-stored-row---a8
-t-stored-row---a8 = [ "," t-stored-row--suspended ] t-stored-row---a9
-t-stored-row---a9 = "," t-stored-row--boots t-stored-row---a10
-t-stored-row---a10 = "," t-stored-row--returns t-stored-row---a11
-t-stored-row---a11 = [ "," t-stored-row--returned ] t-stored-row---a12
-t-stored-row---a12 = "," t-stored-row--warning t-stored-row---a13
-t-stored-row---a13 = [ "," t-stored-row--warned ] t-stored-row---a14
-t-stored-row---a14 = [ "," t-stored-row--former ] t-stored-row---a15
-t-stored-row---a15 = "," t-stored-row--addresses t-stored-row---a16
-t-stored-row---a16 = *1( "," t-stored-row---unknowns )
+t-stored-row---a2 = [ "," t-stored-row--genesis-key ] t-stored-row---a3
+t-stored-row---a3 = [ "," t-stored-row--genesis-certificate ] t-stored-row---a4
+t-stored-row---a4 = [ "," t-stored-row--certificate ] t-stored-row---a5
+t-stored-row---a5 = [ "," t-stored-row--pending ] t-stored-row---a6
+t-stored-row---a6 = "," t-stored-row--keys t-stored-row---a7
+t-stored-row---a7 = [ "," t-stored-row--other ] t-stored-row---a8
+t-stored-row---a8 = "," t-stored-row--bound t-stored-row---a9
+t-stored-row---a9 = [ "," t-stored-row--suspended ] t-stored-row---a10
+t-stored-row---a10 = "," t-stored-row--boots t-stored-row---a11
+t-stored-row---a11 = "," t-stored-row--returns t-stored-row---a12
+t-stored-row---a12 = [ "," t-stored-row--returned ] t-stored-row---a13
+t-stored-row---a13 = "," t-stored-row--warning t-stored-row---a14
+t-stored-row---a14 = [ "," t-stored-row--warned ] t-stored-row---a15
+t-stored-row---a15 = [ "," t-stored-row--former ] t-stored-row---a16
+t-stored-row---a16 = "," t-stored-row--addresses t-stored-row---a17
+t-stored-row---a17 = *1( "," t-stored-row---unknowns )
     ; constraint: ascending t-stored-row---unknown-tag
 
 ; stored_row, strict
@@ -581,11 +590,13 @@ r-stored-row--format = %x22 %s"format" %x22 ":" r-stored-row--format---value
 r-stored-row--format---value = json-uint
     ; constraint: at most 65535
 r-stored-row--node = %x22 %s"node" %x22 ":" json-uuid
+r-stored-row--genesis-key = %x22 %s"genesis_key" %x22 ":" r-stored-row--genesis-key---value
+r-stored-row--genesis-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
 r-stored-row--genesis-certificate = %x22 %s"genesis_certificate" %x22 ":" r-stored-row--genesis-certificate---value
 r-stored-row--genesis-certificate---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
 r-stored-row--certificate = %x22 %s"certificate" %x22 ":" r-stored-row--certificate---value
 r-stored-row--certificate---value = %x22 ( *3412json-b64-4 [ json-b64-2 / json-b64-3 ] / 3413json-b64-4 [ json-b64-2 ] ) %x22
-r-stored-row--recorded = %x22 %s"recorded" %x22 ":" json-bool
+r-stored-row--pending = %x22 %s"pending" %x22 ":" t-pending
 r-stored-row--keys = %x22 %s"keys" %x22 ":" r-stored-row--keys---value
 r-stored-row--keys---value = "[" [ t-known-key *5( "," t-known-key ) ] "]"
 r-stored-row--other = %x22 %s"other" %x22 ":" t-known-key
@@ -605,19 +616,20 @@ r-stored-row--former = %x22 %s"former" %x22 ":" t-former-node
 r-stored-row--addresses = %x22 %s"addresses" %x22 ":" r-stored-row--addresses---value
 r-stored-row--addresses---value = "[" [ u1--t-address *3( "," u1--t-address ) ] "]"
 r-stored-row---a1 = "," r-stored-row--node r-stored-row---a2
-r-stored-row---a2 = [ "," r-stored-row--genesis-certificate ] r-stored-row---a3
-r-stored-row---a3 = [ "," r-stored-row--certificate ] r-stored-row---a4
-r-stored-row---a4 = "," r-stored-row--recorded r-stored-row---a5
-r-stored-row---a5 = "," r-stored-row--keys r-stored-row---a6
-r-stored-row---a6 = [ "," r-stored-row--other ] r-stored-row---a7
-r-stored-row---a7 = "," r-stored-row--bound r-stored-row---a8
-r-stored-row---a8 = [ "," r-stored-row--suspended ] r-stored-row---a9
-r-stored-row---a9 = "," r-stored-row--boots r-stored-row---a10
-r-stored-row---a10 = "," r-stored-row--returns r-stored-row---a11
-r-stored-row---a11 = [ "," r-stored-row--returned ] r-stored-row---a12
-r-stored-row---a12 = "," r-stored-row--warning r-stored-row---a13
-r-stored-row---a13 = [ "," r-stored-row--warned ] r-stored-row---a14
-r-stored-row---a14 = [ "," r-stored-row--former ] "," r-stored-row--addresses
+r-stored-row---a2 = [ "," r-stored-row--genesis-key ] r-stored-row---a3
+r-stored-row---a3 = [ "," r-stored-row--genesis-certificate ] r-stored-row---a4
+r-stored-row---a4 = [ "," r-stored-row--certificate ] r-stored-row---a5
+r-stored-row---a5 = [ "," r-stored-row--pending ] r-stored-row---a6
+r-stored-row---a6 = "," r-stored-row--keys r-stored-row---a7
+r-stored-row---a7 = [ "," r-stored-row--other ] r-stored-row---a8
+r-stored-row---a8 = "," r-stored-row--bound r-stored-row---a9
+r-stored-row---a9 = [ "," r-stored-row--suspended ] r-stored-row---a10
+r-stored-row---a10 = "," r-stored-row--boots r-stored-row---a11
+r-stored-row---a11 = "," r-stored-row--returns r-stored-row---a12
+r-stored-row---a12 = [ "," r-stored-row--returned ] r-stored-row---a13
+r-stored-row---a13 = "," r-stored-row--warning r-stored-row---a14
+r-stored-row---a14 = [ "," r-stored-row--warned ] r-stored-row---a15
+r-stored-row---a15 = [ "," r-stored-row--former ] "," r-stored-row--addresses
 
 ; waits_for
 t-waits-for---number = json-uint

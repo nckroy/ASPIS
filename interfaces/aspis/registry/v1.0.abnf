@@ -472,9 +472,21 @@ r-peer---opt = r-peer--name
 t-given = u3--t-path object-id object-id t-given--expires
 t-given--expires = %x00 / %x01 u2--t-date
 
+; pending
+t-pending = u8
+
 ; stored_row
-t-stored-row = u16 uuid bool t-stored-row--keys bool u64 u32 t-warning t-stored-row--addresses t-stored-row---tail
-t-stored-row--genesis-certificate = %x00.03 t-stored-row--genesis-certificate---len t-stored-row--genesis-certificate---body
+t-stored-row = u16 uuid t-stored-row--keys bool u64 u32 t-warning t-stored-row--addresses t-stored-row---tail
+t-stored-row--genesis-key = %x00.03 t-stored-row--genesis-key---len t-stored-row--genesis-key---body
+t-stored-row--genesis-key---value = t-stored-row--genesis-key---value---len *2350OCTET
+    ; constraint: exactly t-stored-row--genesis-key---value---len octets
+t-stored-row--genesis-key---value---len = len32
+    ; constraint: at most 2350
+t-stored-row--genesis-key---len = len32
+    ; constraint: in 4..2354
+t-stored-row--genesis-key---body = t-stored-row--genesis-key---value
+    ; constraint: exactly t-stored-row--genesis-key---len octets
+t-stored-row--genesis-certificate = %x00.04 t-stored-row--genesis-certificate---len t-stored-row--genesis-certificate---body
 t-stored-row--genesis-certificate---value = t-stored-row--genesis-certificate---value---len *7168OCTET
     ; constraint: exactly t-stored-row--genesis-certificate---value---len octets
 t-stored-row--genesis-certificate---value---len = len32
@@ -483,7 +495,7 @@ t-stored-row--genesis-certificate---len = len32
     ; constraint: in 4..7172
 t-stored-row--genesis-certificate---body = t-stored-row--genesis-certificate---value
     ; constraint: exactly t-stored-row--genesis-certificate---len octets
-t-stored-row--certificate = %x00.04 t-stored-row--certificate---len t-stored-row--certificate---body
+t-stored-row--certificate = %x00.05 t-stored-row--certificate---len t-stored-row--certificate---body
 t-stored-row--certificate---value = t-stored-row--certificate---value---len *10240OCTET
     ; constraint: exactly t-stored-row--certificate---value---len octets
 t-stored-row--certificate---value---len = len32
@@ -492,34 +504,44 @@ t-stored-row--certificate---len = len32
     ; constraint: in 4..10244
 t-stored-row--certificate---body = t-stored-row--certificate---value
     ; constraint: exactly t-stored-row--certificate---len octets
+t-stored-row--pending = %x00.06 %x00.00.00.01 t-pending
 t-stored-row--keys = t-stored-row--keys---count *6t-known-key
     ; constraint: exactly t-stored-row--keys---count t-known-key elements
 t-stored-row--keys---count = count32
     ; constraint: at most 6
-t-stored-row--other = %x00.07 t-stored-row--other---len t-stored-row--other---body
+t-stored-row--other = %x00.08 t-stored-row--other---len t-stored-row--other---body
 t-stored-row--other---len = len32
     ; constraint: in 47..77
 t-stored-row--other---body = t-known-key
     ; constraint: exactly t-stored-row--other---len octets
-t-stored-row--suspended = %x00.09 %x00.00.00.01 t-suspension
-t-stored-row--returned = %x00.0C %x00.00.00.0C u2--t-date
-t-stored-row--warned = %x00.0E %x00.00.00.0C u2--t-date
-t-stored-row--former = %x00.0F %x00.00.00.1D t-former-node
+t-stored-row--suspended = %x00.0A %x00.00.00.01 t-suspension
+t-stored-row--returned = %x00.0D %x00.00.00.0C u2--t-date
+t-stored-row--warned = %x00.0F %x00.00.00.0C u2--t-date
+t-stored-row--former = %x00.10 %x00.00.00.1D t-former-node
 t-stored-row--addresses = t-stored-row--addresses---count *4u1--t-address
     ; constraint: exactly t-stored-row--addresses---count u1--t-address elements
 t-stored-row--addresses---count = count32
     ; constraint: at most 4
 t-stored-row---unknown = t-stored-row---unknown-tag octets
-t-stored-row---unknown-tag = %x00 %x11-FF / %x01-FF OCTET
-    ; constraint: at least 17
+t-stored-row---unknown-tag = %x00 %x12-FF / %x01-FF OCTET
+    ; constraint: at least 18
 t-stored-row---tail = tail-count *t-stored-row---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-stored-row---opt elements
-t-stored-row---opt = t-stored-row--genesis-certificate / t-stored-row--certificate / t-stored-row--other / t-stored-row--suspended / t-stored-row--returned / t-stored-row--warned / t-stored-row--former / t-stored-row---unknown
+t-stored-row---opt = t-stored-row--genesis-key / t-stored-row--genesis-certificate / t-stored-row--certificate / t-stored-row--pending / t-stored-row--other / t-stored-row--suspended / t-stored-row--returned / t-stored-row--warned / t-stored-row--former / t-stored-row---unknown
 
 ; stored_row, strict
-r-stored-row = u16 uuid bool r-stored-row--keys bool u64 u32 t-warning r-stored-row--addresses r-stored-row---tail
-r-stored-row--genesis-certificate = %x00.03 r-stored-row--genesis-certificate---len r-stored-row--genesis-certificate---body
+r-stored-row = u16 uuid r-stored-row--keys bool u64 u32 t-warning r-stored-row--addresses r-stored-row---tail
+r-stored-row--genesis-key = %x00.03 r-stored-row--genesis-key---len r-stored-row--genesis-key---body
+r-stored-row--genesis-key---value = r-stored-row--genesis-key---value---len *2350OCTET
+    ; constraint: exactly r-stored-row--genesis-key---value---len octets
+r-stored-row--genesis-key---value---len = len32
+    ; constraint: at most 2350
+r-stored-row--genesis-key---len = len32
+    ; constraint: in 4..2354
+r-stored-row--genesis-key---body = r-stored-row--genesis-key---value
+    ; constraint: exactly r-stored-row--genesis-key---len octets
+r-stored-row--genesis-certificate = %x00.04 r-stored-row--genesis-certificate---len r-stored-row--genesis-certificate---body
 r-stored-row--genesis-certificate---value = r-stored-row--genesis-certificate---value---len *7168OCTET
     ; constraint: exactly r-stored-row--genesis-certificate---value---len octets
 r-stored-row--genesis-certificate---value---len = len32
@@ -528,7 +550,7 @@ r-stored-row--genesis-certificate---len = len32
     ; constraint: in 4..7172
 r-stored-row--genesis-certificate---body = r-stored-row--genesis-certificate---value
     ; constraint: exactly r-stored-row--genesis-certificate---len octets
-r-stored-row--certificate = %x00.04 r-stored-row--certificate---len r-stored-row--certificate---body
+r-stored-row--certificate = %x00.05 r-stored-row--certificate---len r-stored-row--certificate---body
 r-stored-row--certificate---value = r-stored-row--certificate---value---len *10240OCTET
     ; constraint: exactly r-stored-row--certificate---value---len octets
 r-stored-row--certificate---value---len = len32
@@ -537,27 +559,28 @@ r-stored-row--certificate---len = len32
     ; constraint: in 4..10244
 r-stored-row--certificate---body = r-stored-row--certificate---value
     ; constraint: exactly r-stored-row--certificate---len octets
+r-stored-row--pending = %x00.06 %x00.00.00.01 t-pending
 r-stored-row--keys = r-stored-row--keys---count *6t-known-key
     ; constraint: exactly r-stored-row--keys---count t-known-key elements
 r-stored-row--keys---count = count32
     ; constraint: at most 6
-r-stored-row--other = %x00.07 r-stored-row--other---len r-stored-row--other---body
+r-stored-row--other = %x00.08 r-stored-row--other---len r-stored-row--other---body
 r-stored-row--other---len = len32
     ; constraint: in 47..77
 r-stored-row--other---body = t-known-key
     ; constraint: exactly r-stored-row--other---len octets
-r-stored-row--suspended = %x00.09 %x00.00.00.01 t-suspension
-r-stored-row--returned = %x00.0C %x00.00.00.0C u2--t-date
-r-stored-row--warned = %x00.0E %x00.00.00.0C u2--t-date
-r-stored-row--former = %x00.0F %x00.00.00.1D t-former-node
+r-stored-row--suspended = %x00.0A %x00.00.00.01 t-suspension
+r-stored-row--returned = %x00.0D %x00.00.00.0C u2--t-date
+r-stored-row--warned = %x00.0F %x00.00.00.0C u2--t-date
+r-stored-row--former = %x00.10 %x00.00.00.1D t-former-node
 r-stored-row--addresses = r-stored-row--addresses---count *4u1--t-address
     ; constraint: exactly r-stored-row--addresses---count u1--t-address elements
 r-stored-row--addresses---count = count32
     ; constraint: at most 4
-r-stored-row---tail = tail-count *7r-stored-row---opt
+r-stored-row---tail = tail-count *9r-stored-row---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count r-stored-row---opt elements
-r-stored-row---opt = r-stored-row--genesis-certificate / r-stored-row--certificate / r-stored-row--other / r-stored-row--suspended / r-stored-row--returned / r-stored-row--warned / r-stored-row--former
+r-stored-row---opt = r-stored-row--genesis-key / r-stored-row--genesis-certificate / r-stored-row--certificate / r-stored-row--pending / r-stored-row--other / r-stored-row--suspended / r-stored-row--returned / r-stored-row--warned / r-stored-row--former
 
 ; waits_for
 t-waits-for = u8

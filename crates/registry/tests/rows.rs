@@ -9,7 +9,7 @@ use aspis_object_id::Uuid;
 use aspis_registry::{
     history::{History, KnownKey, MAX_KEYS, Suspension, Warning},
     request::Address,
-    rows::{Former, ROWS, Row, Rows, SLOT, Slot},
+    rows::{Former, Pending, ROWS, Row, Rows, SLOT, Slot},
 };
 use aspis_x509::UnixTime;
 
@@ -47,7 +47,8 @@ fn full() -> Row {
         node: node(1),
         genesis_certificate: Some(vec![0xA5; consts::MAX_GENESIS_CERTIFICATE as usize]),
         certificate: Some(vec![0x5A; consts::MAX_CERTIFICATE as usize]),
-        recorded: true,
+        genesis_key: None,
+        pending: Some(Pending::SUSPENSION),
         history: History {
             keys,
             other: Some(known(77)),
@@ -80,16 +81,25 @@ fn a_row_comes_back() {
     let slot = full().encode().unwrap();
     assert_eq!(slot.len(), SLOT);
     let len = u32::from_be_bytes(slot[..4].try_into().unwrap());
-    println!("the longest row: {len} octets");
+    println!("a suspended node's longest row: {len} octets");
     // The newest key and `other` are never left, which is 24 octets less
     // than the type allows.
-    assert_eq!(len, 18_144);
+    assert_eq!(len, 18_150);
     assert_eq!(read(&slot), Some(full()));
+    let mut joins = full();
+    joins.history.suspended = None;
+    joins.genesis_key = Some(vec![0xC3; consts::GENESIS_KEY_LEN as usize]);
+    joins.pending = Some(Pending::CERTIFICATE);
+    let slot = joins.encode().unwrap();
+    let len = u32::from_be_bytes(slot[..4].try_into().unwrap());
+    println!("the longest row: {len} octets");
+    assert!(len as usize + 4 <= SLOT);
+    assert_eq!(read(&slot), Some(joins));
     let bare = Row::new(node(3));
     assert_eq!(read(&bare.encode().unwrap()), Some(bare));
     let bound = Row {
         certificate: None,
-        recorded: false,
+        pending: Some(Pending::RESUMPTION),
         history: History {
             bound: true,
             ..History::begun([1; 32], time(0))
@@ -112,6 +122,23 @@ fn a_row_that_contradicts_itself() {
     });
     refused("a long genesis certificate", &|r| {
         r.genesis_certificate.as_mut().unwrap().push(0);
+    });
+    refused("a key that isn't needed any more", &|r| {
+        r.genesis_key = Some(vec![0; consts::GENESIS_KEY_LEN as usize]);
+    });
+    refused("a short key", &|r| {
+        (r.pending, r.history.suspended) = (Some(Pending::CERTIFICATE), None);
+        r.genesis_key = Some(vec![0; 9]);
+    });
+    refused("a change that there isn't", &|r| {
+        r.pending = Some(Pending(4));
+    });
+    refused("no such suspension", &|r| r.history.suspended = None);
+    refused("no such choice", &|r| {
+        r.pending = Some(Pending::RESUMPTION);
+    });
+    refused("no such certificate", &|r| {
+        (r.pending, r.certificate) = (Some(Pending::CERTIFICATE), None);
     });
     refused("a fifth address", &|r| r.addresses.push(address(9)));
     refused("no port", &|r| r.addresses[1].port = 0);

@@ -839,10 +839,16 @@ dependencies = [
 name = "aspis-registry"
 version = "0.1.0"
 dependencies = [
+ "aspis-authz",
+ "aspis-ceremony",
  "aspis-crypto",
  "aspis-interfaces",
  "aspis-keys",
+ "aspis-names",
  "aspis-object-id",
+ "aspis-policy",
+ "aspis-tree",
+ "aspis-tree-replica",
  "aspis-x509",
  "idl-rt",
 ]

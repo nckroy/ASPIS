@@ -221,7 +221,7 @@ t-answer--crl---value = %x22 ( *21844json-b64-4 [ json-b64-2 / json-b64-3 ] / 21
 t-answer--root = %x22 %s"root" %x22 ":" t-answer--root---value
 t-answer--root---value = %x22 ( *1298json-b64-4 [ json-b64-2 / json-b64-3 ] / 1299json-b64-4 [ json-b64-2 ] ) %x22
 t-answer--proofs = %x22 %s"proofs" %x22 ":" t-answer--proofs---value
-t-answer--proofs---value = "[" [ t-proof *5( "," t-proof ) ] "]"
+t-answer--proofs---value = "[" [ t-proof *6( "," t-proof ) ] "]"
 t-answer---unknown = %x22 "@" t-answer---unknown-tag %x22 ":" json-bytes
 t-answer---unknown-tag = json-uint
     ; constraint: in 8..65535
@@ -250,6 +250,6 @@ r-answer--crl---value = %x22 ( *21844json-b64-4 [ json-b64-2 / json-b64-3 ] / 21
 r-answer--root = %x22 %s"root" %x22 ":" r-answer--root---value
 r-answer--root---value = %x22 ( *1298json-b64-4 [ json-b64-2 / json-b64-3 ] / 1299json-b64-4 [ json-b64-2 ] ) %x22
 r-answer--proofs = %x22 %s"proofs" %x22 ":" r-answer--proofs---value
-r-answer--proofs---value = "[" [ t-proof *5( "," t-proof ) ] "]"
+r-answer--proofs---value = "[" [ t-proof *6( "," t-proof ) ] "]"
 
 ; types the use lines import, read at the minor each names

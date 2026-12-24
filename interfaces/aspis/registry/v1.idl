@@ -58,6 +58,8 @@ interface registry {
     const max_staying: u32 = 32;
     /// The longest certificate, in octets.
     const max_certificate: u32 = 10240;
+    /// The length of a node's genesis public key, in octets.
+    const genesis_key_len: u32 = 2350;
     /// The longest certificate that a genesis key signs, in octets.
     const max_genesis_certificate: u32 = 7168;
 
@@ -191,12 +193,27 @@ interface registry {
         expires: date?,
     }
 
+    /// What the registry has decided of a node, and stored, before it changed
+    /// the tree.
+    enum pending: u8 {
+        /// The newest key's certificate, and that the node is active.
+        certificate = 1,
+        /// That the node is suspended.
+        suspension = 2,
+        /// That it isn't any more, and that only the newest key has a
+        /// certificate.
+        resumption = 3,
+    }
+
     /// What the registry stores of one node, in one change each time. It holds
     /// no secret. It is never on the wire.
     struct stored_row {
         /// The format's version: 1.
         format: u16,
         node: uuid,
+        /// The node's genesis key, for a node that joins, until the tree has
+        /// it.
+        genesis_key: bytes<genesis_key_len>?,
         /// The certificate by which the node's genesis key vouched for the
         /// newest key, in DER. Its hash was in the tree when the node came
         /// (ADR 0084, rule 9). Absent until then.
@@ -204,9 +221,10 @@ interface registry {
         /// The newest key's certificate, in DER. Absent before the first one,
         /// and once an administrator chose a key that has none.
         certificate: bytes<max_certificate>?,
-        /// Whether the tree is known to have what this row says. If not, the
-        /// registry compares the two before it answers this node.
-        recorded: bool,
+        /// What the tree isn't known to have yet of what this row says. The
+        /// registry then compares the two before it answers this node, and
+        /// after each start. Absent if there is nothing.
+        pending: pending?,
         /// The keys, the oldest first. The last is the newest.
         keys: seq<known_key, max_keys>,
         other: known_key?,
@@ -240,7 +258,8 @@ interface registry {
     [refused, retry(later)]
     error not_now = 1 { waits_for: waits_for };
 
-    /// The realm has no such node, or no such account.
+    /// The realm has no such node, or no such account. `admit` says it of a
+    /// UUID that no node can have.
     [refused]
     error unknown = 2;
 
@@ -319,12 +338,13 @@ interface registry {
 
     /// Approves a node for `days` days, under a name. It then asks for its
     /// certificate by itself. An approval that has ended is given anew, with
-    /// this name.
+    /// this name. One that hasn't is left as it is if it has this name, and
+    /// `ends` says when it ends.
     [group(admit)]
     @1 admit(node: uuid, name: string<max_node_name>, days: u8) -> (epoch: u64, ends: date)
         error(
-            not_now, removed, known, bad_name, name_taken, bad_days, too_many, no_space,
-            unsigned, unfinished, internal
+            not_now, unknown, removed, known, bad_name, name_taken, bad_days, too_many,
+            no_space, unsigned, unfinished, internal
         );
 
     /// Takes back an approval that the node hasn't used.

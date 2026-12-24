@@ -237,10 +237,10 @@ t-answer--root = t-answer--root---len *3898OCTET
     ; constraint: exactly t-answer--root---len octets
 t-answer--root---len = len32
     ; constraint: at most 3898
-t-answer--proofs = t-answer--proofs---count *6t-proof
+t-answer--proofs = t-answer--proofs---count *7t-proof
     ; constraint: exactly t-answer--proofs---count t-proof elements
 t-answer--proofs---count = count32
-    ; constraint: at most 6
+    ; constraint: at most 7
 t-answer---unknown = t-answer---unknown-tag octets
 t-answer---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
     ; constraint: at least 8
@@ -275,9 +275,9 @@ r-answer--root = r-answer--root---len *3898OCTET
     ; constraint: exactly r-answer--root---len octets
 r-answer--root---len = len32
     ; constraint: at most 3898
-r-answer--proofs = r-answer--proofs---count *6t-proof
+r-answer--proofs = r-answer--proofs---count *7t-proof
     ; constraint: exactly r-answer--proofs---count t-proof elements
 r-answer--proofs---count = count32
-    ; constraint: at most 6
+    ; constraint: at most 7
 
 ; types the use lines import, read at the minor each names
