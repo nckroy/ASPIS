@@ -3,3 +3,4 @@
 # aspis.kernel.cnode/1: SHA3-256 of each published minor's canonical form (ADR 0067, rule 7).
 1.0 sha3-256 39a6d0fce02a1700ea1ab22b214eac832a4e4bd68536a0f92e83d6dce941c2ef
 1.1 sha3-256 285c0bcd309b0d41b18b9dfb4172dd427d3b3b4363bce74c9f10d28034d1d1a8
+1.2 sha3-256 2db0eac8907eb54bba8d4a706fb707278411f05566ec504899e630d754c6fdab
