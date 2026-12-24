@@ -520,10 +520,8 @@ impl World {
                 .map(|_| {
                     // An error of one denies everything, so there are few.
                     let mut part = self.part(rng);
-                    for _ in 0..2 {
-                        if part.may_fail() {
-                            part = self.part(rng);
-                        }
+                    if part.may_fail() && chance(rng, 40) {
+                        part = self.part(rng);
                     }
                     format!("({})", self.text(part))
                 })
@@ -588,8 +586,8 @@ impl World {
         });
     }
 
-    /// A template from another one. Four of ten give more than it in one of the
-    /// three ways, or say nothing of it.
+    /// A template from another one. Six of ten say nothing of it, or give more
+    /// than it in one of three ways, if they can.
     fn derived(&mut self, rng: &mut Rng, of: usize) {
         let upper = self.templates[of].clone();
         let (mut actions, mut beneath) = (upper.actions, upper.beneath);
@@ -608,9 +606,9 @@ impl World {
             actions.push(Action::Look);
         }
         match rng.below(10) {
-            0 => beneath = true,
+            0 | 4 => beneath = true,
             1 if !parts.is_empty() => drop(parts.remove(rng.below(parts.len()))),
-            2 => match pick(rng, &[Action::Read, Action::Shake]) {
+            2 | 5 => match pick(rng, &[Action::Read, Action::Shake]) {
                 more if !actions.contains(&more) => actions.push(more),
                 _ => {}
             },

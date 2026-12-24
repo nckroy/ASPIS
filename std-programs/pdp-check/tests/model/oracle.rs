@@ -10,7 +10,10 @@
 //! 7, 8 and 13, and ADR 0092, rules 5 to 9: who may ask at all, which grants
 //! count, and which one of several an answer names.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use aspis_object_id::ObjectId;
 use aspis_tree::{
@@ -56,6 +59,9 @@ pub struct Oracle<'w> {
     world: &'w World,
     /// The static policies and the templates.
     policies: PolicySet,
+    /// Whether the last answer was a denial for an error in a static policy
+    /// alone.
+    pub failed: Cell<bool>,
 }
 
 fn uid(kind: &str, id: impl ToString) -> Value {
@@ -91,7 +97,11 @@ impl<'w> Oracle<'w> {
             let template = Template::parse(Some(id), &one.text).unwrap();
             policies.add_template(template).unwrap();
         }
-        Self { world, policies }
+        Self {
+            world,
+            policies,
+            failed: Cell::new(false),
+        }
     }
 
     /// Everything that Cedar may be asked about, with the object's attributes
@@ -320,6 +330,7 @@ impl<'w> Oracle<'w> {
 
     /// The one right answer.
     pub fn answer(&self, session: &Session, question: &Question) -> Option<Permit> {
+        self.failed.set(false);
         let world = self.world;
         let records = self.may_ask(session, question)?;
 
@@ -366,6 +377,8 @@ impl<'w> Oracle<'w> {
                 e.policy_id().to_string().starts_with('s')
             }
         });
+        self.failed
+            .set(failed && answer.decision() == Decision::Allow);
         if failed || answer.decision() != Decision::Allow {
             return None;
         }
