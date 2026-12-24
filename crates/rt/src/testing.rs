@@ -221,6 +221,53 @@ pub fn fail(info: &core::panic::PanicInfo<'_>) -> ! {
     end()
 }
 
+/// Writes zeros into all of the main thread's stack that is free now, so that
+/// [`stack_used`] then says how deep the stack went since (C26a). It makes
+/// every page of the stack resident. On another thread it does nothing.
+pub fn clear_stack() {
+    let Some((base, _)) = crate::thread::main_stack() else {
+        return;
+    };
+    // SAFETY: it writes from the lowest address of the stack that this thread
+    // runs on, which is page-aligned, up to the stack pointer, a multiple of
+    // 16. Below the stack pointer nothing lives: AAPCS64 lets no one keep
+    // anything there, no signal runs on this stack, and this block pushes
+    // nothing itself.
+    unsafe {
+        core::arch::asm!(
+            "mov {sp}, sp",
+            "2:",
+            "cmp {at}, {sp}",
+            "b.hs 3f",
+            "stp xzr, xzr, [{at}], #16",
+            "b 2b",
+            "3:",
+            at = inout(reg) base => _,
+            sp = out(reg) _,
+        );
+    }
+}
+
+/// The octets of the main thread's stack from its top down to the lowest one
+/// that isn't zero: how deep the stack went since [`clear_stack`], or since
+/// the thread's start. **A deep frame that writes nothing, or only zeros, at
+/// its end isn't seen,** so whoever holds a bound to it leaves a margin. None
+/// on another thread.
+pub fn stack_used() -> Option<u64> {
+    let (base, size) = crate::thread::main_stack()?;
+    let words = (0..size / 8).map(|n| base + n * 8);
+    let mut deep = words.skip_while(|&at| {
+        // SAFETY: a word of the stack that this thread runs on, which its
+        // creator mapped for the thread's life. Below the stack pointer no
+        // object lives, so no other access is in its way; above it, this
+        // only reads, and what it reads is only compared with zero.
+        let word =
+            unsafe { core::ptr::with_exposed_provenance::<u64>(at as usize).read_volatile() };
+        word == 0
+    });
+    Some(deep.next().map_or(0, |at| base + size - at))
+}
+
 /// The longest message [`fail`] reports, in octets: 32 words.
 const MESSAGE: usize = 256;
 
