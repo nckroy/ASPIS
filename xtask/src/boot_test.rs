@@ -2204,7 +2204,7 @@ const WATCHDOG_LOOP: Run = Run {
     end: End::Boots {
         boots: 4,
         after: LIMITED,
-        expect: COMPLETE,
+        expect: "ready last run 2",
     },
     linger_ms: 15_000,
     ..HUNG
