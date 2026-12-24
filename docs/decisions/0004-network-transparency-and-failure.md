@@ -4,7 +4,7 @@
 # 0004. Network transparency: scope and failure semantics
 
 - **Status:** Accepted
-- **Date:** 2026-11-24, updated 2026-12-23
+- **Date:** 2026-11-24, updated 2026-12-24
 
 ## Context
 
@@ -12,7 +12,7 @@ The founding requirement is that all resources are API calls that work transpare
 
 ## Decision
 
-1. **Scope.** The architecture assumes many realms federated across the internet: IPv6 over UDP, NAT traversal, and realms as trust and administrative domains, like DCE cells. The first implementation and test environment is a single realm on one LAN. NAT traversal comes later: until it is built, two nodes must share a link or have addresses that reach each other ([0089](0089-node-networking.md), rule 10, proposed; [D170](../design/design-backlog.md#m9-federation-and-extension)).
+1. **Scope.** The architecture assumes many realms federated across the internet: UDP over IPv6 and IPv4, nodes behind address translators (NAT), and realms as trust and administrative domains, like DCE cells. The first implementation and test environment is a single realm on one LAN. A node that others can't reach takes part through a tunnel to a hub ([0102](0102-a-tunnel-to-the-realm.md), proposed). Until that is built, two nodes must share a link or have addresses that reach each other. IPv6 came first, and IPv4 isn't built yet either ([0089](0089-node-networking.md), rules 10 and 19, proposed).
 2. **One API.** Naming and invocation are identical for local and remote objects: an ID resolves to a capability wherever the object lives.
 3. **Failure is visible.** Every operation that may cross the network carries a deadline. Outcomes distinguish success, an application error, *unreachable* (the request was never delivered) and *indeterminate* (the request may have run). Requests carry IDs, so a server executes each request at most once and can replay its reply.
 4. **Remote mapped objects** ([0005](0005-single-level-store.md)). If a page can't be fetched by its deadline, the kernel delivers a typed fault to the faulting thread's fault handler instead of blocking forever.
