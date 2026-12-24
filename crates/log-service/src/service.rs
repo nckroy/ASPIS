@@ -1,0 +1,1316 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The log service, one round at a time.
+//!
+//! A round looks at each ring and the kernel's, and makes at most one commit.
+//! Nobody wakes it, so no server can keep it busy.
+//!
+//! **Nothing counts as stored before the storage said so.** If a commit fails
+//! or no answer comes, its pages go again with the next one. The writers'
+//! pages, the queue of crash records and the flags stay as they were.
+//!
+//! **What a commit has goes in an order,** so that a crash between two commits
+//! leaves nothing that can't be understood: the boots and the names first,
+//! then crash and boot records, then lines, those with warnings first, and
+//! then what is erased. At most eight pages, of every kind together.
+
+mod commit;
+mod stop;
+mod sweep;
+
+use core::fmt::Write as _;
+
+use aspis_interfaces::aspis::log::v1::consts;
+use aspis_interfaces::aspis::log::v1::types::{Call, Written};
+use aspis_log::events::Event;
+use aspis_log::text::Text;
+use aspis_log::{Clean, Level, Reader, counters, ring};
+use aspis_object_id::{ObjectId, Uuid, well_known};
+use idl_rt::view::{Str, Unknown};
+
+use crate::boots::{Anchor, Boot, Boots};
+use crate::crash::{self, Kind, Slot};
+use crate::ends::Found;
+use crate::form::{BIG, FORM_PAGE, Half, KERNEL, Key, Layout, NAMES_PAGE, PAGE, PLACES, Page};
+use crate::form::{RECORD_PAGES, RECORDS, ROOT, WRITERS, check};
+use crate::limits;
+use crate::names::{Former, MARK_WORDS, NAME, Names, Short};
+use crate::view::{Index, Pages};
+use crate::who::Who;
+use crate::world::{Entry, Failed, From, Node, REMEMBERED, Said, Storage};
+use crate::writer::{Kept, Line, Place, Writer};
+
+/// The entries that it looks at: the root server and the manifest's.
+pub const ENTRIES: usize = 1 + PLACES;
+/// The longest record of a server's ring, and of the kernel's and the
+/// counters.
+const LONG: usize = BESIDE_TEXT + consts::MAX_TEXT as usize;
+/// The octets of a record without a call beside its text.
+const BESIDE_TEXT: usize = 8 + 1 + 2 + 4 + 4;
+/// The longest text of a server's in the kernel's ring, in octets.
+const USER_TEXT: usize = 512;
+const RECORD: usize = BESIDE_TEXT + USER_TEXT;
+const _: () = assert!(RECORD >= ring::RECORD);
+/// The crash records that wait for a commit.
+const QUEUE: usize = 4;
+
+/// Beside the first pages and a boot's record, a commit has room for the
+/// root server's and the kernel's lines.
+const _: () = assert!(2 + RECORD_PAGES + 2 <= limits::COMMIT_PAGES);
+
+/// What the log service is told when it starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Setup {
+    /// The node's counts in a second.
+    pub frequency: u32,
+    /// The log service's own name in the manifest.
+    pub name: &'static str,
+}
+
+/// How the log service does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// It opens its object, or waits for the node's identity.
+    Waiting,
+    Running,
+    /// The disk had no room, the log was made anew because it was damaged, or
+    /// the storage fails.
+    Degraded,
+}
+
+/// What a `stop` came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stopped {
+    /// The mark is on the disk.
+    pub marked: bool,
+    pub commits: u32,
+    pub pages: u32,
+    /// The pages of lines that weren't stored in time.
+    pub left: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// It has no object, and tries at this count.
+    Closed {
+        next: u64,
+    },
+    /// It reads where each writer was.
+    Loading {
+        writer: usize,
+    },
+    Open,
+}
+
+/// An entry, as the log service follows it.
+#[derive(Clone)]
+struct Source {
+    /// Its place among the writers.
+    writer: Option<usize>,
+    reader: Reader,
+    /// The ring was read to its end once.
+    passed: bool,
+    counters: [u64; counters::COUNTERS],
+    count_now: bool,
+    /// When its nonsense was last said, and how much there was then.
+    said_at: Option<u64>,
+    nonsense: u64,
+}
+
+impl Source {
+    const NEW: Source = Source {
+        writer: None,
+        reader: Reader::after(0),
+        passed: false,
+        counters: [0; counters::COUNTERS],
+        count_now: false,
+        said_at: None,
+        nonsense: 0,
+    };
+}
+
+/// A crash record that waits for a commit.
+#[derive(Clone, Copy)]
+struct Pending {
+    slot: usize,
+    /// It is new. Else only `copied` is written into the one that is there.
+    new: bool,
+    number: u32,
+    name: Short<NAME>,
+    run: u16,
+    boot: u32,
+    observed: u64,
+    sequence: u64,
+    summary: Short<{ crash::SUMMARY }>,
+    copied: Short<{ crash::COPIED }>,
+}
+
+/// How far the erasing of old records is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sweep {
+    Idle,
+    /// The page of this number of this half of this writer, or its oldest.
+    Lines {
+        writer: usize,
+        half: Half,
+        number: u64,
+    },
+    /// This page of a crash or boot record. The first one goes last.
+    Record {
+        slot: usize,
+        page: usize,
+    },
+    Rest,
+}
+
+const SWEEP: Sweep = Sweep::Lines {
+    writer: 0,
+    half: Half::Day,
+    number: 0,
+};
+
+/// The place of a server that left the manifest, which is emptied for another
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wipe {
+    writer: usize,
+    name: Short<NAME>,
+    /// Pages that are still to be looked at.
+    left: u32,
+}
+
+/// The record of this boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootRecord {
+    /// It waits for what the last boot left, since this count.
+    Collecting {
+        since: u64,
+    },
+    /// It waits for a commit.
+    Ready {
+        slot: usize,
+        number: u32,
+        observed: u64,
+    },
+    Done,
+}
+
+/// The object, while the storage is there.
+struct Object<'a, S> {
+    storage: &'a mut S,
+    id: ObjectId,
+}
+
+impl<S: Storage> Pages for Object<'_, S> {
+    type Error = Failed;
+
+    fn page(&mut self, page: u32, into: &mut Page) -> Result<(), Failed> {
+        self.storage.read(self.id, page, into)
+    }
+}
+
+/// The log service. It is some 200 KiB, and lies in a static or on a heap.
+pub struct Service {
+    setup: Setup,
+    state: State,
+    object: Option<(ObjectId, Uuid)>,
+    layout: Layout,
+    pub(crate) boots: Boots,
+    pub(crate) names: Names,
+    writers: [Writer; WRITERS],
+    sources: [Source; ENTRIES],
+    kernel_passed: bool,
+    pub(crate) who: Who,
+    slots: [Option<Slot>; RECORDS],
+    next_record: u32,
+    queue: [Option<Pending>; QUEUE],
+    boot_record: BootRecord,
+    summary: Short<{ crash::SUMMARY }>,
+    report: [u8; limits::REPORT],
+    report_len: usize,
+    words: Option<Short<MARK_WORDS>>,
+    unsettled: u32,
+    /// The words of the shutdown that goes on.
+    ending: Option<Short<MARK_WORDS>>,
+    pub(crate) scratch: [Page; 2],
+    boots_dirty: bool,
+    names_dirty: bool,
+    /// Since when something waits for a commit, and since when it is urgent.
+    since: Option<u64>,
+    urgent: Option<u64>,
+    last_commit: Option<u64>,
+    /// When the last three commits came that came sooner.
+    sooner: [Option<u64>; limits::SOONER],
+    /// A commit had no answer, so an old one may still be under way.
+    unanswered: bool,
+    sweep: Sweep,
+    wipe: Option<Wipe>,
+    highest_day: u32,
+    looked_at: Option<u64>,
+    asked_at: u64,
+    counted_at: u64,
+    swept_at: Option<u64>,
+    said: Option<Failed>,
+    waits_said: bool,
+    damaged: bool,
+    no_room: bool,
+    /// The page of the log that was last found damaged, and whether it was
+    /// said.
+    bad_page: Option<(u32, bool)>,
+}
+
+impl Service {
+    pub const fn new(setup: Setup) -> Service {
+        Service {
+            setup,
+            state: State::Closed { next: 0 },
+            object: None,
+            layout: Layout::SMALL,
+            boots: Boots::new(),
+            names: Names::new(),
+            writers: [const { Writer::new() }; WRITERS],
+            sources: [Source::NEW; ENTRIES],
+            kernel_passed: false,
+            who: Who::new(),
+            slots: [None; RECORDS],
+            next_record: 1,
+            queue: [None; QUEUE],
+            boot_record: BootRecord::Done,
+            summary: Short::EMPTY,
+            report: [0; limits::REPORT],
+            report_len: 0,
+            words: None,
+            unsettled: 0,
+            ending: None,
+            scratch: [[0; PAGE]; 2],
+            boots_dirty: false,
+            names_dirty: false,
+            since: None,
+            urgent: None,
+            last_commit: None,
+            sooner: [None; limits::SOONER],
+            unanswered: false,
+            sweep: Sweep::Idle,
+            wipe: None,
+            highest_day: 0,
+            looked_at: None,
+            asked_at: 0,
+            counted_at: 0,
+            swept_at: None,
+            said: None,
+            waits_said: false,
+            damaged: false,
+            no_room: false,
+            bad_page: None,
+        }
+    }
+
+    /// How it does.
+    pub fn status(&self) -> Status {
+        if self.no_room || self.damaged || self.said.is_some() {
+            Status::Degraded
+        } else if self.state == State::Open {
+            Status::Running
+        } else {
+            Status::Waiting
+        }
+    }
+
+    /// The object that it has open, with its sizes.
+    pub fn object(&self) -> Option<(ObjectId, Layout)> {
+        let open = self.state == State::Open;
+        self.object
+            .filter(|_| open)
+            .map(|(id, _)| (id, self.layout))
+    }
+
+    /// The boots that it knows.
+    pub fn boots(&self) -> &Boots {
+        &self.boots
+    }
+
+    fn counts(&self, ms: u64) -> u64 {
+        let counts = u128::from(ms) * u128::from(self.setup.frequency);
+        u64::try_from(counts / 1000).unwrap_or(u64::MAX)
+    }
+
+    fn since(&self, then: u64, now: u64, ms: u64) -> bool {
+        now.saturating_sub(then) >= self.counts(ms)
+    }
+
+    fn boot(&self) -> u32 {
+        self.boots.newest().map_or(0, |b| b.number)
+    }
+
+    /// The day of the node's running time.
+    fn day(&self, now: u64) -> u32 {
+        let ran = self.boots.newest().map_or(0, |b| b.ran_at(now));
+        u32::try_from(ran / limits::DAY_MS).unwrap_or(u32::MAX)
+    }
+
+    fn place(&self, writer: usize) -> Place {
+        Place {
+            spans: [
+                self.layout.span(writer, Half::Day),
+                self.layout.span(writer, Half::Recent),
+            ],
+            allowance: self.layout.allowance(writer),
+            longest: if writer == KERNEL { LONG } else { RECORD },
+            times: if writer < BIG { limits::BIG_TIMES } else { 1 },
+        }
+    }
+
+    /// Notes that something waits for a commit.
+    fn waits(&mut self, now: u64) {
+        self.since.get_or_insert(now);
+    }
+
+    fn fails(&mut self, node: &mut impl Node, why: Failed) {
+        if self.said != Some(why) {
+            self.said = Some(why);
+            node.say(Said::StorageFails(why));
+        }
+    }
+
+    // ---- A round ----------------------------------------------------------
+
+    /// Does one round, and says after how many counts the next one is due. It
+    /// ends early once a `stop` is asked for.
+    pub fn round<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S) -> u64 {
+        let wait = self.counts(limits::ROUND_MS);
+        match self.state {
+            State::Closed { next } if node.now() >= next => {
+                if let Err(why) = self.open(node, storage) {
+                    if why != Failed::NoRoom {
+                        self.fails(node, why);
+                    }
+                    let after = match why {
+                        Failed::NoRoom => limits::NO_ROOM_MS,
+                        _ => limits::FAILED_MS,
+                    };
+                    let next = node.now().saturating_add(self.counts(after));
+                    self.state = State::Closed { next };
+                }
+                if matches!(self.state, State::Loading { .. }) {
+                    0
+                } else {
+                    wait
+                }
+            }
+            State::Closed { .. } => wait,
+            State::Loading { writer } => match self.load(node, storage, writer) {
+                Ok(()) if self.state == State::Open => {
+                    self.said = None;
+                    0
+                }
+                Ok(()) => 0,
+                Err(why) => {
+                    self.fails(node, why);
+                    let next = node.now().saturating_add(self.counts(limits::FAILED_MS));
+                    self.state = State::Closed { next };
+                    wait
+                }
+            },
+            State::Open => {
+                self.read(node, storage);
+                if self.state == State::Open && !node.stop_asked() {
+                    let now = node.now();
+                    if self.due(now) {
+                        // What failed waits for the next one.
+                        let _ = self.commit(node, storage, limits::ANSWER_MS, false);
+                    }
+                }
+                wait
+            }
+        }
+    }
+
+    /// One look at everything there is to read.
+    fn read<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S) {
+        let now = node.now();
+        if self
+            .looked_at
+            .is_none_or(|t| self.since(t, now, limits::LOOK_MS))
+        {
+            self.looked_at = Some(now);
+            self.look(node);
+        }
+        if self.since(self.counted_at, now, limits::HOUR_MS) {
+            self.counted_at = now;
+            self.sources.iter_mut().for_each(|s| s.count_now = true);
+        }
+        for n in 0..ENTRIES {
+            if node.stop_asked() {
+                return;
+            }
+            self.ring(node, storage, n, limits::ROUND_RECORDS);
+            if self.sources[n].count_now {
+                self.count(node, storage, n, false);
+            }
+        }
+        if node.stop_asked() {
+            return;
+        }
+        self.kernel(node, storage, limits::ROUND_KERNEL);
+        self.note_boot(node, false);
+        self.begin_sweep(node.now());
+        if self.since(self.asked_at, node.now(), limits::AUTHORITY_AGAIN_MS) {
+            self.asked_at = node.now();
+            self.ask(node, storage);
+        }
+    }
+
+    // ---- The object --------------------------------------------------------
+
+    /// Opens the log's object, or makes it.
+    fn open<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S) -> Result<(), Failed> {
+        let [newest, before] = storage.authorities()?;
+        self.asked_at = node.now();
+        let named = newest.and_then(|a| Some((well_known::node_log(a)?, a)));
+        let Some((id, authority)) = named else {
+            if !self.waits_said {
+                self.waits_said = true;
+                node.say(Said::WaitsForIdentity);
+            }
+            let next = node.now().saturating_add(self.counts(limits::AUTHORITY_MS));
+            self.state = State::Closed { next };
+            return Ok(());
+        };
+        self.forget_all();
+        self.object = Some((id, authority));
+        let mut damaged = false;
+        if let Some(pages) = storage.open(id)? {
+            let mut object = Object { storage, id };
+            let [buf, _] = &mut self.scratch;
+            if let Some(index) = Index::read(&mut object, buf)?
+                && index.layout.pages() == pages
+            {
+                self.layout = index.layout;
+                self.boots = index.boots;
+                self.names = index.names;
+                self.state = State::Loading { writer: 0 };
+                return Ok(());
+            }
+            // Of zeros alone it is one that was made and never begun.
+            object.page(FORM_PAGE, buf)?;
+            damaged = buf.iter().any(|o| *o != 0);
+            storage.delete(id)?;
+            storage.commit(&[id], limits::CREATE_MS)?;
+        }
+        let former = before.and_then(|a| Some((well_known::node_log(a)?, a)));
+        self.create(node, storage, id, former)?;
+        self.damaged |= damaged;
+        node.say(Said::Made { damaged });
+        self.state = State::Loading { writer: 0 };
+        Ok(())
+    }
+
+    /// Makes the object, with all of its space. If there is no room for it
+    /// beside the one of the authority before, that one goes.
+    fn create<N: Node, S: Storage>(
+        &mut self,
+        node: &mut N,
+        storage: &mut S,
+        id: ObjectId,
+        former: Option<(ObjectId, Uuid)>,
+    ) -> Result<(), Failed> {
+        self.layout = Layout::of(storage.volume()?);
+        let mut former = match former {
+            Some((old, _)) if old == id || storage.open(old)?.is_none() => None,
+            other => other,
+        };
+        let mut made = storage.create(id, self.layout.pages());
+        if let (Err(Failed::NoRoom), Some((old, _))) = (made, former) {
+            storage.delete(old)?;
+            storage.commit(&[old], limits::CREATE_MS)?;
+            former = None;
+            made = storage.create(id, self.layout.pages());
+        }
+        if made == Err(Failed::NoRoom) && !self.no_room {
+            self.no_room = true;
+            node.say(Said::NoRoom);
+        }
+        made?;
+        self.no_room = false;
+        let [buf, _] = &mut self.scratch;
+        self.layout.write(buf);
+        storage.write(id, FORM_PAGE, buf)?;
+        self.names.former = former.map(|(_, authority)| Former {
+            authority,
+            boot: 0,
+            at: 0,
+        });
+        self.names.write(buf);
+        storage.write(id, NAMES_PAGE, buf)?;
+        storage.commit(&[id], limits::CREATE_MS)
+    }
+
+    /// Forgets the object that was open, and all that came from it.
+    fn forget_all(&mut self) {
+        self.object = None;
+        self.boots = Boots::new();
+        self.names = Names::new();
+        self.writers.iter_mut().for_each(Writer::clear);
+        self.sources.iter_mut().for_each(|s| *s = Source::NEW);
+        self.who = Who::new();
+        self.slots = [None; RECORDS];
+        self.queue = [None; QUEUE];
+        self.boot_record = BootRecord::Done;
+        (self.boots_dirty, self.names_dirty) = (false, false);
+        (self.since, self.urgent, self.last_commit) = (None, None, None);
+        self.unanswered = false;
+        (self.sweep, self.wipe) = (Sweep::Idle, None);
+        (self.highest_day, self.next_record) = (0, 1);
+        (self.looked_at, self.swept_at) = (None, None);
+    }
+
+    /// Reads where one writer was, or what comes after the writers.
+    fn load<N: Node, S: Storage>(
+        &mut self,
+        node: &mut N,
+        storage: &mut S,
+        writer: usize,
+    ) -> Result<(), Failed> {
+        let Some((id, _)) = self.object else {
+            return Err(Failed::Refused);
+        };
+        let mut object = Object { storage, id };
+        let place = self.place(writer.min(WRITERS - 1));
+        let [buf, _] = &mut self.scratch;
+        if let Some(w) = self.writers.get_mut(writer) {
+            let day = w.load(&mut object, &place, buf)?;
+            self.highest_day = self.highest_day.max(day);
+            self.state = State::Loading { writer: writer + 1 };
+            return Ok(());
+        }
+        for slot in 0..RECORDS {
+            let record = crate::view::record(&mut object, &self.layout, slot, buf)?;
+            self.slots[slot] = record.as_ref().map(Slot::of);
+            let next = record.map_or(0, |r| r.number).saturating_add(1);
+            self.next_record = self.next_record.max(next);
+        }
+        crate::view::who(&mut object, &self.layout, &mut self.who)?;
+        self.begin(node);
+        self.state = State::Open;
+        Ok(())
+    }
+
+    /// Finds out which boot this is, and begins with it.
+    fn begin(&mut self, node: &mut impl Node) {
+        let now = node.now();
+        let newest = |boots: &Boots| boots.newest().map_or(0, |b| b.number);
+        let remembered = recall(&node.recall());
+        let known = newest(&self.boots);
+        // What the lines say of the last boot's end.
+        let last = self.writers.iter().map(|w| w.key).max().unwrap_or_default();
+        if let Some(boot) = self.boots.newest_mut() {
+            let seen = self.writers.iter().map(|w| w.key);
+            let seen = seen.filter(|k| k.boot == boot.number).map(|k| k.observed);
+            boot.last = boot.last.max(seen.max().unwrap_or(0));
+        }
+        if remembered != Some(known) || known == 0 {
+            // A boot that the disk doesn't know. If memory names one, this
+            // boot has begun before, and the disk didn't hear of it.
+            let next = known.max(last.boot).saturating_add(1);
+            let number = remembered.filter(|n| *n > known).unwrap_or(next);
+            let by_table = self.boots.newest().map_or(0, |b| b.ran_at(b.last));
+            let by_pages = u64::from(self.highest_day) * limits::DAY_MS;
+            self.boots.push(Boot {
+                number,
+                start: now,
+                last: now,
+                frequency: self.setup.frequency.max(1),
+                ran_before: by_table.max(by_pages),
+                anchor: None,
+            });
+            self.names.bound = self.boots.bound;
+            (self.boots_dirty, self.names_dirty) = (true, true);
+            self.waits(now);
+            node.remember(&remember(number));
+        }
+        let boot = self.boot();
+        if let Some(former) = self.names.former.as_mut().filter(|f| f.boot == 0) {
+            (former.boot, former.at) = (boot, now);
+            self.names_dirty = true;
+        }
+        let noted = |s: &Option<Slot>| s.is_some_and(|s| s.boot == boot);
+        if !self.slots[..crash::BOOTS].iter().any(noted) {
+            self.boot_record = BootRecord::Collecting { since: now };
+        }
+        (self.report_len, self.words, self.unsettled) = (0, None, 0);
+        self.kernel_passed = false;
+        self.counted_at = now;
+        node.kernel_again();
+    }
+
+    /// Asks whether the node has another authority. Then what waits is stored,
+    /// and the log goes over to an object of the new one.
+    fn ask<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S) {
+        let Ok([Some(newest), _]) = storage.authorities() else {
+            return;
+        };
+        if self.object.is_some_and(|(_, a)| a != newest) && newest.is_v8() {
+            if self.since.is_some() {
+                let _ = self.commit(node, storage, limits::ANSWER_MS, false);
+            }
+            self.state = State::Closed { next: 0 };
+        }
+    }
+
+    // ---- What is read ------------------------------------------------------
+
+    /// Gives each entry its place.
+    fn look(&mut self, node: &mut impl Node) {
+        for n in 0..ENTRIES {
+            let Some(entry) = node.entry(n) else { continue };
+            if self.sources[n].writer.is_some() {
+                continue;
+            }
+            let writer = if n == 0 {
+                Some(ROOT)
+            } else if let Some(writer) = self.names.find(entry.name) {
+                self.wipe
+                    .is_none_or(|w| w.writer != writer)
+                    .then_some(writer)
+            } else if let Some(free) = self.free() {
+                self.names.set(free, entry.name);
+                self.names_dirty = true;
+                Some(free)
+            } else {
+                None
+            };
+            let Some(writer) = writer else {
+                if self.wipe.is_none() && self.names.find(entry.name).is_none() {
+                    let name = Short::of(entry.name);
+                    self.wipe = self.leaver(node).map(|writer| Wipe {
+                        writer,
+                        name,
+                        left: self.pages_of(writer),
+                    });
+                }
+                continue;
+            };
+            let key = self.writers[writer].key;
+            let source = &mut self.sources[n];
+            source.writer = Some(writer);
+            source.reader = if key.boot == self.boots.newest().map_or(0, |b| b.number) {
+                Reader::after(key.sequence)
+            } else {
+                Reader::default()
+            };
+        }
+        if self.names_dirty || self.wipe.is_some() {
+            self.waits(node.now());
+        }
+    }
+
+    /// The pages of a place.
+    fn pages_of(&self, writer: usize) -> u32 {
+        self.place(writer).spans.iter().map(|s| s.count).sum()
+    }
+
+    /// An empty place that nobody has.
+    fn free(&self) -> Option<usize> {
+        (BIG..WRITERS).find(|w| self.names.get(*w).is_none() && !self.has_lines(*w))
+    }
+
+    /// Whether there may be lines in a place.
+    fn has_lines(&self, writer: usize) -> bool {
+        self.writers[writer].ends.iter().any(|e| !e.is_empty())
+    }
+
+    /// A place to empty for a new server: one with lines that lost its name,
+    /// or else, of those whose servers left the manifest, the one whose newest
+    /// line is the oldest.
+    fn leaver(&self, node: &impl Node) -> Option<usize> {
+        let stays =
+            |name: &str| (1..ENTRIES).any(|n| node.entry(n).is_some_and(|e| e.name == name));
+        (BIG..WRITERS)
+            .filter(|w| self.names.get(*w).is_none_or(|name| !stays(name)))
+            .min_by_key(|w| (self.names.get(*w).is_some(), self.writers[*w].key))
+    }
+
+    /// Reads one server's ring. True if there is more, which has to wait for
+    /// a commit or for the next round.
+    fn ring<N: Node, S: Storage>(
+        &mut self,
+        node: &mut N,
+        storage: &mut S,
+        n: usize,
+        most: usize,
+    ) -> bool {
+        let (now, Some(writer)) = (node.now(), self.sources[n].writer) else {
+            return false;
+        };
+        let mut failed = None;
+        let mut more = true;
+        let mut reader = self.sources[n].reader.clone();
+        let day = self.day(now);
+        if let (Some(entry), Some(words)) = (node.entry(n), node.ring(n)) {
+            for _ in 0..most {
+                let queue_full = n == 0 && self.queue.iter().all(Option::is_some);
+                if !self.writers[writer].can_take(&self.place(writer), day) || queue_full {
+                    break;
+                }
+                let round = reader.round(words, 1, |r| {
+                    let done = self.line(storage, &entry, writer, now, n == 0, &r);
+                    failed = failed.or(done.err());
+                });
+                if round.taken == 0 {
+                    more = round.more;
+                    break;
+                }
+            }
+        } else {
+            more = false;
+        }
+        let counts = reader.counts();
+        self.sources[n].reader = reader;
+        self.sources[n].passed |= !more;
+        self.nonsense(node, n, counts.damaged + counts.anew);
+        if let Some(why) = failed {
+            self.fails(node, why);
+        }
+        more
+    }
+
+    /// Says that a server writes nonsense, once a minute at most.
+    fn nonsense(&mut self, node: &mut impl Node, n: usize, count: u64) {
+        let now = node.now();
+        let source = &self.sources[n];
+        let rests = source
+            .said_at
+            .is_some_and(|t| !self.since(t, now, limits::NONSENSE_MS));
+        if count <= source.nonsense || rests {
+            return;
+        }
+        let name = node.entry(n).map(|e| Short::<NAME>::of(e.name));
+        self.sources[n].nonsense = count;
+        self.sources[n].said_at = Some(now);
+        node.say(Said::Nonsense {
+            name: name.unwrap_or_default().as_str(),
+        });
+    }
+
+    /// Takes a record out of a server's ring.
+    fn line<S: Storage>(
+        &mut self,
+        storage: &mut S,
+        entry: &Entry<'_>,
+        writer: usize,
+        now: u64,
+        root: bool,
+        record: &aspis_log::Record<'_>,
+    ) -> Result<(), Failed> {
+        let written = &record.written;
+        let mut text = Text::<{ consts::MAX_TEXT as usize }>::new(usize::MAX);
+        let _ = write!(text, "{}", Clean(&written.text));
+        let mut action = Text::<{ consts::MAX_ACTION as usize }>::new(usize::MAX);
+        let call = written.call.as_ref().map(|call| {
+            let _ = write!(action, "{}", Clean(&call.action));
+            Call {
+                action: Str::Borrowed(action.as_str()),
+                unknown_: Unknown::default(),
+                ..call.clone()
+            }
+        });
+        let clean = Written {
+            at: written.at.min(now),
+            // `panic` is the kernel's word.
+            level: level(written.level).min(Level::ERROR),
+            run: written.run,
+            text: Str::Borrowed(text.as_str()),
+            event: written.event,
+            date: written.date.clone().filter(|_| entry.gives_date),
+            call,
+            unknown_: Unknown::default(),
+        };
+        if let Some(date) = &clean.date {
+            self.dated(clean.at, date.seconds, now);
+        }
+        // Numbers go up within a boot, whatever the ring says.
+        let boot = self.boot();
+        let last = self.writers[writer].key;
+        let sequence = if last.boot == boot {
+            record.number.max(last.sequence.saturating_add(1))
+        } else {
+            record.number
+        };
+        if root && let Some(number) = clean.event {
+            self.event(number, text.as_str(), sequence, now);
+        }
+        self.keep(
+            storage,
+            writer,
+            sequence,
+            record.lost,
+            &clean,
+            now,
+            !entry.never_sooner,
+        )
+    }
+
+    /// Keeps a line, whoever wrote it.
+    #[allow(clippy::too_many_arguments)]
+    fn keep<S: Storage>(
+        &mut self,
+        storage: &mut S,
+        writer: usize,
+        sequence: u64,
+        lost: u32,
+        written: &Written<'_>,
+        now: u64,
+        sooner: bool,
+    ) -> Result<(), Failed> {
+        let Some((id, _)) = self.object else {
+            return Err(Failed::Refused);
+        };
+        let (day, place, boot) = (self.day(now), self.place(writer), self.boot());
+        let warning = written.level >= Level::WARNING;
+        let w = &mut self.writers[writer];
+        let before = if w.key.boot == boot {
+            w.key.observed
+        } else {
+            0
+        };
+        let line = Line {
+            key: Key {
+                boot,
+                sequence,
+                observed: now.max(before),
+            },
+            lost,
+            written,
+            warning,
+            sooner: warning && sooner,
+        };
+        let mut object = Object { storage, id };
+        let waited = w.dirty;
+        let kept = w.keep(&mut object, &place, day, self.setup.frequency, &line)?;
+        if kept != Kept::Dropped {
+            if !waited {
+                w.since = now;
+            }
+            self.waits(now);
+        }
+        if kept == Kept::Stored && line.sooner {
+            self.urgent.get_or_insert(now);
+        }
+        Ok(())
+    }
+
+    /// Reads the kernel's ring. Lines of servers that have a ring of their
+    /// own are copies, and are skipped.
+    fn kernel<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, most: usize) {
+        let (now, boot) = (node.now(), self.boot());
+        let day = self.day(now);
+        for _ in 0..most {
+            if !self.writers[KERNEL].can_take(&self.place(KERNEL), day) {
+                return;
+            }
+            // The entries that have no ring, and whether they hurry.
+            let mut without = [None; ENTRIES];
+            for (n, to) in without.iter_mut().enumerate() {
+                *to = node
+                    .entry(n)
+                    .filter(|e| !e.has_ring)
+                    .map(|e| !e.never_sooner);
+            }
+            let Some(line) = node.kernel() else {
+                self.kernel_passed = true;
+                return;
+            };
+            let (writer, sooner) = match line.from {
+                From::Kernel => (KERNEL, true),
+                From::Entry(n) => {
+                    let writer = self.sources.get(n).and_then(|s| s.writer);
+                    let sooner = without.get(n).copied().flatten();
+                    let (Some(writer), Some(sooner)) = (writer, sooner) else {
+                        continue;
+                    };
+                    (writer, sooner)
+                }
+                From::LastReport => {
+                    self.collect(line.text);
+                    continue;
+                }
+                From::LastWords => {
+                    if self.words.is_none() {
+                        self.words = Some(clean(line.text));
+                    }
+                    continue;
+                }
+                From::Nobody => continue,
+            };
+            let last = self.writers[writer].key;
+            if last.boot == boot && line.number <= last.sequence {
+                // The run before this one had it.
+                continue;
+            }
+            if !self.writers[writer].can_take(&self.place(writer), day) {
+                self.writers[writer].lose(1);
+                continue;
+            }
+            let highest = if writer == KERNEL {
+                Level::PANIC
+            } else {
+                Level::ERROR
+            };
+            let most = if writer == KERNEL {
+                usize::MAX
+            } else {
+                USER_TEXT
+            };
+            let mut text = Text::<{ consts::MAX_TEXT as usize }>::new(most);
+            let _ = write!(text, "{}", Clean(line.text));
+            let written = Written {
+                at: line.at.min(now),
+                level: level(line.level).min(highest),
+                run: 0,
+                text: Str::Borrowed(text.as_str()),
+                event: None,
+                date: None,
+                call: None,
+                unknown_: Unknown::default(),
+            };
+            let (number, lost) = (line.number, line.lost);
+            if let Err(why) = self.keep(storage, writer, number, lost, &written, now, sooner) {
+                self.fails(node, why);
+                return;
+            }
+        }
+    }
+
+    /// Adds a line to the last boot's report.
+    fn collect(&mut self, line: &str) {
+        if !matches!(self.boot_record, BootRecord::Collecting { .. }) {
+            return;
+        }
+        let mut text = Text::<{ consts::MAX_TEXT as usize }>::new(usize::MAX);
+        let _ = write!(text, "{}", Clean(line));
+        let new = (self.report_len > 0).then_some(b'\n');
+        let octets = new.into_iter().chain(text.as_str().bytes());
+        let room = self.report.get_mut(self.report_len..).unwrap_or_default();
+        // A line that doesn't fit whole is left out, and so is what follows.
+        if text.as_str().len() + usize::from(new.is_some()) > room.len() {
+            self.report_len = self.report_len.max(1);
+            return;
+        }
+        for (to, from) in room.iter_mut().zip(octets) {
+            *to = from;
+            self.report_len += 1;
+        }
+    }
+
+    /// The node's date at a count, from the one entry that is believed.
+    fn dated(&mut self, at: u64, seconds: i64, now: u64) {
+        let Some(boot) = self.boots.newest_mut() else {
+            return;
+        };
+        let known = boot.date_at(at);
+        if known.is_none_or(|k| k.abs_diff(seconds) > limits::DATE_DIFFERS_S) {
+            boot.anchor = Some(Anchor { at, seconds });
+            boot.last = boot.last.max(now);
+            self.boots_dirty = true;
+            self.waits(now);
+        }
+    }
+
+    /// Takes the counters of a server that changed, as one line.
+    fn count<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, n: usize, ends: bool) {
+        let (Some(writer), Some((id, _))) = (self.sources[n].writer, self.object) else {
+            return;
+        };
+        let now = node.now();
+        if !ends && !self.writers[writer].can_count(LONG) {
+            return;
+        }
+        let Some(page) = node.counters(n) else {
+            self.sources[n].count_now = false;
+            return;
+        };
+        let mut text = Text::<{ consts::MAX_TEXT as usize }>::new(usize::MAX);
+        let _ = text.write_str("counters:");
+        let (mut some, mut wrong) = (false, false);
+        let mut values = self.sources[n].counters;
+        for (at, before) in values.iter_mut().enumerate() {
+            match counters::read(page, at) {
+                counters::Place::Counter(c) if c.value != *before => {
+                    let _ = write!(text, " {}={}", c.name(), c.value);
+                    *before = c.value;
+                    some = true;
+                }
+                counters::Place::Damaged => wrong = true,
+                _ => {}
+            }
+        }
+        if wrong {
+            let more = self.sources[n].nonsense + 1;
+            self.nonsense(node, n, more);
+        }
+        if !some {
+            self.sources[n].count_now = false;
+            return;
+        }
+        let written = Written {
+            at: now,
+            level: Level::INFO,
+            run: 0,
+            text: Str::Borrowed(text.as_str()),
+            event: None,
+            date: None,
+            call: None,
+            unknown_: Unknown::default(),
+        };
+        let boot = self.boot();
+        let (day, place) = (self.day(now), self.place(writer));
+        let w = &mut self.writers[writer];
+        let last = if w.key.boot == boot {
+            w.key
+        } else {
+            Key::default()
+        };
+        let line = Line {
+            key: Key {
+                boot,
+                sequence: last.sequence,
+                // The counters have the last line's number, and come later.
+                observed: now.max(last.observed + 1),
+            },
+            lost: 0,
+            written: &written,
+            warning: false,
+            sooner: false,
+        };
+        if !w.dirty {
+            w.since = now;
+        }
+        let mut object = Object { storage, id };
+        match w.count(&mut object, &place, day, &line, ends) {
+            Ok(true) => {
+                self.sources[n].counters = values;
+                self.sources[n].count_now = false;
+                self.waits(now);
+            }
+            Ok(false) => {}
+            Err(why) => self.fails(node, why),
+        }
+    }
+
+    // ---- Crash and boot records ----------------------------------------------
+
+    /// Takes an event of the root server's.
+    fn event(&mut self, number: u32, text: &str, sequence: u64, now: u64) {
+        let boot = self.boot();
+        match Event::read(number, text) {
+            Some(Event::Boot { unsettled }) => self.unsettled = unsettled,
+            Some(Event::Ending { what }) => self.ending = Some(Short::of(what)),
+            Some(Event::Ended { entry, run, .. }) => {
+                let known = |s: &Slot| s.boot == boot && s.sequence == sequence;
+                if self.slots.iter().flatten().any(known) {
+                    return;
+                }
+                let slot = crash::choose(&self.slots, Kind::End, entry);
+                let pending = Pending {
+                    slot,
+                    new: true,
+                    number: self.number(),
+                    name: Short::of(entry),
+                    run,
+                    boot,
+                    observed: now,
+                    sequence,
+                    summary: Short::of(text),
+                    copied: Short::EMPTY,
+                };
+                // A record that waits for the same place is no longer wanted.
+                for waits in &mut self.queue {
+                    if waits.is_some_and(|p| p.slot == slot) {
+                        *waits = None;
+                    }
+                }
+                self.enqueue(pending, now);
+                self.slots[slot] = Some(Slot::of(&pending.record()));
+            }
+            Some(Event::Copied { entry, run, what }) => {
+                let its = |s: &Slot| s.boot == boot && s.run == run && s.is(entry);
+                let found = self.slots.iter().enumerate();
+                let found = found.filter(|(_, s)| s.as_ref().is_some_and(its));
+                let Some((slot, Some(s))) = found.max_by_key(|(_, s)| s.map(|s| s.number)) else {
+                    return;
+                };
+                let copied = Short::of(what);
+                let mut waits = self.queue.iter_mut().flatten();
+                if let Some(p) = waits.find(|p| p.slot == slot) {
+                    p.copied = copied;
+                    return;
+                }
+                let pending = Pending {
+                    slot,
+                    new: false,
+                    number: s.number,
+                    name: Short::EMPTY,
+                    run,
+                    boot,
+                    observed: now,
+                    sequence,
+                    summary: Short::EMPTY,
+                    copied,
+                };
+                self.enqueue(pending, now);
+            }
+            None => {}
+        }
+    }
+
+    fn number(&mut self) -> u32 {
+        let number = self.next_record;
+        self.next_record = number.saturating_add(1);
+        number
+    }
+
+    fn enqueue(&mut self, pending: Pending, now: u64) {
+        // `ring` looks for a free place before it takes a line.
+        if let Some(free) = self.queue.iter_mut().find(|p| p.is_none()) {
+            *free = Some(pending);
+            self.waits(now);
+        }
+    }
+
+    /// Makes the record of this boot, once all is there that the last one may
+    /// have left, or at once if this is the end.
+    fn note_boot(&mut self, node: &mut impl Node, ends: bool) {
+        let BootRecord::Collecting { since } = self.boot_record else {
+            return;
+        };
+        let now = node.now();
+        let root = self.sources[0].passed || node.entry(0).is_none_or(|e| !e.has_ring);
+        let late = ends || self.since(since, now, limits::BOOT_RECORD_MS);
+        if !(self.kernel_passed && root || late) {
+            return;
+        }
+        let boot = self.boot();
+        let last = self.boots.iter().rev().nth(1).map(|b| b.number);
+        // The log service's own ends in the last boot.
+        let own = self.slots.iter().flatten();
+        let own = own.filter(|s| Some(s.boot) == last && s.is(self.setup.name));
+        let given_up = own.clone().any(|s| s.given_up) || own.count() >= crash::EACH;
+        let found = Found {
+            boot: last,
+            report: self.report_len > 0,
+            words: self.words.as_ref().map(Short::as_str),
+            mark: self.names.mark.as_ref().map(|(b, w)| (*b, w.as_str())),
+            given_up,
+        };
+        let mut text = Text::<{ crash::SUMMARY }>::new(usize::MAX);
+        if self.unsettled > 0 {
+            let _ = write!(text, "{} starts in a row did not settle. ", self.unsettled);
+        }
+        let _ = write!(text, "{found}");
+        self.summary = Short::of(text.as_str());
+        let slot = crash::choose(&self.slots, Kind::Boot, "");
+        let number = self.number();
+        self.boot_record = BootRecord::Ready {
+            slot,
+            number,
+            observed: now,
+        };
+        let record = boot_record(number, boot, now, &self.summary, self.report());
+        self.slots[slot] = Some(Slot::of(&record));
+        self.waits(now);
+        node.say(Said::LastBoot(self.summary.as_str()));
+    }
+
+    /// What there is of the last boot's report.
+    fn report(&self) -> &[u8] {
+        self.report.get(..self.report_len).unwrap_or_default()
+    }
+
+    // ---- Who reads -----------------------------------------------------------
+
+    /// Counts a reader's bind, or one that was refused.
+    pub fn bound(&mut self, label: &str, refused: bool, now: u64) {
+        if self.state != State::Open {
+            return;
+        }
+        let (day, boot) = (self.day(now), self.boot());
+        self.who.count(label, day, boot, now, refused);
+        self.waits(now);
+    }
+}
+
+impl Pending {
+    fn record(&self) -> crash::Record<'_> {
+        crash::Record {
+            number: self.number,
+            kind: Kind::End,
+            name: self.name.as_str(),
+            run: self.run,
+            boot: self.boot,
+            observed: self.observed,
+            sequence: self.sequence,
+            summary: self.summary.as_str(),
+            copied: self.copied.as_str(),
+            report: 0,
+            report_check: 0,
+        }
+    }
+}
+
+/// The record of a boot, which says how the one before it ended.
+fn boot_record<'a>(
+    number: u32,
+    boot: u32,
+    observed: u64,
+    summary: &'a Short<{ crash::SUMMARY }>,
+    report: &[u8],
+) -> crash::Record<'a> {
+    crash::Record {
+        number,
+        kind: Kind::Boot,
+        name: "",
+        run: 0,
+        boot,
+        observed,
+        sequence: 0,
+        summary: summary.as_str(),
+        copied: "",
+        report: report.len() as u32,
+        report_check: crash::report_check(report),
+    }
+}
+
+/// A level that this code knows: one between two counts as the lower one.
+fn level(level: Level) -> Level {
+    [
+        Level::PANIC,
+        Level::ERROR,
+        Level::WARNING,
+        Level::NOTICE,
+        Level::INFO,
+    ]
+    .into_iter()
+    .find(|l| level >= *l)
+    .unwrap_or(Level::DEBUG)
+}
+
+fn clean<const N: usize>(text: &str) -> Short<N> {
+    let mut clean = Text::<N>::new(usize::MAX);
+    let _ = write!(clean, "{}", Clean(text));
+    Short::of(clean.as_str())
+}
+
+/// The number of this boot, as it is remembered over a restart.
+fn remember(boot: u32) -> [u8; REMEMBERED] {
+    let mut to = [0; REMEMBERED];
+    to[4..8].copy_from_slice(&boot.to_be_bytes());
+    let sum = check(0x424f_4f54, &[&to[4..]]);
+    to[..4].copy_from_slice(&sum.to_be_bytes());
+    to
+}
+
+fn recall(from: &[u8; REMEMBERED]) -> Option<u32> {
+    let boot = u32::from_be_bytes([from[4], from[5], from[6], from[7]]);
+    (boot > 0 && remember(boot) == *from).then_some(boot)
+}
