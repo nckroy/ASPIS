@@ -116,6 +116,9 @@ impl Service {
                         Sweep::Rest
                     };
                 }
+                // This commit has one of these pages already, as it was
+                // before. So the next one is for the rest.
+                Sweep::Rest if items.has_first() => break,
                 Sweep::Rest => {
                     let boots = &self.boots;
                     self.who.erase(|boot, at| boots.expired(boot, at, today));
@@ -195,8 +198,11 @@ impl Service {
         let [page, new] = &mut self.scratch;
         if self.writers[writer].has(half, number) {
             // It is the newest page of its half. The writer stores it.
-            if !self.unanswered {
-                self.writers[writer].forget(&place, old, page);
+            let w = &mut self.writers[writer];
+            if !self.unanswered && w.forget(&place, old, page) && items.has_line(writer) {
+                // This commit has the page already, as it was before.
+                let (at, page) = w.page(&place);
+                storage.write(id, at, page)?;
             }
             self.sweep = next;
             return Ok(());

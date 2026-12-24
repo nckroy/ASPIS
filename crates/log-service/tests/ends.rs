@@ -300,6 +300,39 @@ fn old_records_go() {
     }
 }
 
+/// Somebody binds while the old ones are erased, for longer and longer, so
+/// that both fall into one commit at some time.
+#[test]
+fn old_readers_go_while_new_ones_come() {
+    let mut old = Rig::new(&["names", "time"], Plain::new());
+    old.node.server("time").gives_date = true;
+    old.node.date("time", TODAY);
+    old.run(40_000);
+    old.service.bound("an old reader", false, old.node.now);
+    old.run(40_000);
+    for seconds in 0..120 {
+        let mut rig = Rig::new(&["names", "time"], old.storage.clone());
+        rig.node.server("time").gives_date = true;
+        rig.node.keep = [1; 16];
+        rig.node.date("time", TODAY + 31 * 86_400);
+        rig.run(1_000);
+        for _ in 0..seconds {
+            rig.service.bound("a new reader", false, rig.node.now);
+            rig.run(1_000);
+        }
+        rig.run(200_000);
+        let mut who = Who::new();
+        let mut of = Of(&mut rig.storage, log_id(AUTHORITY));
+        view::who(&mut of, &Layout::SMALL, &mut who).unwrap();
+        let labels: Vec<_> = (0..ENTRIES).filter_map(|i| who.get(i)).collect();
+        assert!(
+            labels.iter().all(|r| r.label == "a new reader"),
+            "{labels:?}"
+        );
+        assert_eq!(labels.len(), usize::from(seconds > 0));
+    }
+}
+
 /// A thousand binds of one reader are one entry, and cost no line.
 #[test]
 fn a_thousand_binds_are_one_entry() {

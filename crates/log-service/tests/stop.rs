@@ -87,8 +87,9 @@ impl aspis_log_service::Node for Timed {
     fn changed(&mut self) {}
 }
 
-/// 38 writers, each with a full ring, and commits of so many milliseconds.
-fn full(ms: u64) -> (aspis_log_service::Stopped, u64, Vec<Kept>, Vec<Commit>) {
+/// 38 writers that said so many long lines each since the last round, and
+/// commits of so many milliseconds.
+fn full(ms: u64, lines: usize) -> (aspis_log_service::Stopped, u64, Vec<Kept>, Vec<Commit>) {
     let names: Vec<_> = (0..form::PLACES).map(|i| format!("s{i}")).collect();
     let names: Vec<_> = names.iter().map(|n| &n[..]).collect();
     let clock = std::rc::Rc::new(std::cell::Cell::new(5_000));
@@ -108,7 +109,7 @@ fn full(ms: u64) -> (aspis_log_service::Stopped, u64, Vec<Kept>, Vec<Commit>) {
     }
     node.fake.now = clock.get();
     let long = "x".repeat(300);
-    for i in 0..64 {
+    for i in 0..lines {
         for name in &names {
             node.fake.say(name, Level::INFO, &format!("{i} {long}"));
         }
@@ -138,8 +139,14 @@ fn names_mark(storage: &mut Plain) -> Option<(u32, String)> {
 
 #[test]
 fn everybodys_last_lines_are_stored() {
-    let (stopped, took, kept, commits) = full(150);
-    println!("38 full writers: {stopped:?}, {took} ms");
+    // About a page for each, as if all had waited for a commit.
+    let (stopped, took, _, _) = full(150, 9);
+    println!("38 writers with a page: {stopped:?}, {took} ms");
+    assert!(stopped.marked && stopped.left == 0);
+    assert!(stopped.commits <= 6, "{stopped:?}");
+    // And full rings.
+    let (stopped, took, kept, commits) = full(150, 64);
+    println!("38 writers with a full ring: {stopped:?}, {took} ms");
     assert!(stopped.marked && stopped.left == 0);
     assert!(commits.iter().all(|c| c.pages <= 8), "{commits:?}");
     assert_eq!(commits.len() as u32, stopped.commits);
@@ -157,14 +164,14 @@ fn everybodys_last_lines_are_stored() {
 #[test]
 fn a_slow_storage_gets_what_it_can_take() {
     for ms in [400, 700, 1_000, 1_900, 2_900] {
-        let (stopped, took, _, commits) = full(ms);
+        let (stopped, took, _, commits) = full(ms, 64);
         assert!(stopped.marked, "{ms}");
         assert!(took <= limits::STOP_MS, "{ms}: {took} ms");
         assert!(stopped.left > 0, "{ms}: {commits:?}");
         assert!(commits[0].pages <= 8);
     }
     // It takes longer than one commit may.
-    let (stopped, took, _, _) = full(3_500);
+    let (stopped, took, _, _) = full(3_500, 64);
     assert!(!stopped.marked);
     assert!(took <= limits::STOP_MS, "{took} ms");
 }
