@@ -11,10 +11,11 @@ mod common;
 
 use aspis_seal::prompt::Key;
 use aspis_seal::{
-    DataKey, DiskWrappingKey, Phrase, SealCost, UnlockKey, WrappingKey,
+    DataKey, DiskWrappingKey, HeldSlotKey, Phrase, SealCost, UnlockKey, WrappingKey,
     disk::DiskPage,
     lock::{LockKey, VolumeKey},
     page,
+    slot::{PAGE_LEN, SlotKey, SlotPage},
 };
 use common::{data_key, salt, step, weak_next, weak_unlock_key, wrapping_key};
 use subtle::ConstantTimeEq;
@@ -27,11 +28,14 @@ fn secret_types_at_a_weak_cost() {
     zod::<UnlockKey>();
     zod::<WrappingKey>();
     zod::<DiskWrappingKey>();
+    zod::<HeldSlotKey>();
     zod::<DataKey>();
     zod::<Phrase>();
     ct::<UnlockKey>();
     ct::<WrappingKey>();
     ct::<DiskWrappingKey>();
+    ct::<HeldSlotKey>();
+    ct::<SlotKey<'_>>();
     ct::<VolumeKey<'_>>();
     ct::<LockKey<'_>>();
     ct::<DataKey>();
@@ -76,12 +80,34 @@ fn debug_prints_no_secret_at_a_weak_cost() {
             ),
             "DiskWrappingKey(..)",
         ),
+        (
+            format!(
+                "{:?}",
+                weak_unlock_key(b"~~~", &salt(1))
+                    .unwrap()
+                    .slot_key(&step(2))
+            ),
+            "HeldSlotKey(..)",
+        ),
+        (
+            format!("{:?}", SlotKey::new(&[0x5a; 32]).unwrap()),
+            "SlotKey(..)",
+        ),
     ] {
         assert_eq!(printed, expected);
     }
     let printed = format!("{:?}", page::read(&octets).unwrap());
     assert!(printed.contains("DataKey(..)") && printed.contains("WrappingKey(..)"));
     assert!(!printed.contains("90, 90"), "{printed}");
+
+    let (present, next) = ([0x5a; 32], [0x5b; 32]);
+    let mut octets = [0; PAGE_LEN];
+    let next = SlotKey::new(&next).unwrap();
+    SlotPage::write(&mut octets, SlotKey::new(&present).unwrap(), Some(next));
+    assert_eq!(
+        format!("{:?}", SlotPage::read(&octets).unwrap()),
+        "SlotPage { present: Some(SlotKey(..)), next: Some(SlotKey(..)) }"
+    );
 
     // A view of the disk's page says what is there, and none of it.
     let mut octets = [0; page::LEN];
@@ -108,6 +134,7 @@ fn equality_sees_every_octet_at_a_weak_cost() {
         assert_ne!(DataKey::new(&own).unwrap(), DataKey::new(&other).unwrap());
         assert_ne!(VolumeKey::new(&own), VolumeKey::new(&other));
         assert_ne!(LockKey::new(&own), LockKey::new(&other));
+        assert_ne!(SlotKey::new(&own), SlotKey::new(&other));
         let keys = (WrappingKey::new(&own), WrappingKey::new(&other));
         assert_ne!(keys.0.unwrap(), keys.1.unwrap());
     }
@@ -116,4 +143,6 @@ fn equality_sees_every_octet_at_a_weak_cost() {
     let unlock = |n| weak_unlock_key(b"any words", &salt(n)).unwrap();
     assert_eq!(unlock(1), unlock(1));
     assert_ne!(unlock(1), unlock(2));
+    assert_eq!(unlock(1).slot_key(&step(3)), unlock(1).slot_key(&step(3)));
+    assert_ne!(unlock(1).slot_key(&step(3)), unlock(1).slot_key(&step(4)));
 }

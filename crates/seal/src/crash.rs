@@ -78,6 +78,10 @@ mod tests {
         for other in [
             label::DISK_WRAPPED_KEY,
             label::DISK_WRAPPING_KEY,
+            label::SLOT_IV,
+            label::SLOT_BODY_KEY,
+            label::SLOT,
+            label::SLOT_KEY,
             label::WRAPPING_KEY,
             label::BODY_KEY,
             label::MARK_KEY,

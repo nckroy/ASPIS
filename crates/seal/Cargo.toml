@@ -70,5 +70,9 @@ name = "secrets"
 path = "tests/secrets.rs"
 
 [[test]]
+name = "slot"
+path = "tests/slot.rs"
+
+[[test]]
 name = "crash"
 path = "tests/crash.rs"

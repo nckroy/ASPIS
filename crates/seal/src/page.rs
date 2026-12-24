@@ -57,7 +57,6 @@ pub const LEN: usize = 120;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// The key service's.
-    #[cfg(feature = "passphrase")]
     Slot,
     /// The storage server's.
     Disk,
@@ -66,7 +65,6 @@ pub(crate) enum Kind {
 impl Kind {
     const fn magic(self) -> &'static [u8; 8] {
         match self {
-            #[cfg(feature = "passphrase")]
             Self::Slot => b"ASPISKEY",
             Self::Disk => b"ASPISDSK",
         }
@@ -114,8 +112,7 @@ impl<'p> Parts<'p> {
 
     /// Makes a page of zeros one of this kind, with no key.
     pub(crate) fn begin(&mut self, kind: Kind, after: After<'_>) {
-        put(self.head, 0, 0, kind.magic(), after);
-        put(self.head, 0, 8, &VERSION.to_le_bytes(), after);
+        begin(self.head, kind, after);
     }
 
     /// Whether it is a page of this kind, whose version and flags are known.
@@ -161,7 +158,15 @@ pub(crate) struct Fields<'a> {
     pub(crate) key: &'a [u8; KEY_LEN],
 }
 
-fn check(head: &[u8; HEAD_LEN], kind: Kind) -> Result<(), Error> {
+/// Makes a head of zeros one of this kind, with no flag.
+pub(crate) fn begin(head: &mut [u8; HEAD_LEN], kind: Kind, after: After<'_>) {
+    put(head, 0, 0, kind.magic(), after);
+    put(head, 0, 8, &VERSION.to_le_bytes(), after);
+}
+
+/// Whether it is the head of a page of this kind, whose version and flags are
+/// known.
+pub(crate) fn check(head: &[u8; HEAD_LEN], kind: Kind) -> Result<(), Error> {
     let known = head[..8] == kind.magic()[..]
         && head[8..10] == VERSION.to_le_bytes()
         && head[FLAGS] & !(PRESENT | NEXT) == 0
@@ -183,7 +188,7 @@ pub(crate) fn clear_next_of(
 }
 
 /// Writes octets into the part that begins at `part_at` of the page.
-fn put(part: &mut [u8], part_at: usize, at: usize, octets: &[u8], after: After<'_>) {
+pub(crate) fn put(part: &mut [u8], part_at: usize, at: usize, octets: &[u8], after: After<'_>) {
     for (i, (to, from)) in part[at..].iter_mut().zip(octets).enumerate() {
         *to = *from;
         after(part_at + at + i, *from);
@@ -341,10 +346,10 @@ fn clear_with(page: &mut [u8; LEN], after: After<'_>) {
 /// Every state that a page goes through in `change`, one for each octet
 /// written, the first before any.
 #[cfg(test)]
-pub(crate) fn states(
-    start: [u8; LEN],
-    change: impl FnOnce(&mut [u8; LEN], After<'_>),
-) -> std::vec::Vec<[u8; LEN]> {
+pub(crate) fn states<const N: usize>(
+    start: [u8; N],
+    change: impl FnOnce(&mut [u8; N], After<'_>),
+) -> std::vec::Vec<[u8; N]> {
     let mut seen = std::vec![start];
     let (mut own, mut page) = (start, start);
     change(&mut page, &mut |at, octet| {

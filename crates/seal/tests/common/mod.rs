@@ -10,7 +10,12 @@ use aspis_seal::{DataKey, Error, Next, Nonce, Salt, SealCost, Step, UnlockKey, W
 
 /// The golden octets called `name`.
 pub fn golden(name: &str) -> Vec<u8> {
-    let hex = include_str!("../data/golden.txt")
+    named(include_str!("../data/golden.txt"), name)
+}
+
+/// The octets called `name` in the lines of a golden file.
+pub fn named(text: &str, name: &str) -> Vec<u8> {
+    let hex = text
         .lines()
         .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
         .unwrap_or_else(|| panic!("no golden {name}"));

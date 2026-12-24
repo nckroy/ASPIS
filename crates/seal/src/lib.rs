@@ -58,6 +58,72 @@
 //! another. The disk's keys have labels of their own, and so would a second
 //! wrap of the unlock key, such as one under a recovery key. None exists.
 //!
+//! # The sealed slot
+//!
+//! The [`slot`] is one record in the root record of the store, which the key
+//! service alone reads. Five fields are on the disk. The first three are the
+//! *open part*, which anybody with the disk can read:
+//!
+//! | Field | Octets | What it is |
+//! |---|---|---|
+//! | `format` | 2 | 1 |
+//! | `sealing` | 1 | 1: under a passphrase, as below. Another method gets another number |
+//! | `emergency` | 1,216, or none | the public key that copies of crashed servers are encrypted to |
+//! | `iv` | 32 | made from the contents |
+//! | `body` | 16 to 6,600 | the contents, encrypted, then a tag of 16 |
+//!
+//! Each derivation is SHA3-256, once, over a label in ASCII with one zero
+//! octet at its end, and what follows:
+//!
+//! | Derived | SHA3-256 of |
+//! |---|---|
+//! | Slot key | `aspis-seal/1 slot key`, 0, the unlock key (32 octets), the step of the disk's lock (16) |
+//! | `iv` | `aspis-seal/1 slot iv`, 0, the slot key (32), SHA3-256 of the open part (32), the contents |
+//! | Body key | `aspis-seal/1 slot body key`, 0, the slot key (32), `iv` (32) |
+//!
+//! `body` is ChaCha20-Poly1305 (RFC 8439) of the contents under the body key,
+//! with a nonce of 12 zeros. The associated data is `aspis-seal/1 slot`, 0,
+//! and SHA3-256 of the open part (32). The tag follows the ciphertext.
+//!
+//! **What the caller must hand in as the open part.** This crate knows no
+//! encoding of the record. It takes octets, and it is the caller's duty that
+//! they bind each field that lies in the open: the whole encoded record, with
+//! `iv` as 32 zeros and `body` empty. The caller also refuses a `format` or a
+//! `sealing` that it doesn't know, before it uses a key.
+//!
+//! **What it is bound to:**
+//!
+//! | To | By |
+//! |---|---|
+//! | The volume and its lock | The step, which is new for each lock, and the unlock key, which has the lock's salt |
+//! | The use | The labels. The disk's wrapping key has another one |
+//! | Format, method, emergency key | The open part, in the tag and in `iv` |
+//!
+//! That the contents are this node's own is for the key service to check,
+//! inside.
+//!
+//! **No nonce is drawn, and none can be used twice.** The body key is made
+//! from `iv`, and `iv` from everything that is sealed. So each record has a
+//! key of its own, and the nonce of zeros is used once under it. This holds
+//! for two copies of one machine too, which could draw the same random
+//! number, and for a machine that has no random numbers. Both parts of the
+//! record are in `iv`: with the contents alone, two records that differ in
+//! the open part would share a key, and two tags under one key and nonce let
+//! somebody forge a third (RFC 8439, section 4). What it costs: the same record
+//! sealed twice gives the same octets, so whoever has two copies of the disk
+//! sees whether the slot is the same.
+//!
+//! **What is a standard here and what isn't.** SHA3-256 (FIPS 202) and
+//! ChaCha20-Poly1305 are, and Argon2id is RFC 9106's. How they are put
+//! together is ASPIS's own. It follows the idea of a synthetic
+//! initialization vector (RFC 5297), but it isn't AES-SIV, and nobody outside
+//! ASPIS has reviewed it. RFC 5297 checks the vector after decrypting. Here
+//! ChaCha20-Poly1305 has a tag already, under a key that is made from `iv`, so
+//! `iv` isn't computed again.
+//!
+//! No node seals its slot yet: the key's way from the boot stub and the
+//! record itself are still to come (C25).
+//!
 //! # The envelope
 //!
 //! Both layers are ChaCha20-Poly1305 (RFC 8439), with the tag after the
@@ -155,6 +221,7 @@ pub mod phrase;
 #[cfg(feature = "passphrase")]
 pub mod prompt;
 mod shared;
+pub mod slot;
 
 #[cfg(feature = "passphrase")]
 pub use cost::SealCost;
@@ -162,7 +229,7 @@ pub use cost::SealCost;
 pub use envelope::{Head, Judged, Next, check_mark, mark, open_body, seal_body};
 pub use error::Error;
 #[cfg(feature = "passphrase")]
-pub use keys::{DataKey, DiskWrappingKey, UnlockKey, WrappingKey};
+pub use keys::{DataKey, DiskWrappingKey, HeldSlotKey, UnlockKey, WrappingKey};
 #[cfg(feature = "passphrase")]
 pub use phrase::Phrase;
 pub use shared::{KEY_LEN, Nonce, STACK, Salt, Step};

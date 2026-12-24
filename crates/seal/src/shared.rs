@@ -5,6 +5,7 @@
 //! labels, the random values that are stored in the open, and the stack that
 //! is overwritten. None of it needs a heap.
 
+use aspis_crypto::hash::Sha3_256;
 use aspis_crypto::stack;
 use subtle::ConstantTimeEq;
 
@@ -26,10 +27,27 @@ pub(crate) fn wiped<T>(work: impl FnOnce() -> T) -> T {
     stack::wiped::<STACK, T>(work)
 }
 
+/// SHA3-256 (ADR 0003, rule 3) of the parts, one after the other. Whoever
+/// hashes a key begins with a label, which fixes the length of each part but
+/// the last. It leaves the hash's state on the stack, from which a key can be
+/// worked out: with a key only for use inside [`wiped`].
+pub(crate) fn sha3(parts: &[&[u8]]) -> [u8; Sha3_256::LEN] {
+    let mut hash = Sha3_256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    hash.finalize()
+}
+
 /// The labels. Each ends in its one zero octet, so none is the start of
 /// another.
 pub(crate) mod label {
     pub(crate) const DISK_WRAPPED_KEY: &[u8] = b"aspis-seal/1 disk wrapped key\0";
+    pub(crate) const SLOT_IV: &[u8] = b"aspis-seal/1 slot iv\0";
+    pub(crate) const SLOT_BODY_KEY: &[u8] = b"aspis-seal/1 slot body key\0";
+    pub(crate) const SLOT: &[u8] = b"aspis-seal/1 slot\0";
+    #[cfg(feature = "passphrase")]
+    pub(crate) const SLOT_KEY: &[u8] = b"aspis-seal/1 slot key\0";
     #[cfg(feature = "passphrase")]
     pub(crate) const DISK_WRAPPING_KEY: &[u8] = b"aspis-seal/1 disk wrapping key\0";
     #[cfg(feature = "passphrase")]
@@ -135,6 +153,10 @@ mod tests {
         let labels = [
             label::DISK_WRAPPED_KEY,
             label::DISK_WRAPPING_KEY,
+            label::SLOT_IV,
+            label::SLOT_BODY_KEY,
+            label::SLOT,
+            label::SLOT_KEY,
             label::WRAPPING_KEY,
             label::BODY_KEY,
             label::MARK_KEY,

@@ -11,7 +11,8 @@ use aspis_crypto::hash::Sha3_256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::lock::{LockKey, NextLock};
-use crate::shared::{is_zeros, label, unseen, wiped};
+use crate::shared::{is_zeros, label, sha3, unseen, wiped};
+use crate::slot::SlotKey;
 use crate::{Error, SealCost};
 
 pub use crate::shared::{KEY_LEN, Nonce, STACK, Salt, Step};
@@ -41,16 +42,11 @@ impl Drop for Octets {
     }
 }
 
-/// SHA3-256 (ADR 0003, rule 3) of the label, then `key`, then `more`, whose
-/// length the label fixes. It leaves the hash's state on the stack, from which
-/// `key` can be worked out: only for use inside [`wiped`].
+/// The key that the label, `key` and `more` give. Only for use inside
+/// [`wiped`].
 fn derived(label: &[u8], key: &[u8; KEY_LEN], more: &[u8]) -> Octets {
-    let mut hash = Sha3_256::new();
-    for part in [label, key, more] {
-        hash.update(part);
-    }
     let mut out = Octets::zeros();
-    out.0.copy_from_slice(&hash.finalize());
+    out.0.copy_from_slice(&sha3(&[label, key, more]));
     out
 }
 
@@ -97,6 +93,16 @@ impl UnlockKey {
             octets: wiped(|| derived(label, self.octets(), step.as_bytes())),
             step: *step,
         }
+    }
+
+    /// The key of the slot that is written beside the disk's lock with this
+    /// step: the lock that this unlock key opened, or the one to come. The
+    /// step is drawn anew for each lock, and the unlock key has the lock's
+    /// salt, so a slot opens only beside its own lock.
+    pub fn slot_key(&self, step: &Step) -> HeldSlotKey {
+        HeldSlotKey(wiped(|| {
+            derived(label::SLOT_KEY, self.octets(), step.as_bytes())
+        }))
     }
 
     pub(crate) fn octets(&self) -> &[u8; KEY_LEN] {
@@ -160,6 +166,23 @@ impl DiskWrappingKey {
 }
 
 secret!(DiskWrappingKey);
+
+/// The slot's key as the boot stub derives it, which clears itself. It lends
+/// the [`SlotKey`] that the [`slot`](crate::slot) and its page take.
+pub struct HeldSlotKey(Octets);
+
+impl HeldSlotKey {
+    /// The key.
+    pub fn key(&self) -> SlotKey<'_> {
+        SlotKey::of(self.octets())
+    }
+
+    fn octets(&self) -> &[u8; KEY_LEN] {
+        &self.0.0
+    }
+}
+
+secret!(HeldSlotKey);
 
 /// The random key of one boot's records.
 pub struct DataKey(Octets);
