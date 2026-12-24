@@ -1864,6 +1864,8 @@ fn product_tests() {
                 "-p",
                 "aspis-display",
                 "-p",
+                "aspis-raster",
+                "-p",
                 "aspis-store",
                 "-p",
                 "aspis-storage",
@@ -3705,6 +3707,8 @@ fn lint() {
         "-p",
         "aspis-display",
         "-p",
+        "aspis-raster",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -3981,6 +3985,14 @@ fn lint() {
             .args(["-p", "aspis-network-time"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
+    // aspis-raster as a program links it: the run above has it with `std`,
+    // for its own tests (C44).
+    run_cmd(
+        cargo()
+            .args(["clippy", "--locked", "--target", "aarch64-unknown-none"])
+            .args(["-p", "aspis-raster", "--", "-D", "warnings"])
+            .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
+    );
     // aspis-x509 as a program links it, without its `testing` feature,
     // which its own tests turn on in the run above (C28).
     run_cmd(
@@ -4024,7 +4036,8 @@ fn lint() {
     // sweep (C83), aspis-manager, what object managers share, aspis-names, the
     // name service's logic (C23), aspis-entropy, the entropy service's logic,
     // with the seed hook that test builds turn on, aspis-random, its clients'
-    // (C21), aspis-display, a display driver's (C24), aspis-seal, how a node's
+    // (C21), aspis-display, a display driver's (C24), aspis-raster, the
+    // drawing library (C44), aspis-seal, how a node's
     // keys are sealed, without its `testing` feature (C25), aspis-unlock, what
     // the stub does with the disk's passphrase (C22), aspis-panic-record, what
     // the kernel's panic path writes with (C73), aspis-x509, the X.509
@@ -4068,6 +4081,7 @@ fn lint() {
             .args(["-p", "aspis-memory", "-p", "aspis-pager"])
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
+            .args(["-p", "aspis-raster"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

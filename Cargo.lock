@@ -858,6 +858,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-raster"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "resvg",
+]
+
+[[package]]
 name = "aspis-registry"
 version = "0.1.0"
 dependencies = [

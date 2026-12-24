@@ -41,6 +41,7 @@ members = [
     "crates/entropy",
     "crates/random",
     "crates/display",
+    "crates/raster",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
@@ -188,6 +189,8 @@ aspis-boot = { path = "crates/boot" }
 aspis-driver = { path = "crates/driver" }
 # What a display driver that copies shares with its tests (ADR 0080; C24).
 aspis-display = { path = "crates/display" }
+# The drawing library behind the SVG layer (C44).
+aspis-raster = { path = "crates/raster" }
 # The device manager's logic (ADR 0075; C20b).
 aspis-devices = { path = "crates/devices" }
 # The PCIe driver's logic, and the virtio drivers' library (ADR 0075; C20b).
@@ -356,6 +359,11 @@ debug = 1
 opt-level = 3
 
 [profile.release.package.blake2]
+opt-level = 3
+
+# The drawing library, whose inner loops run once for each pixel of a screen
+# (C44).
+[profile.release.package.aspis-raster]
 opt-level = 3
 
 # User programs (ADR 0035, rule 5; kernel specification K79). Fat LTO
