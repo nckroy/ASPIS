@@ -93,7 +93,8 @@ pub fn sizes() -> Vec<Entry> {
     // All that is left of a machine with one core: it hashes 16,384 records.
     let share = Thread::on(1).priority(130).budget_us(3_600, 20_000);
     let large = stand_in().thread(share).pages(512, LARGE_PAGES);
-    let large = large.env("REALM", "full");
+    // It takes 20 s, and has taken more than 60 on a busy machine.
+    let large = large.ready_within_ms(180_000).env("REALM", "full");
     with(large, decides::pdp(TREE, TREE), sizes_clients())
 }
 

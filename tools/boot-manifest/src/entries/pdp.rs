@@ -42,7 +42,7 @@ const SERVES_AT: u8 = 130;
 /// development Mac. A turn is a call and a step of its own. By its limits and
 /// the longest pieces that were measured there on QEMU (C32) it takes 5.8 s: 4 s
 /// for the question, 0.7 s for the piece in which its time is up, and 1.1 s. The
-/// longest one seen took 5.0 s.
+/// longest one seen took 5.0 s, and 6.0 beside much other work.
 const LIVENESS_MS: u32 = 40_000;
 /// The pages that are reserved, and the most that it may have. With everything
 /// at its limits it had 45.0 MB of its heap of 50.3 (C32).

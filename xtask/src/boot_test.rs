@@ -6392,7 +6392,7 @@ const PDP_LIMITS: Run = Run {
     reject: &[" panicked: ", " run 2", "not started pdp", "late pdp"],
     end: End::Line("boot complete: 1 entries"),
     limit_s: 600,
-    here_s: 150,
+    here_s: 240,
     ..EMPTY
 };
 
@@ -6446,7 +6446,7 @@ const PDP_SIZES: Run = Run {
     ],
     end: End::Line("p-sizes: all of it was as it should be"),
     limit_s: 400,
-    here_s: 180,
+    here_s: 300,
     ..EMPTY
 };
 
