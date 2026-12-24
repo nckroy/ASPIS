@@ -568,6 +568,24 @@ impl<
         n
     }
 
+    /// Ends every session on an object that is gone
+    /// ([`Registry::end_sessions_on`]). A method can't: it runs on one of the
+    /// sessions, so the server asks for this once the message is answered.
+    pub fn end_sessions_on<P: Port<Cap = C>, V: Service<C>>(
+        &mut self,
+        object: &Object,
+        served: u8,
+        svc: &mut V,
+        port: &P,
+    ) -> u16 {
+        let why = SessionEnd::CLOSED;
+        let n = self
+            .registry
+            .end_sessions_on(object, served, why, port, &mut self.rest);
+        self.tell_ended(svc);
+        n
+    }
+
     /// The kernel says that the caller has an answer, so no retry of its
     /// request will come.
     pub fn confirmed<P: Port<Cap = C>>(&mut self, t: ConfirmToken, port: &P) -> bool {

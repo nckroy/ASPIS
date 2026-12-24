@@ -1024,6 +1024,61 @@ fn a_server_can_ask_which_sessions_a_role_has() {
     assert_eq!(numbers(&w), []);
 }
 
+/// Whether an object still has a session, on whoever's account, and the end of
+/// all of them once the object is gone (C45a).
+#[test]
+fn a_server_can_ask_whether_an_object_is_still_held() {
+    let mut w = World::with_grants(0..2);
+    let (first, second) = (w.payer(0), w.payer(1));
+    let [one, two] = [Object::Local(1), Object::Local(2)];
+    let open = |w: &mut World, payer, served, object| {
+        let o = w
+            .reg
+            .issue(payer, None, served, Groups::All, object, false, "", &w.port);
+        o.unwrap().badge
+    };
+    let has = |w: &World, object| [0, 1, 2].map(|served| w.reg.has_session_on(&object, served));
+    assert_eq!((has(&w, one), has(&w, two)), ([false; 3], [false; 3]));
+    // The minter's session has an object too, and no place in the list.
+    w.reg.issue_minter(&w.port).unwrap();
+    assert_eq!(has(&w, Object::Unnamed), [false; 3]);
+
+    // The session lasts as long as its last badge, and says nothing of another
+    // object or interface.
+    let a = open(&mut w, first, 0, one);
+    assert_eq!(has(&w, one), [true, false, false]);
+    assert_eq!(has(&w, two), [false; 3]);
+    assert_eq!(has(&w, Object::Id([1; 32])), [false; 3]);
+    let dup = w.reg.dup(a, &w.port).unwrap().badge;
+    w.reg.close_badge(a, &w.port, &mut w.rest);
+    assert_eq!(has(&w, one), [true, false, false]);
+    w.reg.close_badge(dup, &w.port, &mut w.rest);
+    assert_eq!(has(&w, one), [false; 3]);
+
+    // All sessions of one interface on one object, of both accounts, and none
+    // else.
+    let mine = open(&mut w, first, 0, one);
+    let theirs = open(&mut w, second, 0, one);
+    let other_interface = open(&mut w, first, 2, one);
+    let other_object = open(&mut w, first, 0, two);
+    let end = |w: &mut World, object: &Object| {
+        w.reg
+            .end_sessions_on(object, 0, SessionEnd::CLOSED, &w.port, &mut w.rest)
+    };
+    assert_eq!(end(&mut w, &one), 2);
+    for b in [mine, theirs] {
+        assert_eq!(w.reg.lookup(b), Lookup::Ended(SessionEnd::CLOSED));
+    }
+    for b in [other_interface, other_object] {
+        assert!(matches!(w.reg.lookup(b), Lookup::Session(_)));
+    }
+    assert_eq!(has(&w, one), [false, false, true]);
+    assert_eq!(has(&w, two), [true, false, false]);
+    assert_eq!(w.reg.accounts.held(first, Kind::Badge), 2);
+    assert_eq!(w.reg.accounts.held(second, Kind::Badge), 0);
+    assert_eq!(end(&mut w, &one), 0, "nothing is left to end");
+}
+
 /// A released badge takes three steps, in order, and its slot comes back.
 #[test]
 fn every_kept_copy_ends_deleted() {

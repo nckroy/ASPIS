@@ -536,6 +536,16 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
             .map(|s| s.number)
     }
 
+    /// Whether anybody has a live session of the interface at this place in the
+    /// served list on this object, whoever pays for it. It is
+    /// [`has_session`](Registry::has_session) for a server that keeps
+    /// something for each object and gives all their sessions on one account:
+    /// the sessions that a method makes are on its caller's.
+    pub fn has_session_on(&self, object: &Object, served: u8) -> bool {
+        let mut all = self.sessions.iter().flatten();
+        all.any(|s| s.object == *object && s.of == Of::Served(served))
+    }
+
     /// Whose message this badge brings. It is looked up before anything
     /// else of the message is read.
     pub fn lookup(&self, badge: Badge) -> Lookup {
@@ -858,10 +868,36 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         port: &P,
         attached: &mut T,
     ) -> u16 {
+        self.end_sessions(|s| s.payer == payer, why, port, attached)
+    }
+
+    /// Ends every session of the interface at this place in the served list on
+    /// this object, whoever pays for them, and returns how many. The object is
+    /// gone, and its sessions would keep their rows and their part of the
+    /// accounts for as long as their holders like.
+    pub fn end_sessions_on<P: Port<Cap = C>, T: Attached<P, A>>(
+        &mut self,
+        object: &Object,
+        served: u8,
+        why: SessionEnd,
+        port: &P,
+        attached: &mut T,
+    ) -> u16 {
+        let on = |s: &Session| s.object == *object && s.of == Of::Served(served);
+        self.end_sessions(on, why, port, attached)
+    }
+
+    fn end_sessions<P: Port<Cap = C>, T: Attached<P, A>>(
+        &mut self,
+        which: impl Fn(&Session) -> bool,
+        why: SessionEnd,
+        port: &P,
+        attached: &mut T,
+    ) -> u16 {
         let mut n = 0;
         for i in 0..N {
             let id = SessionId(i as u16);
-            if self.session(id).is_some_and(|s| s.payer == payer) {
+            if self.session(id).is_some_and(&which) {
                 self.end_session(id, why, port, attached);
                 n += 1;
             }

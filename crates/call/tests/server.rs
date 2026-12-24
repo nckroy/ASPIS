@@ -1227,6 +1227,25 @@ fn an_issued_session_is_paid_for_by_its_own_account() {
         ask_one(&mut core, &mut shop, *b).told();
     }
     assert_eq!(core.cache().len().0, 8);
+    // They end by their object too, with their answers, and make room for more.
+    let one = Object::Unnamed;
+    assert_eq!(
+        core.end_sessions_on(&Object::Local(1), 0, &mut shop, &port),
+        0
+    );
+    assert_eq!(core.end_sessions_on(&one, 1, &mut shop, &port), 0);
+    assert_eq!(core.cache().len().0, 8);
+    assert_eq!(core.end_sessions_on(&one, 0, &mut shop, &port), 8);
+    assert!(core.cache().is_empty());
+    assert_eq!(port.slots(), slots);
+    for _ in 0..8 {
+        let s = core.issue(payer, session, &port).unwrap();
+        badges.push(port.badge(s.cap).unwrap().0);
+        port.delete(s.cap);
+    }
+    for b in &badges[8..] {
+        ask_one(&mut core, &mut shop, *b).told();
+    }
     assert_eq!(core.end_sessions_of(payer, &mut shop, &port), 8);
     assert!(core.cache().is_empty());
     assert_eq!(port.slots(), slots);
