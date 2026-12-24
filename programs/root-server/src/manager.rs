@@ -183,7 +183,10 @@ extern "C" fn entry(_: u64) -> ! {
     serve::run(seat, &SERVED, LIMITS, service, &cells::SERVE)
 }
 
-/// The lines about one run's calls that S logs ([`log::Few`]).
+/// The lines about one run's calls that S logs ([`log::Few`]), and as many
+/// more about its reports. A run may have a reason to report often, such as a
+/// network that comes and goes, and then what it is refused must still be
+/// seen.
 const LINES: u8 = 16;
 
 /// What S keeps of an entry.
@@ -196,6 +199,8 @@ struct Live {
     session: Option<CSlot>,
     /// The lines left for the run.
     lines: log::Few,
+    /// And those for its reports.
+    reports: log::Few,
 }
 
 impl Live {
@@ -204,6 +209,7 @@ impl Live {
         run: 0,
         session: None,
         lines: log::Few::new(LINES),
+        reports: log::Few::new(LINES),
     };
 }
 
@@ -270,6 +276,7 @@ impl Manager {
                 to.store(s.cap.address, Release);
                 (live.run, live.session) = (run.run, Some(s.cap));
                 live.lines = log::Few::new(LINES);
+                live.reports = log::Few::new(LINES);
                 true
             }
             Err(e) => {
@@ -322,13 +329,22 @@ impl Manager {
 
     /// Logs a line about a call of the run's, unless it had its [`LINES`].
     fn say(&mut self, who: &Who, level: Level, what: fmt::Arguments<'_>) {
-        let Some(live) = self.lives.get_mut(who.entry) else {
-            return;
-        };
-        let (name, run) = (who.name, who.run);
-        let what = format_args!("{name} run {run} {what}");
-        live.lines
-            .line(level, (name, run), "the manager thread's", what);
+        if let Some(live) = self.lives.get_mut(who.entry) {
+            let (name, run) = (who.name, who.run);
+            let what = format_args!("{name} run {run} {what}");
+            live.lines
+                .line(level, (name, run), "the manager thread's", what);
+        }
+    }
+
+    /// The same about a report, which has a count of its own.
+    fn say_report(&mut self, who: &Who, report: &Report) {
+        if let Some(live) = self.lives.get_mut(who.entry) {
+            let (name, run) = (who.name, who.run);
+            let what = format_args!("{name} run {run} reports {report}");
+            live.reports
+                .line(Level::INFO, (name, run), "the reports'", what);
+        }
     }
 
     /// The memory server says that it cut off the job with this number. B
@@ -519,7 +535,7 @@ impl manager::Server for Manager {
             detail: req.detail,
             waiting_for: req.waiting_for,
         };
-        self.say(&who, Level::INFO, format_args!("reports {report}"));
+        self.say_report(&who, &report);
         let known = self.known.as_ref().ok_or_else(refused)?;
         let conditions = &known.conditions;
         let met = conditions.met(who.entry, report.status, report.detail);
