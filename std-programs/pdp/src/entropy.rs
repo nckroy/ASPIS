@@ -13,7 +13,7 @@ use aspis_random::{DRAW, Page, Random, Service};
 use aspis_rt::kernel::Memory;
 use aspis_rt::slots::CSlot;
 use aspis_rt::start::Start;
-use aspis_rt::window::{Copier, Rw};
+use aspis_rt::window::{Area, Copier, Rw};
 use aspis_session::{Caller, Rt, Space};
 use idl_rt::kernel::Slot;
 use std::cell::RefCell;
@@ -27,8 +27,8 @@ const WITHIN_MS: u64 = 30_000;
 
 pub use aspis_rt::exit::RESTORED;
 
-/// The status of a process that got no key: not in time, or it was refused, or nobody could
-/// say how often the machine was restored.
+/// The status of a process that got no key: not in time, or it was refused, or
+/// nobody could say how often the machine was restored.
 const NO_ANSWER: u64 = 4;
 
 /// The page with the generation, which the kernel reads for the process. When
@@ -86,10 +86,19 @@ impl Machine for Here<'_> {
     }
 }
 
+/// What the process has beside its key.
+pub struct Process<'p, 's> {
+    pub start: &'p mut Start<'s>,
+    pub caller: &'p Caller<'p, Rt>,
+}
+
 /// Draws the key of the process's hash maps through the grant [`GRANT`], and
-/// then has `run` do the rest, whose status it returns. Before that nothing
-/// may have made a hash map.
-pub fn run(start: &mut Start<'_>, run: impl FnOnce(&mut Life<Here<'_>>) -> u64) -> u64 {
+/// then has `run` do the rest, whose status it returns. It gets the addresses
+/// that nothing uses yet. Before that nothing may have made a hash map.
+pub fn run(
+    start: &mut Start<'_>,
+    run: impl FnOnce(Life<Here<'_>>, Process<'_, '_>, Area) -> u64,
+) -> u64 {
     let grant = start.cap(GRANT).and_then(|a| start.slot(a));
     let grant = grant.expect("no grant for the entropy service");
     let hz = aspis_rt::time::frequency().expect("no clock");
@@ -105,7 +114,8 @@ pub fn run(start: &mut Start<'_>, run: impl FnOnce(&mut Life<Here<'_>>) -> u64) 
     // the generation: a copier needs one more than it reads.
     let area = start.area().expect("the free addresses");
     let (own, rest) = area.split(1).expect("an address");
-    let (seen, _) = rest.expect("more addresses").split(2).expect("addresses");
+    let (seen, area) = rest.expect("more addresses").split(2).expect("addresses");
+    let area = area.expect("the rest of the addresses");
     let object = space.alloc().expect("a free slot");
     let made = start.untyped.make_memory(1, &object);
     made.expect("a page for the generator's state");
@@ -123,7 +133,7 @@ pub fn run(start: &mut Start<'_>, run: impl FnOnce(&mut Life<Here<'_>>) -> u64) 
         return NO_ANSWER;
     }
     let mut key = Zeroizing::new([0; KEY]);
-    let Some(mut life) = Life::begin(Here { random, by }, &mut key) else {
+    let Some(life) = Life::begin(Here { random, by }, &mut key) else {
         return NO_ANSWER;
     };
     let mut halves = Zeroizing::new([0u64; 2]);
@@ -133,5 +143,6 @@ pub fn run(start: &mut Start<'_>, run: impl FnOnce(&mut Life<Here<'_>>) -> u64) 
     }
     aspis_std_glue::set_hash_key(*halves).expect("the first key");
     drop((key, halves));
-    run(&mut life)
+    let caller = &caller;
+    run(life, Process { start, caller }, area)
 }

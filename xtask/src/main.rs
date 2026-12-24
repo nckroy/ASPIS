@@ -807,6 +807,14 @@ const TIME_HOOK_MARKER: &[u8] = b"ASPIS-TIME-HOOK!";
 /// loaded segment. `programs::build` checks that, and that no other has it.
 pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 
+/// The marker of the realm of the tests that its test build knows (C32;
+/// `std-programs/pdp/src/realm.rs`), checked the same way.
+pub const TEST_REALM_MARKER: &[u8] = b"ASPIS-PDP-TEST-REALM";
+
+/// The marker of the program that serves that realm, and signs for it with keys
+/// that everybody has (C32; `aspis_test_tree::MARKER`).
+const TEST_TREE_MARKER: &[u8] = b"ASPIS-TEST-TREE-KEYS";
+
 /// The marker of the flows of the IP server's test clients (ADR 0089, rule
 /// 13; `aspis_net::policy::TEST_FLOWS`), which the server's test build says
 /// at its start.
@@ -855,7 +863,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 17] = [
+const PROGRAM_MARKERS: [&[u8]; 19] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -873,6 +881,8 @@ const PROGRAM_MARKERS: [&[u8]; 17] = [
     TEST_RANDOM,
     TEST_KEYS_MARKER,
     TEST_IDENTITY_MARKER,
+    TEST_REALM_MARKER,
+    TEST_TREE_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -891,9 +901,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
 /// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`]),
 /// the tests' time servers' ([`TIME_SERVERS_MARKER`]), the test keys'
-/// ([`TEST_KEYS_MARKER`]) and the test identity's ([`TEST_IDENTITY_MARKER`]):
-/// production images hold none of them.
-const TEST_MARKERS: [&[u8]; 24] = [
+/// ([`TEST_KEYS_MARKER`]), the test identity's ([`TEST_IDENTITY_MARKER`]), the
+/// test realm's ([`TEST_REALM_MARKER`]) and that of the program that serves it
+/// ([`TEST_TREE_MARKER`]): production images hold none of them.
+const TEST_MARKERS: [&[u8]; 26] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -918,6 +929,8 @@ const TEST_MARKERS: [&[u8]; 24] = [
     TIME_SERVERS_MARKER,
     TEST_KEYS_MARKER,
     TEST_IDENTITY_MARKER,
+    TEST_REALM_MARKER,
+    TEST_TREE_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -925,9 +938,10 @@ const TEST_MARKERS: [&[u8]; 24] = [
 /// tests use because ASPIS has none of its own yet (ADR 0083, rule 9). No
 /// production image holds them.
 ///
-/// It isn't one of the [`TEST_MARKERS`], which are each one program's own. Of
-/// the programs of test images, the network server with a test identity has
-/// it (C29), in its CA's certificate.
+/// It isn't one of the [`TEST_MARKERS`], which are texts. Two programs of test
+/// images have it, the network server with a test identity (C29), in its CA's
+/// certificate, and the stand-in for the authorization service (C32), and
+/// [`check_test_markers`] looks for that itself.
 const EXAMPLE_NUMBER: [u8; 8] = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x81, 0xfd, 0x59];
 
 /// The keys of `crates/x509`'s tests, private halves included. The nodes of the
@@ -1342,8 +1356,14 @@ fn check_test_markers() {
         fail("the boot test's network-server lacks the test keys: check-production can't see them");
     }
     let pdp = boot_test::pdp_image();
-    for marker in [FIXED_KEY_MARKER, STD_MARKER] {
-        check_marked(&pdp, "pdp", marker).unwrap_or_else(|e| fail(e));
+    for (name, marker) in [
+        ("pdp", FIXED_KEY_MARKER),
+        ("pdp", TEST_REALM_MARKER),
+        ("pdp", STD_MARKER),
+        ("test-tree", TEST_TREE_MARKER),
+        ("test-tree", &EXAMPLE_NUMBER),
+    ] {
+        check_marked(&pdp, name, marker).unwrap_or_else(|e| fail(e));
     }
     eprintln!("xtask: the test images hold what check-production looks for");
 }
@@ -1956,6 +1976,8 @@ fn services_tests() {
                 "aspis-log-service",
                 "-p",
                 "aspis-network-server",
+                "-p",
+                "aspis-test-tree",
             ]),
     );
     names_tests();
@@ -3339,6 +3361,8 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "crates/rpc/Cargo.toml",
     "programs/ceremony/Cargo.toml",
     "programs/authz-server/Cargo.toml",
+    "programs/test-tree/Cargo.toml",
+    "std-programs/pdp/Cargo.toml",
     "std-programs/pdp-check/Cargo.toml",
     "std-programs/policy-service/Cargo.toml",
     "programs/network-server/Cargo.toml",
@@ -3704,6 +3728,8 @@ fn lint() {
         "aspis-log-service",
         "-p",
         "aspis-network-server",
+        "-p",
+        "aspis-test-tree",
         "-p",
         "xtask",
         "--",
@@ -4090,14 +4116,15 @@ fn lint() {
     // with no program: its entry point, exit trap and start are target
     // code, and its test trap module exists only in test builds
     // (`cfg(aspis_test_build)`). The time service reads the build's date.
-    // `network-time` and the network server each on its own, as they are built
-    // (`programs::apart`).
+    // `network-time`, the network server and the stand-in for the authorization
+    // service each on its own, as they are built (`programs::apart`).
     for (flavor, list) in [Flavor::Production, Flavor::Test]
         .into_iter()
         .flat_map(|flavor| {
             let mut groups = programs::apart(programs::programs(flavor));
             if flavor == Flavor::Test {
                 groups.push(vec![programs::NETWORK_TIME]);
+                groups.push(vec![programs::TEST_TREE]);
                 groups.push(vec![programs::NETWORK_SERVER]);
                 groups.push(vec![programs::NETWORK_SERVER_NODE]);
             }
@@ -4760,6 +4787,25 @@ mod tests {
         let pdp = include_str!("../../std-programs/pdp/src/fixed.rs");
         assert!(pdp.contains("*b\"ASPIS-PDP-FIXED-KEY\""));
 
+        // The realm of the tests, and the program that serves it.
+        for (marker, source) in [
+            (
+                TEST_REALM_MARKER,
+                include_str!("../../std-programs/pdp/src/realm.rs"),
+            ),
+            (
+                TEST_TREE_MARKER,
+                include_str!("../../programs/test-tree/src/lib.rs"),
+            ),
+        ] {
+            let mut w = Writer::program();
+            w.patch(layout::DATA + 0x900, marker);
+            let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+            let text = str::from_utf8(marker).unwrap();
+            assert!(e.contains(text), "{e}");
+            assert!(source.contains(&format!("*b\"{text}\"")), "{text}");
+        }
+
         // ASPIS's `std`, by the marker it really has, isn't a test's marker.
         let pal = include_str!("../../third_party/rust-std/aspis/pal.rs");
         assert!(pal.contains("*b\"ASPIS-STD-1\""));
@@ -5057,7 +5103,9 @@ mod tests {
             ("ip-server", TEST_FLOWS_MARKER),
             ("time-service", TIME_HOOK_MARKER),
             ("pdp", FIXED_KEY_MARKER),
+            ("pdp", TEST_REALM_MARKER),
             ("pdp", STD_MARKER),
+            ("test-tree", TEST_TREE_MARKER),
         ] {
             let check = |n, at| check_marked(&image(n, at, marker), name, marker);
             assert_eq!(check(name, rodata), Ok(()));

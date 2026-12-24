@@ -529,6 +529,6 @@ jobs:
       # aspis-kernel-interface.bin, and production root server's ELF,
       # programs/root-server.elf (ADR 0038, rule 1; ADR 0061, rule 2). So
       # must the policy decision point, programs/pdp.elf (C26a), which is in
-      # no image yet: its production build, with Cedar in it (ADR 0090,
-      # rule 5, proposed).
+      # no production image yet: its production build, with Cedar in it
+      # (ADR 0090, rule 5, proposed).
       - run: sh tools/ci/reproducible.sh

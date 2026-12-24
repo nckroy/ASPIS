@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-pdp"
-description = "The policy decision point: decisions, batches, searches and their limits in time (C32), and the program, which has two fixed policies so far (C26a)"
+description = "The policy decision point: decisions, batches, searches and their limits in time, and the program that serves them (C32)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,9 @@ autobenches = false
 # gives it with their cfg. The worst inputs that are
 # known come with it, which the boot test `pdp-limits` measures.
 fixed-key = ["aspis-policy-load/worst"]
+# The realm of `programs/test-tree`: the enterprise number for documentation,
+# and the roles of the boot tests' clients. For test builds alone, too.
+test-realm = ["aspis-x509/example-number"]
 
 [lib]
 path = "src/lib.rs"
@@ -61,6 +64,12 @@ aspis-std-glue.workspace = true
 # and so is all that it needs.
 aspis-random.workspace = true
 zeroize.workspace = true
+# Its client of the authorization service, for the node's copy of the tree, and
+# the enterprise number that a realm's certificates are checked with.
+aspis-tree-replica = { workspace = true, features = ["client"] }
+aspis-x509.workspace = true
+# The date.
+aspis-time.workspace = true
 
 [lints]
 workspace = true

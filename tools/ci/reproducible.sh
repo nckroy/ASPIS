@@ -7,7 +7,7 @@
 # fails if the bytes differ (ADR 0038, rule 1). It also compares the
 # kernel's ELF, its panic symbol table and its build ID, the files a
 # release keeps for `cargo xtask symbolize` (ADR 0061, rule 2). And the
-# policy decision point (C26a), which is in no image yet.
+# policy decision point (C26a), which is in no production image yet.
 #
 # Run from the repository root, on a host with sudo (a CI runner).
 

@@ -57,8 +57,8 @@ use std::{env, fs};
 use aspis_elf::{PAGE, Plan, page_up};
 
 use super::{
-    Code, FIXED_KEY_MARKER, Flavor, STD_MARKER, build_dir, fail, has_marker, program_loaded, root,
-    rpc_peer, run_cmd, rustflags, source_date_epoch, std_lib,
+    Code, FIXED_KEY_MARKER, Flavor, STD_MARKER, TEST_REALM_MARKER, build_dir, fail, has_marker,
+    program_loaded, root, rpc_peer, run_cmd, rustflags, source_date_epoch, std_lib,
 };
 
 /// The link flags every program's `build.rs` gives, one argument each,
@@ -180,6 +180,7 @@ const HEAP_PROGRAMS: &[Program] = &[
     KEY_SERVICE,
     TEST_ENTRY_KEYS,
     NETWORK_TIME,
+    TEST_TREE,
     NETWORK_SERVER,
     NETWORK_SERVER_NODE,
 ];
@@ -189,6 +190,8 @@ const PDP: Program = program("aspis-pdp", "pdp");
 /// Its hash maps with a key that everybody knows, which a test build alone
 /// has ([`features`]).
 const FIXED_KEY: &str = "aspis-pdp/fixed-key";
+/// What it knows of the realm of [`TEST_TREE`], the same way.
+const TEST_REALM: &str = "aspis-pdp/test-realm";
 
 /// **The only programs with Rust's `std`,** which is built with the
 /// compiler's unstable features: the policy decision point, and from C33 on
@@ -318,6 +321,16 @@ const KEYS_CLIENTS: &str = "aspis-test-entry/keys";
 /// The program that the clients of the drivers and of the IP server are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
 
+/// The stand-in for the authorization service (C32). It serves a realm whose
+/// secret keys everybody has.
+///
+/// **It is built by a cargo of its own** ([`apart`]). It has composite
+/// signatures made, for which `aspis-crypto` needs a heap, and it turns on the
+/// number for examples in `aspis-x509`, which no program built beside it is to
+/// have.
+pub const TEST_TREE: Program = program("aspis-test-tree", "test-tree");
+/// The program itself: its library alone has tests on the host.
+const TEST_TREE_PROGRAM: &str = "aspis-test-tree/program";
 /// The boot test's programs (C19): the root server itself, with the test
 /// builds' flags, and the program that its entries are. They are of the
 /// test flavor, in initial images of their own (`boot_test`).
@@ -368,10 +381,28 @@ pub const ENTROPY_BUS_TEST: &[Program] = &[
     TEST_ENTRY,
 ];
 
-/// The programs of the policy decision point's trial (C26a).
+/// The programs of the runs in which the policy decision point has a key that
+/// everybody knows, and serves nobody (C26a).
 pub const PDP_TEST: &[Program] = &[ROOT_SERVER, PDP];
-/// The same with the entropy service, which gives it a key.
-pub const PDP_KEYS_TEST: &[Program] = &[ROOT_SERVER, ENTROPY_SERVICE, PDP];
+/// Those of the runs in which it serves (C32): what it needs, the stand-in for
+/// the authorization service, and its clients.
+pub const PDP_SERVES_TEST: &[Program] = &[
+    ROOT_SERVER,
+    ENTROPY_SERVICE,
+    TIME_SERVICE,
+    TEST_TREE,
+    TEST_ENTRY,
+    PDP,
+];
+/// The same without itself, for the run in which it is the production
+/// flavor's.
+pub const PDP_PRODUCTION_TEST: &[Program] = &[
+    ROOT_SERVER,
+    ENTROPY_SERVICE,
+    TIME_SERVICE,
+    TEST_TREE,
+    TEST_ENTRY,
+];
 
 /// The programs of the boot test's device runs (C20b): production's, with the
 /// test builds' flags, and the drivers' clients.
@@ -625,7 +656,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(NAMES_KEPT_TEST)
         .chain(SERVERS_TEST)
         .chain(PDP_TEST)
-        .chain(PDP_KEYS_TEST)
+        .chain(PDP_SERVES_TEST)
         .chain(NET_TEST)
         .chain(TIME_TEST)
         .chain(CLOCK_TEST)
@@ -648,7 +679,9 @@ fn all() -> impl Iterator<Item = &'static Program> {
 /// - the flows of the IP server's test clients (ADR 0089, rule 13);
 /// - the time servers of the tests, which `network-time` asks in place of the
 ///   real ones (ADR 0088, rule 11);
-/// - the policy decision point's fixed hash key;
+/// - the policy decision point's fixed hash key, and the test realm that it
+///   knows;
+/// - the stand-in for the authorization service, whose library has tests;
 /// - the network server's test identity, whose key everybody knows, in the
 ///   calls between two nodes alone (C29);
 /// - the key service's clients in the program of the tests' entries.
@@ -665,6 +698,8 @@ pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
         (IP_SERVER, TEST_FLOWS),
         (NETWORK_TIME, TEST_SERVERS),
         (PDP, FIXED_KEY),
+        (PDP, TEST_REALM),
+        (TEST_TREE, TEST_TREE_PROGRAM),
         (TEST_ENTRY_KEYS, KEYS_CLIENTS),
         (NETWORK_SERVER_NODE, TEST_IDENTITY),
     ];
@@ -695,20 +730,22 @@ pub struct Built {
     pub file: PathBuf,
 }
 
+/// The programs that are built one by one: what each turns on in a library,
+/// no other is to have.
+const ALONE: &[Program] = &[NETWORK_TIME, TEST_TREE, NETWORK_SERVER];
+
 /// The programs without `std`, in the groups that a cargo builds at once:
-/// those without a heap, the [`HEAP_PROGRAMS`] but two, [`NETWORK_TIME`], and
-/// [`NETWORK_SERVER`]. No group is empty.
+/// those without a heap, the [`HEAP_PROGRAMS`], and each of [`ALONE`]. No group
+/// is empty.
 pub fn apart(list: &[Program]) -> Vec<Vec<Program>> {
-    let of = |package| move |p: &Program| p.package == package;
-    let (quic, others): (Vec<Program>, Vec<Program>) = {
-        let list = list.iter().copied();
-        list.partition(of(NETWORK_SERVER.package))
-    };
-    let (time, others): (Vec<Program>, Vec<Program>) =
-        others.into_iter().partition(of(NETWORK_TIME.package));
-    let (heap, plain) = others.into_iter().partition(Program::has_heap);
-    let groups = [plain, heap, time, quic].into_iter();
-    groups.filter(|g| !g.is_empty()).collect()
+    let is = |p: &Program, q: &Program| p.package == q.package;
+    let others = list.iter().filter(|p| !ALONE.iter().any(|q| is(p, q)));
+    let (heap, plain) = others.partition(|p| p.has_heap());
+    let alone = ALONE
+        .iter()
+        .map(|q| list.iter().copied().filter(|p| is(p, q)).collect());
+    let groups = [plain, heap].into_iter().chain(alone);
+    groups.filter(|g: &Vec<Program>| !g.is_empty()).collect()
 }
 
 /// Builds `list`, programs of `flavor`'s (module docs), and returns the
@@ -960,7 +997,7 @@ fn dependencies(tree: &str) -> Result<(), String> {
 ///
 /// Refuses one over its limits, one that names a folder of this machine, one
 /// that doesn't load the marker of ASPIS's `std`, so that no check of an image
-/// can miss it, and one whose hash key isn't as `flavor` has it.
+/// can miss it, and one whose hash key or realm isn't as `flavor` has it.
 fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
     for folder in folders() {
         if has_marker(whole, folder.as_bytes()) {
@@ -981,13 +1018,18 @@ fn std_program(flavor: Flavor, whole: &[u8]) -> Result<Vec<u8>, String> {
     if !loads(STD_MARKER) {
         return Err("it lacks the marker of ASPIS's std".into());
     }
-    let fixed = loads(FIXED_KEY_MARKER);
-    if fixed != (flavor == Flavor::Test) {
-        return Err(format!(
-            "a {} build {} the hash key that everybody knows",
-            flavor.name(),
-            if fixed { "has" } else { "lacks" }
-        ));
+    for (marker, what) in [
+        (FIXED_KEY_MARKER, "the hash key that everybody knows"),
+        (TEST_REALM_MARKER, "the realm of the tests"),
+    ] {
+        let has = loads(marker);
+        if has != (flavor == Flavor::Test) {
+            return Err(format!(
+                "a {} build {} {what}",
+                flavor.name(),
+                if has { "has" } else { "lacks" }
+            ));
+        }
     }
     Ok(file)
 }
@@ -1212,8 +1254,10 @@ mod tests {
     }
 
     /// `network-time` is alone in its command, whatever is built beside it, and
-    /// so is the network server. So aspis-crypto's `outside` and `quic` reach no
-    /// other program, and aspis-rt's `heap` none without a heap.
+    /// so are the network server and the stand-in for the authorization
+    /// service. So aspis-crypto's `outside` and `quic`, and aspis-x509's
+    /// `example-number`, reach no other program, and aspis-rt's `heap` none
+    /// without a heap.
     #[test]
     fn what_outside_servers_need_is_in_one_program() {
         let names = |g: &Vec<Program>| {
@@ -1223,11 +1267,15 @@ mod tests {
             all
         };
         let every: Vec<Program> = all().filter(|p| !p.has_std()).copied().collect();
-        for (list, of) in [(PRODUCTION, 3), (&every, 4)] {
+        for (list, of) in [(PRODUCTION, 3), (&every, 5)] {
             let groups = apart(list);
             assert_eq!(groups.len(), of);
-            let time = groups.iter().filter(|g| names(g).contains(&"network-time"));
-            assert_eq!(time.map(names).collect::<Vec<_>>(), [["network-time"]]);
+            for alone in ALONE.iter().map(|p| p.package) {
+                let has = |g: &&Vec<Program>| g.iter().any(|p| p.package == alone);
+                for g in groups.iter().filter(has) {
+                    assert!(g.iter().all(|p| p.package == alone), "{alone}");
+                }
+            }
             let built: Vec<Program> = groups.into_iter().flatten().collect();
             assert_eq!(names(&built), names(&list.to_vec()));
         }
@@ -1282,16 +1330,26 @@ mod tests {
         }
     }
 
-    /// Only a test build has the hash key that everybody knows.
+    /// Only a test build has the hash key that everybody knows, the realm of the
+    /// tests, and the program that serves it.
     #[test]
     fn only_a_test_build_has_the_fixed_key() {
-        // Every program with `std` is in the trial's list, so in `all()`.
+        // Every program with `std` is in this list, so in `all()`.
         for p in STD_PROGRAMS {
             assert!(PDP_TEST.iter().any(|q| q.package == p.package));
         }
         for list in [STD_PROGRAMS, PDP_TEST] {
             assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
-            assert_eq!(features(Flavor::Test, list), [FIXED_KEY]);
+            assert_eq!(features(Flavor::Test, list), [FIXED_KEY, TEST_REALM]);
+        }
+        let serves = [SEED_HOOK, TIME_HOOK];
+        for (list, more) in [
+            (PDP_SERVES_TEST, &[FIXED_KEY, TEST_REALM][..]),
+            (PDP_PRODUCTION_TEST, &[]),
+        ] {
+            assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
+            let want = [&serves, more, &[TEST_TREE_PROGRAM]].concat();
+            assert_eq!(features(Flavor::Test, list), want);
         }
     }
 
@@ -1421,9 +1479,14 @@ mod tests {
             file
         };
         let keyed = with(FIXED_KEY_MARKER);
-        assert!(std_program(Flavor::Test, &keyed).is_ok());
+        let e = std_program(Flavor::Test, &keyed).unwrap_err();
+        assert!(e.contains("lacks the realm"), "{e}");
         let e = std_program(Flavor::Production, &keyed).unwrap_err();
         assert!(e.contains("has the hash key"), "{e}");
+        let e = std_program(Flavor::Production, &with(TEST_REALM_MARKER)).unwrap_err();
+        assert!(e.contains("has the realm"), "{e}");
+        let both = with(&[FIXED_KEY_MARKER, TEST_REALM_MARKER].concat());
+        assert!(std_program(Flavor::Test, &both).is_ok());
         let mut named = plain.clone();
         // After what is loaded, where debugging information is.
         named.extend_from_slice(b"\0/Users/x\0");

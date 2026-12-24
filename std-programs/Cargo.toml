@@ -43,6 +43,8 @@ aspis-policy = { path = "product/crates/policy" }
 aspis-random = { path = "product/crates/random" }
 aspis-rt = { path = "product/crates/rt" }
 aspis-session = { path = "product/crates/session" }
+aspis-test-tree = { path = "product/programs/test-tree" }
+aspis-time = { path = "product/crates/time" }
 aspis-tree = { path = "product/crates/tree" }
 aspis-tree-replica = { path = "product/crates/tree-replica" }
 aspis-x509 = { path = "product/crates/x509" }

@@ -20,7 +20,9 @@ use boot_manifest::table::{
     condition, manifest, ready, role,
 };
 use boot_manifest::test_entries::{COUNTER_ID, FORGED, PDP, PROGRAM, STORE_ID, Table};
-use boot_manifest::{Programs, entries, record, record_but, test_devices, test_display, test_rpc};
+use boot_manifest::{
+    Programs, entries, record, record_but, test_devices, test_display, test_pdp, test_rpc,
+};
 use idl_rt::view::Seq;
 
 /// The packages that hold secrets, as `cargo xtask lint` knows them.
@@ -320,6 +322,7 @@ fn the_boot_tests_tables_pass() {
         entries::bootfb::BOOTFB,
         test_display::PROGRAM,
         PDP,
+        "test-tree",
         "ip-server",
         entries::net::NETWORK_SERVER,
         test_rpc::PROGRAM,
@@ -1382,6 +1385,75 @@ fn the_test_interfaces_ids() {
         let file = test_entry().join(format!("interfaces/org/example/{name}/v1.idl"));
         let text = std::fs::read_to_string(&file).expect("read");
         assert!(text.contains(&format!("object_id({id})")), "{name}");
+    }
+    let file = programs_dir().join("test-tree/interfaces/org/example/orders/v1.idl");
+    let text = std::fs::read_to_string(&file).expect("read");
+    assert!(text.contains(&format!("object_id({})", test_pdp::ORDERS_ID)));
+}
+
+/// The policy decision point's row says what the program itself expects, and
+/// its clients in the boot test have the roles that the test build knows.
+#[test]
+fn the_policy_decision_points_row() {
+    // No node has an authorization service yet.
+    let m = manifest(entries::production());
+    assert!(m.entries.iter().all(|e| *e.executable != *PDP));
+
+    let read = |file: &str| {
+        let file = programs_dir().join(file);
+        std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+    };
+    let main = read("../std-programs/pdp/src/server.rs");
+    let entropy = read("../std-programs/pdp/src/entropy.rs");
+    let says = |text: &str, what: &str| assert!(text.contains(what), "{what}");
+    says(&main, "const ENDPOINT: &str = \"pdp\";");
+    says(&main, "const TREE: &str = \"tree\";");
+    says(&main, "const TIME: &str = \"time\";");
+    says(&entropy, "pub const GRANT: &str = \"entropy\";");
+    says(&main, "const GRANTS: usize = 8;");
+    let who = read("test-tree/src/who.rs");
+    for (name, role) in [
+        ("MAY_SEARCH", test_pdp::MAY_SEARCH),
+        ("MAY_NOT_SEARCH", test_pdp::MAY_NOT_SEARCH),
+        ("UNKNOWN_ROLE", test_pdp::UNKNOWN_ROLE),
+    ] {
+        let thousands = format!("{}_{:03}", role / 1_000, role % 1_000);
+        says(&who, &format!("pub const {name}: u32 = {thousands};"));
+    }
+
+    for table in [Table::PdpServes, Table::PdpRestore, Table::PdpProduction] {
+        let m = table.manifest();
+        let e = find(&m, PDP);
+        let names: Vec<_> = e.grants.iter().map(|g| g.name.to_string()).collect();
+        assert_eq!(names, ["entropy", "time", "tree"]);
+        assert_eq!(
+            e.grants.iter().map(|g| g.role).collect::<Vec<_>>(),
+            [None, None, Some(32)]
+        );
+        // It outlives a run of each of them.
+        assert!(e.grants.iter().all(|g| !g.restart_with));
+        assert!(
+            e.waits
+                .iter()
+                .any(|w| w == condition(entries::entropy::GATE))
+        );
+        assert_eq!((e.thread.budget_us, e.thread.period_us), (8_000, 20_000));
+        assert_eq!(
+            (e.class, e.critical, e.lifecycle),
+            (Class::Restart, false, true)
+        );
+        assert_eq!(e.jobs.limit_pages, 14_336);
+        // Whoever it calls serves at its priority or above, and no client is
+        // above it.
+        for g in e.grants.iter() {
+            assert!(find(&m, &g.manager).thread.priority >= e.thread.priority);
+        }
+        let clients = m.entries.iter();
+        let clients = clients.filter(|c| c.grants.iter().any(|g| &*g.manager == PDP));
+        let above: Vec<bool> = clients
+            .map(|c| c.thread.priority > e.thread.priority)
+            .collect();
+        assert_eq!(above, [false], "{}", table.name());
     }
 }
 

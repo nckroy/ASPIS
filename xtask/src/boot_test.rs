@@ -17,8 +17,9 @@
 //! [`programs::BOOT_TEST_WATCHDOG`], for the entropy service's of
 //! [`programs::ENTROPY_TEST`], for the display driver's of
 //! [`programs::DISPLAY_TEST`], for the policy decision point's of
-//! [`programs::PDP_TEST`] and [`programs::PDP_KEYS_TEST`], for the IP
-//! server's of [`programs::NET_TEST`], or for the key service's of
+//! [`programs::PDP_TEST`], [`programs::PDP_SERVES_TEST`] and
+//! [`programs::PDP_PRODUCTION_TEST`], for the IP server's of
+//! [`programs::NET_TEST`], or for the key service's of
 //! [`programs::KEYS_TEST`], with a manifest of its own. A test
 //! build's stub waives the whole image's digest, so an image can be changed
 //! after the build. Each run has its own directory,
@@ -145,15 +146,16 @@ enum Images {
     /// Production's own table but for `network-time`, and clients of its
     /// servers (C73).
     Servers,
-    /// The policy decision point, which asks itself (C26a).
-    Pdp,
-    /// The same, which ends in each way that there is.
+    /// The policy decision point, the servers that it needs, and a client that
+    /// asks every kind of question (C32).
+    PdpServes,
+    /// Its program alone, which ends in each way that there is (C26a).
     PdpEnds,
     /// The same, which measures the worst inputs known.
     PdpLimits,
-    /// The same with the entropy service, and a key of its own.
-    PdpKeys,
-    /// The entropy service, and the policy decision point as it will ship.
+    /// As `PdpServes`, with a client that says that the machine was restored.
+    PdpRestore,
+    /// As `PdpServes`, with the policy decision point as it will ship.
     PdpProduction,
     /// The IP server, what it needs, and its clients (C75).
     Net,
@@ -287,10 +289,10 @@ impl Images {
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
             Images::Servers => "servers",
-            Images::Pdp => "pdp",
+            Images::PdpServes => "pdp-serves",
             Images::PdpEnds => "pdp-ends",
             Images::PdpLimits => "pdp-limits",
-            Images::PdpKeys => "pdp-keys",
+            Images::PdpRestore => "pdp-restore",
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
             Images::Nts => "nts",
@@ -329,10 +331,10 @@ impl Images {
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers => programs::SERVERS_TEST,
             Images::Key => programs::POWER_KEY_TEST,
-            Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
-            Images::PdpKeys => programs::PDP_KEYS_TEST,
+            Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
+            Images::PdpServes | Images::PdpRestore => programs::PDP_SERVES_TEST,
             // The policy decision point is the other flavor's ([`Images::build`]).
-            Images::PdpProduction => programs::ENTROPY_TEST,
+            Images::PdpProduction => programs::PDP_PRODUCTION_TEST,
             Images::Net => programs::NET_TEST,
             Images::Nts => programs::NTS_TEST,
             Images::NtsKept => programs::NTS_KEPT_TEST,
@@ -4294,23 +4296,34 @@ const RUNS: &[Run] = &[
     KEYS_WAIT,
     keys("keys-wait-1-core", 1, KEYS_WAIT),
     keys("keys-wait-8-cores", 8, KEYS_WAIT),
-    PDP,
+    PDP_SERVES,
     Run {
-        name: "pdp-1-core",
-        config: "max-v3",
+        name: "pdp-serves-1-core",
         smp: 1,
         when: When::Nightly,
-        ..PDP
+        ..PDP_SERVES
+    },
+    Run {
+        name: "pdp-serves-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..PDP_SERVES
+    },
+    PDP_RESTORE,
+    Run {
+        name: "pdp-restore-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..PDP_RESTORE
+    },
+    Run {
+        name: "pdp-restore-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        ..PDP_RESTORE
     },
     PDP_ENDS,
     PDP_LIMITS,
-    PDP_KEYS,
-    Run {
-        name: "pdp-keys-1-core",
-        smp: 1,
-        when: When::Nightly,
-        ..PDP_KEYS
-    },
     PDP_PRODUCTION,
     KEY,
     FULL,
@@ -5056,29 +5069,6 @@ const DISPLAY_BUSY: Run = Run {
     ],
     script: &[("boot complete: 3 entries", "stop busy")],
     end: End::Line("visit: has the stopped client's output"),
-    ..EMPTY
-};
-
-/// The policy decision point, with Rust's `std` and with Cedar (C26a): an
-/// allow, a deny, and a policy that is too deep. Its two last lines are for
-/// information, and nothing is said about how large their numbers may be.
-const PDP: Run = Run {
-    name: "pdp",
-    images: Images::Pdp,
-    require: &[
-        "pdp: ada read plans: allow, by readers",
-        "pdp: bob read plans: deny, by plans",
-        "pdp: too deep: refused, expression depth 66 exceeds the configured limit of 32",
-        "ended pdp run 1: exit status 0",
-    ],
-    reject: &[
-        " panicked: ",
-        "started pdp run 2",
-        "not started pdp",
-        "late ",
-    ],
-    end: End::Line("boot complete: 1 entries"),
-    here_s: 60,
     ..EMPTY
 };
 
@@ -6331,7 +6321,8 @@ const NET_LOAD: Run = Run {
 const NET_USER_LIMIT: u64 = 240;
 
 /// Two threads with Rust's `std`, and each way in which a program with it ends
-/// (C26a; ADR 0090, rule 7). Of its entries only the first ends well.
+/// (C26a; ADR 0090, rule 7). Of its entries only the first two end well. The
+/// second asks Cedar itself: an allow, a deny, and a policy that is too deep.
 const PDP_ENDS: Run = Run {
     name: "pdp-ends",
     images: Images::PdpEnds,
@@ -6340,6 +6331,10 @@ const PDP_ENDS: Run = Run {
         "pdp: each thread has its own values",
         "pdp: a file, a socket, a thread and a process: Unsupported",
         "ended pdp-std run 1: exit status 0",
+        "pdp: ada read plans: allow, by readers",
+        "pdp: bob read plans: deny, by plans",
+        "pdp: too deep: refused, expression depth 66 exceeds the configured limit of 32",
+        "ended pdp-trial run 1: exit status 0",
         "std: a hash map before its secret key",
         "ended pdp-early-map run 1: exit status 101",
         "a panic with the number 42",
@@ -6373,44 +6368,134 @@ const PDP_LIMITS: Run = Run {
     ..EMPTY
 };
 
-/// The policy decision point with the secret key of its hash maps from the
-/// entropy service, on real randomness (C26a; ADR 0090, rule 8). It answers,
-/// then the machine is restored in the middle of a decision, and there is no
-/// answer. The root server starts it again, and the new run answers with
-/// another key: no two runs have the same word after [`KEYS_WORD`]. Then the
-/// entropy service is stopped, and that run ends with the same status, not by a
-/// fault.
+/// The policy decision point at work (C32; ADR 0092, proposed), with a small
+/// realm's tree from a stand-in for the authorization service. `p-asks` has
+/// the questions, and panics if an answer isn't what the realm says.
 ///
-/// `max-v3` has RNDRRS, which opens the gate, and ends the pause after the
-/// restore, without a device.
-const PDP_KEYS: Run = Run {
-    name: "pdp-keys",
-    images: Images::PdpKeys,
+/// The stand-in is started again, and the decision point follows the new run.
+/// In the end that one is stopped, whom nobody else needs.
+///
+/// `max-v3` has RNDRRS, which opens the entropy service's gate without a
+/// device.
+const PDP_SERVES: Run = Run {
+    name: "pdp-serves",
+    images: Images::PdpServes,
     config: "max-v3",
-    order: &[
-        ("the condition gate holds", "started pdp-keys run 1"),
-        (
-            "pdp: a restore in the middle of a decision: no answer",
-            "ended pdp-keys run 1: exit status 5",
-        ),
-        (
-            "ended pdp-keys run 1: exit status 5",
-            "started pdp-keys run 2",
-        ),
-    ],
-    times: &[
-        (KEYS_WORD, 2),
-        ("pdp: ada read plans: allow, by readers", 2),
-        ("pdp: bob read plans: deny, by plans", 2),
-    ],
     require: &[
-        "pdp: nobody can say whether a restore came: no answer",
-        "ended entropy run 1: stopped",
-        "ended pdp-keys run 2: exit status 5",
+        "p-asks: before the tree: tree_too_stale",
+        "p-asks: ann looks at the book: permit",
+        "p-asks: bob looks at the book: deny",
+        "p-asks: a grant, a policy, and somebody whom nobody knows",
+        "p-asks: another manager's type: deny",
+        "p-asks: a batch of 64, ",
+        "p-asks: a search in 2 pages: all 70 of them",
+        "p-asks: what ann may do: look, and nothing else",
+        "p-asks: half a request: bad_request, syntax",
+        "p-asks: a role that may not search: decides, and binds no search",
+        "p-asks: an unknown role: no session",
+        "p-asks: ann looks at the book, whose grant is gone: deny",
+        "p-asks: bob looks at the book, by the next run's tree: permit",
     ],
-    reject: &[" panicked: ", "late "],
-    script: &[("pdp: another run has answered", "stop entropy")],
-    end: End::Line("ended pdp-keys run 2: "),
+    order: &[
+        ("the condition gate holds", "started pdp run 1"),
+        ("pdp: run 1 is ready", "p-asks: before the tree: "),
+        ("p-asks: before the tree: ", "pdp: decides, from epoch "),
+        ("ended tree run 1: stopped", "test-tree: run 2 has a realm"),
+        (
+            "test-tree: run 2 has a realm",
+            "p-asks: bob looks at the book, by the next run's tree: ",
+        ),
+    ],
+    reject: &[
+        " panicked: ",
+        " panics: ",
+        "started pdp run 2",
+        "pdp: its tree is too old",
+        "pdp: denies everything",
+        "not started ",
+        "late ",
+        "no answer from ",
+    ],
+    script: &[
+        ("p-asks: waits for another run of the tree", "restart tree"),
+        ("p-asks: all of it was as it should be", "stop pdp"),
+    ],
+    end: End::Line("ended pdp run 1: stopped"),
+    limit_s: 240,
+    here_s: 60,
+    ..EMPTY
+};
+
+/// The machine is restored at least five times within a minute, once between
+/// two questions and four times in the middle of a decision (ADR 0090, rule 8).
+/// Each time there is no answer, the policy decision point ends by itself with
+/// the status for it, and the root server starts it again, also after the
+/// fifth: such an end doesn't count (ADR 0082, rule 1). The new run answers
+/// with another key: no two runs have the same word after [`KEYS_WORD`].
+///
+/// `restored` ends with that status too, though there was no restore since its
+/// start, and is given up. Then the entropy service is stopped, and the
+/// decision point ends once more, since nobody can say whether a restore came.
+const PDP_RESTORE: Run = Run {
+    name: "pdp-restore",
+    images: Images::PdpRestore,
+    config: "max-v3",
+    require: &[
+        "ended entropy run 1: stopped",
+        " restores within ",
+        "p-restores: another run has answered after each restore",
+        "not started pdp: the condition gate doesn't hold",
+    ],
+    order: &[
+        ("the condition gate holds", "started pdp run 1"),
+        (
+            "ended pdp run 1: exit status 5",
+            "p-restores: run 2 answers",
+        ),
+        (
+            "p-restores: a restore between two questions: no answer",
+            "p-restores: run 2 answers",
+        ),
+        (
+            "p-restores: run 2 answers",
+            "p-restores: a restore in the middle of a decision: no answer",
+        ),
+        (
+            "ended pdp run 5: exit status 5",
+            "p-restores: run 6 answers",
+        ),
+    ],
+    times: &[(
+        "p-restores: a restore in the middle of a decision: no answer",
+        4,
+    )],
+    reject: &[
+        " panicked: ",
+        " panics: ",
+        "pdp ended ",
+        "late ",
+        "no answer from ",
+    ],
+    script: &[
+        ("p-restores: another run has answered", ""),
+        ("ever:restored ended 4 times in 60 s", "stop entropy"),
+    ],
+    end: End::Line("pdp starts once the condition gate holds"),
+    also: &["p-restores: nobody can say whether a restore came: no answer"],
+    look: Some(|seen| {
+        let ends: Vec<&str> = (seen.lines())
+            .filter(|l| l.contains("ended pdp run "))
+            .collect();
+        let others = ends.iter().find(|l| !l.contains(": exit status 5"));
+        let said =
+            seen.matches("pdp: the machine was restored, or nobody can say: no more answers");
+        match (others, said.count()) {
+            (Some(line), _) => Err(format!("\"{}\"", line.trim_end())),
+            (None, n) if n != ends.len() => Err(format!("{n} runs of {} said why", ends.len())),
+            _ => Ok(()),
+        }
+    }),
+    limit_s: 240,
     here_s: 60,
     unlike: Some(KEYS_WORD),
     ..EMPTY
@@ -6418,17 +6503,31 @@ const PDP_KEYS: Run = Run {
 const KEYS_WORD: &str = "pdp: its key makes ";
 
 /// The policy decision point as it will ship: it has no other key than the
-/// entropy service's, and ends with status 0 only if its three answers were
-/// right (C26a). No production image has it before C32.
+/// entropy service's, and no enterprise number, so that it takes no tree
+/// (ADR 0083, rule 9). It serves all the same, and the root server hears more
+/// than once that it does. No production image has it yet.
 const PDP_PRODUCTION: Run = Run {
     name: "pdp-production",
     images: Images::PdpProduction,
     config: "max-v3",
     when: When::Nightly,
-    require: &["ended pdp run 1: exit status 0"],
-    order: &[("the condition gate holds", "started pdp run 1")],
-    reject: &[" panicked: ", "ended entropy ", " run 2", "late "],
-    end: End::Line("boot complete: 2 entries"),
+    require: &["pdp run 1 answered after "],
+    order: &[
+        ("the condition gate holds", "started pdp run 1"),
+        ("pdp: run 1 is ready", "p-alive: there is a tree"),
+    ],
+    reject: &[
+        " panicked: ",
+        " panics: ",
+        "ended ",
+        "not started ",
+        "late ",
+        "no answer from ",
+        "pdp: decides",
+        KEYS_WORD,
+    ],
+    end: End::Line("p-alive: there is a tree, and after 15 s still tree_too_stale"),
+    limit_s: 240,
     here_s: 60,
     ..EMPTY
 };
@@ -6901,9 +7000,10 @@ pub fn empty_image() -> Vec<u8> {
     image(Images::Empty)
 }
 
-/// That of the policy decision point's trial.
+/// That of a boot with the policy decision point and the stand-in for the
+/// authorization service.
 pub fn pdp_image() -> Vec<u8> {
-    image(Images::Pdp)
+    image(Images::PdpServes)
 }
 
 /// That of a boot with the entropy service and the IP server.
@@ -6998,10 +7098,10 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Watched
         | Images::Unwatched
         | Images::Servers
-        | Images::Pdp
+        | Images::PdpServes
         | Images::PdpEnds
         | Images::PdpLimits
-        | Images::PdpKeys
+        | Images::PdpRestore
         | Images::PdpProduction
         | Images::Net
         | Images::Nts
@@ -8633,8 +8733,10 @@ mod tests {
 
     #[test]
     fn a_run_may_have_a_shorter_limit_at_home() {
-        assert_eq!((limit(&PDP, true), limit(&PDP, false)), (180, 60));
-        for r in RUNS.iter().filter(|r| !r.name.starts_with(PDP.name)) {
+        let both = |r| (limit(r, true), limit(r, false));
+        assert_eq!(both(&PDP_ENDS), (180, 60));
+        assert_eq!(both(&PDP_SERVES), (240, 60));
+        for r in RUNS.iter().filter(|r| !r.name.starts_with("pdp-")) {
             assert_eq!(limit(r, false), limit(r, true), "{}", r.name);
         }
     }

@@ -54,15 +54,16 @@
 //!   that restarts itself, in order or by its watchdog (C73). They have the
 //!   device manager and the watchdog's driver as a production image has them,
 //!   but for a timeout of 5 s, or no watchdog, and no PCIe driver.
-//! - [`Table::Pdp`]: the policy decision point, alone, whose test build asks
-//!   itself what it must answer (C26a). It is a program of its own.
-//! - [`Table::PdpEnds`]: the same program under seven names, of which all but
-//!   one end badly, each in its own way.
+//! - [`Table::PdpServes`]: the policy decision point, what it needs, and a
+//!   client that asks every kind of question (`crate::test_pdp`; C32).
+//! - [`Table::PdpEnds`]: the same program, alone, under eight names (C26a). The
+//!   first two show what it can do, and the others end badly, each in its own
+//!   way.
 //! - [`Table::PdpLimits`]: the same, which measures the worst inputs known.
-//! - [`Table::PdpKeys`]: the same with the entropy service, from which it gets
-//!   the secret key of its hash maps.
-//! - [`Table::PdpProduction`]: the entropy service and the production build of
-//!   the policy decision point, which no production image has yet.
+//! - [`Table::PdpRestore`]: as `PdpServes`, with a client that says that the
+//!   machine was restored, again and again.
+//! - [`Table::PdpProduction`]: the same with the production build of the policy
+//!   decision point, which no production image has yet.
 //! - [`Table::Keys`] and [`Table::KeysWait`]: the key service with the storage
 //!   server, the entropy service and its clients (`crate::test_keys`).
 //! - [`Table::Full`]: production's table with the key service too
@@ -96,14 +97,15 @@ use aspis_interfaces::aspis::entropy::{
 use aspis_object_id::ObjectId;
 use idl_rt::wire::Id;
 
+pub use crate::entries::pdp::PDP;
 use crate::entries::{self, devices, entropy as service, names};
 use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
 use crate::{
-    test_devices, test_display, test_keys, test_names, test_net, test_nts, test_rpc, test_store,
-    test_time,
+    test_devices, test_display, test_keys, test_names, test_net, test_nts, test_pdp, test_rpc,
+    test_store, test_time,
 };
 
 /// The program's name in the image.
@@ -160,10 +162,10 @@ pub enum Table {
     Watched,
     Unwatched,
     Servers,
-    Pdp,
+    PdpServes,
     PdpEnds,
     PdpLimits,
-    PdpKeys,
+    PdpRestore,
     PdpProduction,
     Net,
     Nts,
@@ -222,10 +224,10 @@ impl Table {
         Table::Watched,
         Table::Unwatched,
         Table::Servers,
-        Table::Pdp,
+        Table::PdpServes,
         Table::PdpEnds,
         Table::PdpLimits,
-        Table::PdpKeys,
+        Table::PdpRestore,
         Table::PdpProduction,
         Table::Net,
         Table::Nts,
@@ -278,10 +280,10 @@ impl Table {
             Table::Watched => "watched",
             Table::Unwatched => "unwatched",
             Table::Servers => "servers",
-            Table::Pdp => PDP,
+            Table::PdpServes => "pdp-serves",
             Table::PdpEnds => "pdp-ends",
             Table::PdpLimits => "pdp-limits",
-            Table::PdpKeys => "pdp-keys",
+            Table::PdpRestore => "pdp-restore",
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
             Table::Nts => "nts",
@@ -337,11 +339,10 @@ impl Table {
             Table::Watched => vec![doing("last", "last", 2)],
             Table::Unwatched => vec![dies()],
             Table::Servers => servers(),
-            Table::Pdp
-            | Table::PdpEnds
-            | Table::PdpLimits
-            | Table::PdpKeys
-            | Table::PdpProduction => Vec::new(),
+            Table::PdpServes => test_pdp::serves_clients(),
+            Table::PdpRestore => test_pdp::restore_clients(),
+            Table::PdpProduction => test_pdp::production_clients(),
+            Table::PdpEnds | Table::PdpLimits => Vec::new(),
             Table::Net => test_net::clients(),
             Table::Nts | Table::NtsKept => test_nts::clients(),
             Table::Rpc => test_rpc::clients(),
@@ -418,11 +419,11 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 entries::production().into_iter().chain(clients).collect()
             }
-            Table::Pdp => vec![pdp()],
+            Table::PdpServes => test_pdp::serves(),
             Table::PdpEnds => pdp_ends(),
             Table::PdpLimits => vec![pdp_limits()],
-            Table::PdpKeys => vec![service::entropy(), pdp_keys()],
-            Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
+            Table::PdpRestore => test_pdp::restore(),
+            Table::PdpProduction => test_pdp::production(),
             Table::Net => test_net::table(),
             Table::Nts => test_nts::table(),
             Table::NtsKept => test_nts::kept_table(),
@@ -506,10 +507,10 @@ impl Table {
             | Table::NamesFull
             | Table::NamesLate
             | Table::Servers
-            | Table::Pdp
+            | Table::PdpServes
             | Table::PdpEnds
             | Table::PdpLimits
-            | Table::PdpKeys
+            | Table::PdpRestore
             | Table::PdpProduction
             | Table::Net
             | Table::Nts
@@ -543,7 +544,7 @@ impl Table {
     }
 }
 
-fn id(text: &str) -> Id {
+pub fn id(text: &str) -> Id {
     match text.parse::<ObjectId>() {
         Ok(id) => id.octets(),
         Err(e) => panic!("{text}: {e:?}"),
@@ -1081,20 +1082,13 @@ fn names_clients(repeat: Repeats) -> Vec<(&'static str, Entry)> {
     ]
 }
 
-/// The policy decision point's name in the image, and as an entry.
-pub const PDP: &str = "pdp";
-
-/// The trial of the policy decision point (C26a): it logs its answers and
-/// ends. Production's row comes with C32, with sizes that were measured.
+/// The policy decision point's program under the name `name`, on the core
+/// `core`, with a share of it, and with no grant: it does what the variable
+/// `BEHAVIOR` says, and ends (C26a).
 ///
-/// Its heap of 24 MiB and its stack of 1 MiB take a page only when it is first
-/// touched. The limit has room for all of both, and for the program. It has
-/// half of a core, so that a slow machine is done in time.
-fn pdp() -> Entry {
-    pdp_of(PDP, 2, (10_000, 20_000))
-}
-
-/// The program under the name `name`, on the core `core`, with a share of it.
+/// Its heap of 48 MiB and its stack of 1 MiB take a page only when it is first
+/// touched. The limit has room for as much of both as these behaviors use,
+/// and `full-heap` finds it.
 fn pdp_of(name: &str, core: u16, (budget, period): (u32, u32)) -> Entry {
     Entry::server(name, PDP)
         .thread(Thread::on(core).budget_us(budget, period))
@@ -1106,9 +1100,10 @@ fn pdp_of(name: &str, core: u16, (budget, period): (u32, u32)) -> Entry {
 
 /// Each way in which the policy decision point's process ends (C26a;
 /// `std-programs/pdp/src/ends.rs`). None is critical, so the boot goes on.
-/// Together they have less of a core than `pdp`, since on a machine with one
-/// core they all share that. The first has a second thread, with a share of
-/// its own on another core.
+/// Together they have 58% of a core, since on a machine with one core they all
+/// share that. The first has a second thread, with a share of its own on
+/// another core. The trial asks an engine with two policies, and loads a policy
+/// that is too deep.
 fn pdp_ends() -> Vec<Entry> {
     let share = (1_200, 20_000);
     let one =
@@ -1118,6 +1113,7 @@ fn pdp_ends() -> Vec<Entry> {
             .share(1, share.0, share.1)
             .share(2, 2_000, 20_000)
             .sched_control("control_0", 2),
+        one("pdp-trial", 3, "trial"),
         one("pdp-early-map", 2, "early-map"),
         one("pdp-panic", 3, "panic"),
         one("pdp-exit", 1, "exit"),
@@ -1139,29 +1135,6 @@ fn pdp_limits() -> Entry {
 /// 66 % of a core, which is all that the root server's 34 % leave in a test
 /// build.
 const LIMITS_SHARE: (u32, u32) = (13_200, 20_000);
-
-/// `e`, whose program draws the key of its hash maps from the entropy service,
-/// and so waits for its gate (ADR 0090, rules 3 and 8).
-fn with_a_key(e: Entry) -> Entry {
-    let draw = allows(randomness::ID, randomness::META.major, Some(&["draw"]));
-    e.waits_for(condition(service::GATE)).grant(
-        "entropy",
-        service::ENTROPY,
-        service::MAIN,
-        None,
-        vec![draw],
-    )
-}
-
-/// The policy decision point with a real key (C26a;
-/// `std-programs/pdp/src/keys.rs`). Its first run says that the machine was
-/// restored, and ends. It is started again, as C32's will be.
-fn pdp_keys() -> Entry {
-    with_a_key(pdp_of("pdp-keys", 2, (10_000, 20_000)))
-        .class(types::Class::Restart)
-        .route("restore", Resource::RestoreSignal)
-        .env("BEHAVIOR", "keys")
-}
 
 /// The most that `due`'s `slow` may take.
 const SLOW_MS: u32 = 15_000;
