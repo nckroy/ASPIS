@@ -41,9 +41,9 @@ pub type Phases = [u32; consts::PHASES as usize];
 /// of ADR 0081, rule 4: 85 s in all.
 ///
 /// In QEMU on a laptop, on 1 and 4 cores, the servers' phase took up to 430 ms,
-/// the devices' 180, storage's 790, and the entropy service answered in under
-/// 1. A machine for tests is 1.6 times slower, and each phase has over 3 times
-/// that. Storage's 45 s are no measurement: its question may wait for its
+/// the devices' 180 and storage's 790, and the entropy service answered at
+/// once. A machine for tests is 1.6 times slower, and each phase has over 3
+/// times that. Storage's 45 s are no measurement: its question may wait for its
 /// longest turn. Nobody makes use of what is over, so it costs nothing.
 pub const PHASES_MS: Phases = [
     // Announce.
