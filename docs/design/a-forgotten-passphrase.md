@@ -40,6 +40,7 @@ It says what it found, and asks you to type the word `erase`.
 
 - If it finds an encrypted volume, it writes zeros over the first 128 blocks of the store's partition, 512 KiB. Both copies of the lock are there. Without them nothing opens the rest, not even the old passphrase.
 - If it finds anything else, or with `--whole`, it writes zeros over the whole partition.
+- If the disk has a partition for copies of crashed servers' memory, it writes zeros over all of that too. Such a copy may hold the disk's key.
 - It reads back what it wrote.
 - It leaves the partition with the boot files as it is, so the node starts from the same disk.
 

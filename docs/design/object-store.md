@@ -334,7 +334,7 @@ A log has at most 64 blocks. A transaction of 16 blocks has room for the pointer
 - how much of the partition was ever used. The store fills it from front to back before it uses a block again, so a block's place also hints at when it was written;
 - from two copies of one disk, which blocks changed in between, and so how busy the node was.
 
-**What was on the disk before stays readable** until something is written over it. Formatting writes nine blocks, and looks at blocks 0 to 127 alone. `cargo xtask erase-node` without `--whole` writes over those blocks alone, too. So a node needs a new disk, or one that was erased in full.
+**What was on the disk before stays readable** until something is written over it. Formatting writes nine blocks, and looks at blocks 0 to 127 alone. `cargo xtask erase-node` without `--whole` writes over those blocks alone, too, and over the copies of crashed servers' memory. So a node needs a new disk, or one that was erased in full.
 
 **A taken-over disk driver learns more, while the node runs:** which blocks are read and written, when, and in what order. From that it can guess the tree's shape, how large a commit is, and which data is used together. It can lose data and stop the node, but it can't change what is stored. Once the store has mounted in this run of the computer, it can't show it an older state either ([The witness](#the-witness)). At the first mount after a start it can.
 
