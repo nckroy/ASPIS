@@ -16,7 +16,7 @@ use aspis_policy_load::{
     ALL_LISTED, ALL_PATTERNS, ALL_TEXT, ALL_WORDS, Full, Kind, LISTED, PATTERNS, Policies, Refused,
     Schemas, Templates, WORDS, count,
     schema::{FRAGMENTS, Fault, NoSchema},
-    tree::{STATICS, Statics, Stopped, name_of, path_of, template_name},
+    tree::{Building, STATICS, Statics, Step, Stopped, name_of, path_of, template_name},
 };
 use aspis_tree::{
     Hash, Path, Prefix,
@@ -158,6 +158,59 @@ fn what_stops_the_set_is_named() {
     assert_eq!(Statics::whole(&tree).err(), Some(Stopped::Record(bad.0)));
 }
 
+/// 48 policies take 48 steps. Between two of them the rest of the tree may
+/// change, but no policy that is still to be read.
+#[test]
+fn a_set_is_built_a_text_at_a_time() {
+    let mut tree = Flat::default();
+    for n in 0..STATICS {
+        tree.put(policy(&format!("policy-{n}"), PERMIT));
+    }
+    let whole = all(&Statics::whole(&tree).unwrap());
+    let mut steps = 0;
+    let mut building = Building::begin(&tree).unwrap();
+    let from = building.sources().clone();
+    let built = loop {
+        steps += 1;
+        assert!(steps <= STATICS);
+        tree.put(realm::active(realm::person(steps as u64), &[]));
+        assert_eq!(*building.sources(), Statics::sources(&tree).unwrap());
+        building = match building.step(&tree).unwrap() {
+            Step::More(building) => building,
+            Step::Whole(built) => break built,
+        };
+    };
+    assert_eq!((steps, from.len()), (STATICS, STATICS));
+    assert_eq!(all(&built), whole);
+
+    // An empty tree's is whole at once.
+    let nothing = Building::begin(&Flat::default()).unwrap();
+    assert!(nothing.sources().is_empty());
+    assert!(matches!(nothing.step(&Flat::default()), Ok(Step::Whole(_))));
+
+    // The one that comes next has another text, or is gone.
+    let next = *tree
+        .records
+        .range(Key::Policy([0; 31]).path()..)
+        .next()
+        .unwrap()
+        .0;
+    let kept = tree.clone();
+    let other = (0..STATICS).map(|n| {
+        policy(
+            &format!("policy-{n}"),
+            "permit (principal, action, resource) ;",
+        )
+    });
+    tree.put(other.clone().find(|p| p.0 == next).unwrap());
+    assert_ne!(Statics::sources(&tree).unwrap(), from);
+    let begun = || Building::begin(&kept).unwrap();
+    assert_eq!(begun().step(&tree).err(), Some(Stopped::Changed));
+    tree.revoke(Prefix::whole(&next));
+    assert_eq!(begun().step(&tree).err(), Some(Stopped::Changed));
+    assert_eq!(begun().step(&Broken).err(), Some(Stopped::Damaged));
+}
+
 /// A tree in memory that isn't what it was.
 struct Broken;
 
@@ -186,11 +239,17 @@ fn the_schema_is_what_the_tree_holds() {
         tree.put(fragment(n, text));
     }
     let schemas = Schemas::whole(&tree).unwrap();
+    let from = Schemas::sources(&tree).unwrap();
+    assert_eq!(from.len(), committed().len());
+    // A policy is no part of it.
+    tree.put(policy("p", PERMIT));
+    assert_eq!(Schemas::sources(&tree).unwrap(), from);
     assert!(schemas.action("aspis.pdp/1/evaluate").is_some());
     assert!(schemas.object_type("aspis.directory").is_some());
 
     let bad = fragment(1_000, "namespace a { entity b = { \"{\": Long }; }");
     tree.put(bad.clone());
+    assert_ne!(Schemas::sources(&tree).unwrap(), from);
     let why = Schemas::whole(&tree).err();
     let says = why.as_ref().map(ToString::to_string).unwrap();
     let at = format!("the schema fragment at {}: a string ", name_of(&bad.0));
