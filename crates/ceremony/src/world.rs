@@ -248,8 +248,7 @@ pub trait KeyService {
 }
 
 /// The SHA3-256 of an emergency public key, to which copies of crashed
-/// servers' memory are encrypted (ADR 0098, rule 3). A run never has the key
-/// itself, nor needs it.
+/// servers' memory are encrypted (ADR 0098, rule 3).
 pub type EmergencyDigest = [u8; 32];
 
 /// What `make` and `open` of `aspis.keys.root` say of a root key.
@@ -315,6 +314,9 @@ pub trait RootKey {
 
     /// `sign`, which counts.
     fn sign(&mut self, digest: &Digest, until: Time) -> Result<Box<Signature>, RootError>;
+
+    /// `emergency`: the emergency public key whose digest `make` gave.
+    fn emergency(&mut self, until: Time) -> Result<Vec<u8>, RootError>;
 
     /// `seal`.
     fn seal(&mut self, until: Time) -> Result<(), RootError>;

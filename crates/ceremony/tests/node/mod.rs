@@ -54,10 +54,10 @@ use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_time::Date;
 use aspis_tree::{
     Key, Path,
-    record::{self, Entry, PrincipalKind, PrincipalRecord, PrincipalState},
+    record::{self, Entry, GroupRecord, PrincipalKind, PrincipalRecord, PrincipalState},
 };
 use aspis_x509::{EnterpriseNumber, RealmDomain};
-use idl_rt::view::{Array, Bytes, Seq, Unknown};
+use idl_rt::view::{Array, Bytes, Seq, Str, Unknown};
 
 use behind::{Behind, SharedKeys};
 pub use keys::{Bound, Rng};
@@ -97,6 +97,7 @@ pub enum Call {
     Fill,
     Open,
     RootSign,
+    Emergency,
     Seal,
     Sealed,
     Recovery,
@@ -301,6 +302,8 @@ pub struct Node {
     pub says_node: Option<Uuid>,
     /// The same for the emergency key.
     pub says_emergency: Option<Option<EmergencyDigest>>,
+    /// Another emergency public key than the root key's.
+    pub says_public: Option<Vec<u8>>,
     /// The most calls that a run may make.
     pub most_calls: usize,
     /// How long a call takes.
@@ -421,6 +424,7 @@ impl Node {
             says: None,
             says_node: None,
             says_emergency: None,
+            says_public: None,
             most_calls: MOST_CALLS,
             latency: SECOND / 1000,
             events: VecDeque::new(),
@@ -467,6 +471,7 @@ impl Node {
         self.fates = Box::new(|_, _| Fate::Well);
         self.before = Box::new(|_, _, _| {});
         (self.says, self.says_node, self.says_emergency) = (None, None, None);
+        self.says_public = None;
     }
 
     /// Somebody takes the ceremony's disk out, with all that was written to
@@ -620,25 +625,98 @@ impl Node {
 
     /// Somebody adds a person to the realm, who may be in a group.
     pub fn grow(&mut self, group: Option<ObjectId>) {
+        let person = self.new_id();
+        let groups: Vec<_> = group.iter().map(|group| group.octets()).collect();
+        let entry = principal(&person, PrincipalKind::PERSON, &groups);
+        self.puts(&entry, person, None);
+    }
+
+    /// The ID of somebody new.
+    fn new_id(&mut self) -> ObjectId {
         let class = Class::PRINCIPAL;
         let authority = self.keys.borrow().status().node.unwrap();
         self.numbers += 1;
         let random = Random::from_octets([9; 5]);
-        let person = ObjectId::from_parts(authority, 0x9_0000 + self.numbers, 1, class, random);
-        let groups: Vec<_> = group.iter().map(|group| group.octets()).collect();
-        let entry = Entry::Principal(PrincipalRecord {
-            principal: person.octets(),
-            kind: PrincipalKind::PERSON,
-            state: PrincipalState::ACTIVE,
-            groups: Seq::Slice(&groups),
-            issuer: None,
-            genesis_key: None,
-            genesis_proof: None,
-            name: None,
-            expires: None,
-            unknown_: Unknown::default(),
+        ObjectId::from_parts(authority, 0x9_0000 + self.numbers, 1, class, random)
+    }
+
+    /// The realm grows by 70 people and a second service, and these principals
+    /// are removed for good.
+    pub fn grow_large(&mut self, removed: &[ObjectId]) {
+        const PEOPLE: usize = 70;
+        let mut all = Vec::new();
+        for n in 0..=PEOPLE {
+            let kind = match n {
+                PEOPLE => PrincipalKind::SERVICE,
+                _ => PrincipalKind::PERSON,
+            };
+            let id = self.new_id();
+            let record = record::encode(&principal(&id, kind, &[])).unwrap();
+            all.push((Key::Principal(id).path().octets(), Some(record)));
+        }
+        all.extend(
+            removed
+                .iter()
+                .map(|id| (Key::Principal(*id).path().octets(), None)),
+        );
+        all.sort();
+        for part in all.chunks(64) {
+            let changes: Vec<_> = part
+                .iter()
+                .map(|(path, record)| match record {
+                    Some(record) => authz::Change::Put(authz::Put {
+                        path: Array(Seq::Slice(path)),
+                        length: record.len() as u32,
+                        was: None,
+                    }),
+                    None => authz::Change::Revoke(authz::Revoke {
+                        prefix: Bytes::from(&path[..]),
+                    }),
+                })
+                .collect();
+            let records: Vec<_> = part.iter().flat_map(|(_, record)| record.iter()).collect();
+            let records: Vec<_> = records.into_iter().flatten().copied().collect();
+            self.submits(&changes, &records);
+        }
+    }
+
+    /// Somebody adds a principal of this kind with this ID, or a group.
+    pub fn adds(&mut self, id: &ObjectId, kind: PrincipalKind) {
+        let entry = if id.class() == Class::GROUP {
+            Entry::Group(GroupRecord {
+                group: id.octets(),
+                name: Str::Borrowed("others"),
+                groups: Seq::Slice(&[]),
+                unknown_: Unknown::default(),
+            })
+        } else {
+            principal(id, kind, &[])
+        };
+        self.puts(&entry, *id, None);
+    }
+
+    /// The one principal or group whose ID begins with these octets.
+    pub fn principal_at(&mut self, at: &[u8; 24]) -> ObjectId {
+        let epoch = self.authz.status().epoch;
+        let under = [&[2][..], at].concat();
+        let (items, _) = self
+            .turn(|authz| authz.list(&CEREMONY, epoch, &under, None))
+            .unwrap();
+        // An arm, a length, a path's tree, and the ID.
+        ObjectId::from_octets(items[7..39].try_into().unwrap())
+    }
+
+    /// Somebody takes this principal's record away, and leaves no marker.
+    pub fn deletes(&mut self, id: ObjectId) {
+        let path = Key::Principal(id).path().octets();
+        let epoch = self.authz.status().epoch;
+        let old = self.turn(|authz| authz.record(&CEREMONY, epoch, path, 0));
+        let was = aspis_tree::hash::record(&old.unwrap().part).octets();
+        let change = authz::Change::Delete(authz::Delete {
+            path: Array(Seq::Slice(&path)),
+            was: Array(Seq::Slice(&was)),
         });
-        self.puts(&entry, person, None);
+        self.submits(&[change], &[]);
     }
 
     /// Somebody stores a principal's record, in place of the one with the
@@ -646,14 +724,19 @@ impl Node {
     fn puts(&mut self, entry: &Entry<'_>, principal: ObjectId, was: Option<[u8; 32]>) {
         let record = record::encode(entry).unwrap();
         let path = Key::Principal(principal).path().octets();
-        let changes = [authz::Change::Put(authz::Put {
+        let change = authz::Change::Put(authz::Put {
             path: Array(Seq::Slice(&path)),
             length: record.len() as u32,
             was: was.as_ref().map(|was| Array(Seq::Slice(was))),
-        })];
+        });
+        self.submits(&[change], &record);
+    }
+
+    /// Somebody hands these changes in, which ascend by path.
+    fn submits(&mut self, changes: &[authz::Change<'_>], records: &[u8]) {
         let request = submit::Request {
-            changes: Seq::from(&changes[..]),
-            records: Bytes::from(&record[..]),
+            changes: Seq::from(changes),
+            records: Bytes::from(records),
             next: None,
             actor: None,
             unknown_: Unknown::default(),
@@ -1100,6 +1183,22 @@ pub fn rows(node: &Node) -> Vec<Row> {
         .collect()
 }
 
+/// An active principal's record.
+fn principal<'a>(id: &ObjectId, kind: PrincipalKind, groups: &'a [[u8; 32]]) -> Entry<'a> {
+    Entry::Principal(PrincipalRecord {
+        principal: id.octets(),
+        kind,
+        state: PrincipalState::ACTIVE,
+        groups: Seq::Slice(groups),
+        issuer: None,
+        genesis_key: None,
+        genesis_proof: None,
+        name: None,
+        expires: None,
+        unknown_: Unknown::default(),
+    })
+}
+
 fn boxed(octets: &[u8]) -> Box<PublicKey> {
     Box::new(octets.try_into().unwrap())
 }
@@ -1338,6 +1437,19 @@ impl RootKey for Session<'_> {
             RootError::NoAnswer,
             &ROOT_ERRORS,
             |node| node.root(|keys| keys.sign_with_root(ACCOUNT, digest)),
+        )
+    }
+
+    fn emergency(&mut self, until: Time) -> Result<Vec<u8>, RootError> {
+        self.call(
+            Call::Emergency,
+            until,
+            RootError::NoAnswer,
+            &ROOT_ERRORS,
+            |node| {
+                let key = node.root(|keys| keys.root_emergency(ACCOUNT).map(<[u8]>::to_vec))?;
+                Ok(node.says_public.clone().unwrap_or(key))
+            },
         )
     }
 

@@ -9,7 +9,7 @@
 //! authorization service takes them in. Nothing is given to that service
 //! which the tree's own rules refuse.
 //!
-//! **The four policies are files,** in `policies/`, with one placeholder for
+//! **The five policies are files,** in `policies/`, with one placeholder for
 //! an object ID. An object ID's text can hold no quotation mark. Nothing
 //! else is ever put into a policy: no name, and no domain.
 
@@ -192,6 +192,9 @@ pub struct Material<'a> {
     pub rpc_request: &'a Request,
     /// The request of the CA for HTTPS.
     pub https_request: &'a Request,
+    /// The emergency public key whose secret goes with the root key (ADR 0098,
+    /// rule 3).
+    pub emergency_key: &'a [u8],
 }
 
 /// A record to put at a path where there is none.
@@ -339,10 +342,12 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
         ..principal(&ids.administrator, PrincipalKind::PERSON)
     };
     let service = principal(&ids.service, PrincipalKind::SERVICE);
+    let registry = principal(&ids.registry, PrincipalKind::SERVICE);
     for (id, record) in [
         (ids.node, node),
         (ids.administrator, administrator),
         (ids.service, service),
+        (ids.registry, registry),
     ] {
         put(Key::Principal(id), Entry::Principal(record))?;
     }
@@ -387,10 +392,10 @@ fn records(of: &Material<'_>) -> Result<Vec<(Path, Vec<u8>)>, Error> {
         )?;
     }
 
-    // The root, which has the realm's ID, and the node, which issued its own
-    // certificate.
+    // The root, which has the realm's ID, the node, which issued its own
+    // certificate, and the CA that will issue every other node's.
     let root = ids.root();
-    for issuer in [root, ids.node] {
+    for issuer in [root, ids.node, ids.rpc_ca] {
         let head = IssuerHead {
             issuer: issuer.octets(),
             unknown_: Unknown::default(),
@@ -455,8 +460,8 @@ fn realm<'a>(of: &Material<'a>) -> Entry<'a> {
         domain: Str::Borrowed(of.domain.as_str()),
         staleness_s: STALENESS_S,
         keep_log_days: KEEP_LOG_DAYS,
-        emergency_key: None,
-        founding_node: None,
+        emergency_key: Some(Bytes::Borrowed(of.emergency_key)),
+        founding_node: Some(of.ids.node.octets()),
         unknown_: Unknown::default(),
     })
 }

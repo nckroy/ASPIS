@@ -224,6 +224,9 @@ pub enum Stop {
     Exists(ObjectId),
     /// The node's genesis key isn't the one that its authority comes from.
     Genesis,
+    /// The emergency public key that the key service gave isn't the one whose
+    /// digest it gave with the root key.
+    EmergencyKey,
     /// The key service started again since it erased the root key, and has lost
     /// the emergency key that belongs to it.
     NoEmergency,
@@ -454,6 +457,10 @@ impl Display for Stop {
             }
             Self::Exists(key) => write!(f, "Somebody else made a key for the realm: {key}"),
             Self::Genesis => f.write_str("The node's authority isn't its genesis key's"),
+            Self::EmergencyKey => f.write_str(
+                "The key service gave another emergency key than the one that goes with the root \
+                 key",
+            ),
             Self::NoEmergency => f.write_str(
                 "The key service started again, and has lost the emergency key of this run's root \
                  key. The next run makes both again",

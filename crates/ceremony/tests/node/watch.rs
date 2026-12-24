@@ -24,6 +24,10 @@ use aspis_ceremony::{
 use aspis_keys::{RootFile, RootSecrets};
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
+use aspis_tree::{
+    Key,
+    record::{self, Entry},
+};
 
 use super::{Call, Node, Usb, rows, scheme};
 
@@ -224,6 +228,19 @@ fn opens_copies(node: &mut Node, realm: &ObjectId) {
     let has = slot.emergency.expect("the node has no emergency key");
     let of_the_file = emergency.public_key().unwrap();
     assert_eq!(has.key.digest(), of_the_file.digest(), "it opens no copy");
+    // Every other node takes it from the realm's record.
+    let path = Key::Realm.path();
+    let epoch = node.authz.status().epoch;
+    if node.authz.phase() == aspis_authz::service::Phase::Serving {
+        let record = node.turn(|authz| authz.record(&super::CEREMONY, epoch, path.octets(), 0));
+        let record = record.unwrap();
+        assert_eq!(record.part.len(), record.length as usize);
+        let Ok(Entry::Realm(realm)) = record::check(&path, &record.part) else {
+            panic!("the realm's record");
+        };
+        assert_eq!(realm.emergency_key.as_deref(), Some(of_the_file.octets()));
+        assert!(realm.founding_node.is_some());
+    }
     node.secrets.push(emergency.octets().to_vec());
 }
 

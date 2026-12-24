@@ -192,7 +192,7 @@ t-file--length---value = json-uint
     ; constraint: at most 4294967295
 
 ; results
-t-results = "{" t-results--kind "," t-results--realm "," t-results--domain "," t-results--node "," t-results--administrator "," t-results--administrators "," t-results--service "," t-results--fingerprint "," t-results--epoch "," t-results--crl-number "," t-results--root "," t-results--files "," t-results--octets "}"
+t-results = "{" t-results--kind t-results---a1 "}"
 t-results--kind = %x22 %s"kind" %x22 ":" t-session-kind
 t-results--realm = %x22 %s"realm" %x22 ":" json-id
 t-results--domain = %x22 %s"domain" %x22 ":" json-string
@@ -218,6 +218,12 @@ t-results--files = %x22 %s"files" %x22 ":" t-results--files---value
 t-results--files---value = "[" [ t-file *7( "," t-file ) ] "]"
 t-results--octets = %x22 %s"octets" %x22 ":" t-results--octets---value
 t-results--octets---value = %x22 ( *32767json-b64-4 [ json-b64-2 / json-b64-3 ] / 32768json-b64-4 ) %x22
+t-results---a1 = "," t-results--realm t-results---a2
+t-results---a2 = "," t-results--domain t-results---a3
+t-results---a3 = "," t-results--node t-results---a4
+t-results---a4 = [ "," t-results--administrator ] t-results---a5
+t-results---a5 = [ "," t-results--administrators ] t-results---a6
+t-results---a6 = [ "," t-results--service ] "," t-results--fingerprint "," t-results--epoch "," t-results--crl-number "," t-results--root "," t-results--files "," t-results--octets
 
 ; types the use lines import, read at the minor each names
 u4--t-file-kind---number = json-uint

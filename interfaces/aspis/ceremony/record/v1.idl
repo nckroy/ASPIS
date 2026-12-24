@@ -287,12 +287,14 @@ interface record {
         domain: string<max_domain>,
         /// The founding node's object.
         node: id,
-        /// The first administrator.
-        administrator: id,
+        /// The first administrator. This and the next two are what the
+        /// founding made. One whose record is gone since then is absent. **It
+        /// doesn't say who administers the realm now.**
+        administrator: id?,
         /// The administrators' group.
-        administrators: id,
+        administrators: id?,
         /// The authorization service.
-        service: id,
+        service: id?,
         /// What a person compares to know the realm (ADR 0083).
         fingerprint: array<u8, 32>,
         /// The newest signed epoch.

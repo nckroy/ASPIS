@@ -56,6 +56,7 @@ pub use limits::Limits;
 use crate::{
     certificates::Keys,
     genesis::{self, Genesis, Material},
+    numbers,
     questions::{self, Founding, Outcome, Plan, Vouched},
     types,
     world::{Time, World},
@@ -395,9 +396,8 @@ fn next<W: World>(cx: &mut Cx<'_, W>, state: State, network_time: bool) -> Resul
         }
         State::Renew(so_far) => {
             let status = standing::status(cx, &so_far.standing.realm)?;
-            // Above the last one, and above the epoch, so that numbers and
-            // epochs rise together.
-            let number = status.epoch.max(status.crl_number).saturating_add(1);
+            let now = cx.unix_time()?;
+            let number = numbers::next(&[status.crl_number], status.epoch, Some(now), None);
             let crl = crl::sign(cx, &so_far.standing, number)?;
             State::SetCrl(Renewal {
                 looked: so_far.looked,
@@ -445,6 +445,7 @@ fn commit<W: World>(
         crl: &signed.crl,
         rpc_request: &signed.rpc_request,
         https_request: &signed.https_request,
+        emergency_key: &ready.made.emergency_key,
     })
     .map_err(Stop::Tree)?;
     commit::ready(
@@ -462,9 +463,9 @@ fn commit<W: World>(
         objects: Objects {
             realm: ids.realm,
             node: ids.node,
-            administrator: ids.administrator,
-            administrators: ids.administrators,
-            service: ids.service,
+            administrator: Some(ids.administrator),
+            administrators: Some(ids.administrators),
+            service: Some(ids.service),
         },
         signed,
     })

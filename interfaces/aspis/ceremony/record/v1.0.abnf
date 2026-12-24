@@ -158,11 +158,14 @@ t-recovery-key--key = 32u8
 t-file = u4--t-file-kind u32
 
 ; results
-t-results = t-session-kind object-id t-results--domain object-id object-id object-id object-id t-results--fingerprint u64 u64 t-results--root t-results--files t-results--octets
+t-results = t-session-kind object-id t-results--domain object-id t-results--administrator t-results--administrators t-results--service t-results--fingerprint u64 u64 t-results--root t-results--files t-results--octets
 t-results--domain = t-results--domain---len *249text-char
     ; constraint: exactly t-results--domain---len octets
 t-results--domain---len = len32
     ; constraint: at most 249
+t-results--administrator = %x00 / %x01 object-id
+t-results--administrators = %x00 / %x01 object-id
+t-results--service = %x00 / %x01 object-id
 t-results--fingerprint = 32u8
 t-results--root = t-results--root---len *3898OCTET
     ; constraint: exactly t-results--root---len octets

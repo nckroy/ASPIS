@@ -5,7 +5,7 @@
 //! itself, and the results are written.
 
 use alloc::vec::Vec;
-use core::num::NonZeroU32;
+use core::{fmt, num::NonZeroU32};
 
 use aspis_object_id::ObjectId;
 use aspis_tree::{
@@ -116,14 +116,32 @@ impl Papers<'_> {
     }
 }
 
-/// The realm's objects that the results name.
+/// The realm's first objects, which the results name. One whose record is
+/// gone is None.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Objects {
     pub realm: ObjectId,
     pub node: ObjectId,
-    pub administrator: ObjectId,
-    pub administrators: ObjectId,
-    pub service: ObjectId,
+    pub administrator: Option<ObjectId>,
+    pub administrators: Option<ObjectId>,
+    pub service: Option<ObjectId>,
+}
+
+/// The three that may be gone, for a line of the log. It says nothing of one
+/// that is.
+impl fmt::Display for Objects {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (what, id) in [
+            ("its first administrator", &self.administrator),
+            ("the administrators' group", &self.administrators),
+            ("its authorization service", &self.service),
+        ] {
+            if let Some(id) = id {
+                write!(f, ", {what} {id}")?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What the results say, of either kind of session.
@@ -157,9 +175,9 @@ pub(super) fn write<W: World>(cx: &mut Cx<'_, W>, results: &Results<'_>) -> Resu
         realm: ids.realm.octets(),
         domain: Str::Borrowed(results.domain.as_str()),
         node: ids.node.octets(),
-        administrator: ids.administrator.octets(),
-        administrators: ids.administrators.octets(),
-        service: ids.service.octets(),
+        administrator: ids.administrator.as_ref().map(ObjectId::octets),
+        administrators: ids.administrators.as_ref().map(ObjectId::octets),
+        service: ids.service.as_ref().map(ObjectId::octets),
         fingerprint: Array(Seq::Slice(results.fingerprint.as_octets())),
         epoch: results.epoch,
         crl_number: results.crl_number,
@@ -172,8 +190,8 @@ pub(super) fn write<W: World>(cx: &mut Cx<'_, W>, results: &Results<'_>) -> Resu
     cx.write(Area::Results, &body)?.map_err(|_| disk.clone())?;
     cx.flush()?.map_err(|_| disk)?;
     cx.log(format_args!(
-        "the results are written: the realm {}, called {}, its administrator {} and the group {}",
-        ids.realm, results.domain, ids.administrator, ids.administrators
+        "the results are written: the realm {}, called {}{}",
+        ids.realm, results.domain, results.objects
     ));
     Ok(())
 }

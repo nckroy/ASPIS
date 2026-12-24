@@ -10,7 +10,22 @@ use aspis_object_id::{Block, Class, ObjectId, Random, Uuid, well_known};
 /// unused one is a gap.
 pub const RESERVED: u32 = 32;
 /// How many IDs it makes.
-pub const IDS: usize = 6;
+pub const IDS: usize = 7;
+
+/// An object of the first tree that a later session looks for, by the place of
+/// its sequence number after the realm's. **[`Ids::make`] uses the numbers in
+/// this order, for good.** The storage server gives no number twice, so nobody
+/// who came to the realm later can have one of these.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Place {
+    /// The first administrator.
+    Administrator = 3,
+    /// The administrators' group.
+    Administrators = 4,
+    /// The authorization service.
+    Service = 5,
+}
 
 /// The IDs of a new realm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +42,8 @@ pub struct Ids {
     pub administrators: ObjectId,
     /// The authorization service, as a principal.
     pub service: ObjectId,
+    /// The registry, as a principal. The place of its number is 6.
+    pub registry: ObjectId,
     /// The founding node's own object.
     pub node: ObjectId,
 }
@@ -51,25 +68,23 @@ impl Ids {
             administrator: next(Class::PRINCIPAL)?,
             administrators: next(Class::GROUP)?,
             service: next(Class::PRINCIPAL)?,
+            registry: next(Class::PRINCIPAL)?,
             node: well_known::node_object(node)?,
         })
     }
 
-    /// Whether these four come from one founding, by the places of their
-    /// sequence numbers. The storage server gives no number twice, so nobody
-    /// who came to the realm later can have the first administrator's.
-    pub fn are_of_one_founding(
-        realm: &ObjectId,
-        administrator: &ObjectId,
-        administrators: &ObjectId,
-        service: &ObjectId,
-    ) -> bool {
-        // The places in which `make` uses the numbers.
-        let first = |id: &ObjectId, place| (id.authority(), id.sequence().checked_sub(place));
-        let of_realm = first(realm, 0);
-        [(administrator, 3), (administrators, 4), (service, 5)]
-            .into_iter()
-            .all(|(id, place)| first(id, place) == of_realm)
+    /// The authority and the sequence number of the object at this place, of
+    /// the founding that made `realm`: the first 24 octets of its ID. None if
+    /// no founding has made that realm's ID.
+    pub fn at(realm: &ObjectId, place: Place) -> Option<[u8; 24]> {
+        let sequence = realm.sequence().checked_add(place as u64)?;
+        let mut out = [0; 24];
+        let parts = realm.authority().octets().into_iter();
+        let parts = parts.chain(sequence.to_be_bytes());
+        out.iter_mut()
+            .zip(parts)
+            .for_each(|(to, octet)| *to = octet);
+        Some(out)
     }
 
     /// The realm's root: **it has the realm's own ID.** Every signed root of

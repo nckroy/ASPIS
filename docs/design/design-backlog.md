@@ -932,12 +932,12 @@ D167 was added on 2026-12-19 and is numbered out of order.
 - **Built on the host, 2026-12-23, with no record yet** (C35, `crates/ceremony`). ADR 0094 is to propose it. Two things in it are the project owner's decisions of 2026-12-22: the first administrator is one named person, and a realm's name is permanent. **The rest is Claude's default:**
   - **A realm exists once its first signed change is stored** by the authorization service, in one commit. A crash before that leaves keys and no realm, and one after it a whole realm.
   - **The order:** what is there; every question; the time; leftover keys; the IDs and four keys; the certificates and the CRL; the root key saved, compared and erased; the node's certificate; the commit; the results. Nothing is changed before every question has an answer, and an answer counts only for the facts it repeats.
-  - **The genesis batch:** the realm, the founding node with its genesis key, the first administrator and their group, the authorization service, two policies (the token ceiling, and administrators at the PDP), a schema fragment for each interface with methods, and four certificates. The files beside it are those four, the root's certificate and CRL, and the two CAs' signing requests.
-  - **What comes out:** those files, the first signed root and the realm's fingerprint. They are written again if they are lost.
+  - **The genesis batch:** the realm, the founding node with its genesis key, the first administrator and their group, the authorization service and the registry, five policies (the token ceiling, what other realms' principals may not do, two for administrators at the PDP and one for nodes that ask for their certificates), a schema fragment for each interface with methods, and four certificates. The realm's record names the founding node and has the emergency public key ([0098](../decisions/0098-encrypted-copies-of-crashed-servers.md), rule 3). The files beside it are those four, the root's certificate and CRL, and the two CAs' signing requests.
+  - **What comes out:** those files, the first signed root and the realm's fingerprint. They are written again if they are lost, however large the realm has become.
   - **The root key goes to no other disk than the one that the questions showed.** The run looks before each write of it, and stops if the disk holds anything else. So another realm's root key isn't lost when somebody changes the disk.
-  - **A later session** opens the saved root key and makes a new CRL.
+  - **A later session** opens the saved root key and makes a new CRL. Its number is above the last one and above the epoch, and is at least the minutes since 1970, so that it also rises where the newest numbers were lost with a disk.
   - **The online keys** are in the key service. There is no federation key (D58).
-  - **Still open:** the policies that let the node renew and enroll another (C36); how an administrator is shown the recovery key outside a test (M6); and the tool itself, which runs on no node yet.
+  - **Still open:** how an administrator is shown the recovery key outside a test (M6); and the tool itself, which runs on no node yet.
 
 **D80. Lifetimes, the certificate policy and the root's CRL**
 

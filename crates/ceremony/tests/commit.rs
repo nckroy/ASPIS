@@ -301,6 +301,38 @@ fn an_emergency_key_that_is_lost_stops_the_run() {
     is_whole(&mut node, &realm);
 }
 
+/// The key service gives another emergency public key than the one whose digest
+/// it gave with the root key, or one that is too short. No key is
+/// made for the realm, and nothing is handed in.
+#[test]
+fn another_emergency_public_key_stops_the_run() {
+    let good = common::realm::emergency_key();
+    let short = good[1..].to_vec();
+    for says in [good, short] {
+        let (mut node, mut person) = ready();
+        node.says_public = Some(says);
+        let end = node.run().end();
+        let want = End::Stopped {
+            step: Step::Keys,
+            why: Stop::EmergencyKey,
+            realm: Known::NotMade,
+        };
+        assert_eq!(end, want);
+        assert!(node.logged("another emergency key"));
+        assert!(!node.calls.iter().any(|call| matches!(
+            call,
+            Call::Create(_) | Call::Seal | Call::Certify | Call::Found
+        )));
+        assert_eq!(realm(&node), None);
+        node.boot();
+        let end = person.attend(&mut node);
+        let End::Founded { realm, .. } = end else {
+            panic!("{end}\n{}", node.told());
+        };
+        is_whole(&mut node, &realm);
+    }
+}
+
 /// The node says just before the commit that it has another emergency key than
 /// the one whose secret was saved, or none. There is no realm then: nobody
 /// could open the copies that its node makes.

@@ -10,12 +10,14 @@ mod node;
 use aspis_ceremony::{
     disk::{Area, Body, Disk, SECTOR, read, write},
     genesis::FileKind,
+    ids::{Ids, Place},
     run::{End, Known, Saved, Step, Stop},
     types,
     world::{RootError, SECOND},
 };
-use aspis_object_id::ObjectId;
-use node::{Bound, Call, Fate, Node, Outcome, Service, person::Person, watch::is_whole};
+use aspis_object_id::{Class, ObjectId, Random};
+use aspis_tree::record::PrincipalKind;
+use node::{Bound, Call, Fate, MINUTE, Node, Outcome, Service, person::Person, watch::is_whole};
 
 /// A node with a realm.
 fn founded() -> (Node, Person, ObjectId) {
@@ -46,6 +48,23 @@ fn results(node: &mut Node) -> (types::SessionKind, u64, u64) {
     let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
     let results = body.as_results().unwrap();
     (results.kind, results.crl_number, results.epoch)
+}
+
+/// The number of the list that a run has just made: the minute in which it
+/// was signed, or more.
+#[track_caller]
+fn renewed(node: &Node, end: &End, realm: &ObjectId) -> u64 {
+    let End::Renewed {
+        realm: there,
+        number,
+    } = end
+    else {
+        panic!("{end}\n{}", node.told());
+    };
+    assert_eq!(there, realm);
+    let now = node.time.borrow().truth(node.now()).seconds() as u64 / 60;
+    assert!((now - 60..=now + 1).contains(number), "{number} at {now}");
+    *number
 }
 
 #[track_caller]
@@ -106,69 +125,242 @@ fn results_are_written_again() {
     is_whole(&mut node, &realm);
 }
 
-/// The realm has grown. While its first objects are clear, the results are
-/// written. Once they aren't, the run says so and writes nothing.
+/// The realm's first administrator, their group and the authorization service,
+/// as the results on the disk name them.
+fn named(node: &mut Node) -> [Option<ObjectId>; 3] {
+    let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
+    let results = body.as_results().unwrap();
+    [
+        results.administrator,
+        results.administrators,
+        results.service,
+    ]
+    .map(|id| id.map(ObjectId::from_octets))
+}
+
+/// The results are gone, as after a crash that came just before them.
+fn loses_its_results(node: &mut Node) {
+    node.usb.write(Area::Results.first(), &[0; SECTOR]).unwrap();
+}
+
+/// The realm has grown. Its results name its first objects all the same, and
+/// nobody who came later, whoever is in the group.
 #[test]
 fn a_realm_that_has_grown() {
     let (mut node, _, realm) = founded();
-    let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
-    let group = ObjectId::from_octets(body.as_results().unwrap().administrators);
-    let first = Area::Results.first();
-    let zeros = [0; SECTOR];
-
-    // People who aren't administrators.
-    for _ in 0..5 {
-        node.grow(None);
+    let first = named(&mut node);
+    let [Some(_), Some(group), Some(_)] = first else {
+        panic!("a new realm has all three");
+    };
+    // People who aren't administrators, and then a second administrator.
+    for (more, group) in [(5, None), (1, Some(group))] {
+        for _ in 0..more {
+            node.grow(group);
+        }
+        loses_its_results(&mut node);
+        assert!(stands(&mut node, realm), "{}", node.told());
+        assert_eq!(named(&mut node), first);
+        is_whole(&mut node, &realm);
     }
-    node.usb.write(first, &zeros).unwrap();
-    assert!(stands(&mut node, realm), "{}", node.told());
-    assert_eq!(results(&mut node), (types::SessionKind::Found, 1, 6));
-    is_whole(&mut node, &realm);
-
-    // A second administrator.
-    node.grow(Some(group));
-    node.usb.write(first, &zeros).unwrap();
-    let before = node.usb.durable.clone();
-    assert!(!stands(&mut node, realm));
-    assert!(node.logged("has grown"));
-    assert!(node.usb.durable == before);
+    assert_eq!(results(&mut node), (types::SessionKind::Found, 1, 7));
 }
 
 /// The first administrator has given the group to somebody else. **That one
-/// isn't named as the first,** though nobody else is in the group, and the good
-/// results stay as they are.
+/// isn't named as the first,** though nobody else is in the group.
 #[test]
 fn a_realm_whose_administrator_has_changed() {
     let (mut node, _, realm) = founded();
-    let body = read(&mut node.usb, Area::Results).unwrap().unwrap();
-    let (first, group) = {
-        let results = body.as_results().unwrap();
-        (results.administrator, results.administrators)
+    let first = named(&mut node);
+    let [Some(person), Some(group), _] = first else {
+        panic!("a new realm has all three");
     };
-    node.hand_over(ObjectId::from_octets(first), ObjectId::from_octets(group));
-    assert!(!stands(&mut node, realm));
-    assert!(!node.logged("has grown"), "the results are good");
+    node.hand_over(person, group);
+    assert!(!stands(&mut node, realm), "the results are good");
 
-    // A new list has results of its own, and they can't be written.
-    let good = node.usb.durable.clone();
-    let mut person = Person::new().for_a_crl();
-    let end = person.attend(&mut node);
-    assert!(matches!(end, End::Renewed { .. }), "{end}");
-    assert!(node.logged("has grown"));
-    let results = Area::Results.first() as usize * SECTOR;
-    assert!(node.usb.durable[results..] == good[results..]);
+    let end = Person::new().for_a_crl().attend(&mut node);
+    let number = renewed(&node, &end, &realm);
+    assert_eq!(results(&mut node), (types::SessionKind::Crl, number, 4));
+    assert_eq!(named(&mut node), first);
+    is_whole(&mut node, &realm);
+}
 
-    // Nor when they are gone.
-    node.usb.write(Area::Answers.first(), &[0; SECTOR]).unwrap();
-    for n in 1..Area::Answers.sectors() {
-        node.usb.write(n, &[0; SECTOR]).unwrap();
+/// One of the first objects is gone: its record was deleted, it was removed
+/// for good, or there is something beside it with the same number, so that
+/// nobody can tell. The results leave it out, and have everything else.
+#[test]
+fn first_objects_that_are_gone() {
+    type Change = fn(&mut Node, ObjectId);
+    let changes: [(&str, Change); 3] = [
+        ("deleted", |node, id| node.deletes(id)),
+        ("removed", |node, id| node.grow_large(&[id])),
+        ("doubled", |node, id| {
+            let random = Random::from_octets([1; 5]);
+            let (authority, class) = (id.authority(), id.class());
+            let other = ObjectId::from_parts(authority, id.sequence(), 1, class, random);
+            node.adds(&other, PrincipalKind::PERSON);
+        }),
+    ];
+    for (how, change) in changes {
+        for gone in 0..3 {
+            let (mut node, _, realm) = founded();
+            let mut want = named(&mut node);
+            change(&mut node, want[gone].take().unwrap());
+            loses_its_results(&mut node);
+            assert!(stands(&mut node, realm), "{how}, {gone}: {}", node.told());
+            assert_eq!(named(&mut node), want, "{how}, {gone}");
+            let lines = [
+                "its first administrator ",
+                "the administrators' group ",
+                "its authorization service ",
+            ];
+            for (line, id) in lines.iter().zip(want) {
+                assert_eq!(node.logged(line), id.is_some(), "{how}, {gone}: {line}");
+                if let Some(id) = id {
+                    assert!(node.logged(&format!("{line}{id}")), "{line}{id}");
+                }
+            }
+            is_whole(&mut node, &realm);
+        }
     }
-    let zeros = [0; SECTOR];
-    node.usb.write(Area::Results.first(), &zeros).unwrap();
-    let before = node.usb.durable.clone();
-    assert!(!stands(&mut node, realm));
-    assert!(node.logged("has grown"));
-    assert!(node.usb.durable == before);
+}
+
+/// Something of another kind has the place of a first object, and isn't taken
+/// for it.
+#[test]
+fn another_kind_in_a_place_is_not_named() {
+    let (person, service) = (PrincipalKind::PERSON, PrincipalKind::SERVICE);
+    let (group, principal) = (Class::GROUP, Class::PRINCIPAL);
+    for (gone, class, kind) in [
+        (0, principal, service),
+        (0, group, person),
+        (1, principal, person),
+        (2, principal, person),
+        (2, group, service),
+    ] {
+        let (mut node, _, realm) = founded();
+        let mut want = named(&mut node);
+        let id = want[gone].take().unwrap();
+        node.deletes(id);
+        let random = Random::from_octets([7; 5]);
+        let other = ObjectId::from_parts(id.authority(), id.sequence(), 1, class, random);
+        node.adds(&other, kind);
+        loses_its_results(&mut node);
+        assert!(stands(&mut node, realm), "{}", node.told());
+        assert_eq!(named(&mut node), want, "{class:?} {kind:?} for {gone}");
+    }
+}
+
+/// 75 principals and a second service, and the first administrator was removed.
+fn grown(node: &mut Node) -> [Option<ObjectId>; 3] {
+    let [administrator, group, service] = named(node);
+    node.grow_large(&[administrator.unwrap()]);
+    [None, group, service]
+}
+
+/// However large the realm is, each run reads three places of it.
+#[test]
+fn a_large_realm_is_not_read() {
+    let (mut node, _, realm) = founded();
+    let want = grown(&mut node);
+    node.grow_large(&[]);
+    loses_its_results(&mut node);
+    assert!(stands(&mut node, realm));
+    assert_eq!(named(&mut node), want);
+    let items = |call: &&Call| **call == Call::Items;
+    assert_eq!(node.calls.iter().filter(items).count(), 3);
+}
+
+/// `found` was the last call of a crashed run, and the realm has grown since.
+/// The next run writes the results, and may crash at each of its calls.
+#[test]
+fn a_large_realm_after_a_crash_in_found() {
+    let make = || {
+        let mut node = Node::new(41);
+        node.search = 5 * SECOND;
+        let mut person = Person::new();
+        person.prepare(&mut node);
+        node.fates = Box::new(|_, call| match call {
+            Call::Found => Fate::Crash {
+                done: true,
+                power: true,
+            },
+            _ => Fate::Well,
+        });
+        assert_eq!(node.run(), Outcome::Crashed);
+        assert!(read(&mut node.usb, Area::Results).unwrap().is_none());
+        node.idle(node.now() + MINUTE, |node| {
+            node.authz.phase() == aspis_authz::service::Phase::Serving
+        });
+        let realm = node.authz.status().realm.unwrap();
+        // The places are known, and the results aren't there to ask.
+        let first = |place| {
+            let at = Ids::at(&realm, place).unwrap();
+            node.principal_at(&at)
+        };
+        let [person, group, service] =
+            [Place::Administrator, Place::Administrators, Place::Service].map(first);
+        node.grow_large(&[person]);
+        (node, realm, [None, Some(group), Some(service)])
+    };
+    let calls = {
+        let (mut node, realm, want) = make();
+        assert!(stands(&mut node, realm), "{}", node.told());
+        assert_eq!(named(&mut node), want);
+        is_whole(&mut node, &realm);
+        node.calls.clone()
+    };
+    let mut bound = Bound::new(500, 60);
+    for (n, call) in calls.iter().enumerate() {
+        for (done, power) in [(false, true), (true, false)] {
+            bound.step();
+            let (mut node, realm, want) = make();
+            let crash = Fate::Crash { done, power };
+            assert_eq!(node.run_with(n, crash), Outcome::Crashed);
+            assert_eq!(node.calls[n], *call, "the runs are alike");
+            stands(&mut node, realm);
+            if read(&mut node.usb, Area::Results).unwrap().is_none() {
+                // The results were written and never flushed, so that run saw
+                // them, and the disk lost them afterwards.
+                assert!(done && !power, "{n}, {call:?}");
+                node.boot();
+                assert!(stands(&mut node, realm), "{}", node.told());
+            }
+            assert_eq!(named(&mut node), want, "{n}, {call:?}");
+            is_whole(&mut node, &realm);
+        }
+    }
+}
+
+/// The same in a session for a new list.
+#[test]
+fn a_crash_at_every_call_in_a_large_realm() {
+    let make = || {
+        let (mut node, person, realm) = ready();
+        let want = grown(&mut node);
+        (node, person, realm, want)
+    };
+    let calls = {
+        let (mut node, _, realm, want) = make();
+        let end = node.run().end();
+        renewed(&node, &end, &realm);
+        assert_eq!(named(&mut node), want);
+        is_whole(&mut node, &realm);
+        node.calls.clone()
+    };
+    let mut bound = Bound::new(1_000, 60);
+    for (n, call) in calls.iter().enumerate() {
+        for (done, power) in [(false, true), (true, false)] {
+            bound.step();
+            let (mut node, mut person, realm, want) = make();
+            let crash = Fate::Crash { done, power };
+            assert_eq!(node.run_with(n, crash), Outcome::Crashed);
+            assert_eq!(node.calls[n], *call, "the runs are alike");
+            let end = person.attend(&mut node);
+            renewed(&node, &end, &realm);
+            assert_eq!(named(&mut node), want, "{n}, {call:?}");
+            is_whole(&mut node, &realm);
+        }
+    }
 }
 
 /// The realm changes while its results are written, just before each call.
@@ -204,10 +396,11 @@ fn a_change_while_the_results_are_written() {
 /// list, with its own number.
 #[test]
 fn a_new_list_while_the_results_are_written() {
-    let crl = {
-        let (mut node, mut person, _) = ready();
-        person.attend(&mut node);
-        node.public(FileKind::CRL.0)
+    let (crl, new_number) = {
+        let (mut node, mut person, realm) = ready();
+        let end = person.attend(&mut node);
+        let number = renewed(&node, &end, &realm);
+        (node.public(FileKind::CRL.0), number)
     };
     let make = || {
         let (mut node, _, realm) = founded();
@@ -247,7 +440,7 @@ fn a_new_list_while_the_results_are_written() {
         let octets = results.octets.to_vec();
         let (number, list) = match results.crl_number {
             1 => (0, &first),
-            2 => (1, &crl),
+            n if n == new_number => (1, &crl),
             other => panic!("list {other}"),
         };
         seen[number] += 1;
@@ -305,42 +498,25 @@ fn results_that_were_written_are_a_change() {
     );
 }
 
-/// It reads 64 principals and groups at most.
-#[test]
-fn a_large_realm_is_read_up_to_a_bound() {
-    let (mut node, _, realm) = founded();
-    // Its first four are the node, the administrator, the service and the
-    // group.
-    for (more, is_written) in [(60, true), (1, false)] {
-        for _ in 0..more {
-            node.grow(None);
-        }
-        node.usb.write(Area::Results.first(), &[0; SECTOR]).unwrap();
-        assert_eq!(stands(&mut node, realm), is_written);
-        let items = |call: &&Call| **call == Call::Items;
-        assert!(node.calls.iter().filter(items).count() <= 8);
-    }
-}
-
 // ---- A new revocation list -----------------------------------------------
 
 #[test]
 fn a_new_list() {
     let (mut node, mut person, realm) = ready();
     let end = person.attend(&mut node);
-    assert_eq!(end, End::Renewed { realm, number: 2 }, "{}", node.told());
+    let first = renewed(&node, &end, &realm);
     is_whole(&mut node, &realm);
-    assert_eq!(results(&mut node), (types::SessionKind::Crl, 2, 2));
+    assert_eq!(results(&mut node), (types::SessionKind::Crl, first, 2));
     assert!(node.logged("ceremony: step 5: ") && node.logged("ceremony: step 9: "));
 
     // The answers still count, so a second start within the hour makes
-    // another list. That does no harm.
+    // another list, in the same minute. That does no harm.
     let end = person.attend(&mut node);
-    assert_eq!(end, End::Renewed { realm, number: 3 });
+    assert_eq!(renewed(&node, &end, &realm), first + 1);
     is_whole(&mut node, &realm);
 }
 
-/// The number is above the epoch too, once the realm has changed.
+/// The epochs and the numbers go on, once the realm has changed.
 #[test]
 fn a_list_after_other_changes() {
     let (mut node, mut person, realm) = ready();
@@ -348,9 +524,9 @@ fn a_list_after_other_changes() {
         node.grow(None);
     }
     let end = person.attend(&mut node);
-    assert_eq!(end, End::Renewed { realm, number: 5 });
+    let number = renewed(&node, &end, &realm);
     is_whole(&mut node, &realm);
-    assert_eq!(results(&mut node), (types::SessionKind::Crl, 5, 5));
+    assert_eq!(results(&mut node), (types::SessionKind::Crl, number, 5));
 }
 
 /// The saved root key is gone, was mixed up with another realm's, or its
@@ -420,7 +596,7 @@ fn a_root_key_that_cant_be_used() {
         node.usb = good;
         node.watch.is_root_elsewhere = false;
         let end = person.attend(&mut node);
-        assert_eq!(end, End::Renewed { realm, number: 2 });
+        renewed(&node, &end, &realm);
         is_whole(&mut node, &realm);
     }
 }
@@ -608,11 +784,8 @@ fn at_every_call(fate: impl Fn(usize) -> Option<Fate>) {
             match outcome {
                 Outcome::Crashed => {}
                 // It says so only if it is so.
-                Outcome::Over(End::Renewed {
-                    realm: there,
-                    number,
-                }) => {
-                    assert_eq!((there, number), (realm, 2), "{call:?}, {fate:?}");
+                Outcome::Over(end @ End::Renewed { .. }) => {
+                    renewed(&node, &end, &realm);
                     is_whole(&mut node, &realm);
                 }
                 Outcome::Over(End::Stopped {
@@ -626,13 +799,11 @@ fn at_every_call(fate: impl Fn(usize) -> Option<Fate>) {
                 }
                 Outcome::Over(end) => panic!("{call:?}, {fate:?}: {end}"),
             }
-            let end = person.attend(&mut node);
-            let End::Renewed { number, .. } = end else {
-                panic!("{end}");
-            };
             // A list whose commit nobody answered for is there, and the next
-            // one has the next number.
-            assert!((2..=3).contains(&number), "{number}");
+            // one has a higher number.
+            let was = node.authz.status().crl_number;
+            let end = person.attend(&mut node);
+            assert!(renewed(&node, &end, &realm) > was);
             is_whole(&mut node, &realm);
         }
     }
@@ -678,7 +849,7 @@ fn the_root_key_is_opened_once_more() {
         let end = node.run().end();
         assert!(node.logged("the root key is gone, and is opened once more"));
         match end {
-            End::Renewed { number: 2, .. } => assert_eq!(times, 1),
+            End::Renewed { .. } => assert_eq!(times, 1),
             End::Stopped {
                 step: Step::Sign,
                 why: Stop::Root(RootError::NoRoot),
@@ -712,8 +883,8 @@ fn a_lost_answer_of_the_commit() {
         }
         Fate::Well
     });
-    let end = node.run();
-    assert_eq!(end, Outcome::Over(End::Renewed { realm, number: 2 }));
+    let end = node.run().end();
+    renewed(&node, &end, &realm);
     let sets = |call: &&Call| **call == Call::SetCrl;
     assert_eq!(node.calls.iter().filter(sets).count(), 1);
     is_whole(&mut node, &realm);

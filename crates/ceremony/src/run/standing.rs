@@ -4,9 +4,9 @@
 //! A realm that is there already: what a run reads of it, and its results,
 //! which are written again if they are missing or old.
 //!
-//! The run reads a small part of the tree, and no more than it needs. In a
-//! realm that has grown, the first administrator may be one of many, or an
-//! administrator no more. Then it says so, and writes nothing.
+//! The run reads a small part of the tree, and no more than it needs, however
+//! large the realm is: its first objects have places of their own
+//! ([`Ids::at`]). One of them may be gone, and then the results leave it out.
 
 use alloc::vec::Vec;
 
@@ -32,14 +32,12 @@ use super::{
 };
 use crate::{
     disk::{Area, Body, DiskError},
-    genesis::{ADMINISTRATORS, File, FileKind, MAX_CERTIFICATE, MAX_CRL},
-    ids::Ids,
+    genesis::{File, FileKind, MAX_CERTIFICATE, MAX_CRL},
+    ids::{Ids, Place},
     types::SessionKind,
     world::{AuthzStatus, Newest, Point, ReadError, World},
 };
 
-/// The most principals and groups that are read.
-const MAX_ITEMS: usize = 64;
 /// The tree of principals and groups.
 const PRINCIPALS: u8 = 2;
 
@@ -51,6 +49,15 @@ pub(super) struct Standing {
     pub anchor: TrustAnchor,
     pub tree: Certificate,
     pub crl: Crl,
+    /// The node that founded the realm, if the realm's record names it.
+    node: Option<ObjectId>,
+}
+
+impl Standing {
+    /// The node that founded the realm, or this one if the record names none.
+    fn founding_node(&self, looked: &Looked) -> Option<ObjectId> {
+        self.node.or_else(|| well_known::node_object(looked.node))
+    }
 }
 
 /// Why something of the realm isn't there.
@@ -186,6 +193,7 @@ fn standing<W: World>(
         return Err(wrong());
     }
     let domain = RealmDomain::parse(&record.domain).map_err(|_| wrong())?;
+    let node = record.founding_node.map(ObjectId::from_octets);
     let certificate = |octets: Vec<u8>| Certificate::decode(&octets).map_err(|_| wrong());
     let root = certificate(file(cx, FileKind::ROOT_CERTIFICATE)?)?;
     let tree = certificate(file(cx, FileKind::TREE_CERTIFICATE)?)?;
@@ -197,6 +205,7 @@ fn standing<W: World>(
         root,
         tree,
         crl,
+        node,
     })
 }
 
@@ -269,12 +278,12 @@ fn write_at<W: World>(
     if crl.map_err(|_| wrong())?.number() != newest.crl_number {
         return Err(Unread::Moved);
     }
-    let Some(objects) = objects(cx, looked, realm, epoch)? else {
-        cx.log(format_args!(
-            "the realm {realm} has grown, so its records don't say who its first administrator \
-             was. The results aren't written"
-        ));
-        return Ok(());
+    let objects = Objects {
+        realm: *realm,
+        node: standing.founding_node(looked).ok_or_else(wrong)?,
+        administrator: first(cx, realm, epoch, Place::Administrator)?,
+        administrators: first(cx, realm, epoch, Place::Administrators)?,
+        service: first(cx, realm, epoch, Place::Service)?,
     };
     let (files, octets) = files(cx, standing)?;
     let fingerprint = Fingerprint::of(&standing.anchor);
@@ -324,103 +333,72 @@ fn files<W: World>(
     Ok((files, all))
 }
 
-/// The realm's first objects, from the records of its principals and groups:
-/// the administrators' group by its name, the one person in it, and the one
-/// service. None if they aren't clear, or if that person came later.
-fn objects<W: World>(
+/// One of the realm's first objects, if its record is there: what is in the
+/// tree of principals and groups under the authority and the sequence number
+/// that the founding gave it. Whoever was removed has a marker there instead.
+/// None also if something else is beside it, since then it isn't clear.
+fn first<W: World>(
     cx: &mut Cx<'_, W>,
-    looked: &Looked,
     realm: &ObjectId,
     epoch: u64,
-) -> Result<Option<Objects>, Unread> {
-    let (mut people, mut groups, mut services) = (Vec::new(), Vec::new(), Vec::new());
-    let mut nodes = Vec::new();
-    let mut after: Option<Path> = None;
-    let mut count = 0;
-    loop {
-        let (items, more) = ask(cx, |w, until| {
-            w.items(epoch, &[PRINCIPALS], after.as_ref(), until)
-        })?;
-        let mut rest = Reader::new(&items);
-        let before = after;
-        while !rest.is_empty() {
-            count += 1;
-            if count > MAX_ITEMS {
-                return Ok(None);
-            }
-            let mut decoding = DecodeCx::new(MINOR, Mode::Strict, 0);
-            let item = tree::Item::decode(&mut rest, &mut decoding).map_err(|_| wrong())?;
-            // Somebody was revoked.
-            let tree::Item::Leaf(leaf) = item else {
-                return Ok(None);
-            };
-            let mut path = [0; Path::LEN];
-            for (to, octet) in path.iter_mut().zip(leaf.path.iter()) {
-                *to = octet;
-            }
-            let path = Path::from_octets(path).ok_or_else(wrong)?;
-            // A long record isn't in the list, and a node's is long, since it
-            // has the node's genesis key.
-            let read;
-            let octets = match &leaf.record {
-                Some(octets) => &**octets,
-                None => {
-                    read = parts(cx, RECORD_MAX, |w, from, until| {
-                        w.record(epoch, &path, from, until)
-                    })?;
-                    &read
-                }
-            };
-            if !leaf.hash.iter().eq(hash::record(octets).octets()) {
-                return Err(wrong());
-            }
-            after = Some(path);
-            match record::check(&path, octets).map_err(|_| wrong())? {
-                Entry::Principal(principal) => {
-                    let id = ObjectId::from_octets(principal.principal);
-                    match principal.kind {
-                        PrincipalKind::PERSON => {
-                            people.push((id, principal.groups.iter().collect::<Vec<_>>()));
-                        }
-                        PrincipalKind::SERVICE => services.push(id),
-                        PrincipalKind::NODE => nodes.push(id),
-                        _ => {}
-                    }
-                }
-                Entry::Group(group) if *group.name == *ADMINISTRATORS => {
-                    groups.push(group.group);
-                }
-                _ => {}
-            }
-        }
-        if !more {
-            break;
-        }
-        if after == before {
-            return Err(wrong());
-        }
-    }
-    let ([administrators], [service]) = (&groups[..], &services[..]) else {
+    place: Place,
+) -> Result<Option<ObjectId>, Unread> {
+    let Some(id) = Ids::at(realm, place) else {
         return Ok(None);
     };
-    let mut members = people
-        .iter()
-        .filter(|(_, groups)| groups.contains(administrators));
-    let (Some((administrator, _)), None) = (members.next(), members.next()) else {
-        return Ok(None);
-    };
-    let administrators = &ObjectId::from_octets(*administrators);
-    if !Ids::are_of_one_founding(realm, administrator, administrators, service) {
+    let mut under = Vec::from([PRINCIPALS]);
+    under.extend_from_slice(&id);
+    let (items, more) = ask(cx, |w, until| w.items(epoch, &under, None, until))?;
+    if items.is_empty() {
         return Ok(None);
     }
-    let node = well_known::node_object(looked.node).filter(|node| nodes.contains(node));
-    Ok(node.map(|node| Objects {
-        realm: *realm,
-        node,
-        administrator: *administrator,
-        administrators: *administrators,
-        service: *service,
-    }))
+    let mut rest = Reader::new(&items);
+    let mut decoding = DecodeCx::new(MINOR, Mode::Strict, 0);
+    let item = tree::Item::decode(&mut rest, &mut decoding).map_err(|_| wrong())?;
+    let (tree::Item::Leaf(leaf), true) = (item, rest.is_empty()) else {
+        return Ok(None);
+    };
+    let mut path = [0; Path::LEN];
+    for (to, octet) in path.iter_mut().zip(leaf.path.iter()) {
+        *to = octet;
+    }
+    if !path.starts_with(&under) {
+        return Err(wrong());
+    }
+    let path = Path::from_octets(path).ok_or_else(wrong)?;
+    if more {
+        // Something may come after it, or the disk was only slow.
+        let (others, _) = ask(cx, |w, until| w.items(epoch, &under, Some(&path), until))?;
+        if !others.is_empty() {
+            return Ok(None);
+        }
+    }
+    // A long record isn't in the list, as that of a person in many groups.
+    let read;
+    let octets = match &leaf.record {
+        Some(octets) => &**octets,
+        None => {
+            read = parts(cx, RECORD_MAX, |w, from, until| {
+                w.record(epoch, &path, from, until)
+            })?;
+            &read
+        }
+    };
+    if !leaf.hash.iter().eq(hash::record(octets).octets()) {
+        return Err(wrong());
+    }
+    let entry = record::check(&path, octets).map_err(|_| wrong())?;
+    Ok(match (place, entry) {
+        (Place::Administrator, Entry::Principal(who)) if who.kind == PrincipalKind::PERSON => {
+            Some(who.principal)
+        }
+        (Place::Service, Entry::Principal(who)) if who.kind == PrincipalKind::SERVICE => {
+            Some(who.principal)
+        }
+        (Place::Administrators, Entry::Group(group)) => Some(group.group),
+        _ => None,
+    }
+    .map(ObjectId::from_octets))
 }
 
 /// Waits for the realm's newest epoch to be signed.

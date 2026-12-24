@@ -9,7 +9,10 @@ use aspis_ceremony::{
     genesis::Material,
     ids::Ids,
 };
-use aspis_crypto::composite::{CompositeVerifyingKey, RANDOMNESS_LEN};
+use aspis_crypto::{
+    composite::{CompositeVerifyingKey, RANDOMNESS_LEN},
+    xwing::XWingSecretKey,
+};
 use aspis_x509::{
     Certificate, Crl, EnterpriseNumber, RealmDomain, Request, Role, Serial, TrustAnchor, UnixTime,
     Validity,
@@ -74,6 +77,13 @@ pub struct Made {
     pub tree: Certificate,
     pub crl: Crl,
     pub node: Certificate,
+    pub emergency_key: Vec<u8>,
+}
+
+/// The emergency public key of the test realm.
+pub fn emergency_key() -> Vec<u8> {
+    let secret = XWingSecretKey::from_bytes(&[0xe5; 32]).unwrap();
+    secret.public_key().to_bytes().to_vec()
 }
 
 impl Made {
@@ -111,6 +121,7 @@ impl Made {
             rpc_request,
             https_request,
             node,
+            emergency_key: emergency_key(),
         }
     }
 
@@ -127,6 +138,7 @@ impl Made {
             crl: &self.crl,
             rpc_request: &self.rpc_request,
             https_request: &self.https_request,
+            emergency_key: &self.emergency_key,
         }
     }
 }

@@ -204,5 +204,10 @@ fn whole_runs_fit_in_the_heap() {
     }
     let mut person = Person::called(&common::longest_name()).for_a_crl();
     let (end, _) = measured("a session for a list", &mut node, &mut person);
-    assert!(matches!(end, End::Renewed { number: 2, .. }), "{end}");
+    // The minutes since 1970, two hours into 2027.
+    let hours = 29_979_360 + 120..29_979_360 + 180;
+    assert!(
+        matches!(end, End::Renewed { number, .. } if hours.contains(&number)),
+        "{end}"
+    );
 }

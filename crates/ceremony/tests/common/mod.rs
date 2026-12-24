@@ -82,7 +82,7 @@ pub fn node() -> Uuid {
     authority::node(&key("genesis").public().to_bytes())
 }
 
-/// The new realm's IDs, with random parts of 1 to 6.
+/// The new realm's IDs, with random parts of 1 to 7.
 pub fn ids() -> Ids {
     let mut counter = Counter::new();
     let mut block = counter.reserve(32).unwrap().recorded();

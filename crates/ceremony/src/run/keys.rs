@@ -5,16 +5,18 @@
 //! since the key service stores nothing of it. So a failure there leaves
 //! nothing.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 
-use aspis_crypto::composite::CompositeVerifyingKey;
+use aspis_crypto::{composite::CompositeVerifyingKey, hash::sha3_256};
 use aspis_object_id::{Counter, ObjectId, Random, Uuid, authority};
+use aspis_tree::record::EMERGENCY_KEY_LEN;
 
 use super::{
     cx::Cx,
     end::{Awaited, Service, Stop},
     limits::TRIES,
     look::{goes_on, late},
+    save,
 };
 use crate::{
     certificates::{self, KeySet, Keys},
@@ -26,11 +28,13 @@ use crate::{
     },
 };
 
-/// The realm's IDs, the ones of its keys, and which emergency key goes with
+/// The realm's IDs, the ones of its keys, and the emergency key that goes with
 /// its root key, each made by this run.
 pub(super) struct Made {
     pub ids: Ids,
     pub emergency: EmergencyDigest,
+    /// The public key that has this digest, for the realm's record.
+    pub emergency_key: Vec<u8>,
     pub stored: Stored,
 }
 
@@ -84,6 +88,7 @@ pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<(Made, Ke
     let operational = operational(cx)?;
     let ids = ids(cx, node)?;
     let root = root(cx, &ids.realm)?;
+    let emergency_key = emergency(cx, &root)?;
     cx.log(format_args!("the root key is there, and stored nowhere"));
     let mut create = |purpose| create(cx, purpose);
     let stored = Stored {
@@ -109,6 +114,7 @@ pub(super) fn make<W: World>(cx: &mut Cx<'_, W>, node: Uuid) -> Result<(Made, Ke
     let made = Made {
         ids,
         emergency: root.emergency,
+        emergency_key,
         stored,
     };
     Ok((made, keys))
@@ -221,6 +227,18 @@ fn root<W: World>(cx: &mut Cx<'_, W>, realm: &ObjectId) -> Result<RootPublic, St
         Ok(None)
     })?;
     made.ok_or_else(|| late(Awaited::Spare, told))
+}
+
+/// The emergency public key of the root key that `make` gave.
+fn emergency<W: World>(cx: &mut Cx<'_, W>, made: &RootPublic) -> Result<Vec<u8>, Stop> {
+    let key = save::root(cx, |w, until| w.emergency(until))?.map_err(Stop::Root)?;
+    // A record with another one would have every node encrypt its copies to a
+    // key that nobody has, or that somebody else has.
+    if key.len() == EMERGENCY_KEY_LEN && sha3_256(&key) == made.emergency {
+        Ok(key)
+    } else {
+        Err(Stop::EmergencyKey)
+    }
 }
 
 /// `create`. If its answer was lost, the key table says what became of it.

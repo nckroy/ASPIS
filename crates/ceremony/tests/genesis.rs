@@ -128,8 +128,8 @@ fn a_whole_genesis_with_real_keys() {
     let made = Made::new(REALM);
     let genesis = build(&made.material()).unwrap();
     let entries = entries(&genesis);
-    // 16 of its own, and one for each of the 43 schema fragments.
-    assert_eq!(entries.len(), 59);
+    // 18 of its own, and one for each of the 43 schema fragments.
+    assert_eq!(entries.len(), 61);
     assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for (path, record) in &entries {
         record::check(path, record).unwrap();
@@ -156,6 +156,11 @@ fn the_records_are_the_plans() {
         panic!("the realm's own record");
     };
     assert_eq!((realm.realm, &*realm.domain), (ids.realm.octets(), REALM));
+    assert_eq!(realm.founding_node, Some(ids.node.octets()));
+    assert_eq!(
+        realm.emergency_key.as_deref(),
+        Some(&made.emergency_key[..])
+    );
 
     let principal = |id| match entry(Key::Principal(id)) {
         Entry::Principal(principal) => principal,
@@ -166,12 +171,15 @@ fn the_records_are_the_plans() {
         (ids.node, PrincipalKind::NODE),
         (ids.administrator, PrincipalKind::PERSON),
         (ids.service, PrincipalKind::SERVICE),
+        (ids.registry, PrincipalKind::SERVICE),
     ] {
         let found = principal(id);
         assert_eq!((found.kind, found.state), (kind, PrincipalState::ACTIVE));
     }
     assert_eq!(groups(ids.administrator), [ids.administrators.octets()]);
-    assert!(groups(ids.node).is_empty() && groups(ids.service).is_empty());
+    for id in [ids.node, ids.service, ids.registry] {
+        assert!(groups(id).is_empty());
+    }
     let node = principal(ids.node);
     assert_eq!(
         **node.genesis_key.as_ref().unwrap(),
@@ -275,10 +283,10 @@ fn the_other_records_are_what_another_program_computes() {
         .collect();
     let octets = own.iter().map(|(_, record)| *record).collect::<Vec<_>>();
     let octets = octets.concat();
-    assert_eq!((own.len(), octets.len()), (16, 6_179));
-    let records = "c4d18f3bfd4b72491c5969434f64ea3723e9055a3735e6e666a877a05ac7291b";
+    assert_eq!((own.len(), octets.len()), (18, 7_533));
+    let records = "e4ca341d56462b9d3963bb113b8ea4cead0f401569e4a572ce5c66e6307a9721";
     assert_eq!(hex(&sha3_256(&octets)), records);
-    let top = "183fcc7262ff43e54855f2ceacfb447a351726b830edbb3a6c5aa89521efd3ce";
+    let top = "32391e144cf347875727d600727fbedd03b17b3736b66fb6f2a94d09b6b82a48";
     assert_eq!(built(&own).to_string(), top);
 }
 
@@ -302,6 +310,8 @@ fn write_the_material() {
             ids.administrators.to_string().into_bytes(),
         ),
         ("service", of(ids.service)),
+        ("registry", of(ids.registry)),
+        ("emergency_key", made.emergency_key.clone()),
         ("rpc_ca", of(ids.rpc_ca)),
         ("https_ca", of(ids.https_ca)),
         ("genesis_key", made.genesis_key.to_bytes().to_vec()),
@@ -409,6 +419,13 @@ fn what_the_tree_refuses_is_refused_here() {
         ..made.material()
     };
     assert_eq!(build(&material), Err(Error::Twice));
+    // An emergency key that is too short to be one.
+    let material = aspis_ceremony::genesis::Material {
+        emergency_key: &made.emergency_key[1..],
+        ..made.material()
+    };
+    let error = Err(Error::Record(record::RecordError::EmergencyKey));
+    assert_eq!(build(&material), error);
 }
 
 // ---- The policies and the schema fragments -------------------------------

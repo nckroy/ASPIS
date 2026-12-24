@@ -57,7 +57,7 @@ const OLD: &[(&str, usize)] = &[
     ("crates/ceremony/src/run/look.rs", 7),
     ("crates/ceremony/src/run/mod.rs", 3),
     ("crates/ceremony/src/run/save.rs", 3),
-    ("crates/ceremony/src/run/standing.rs", 3),
+    ("crates/ceremony/src/run/standing.rs", 2),
     ("crates/ceremony/src/run/tell.rs", 1),
     ("crates/storage/src/pager.rs", 4),
     ("crates/storage/src/prefixes.rs", 1),

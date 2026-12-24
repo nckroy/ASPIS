@@ -136,18 +136,20 @@ def records(m: dict[str, bytes]) -> dict[bytes, bytes]:
 
     realm, node, group = m["realm"], m["node"], m["administrators"]
     settings = uint(STALENESS_S, 4) + uint(KEEP_LOG_DAYS, 4)
-    put(tree.path_of("realm", []), entry(1, realm + text(DOMAIN) + settings + tail([])))
+    more = [(5, text(m["emergency_key"])), (6, node)]
+    put(tree.path_of("realm", []), entry(1, realm + text(DOMAIN) + settings + tail(more)))
     of_node = [(6, text(m["genesis_key"])), (7, sha3(m["node.cer"]))]
     put(at("principal", node), principal(node, NODE, [], of_node))
-    person, service = m["administrator"], m["service"]
+    person = m["administrator"]
     put(at("principal", person), principal(person, PERSON, [group], []))
-    put(at("principal", service), principal(service, SERVICE, [], []))
+    for service in (m["service"], m["registry"]):
+        put(at("principal", service), principal(service, SERVICE, [], []))
     put(at("principal", group), entry(5, group + text(ADMINISTRATORS) + seq([]) + tail([])))
     for name in POLICIES:
         policy = (ROOT / f"crates/ceremony/policies/{name}.cedar").read_bytes()
         policy = policy.replace(b"{{administrators}}", m["administrators.text"])
         put(at("policy", name.encode()), entry(7, text(name.encode()) + text(policy) + tail([])))
-    for issuer in (realm, node):
+    for issuer in (realm, node, m["rpc_ca"]):
         put(at("issuer", issuer), entry(9, issuer + tail([])))
     put(*certificate(m["rpc_ca.cer"], realm, m["rpc_ca"], 2))
     put(*certificate(m["https_ca.cer"], realm, m["https_ca"], 3))

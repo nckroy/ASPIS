@@ -7,7 +7,7 @@ mod common;
 
 use aspis_ceremony::{
     disk::{Area, Body, Disk, RecoveryKey, SECTOR, digest, write},
-    ids::{IDS, Ids},
+    ids::{IDS, Ids, Place},
     questions::{
         Before, Fate, KeyState, Look, Number, Outcome, Outside, Plan, Purpose, Question, Row, Said,
         Standing, Stop, Time, Vouched, Why, Wrong, ask, without_time,
@@ -17,7 +17,7 @@ use aspis_ceremony::{
 };
 use aspis_object_id::{Class, Counter, ObjectId, Uuid, authority};
 use aspis_time::Date;
-use aspis_x509::RealmDomain;
+use aspis_x509::{RealmDomain, UnixTime};
 use common::{MemDisk, ids, key, node};
 use idl_rt::view::{Bytes, Str};
 
@@ -1134,6 +1134,7 @@ fn the_ids_are_the_nodes_and_of_their_classes() {
         (ids.administrator, Class::PRINCIPAL),
         (ids.administrators, Class::GROUP),
         (ids.service, Class::PRINCIPAL),
+        (ids.registry, Class::PRINCIPAL),
     ];
     for (i, (id, class)) in made.iter().enumerate() {
         assert_eq!((id.authority(), id.class()), (node(), *class));
@@ -1143,18 +1144,60 @@ fn the_ids_are_the_nodes_and_of_their_classes() {
         (ids.node.authority(), ids.node.class()),
         (node(), Class::NODE)
     );
+    // A later session finds three of them by the realm's ID alone.
+    for (place, id) in [
+        (Place::Administrator, ids.administrator),
+        (Place::Administrators, ids.administrators),
+        (Place::Service, ids.service),
+    ] {
+        let at = Ids::at(&ids.realm, place).unwrap();
+        assert_eq!(at[..], id.octets()[..24], "{place:?}");
+    }
+    // The numbers end, and no founding made this ID.
+    let last = ObjectId::from_parts(node(), u64::MAX - 4, 1, Class::REALM, ids.realm.random());
+    assert!(Ids::at(&last, Place::Administrators).is_some());
+    assert_eq!(Ids::at(&last, Place::Service), None);
+}
+
+/// The next number of a revocation list, or a generation: each of the four
+/// can be the highest.
+#[test]
+fn numbers_rise_whatever_was_lost() {
+    use aspis_ceremony::numbers::next;
+    let at = |seconds| Some(UnixTime::new(seconds).unwrap());
+    // 2026-01-01, and 2027-01-01.
+    const FIRST: i64 = 1_767_225_600;
+    const LATER: i64 = 1_798_761_600;
+    assert_eq!(next(&[], 0, None, None), 1);
+    assert_eq!(next(&[7, 9, 8], 3, None, None), 10);
+    assert_eq!(next(&[7], 12, None, None), 13);
+    assert_eq!(next(&[7], 12, None, Some(40)), 40);
+    assert_eq!(next(&[7], 12, None, Some(2)), 13);
+    // 2027-01-01 is this many minutes after 1970, whatever the seconds.
+    for seconds in [0, 59] {
+        assert_eq!(next(&[7], 12, at(LATER + seconds), Some(40)), 29_979_360);
+    }
+    assert_eq!(next(&[7], 12, at(LATER + 60), None), 29_979_361);
+    // A second session in the same minute.
+    assert_eq!(next(&[29_979_360], 12, at(LATER), None), 29_979_361);
+    assert_eq!(next(&[7], 29_979_360, at(LATER), None), 29_979_361);
+    assert_eq!(next(&[7], 12, at(LATER), Some(30_000_000)), 30_000_000);
+    // A date before 2026 is no date.
+    assert_eq!(next(&[7], 12, at(FIRST - 1), None), 13);
+    assert_eq!(next(&[7], 12, at(FIRST), None), 29_453_760);
+    assert_eq!(next(&[u64::MAX], 0, None, None), u64::MAX);
 }
 
 #[test]
 fn ids_need_numbers_a_node_and_randomness() {
     let block = |size| Counter::new().reserve(size).unwrap().recorded();
     let random = [[1; 5]; IDS];
-    assert!(Ids::make(node(), &mut block(6), &random).is_some());
-    assert!(Ids::make(node(), &mut block(5), &random).is_none());
-    assert!(Ids::make(Uuid::from_octets([1; 16]), &mut block(6), &random).is_none());
+    assert!(Ids::make(node(), &mut block(7), &random).is_some());
+    assert!(Ids::make(node(), &mut block(6), &random).is_none());
+    assert!(Ids::make(Uuid::from_octets([1; 16]), &mut block(7), &random).is_none());
     for zeros in 0..IDS {
         let mut random = random;
         random[zeros] = [0; 5];
-        assert!(Ids::make(node(), &mut block(6), &random).is_none());
+        assert!(Ids::make(node(), &mut block(7), &random).is_none());
     }
 }
