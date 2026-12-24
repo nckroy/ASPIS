@@ -54,8 +54,8 @@
 # with the power key (C72), pressed on production's own table on 1 core, in
 # two boots of one disk, 60 to 95 s, and in a node that waits for a person after
 # three reboots, 43 to 55 s, and with calls to another node (C29), on the
-# second configuration and on 1 and 8 cores, three boots of 60 to 90 s each.
-# Three jobs share all of it.
+# second configuration and on 1 and 8 cores, three boots of 60 to 90 s each,
+# whose limit is 180 s. Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached

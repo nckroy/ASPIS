@@ -4967,7 +4967,8 @@ const NET_USER: Run = Run {
 /// (`crates/rpc-trial/src/round.rs`): it gives a session away, which is called
 /// back; it has 64 KiB turned round; it makes its `[readonly]` calls; and it
 /// makes calls whose answers are kept until one finds no place, and is told
-/// how long to wait.
+/// how long to wait. The guest gives its session first, and the peer waits for
+/// that.
 ///
 /// **Nothing may be left of it at either end.** The guest says so in the line
 /// that ends the run, and the peer in its last one ([`rpc_peer::Peer`]). Both

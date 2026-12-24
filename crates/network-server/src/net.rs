@@ -22,9 +22,9 @@
 //!
 //! **A session is given up only once it has ended,** and that is what a call
 //! on it says. The IP server allows few of them (`aspis_ip_server::serving`),
-//! and one that doesn't answer hears of no close either. If each stall cost a session,
-//! a few of them would keep this node off the network for good. An `open` on
-//! the old session takes the flow over just as well.
+//! and one that doesn't answer hears of no close either. If each stall cost a
+//! session, a few of them would keep this node off the network for good. An
+//! `open` on the old session takes the flow over just as well.
 //!
 //! **A datagram that finds no place in the ring stays in the IP server's
 //! slot,** until the engine has taken some out. With every slot full, the IP

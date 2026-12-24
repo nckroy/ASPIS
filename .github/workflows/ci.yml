@@ -209,7 +209,7 @@ jobs:
   # each with a limit of 180 s. The second of these waits 10 s for a clock
   # that is read that often. The one whose power key is pressed twice (C72)
   # takes 12 to 16 s. The call between two nodes (C29) takes 48 to 83 s,
-  # with a limit of 180 (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2; ADR
+  # with a limit of 180, and its bind and each call have 60 s (ADR 0036, rules 3, 5 and 8; ADR 0061, rules 1 and 2; ADR
   # 0073). The two production boots end by the power key too.
   #
   # Two jobs share them (`Images::shard` in `xtask/src/boot_test.rs`), and a
