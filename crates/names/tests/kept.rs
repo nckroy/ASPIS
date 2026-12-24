@@ -45,6 +45,8 @@ use aspis_store::{
     Block, BlockDevice,
     testing::{
         disk::Loss,
+        objects::engine,
+        rig::forget_frames,
         scan::{self, Kind},
     },
 };
@@ -1706,6 +1708,122 @@ fn a_damaged_node_of_another_managers() {
         incomplete > 20 && whole > 0 && without > 0,
         "{incomplete} {whole} {without}"
     );
+}
+
+/// Any one node of the store's tree is damaged, when the name service's own
+/// directories are in all of them. Those behind it are `damaged` at once, and
+/// the start waits for none of them. All others are there as they were, or `/`
+/// is damaged itself, and no root is made.
+#[test]
+fn a_damaged_node_of_its_own() {
+    let (w, mut run) = sampled();
+    for n in 0..45 {
+        let name = format!("n{n}");
+        run.with().make_directory(ROOT, name.as_bytes()).unwrap();
+        let d = run.at(&name);
+        for l in 0..6 {
+            let link = format!("a-link-{l}");
+            run.with().link(d, link.as_bytes(), &object(l)).unwrap();
+        }
+    }
+    let before = dump(&run.tree);
+    drop(run);
+    w.store(|s| s.checkpoint().unwrap());
+    let volume = aspis_store::format::Volume {
+        uuid: Uuid::from_octets([1; 16]),
+        blocks: BLOCKS,
+    };
+    let (image, nodes) = w.disk().sim(|d| {
+        let written = scan::writes(d, &aspis_store::testing::KEY, &volume);
+        let nodes = written.iter().filter(|(kind, _)| *kind == Kind::Node);
+        let nodes: BTreeSet<u64> = nodes.map(|(_, n)| n.address).collect();
+        (d.crash(d.events(), Loss::None), nodes)
+    });
+    let (mut sound, mut some, mut none) = (0, 0, 0);
+    for node in nodes {
+        let w = World::after(image.clone(), 1);
+        // Nothing that the mount read is kept.
+        w.store(|s| forget_frames(engine(s)).unwrap());
+        w.disk().sim(|d| d.write(node, &Block([5; PAGE])).unwrap());
+        let mut run = Run::waiting(&w);
+        let from = w.node.now();
+        run.tree.start_waiting(COUNT);
+        let mut begun = Start::new(T);
+        let mut told = Vec::new();
+        for _ in 0..200 {
+            if begun.due().is_none() || matches!(told.last(), Some(Told::Ready { .. })) {
+                break;
+            }
+            told.push(piece(&w, &mut begun, &mut run));
+        }
+        let what = format!("node {node}: {told:?}");
+        assert!(!told.iter().any(|t| matches!(t, Told::Made(_))), "{what}");
+        assert_eq!(run.plan.commits.get(), 0, "{what}");
+        // The searches rest twice, and nothing else does.
+        let took = w.node.now() - from;
+        assert!(took <= 2 * start::TRY_AGAIN_MS + 100, "{took} ms, {what}");
+        assert_eq!(begun.due(), None, "nothing is looked at again: {what}");
+        if run.tree.check(ROOT) == Err(Refused::Damaged) {
+            none += 1;
+            continue;
+        }
+        assert_eq!(run.tree.check(ROOT), Ok(()), "{what}");
+        let after = dump(&run.tree);
+        let mut damaged = 0;
+        for (path, was) in &before {
+            let name = path.escape_ascii();
+            match after.get(path) {
+                Some(Err(e)) => {
+                    assert_eq!(*e, Refused::Damaged, "{name}, {what}");
+                    damaged += 1;
+                }
+                Some(is) => assert_eq!(is, was, "{name}, {what}"),
+                // Below a damaged one, whose entries nobody can read.
+                None => assert!(path.starts_with(b"d/"), "{name}, {what}"),
+            }
+        }
+        assert_eq!(run.tree.unusable().count(), damaged, "{what}");
+        match damaged {
+            0 => sound += 1,
+            _ => some += 1,
+        }
+    }
+    println!("{sound} without harm, {some} with damaged directories, {none} without a root");
+    assert!(sound > 0 && some > 5 && none > 0, "{sound} {some} {none}");
+}
+
+/// A device that fails hides damage. Once it works, the run ends for that
+/// directory as for a sound one, and the next run knows that it is damaged and
+/// never looks at it again.
+#[test]
+fn damage_behind_a_failure() {
+    let (w, run) = sampled();
+    let id = run.tree.id(run.at("d/e/full")).unwrap();
+    let waiting = |why| {
+        let run = Run::waiting(&w);
+        run.plan.stuck.borrow_mut().push(id);
+        run.plan.unreadable.borrow_mut().push((id, why));
+        run
+    };
+    let starts = |run: &mut Run| {
+        run.tree.start_waiting(COUNT);
+        let mut begun = Start::new(T);
+        let told = until_ready(&w, &mut begun, run);
+        (begun, told, run.tree.find(&id).unwrap())
+    };
+    let mut run = waiting(Why::Failed);
+    let (mut begun, told, full) = starts(&mut run);
+    let is = |why| Told::Unusable(full, why);
+    assert!(told.contains(&is(Refused::StorageFailed)), "{told:?}");
+    assert_eq!(piece(&w, &mut begun, &mut run), Told::Nothing);
+    run.plan.unreadable.replace(vec![(id, Why::Damaged)]);
+    assert_eq!(piece(&w, &mut begun, &mut run), Told::ReadAgain(full));
+
+    let mut next = waiting(Why::Damaged);
+    let (begun, told, full) = starts(&mut next);
+    let is = Told::Unusable(full, Refused::Damaged);
+    assert!(told.contains(&is), "{told:?}");
+    assert_eq!(begun.due(), None, "nothing is left to look at");
 }
 
 /// A storage server that answers each call within its time, but slowly, keeps

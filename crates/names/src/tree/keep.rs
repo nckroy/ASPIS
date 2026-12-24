@@ -259,6 +259,16 @@ impl From<Bad> for Halt {
     }
 }
 
+/// Reverts a directory that is read next. A store that can't do it doesn't say
+/// whether its device failed or what it has of the directory is damaged, but
+/// it does when it is asked for a page. Damage stays, so nobody tries again.
+fn take_back<B: Backing>(b: &mut B, id: &[u8; 32]) -> Result<(), Halt> {
+    match b.revert(id) {
+        Err(NotDone::Failed) if b.pages(id) == Err(Unread::Damaged) => Err(Keeping::Damaged.into()),
+        r => Ok(r?),
+    }
+}
+
 /// How far a tree is read. It has no `Option`, so that nothing of
 /// [`Tree::VACANT`] is another octet than 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -849,7 +859,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         id: &[u8; 32],
     ) -> Result<(), Halt> {
         // Until then it may show what nobody committed.
-        b.revert(id)?;
+        take_back(b, id)?;
         let has = b.pages(id)?;
         // Also of one that turns out to be damaged.
         if let Some(k) = self.kept.get_mut(dir.row()) {
@@ -896,7 +906,7 @@ impl<const E: usize, const D: usize, const L: usize, const S: usize> Tree<E, D, 
         };
         let mut all = || {
             self.begin_with(b)?;
-            b.revert(&id)?;
+            take_back(b, &id)?;
             let has = b.pages(&id)?.min(pages(S));
             while page < has {
                 b.read(&id, page)?;
