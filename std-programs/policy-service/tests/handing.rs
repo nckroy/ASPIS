@@ -1,0 +1,325 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! How a set is handed in, when answers get lost, others come first or there
+//! is no room. **Whatever happens, no set is stored twice,** and no caller
+//! hears that a change was made which wasn't, or the other way around.
+
+mod common;
+
+use std::time::Duration;
+
+use aspis_interfaces::aspis::policy::v1::types::{Lockout, WaitsFor};
+use aspis_object_id::ObjectId;
+use aspis_policy_service::{
+    Service,
+    outside::Change,
+    refusal::Refusal,
+    service::{BEHIND, SOON, TRIES},
+};
+use aspis_tree::Key;
+use common::*;
+
+fn dave() -> Do {
+    Give::to(person(DAVE)).grant()
+}
+
+/// Another writer's change that has nothing to do with this one.
+fn elsewhere(n: u64) -> Fate {
+    let (path, record) = realm::active(person(1_000 + n), &[]);
+    let was = None;
+    Fate::Second(vec![Change::Put { path, record, was }])
+}
+
+/// Every set names the epoch after the one it was checked against, and nobody
+/// has to leave that out.
+#[track_caller]
+fn well_formed(s: &Service<Model>) {
+    let model = s.outside();
+    for set in &model.sent {
+        assert!(set.next >= 2 && set.next <= model.epoch + 1);
+    }
+    for pair in model.stored.windows(2) {
+        assert!(pair[0].next < pair[1].next, "a set was stored twice");
+    }
+}
+
+fn is_there(s: &Service<Model>, n: u32) -> bool {
+    let path = At(1, n, 0, 0).path(&object(1));
+    s.outside().there.records.contains_key(&path)
+}
+
+/// Another set first, once, twice and three times: the change is checked again
+/// and made. A fourth time, the caller is told to come again.
+#[test]
+fn others_come_first() {
+    for others in 0..=TRIES {
+        let mut s = service();
+        s.outside_mut().fates = (0..others as u64).map(elsewhere).collect();
+        let made = dave().make(&mut s);
+        well_formed(&s);
+        assert_eq!(s.outside().sent.len(), (others + 1).min(TRIES));
+        if others < TRIES {
+            assert_eq!(made, Ok(2 + others as u64));
+            assert!(is_there(&s, 1));
+            continue;
+        }
+        let stop = made.unwrap_err();
+        assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
+        assert_eq!(stop.retry_after, Some(SOON));
+        assert!(!is_there(&s, 1));
+        assert!(s.outside().stored.is_empty());
+        // And then it goes through.
+        assert_eq!(dave().make(&mut s), Ok(s.outside().epoch));
+    }
+}
+
+/// **What came first is looked at.** Here another writer granted on the same
+/// object, revoked the grantee, or took the last administrator away between
+/// the check and the write.
+#[test]
+fn a_second_look_sees_what_came_first() {
+    let mut s = service();
+    let mut other = service();
+    give(&mut other, &Give::to(person(ALICE)));
+    let first = other.outside().stored[0].changes().to_vec();
+    s.outside_mut().fates = [Fate::Second(first)].into();
+    assert_eq!(dave().make(&mut s), Ok(3));
+    assert!(is_there(&s, 1) && is_there(&s, 2));
+
+    let mut s = service();
+    let gone = |who: ObjectId| {
+        let prefix = aspis_tree::Prefix::whole(&Key::Principal(who).path());
+        Fate::Second(vec![Change::Revoke { prefix }])
+    };
+    s.outside_mut().fates = [gone(person(DAVE))].into();
+    let why = dave().make(&mut s).unwrap_err().why;
+    assert!(matches!(why, Refusal::Unusable { .. }), "{why:?}");
+    assert!(s.outside().stored.is_empty());
+
+    // Only Bob would be left, and he is revoked meanwhile.
+    let mut s = service();
+    s.outside_mut().revoke_id(person(ALICE));
+    let text = "permit (principal, action, resource is org::example::box) \
+                when { principal in aspis::group::\"g\" };";
+    let change = put_policy(
+        "p",
+        &text.replace("principal,", "principal in aspis::group::\"h\","),
+    );
+    s.outside_mut().fates = [gone(person(BOB))].into();
+    let why = change.make(&mut s).unwrap_err().why;
+    let (how, add) = (Lockout::NOBODY, None);
+    assert_eq!(why, Refusal::LocksOut { how, add });
+    assert!(s.outside().stored.is_empty());
+}
+
+/// The race of the plan: the last other administrator is always the one who
+/// goes, and four tries later the caller hears that others are in the way.
+#[test]
+fn a_race_for_the_last_administrator_ends() {
+    let mut s = service();
+    // Each time one more administrator is there and goes again.
+    for n in 0..TRIES as u64 {
+        let who = person(2_000 + n);
+        s.outside_mut().put(realm::active(who, &[group(ADMINS)]));
+        let prefix = aspis_tree::Prefix::whole(&Key::Principal(who).path());
+        let fate = Fate::Second(vec![Change::Revoke { prefix }]);
+        s.outside_mut().fates.push_back(fate);
+    }
+    let change = put_policy(
+        "p",
+        "permit (principal in aspis::group::\"h\", action, resource is org::example::box);",
+    );
+    let stop = change.make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
+    assert_eq!(s.outside().sent.len(), TRIES);
+    assert!(s.outside().stored.is_empty());
+}
+
+/// The tree doesn't come to where the others are, so there is nothing to
+/// check against.
+#[test]
+fn no_newer_tree_no_second_try() {
+    let mut s = service();
+    s.outside_mut().fates = [elsewhere(0)].into();
+    s.outside_mut().stuck = Some(1);
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
+    assert_eq!(s.outside().sent.len(), 1);
+}
+
+/// It is stored, and only the signature is still to come. It is never sent
+/// again, and the next call sees it.
+#[test]
+fn a_set_that_waits_for_its_signature() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Unsigned].into();
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::Unsigned { epoch: 2 });
+    assert_eq!((s.outside().sent.len(), s.outside().stored.len()), (1, 1));
+
+    // Until the tree has it, nothing is checked against the one before.
+    s.outside_mut().stuck = Some(1);
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::AUTHORIZATION));
+    assert!(stop.retry_after.is_some());
+    assert_eq!(s.outside().sent.len(), 1);
+    s.outside_mut().stuck = None;
+    assert_eq!(dave().make(&mut s), Ok(3));
+    assert!(is_there(&s, 1) && is_there(&s, 2));
+    well_formed(&s);
+}
+
+/// After its own set, too, the tree has to come up to it first. But not for
+/// ever: its next set has the epoch in it, which protects it.
+#[test]
+fn a_tree_that_stays_behind() {
+    let mut s = service();
+    assert_eq!(dave().make(&mut s), Ok(2));
+    s.outside_mut().stuck = Some(1);
+    let wait = Refusal::NotNow(WaitsFor::AUTHORIZATION);
+    assert_eq!(dave().make(&mut s).unwrap_err().why, wait);
+    s.outside_mut().now = BEHIND - Duration::from_nanos(1);
+    assert_eq!(dave().make(&mut s).unwrap_err().why, wait);
+    s.outside_mut().now = BEHIND;
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
+    assert_eq!(s.outside().stored.len(), 1);
+    s.outside_mut().stuck = None;
+    assert_eq!(dave().make(&mut s), Ok(3));
+    well_formed(&s);
+}
+
+/// The answer was lost. The tree says whether the set is in it.
+#[test]
+fn a_lost_answer_is_looked_up() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Lost { stored: true }].into();
+    assert_eq!(dave().make(&mut s), Ok(2));
+    assert_eq!((s.outside().sent.len(), s.outside().stored.len()), (1, 1));
+    assert!(is_there(&s, 1) && !is_there(&s, 2));
+
+    // For every sort of change, since each is looked up in its own way.
+    let mut s = service();
+    let path = give(&mut s, &Give::to(person(DAVE)));
+    put_policy(
+        "ours",
+        "permit (principal in aspis::group::\"h\", action, resource is org::example::box);",
+    )
+    .make(&mut s)
+    .unwrap();
+    let all = [
+        revoke(&[path]),
+        start_over(object(1)),
+        remove_policy(&s, "ours", false),
+        remove_template(&shaker().2),
+    ];
+    for change in all {
+        s.outside_mut().fates = [Fate::Lost { stored: true }].into();
+        let sent = s.outside().sent.len();
+        assert_eq!(change.make(&mut s), Ok(s.outside().epoch), "{change:?}");
+        assert_eq!(s.outside().sent.len(), sent + 1);
+    }
+    well_formed(&s);
+}
+
+/// It wasn't stored, as far as anybody knows: no epoch came. So nobody knows,
+/// and it isn't sent again by itself.
+#[test]
+fn a_lost_answer_that_nobody_can_look_up() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Lost { stored: false }].into();
+    assert_eq!(dave().make(&mut s).unwrap_err().why, Refusal::Unfinished);
+    assert_eq!(s.outside().sent.len(), 1);
+    // The next call looks at the tree first, and goes on if it is as it was.
+    assert_eq!(dave().make(&mut s), Ok(2));
+    assert!(is_there(&s, 1) && !is_there(&s, 2));
+
+    // Stored, but this node doesn't have it yet.
+    let mut s = service();
+    s.outside_mut().stuck = Some(1);
+    s.outside_mut().fates = [Fate::Lost { stored: true }].into();
+    assert_eq!(dave().make(&mut s).unwrap_err().why, Refusal::Unfinished);
+    // Asked again too early, the set names an epoch that is taken.
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::OTHERS));
+    assert_eq!(s.outside().stored.len(), 1);
+    well_formed(&s);
+}
+
+/// The answer was lost, nothing was stored, and another set has that epoch.
+/// Then it is certain, and the change is checked and sent again.
+#[test]
+fn a_lost_answer_whose_epoch_another_took() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Lost { stored: false }].into();
+    // The other one is there when the tree is read.
+    let (path, record) = realm::active(person(1_000), &[]);
+    let was = None;
+    let other = vec![Change::Put { path, record, was }];
+    s.outside_mut().after_lost = Some(other);
+    assert_eq!(dave().make(&mut s), Ok(3));
+    assert_eq!((s.outside().sent.len(), s.outside().stored.len()), (2, 1));
+    assert!(is_there(&s, 1));
+
+    // Two later epochs: the one in the middle can't be told any more.
+    let mut s = service();
+    s.outside_mut().fates = [Fate::Lost { stored: false }].into();
+    let of = |n| {
+        let (path, record) = realm::active(person(n), &[]);
+        let was = None;
+        Change::Put { path, record, was }
+    };
+    s.outside_mut().after_lost = Some(vec![of(1_000)]);
+    s.outside_mut().and_then = Some(vec![of(1_001)]);
+    assert_eq!(dave().make(&mut s).unwrap_err().why, Refusal::Unfinished);
+    assert_eq!((s.outside().sent.len(), s.outside().stored.len()), (1, 0));
+    well_formed(&s);
+}
+
+/// A limit on how often sets come: until it is over, no other set that adds
+/// something is sent. **Revoking goes on.**
+#[test]
+fn not_now_is_kept_to() {
+    let mut s = service();
+    let path = give(&mut s, &Give::to(person(DAVE)));
+    let wait = Duration::from_secs(30);
+    s.outside_mut().fates = [Fate::NotNow(WaitsFor::RATE, Some(wait))].into();
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::RATE));
+    assert_eq!(stop.retry_after, Some(wait));
+    let sent = s.outside().sent.len();
+
+    s.outside_mut().now += Duration::from_secs(10);
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::RATE));
+    assert_eq!(stop.retry_after, Some(Duration::from_secs(20)));
+    assert_eq!(s.outside().sent.len(), sent);
+    revoke(&[path]).make(&mut s).unwrap();
+    s.outside_mut().now += Duration::from_secs(20);
+    dave().make(&mut s).unwrap();
+
+    // Another reason to wait holds nothing back.
+    s.outside_mut().fates = [Fate::NotNow(WaitsFor::AUTHORIZATION, None)].into();
+    let stop = dave().make(&mut s).unwrap_err();
+    assert_eq!(stop.why, Refusal::NotNow(WaitsFor::AUTHORIZATION));
+    assert_eq!(stop.retry_after, Some(SOON));
+    dave().make(&mut s).unwrap();
+    well_formed(&s);
+}
+
+/// A full disk, and a refusal that shows a fault here, which the log hears of
+/// and the caller only as `internal`.
+#[test]
+fn no_space_and_a_fault() {
+    let mut s = service();
+    s.outside_mut().fates = [Fate::NoSpace, Fate::Fault].into();
+    assert_eq!(dave().make(&mut s).unwrap_err().why, Refusal::NoSpace);
+    assert!(s.outside().lines.is_empty());
+    assert_eq!(dave().make(&mut s).unwrap_err().why, Refusal::Internal);
+    let [line] = &s.outside().lines[..] else {
+        panic!("{:?}", s.outside().lines)
+    };
+    assert!(line.contains("refused a checked set"), "{line}");
+    assert!(s.outside().stored.is_empty());
+}
