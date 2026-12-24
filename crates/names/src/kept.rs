@@ -53,6 +53,7 @@
 //! for this run ([`Backing::lost`]), and all others go on.
 
 pub mod clients;
+pub mod serve;
 
 use aspis_call::limits::Timing;
 use aspis_interfaces::aspis::{

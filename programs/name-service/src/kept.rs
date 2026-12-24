@@ -6,9 +6,10 @@
 //! production build gets it once the key service can say which authority the
 //! node has. Until then a test gives one ([`crate::authority`]).
 //!
-//! What it does is `aspis_names`': [`Kept`] calls the servers, [`Begin`] finds
-//! and reads the directories, and [`turn`] takes one message or one piece of
-//! that. This gives them three clients and the memory for long messages:
+//! What it does is `aspis_names`': [`Kept`] calls the servers, and
+//! [`serve`](aspis_names::kept::serve::serve) is the loop, which also finds
+//! and reads the directories. This gives them three clients and the memory for
+//! long messages:
 //!
 //! | The capability | Of whom | For |
 //! |---|---|---|
@@ -28,22 +29,20 @@
 //! line has a name in it, and none comes for each message: a client could
 //! fill the log otherwise. The boot test waits for some of these lines.
 
-use aspis_call::MAX_INLINE;
 use aspis_driver::server::offer_lifecycle;
 use aspis_driver::{Process, limit, say};
 use aspis_interfaces::aspis::{sequence::v1 as sequence, store::v1 as store};
 use aspis_names::kept::clients::{Drawn, LONG, Sequence, Store};
+use aspis_names::kept::serve::{self, News};
 use aspis_names::kept::{CHANGE_MS, Kept, NoNumbers, Trouble};
-use aspis_names::server::{Directories, LIMITS, Names, Roles, SERVED, turn};
-use aspis_names::start::{Start as Begin, Told, Why};
+use aspis_names::server::{Directories, LIMITS, Names, Roles, SERVED};
+use aspis_names::start::{Told, Why};
 use aspis_rt::handoff::InPlace;
 use aspis_rt::kernel::Memory;
 use aspis_rt::slots::CSlot;
 use aspis_rt::untyped::Object;
 use aspis_rt::window::{Copier, Rw};
-use aspis_session::{
-    Binder, Buffer, Kernel as _, Long, Parts, Rt, Session, Stop, Turn, Until, Want,
-};
+use aspis_session::{Binder, Buffer, Kernel as _, Long, Parts, Rt, Session, Until, Want};
 use idl_rt::cap::CapArg;
 use idl_rt::kernel::Slot;
 
@@ -62,7 +61,6 @@ const LONG_PAGES: u64 = LONG as u64 / 4_096;
 static ANSWER: InPlace<[u8; LONG]> = InPlace::new([0; LONG]);
 
 type Backing<'s> = Kept<Store<'s, Rt>, Sequence<'s, Rt>, Drawn<'s, Rt>, Rt>;
-type Stored<'t, 's> = Directories<'t, 's, Rt, Backing<'s>>;
 
 /// Whether this entry's directories are stored.
 pub fn is_given(p: &Process<'_, '_>) -> bool {
@@ -159,43 +157,20 @@ pub fn serve(p: &mut Process<'_, '_>) {
     let mut node = TestNode::read(p.text(ARGUMENT));
     let free = (space.available(), p.start.untyped.free() >> 10);
     say!(p, "stored: {} slots and {} KiB are free", free.0, free.1);
-    let why = answer(p, &mut names, &mut directories, &mut node);
-    match why {
+    let timing = p.caller.timing;
+    let news = |n| say(p, n);
+    match serve::serve(&mut names, &mut directories, &mut node, timing, news) {
         Some(why) => say!(p, "the server stopped: {why:?}"),
         None => say!(p, "ends itself: only another run can read what is stored"),
     }
 }
 
-/// The loop. None when the program has to end itself.
-fn answer<'s>(
-    p: &Process<'s, '_>,
-    names: &mut Names<'s>,
-    directories: &mut Stored<'_, 's>,
-    node: &mut TestNode,
-) -> Option<Stop> {
-    let mut begin = Begin::new(p.caller.timing);
-    let mut buf = [0; MAX_INLINE];
-    let (mut last, mut strange) = (Told::Nothing, false);
-    loop {
-        let (came, told) = turn(names, directories, &mut begin, node, &mut buf);
-        if told != Told::Nothing && told != last {
-            tell(p, told);
-            last = told;
-        }
-        if begin.strange().is_some() && !strange {
-            strange = true;
-            say!(p, "one of its objects is no directory");
-        }
-        while let Some(t) = directories.backing_mut().trouble() {
-            trouble(p, t);
-        }
-        if let Turn::Stop(why) = came {
-            return Some(why);
-        }
-        // The answer to the message has gone out.
-        if directories.must_end() {
-            return None;
-        }
+/// A line of the log.
+fn say(p: &Process<'_, '_>, news: News) {
+    match news {
+        News::Start(told) => tell(p, told),
+        News::Strange => say!(p, "one of its objects is no directory"),
+        News::Trouble(t) => trouble(p, t),
     }
 }
 

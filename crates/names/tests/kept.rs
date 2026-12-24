@@ -31,6 +31,7 @@ use aspis_names::{
         self, CHANGE_MS, COMMIT_MS, Kept, LONGEST_TURN_MS, NoNumbers, Randoms, Storage, Trouble,
         Why,
         clients::{Drawn, Sequence, Store},
+        serve::{News, serve},
     },
     start::{self, Authority, Start, Told},
     stored::{Backing, IN_PAGE, LISTED, Listed, MARK, MARKED, OWN_PAGES, PAGE, SLOTS},
@@ -1129,19 +1130,8 @@ fn a_revert_that_is_owed_for_long() {
 #[test]
 fn a_clients_deadline_is_its_own() {
     let w = world();
-    let tree: &'static mut Tree = Box::leak(Box::new(Tree::VACANT));
-    tree.start_waiting(COUNT);
     let plan: Rc<Plan> = Rc::default();
-    let p = Place::on(w.node.clone(), tree, |p| {
-        let (of, numbers, bits) = w.parts(p, Bits::default());
-        let node = w.node.clone();
-        let faulty = Faulty {
-            of,
-            node,
-            plan: plan.clone(),
-        };
-        Kept::new(faulty, numbers, bits, p.k.clone(), T)
-    });
+    let p = served(&w, &plan);
     let mut begun = Start::new(T);
     for _ in 0..20 {
         if let Some(due) = begun.due() {
@@ -1173,6 +1163,167 @@ fn a_clients_deadline_is_its_own() {
     plan.end();
     assert!(!p.service.borrow().must_end());
     assert_eq!(root.walk("late"), Ok(At::Object(object(1))));
+}
+
+// ---- The loop of the program ---------------------------------------------------------
+
+/// The authority that the node may have.
+struct Asked(Option<Uuid>);
+
+impl Authority for Asked {
+    fn node(&mut self) -> Option<Uuid> {
+        self.0
+    }
+}
+
+type Stored = Kept<Faulty, Sequence<'static, Thread>, Bits, Thread>;
+
+/// The service over the node's store, with a tree that waits for its start.
+fn served(w: &World, plan: &Rc<Plan>) -> Place<Stored> {
+    let tree: &'static mut Tree = Box::leak(Box::new(Tree::VACANT));
+    tree.start_waiting(COUNT);
+    Place::on(w.node.clone(), tree, |p| {
+        let (of, numbers, bits) = w.parts(p, Bits::default());
+        let faulty = Faulty {
+            of,
+            node: w.node.clone(),
+            plan: plan.clone(),
+        };
+        Kept::new(faulty, numbers, bits, p.k.clone(), T)
+    })
+}
+
+/// The endpoint is gone at the receive after `n` more.
+fn gone_after(k: &Thread, n: u32) {
+    let of = k.clone();
+    let next = move || {
+        if n == 0 {
+            return Some(Fault::Gone);
+        }
+        gone_after(&of, n - 1);
+        None
+    };
+    k.before(|o| matches!(o, Op::Recv), next);
+}
+
+/// What the loop tells in so many turns.
+fn news(w: &World, node: Option<Uuid>, turns: u32) -> Vec<News> {
+    let p = served(w, &Rc::default());
+    gone_after(&p.server.k, turns);
+    let mut all = Vec::new();
+    let end = serve(
+        &mut p.names.borrow_mut(),
+        &mut *p.service.borrow_mut(),
+        &mut Asked(node),
+        T,
+        |n| all.push(n),
+    );
+    assert!(end.is_some(), "{all:?}");
+    all
+}
+
+/// The loop runs a hundred turns, and says each thing once.
+#[test]
+fn the_loop_tells_each_thing_once() {
+    use News::{Start, Strange, Trouble as Bad};
+    let w = world();
+    assert_eq!(news(&w, None, 100), [Start(Told::NoAuthority)]);
+    // The root is made in the first run, and found in the next.
+    let all = news(&w, Some(node()), 100);
+    let ready = Start(Told::Ready {
+        directories: 1,
+        others: 0,
+    });
+    let [Start(Told::Authority(_)), Start(Told::Made(root)), last] = all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(last, ready);
+    let all = news(&w, Some(node()), 100);
+    let known = Start(Told::Authority(node()));
+    assert_eq!(all, [known, Start(Told::Found(root)), ready]);
+    // Storage never has numbers for the root, and is asked again and again.
+    let all = news(&World::new(), Some(node()), 100);
+    let [first, Start(Told::NotMade(_)), Bad(cause)] = all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(first, known);
+    assert_eq!(cause, Trouble::Numbers(NoNumbers::NoSuchAuthority));
+    // An object of the service's that is no directory.
+    let w = world();
+    w.store(|s| {
+        let of = ObjectId::from_octets(object(1));
+        s.create(of, kept::MANAGER, 0).unwrap();
+        s.commit(&[of]).unwrap();
+    });
+    let all = news(&w, Some(node()), 100);
+    let [first, Start(Told::GaveUp(_)), Strange] = all[..] else {
+        panic!("{all:?}");
+    };
+    assert_eq!(first, known);
+}
+
+/// Nobody knows whether a commit was made. The loop ends, once the message
+/// that it took has its answer, and takes no other.
+#[test]
+fn the_loop_ends_after_an_answer() {
+    let w = world();
+    let plan: Rc<Plan> = Rc::default();
+    let p = served(&w, &plan);
+    let mut begun = Start::new(T);
+    for _ in 0..20 {
+        if let Some(due) = begun.due() {
+            w.node.pass(due.saturating_sub(w.node.now()));
+            let mut service = p.service.borrow_mut();
+            service.go_on(&mut begun, &mut Known(node()));
+        }
+    }
+    assert_eq!(begun.due(), None);
+    let c = p.client(MOST);
+    let mut root = c.directory(MOST);
+    c.process.k.take_ops();
+    root.walk("d").unwrap_err();
+    // It is `[readonly]`, so each copy of it runs.
+    let ops = c.process.k.take_ops();
+    let walk = ops.iter().find_map(|o| match o {
+        Op::Call(s) => Some(s),
+        _ => None,
+    });
+    let walk = walk.unwrap();
+    let on = aspis_rt::slots::CSlot {
+        address: walk.on,
+        ..c.process.k.slot(1)
+    };
+    for unknown in [false, true] {
+        if unknown {
+            let done = Happens::Fails {
+                why: Why::Unsure,
+                done: true,
+            };
+            // One of a change's calls is its commit. Another that fails is
+            // made good, or the change is refused.
+            for call in 0..20 {
+                if !p.service.borrow().must_end() {
+                    plan.after(call, done);
+                    let _ = root.link(&format!("o{call}"), object(1));
+                }
+            }
+            plan.end();
+        }
+        assert_eq!(p.service.borrow().must_end(), unknown);
+        let posted = [(); 2].map(|()| c.process.k.post(on, &walk.octets));
+        gone_after(&p.server.k, 5);
+        let end = serve(
+            &mut p.names.borrow_mut(),
+            &mut *p.service.borrow_mut(),
+            &mut Asked(None),
+            T,
+            |_| {},
+        );
+        p.server.k.no_faults();
+        let answered = posted.map(|m| c.process.k.ended(m).is_some());
+        assert_eq!(end.is_none(), unknown);
+        assert_eq!(answered, [true, !unknown]);
+    }
 }
 
 // ---- A disk that is full -------------------------------------------------------------
