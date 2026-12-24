@@ -1017,6 +1017,24 @@ pub fn events_seeds() -> Vec<(String, Vec<u8>)> {
                 a(1),
             ],
         ),
+        // Another keyboard still holds the key, so it doesn't go up. It repeats
+        // no more, and the accent doesn't wait for a letter.
+        (
+            "gap-of-one-of-two",
+            vec![
+                vec![op::LAYOUT],
+                keyboard(),
+                describe_as(1, KEYBOARD),
+                a(1),
+                keys(1, &[(A, 1)]),
+                vec![op::LOST, number::NEXT],
+                passes(clock::SECONDS, 1),
+                due(),
+                keys(0, &[(ACCENT, 1), (ACCENT, 0)]),
+                vec![op::LOST, number::NEXT],
+                keys(0, &[(E, 1), (E, 0)]),
+            ],
+        ),
         (
             "sessions",
             vec![
