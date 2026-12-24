@@ -10,6 +10,7 @@ use aspis_rpc::calls::limits::{BINDS_OF_GRANT, CALLS, DIAL_WAIT, IMPORTS, REMEMB
 use aspis_rpc::calls::{NoNode, State};
 use aspis_rpc::peers::Event;
 use aspis_rpc::peers::limits::SECOND;
+use callers::nodes::stand_in::StandIn;
 use callers::nodes::{MS, World};
 use callers::{Answered, Call, ECHO, Manager, On, Town, bind_body, body_of, who};
 use idl_rt::error::Outcome;
@@ -134,7 +135,7 @@ fn it_waits_for_a_connection() {
     assert_eq!(got.at, start + SECOND);
     assert_eq!(echo.borrow().sessions(), 0);
     // Nobody knows where the third one is.
-    let mut net = World::new(3);
+    let mut net = World::<StandIn>::new(3);
     net.add(who(0));
     net.add(who(1));
     let mut town = Town::of(net, 2);
@@ -585,7 +586,7 @@ fn a_client_that_gives_up_seventeen_calls() {
 
 #[test]
 fn one_node_fills_the_manager_and_another_goes_on() {
-    let mut net = World::new(15);
+    let mut net = World::<StandIn>::new(15);
     for i in 0..3 {
         net.add(who(i));
     }

@@ -260,7 +260,12 @@ pub(super) enum Read {
 
 impl Reading {
     pub(super) fn new() -> Reading {
-        Reading::Head(HeadReader::new(BODY_LIMIT))
+        Reading::within(BODY_LIMIT)
+    }
+
+    /// A frame whose body has at most so many octets.
+    pub(super) fn within(limit: u32) -> Reading {
+        Reading::Head(HeadReader::new(limit))
     }
 
     /// Reads what there is. `place` is the peer's, taken or not.

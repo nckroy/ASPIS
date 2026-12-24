@@ -96,6 +96,14 @@ name = "calls"
 path = "tests/calls.rs"
 
 [[test]]
+name = "first"
+path = "tests/first.rs"
+
+[[test]]
+name = "first_random"
+path = "tests/first_random.rs"
+
+[[test]]
 name = "sessions"
 path = "tests/sessions.rs"
 

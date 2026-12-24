@@ -66,6 +66,9 @@ pub struct Credentials {
     pub root: TrustAnchor,
     /// This node's certificate and then those of the CAs, in DER.
     pub chain: Vec<Vec<u8>>,
+    /// The root's own certificate in DER, if this node answers the first
+    /// calls of others (ADR 0095). The realm's founding node does.
+    pub first_calls: Option<Vec<u8>>,
 }
 
 /// This node's own certificates and its operational key. Production has

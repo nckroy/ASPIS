@@ -80,6 +80,23 @@ impl Gate {
         self.recent.push((coming, now));
         Some(coming)
     }
+
+    /// Whether a node at a known address, which began a handshake in its own
+    /// place, may have the strangers' in its stead. `open` are the others'.
+    pub(super) fn as_a_stranger(&mut self, now: u64, coming: &mut Coming, open: &[Coming]) -> bool {
+        let recent = self.recent.iter();
+        let recent = recent.filter(|(_, at)| now.saturating_sub(*at) < BETWEEN);
+        let mut taken = open.iter().chain(recent.map(|(c, _)| c));
+        if taken.any(|c| c.owner.is_none()) {
+            return false;
+        }
+        // It is remembered as the stranger that it is, and only once.
+        for (c, _) in self.recent.iter_mut().filter(|(c, _)| c == coming) {
+            c.owner = None;
+        }
+        coming.owner = None;
+        true
+    }
 }
 
 #[cfg(test)]

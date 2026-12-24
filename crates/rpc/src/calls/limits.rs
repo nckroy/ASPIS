@@ -87,6 +87,11 @@ pub const LONG_OUT: u64 = LONG_IN;
 pub const PIECE: usize = 16 * 1024;
 pub const PIECES: usize = 4;
 
+/// The longest request of a node's first call, and the longest answer to it:
+/// those of `aspis.ca/1`.
+pub const FIRST_REQUEST: u32 = 32 * 1024;
+pub const FIRST_ANSWER: u32 = 192 * 1024;
+
 /// Messages between network servers that wait for one node to take them. One
 /// that takes none of so many isn't working.
 pub const NOTES: usize = 128;

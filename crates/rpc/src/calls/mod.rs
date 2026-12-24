@@ -67,6 +67,7 @@
 
 mod came;
 mod exports;
+pub mod first;
 pub mod limits;
 mod local;
 mod out;
@@ -218,6 +219,8 @@ pub struct Held {
     pub notes: usize,
     /// Badges that are to be taken back.
     pub releases: usize,
+    /// Other nodes' first calls, and this one's own: 1 of each at most.
+    pub first: [usize; 2],
 }
 
 /// What stays of a request's header while it waits.
@@ -251,6 +254,8 @@ struct Busy<C> {
     exports: Vec<(ObjectId, u64)>,
     /// How often the session that it closes couldn't be closed before.
     tries: u32,
+    /// It is for a node's first call.
+    first: bool,
 }
 
 /// A session of this node's that is to be closed, and whose manager didn't
@@ -271,6 +276,7 @@ impl<C> Default for Busy<C> {
             uses: Vec::new(),
             exports: Vec::new(),
             tries: 0,
+            first: false,
         }
     }
 }
@@ -289,6 +295,7 @@ pub struct Calls<L: Local> {
     exports: BTreeMap<(ObjectId, u64), Export<L::Cap>>,
     returned: Vec<Returned>,
     came: Vec<Came<L::Cap>>,
+    first: first::First<L::Cap>,
     seats: [Seat; PEERS],
     workers: [Option<Busy<L::Cap>>; WORKERS],
     /// Sessions whose peer has gone or given them up.
@@ -336,6 +343,7 @@ impl<L: Local> Calls<L> {
             exports: BTreeMap::new(),
             returned: Vec::new(),
             came: Vec::new(),
+            first: first::First::default(),
             seats: [Seat::default(); PEERS],
             workers: core::array::from_fn(|_| None),
             closing: VecDeque::new(),
@@ -532,6 +540,7 @@ impl<L: Local> Calls<L> {
             closing: self.closing.len() + self.unclosed.len(),
             notes: self.notes.len(),
             releases: self.releases.len(),
+            first: self.has_first().map(usize::from),
         }
     }
 
@@ -552,6 +561,9 @@ impl<L: Local> Calls<L> {
         self.stop_calls(peers);
         self.time_passes(peers, turn, local);
         self.start_work(turn.now, local);
+        // After those of the peers, who are known.
+        self.first_came(peers, turn, local, &mut pieces);
+        self.first_goes_out(peers, turn, local, &mut pieces);
         self.open_streams(peers, turn, local);
         self.write_requests(peers, turn.now, local, &mut pieces);
         self.write_answers(peers, local, &mut pieces);
@@ -579,6 +591,7 @@ impl<L: Local> Calls<L> {
             // Its calls wait for as long as they may. Whether anybody knows
             // where it is, is asked for each.
             Event::Unreachable { .. } => {}
+            Event::First { link, over } => self.first_heard(link, over),
             Event::Ended { node } => {
                 // An answer may still have come before.
                 self.end_calls_to(peers, turn, local, node);
@@ -689,6 +702,7 @@ impl<L: Local> Calls<L> {
         // Whoever has a worker now wakes this when it is done.
         let unclosed = self.unclosed.iter().filter(|_| self.may_close_again());
         let all = all.chain(unclosed.map(|u| u.from));
+        let all = all.chain(self.first_wake());
         all.chain(exports.map(|e| e.until)).min()
     }
 

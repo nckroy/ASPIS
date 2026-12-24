@@ -15,6 +15,7 @@ use aspis_x509::path::{Listings, NeedsTree};
 use aspis_x509::{Certificate, SerialNumber, UnixTime};
 
 use super::Why;
+use super::first::Three;
 use super::limits::{HANDSHAKE, SECOND, SILENCE};
 use super::strangers::Coming;
 use crate::frame::{Front, HeadReader};
@@ -34,6 +35,9 @@ pub enum Stage {
     Greeted,
     /// The peer's hello has come. Calls go on it.
     Confirmed,
+    /// A node's first call ([`super::Peers::dial_first`]), after its
+    /// handshake. It is no peer, and there is no hello.
+    First,
     /// Confirmed, and the peer has another connection, which stays. No new
     /// call goes on this one.
     Leaving,
@@ -152,9 +156,14 @@ pub(super) struct Link {
     pub(super) stage: Stage,
     /// Whether this node opened it.
     pub(super) dialed: bool,
+    /// It is for a node's first call, whose client nobody knows.
+    pub(super) first: bool,
+    /// What the server of this node's first call has shown.
+    pub(super) three: Option<Three>,
     /// Who this node was when it began, which is what the peer has seen.
     /// [`super::Peers::set_credentials`] may change that later.
-    pub(super) own: Own,
+    /// None if it showed nothing, at its first call.
+    pub(super) own: Option<Own>,
     /// The peer's certificate, once the verdict is there.
     pub(super) shown: Option<Shown>,
     /// Whose place among the handshakes it has, if another node began it.
@@ -197,11 +206,12 @@ pub(super) struct Link {
 pub(super) const LONGEST_HELLO: usize = Front::MAX_LEN + 16;
 
 impl Link {
-    /// `node` is whom this node dialed, and nobody if the other did.
+    /// `node` is whom this node dialed, if that is known.
     pub(super) fn new(
         id: LinkId,
         quic: Connection,
-        own: Own,
+        own: Option<Own>,
+        dialed: bool,
         node: Option<ObjectId>,
         now: u64,
     ) -> Link {
@@ -209,7 +219,9 @@ impl Link {
             id,
             quic,
             stage: Stage::Handshake,
-            dialed: node.is_some(),
+            dialed,
+            first: false,
+            three: None,
             own,
             shown: None,
             place: None,
@@ -234,10 +246,11 @@ impl Link {
 
     /// Which certificates both ends have shown: that of the node with the
     /// lower ID first. So both ends compare two connections in the same way.
-    pub(super) fn certificates(&self, node: ObjectId) -> [Option<Shown>; 2] {
-        let mut both = [(self.own.id, Some(self.own.shows)), (node, self.shown)];
-        both.sort_unstable_by_key(|(id, _)| *id);
-        both.map(|(_, shown)| shown)
+    pub(super) fn certificates(&self, node: ObjectId) -> [Option<(ObjectId, Option<Shown>)>; 2] {
+        let own = self.own.map(|o| (o.id, Some(o.shows)));
+        let mut both = [own, Some((node, self.shown))];
+        both.sort_unstable();
+        both
     }
 
     /// Whether the peer has all of this end's hello, so that it has confirmed

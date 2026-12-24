@@ -17,9 +17,13 @@ use aspis_quic::quinn_proto::{ClientConfig, ServerConfig, TimeSource, TransportC
 use aspis_quic::session::EndpointKey;
 use zeroize::Zeroizing;
 
-/// The name of the protocol in the handshake (ALPN). `aspis-enroll/1` (C36)
-/// and `aspis-time/1` (C34b) are reserved for others.
+/// The name of the protocol in the handshake (ALPN). `aspis-time/1` is
+/// reserved for C34b.
 pub const ALPN: &[u8] = b"aspis-rpc/1";
+/// That of a node's first call, where only the server shows certificates.
+pub const ENROLL: &[u8] = b"aspis-enroll/1";
+/// How many the server shows then: its own, the CA's and the root's.
+pub const THREE: usize = 3;
 
 /// The parts of an endpoint that its handshakes share.
 #[derive(Clone)]
@@ -35,8 +39,13 @@ pub struct Shared {
 pub trait Tls {
     /// What it makes of a chain of certificates, once for all handshakes.
     type Identity: Clone;
-    /// None if these octets can't be this node's certificates.
-    fn identity(&self, chain: &[Vec<u8>]) -> Option<Self::Identity>;
+    /// None if these octets can't be this node's certificates. With its
+    /// root's certificate a node also answers first calls, and shows that
+    /// one too. The second value says whether it does: the three may be too
+    /// long for a handshake.
+    fn identity(&self, chain: &[Vec<u8>], root: Option<&[u8]>) -> Option<(Self::Identity, bool)>;
+    /// Whoever makes a first call, and shows nothing.
+    fn stranger(&self) -> Self::Identity;
     /// For one connection that this node opens, with a seed that nothing
     /// else has.
     fn client(
@@ -64,9 +73,19 @@ pub struct Quic;
 impl Tls for Quic {
     type Identity = Arc<aspis_quic::Identity>;
 
-    fn identity(&self, chain: &[Vec<u8>]) -> Option<Self::Identity> {
-        let identity = aspis_quic::Identity::new(chain.to_vec(), ALPN);
-        identity.map(Arc::new)
+    fn identity(&self, chain: &[Vec<u8>], root: Option<&[u8]>) -> Option<(Self::Identity, bool)> {
+        let own = || aspis_quic::Identity::new(chain.to_vec(), ALPN);
+        let three = root.map(|root| {
+            let own = chain.iter().map(Vec::as_slice);
+            own.chain([root]).map(<[u8]>::to_vec).collect::<Vec<_>>()
+        });
+        let three = three.filter(|t| t.len() == THREE);
+        let both = three.and_then(|t| own()?.with_server_alone(t, ENROLL));
+        let first = both.is_some();
+        Some((Arc::new(both.or_else(own)?), first))
+    }
+    fn stranger(&self) -> Self::Identity {
+        Arc::new(aspis_quic::Identity::none(ENROLL))
     }
     fn client(
         &self,
