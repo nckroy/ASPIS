@@ -23,6 +23,7 @@ pub mod test_entries;
 pub mod test_keys;
 pub mod test_names;
 pub mod test_net;
+pub mod test_nts;
 pub mod test_rpc;
 pub mod test_store;
 pub mod test_time;

@@ -635,7 +635,7 @@ fn copy(from: impl Read, mut log: Option<fs::File>, at_once: bool, to: &mpsc::Se
 
 /// How long a node may take to turn itself off once its power key was pressed:
 /// far longer than a shutdown takes, and longer than one that waits for each
-/// server's whole time (`aspis.boot.manifest`'s phases, 93 s).
+/// server's whole time (`aspis.boot.manifest`'s phases, 95 s).
 const KEY_LIMIT: Duration = Duration::from_secs(120);
 
 /// A QEMU that [`start`] launched. Dropping it kills QEMU, so no exit

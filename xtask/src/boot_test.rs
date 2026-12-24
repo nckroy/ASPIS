@@ -141,7 +141,8 @@ enum Images {
     Watched,
     /// A critical entry, and no watchdog.
     Unwatched,
-    /// Production's own table, and clients of its servers (C73).
+    /// Production's own table but for `network-time`, and clients of its
+    /// servers (C73).
     Servers,
     /// The policy decision point, which asks itself (C26a).
     Pdp,
@@ -155,6 +156,9 @@ enum Images {
     PdpProduction,
     /// The IP server, what it needs, and its clients (C75).
     Net,
+    /// A node without a clock, and `network-time`, which asks the tests' time
+    /// servers for the date (C34c).
+    Nts,
     /// The network server as a node of the test realm, with a manager for
     /// another node, and a client of the other one's (C29).
     Rpc,
@@ -225,6 +229,7 @@ impl Images {
             | Images::TimeKept
             | Images::Servers
             | Images::Net
+            | Images::Nts
             | Images::EntropyLoad
             | Images::Keys
             | Images::KeysWait => 2,
@@ -277,6 +282,7 @@ impl Images {
             Images::PdpKeys => "pdp-keys",
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
+            Images::Nts => "nts",
             Images::Rpc => "rpc",
             Images::Time => "time",
             Images::Clock => "clock",
@@ -309,12 +315,14 @@ impl Images {
                 programs::NAMES_KEPT_TEST
             }
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
-            Images::Servers | Images::Key => programs::SERVERS_TEST,
+            Images::Servers => programs::SERVERS_TEST,
+            Images::Key => programs::POWER_KEY_TEST,
             Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
             Images::PdpKeys => programs::PDP_KEYS_TEST,
             // The policy decision point is the other flavor's ([`Images::build`]).
             Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
+            Images::Nts => programs::NTS_TEST,
             Images::Rpc => programs::RPC_TEST,
             Images::Time => programs::TIME_TEST,
             Images::Clock => programs::CLOCK_TEST,
@@ -2786,8 +2794,8 @@ const MEMORY_STOPPED: Run = Run {
 /// ADR 0081): the node goes off in order while its clients work. Every server
 /// that is asked to stop finishes: the storage server, whose volume then has all
 /// that was committed (C22), the drivers of the disk and of the PCIe bus, the
-/// display's, the name service, the time service, the IP server, and the
-/// entropy service, whose memory is cleared.
+/// display's, the name service, the time service, the IP server, the program
+/// that asks time servers, and the entropy service, whose memory is cleared.
 ///
 /// **Nothing that was committed is lost.** `kept` has its object from before the
 /// press, and [`KEY_AGAIN`], the disk's next boot, finds it.
@@ -2798,6 +2806,7 @@ const MEMORY_STOPPED: Run = Run {
 const KEY: Run = Run {
     require: &[
         KEY_OFF,
+        "shutdown: network-time: finished, after ",
         "shutdown: ip-server: finished, after ",
         TIME_FINISHED,
         "storage: formatted a new volume of 16384 blocks, generation ",
@@ -2812,7 +2821,7 @@ const KEY: Run = Run {
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: entropy's memory is cleared, after ",
-        "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "9 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     types: FIRST_START,
     store: Some(Store::Again(&KEY_AGAIN)),
@@ -2833,7 +2842,7 @@ const KEY_AGAIN: Run = Run {
         "kept: found what the last boot committed",
         "storage: the volume is finished, generation ",
         "shutdown: storage: finished, after ",
-        "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "9 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     limit_s: LONG,
     script_step: WHOLE_BOOT,
@@ -2866,6 +2875,7 @@ const FULL: Run = Run {
     require: &[
         KEY_OFF,
         "shutdown: keys: finished, after ",
+        "shutdown: network-time: finished, after ",
         "shutdown: ip-server: finished, after ",
         TIME_FINISHED,
         "shutdown: names: finished, after ",
@@ -2875,7 +2885,7 @@ const FULL: Run = Run {
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: keys's memory is cleared, after ",
-        "9 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "10 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     order: &[
         ("shutdown: keys: finished", "shutdown: storage: finished"),
@@ -3446,11 +3456,11 @@ const BOOTED: &str = "boot complete: 0 entries";
 
 /// The same of a production boot: the entropy service (C21), the memory server
 /// (C83), the device manager (C20b), the display driver (C24), the name service
-/// (C23), the time service (C34a), the IP server (C75) and the network server
-/// (C29), which a node with one core leaves out. With a store there is the
-/// storage server (C22) too. An entry counts only if it is ready in time.
+/// (C23), the time service (C34a), the IP server (C75), the program that asks
+/// time servers (C34c) and the network server (C29), which a node with one core
+/// leaves out. With a store there is the storage server (C22) too. An entry counts only if it is ready in time.
 fn production_booted(cores: u32, stores: bool) -> String {
-    let entries = 7 + u32::from(cores > 1) + u32::from(stores);
+    let entries = 8 + u32::from(cores > 1) + u32::from(stores);
     format!("boot complete: {entries} entries")
 }
 
@@ -6358,6 +6368,11 @@ pub fn net_image() -> Vec<u8> {
     image(Images::Net)
 }
 
+/// That of a boot that gets its date from time servers.
+pub fn nts_image() -> Vec<u8> {
+    image(Images::Nts)
+}
+
 /// That of a boot with a node of the test realm.
 pub fn rpc_image() -> Vec<u8> {
     image(Images::Rpc)
@@ -6446,6 +6461,7 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpKeys
         | Images::PdpProduction
         | Images::Net
+        | Images::Nts
         | Images::Rpc
         | Images::Time
         | Images::Clock
@@ -7869,11 +7885,7 @@ mod tests {
             assert!(
                 matches!(
                     r.images,
-                    Images::Devices
-                        | Images::Faults
-                        | Images::Servers
-                        | Images::Net
-                        | Images::Rpc
+                    Images::Devices | Images::Faults | Images::Servers | Images::Net | Images::Rpc
                 ),
                 "{}",
                 r.name

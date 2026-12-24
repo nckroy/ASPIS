@@ -68,6 +68,8 @@
 //! - [`Table::Full`]: production's table with the key service too
 //!   ([`crate::test_keys::full`]).
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
+//! - [`Table::Nts`]: a node whose date comes from time servers alone
+//!   (`crate::test_nts`; C34c).
 //! - [`Table::Rpc`]: the network server as a node of the test realm, with a
 //!   manager for the other node and a client of the other one's
 //!   (`crate::test_rpc`).
@@ -99,7 +101,8 @@ use crate::table::{
     condition, ready,
 };
 use crate::{
-    test_devices, test_display, test_keys, test_names, test_net, test_rpc, test_store, test_time,
+    test_devices, test_display, test_keys, test_names, test_net, test_nts, test_rpc, test_store,
+    test_time,
 };
 
 /// The program's name in the image.
@@ -162,6 +165,7 @@ pub enum Table {
     PdpKeys,
     PdpProduction,
     Net,
+    Nts,
     Rpc,
     Time,
     Clock,
@@ -182,7 +186,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 50] = [
+    pub const ALL: [Table; 51] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -222,6 +226,7 @@ impl Table {
         Table::PdpKeys,
         Table::PdpProduction,
         Table::Net,
+        Table::Nts,
         Table::Rpc,
         Table::Time,
         Table::Clock,
@@ -276,6 +281,7 @@ impl Table {
             Table::PdpKeys => "pdp-keys",
             Table::PdpProduction => "pdp-production",
             Table::Net => "net",
+            Table::Nts => "nts",
             Table::Rpc => "rpc",
             Table::Time => "time",
             Table::Clock => "clock",
@@ -333,6 +339,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction => Vec::new(),
             Table::Net => test_net::clients(),
+            Table::Nts => test_nts::clients(),
             Table::Rpc => test_rpc::clients(),
             Table::Time => test_time::clients(),
             Table::Clock => test_time::clock_client(),
@@ -399,7 +406,11 @@ impl Table {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 watched().into_iter().chain(clients).collect()
             }
-            Table::Servers | Table::Key => {
+            Table::Servers => {
+                let clients = self.whole().into_iter().map(|(_, e)| e);
+                without_network_time().chain(clients).collect()
+            }
+            Table::Key => {
                 let clients = self.whole().into_iter().map(|(_, e)| e);
                 entries::production().into_iter().chain(clients).collect()
             }
@@ -409,6 +420,7 @@ impl Table {
             Table::PdpKeys => vec![service::entropy(), pdp_keys()],
             Table::PdpProduction => vec![service::entropy(), with_a_key(pdp())],
             Table::Net => test_net::table(),
+            Table::Nts => test_nts::table(),
             Table::Rpc => test_rpc::table(),
             Table::Time => test_time::table(),
             Table::Clock => test_time::clock_table(),
@@ -495,6 +507,7 @@ impl Table {
             | Table::PdpKeys
             | Table::PdpProduction
             | Table::Net
+            | Table::Nts
             | Table::Rpc
             | Table::Time
             | Table::Clock
@@ -1249,9 +1262,18 @@ fn watched() -> [Entry; 2] {
     ]
 }
 
+/// Production's entries without `network-time`, which has a table of its own
+/// ([`Table::Nts`]). The runs of [`Table::Servers`] have the user network, and no
+/// image that could ask a server on the internet may have a way there.
+fn without_network_time() -> impl Iterator<Item = Entry> {
+    let all = entries::production().into_iter();
+    all.filter(|e| !e.is(entries::net::NETWORK_TIME))
+}
+
 /// The clients that keep a production image's servers busy: one of the fault
 /// runs', for the boot disk, and one for the memory server and the entropy
-/// service. All of production comes before them, with its watch over the node.
+/// service. All of production but `network-time` comes before them, with its
+/// watch over the node.
 /// The card's driver has the IP server, and takes one client at a time.
 ///
 /// So has the boot disk (`aspis.block`), and one of these reads it all the

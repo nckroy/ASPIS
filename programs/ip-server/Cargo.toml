@@ -32,8 +32,8 @@ bench = false
 # for the test flavor alone, and the program refuses it without
 # `cfg(aspis_test_build)`.
 test-flows = ["aspis-ip-server/test-flows"]
-# The two flows of network-time (C34c). xtask turns it on once an image has
-# that program, and none has it yet.
+# The two flows of network-time (C34c). xtask turns it on for every build of
+# this program, since every image with it may have that one too.
 time-flows = ["aspis-ip-server/time-flows"]
 
 [dependencies]

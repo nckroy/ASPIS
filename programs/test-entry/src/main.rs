@@ -440,6 +440,7 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"uses" => uses::run(p),
         b"timed/t-admin" => timed::t_admin::run(p),
         b"timed/t-clock" => timed::t_clock::run(p),
+        b"timed/t-date" => timed::t_date::run(p),
         b"timed/t-kept" => timed::t_kept::run(p),
         b"timed/t-flood" => timed::t_flood::run(p),
         b"timed/t-network" => timed::t_network::run(p),

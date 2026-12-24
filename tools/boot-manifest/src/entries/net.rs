@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The entries of the IP server, which owns the node's network card (ADR
-//! 0089, proposed; C75), and of the network server, which carries calls
-//! between nodes over it (ADR 0093, proposed; C29).
+//! The entries that need a network: the IP server, which owns the node's
+//! network card (ADR 0089, proposed; C75), `network-time`, which asks public
+//! time servers for the time (ADR 0088, rule 11, proposed; C34c), and the
+//! network server, which carries calls between nodes (ADR 0093, proposed;
+//! C29).
 //!
 //! **The IP server comes after everything that needs no network.** It waits for the
 //! PCIe driver, since the device manager has asked for the card's driver by
@@ -14,7 +16,13 @@
 //! **It is ready without a network,** and reports the detail 1 once it can
 //! be used.
 //!
-//! **The network server comes right after it,** and isn't started without it.
+//! **`network-time` comes after it,** and after the time service, since it has
+//! grants of both. It is ready before it has asked anybody, so no boot waits
+//! for the internet. It ends no boot either: a node without a network, or
+//! without an answer, goes on without a date.
+//!
+//! **The network server comes last,** since it does nothing without a date, and
+//! isn't started without the IP server.
 //! A node with one core leaves it out: the full system needs two cores or
 //! more. It is ready without an identity, a date or a peer, and does nothing until
 //! it has them. No manager is given to other nodes yet: whoever adds a grant
@@ -22,9 +30,8 @@
 
 use aspis_devices::entries::PCIE;
 use aspis_interfaces::aspis::entropy::v1 as entropy;
-use aspis_interfaces::aspis::net::link::v1 as link;
-use aspis_interfaces::aspis::net::udp::v1 as udp;
-use aspis_interfaces::aspis::time::v1 as time;
+use aspis_interfaces::aspis::net::{link::v1 as link, udp::v1 as udp};
+use aspis_interfaces::aspis::time::{control::v1 as control, v1 as time};
 use aspis_ip_server::serving::{BUDGET_US, CORE, ENDPOINT, PERIOD_US, PRIORITY};
 use aspis_net::policy;
 use aspis_network_server::serving as peers;
@@ -60,7 +67,7 @@ const STOPS_MS: u32 = 5_000;
 const PEERS_READY_WITHIN_MS: u32 = 30_000;
 
 pub fn entries() -> Vec<Entry> {
-    vec![ip_server(), network_server()]
+    vec![ip_server(), network_time(), network_server()]
 }
 
 /// The IP server. When it ends, it is started again, and its keep page gives
@@ -96,6 +103,69 @@ pub fn ip_server() -> Entry {
         .lifecycle()
         .liveness_ms(LIVENESS_MS)
         .stop_within_ms(STOPS_MS)
+        .stops(StopPhase::Server)
+}
+
+/// The program that asks public time servers, and its executable's name.
+pub const NETWORK_TIME: &str = "network-time";
+
+/// Its flows, by the IP server's roles (`aspis_net::policy`, whose rows
+/// `TIME_DATAGRAMS` and `TIME_SEGMENTS` a build has with `time-flows`. This tool
+/// builds without that feature, so a test compares the numbers).
+const DATAGRAMS: u32 = 4;
+const SEGMENTS: u32 = 5;
+
+/// The pages that a run may use. It never borrows. Of these its heap has 256.
+const TIME_PAGES: u32 = 1_024;
+
+/// In how long it must answer that it still takes calls, more than twice its
+/// longest turn: 15 s in the library, 5 s more for a draw of random octets,
+/// and a second to come round.
+const TIME_LIVENESS_MS: u32 = 60_000;
+/// How long it may take over a `stop`. It has nothing to save. If the `stop`
+/// comes in the middle of a longer turn, the root server ends it then, and
+/// nothing is lost.
+const TIME_STOPS_MS: u32 = 2_000;
+
+/// The program that asks public time servers. **It has 2% of core 3, below all
+/// that it calls,** so its cryptography takes nothing from them. When it ends
+/// it is started again, and asks from the beginning. The node goes on without
+/// it.
+///
+/// The time service knows by the grant's group that what it says comes from
+/// public servers, and it may say nothing else.
+pub fn network_time() -> Entry {
+    let flow = |e: Entry, name: &str, role: u32| {
+        let all = vec![allows(udp::ID, udp::META.major, Some(&["use"]))];
+        e.grant(name, IP_SERVER, ENDPOINT, Some(role), all)
+    };
+    let clock = |e: Entry, name: &str, allowed| {
+        let endpoint = aspis_time::service::ENDPOINT;
+        e.grant(name, TIME, endpoint, None, vec![allowed])
+    };
+    let thread = Thread::on(3).priority(100).budget_us(2_000, 100_000);
+    let e = Entry::server(NETWORK_TIME, NETWORK_TIME)
+        .waits_for(condition(GATE))
+        .thread(thread)
+        .serves_on_another_thread("lifecycle", 100);
+    let e = flow(flow(e, "datagrams", DATAGRAMS), "segments", SEGMENTS);
+    let read = allows(time::ID, time::META.major, Some(&["read"]));
+    let network = allows(control::ID, control::META.major, Some(&["network"]));
+    clock(clock(e, "time", read), "control", network)
+        .grant(
+            "entropy",
+            ENTROPY,
+            MAIN,
+            None,
+            vec![allows(entropy::ID, entropy::META.major, Some(&["draw"]))],
+        )
+        .route("log", Resource::LogWrite)
+        .pages(TIME_PAGES, TIME_PAGES)
+        .ready_within_ms(READY_WITHIN_MS)
+        .may_be_late()
+        .lifecycle()
+        .liveness_ms(TIME_LIVENESS_MS)
+        .stop_within_ms(TIME_STOPS_MS)
         .stops(StopPhase::Server)
 }
 

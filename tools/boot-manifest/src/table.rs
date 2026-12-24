@@ -38,7 +38,7 @@ pub const STOP_WITHIN_MS: u32 = 5_000;
 /// The times of the phases of a shutdown.
 pub type Phases = [u32; consts::PHASES as usize];
 /// How long each phase of a shutdown may take, in milliseconds, in the order
-/// of ADR 0081, rule 4: 93 s in all.
+/// of ADR 0081, rule 4: 95 s in all.
 ///
 /// In QEMU on a laptop, on 1, 4 and 8 cores, the servers' phase took up to
 /// 1,066 ms, the devices' 327, storage's 1,431 and the secrets' 318. A machine for
@@ -47,13 +47,13 @@ pub type Phases = [u32; consts::PHASES as usize];
 /// makes use of what is over, so it costs nothing.
 ///
 /// The servers' phase has room for all that production's servers and the key
-/// service may take together, 21 s, and for the 2 s that the network server is
+/// service may take together, 23 s, and for the 2 s that the network server is
 /// to have once it says goodbye to its peers.
 pub const PHASES_MS: Phases = [
     // Announce.
     500,    // Workloads.
     2_000,  // Servers: a usual turn of storage, for what they commit.
-    23_000, // Storage: its longest turn, the seed, and the checkpoint.
+    25_000, // Storage: its longest turn, the seed, and the checkpoint.
     45_000, 5_000, 10_000, // Devices.
     5_000,  // Secrets.
     2_000,  // Power.

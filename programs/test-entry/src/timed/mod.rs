@@ -3,7 +3,8 @@
 
 //! The time service's clients, over `aspis.time/1` and
 //! `aspis.time.control/1` (C34a; ADR 0088). [`t_clock`] is the client of the
-//! test with a hardware clock, and [`t_kept`] of the one with a disk too. The
+//! test with a hardware clock, [`t_kept`] of the one with a disk too, and
+//! [`t_date`] of the ones whose date comes from time servers. The
 //! others' has none: [`t_admin`] plays one,
 //! and the person who vouches for it.
 //!
@@ -13,6 +14,7 @@
 
 pub mod t_admin;
 pub mod t_clock;
+pub mod t_date;
 pub mod t_flood;
 pub mod t_kept;
 pub mod t_network;

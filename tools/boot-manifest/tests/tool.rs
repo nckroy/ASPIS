@@ -168,8 +168,9 @@ fn the_production_table_passes() {
 /// last steps, and of those since that have the time service, the IP server and
 /// the key service too, with other work on the machine. A longer time that
 /// somebody sees belongs here. Storage's was in a test image.
-const LONGEST_STOPS_MS: [(&str, u32); 9] = [
+const LONGEST_STOPS_MS: [(&str, u32); 10] = [
     ("keys", 953),
+    ("network-time", 400),
     ("ip-server", 910),
     ("time", 882),
     ("names", 405),
@@ -323,6 +324,7 @@ fn the_boot_tests_tables_pass() {
         test_rpc::PROGRAM,
         entries::time::TIME_SERVICE,
         "pl031",
+        entries::net::NETWORK_TIME,
         entries::names::PROGRAM,
         entries::keys::PROGRAM,
     ];
@@ -506,9 +508,8 @@ fn the_memory_servers_row() {
 }
 
 /// The name service looks for its endpoint by the row's name, and has no
-/// other capability of its own. In production only the time service, the
-/// clock's driver, the IP server and the network server come after it, and it
-/// starts once the entropy gate is open.
+/// other capability of its own. In production only what keeps the date and what
+/// needs a network come after it, and it starts once the entropy gate is open.
 #[test]
 fn the_name_services_row() {
     let program = entries::names::PROGRAM;
@@ -518,12 +519,13 @@ fn the_name_services_row() {
         .iter()
         .map(|e| e.name.to_string())
         .collect();
-    let at = order.len().checked_sub(5).expect("five at least");
+    let at = order.len().checked_sub(6).expect("six at least");
     let after = [
         entries::names::NAMES,
         "time",
         "pl031",
         "ip-server",
+        "network-time",
         "network-server",
     ];
     assert_eq!(order[at..], after);
@@ -579,6 +581,7 @@ fn a_server_has_room_for_its_grants() {
     let storage = aspis_storage::wire::LIMITS.grants;
     let network = aspis_ip_server::serving::LIMITS.grants;
     let keys = aspis_key_sessions::wire::LIMITS.grants;
+    let time = aspis_time::service::LIMITS.grants;
     let tables = Table::ALL.map(|t| (t.name(), t.manifest()));
     let production = [("production", manifest(entries::production()))];
     for (table, m) in production.into_iter().chain(tables) {
@@ -588,6 +591,7 @@ fn a_server_has_room_for_its_grants() {
                 entries::storage::PROGRAM => storage,
                 entries::net::IP_SERVER => network,
                 entries::keys::PROGRAM => keys,
+                entries::time::TIME_SERVICE => time,
                 _ => continue,
             };
             let clients = m.entries.iter();
@@ -1010,10 +1014,11 @@ fn the_ip_servers_row() {
     assert_eq!(e.jobs.keep_pages, 1);
     let at = |name: &str| find(&m, name).thread.priority;
     assert!(at("ip-server") > 127 && at("ip-server") < at("virtio-net"));
-    // Only its client comes after it, and it doesn't hold the boot or the
+    // Only its two clients come after it, and it doesn't hold the boot or the
     // node.
-    let names: Vec<String> = m.entries.iter().map(|e| e.name.to_string()).collect();
-    assert!(names.ends_with(&["ip-server".into(), "network-server".into()]));
+    let after = m.entries.iter().skip_while(|e| &*e.name != "ip-server");
+    let after: Vec<String> = after.map(|e| e.name.to_string()).collect();
+    assert_eq!(after, ["ip-server", "network-time", "network-server"]);
     assert_eq!(e.on_late, OnLate::GoOn);
     assert!(!e.critical && e.class == types::Class::Restart);
     // The root server asks it, and gives it more than twice its longest turn.
@@ -1120,6 +1125,110 @@ fn production_gives_nothing_to_other_nodes() {
         assert!(e.grants.iter().all(|g| !g.remote), "{:?}", e.name);
         assert!(e.serves.iter().all(|s| !s.remote), "{:?}", e.name);
     }
+}
+
+/// The program that asks time servers looks for what its row gives by the
+/// row's names, runs below all that it calls with the share that the row
+/// has, and is given the two flows that the IP server has for it.
+#[test]
+fn the_network_times_row() {
+    let m = manifest(entries::production());
+    let e = find(&m, "network-time");
+    let main = programs_dir().join("network-time/src/main.rs");
+    let text = std::fs::read_to_string(main).expect("read");
+    assert!(text.contains("run_unbound(start, \"network-time\","));
+    let grants: Vec<String> = e.grants.iter().map(|g| g.name.to_string()).collect();
+    assert_eq!(
+        grants,
+        ["datagrams", "segments", "time", "control", "entropy"]
+    );
+    for name in &grants {
+        assert!(text.contains(&format!("{name}: p.named(\"{name}\"),")));
+    }
+    let served = e.serves.iter().map(|s| (s.name.to_string(), s.serves_at));
+    assert_eq!(served.collect::<Vec<_>>(), [("lifecycle".to_owned(), 100)]);
+    assert!(text.contains("const ENDPOINT: &str = \"lifecycle\";"));
+
+    // Whom it may call, for what, and as whom.
+    let may: Vec<_> = e
+        .grants
+        .iter()
+        .map(|g| {
+            let allowed = g.allows.iter().next().expect("one");
+            assert_eq!(g.allows.iter().count(), 1);
+            let groups = allowed.groups.as_ref().expect("names its groups");
+            let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+            (g.manager.to_string(), g.role, groups.join(" "))
+        })
+        .collect();
+    let of = |manager: &str, role, group: &str| (manager.to_owned(), role, group.to_owned());
+    assert_eq!(
+        may,
+        [
+            of("ip-server", Some(4), "use"),
+            of("ip-server", Some(5), "use"),
+            of("time", None, "read"),
+            of("time", None, "network"),
+            of("entropy", None, "draw"),
+        ]
+    );
+    // This tool builds without the flows, so the numbers are read there.
+    let policy = programs_dir().join("../crates/net/src/policy.rs");
+    let policy = std::fs::read_to_string(policy).expect("read");
+    for (row, role) in [("TIME_DATAGRAMS", 4), ("TIME_SEGMENTS", 5)] {
+        let has = format!("pub const {row}: Row = Row {{\n    role: {role},");
+        assert!(policy.contains(&has), "{row}");
+    }
+
+    // It holds neither the boot nor the node.
+    assert_eq!(e.on_late, OnLate::GoOn);
+    assert!(!e.critical && e.class == types::Class::Restart);
+    // It never borrows, and keeps nothing.
+    assert_eq!(e.jobs.pages, e.jobs.limit_pages);
+    assert_eq!(e.jobs.keep_pages, 0);
+
+    // Its share is what the program says, and it runs below every server that
+    // it calls.
+    let t = &e.thread;
+    assert_eq!((t.budget_us, t.period_us), (2_000, 100_000));
+    for says in [
+        "core: 3,",
+        "budget_us: 2_000,",
+        "period_us: 100_000,",
+        "priority: 100,",
+    ] {
+        assert!(text.contains(says), "{says}");
+    }
+    for called in ["ip-server", "time", "entropy"] {
+        assert!(t.priority < find(&m, called).thread.priority, "{called}");
+    }
+}
+
+/// The root server gives `network-time` more than twice its longest turn. The
+/// library says how long that is, and this tool can't build it, since what it
+/// turns on in the cryptography belongs to that program alone.
+#[test]
+fn the_network_time_has_time_to_answer() {
+    let library = programs_dir().join("../crates/network-time/src");
+    let read = |file: &str| std::fs::read_to_string(library.join(file)).expect("read");
+    let number = |text: &str, of: &str| -> u64 {
+        let (_, after) = text.split_once(of).unwrap_or_else(|| panic!("no {of}"));
+        let digits: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '_')
+            .filter(|c| *c != '_')
+            .collect();
+        digits.parse().expect("a number")
+    };
+    let second = |n: u64| n * 1_000;
+    let program = read("program.rs");
+    let turn = second(number(&program, "pub const TURN: u64 = "));
+    let seed = number(&read("dice.rs"), "pub const SEED_MS: u64 = ");
+    let m = manifest(entries::production());
+    let e = find(&m, "network-time");
+    let given = u64::from(e.liveness_ms.expect("is asked"));
+    assert!(given > 2 * (turn + seed + second(1)), "{given}");
+    assert!(e.lifecycle);
 }
 
 /// The time service's row says what the service itself expects.
@@ -1601,7 +1710,7 @@ fn a_shutdowns_part_is_written_out() {
     assert!(names.restart_bound.is_none() && names.liveness_ms.is_none());
     let ms: Vec<u32> = m.shutdown.phase_ms.iter().collect();
     assert_eq!(ms, PHASES_MS);
-    assert_eq!(ms.iter().sum::<u32>(), 93_000);
+    assert_eq!(ms.iter().sum::<u32>(), 95_000);
 }
 
 #[test]

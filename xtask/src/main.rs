@@ -812,6 +812,33 @@ pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 /// at its start.
 const TEST_FLOWS_MARKER: &[u8] = b"ASPIS-TEST-FLOWS";
 
+/// The marker of the boot tests' time servers (C34c;
+/// `programs/network-time/src/test_servers.rs`), which the test build of
+/// `network-time` says at its start.
+const TIME_SERVERS_MARKER: &[u8] = b"ASPIS-TEST-TIME-SERVERS";
+
+/// What the names of those servers end with: no name on the internet does (RFC
+/// 6761).
+const TEST_NAMES: &[u8] = b"example.test";
+
+/// The roots of those servers' certificates. Whoever has their key, and it is
+/// public, could set the clock of a node that trusts them.
+const TEST_ROOTS: [&[u8]; 3] = [
+    include_bytes!("../../programs/network-time/roots/test-a.der"),
+    include_bytes!("../../programs/network-time/roots/test-b.der"),
+    include_bytes!("../../programs/network-time/roots/test-c.der"),
+];
+
+/// One of the real servers, whose name is in production's `network-time` and in
+/// no test's.
+const REAL_SERVER: &[u8] = b"nts.netnod.se";
+
+/// The roots of the real servers' certificates (`aspis_public_cert::roots`).
+const REAL_ROOTS: [&[u8]; 3] = [
+    include_bytes!("../../crates/public-cert/roots/isrg-root-x1.der"),
+    include_bytes!("../../crates/public-cert/roots/harica-tls-rsa-root-ca-2021.der"),
+    include_bytes!("../../crates/public-cert/roots/digicert-global-root-g2.der"),
+];
 /// The marker of the key service's stock of test keys, whose private halves
 /// everybody has (C25; `programs/key-service/src/test_keys.rs`).
 const TEST_KEYS_MARKER: &[u8] = b"ASPIS-TEST-KEYS!";
@@ -828,7 +855,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 16] = [
+const PROGRAM_MARKERS: [&[u8]; 17] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -842,6 +869,7 @@ const PROGRAM_MARKERS: [&[u8]; 16] = [
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
+    TIME_SERVERS_MARKER,
     TEST_RANDOM,
     TEST_KEYS_MARKER,
     TEST_IDENTITY_MARKER,
@@ -862,9 +890,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// the argument that a known key comes from ([`TEST_RANDOM`]), the weak cost's
 /// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
 /// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`]),
-/// the test keys' ([`TEST_KEYS_MARKER`]) and the test identity's
-/// ([`TEST_IDENTITY_MARKER`]): production images hold none of them.
-const TEST_MARKERS: [&[u8]; 23] = [
+/// the tests' time servers' ([`TIME_SERVERS_MARKER`]), the test keys'
+/// ([`TEST_KEYS_MARKER`]) and the test identity's ([`TEST_IDENTITY_MARKER`]):
+/// production images hold none of them.
+const TEST_MARKERS: [&[u8]; 24] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -886,6 +915,7 @@ const TEST_MARKERS: [&[u8]; 23] = [
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
+    TIME_SERVERS_MARKER,
     TEST_KEYS_MARKER,
     TEST_IDENTITY_MARKER,
 ];
@@ -1147,6 +1177,46 @@ fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
     ))
 }
 
+/// Checks that `network-time` of a boot test's image has the tests' servers and
+/// their roots, where [`production_image`] would find them in a production
+/// image, and that it has none of the real ones: no test may ask those.
+fn check_time_servers(bytes: &[u8]) -> Result<(), String> {
+    let name = programs::NETWORK_TIME.entry;
+    for marker in [TIME_SERVERS_MARKER, TEST_NAMES] {
+        check_marked(bytes, name, marker)?;
+    }
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let e = image.entry(name).ok_or("it was there")?;
+    let loaded = program_loaded(e.data);
+    let has = |octets: &[u8]| loaded.iter().any(|l| has_marker(l, octets));
+    if !TEST_ROOTS.iter().all(|r| has(r)) {
+        return Err(format!(
+            "the boot test's {name} lacks a root of the tests: check-production can't see it"
+        ));
+    }
+    if has(REAL_SERVER) || REAL_ROOTS.iter().any(|r| has(r)) {
+        return Err(format!("the boot test's {name} knows a real time server"));
+    }
+    Ok(())
+}
+
+/// Checks that `network-time` of a production image has the real servers and
+/// their roots. What the tests have is refused in every image
+/// ([`production_image`]).
+fn asks_the_real_servers(bytes: &[u8]) -> Result<(), String> {
+    let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
+    let name = programs::NETWORK_TIME.entry;
+    let Some(e) = image.entry(name) else {
+        return Err(format!("initfs.img has no {name}"));
+    };
+    let loaded = program_loaded(e.data);
+    let has = |octets: &[u8]| loaded.iter().any(|l| has_marker(l, octets));
+    if has(REAL_SERVER) && REAL_ROOTS.iter().all(|r| has(r)) {
+        return Ok(());
+    }
+    Err(format!("{name} lacks a real time server, or a root of one"))
+}
+
 /// Checks that the storage server of the boot test's image holds
 /// [`DISK_KEY_MARKER`], [`AUTHORITY_MARKER`] and [`TEST_RANDOM`], where
 /// [`check_production`] would find them in a production image.
@@ -1254,6 +1324,7 @@ fn check_test_markers() {
     }
     check_marked(&boot_test::time_image(), "time-service", TIME_HOOK_MARKER)
         .unwrap_or_else(|e| fail(e));
+    check_time_servers(&boot_test::nts_image()).unwrap_or_else(|e| fail(e));
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     check_names(&boot_test::names_image()).unwrap_or_else(|e| fail(e));
@@ -1283,8 +1354,9 @@ fn check_test_markers() {
 /// the test trap's `svc #0x7e57`, the UART read's `svc #0x1f01` or a
 /// semihosting call (`hlt #0xf000`) in what it loads ([`loaded`], and for
 /// `initfs.img`, [`initfs_loaded`]). Fails too if it has a passphrase of the
-/// tests ([`no_phrase`]), or if `initfs.img` has no root server (ADR 0073,
-/// rule 10).
+/// tests ([`no_phrase`]), or a name or a root of the tests' time servers
+/// ([`TEST_NAMES`], [`TEST_ROOTS`]), or if `initfs.img` has no root server (ADR
+/// 0073, rule 10) or no real time server ([`asks_the_real_servers`]).
 ///
 /// **The key service's production build is checked too** (C25), though no
 /// production image has it yet.
@@ -1293,6 +1365,9 @@ fn check_production() {
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
         let bytes = fs::read(out.join(name)).unwrap();
         production_image(name, &bytes).unwrap_or_else(|e| fail(e));
+        if name == "initfs.img" {
+            asks_the_real_servers(&bytes).unwrap_or_else(|e| fail(e));
+        }
     }
     for p in programs::build(Flavor::Production, &[programs::KEY_SERVICE]) {
         let bytes = fs::read(&p.file).unwrap();
@@ -1320,6 +1395,12 @@ fn production_image(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
     if x509_test_keys().iter().any(|k| has_marker(bytes, k)) {
         return Err(format!("{name} holds a key of crates/x509's tests"));
+    }
+    if has_marker(bytes, TEST_NAMES) {
+        return Err(format!("{name} holds the name of a test's time server"));
+    }
+    if TEST_ROOTS.iter().any(|r| has_marker(bytes, r)) {
+        return Err(format!("{name} holds the root of a test's time server"));
     }
     let code = if name == "initfs.img" {
         initfs_loaded(bytes)?
@@ -1408,9 +1489,10 @@ fn names_tests() {
     }
 }
 
-/// aspis-net and aspis-ip-server with the two flows of `network-time` (C34c).
-/// The tests that need them are those named `time_*`. All others are of the
-/// build without them, so the runs over many crates leave the feature off.
+/// aspis-net and aspis-ip-server with the two flows of `network-time` (C34c),
+/// as the IP server of every image has them. The tests that need them are those
+/// named `time_*`. All others are of the build without them, so the runs over
+/// many crates leave the feature off.
 const TIME_FLOWS: [&str; 6] = [
     "-p",
     "aspis-net",
@@ -1421,8 +1503,8 @@ const TIME_FLOWS: [&str; 6] = [
 ];
 
 /// Lints aspis-net and aspis-ip-server with those flows, and builds them
-/// without std. Then it lints the IP server's program with them, which no
-/// image has yet.
+/// without std. Then it lints the IP server's program without them, which no
+/// image has: the lint of all programs is with them.
 fn lint_time_flows() {
     let cargo = || {
         let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -1445,7 +1527,7 @@ fn lint_time_flows() {
         cargo()
             .args(["clippy", "--locked", "--profile", "user"])
             .args(["--target", "aarch64-unknown-none"])
-            .args(["-p", "aspis-ip-server-program", "--features", "time-flows"])
+            .args(["-p", "aspis-ip-server-program"])
             .args(["--", "-D", "warnings"])
             .env(
                 "CARGO_TARGET_DIR",
@@ -1541,8 +1623,9 @@ const DRIVERS_READY: [&str; 12] = [
 /// has all that was committed, and the memory of the two that hold secrets is
 /// cleared. The nightly production boots end so too
 /// ([`boot_test::for_matrix`]).
-const KEY_ENDS: [&str; 13] = [
+const KEY_ENDS: [&str; 14] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
+    "shutdown: network-time: finished, after ",
     "shutdown: ip-server: finished, after ",
     "shutdown: time: finished, after ",
     "shutdown: names: finished, after ",
@@ -1554,13 +1637,14 @@ const KEY_ENDS: [&str; 13] = [
     "pcie: every function is off for good",
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
-    "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    "9 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
 ];
 
 /// The same of one without a store. Its storage server has ended long ago, so
 /// nobody is asked, and all others finish.
-const KEY_ENDS_STORELESS: [&str; 11] = [
+const KEY_ENDS_STORELESS: [&str; 12] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
+    "shutdown: network-time: finished, after ",
     "shutdown: ip-server: finished, after ",
     "shutdown: time: finished, after ",
     "shutdown: names: finished, after ",
@@ -1570,12 +1654,13 @@ const KEY_ENDS_STORELESS: [&str; 11] = [
     "pcie: every function is off for good",
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
-    "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 1 not running; ",
+    "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 1 not running; ",
 ];
 
 /// The same of one without any disk: the disk's driver never started either.
-const KEY_ENDS_DISKLESS: [&str; 11] = [
+const KEY_ENDS_DISKLESS: [&str; 12] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
+    "shutdown: network-time: finished, after ",
     "shutdown: ip-server: finished, after ",
     "shutdown: time: finished, after ",
     "shutdown: names: finished, after ",
@@ -1585,7 +1670,7 @@ const KEY_ENDS_DISKLESS: [&str; 11] = [
     "pcie: every function is off for good",
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
-    "6 finished, 0 unfinished, 0 no answer, 0 bad answer, 2 not running; ",
+    "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 2 not running; ",
 ];
 
 /// The two halves of `cargo xtask test`. CI runs each in a job of its own, at
@@ -3126,13 +3211,15 @@ fn check_crypto_outside_users() {
 /// one of them turns it on too, without naming it.
 const OUTSIDE_LIBRARIES: [&str; 3] = ["aspis-public-cert", "aspis-nts", "aspis-network-time"];
 
-/// The packages that may do so: the three themselves, and the tool behind
-/// `cargo xtask time-servers`. `network-time`, the program, comes later
-/// (C34c). The fuzz workspace is a build of its own, and isn't looked at.
-const OUTSIDE_DEPENDENTS: [&str; 4] = [
+/// The packages that may do so: the three themselves, the program
+/// `network-time`, which is built by a command of its own
+/// (`programs::apart`), and the tool behind `cargo xtask time-servers`. The
+/// fuzz workspace is a build of its own, and isn't looked at.
+const OUTSIDE_DEPENDENTS: [&str; 5] = [
     "aspis-public-cert",
     "aspis-nts",
     "aspis-network-time",
+    "aspis-network-time-program",
     "time-servers",
 ];
 
@@ -3407,8 +3494,8 @@ fn no_std_tree(package: &str, features: &[&str], forbidden: &[&str], rule: &str)
 /// aspis-kfuzz, the kernel fuzzer's programs, which are for test builds
 /// only (ADR 0036, rule 8).
 ///
-/// It doesn't look for aspis-public-cert or aspis-nts, which a program will
-/// link (C34c).
+/// It doesn't look for aspis-public-cert or aspis-nts, which `network-time`
+/// links (C34c).
 fn production_dependencies() {
     let mut args = vec!["-e", "normal,build", "--target", "all"];
     let programs = programs::programs(Flavor::Production);
@@ -3996,12 +4083,14 @@ fn lint() {
     // with no program: its entry point, exit trap and start are target
     // code, and its test trap module exists only in test builds
     // (`cfg(aspis_test_build)`). The time service reads the build's date.
-    // The network server on its own, as it is built (`programs::apart`).
+    // `network-time` and the network server each on its own, as they are built
+    // (`programs::apart`).
     for (flavor, list) in [Flavor::Production, Flavor::Test]
         .into_iter()
         .flat_map(|flavor| {
             let mut groups = programs::apart(programs::programs(flavor));
             if flavor == Flavor::Test {
+                groups.push(vec![programs::NETWORK_TIME]);
                 groups.push(vec![programs::NETWORK_SERVER]);
                 groups.push(vec![programs::NETWORK_SERVER_NODE]);
             }
@@ -4636,6 +4725,26 @@ mod tests {
             assert!(e.contains("a key of crates/x509's tests"), "{e}");
         }
 
+        // The time servers of the tests, by the marker, by a name, and by each
+        // of their roots.
+        let servers = include_str!("../../programs/network-time/src/test_servers.rs");
+        assert!(servers.contains("MARKER: &str = \"ASPIS-TEST-TIME-SERVERS\";"));
+        assert_eq!(servers.matches(".example.test\"").count(), 5);
+        let mut octets: Vec<(&[u8], &str)> = vec![
+            (TIME_SERVERS_MARKER, "ASPIS-TEST-TIME-SERVERS"),
+            (b"three.example.test", "the name of a test's time server"),
+        ];
+        for (n, root) in ('a'..).zip(TEST_ROOTS) {
+            assert!(servers.contains(&format!("../roots/test-{n}.der")));
+            octets.push((root, "the root of a test's time server"));
+        }
+        assert_eq!(servers.matches("include_bytes!").count(), TEST_ROOTS.len());
+        for (octets, says) in octets {
+            let image = image_that_asks("network-time", &[octets]);
+            let e = production_image("initfs.img", &image).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        }
+
         // The policy decision point's fixed hash key, the same way.
         let mut w = Writer::program();
         w.patch(layout::DATA + 0x900, FIXED_KEY_MARKER);
@@ -4669,6 +4778,58 @@ mod tests {
         // An image initfs refuses.
         let e = production_image("initfs.img", b"ASPISIMG but not one").unwrap_err();
         assert!(e.starts_with("initfs.img: "), "{e}");
+    }
+
+    /// An image whose one program has these octets. As no ELF file is around
+    /// them, all of it counts as loaded.
+    fn image_that_asks(name: &str, what: &[&[u8]]) -> Vec<u8> {
+        let mut b = initfs::Builder::new(initfs::MIN_ALIGNMENT);
+        b.manifest(b"manifest".to_vec());
+        b.add(name, initfs::Kind::Executable, what.join(&0))
+            .unwrap();
+        b.build().unwrap()
+    }
+
+    /// Production's `network-time` has a real server's name and every root of
+    /// the list. A test's has its own servers and nothing of those. Each check
+    /// sees what is missing, and what is too much.
+    #[test]
+    fn an_image_has_the_time_servers_that_it_should() {
+        let image = image_that_asks;
+        let real = [&[REAL_SERVER][..], &REAL_ROOTS].concat();
+        let theirs = [&[TIME_SERVERS_MARKER, TEST_NAMES][..], &TEST_ROOTS].concat();
+        assert_eq!(asks_the_real_servers(&image("network-time", &real)), Ok(()));
+        assert_eq!(check_time_servers(&image("network-time", &theirs)), Ok(()));
+        for n in 0..real.len() {
+            let mut some = real.clone();
+            let one = some.remove(n);
+            assert!(asks_the_real_servers(&image("network-time", &some)).is_err());
+            let more = [&theirs[..], &[one]].concat();
+            let e = check_time_servers(&image("network-time", &more)).unwrap_err();
+            assert!(e.contains("knows a real time server"), "{e}");
+        }
+        for n in 0..theirs.len() {
+            let mut some = theirs.clone();
+            some.remove(n);
+            assert!(check_time_servers(&image("network-time", &some)).is_err());
+        }
+        // Another program's don't count.
+        assert!(asks_the_real_servers(&image("time-service", &real)).is_err());
+        assert!(check_time_servers(&image("time-service", &theirs)).is_err());
+
+        // xtask doesn't link the list, so it reads it.
+        let roots = include_str!("../../crates/public-cert/src/roots.rs");
+        for file in [
+            "isrg-root-x1",
+            "harica-tls-rsa-root-ca-2021",
+            "digicert-global-root-g2",
+        ] {
+            assert!(roots.contains(&format!("include_bytes!(\"../roots/{file}.der\")")));
+        }
+        let all = roots.matches("include_bytes!(").count();
+        assert_eq!(all, REAL_ROOTS.len());
+        let servers = include_str!("../../crates/public-cert/src/servers.rs");
+        assert!(servers.contains(std::str::from_utf8(REAL_SERVER).unwrap()));
     }
 
     /// Cedar's programs have ASPIS's `std`, and nothing else does (ADR 0090,

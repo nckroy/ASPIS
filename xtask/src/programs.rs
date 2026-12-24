@@ -179,6 +179,7 @@ pub const KEY_SERVICE: Program = program("aspis-key-service", "key-service");
 const HEAP_PROGRAMS: &[Program] = &[
     KEY_SERVICE,
     TEST_ENTRY_KEYS,
+    NETWORK_TIME,
     NETWORK_SERVER,
     NETWORK_SERVER_NODE,
 ];
@@ -208,6 +209,17 @@ const STD_RELOCATIONS_MOST: u64 = 65_536;
 const IP_SERVER: Program = program("aspis-ip-server-program", "ip-server");
 /// The flows of its tests' clients, which a test build alone has.
 const TEST_FLOWS: &str = "aspis-ip-server-program/test-flows";
+/// The two flows of [`NETWORK_TIME`], which every build has.
+const TIME_FLOWS: &str = "aspis-ip-server-program/time-flows";
+
+/// The program that asks public time servers for the time (C34c).
+///
+/// **It is built by a cargo of its own** ([`apart`]), since it turns on
+/// aspis-crypto's `outside`, which is weaker than ADR 0003 asks for. Built
+/// beside it, every program would have that.
+pub const NETWORK_TIME: Program = program("aspis-network-time-program", "network-time");
+/// The tests' servers in place of those, which a test build alone has.
+const TEST_SERVERS: &str = "aspis-network-time-program/test-servers";
 
 /// The network server (C29). The crate with its parts has the shorter name.
 ///
@@ -245,6 +257,7 @@ const PRODUCTION: &[Program] = &[
     TIME_SERVICE,
     PL031,
     IP_SERVER,
+    NETWORK_TIME,
     NETWORK_SERVER,
 ];
 
@@ -374,8 +387,8 @@ pub const DEVICE_TEST: &[Program] = &[
     TEST_DEVICE,
 ];
 
-/// The programs of its runs over production's own table (C73): production's,
-/// with the two programs that its clients are.
+/// The programs of its runs over production's own table (C73): production's
+/// but for `network-time`, with the two programs that its clients are.
 pub const SERVERS_TEST: &[Program] = &[
     ROOT_SERVER,
     MEMORY_SERVER,
@@ -455,7 +468,33 @@ pub const FULL_TEST: &[Program] = &[
     TIME_SERVICE,
     PL031,
     IP_SERVER,
+    NETWORK_TIME,
     NETWORK_SERVER,
+];
+
+/// Those of its runs over production's table with the power key (C72):
+/// [`SERVERS_TEST`], and `network-time`.
+pub const POWER_KEY_TEST: &[Program] = &[
+    ROOT_SERVER,
+    MEMORY_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    VIRTIO_NET,
+    WATCHDOG,
+    POWER_KEY,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    BOOTFB,
+    STORAGE_SERVER,
+    NAME_SERVICE,
+    TIME_SERVICE,
+    PL031,
+    IP_SERVER,
+    NETWORK_TIME,
+    NETWORK_SERVER,
+    TEST_DEVICE,
+    TEST_ENTRY,
 ];
 
 /// Those of the storage server's runs with the memory server (C22), and no
@@ -506,6 +545,21 @@ pub const NET_TEST: &[Program] = &[
     ENTROPY_SERVICE,
     IP_SERVER,
     TEST_DEVICE,
+];
+
+/// The programs of its runs in which a node gets its date from time servers
+/// (C34c), and the time service's clients.
+pub const NTS_TEST: &[Program] = &[
+    ROOT_SERVER,
+    ENTROPY_SERVICE,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_NET,
+    VIRTIO_RNG,
+    TIME_SERVICE,
+    IP_SERVER,
+    NETWORK_TIME,
+    TEST_ENTRY,
 ];
 
 /// The programs of the boot test's call between two nodes (C29): the network
@@ -560,8 +614,10 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(CLOCK_TEST)
         .chain(TIME_KEPT_TEST)
         .chain(KEYS_TEST)
+        .chain(POWER_KEY_TEST)
         .chain(FULL_TEST)
         .chain(RPC_TEST)
+        .chain(NTS_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -572,27 +628,32 @@ fn all() -> impl Iterator<Item = &'static Program> {
 /// - the time service's hook, with which that command line stands for the
 ///   administrator, or makes the clock wrong (ADR 0088, rule 10);
 /// - the flows of the IP server's test clients (ADR 0089, rule 13);
+/// - the time servers of the tests, which `network-time` asks in place of the
+///   real ones (ADR 0088, rule 11);
 /// - the policy decision point's fixed hash key;
 /// - the network server's test identity, whose key everybody knows, in the
 ///   calls between two nodes alone (C29);
 /// - the key service's clients in the program of the tests' entries.
 ///
-/// The list's programs are all with `std` or all without it, and all with a
-/// heap or all without one ([`build`]).
+/// Both flavors have the IP server's flows for `network-time`.
+///
+/// The list's programs are all with `std` or all without it, and of one group
+/// ([`apart`]).
 pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
-    let has = |p: Program| list.iter().any(|q| q.name == p.name);
-    [
+    let always = [(IP_SERVER, TIME_FLOWS)];
+    let tests = [
         (ENTROPY_SERVICE, SEED_HOOK),
         (TIME_SERVICE, TIME_HOOK),
         (IP_SERVER, TEST_FLOWS),
+        (NETWORK_TIME, TEST_SERVERS),
         (PDP, FIXED_KEY),
         (TEST_ENTRY_KEYS, KEYS_CLIENTS),
         (NETWORK_SERVER_NODE, TEST_IDENTITY),
-    ]
-    .into_iter()
-    .filter(|&(p, _)| flavor == Flavor::Test && has(p))
-    .map(|(_, feature)| feature)
-    .collect()
+    ];
+    let tests = tests.into_iter().filter(|_| flavor == Flavor::Test);
+    let has = |p: Program| list.iter().any(|q| q.name == p.name);
+    let all = always.into_iter().chain(tests);
+    all.filter(|&(p, _)| has(p)).map(|(_, f)| f).collect()
 }
 
 /// The target directory of a flavor's programs: apart from the kernel's,
@@ -617,13 +678,18 @@ pub struct Built {
 }
 
 /// The programs without `std`, in the groups that a cargo builds at once:
-/// those without a heap, the [`HEAP_PROGRAMS`] but [`NETWORK_SERVER`], and that
-/// one. No group is empty.
+/// those without a heap, the [`HEAP_PROGRAMS`] but two, [`NETWORK_TIME`], and
+/// [`NETWORK_SERVER`]. No group is empty.
 pub fn apart(list: &[Program]) -> Vec<Vec<Program>> {
-    let has_quic = |p: &Program| p.package == NETWORK_SERVER.package;
-    let (quic, others): (Vec<Program>, Vec<Program>) = list.iter().copied().partition(has_quic);
+    let of = |package| move |p: &Program| p.package == package;
+    let (quic, others): (Vec<Program>, Vec<Program>) = {
+        let list = list.iter().copied();
+        list.partition(of(NETWORK_SERVER.package))
+    };
+    let (time, others): (Vec<Program>, Vec<Program>) =
+        others.into_iter().partition(of(NETWORK_TIME.package));
     let (heap, plain) = others.into_iter().partition(Program::has_heap);
-    let groups = [plain, heap, quic].into_iter();
+    let groups = [plain, heap, time, quic].into_iter();
     groups.filter(|g| !g.is_empty()).collect()
 }
 
@@ -716,7 +782,7 @@ fn cargo(dir: &Path, target: &Path, flags: &str) -> Command {
     cmd
 }
 
-/// The arguments after the subcommand, the same for every program.
+/// The arguments after the subcommand, the same for every program of a group.
 pub fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &'c mut Command {
     cmd.args(["--locked", "--profile", "user"])
         .args(["--target", "aarch64-unknown-none"]);
@@ -1088,27 +1154,71 @@ mod tests {
     use super::*;
 
     /// The seed hook is in the entropy service of a test build, the time hook
-    /// in its time service, and the test flows in its IP server. No production
-    /// program has any of them.
+    /// in its time service, the test flows in its IP server, and the tests'
+    /// servers in the program that asks for the time. No production program has
+    /// any of them. The flows for the time are in both builds.
     #[test]
     fn only_a_test_build_has_what_is_for_tests() {
         for (list, has) in [
-            (PRODUCTION, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS][..]),
+            (
+                PRODUCTION,
+                &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS][..],
+            ),
             (SERVERS_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS]),
-            (FULL_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS]),
+            (
+                POWER_KEY_TEST,
+                &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS],
+            ),
+            (FULL_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS]),
             (RPC_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_IDENTITY]),
             (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
             (TIME_TEST, &[TIME_HOOK]),
             (CLOCK_TEST, &[TIME_HOOK]),
             (TIME_KEPT_TEST, &[TIME_HOOK]),
+            (NTS_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_SERVERS]),
             (TEST, &[]),
             (KERNEL_FUZZ, &[]),
             (BOOT_TEST, &[]),
             (DEVICE_TEST, &[]),
         ] {
-            assert_eq!(features(Flavor::Production, list), Vec::<&str>::new());
-            assert_eq!(features(Flavor::Test, list), has);
+            let network = list.iter().any(|p| p.package == IP_SERVER.package);
+            let always = if network { &[TIME_FLOWS][..] } else { &[] };
+            assert_eq!(features(Flavor::Production, list), always);
+            assert_eq!(features(Flavor::Test, list), [always, has].concat());
+        }
+    }
+
+    /// `network-time` is alone in its command, whatever is built beside it, and
+    /// so is the network server. So aspis-crypto's `outside` and `quic` reach no
+    /// other program, and aspis-rt's `heap` none without a heap.
+    #[test]
+    fn what_outside_servers_need_is_in_one_program() {
+        let names = |g: &Vec<Program>| {
+            let mut all: Vec<_> = g.iter().map(|p| p.name).collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        let every: Vec<Program> = all().filter(|p| !p.has_std()).copied().collect();
+        for (list, of) in [(PRODUCTION, 3), (&every, 4)] {
+            let groups = apart(list);
+            assert_eq!(groups.len(), of);
+            let time = groups.iter().filter(|g| names(g).contains(&"network-time"));
+            assert_eq!(time.map(names).collect::<Vec<_>>(), [["network-time"]]);
+            let built: Vec<Program> = groups.into_iter().flatten().collect();
+            assert_eq!(names(&built), names(&list.to_vec()));
+        }
+        assert_eq!(names(&apart(&[NETWORK_TIME])[0]), ["network-time"]);
+        assert!(apart(&[]).is_empty());
+        // Whoever turns on the heap is in no group without one.
+        for p in every {
+            let manifest = root().join(p.dir()).join("Cargo.toml");
+            let text = fs::read_to_string(&manifest).unwrap();
+            let heap = text
+                .lines()
+                .any(|l| l.starts_with("aspis-rt") && l.contains("\"heap\""));
+            assert!(!heap || p.has_heap(), "{}", p.name);
         }
     }
 
@@ -1117,10 +1227,11 @@ mod tests {
     #[test]
     fn the_servers_runs_have_productions_programs() {
         for p in PRODUCTION {
-            for list in [SERVERS_TEST, FULL_TEST] {
-                let has = list.iter().any(|q| q.package == p.package);
-                assert!(has, "{}", p.package);
-            }
+            let is = |list: &[Program]| list.iter().any(|q| q.package == p.package);
+            assert!(is(POWER_KEY_TEST) && is(FULL_TEST), "{}", p.package);
+            // These have the user network, and so no `network-time`.
+            let asks = p.package == NETWORK_TIME.package;
+            assert_eq!(is(SERVERS_TEST), !asks, "{}", p.package);
         }
     }
 
