@@ -4,7 +4,7 @@
 # 0084. The authorization tree's format
 
 - **Status:** Proposed
-- **Date:** 2026-12-21, updated 2026-12-22
+- **Date:** 2026-12-21, updated 2026-12-24
 
 ## Context
 
@@ -158,7 +158,7 @@ Every integer here is unsigned and big-endian unless a rule says otherwise. ‖ 
 
    | Record | Holds |
    |---|---|
-   | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries |
+   | Realm | The realm's ID and domain; how long a node may go on deciding from its copy of the tree after the last answer that confirmed it, in seconds; how many days the audit log keeps the parts of its entries; the realm's emergency public key ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 3), so that each node can repair its own. The ceremony doesn't write that key yet |
    | Object head | The object's full ID and type, its generation, and the highest first level used |
    | Grant | The object's full ID; the principal or group it is for; the template's hash; who issued it, and in which epoch; how many more times it may be passed on; the highest next level used; an optional expiry date |
    | Principal | Its ID and kind (person, service, node or external); its state (admitted, active or suspended); its direct groups; the issuer of an external principal; a node's genesis public key, and the hash of the proof that the node holds it |
