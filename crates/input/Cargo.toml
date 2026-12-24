@@ -60,3 +60,7 @@ path = "tests/room.rs"
 [[test]]
 name = "secrets"
 path = "tests/secrets.rs"
+
+[[test]]
+name = "system"
+path = "tests/system.rs"

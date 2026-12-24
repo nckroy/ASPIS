@@ -11,6 +11,7 @@
 //! - [`keys`]: which keys and buttons are down, and that none stays down;
 //! - [`layout`]: what they type;
 //! - [`repeat`]: that a held key repeats, by the time given;
+//! - [`system`]: the one table of the system's own keys;
 //! - [`pointer`]: where the pointer is.
 //!
 //! **What was typed may be a passphrase.** No type here prints a key or a
@@ -36,4 +37,5 @@ pub mod layout;
 pub mod pointer;
 pub mod repeat;
 pub mod room;
+pub mod system;
 pub mod usage;
