@@ -15,12 +15,11 @@
 # panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
 # without a panic, and a panic that halts, five boots of 9 to 16 s each, with
 # the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
-# boot (C73), six runs of 13 to 95 s, with production's own table under load
+# boot (C73), six runs of 13 to 99 s, with production's own table under load
 # (C73), its disk with a store (C22), with faults on 1, 4 and 8 cores and
 # without any for a minute on 1 and 4, five runs of 60 to 120 s each, with a
-# memory server that ends (C73), two runs of 35 to 41 s, with the storage
-# server (C22), its clients on 1 and 8
-# cores and on the second configuration, an object larger than its cache with
+# memory server that ends (C73), two runs of 35 to 47 s, with the storage
+# server (C22), its clients on 1 and 8 cores and on the second configuration, an object larger than its cache with
 # the memory server, a partition that isn't its own, a need for memory in the
 # middle of a commit on 4 cores and on 1, and a loss of power after which two
 # of the disks boot again, ten boots of 20 to 300 s and 16 to 20 minutes
@@ -29,9 +28,11 @@
 # cores, power cuts in the first format, disks that are old, newer, damaged,
 # erased, two at once or beside a dead one, nine rows of 25 to 200 s, with true
 # production images (C22), which start for the first time, mount their volume
-# after a wrong passphrase, and mount it again on 1 and 8 cores, 175 s together,
-# once boot from a USB stick on a node without a disk, 42 s, and twice with a
-# store on a disk that ASPIS can't use, 67 s, and with clients that draw through the display driver (C24), on 1 and 8
+# after a wrong passphrase, and mount it again on 1 and 8 cores, 155 to 175 s
+# together, once boot from a USB stick on a node without a disk, 42 s, and twice with a
+# store on a disk that ASPIS can't use, 67 s, all but the first two of them ended
+# by the power key (C72), and with clients that draw through the display driver
+# (C24), on 1 and 8
 # cores, with a panic on 8, with one after the framebuffer is retired, and with
 # a client that starts while another draws, five boots of 12 to 30 s each, and
 # with the name service and its clients (C23), on the second configuration and
@@ -46,9 +47,9 @@
 # (C34a), its clients on 1 core with a clock that falls silent, a clock that
 # was set back, and a disk that is booted three times to find the time that it
 # was given, five boots of 25 to 65 s each and about 3 minutes together, and
-# with the power key (C72), pressed on production's own table on 1 core, 30 to
-# 48 s, and in a node that waits for a person after three reboots, 43 to 55 s.
-# Three jobs share all of it.
+# with the power key (C72), pressed on production's own table on 1 core, in
+# two boots of one disk, 60 to 95 s, and in a node that waits for a person after
+# three reboots, 43 to 55 s. Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
@@ -113,14 +114,14 @@ jobs:
     # table (`Images::shard` in
     # `xtask/src/boot_test.rs`).
     #
-    # Estimated at 70, 70 and 50 min: 35 of shard 1's for the kernel's
+    # Estimated at 78, 78 and 55 min: 35 of shard 1's for the kernel's
     # tests, 5 to 9 of each for the builds, and the rest for the rows. A run
     # in December 2026 took 26 for the kernel's tests here, and those of
     # passive servers (C21) made each of the 26 runs about 21 s longer
-    # since. The rows take 15, 38 to 47 and 23 on the development Mac, by
+    # since. The rows take 20, 43 to 48 and 26 on the development Mac, by
     # what else it does, and 1.4 to 1.6 times that here. A runner of the
-    # slower kind would take about 90, which leaves almost a third of the limit
-    # free.
+    # slower kind would take about 100, which leaves almost a quarter of the
+    # limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false
