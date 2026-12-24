@@ -545,6 +545,11 @@ impl<L: Local> Calls<L> {
             .position(|k| k.grant == grant && k.id == head.id);
         let before = known.and_then(|i| self.kept.get(i));
         let waiting = before.is_some_and(|k| k.waiting);
+        if let Some(k) = before {
+            let after = k.first.map_or(0, |t| now.saturating_sub(t));
+            self.repeats.calls += 1;
+            self.repeats.after = self.repeats.after.max(after);
+        }
         // A repeat gets no new time (ADR 0071, rule 5): its manager forgets the
         // first one when the time of that is over.
         let until = match (given, before) {

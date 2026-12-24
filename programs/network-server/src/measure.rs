@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use aspis_driver::{Calls, Process};
 use aspis_log::fixed;
-use aspis_rpc::calls::{Held, What};
+use aspis_rpc::calls::{Held, Repeats, What};
 use aspis_rpc::peers::{Ask, LinkId, Quic};
 use aspis_rpc::threads::Engine;
 use aspis_rt::handoff::Handoff;
@@ -154,8 +154,9 @@ struct Report {
     /// longest, and the last.
     rtt: [u64; 3],
     lost: u64,
-    /// Messages of this node's programs.
+    /// Messages of this node's programs, and the calls that were repeats.
     messages: u64,
+    repeats: Repeats,
     /// The fewest slots that it ever had left.
     slots: u64,
 }
@@ -195,6 +196,7 @@ impl Watch {
         let r = &mut self.report;
         r.slots = r.slots.min(slots);
         r.messages += u64::from(got.is_some_and(|d| !d.advance));
+        r.repeats = engine.repeats();
         for l in engine.peers.links() {
             if self.last.is_none_or(|last| l.link > last) {
                 self.last = Some(l.link);
@@ -375,8 +377,11 @@ impl Says {
         fixed!(
             LOG,
             INFO,
-            "measured messages of this node's programs to the engine: {}",
-            r.messages
+            "measured messages of this node's programs to the engine: {}, of which {} asked again, \
+             {} us after the first at most",
+            r.messages,
+            r.repeats.calls,
+            r.repeats.after / 1_000
         );
         for (n, [_, stack, octets]) in THREADS.iter().enumerate() {
             let (stack, octets) = (stack.load(Relaxed), octets.load(Relaxed));

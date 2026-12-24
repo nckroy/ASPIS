@@ -325,6 +325,11 @@ impl<'a, K: Kernel, T: Tls> Engine<'a, K, T> {
         self.calls.serve_first_calls(session);
     }
 
+    /// How often this node's clients asked again so far.
+    pub fn repeats(&self) -> calls::Repeats {
+        self.calls.repeats()
+    }
+
     /// How many of each thing it holds.
     pub fn held(&self) -> calls::Held {
         self.calls.held()

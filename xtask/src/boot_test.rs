@@ -4993,6 +4993,9 @@ const RPC_CALL: Run = Run {
         "not started ",
         "waits for an identity",
     ],
+    // The network server's pages, for whoever reads the log.
+    script: &[("t-rpc-client: all is right: ", "jobs")],
+    also: &["jobs of network-server: "],
     end: End::Line("network-server: rests: 1 connection, and nothing is left of it"),
     // The peer hears of the end of the last sessions, and says so.
     linger_ms: 2_000,

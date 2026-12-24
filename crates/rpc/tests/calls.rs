@@ -280,6 +280,10 @@ fn a_repeat_after_more_than_a_minute() {
         assert_eq!(shop.borrow().ran(id), 1, "{again}");
         ids.push((id, start, until));
     }
+    let repeats = town.sides[A].calls.repeats();
+    assert_eq!(repeats.calls, 6);
+    let after = 69 * SECOND..=70 * SECOND;
+    assert!(after.contains(&repeats.after), "{repeats:?}");
     // One that is on its way when the minute ends is given up then: it could
     // come too late.
     let id = town.fresh();

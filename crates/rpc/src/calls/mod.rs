@@ -193,6 +193,15 @@ pub enum State {
     NoAddress,
 }
 
+/// How often clients here asked again with the same request ID.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repeats {
+    pub calls: u64,
+    /// The longest time from when a request was first sent to such a repeat,
+    /// in nanoseconds.
+    pub after: u64,
+}
+
 /// How many of each thing the engine holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
@@ -324,6 +333,7 @@ pub struct Calls<L: Local> {
     badge: u64,
     number: u64,
     order: u64,
+    repeats: Repeats,
     /// Something was left for the next turn.
     later: bool,
     /// [`Calls::state`] may say something else than before.
@@ -360,6 +370,7 @@ impl<L: Local> Calls<L> {
             badge: FIRST_BADGE,
             number: 0,
             order: 0,
+            repeats: Repeats::default(),
             later: false,
             changed: false,
         }
@@ -520,6 +531,11 @@ impl<L: Local> Calls<L> {
     /// The next job for a worker.
     pub fn job(&mut self) -> Option<Job<L::Cap>> {
         self.jobs.pop_front()
+    }
+
+    /// How often a client asked again so far.
+    pub fn repeats(&self) -> Repeats {
+        self.repeats
     }
 
     /// How many of each thing there are.
