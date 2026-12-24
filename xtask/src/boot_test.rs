@@ -481,6 +481,8 @@ struct Run {
     reject: &'static [&'static str],
     /// Texts of [`NEVER`] that this run must show, each once.
     once: &'static [&'static str],
+    /// A text, and one that may not come after it. It fails the run at its end.
+    never_after: Option<(&'static str, &'static str)>,
     /// When the first text of a pair appears, the second is sent, a pair
     /// after the other (`lines::Script`). After `qemu:` it is a command for
     /// QEMU.
@@ -614,6 +616,7 @@ const EMPTY: Run = Run {
     order: &[],
     reject: &[],
     once: &[],
+    never_after: None,
     script: &[],
     restarts: None,
     whenever: &[],
@@ -4226,16 +4229,18 @@ const GROUP: &str = "t-udp: group ";
 /// network, or its link-local address.
 const ASSIGNED: &str = " sent again, to 2001:db8:c75:1:";
 const LINK_LOCAL: &str = " sent again, to fe80::";
-const NET_NEVER: [&str; 7] = [
+const NET_NEVER: [&str; 6] = [
     " panicked: ",
     ": fault ",
     "late ",
     "not started ",
     "ended ip-server ",
     "link-peer: failed",
-    NO_DRIVER,
 ];
-/// The IP server gave the card's driver up.
+/// The IP server gave the card's driver up. **At the start of a boot an honest
+/// one may be slow:** on a machine at half of a laptop's speed `open` had no
+/// answer in a second while the root server checked the next program. The IP
+/// server then asks again.
 const NO_DRIVER: &str = "ip-server: no driver";
 
 /// Lies (ADR 0089, rule 13). [`link_peer::peer`] says what the link must have
@@ -4381,7 +4386,8 @@ const NET_DHCP_LIES: Run = Run {
 
 /// Floods ([`link_peer::floods`]), of bad datagrams, of solicitations and of
 /// made-up routers, for 10 s each and more on a slow machine. The client's
-/// groups go on, the address stays, and the card's driver is never given up.
+/// groups go on, the address stays, and the card's driver isn't given up once the
+/// client has had its first answers.
 const NET_FLOOD: Run = Run {
     name: "net-flood",
     when: When::Nightly,
@@ -4401,6 +4407,7 @@ const NET_FLOOD: Run = Run {
         (GROUP, ""),
         (GROUP, "peer:over"),
     ],
+    never_after: Some((ASSIGNED, NO_DRIVER)),
     limit_s: 600,
     ..NET_SCENES
 };
@@ -4415,7 +4422,7 @@ const NET_FLOOD_THIRD: Run = Run {
            root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
            root.t-udp.near=fe80::c75:2 root.ip-server.hurry=3",
     require: &[ASSIGNED, "its limits of time are divided by 3"],
-    reject: NET_NEVER.split_last().unwrap().1,
+    never_after: None,
     ..NET_FLOOD
 };
 
@@ -5704,6 +5711,11 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
     let require = r.require.iter().copied().chain(awaited);
     let require: Vec<String> = require.map(|l| l.into()).collect();
     let missing = lines::missing(seen, &require, &pairs(r.order));
+    let after = || {
+        let (from, never) = r.never_after?;
+        let came = lines::comes_after(seen, never, Some(from));
+        came.then(|| format!("\"{never}\" after \"{from}\""))
+    };
     let once: Vec<(&str, usize)> = r.once.iter().map(|&t| (t, 1)).collect();
     let counted = || lines::counted(seen, r.times).or_else(|| lines::counted(seen, &once));
     let changed = || lines::changed(seen, r.steady, "; its run's");
@@ -5724,7 +5736,11 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         fell.or_else(|| lines::lost_for_good(seen, LOSES.0, LOSES.1, ASKED))
     };
     // A crash first: the rest may only follow from it.
-    let bad = fell().or_else(bus).or(missing).or_else(counted);
+    let bad = fell()
+        .or_else(bus)
+        .or(missing)
+        .or_else(after)
+        .or_else(counted);
     match bad.or_else(changed).or_else(sick) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -6171,6 +6187,21 @@ mod tests {
         assert_eq!(judge(&ordered, 0, "first\nsecond\n"), Ok(()));
         assert!(judge(&ordered, 0, "second\nfirst\n").is_err());
         assert!(judge(&ordered, 0, "first\n").is_err());
+    }
+
+    /// The first flood row fails if the driver is given up during a flood, and
+    /// not if it was slow at the start.
+    #[test]
+    fn a_text_may_come_only_before_another() {
+        let run = |never_after| Run {
+            never_after,
+            ..EMPTY
+        };
+        let (early, late) = ("lost\ngroup\nbooted\n", "group\nlost\nbooted\n");
+        let one = run(Some(("group", "lost")));
+        assert_eq!(judge(&one, 0, early), Ok(()));
+        assert!(judge(&one, 0, late).unwrap_err().contains("after"));
+        assert_eq!(judge(&run(None), 0, late), Ok(()));
     }
 
     /// A driver that crashes under load, and that the script then starts
