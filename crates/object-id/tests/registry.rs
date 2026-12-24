@@ -178,8 +178,9 @@ fn rows_are_consistent() {
     // C34a the time service's three, C25 the key service's, with the genesis
     // slot, C75 a node's UDP, C35 the root key's session and the record of
     // the realm ceremony, and C30a the authorization service's three. C29
-    // binds 0x0004, which M3 held, and one of its own. C36 binds the
-    // certificate authority's and a node's identity's.
+    // binds 0x0004, which M3 held, and one of its own. C33 binds the policy
+    // service. C36 binds the certificate authority's and a node's identity's.
+    assert_eq!(well_known::name_of(0x021f), Some("aspis.policy"));
     assert_eq!(well_known::name_of(0x0220), Some("aspis.ca"));
     assert_eq!(well_known::name_of(0x0231), Some("aspis.identity"));
     assert_eq!(well_known::name_of(0x0004), Some("aspis.rpc.node"));
@@ -198,11 +199,11 @@ fn rows_are_consistent() {
     assert_eq!(well_known::name_of(0x021c), Some("aspis.authz"));
     assert_eq!(well_known::name_of(0x021d), Some("aspis.audit"));
     assert_eq!(well_known::name_of(0x021e), Some("aspis.pdp"));
+    assert_eq!(well_known::name_of(0x021f), Some("aspis.policy"));
     assert_eq!(well_known::name_of(0x0224), Some("aspis.tree.record"));
     assert_eq!(well_known::name_of(0x0228), Some("aspis.time.control"));
     assert_eq!(well_known::name_of(0x0229), Some("aspis.time.date"));
     for (first, last) in [
-        (0x021f, 0x021f),
         (0x0221, 0x0221),
         (0x0223, 0x0223),
         (0x0230, 0x0230),
