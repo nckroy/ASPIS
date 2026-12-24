@@ -280,7 +280,11 @@ fn a_root_record_of_somebody_elses_making() {
 /// length and with or without the lock beside it, from an older state of this
 /// volume or from another one that has the same key. The checksum is right.
 /// Such a record isn't used. With both changed nothing mounts, and nothing is
-/// written. So nobody without the disk's key puts another slot there.
+/// written. So nobody without the disk's key puts a slot of his own making
+/// there, or moves one into another root record.
+///
+/// **An older slot can be put back all the same,** in its own root records or
+/// with its whole volume, and the first mount after a start doesn't say so.
 #[test]
 fn a_whole_slot_from_elsewhere() {
     let mut room = Room::new(BLOCKS, MIN_FRAMES);
@@ -339,6 +343,18 @@ fn a_whole_slot_from_elsewhere() {
                 "{what}"
             );
         }
+    }
+
+    // The limit: these are records that the store itself wrote, so their
+    // tags are right.
+    let mut records_alone = image.clone();
+    put_back(&mut records_alone, &older_state, 0);
+    put_back(&mut records_alone, &older_state, 1);
+    for (what, back) in [("records", records_alone), ("whole volume", older_state)] {
+        let mut disk = SimDisk::from_image(back);
+        let (store, report) = mount(&mut disk, room.memory()).unwrap();
+        assert_eq!((report.passed_over, report.fell_back), (None, None));
+        assert_eq!(store.genesis(), older, "{what}");
     }
 }
 
