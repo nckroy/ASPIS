@@ -11,6 +11,13 @@
 //! February 2106. The clock then says 1970, which is below the time
 //! service's floor.
 //!
+//! **A clock that stands still is no clock,** though its control register may
+//! say that it runs: its oscillator or its battery can fail. It would give
+//! an old date that looks as good as any. So each reading that is handed in
+//! shows another second than the one before ([`Pl031::read`]), and the first
+//! one another than the driver saw at its start. Whoever sees the same
+//! second twice waits [`STILL`] for the next one.
+//!
 //! **A read can take long,** when the driver is preempted between its two
 //! looks at the count. It is taken again, [`TRIES`] times at most, and the
 //! narrowest counts.
@@ -41,6 +48,12 @@ pub const TRIES: u32 = 4;
 pub const GOOD_READ: u64 = 100_000_000;
 /// How long the driver sleeps between two readings.
 pub const READ_EVERY: u64 = 10 * SECOND;
+/// How long the clock may show one second before it counts as stopped. It is
+/// over two seconds, so a clock that runs always shows another one.
+pub const STILL: u64 = 2_200_000_000;
+/// How long the driver sleeps between two looks at a clock that shows the
+/// same second.
+pub const LOOK_EVERY: u64 = 100_000_000;
 /// How long it waits before it binds again when its session is gone, the
 /// first time. Each further wait is twice as long, up to
 /// [`LONGEST_WAIT`].
@@ -66,11 +79,13 @@ pub trait Device {
 pub enum NotAClock {
     /// It is another part, whose identification octets are these.
     Other([u8; 8]),
-    /// It is a PL031 that doesn't run.
+    /// It is a PL031 that says that it doesn't run.
     Stopped,
+    /// It says that it runs, and showed this second for [`STILL`].
+    StandsStill(u32),
 }
 
-/// Checks that the device is a PL031, and that it runs.
+/// Checks that the device is a PL031, and that it says that it runs.
 pub fn check(device: &mut impl Device) -> Result<(), NotAClock> {
     let mut id = [0; 8];
     for (at, octet) in (ID..).step_by(4).zip(&mut id) {
@@ -109,6 +124,60 @@ impl Reading {
             after: self.after,
             unknown_: Unknown::default(),
         }
+    }
+}
+
+/// The next second that the clock shows after this one, or None if it shows
+/// no other for [`STILL`]. `sleep` lets at least so many nanoseconds pass.
+fn after(device: &mut impl Device, last: u32, mut sleep: impl FnMut(u64)) -> Option<u32> {
+    for _ in 0..STILL.div_ceil(LOOK_EVERY) {
+        sleep(LOOK_EVERY);
+        let seconds = device.read(RTCDR);
+        if seconds != last {
+            return Some(seconds);
+        }
+    }
+    None
+}
+
+/// A PL031 that runs, with the second that it showed last.
+#[derive(Debug)]
+pub struct Pl031<D> {
+    device: D,
+    last: u32,
+}
+
+impl<D: Device> Pl031<D> {
+    /// Checks the device ([`check`]), and waits for its next second.
+    pub fn new(mut device: D, sleep: impl FnMut(u64)) -> Result<Self, NotAClock> {
+        check(&mut device)?;
+        let first = device.read(RTCDR);
+        match after(&mut device, first, sleep) {
+            Some(last) => Ok(Pl031 { device, last }),
+            None => Err(NotAClock::StandsStill(first)),
+        }
+    }
+
+    /// A reading that shows another second than the last one did. None if
+    /// every try was too slow ([`read`]). An error says that the clock has
+    /// stopped since.
+    pub fn read(
+        &mut self,
+        timing: &Timing,
+        sleep: impl FnMut(u64),
+    ) -> Result<Option<Reading>, NotAClock> {
+        let same = Date::from_seconds(self.last);
+        let mut reading = read(&mut self.device, timing);
+        if reading.is_some_and(|r| r.earliest == same) {
+            if after(&mut self.device, self.last, sleep).is_none() {
+                return Err(NotAClock::StandsStill(self.last));
+            }
+            reading = read(&mut self.device, timing);
+        }
+        if let Some(r) = reading {
+            self.last = u32::try_from(r.earliest.seconds()).unwrap_or(self.last);
+        }
+        Ok(reading)
     }
 }
 
