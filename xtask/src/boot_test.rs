@@ -4438,12 +4438,16 @@ const NET_FLOOD: Run = Run {
 /// driver and the entropy service. On a slow machine that may be too little for
 /// an honest driver, so one that is given up is only counted, in the
 /// run's log. Then it must come back, since the groups go on.
+///
+/// Once the server gives it up for no reason, when the network works, and looks
+/// itself whether its thread has let the driver's eventcount go. No other boot
+/// could show that: a dead driver's goes by itself, and ours takes it back.
 const NET_FLOOD_THIRD: Run = Run {
     name: "net-flood-third",
     args: "root.t-udp.mode=steady root.t-udp.port=7 \
            root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
            root.t-udp.near=fe80::c75:2 root.ip-server.hurry=3",
-    require: &[ASSIGNED, "its limits of time are divided by 3"],
+    require: &[ASSIGNED, "its limits of time are divided by 3", NO_DRIVER],
     never_after: None,
     ..NET_FLOOD
 };
@@ -4463,7 +4467,7 @@ const NET_RESTART: Run = Run {
     peer: Some(link_peer::again),
     args: "root.t-udp.port=7 root.t-udp.host=2001:db8:c75:1::2",
     require: &["t-udp: round 1: 20 echoes", "ip-server: ready, again"],
-    reject: &["late ", "link-peer: failed"],
+    reject: &NET_RESTART_NEVER,
     script: &[
         ("", "peer:managed"),
         ("link-peer: managed done", ""),
@@ -4491,6 +4495,14 @@ const NET_RESTART: Run = Run {
     limit_s: 600,
     ..NET_SCENES
 };
+/// What ends either of the runs with restarts at once. A driver may panic while
+/// the bus goes, so [`nobody_fell`] looks at the rest at the end.
+const NET_RESTART_NEVER: [&str; 4] = [
+    "late ",
+    "link-peer: failed",
+    "t-udp panicked: ",
+    "ip-server panicked: ",
+];
 /// The beginning of each line of `t-udp` about a round.
 const ROUND: &str = "t-udp: round ";
 
@@ -4524,7 +4536,7 @@ const NET_RESTART_LOAD: Run = Run {
     name: "net-restart-load",
     when: When::Nightly,
     peer: Some(link_peer::drivers),
-    reject: &["late ", "link-peer: failed"],
+    reject: &NET_RESTART_NEVER,
     script: &[
         ("", "peer:open"),
         ("link-peer: open done", ""),
@@ -4561,14 +4573,16 @@ const NET_RESTART_LOAD: Run = Run {
 };
 
 /// How often the IP server ended by a fault. It may end in no other way, and
-/// nothing else may end but by a stop.
+/// nothing else may end but by a stop. A panic of its worker looks like a fault
+/// too, with the syndrome of the instruction by which a program ends itself.
 fn ends_with_its_driver(seen: &str) -> Result<usize, String> {
     nobody_fell(seen, &["virtio-net", "virtio-rng"])?;
     if seen.contains("ip-server panicked") {
         return Err("the IP server panicked".into());
     }
     let ends = seen.lines().filter(|l| l.contains("ended ip-server run "));
-    let (faults, others): (Vec<_>, Vec<_>) = ends.partition(|l| l.contains(": fault "));
+    let (faults, others): (Vec<_>, Vec<_>) =
+        ends.partition(|l| l.contains(": fault ") && !l.contains("syndrome 0xf2000e00"));
     match others.first() {
         Some(line) => Err(format!("\"{}\"", line.trim_end())),
         None if faults.len() > 5 => Err(format!("{} faults for 5 restarts", faults.len())),
@@ -6177,6 +6191,25 @@ mod tests {
         let mut boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
         assert!(boots.all(|r| r.dates.is_none() || r.rtc.is_some()));
         assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
+    }
+
+    /// Only a touch of what is gone counts as an end with the driver.
+    #[test]
+    fn a_server_that_ends_with_its_driver() {
+        let stop = "user:1: ended virtio-net run 1: stopped\r\n";
+        let fault = "user:1: ended ip-server run 1: fault 2 at 0x5000, syndrome 0x92000006\r\n";
+        assert_eq!(ends_with_its_driver(stop), Ok(0));
+        assert_eq!(ends_with_its_driver(&[stop, fault].concat()), Ok(1));
+        for other in [
+            "ended ip-server run 1: fault 10 at 0x45e1d4, syndrome 0xf2000e00",
+            "ended ip-server run 1: exit status 0",
+            "ip-server panicked: here",
+            "ended virtio-net run 1: fault 2 at 0x0, syndrome 0x82000006",
+            "ended pcie run 1: fault 2 at 0x0, syndrome 0x82000006",
+        ] {
+            let seen = [stop, other, "\r\n"].concat();
+            assert!(ends_with_its_driver(&seen).is_err(), "{other}");
+        }
     }
 
     /// A row with scenes asks for those that its check is for, waits for the end
