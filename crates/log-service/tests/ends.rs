@@ -360,7 +360,7 @@ fn a_thousand_binds_are_one_entry() {
     let all: Vec<_> = (0..ENTRIES).filter_map(|i| who.get(i)).collect();
     // 16 readers a day: the pages hold ten days of them.
     assert_eq!(all.len(), ENTRIES);
-    assert!(ENTRIES >= 160);
+    const { assert!(ENTRIES >= 160) };
     assert!(all.iter().all(|r| r.day >= 9 || r.label == "the forwarder"));
     assert_eq!(texts(&mut rig.storage, "names").len(), 100);
 

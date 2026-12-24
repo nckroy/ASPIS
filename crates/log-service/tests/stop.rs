@@ -153,7 +153,7 @@ fn everybodys_last_lines_are_stored() {
     assert!(took <= limits::STOP_MS, "{took} ms");
     let newest = |name: &str| {
         let of = kept.iter().filter(|k| k.writer == name);
-        of.last().unwrap().text.clone()
+        of.max_by_key(|k| k.sequence).unwrap().text.clone()
     };
     assert_eq!(newest("root"), "ending: power off");
     assert!(newest("kernel").starts_with("63 "));

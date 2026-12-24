@@ -54,3 +54,7 @@ path = "tests/object.rs"
 [[test]]
 name = "crash"
 path = "tests/crash.rs"
+
+[[test]]
+name = "serve"
+path = "tests/serve.rs"

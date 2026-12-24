@@ -197,9 +197,9 @@ enum BootRecord {
 }
 
 /// The object, while the storage is there.
-struct Object<'a, S> {
-    storage: &'a mut S,
-    id: ObjectId,
+pub(crate) struct Object<'a, S> {
+    pub(crate) storage: &'a mut S,
+    pub(crate) id: ObjectId,
 }
 
 impl<S: Storage> Pages for Object<'_, S> {
@@ -218,11 +218,11 @@ pub struct Service {
     layout: Layout,
     pub(crate) boots: Boots,
     pub(crate) names: Names,
-    writers: [Writer; WRITERS],
+    pub(crate) writers: [Writer; WRITERS],
     sources: [Source; ENTRIES],
     kernel_passed: bool,
     pub(crate) who: Who,
-    slots: [Option<Slot>; RECORDS],
+    pub(crate) slots: [Option<Slot>; RECORDS],
     next_record: u32,
     queue: [Option<Pending>; QUEUE],
     boot_record: BootRecord,
@@ -234,6 +234,8 @@ pub struct Service {
     /// The words of the shutdown that goes on.
     ending: Option<Short<MARK_WORDS>>,
     pub(crate) scratch: [Page; 2],
+    /// The list of the reply that is made.
+    pub(crate) reply: [u8; crate::serve::LIST],
     boots_dirty: bool,
     names_dirty: bool,
     /// Since when something waits for a commit, and since when it is urgent.
@@ -284,6 +286,7 @@ impl Service {
             unsettled: 0,
             ending: None,
             scratch: [[0; PAGE]; 2],
+            reply: [0; crate::serve::LIST],
             boots_dirty: false,
             names_dirty: false,
             since: None,
