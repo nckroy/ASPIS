@@ -760,27 +760,36 @@ pub fn json_agrees(
 /// second matches (`REMATCH_MAX`). The matcher's determinism is C06's.
 pub const REJUDGE_MAX: usize = 1 << 10;
 
-/// The interfaces whose values no message carries, and whose wire grammar
-/// can't judge their longest within its limits: the boot manifest's (C19),
-/// which the root server reads from the initial image. The authorization
-/// tree's records (C27) are stored too, but their grammar judges them at
-/// every length `idl-decode` reads.
-pub const STORED: &[&str] = &["aspis.boot.manifest"];
-
-/// The longest value of a [`STORED`] interface that its wire grammar
-/// judges, in octets. The manifest nests four sequences deep, so to the
-/// matcher, which doesn't hold a length to its count, an entry may start
-/// at any octet of a long one: it took up to 3,000 steps an octet, 50 M
-/// for 16 KiB, against [`WIRE_LIMITS`](crate::WIRE_LIMITS)' 8 M. At this
-/// length the costliest found took 2.3 M, under the 3.1 M of the costliest
-/// message. A longer one is judged by the binding and the dynamic codec,
-/// which still must agree (`tests/linear.rs`).
-pub const STORED_GRAMMAR_MAX: usize = 1 << 10;
+/// The interfaces whose wire grammar can't judge their longest values within
+/// its limits, each with the longest that it judges, in octets. The matcher
+/// doesn't hold a length to its count, so to it an entry of a list may start
+/// at any octet of a long one. A longer value is judged by the binding and
+/// the dynamic codec, which still must agree (`tests/linear.rs`).
+///
+/// - The boot manifest's (C19), which the root server reads from the initial
+///   image. It nests four sequences deep, and took up to 3,000 steps an
+///   octet, 50 M for 16 KiB, against [`WIRE_LIMITS`](crate::WIRE_LIMITS)'
+///   8 M. At this length the costliest found took 2.3 M.
+/// - The log's (C74a). The answer of `read` is a list of records that hold a
+///   record, and that of `crashes` a list of records with three texts. They
+///   took 740 and 530 steps an octet, whatever the lists' bounds: 12 M and
+///   9 M for 16 KiB, and 3.0 M at this length. The log service ends each
+///   answer at 8 KiB.
+///
+/// Both stay under the 3.1 M of the costliest message. The authorization
+/// tree's records (C27) are judged at every length `idl-decode` reads.
+pub const GRAMMAR_MAX: &[(&str, usize)] =
+    &[("aspis.boot.manifest", 1 << 10), ("aspis.log", 4 << 10)];
 
 /// The wire grammar that judges `len` octets of `iface` at `minor`: none
-/// for a `[kernel]` interface, nor past [`STORED_GRAMMAR_MAX`].
+/// for a `[kernel]` interface, nor past its length in [`GRAMMAR_MAX`].
 pub fn judging_grammar(iface: &Interface, minor: u16, len: usize) -> Option<&abnf::Grammar> {
-    if STORED.contains(&iface.repo.name) && len > STORED_GRAMMAR_MAX {
+    let of = |(name, _): &&(&str, usize)| *name == iface.repo.name;
+    if GRAMMAR_MAX
+        .iter()
+        .find(of)
+        .is_some_and(|(_, max)| len > *max)
+    {
         return None;
     }
     iface.wire_grammar(minor)

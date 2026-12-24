@@ -884,27 +884,38 @@ fn depth_is_limited() {
     });
 }
 
-/// A stored interface's values, up to the length its wire grammar judges
-/// ([`STORED_GRAMMAR_MAX`](fuzz_gate::idl_targets::STORED_GRAMMAR_MAX)),
-/// get a verdict within the wire grammars' limits, with twice room: 200
-/// generated values of each type, whole or cut to that length.
+/// The values of an interface with a length up to which its wire grammar
+/// judges ([`GRAMMAR_MAX`](fuzz_gate::idl_targets::GRAMMAR_MAX)) get a
+/// verdict within the wire grammars' limits, with twice room: 200 generated
+/// values of each type and body, whole or cut to that length, and
+/// `idl-decode`'s seeds padded to it, as
+/// [`idl_decode_judges_its_longest_inputs`] pads them.
 #[test]
-fn stored_values_are_judged_up_to_their_length() {
-    use fuzz_gate::idl_targets::{STORED, STORED_GRAMMAR_MAX, judging_grammar};
+fn values_are_judged_up_to_their_grammars_length() {
+    use fuzz_gate::idl_targets::{self, GRAMMAR_MAX, judging_grammar};
     let _turn = serial();
     common::on_big_stack(|| {
-        for name in STORED {
+        let whole = fuzz_gate::WIRE_LIMITS.steps_max;
+        let seeds = (fuzz_gate::target("idl-decode").unwrap().seeds)();
+        for (name, max) in GRAMMAR_MAX {
             let i = fuzz_gate::idl_repo::LOADED
                 .iter()
                 .find(|i| i.repo.name == *name)
                 .unwrap();
             let s = idl::schema::Schema::new(&i.checked, i.version());
-            let g = judging_grammar(i, i.version(), STORED_GRAMMAR_MAX).unwrap();
-            assert!(judging_grammar(i, i.version(), STORED_GRAMMAR_MAX + 1).is_none());
+            let g = judging_grammar(i, i.version(), *max).unwrap();
+            assert!(judging_grammar(i, i.version(), *max + 1).is_none());
             let mut worst = (0, String::new());
+            let mut judge = |rule: &str, octets: &[u8], what: String| {
+                let mut left = whole;
+                let verdict = g.matches_within(g.rule(rule).unwrap(), octets, None, &mut left);
+                assert!(verdict.is_ok(), "{rule}, {what}: {verdict:?}");
+                let cost = (whole - left, format!("{rule}, {what}"));
+                if cost > worst {
+                    worst = cost;
+                }
+            };
             for top in s.tops() {
-                let rule = s.top_rule(top);
-                let r = g.rule(&rule).unwrap();
                 for k in 0..200 {
                     let mut src = fuzz_gate::generate::SplitMix64(k);
                     let choices: Vec<u8> = (0..512)
@@ -914,16 +925,32 @@ fn stored_values_are_judged_up_to_their_length() {
                         continue;
                     };
                     let mut octets = idl::value::encode(&s, top, &v, true).octets;
-                    octets.truncate(STORED_GRAMMAR_MAX);
-                    let whole = fuzz_gate::WIRE_LIMITS.steps_max;
-                    let mut left = whole;
-                    let verdict = g.matches_within(r, &octets, None, &mut left);
-                    assert!(verdict.is_ok(), "{rule}, seed {k}: {verdict:?}");
-                    worst = worst.max((whole - left, format!("{rule}, seed {k}")));
+                    octets.truncate(*max);
+                    judge(&s.top_rule(top), &octets, format!("seed {k}"));
                 }
             }
+            let mut padded = 0;
+            for (_, bytes) in &seeds {
+                let Some((m, rest)) = idl_targets::split_frame(bytes) else {
+                    continue;
+                };
+                let Some(p) = idl_targets::pick(m, rest).filter(|_| m.name == *name) else {
+                    continue;
+                };
+                // None for a rule the reading minor lacks.
+                if g.rule(p.rule).is_none() {
+                    continue;
+                }
+                for pad in [b'a', 0xff] {
+                    let mut octets = p.msg.to_vec();
+                    octets.resize(*max, pad);
+                    judge(p.rule, &octets, format!("padded with {pad:#04x}"));
+                    padded += 1;
+                }
+            }
+            assert!(padded > 0, "{name}: no seed");
             eprintln!("{name}: the costliest took {} steps: {}", worst.0, worst.1);
-            assert!(worst.0 < fuzz_gate::WIRE_LIMITS.steps_max / 2, "{worst:?}");
+            assert!(worst.0 < whole / 2, "{worst:?}");
         }
     });
 }
