@@ -4905,10 +4905,10 @@ mod tests {
                 assert!(next.store.is_none());
             }
         }
-        assert_eq!(rows().count(), 21);
+        assert_eq!(rows().count(), 22);
         seen.sort_unstable();
         seen.dedup();
-        assert_eq!(seen.len(), 6 * 21, "two of one value");
+        assert_eq!(seen.len(), 6 * 22, "two of one value");
     }
 
     /// Every row whose image has a storage server types a passphrase, or
