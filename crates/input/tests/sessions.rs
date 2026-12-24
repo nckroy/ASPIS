@@ -27,8 +27,9 @@ use std::collections::{BTreeSet, VecDeque};
 use aspis_input::input::{Input, Output};
 use aspis_input::source::Source;
 use common::model::{
-    AXIS, Answer, BUTTON, Grant, KEY, Kind, MS, Model, Name, Out, Pointing, SECOND, Watcher, plain,
+    AXIS, Answer, BUTTON, Grant, KEY, Kind, MS, Model, Name, Out, Pointing, SECOND, Watcher,
 };
+use common::plain::plain;
 use common::{Rng, seeds, wire};
 
 /// Two letters, Enter, F1, F12, the keypad's 7, the locks, and modifiers.
@@ -143,7 +144,7 @@ impl Run {
         let got = wire::describe(&mut driver.source, &mut self.input, self.now, kind, lights);
         let want = driver
             .grant
-            .describe(&mut self.model, kind, lights, self.now);
+            .describe(&mut self.model, Some(kind), lights, self.now);
         assert_eq!(got, want);
         self.same(&[], 0);
         got

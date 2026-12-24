@@ -11,7 +11,8 @@ use aspis_input::keys::SOURCES;
 use aspis_input::source::{
     BATCH, BURST, CALL, CALLS_PER_SECOND, EVENTS_PER_SECOND, PER_SECOND, Source,
 };
-use common::model::{AXIS, Answer, BUTTON, KEY, Kind, MS, Name, Out, Pointing, SECOND, plain};
+use common::model::{AXIS, Answer, BUTTON, KEY, Kind, MS, Name, Out, Pointing, SECOND};
+use common::plain::plain;
 use common::wire;
 
 const KEYBOARD: Kind = Kind {
@@ -412,6 +413,7 @@ fn a_refused_call_changes_nothing_and_is_taken_when_it_says() {
             answer => assert_eq!(answer, NUM),
         }
         number += 1;
+        assert!(number < 1_000, "nothing is refused");
     };
     // 512, less the two calls before and full batches of 40.
     assert_eq!(number, 2 + (512 - 8 - 9) / 40);
@@ -500,6 +502,7 @@ fn a_clock_that_goes_back_earns_nothing_and_takes_nothing() {
     let mut number = 1;
     while desk.submit(number, &full) == NUM {
         number += 1;
+        assert!(number < 1_000, "nothing is refused");
     }
     let refused = desk.submit(number, &full);
     desk.now = 0;

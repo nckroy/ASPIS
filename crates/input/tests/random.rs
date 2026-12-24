@@ -38,9 +38,8 @@ use aspis_input::input::{Device, Input, Output, SourceId};
 use aspis_input::layout::{AMERICAN, Locks};
 use aspis_input::pointer::{Moves, Range};
 use aspis_input::usage::{Event, Usage};
-use common::model::{
-    ACCENTS, AXIS, BUTTON, KEY, Kind, MS, Model, Name, Out, Pointing, SECOND, Watcher, plain,
-};
+use common::model::{AXIS, BUTTON, KEY, Kind, MS, Model, Name, Out, Pointing, SECOND, Watcher};
+use common::plain::{ACCENTS, plain};
 use common::{Rng, seeds};
 
 /// The keys that a person presses here: with text, without, a lock, a

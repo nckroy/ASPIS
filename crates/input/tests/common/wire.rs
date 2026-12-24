@@ -7,9 +7,8 @@
 #![allow(dead_code, reason = "each test uses a part")]
 
 use aspis_input::input::{Input, Output};
-use aspis_input::source::{Refusal, Source};
+use aspis_input::source::Source;
 use aspis_interfaces::aspis::input::source::v1::{
-    errors::Error,
     methods::{describe, lost, submit},
     types::{Area, Event, Lights, Range, Reason},
 };
@@ -17,6 +16,7 @@ use idl_rt::view::{Seq, Unknown};
 use idl_rt::wire::{DecodeCx, EncodeCx, EncodeError, Mode, Reader, Writer};
 
 use super::model::{Answer, Kind, Name, Pointing};
+use super::plain::answer;
 
 /// The most octets of a body in one message of the kernel.
 const MESSAGE: usize = 704;
@@ -30,20 +30,6 @@ fn message(write: impl FnOnce(&mut Writer<'_>) -> Result<(), EncodeError>) -> Ve
 
 fn unknown() -> Unknown<'static> {
     Unknown::default()
-}
-
-fn answer(got: Result<Lights, Refusal>) -> Answer {
-    match got {
-        Ok(lights) => Answer::Lights(lights.0),
-        Err(refusal) => match Error::from(refusal) {
-            Error::NotDescribed(_) => Answer::No(1),
-            Error::AlreadyDescribed(_) => Answer::No(2),
-            Error::BadDevice(_) => Answer::No(3),
-            Error::TooManyDevices(_) => Answer::No(4),
-            Error::TooFast(detail) => Answer::Wait(detail.retry_after_ms),
-            _ => panic!("no such error"),
-        },
-    }
 }
 
 fn read<'a, T>(

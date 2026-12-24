@@ -144,7 +144,8 @@ struct Open {
 pub struct Source {
     /// In the session there is now, if it was described.
     open: Option<Open>,
-    /// The last number that was taken in this session, from 1.
+    /// The last number that was taken in this session, from 1. It is 0
+    /// without a session.
     last: u64,
     rate: Rate,
 }
@@ -177,7 +178,6 @@ impl Source {
             lights: request.lights,
         };
         self.open = Some(open);
-        self.last = 0;
         Ok(open.on(input))
     }
 

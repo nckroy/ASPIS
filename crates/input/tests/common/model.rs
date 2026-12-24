@@ -2,21 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What `aspis-input` has to do, once more: a model with sorted maps, which
-//! knows the rules and shares no code with the crate, and a watcher, which
-//! looks at the outputs alone. The seeded tests use it, and the fuzz target
-//! `input-events` of the fuzz workspace, which includes this file.
+//! knows the rules, and a watcher, which looks at the outputs alone. The
+//! seeded tests use it, and the fuzz target `input-events` of the fuzz
+//! workspace, which includes this file.
 //!
-//! The crate's types appear here to be read ([`plain`]) and in the layout with
-//! accents ([`ACCENTS`]), and nowhere in the model.
+//! It takes no code from the crate. `plain.rs` beside it reads the crate's
+//! outputs in the words of this file.
 
 #![allow(dead_code, reason = "each user takes a part")]
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use aspis_input::input::Output;
-use aspis_input::keys::To;
-use aspis_input::layout::{Join, Key, Layout, Lock, Sign};
-use aspis_input::usage::Usage;
 
 pub const MS: u64 = 1_000_000;
 pub const SECOND: u64 = 1_000 * MS;
@@ -47,40 +42,6 @@ const GUI: u8 = 0x88;
 fn is_function_key((page, id): Name) -> bool {
     page == KEY && ((0x3a..0x46).contains(&id) || (0x68..0x74).contains(&id))
 }
-
-const fn letter(id: u8, plain: Sign, shifted: Sign, lock: Lock) -> Key {
-    Key {
-        usage: Usage::key(id),
-        plain,
-        shifted,
-        lock,
-    }
-}
-
-/// A layout with two accents, one of which joins with nothing. The model
-/// types the same in [`accented`].
-pub const ACCENTS: Layout = Layout {
-    name: "a test's",
-    keys: &[
-        letter(0x04, Sign::Char('a'), Sign::Char('A'), Lock::Caps),
-        letter(0x08, Sign::Char('e'), Sign::Char('E'), Lock::Caps),
-        letter(0x1e, Sign::Char('1'), Sign::Char('!'), Lock::None),
-        letter(0x34, Sign::Dead('\u{b4}'), Sign::Dead('"'), Lock::None),
-        letter(0x5f, Sign::Char('7'), Sign::Char('7'), Lock::Num),
-    ],
-    joins: &[
-        Join {
-            dead: '\u{b4}',
-            with: 'e',
-            gives: '\u{e9}',
-        },
-        Join {
-            dead: '\u{b4}',
-            with: '\u{b4}',
-            gives: '\u{b4}',
-        },
-    ],
-};
 
 /// The keys beside the letters and the keypad's digits, by the first key of a
 /// row, without Shift and with it.
@@ -114,7 +75,8 @@ fn american(id: u16, shift: bool, caps: bool, num: bool) -> Option<char> {
         .find_map(|(first, plain, shifted)| in_row(*first, if shift { shifted } else { plain }, id))
 }
 
-/// And with [`ACCENTS`].
+/// And with `ACCENTS` in `plain.rs`, a layout with two accents, one of which
+/// joins with nothing.
 fn accented(id: u16, shift: bool, caps: bool, num: bool) -> Option<char> {
     match id {
         0x04 | 0x08 | 0x1e | 0x5f => american(id, shift, caps, num),
@@ -136,43 +98,6 @@ pub enum Out {
     Wheel(i32),
     Lost,
     Attention,
-}
-
-fn name(usage: Usage) -> Name {
-    (usage.page(), usage.id())
-}
-
-pub fn plain(output: &Output) -> Out {
-    let dm = output.to() == To::Dm;
-    let press = |press: &aspis_input::repeat::Press| {
-        (
-            name(press.usage),
-            press.modifiers.bits(),
-            press.text.chars().iter().collect::<String>(),
-        )
-    };
-    match output {
-        Output::Down(of) => {
-            let (key, modifiers, text) = press(of);
-            Out::Down(key, modifiers, text, dm)
-        }
-        Output::Repeat(of) => {
-            let (key, modifiers, text) = press(of);
-            Out::Repeat(key, modifiers, text, dm)
-        }
-        Output::Up {
-            usage, modifiers, ..
-        } => Out::Up(name(*usage), modifiers.bits(), dm),
-        Output::Button {
-            number,
-            down,
-            modifiers,
-        } => Out::Button(*number, *down, modifiers.bits()),
-        Output::Moved { x, y } => Out::Moved(*x, *y),
-        Output::Wheel { steps } => Out::Wheel(*steps),
-        Output::Lost => Out::Lost,
-        Output::Attention => Out::Attention,
-    }
 }
 
 /// How a device moves the pointer.
@@ -235,6 +160,8 @@ pub struct Model {
     pub out: Vec<Out>,
     /// How often a source had no place for one more key.
     pub crowded: u64,
+    /// How often one was silent for too long.
+    pub silent: u64,
 }
 
 fn bit((page, id): Name) -> u8 {
@@ -265,6 +192,7 @@ impl Model {
             now: 0,
             out: Vec::new(),
             crowded: 0,
+            silent: 0,
         }
     }
 
@@ -422,6 +350,7 @@ impl Model {
         for source in 0..PLACES {
             let sign = self.signs.get(&source).copied().unwrap_or(0);
             if self.now - sign >= 30 * SECOND {
+                self.silent += u64::from(self.held.keys().any(|(of, _)| *of == source));
                 self.lift(source);
             }
         }
@@ -781,7 +710,7 @@ impl Grant {
 
     /// Whether this call counts, and then whether some are missing before it.
     fn counts(&mut self, number: u64) -> Option<bool> {
-        let newest = self.taken.last().copied().unwrap_or(0);
+        let newest = self.newest();
         if number == 0 || number <= newest {
             return None;
         }
@@ -792,20 +721,33 @@ impl Grant {
         Some(number - 1 != newest)
     }
 
-    pub fn describe(&mut self, model: &mut Model, kind: Kind, lights: u8, now: u64) -> Answer {
-        let ranges = match kind.pointing {
+    /// The last number that was taken.
+    pub fn newest(&self) -> u64 {
+        self.taken.last().copied().unwrap_or(0)
+    }
+
+    /// None is a device that says of itself what can't be.
+    pub fn describe(
+        &mut self,
+        model: &mut Model,
+        kind: Option<Kind>,
+        lights: u8,
+        now: u64,
+    ) -> Answer {
+        let kind = kind.filter(|kind| match kind.pointing {
+            Pointing::Not => kind.keyboard,
+            Pointing::BySteps => true,
             Pointing::ToPlaces([x, y]) => x.0 < x.1 && y.0 < y.1,
-            _ => true,
-        };
+        });
         if let Some(wait) = self.pay(0, now) {
             return wait;
         }
         if self.open.is_some() {
             return ALREADY_DESCRIBED;
         }
-        if !ranges || (!kind.keyboard && kind.pointing == Pointing::Not) {
+        let Some(kind) = kind else {
             return BAD_DEVICE;
-        }
+        };
         let Some(at) = model.free() else {
             return TOO_MANY_DEVICES;
         };
