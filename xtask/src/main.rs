@@ -1826,6 +1826,8 @@ fn services_tests() {
                 "aspis-log",
                 "-p",
                 "aspis-log-service",
+                "-p",
+                "aspis-network-server",
             ]),
     );
     names_tests();
@@ -3559,6 +3561,8 @@ fn lint() {
         "-p",
         "aspis-log-service",
         "-p",
+        "aspis-network-server",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -3805,7 +3809,9 @@ fn lint() {
     // the tree (C30a), aspis-policy, what the policy decision point and the
     // policy service share without the policy engine (C32, C33), and
     // aspis-net, a node's IPv6 and UDP, without its `testing` feature (C75),
-    // and aspis-ip-server, the IP server's logic (C75), without its own.
+    // aspis-ip-server, the IP server's logic (C75), without its own, and
+    // aspis-network-server, what the network server is beside its engine
+    // (C29a).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -3838,6 +3844,7 @@ fn lint() {
             .args(["-p", "aspis-time"])
             .args(["-p", "aspis-net"])
             .args(["-p", "aspis-ip-server"])
+            .args(["-p", "aspis-network-server"])
             .args([
                 "--features",
                 "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook,aspis-time/hook",

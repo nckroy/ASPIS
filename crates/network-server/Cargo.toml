@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-network-server"
+description = "What the network server does beside its engine: the rings between its threads, the client of the IP server, and the random octets that are drawn ahead (ADR 0093, proposed; C29)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/rings 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# `aspis-rpc` isn't here: it turns on `aspis-crypto/quic` for whatever is
+# built beside it, and `tools/boot-manifest` takes this crate's shares. The
+# test that needs both is in `aspis-rpc`.
+[dependencies]
+# The session with the IP server, and the tables of the main thread's server.
+aspis-session.workspace = true
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+# The slots that capabilities are in, and what one thread leaves another.
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+# The random octets are cleared once they are used.
+zeroize.workspace = true
+
+[dev-dependencies]
+# A kernel for the tests.
+aspis-session = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "rings"
+path = "tests/rings.rs"
+
+[[test]]
+name = "store"
+path = "tests/store.rs"
+
+[[test]]
+name = "net"
+path = "tests/net.rs"

@@ -47,6 +47,8 @@ zeroize = { workspace = true, features = ["alloc"] }
 [dev-dependencies]
 # The managers and the clients that the engine's calls are tested between.
 aspis-call = { workspace = true, features = ["testing"] }
+# The thread that calls the IP server, beside the engine.
+aspis-network-server.workspace = true
 # A kernel for the threads' tests.
 aspis-session = { workspace = true, features = ["testing"] }
 # A node that joins and renews over these connections: its own state machine
@@ -137,3 +139,7 @@ path = "tests/threads.rs"
 [[test]]
 name = "worker"
 path = "tests/worker.rs"
+
+[[test]]
+name = "slow_net"
+path = "tests/slow_net.rs"
