@@ -6,9 +6,11 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use aspis_object_id::Uuid;
 use aspis_store::{
-    BLOCK_SIZE, Error, MAX_SEQUENCE_BLOCK, Store,
+    BLOCK_SIZE, Error, LOCK_LEN, MAX_SEQUENCE_BLOCK, Store,
     format::root::{MAX_COUNTERS, MAX_GENESIS, ROOT_BLOCKS, SEED_LEN, SLOTS},
     memory::MIN_FRAMES,
     testing::{
@@ -235,6 +237,133 @@ fn a_crash_within_a_change_of_the_nodes_records() {
             let (store, _) = mount(&mut disk, room.memory()).unwrap();
             assert!(state(&store) == new);
         }
+    }
+}
+
+type Volume<'a, 'b> = Store<'a, &'b mut SimDisk, Seeded>;
+
+/// What a renewal changes: the genesis record, the lock and the marks.
+type Identity = (Vec<u8>, [u8; LOCK_LEN], BTreeMap<Uuid, u64>);
+
+fn identity(store: &Volume<'_, '_>) -> Identity {
+    (store.genesis().to_vec(), store.lock(), marks(store))
+}
+
+/// A renewal writes the genesis record, the new authority's row and the lock
+/// at once. A crash at any write leaves all that was there or all that is
+/// new, and no mark ever goes back.
+#[test]
+fn a_crash_within_a_renewal() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    store.set_genesis(&[2; 5000], None).unwrap();
+    store.add_authority(&UUID).unwrap();
+    store.reserve_block(&UUID, 40).unwrap();
+    let image = disk.image().clone();
+    for relock in [None, Some([7; LOCK_LEN])] {
+        let mut disk = SimDisk::from_image(image.clone());
+        let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+        // The last thing before it is only in the log.
+        store.reserve_block(&UUID, 3).unwrap();
+        let old = identity(&store);
+        let begun = device(&mut store).events();
+        store
+            .renew_genesis(&[4; MAX_GENESIS], &AUTHORITY, relock.as_ref())
+            .unwrap();
+        let new = identity(&store);
+        assert_eq!(new.0, [4; MAX_GENESIS]);
+        assert_eq!(new.1, relock.unwrap_or(old.1));
+        assert_eq!((new.2[&AUTHORITY], new.2.len()), (0, 2));
+        assert_eq!(new.2[&UUID], old.2[&UUID]);
+        assert!(!store.wants_second(), "both root records have it");
+        let end = disk.events();
+        let (mut seen, mut crashes) = ([0; 2], disk.crashes());
+        loop {
+            let point = crashes.point();
+            for loss in [Loss::All, Loss::None, Loss::AllButLast, Loss::Random(5)] {
+                let mut disk = SimDisk::from_image(crashes.image(loss));
+                let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+                let found = identity(&store);
+                let took = found.0 == new.0;
+                let whole = if took { &new } else { &old };
+                assert!((&found.0, found.1) == (&whole.0, whole.1));
+                assert!(found.2.keys().eq(whole.2.keys()));
+                assert!(took || point < end);
+                assert!(!took || point >= begun);
+                if point >= begun {
+                    // The mount raised it from there.
+                    assert!(found.2[&UUID] >= old.2[&UUID] + RAISE);
+                    let (first, _) = store.reserve_block(&UUID, 1).unwrap();
+                    assert!(first > old.2[&UUID]);
+                }
+                let of_new = store.reserve_block(&AUTHORITY, 1);
+                assert_eq!(of_new.is_ok(), took, "{of_new:?}");
+                seen[usize::from(took)] += 1;
+            }
+            if !crashes.advance() {
+                break;
+            }
+        }
+        assert!(seen[0] > 10 && seen[1] > 10, "{seen:?}");
+        // The disk loses either root record.
+        for slot in SLOTS {
+            let mut image = disk.image().clone();
+            for block in slot..slot + ROOT_BLOCKS {
+                image.set_block(block, &[0; BLOCK_SIZE]);
+            }
+            let mut disk = SimDisk::from_image(image);
+            let (store, _) = mount(&mut disk, room.memory()).unwrap();
+            let found = identity(&store);
+            assert!((&found.0, found.1) == (&new.0, new.1));
+            assert!(found.2.contains_key(&AUTHORITY));
+        }
+    }
+}
+
+/// A renewal checks everything before it changes anything.
+#[test]
+fn a_refused_renewal_changes_nothing() {
+    let mut room = Room::new(BLOCKS, MIN_FRAMES);
+    let mut disk = empty(&mut room);
+    let (mut store, _) = mount(&mut disk, room.memory()).unwrap();
+    store.set_genesis(b"old", None).unwrap();
+    store.add_authority(&UUID).unwrap();
+    store.reserve_block(&UUID, 9).unwrap();
+    let refused = |store: &mut Volume<'_, '_>, record: &[u8], uuid: &Uuid, lock, why| {
+        let (old, events) = (identity(store), device(store).events());
+        assert_eq!(store.renew_genesis(record, uuid, lock), Err(why));
+        assert!(identity(store) == old, "{why:?}");
+        assert_eq!(device(store).events(), events);
+        // Nor does the next checkpoint write any of it.
+        let generation = store.info().generation;
+        store.checkpoint().unwrap();
+        assert!(store.info().generation > generation);
+        assert!(identity(store) == old, "{why:?}");
+    };
+    let long = [1; MAX_GENESIS + 1];
+    let lock = [7; LOCK_LEN];
+    refused(&mut store, &long, &AUTHORITY, Some(&lock), Error::Invalid);
+    let zeros = [0; LOCK_LEN];
+    refused(&mut store, b"new", &AUTHORITY, Some(&zeros), Error::Invalid);
+    for nobody in [Uuid::NIL, Uuid::MAX] {
+        refused(&mut store, b"new", &nobody, Some(&lock), Error::Invalid);
+    }
+    refused(&mut store, b"new", &UUID, Some(&lock), Error::Exists);
+    for n in 2..=MAX_COUNTERS as u8 {
+        store.add_authority(&authority(n)).unwrap();
+    }
+    refused(&mut store, b"new", &AUTHORITY, Some(&lock), Error::Full);
+    refused(&mut store, b"new", &UUID, Some(&lock), Error::Exists);
+
+    // A volume that is offline takes none, and says so before all else.
+    device(&mut store).fail_write(0, true);
+    assert_eq!(store.set_genesis(b"x", None), Err(Error::Media));
+    for (record, uuid) in [(&b"new"[..], AUTHORITY), (&long, UUID)] {
+        let events = device(&mut store).events();
+        let refused = store.renew_genesis(record, &uuid, None);
+        assert_eq!(refused, Err(Error::Offline));
+        assert_eq!(device(&mut store).events(), events);
     }
 }
 

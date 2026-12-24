@@ -52,14 +52,7 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
     ///   ([`MAX_COUNTERS`](crate::format::root::MAX_COUNTERS)).
     pub fn add_authority(&mut self, authority: &Uuid) -> Result<(), Error> {
         self.engine.tree.check_online()?;
-        if self.mark(authority).is_some() {
-            return Err(Error::Exists);
-        }
-        let set = self.engine.work.root.set_mark(authority, 0);
-        set.map_err(|e| match e {
-            EditError::NoRoom => Error::Full,
-            EditError::Misuse => Error::Invalid,
-        })?;
+        self.new_row(authority)?;
         self.engine.tree.news = true;
         self.checkpoint_twice()
     }
@@ -141,13 +134,37 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         if record.len() > MAX_GENESIS || relock == Some(&[0; LOCK_LEN]) {
             return Err(Error::Invalid);
         }
-        let root = &mut self.engine.work.root;
-        root.set_genesis(record).map_err(|_| Error::Invalid)?;
-        if let Some(lock) = relock {
-            root.set_lock(lock);
+        self.write_genesis(record, relock)
+    }
+
+    /// Replaces the genesis record, and gives an authority that has none a row
+    /// in the counter table, at mark 0. With `relock`, the volume gets this
+    /// lock too, as in [`Self::set_genesis`]. It is all in one write of a root
+    /// record: after a crash, each root record has the old record, no row and
+    /// the old lock, or everything new. Both have the new when this returns.
+    ///
+    /// It is for a node that takes a new genesis identity, whose numbers start
+    /// again under a new authority (ADR 0070, rule 7). After a refusal nothing
+    /// has changed:
+    ///
+    /// - `Invalid`: the record is longer than 8,192 octets, the lock is all
+    ///   zeros, or the UUID is Nil or Max.
+    /// - `Exists`: the authority has a row already.
+    /// - `Full`: there are 64 rows
+    ///   ([`MAX_COUNTERS`](crate::format::root::MAX_COUNTERS)).
+    pub fn renew_genesis(
+        &mut self,
+        record: &[u8],
+        authority: &Uuid,
+        relock: Option<&[u8; LOCK_LEN]>,
+    ) -> Result<(), Error> {
+        self.engine.tree.check_online()?;
+        if record.len() > MAX_GENESIS || relock == Some(&[0; LOCK_LEN]) {
+            return Err(Error::Invalid);
         }
-        self.engine.tree.news = true;
-        self.checkpoint_twice()
+        self.new_row(authority)?;
+        // Nothing is refused from here on.
+        self.write_genesis(record, relock)
     }
 
     /// The authority's mark: the last number that may have been issued, or
@@ -156,6 +173,34 @@ impl<D: BlockDevice, S: Source> Store<'_, D, S> {
         let mut rows = self.engine.work.root.counters();
         rows.find(|(uuid, _)| uuid == authority)
             .map(|(_, mark)| mark)
+    }
+
+    /// Gives an authority that has none a row, at mark 0. After an error the
+    /// table is as it was.
+    fn new_row(&mut self, authority: &Uuid) -> Result<(), Error> {
+        if self.mark(authority).is_some() {
+            return Err(Error::Exists);
+        }
+        let set = self.engine.work.root.set_mark(authority, 0);
+        set.map_err(|e| match e {
+            EditError::NoRoom => Error::Full,
+            EditError::Misuse => Error::Invalid,
+        })
+    }
+
+    /// Writes a genesis record, whose length was checked, and the lock.
+    fn write_genesis(
+        &mut self,
+        record: &[u8],
+        relock: Option<&[u8; LOCK_LEN]>,
+    ) -> Result<(), Error> {
+        let root = &mut self.engine.work.root;
+        root.set_genesis(record).map_err(|_| Error::Invalid)?;
+        if let Some(lock) = relock {
+            root.set_lock(lock);
+        }
+        self.engine.tree.news = true;
+        self.checkpoint_twice()
     }
 
     fn set_mark(&mut self, authority: &Uuid, mark: u64) -> Result<(), Error> {
