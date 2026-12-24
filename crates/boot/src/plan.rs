@@ -86,8 +86,9 @@
 //! the device manager, which is the entry with a route `device_authority`, and
 //! the power key's driver, the one with a route `power_key`. The device manager
 //! asks for the driver, as ever. Neither waits for another entry, since what
-//! it waits for may be what failed. One that ends then stays stopped, and one
-//! that made the node stop gets no other start.
+//! it waits for may be what failed. One that runs when the node stops has its
+//! start left for when that run ends. After it, one that ends stays stopped.
+//! The one that made the node stop gets no other start.
 //!
 //! # What the plan ends and starts by itself
 //!
@@ -1272,8 +1273,11 @@ struct Live {
     /// Somebody asked for it to stop, and for nothing since.
     stay: bool,
     /// It has one more start, though nothing else starts any more
-    /// ([`Plan::stays`]).
+    /// ([`Plan::stays`]). One that runs has it for when its run ends.
     last_start: bool,
+    /// Somebody asked for a start of it when nothing started any more, and for
+    /// nothing since.
+    asked_late: bool,
     /// When the policy starts it again.
     restart_at: Option<u64>,
     /// What it lacked when it wasn't started, if it waits for that.
@@ -1349,6 +1353,7 @@ impl Live {
         again: false,
         stay: false,
         last_start: false,
+        asked_late: false,
         restart_at: None,
         lacks: None,
         failed: None,
@@ -1770,9 +1775,11 @@ impl<P: Policy> Plan<P> {
     }
 
     /// The node stays as it is after [`Line::Halted`], from `now` on, and waits
-    /// for a person. What the power key needs may still start, once: what isn't
-    /// running of it, but for the entry that is why nothing starts. One that
-    /// starts on request and was never asked for waits for that.
+    /// for a person. What the power key needs may still start, once, but for the
+    /// entry that is why nothing starts. One that runs does so when its run
+    /// ends. One that starts on request and was never asked for waits for that.
+    /// A request that came since [`Line::Halted`] was refused, but counts: the
+    /// device manager asks only once.
     pub fn stays(&mut self, now: u64) {
         let cause = self.cause.map(|(entry, _)| entry);
         for i in (0..self.count).filter(|&i| cause != Some(i)) {
@@ -1780,9 +1787,16 @@ impl<P: Policy> Plan<P> {
                 continue;
             };
             let live = &mut self.live[i];
-            let is_new = live.state == State::Idle;
-            live.last_start = matches!(live.state, State::Starting | State::Stopped(_)) || is_new;
-            if live.last_start && live.state != State::Starting && (fixed.in_order || !is_new) {
+            live.last_start = true;
+            // The request goes before a stop that somebody asked for earlier.
+            live.stay &= !live.asked_late;
+            let waits = match live.state {
+                State::Idle => fixed.in_order || live.asked_late,
+                State::Stopped(_) => true,
+                // Its start goes on, or it has one left.
+                State::Waiting | State::Starting | State::Running | State::Ending => false,
+            };
+            if waits {
                 live.wait(now);
             }
         }
@@ -2153,7 +2167,9 @@ impl<P: Policy> Plan<P> {
         self.ending = Some(i);
         let expected = self.fixed(i).map(|f| f.expected).unwrap_or_default();
         let live = &mut self.live[i];
-        live.last_start = false;
+        // A start that came to nothing was its last. The end of a run leaves
+        // it the one that it has.
+        live.last_start &= live.made.spawned;
         live.state = State::Ending;
         live.how = how;
         live.asked = how == How::Stopped && live.stop == Some(Stop::Wanted);
@@ -2173,7 +2189,7 @@ impl<P: Policy> Plan<P> {
     fn want(&mut self, now: u64, i: usize, want: Want) {
         let in_order = self.fixed(i).is_some_and(|f| f.in_order);
         let live = &mut self.live[i];
-        let no_more = self.no_more && !(live.last_start && want == Want::Start);
+        let no_more = self.no_more && !live.last_start;
         let refused = match want {
             Want::Start if in_order => Some(Refused::NotOnRequest),
             Want::Start | Want::Restart if no_more => Some(Refused::NoMoreStarts),
@@ -2184,6 +2200,7 @@ impl<P: Policy> Plan<P> {
             Want::Fault if !live.is_running() => Some(Refused::NotRunning),
             _ => None,
         };
+        live.asked_late = refused == Some(Refused::NoMoreStarts);
         if let Some(why) = refused {
             let entry = i;
             return self.lines.push(Line::Refused { entry, want, why });
@@ -2507,8 +2524,8 @@ impl<P: Policy> Plan<P> {
                 continue;
             }
             let stop = match live.failed {
-                // Nothing would start it again.
-                Some(detail) if !self.no_more => Stop::Failed(detail),
+                // Else nothing would start it again.
+                Some(detail) if !self.no_more || live.last_start => Stop::Failed(detail),
                 _ if live.cut_off => Stop::CutOff,
                 _ if self.outlived(i) => Stop::WithManager,
                 _ => continue,
@@ -2665,6 +2682,10 @@ impl<P: Policy> Plan<P> {
             _ => self.policy.on_end(now, &end),
         };
         if self.no_more {
+            // In a node that stays, what the power key needs has one left.
+            if self.live[i].last_start && !stay {
+                self.live[i].wait(now);
+            }
             return;
         }
         let past = self.policy.past();
@@ -2940,7 +2961,8 @@ impl<P: Policy> Plan<P> {
                 continue;
             }
             let for_ms = now.saturating_sub(live.since);
-            let given_up = !self.no_more && fixed.gives_up_at(live).is_some_and(|at| now >= at);
+            let ends = !self.no_more || live.last_start;
+            let given_up = ends && fixed.gives_up_at(live).is_some_and(|at| now >= at);
             if given_up {
                 live.stop = Some(Stop::Unanswering);
                 self.lines.push(Line::NeverReady { run, for_ms });
@@ -3245,7 +3267,7 @@ impl<P: Policy> Plan<P> {
                 } else if !fixed.go_on {
                     at = earliest(at, Some(live.line_at));
                 }
-                if !self.no_more {
+                if !self.no_more || live.last_start {
                     at = earliest(at, fixed.gives_up_at(live));
                 }
             }

@@ -38,7 +38,8 @@
 //! - a run that said that it failed never counts as a success;
 //! - after a critical end nothing starts, but for what the power key needs in a
 //!   node that stays: once each, not held up by any wait, and never the entry
-//!   that the node stays for;
+//!   that the node stays for. One that runs then has its start when its run
+//!   ends, and a request that was refused just before isn't lost;
 //! - a server that went on without an answer for its `liveness_ms` is ended
 //!   before anything else is asked of it, and none is ended sooner;
 //! - no server goes without an answer for longer than four times its
@@ -583,6 +584,13 @@ struct World {
     for_key: Vec<usize>,
     /// Those of them that have a start left after that.
     last_starts: HashSet<usize>,
+    /// Those of them that ran when the node stopped.
+    ran_on: HashSet<usize>,
+    /// Those that somebody asked for after the end that stopped the boot, and
+    /// before the node stayed.
+    asked_late: HashSet<usize>,
+    /// The entry whose process was torn down last, until its end is over.
+    torn: Option<usize>,
     /// Nothing happens any more but what B does.
     quiet: bool,
     spawns: HashSet<u64>,
@@ -647,6 +655,9 @@ impl World {
             halted: false,
             for_key: Vec::new(),
             last_starts: HashSet::new(),
+            ran_on: HashSet::new(),
+            asked_late: HashSet::new(),
+            torn: None,
             quiet: false,
             spawns: HashSet::new(),
             runs: HashSet::new(),
@@ -1582,10 +1593,14 @@ impl World {
                 self.e[i].waits_since = None;
                 self.e[i].said = now;
                 if self.last_starts.remove(&i) {
-                    *self
-                        .kinds
-                        .entry("started in a node that stays")
-                        .or_default() += 1;
+                    let kind = match self.ran_on.remove(&i) {
+                        true => "started again in a node that stays",
+                        false => "started in a node that stays",
+                    };
+                    *self.kinds.entry(kind).or_default() += 1;
+                    if self.asked_late.remove(&i) {
+                        *self.kinds.entry("asked for just before").or_default() += 1;
+                    }
                 }
             }
             Step::DropGiven { .. } => {}
@@ -1648,6 +1663,7 @@ impl World {
                 assert!(p.spawned && !p.adopted && !p.issued);
                 p.spawned = false;
                 *self.torn_down.entry((i, run.run)).or_default() += 1;
+                self.torn = Some(i);
             }
             Step::EndJob(run) => {
                 let p = self.instance(i);
@@ -1794,8 +1810,9 @@ impl World {
                 self.halted = true;
             }
             Line::NeverReady { run, .. } => {
-                assert!(!self.halted, "ended for good");
                 let i = run.entry;
+                let last = self.last_starts.contains(&i);
+                assert!(!self.halted || last, "ended for good");
                 let p = self.e[i].now.as_ref().expect("it runs");
                 assert!(!self.is_up(i) && !p.seen.waits, "it is up, or waits");
                 assert!(self.entry(i).class != Class::Once, "a task takes its time");
@@ -1866,7 +1883,11 @@ impl World {
     /// An end is over: nothing of the run may be left.
     fn ended(&mut self, run: Run, how: How) {
         let i = run.entry;
-        self.last_starts.remove(&i);
+        // A start that came to nothing was the last one. A run's end leaves the
+        // start that comes after it.
+        if self.torn.take() != Some(i) {
+            self.last_starts.remove(&i);
+        }
         assert!(self.e[i].now.is_none(), "a part of e{i} is left");
         assert_eq!(run.run, self.e[i].run);
         let class = self.entry(i).class;
@@ -1995,9 +2016,27 @@ impl World {
     /// it is.
     fn stays(&mut self, cause: usize) {
         let runs = |r: &Record| r.now.as_ref().is_some_and(|p| p.spawned);
-        let left = self.for_key.iter().copied();
-        let left = left.filter(|&i| i != cause && !runs(&self.e[i]));
+        let left = self.for_key.iter().copied().filter(|&i| i != cause);
         self.last_starts = left.collect();
+        let ran = self.last_starts.iter().copied();
+        self.ran_on = ran.filter(|&i| runs(&self.e[i])).collect();
+        self.asked_late.retain(|i| self.last_starts.contains(i));
+    }
+
+    /// In half of the cases, somebody asks for what starts on request between
+    /// the line that the boot stopped and the root server's word that the node
+    /// stays. The plan refuses it, and the model remembers it.
+    fn ask_late(&mut self) {
+        let on_request = |&i: &usize| self.entry(i).start == Start::OnRequest;
+        let who: Vec<usize> = self.for_key.iter().copied().filter(on_request).collect();
+        for i in who {
+            if self.rng.percent(50) {
+                self.ask(i, Asker::Monitor, Want::Start);
+                self.note(format_args!("e{i} is asked for just before the node stays"));
+                self.asked_late.insert(i);
+            }
+        }
+        self.look();
     }
 
     /// B waits, with nothing left to do. So nothing that can start is
@@ -2051,9 +2090,11 @@ impl World {
         }
         for &i in &self.last_starts {
             let idle = plan.view(i).unwrap().state == State::Idle;
-            let asked_for = self.entry(i).start == Start::OnRequest;
+            let asked_for = self.entry(i).start == Start::InOrder || self.asked_late.contains(&i);
+            let runs = self.e[i].now.as_ref().is_some_and(|p| p.spawned);
             let waits = !self.needs(i).into_iter().all(|m| self.is_up(m));
-            assert!(idle && asked_for || waits, "e{i} has a start left");
+            let fine = idle && !asked_for || runs || self.e[i].stay || waits;
+            assert!(fine, "e{i} has a start left");
         }
         if self.halted {
             return;
@@ -2126,13 +2167,14 @@ impl World {
             let Some(p) = &r.now else { continue };
             assert!(!self.is_outlived(&p.with), "e{i} outlives its manager");
             assert!(!p.seen.cut_off, "e{i} is cut off, and runs");
-            if self.halted {
+            if self.halted && !self.last_starts.contains(&i) {
                 continue;
             }
             assert!(p.seen.says_failed.is_none(), "e{i} failed, and runs");
             let ungranted = r.ungranted;
             let most = self.restarts_of(i);
-            assert!(ungranted <= most, "e{i} has had {ungranted} hung managers");
+            let few = ungranted <= most || self.halted;
+            assert!(few, "e{i} has had {ungranted} hung managers");
             let task = self.entry(i).class == Class::Once;
             if !self.is_up(i) && !task && !p.seen.waits {
                 let within = 4 * u64::from(self.entry(i).ready_within_ms);
@@ -2222,7 +2264,7 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 52] = [
+const KINDS: [&str; 54] = [
     "hung in a row",
     "may still reset",
     "armed",
@@ -2251,6 +2293,8 @@ const KINDS: [&str; 52] = [
     "a restart called off",
     "made to fault",
     "started in a node that stays",
+    "started again in a node that stays",
+    "asked for just before",
     "owed, and it never started",
     "started",
     "ready",
@@ -2547,6 +2591,8 @@ fn run<P: Policy>(w: &mut World, mut plan: Plan<P>) -> World {
                 if let Line::Halted { entry } = line
                     && !w.for_key.is_empty()
                 {
+                    w.ask_late();
+                    plan.read(w.now, &w.table);
                     plan.stays(w.now);
                     w.stays(entry);
                 }

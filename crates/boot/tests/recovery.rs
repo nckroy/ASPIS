@@ -628,8 +628,8 @@ fn the_power_key_works_in_a_node_that_stays() {
     // The node may still be about to reset.
     b.pass(1_000);
     assert!(!b.runs("manager"));
-    b.ask("key", Want::Start);
-    assert!(b.said("can't start key: nothing starts any more"));
+    b.ask("disk", Want::Start);
+    assert!(b.said("can't start disk: nothing starts any more"));
 
     b.plan.stays(b.now);
     b.go();
@@ -656,6 +656,131 @@ fn the_power_key_works_in_a_node_that_stays() {
     assert_eq!((b.run_of("manager"), b.run_of("key")), (1, 1));
     assert!(b.said("can't start key: nothing starts any more"));
     assert!(!b.said("is critical"));
+}
+
+/// The boot has stopped, and the root server hasn't said yet that the node
+/// stays. The device manager asks for each driver once, so a request that comes
+/// just then must not be lost.
+#[test]
+fn a_request_just_before_a_node_stays_isnt_lost() {
+    for calls_it_off in [false, true] {
+        let mut b = Boot::new(with_a_key());
+        b.go();
+        b.ready("first");
+        b.ready("manager");
+        give_up(&mut b, "first");
+        b.ask("disk", Want::Start);
+        b.ask("key", Want::Start);
+        assert!(b.said("can't start key: nothing starts any more"));
+        assert!(!b.runs("key"));
+        if calls_it_off {
+            b.ask("key", Want::Stop);
+        }
+
+        b.plan.stays(b.now);
+        b.pass(1_000_000);
+        assert_eq!((b.runs("key"), b.runs("disk")), (!calls_it_off, false));
+        // Whoever asks after that has it.
+        b.ask("key", Want::Start);
+        assert!(b.runs("manager") && b.runs("key") && !b.runs("disk"));
+        assert_eq!((b.run_of("manager"), b.run_of("key")), (1, 1));
+    }
+}
+
+/// The usual case: both run when the node stops. Each has a start left for when
+/// its run ends, however it ends, and only one.
+#[test]
+fn what_runs_in_a_node_that_stays_starts_once_more() {
+    let up = || {
+        let mut b = Boot::new(with_a_key());
+        b.stays = true;
+        b.go();
+        b.ready("first");
+        b.ready("manager");
+        b.ask("key", Want::Start);
+        b.ready("key");
+        b
+    };
+    let mut b = up();
+    give_up(&mut b, "first");
+    b.pass(1_000_000);
+    let runs = |b: &Boot| (b.run_of("manager"), b.run_of("key"));
+    assert_eq!(runs(&b), (1, 1));
+    // One that says that it failed is ended, since it can start again.
+    b.report("key", Status::FAILED, 7);
+    b.go();
+    b.fault("manager");
+    b.pass(1_000_000);
+    assert_eq!(runs(&b), (2, 2));
+    // The device manager's second run isn't ready, and goes on: nothing would
+    // replace it.
+    assert!(b.runs("key") && b.runs("manager"));
+    b.fault("key");
+    b.fault("manager");
+    b.pass(1_000_000);
+    assert_eq!(runs(&b), (2, 2));
+    assert!(!b.runs("key") && !b.runs("manager"));
+
+    // A run that never gets ready is ended as long as another can follow.
+    let mut b = Boot::new(with_a_key());
+    b.stays = true;
+    b.go();
+    b.ready("first");
+    b.ready("manager");
+    b.ask("key", Want::Start);
+    give_up(&mut b, "first");
+    b.pass(1_000_000);
+    assert!(b.said("given up key run 1: not ready after") && b.runs("key"));
+    assert_eq!(runs(&b), (1, 2));
+
+    // Both ended before B saw that the boot stops.
+    let mut b = up();
+    for _ in 0..3 {
+        b.fault("first");
+        b.pass(1_000);
+    }
+    let table = b.table.clone();
+    for (entry, run) in [(0, 4), (1, 1), (2, 1)] {
+        table.row(entry).unwrap().end(run, FAULT);
+    }
+    b.pass(1_000_000);
+    assert!(b.said("boot stopped: first is critical, and nothing more starts"));
+    assert_eq!((runs(&b), b.runs("key")), ((2, 2), true));
+
+    // One that somebody stops waits until somebody asks.
+    let mut b = up();
+    give_up(&mut b, "first");
+    b.ask("key", Want::Stop);
+    b.pass(1_000_000);
+    assert!(!b.runs("key"));
+    b.ask("key", Want::Start);
+    assert_eq!((runs(&b), b.runs("key")), ((1, 2), true));
+
+    // A stop, and then a start in the moment before the node stays.
+    let mut b = up();
+    for _ in 0..3 {
+        b.fault("first");
+        b.pass(1_000);
+    }
+    b.table.row(0).unwrap().end(4, FAULT);
+    while !b.said("nothing more starts") {
+        b.plan.read(b.now, &b.table);
+        match b.plan.next(b.now) {
+            Action::Step(step) => {
+                let outcome = well(&step);
+                b.plan.done(b.now, outcome);
+            }
+            Action::Log(line) => b.log.push(line.text(&b.m).to_string()),
+            Action::Wait { .. } => panic!("the boot goes on"),
+        }
+    }
+    for want in [Want::Stop, Want::Start] {
+        b.table.row(2).unwrap().ask(Asker::Monitor, want);
+        b.plan.read(b.now, &b.table);
+    }
+    b.plan.stays(b.now);
+    b.pass(1_000_000);
+    assert_eq!((runs(&b), b.runs("key")), ((1, 2), true));
 }
 
 /// The entry that the node stays for gets no other start. What runs goes on,
