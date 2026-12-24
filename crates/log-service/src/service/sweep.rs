@@ -5,6 +5,9 @@
 //!
 //! Both go page by page, with the commits, so that they need no room and no
 //! time of their own. If a commit fails they begin again.
+//!
+//! **What can't be read stops neither.** The page is passed over, and the
+//! commit goes on with the lines that it has.
 
 use aspis_object_id::{ObjectId, well_known};
 
@@ -13,7 +16,7 @@ use super::{Object, SWEEP, Service, Sweep};
 use crate::form::{Begins, Half, Head, Key, Lines, RECORD_PAGES, RECORDS, WRITERS};
 use crate::limits;
 use crate::view::Pages;
-use crate::world::{Failed, Storage};
+use crate::world::{Failed, Node, Said, Storage};
 use crate::writer::without;
 
 /// What became of a page that was erased.
@@ -33,13 +36,25 @@ pub(super) enum Gone {
 
 impl Service {
     /// Begins to erase what is older than 30 days: once an hour, if the date
-    /// is known in this boot.
-    pub(super) fn begin_sweep(&mut self, now: u64) {
-        let dated = self.boots.newest().is_some_and(|b| b.anchor.is_some());
+    /// is known in this boot and sure ([`crate::boots::Boots::sure_date`]).
+    pub(super) fn begin_sweep(&mut self, node: &mut impl Node) {
+        let now = node.now();
+        match self.boots.sure_date(now) {
+            Some(Ok(_)) => self.jumped = false,
+            Some(Err(seconds)) => {
+                if !self.jumped {
+                    self.jumped = true;
+                    let days = seconds / 86_400;
+                    node.say(Said::DateJumped { days });
+                }
+                return;
+            }
+            None => return,
+        }
         let rests = self
             .swept_at
             .is_some_and(|t| !self.since(t, now, limits::HOUR_MS));
-        if dated && !rests && self.sweep == Sweep::Idle {
+        if !rests && self.sweep == Sweep::Idle {
             self.swept_at = Some(now);
             self.sweep = SWEEP;
             self.waits(now);
@@ -50,6 +65,30 @@ impl Service {
     /// `today`.
     fn is_old(&self, today: i64, boot: u32, count: u64) -> bool {
         self.boots.expired(boot, count, today)
+    }
+
+    /// The date to erase by, if there is a sure one.
+    fn today(&self, now: u64) -> Option<i64> {
+        self.boots.sure_date(now)?.ok()
+    }
+
+    /// Erases what lies on the first pages and on those of who read. It
+    /// happens in memory, before a commit is filled, so whatever else it
+    /// changes on these pages goes with it.
+    pub(super) fn sweep_first(&mut self, now: u64) {
+        let Some(today) = self.today(now) else {
+            self.sweep = Sweep::Idle;
+            return;
+        };
+        let boots = &self.boots;
+        self.who.erase(|boot, at| boots.expired(boot, at, today));
+        if let Some((boot, _)) = self.names.mark
+            && self.is_old(today, boot, u64::MAX)
+        {
+            self.names.mark = None;
+            self.names_dirty = true;
+        }
+        self.sweep = Sweep::Former;
     }
 
     /// Erases what the commit has room for.
@@ -72,8 +111,7 @@ impl Service {
             items.add(Item::Gone(Gone::Part));
             self.wipe = Some(wipe);
         }
-        let today = self.boots.newest().and_then(|b| b.date_at(now));
-        let Some(today) = today else {
+        let Some(today) = self.today(now) else {
             self.sweep = Sweep::Idle;
             return Ok(());
         };
@@ -87,7 +125,11 @@ impl Service {
                     writer,
                     half,
                     number,
-                } => self.sweep_lines(storage, id, items, today, writer, half, number)?,
+                } => {
+                    if !self.sweep_lines(storage, id, items, today, writer, half, number)? {
+                        break;
+                    }
+                }
                 Sweep::Record { slot, page } => {
                     let old = |s: &crate::crash::Slot| self.is_old(today, s.boot, s.observed);
                     let old = self.slots[slot].as_ref().is_some_and(old);
@@ -113,21 +155,12 @@ impl Service {
                             page: RECORD_PAGES - 1,
                         }
                     } else {
-                        Sweep::Rest
+                        Sweep::First
                     };
                 }
-                // This commit has one of these pages already, as it was
-                // before. So the next one is for the rest.
-                Sweep::Rest if items.has_first() => break,
-                Sweep::Rest => {
-                    let boots = &self.boots;
-                    self.who.erase(|boot, at| boots.expired(boot, at, today));
-                    if let Some((boot, _)) = self.names.mark
-                        && self.is_old(today, boot, u64::MAX)
-                    {
-                        self.names.mark = None;
-                        self.names_dirty = true;
-                    }
+                // The next commit begins with it.
+                Sweep::First => break,
+                Sweep::Former => {
                     if let Some(former) = self.names.former
                         && former.boot > 0
                         && self.is_old(today, former.boot, former.at)
@@ -153,6 +186,10 @@ impl Service {
     /// So a line behind a whole page of newer dates stays until those are old
     /// too. That can only be if the node's date once was too late, and at most
     /// for as long as it was wrong.
+    ///
+    /// False if the storage gave no page. Then this commit looks at no other,
+    /// since each may take until its time is up. The next one goes on behind
+    /// it.
     #[allow(clippy::too_many_arguments)]
     fn sweep_lines<S: Storage>(
         &mut self,
@@ -163,7 +200,7 @@ impl Service {
         writer: usize,
         half: Half,
         number: u64,
-    ) -> Result<(), Failed> {
+    ) -> Result<bool, Failed> {
         let next = match half {
             Half::Day => Sweep::Lines {
                 writer,
@@ -185,7 +222,7 @@ impl Service {
         let number = number.max(ends.oldest);
         if ends.is_empty() || wiped || number > ends.newest {
             self.sweep = next;
-            return Ok(());
+            return Ok(true);
         }
         let after = Sweep::Lines {
             writer,
@@ -205,11 +242,14 @@ impl Service {
                 storage.write(id, at, page)?;
             }
             self.sweep = next;
-            return Ok(());
+            return Ok(true);
         }
         let span = &place.spans[half.at()];
         let at = span.page(number);
-        Object { storage, id }.page(at, page)?;
+        if (Object { storage, id }).page(at, page).is_err() {
+            self.sweep = after;
+            return Ok(false);
+        }
         let mut head = match Head::read(page, at, span) {
             Begins::Head(head) if head.number == number => head,
             Begins::Wrong => {
@@ -217,11 +257,11 @@ impl Service {
                     self.bad_page = Some((at, false));
                 }
                 self.sweep = after;
-                return Ok(());
+                return Ok(true);
             }
             _ => {
                 self.sweep = after;
-                return Ok(());
+                return Ok(true);
             }
         };
         let count = Lines::of(page, at, &head).count();
@@ -230,7 +270,7 @@ impl Service {
             if self.unanswered {
                 // An old commit may still copy this page. Not now, then.
                 self.sweep = next;
-                return Ok(());
+                return Ok(true);
             }
             storage.write(id, at, new)?;
         }
@@ -251,7 +291,7 @@ impl Service {
                 Gone::Part
             }));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Notes that a page is gone for good.

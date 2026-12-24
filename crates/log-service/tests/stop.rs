@@ -5,7 +5,7 @@
 
 mod common;
 
-use aspis_log::{Level, events::Event};
+use aspis_log::{Level, Ring, events::Event, ring};
 use aspis_log_service::{Failed, From, Storage, form, form::Page, limits};
 use aspis_object_id::{ObjectId, Uuid};
 use common::*;
@@ -15,6 +15,8 @@ struct Slow {
     plain: Plain,
     clock: std::rc::Rc<std::cell::Cell<u64>>,
     ms: u64,
+    /// Servers that fill their rings again during each commit.
+    talk: Vec<Ring<Shared>>,
 }
 
 impl Storage for Slow {
@@ -42,6 +44,16 @@ impl Storage for Slow {
     fn commit(&mut self, objects: &[ObjectId], within_ms: u32) -> Result<(), Failed> {
         let took = self.ms.min(within_ms.into());
         self.clock.set(self.clock.get() + took);
+        let mut octets = [0; ring::RECORD];
+        let long = "t".repeat(300);
+        for i in 0..64 {
+            let text = format!("late {i} {long}");
+            let written = line(self.clock.get(), Level::INFO, 1, &text);
+            let length = aspis_log::record::encode(&written, &mut octets).unwrap();
+            for ring in &self.talk {
+                ring.push(&octets[..length]).unwrap();
+            }
+        }
         if took < self.ms {
             return Err(Failed::NoAnswer);
         }
@@ -90,6 +102,14 @@ impl aspis_log_service::Node for Timed {
 /// 38 writers that said so many long lines each since the last round, and
 /// commits of so many milliseconds.
 fn full(ms: u64, lines: usize) -> (aspis_log_service::Stopped, u64, Vec<Kept>, Vec<Commit>) {
+    full_with(ms, lines, false)
+}
+
+fn full_with(
+    ms: u64,
+    lines: usize,
+    talk: bool,
+) -> (aspis_log_service::Stopped, u64, Vec<Kept>, Vec<Commit>) {
     let names: Vec<_> = (0..form::PLACES).map(|i| format!("s{i}")).collect();
     let names: Vec<_> = names.iter().map(|n| &n[..]).collect();
     let clock = std::rc::Rc::new(std::cell::Cell::new(5_000));
@@ -101,6 +121,7 @@ fn full(ms: u64, lines: usize) -> (aspis_log_service::Stopped, u64, Vec<Kept>, V
         plain: Plain::new(),
         clock: clock.clone(),
         ms: 0,
+        talk: Vec::new(),
     };
     let mut service = service();
     for _ in 0..200 {
@@ -120,6 +141,11 @@ fn full(ms: u64, lines: usize) -> (aspis_log_service::Stopped, u64, Vec<Kept>, V
     node.fake.say("s7", Level::WARNING, "the last warning");
     node.fake.event(&Event::Ending { what: "power off" });
     storage.ms = ms;
+    if talk {
+        let servers = node.fake.servers.iter().skip(1).take(5);
+        storage.talk = servers.map(|s| Ring::new(s.words.clone())).collect();
+        assert!(storage.talk.iter().all(Ring::start));
+    }
     storage.plain.seen.commits.clear();
     let start = clock.get();
     let stopped = service.stop(&mut node, &mut storage);
@@ -158,6 +184,88 @@ fn everybodys_last_lines_are_stored() {
     assert_eq!(newest("root"), "ending: power off");
     assert!(newest("kernel").starts_with("63 "));
     assert_eq!(newest("s7"), "the last warning");
+    for n in (0..form::PLACES).filter(|n| *n != 7) {
+        assert!(newest(&format!("s{n}")).starts_with("63 "), "s{n}");
+    }
+    // Nothing that was left out goes unsaid: 64 lines of each server, of the
+    // root server and of the kernel, and two more. The log service's own
+    // record of the boot before is no line.
+    let said = 64 * (form::PLACES as u32 + 2) + 2;
+    let repeated: u32 = kept.iter().map(|k| k.repeated).sum();
+    // The ring has room for 64: one of s7's was overwritten.
+    let overwritten = 1;
+    assert_eq!(
+        kept.len() as u32 + repeated + stopped.dropped + overwritten,
+        said
+    );
+}
+
+/// A server that says more than it may have at once is known by its last
+/// lines, and by the warnings before them.
+#[test]
+fn a_servers_newest_lines_are_kept() {
+    for idle in [true, false] {
+        let mut rig = Rig::new(&["names"], Plain::new());
+        rig.run(60_000);
+        let long = "x".repeat(300);
+        if !idle {
+            // Its bucket is empty.
+            for i in 0..60 {
+                rig.node
+                    .say("names", Level::INFO, &format!("before {i} {long}"));
+            }
+            rig.run(60_000);
+        }
+        let before = texts(&mut rig.storage, "names").len();
+        for i in 0..61 {
+            let level = if i == 20 { Level::WARNING } else { Level::INFO };
+            rig.node.say("names", level, &format!("{i} {long}"));
+        }
+        let last = [
+            "the last session is closed, all is stored",
+            "stopping, since the root server asked for it",
+            "goodbye, 3 clients were told",
+        ];
+        for line in last {
+            rig.node.say("names", Level::NOTICE, line);
+        }
+        let stopped = rig.stop();
+        rig.storage.crash();
+        let kept = all(&mut rig.storage, AUTHORITY);
+        let kept = &kept[before..];
+        let of: Vec<_> = kept.iter().map(|k| k.text.split(' ').next()).collect();
+        let texts: Vec<_> = kept.iter().map(|k| &k.text[..]).collect();
+        assert_eq!(texts[texts.len() - 3..], last, "{idle}: {stopped:?}");
+        // The warning, and then the newest without a gap.
+        assert_eq!(of[0], Some("20"), "{of:?}");
+        let first: usize = 61 - (of.len() - 4);
+        let want: Vec<_> = (first..61).map(|i| i.to_string()).collect();
+        let found: Vec<_> = of[1..of.len() - 3].iter().map(|w| w.unwrap()).collect();
+        assert_eq!(found, want, "{idle}");
+        assert!(kept.len() > 15, "{}", kept.len());
+        assert_eq!(stopped.dropped as usize, 64 - kept.len());
+        assert_eq!(stopped.left, 0);
+        let lost: u32 = kept[..2].iter().map(|k| k.lost).sum();
+        assert!(lost >= stopped.dropped, "{lost}: {stopped:?}");
+    }
+}
+
+/// Five servers write all the time, and each gets one full bucket in a `stop`,
+/// and no more.
+#[test]
+fn nobody_takes_the_others_time_in_a_stop() {
+    let (stopped, took, kept, _) = full_with(150, 300, true);
+    println!("38 writers, of which 5 write on: {stopped:?}, {took} ms");
+    assert!(stopped.marked && took <= limits::STOP_MS);
+    for n in 0..form::PLACES {
+        let name = format!("s{n}");
+        let of = kept.iter().filter(|k| k.writer == name);
+        let octets: usize = of.map(|k| k.text.len()).sum();
+        // And what it may have in four seconds.
+        let most = limits::BURST + 4 * limits::RATE;
+        assert!(octets as u64 <= most, "{name}: {octets}");
+        assert!(octets > 4_000, "{name}: {octets}");
+    }
 }
 
 /// It begins no commit that it might not finish, and the mark comes first.

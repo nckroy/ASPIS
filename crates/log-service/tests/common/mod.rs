@@ -11,7 +11,7 @@ pub mod client;
 pub mod disk;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, atomic::AtomicU64},
 };
 
@@ -22,7 +22,7 @@ use aspis_log_service::{
     form::{Half, Layout, PAGE, Page, WRITERS},
     limits,
     names::Names,
-    view::{self, Cursor, Index, Pages},
+    view::{self, Cursor, Index, Pages, UNREADABLE},
 };
 use aspis_object_id::{ObjectId, Uuid, well_known};
 use idl_rt::view::{Str, Unknown};
@@ -159,6 +159,7 @@ pub struct Said1 {
     pub at: u64,
     pub level: Level,
     pub text: String,
+    pub lost: u32,
 }
 
 /// The node.
@@ -230,12 +231,19 @@ impl Fake {
     }
 
     pub fn kernel(&mut self, from: From, level: Level, text: &str) {
+        self.kernel_after(0, from, level, text);
+    }
+
+    /// A line before which so many were overwritten.
+    pub fn kernel_after(&mut self, lost: u32, from: From, level: Level, text: &str) {
+        let last = self.kernel.last().map_or(0, |l| l.number);
         self.kernel.push(Said1 {
             from,
-            number: self.kernel.len() as u64 + 1,
+            number: last + 1 + u64::from(lost),
             at: self.now,
             level,
             text: text.to_owned(),
+            lost,
         });
     }
 }
@@ -273,7 +281,7 @@ impl Node for Fake {
             number: line.number,
             at: line.at,
             level: line.level,
-            lost: 0,
+            lost: line.lost,
             text: &line.text,
         })
     }
@@ -343,8 +351,13 @@ pub struct Plain {
     pub seen: Seen,
     /// The next commits fail so, the first one first.
     pub fail: Vec<Failed>,
-    /// Every write fails so.
+    /// Every write fails so, and every read.
     pub fail_write: Option<Failed>,
+    pub fail_read: Option<Failed>,
+    /// These pages can't be read until they are written anew, and why. It is
+    /// their own fault if nothing is said.
+    pub bad: BTreeSet<u32>,
+    pub bad_why: Option<Failed>,
 }
 
 impl Plain {
@@ -394,6 +407,12 @@ impl Storage for Plain {
     }
     fn read(&mut self, object: ObjectId, page: u32, into: &mut Page) -> Result<(), Failed> {
         self.seen.reads += 1;
+        if let Some(why) = self.fail_read {
+            return Err(why);
+        }
+        if self.bad.contains(&page) {
+            return Err(self.bad_why.unwrap_or(Failed::Unreadable));
+        }
         let pages = self.live.get(&object).ok_or(Failed::Refused)?;
         match pages.get(page as usize).ok_or(Failed::Refused)? {
             Some(from) => *into = **from,
@@ -408,6 +427,7 @@ impl Storage for Plain {
         let pages = self.live.get_mut(&object).ok_or(Failed::Refused)?;
         let to = pages.get_mut(page as usize).ok_or(Failed::Refused)?;
         *to = Some(Box::new(*from));
+        self.bad.remove(&page);
         self.seen.write(page);
         Ok(())
     }
@@ -432,7 +452,13 @@ pub struct Of<'a, S>(pub &'a mut S, pub ObjectId);
 impl<S: Storage> Pages for Of<'_, S> {
     type Error = Failed;
     fn page(&mut self, page: u32, into: &mut Page) -> Result<(), Failed> {
-        self.0.read(self.1, page, into)
+        match self.0.read(self.1, page, into) {
+            Err(Failed::Unreadable) => {
+                into.fill(UNREADABLE);
+                Ok(())
+            }
+            other => other,
+        }
     }
 }
 
@@ -487,6 +513,7 @@ pub fn lines<P: Pages<Error = Failed>>(
             limits::READ_LOOKS,
             &mut buffers,
             |l| {
+                assert!(kept.len() < 1_000_000, "the reader comes to no end");
                 kept.push(Kept {
                     writer: name.to_owned(),
                     boot: l.key.boot,
@@ -571,6 +598,24 @@ impl<S: Told> Rig<S> {
             free = if self.node.now == before { free + 1 } else { 0 };
             assert!(free < 100, "the time stands still");
         }
+    }
+
+    /// The date is read, and then it stands for a day. After that old records
+    /// are erased by it, even if it is much later than the boots before.
+    pub fn stands(&mut self) {
+        self.run(1_500);
+        self.node.now += DAY;
+    }
+
+    /// Rounds until the log is open.
+    pub fn opens(&mut self) {
+        for _ in 0..100 {
+            if self.service.object().is_some() {
+                return;
+            }
+            self.round();
+        }
+        panic!("it doesn't open");
     }
 
     /// The program ends, and starts again.

@@ -7,7 +7,7 @@ mod common;
 
 use aspis_log::Level;
 use aspis_log_service::{
-    Service,
+    From, Service,
     form::{self, Layout},
     limits, view,
     who::{ENTRIES, Who},
@@ -95,6 +95,79 @@ fn ten_lines_and_a_flood(again: impl Fn(&mut Rig<Plain>, u64)) {
     assert_eq!(before, 10, "after seven days");
     // Both halves are full.
     assert!(all > 300, "{all}");
+}
+
+/// What a server says in an hour before it is taken over is more than the
+/// day's one page. **Only that page is safe.** The lines after it lie in the
+/// recent half alone, and a flood pushes them out in minutes. So the last
+/// lines before the end of an honest server are the first to go (ADR 0096,
+/// rule 4, which says so).
+#[test]
+fn only_the_first_page_of_a_day_is_safe_from_a_flood() {
+    let mut rig = Rig::new(&["names"], Plain::new());
+    for i in 0..60 {
+        let text = format!("before {i}: a line of an ordinary length, about nothing");
+        rig.node.say("names", Level::INFO, &text);
+        rig.run(60_000);
+    }
+    let before = |rig: &mut Rig<Plain>| {
+        let texts = texts(&mut rig.storage, "names");
+        let before = texts.iter().filter_map(|t| t.strip_prefix("before "));
+        let numbers = before.map(|t| t.split(':').next().unwrap().parse().unwrap());
+        numbers.collect::<Vec<usize>>()
+    };
+    assert_eq!(before(&mut rig).len(), 60);
+    let mut said = 0;
+    for _ in 0..7_200 {
+        flood(&mut rig, "names", 64, &mut said);
+        rig.run(500);
+    }
+    let left = before(&mut rig);
+    // Those of the first page, all of them, and no other.
+    assert_eq!(left, (0..left.len()).collect::<Vec<_>>());
+    assert!((25..45).contains(&left.len()), "{}", left.len());
+    // And they stay.
+    for _ in 0..6 * 24 * 60 {
+        flood(&mut rig, "names", 64, &mut said);
+        rig.run(500);
+        rig.node.now += 59_500;
+    }
+    assert_eq!(before(&mut rig), left);
+}
+
+/// The day's newest page is damaged, and the log service starts again: the
+/// page counts as one of the day all the same. Else damage would give a flood
+/// more of the days before.
+#[test]
+fn a_damaged_page_of_the_day_makes_no_room_for_another() {
+    for unreadable in [false, true] {
+        let mut rig = Rig::new(&["names"], Plain::new());
+        let mut said = 0;
+        let flooded = |rig: &mut Rig<Plain>, said: &mut u64| {
+            for _ in 0..400 {
+                flood(rig, "names", 64, said);
+                rig.run(500);
+            }
+            rig.run(20_000);
+        };
+        flooded(&mut rig, &mut said);
+        let span = Layout::SMALL.span(form::BIG, form::Half::Day);
+        let written = |rig: &Rig<Plain>| {
+            let object = &rig.storage.live[&log_id(AUTHORITY)];
+            let its = span.first..span.first + span.count;
+            its.filter(|p| object[*p as usize].is_some()).count()
+        };
+        assert_eq!(written(&rig), 1);
+        let first = span.page(u64::from(span.count));
+        if unreadable {
+            rig.storage.bad.insert(first);
+        } else {
+            rig.storage.page(AUTHORITY, first).fill(0xa5);
+        }
+        rig.restart();
+        flooded(&mut rig, &mut said);
+        assert_eq!(written(&rig), 1, "{unreadable}");
+    }
 }
 
 #[test]
@@ -206,6 +279,29 @@ fn a_warning_comes_sooner() {
     assert_eq!(after(&mut rig, "names", Level::INFO), 10_000);
     // Else a warning about a slow commit would cause the next one.
     assert_eq!(after(&mut rig, "storage", Level::ERROR), 10_000);
+}
+
+/// The same for a server without a ring, whose lines come through the
+/// kernel's.
+#[test]
+fn a_warning_through_the_kernels_ring_comes_sooner_too() {
+    let mut rig = Rig::new(&["old", "driver"], Plain::new());
+    rig.node.server("old").has_ring = false;
+    rig.node.server("driver").has_ring = false;
+    rig.node.server("driver").never_sooner = true;
+    rig.run(30_000);
+    let after = |rig: &mut Rig<Plain>, n: usize| {
+        let count = rig.storage.seen.commits.len();
+        let start = rig.node.now;
+        let text = format!("at {start}");
+        rig.node.kernel(From::Entry(n), Level::ERROR, &text);
+        rig.run(30_000);
+        let commits = &rig.storage.seen.commits[count..];
+        assert_eq!(commits.len(), 1);
+        commits[0].at - start
+    };
+    assert_eq!(after(&mut rig, 1), 1_000);
+    assert_eq!(after(&mut rig, 2), 10_000);
 }
 
 /// The log service's memory is all there is: no heap, no growth.
