@@ -323,6 +323,24 @@ fn a_revocation_takes_all_beneath_it_once() {
     assert_eq!(s.outside().sent.len(), sent);
 }
 
+/// An object's type stays what its first grant said, so what isn't a type's ID
+/// is refused at once.
+#[test]
+fn an_objects_type_is_a_types_id() {
+    let mut s = service();
+    let good = Give::to(person(DAVE));
+    for object_type in [object(1), person(DAVE), interface(1)] {
+        let change = Give {
+            object_type,
+            ..good
+        };
+        assert_eq!(refused(&mut s, &change.grant()), Refusal::BadChange);
+    }
+    give(&mut s, &good);
+    let head = head_at(&s, object(1));
+    assert_eq!(head.object_type, good.object_type.octets());
+}
+
 /// All grants on an object end at once, and no later one can be taken for one
 /// of them.
 #[test]
