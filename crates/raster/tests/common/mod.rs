@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod lines;
+pub mod model;
 pub mod paths;
 
 use aspis_raster::{

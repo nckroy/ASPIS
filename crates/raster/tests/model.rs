@@ -7,7 +7,8 @@
 //! works: it looks at each pixel by itself, with every line of the path, in
 //! 128 bits and with a division for each crossing. There are no sums along a
 //! row, no steps from one crossing to the next, no bands and no quick ways. It
-//! agrees octet for octet.
+//! agrees octet for octet. It is in `common/model.rs`, since the fuzz target
+//! `raster-path` asks it too.
 //!
 //! The **geometry** knows none of the rules either. It cuts a shape without a
 //! dent to each pixel and takes the area, in floating point, so it says how
@@ -18,83 +19,14 @@ mod common;
 use aspis_raster::{Factor, FillRule, Num, Path, PixelRect, Point, Raster, Transform};
 use common::{
     Random, covers, k,
-    lines::{lines, nearest},
+    lines::lines,
+    model::{octet, parts},
     paths,
 };
 
-/// Twice the area of the pixel at `x` that lies to the right of a line's part
-/// in the pixel's row: from (`from`, 0) to (`to`, `height`).
-fn right_of(x: i128, from: i128, to: i128, height: i128) -> i128 {
-    let (a, b) = (from.min(to), from.max(to));
-    // How much of its height lies to the left of a border.
-    let until = |border: i128| {
-        if border <= a {
-            // A part that stands upright on the border lies to its right.
-            0
-        } else if border >= b {
-            height
-        } else {
-            nearest(height * (border - a), b - a)
-        }
-    };
-    if a == b {
-        return if a >= x + 256 {
-            0
-        } else {
-            2 * height * (256 - (a - x).max(0))
-        };
-    }
-    let (before, inside) = (until(x), until(x + 256) - until(x));
-    let ends = (a.max(x) - x) + (b.min(x + 256) - x);
-    2 * before * 256
-        + if inside == 0 {
-            0
-        } else {
-            inside * (512 - ends)
-        }
-}
-
 fn model(path: &Path, t: &Transform, rule: FillRule, area: PixelRect) -> Vec<u8> {
-    let lines = lines(path, t);
-    let mut out = Vec::new();
-    for y in area.y0..area.y1 {
-        let top = i128::from(y) * 256;
-        let mut parts = Vec::new();
-        for &(from, to) in &lines {
-            let (sign, a, b) = if from.1 <= to.1 {
-                (1, from, to)
-            } else {
-                (-1, to, from)
-            };
-            let (y0, y1) = (a.1.max(top), b.1.min(top + 256));
-            if y0 >= y1 {
-                continue;
-            }
-            let on = |y: i128| a.0 + nearest((b.0 - a.0) * (y - a.1), b.1 - a.1);
-            parts.push((sign, on(y0), on(y1), y1 - y0));
-        }
-        for x in area.x0..area.x1 {
-            let x = i128::from(x) * 256;
-            let sum: i128 = parts
-                .iter()
-                .map(|&(sign, from, to, height)| sign * right_of(x, from, to, height))
-                .sum();
-            // A pixel's whole area, twice.
-            let full = 2 * 256 * 256;
-            let mut cover = sum.abs();
-            match rule {
-                FillRule::NonZero => cover = cover.min(full),
-                FillRule::EvenOdd => {
-                    cover %= 2 * full;
-                    if cover > full {
-                        cover = 2 * full - cover;
-                    }
-                }
-            }
-            out.push(nearest(cover * 255, full) as u8);
-        }
-    }
-    out
+    let covers = parts(&lines(path, t), rule, area);
+    covers.into_iter().map(octet).collect()
 }
 
 #[test]
