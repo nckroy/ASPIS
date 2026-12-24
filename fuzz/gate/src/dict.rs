@@ -678,6 +678,39 @@ pub fn crash_copy() -> Vec<Vec<u8>> {
     d
 }
 
+/// `log-ring`: the script's steps, states of a slot, lengths, numbers at the
+/// limits, the front end's counters, and a record's parts.
+pub fn log_ring() -> Vec<Vec<u8>> {
+    use crate::log_target::{RIGHT, op};
+    let mut d = words(&["lines", "refused", "calls", "served"]);
+    d.extend((0..op::COUNT).map(|step| vec![step, 1]));
+    for n in [
+        1,
+        2,
+        5,
+        64,
+        129,
+        1 << 32,
+        (1 << 32) + 1,
+        1 << 62,
+        (1 << 62) + 1,
+        1 << 63,
+        u64::MAX,
+    ] {
+        d.push([&[op::NUMBER][..], &n.to_be_bytes()].concat());
+        d.push([&[op::READER][..], &n.to_be_bytes()].concat());
+        d.push([&[op::STATE, 1][..], &n.to_be_bytes()].concat());
+        d.push(n.to_le_bytes().to_vec());
+    }
+    for n in [0u16, 15, 19, 496, 497, u16::MAX] {
+        d.push([&[op::LENGTH, 1][..], &n.to_be_bytes()].concat());
+    }
+    d.extend((5..=9).map(|tag| vec![0, tag, 0, 0, 0]));
+    d.push(RIGHT[0].clone());
+    d.push(RIGHT[1][RIGHT[1].len() - 40..].to_vec());
+    d
+}
+
 /// `idl-names`: the names grammar's literals, the references'
 /// separators and limits, the reserved words, pieces of an interface ID's
 /// text form, and the embedded interfaces' references.

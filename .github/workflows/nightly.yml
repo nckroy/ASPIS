@@ -111,18 +111,18 @@ jobs:
 
   # Every fuzz target for 10 minutes of fuzzing, on the corpus the last
   # night saved (docs/design/call-language.md, "Nightly"), in a matrix of
-  # ten shards: `--shard i/10` runs every tenth target from the i-th, 8 or 7 of
-  # the 74 in each (C17a's 13 kernel interface rows took the table from 15, and
-  # the shards from 2 to 5; C17b's three loader rows from 28; C18's eight rows
-  # from 31; C20a's device row is the 40th; C22's three rows from 40, and the
-  # shards to 6; C20b's two from 43; C19's boot manifest is the 46th; C23's two
-  # from 46; C21's is the 49th, and took the shards to 7; C18's `call-reader`
-  # is the 50th;C28's five from 50; C27's three from 55, and the shards to 8;
-  # C31's one from 58; C25's one from 59; C75's two from 60; C29's four from
-  # 62, and the shards to 9; C30a's one from 66; C75's `net-dhcp` from 67;
-  # C85's `crash-copy` from 68; C34c's three from 69; C29's `rpc-peer` from 72,
-  # and the shards to 10; C75's `net-settings` from 73;
-  # C26a's `policy-text` from 74). 
+  # ten shards: `--shard i/10` runs every tenth target from the i-th, 8 or 7
+  # of the 76 in each (C17a's 13 kernel interface rows took the table from 15,
+  # and the shards from 2 to 5; C17b's three loader rows from 28; C18's eight
+  # rows from 31; C20a's device row is the 40th; C22's three rows from 40, and
+  # the shards to 6; C20b's two from 43; C19's boot manifest is the 46th;
+  # C23's two from 46; C21's is the 49th, and took the shards to 7; C18's
+  # `call-reader` is the 50th; C28's five from 50; C27's three from 55, and
+  # the shards to 8; C31's one from 58; C25's one from 59; C75's two from 60;
+  # C29's four from 62, and the shards to 9; C30a's one from 66; C75's
+  # `net-dhcp` from 67; C85's `crash-copy` from 68; C34c's three from 69;
+  # C29's `rpc-peer` from 72, and the shards to 10; C75's `net-settings` from
+  # 73; C26a's `policy-text` from 74; C74a's `log-ring` from 75).
   # The harness merges each target's corpus after its run, and each shard
   # saves its own targets' corpora under its own cache key, for the next
   # night and for every pull request's replay, which restores them all.
@@ -408,7 +408,7 @@ jobs:
     name: Model checking, nightly constants (shard ${{ matrix.shard }}/3)
     if: ${{ !inputs.only || inputs.only == 'all' || inputs.only == 'tlc' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 125
     strategy:
       fail-fast: false
       matrix:
@@ -456,7 +456,7 @@ jobs:
       # messages, and aspis-boot's simulated boots (C19) 24 seconds at 20
       # times there, its seeded shutdowns (C72) 6 at 20 times, and 3 more for
       # the model of its cells, which doesn't scale, and klog's console layout
-      # (C24) 12 seconds; so the step has its own timeout, within the 55
+      # (C24) 12 seconds; so the step has its own timeout, within the 60
       # minutes the job keeps beside TLC's. On CI the step took 161 and 210
       # seconds in December 2026, before kvm's DMA runs and those of call,
       # session and boot. With them the whole step takes 282 seconds on a
@@ -484,7 +484,7 @@ jobs:
       # every block is encrypted. That makes 225 seconds in all, and beside
       # other work the whole step took 261, with 24 for the build. Unmeasured
       # on CI, whose runners are 2 to 3 times slower: 8 to 13 minutes. With
-      # TLC's 65 its 15 stay within the job's 120.
+      # TLC's 65 its 15 stay within the job's 125.
       - name: Seeded device-tree, PCI, virtio, driver, changes-feed, name-service and display runs, 20 times the per-change count, and object-store runs, 5 times
         if: matrix.shard == 3
         timeout-minutes: 15
@@ -505,7 +505,7 @@ jobs:
       # encrypts, and shard 3's step, which has aspis-store, has no room for
       # them. That makes 202 seconds in all, and 20 more for the build.
       # Unmeasured on CI, whose runners are 2 to 3 times slower: 7.5 to 11
-      # minutes. With TLC's 65 that stays within the job's 120.
+      # minutes. With TLC's 65 that stays within the job's 125.
       - name: Seeded memory-server, pager, entropy and random runs, 20 times the per-change count, and storage-server runs, 5 times
         if: matrix.shard == 2
         timeout-minutes: 14

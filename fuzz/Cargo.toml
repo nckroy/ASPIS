@@ -595,3 +595,10 @@ path = "fuzz_targets/policy-text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "log-ring"
+path = "fuzz_targets/log-ring.rs"
+test = false
+doc = false
+bench = false

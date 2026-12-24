@@ -288,6 +288,14 @@ name = "aspis-kil-format"
 version = "0.1.0"
 
 [[package]]
+name = "aspis-log"
+version = "0.1.0"
+dependencies = [
+ "aspis-interfaces",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-manager"
 version = "0.1.0"
 dependencies = [
@@ -1381,6 +1389,7 @@ dependencies = [
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-keys",
+ "aspis-log",
  "aspis-names",
  "aspis-net",
  "aspis-nts",
