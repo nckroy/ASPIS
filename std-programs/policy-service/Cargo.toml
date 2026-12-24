@@ -72,3 +72,8 @@ path = "tests/fragments.rs"
 [[test]]
 name = "handler"
 path = "tests/handler.rs"
+
+# With the real authorization service and a real replica, and the emergency way.
+[[test]]
+name = "real"
+path = "tests/real.rs"
