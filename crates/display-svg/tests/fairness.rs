@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Clients that do all they can to be in the way, and one quiet client and the
+//! window manager among them. How long those wait is counted in turns and
+//! frames, never in time.
+
+mod common;
+
+use aspis_display_svg::{
+    Kind, MANAGER, Refusal, ToStudio, Turn,
+    limits::{
+        CLIENT_BUDGET, CLIENTS_A_FRAME, CLIENTS_BUDGET, MADE, PAD_BUDGET, PIECE, ROOT_BUDGET,
+        SECOND,
+    },
+    testing::{Op, batch},
+};
+use common::{World, rect, shows};
+
+/// Most turns of a frame: every part of it to its end, and one more for each
+/// part and client whose last piece is a rest, and one that ends it.
+const A_FRAME: u64 = ((ROOT_BUDGET + PAD_BUDGET + CLIENTS_BUDGET) / PIECE) as u64 + 3;
+
+/// Clients whose surfaces each take ten budgets to draw, to the unit (one is
+/// the ground's), and who change them,
+/// ask for widths and are pointed at, as often as they are let.
+struct Flood {
+    surfaces: Vec<u64>,
+    clicks: u64,
+}
+
+impl Flood {
+    fn new(w: &mut World, clients: &[(u32, usize)]) -> Flood {
+        let mut surfaces = vec![];
+        for (client, count) in clients {
+            surfaces.extend((0..*count).map(|_| w.window(*client)));
+        }
+        Flood {
+            surfaces,
+            clicks: 0,
+        }
+    }
+
+    /// All that they can ask for now. The time is such that no rate holds them
+    /// back.
+    fn ask(&mut self, w: &mut World) {
+        w.now += SECOND;
+        for s in &self.surfaces {
+            let d = w.desk.describe(*s).unwrap();
+            for (i, n) in [d.last_change, d.last_change + 1].into_iter().enumerate() {
+                let ops = [
+                    Op::Remove(n as u32 - i as u32),
+                    Op::Create(n as u32, rect(1, 10 * CLIENT_BUDGET - 1)),
+                ];
+                // The first has nothing to remove.
+                let ops = if n == 1 { &ops[1..] } else { &ops[..] };
+                let _ = w.desk.change(w.now, *s, n, &batch(ops));
+            }
+            let _ = w
+                .desk
+                .measure(w.now, *s, d.last_measure + 1, 0, &"x".repeat(1024), None);
+        }
+        self.clicks += 1;
+        w.studio.take(ToStudio::Hit {
+            ticket: self.clicks,
+            x: 5,
+            y: 5,
+        });
+    }
+}
+
+/// Turns until this holds, with the flood asking before each, and how many
+/// turns and frames that took.
+fn until(
+    w: &mut World,
+    flood: &mut Flood,
+    most: u64,
+    mut holds: impl FnMut(&mut World) -> bool,
+) -> (u64, u64) {
+    let (turns, frames) = (w.turns, w.frames);
+    while !holds(w) {
+        flood.ask(w);
+        w.turn();
+        assert!(
+            w.turns - turns <= most,
+            "it waits for more than {most} turns"
+        );
+    }
+    (w.turns - turns, w.frames - frames)
+}
+
+fn answered<T>(answer: Result<T, Refusal>) -> bool {
+    !matches!(answer, Err(Refusal::Checking | Refusal::Later { .. }))
+}
+
+/// The two shapes of a flood: many clients with one surface each, and few with
+/// many.
+fn floods() -> [Vec<(u32, usize)>; 2] {
+    let room = MADE - 3;
+    let many = (0..room).map(|i| (100 + i as u32, 1)).collect();
+    [many, vec![(100, room - 1), (101, 1)]]
+}
+
+#[test]
+fn a_quiet_client_is_served_among_floods() {
+    for clients in floods() {
+        let mut w = World::new();
+        let mut flood = Flood::new(&mut w, &clients);
+        let quiet = w.window(1);
+        let shown = [&flood.surfaces[..], &[quiet]].concat();
+        w.root(&shown);
+        // They are all at it before the quiet one begins.
+        until(&mut w, &mut flood, 2_000, |w| w.frames >= 20);
+        let others = clients.len() as u64;
+        // Each other client may be served once before it, and the window
+        // manager.
+        let turns = others + 2;
+        for n in 1..30 {
+            let ops = batch(&[Op::Create(n as u32, rect(1, 1))]);
+            w.now += SECOND;
+            let number = |w: &World| w.desk.describe(quiet).unwrap().last_change;
+            assert_eq!(number(&w), n - 1);
+            let now = w.now;
+            assert_eq!(w.desk.change(now, quiet, n, &ops), Err(Refusal::Checking));
+            until(&mut w, &mut flood, turns, |w| {
+                answered(w.desk.change(now, quiet, n, &[]))
+            });
+            // It is drawn in the frame in which the others before it were, in
+            // this one or in one after.
+            let frames = others.div_ceil(CLIENTS_A_FRAME as u64) + 1;
+            let (_, took) = until(&mut w, &mut flood, (frames + 1) * A_FRAME, |w| {
+                w.desk.describe(quiet).unwrap().shown == n
+            });
+            assert!(took <= frames, "{took} of {frames} frames");
+            let asked = w.desk.measure(now, quiet, n, 0, "x", None);
+            assert!(asked.is_err());
+            until(&mut w, &mut flood, turns, |w| {
+                answered(w.desk.measure(now, quiet, n, 0, "", None))
+            });
+        }
+        assert_eq!(w.desk.describe(quiet).unwrap().overruns, 0);
+        // The floods are drawn too, all of them.
+        for s in &flood.surfaces {
+            let d = w.desk.describe(*s).unwrap();
+            assert!(w.work(*s) > 0 && d.last_change > 0 && d.last_measure > 0);
+        }
+    }
+}
+
+#[test]
+fn the_window_manager_comes_first() {
+    for clients in floods() {
+        let mut w = World::new();
+        let mut flood = Flood::new(&mut w, &clients);
+        let pad = w.make(MANAGER, Kind::Pad).unwrap();
+        let root = w.root(&flood.surfaces.clone());
+        until(&mut w, &mut flood, 2_000, |w| w.frames >= 20);
+        let now = w.now + SECOND;
+        // It puts its pad on the screen: a check of each, and the frame that
+        // is going on, and the next.
+        let turns = clients.len() as u64 + 2;
+        let place = [Op::Create(999, shows(pad, 0, 0))];
+        let _ = w.desk.change(now, root, 2, &batch(&place));
+        let draw = [Op::Create(1, rect(1, PAD_BUDGET - 1))];
+        let _ = w.desk.change(now, pad, 1, &batch(&draw));
+        until(&mut w, &mut flood, 2 * turns, |w| {
+            answered(w.desk.change(now, root, 2, &[])) && answered(w.desk.change(now, pad, 1, &[]))
+        });
+        let (_, frames) = until(&mut w, &mut flood, 3 * A_FRAME, |w| {
+            w.desk.describe(pad).unwrap().shown == 1
+        });
+        assert!(frames <= 2, "{frames}");
+        assert_eq!(w.desk.describe(pad).unwrap().overruns, 0);
+
+        // Its own window waits like anybody's, and its root doesn't count as
+        // that window's turn.
+        let mine = w.window(MANAGER);
+        let now = w.now + SECOND;
+        let place = [Op::Create(1_000, shows(mine, 0, 0))];
+        let _ = w.desk.change(now, root, 3, &batch(&place));
+        let frames = clients.len().div_ceil(CLIENTS_A_FRAME) as u64 + 2;
+        let mut asked = 2;
+        until(&mut w, &mut flood, turns + (frames + 1) * A_FRAME, |w| {
+            // The root changes all the time.
+            let d = w.desk.describe(root).unwrap();
+            if asked < 40 && d.last_change == asked + 1 {
+                asked += 1;
+            }
+            w.pictures.0.get(&mine).is_some_and(|p| p.drawn > 0)
+        });
+    }
+}
+
+/// What each may use of one frame, whatever number of surfaces it has.
+#[test]
+fn a_frame_has_budgets() {
+    let mut w = World::new();
+    let room = MADE - 2;
+    let clients = [
+        (100, room - 6),
+        (101, 1),
+        (102, 1),
+        (103, 1),
+        (104, 1),
+        (105, 1),
+    ];
+    let mut flood = Flood::new(&mut w, &clients);
+    let pad = w.make(MANAGER, Kind::Pad).unwrap();
+    let all = [&flood.surfaces[..], &[pad]].concat();
+    let root = w.root(&all);
+    let slow = |handle| batch(&[Op::Create(handle, rect(1, 9 * ROOT_BUDGET))]);
+    let mut last = vec![0; clients.len() + 2];
+    let mut total = vec![0; clients.len()];
+    let mut changes = 1;
+    for frame in 0..60 {
+        // All of them always have something to draw.
+        let turns = w.turns;
+        loop {
+            flood.ask(&mut w);
+            let now = w.now;
+            for s in [root, pad] {
+                let n = w.next(s);
+                if n < 6 && w.desk.change(now, s, n, &slow(1_000 + n as u32)).is_err() {
+                    changes += 1;
+                }
+            }
+            if let Turn::Frame { .. } = w.turn() {
+                break;
+            }
+            assert!(w.turns - turns <= A_FRAME, "a frame goes on for ever");
+        }
+        let mut work = vec![w.work(root), w.work(pad)];
+        let mut surfaces = flood.surfaces.iter();
+        for (_, count) in clients {
+            let its = surfaces.by_ref().take(count);
+            work.push(its.map(|s| w.work(*s)).sum());
+        }
+        let used: Vec<_> = work.iter().zip(&last).map(|(a, b)| a - b).collect();
+        last = work;
+        assert!(used[0] <= ROOT_BUDGET.into() && used[1] <= PAD_BUDGET.into());
+        let of_clients = &used[2..];
+        assert!(
+            of_clients.iter().all(|u| *u <= CLIENT_BUDGET.into()),
+            "{used:?}"
+        );
+        assert!(of_clients.iter().sum::<u64>() <= CLIENTS_BUDGET.into());
+        if frame > 10 {
+            // Five of the six are drawn in each, to their whole budget.
+            let drawn = of_clients.iter().filter(|u| **u > 0).count();
+            assert_eq!(drawn, CLIENTS_A_FRAME, "{used:?}");
+            for (t, u) in total.iter_mut().zip(of_clients) {
+                *t += u;
+            }
+        }
+    }
+    assert!(changes > 5);
+    // In the long run each has the same, who has 23 surfaces and who has one.
+    let (least, most) = (total.iter().min().unwrap(), total.iter().max().unwrap());
+    assert!(most - least <= u64::from(CLIENT_BUDGET), "{total:?}");
+}

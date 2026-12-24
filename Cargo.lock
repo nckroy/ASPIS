@@ -260,6 +260,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-display-svg"
+version = "0.1.0"
+dependencies = [
+ "aspis-display-svg",
+ "aspis-interfaces",
+]
+
+[[package]]
 name = "aspis-driver"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! Why the server says no.
+
+use aspis_interfaces::aspis::{
+    screen::v1::{
+        errors::{Error as ScreenError, detail as screen},
+        types::LimitKind as ScreenLimit,
+    },
+    surface::v1::{
+        errors::{Error as SurfaceError, detail as surface},
+        types::{LimitKind, OperationsProblem},
+    },
+};
+
+use crate::{
+    document::{Bound, Problem},
+    limits::{MADE, OF_ONE_KIND, SIDE},
+    message::{Limit, Unchanged},
+};
+
+/// The errors of `aspis.surface`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NoSuchSurface,
+    /// Nothing was taken. After so many nanoseconds it may be; 0 if nobody can
+    /// say.
+    Later {
+        after: u64,
+    },
+    /// It was taken, and has no answer yet.
+    Checking,
+    /// The next one that is right.
+    WrongNumber {
+        next: u64,
+    },
+    Unchanged(Unchanged),
+}
+
+/// What the window manager went past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooMany {
+    Surfaces,
+    /// Roots, or pads.
+    OfThisKind,
+    /// The width or the height, which is 0 or more than [`SIDE`].
+    Side,
+}
+
+/// The errors of `aspis.screen` that this crate answers with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotDone {
+    NotTheWindowManager,
+    NoSuchSurface,
+    OverLimit(TooMany),
+    /// An old surface's place isn't free yet.
+    Later,
+    NoSuchKindHere,
+}
+
+impl TooMany {
+    pub fn maximum(self) -> u32 {
+        match self {
+            TooMany::Surfaces => MADE as u32,
+            TooMany::OfThisKind => OF_ONE_KIND as u32,
+            TooMany::Side => SIDE,
+        }
+    }
+}
+
+impl From<Limit> for LimitKind {
+    fn from(l: Limit) -> Self {
+        match l {
+            Limit::Batch => LimitKind::BATCH,
+            Limit::ClientMemory => LimitKind::CLIENT_MEMORY,
+            Limit::SharedMemory => LimitKind::SHARED_MEMORY,
+            Limit::Document(Bound::Elements) => LimitKind::ELEMENTS,
+            Limit::Document(Bound::Levels) => LimitKind::LEVELS,
+            Limit::Document(Bound::Text) => LimitKind::TEXT,
+            Limit::Document(Bound::Work) => LimitKind::WORK,
+        }
+    }
+}
+
+impl From<Problem> for OperationsProblem {
+    fn from(p: Problem) -> Self {
+        match p {
+            Problem::Malformed => OperationsProblem::MALFORMED,
+            Problem::NoSuchElement => OperationsProblem::NO_SUCH_ELEMENT,
+            Problem::ElementExists => OperationsProblem::ELEMENT_EXISTS,
+            Problem::NotAllowed => OperationsProblem::NOT_ALLOWED,
+        }
+    }
+}
+
+impl From<Unchanged> for SurfaceError<'_> {
+    fn from(u: Unchanged) -> Self {
+        let unknown_ = Default::default();
+        match u {
+            Unchanged::Over { limit, maximum } => SurfaceError::OverLimit(surface::OverLimit {
+                limit: limit.into(),
+                maximum,
+                unknown_,
+            }),
+            Unchanged::Bad { problem, at } => SurfaceError::BadOperations(surface::BadOperations {
+                problem: problem.into(),
+                at,
+                unknown_,
+            }),
+        }
+    }
+}
+
+impl From<Refusal> for SurfaceError<'_> {
+    fn from(r: Refusal) -> Self {
+        let unknown_ = Default::default();
+        match r {
+            Refusal::NoSuchSurface => {
+                SurfaceError::NoSuchSurface(surface::NoSuchSurface { unknown_ })
+            }
+            Refusal::Later { after } => SurfaceError::Later(surface::Later {
+                after_nanoseconds: after,
+                unknown_,
+            }),
+            Refusal::Checking => SurfaceError::Checking(surface::Checking { unknown_ }),
+            Refusal::WrongNumber { next } => {
+                SurfaceError::WrongNumber(surface::WrongNumber { next, unknown_ })
+            }
+            Refusal::Unchanged(u) => u.into(),
+        }
+    }
+}
+
+impl From<NotDone> for ScreenError<'_> {
+    fn from(n: NotDone) -> Self {
+        let unknown_ = Default::default();
+        match n {
+            NotDone::NotTheWindowManager => {
+                ScreenError::NotTheWindowManager(screen::NotTheWindowManager { unknown_ })
+            }
+            NotDone::NoSuchSurface => {
+                ScreenError::NoSuchSurface(screen::NoSuchSurface { unknown_ })
+            }
+            NotDone::OverLimit(what) => ScreenError::OverLimit(screen::OverLimit {
+                limit: match what {
+                    TooMany::Surfaces => ScreenLimit::SURFACES,
+                    TooMany::OfThisKind => ScreenLimit::OF_THIS_KIND,
+                    TooMany::Side => ScreenLimit::SIDE,
+                },
+                maximum: what.maximum(),
+                unknown_,
+            }),
+            NotDone::Later => ScreenError::Later(screen::Later { unknown_ }),
+            NotDone::NoSuchKindHere => {
+                ScreenError::NoSuchKindHere(screen::NoSuchKindHere { unknown_ })
+            }
+        }
+    }
+}

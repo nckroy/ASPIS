@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+
+//! The logic of Display SVG, the display server, without a screen and without
+//! the kernel, tested on the host (C45a, step D1; ADR 0010; ADR 0011): the
+//! surfaces and their owners, the limits for each client, and the turns and
+//! budgets for drawing. The focus, the events and the attention key come with
+//! this step's second half.
+//!
+//! # Two halves
+//!
+//! | Half | Its thread | Has |
+//! |---|---|---|
+//! | [`Desk`] | The one that takes keys | Who the window manager is, the surfaces, the answers to their holders |
+//! | [`Studio`] | The one that draws | The documents, their memory, and whose turn it is |
+//!
+//! They tell each other [`ToStudio`] and [`ToDesk`], and never wait for each
+//! other. So a key is never held up by a document. The program
+//! (`programs/display-svg`, step D3) hands the messages over, in order.
+//!
+//! **An answer that needs a document comes later.** [`Desk::change`] and
+//! [`Desk::measure`] take the question and say [`Refusal::Checking`]. The
+//! holder asks again with the same number, and gets the answer once the studio
+//! has given it.
+//!
+//! # Nobody is trusted
+//!
+//! - A client's octets are checked, and their memory is counted, before
+//!   anything is taken or changed.
+//! - All sizes and counts are bounded by [`limits`], and all sums saturate.
+//! - The window manager says for which client a surface is, and each client's
+//!   surfaces share its memory, its turns and its budget. What the window
+//!   manager itself needs is kept free.
+//!
+//! Nothing here calls the kernel, reads a clock, or panics on what a client
+//! says. Time is a number that is handed in.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+extern crate alloc;
+
+mod desk;
+mod document;
+mod kind;
+pub mod limits;
+mod message;
+mod rate;
+mod refusal;
+mod studio;
+#[cfg(feature = "testing")]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "it is for tests alone"
+)]
+pub mod testing;
+
+pub use desk::{Described, Desk, Owner};
+pub use document::{
+    Bound, Document, Fixed, Handle, Hit, Inside, PIXEL, Painted, Price, Problem, Refused, Size,
+    Width,
+};
+pub use kind::{Kind, MANAGER};
+pub use message::{Limit, Message, Question, ToDesk, ToStudio, Unchanged, Under, Words};
+pub use refusal::{NotDone, Refusal, TooMany};
+pub use studio::{Layers, Studio, Turn};

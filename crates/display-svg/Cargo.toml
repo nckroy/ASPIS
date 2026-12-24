@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-display-svg"
+description = "The logic of the display server without a screen: surfaces and their owners, limits for each client, turns and budgets for drawing (ADR 0010, ADR 0011)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/surfaces 2.rs", would otherwise be built as test targets.
+# Declare each new file in tests/ here.
+# `tests/common` is a module of theirs, not a test.
+autotests = false
+
+[features]
+# A small document that stands in for the real one, which step S2 of C44a
+# builds. For tests and fuzz-gate only: no product crate turns it on.
+testing = []
+
+[dependencies]
+# The types, the bounds and the errors of `aspis.surface` and `aspis.screen`.
+aspis-interfaces.workspace = true
+
+[dev-dependencies]
+# Itself, with the document that its tests use.
+aspis-display-svg = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "desk"
+path = "tests/desk.rs"
+
+[[test]]
+name = "studio"
+path = "tests/studio.rs"
+
+[[test]]
+name = "fairness"
+path = "tests/fairness.rs"
+
+[[test]]
+name = "random"
+path = "tests/random.rs"

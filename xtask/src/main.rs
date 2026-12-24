@@ -1997,6 +1997,8 @@ fn services_tests() {
                 "-p",
                 "aspis-network-server",
                 "-p",
+                "aspis-display-svg",
+                "-p",
                 "aspis-test-tree",
             ]),
     );
@@ -3725,6 +3727,8 @@ fn lint() {
         "-p",
         "aspis-svg",
         "-p",
+        "aspis-display-svg",
+        "-p",
         "initfs",
         "-p",
         "glyph-atlas",
@@ -4100,6 +4104,7 @@ fn lint() {
             .args(["-p", "aspis-entropy", "-p", "aspis-random"])
             .args(["-p", "aspis-display", "-p", "aspis-seal"])
             .args(["-p", "aspis-raster", "-p", "aspis-svg"])
+            .args(["-p", "aspis-display-svg"])
             .args(["-p", "aspis-unlock"])
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])

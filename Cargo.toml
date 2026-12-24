@@ -43,6 +43,7 @@ members = [
     "crates/display",
     "crates/raster",
     "crates/svg",
+    "crates/display-svg",
     "crates/initfs",
     "crates/glyph-atlas",
     "crates/abnf",
