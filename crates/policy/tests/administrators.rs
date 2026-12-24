@@ -121,41 +121,33 @@ fn the_shipped_texts_are_known_again() {
     assert_eq!(Shipped::named("administrators"), None);
 }
 
-/// From `administrators-change`, and from `administrators-ask` until a realm
-/// has the first. Two groups, or a text that isn't the shipped one, are no
-/// answer.
+/// `administrators-change` does, and no other policy. A text that isn't the
+/// shipped one is no answer.
 #[test]
-fn two_policies_name_the_administrators() {
+fn one_policy_names_the_administrators() {
     let no = Err(No::Denied(Denial::Administrators));
     let mut tree = Flat::default();
     assert_eq!(administrators_group(&tree), no);
     tree.put(shipped(&ADMINISTRATORS_ASK, admins()));
-    assert_eq!(administrators_group(&tree), Ok(admins()));
+    assert_eq!(administrators_group(&tree), no);
+    tree.put(shipped(&ADMINISTRATORS_CHANGE, group(1)));
+    assert_eq!(administrators_group(&tree), Ok(group(1)));
     tree.put(shipped(&ADMINISTRATORS_CHANGE, admins()));
     assert_eq!(administrators_group(&tree), Ok(admins()));
-    tree.put(shipped(&ADMINISTRATORS_CHANGE, group(1)));
-    assert_eq!(administrators_group(&tree), no);
-    tree.put(shipped(&ADMINISTRATORS_ASK, group(1)));
-    assert_eq!(administrators_group(&tree), Ok(group(1)));
 
-    // The first is there and says nothing clear, so the second isn't asked.
+    // It is there and says nothing clear, whatever the other one says.
     let (path, _) = shipped(&ADMINISTRATORS_CHANGE, admins());
-    let changed = ADMINISTRATORS_CHANGE.text(&group(1)) + " ";
+    let changed = ADMINISTRATORS_CHANGE.text(&admins()) + " ";
     tree.put(policy(ADMINISTRATORS_CHANGE.name, &changed));
+    assert_eq!(administrators_group(&tree), no);
+    // The text of the other one under this name.
+    let other = ADMINISTRATORS_ASK.text(&admins());
+    tree.put(policy(ADMINISTRATORS_CHANGE.name, &other));
     assert_eq!(administrators_group(&tree), no);
     tree.put((path, vec![1]));
     assert_eq!(administrators_group(&tree), no);
     tree.revoke(Prefix::whole(&path));
     assert_eq!(administrators_group(&tree), no);
-    // The first counts alone, once it is there.
-    let mut tree = Flat::default();
-    tree.put(shipped(&ADMINISTRATORS_CHANGE, admins()));
-    assert_eq!(administrators_group(&tree), Ok(admins()));
-    tree.put(policy(
-        ADMINISTRATORS_ASK.name,
-        "forbid (principal, action, resource);",
-    ));
-    assert_eq!(administrators_group(&tree), Ok(admins()));
 }
 
 /// Each way to lose the last administrator is a no.
@@ -193,21 +185,30 @@ fn the_last_administrator_stays() {
     ] {
         assert_eq!(keeps_with(&tree, &[record], &[]), no);
     }
-    // The policies: another group, none, or a text of somebody's own.
+    // The policy for another group: its members are the administrators then,
+    // whoever `administrators-ask` names. One that nobody is in is a no.
+    for (other, want) in [(1, Ok(true)), (2, no)] {
+        let one = [
+            shipped(&ADMINISTRATORS_CHANGE, group(other)),
+            group_record(group(other), &[]),
+        ];
+        assert_eq!(keeps_with(&tree, &one, &[]), want);
+    }
+    // None, or a text of somebody's own.
     let unclear = Err(No::Denied(Denial::Administrators));
-    let one = [shipped(&ADMINISTRATORS_CHANGE, group(1))];
-    assert_eq!(keeps_with(&tree, &one, &[]), unclear);
+    let own = ADMINISTRATORS_CHANGE.text(&admins()) + " ";
+    let own = [policy(ADMINISTRATORS_CHANGE.name, &own)];
+    assert_eq!(keeps_with(&tree, &own, &[]), unclear);
     let path = Key::policy(ADMINISTRATORS_CHANGE.name).path();
     let gone = Change::Revoke {
         prefix: Prefix::whole(&path),
     };
     assert_eq!(keeps(&tree, [gone]), unclear);
-    // Deleted, it isn't a tree that never had one: `administrators-ask` lets
-    // nobody write it back.
+    // `administrators-ask` lets nobody write it back.
     assert_eq!(keeps(&tree, [Change::Delete { path }]), unclear);
     let mut never = tree.clone();
     never.records.remove(&path);
-    assert_eq!(keeps(&never, []), Ok(true));
+    assert_eq!(keeps(&never, []), unclear);
     // One that nobody could read may be put right, and not taken away.
     let mut unread = tree.clone();
     unread.put((path, vec![1]));
