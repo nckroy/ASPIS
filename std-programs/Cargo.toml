@@ -30,10 +30,15 @@ rust-version = "1.100"
 [workspace.dependencies]
 aspis-std-glue = { path = "std-glue" }
 aspis-policy-load = { path = "policy-load" }
+aspis-authzen = { path = "product/crates/authzen" }
 aspis-call = { path = "product/crates/call" }
+aspis-object-id = { path = "product/crates/object-id", default-features = false }
+aspis-policy = { path = "product/crates/policy" }
 aspis-random = { path = "product/crates/random" }
 aspis-rt = { path = "product/crates/rt" }
 aspis-session = { path = "product/crates/session" }
+aspis-tree = { path = "product/crates/tree" }
+aspis-tree-replica = { path = "product/crates/tree-replica" }
 idl-rt = { path = "product/crates/idl-rt" }
 # The policy engine (ADR 0018), unmodified and pinned exactly, without default
 # features: ASPIS uses none of its extension types. Never turn on
