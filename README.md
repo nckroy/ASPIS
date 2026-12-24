@@ -83,7 +83,7 @@ For people who will use it, [Using ASPIS](docs/guide/using-aspis.md) explains lo
 - [Inside the kernel](docs/design/kernel-components.md): what the decisions put in the kernel, and what its specification must settle;
 - [Key flows](docs/design/key-flows.md): thirteen sequence diagrams, from boot to discovery, a shutdown and the disk's passphrase.
 
-[The object store](docs/design/object-store.md) gives the layout of a volume on a disk, and how the store changes it without losing a commit. [A forgotten passphrase](docs/design/a-forgotten-passphrase.md) is for whoever runs a node.
+[The object store](docs/design/object-store.md) gives the layout of a volume on a disk, and how the store changes it without losing a commit. [A forgotten passphrase](docs/design/a-forgotten-passphrase.md) is for whoever runs a node. Two notes are about networks, and nothing in them is built yet: [Reaching the realm from behind a router](docs/design/reaching-the-realm.md), by a tunnel to a hub, and [IPv4 beside IPv6](docs/design/ipv4.md).
 
 The [build plan](docs/design/build-plan.md) divides the build into chunks and milestones, from the first boot on QEMU to a federated realm that hosts apps. The [design backlog](docs/design/design-backlog.md) lists the open design decisions, filed under the milestone each must be settled before.
 
