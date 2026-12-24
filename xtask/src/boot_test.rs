@@ -178,6 +178,8 @@ enum Images {
     Keys,
     /// The same with a key service that the script starts, and its clients.
     KeysWait,
+    /// Production's own table with the key service too (C25).
+    Full,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -204,7 +206,11 @@ impl Images {
     /// `nightly.yml` say what each job takes.
     fn shard(self, when: When) -> usize {
         match self {
-            Images::Servers | Images::Key | Images::Net | Images::Rpc if when == When::Nightly => 3,
+            Images::Servers | Images::Key | Images::Net | Images::Rpc | Images::Full
+                if when == When::Nightly =>
+            {
+                3
+            }
             Images::Devices
             | Images::Faults
             | Images::Attack
@@ -281,6 +287,7 @@ impl Images {
             Images::EntropyLoad => "entropy-load",
             Images::Keys => "keys",
             Images::KeysWait => "keys-wait",
+            Images::Full => "full",
         }
     }
 
@@ -314,6 +321,7 @@ impl Images {
             Images::TimeKept => programs::TIME_KEPT_TEST,
             Images::KeyTwice | Images::KeyWaits => programs::BOOT_TEST_KEY,
             Images::Keys | Images::KeysWait => programs::KEYS_TEST,
+            Images::Full => programs::FULL_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -1547,7 +1555,7 @@ const POWER_OFF: Run = Run {
     name: "power-off",
     images: Images::Power,
     require: &[
-        "shutdown: off, reason 6 (a test), asked for by off; it takes 16500 ms at the most",
+        "shutdown: off, reason 6 (a test), asked for by off; it takes 23500 ms at the most",
         "shutdown: half: unfinished 7, after ",
         "names: is asked to finish, and finishes",
         "off: asked again, and is told: under way, off, reason 6",
@@ -1644,7 +1652,7 @@ const POWER_NOW: Run = Run {
     name: "power-now",
     images: Images::Power,
     require: &[
-        "asked for by now; it takes 7000 ms at the most",
+        "asked for by now; it takes 14000 ms at the most",
         "shutdown: card: finished, after ",
         "shutdown: vault: finished, after ",
         "2 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; 10 stopped",
@@ -2839,6 +2847,52 @@ const KEY_AGAIN: Run = Run {
     times: &[(PRESSED, 1)],
     end: End::Off(POWER_KEY),
     off_within_s: 90,
+    ..EMPTY
+};
+
+/// Every server that a node of M4 has so far, the key service too, and the power
+/// key once the node has its identity (C72, C25; ADR 0081). Each server that has
+/// something to finish does, one after the other. On one core the network
+/// server isn't there.
+const FULL: Run = Run {
+    name: "full",
+    images: Images::Full,
+    when: When::Nightly,
+    args: "root.keys.test-key=0",
+    types: FIRST_START,
+    require: &[
+        KEY_OFF,
+        "shutdown: keys: finished, after ",
+        "shutdown: ip-server: finished, after ",
+        TIME_FINISHED,
+        "shutdown: names: finished, after ",
+        "shutdown: bootfb: finished, after ",
+        "shutdown: storage: finished, after ",
+        "shutdown: virtio-blk: finished, after ",
+        "shutdown: pcie: finished, after ",
+        "shutdown: entropy: finished, after ",
+        "shutdown: keys's memory is cleared, after ",
+        "9 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    ],
+    order: &[
+        ("shutdown: keys: finished", "shutdown: storage: finished"),
+        (TIME_FINISHED, "shutdown: storage: finished"),
+        ("shutdown: names: finished", "shutdown: storage: finished"),
+    ],
+    limit_s: LONG,
+    script_step: WHOLE_BOOT,
+    reject: &["PANIC", "panicked: ", "rebooting: ", "late "],
+    script: &[
+        (COMPLETE, ""),
+        ("ever:keys: has identity 1 of this disk, at its start 1", ""),
+        ("ever:ip-server: has the address fec0::", ""),
+        ("ever:ready power-key run 1", "qemu:system_powerdown"),
+        (PRESSED, ""),
+    ],
+    times: &[(PRESSED, 1)],
+    end: End::Off(POWER_KEY),
+    off_within_s: 90,
+    store: Some(Store::Once),
     ..EMPTY
 };
 
@@ -4136,6 +4190,17 @@ const RUNS: &[Run] = &[
     },
     PDP_PRODUCTION,
     KEY,
+    FULL,
+    Run {
+        name: "full-1-core",
+        smp: 1,
+        ..FULL
+    },
+    Run {
+        name: "full-8-cores",
+        smp: 8,
+        ..FULL
+    },
     KEY_TWICE,
     KEY_WAITS,
     // The entropy service with eight clients at once. All three are the
@@ -6385,7 +6450,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::KeyWaits
         | Images::EntropyLoad
         | Images::Keys
-        | Images::KeysWait => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::KeysWait
+        | Images::Full => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -7625,8 +7691,8 @@ mod tests {
             }
             longest = longest.max(1 + rest.len());
         }
-        // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (38, 10, 3));
+        // The eleven that boot production's own table draw too.
+        assert_eq!((draw, given, longest), (41, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

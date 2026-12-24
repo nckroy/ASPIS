@@ -163,27 +163,28 @@ fn the_production_table_passes() {
     }
 }
 
-/// The longest that each server of production took over its `stop` in QEMU on a
-/// laptop, in milliseconds, over every run of C72's last steps, and of those
-/// since that have the time service and the IP server too, with other work on
-/// the machine. A longer time that somebody sees belongs here. Storage's was in
-/// a test image.
-const LONGEST_STOPS_MS: [(&str, u32); 8] = [
+/// The longest that each server of production, and the key service, took over
+/// its `stop` in QEMU on a laptop, in milliseconds, over every run of C72's
+/// last steps, and of those since that have the time service, the IP server and
+/// the key service too, with other work on the machine. A longer time that
+/// somebody sees belongs here. Storage's was in a test image.
+const LONGEST_STOPS_MS: [(&str, u32); 9] = [
+    ("keys", 953),
     ("ip-server", 910),
     ("time", 882),
-    ("names", 367),
+    ("names", 405),
     ("bootfb", 519),
     ("storage", 1_431),
     ("virtio-blk", 57),
-    ("pcie", 272),
-    ("entropy", 112),
+    ("pcie", 327),
+    ("entropy", 318),
 ];
 
 /// Every limit of a shutdown has room for a machine that is 1.6 times slower,
 /// three times over. So has each phase, for all who are asked in it.
 #[test]
 fn a_shutdowns_limits_fit_the_times_that_were_measured() {
-    let m = manifest(entries::production());
+    let m = Table::Full.manifest();
     let needs = |ms: u32| ms * 48 / 10;
     let mut phases = PHASES_MS;
     let asked = m.entries.iter().filter(|e| e.lifecycle);
@@ -698,9 +699,9 @@ fn the_storage_server_draws_from_the_entropy_service() {
         assert!(allows[1].groups.is_none());
     }
     // Production's, `store-start`, the four with stored names, `servers`,
-    // `key` and the key service's two; and those that measure, with the time
+    // `key`, `full` and the key service's two; and those that measure, with the time
     // service's `time-kept`.
-    assert_eq!((with, without), (10, 5));
+    assert_eq!((with, without), (11, 5));
 }
 
 /// The key service's row (C25; ADR 0086): what a node with its keys can't do
@@ -771,7 +772,7 @@ fn the_key_services_row() {
         assert_eq!(is("SEQUENCE"), Some(&b"1"[..]));
         assert_eq!(is("NO_TEST_AUTHORITY"), Some(&b"1"[..]));
     }
-    assert_eq!(seen, 2);
+    assert_eq!(seen, 3);
 }
 
 /// The boot stub asks for the disk's passphrase when the image has the
@@ -1601,7 +1602,7 @@ fn a_shutdowns_part_is_written_out() {
     assert!(names.restart_bound.is_none() && names.liveness_ms.is_none());
     let ms: Vec<u32> = m.shutdown.phase_ms.iter().collect();
     assert_eq!(ms, PHASES_MS);
-    assert_eq!(ms.iter().sum::<u32>(), 85_000);
+    assert_eq!(ms.iter().sum::<u32>(), 93_000);
 }
 
 #[test]

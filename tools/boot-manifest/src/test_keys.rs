@@ -23,8 +23,8 @@ use aspis_devices::roles::role;
 use aspis_interfaces::aspis::entropy::v1 as entropy;
 use aspis_interfaces::aspis::keys::{manage::v1 as manage, record::v1::types::Purpose, v1 as keys};
 
-use crate::entries::keys::{ENDPOINT, KEYS, SEQUENCE, server_with};
-use crate::entries::{devices, entropy as service, storage};
+use crate::entries::keys::{ENDPOINT, KEYS, SEQUENCE, server, server_with};
+use crate::entries::{devices, entropy as service, production, storage};
 use crate::table::{Entry, Resource, Thread, allows};
 use crate::test_entries::PROGRAM;
 
@@ -101,6 +101,25 @@ pub fn table(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
 /// The same with a key service that the harness starts.
 pub fn on_request(clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {
     behind(server_with(SERVER_US).on_request(), clients)
+}
+
+/// Every server that a node of M4 has so far: production's table, and the key
+/// service after the storage server, with the share that production is to give
+/// it. No client of a test's is there. So the shutdown has all the servers that
+/// have work to finish ([`crate::table::PHASES_MS`]).
+pub fn full() -> Vec<Entry> {
+    let mut all = Vec::new();
+    for e in production() {
+        if e.is(storage::STORAGE) {
+            all.push(e.env(SEQUENCE, "1").env(NO_TEST_AUTHORITY, "1"));
+            all.push(server());
+        } else if e.is(devices::VIRTIO_BLK) {
+            all.push(e.never_debug());
+        } else {
+            all.push(e);
+        }
+    }
+    all
 }
 
 fn behind(server: Entry, clients: Vec<(&'static str, Entry)>) -> Vec<Entry> {

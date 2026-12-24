@@ -41,7 +41,7 @@ pub const SEQUENCE: u16 = 1;
 /// takes 0.6 s with this share, and some 2 s on a slow machine.
 const LIVENESS_MS: u32 = 20_000;
 /// How long it may take over the `stop` of a shutdown, in either form: what was
-/// answered is stored. The form of today's production took up to 367 ms in QEMU
+/// answered is stored. The form of today's production took up to 405 ms in QEMU
 /// on a laptop, with its share of a core.
 const STOPS_MS: u32 = aspis_names::kept::STOP_WITHIN_MS as u32;
 

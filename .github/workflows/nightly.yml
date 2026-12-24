@@ -11,51 +11,51 @@
 # and the first on the second configuration, with the entropy service (C21),
 # nine boots of 9 to 25 s each, all but one of them on 1 and 8 cores, and that
 # service under the load of eight clients on 1, 4 and 8 cores, three boots of
-# 23 to 49 s each, with the
-# panic region (C73) on 1 and 8 cores, with 3 GiB of RAM and after a reset
-# without a panic, and a panic that halts, five boots of 9 to 16 s each, with
-# the restarts (C73) on 8 cores, 33 s, with a node that hangs or fails in each
-# boot (C73), six runs of 13 to 99 s, with production's own table under load
-# (C73), its disk with a store (C22), with faults on 1, 4 and 8 cores and
-# without any for a minute on 1 and 4, five runs of 60 to 120 s each, with a
-# memory server that ends (C73), two runs of 35 to 47 s, with the storage
-# server (C22), its clients on 1 and 8 cores and on the second configuration, an object larger than its cache with
-# the memory server, a partition that isn't its own, a need for memory in the
-# middle of a commit on 4 cores and on 1, and a loss of power after which two
-# of the disks boot again, ten boots of 20 to 300 s and 16 to 20 minutes
-# together on the development Mac, by what else it does, with the
-# disk's passphrase (C22; ADR 0097), a first and a later start on 1 and 8
-# cores, power cuts in the first format, disks that are old, newer, damaged,
-# erased, two at once or beside a dead one, nine rows of 25 to 200 s, with true
-# production images (C22), which start for the first time, mount their volume
-# after a wrong passphrase, and mount it again on 1 and 8 cores, 155 to 175 s
-# together, once boot from a USB stick on a node without a disk, 42 s, and twice with a
-# store on a disk that ASPIS can't use, 67 s, all but the first two of them ended
-# by the power key (C72), and with clients that draw through the display driver
-# (C24), on 1 and 8
-# cores, with a panic on 8, with one after the framebuffer is retired, and with
-# a client that starts while another draws, five boots of 12 to 30 s each, and
-# with the name service and its clients (C23), on the second configuration and
-# on 8 cores, two boots of 19 to 26 s each, and with its stored directories, in
-# test builds alone (C23b), over restarts and a reboot on 1 and 8 cores, over a
-# loss of power on 4, 1 and 8, with a full store and a slow one, and with an
-# authority that comes late, seven rows of 39 to 151 s and about 11 minutes
-# together, and with the policy decision point
-# (C26a), two of its boots on 1 core, its production build, and the worst
-# inputs known, four boots of 8 to 52 s each, and with the IP server (C75), on
-# QEMU's network on 1 core, against a peer that lies and one with a DHCPv6
-# server on 1 and 8 cores each, and on 4 cores with what takes longer of both,
-# two floods, and its driver started again five times while datagrams flow, and
-# on 1, 4 and 8 cores with everything under it started again, thirteen boots of
-# 55 to 170 s each and about 16 minutes together, and with the time service
-# (C34a), its clients on 1 core with a clock that falls silent, a clock that
-# was set back, and a disk that is booted three times to find the time that it
-# was given, five boots of 25 to 65 s each and about 3 minutes together, and
-# with the power key (C72), pressed on production's own table on 1 core, in
-# two boots of one disk, 60 to 95 s, and in a node that waits for a person after
-# three reboots, 43 to 55 s, and with calls to another node (C29), on the
-# second configuration and on 1 and 8 cores, three boots of 60 to 90 s each,
-# whose limit is 180 s. Three jobs share all of it.
+# 23 to 49 s each, with the panic region (C73) on 1 and 8 cores, with 3 GiB of
+# RAM and after a reset without a panic, and a panic that halts, five boots of
+# 9 to 16 s each, with the restarts (C73) on 8 cores, 33 s, with a node that
+# hangs or fails in each boot (C73), six runs of 13 to 99 s, with production's
+# own table under load (C73), its disk with a store (C22), with faults on 1, 4
+# and 8 cores and without any for a minute on 1 and 4, five runs of 60 to 120 s
+# each, with a memory server that ends (C73), two runs of 35 to 47 s, with the
+# storage server (C22), its clients on 1 and 8 cores and on the second
+# configuration, an object larger than its cache with the memory server, a
+# partition that isn't its own, a need for memory in the middle of a commit on
+# 4 cores and on 1, and a loss of power after which two of the disks boot
+# again, ten boots of 20 to 300 s and 16 to 20 minutes together on the
+# development Mac, by what else it does, with the disk's passphrase (C22; ADR
+# 0097), a first and a later start on 1 and 8 cores, power cuts in the first
+# format, disks that are old, newer, damaged, erased, two at once or beside a
+# dead one, nine rows of 25 to 200 s, with true production images (C22), which
+# start for the first time, mount their volume after a wrong passphrase, and
+# mount it again on 1 and 8 cores, 155 to 175 s together, once boot from a USB
+# stick on a node without a disk, 42 s, and twice with a store on a disk that
+# ASPIS can't use, 67 s, all but the first two of them ended by the power key
+# (C72), and with clients that draw through the display driver (C24), on 1 and
+# 8 cores, with a panic on 8, with one after the framebuffer is retired, and
+# with a client that starts while another draws, five boots of 12 to 30 s each,
+# and with the name service and its clients (C23), on the second configuration
+# and on 8 cores, two boots of 19 to 26 s each, and with its stored
+# directories, in test builds alone (C23b), over restarts and a reboot on 1 and
+# 8 cores, over a loss of power on 4, 1 and 8, with a full store and a slow
+# one, and with an authority that comes late, seven rows of 39 to 151 s and
+# about 11 minutes together, and with the policy decision point (C26a), two of
+# its boots on 1 core, its production build, and the worst inputs known, four
+# boots of 8 to 52 s each, and with the IP server (C75), on QEMU's network on 1
+# core, against a peer that lies and one with a DHCPv6 server on 1 and 8 cores
+# each, and on 4 cores with what takes longer of both, two floods, and its
+# driver started again five times while datagrams flow, and on 1, 4 and 8 cores
+# with everything under it started again, thirteen boots of 55 to 170 s each
+# and about 16 minutes together, and with the time service (C34a), its clients
+# on 1 core with a clock that falls silent, a clock that was set back, and a
+# disk that is booted three times to find the time that it was given, five
+# boots of 25 to 65 s each and about 3 minutes together, and with the power key
+# (C72), pressed on production's own table on 1 core, in two boots of one disk,
+# 60 to 95 s, on every server that a node of M4 has so far, the key service too
+# (C25), on 1, 4 and 8 cores, three boots of 78 to 95 s each, and in a node
+# that waits for a person after three reboots, 43 to 55 s, and with calls to
+# another node (C29), on the second configuration and on 1 and 8 cores, three
+# boots of 60 to 90 s each, whose limit is 180 s. Three jobs share all of it.
 #
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
@@ -115,19 +115,20 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Shard 1 is the kernel's tests on each machine, the boot test's nightly
     # rows without a driver, the boots of production images, and four of the
-    # name service's rows with stored directories, for the balance. Shard 2 is the
-    # rows with the drivers, the entropy service, the storage server and the
-    # key service, and the attack on the memory server. Shard 3 is the IP server's, the calls
-    # between two nodes, and the rows of production's own table (`Images::shard` in `xtask/src/boot_test.rs`).
+    # name service's rows with stored directories, for the balance. Shard 2 is
+    # the rows with the drivers, the entropy service, the storage server and
+    # the key service, and the attack on the memory server. Shard 3 is the IP
+    # server's, the calls between two nodes, and the rows of production's own
+    # table (`Images::shard` in `xtask/src/boot_test.rs`).
     #
-    # Estimated at 82, 94 and 66 min: 34 of shard 1's for the 26 runs of the
+    # Estimated at 82, 94 and 74 min: 34 of shard 1's for the 26 runs of the
     # kernel's tests, two of which took 76 and 81 s here on 2026-12-24, 6 to 7
-    # of each for the builds, and the rest for the rows. Those take 29, 53 and 33 on
-    # the development Mac, the boots of production images in shard 1's among
-    # them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run has
-    # shown. By the older estimates, 1.6 for all of them, it is 89, 92 and 62. A
-    # runner of the slower kind would take about 105, which leaves almost a fifth
-    # of the limit free.
+    # of each for the builds, and the rest for the rows. Those take 29, 53 and
+    # 37 on the development Mac, the boots of production images in shard 1's
+    # among them, and 1.4, 1.65 and 1.8 times that here, by the rows that a run
+    # has shown. By the older estimates, 1.6 for all of them, it is 89, 92 and
+    # 69. A runner of the slower kind would take about 105, which leaves almost
+    # a fifth of the limit free.
     timeout-minutes: 130
     strategy:
       fail-fast: false

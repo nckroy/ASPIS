@@ -50,8 +50,8 @@ const READY_WITHIN_MS: u32 = 20_000;
 const LIVENESS_MS: u32 = 20_000;
 
 /// How long it may take over its `stop`, of the 2 s that the secrets' phase of a
-/// shutdown has. It took 112 ms at the most in QEMU on a laptop, and mostly none.
-const STOPS_MS: u32 = 1_000;
+/// shutdown has. It took 318 ms at the most in QEMU on a laptop, and mostly none.
+const STOPS_MS: u32 = 1_600;
 
 pub fn entries() -> Vec<Entry> {
     vec![entropy()]

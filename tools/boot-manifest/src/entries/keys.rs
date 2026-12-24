@@ -70,8 +70,8 @@ const LIVENESS_MS: u32 = 110_000;
 ///
 /// **It isn't enough for a storage server that answers late.** A turn that
 /// waits for one ends first, which takes up to 45 s, and then the mark is lost
-/// (ADR 0087, rule 7). All servers' stops have to fit into their phase's 10 s,
-/// where the name service and the network server have 2 s each.
+/// (ADR 0087, rule 7). All servers' stops have to fit into their phase
+/// ([`crate::table::PHASES_MS`]).
 const STOPS_MS: u32 = 6_000;
 
 /// None until something seals the genesis slot (module docs).

@@ -435,6 +435,29 @@ pub const KEYS_TEST: &[Program] = &[
     TEST_ENTRY_KEYS,
 ];
 
+/// Those of the run with every server that a node of M4 has so far (C25):
+/// production's, and the key service.
+pub const FULL_TEST: &[Program] = &[
+    ROOT_SERVER,
+    MEMORY_SERVER,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_BLK,
+    VIRTIO_NET,
+    WATCHDOG,
+    POWER_KEY,
+    VIRTIO_RNG,
+    ENTROPY_SERVICE,
+    BOOTFB,
+    STORAGE_SERVER,
+    KEY_SERVICE,
+    NAME_SERVICE,
+    TIME_SERVICE,
+    PL031,
+    IP_SERVER,
+    NETWORK_SERVER,
+];
+
 /// Those of the storage server's runs with the memory server (C22), and no
 /// entropy service.
 pub const STORE_TEST_MEMORY: &[Program] = &[
@@ -537,6 +560,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(CLOCK_TEST)
         .chain(TIME_KEPT_TEST)
         .chain(KEYS_TEST)
+        .chain(FULL_TEST)
         .chain(RPC_TEST)
 }
 
@@ -1071,6 +1095,7 @@ mod tests {
         for (list, has) in [
             (PRODUCTION, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS][..]),
             (SERVERS_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS]),
+            (FULL_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS]),
             (RPC_TEST, &[SEED_HOOK, TIME_HOOK, TEST_FLOWS, TEST_IDENTITY]),
             (NET_TEST, &[SEED_HOOK, TEST_FLOWS]),
             (ENTROPY_TEST, &[SEED_HOOK]),
@@ -1092,8 +1117,10 @@ mod tests {
     #[test]
     fn the_servers_runs_have_productions_programs() {
         for p in PRODUCTION {
-            let has = SERVERS_TEST.iter().any(|q| q.package == p.package);
-            assert!(has, "{}", p.package);
+            for list in [SERVERS_TEST, FULL_TEST] {
+                let has = list.iter().any(|q| q.package == p.package);
+                assert!(has, "{}", p.package);
+            }
         }
     }
 
