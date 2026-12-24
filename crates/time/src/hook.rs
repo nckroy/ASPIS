@@ -8,8 +8,8 @@
 //! | Argument | Does |
 //! |---|---|
 //! | `root.time.trust=1` | The hardware clock counts as vouched for, as if it were right, unless the stored record or somebody in this run says something else. It takes effect when the first try at the record is over |
-//! | `root.time.offset_ms=<n>` | Added to every date that `now` and `status` answer with, after everything else |
-//! | `root.time.rate_ppm=<n>` | So many microseconds for each second of the node's count, added the same way |
+//! | `root.time.offset-ms=<n>` | Added to every date that `now` and `status` answer with, after everything else |
+//! | `root.time.rate-ppm=<n>` | So many microseconds for each second of the node's count, added the same way |
 //!
 //! The last two may be negative. The service doesn't know that its clock is
 //! wrong then: its state, its uncertainty and its floor are as without them.
@@ -28,8 +28,9 @@ use aspis_interfaces::aspis::time::control::v1::types::StoreState;
 /// In every program that holds the hook.
 pub static MARKER: [u8; 16] = *b"ASPIS-TIME-HOOK!";
 
-/// The arguments' names, as the service's environment has them.
-pub const NAMES: [&str; 3] = ["trust", "offset_ms", "rate_ppm"];
+/// The arguments' names, as the service's environment has them. A kernel
+/// argument's key has no `_`.
+pub const NAMES: [&str; 3] = ["trust", "offset-ms", "rate-ppm"];
 
 /// The hook's arguments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

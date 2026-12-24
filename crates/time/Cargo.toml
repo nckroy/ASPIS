@@ -38,6 +38,8 @@ idl-rt = { workspace = true, features = ["rpc"] }
 aspis-time = { path = ".", features = ["hook"] }
 # A kernel for the client's and the service's tests.
 aspis-session = { workspace = true, features = ["testing"] }
+# The grammar of the hook's arguments.
+kargs.workspace = true
 
 [lints]
 workspace = true

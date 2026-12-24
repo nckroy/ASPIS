@@ -1034,6 +1034,7 @@ dependencies = [
  "aspis-session",
  "aspis-time",
  "idl-rt",
+ "kargs",
 ]
 
 [[package]]
