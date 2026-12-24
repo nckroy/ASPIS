@@ -98,6 +98,7 @@ members = [
     "programs/pl031",
     "programs/memory-server",
     "programs/storage-server",
+    "programs/key-service",
     "programs/name-service",
     "programs/test-root",
     "programs/test-child",

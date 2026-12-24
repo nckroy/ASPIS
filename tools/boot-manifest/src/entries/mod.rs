@@ -8,6 +8,7 @@
 pub mod bootfb;
 pub mod devices;
 pub mod entropy;
+pub mod keys;
 pub mod memory;
 pub mod names;
 pub mod net;
@@ -26,6 +27,7 @@ pub fn production() -> Vec<Entry> {
         entropy::sources(),
         bootfb::entries(),
         storage::entries(),
+        keys::entries(),
         names::entries(),
         time::entries(),
         net::entries(),

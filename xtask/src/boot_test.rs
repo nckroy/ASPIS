@@ -170,6 +170,10 @@ enum Images {
     KeyWaits,
     /// The same as [`Images::EntropyBus`] with eight clients at once (C21).
     EntropyLoad,
+    /// The key service with the servers that it calls, and a client (C25).
+    Keys,
+    /// The same with a key service that the script starts, and its clients.
+    KeysWait,
 }
 
 /// The jobs that CI gives the rows of a change, to run at the same time:
@@ -210,7 +214,9 @@ impl Images {
             | Images::TimeKept
             | Images::Servers
             | Images::Net
-            | Images::EntropyLoad => 2,
+            | Images::EntropyLoad
+            | Images::Keys
+            | Images::KeysWait => 2,
             _ => 1,
         }
     }
@@ -267,6 +273,8 @@ impl Images {
             Images::KeyTwice => "key-twice",
             Images::KeyWaits => "key-waits",
             Images::EntropyLoad => "entropy-load",
+            Images::Keys => "keys",
+            Images::KeysWait => "keys-wait",
         }
     }
 
@@ -298,6 +306,7 @@ impl Images {
             Images::Clock => programs::CLOCK_TEST,
             Images::TimeKept => programs::TIME_KEPT_TEST,
             Images::KeyTwice | Images::KeyWaits => programs::BOOT_TEST_KEY,
+            Images::Keys | Images::KeysWait => programs::KEYS_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -628,6 +637,9 @@ struct Run {
     /// as a digest of random octets: in one boot, and among the runs that are
     /// made together.
     unlike: Option<&'static str>,
+    /// Texts that come before a word which must be the same each time, in one
+    /// boot and in every boot of the row's disk.
+    same: &'static [&'static str],
 }
 
 impl Run {
@@ -719,6 +731,7 @@ const EMPTY: Run = Run {
     off_within_s: 0,
     linger_ms: 500,
     unlike: None,
+    same: &[],
 };
 
 /// What the entries of `main` do, on any machine. `crash` ends by a fault,
@@ -3069,6 +3082,187 @@ const DISK_RESTART: Run = Run {
     ..EMPTY
 };
 
+/// The first boot of a node's disk with the key service (C25; ADR 0086), and
+/// the second. The keys are a test build's (`programs/key-service/src/test_keys.rs`),
+/// and each search takes 2 s.
+///
+/// - The client is ready before the node has an identity, and so is the boot.
+///   Then it waits until there is a key, and verifies its signature and the
+///   certificate by which the genesis key vouches for it.
+/// - In the second boot the node is the same, with the same keys, and has
+///   started once more ([`Run::same`]).
+const KEYS_FIRST: Run = Run {
+    name: "keys-first",
+    images: Images::Keys,
+    args: "root.keys.test-key=0",
+    types: FIRST_START,
+    require: &[
+        "storage: formatted a new volume of 16384 blocks, generation ",
+        "keys: the disk is new, and gets an identity",
+        "keys: has identity 1 of this disk, at its start 1",
+        "signs: started 1 times, counted: true, signs: ",
+        "shutdown: keys: finished, after ",
+        "shutdown: storage: finished, after ",
+    ],
+    order: &[
+        ("ready keys run 1", "ready signs run 1"),
+        ("ready signs run 1", COMPLETE),
+        ("ready signs run 1", IS_THERE_FIRST),
+        (IS_THERE_FIRST, "keys: has identity 1 of this disk"),
+        (COMPLETE, "keys: has identity 1 of this disk"),
+        ("shutdown: keys: finished", "shutdown: storage: finished"),
+    ],
+    reject: KEYS_REJECT,
+    // The first step waits for a whole boot, and for the keys.
+    limit_s: LONG,
+    script_step: WHOLE_BOOT,
+    script: &[(SIGNED, "jobs"), ("jobs of signs: ", "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Again(&KEYS_SECOND)),
+    same: KEYS_SAME,
+    ..EMPTY
+};
+/// What the client says when there is no identity yet.
+const IS_THERE_FIRST: &str = "signs: is there before the node has an identity";
+/// And when it has seen that the keys do what they should.
+const SIGNED: &str = "signs: the key signed, and the genesis key vouches for it";
+/// The node's UUID, and the digests of its public keys.
+const KEYS_SAME: &[&str] = &[
+    "signs: the node is ",
+    "signs: its genesis key is ",
+    "signs: its operational key is ",
+];
+/// What no boot with the key service may show.
+const KEYS_REJECT: &[&str] = &[
+    " panicked: ",
+    "ended signs ",
+    "storage: the volume has stopped",
+    "late ",
+    "it didn't answer in time",
+    " no more signatures",
+    "keys: the searches find no key",
+    "keys: this start couldn't be counted",
+];
+
+/// The second boot of [`KEYS_FIRST`]'s disk. Its spare key is another one of
+/// the stock.
+const KEYS_SECOND: Run = Run {
+    name: "keys-first",
+    images: Images::Keys,
+    args: "root.keys.test-key=4",
+    types: LATER_START,
+    require: &[
+        "storage: mounted the volume of 16384 blocks, generation ",
+        "keys: has identity 1 of this disk, at its start 2",
+        "signs: started 2 times, counted: true, signs: ",
+        "shutdown: keys: finished, after ",
+    ],
+    reject: KEYS_REJECT,
+    // The first step waits for a whole boot, and for the keys.
+    limit_s: LONG,
+    script_step: WHOLE_BOOT,
+    script: &[(SIGNED, "poweroff")],
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    same: KEYS_SAME,
+    ..EMPTY
+};
+
+/// The key service is started again, and then the storage server, with which
+/// it starts again too (C25). The client binds again each time, and the same
+/// key signs. Only the first run counts the node's start.
+const KEYS_RESTART: Run = Run {
+    name: "keys-restart",
+    require: &[
+        "signs: started 1 times, counted: true, signs: ",
+        "signs: started 1 times, counted: false, signs: ",
+        "ready keys run 3",
+        "shutdown: keys: finished, after ",
+    ],
+    order: &[
+        ("ready keys run 1", "ended storage run 1: "),
+        ("ended storage run 1: ", "ready keys run 3"),
+    ],
+    reject: &[
+        " panicked: ",
+        "ended signs ",
+        "storage: the volume has stopped",
+        "started keys run 4",
+        " no more signatures",
+        "keys: the searches find no key",
+        // The disk has one, and it stays.
+        "keys: makes the node's identity\nkeys: makes",
+    ],
+    script: &[
+        (SIGNED, "restart keys"),
+        ("ready keys run 2", ""),
+        (SAME_KEYS, "restart storage"),
+        ("ready keys run 3", ""),
+        (SAME_KEYS, "poweroff"),
+    ],
+    times: &[
+        ("storage: formatted ", 1),
+        ("storage: mounted ", 1),
+        ("keys: the disk is new, and gets an identity", 1),
+        (SIGNED, 3),
+        (SAME_KEYS, 2),
+    ],
+    store: Some(Store::Once),
+    ..KEYS_FIRST
+};
+const SAME_KEYS: &str = "signs: the same keys as before the restart";
+
+/// A node whose one physical source has stopped, on a processor without
+/// RNDRRS (C25; ADR 0086, rule 7). The entropy service has given away what it
+/// had (`dry`) before the key service starts. That one is ready all the same,
+/// says what it waits for, and has no identity and no key. Once the source is
+/// back, it makes them. The disk's drivers and the storage server don't mind.
+const KEYS_WAIT: Run = Run {
+    name: "keys-wait",
+    images: Images::KeysWait,
+    when: When::Nightly,
+    require: &[
+        "dry: took ",
+        "keys: waits for entropy",
+        "waits: waits for entropy, with no identity and no key for 10 s",
+        "keys: has identity 1 of this disk, at its start 1",
+    ],
+    order: &[
+        ("ready dry run 1", "started keys run 1"),
+        ("ready keys run 1", NO_KEY_YET),
+        (NO_KEY_YET, "keys: has identity 1 of this disk"),
+    ],
+    reject: &[
+        " panicked: ",
+        "ended storage run 1: fault",
+        "started storage run 2",
+        "started virtio-blk run 2",
+        "started pcie run 2",
+        "started keys run 2",
+        "ended waits ",
+        "ended dry ",
+        "storage: the volume has stopped",
+        " no more signatures",
+        "late ",
+    ],
+    script: &[
+        (COMPLETE, "stop virtio-rng"),
+        ("ended virtio-rng run 1: stopped", "start dry"),
+        ("ready dry run 1", "start keys"),
+        ("ready keys run 1", "start waits"),
+        (NO_KEY_YET, "start virtio-rng"),
+        (HAS_IDENTITY, ""),
+        ("waits: and its operational key", "poweroff"),
+    ],
+    soon: &[(HAS_IDENTITY, 30)],
+    store: Some(Store::Once),
+    same: &[],
+    ..KEYS_FIRST
+};
+const NO_KEY_YET: &str = "waits: waits for entropy, with no identity and no key for 10 s";
+const HAS_IDENTITY: &str = "waits: the node has an identity: ";
+
 /// QEMU is killed during the first format. What the disk holds then decides
 /// what is typed in this boot: a new passphrase if nothing was made, and the
 /// present one if there is a volume. So the place of the cut can't fail it.
@@ -3852,6 +4046,9 @@ const RUNS: &[Run] = &[
     DISK_TWO,
     DISK_DEAD,
     DISK_ERASE,
+    KEYS_FIRST,
+    KEYS_RESTART,
+    KEYS_WAIT,
     PDP,
     Run {
         name: "pdp-1-core",
@@ -5989,6 +6186,11 @@ fn image(images: Images) -> Vec<u8> {
     fs::read(&file).unwrap_or_else(|e| fail(format!("{}: {e}", file.display())))
 }
 
+/// The initial image of the key service's runs, after a test build.
+pub fn keys_image() -> Vec<u8> {
+    image(Images::Keys)
+}
+
 /// The initial image of the storage server's runs, after a test build.
 pub fn store_image() -> Vec<u8> {
     image(Images::StoreStart)
@@ -6062,7 +6264,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Key
         | Images::KeyTwice
         | Images::KeyWaits
-        | Images::EntropyLoad => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::EntropyLoad
+        | Images::Keys
+        | Images::KeysWait => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
@@ -6303,6 +6507,19 @@ fn dated(seen: &str, before: &str, base: i64, took: Duration) -> Result<(), Stri
 /// read to the second, and the service says the middle of what it knows.
 const LATE_BY: i64 = 5;
 
+/// What is wrong if a word that follows one of the texts `same` isn't the same
+/// each time in `seen`, or if a text never came.
+fn same_words(seen: &str, same: &[&str]) -> Option<String> {
+    same.iter().find_map(|&before| {
+        let words = words_after(seen, before);
+        let Some(first) = words.first() else {
+            return Some(format!("no word after {before}"));
+        };
+        let other = words.iter().find(|w| *w != first)?;
+        Some(format!("{before}{other}, and before that {first}"))
+    })
+}
+
 /// Boots one run, and returns what it showed.
 fn boot(r: &Run) -> Result<String, String> {
     let mut r = *r;
@@ -6505,6 +6722,7 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
             let first = disk.boot(r, 1)?;
             compare(&first)?;
             let (mut seen, mut was) = (first.clone(), disk.look(1, &first)?);
+            let mut all = first.clone();
             for (next, n) in later(r).zip(2..) {
                 seen = disk.boot(&disk.on(next), n)?;
                 compare(&seen)?;
@@ -6514,8 +6732,12 @@ fn boot_store(r: &Run, store: Store) -> Result<String, String> {
                 if let Some(before) = next.floor {
                     no_lower(before, &first, &seen).map_err(|e| format!("boot {n}: {e}"))?;
                 }
+                all.push_str(&seen);
             }
-            Ok(seen)
+            match same_words(&all, r.same) {
+                Some(why) => Err(format!("between the boots: {why}")),
+                None => Ok(seen),
+            }
         }
         Store::Searched(next) => searched(&disk, next),
         Store::SomethingElse => {
@@ -7010,7 +7232,8 @@ fn judge(r: &Run, status: i32, seen: &str) -> Result<(), String> {
         .or(missing)
         .or_else(after)
         .or_else(counted);
-    match bad.or_else(changed).or_else(sick) {
+    let same = || same_words(seen, r.same);
+    match bad.or_else(changed).or_else(sick).or_else(same) {
         Some(why) => Err(why),
         None => r.look.map_or(Ok(()), |look| look(seen)),
     }
@@ -7264,7 +7487,7 @@ mod tests {
             longest = longest.max(1 + rest.len());
         }
         // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (29, 10, 3));
+        assert_eq!((draw, given, longest), (32, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

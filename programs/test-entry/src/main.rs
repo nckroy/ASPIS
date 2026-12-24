@@ -54,6 +54,8 @@ mod hungry;
 mod keeper;
 mod kept;
 mod key;
+#[cfg(feature = "keys")]
+mod keys;
 mod last;
 mod late;
 mod lender;
@@ -392,6 +394,12 @@ fn main(start: &mut Start<'_>) -> u64 {
         b"keeper" => keeper::run(p),
         b"kept" => kept::run(p),
         b"key" => key::run(p),
+        #[cfg(feature = "keys")]
+        b"keys/dry" => keys::dry::run(p),
+        #[cfg(feature = "keys")]
+        b"keys/signs" => keys::signs::run(p),
+        #[cfg(feature = "keys")]
+        b"keys/waits" => keys::waits::run(p),
         b"last" => last::run(p),
         b"late" => late::run(p),
         b"lender" => lender::run(p),

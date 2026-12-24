@@ -23,8 +23,9 @@ pub const PACKAGES: &[&str] = &[
     "crates/storage",
     "crates/unlock",
     "programs/entropy-service",
+    "programs/key-service",
     "programs/storage-server",
 ];
 
 /// The executables among them that a table of the boot manifest has.
-pub const PROGRAMS: &[&str] = &["entropy-service", "storage-server"];
+pub const PROGRAMS: &[&str] = &["entropy-service", "key-service", "storage-server"];

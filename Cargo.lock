@@ -424,6 +424,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-key-service"
+version = "0.1.0"
+dependencies = [
+ "aspis-boot",
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-driver",
+ "aspis-interfaces",
+ "aspis-key-sessions",
+ "aspis-keys",
+ "aspis-log",
+ "aspis-object-id",
+ "aspis-random",
+ "aspis-rt",
+ "aspis-session",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-key-sessions"
 version = "0.1.0"
 dependencies = [
@@ -1045,6 +1064,7 @@ dependencies = [
  "aspis-session",
  "aspis-startup-block",
  "aspis-time",
+ "aspis-x509",
  "idl",
  "idl-rt",
 ]
@@ -1271,6 +1291,8 @@ dependencies = [
  "aspis-elf",
  "aspis-interfaces",
  "aspis-ip-server",
+ "aspis-key-sessions",
+ "aspis-keys",
  "aspis-memory",
  "aspis-names",
  "aspis-net",

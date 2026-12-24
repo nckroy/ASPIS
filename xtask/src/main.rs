@@ -805,6 +805,10 @@ pub const FIXED_KEY_MARKER: &[u8] = b"ASPIS-PDP-FIXED-KEY";
 /// at its start.
 const TEST_FLOWS_MARKER: &[u8] = b"ASPIS-TEST-FLOWS";
 
+/// The marker of the key service's stock of test keys, whose private halves
+/// everybody has (C25; `programs/key-service/src/test_keys.rs`).
+const TEST_KEYS_MARKER: &[u8] = b"ASPIS-TEST-KEYS!";
+
 /// The marker in ASPIS's build of Rust's `std` itself (C26a; ADR 0090, rule 3;
 /// `third_party/rust-std/aspis/pal.rs`): in what each of
 /// [`programs::STD_PROGRAMS`] loads, and in nothing else. It isn't one of the
@@ -813,7 +817,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 14] = [
+const PROGRAM_MARKERS: [&[u8]; 15] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -828,6 +832,7 @@ const PROGRAM_MARKERS: [&[u8]; 14] = [
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
     TEST_RANDOM,
+    TEST_KEYS_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -844,10 +849,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// authority's ([`AUTHORITY_MARKER`]), the test node's ([`TEST_NODE_MARKER`]),
 /// the argument that a known key comes from ([`TEST_RANDOM`]), the weak cost's
 /// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
-/// test flows' ([`TEST_FLOWS_MARKER`]) and the time hook's
-/// ([`TIME_HOOK_MARKER`]): production images hold none of
+/// test flows' ([`TEST_FLOWS_MARKER`]), the time hook's ([`TIME_HOOK_MARKER`])
+/// and the test keys' ([`TEST_KEYS_MARKER`]): production images hold none of
 /// them.
-const TEST_MARKERS: [&[u8]; 21] = [
+const TEST_MARKERS: [&[u8]; 22] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -869,6 +874,7 @@ const TEST_MARKERS: [&[u8]; 21] = [
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
+    TEST_KEYS_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -1225,6 +1231,9 @@ fn check_test_markers() {
     check_storage(&store).unwrap_or_else(|e| fail(e));
     check_names(&boot_test::names_image()).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
+    let keys = boot_test::keys_image();
+    let key_service = programs::KEY_SERVICE.entry;
+    check_marked(&keys, key_service, TEST_KEYS_MARKER).unwrap_or_else(|e| fail(e));
     let pdp = boot_test::pdp_image();
     for marker in [FIXED_KEY_MARKER, STD_MARKER] {
         check_marked(&pdp, "pdp", marker).unwrap_or_else(|e| fail(e));
@@ -1239,11 +1248,18 @@ fn check_test_markers() {
 /// `initfs.img`, [`initfs_loaded`]). Fails too if it has a passphrase of the
 /// tests ([`no_phrase`]), or if `initfs.img` has no root server (ADR 0073,
 /// rule 10).
+///
+/// **The key service's production build is checked too** (C25), though no
+/// production image has it yet.
 fn check_production() {
     let out = Flavor::Production.out();
     for name in ["aspis.efi", "kernel.elf", "initfs.img"] {
         let bytes = fs::read(out.join(name)).unwrap();
         production_image(name, &bytes).unwrap_or_else(|e| fail(e));
+    }
+    for p in programs::build(Flavor::Production, &[programs::KEY_SERVICE]) {
+        let bytes = fs::read(&p.file).unwrap();
+        production_image(p.entry, &bytes).unwrap_or_else(|e| fail(e));
     }
     eprintln!("xtask: production images hold no test code");
 }
@@ -3957,6 +3973,26 @@ fn lint() {
             }
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
+        // Those with a heap, which are built apart (`programs::build`).
+        let heap: Vec<_> = match flavor {
+            Flavor::Production => vec![programs::KEY_SERVICE],
+            Flavor::Test => programs::KEYS_TEST
+                .iter()
+                .copied()
+                .filter(programs::Program::has_heap)
+                .collect(),
+        };
+        let mut c = cargo();
+        c.arg("clippy")
+            .env(
+                "CARGO_TARGET_DIR",
+                build_dir().join(format!("target-clippy-programs-{}", flavor.name())),
+            )
+            .env(
+                "CARGO_TARGET_AARCH64_UNKNOWN_NONE_RUSTFLAGS",
+                rustflags(flavor, Code::Other),
+            );
+        run_cmd(programs::packages(&mut c, flavor, &heap).args(["--", "-D", "warnings"]));
     }
     run_cmd(
         cargo()

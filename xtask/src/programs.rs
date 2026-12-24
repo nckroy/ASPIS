@@ -96,6 +96,11 @@ impl Program {
         STD_PROGRAMS.iter().any(|p| p.package == self.package)
     }
 
+    /// Whether it is one of the [`HEAP_PROGRAMS`].
+    pub fn has_heap(&self) -> bool {
+        HEAP_PROGRAMS.iter().any(|p| p.name == self.name)
+    }
+
     /// Its directory in the repository.
     #[cfg(test)]
     fn dir(&self) -> String {
@@ -104,7 +109,11 @@ impl Program {
         } else {
             "programs"
         };
-        format!("{above}/{}", self.name)
+        let name = match self.name == TEST_ENTRY_KEYS.name {
+            true => TEST_ENTRY.name,
+            false => self.name,
+        };
+        format!("{above}/{name}")
     }
 }
 
@@ -157,6 +166,15 @@ const BOOTFB: Program = program("aspis-bootfb", "bootfb");
 
 /// The name service (C23).
 pub const NAME_SERVICE: Program = program("aspis-name-service", "name-service");
+
+/// The key service (C25), which only the boot test's tables start so far.
+pub const KEY_SERVICE: Program = program("aspis-key-service", "key-service");
+
+/// **The programs with a heap** ([`aspis_rt::heap`]; C25). They are built by a
+/// cargo of their own: one build has one set of features for each library, and
+/// a library that uses `alloc` can't be linked into a program without an
+/// allocator, as all others are.
+const HEAP_PROGRAMS: &[Program] = &[KEY_SERVICE, TEST_ENTRY_KEYS];
 
 /// The policy decision point (C26a).
 const PDP: Program = program("aspis-pdp", "pdp");
@@ -249,6 +267,15 @@ pub const KERNEL_FUZZ: &[Program] = &[
 
 /// The program that the entries of the boot test are.
 const TEST_ENTRY: Program = program("aspis-test-entry", "test-entry");
+
+/// The same with the key service's clients, which verify signatures and have
+/// a heap for it (C25).
+const TEST_ENTRY_KEYS: Program = Program {
+    name: "test-entry-keys",
+    ..TEST_ENTRY
+};
+/// The feature that makes it so.
+const KEYS_CLIENTS: &str = "aspis-test-entry/keys";
 
 /// The program that the clients of the drivers and of the IP server are.
 const TEST_DEVICE: Program = program("aspis-test-device", "test-device");
@@ -368,7 +395,22 @@ pub const STORE_TEST_ENTROPY: &[Program] = &[
     STORAGE_SERVER,
 ];
 
-/// The same with the memory server (C22), and no entropy service.
+/// Those of its runs of the key service (C25): the storage server with the
+/// boot disk's drivers, the entropy service with its source, and the clients.
+pub const KEYS_TEST: &[Program] = &[
+    ROOT_SERVER,
+    ENTROPY_SERVICE,
+    DEVICE_MANAGER,
+    PCIE,
+    VIRTIO_RNG,
+    VIRTIO_BLK,
+    STORAGE_SERVER,
+    KEY_SERVICE,
+    TEST_ENTRY_KEYS,
+];
+
+/// Those of the storage server's runs with the memory server (C22), and no
+/// entropy service.
 pub const STORE_TEST_MEMORY: &[Program] = &[
     ROOT_SERVER,
     TEST_ENTRY,
@@ -451,6 +493,7 @@ fn all() -> impl Iterator<Item = &'static Program> {
         .chain(TIME_TEST)
         .chain(CLOCK_TEST)
         .chain(TIME_KEPT_TEST)
+        .chain(KEYS_TEST)
 }
 
 /// The Cargo features that a build of `list` for `flavor` turns on. No
@@ -461,16 +504,19 @@ fn all() -> impl Iterator<Item = &'static Program> {
 /// - the time service's hook, with which that command line stands for the
 ///   administrator, or makes the clock wrong (ADR 0088, rule 10);
 /// - the flows of the IP server's test clients (ADR 0089, rule 13);
-/// - the policy decision point's fixed hash key.
+/// - the policy decision point's fixed hash key;
+/// - the key service's clients in the program of the tests' entries.
 ///
-/// The list's programs are all with `std` or all without it ([`build`]).
+/// The list's programs are all with `std` or all without it, and all with a
+/// heap or all without one ([`build`]).
 pub fn features(flavor: Flavor, list: &[Program]) -> Vec<&'static str> {
-    let has = |p: Program| list.iter().any(|q| q.package == p.package);
+    let has = |p: Program| list.iter().any(|q| q.name == p.name);
     [
         (ENTROPY_SERVICE, SEED_HOOK),
         (TIME_SERVICE, TIME_HOOK),
         (IP_SERVER, TEST_FLOWS),
         (PDP, FIXED_KEY),
+        (TEST_ENTRY_KEYS, KEYS_CLIENTS),
     ]
     .into_iter()
     .filter(|&(p, _)| flavor == Flavor::Test && has(p))
@@ -511,13 +557,17 @@ pub fn build(flavor: Flavor, list: &[Program]) -> Vec<Built> {
     }
     let (with_std, without): (Vec<Program>, Vec<Program>) =
         list.iter().copied().partition(Program::has_std);
-    if !without.is_empty() {
+    let (heap, plain): (Vec<Program>, Vec<Program>) =
+        without.iter().copied().partition(Program::has_heap);
+    // Both write into one directory, so what one build of a package leaves
+    // under its name, the other replaces.
+    for list in [plain, heap].iter().filter(|l| !l.is_empty()) {
         let mut cmd = cargo(
             &root(),
             &target_dir(flavor),
             &rustflags(flavor, Code::Other),
         );
-        run_cmd(packages(cmd.arg("build"), flavor, &without));
+        run_cmd(packages(cmd.arg("build"), flavor, list));
     }
     if !with_std.is_empty() {
         let mut cmd = std_cargo(flavor);
@@ -587,7 +637,7 @@ fn cargo(dir: &Path, target: &Path, flags: &str) -> Command {
 }
 
 /// The arguments after the subcommand, the same for every program.
-fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &'c mut Command {
+pub fn packages<'c>(cmd: &'c mut Command, flavor: Flavor, list: &[Program]) -> &'c mut Command {
     cmd.args(["--locked", "--profile", "user"])
         .args(["--target", "aarch64-unknown-none"]);
     for p in list {

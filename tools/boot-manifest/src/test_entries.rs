@@ -63,6 +63,8 @@
 //!   the secret key of its hash maps.
 //! - [`Table::PdpProduction`]: the entropy service and the production build of
 //!   the policy decision point, which no production image has yet.
+//! - [`Table::Keys`] and [`Table::KeysWait`]: the key service with the storage
+//!   server, the entropy service and its clients (`crate::test_keys`).
 //! - [`Table::Net`]: the IP server and its clients (`crate::test_net`).
 //! - [`Table::Time`]: the time service and its clients (`crate::test_time`).
 //! - [`Table::Clock`]: the time service with the driver of the hardware clock,
@@ -91,7 +93,7 @@ use crate::table::{
     self, Entry, Memory, PHASES_MS, Phases, Resource, StopPhase, Systype, Thread, allows,
     condition, ready,
 };
-use crate::{test_devices, test_display, test_names, test_net, test_store, test_time};
+use crate::{test_devices, test_display, test_keys, test_names, test_net, test_store, test_time};
 
 /// The program's name in the image.
 pub const PROGRAM: &str = "test-entry";
@@ -160,6 +162,8 @@ pub enum Table {
     KeyTwice,
     KeyWaits,
     EntropyLoad,
+    Keys,
+    KeysWait,
 }
 
 /// The phases of a shutdown of 14 s: 3 s for the servers, 2 s for the
@@ -169,7 +173,7 @@ const SHORT: Phases = [
 ];
 
 impl Table {
-    pub const ALL: [Table; 46] = [
+    pub const ALL: [Table; 48] = [
         Table::Main,
         Table::Failures,
         Table::Hold,
@@ -216,6 +220,8 @@ impl Table {
         Table::KeyTwice,
         Table::KeyWaits,
         Table::EntropyLoad,
+        Table::Keys,
+        Table::KeysWait,
     ];
 
     pub fn name(self) -> &'static str {
@@ -266,6 +272,8 @@ impl Table {
             Table::KeyTwice => "key-twice",
             Table::KeyWaits => "key-waits",
             Table::EntropyLoad => "entropy-load",
+            Table::Keys => "keys",
+            Table::KeysWait => "keys-wait",
         }
     }
 
@@ -319,6 +327,8 @@ impl Table {
             Table::KeyTwice => vec![holds()],
             Table::KeyWaits => vec![falls(), doing("last", "last", 2)],
             Table::EntropyLoad => entropy_load(),
+            Table::Keys => test_keys::signs(),
+            Table::KeysWait => test_keys::waits(),
         }
     }
 
@@ -421,6 +431,8 @@ impl Table {
                 .chain(clients)
                 .collect()
             }
+            Table::Keys => test_keys::table(self.whole()),
+            Table::KeysWait => test_keys::on_request(self.whole()),
             _ => self.whole().into_iter().map(|(_, e)| e).collect(),
         }
     }
@@ -470,7 +482,9 @@ impl Table {
             | Table::Clock
             | Table::TimeKept
             | Table::Key
-            | Table::EntropyLoad => PHASES_MS,
+            | Table::EntropyLoad
+            | Table::Keys
+            | Table::KeysWait => PHASES_MS,
             Table::Power => servers(4_500),
             Table::Hang => servers(LONG_FAULTY_MS + 3_000),
             Table::Press | Table::KeyTwice => servers(DEAF_MS),

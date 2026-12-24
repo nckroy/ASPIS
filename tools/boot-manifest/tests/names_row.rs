@@ -3,9 +3,8 @@
 
 //! The name service's row once its directories are stored (C23b; ADR 0078,
 //! rule 11), before production has it: [`stored`], with a grant on the key
-//! service, which will say which authority the node has. A stand-in has that
-//! one's place. The boot test's tables have the row without it
-//! (`src/test_names.rs`).
+//! service (C25), which will say which authority the node has. The boot test's
+//! tables have the row without that grant (`src/test_names.rs`).
 //!
 //! It holds the row to the manifest's checks, its limits to what
 //! `aspis_names::kept` takes for a change, the order in which the service, the
@@ -18,71 +17,52 @@ use aspis_boot::plan::{AskedFor, End, How as Ended, Policy, Verdict};
 use aspis_boot::shutdown::{How, Step, Stops};
 use aspis_boot::supervise::{DEFAULT_BOUND, Supervisor};
 use aspis_elf::writer::Writer;
-use aspis_interfaces::aspis::{manager::v1 as stand_in, store::v1 as store};
-use aspis_names::kept::{CHANGE_MS, LONGEST_TURN_MS, MANAGER, STOP_WITHIN_MS, WATCHDOG_MS};
+use aspis_interfaces::aspis::keys::v1 as signing;
+use aspis_names::kept::{CHANGE_MS, LONGEST_TURN_MS, STOP_WITHIN_MS, WATCHDOG_MS};
 use aspis_names::start::REST_MS;
 use boot_manifest::{
     Programs, entries,
     entries::{
         entropy::ENTROPY,
+        keys::{self, KEYS, KEYS_AT},
         names::{CORE, NAMES, NAMES_AT, SEQUENCE, stored},
-        storage::{STORAGE, STORE},
+        storage::STORAGE,
     },
     record,
-    table::{Entry, StopPhase, Thread, allows, manifest, ready, role},
+    table::{Entry, Thread, allows, manifest},
 };
-
-/// The key service, and its endpoint.
-const KEYS: &str = "keys";
 
 fn ms(of: u64) -> u32 {
     of.try_into().expect("some seconds")
 }
 
-/// The row, with production's share of its core and a grant on the stand-in.
+/// The row, with production's share of its core and a grant on the key
+/// service.
 fn names() -> Entry {
     stored(1_000, 100_000).grant(
         KEYS,
         KEYS,
-        KEYS,
+        keys::ENDPOINT,
         None,
-        vec![allows(stand_in::ID, stand_in::MAJOR, None)],
+        vec![allows(signing::ID, signing::META.major, None)],
     )
 }
 
-/// A stand-in for the key service, whose thread serves at this priority. C25
-/// has the real one, with an interface of its own.
-fn keys(at: u8) -> Entry {
-    Entry::server(KEYS, "key-service")
-        .role(role::KEYS)
-        .waits_for(ready(STORAGE))
-        .thread(Thread::on(CORE).priority(at).budget_us(1_000, 100_000))
-        .serves(KEYS, at)
-        .grant(
-            "store",
-            STORAGE,
-            STORE,
-            Some(MANAGER + 1),
-            vec![allows(store::ID, store::MAJOR, None)],
-        )
-        .never_debug()
-        .may_be_late()
-        .lifecycle()
-        // It uses storage, so it can't stop after it (the manifest's check 17).
-        .stops(StopPhase::Server)
-}
-
-/// Production's table with storage, the key service at this priority and the
-/// final row.
-fn table(keys_at: u8) -> Vec<Entry> {
+/// Production's entries up to storage, the key service and this row of the
+/// name service. The storage server offers its numbers, which the key service
+/// takes.
+fn table(names: Entry) -> Vec<Entry> {
+    let mut storage = entries::storage::entries();
+    let server = storage.pop().expect("the storage server");
+    storage.push(server.env(keys::SEQUENCE, "1"));
     [
         entries::entropy::entries(),
         entries::memory::entries(),
         entries::devices::watched(),
         entries::entropy::sources(),
         entries::bootfb::entries(),
-        entries::storage::entries(),
-        vec![keys(keys_at), names()],
+        storage,
+        vec![keys::server(), names],
     ]
     .into_iter()
     .flatten()
@@ -93,7 +73,7 @@ fn table(keys_at: u8) -> Vec<Entry> {
 /// and on each number of cores.
 #[test]
 fn the_final_row_passes() {
-    let m = manifest(table(NAMES_AT));
+    let m = manifest(table(names()));
     let mut programs = Programs::default();
     let mut names: Vec<String> = m.entries.iter().map(|e| e.executable.to_string()).collect();
     names.sort_unstable();
@@ -117,11 +97,14 @@ fn the_final_row_passes() {
 }
 
 /// A manager must serve at the priority that its client calls at, or above.
-/// So the key service can't be at 120, where it was planned.
+/// So the key service isn't at 120, where it was planned, and the name service
+/// can't go above it.
 #[test]
-fn the_key_service_serves_at_130_or_above() {
-    for (at, taken) in [(120, false), (NAMES_AT - 1, false), (NAMES_AT, true)] {
-        let m = manifest(table(at));
+fn the_key_service_serves_at_the_name_services_priority() {
+    const { assert!(KEYS_AT >= NAMES_AT) };
+    for (at, taken) in [(KEYS_AT, true), (KEYS_AT + 1, false)] {
+        let row = names().thread(Thread::on(CORE).priority(at).budget_us(1_000, 100_000));
+        let m = manifest(table(row));
         let inputs = Inputs {
             executable: &|_| true,
             cores: Cores::Any,
@@ -144,7 +127,7 @@ fn the_key_service_serves_at_130_or_above() {
 /// above them.
 #[test]
 fn the_limits_hold_a_change() {
-    let m = manifest(table(NAMES_AT));
+    let m = manifest(table(names()));
     let e = m.entries.iter().find(|e| *e.name == *NAMES);
     let e = e.expect("the row");
     let turn = ms(LONGEST_TURN_MS);
@@ -172,7 +155,7 @@ fn the_limits_hold_a_change() {
 /// still calls.
 #[test]
 fn the_order_of_the_stops() {
-    let m = manifest(table(NAMES_AT));
+    let m = manifest(table(names()));
     let names: Vec<String> = m.entries.iter().map(|e| e.name.to_string()).collect();
     let mut order = Stops::of(&m, 1).begin(None, 0);
     let (mut asked, mut stopped) = (Vec::new(), Vec::new());
@@ -205,7 +188,7 @@ struct Ends {
 
 impl Ends {
     fn new() -> Ends {
-        let m = manifest(table(NAMES_AT));
+        let m = manifest(table(names()));
         let entry = m.entries.iter().position(|e| *e.name == *NAMES);
         let entry = entry.expect("the row");
         let e = m.entries.iter().nth(entry).expect("the row");

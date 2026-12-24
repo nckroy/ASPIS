@@ -25,6 +25,11 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# The key service's clients, which verify its signatures, and the heap that
+# this takes (C25). Only the images with the key service have it.
+keys = ["dep:aspis-x509", "aspis-crypto/composite", "aspis-rt/heap"]
+
 [dependencies]
 # The environment's format, which says what an entry does.
 aspis-boot.workspace = true
@@ -44,6 +49,8 @@ aspis-pager.workspace = true
 # streams of octets apart (C21).
 aspis-entropy = { workspace = true, features = ["hook"] }
 aspis-crypto = { workspace = true, features = ["sha2"] }
+# The node's first certificate (C25).
+aspis-x509 = { workspace = true, optional = true }
 # The service's client, which the behaviors `kept` and `pause` use (C21).
 aspis-random.workspace = true
 # The client of the name service (C23).

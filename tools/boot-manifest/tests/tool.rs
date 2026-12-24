@@ -310,6 +310,7 @@ fn the_boot_tests_tables_pass() {
         entries::time::TIME_SERVICE,
         "pl031",
         entries::names::PROGRAM,
+        entries::keys::PROGRAM,
     ];
     // An image has the storage server's program exactly when its table has
     // the entry.
@@ -555,6 +556,7 @@ fn a_server_has_room_for_its_grants() {
     let names = aspis_names::server::LIMITS.grants;
     let storage = aspis_storage::wire::LIMITS.grants;
     let network = aspis_ip_server::serving::LIMITS.grants;
+    let keys = aspis_key_sessions::wire::LIMITS.grants;
     let tables = Table::ALL.map(|t| (t.name(), t.manifest()));
     let production = [("production", manifest(entries::production()))];
     for (table, m) in production.into_iter().chain(tables) {
@@ -563,6 +565,7 @@ fn a_server_has_room_for_its_grants() {
                 entries::names::PROGRAM => names,
                 entries::storage::PROGRAM => storage,
                 entries::net::IP_SERVER => network,
+                entries::keys::PROGRAM => keys,
                 _ => continue,
             };
             let clients = m.entries.iter();
@@ -672,9 +675,78 @@ fn the_storage_server_draws_from_the_entropy_service() {
         assert_eq!(groups, ["draw", "keys"]);
         assert!(allows[1].groups.is_none());
     }
-    // Production's, `store-start`, the four with stored names, `servers` and
-    // `key`; and those that measure, with the time service's `time-kept`.
-    assert_eq!((with, without), (8, 5));
+    // Production's, `store-start`, the four with stored names, `servers`,
+    // `key` and the key service's two; and those that measure, with the time
+    // service's `time-kept`.
+    assert_eq!((with, without), (10, 5));
+}
+
+/// The key service's row (C25; ADR 0086): what a node with its keys can't do
+/// without, and that nobody else reaches the genesis slot. No production
+/// image has it yet, since nothing seals that slot.
+#[test]
+fn the_key_services_row() {
+    use aspis_interfaces::aspis::store::genesis::v1 as genesis;
+    use aspis_keys::world::TURN_LIMIT;
+
+    let m = manifest(entries::production());
+    let program = entries::keys::PROGRAM;
+    assert!(m.entries.iter().all(|e| *e.executable != *program));
+    assert_eq!(m.trusted_core, None);
+    assert_eq!(entries::keys::ROLE, aspis_storage::genesis::ROLE);
+
+    let source = programs_dir().join(program).join("src");
+    let text = ["server.rs", "record.rs"].map(|f| std::fs::read_to_string(source.join(f)).unwrap());
+    let text = text.concat();
+    let mut seen = 0;
+    for t in Table::ALL {
+        let m = t.manifest();
+        // Whoever has the node's keys in the open passes them in no other way.
+        for e in m.entries.iter() {
+            for g in e.grants.iter() {
+                let slot = g.allows.iter().any(|a| a.interface == genesis::ID);
+                assert!(
+                    !slot || *e.executable == *program,
+                    "{}: {:?}",
+                    t.name(),
+                    e.name
+                );
+            }
+        }
+        if !m.entries.iter().any(|e| *e.executable == *program) {
+            assert_eq!(m.trusted_core, None);
+            continue;
+        }
+        seen += 1;
+        let e = find(&m, "keys");
+        assert_eq!(m.trusted_core, Some(e.thread.core));
+        assert_eq!(e.thread.core, 3);
+        assert!(e.critical && e.lifecycle && e.never_debug && e.class == Class::Restart);
+        assert_eq!(e.stops, StopPhase::Server);
+        assert_eq!(e.jobs.pages, e.jobs.limit_pages);
+        // It hears a question only between its turns.
+        let turn = TURN_LIMIT / 1_000_000;
+        let within = u64::from(e.liveness_ms.expect("is asked"));
+        assert!((2 * turn + 10_000..120_000).contains(&within), "{within}");
+        let of_storage = e.grants.iter().find(|g| *g.name == *"store").unwrap();
+        assert!(of_storage.restart_with);
+        assert_eq!(of_storage.role, Some(aspis_storage::genesis::ROLE));
+        for name in e.grants.iter().map(|g| g.name.to_string()) {
+            assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+        }
+        for name in e.routes.iter().map(|r| r.name.to_string()) {
+            assert!(text.contains(&format!("p.named(\"{name}\")")), "{name}");
+        }
+        // The keys go through both of these in the open.
+        for name in ["storage", devices::VIRTIO_BLK] {
+            assert!(find(&m, name).never_debug, "{name}");
+        }
+        let storage = find(&m, "storage");
+        let is = |name| env::get(storage.environment.as_ref(), name);
+        assert_eq!(is("SEQUENCE"), Some(&b"1"[..]));
+        assert_eq!(is("NO_TEST_AUTHORITY"), Some(&b"1"[..]));
+    }
+    assert_eq!(seen, 2);
 }
 
 /// The boot stub asks for the disk's passphrase when the image has the

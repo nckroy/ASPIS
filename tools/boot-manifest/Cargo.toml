@@ -44,6 +44,9 @@ aspis-elf = { workspace = true, features = ["writer"] }
 # How many grants the storage server has room for, and how long its turns may
 # be.
 aspis-storage.workspace = true
+# The same of the key service.
+aspis-key-sessions = { path = "../../crates/key-sessions" }
+aspis-keys = { path = "../../crates/keys" }
 # Whether the boot stub asks for a passphrase, from the initial image.
 aspis-unlock.workspace = true
 initfs = { workspace = true, features = ["std"] }
