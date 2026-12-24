@@ -3,12 +3,20 @@
 
 //! The entries of the storage server (C22).
 //!
-//! **A production image has none yet.** The server's random numbers are a
-//! test's until it draws from the entropy service (C22's step 6), and it
-//! doesn't build for production before that. Whether production starts it then
-//! is open (D172): each start of a node would need a person at the boot stub's
-//! prompt (ADR 0097). So only the boot test's tables call [`server`]
-//! (`crate::test_store`).
+//! **A node that stores something needs a person at each start,** since an image
+//! with [`PROGRAM`] has the boot stub ask for the disk's passphrase (ADR 0097).
+//!
+//! **A machine with no place for a store starts without one.** The stub has
+//! looked at every disk before, asked nobody and handed over no page. The entry
+//! is critical, and still such a boot goes on without it (`aspis_boot::plan`):
+//!
+//! - Without a disk nobody asks for the driver that this entry waits for. That
+//!   wait ends when the driver's own time to be ready is over, and what comes
+//!   after this entry starts that much later. Such a machine is rare.
+//! - On a disk without a partition for it the server ends with exit status 3.
+//!
+//! A disk with a store that can't be opened is no such machine, and there each
+//! end of the server is a failure.
 //!
 //! **The disk's key comes in a page** that the boot stub hands over exactly
 //! when the image has [`PROGRAM`] ([`DISK_KEY`]; the manifest's check 37).
@@ -88,12 +96,13 @@ pub fn drawing(server: Entry) -> Entry {
     )
 }
 
-/// None until the server can run without a test's random numbers (module docs).
+/// The server, as a production image has it.
 pub fn entries() -> Vec<Entry> {
-    Vec::new()
+    vec![drawing(server())]
 }
 
-/// The storage server on the boot disk. It gets 10% of core 2: 8% for the
+/// The storage server on the boot disk, for a table without an entropy service:
+/// one of the boot test's, where it draws a test's numbers. It gets 10% of core 2: 8% for the
 /// server, which is a worker (`aspis_driver::worker`), and 2% for the main
 /// thread, which hears the memory server meanwhile. Nothing that
 /// needs the store can go on without it, so the boot waits for it. A start

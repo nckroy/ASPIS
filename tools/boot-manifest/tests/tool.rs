@@ -11,6 +11,8 @@ use aspis_boot::check::{Cores, Flavor, Inputs, MAX_CORES, MAX_PAGES, Reason, che
 use aspis_boot::manifest::types::{self, Manifest, OnLate};
 use aspis_boot::{decode, env};
 use aspis_elf::writer::{Writer, layout};
+use aspis_interfaces::aspis::entropy::source::v1 as source;
+use aspis_interfaces::aspis::entropy::v1::{self as randomness, types::SourceKind};
 use aspis_storage::calls::LONGEST_TURN_MS;
 use boot_manifest::entries::devices;
 use boot_manifest::table::{
@@ -209,6 +211,7 @@ fn productions_watch_over_itself() {
     assert_eq!(of("entropy"), (true, true, Some(20_000)));
     assert_eq!(of("pcie"), (true, true, Some(20_000)));
     assert_eq!(of("virtio-blk"), (true, true, Some(40_000)));
+    assert_eq!(of("storage"), (true, true, Some(100_000)));
     assert_eq!(of("bootfb"), (false, true, Some(100_000)));
     assert_eq!(of("names"), (false, true, Some(20_000)));
     assert_eq!(of("device-manager"), (true, false, None));
@@ -225,29 +228,17 @@ fn productions_watch_over_itself() {
     assert!(!watched(Table::Devices) && !watched(Table::Faults));
 }
 
-/// What M3's entries that aren't in the table yet take of core 0, in tenths of
-/// a percent, by their chunks' plans. Whoever adds an entry takes its line out.
-const NOT_LANDED: [(&str, u32); 1] = [
-    ("storage", 100), // C22
-];
-
 /// All of M3 fits on one core, by the real check, in a test build's image,
-/// which takes the most. What other tests can't see is the entries of the
-/// branches built beside each other, so they stand here until they land.
+/// which takes the most.
 #[test]
 fn m3_fits_one_core() {
-    let table = manifest(entries::production());
-    for (name, _) in NOT_LANDED {
-        let landed = table.entries.iter().any(|e| &*e.name == name);
-        assert!(!landed, "{name} is in the table: take it out of NOT_LANDED");
-    }
     // Whether it fits with `rest` more.
     let fits = |rest: u32| {
-        let more = NOT_LANDED.into_iter().chain([("rest", rest)]);
-        let stand_in = |(name, share)| {
-            Entry::server(name, "server").thread(Thread::on(0).budget_us(share * 1_000, 1_000_000))
+        let stand_in = |share| {
+            Entry::server("rest", "server")
+                .thread(Thread::on(0).budget_us(share * 1_000, 1_000_000))
         };
-        let more = more.filter(|&(_, share)| share > 0).map(stand_in);
+        let more = [rest].into_iter().filter(|&share| share > 0).map(stand_in);
         let m = manifest(entries::production().into_iter().chain(more).collect());
         let one = Inputs {
             executable: &|_| true,
@@ -597,16 +588,31 @@ fn the_role_of_the_network_root() {
     assert_eq!(g.expect("a grant").role, Some(role));
 }
 
-/// The storage server looks for what its row gives by the row's names. No
-/// production image has it, whose key would be a test's.
+/// The storage server looks for what its row gives by the row's names. A
+/// production image has it, after the drivers and before the name service, and
+/// it draws from the entropy service there.
 #[test]
 fn the_storage_servers_row() {
-    let m = manifest(entries::production());
+    let production = manifest(entries::production());
     let program = entries::storage::PROGRAM;
-    assert!(m.entries.iter().all(|e| *e.executable != *program));
+    let row = find(&production, "storage");
+    assert_eq!(*row.executable, *program);
+    let place = |name: &str| production.entries.iter().position(|e| &*e.name == name);
+    assert!(place("entropy") < place("storage") && place("virtio-rng") < place("storage"));
+    assert!(place("memory") < place("storage") && place("storage") < place("names"));
 
+    // The boot test has the same row where it has the entropy service, but for
+    // a cache that borrows nothing, and for the entry before it.
     let m = Table::StoreStart.manifest();
     let e = find(&m, "storage");
+    let mut same = e.clone();
+    assert_ne!(same.jobs, row.jobs);
+    same.jobs = row.jobs.clone();
+    let waits = |e: &types::Entry<'static>| e.waits.iter().skip(1).collect::<Vec<_>>();
+    assert_eq!(waits(&same).len(), 2, "the disk's driver and the gate");
+    assert_eq!(waits(&same), waits(&row));
+    same.waits = row.waits.clone();
+    assert_eq!(same, row);
     assert_eq!(*e.executable, *program);
     let main = programs_dir().join(program).join("src/main.rs");
     let text = std::fs::read_to_string(main).expect("read");
@@ -631,6 +637,45 @@ fn the_storage_servers_row() {
     assert!(e.never_debug && e.stops == StopPhase::Storage);
 }
 
+/// It starts once the entropy gate is open, and has one grant on that service:
+/// for its numbers and its keys, and in the role of a seed that the last run
+/// kept. A table without the service has neither.
+#[test]
+fn the_storage_server_draws_from_the_entropy_service() {
+    let gate = condition(entries::entropy::GATE);
+    let mut tables = vec![manifest(entries::production())];
+    tables.extend(Table::ALL.map(Table::manifest));
+    let (mut with, mut without) = (0, 0);
+    for m in &tables {
+        let is_storage = |e: &types::Entry<'_>| *e.executable == *entries::storage::PROGRAM;
+        let Some(e) = m.entries.iter().find(is_storage) else {
+            continue;
+        };
+        let waits = e.waits.iter().any(|w| w == gate);
+        let grant = e.grants.iter().find(|g| &*g.manager == "entropy");
+        let has = m.entries.iter().any(|e| &*e.name == "entropy");
+        assert_eq!((waits, grant.is_some()), (has, has));
+        let Some(g) = grant else {
+            without += 1;
+            continue;
+        };
+        with += 1;
+        assert_eq!((&*g.name, &*g.endpoint), ("entropy", "main"));
+        assert_eq!(g.role, Some(SourceKind::PERSISTED_SEED.0.into()));
+        assert!(!g.restart_with, "the service's end is the node's");
+        let allows: Vec<_> = g.allows.iter().collect();
+        let ids: Vec<_> = allows.iter().map(|a| a.interface).collect();
+        assert_eq!(ids, [randomness::ID, source::ID]);
+        let groups = allows[0].groups.as_ref().expect("not all of them");
+        let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
+        assert_eq!(groups, ["draw", "keys"]);
+        assert!(allows[1].groups.is_none());
+    }
+    // Production's, `store-start` and `servers`; and those that measure, with
+    // the time service's `time-kept`.
+    assert_eq!((with, without), (3, 5));
+}
+
 /// The boot stub asks for the disk's passphrase when the image has the
 /// storage server's program, so an image with the program and no entry of it
 /// is refused, and one with the entry and no program too.
@@ -643,9 +688,18 @@ fn the_storage_servers_program_and_its_entry_go_together() {
         .iter()
         .map(|e| e.executable.to_string())
         .collect();
-    let of = |more: Option<&'static str>| programs(names.iter().map(String::as_str).chain(more));
-    record(&production, Flavor::Production, &of(None)).expect("passes");
-    let why = record(&production, Flavor::Production, &of(Some(storage))).expect_err("refused");
+    let all = programs(names.iter().map(String::as_str));
+    record(&production, Flavor::Production, &all).expect("passes");
+    let less = names.iter().filter(|n| *n != storage);
+    let less = programs(less.map(String::as_str));
+    let why = record(&production, Flavor::Production, &less).expect_err("refused");
+    assert_eq!(
+        why,
+        "the entry storage names an executable that the image doesn't have"
+    );
+    let without = manifest(without_storage());
+    record(&without, Flavor::Production, &less).expect("passes");
+    let why = record(&without, Flavor::Production, &all).expect_err("refused");
     assert_eq!(
         why,
         "the image has storage-server, and no entry that gets the page with the disk's key"
@@ -671,10 +725,24 @@ fn the_storage_servers_program_and_its_entry_go_together() {
     record(&m, Flavor::Test, &all).expect("passes");
 }
 
+/// Production's table without the storage server's row.
+fn without_storage() -> Vec<Entry> {
+    let mut all = entries::production();
+    let before = all.len();
+    all.retain(|e| {
+        manifest(vec![e.clone()])
+            .entries
+            .iter()
+            .all(|e| &*e.name != "storage")
+    });
+    assert_eq!(all.len(), before - 1);
+    all
+}
+
 /// Whether a production image asks for a passphrase follows from its table
-/// alone. Today's has no storage row, so nobody is asked. With the row, the
-/// build's check passes, and the stub's own decision on the image that the
-/// build would make is to ask.
+/// alone. The build's check passes for production's, and the stub's own
+/// decision on the image that the build would make is to ask. An image whose
+/// table has no storage row asks nobody.
 #[test]
 fn a_production_image_asks_if_its_table_has_the_storage_row() {
     let storage = entries::storage::PROGRAM;
@@ -695,12 +763,8 @@ fn a_production_image_asks_if_its_table_has_the_storage_row() {
         let image = initfs::Image::parse(&octets).expect("parses");
         (names.contains(&storage), aspis_unlock::asks(&image))
     };
-    assert_eq!(asks(entries::production()), (false, false));
-
-    // What the server needs is in the table already.
-    let table = entries::production().into_iter();
-    let table = table.chain([entries::storage::server()]);
-    assert_eq!(asks(table.collect()), (true, true));
+    assert_eq!(asks(entries::production()), (true, true));
+    assert_eq!(asks(without_storage()), (false, false));
 }
 
 /// The display driver looks for what its row gives by the row's names. Two of
@@ -852,7 +916,7 @@ fn the_time_services_row() {
     let below = find(&m, "virtio-net").thread.priority;
     assert!(e.thread.priority > 127 && e.thread.priority < below);
     assert_eq!((e.thread.budget_us, e.thread.period_us), (1_000, 100_000));
-    // Production has no storage server, so it keeps nothing. It holds up
+    // A production node has no UUID yet (C25), so it keeps nothing. It holds up
     // neither the boot nor the node.
     assert_eq!(e.grants.iter().count(), 0);
     assert_eq!(e.on_late, OnLate::GoOn);
@@ -1357,9 +1421,10 @@ fn bad_arguments_fail() {
 }
 
 /// The storage server is critical (ADR 0082, rule 2), and so is what it can't
-/// start without. Production's drivers are, so the server passes behind them.
-/// The check refuses it when any of the three isn't, and names the critical
-/// entry that needs that one: the server itself, or a driver on its way.
+/// start without. The check refuses production's table when any of the three
+/// drivers isn't, and names the critical entry that needs that one: the server
+/// itself, or a driver on its way. The entropy service reboots the node, so it
+/// is critical by another check.
 #[test]
 fn what_the_storage_server_needs_is_critical() {
     let inputs = Inputs {
@@ -1368,9 +1433,7 @@ fn what_the_storage_server_needs_is_critical() {
         flavor: Flavor::Test,
         spawn: None,
     };
-    let mut entries = entries::production();
-    entries.push(entries::storage::server());
-    let m = manifest(entries);
+    let m = manifest(entries::production());
     assert!(check(&m, &inputs).is_ok());
     for (unmarked, client) in [
         (devices::DEVICE_MANAGER, "pcie"),

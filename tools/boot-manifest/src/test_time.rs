@@ -14,8 +14,8 @@
 //! right.
 //!
 //! **`time-kept`** has a storage server too, on which the service keeps its
-//! record, as production will once it has one. Its one client confirms the
-//! date in the first boot of a disk, and nobody does in the others.
+//! record, as production will once the node has a UUID (C25). Its one client
+//! confirms the date in the first boot of a disk, and nobody does in the others.
 //!
 //! The runs that boot them are in `xtask/src/boot_test.rs`.
 

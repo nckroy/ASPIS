@@ -198,6 +198,7 @@ const PRODUCTION: &[Program] = &[
     VIRTIO_RNG,
     ENTROPY_SERVICE,
     BOOTFB,
+    STORAGE_SERVER,
     NAME_SERVICE,
     TIME_SERVICE,
     PL031,
@@ -335,6 +336,7 @@ pub const SERVERS_TEST: &[Program] = &[
     VIRTIO_RNG,
     ENTROPY_SERVICE,
     BOOTFB,
+    STORAGE_SERVER,
     NAME_SERVICE,
     TIME_SERVICE,
     PL031,
@@ -343,8 +345,7 @@ pub const SERVERS_TEST: &[Program] = &[
     TEST_ENTRY,
 ];
 
-/// Those of the boot test's runs of the storage server (C22), which only
-/// builds for a test so far.
+/// Those of the boot test's runs of the storage server (C22).
 pub const STORE_TEST: &[Program] = &[
     ROOT_SERVER,
     TEST_ENTRY,

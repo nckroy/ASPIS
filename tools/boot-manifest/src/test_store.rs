@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The boot test's tables of the storage server (C22): the disk's drivers and
-//! the server, as production will have them, and the server's clients, which
+//! the server, as production has them, and the server's clients, which
 //! are `programs/test-entry/src/stored/`. The runs that boot them are in
 //! `xtask/src/boot_test.rs`.
 //!

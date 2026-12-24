@@ -31,9 +31,9 @@ const STOPS_MS: u32 = 2_000;
 
 /// The name service, once the entropy gate is open: no process presents an ID
 /// before that, and this one describes its own (ADR 0073, rule 4). On a
-/// machine whose gate never opens it isn't started, and neither is the IP
-/// server after it, so the boot is never complete there. The root server says
-/// every 30 s what it waits for.
+/// machine whose gate never opens neither storage nor this one is started, nor
+/// the IP server after it, so the boot is never complete there. The root server
+/// says every 30 s what it waits for.
 pub fn entries() -> Vec<Entry> {
     vec![server().waits_for(condition(entropy::GATE))]
 }

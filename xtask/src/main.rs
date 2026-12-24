@@ -763,12 +763,15 @@ const LEAVE_CUT_OFF_MARKER: &[u8] = b"ASPIS-LEAVE-CUT-OFF";
 const WEAK_COST_MARKER: &[u8] = aspis_seal::cost::WEAK_COST_MARKER;
 
 /// The marker of the storage server's start with random numbers that a test
-/// knows, the disk's key too (C22; `aspis_storage::test_start`), which the server carries in a loaded segment
-/// in the boot test's images. There is no other build of it so far.
+/// knows, the disk's key too (C22; `aspis_storage::test_start`), which the
+/// server's test build carries in a loaded segment.
 const DISK_KEY_MARKER: &[u8] = b"ASPIS-TEST-DISKKEY";
 /// The same of a build whose store takes a test's authority for the IDs of
 /// its objects (`aspis_storage::test_start::AUTHORITY`).
 const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
+/// The name of the kernel argument that gives the server such numbers,
+/// `root.storage.test-random`. It is no marker: a server that has it reads it.
+const TEST_RANDOM: &[u8] = b"test-random";
 
 /// The marker of the entropy service's seed hook (ADR 0036, rule 7; ADR 0076,
 /// rule 13; `aspis_entropy::hook::MARKER`), which the service's test build
@@ -800,7 +803,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 12] = [
+const PROGRAM_MARKERS: [&[u8]; 13] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -813,6 +816,7 @@ const PROGRAM_MARKERS: [&[u8]; 12] = [
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
     TIME_HOOK_MARKER,
+    TEST_RANDOM,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -826,11 +830,12 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// shutdown's ([`EARLY_OFF_MARKER`]), that of a cut-off that is left alone
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
-/// authority's ([`AUTHORITY_MARKER`]), the weak cost's
-/// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
-/// test flows' ([`TEST_FLOWS_MARKER`]) and the time hook's
-/// ([`TIME_HOOK_MARKER`]): production images hold none of them.
-const TEST_MARKERS: [&[u8]; 19] = [
+/// authority's ([`AUTHORITY_MARKER`]), the argument that a known key comes
+/// from ([`TEST_RANDOM`]), the weak cost's ([`WEAK_COST_MARKER`]), the fixed
+/// hash key's ([`FIXED_KEY_MARKER`]), the test flows' ([`TEST_FLOWS_MARKER`])
+/// and the time hook's ([`TIME_HOOK_MARKER`]): production images hold none of
+/// them.
+const TEST_MARKERS: [&[u8]; 20] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -846,6 +851,7 @@ const TEST_MARKERS: [&[u8]; 19] = [
     DISK_KEY_MARKER,
     SEED_HOOK_MARKER,
     AUTHORITY_MARKER,
+    TEST_RANDOM,
     WEAK_COST_MARKER,
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
@@ -1096,8 +1102,8 @@ fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
 }
 
 /// Checks that the storage server of the boot test's image holds
-/// [`DISK_KEY_MARKER`] and [`AUTHORITY_MARKER`], where [`check_production`]
-/// would find them in a production image.
+/// [`DISK_KEY_MARKER`], [`AUTHORITY_MARKER`] and [`TEST_RANDOM`], where
+/// [`check_production`] would find them in a production image.
 fn check_storage(bytes: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
     let name = programs::STORAGE_SERVER.entry;
@@ -1106,7 +1112,7 @@ fn check_storage(bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| format!("the store test's initfs.img has no {name}"))?;
     aspis_elf::plan(e.data).map_err(|err| format!("{name}: aspis-elf refuses it: {err}"))?;
     let loaded = program_loaded(e.data);
-    for marker in [DISK_KEY_MARKER, AUTHORITY_MARKER] {
+    for marker in [DISK_KEY_MARKER, AUTHORITY_MARKER, TEST_RANDOM] {
         if !loaded.iter().any(|l| has_marker(l, marker)) {
             return Err(format!(
                 "the test {name} lacks {} in a loaded segment: check-production can't see it",

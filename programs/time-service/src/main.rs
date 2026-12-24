@@ -14,7 +14,7 @@
 //! **With a grant on storage, a second thread keeps the record** ([`keeping`]),
 //! and this one hands it jobs. Without one there is no such thread, and
 //! nothing outlives the run ([`Unkept`]). No production image has that grant
-//! yet: the storage server isn't in one.
+//! yet: the record names the node's UUID, and no node has one (C25).
 //!
 //! **The root server asks it whether it still takes calls, and to finish** (ADR
 //! 0082, rule 7; ADR 0081, rule 4), on a session of `aspis.lifecycle/1`. This

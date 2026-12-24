@@ -4,8 +4,8 @@
 //! The entries of the time service, and of the driver of the hardware clock
 //! (ADR 0088; C34a).
 //!
-//! **The service** says the date, and how sure the node is of it, and is ready before it
-//! knows one. **Its share is 1% of core 0,** 1 ms in 100 ms: a call of `now`
+//! **The service** says the date, and how sure the node is of it, and is ready
+//! before it knows one. **Its share is 1% of core 0,** 1 ms in 100 ms: a call of `now`
 //! costs a small part of that. It runs above its clients, and below the
 //! drivers. If it ends it starts again. The node goes on without a date then,
 //! until somebody vouches for one.
@@ -20,9 +20,11 @@
 //! entry never stops after one that it uses.
 //!
 //! **It keeps nothing over a restart of the node,** since [`time`] gives it
-//! no grant on storage: a production image has no storage server yet
-//! ([`super::storage`]). [`kept`] is the same row with that grant. Whether
-//! production has that one is for [`entries`] to say, and for nothing else.
+//! no grant on storage. A production image has a storage server
+//! ([`super::storage`]), but the record names the node's UUID, which no node
+//! has before the key service makes it (C25). [`kept`] is the same row with that
+//! grant. Whether production has that one is for [`entries`] to say, and for
+//! nothing else.
 
 use aspis_devices::entries::PL031;
 use aspis_interfaces::aspis::{store::v1 as store, time::control::v1 as control};
@@ -51,9 +53,10 @@ const LIVENESS_MS: u32 = 20_000;
 const STOPS_MS: u32 = 5_000;
 const _: () = assert!(aspis_time::service::LAST < STOPS_MS as u64 * 1_000_000);
 
-/// The two, for a node that keeps no date. **With a storage server among
-/// production's entries, [`kept`] belongs here instead of [`time`],** and
-/// after that server's entry. That is all that it takes here.
+/// The two, for a node that keeps no date. **Once the node has a UUID, [`kept`]
+/// belongs here instead of [`time`].** These entries come after the storage
+/// server's already. But a node without a store wouldn't start [`kept`], since
+/// the server of its grant never gets ready there.
 pub fn entries() -> Vec<Entry> {
     vec![time(), pl031()]
 }
