@@ -21,10 +21,13 @@ edition 2026;
 //! on. When nobody holds it any longer, the surface ends.
 //!
 //! **Clients.** Every surface is made here, so the server can't tell by itself
-//! which of them belong together. The window manager says it, with a number
-//! for each client. 0 is the window manager's own. What a client may use, its
-//! turns and its budget of drawing are counted by that number, never by
-//! surface. The window manager's part is kept free, whatever clients do.
+//! which of them belong together. The window manager says it, with a number for
+//! each client. 0 is the window manager's own, for the root and the pad for
+//! passphrases. **A pad that shows a program's words has a client number of its
+//! own, never 0,** also if the window manager draws it itself: the attention
+//! key hides only the others' surfaces. What a client may use, its turns and
+//! its budget of drawing are counted by that number, never by surface. The
+//! window manager's part is kept free, whatever clients do.
 //!
 //! **The frame.** In each one the root document is drawn first, then the pad,
 //! then the clients in turn, beginning after the one that was served last. Each
