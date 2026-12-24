@@ -119,7 +119,7 @@ A manager checks the following against its replica at its current epoch. It veri
 
 1. The access token is valid: signature, `iss`, `aud`, `exp` and `cnf` ([0015](../decisions/0015-jwt-tokens-and-oidc-identity.md)).
 2. A grant that applies is present in the grant tree, with no revoked marker on any prefix of it, and it names the object's full ID, as the object's head does ([0084](../decisions/0084-the-authorization-trees-format.md), rule 6). Cedar finds it itself, so tokens don't name grant keys ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
-3. The token's `sub` is present in the principal tree and not under a revoked marker, and its record says it is active.
+3. The token's `sub` is present in the principal tree and not under a revoked marker, and its record says it is active. There is one exception: a node that is only approved may ask for its first certificate ([0095](../decisions/0095-admission-enrollment-and-the-rpc-ca.md), rule 5, proposed).
 4. The grant's template covers the requested interface, version and methods ([0014](../decisions/0014-versioned-object-apis.md)), and no `forbid` policy applies ([0018](../decisions/0018-cedar-policy-language.md), rule 6), such as the realm rule that caps every decision at the token's scopes ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
 
 If all four pass, the manager issues a capability or session tagged with the determining policies and everything else the decision relied on, such as the principal and its groups ([0019](../decisions/0019-authzen-decision-protocol.md), rule 8).
