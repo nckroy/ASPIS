@@ -127,6 +127,12 @@ enum Images {
     /// with stored directories, the servers that it calls, and its clients
     /// (C23b).
     NamesKept,
+    /// The same with the share that a production image would give it.
+    NamesKeptSlow,
+    /// The same with a client that takes the store's room and time.
+    NamesFull,
+    /// The same with one that calls before the node has an authority.
+    NamesLate,
     /// A node with a watchdog and a critical entry that fails in each boot
     /// (C73).
     Loop,
@@ -180,11 +186,13 @@ const FORGED: &str = "test-entry-forged";
 impl Images {
     /// The shard whose job boots them, for every row that does. Shard 1 has all
     /// else that its command runs, so shard 2 has more of the rows, in seconds:
-    /// 18 of a change's 31 minutes on the development Mac. On CI's runners a row
+    /// 19 of a change's 32 minutes on the development Mac. On CI's runners a row
     /// takes 1.0 to 3.3 times as long, by how busy it keeps the guest's cores,
     /// and that is what the shards go by. The night has a third, for what is the
     /// longest there: the IP server's rows, and those of production's own table.
-    /// `ci.yml` and `nightly.yml` say what each job takes.
+    /// The name service's rows with images of their own for one core, a full
+    /// store and a late authority are in shard 1, for that balance. `ci.yml` and
+    /// `nightly.yml` say what each job takes.
     fn shard(self, when: When) -> usize {
         match self {
             Images::Servers | Images::Key | Images::Net if when == When::Nightly => 3,
@@ -239,6 +247,9 @@ impl Images {
             Images::Names => "names",
             Images::NamesSlow => "names-slow",
             Images::NamesKept => "names-kept",
+            Images::NamesKeptSlow => "names-kept-slow",
+            Images::NamesFull => "names-full",
+            Images::NamesLate => "names-late",
             Images::Loop => "loop",
             Images::Watched => "watched",
             Images::Unwatched => "unwatched",
@@ -273,7 +284,9 @@ impl Images {
                 programs::DISPLAY_TEST
             }
             Images::Names | Images::NamesSlow => programs::NAMES_TEST,
-            Images::NamesKept => programs::NAMES_KEPT_TEST,
+            Images::NamesKept | Images::NamesKeptSlow | Images::NamesFull | Images::NamesLate => {
+                programs::NAMES_KEPT_TEST
+            }
             Images::Loop | Images::Watched => programs::BOOT_TEST_WATCHDOG,
             Images::Servers | Images::Key => programs::SERVERS_TEST,
             Images::Pdp | Images::PdpEnds | Images::PdpLimits => programs::PDP_TEST,
@@ -2163,7 +2176,8 @@ const STORE_CAME_BACK: Run = Run {
     ..EMPTY
 };
 
-/// The limit of the storage rows that write a large object, in seconds. Most
+/// The limit of the storage rows that write a large object, and of the name
+/// service's whose boots take longer than 56 s, in seconds. Most
 /// of their time is the server's, at 8% of a core, so it grows with a slower
 /// machine: the longest took 128 s on a developer's, and 336 s when that one
 /// ran slowly. CI's runners take two to three times as long as that.
@@ -3779,6 +3793,17 @@ const RUNS: &[Run] = &[
         when: When::Nightly,
         ..NAMES
     },
+    NAMES_KEPT_1,
+    Run {
+        name: "names-kept-8-cores",
+        smp: 8,
+        when: When::Nightly,
+        script_step: LONGER - 10,
+        limit_s: LONGER,
+        ..NAMES_KEPT
+    },
+    NAMES_FULL,
+    NAMES_LATE,
     DISK_FIRST,
     Run {
         name: "disk-first-1-core",
@@ -4023,6 +4048,125 @@ const NAMES_FOUND: Run = Run {
         ("names: start: found the root", 1),
         (TWICE, 0),
     ],
+    script_step: LONG - 10,
+    limit_s: LONG,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    ..EMPTY
+};
+
+/// The same on one core, where the service has the share of production: 1 ms
+/// in every 100. A change takes twice as long as with 5%, so the script stays
+/// as it is. The first boot took 93 s on the development Mac, and the second
+/// 42. On 8 cores, with 5%, they took 62 and 32.
+const NAMES_KEPT_1: Run = Run {
+    name: "names-kept-1-core",
+    images: Images::NamesKeptSlow,
+    smp: 1,
+    when: When::Nightly,
+    script_step: LONGER - 10,
+    limit_s: LONGER,
+    store: Some(Store::Names(&NAMES_FOUND_1)),
+    ..NAMES_KEPT
+};
+
+const NAMES_FOUND_1: Run = Run {
+    images: Images::NamesKeptSlow,
+    ..NAMES_FOUND
+};
+
+/// Another manager of the store takes all of its room, and then its time, in
+/// one large commit (`programs/test-entry/src/names/full.rs`). `kept`, which
+/// changes names meanwhile, waits for that and goes on. It took 39 s on the
+/// development Mac, and the commit 5 of them.
+const NAMES_FULL: Run = Run {
+    name: "names-full",
+    images: Images::NamesFull,
+    when: When::Nightly,
+    args: TEST_NODE,
+    types: FIRST_START,
+    require: &["kept: waited "],
+    order: &[
+        (
+            "full: took the rest of the volume",
+            "full: no directory grows",
+        ),
+        ("full: no directory grows", "full: with the room back"),
+        ("ready full run 1", "kept: found 0"),
+        ("kept: found 0", "full: commits them"),
+    ],
+    reject: NAMES_KEPT_NEVER,
+    script: &[
+        (COMPLETE, "start kept"),
+        ("full: committed in ", ""),
+        ("kept: made ", ""),
+        ("kept: made ", "poweroff"),
+    ],
+    times: &[(TWICE, 0)],
+    script_step: LONG - 10,
+    limit_s: LONG,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Once),
+    ..EMPTY
+};
+
+/// A node whose authority comes late, as it will from a key service that
+/// searches for its keys (`programs/test-entry/src/names/before.rs`). The first
+/// boot of the disk has it at once, and leaves the names and the ID of `/`.
+/// That took 33 s on the development Mac, and the second boot 51.
+const NAMES_LATE: Run = Run {
+    name: "names-late",
+    images: Images::NamesLate,
+    when: When::Nightly,
+    args: TEST_NODE,
+    types: FIRST_START,
+    order: &[(
+        "before: made a name, and keeps the ID of /",
+        "ready before run 1",
+    )],
+    reject: NAMES_KEPT_NEVER,
+    script: &[(COMPLETE, "poweroff")],
+    times: &[("names: start: made the root", 1), (TWICE, 0)],
+    script_step: LONG - 10,
+    limit_s: LONG,
+    end: End::Off(OPERATOR),
+    off_within_s: 60,
+    store: Some(Store::Again(&NAMES_WAIT)),
+    ..EMPTY
+};
+
+/// The second boot: the authority comes 20 s after the service has answered
+/// its client for the first time. So the service is ready before it has asked
+/// the store for a directory.
+const NAMES_WAIT: Run = Run {
+    name: "names-late",
+    images: Images::NamesLate,
+    args: "root.names.test-node=61737069732d8074806573742d617574 \
+           root.names.test-node-after=20000",
+    types: LATER_START,
+    order: &[
+        ("ready names run 1", "names: a client has its first answer"),
+        (
+            "names: start: the node has no authority yet",
+            "before: / isn't ready, by its ID neither, and // is",
+        ),
+        (
+            "before: / isn't ready, by its ID neither, and // is",
+            "names: start: the node has an authority",
+        ),
+        (
+            "names: start: found the root",
+            "before: the same bind works, and the name is there",
+        ),
+        (
+            "before: the same bind works, and the name is there",
+            COMPLETE,
+        ),
+    ],
+    reject: NAMES_KEPT_NEVER,
+    script: &[(COMPLETE, "poweroff")],
+    times: &[("names: start: made the root", 0), (TWICE, 0)],
     script_step: LONG - 10,
     limit_s: LONG,
     end: End::Off(OPERATOR),
@@ -5817,6 +5961,9 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::Names
         | Images::NamesSlow
         | Images::NamesKept
+        | Images::NamesKeptSlow
+        | Images::NamesFull
+        | Images::NamesLate
         | Images::Loop
         | Images::Watched
         | Images::Unwatched
@@ -6952,13 +7099,18 @@ mod tests {
             // A run that names itself would go on for ever.
             let rest: Vec<&Run> = later(r).take(9).collect();
             for next in &rest {
-                assert_eq!((next.name, next.images), (r.name, r.images));
+                assert_eq!(next.images, r.images);
+                // Rows on other machines share the second boot of the stored
+                // names, and `Disk::on` gives it the row's name.
+                if !matches!(r.store, Some(Store::Names(_))) {
+                    assert_eq!(next.name, r.name);
+                }
                 assert!(matches!(next.store, None | Some(Store::Again(_))));
             }
             longest = longest.max(1 + rest.len());
         }
         // The eight that boot production's own table draw too.
-        assert_eq!((draw, given, longest), (22, 10, 3));
+        assert_eq!((draw, given, longest), (26, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");
@@ -7071,6 +7223,7 @@ mod tests {
         // And the node's, in the rows of the name service.
         let digits: String = AUTHORITY.iter().map(|o| format!("{o:02x}")).collect();
         assert_eq!(TEST_NODE, format!("root.names.test-node={digits}"));
+        assert_eq!(NAMES_WAIT.args.split(' ').next(), Some(TEST_NODE));
     }
 
     #[test]
