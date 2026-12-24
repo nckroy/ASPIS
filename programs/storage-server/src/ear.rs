@@ -8,11 +8,13 @@
 //! The server gives it what it needs, before the memory server learns of the
 //! endpoint. Without a memory server it gets nothing, and sleeps for good.
 //!
-//! **It also ends the process when the start fails** ([`end`]): the root
-//! server can read an exit status only from the main thread.
+//! **It also ends the process** when the start fails ([`end`]), or when there
+//! is nothing to do ([`end_idle`]): the root server can read an exit status
+//! only from the main thread.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use aspis_boot::check::NOTHING_TO_DO;
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Bootstrap;
 use aspis_call::limits::Timing;
@@ -45,8 +47,10 @@ static GIVEN: Handoff<Given> = Handoff::new();
 static TOLD: AtomicU64 = AtomicU64::new(0);
 /// To listen: something is in [`GIVEN`].
 const LISTEN: u64 = 1;
-/// To end the process.
-const END: u64 = 2;
+/// To end the process, whose start failed.
+const FAILED: u64 = 2;
+/// To end the process, which has nothing to do.
+const NOTHING: u64 = 3;
 
 /// Tells the main thread what to do. False: it knows something else already.
 fn tell(what: u64) -> bool {
@@ -59,9 +63,16 @@ fn tell(what: u64) -> bool {
 /// thread does it, unless it listens. Then the root server learns only that
 /// the process ended.
 pub fn end() -> ! {
-    if !tell(END) {
+    if !tell(FAILED) {
         exit(1);
     }
+    stay()
+}
+
+/// Ends the process, which has nothing to do on this node. The log says why
+/// already. The root server goes on without it ([`NOTHING_TO_DO`]).
+pub fn end_idle() -> ! {
+    assert!(tell(NOTHING), "the main thread listens already");
     stay()
 }
 
@@ -92,8 +103,10 @@ pub fn run() -> ! {
             told => break told,
         }
     };
-    if told == END {
-        exit(1);
+    match told {
+        FAILED => exit(1),
+        NOTHING => exit(NOTHING_TO_DO),
+        _ => {}
     }
     let Some(mut g) = GIVEN.take() else {
         panic!("the main thread was given nothing");

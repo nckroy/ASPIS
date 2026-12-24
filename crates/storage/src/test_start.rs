@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! The random numbers of a test build: all of them follow from one value that
-//! the test knows, the volume's key too. **No production program has this
-//! module:** `cargo xtask lint` checks the manifests, and [`MARKER`] is what
-//! `check-production` looks for in an image. It stays until the server draws
-//! from the entropy service (C22's step 6).
+//! Random numbers for a test: all of them follow from one value that the test
+//! knows, the volume's key too. A test build of the server uses them if it is
+//! given such a value, and the entropy service otherwise, as a production
+//! build always does ([`Drawn`]). They are for the boots that measure times or
+//! replay writes, which another server's load would change. **No production
+//! program has this module:** `cargo xtask lint` checks the manifests, and
+//! [`MARKER`] is what `check-production` looks for in an image.
 //!
 //! - **Each 32 octets** are SHA3-256 of a label, the value, the run's number
 //!   and a counter. **The run's number is part of it** because a server that
@@ -81,11 +83,11 @@ fn digits(text: &str) -> Option<Secret<32>> {
     (*out.octets() != [0; 32]).then_some(out)
 }
 
-/// The random numbers of one run of the server (module docs). It is the
-/// entropy service of a test build, which never reseeds. Clones share one
+/// The random numbers of one run of the server (module docs). It stands in for
+/// the entropy service, and never reseeds. Copies share one
 /// counter, since the volume keeps one and the rest of the server needs
 /// another.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Stream<'v> {
     value: &'v Value,
     run: u64,
@@ -153,5 +155,69 @@ impl Watch for Stream<'_> {
 impl SeedSink for Stream<'_> {
     fn submit(&mut self, _: &[u8; SEED_LEN], _: u64) -> Result<(), Unanswered> {
         Ok(())
+    }
+}
+
+/// What a test build draws from: a test's numbers, or the entropy service.
+#[derive(Clone, Copy)]
+pub enum Drawn<'v, E> {
+    /// The numbers of a test.
+    Stream(Stream<'v>),
+    /// The entropy service, as in a production build.
+    Service(E),
+}
+
+impl<E: Random> Random for Drawn<'_, E> {
+    fn generate_pr(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered> {
+        match self {
+            Self::Stream(s) => s.generate_pr(out, within_ms),
+            Self::Service(e) => e.generate_pr(out, within_ms),
+        }
+    }
+
+    fn generate(&mut self, out: &mut [u8], within_ms: u64) -> Result<(), Unanswered> {
+        match self {
+            Self::Stream(s) => s.generate(out, within_ms),
+            Self::Service(e) => e.generate(out, within_ms),
+        }
+    }
+}
+
+impl<E: Watch> Watch for Drawn<'_, E> {
+    fn generation(&mut self) -> u64 {
+        match self {
+            Self::Stream(s) => s.generation(),
+            Self::Service(e) => e.generation(),
+        }
+    }
+
+    fn restores(&mut self) -> Option<u64> {
+        match self {
+            Self::Stream(s) => s.restores(),
+            Self::Service(e) => e.restores(),
+        }
+    }
+
+    fn reseeds(&mut self) -> u64 {
+        match self {
+            Self::Stream(s) => s.reseeds(),
+            Self::Service(e) => e.reseeds(),
+        }
+    }
+
+    fn await_reseed(&mut self, past: u64, within_ms: u64) {
+        match self {
+            Self::Stream(s) => s.await_reseed(past, within_ms),
+            Self::Service(e) => e.await_reseed(past, within_ms),
+        }
+    }
+}
+
+impl<E: SeedSink> SeedSink for Drawn<'_, E> {
+    fn submit(&mut self, seed: &[u8; SEED_LEN], within_ms: u64) -> Result<(), Unanswered> {
+        match self {
+            Self::Stream(s) => s.submit(seed, within_ms),
+            Self::Service(e) => e.submit(seed, within_ms),
+        }
     }
 }

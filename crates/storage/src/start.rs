@@ -28,7 +28,8 @@
 //!
 //! A start that fails ends the process ([`End`]), and the log says why. The
 //! root server starts the entry again within its bound. Storage is critical,
-//! so past that the boot stops.
+//! so past that the boot stops. **A disk without a place for a store** is no
+//! failure if the boot stub handed over no page ([`End::is_no_place`]).
 //!
 //! **No secret is ever logged or printed:** not the key, not the seed, and
 //! no prefix. [`Secret`] wipes what it held.
@@ -210,6 +211,18 @@ pub enum End {
 }
 
 impl End {
+    /// Whether the disk has no place for a store. A server that was handed no
+    /// key either then has nothing to do on this node, and nobody has lost
+    /// anything.
+    ///
+    /// **Every other end may be about a store that is there:** one behind a
+    /// table that is damaged, behind an error of the disk, or in one of two
+    /// partitions. Nobody shall overlook that.
+    pub const fn is_no_place(&self) -> bool {
+        use gpt::Error::{NotFound, ProtectiveMbr, TooSmall};
+        matches!(self, Self::Partition(ProtectiveMbr | TooSmall | NotFound))
+    }
+
     /// Why a mount of a volume that was there failed. A start has looked at
     /// the key and the witness before, so `Invalid` is about the memory.
     pub const fn of_mount(e: Error) -> Self {

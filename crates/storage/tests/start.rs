@@ -1055,6 +1055,39 @@ mod on_a_disk {
         assert!(around(&s) == outside, "it wrote outside the partition");
     }
 
+    /// The three ends that say that there is no place for a store. Every other
+    /// one may be about a store that is there.
+    #[test]
+    fn few_ends_say_that_there_is_no_place() {
+        let none = [Table::ProtectiveMbr, Table::TooSmall, Table::NotFound];
+        for e in Table::ALL {
+            assert_eq!(End::Partition(e).is_no_place(), none.contains(&e), "{e}");
+        }
+        for end in [
+            End::Unfit(Unfit::TooSmall),
+            End::Foreign,
+            End::NoKey,
+            End::Unsupported,
+            End::Probe(Error::Media),
+            End::Mount(Error::Checksum),
+        ] {
+            assert!(!end.is_no_place(), "{end}");
+        }
+        // A disk that was never written, and one with a file system alone.
+        let mut boot_sector = [0; 512];
+        boot_sector[510..].copy_from_slice(&[0x55, 0xaa]);
+        for sector in [[0; 512], boot_sector] {
+            let mut d = Driver::new(DISK, 1);
+            d.put(0, &sector);
+            let r = boot(
+                &Session::new(d),
+                &mut Page::new(None, false),
+                &Outside::new(3),
+            );
+            assert_eq!(r, Err(End::Partition(Table::ProtectiveMbr)));
+        }
+    }
+
     /// No partition, two of them, and one that can't have a volume.
     #[test]
     fn partitions_that_wont_do() {
@@ -1078,6 +1111,7 @@ mod on_a_disk {
             let out = Outside::new(21);
             let r = boot(&s, &mut Page::new(None, true), &out);
             assert_eq!(r, Err(end));
+            assert_eq!(end.is_no_place(), end == End::Partition(Table::NotFound));
             one_line(&out, &end.to_string());
             assert!(s.driver().shows(0, DISK as u32) == before);
             assert!(s.world().asked.iter().all(|a| *a != "write"));

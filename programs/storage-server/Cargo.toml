@@ -3,7 +3,7 @@
 
 [package]
 name = "aspis-storage-server"
-description = "The storage server: the object store on the node's disk (ADR 0077). Test builds only so far"
+description = "The storage server: the object store on the node's disk (ADR 0077)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,10 @@ authors.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 # A no_std, no_main user program for EL0 (aarch64-unknown-none), built by
-# `cargo xtask test` and `cargo xtask boot-test` with the `user` profile and
-# linked with the flags its build.rs gives (ADR 0035, rule 5). It doesn't
-# build for the host, so the host test and clippy lists leave it out, and
-# what can be tested there is in `aspis-storage`.
+# `cargo xtask build` with the `user` profile and linked with the flags its
+# build.rs gives (ADR 0035, rule 5). It doesn't build for the host, so the host
+# test and clippy lists leave it out, and what can be tested there is in
+# `aspis-storage`.
 autobins = false
 autotests = false
 autobenches = false
@@ -32,6 +32,8 @@ aspis-storage.workspace = true
 aspis-store.workspace = true
 aspis-gpt.workspace = true
 aspis-pager.workspace = true
+# Where the page with the entropy service's generation is mapped.
+aspis-random.workspace = true
 # The process, and its calls.
 aspis-driver.workspace = true
 aspis-boot.workspace = true
@@ -42,9 +44,9 @@ aspis-interfaces.workspace = true
 aspis-rt.workspace = true
 idl-rt = { workspace = true, features = ["rpc"] }
 
-# Every random number follows from a kernel argument with this, so only a test
-# build has it, and the program is nothing else until it draws from the
-# entropy service (C22's step 6; `src/main.rs`).
+# With this, every random number can follow from a kernel argument, and the
+# test's authority gets its row. So only a test build has it, whatever builds
+# the program (`src/main.rs`).
 [target.'cfg(aspis_test_build)'.dependencies]
 aspis-storage = { workspace = true, features = ["test-start"] }
 

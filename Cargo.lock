@@ -915,6 +915,7 @@ dependencies = [
  "aspis-gpt",
  "aspis-interfaces",
  "aspis-pager",
+ "aspis-random",
  "aspis-rt",
  "aspis-session",
  "aspis-storage",

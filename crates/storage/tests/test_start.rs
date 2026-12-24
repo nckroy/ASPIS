@@ -8,8 +8,9 @@ use std::{cell::Cell, collections::BTreeSet};
 
 use aspis_storage::{
     disk::Line,
-    start::{End, Random, begin, exchange_seed},
-    test_start::{AUTHORITY, AUTHORITY_MARKER, MARKER, Stream, Value},
+    prefixes::Watch,
+    start::{End, Random, SeedSink, begin, exchange_seed},
+    test_start::{AUTHORITY, AUTHORITY_MARKER, Drawn, MARKER, Stream, Value},
     testing::{Outside, Page, Rooms},
 };
 use aspis_store::{
@@ -63,7 +64,7 @@ fn a_stream_never_repeats() {
         for len in [12, 16, 32, 64, 12, 512] {
             let mut out = vec![0; len];
             // Whoever has it draws from one counter.
-            stream.clone().generate(&mut out, 1).unwrap();
+            { stream }.generate(&mut out, 1).unwrap();
             all.push(out);
         }
         all
@@ -102,12 +103,12 @@ fn run(page: &mut Page, disk: &mut SimDisk, number: u64) -> Result<(bool, bool),
         disk,
         rooms.room(),
         page.handed(),
-        stream.clone(),
+        stream,
         &line,
         &mut process,
     )?;
     let mut store = begun.store;
-    exchange_seed(&mut store, &mut stream.clone(), &mut stream, &mut process).unwrap();
+    exchange_seed(&mut store, &mut { stream }, &mut stream, &mut process).unwrap();
     if begun.formatted {
         store.create(samples::a(), 9, BLOCK_SIZE as u64).unwrap();
     }
@@ -142,6 +143,31 @@ fn the_runs_of_a_boot_share_a_value_and_a_page() {
     page.reboot(&mut disk);
     assert_eq!(page.key(), key);
     assert_eq!(run(&mut page, &mut disk, 5), Ok((false, false)));
+}
+
+/// A test build that is given no value has the entropy service, in every call.
+#[test]
+fn without_a_value_it_is_the_entropy_service() {
+    let count = Cell::new(0);
+    let value = value();
+    let mut stream = Drawn::<Outside>::Stream(Stream::new(&value, 1, &count));
+    let mut drawn = Drawn::Service(Outside::new(1));
+    let mut alone = Outside::new(1);
+    let (mut key, mut other) = ([0; KEY_LEN], [0; KEY_LEN]);
+    drawn.generate_pr(&mut key, 1).unwrap();
+    alone.generate_pr(&mut other, 1).unwrap();
+    assert_eq!(key, other);
+    drawn.generate(&mut key, 1).unwrap();
+    alone.generate(&mut other, 1).unwrap();
+    assert_eq!(key, other);
+    assert_eq!(drawn.restores(), alone.restores());
+    assert_eq!(drawn.generation(), alone.generation());
+    assert_eq!(drawn.reseeds(), alone.reseeds());
+    assert_eq!(count.get(), 0);
+    // And with one it is the stream.
+    stream.generate(&mut key, 1).unwrap();
+    stream.submit(&[1; 64], 1).unwrap();
+    assert_eq!((count.get(), stream.restores()), (1, Some(0)));
 }
 
 /// What `check-production` looks for.

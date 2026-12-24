@@ -31,15 +31,20 @@
 //! status 1 ([`ear::end`]). The root server starts the entry again within its
 //! bound. Storage is critical, so past that the boot stops.
 //!
+//! **A node without a store is no failure.** If the boot stub handed over no
+//! page, and the disk has no place for a store, the server ends with status 3
+//! ([`ear::end_idle`]), and the root server goes on without it.
+//!
 //! **The page is the boot's, and outlives a run of the server.** The next run
 //! finds the key and the volume's witness there, so nobody has to type the
 //! passphrase again. The root server gives it to every run, and clears it in
 //! a shutdown.
 //!
-//! **Only a test build has it so far.** All its random numbers follow from the
-//! kernel argument `root.storage.test-random` (`aspis_storage::test_start`):
-//! the server doesn't draw from the entropy service before C22's step 6. The
-//! authority of the test's objects gets its row here for the same reason.
+//! **Its random numbers are the entropy service's** (`aspis_storage::entropy`).
+//! A test build alone takes a test's instead, if the kernel argument
+//! `root.storage.test-random` gives it a value for them
+//! (`aspis_storage::test_start`), and gives the authority of the test's
+//! objects its row.
 
 #![no_std]
 #![no_main]
@@ -47,21 +52,18 @@
 // An error is returned by value: there is no allocator to box it in.
 #![allow(clippy::result_large_err)]
 
-#[cfg(not(aspis_test_build))]
-compile_error!(
-    "the storage server doesn't draw from the entropy service yet, so its random numbers are a \
-     test's: build it with `cargo xtask boot-test`"
-);
-
 mod ear;
 mod kernel;
 
-use core::cell::{Cell, RefCell};
+#[cfg(aspis_test_build)]
+use core::cell::Cell;
+use core::cell::RefCell;
 use core::fmt;
 use core::hint::black_box;
 use core::marker::PhantomData;
 
 use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, CACHE_ROW_BITS, LIFECYCLE_OFFER};
+#[cfg(aspis_test_build)]
 use aspis_boot::env;
 use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Bootstrap;
@@ -75,6 +77,7 @@ use aspis_driver::{Calls, Log, Process, now_ms, say, sleep_ms};
 use aspis_gpt::Scratch;
 use aspis_interfaces::aspis::manager::v1::types::Status;
 use aspis_pager::registry::Done;
+use aspis_random::Mapped;
 use aspis_rt::handoff::InPlace;
 use aspis_rt::kernel::Memory as PageObject;
 use aspis_rt::slots::CSlot;
@@ -86,17 +89,21 @@ use aspis_session::{Kernel as _, Parts, Rt, Turn, Until};
 use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
 use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::ear::{Asked, Seen};
+use aspis_storage::entropy::Entropy;
 use aspis_storage::handed::{PAGE_LEN, Page};
 use aspis_storage::open::{ROWS, Slots, Table};
 use aspis_storage::pager::{Machine, Storage};
 use aspis_storage::prefixes::Prefixes;
 use aspis_storage::serve::{Lender, Server, Step};
 use aspis_storage::start::{self, Begun};
-use aspis_storage::test_start::{self, Stream, Value};
+#[cfg(aspis_test_build)]
+use aspis_storage::test_start::{self, Drawn, Stream, Value};
 use aspis_storage::volume::{MAX_BLOCKS, Room};
 use aspis_storage::wire::{LIFECYCLE, LIMITS, SEQUENCE, SERVED, Sessions};
+#[cfg(aspis_test_build)]
+use aspis_store::Error;
 use aspis_store::cache::Tag;
-use aspis_store::{Block, Error, Memory, Work};
+use aspis_store::{Block, Memory, Work};
 use idl_rt::cap::CapArg;
 use idl_rt::kernel::Slot;
 
@@ -156,15 +163,24 @@ impl start::Process for Host {
     }
 }
 
-/// What the server runs with.
-struct Node<'p>(PhantomData<&'p ()>);
+/// The entropy service, through the grant that CAPS names `entropy`. `'p` is
+/// the process, and `'a` the server in it.
+type Service<'a, 'p> = &'a Entropy<'p, 'a, Rt, Mapped>;
+/// What the server draws from (module docs).
+#[cfg(not(aspis_test_build))]
+type Numbers<'a, 'p> = Service<'a, 'p>;
+#[cfg(aspis_test_build)]
+type Numbers<'a, 'p> = Drawn<'a, Service<'a, 'p>>;
 
-impl<'p> Machine for Node<'p> {
-    type Device = Volume<'p, Driver<'p, Rt, Buffer>>;
-    type Source = Prefixes<'p, Stream<'p>, Host>;
-    type Memory = Cache<'p>;
+/// What the server runs with.
+struct Node<'a, 'p>(PhantomData<(&'a (), &'p ())>);
+
+impl<'a, 'p: 'a> Machine for Node<'a, 'p> {
+    type Device = Volume<'a, Driver<'a, Rt, Buffer>>;
+    type Source = Prefixes<'a, Numbers<'a, 'p>, Host>;
+    type Memory = Cache<'a>;
     type Process = Host;
-    type Random = Stream<'p>;
+    type Random = Numbers<'a, 'p>;
 }
 
 /// Makes `call`, which may take so many milliseconds, apart from whatever
@@ -249,7 +265,7 @@ static LOCK: Lock = Lock::new();
 fn lender<'p>(
     p: &mut Process<'p, '_>,
     bell: CSlot,
-    server: &mut Server<'_, '_, Node<'_>>,
+    server: &mut Server<'_, '_, impl Machine>,
 ) -> Option<MemoryServer<'p>> {
     let registration = p.start.cap(CACHE_PAGER).and_then(|a| p.start.slot(a))?;
     let badge = Badge::kernel(server.key().value())?;
@@ -282,6 +298,11 @@ fn lender<'p>(
     }
 }
 
+/// The address of the page that the boot stub handed over, if it did.
+fn key_page(p: &Process<'_, '_>) -> Option<u64> {
+    p.start.cap("disk_key")
+}
+
 /// The page that the boot stub handed over, for as long as the process runs.
 /// No other process maps it meanwhile (`aspis_rt::window::Only`).
 ///
@@ -290,7 +311,7 @@ fn lender<'p>(
 /// nothing in it, and [`start::begin`] says what is wrong with the disk.
 fn handed(p: &mut Process<'_, '_>) -> &'static mut [u8; PAGE_LEN] {
     static NONE: InPlace<[u8; PAGE_LEN]> = InPlace::new([0; PAGE_LEN]);
-    let Some(page) = p.start.cap("disk_key") else {
+    let Some(page) = key_page(p) else {
         say!(p, "the boot stub handed over no page with the disk's key");
         return take(&NONE);
     };
@@ -355,8 +376,7 @@ fn run<'a, 'p: 'a>(
     p: &mut Process<'p, '_>,
     bell: CSlot,
     line: &'a Line,
-    value: &'a Value,
-    count: &'a Cell<u64>,
+    numbers: Numbers<'a, 'p>,
 ) -> ! {
     let began = now_ms();
     let bitmaps = take(&BITMAP);
@@ -388,24 +408,29 @@ fn run<'a, 'p: 'a>(
         }
     };
     line.turn();
-    let Ok(device) = start::partition(disk, take(&SCRATCH), &mut host) else {
-        end();
+    let device = match start::partition(disk, take(&SCRATCH), &mut host) {
+        Ok(d) => d,
+        Err(why) if why.is_no_place() && key_page(p).is_none() => {
+            say!(p, "this node has no disk to store on, and goes on without");
+            ear::end_idle();
+        }
+        Err(_) => end(),
     };
     line.turn();
     let page: Page<'_> = Page::open(handed(p));
-    let mut entropy = Stream::new(value, p.run.into(), count);
     line.turn();
-    let begun = start::begin(device, room, page, entropy.clone(), line, &mut host);
+    let begun = start::begin(device, room, page, numbers, line, &mut host);
     let Ok(Begun { mut store, .. }) = begun else {
         end();
     };
     line.turn();
-    let mut random = entropy.clone();
-    let kept = start::exchange_seed(&mut store, &mut entropy, &mut random, &mut host);
+    let (mut random, mut seeds) = (numbers, numbers);
+    let kept = start::exchange_seed(&mut store, &mut seeds, &mut random, &mut host);
     if kept.is_err() {
         end();
     }
 
+    #[cfg(aspis_test_build)]
     match store.add_authority(&test_start::AUTHORITY) {
         // It has its row since the first start.
         Ok(()) | Err(Error::Exists) => {}
@@ -421,7 +446,8 @@ fn run<'a, 'p: 'a>(
         panic!("no table for run {}", p.run);
     };
     let cache = Cache::new(p, endpoint);
-    let storage = Storage::<Node<'_>>::new(store, line, page_buffer, table, cache, host, random);
+    let storage =
+        Storage::<Node<'_, '_>>::new(store, line, page_buffer, table, cache, host, random);
     let storage = RefCell::new(storage);
     let mut memory_server;
     let Some(mut server) = Server::new(&storage) else {
@@ -468,7 +494,7 @@ fn run<'a, 'p: 'a>(
 /// The server's loop, for good.
 fn serve(
     p: &Process<'_, '_>,
-    server: &mut Server<'_, '_, Node<'_>>,
+    server: &mut Server<'_, '_, impl Machine>,
     sessions: &mut Sessions<'_>,
 ) -> ! {
     let mut buf = [0; MAX_INLINE];
@@ -511,19 +537,24 @@ fn serve(
 /// The worker's work.
 fn server(p: &mut Process<'_, '_>, bell: CSlot) -> ! {
     touch_stack::<STACK>();
-    let text = |name| {
-        let value = env::get(p.start.environment(), name)?;
-        core::str::from_utf8(value).ok()
-    };
-    let value = Value::read(text("test-random"));
-    let (line, count) = (Line::new(), Cell::new(0));
-    match &value {
-        Some(value) => run(p, bell, &line, value, &count),
-        None => {
-            say!(p, "no random numbers for a test");
-            end()
-        }
+    let line = Line::new();
+    #[cfg(aspis_test_build)]
+    if let Some(text) = env::get(p.start.environment(), "test-random") {
+        let count = Cell::new(0);
+        let Some(value) = Value::read(core::str::from_utf8(text).ok()) else {
+            say!(p, "test-random is no value for a test's random numbers");
+            end();
+        };
+        say!(p, "its random numbers are a test's");
+        let numbers = Drawn::Stream(Stream::new(&value, p.run.into(), &count));
+        run(p, bell, &line, numbers);
     }
+    let page = Mapped::new(p.addresses(1));
+    let entropy = Entropy::new(p.caller, p.named("entropy"), "storage", page, &line);
+    let service: Service<'_, '_> = &entropy;
+    #[cfg(aspis_test_build)]
+    let service = Drawn::Service(service);
+    run(p, bell, &line, service)
 }
 
 fn main(start: &mut Start<'_>) -> u64 {
