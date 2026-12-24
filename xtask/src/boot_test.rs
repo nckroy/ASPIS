@@ -1758,6 +1758,11 @@ const MEMORY: Run = Run {
 /// two to three times as long as that.
 const LONG: u64 = 300;
 
+/// A script's step that waits for a whole boot of production's table, with the
+/// passphrase and the disk's first format: about 40 s on one core of a laptop,
+/// and up to twice that on CI's runners or on a laptop with much to do.
+const WHOLE_BOOT: u64 = 150;
+
 /// Entries that take what they can of the memory server's time and of the
 /// node's memory. Each honest one gets its reservation and 64 pages more, and
 /// no page takes it 10 s, which each of them checks by itself.
@@ -2525,6 +2530,7 @@ const SERVERS: Run = Run {
     types: FIRST_START,
     store: Some(Store::Once),
     limit_s: LONG,
+    script_step: WHOLE_BOOT,
     reject: &[
         "PANIC",
         "rebooting: ",
@@ -2627,6 +2633,7 @@ const QUIET: Run = Run {
     types: FIRST_START,
     store: Some(Store::Once),
     limit_s: LONG,
+    script_step: WHOLE_BOOT,
     reject: &[
         "PANIC",
         "user:1: ended ",
@@ -2671,6 +2678,7 @@ const MEMORY_ENDS: Run = Run {
     types: FIRST_START,
     store: Some(Store::Once),
     limit_s: LONG,
+    script_step: WHOLE_BOOT,
     reject: &["PANIC", "started memory run 2", "stays registered"],
     script: &[
         (COMPLETE, ""),
@@ -2758,6 +2766,7 @@ const KEY_AGAIN: Run = Run {
         "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
     limit_s: LONG,
+    script_step: WHOLE_BOOT,
     reject: &["PANIC", "panicked: ", "rebooting: ", "late "],
     script: &[
         (COMPLETE, ""),
