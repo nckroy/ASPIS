@@ -10,9 +10,10 @@
 use std::cell::Cell;
 
 use aspis_seal::{
-    DataKey, Head, Next, Nonce, Salt, SealCost, Step, UnlockKey,
+    Nonce, Salt, SealCost, Step, UnlockKey,
     disk::DiskPage,
     lock::{self, Lock, VolumeKey},
+    slot,
 };
 use aspis_storage::{
     disk::Line,
@@ -85,40 +86,26 @@ fn typed(passphrase: &[u8], salt: u8) -> Typed {
     Typed { unlock, cost, salt }
 }
 
-/// A slot as the key service would store it: here only its head.
-fn slot(head: &Head) -> Vec<u8> {
-    [
-        &head.salt[..],
-        &head.step,
-        &head.key_nonce,
-        &head.wrapped_key,
-    ]
-    .concat()
-}
+/// What a slot here has in the open, before its `iv` and its body.
+const OPEN: &[u8] = b"format, sealing and the emergency key";
 
 impl Typed {
-    /// The key service's envelope with this step.
-    fn envelope(&self, step: u8, data: &DataKey) -> Vec<u8> {
-        let step = Step::new([step; 16]).unwrap();
-        let next = Next::new(&self.unlock, self.cost, self.salt, step);
-        slot(&next.wrap(data, Nonce::new([7; 12]).unwrap()).unwrap())
+    /// A slot as the key service would store it, sealed beside the lock with
+    /// this step.
+    fn slot(&self, step: u8, contents: &[u8]) -> Vec<u8> {
+        let key = self.unlock.slot_key(&Step::new([step; 16]).unwrap());
+        let mut body = vec![0; contents.len() + slot::OVERHEAD];
+        let iv = slot::seal(key.key(), OPEN, contents, &mut body).unwrap();
+        [&iv[..], &body].concat()
     }
 
-    /// Whether this passphrase opens the slot, with this data key in it.
-    fn opens_slot(&self, slot: &[u8], data: &DataKey) -> bool {
-        let head = Head {
-            format: aspis_seal::envelope::FORMAT,
-            method: aspis_seal::envelope::METHOD_PASSPHRASE,
-            memory_kib: self.cost.memory_kib(),
-            passes: self.cost.passes(),
-            salt: slot[..16].try_into().unwrap(),
-            step: slot[16..32].try_into().unwrap(),
-            key_nonce: slot[32..44].try_into().unwrap(),
-            wrapped_key: slot[44..].try_into().unwrap(),
-        };
-        let step = Step::new(head.step).unwrap();
-        let opened = head.unwrap(&self.unlock.wrapping_key(&step));
-        opened.is_ok_and(|key| key == *data)
+    /// Whether this passphrase opens the slot beside the lock with this step,
+    /// with these contents in it.
+    fn opens_slot(&self, slot: &[u8], step: &Step, contents: &[u8]) -> bool {
+        let (iv, body) = slot.split_first_chunk().unwrap();
+        let mut own = vec![0; body.len() - slot::OVERHEAD];
+        let key = self.unlock.slot_key(step);
+        slot::open(key.key(), iv, OPEN, body, &mut own).is_ok() && own == contents
     }
 
     /// The volume's key out of a record's lock, if this passphrase opens it.
@@ -161,8 +148,9 @@ fn one_passphrase_opens_both_after_a_power_cut() {
         typed(b"the old passphrase", 1),
         typed(b"the new passphrase", 2),
     );
-    let data = [31, 32].map(|octet| DataKey::new(&[octet; 32]).unwrap());
-    let slots = [old.envelope(41, &data[0]), new.envelope(42, &data[1])];
+    // Each lies beside a lock with the same step.
+    let contents = [&b"the old slot's keys"[..], b"the new slot's keys"];
+    let slots = [old.slot(21, contents[0]), new.slot(22, contents[1])];
 
     // The first start, with the old one. The key service stores its slot.
     let mut disk = SimDisk::new(MIN_BLOCKS);
@@ -221,15 +209,22 @@ fn one_passphrase_opens_both_after_a_power_cut() {
                 begun.store.genesis().to_vec()
             });
             let stored = stored.expect(&case);
+            // With the step of the lock that the slot lies beside.
+            let (beside, _) = Lock::judge(&newest.lock).unwrap();
             let slot = [
-                old.opens_slot(&stored, &data[0]),
-                new.opens_slot(&stored, &data[1]),
+                old.opens_slot(&stored, beside.step(), contents[0]),
+                new.opens_slot(&stored, beside.step(), contents[1]),
             ];
             assert_eq!(
                 slot,
                 lock.map(|key| key.is_some()),
                 "{case}: two passphrases"
             );
+            // The other one opens neither slot with any step.
+            let other = [&old, &new][1 - which];
+            for step in [21, 22].map(|n| Step::new([n; 16]).unwrap()) {
+                assert!(!contents.iter().any(|c| other.opens_slot(&stored, &step, c)));
+            }
         }
     }
     assert!(took.iter().all(|n| *n > 10), "{took:?}");
