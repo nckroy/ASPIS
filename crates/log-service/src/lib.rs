@@ -12,6 +12,7 @@
 //! - [`view`] is the reading half. It stands apart from the service, so that a
 //!   tool on another computer can read the object with it.
 //! - [`ends`] says how the last boot ended.
+//! - [`serve`] answers `aspis.log/1`.
 //! - [`limits`] has every number that somebody may want to change.
 //!
 //! **One noisy server can't push out the others' lines,** in four places. Its
@@ -33,6 +34,7 @@ pub mod ends;
 pub mod form;
 pub mod limits;
 pub mod names;
+pub mod serve;
 mod service;
 pub mod view;
 pub mod who;

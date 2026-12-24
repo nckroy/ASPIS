@@ -178,6 +178,8 @@ impl Side {
                 pages.page(self.page(), buf)?;
                 match Head::read(buf, self.page(), &self.span) {
                     Begins::Head(head) if head.number == self.number => self.at = HEAD,
+                    // The newest may not be written yet, so nobody goes past it.
+                    _ if self.number == self.ends.newest => self.at = PAGE,
                     _ => {
                         self.number += 1;
                         continue;
