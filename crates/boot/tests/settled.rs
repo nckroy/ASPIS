@@ -220,6 +220,34 @@ fn a_boot_whose_entry_waits_first_and_then_hangs_never_settles() {
     }
 }
 
+/// Each run of a critical entry that is asked whether it still answers puts it
+/// off, also in a complete boot: it may be one of a row that hang.
+#[test]
+fn a_critical_entry_that_is_asked_settles_from_its_last_run() {
+    for (is_critical, at) in [(true, 200_000), (false, 0)] {
+        let mut e = after("a", &[]);
+        e.critical = is_critical;
+        e.serves = seq(vec![served("life", 100)]);
+        e.lifecycle = true;
+        e.stop_within_ms = 200;
+        e.liveness_ms = Some(4_000);
+        let mut b = Boot::new(vec![e]);
+        let mut s = Settling::new(&b.m, 1, 0);
+        b.go();
+        b.ready("a");
+        s.line(0, &COMPLETE);
+        b.pass(200_000 - 100);
+        b.fault("a");
+        b.pass(100);
+        b.ready("a");
+        assert_eq!(b.run_of("a"), 2);
+        assert_eq!(
+            beside_with(&mut b, &mut s, 1_000_000),
+            Some(at + SETTLES_MS)
+        );
+    }
+}
+
 /// One that goes on waiting is as settled as it will get. One that isn't
 /// critical fails without a reboot.
 #[test]

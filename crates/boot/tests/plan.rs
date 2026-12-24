@@ -1468,7 +1468,7 @@ fn a_plan_fits_the_boot_threads_stack() {
     println!("{size} octets");
     // C73's step 5 gave it the watchdog's state, and the time since when each
     // entry's run is to end.
-    assert!(size <= 31 << 10, "{size}");
+    assert!(size <= 32 << 10, "{size}");
 }
 
 #[test]

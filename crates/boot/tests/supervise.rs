@@ -54,6 +54,7 @@ fn crash() -> End {
         critical: false,
         how: FAULT,
         was_up: true,
+        worked_ms: None,
         asked: AskedFor::Nothing,
         with_manager: false,
         unanswered: false,
@@ -274,6 +275,72 @@ fn grants_that_are_never_given_again_end_the_client() {
     assert!(!p.on_grants(0, false));
     assert_eq!(p.on_end(NOW, &unanswered()), Verdict::GoOn);
     assert_eq!(p.past(), Some(Past::NotStarted { times: 2 }));
+}
+
+/// Runs that were up and then left the root server's questions unanswered: a
+/// row with no time, that only a run ends which worked for as long as the
+/// window, and as its own `liveness_ms`.
+#[test]
+fn runs_that_hang_one_after_the_other_are_past_the_bound() {
+    const LIVENESS: u32 = 90_000;
+    let hour = 3_600_000;
+    let hangs = |worked_ms| End {
+        how: How::Unanswering,
+        worked_ms,
+        ..crash()
+    };
+    for (restarts, window, scale) in [(1, 60_000, 1), (3, 60_000, 2), (8, 200_000, 1)] {
+        for critical in [false, true] {
+            let mut e = entry("a");
+            e.restart_bound = bound(restarts, window, 100);
+            e.liveness_ms = Some(LIVENESS);
+            let mut p = Supervisor::new(&manifest_of(vec![e]), scale);
+            let works = u64::from(window.max(LIVENESS)) * u64::from(scale);
+            let mut now = 0;
+            let mut end = |p: &mut Supervisor, end: End| {
+                now += hour;
+                let verdict = p.on_end(now, &End { critical, ..end });
+                (verdict, p.past())
+            };
+            let again = (after(100), None);
+            for n in 0..u64::from(restarts) {
+                // None of these ends the row, nor does a crash in between.
+                assert_eq!(end(&mut p, hangs(Some(works - 1 - n))), again);
+                let crash = End {
+                    worked_ms: Some(works - 1),
+                    ..crash()
+                };
+                assert_eq!(end(&mut p, crash), again);
+            }
+            let lost = [Verdict::GoOn, Verdict::Reboot][usize::from(critical)];
+            let times = restarts + 1;
+            let past = Some(Past::NotAnswering { times });
+            assert_eq!(end(&mut p, hangs(Some(0))), (lost, past));
+            // Who starts it by hand lets it try anew.
+            for _ in 0..restarts {
+                assert_eq!(end(&mut p, hangs(Some(0))), again);
+            }
+            // One that worked begins another row, however it ends.
+            for _ in 0..20 {
+                assert_eq!(end(&mut p, hangs(Some(works))), again);
+            }
+            let crash = End {
+                worked_ms: Some(works),
+                ..crash()
+            };
+            assert_eq!(end(&mut p, crash), again);
+            for _ in 0..restarts {
+                assert_eq!(end(&mut p, hangs(Some(0))), again);
+            }
+            assert_eq!(end(&mut p, hangs(Some(0))), (lost, past));
+        }
+    }
+    // Nobody asks it anything again and again, so nobody knows how long it
+    // worked: the window alone counts it.
+    let mut p = policy(None, 1);
+    for n in 0..100 {
+        assert_eq!(p.on_end(n * hour, &hangs(None)), after(100));
+    }
 }
 
 /// Whether the manifest's check takes this bound.

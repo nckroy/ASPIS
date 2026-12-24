@@ -145,6 +145,8 @@
 //!   more than twice [`SILENT_TIMES`] turns in a row.
 //! - Of several servers that hang, one is asked until it is ended, and then
 //!   the next.
+//! - A server that hangs in each run is past its bound after some runs, however
+//!   far their ends lie apart ([`crate::supervise`]).
 //! - An ask comes after everything else that can be done now. An entry that
 //!   only waits is nothing that can be done, so a held boot asks too.
 //! - After a [`Verdict::Reboot`] the asks go on, so that the log says who
@@ -157,6 +159,11 @@
 //! restart the node ([`Plan::may_arm`]). It isn't petted any more once a
 //! reboot was decided, or while a critical entry is stuck ([`Plan::stuck`]):
 //! then the hardware does what the root server can't.
+//!
+//! **A boot that may not restart the node doesn't need the watchdog's driver**
+//! for more than to have the watchdog off. So the driver isn't critical there:
+//! past its bound it stays stopped, and the boot goes on. If none of its runs
+//! said that the watchdog is off, [`Line::MayReset`] says so.
 //!
 //! **A run that said that it failed has failed.** If it then exits with status
 //! 0, its end is [`How::Failed`] all the same, whichever of the two the boot
@@ -432,6 +439,10 @@ pub struct End {
     pub how: How,
     /// Whether the run was up.
     pub was_up: bool,
+    /// How long after it was up it last answered one of the root server's
+    /// regular questions, 0 if it never did. None if nobody asks it any: it has
+    /// no `liveness_ms`, and isn't the watchdog's driver.
+    pub worked_ms: Option<u64>,
     /// Whether somebody asked for this end. An end that came before the wish
     /// wasn't asked for.
     pub asked: AskedFor,
@@ -461,6 +472,8 @@ pub enum Past {
     NotStarted { times: u32 },
     /// So many runs of its managers in a row left it without its grants.
     NotGranted { times: u32 },
+    /// So many of its runs in a row were up, and then stopped answering.
+    NotAnswering { times: u32 },
 }
 
 impl End {
@@ -622,6 +635,9 @@ pub enum Line {
     WasOff { run: Run },
     /// Nobody asked for the watchdog's driver.
     NoWatchdog,
+    /// The watchdog's driver, this entry, stays stopped, and none of its runs
+    /// said that the watchdog is off.
+    MayReset { entry: usize },
     /// What was asked for isn't done.
     Refused {
         entry: usize,
@@ -639,7 +655,10 @@ impl Line {
     /// How much it matters.
     pub fn level(&self) -> Level {
         match *self {
-            Line::Halted { .. } | Line::GivenUp { .. } | Line::Stuck { .. } => Level::Error,
+            Line::Halted { .. }
+            | Line::GivenUp { .. }
+            | Line::Stuck { .. }
+            | Line::MayReset { .. } => Level::Error,
             Line::Late { .. }
             | Line::CantArm { .. }
             | Line::WasOff { .. }
@@ -851,6 +870,9 @@ impl<'m> Text<'m> {
                 f,
                 "{name} was left without its grants {times} times in a row"
             ),
+            Past::NotAnswering { times } => {
+                write!(f, "{name} stopped answering {times} times in a row")
+            }
             Past::Ended { times, within_ms } if within_ms % 1_000 == 0 => {
                 write!(f, "{name} ended {times} times in {} s", within_ms / 1_000)
             }
@@ -1068,6 +1090,11 @@ impl fmt::Display for Text<'_> {
                 "this machine has no watchdog that its driver knows, so nothing resets it \
                  when it hangs",
             ),
+            Line::MayReset { entry } => write!(
+                f,
+                "no run of {} said that the watchdog is off, so it may still reset this node",
+                self.entry(entry)
+            ),
             Line::Refused { entry, want, why } => {
                 let want = match want {
                     Want::Start => "start",
@@ -1266,6 +1293,10 @@ struct Live {
     unanswered: Option<Unanswered>,
     /// The longest that the run took to answer.
     longest: u32,
+    /// How long after it was up the run last answered a regular question.
+    worked: u32,
+    /// When it was up.
+    up_at: u64,
     /// Since when B knows that its run is to end, or has ended.
     to_end_since: Option<NonZeroU64>,
     checked: bool,
@@ -1319,6 +1350,8 @@ impl Live {
         ask_at: 0,
         unanswered: None,
         longest: 0,
+        worked: 0,
+        up_at: 0,
         to_end_since: None,
         checked: false,
         lasting: false,
@@ -1359,6 +1392,12 @@ impl Live {
     fn duplicate(&self, route: usize) -> Option<u16> {
         let run = self.duplicates.get(route).copied()?;
         (run != 0 && !has(self.closed, route)).then_some(run)
+    }
+
+    /// The run answered a regular question.
+    fn worked(&mut self, now: u64) {
+        let ms = now.saturating_sub(self.up_at);
+        self.worked = u32::try_from(ms).unwrap_or(u32::MAX);
     }
 
     /// Whether a call at its last end is still to be made again.
@@ -1659,7 +1698,7 @@ impl<P: Policy> Plan<P> {
     /// unanswered asks end it.
     pub fn stuck(&self, now: u64) -> Option<(usize, Stuck)> {
         let of = |i: usize| {
-            let fixed = self.fixed(i).filter(|f| f.critical)?;
+            let fixed = self.fixed(i).filter(|_| self.is_critical(i))?;
             let for_ms = |since: u64| now.saturating_sub(since);
             let ends = self.live[i].to_end_since.map(|at| for_ms(at.get()));
             if ends.is_some_and(|ms| ms >= STUCK_END_MS * self.scale) {
@@ -1941,6 +1980,7 @@ impl<P: Policy> Plan<P> {
         let before = live.unanswered;
         let for_ms = now.saturating_sub(Unanswered::since(before, call));
         if outcome == Outcome::Done {
+            live.worked(now);
             live.unanswered = None;
             live.ask_at = asked_at.saturating_add(liveness / 4);
             // A part of a millisecond is one, so the first answer is always
@@ -1973,6 +2013,9 @@ impl<P: Policy> Plan<P> {
             return;
         };
         let timeout_ms = watch.timeout;
+        if matches!(outcome, Outcome::Done | Outcome::Refused(_)) {
+            self.live[run.entry].worked(now);
+        }
         let Some(news) = watch.went(now, given, outcome) else {
             return;
         };
@@ -2313,6 +2356,22 @@ impl<P: Policy> Plan<P> {
         self.fixed[i].as_ref()
     }
 
+    /// Whether the node can't go on without the entry. A boot that may not
+    /// restart the node wants no more of the watchdog's driver than to have the
+    /// watchdog off, so it goes on without it ([`crate::watchdog`]).
+    fn is_critical(&self, i: usize) -> bool {
+        let spared = |w: &Watch| w.entry == i && !w.is_wanted();
+        let spared = self.watchdog.as_ref().is_some_and(spared);
+        !spared && self.fixed(i).is_some_and(|f| f.critical)
+    }
+
+    /// Whether the root server asks its runs something again and again: whether
+    /// they still answer, or the watchdog's pets.
+    fn is_asked(&self, i: usize) -> bool {
+        self.fixed(i).is_some_and(|f| f.liveness.is_some())
+            || self.watchdog.as_ref().is_some_and(|w| w.entry == i)
+    }
+
     fn run(&self, i: usize) -> Run {
         Run {
             entry: i,
@@ -2333,13 +2392,16 @@ impl<P: Policy> Plan<P> {
 
     /// When a critical entry last began to try to be ready, or is to begin, if
     /// one may still fail at it: its run isn't up, and is given up in time, or
-    /// it starts again. One that says that it waits doesn't try.
-    /// [`crate::settled`] asks.
+    /// it starts again. One that says that it waits doesn't try. One that is up
+    /// tries from then on, if it is asked whether it still answers: it may be
+    /// one of a row that hang. [`crate::settled`] asks.
     pub fn tries_since(&self) -> Option<u64> {
         let since = |i: usize| {
-            let fixed = self.fixed(i).filter(|f| f.critical)?;
+            let fixed = self.fixed(i).filter(|_| self.is_critical(i))?;
             let live = &self.live[i];
-            if live.is_running() && !self.is_up(i) {
+            if self.is_up(i) {
+                (live.said_ready && self.is_asked(i)).then_some(live.up_at)
+            } else if live.is_running() {
                 fixed.gives_up_at(live).map(|_| live.trying_since)
             } else {
                 live.restart_at
@@ -2527,8 +2589,10 @@ impl<P: Policy> Plan<P> {
         // of that.
         let with_manager = self.live[i].made.read && self.outlived(i);
         let lack = self.lack(i);
+        let (critical, is_asked) = (self.is_critical(i), self.is_asked(i));
         let live = &mut self.live[i];
         let (how, was_up, stay) = (live.how, live.was_up, live.stay);
+        let worked_ms = is_asked.then_some(live.worked.into());
         let again = core::mem::take(&mut live.again);
         let asked = match live.asked {
             false => AskedFor::Nothing,
@@ -2545,9 +2609,10 @@ impl<P: Policy> Plan<P> {
         let end = End {
             run,
             class: fixed.class,
-            critical: fixed.critical,
+            critical,
             how,
             was_up,
+            worked_ms,
             asked,
             with_manager,
             unanswered: matches!(lack, Some(Lack::Another(..))),
@@ -2577,6 +2642,11 @@ impl<P: Policy> Plan<P> {
             _ if again => self.live[i].wait(now),
             // Somebody asked for it to stop, after it began to end.
             _ if stay => {}
+            Verdict::GoOn
+                if lack.is_none() && self.watchdog.as_ref().is_some_and(|w| w.may_reset(i)) =>
+            {
+                self.lines.push(Line::MayReset { entry: i });
+            }
             Verdict::Restart { .. } if how == How::NotStarted(Why::RunsUsedUp) => {}
             Verdict::Restart { after_ms } => {
                 self.live[i].restart_at = Some(now.saturating_add(after_ms));
@@ -2820,6 +2890,7 @@ impl<P: Policy> Plan<P> {
                 if !live.said_ready {
                     live.said_ready = true;
                     live.late = false;
+                    live.up_at = now;
                     live.ask_at = now.saturating_add(fixed.liveness.map_or(0, NonZeroU64::get) / 4);
                     self.lines.push(Line::Ready { run });
                 }
@@ -3196,6 +3267,7 @@ impl Live {
         self.said_ready = false;
         self.unanswered = None;
         self.longest = 0;
+        self.worked = 0;
         for g in &mut self.grants {
             g.refused = 0;
         }

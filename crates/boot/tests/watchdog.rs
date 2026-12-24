@@ -76,7 +76,12 @@ enum Ill {
 /// steps that take `step_ms`, and the driver's runs as `ills` says, the rest
 /// well. Returns the longest time between two calls that fed the watchdog.
 fn live(b: &mut Boot, ms: u64, ready_ms: u64, step_ms: u64, ills: &[Ill]) -> u64 {
-    b.plan.may_arm(true, b.now);
+    live_as(b, true, ms, ready_ms, step_ms, ills)
+}
+
+/// The same for a boot that may restart the node, or may not.
+fn live_as(b: &mut Boot, may: bool, ms: u64, ready_ms: u64, step_ms: u64, ills: &[Ill]) -> u64 {
+    b.plan.may_arm(may, b.now);
     let end = b.now + ms;
     let (mut fed, mut longest) = (None::<u64>, 0);
     let mut began = [None::<(u16, u64)>; 4];
@@ -174,25 +179,72 @@ fn a_healthy_node_is_never_reset() {
     }
 }
 
-/// A driver that answers nobody in any run is past its bound some time, and
-/// the node is to reboot. There are no pets then: the hardware resets the node
-/// if nothing else does.
+/// A driver that answers nobody in any run is past its bound some time, however
+/// long it takes to get ready, and the node is to reboot. There are no pets
+/// then: the hardware resets the node if nothing else does.
 #[test]
 fn a_driver_that_always_hangs_has_the_node_reboot() {
-    let mut b = boot(vec![]);
-    live(&mut b, 900_000, 0, 0, &[Ill::HangsAfter(0); 40]);
-    let lines = b.lines();
-    let halted = lines.iter().position(|l| l.contains("nothing more starts"));
-    let halted = halted.expect("it is past its bound");
-    assert!(lines[halted + 1..].iter().all(|l| !l.contains("armed")));
-    let cause = b.plan.cause(&b.m).unwrap().to_string();
-    assert!(
-        cause.starts_with("dog ended ") && cause.contains(" times in "),
-        "{cause}"
-    );
-    b.took();
-    b.pass(300_000);
-    assert_eq!(dog_took(&mut b), "");
+    for ready_ms in [0, 2_000, 5_000, 19_000, 60_000] {
+        let mut b = boot(vec![]);
+        live(&mut b, 900_000, ready_ms, 0, &[Ill::HangsAfter(0); 40]);
+        let lines = b.lines();
+        let halted = lines.iter().position(|l| l.contains("nothing more starts"));
+        let halted = halted.unwrap_or_else(|| panic!("ready after {ready_ms}: {lines:?}"));
+        assert!(lines[halted + 1..].iter().all(|l| !l.contains("armed")));
+        assert_eq!(b.run_of("dog"), 4);
+        let cause = b.plan.cause(&b.m).unwrap().to_string();
+        let within = cause.starts_with("dog ended ") && cause.contains(" times in ");
+        let row = cause == "dog stopped answering 4 times in a row";
+        assert!(within || row, "{cause}");
+        b.took();
+        b.pass(300_000);
+        assert_eq!(dog_took(&mut b), "");
+    }
+}
+
+/// A boot that may not restart the node wants no more of the driver than to
+/// have the watchdog off. So the node goes on without a driver that can't be
+/// kept running, whatever is wrong with it.
+#[test]
+fn a_limited_boot_goes_on_without_a_driver_that_always_fails() {
+    use Ill::*;
+    const MAY: &str =
+        "no run of dog said that the watchdog is off, so it may still reset this node";
+    for (ill, says_so) in [
+        (EndsAfter(0), true),
+        (HangsAfter(0), true),
+        (EndsAfter(9), false),
+    ] {
+        for ready_ms in [0, 5_000] {
+            // `late` starts once the driver has had its last run.
+            let mut b = boot(vec![
+                go_on(after("server", &[])),
+                on_request(after("late", &[])),
+            ]);
+            live_as(&mut b, false, 400_000, ready_ms, 0, &[ill; 40]);
+            let lines = b.lines();
+            let what = format!("{ill:?}, ready after {ready_ms}: {lines:?}");
+            assert_eq!(b.run_of("dog"), 4, "{what}");
+            let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+            assert_eq!(count(", and stays stopped"), 1, "{what}");
+            assert_eq!(count("nothing more starts"), 0, "{what}");
+            assert_eq!(count(MAY), usize::from(says_so), "{what}");
+            assert!(b.plan.cause(&b.m).is_none());
+            // What ends is started again, and what is asked for starts.
+            b.fault("server");
+            b.ask("late", Want::Start);
+            b.pass(1_000);
+            assert_eq!((b.run_of("server"), b.run_of("late")), (2, 1));
+        }
+    }
+}
+
+/// The same driver stops a node that may restart itself.
+#[test]
+fn a_boot_that_may_restart_the_node_needs_its_driver() {
+    let mut b = boot(vec![go_on(after("server", &[]))]);
+    live(&mut b, 400_000, 0, 0, &[Ill::EndsAfter(0); 40]);
+    assert_eq!(said(&mut b, "dog is critical, and nothing more starts"), 1);
 }
 
 #[test]

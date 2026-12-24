@@ -22,7 +22,9 @@
 //! **A critical entry that isn't up yet puts it off** ([`Settling::tries`]).
 //! Its time begins anew when it says that it doesn't wait any more, of which
 //! there is no line, and it may be late in a boot that went on without it. So
-//! a boot that fails slowly never looks settled.
+//! a boot that fails slowly never looks settled. The same goes for each run of
+//! a critical entry that is asked whether it still answers, from when it is up:
+//! one that hangs in every run takes a while to be past its bound.
 
 use crate::manifest::types::{Class, Entry, Manifest};
 use crate::plan::{GIVE_UP_TIMES, Line};

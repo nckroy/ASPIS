@@ -467,6 +467,10 @@ struct Watched {
     verdicts: Verdicts,
     /// Each entry's bound: how many, and within which time.
     bounds: Vec<(usize, u64)>,
+    /// How long a run must have answered to end a row of those that hang, and
+    /// how many such a row has.
+    works: Vec<u64>,
+    hung: Vec<usize>,
     /// When each entry ended, of the ends that count and that a restart came
     /// of.
     counted: Vec<Vec<u64>>,
@@ -483,6 +487,13 @@ impl Watched {
             restarts: w.restarts.clone(),
             verdicts: w.verdicts.clone(),
             bounds: m.entries.iter().map(bound).collect(),
+            works: {
+                let liveness = m.entries.iter().map(|e| e.liveness_ms.unwrap_or(0));
+                let both = m.entries.iter().map(bound).zip(liveness);
+                both.map(|((_, window), ms)| window.max(ms.into()))
+                    .collect()
+            },
+            hung: vec![0; m.entries.len()],
             counted: vec![Vec::new(); m.entries.len()],
         }
     }
@@ -493,6 +504,12 @@ impl Policy for Watched {
         assert!(!end.was_up || !matches!(end.how, How::NotStarted(_)));
         let i = end.run.entry;
         let verdict = self.policy.on_end(now, end);
+        if end.worked_ms.is_some_and(|ms| ms >= self.works[i]) {
+            self.hung[i] = 0;
+        }
+        if end.was_up && end.how == How::Unanswering && end.worked_ms.is_some() {
+            self.hung[i] += 1;
+        }
         let mut restarts = self.restarts.borrow_mut();
         restarts.remove(&i);
         if let Verdict::Restart { after_ms } = verdict {
@@ -504,9 +521,13 @@ impl Policy for Watched {
                 all.push(now);
                 let within = all.iter().filter(|&&at| now - at <= window).count();
                 assert!(within <= most, "{within} restarts of e{i} in {window} ms");
+                assert!(self.hung[i] <= most, "e{i} hangs without end");
             } else {
                 assert!(end.asked == AskedFor::Restart || end.with_manager);
             }
+        }
+        if self.policy.past().is_some() {
+            self.hung[i] = 0;
         }
         *self.verdicts.borrow_mut() = Some((*end, verdict));
         verdict
@@ -1239,6 +1260,12 @@ impl World {
         }
     }
 
+    /// Whether the node can't go on without it: not the watchdog's driver in a
+    /// boot that may not arm the watchdog.
+    fn is_critical(&self, i: usize) -> bool {
+        self.entry(i).critical && !self.dog.is_some_and(|d| d.entry == i && !d.may)
+    }
+
     fn liveness(&self, i: usize) -> Option<u64> {
         self.entry(i).liveness_ms.map(u64::from)
     }
@@ -1766,9 +1793,14 @@ impl World {
                 }
             }
             Line::GivenUp {
-                entry, critical, ..
+                entry,
+                critical,
+                past,
             } => {
-                assert_eq!(critical, self.entry(entry).critical);
+                assert_eq!(critical, self.is_critical(entry));
+                if let Past::NotAnswering { .. } = past {
+                    *self.kinds.entry("hung in a row").or_default() += 1;
+                }
                 self.e[entry].given_up = true;
             }
             Line::Lost { .. } => panic!("a line was lost"),
@@ -1796,7 +1828,11 @@ impl World {
                 let dog = self.dog.expect("the manifest names one");
                 assert!(self.complete && !self.e[dog.entry].had_turn);
             }
-            Line::Stuck { entry, .. } => assert!(self.entry(entry).critical),
+            Line::Stuck { entry, .. } => assert!(self.is_critical(entry)),
+            Line::MayReset { entry } => {
+                let dog = self.dog.expect("the manifest names one");
+                assert!(dog.entry == entry && !dog.may && self.e[entry].over);
+            }
             Line::Started { .. }
             | Line::Armed { .. }
             | Line::Disarmed { .. }
@@ -1880,10 +1916,9 @@ impl World {
             let r = &self.e[i];
             assert!(r.asked_ends <= r.wishes, "nobody asked for it");
         }
-        let entry = self.entry(i);
         let waits = matches!(how, How::NotStarted(Why::Manager(_) | Why::Condition(_)));
         let fine = end.asked != AskedFor::Nothing || waits || end.unanswered || self.e[i].succeeded;
-        if entry.critical && !fine {
+        if self.is_critical(i) && !fine {
             assert_ne!(verdict, Verdict::GoOn, "a critical end came to nothing");
         }
         if self.e[i].stay && self.restarts.borrow_mut().remove(&i).is_some() {
@@ -2152,7 +2187,9 @@ impl World {
 }
 
 /// What the runs must reach between them.
-const KINDS: [&str; 49] = [
+const KINDS: [&str; 51] = [
+    "hung in a row",
+    "may still reset",
     "armed",
     "armed by a second run",
     "disarmed",
@@ -2256,6 +2293,7 @@ fn kind(line: Line) -> &'static str {
         Line::CantArm { .. } => "can't be armed",
         Line::WasOff { .. } => "wasn't armed",
         Line::NoWatchdog => "no watchdog",
+        Line::MayReset { .. } => "may still reset",
         Line::Refused { .. } => "refused",
         Line::Complete { .. } => "complete",
         Line::Lost { .. } => "lost",

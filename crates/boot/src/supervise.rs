@@ -19,7 +19,7 @@
 //! | Class reboot | [`Verdict::Reboot`] | |
 //! | Class restart, all of its run numbers used | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`] | |
 //! | Class restart, within its bound | [`Verdict::Restart`] after the backoff | Yes |
-//! | Class restart, past its bound | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`], and it stays stopped | |
+//! | Class restart, past its bound, or the last of a row of runs that hung | [`Verdict::Reboot`] if critical, else [`Verdict::GoOn`], and it stays stopped | |
 //!
 //! An exit with status 0 of an entry of class restart is an end like any
 //! other: a server doesn't finish.
@@ -36,6 +36,14 @@
 //! for one client would be ended for ever, slower than its own window counts.
 //! These are no failed starts of the client's, and no ends either, so they
 //! have a row of their own.
+//!
+//! And for a server that hangs in each run: more than `restarts` runs in a row
+//! that were up, and then left the root server's regular questions unanswered
+//! ([`End::worked_ms`]). It takes up to four times its `liveness_ms` to end
+//! one, so a window may never hold them all, and the server would be down for
+//! good without anybody saying so. A run ends the row if it answered for as
+//! long as the window, and as its `liveness_ms`. To have been up isn't enough:
+//! each of them was.
 //!
 //! **The backoff** is `backoff_ms`, twice that for the second end within the
 //! window, and so on, but at most the window. [`waits_ms`] is what they come
@@ -69,22 +77,26 @@ const MOST: usize = MAX_RESTARTS as usize;
 /// no time.
 pub fn waits_ms(b: &RestartBound) -> u64 {
     let record = Record::new(b, 1);
-    (1..=record.restarts).map(|n| record.wait(n)).sum()
+    (1..=record.restarts.into()).map(|n| record.wait(n)).sum()
 }
 
 /// The last and longest of them.
 pub fn longest_wait_ms(b: &RestartBound) -> u64 {
     let record = Record::new(b, 1);
-    record.wait(record.restarts)
+    record.wait(record.restarts.into())
 }
 
-/// What is remembered of an entry.
+/// What is remembered of an entry. There are many, on the boot thread's stack.
 #[derive(Clone, Copy, Debug)]
 struct Record {
     /// The bound: at most [`MAX_RESTARTS`], and the window scaled.
-    restarts: u32,
     window: u64,
-    backoff: u64,
+    backoff: u32,
+    restarts: u16,
+    /// How many runs in a row were up, and then stopped answering.
+    hung: u16,
+    /// A run that answers for so long ends that row. Scaled.
+    works: u64,
     /// The times of its last ends that count. The first `kept` are there,
     /// the oldest first.
     ends: [u64; MOST],
@@ -97,10 +109,13 @@ struct Record {
 
 impl Record {
     fn new(bound: &RestartBound, scale: u32) -> Record {
+        let window = u64::from(bound.window_ms) * u64::from(scale.max(1));
         Record {
-            restarts: bound.restarts.min(MAX_RESTARTS),
-            window: u64::from(bound.window_ms) * u64::from(scale.max(1)),
-            backoff: bound.backoff_ms.into(),
+            window,
+            backoff: bound.backoff_ms,
+            restarts: bound.restarts.min(MAX_RESTARTS) as u16,
+            hung: 0,
+            works: window,
             ends: [0; MOST],
             kept: 0,
             failed: 0,
@@ -112,7 +127,14 @@ impl Record {
     fn fail(&mut self) -> Option<Past> {
         self.failed = self.failed.saturating_add(1);
         let times = self.failed;
-        (times > self.restarts).then_some(Past::NotStarted { times })
+        (times > self.restarts.into()).then_some(Past::NotStarted { times })
+    }
+
+    /// A run that was up hung. How the entry is past its bound, if it is.
+    fn hang(&mut self) -> Option<Past> {
+        self.hung = self.hung.saturating_add(1);
+        let times = self.hung.into();
+        (self.hung > self.restarts).then_some(Past::NotAnswering { times })
     }
 
     /// An end at `now` that counts: how many there are within the window,
@@ -146,11 +168,13 @@ impl Record {
     /// The wait before the restart after the `n`th end, from 1.
     fn wait(&self, n: u32) -> u64 {
         let twice = 1u64.checked_shl(n.saturating_sub(1)).unwrap_or(u64::MAX);
-        self.backoff.saturating_mul(twice).min(self.window)
+        u64::from(self.backoff)
+            .saturating_mul(twice)
+            .min(self.window)
     }
 }
 
-/// The policy (module docs). It takes some 3 KiB.
+/// The policy (module docs). It takes some 3.3 KiB.
 #[derive(Clone, Debug)]
 pub struct Supervisor {
     of: PerEntry<Record>,
@@ -166,6 +190,8 @@ impl Supervisor {
             if let Some(bound) = &e.restart_bound {
                 *record = Record::new(bound, scale);
             }
+            let liveness = u64::from(e.liveness_ms.unwrap_or(0));
+            record.works = record.window.max(liveness * u64::from(scale.max(1)));
         }
         Supervisor { of, past: None }
     }
@@ -175,7 +201,7 @@ impl Supervisor {
         // Who starts it by hand lets it try anew. What it ended of within
         // the window still counts.
         let record = &mut self.of[end.run.entry];
-        (record.failed, record.ungranted) = (0, 0);
+        (record.failed, record.hung, record.ungranted) = (0, 0, 0);
         self.past = Some(past);
         lost(end)
     }
@@ -196,6 +222,9 @@ impl Policy for Supervisor {
         let record = &mut self.of[end.run.entry];
         if end.was_up {
             record.failed = 0;
+        }
+        if end.worked_ms.is_some_and(|ms| ms >= record.works) {
+            record.hung = 0;
         }
         match end.asked {
             AskedFor::Stop => return Verdict::GoOn,
@@ -224,12 +253,16 @@ impl Policy for Supervisor {
             Class::Restart => {}
         }
         let ends = record.count(now);
-        let failed = if end.was_up { None } else { record.fail() };
-        let past = (ends > record.restarts).then_some(Past::Ended {
+        let row = match end.how {
+            _ if !end.was_up => record.fail(),
+            How::Unanswering if end.worked_ms.is_some() => record.hang(),
+            _ => None,
+        };
+        let past = (ends > record.restarts.into()).then_some(Past::Ended {
             times: ends,
             within_ms: record.window,
         });
-        match past.or(failed) {
+        match past.or(row) {
             None => Verdict::Restart {
                 after_ms: record.wait(ends),
             },
@@ -243,7 +276,7 @@ impl Policy for Supervisor {
             true => 0,
             false => record.ungranted.saturating_add(1),
         };
-        record.ungranted > record.restarts
+        record.ungranted > record.restarts.into()
     }
 
     fn past(&self) -> Option<Past> {

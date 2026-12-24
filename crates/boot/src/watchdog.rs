@@ -18,7 +18,8 @@
 //! - **A driver that refuses to arm it** has it disarmed, and the node goes on
 //!   without one, for as long as that run lasts.
 //! - **A boot that may not restart the node** ([`crate::reboots`]) has each
-//!   run of the driver disarm it: the last boot may have armed it.
+//!   run of the driver disarm it: the last boot may have armed it. It goes on
+//!   without a driver that can't be kept running, which no other boot does.
 
 use crate::plan::Outcome;
 use crate::silence::{Call, Unanswered};
@@ -69,6 +70,8 @@ pub(crate) struct Watch {
     /// When it is due.
     at: u64,
     unanswered: Option<Unanswered>,
+    /// A run of the driver has disarmed it, and none was to arm it since.
+    off: bool,
 }
 
 impl Watch {
@@ -85,7 +88,19 @@ impl Watch {
             next: Next::Nothing,
             at: 0,
             unanswered: None,
+            off: false,
         }
+    }
+
+    /// Whether this boot may restart the node, and so wants it armed.
+    pub fn is_wanted(&self) -> bool {
+        self.may_arm
+    }
+
+    /// Whether the entry is the driver, and it may be armed for all that the
+    /// driver's runs have said.
+    pub fn may_reset(&self, entry: usize) -> bool {
+        self.entry == entry && !self.off
     }
 
     /// Whether this run of the driver is one that it doesn't know yet.
@@ -128,9 +143,15 @@ impl Watch {
             held: given.saturating_sub(self.at),
             within: self.within,
         };
+        let answered = !matches!(outcome, Outcome::NoAnswer | Outcome::Failed(_));
+        match self.next {
+            Next::Arm => self.off = false,
+            Next::Disarm if answered => self.off = true,
+            _ => {}
+        }
         let (next, at, news) = match (self.next, outcome) {
             (Next::Nothing, _) => return None,
-            (_, Outcome::NoAnswer | Outcome::Failed(_)) => {
+            _ if !answered => {
                 let silence = Unanswered::and(self.unanswered, call);
                 self.unanswered = Some(silence);
                 self.at = given.saturating_add(self.within);

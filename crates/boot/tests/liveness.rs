@@ -200,6 +200,58 @@ fn one_that_stops_in_each_run_stays_stopped() {
     assert_eq!(b.run_of("a"), 4);
 }
 
+/// A critical server that hangs in each of its runs has the node reboot, with
+/// production's limits too, whose ends lie too far apart for the window. The
+/// boot doesn't settle before that.
+#[test]
+fn one_that_always_hangs_has_the_node_reboot_whatever_its_limit() {
+    for liveness in [LIVENESS, 10_000, 20_000, 40_000, 100_000, 600_000] {
+        for (h, most) in [(None, 1), (Some(HOLDS[0]), SILENT_TIMES)] {
+            let mut e = critical(asked(after("a", &[])));
+            e.liveness_ms = Some(liveness as u32);
+            let mut b = Boot::new(vec![e]);
+            let mut never = |_, _, within| (Outcome::NoAnswer, within);
+            let mut held = again_and_again(h.unwrap_or(Holds { long: 0, after: 1 }));
+            let end = 100 * liveness;
+            let settled = drive(&mut b, end, None, &mut never, &mut held);
+            let what = format!("{liveness}, {h:?}: {:?}", b.log);
+            let at = said(&b, "boot stopped: a is critical", 0).expect(&what);
+            assert!(at <= 4 * (most + 2) * liveness, "{what}");
+            assert_eq!((settled, b.run_of("a")), (None, 4), "{what}");
+        }
+    }
+}
+
+/// It answers for a while in each run, and then hangs.
+#[test]
+fn a_run_that_worked_for_a_while_ends_the_row_of_those_that_hang() {
+    const LIMIT: u64 = 20_000;
+    // As long as the default bound's window, or not quite.
+    for (works, halts) in [(10_000, true), (50_000, true), (66_000, false)] {
+        let mut e = critical(asked(after("a", &[])));
+        e.liveness_ms = Some(LIMIT as u32);
+        let mut b = Boot::new(vec![e]);
+        let (mut run_of, mut since) = (0, 0);
+        let mut answers = |now, run: Run, within| {
+            if run.run != run_of {
+                (run_of, since) = (run.run, now);
+            }
+            match now < since + works {
+                true => (Outcome::Done, 0),
+                false => (Outcome::NoAnswer, within),
+            }
+        };
+        drive(&mut b, 3_600_000, None, &mut answers, &mut never_held);
+        let halted = said(
+            &b,
+            "a stopped answering 4 times in a row, and is critical",
+            0,
+        );
+        assert_eq!(halted.is_some(), halts, "works for {works}: {:?}", b.log);
+        assert_eq!(b.run_of("a") == 4, halts);
+    }
+}
+
 /// An ask that fails at once is one that went unanswered, and the next one
 /// doesn't follow at once.
 #[test]
