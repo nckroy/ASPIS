@@ -52,3 +52,11 @@ path = "tests/grammar.rs"
 [[test]]
 name = "write"
 path = "tests/write.rs"
+
+[[test]]
+name = "check"
+path = "tests/check.rs"
+
+[[test]]
+name = "octets"
+path = "tests/octets.rs"
