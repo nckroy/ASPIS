@@ -17,6 +17,7 @@ use std::rc::{Rc, Weak};
 
 use aspis_call::authorize::Bootstrap;
 use aspis_call::limits::{Bound, Limits, Served as Serves, Table};
+use aspis_call::loans::Loan;
 use aspis_interfaces::aspis::bind::grants::v1 as grants;
 use aspis_interfaces::aspis::rpc::peers::v1 as peers;
 use aspis_net::locator::Locator;
@@ -25,12 +26,14 @@ use aspis_rpc::calls::limits::WORKERS;
 use aspis_rpc::calls::{Done, Held, Job, Served};
 use aspis_rpc::peers::{Answer, Outgoing, Peers, Question, Turn as EngineTurn};
 use aspis_rpc::threads::{
-    ASKS, Engine, Nodes, Outside, Parts, REPLIES, Rooms, SLOTS, WAKES, Worker,
+    ASKS, Engine, First, Nodes, Outside, Parts, REPLIES, Rooms, SLOTS, WAKES, Worker,
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::kernel::RecvError;
 use aspis_session::testing::{Node, Thread};
-use aspis_session::{Buffer, Kernel, Parts as ServerParts, Server, Session, Space, Stop, Turn};
+use aspis_session::{
+    Buffer, Kernel, LongParts, Parts as ServerParts, Server, Session, Space, Stop, Turn, Want,
+};
 use idl_rt::cap::Rights;
 use idl_rt::channel::{CallOptions, Deadline};
 use idl_rt::view::Unknown;
@@ -45,6 +48,9 @@ pub const MS: u64 = 1_000_000;
 const FAR: u64 = 5;
 /// The pages of each buffer and room.
 const PAGES: usize = 4;
+/// Those of a buffer for the answer to a first call, with its reply's other
+/// fields, and of one for its request.
+const FIRST: [usize; 2] = [49, 8];
 
 const NOW: CallOptions = CallOptions {
     deadline: Deadline::Inherit,
@@ -57,7 +63,7 @@ type E = Engine<'static, Thread, Room, StandIn>;
 static PEERS: [Serves; 1] = Nodes::<Thread>::SERVED;
 
 const LIMITS: Limits = Limits {
-    slots: 60,
+    slots: 52,
     grants: 3,
     issued: 0,
     streams: Bound { floor: 0, max: 0 },
@@ -70,6 +76,10 @@ const LIMITS: Limits = Limits {
     marks_per_badge: 0,
     ..desk::LIMITS
 };
+
+/// The longest request of a first call, with what is around it.
+const JOINS: usize = FIRST[1] * 4_096 + 256;
+pub type Joiner = Session<'static, Thread, JOINS>;
 
 /// The workers' rooms.
 #[derive(Clone)]
@@ -152,6 +162,7 @@ pub struct Site {
     k: Thread,
     bell: Thread,
     wakes: CSlot,
+    changed: CSlot,
     engine: RefCell<E>,
     /// The engine's slots, and how many were free at first.
     pub space: &'static Space,
@@ -223,9 +234,30 @@ impl Site {
         &self.threads
     }
 
+    /// The eventcount of `wait_points`.
+    pub fn changed(&self) -> u64 {
+        self.k.count(self.changed).unwrap()
+    }
+
     /// Slots of the engine's that are taken.
     pub fn slots(&self) -> u64 {
         self.free - self.space.available()
+    }
+
+    /// The same session, with what a first call needs. `slot` is the first of
+    /// two for the client's buffer.
+    pub fn first_calls(&self, client: &mut Client, slot: u64) -> peers::Client<Joiner> {
+        let mut peers = self.bound::<JOINS>(client, 1, None);
+        let (k, at) = (&client.k, client.k.slot(slot));
+        k.memory(at, FIRST[1] + 1);
+        let window = k.map(at, 0, FIRST[1] as u64 + 1, true).unwrap();
+        let long = aspis_session::Long {
+            copier: k.copier(FIRST[0] as u64 + 1),
+            answer: Vec::leak(vec![0; FIRST[0] * 4_096]),
+            out: Some(Buffer::new(k, client.process.space, at, window).unwrap()),
+        };
+        assert!(peers.channel.set_long(Some(long)).is_none());
+        peers
     }
 
     /// Gives a client a session of `aspis.rpc.peers/1`, under a grant with
@@ -236,6 +268,15 @@ impl Site {
         number: u32,
         only: Option<[u8; 32]>,
     ) -> peers::Client<Session<'static, Thread>> {
+        self.bound(client, number, only)
+    }
+
+    fn bound<const N: usize>(
+        &self,
+        client: &mut Client,
+        number: u32,
+        only: Option<[u8; 32]>,
+    ) -> peers::Client<Session<'static, Thread, N>> {
         let (made, k) = {
             let mut server = self.server.borrow_mut();
             let (core, port) = server.split();
@@ -253,7 +294,7 @@ impl Site {
             ..aspis_session::Want::all(&peers::META, "client")
         };
         let until = aspis_session::Until::At(self.node.now() + 1_000);
-        let channel = b.bind(&want, until).unwrap();
+        let channel = b.bind_with(&want, until).unwrap();
         drop(b);
         space.discard(ck, grant);
         peers::Client { channel }
@@ -332,6 +373,8 @@ pub struct Town {
     pub sides: Vec<Rc<Site>>,
     /// The manager at each node.
     pub managers: Vec<Desk>,
+    /// What answers others' first calls.
+    pub office: Desk,
 }
 
 impl Town {
@@ -349,6 +392,7 @@ impl Town {
             node: node.clone(),
             sides: Vec::new(),
             managers: Vec::new(),
+            office: Desk::wide(&node, desk::Loop::Turn, desk::SHARES),
         };
         for (i, who) in both.into_iter().enumerate() {
             let mut locator = Locator::new(MS * 1_000);
@@ -356,7 +400,9 @@ impl Town {
             let there = address(1 - i as u16);
             locator.configure(other, location(there)).unwrap();
             let manager = Desk::far(&node);
-            let site = town.site(who, address(i as u16), locator, &manager);
+            // The first node is the realm's CA.
+            let office = (i == 0).then_some(&town.office);
+            let site = town.site((who, office), address(i as u16), locator, &manager);
             town.net.sites.borrow_mut().push(site.clone());
             town.sides.push(site);
             town.managers.push(manager);
@@ -366,7 +412,7 @@ impl Town {
 
     fn site(
         &self,
-        who: &'static Who,
+        (who, office): (&'static Who, Option<&Desk>),
         at: SocketAddr,
         locator: Locator,
         manager: &Desk,
@@ -380,7 +426,10 @@ impl Town {
         // The fake has 128 for a process.
         let mine = part(26);
         let theirs: [_; WORKERS] = std::array::from_fn(|_| part(SLOTS));
-        let mains = part(u64::from(LIMITS.slots) + 2);
+        let mains = part(u64::from(LIMITS.slots) + 4);
+        // A buffer for the main thread's answers to each client, each with a
+        // copy that is out.
+        let lent = part(6);
 
         // The slots below are what the program has from the start.
         let mut last = 0;
@@ -398,18 +447,34 @@ impl Town {
         k.reply_object(reply);
         let replies: Vec<CSlot> = (0..REPLIES).map(|_| fixed()).collect();
         replies.iter().for_each(|r| k.reply_object(*r));
-        let mut buffer = || {
+        let mut buffer = |space, pages| {
             let at = fixed();
-            k.memory(at, PAGES);
-            let w = k.map(at, 0, PAGES as u64, true).unwrap();
-            Buffer::new(&k, mine, at, w).unwrap()
+            k.memory(at, pages);
+            let w = k.map(at, 0, pages as u64, true).unwrap();
+            Buffer::new(&k, space, at, w).unwrap()
         };
-        let answers = (0..2).map(|_| buffer()).collect();
-        let requests = (0..WORKERS).map(|_| buffer()).collect();
+        let answers = (0..2).map(|_| buffer(mine, FIRST[0])).collect();
+        let requests = (0..WORKERS).map(|_| buffer(mine, PAGES)).collect();
+        let long = LongParts {
+            // It copies a request at once.
+            copier: k.copier(FIRST[1] as u64 + 2),
+            room: Vec::leak(vec![0; FIRST[1] * 4_096 + 64]),
+            buffers: Vec::leak((0..LIMITS.grants).map(|_| buffer(lent, FIRST[0])).collect()),
+            loans: Vec::leak(vec![Loan::Lost; LIMITS.grants as usize]),
+            shares: Table {
+                total: LIMITS.grants.into(),
+                floor: 1,
+                max: 1,
+            },
+        };
+        let first = First {
+            copier: k.copier(PAGES as u64 + 1),
+            request: buffer(mains, FIRST[1]),
+        };
         let (receive, takes) = ([(); 3].map(|()| fixed()), [(); 3].map(|()| fixed()));
 
         // The manager's grant for the one peer there is.
-        let grant = {
+        let minter = |manager: &Desk| {
             let mut server = manager.server.borrow_mut();
             let (core, port) = server.split();
             let made = core.issue_minter(port).unwrap().cap;
@@ -418,7 +483,18 @@ impl Town {
             manager.process.space.discard(&manager.k, made);
             minter
         };
-        let grant = mint(&k, mine, grant, (1, &COUNTER.id, None), true);
+        // And for others' first calls, which its first method stands for.
+        let office = office.map(|office| {
+            let of = mint(&k, mine, minter(office), (1, &COUNTER.id, None), false);
+            let caller = desk::caller(&k, mine, desk::PREFIXES[2]);
+            let mut b = aspis_session::Binder::new(&caller, of);
+            let until = aspis_session::Until::At(node.now() + 1_000);
+            let office = b.bind(&Want::all(&COUNTER, "first"), until).unwrap();
+            drop(b);
+            mine.discard(&k, of);
+            office.into_cap()
+        });
+        let grant = mint(&k, mine, minter(manager), (1, &COUNTER.id, None), true);
         let mut to = [None; 8];
         to[0] = Some(grant);
         let served = Served {
@@ -451,7 +527,8 @@ impl Town {
             rooms: room.clone(),
             changed,
         };
-        let engine = Engine::new(has, quic, locator, vec![served]).unwrap();
+        let mut engine = Engine::new(has, quic, locator, vec![served]).unwrap();
+        engine.serve_first_calls(office);
         let threads: Vec<Thread> = (0..WORKERS).map(|_| node.thread(&k)).collect();
         let workers = std::array::from_fn(|i| {
             let caller = desk::caller(&threads[i], theirs[i], desk::PREFIXES[0]);
@@ -461,14 +538,14 @@ impl Town {
 
         let main = node.thread(&k);
         let caller = desk::caller(&main, mains, desk::PREFIXES[1]);
-        let service = Nodes::new(caller.clone(), asks, takes, seen);
+        let service = Nodes::new(caller.clone(), asks, takes, seen, first);
         let parts = ServerParts {
             endpoint: desk,
             reply,
             limits: LIMITS,
             epoch: 0,
             served: &PEERS,
-            long: None,
+            long: Some(long),
         };
         let server = Core::start(parts, &caller, Bootstrap).unwrap();
         let net = Rc::downgrade(&self.net);
@@ -479,6 +556,7 @@ impl Town {
             bell: node.thread(&k),
             k,
             wakes,
+            changed,
             engine: RefCell::new(engine),
             space: mine,
             free: mine.available(),
@@ -505,8 +583,9 @@ impl Town {
             let site = of.upgrade().unwrap();
             let mut service = site.service.borrow_mut();
             let mut server = site.server.borrow_mut();
+            let mut answer = vec![0; FIRST[0] * 4_096];
             loop {
-                match server.turn(&mut *service, &mut [0; 960]) {
+                match server.turn(&mut *service, &mut answer) {
                     Turn::Message => {}
                     Turn::Stop(Stop::Canceled) => return,
                     t => panic!("{t:?}"),

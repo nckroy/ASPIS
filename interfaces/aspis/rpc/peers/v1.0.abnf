@@ -43,6 +43,106 @@ m-wait-points--rep---tail = tail-count *m-wait-points--rep---opt
     ; constraint: exactly tail-count m-wait-points--rep---opt elements
 m-wait-points--rep---opt = m-wait-points--rep---unknown
 
+; method 4 "first_chain": the request, strict
+m-first-chain--req = t-address %x00.00.00.00
+
+; method 4 "first_chain": the reply
+m-first-chain--rep = m-first-chain--rep--server m-first-chain--rep--ca m-first-chain--rep--root m-first-chain--rep---tail
+m-first-chain--rep--server = m-first-chain--rep--server---len *10240OCTET
+    ; constraint: exactly m-first-chain--rep--server---len octets
+m-first-chain--rep--server---len = len32
+    ; constraint: at most 10240
+m-first-chain--rep--ca = m-first-chain--rep--ca---len *10240OCTET
+    ; constraint: exactly m-first-chain--rep--ca---len octets
+m-first-chain--rep--ca---len = len32
+    ; constraint: at most 10240
+m-first-chain--rep--root = m-first-chain--rep--root---len *10240OCTET
+    ; constraint: exactly m-first-chain--rep--root---len octets
+m-first-chain--rep--root---len = len32
+    ; constraint: at most 10240
+m-first-chain--rep---unknown = m-first-chain--rep---unknown-tag octets
+m-first-chain--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-first-chain--rep---tail = tail-count *m-first-chain--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-first-chain--rep---opt elements
+m-first-chain--rep---opt = m-first-chain--rep---unknown
+
+; method 5 "first_call": the request, strict
+m-first-call--req = m-first-call--req--request %x00.00.00.00
+m-first-call--req--request = m-first-call--req--request---len *32768OCTET
+    ; constraint: exactly m-first-call--req--request---len octets
+m-first-call--req--request---len = len32
+    ; constraint: at most 32768
+
+; method 5 "first_call": the reply
+m-first-call--rep = bool m-first-call--rep--answer m-first-call--rep---tail
+m-first-call--rep--answer = m-first-call--rep--answer---len *196608OCTET
+    ; constraint: exactly m-first-call--rep--answer---len octets
+m-first-call--rep--answer---len = len32
+    ; constraint: at most 196608
+m-first-call--rep---unknown = m-first-call--rep---unknown-tag octets
+m-first-call--rep---unknown-tag = %x00 %x03-FF / %x01-FF OCTET
+    ; constraint: at least 3
+m-first-call--rep---tail = tail-count *m-first-call--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-first-call--rep---opt elements
+m-first-call--rep---opt = m-first-call--rep---unknown
+
+; error "not_yet": its detail
+e-not-yet = e-not-yet---tail
+e-not-yet---unknown = e-not-yet---unknown-tag octets
+e-not-yet---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-not-yet---tail = tail-count *e-not-yet---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-not-yet---opt elements
+e-not-yet---opt = e-not-yet---unknown
+
+; error "no_place": its detail
+e-no-place = e-no-place---tail
+e-no-place---unknown = e-no-place---unknown-tag octets
+e-no-place---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-place---tail = tail-count *e-no-place---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-place---opt elements
+e-no-place---opt = e-no-place---unknown
+
+; error "no_connection": its detail
+e-no-connection = e-no-connection---tail
+e-no-connection---unknown = e-no-connection---unknown-tag octets
+e-no-connection---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-connection---tail = tail-count *e-no-connection---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-connection---opt elements
+e-no-connection---opt = e-no-connection---unknown
+
+; error "no_answer": its detail
+e-no-answer = e-no-answer---tail
+e-no-answer---unknown = e-no-answer---unknown-tag octets
+e-no-answer---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-no-answer---tail = tail-count *e-no-answer---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-no-answer---opt elements
+e-no-answer---opt = e-no-answer---unknown
+
+; error "bad_certificate": its detail
+e-bad-certificate = e-bad-certificate---tail
+e-bad-certificate---unknown = e-bad-certificate---unknown-tag octets
+e-bad-certificate---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-bad-certificate---tail = tail-count *e-bad-certificate---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-bad-certificate---opt elements
+e-bad-certificate---opt = e-bad-certificate---unknown
+
+; address
+t-address = t-address--ip u16
+t-address--ip = 16u8
+
 ; node_state
 t-node-state = u8
 
