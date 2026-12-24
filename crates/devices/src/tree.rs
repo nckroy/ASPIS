@@ -4,7 +4,7 @@
 //! The devices in the flattened device tree (ADR 0075, rule 1; Devicetree
 //! Specification 0.4).
 //!
-//! It knows three devices, by their `compatible` strings, and ignores all
+//! It knows four devices, by their `compatible` strings, and ignores all
 //! others:
 //!
 //! | `compatible` | Device | Entry |
@@ -12,12 +12,24 @@
 //! | `pci-host-ecam-generic` | A PCIe host bridge | `pcie` |
 //! | `gpio-keys`, with a key of code 116 on an `arm,pl061` | The power key | `power-key` |
 //! | `arm,sbsa-gwdt` | The watchdog | `watchdog` |
+//! | `arm,pl031` | The real-time clock | `pl031` |
+//!
+//! The clock's interrupt, an alarm, is left out: its driver sets none, and an
+//! interrupt that nobody waits for would only be one more thing to be wrong.
 //!
 //! **Only children of the root are looked at.** Their addresses are the
 //! processor's, while a deeper node's go through its parents' `ranges`,
 //! which QEMU's tree has no use for.
 //!
-//! **A node whose `status` isn't `okay` doesn't count.** A known device whose
+//! **A node whose `status` isn't `okay` doesn't count,** with one exception:
+//! the clock of QEMU's `virt` machine, by the root's `compatible`. The
+//! firmware there, EDK2, keeps the clock for its runtime services, and marks
+//! the node `disabled` so that no system takes a driver to it. ASPIS never
+//! calls those services (ADR 0039), so nobody else uses the clock. On any
+//! other machine a clock that is `disabled` may have no power, and a read of
+//! its registers could stop the node.
+//!
+//! **What is left out is said.** A known device whose
 //! node doesn't make sense is left out, and [`Tree::skipped`] says why, so
 //! that one bad node can't hide the others.
 //!
@@ -51,6 +63,8 @@ pub const MAX_NAME: usize = 64;
 const BUS_BITS: u8 = 20;
 /// The part of the bridge's memory window that BARs get: 16 MiB.
 const WINDOW_BITS: u8 = 24;
+/// QEMU's `virt` machine, as its tree's root says.
+const QEMU: &str = "linux,dummy-virt";
 /// The power key's code, Linux's `KEY_POWER`.
 const KEY_POWER: u32 = 116;
 /// The PL061's pin that the power key is on. Its driver knows no other: the
@@ -105,6 +119,7 @@ pub enum Kind {
     Bridge,
     PowerKey,
     Watchdog,
+    Clock,
 }
 
 impl Kind {
@@ -114,6 +129,7 @@ impl Kind {
             Kind::Bridge => entries::PCIE,
             Kind::PowerKey => entries::POWER_KEY,
             Kind::Watchdog => entries::WATCHDOG,
+            Kind::Clock => entries::PL031,
         }
     }
 }
@@ -200,7 +216,7 @@ impl Tree {
     pub fn asks(&self) -> impl Iterator<Item = Ask> + '_ {
         let first = |kind| self.devices().iter().find(move |d| d.kind == kind);
         let bridge = self.bridge().map(|b| (Kind::Bridge, &b.resources));
-        let others = [Kind::PowerKey, Kind::Watchdog]
+        let others = [Kind::PowerKey, Kind::Watchdog, Kind::Clock]
             .into_iter()
             .filter_map(move |kind| Some((kind, &first(kind)?.resources)));
         bridge.into_iter().chain(others).map(|(kind, r)| Ask {
@@ -219,10 +235,11 @@ pub fn read(octets: &[u8]) -> Result<Tree, TreeError> {
     let root = tree.find_node("/").ok_or(TreeError::Structure)?;
     let mut out = Tree::EMPTY;
     for node in root.children() {
-        if node.name == "chosen" || !enabled(node) {
+        let is = |name| compatible(node, name);
+        let hidden = is("arm,pl031") && compatible(root, QEMU) && disabled(node);
+        if node.name == "chosen" || !(enabled(node) || hidden) {
             continue;
         }
-        let is = |name| compatible(node, name);
         let found = if is("pci-host-ecam-generic") {
             match bridge(root, node)? {
                 _ if out.bridge.is_some() => Err((Kind::Bridge, Why::Second)),
@@ -240,6 +257,13 @@ pub fn read(octets: &[u8]) -> Result<Tree, TreeError> {
                     resources,
                 })
                 .map_err(|why| (Kind::Watchdog, why))
+        } else if is("arm,pl031") {
+            registers(node, 1)
+                .map(|resources| Device {
+                    kind: Kind::Clock,
+                    resources,
+                })
+                .map_err(|why| (Kind::Clock, why))
         } else if is("gpio-keys") {
             match power_key(root, node) {
                 None => continue,
@@ -274,6 +298,10 @@ fn cell(node: FdtNode<'_, '_>, name: &str) -> Option<u32> {
 
 fn enabled(node: FdtNode<'_, '_>) -> bool {
     dt::is_enabled(property(node, "status"))
+}
+
+fn disabled(node: FdtNode<'_, '_>) -> bool {
+    property(node, "status") == Some(b"disabled\0")
 }
 
 fn compatible(node: FdtNode<'_, '_>, name: &str) -> bool {
@@ -324,15 +352,21 @@ fn interrupt(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>) -> Option<Interrupt> 
     })
 }
 
-/// The resources of a device with `frames` sets of registers and one
-/// interrupt.
-fn plain(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
+/// The resources of a device with `frames` sets of registers, whose driver
+/// has no use for an interrupt.
+fn registers(node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
     let mut out = Resources::NONE;
     for i in 0..frames {
         let (base, size) = register(node, i).ok_or(Why::Registers)?;
         let region = region(base, size).ok_or(Why::Registers)?;
         out.memory.push(region).map_err(|_| Why::Registers)?;
     }
+    Ok(out)
+}
+
+/// The same with the device's one interrupt.
+fn plain(root: FdtNode<'_, '_>, node: FdtNode<'_, '_>, frames: usize) -> Result<Resources, Why> {
+    let mut out = registers(node, frames)?;
     let interrupt = interrupt(root, node).ok_or(Why::Interrupt)?;
     out.interrupts.push(interrupt).map_err(|_| Why::Interrupt)?;
     Ok(out)

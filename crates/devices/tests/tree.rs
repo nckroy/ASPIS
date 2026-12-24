@@ -60,7 +60,7 @@ fn qemus_trees() {
         assert_eq!(bus.window_bus, 0x1000_0000);
         assert_eq!(bus.window_size, 16 << 20);
         let asks: Vec<Ask> = t.asks().collect();
-        assert_eq!(asks.len(), 2 + usize::from(watchdog));
+        assert_eq!(asks.len(), 3 + usize::from(watchdog));
         // The configuration space of bus 0, and the window.
         let memory = [region(0x40_1000_0000, 20), region(0x1000_0000, 24)];
         asks_for(&asks[0], "pcie", &memory, &[], Some((0, 0xff)));
@@ -71,6 +71,9 @@ fn qemus_trees() {
             let frames = [region(0x0f00_1000, 12), region(0x0f00_0000, 12)];
             asks_for(&asks[2], "watchdog", &frames, &[spi(10, false)], None);
         }
+        // The clock comes last, and its alarm isn't asked for.
+        let pl031 = [region(0x0901_0000, 12)];
+        asks_for(asks.last().unwrap(), "pl031", &pl031, &[], None);
         // QEMU pads its tree to 1 MiB.
         let mut padded = tree.to_vec();
         padded.resize(1 << 20, 0);
@@ -162,8 +165,14 @@ impl Builder {
 
 /// A tree whose root has the usual cells and a GIC, and `inside`.
 fn tree(inside: impl FnOnce(&mut Builder)) -> Vec<u8> {
+    tree_of("a,board", inside)
+}
+
+/// The same of this machine.
+fn tree_of(machine: &str, inside: impl FnOnce(&mut Builder)) -> Vec<u8> {
     let mut b = Builder::default();
     b.node("", |b| {
+        b.prop("compatible", &[machine.as_bytes(), &[0]].concat());
         b.cells("#address-cells", &[2]).cells("#size-cells", &[2]);
         b.cells("interrupt-parent", &[1]);
         b.node("intc", |b| {
@@ -366,6 +375,77 @@ fn the_power_key() {
     // No key of that code is no device at all.
     let none = tree::read(&keys(117, &[2, 3, 0], b"okay\0")).unwrap();
     assert_eq!((none.devices(), none.skipped()), (&[][..], &[][..]));
+}
+
+#[test]
+fn the_clock() {
+    let clock_of = |machine: &str, inside: &dyn Fn(&mut Builder)| {
+        let t = tree_of(machine, |b| {
+            b.node("pl031", |b| {
+                b.prop("compatible", b"arm,pl031\0arm,primecell\0");
+                inside(b);
+            });
+        });
+        tree::read(&t).unwrap()
+    };
+    let clock = |inside: &dyn Fn(&mut Builder)| clock_of("a,board", inside);
+    let reg = |cells: &'static [u32]| {
+        clock(&move |b| {
+            b.cells("reg", cells);
+        })
+    };
+    const PAGE: &[u32] = &[0, 0x1000, 0, 0x1000];
+    let good = reg(PAGE);
+    assert_eq!(good.skipped(), []);
+    let asks: Vec<Ask> = good.asks().collect();
+    assert_eq!(asks.len(), 1);
+    asks_for(&asks[0], "pl031", &[region(0x1000, 12)], &[], None);
+    // An alarm that makes no sense harms nothing.
+    let alarm = clock(&|b| {
+        b.cells("reg", PAGE).cells("interrupts", &[0, 2]);
+    });
+    assert_eq!(alarm, good);
+
+    // No registers; half of an entry; less than a page; an odd size; no
+    // multiple of its size.
+    let bad = [(Kind::Clock, Why::Registers)];
+    let none = clock(&|_| {});
+    let others = [
+        reg(&PAGE[..2]),
+        reg(&[0, 0x1000, 0, 0x800]),
+        reg(&[0, 0, 0, 0x3000]),
+        reg(&[0, 0x1000, 0, 0x2000]),
+    ];
+    for t in others.iter().chain([&none]) {
+        assert_eq!((t.skipped(), t.asks().count()), (&bad[..], 0));
+    }
+    // One that is off, and a tree without one, are no device at all. QEMU's
+    // firmware says of a good one that it is off.
+    let status = |machine: &str, status: &[u8]| {
+        clock_of(machine, &|b| {
+            b.cells("reg", PAGE).prop("status", status);
+        })
+    };
+    const QEMU: &str = "linux,dummy-virt";
+    assert_eq!(status(QEMU, b"disabled\0"), good);
+    for t in [
+        status("a,board", b"disabled\0"),
+        status("linux,dummy-virt-2", b"disabled\0"),
+        status(QEMU, b"fail\0"),
+        tree::read(&tree(|_| {})).unwrap(),
+    ] {
+        assert_eq!((t.skipped(), t.asks().count()), (&[][..], 0));
+    }
+    // No other device is taken for on when it is off.
+    let watchdog = tree_of(QEMU, |b| {
+        b.node("watchdog", |b| {
+            b.prop("compatible", b"arm,sbsa-gwdt\0");
+            b.cells("reg", &[0, 0x1000, 0, 0x1000, 0, 0x2000, 0, 0x1000]);
+            b.cells("interrupts", &[0, 1, 4]);
+            b.prop("status", b"disabled\0");
+        });
+    });
+    assert_eq!(tree::read(&watchdog).unwrap().asks().count(), 0);
 }
 
 /// A disabled node, a node below the first level, and `/chosen` count for
