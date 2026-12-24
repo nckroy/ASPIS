@@ -24,7 +24,9 @@ use aspis_policy_load::{
 };
 use aspis_rt::heap::{Arenas, Clearing, Counted, ThreadPointer};
 use aspis_rt::thread::{install_main_stack, stack_left};
-use cedar_policy::{Authorizer, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request};
+use cedar_policy::{
+    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, Request,
+};
 
 /// As the policy decision point's (`pdp/src/main.rs`).
 const HEAP: usize = 24 << 20;
@@ -39,14 +41,6 @@ const LARGE_TIME: Duration = Duration::from_secs(1);
 #[global_allocator]
 static ALLOCATOR: Clearing<Counted<Arenas<ThreadPointer, HEAP, 0>>> =
     Clearing::new(Counted::new(Arenas::new()));
-
-/// Octets of heap: one load, all that is kept, what the word finder keeps
-/// for good, all three, and one request.
-const LOAD: usize = 11_100_000;
-const KEPT: usize = 10_500_000;
-const FINDER: usize = 2_100_000;
-const TOGETHER: usize = 23_700_000;
-const REQUEST_HEAP: usize = 6_200_000;
 
 const CASES: &[(&str, fn())] = &[
     ("first load", first),
@@ -80,6 +74,7 @@ const CASES: &[(&str, fn())] = &[
     ("records of one member", || {
         loaded(&records(WORDS), LOAD);
     }),
+    ("deep expressions of each sort", deep),
     ("each pair of words", pairs),
     ("a full set, then the worst load", || full(&records(WORDS))),
     ("a full set of lists", || full(&flat(WORDS))),
@@ -137,6 +132,24 @@ fn refused(text: &str) {
     match answer {
         Err(Refused::Unreadable(why)) => say(&format!("    refused: {why:.90}")),
         other => panic!("{other:?}"),
+    }
+}
+
+/// The deepest that is accepted, with a decision, and as deep as the words let
+/// it be. That the stack is enough is the result.
+fn deep() {
+    for &nest in NESTS {
+        let mut p = warm();
+        let mut load = |n| p.load(Kind::Policy, "p", &nested(nest, n)).is_ok();
+        let times = (1..=DEPTH).rev().find(|&n| load(n));
+        let context = context("{}").unwrap();
+        measured("the decision", REQUEST_HEAP, || {
+            answer(&p, &request_of(context))
+        });
+        p.remove("p");
+        let load = || p.load(Kind::Policy, "p", &nested_most(nest));
+        let answer = measured("the deepest", LOAD, load);
+        say(&format!("    {nest:?}: {times:?} times, and {answer:.90?}"));
     }
 }
 
@@ -275,18 +288,19 @@ fn large() {
     }
 }
 
-fn request_of(text: &str) -> Request {
+fn request_of(context: Context) -> Request {
     #[expect(clippy::disallowed_methods, reason = "a constant")]
     let kind: EntityTypeName = "A".parse().unwrap();
     let uid = |id| EntityUid::from_type_name_and_id(kind.clone(), EntityId::new(id));
-    let context = context(text).unwrap();
     Request::new(uid("a"), uid("b"), uid("c"), context, None).unwrap()
 }
 
 /// From the request's octets, as they come, to the answer.
 fn decide(p: &Policies, text: &str) {
     let what = "a decision with the largest request";
-    measured(what, REQUEST_HEAP, || answer(p, &request_of(text)));
+    measured(what, REQUEST_HEAP, || {
+        answer(p, &request_of(context(text).unwrap()))
+    });
 }
 
 fn answer(p: &Policies, request: &Request) {
@@ -304,7 +318,7 @@ fn in_time(most: Duration, slow: &Slow) {
         let answer = p.load(Kind::Policy, &n.to_string(), text);
         assert_eq!(answer, Ok(()), "{}", slow.name);
     }
-    let request = request_of(&slow.context);
+    let request = request_of(context(&slow.context).unwrap());
     let start = Instant::now();
     measured(&slow.name, REQUEST_HEAP, || answer(&p, &request));
     let took = start.elapsed();
