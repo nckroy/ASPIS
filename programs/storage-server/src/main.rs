@@ -54,6 +54,7 @@
 
 mod ear;
 mod kernel;
+mod long;
 
 #[cfg(aspis_test_build)]
 use core::cell::Cell;
@@ -65,10 +66,10 @@ use core::marker::PhantomData;
 use aspis_boot::check::{CACHE_MEMORY, CACHE_PAGER, CACHE_ROW_BITS, LIFECYCLE_OFFER};
 #[cfg(aspis_test_build)]
 use aspis_boot::env;
-use aspis_call::MAX_INLINE;
 use aspis_call::authorize::Bootstrap;
 use aspis_call::badge::Badge;
 use aspis_call::grants::Groups;
+use aspis_call::loans::Loan;
 use aspis_call::server::Issue;
 use aspis_call::session::Object;
 use aspis_driver::storage::{EAR, SHARE};
@@ -86,7 +87,7 @@ use aspis_rt::start::Start;
 use aspis_rt::untyped::{Object as Kind, Pool};
 use aspis_rt::window::Only;
 use aspis_session::memory::{Lock, Pager};
-use aspis_session::{Kernel as _, Parts, Rt, Turn, Until};
+use aspis_session::{Kernel as _, LongParts, Parts, Rt, Turn, Until};
 use aspis_storage::calls::{self, Driver, Limit, MEMORY_MS, ROOT_MS};
 use aspis_storage::disk::{Disk, Line, Volume};
 use aspis_storage::ear::{Asked, Seen};
@@ -100,7 +101,7 @@ use aspis_storage::start::{self, Begun};
 #[cfg(aspis_test_build)]
 use aspis_storage::test_start::{self, Drawn, Stream, Value};
 use aspis_storage::volume::{MAX_BLOCKS, Room};
-use aspis_storage::wire::{LIFECYCLE, LIMITS, SEQUENCE, SERVED, Sessions};
+use aspis_storage::wire::{BUFFERS, LIFECYCLE, LIMITS, LONG, SEQUENCE, SERVED, Sessions};
 #[cfg(aspis_test_build)]
 use aspis_store::Error;
 use aspis_store::cache::Tag;
@@ -462,12 +463,23 @@ fn run<'a, 'p: 'a>(
     if let Some(lender) = &mut memory_server {
         server.lends(lender);
     }
+    let (room, answer) = (take(&long::ROOM), take(&long::ANSWER));
+    touch(room);
+    touch(answer);
+    let (copier, mut buffers) = (long::copier(p), long::buffers(p));
+    let mut loans = [Loan::Free; long::COUNT];
     let parts = Parts {
         endpoint,
         reply: p.make(Kind::Reply),
         limits: LIMITS,
         epoch: p.run,
-        long: None,
+        long: Some(LongParts {
+            copier,
+            room,
+            buffers: &mut buffers,
+            loans: &mut loans,
+            shares: BUFFERS,
+        }),
         served: &SERVED,
     };
     let mut sessions: Sessions<'_> = match Sessions::start(parts, p.caller, Bootstrap) {
@@ -493,7 +505,7 @@ fn run<'a, 'p: 'a>(
     if let Err(e) = root(p, |until| manager.ready(until)) {
         panic!("ready: {e:?}");
     }
-    serve(p, &mut server, &mut sessions)
+    serve(p, &mut server, &mut sessions, answer)
 }
 
 /// The server's loop, for good.
@@ -501,8 +513,8 @@ fn serve(
     p: &Process<'_, '_>,
     server: &mut Server<'_, '_, impl Machine>,
     sessions: &mut Sessions<'_>,
+    answer: &mut [u8; LONG],
 ) -> ! {
-    let mut buf = [0; MAX_INLINE];
     let (mut longest, mut deaf) = (LONG_TURN_MS, LONG_TURN_MS);
     loop {
         if server.longest() > longest {
@@ -517,8 +529,12 @@ fn serve(
             Step::Receive { until } => {
                 // The first count of that millisecond, or one after it.
                 let count = |ms: u64| p.caller.timing.counts(ms.saturating_mul(1_000_000));
-                match sessions.turn_until(server, &mut buf, until.map(count)) {
-                    Turn::Message => server.message(),
+                match sessions.turn_until(server, answer, until.map(count)) {
+                    Turn::Message => {
+                        // It may have made or ended a grant.
+                        server.grants(&sessions.split().0.registry().roles());
+                        server.message();
+                    }
                     Turn::Advance(_) => server.rung(),
                     Turn::TimedOut => server.nothing(),
                     Turn::Stop(why) => panic!("the server stopped: {why:?}"),
