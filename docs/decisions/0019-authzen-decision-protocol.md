@@ -40,7 +40,7 @@ See the [design note](../design/policy-and-decisions.md).
    - The context carries verified token claims, the calling channel, and the oldest tree epoch the caller accepts ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 7, proposed).
 5. **Attribute trust (ASPIS profile).** AuthZEN lets enforcement points supply properties without verification. In ASPIS:
    - the PDP resolves principal attributes and group memberships itself, from the principal tree;
-   - an enforcement point may supply properties only for objects it manages, and the PDP checks that it does.
+   - an enforcement point may supply properties only for objects it manages, and the PDP checks that it does. The role in its bind grant names the object types that it manages. Two managers of one type can't be told apart ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 3, proposed).
 6. **Authentication.**
    - Local requests need a kernel capability to the node's PDP.
    - Remote requests travel on the post-quantum channel ([0003](0003-hybrid-post-quantum-cryptography.md)), through a session with the PDP. The enforcement point presents its workload token once, when it binds to the PDP, and its requests carry none ([0015](0015-jwt-tokens-and-oidc-identity.md), rule 1).
