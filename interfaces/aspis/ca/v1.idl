@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The realm's certificate authority (CA) for calls between nodes, asked by
+//! a node for its own certificate (ADR 0020, rules 4 and 6). A certificate
+//! lasts 7 days.
+//!
+//! C36 writes it, and the registry's program on the founding node serves it.
+//! It stays unpublished until a node has enrolled through it.
+//!
+//! **There are two ways to ask, with the same request and the same answer:**
+//!
+//! | Method | Who | How the call comes |
+//! |---|---|---|
+//! | `enroll` | A node that joins, or whose certificate has ended or isn't accepted any more | On a connection where only the server shows a certificate. It has one stream with this one call |
+//! | `renew` | A node whose certificate is in force | On an ordinary connection between nodes |
+//!
+//! Both are for the programs of the founding node too.
+//!
+//! **Nothing here is believed for what it says.** The CA works out who asks
+//! from the genesis key, whose hash is the node's UUID. A node checks every
+//! part of the answer from the fingerprint of the realm down, which a person
+//! gave it. That is the root's certificate, the tree key's certificate, the
+//! root's list of revoked certificates, the signed root of the authorization
+//! tree, and then the proofs.
+//!
+//! **A request that comes again gets the same certificate,** for as long as
+//! its key is the newest that the CA has certified for the node. So a node
+//! that heard no answer asks again with what it has.
+//!
+//! Its object ID is `reserved(0x0220)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+[id(aspis.ca), object_id(reserved(0x0220)), version(1.0), groups(enroll, renew)]
+interface ca {
+    /// A public key's length in octets (ADR 0069, rule 4).
+    const public_key_len: u32 = 2350;
+    /// A signature's length in octets.
+    const signature_len: u32 = 3693;
+    /// The longest certificate that a genesis key signs, and the longest
+    /// signing request of a node, in octets.
+    const max_statement_certificate: u32 = 7168;
+    /// The longest domain name of a realm, in octets (ADR 0083).
+    const max_realm: u32 = 249;
+    /// The longest `statement`, in octets.
+    const max_statement: u32 = 319;
+    /// Most addresses of a node.
+    const max_addresses: u32 = 4;
+    /// The longest certificate, in octets.
+    const max_certificate: u32 = 10240;
+    /// The longest certificate revocation list (CRL), in octets.
+    const max_crl: u32 = 65536;
+    /// The longest signed root of the tree, in octets.
+    const max_root: u32 = 3898;
+    /// Most proofs in an answer: of the realm's record, of the CA's, the
+    /// server's and the node's certificates, and of both nodes' records.
+    const max_proofs: u32 = 6;
+    /// The longest record in a proof, in octets.
+    const max_proved: u32 = 3072;
+    /// The longest proof, in octets.
+    const max_proof: u32 = 8876;
+
+    /// Where a node may be reached. It is a hint, and says nothing of who
+    /// answers there.
+    [closed]
+    struct address {
+        /// The IPv6 address, in the network's order.
+        ip: array<u8, 16>,
+        /// The UDP port, never 0.
+        port: u16,
+    }
+
+    /// What the earlier operational key of a node says of the new one. Its
+    /// octets are what that key signs, with the context
+    /// `aspis.succession/1`, which no other signature has. The key service
+    /// writes it, and chooses which key signs.
+    ///
+    /// - **If `earlier` and `present` are the same,** it proves which key the
+    ///   node had before. That is how a copy of a node shows.
+    /// - **If they differ,** the node has taken a new identity (ADR 0087).
+    ///   The statement then says which node it was. It admits nobody.
+    [closed]
+    struct statement {
+        /// The statement's version: 1.
+        format: u16,
+        /// The realm's domain name.
+        realm: string<max_realm>,
+        /// The authority of the node whose key signs.
+        earlier: uuid,
+        /// The authority of the node that has the new key.
+        present: uuid,
+        /// The SHA3-256 of the new key's octets.
+        key: array<u8, 32>,
+    }
+
+    /// A statement, with what checks it. The CA remembers only hashes of the
+    /// keys that a node had, so the key itself comes along.
+    [closed]
+    struct earlier_key {
+        /// A canonical `statement`.
+        statement: bytes<max_statement>,
+        public_key: bytes<public_key_len>,
+        signature: bytes<signature_len>,
+    }
+
+    /// What a node shows to get a certificate: at most 32 KiB.
+    struct request {
+        genesis_key: bytes<public_key_len>,
+        /// The certificate by which the genesis key vouches for the new key
+        /// (ADR 0029), in DER. It is a proof here, and no peer accepts it.
+        genesis_certificate: bytes<max_statement_certificate>,
+        /// The signing request (RFC 2986) by the new key itself, in DER. The
+        /// CA takes the key from it and nothing else, so it asks for nothing
+        /// else.
+        signing_request: bytes<max_statement_certificate>,
+        /// How often the node has started with this identity
+        /// ([aspis.keys.manage/1.status]).
+        boots: u64,
+        /// Whether `boots` is known to include the present start.
+        counted: bool,
+        /// Where the node may be reached.
+        addresses: seq<address, max_addresses>,
+        /// Absent if the node had no earlier key, or has lost it.
+        earlier: earlier_key?,
+    }
+
+    /// A path in the authorization tree, with what the tree has there. **The
+    /// reader checks the proof against the signed root, and the record
+    /// against the hash in the proof.**
+    [closed]
+    struct proof {
+        /// The tree's number, then the key (ADR 0084, rule 1).
+        path: array<u8, 33>,
+        /// The record there.
+        record: bytes<max_proved>?,
+        proof: bytes<max_proof>,
+    }
+
+    /// The certificate, and all that is needed to check it: at most 192 KiB.
+    /// Certificates and the CRL are in DER.
+    struct answer {
+        certificate: bytes<max_certificate>,
+        /// The certificate of the CA that signed it.
+        ca_certificate: bytes<max_certificate>,
+        /// The realm's root's own certificate.
+        root_certificate: bytes<max_certificate>,
+        /// The certificate of the key that signs the tree's roots.
+        tree_certificate: bytes<max_certificate>,
+        /// The root's CRL.
+        crl: bytes<max_crl>,
+        /// The newest signed root (ADR 0084, rule 11).
+        root: bytes<max_root>,
+        /// Proofs under that root, in any order.
+        proofs: seq<proof, max_proofs>,
+    }
+
+    /// The request doesn't prove what it must. **Until it does, there is no
+    /// other answer than this and `not_now`.** So nobody learns anything here
+    /// about a node whose keys they don't have.
+    [refused]
+    error refused = 1;
+
+    /// No administrator has approved this node, or this realm doesn't know
+    /// it. It can ask again later.
+    [refused, retry(later)]
+    error not_approved = 2;
+
+    /// It was approved, and that has ended. An administrator can approve it
+    /// again.
+    [refused, retry(later)]
+    error approval_ended = 3;
+
+    /// The node was removed from the realm, for good.
+    [refused]
+    error removed = 4;
+
+    /// The node is stopped until an administrator decides: two machines have
+    /// shown themselves as this node.
+    [refused, retry(later)]
+    error suspended = 5;
+
+    /// Not at the moment: there is no date, another request is under way, or
+    /// something that the CA needs doesn't answer.
+    [refused, retry(later)]
+    error not_now = 6;
+
+    /// The new key was used before. The node makes another.
+    [refused]
+    error used_key = 7;
+
+    /// A certificate for a node that can show none.
+    [group(enroll), idempotent]
+    @1 enroll(request: request) -> (answer: answer)
+        error(refused, not_approved, approval_ended, removed, suspended, not_now, used_key);
+
+    /// A certificate for the node that calls. It must be the one that the
+    /// request is about.
+    [group(renew), idempotent]
+    @2 renew(request: request) -> (answer: answer)
+        error(refused, not_approved, approval_ended, removed, suspended, not_now, used_key);
+}

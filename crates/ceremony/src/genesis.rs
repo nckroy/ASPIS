@@ -117,6 +117,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.bind", bind, "bind";
     "aspis.bind.grants", bind::grants, "bind/grants";
     "aspis.block", block, "block";
+    "aspis.ca", ca, "ca";
     "aspis.catalog", catalog, "catalog";
     "aspis.collection", collection, "collection";
     "aspis.device_authority", device_authority, "device_authority";
@@ -125,6 +126,7 @@ pub const FRAGMENTS: &[Fragment] = fragments! {
     "aspis.display", display, "display";
     "aspis.entropy", entropy, "entropy";
     "aspis.entropy.source", entropy::source, "entropy/source";
+    "aspis.identity", identity, "identity";
     "aspis.keys", keys, "keys";
     "aspis.keys.manage", keys::manage, "keys/manage";
     "aspis.keys.root", keys::root, "keys/root";

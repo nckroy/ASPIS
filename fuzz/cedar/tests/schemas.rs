@@ -139,9 +139,9 @@ fn paths<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
 fn a_joined_schema_is_what_the_idl_declares() {
     for (set, actions, types) in [
         // Counted by hand from the files, so an empty reading can't pass.
-        (Set::System, 209, 2),
+        (Set::System, 222, 2),
         (Set::Fixtures, 24, 4),
-        (Set::Both, 232, 6),
+        (Set::Both, 245, 6),
     ] {
         let mut want = declared(&set.interfaces());
         // `aspis.catalog/1` declares no such method yet.
@@ -253,7 +253,7 @@ fn the_committed_files_parse_without_a_warning() {
         read.extend(texts.into_iter().filter(|t| t.of == BASE));
         join(&read).unwrap_or_else(|e| panic!("{set:?}: {e}"));
     }
-    assert_eq!(files, 43);
+    assert_eq!(files, 45);
 }
 
 /// A text without its annotations: the names of values (ADR 0085, rule 3).

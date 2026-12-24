@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A node's own side of its place in the realm (ADR 0020, rule 6): how it
+//! joins, its certificate for calls between nodes, and what it trusts.
+//! What a session may do is its action groups:
+//!
+//! - `watch`, for whoever shows how the node stands;
+//! - `credentials`, for the network server, which shows them to other nodes;
+//! - `control`, for the person at the node.
+//!
+//! C36 writes it, and the program `node-identity` serves it on every node.
+//! It stays unpublished until a node has joined a realm through it.
+//!
+//! **To join, a person compares two things and copies one.** The node shows
+//! its UUID, which is the fingerprint of its own key, and an administrator
+//! approves that one. The founding node shows the realm's fingerprint and
+//! the number of the key that signs the authorization tree, and the person
+//! gives both to the new node. **The number isn't optional:** after a repair
+//! of the realm an old founding node that still runs has the same
+//! fingerprint, and only the number tells it from the right one.
+//!
+//! **No private key is here,** and the program has none. It asks the key
+//! service ([aspis.keys.manage/1]).
+//!
+//! Its object ID is `reserved(0x0231)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.ca/1.0.{address};
+use aspis.time.date/1.0.{date};
+
+[id(aspis.identity), object_id(reserved(0x0231)), version(1.0), local, groups(watch, credentials, control)]
+interface identity {
+    /// The longest domain name of a realm, in octets (ADR 0083).
+    const max_realm: u32 = 249;
+    /// The longest certificate, in octets.
+    const max_certificate: u32 = 10240;
+    /// Most addresses of the founding node.
+    const max_addresses: u32 = 4;
+    /// Most certificates in a chain: the node's and its CA's.
+    const max_chain: u32 = 2;
+    /// The emergency public key's length in octets.
+    const emergency_key_len: u32 = 1216;
+
+    /// How the node stands.
+    enum state: u8 {
+        /// The node belongs to no realm, and nobody has asked it to join one.
+        /// Or that isn't known yet, and `problem` says why.
+        none = 1,
+        /// It asks a realm for its first certificate, for as long as it
+        /// takes.
+        joining = 2,
+        /// It has a certificate that is in force.
+        member = 3,
+        /// It was a member, and its certificate has ended or isn't accepted
+        /// any more. It asks for another, for as long as it takes.
+        returning = 4,
+    }
+
+    /// Why the last try didn't bring a certificate.
+    enum problem: u8 {
+        /// Nobody answered at any address.
+        no_answer = 1,
+        /// The node doesn't know the date, so it can check no certificate.
+        no_date = 2,
+        /// Whoever answered isn't of the realm with this fingerprint and
+        /// domain. If that stays so, one of the two was mistyped, or
+        /// somebody poses as the realm.
+        other_realm = 3,
+        /// Whoever answered is of a realm with this fingerprint, but signs
+        /// the tree with a key that is older than the number says: most
+        /// likely a founding node from before a repair.
+        old_key_number = 4,
+        /// Something in the answer didn't hold.
+        bad_answer = 5,
+        /// The realm refused the node's proofs.
+        refused = 6,
+        /// No administrator has approved this node yet.
+        not_approved = 7,
+        /// The approval has ended.
+        approval_ended = 8,
+        /// The node was removed for good. Only a new identity helps
+        /// ([aspis.identity/1.start_over]).
+        removed = 9,
+        /// Two machines have shown themselves as this node, and an
+        /// administrator has to decide.
+        suspended = 10,
+        /// The realm can't say at the moment.
+        not_now = 11,
+        /// This identity was tied to another realm before. Only a new one can
+        /// join this realm.
+        tied_elsewhere = 12,
+        /// The key service can't do it at the moment, or has stopped.
+        keys = 13,
+        /// The disk can't be read or written.
+        storage = 14,
+        /// What is stored is damaged, or of a version that this program
+        /// doesn't know. It is never written over.
+        damaged = 15,
+    }
+
+    /// A certificate that is stored, with the key that it is for. It is
+    /// never on the wire.
+    [closed]
+    struct stored_certificate {
+        /// The operational key.
+        key: id,
+        /// The SHA3-256 of its public half.
+        key_hash: array<u8, 32>,
+        /// In DER.
+        certificate: bytes<max_certificate>,
+        /// That of the CA. Absent for the founding node's first certificate,
+        /// which its own genesis key signed.
+        ca_certificate: bytes<max_certificate>?,
+        /// From when on the node asks for the next one: drawn once, from 40%
+        /// to 50% of the way through its life.
+        renew_at: date,
+    }
+
+    /// What the node knows of its realm once an answer was checked. It is
+    /// never on the wire.
+    [closed]
+    struct stored_realm {
+        realm: id,
+        /// The root's own certificate, in DER.
+        root_certificate: bytes<max_certificate>,
+        /// The highest number of a CRL that was seen.
+        crl_number: u64,
+        /// The SHA3-256 of the tree key's certificate that was accepted last.
+        tree_certificate: array<u8, 32>?,
+        /// The epoch of the last signed root, or 0.
+        epoch: u64,
+        /// Its hash, unless `epoch` is 0.
+        root: array<u8, 32>?,
+        /// The key of this number has signed two histories.
+        forked: bool,
+        /// How long an old key goes on once a new certificate is in the tree,
+        /// in seconds: the realm's `staleness_s`.
+        staleness_s: u32,
+        /// The realm's emergency public key, if it has one.
+        emergency: bytes<emergency_key_len>?,
+        /// The node that issued the certificate, or absent on the founding
+        /// node.
+        registry: id?,
+    }
+
+    /// All that the program stores, as one record, in one change each time.
+    /// It holds no secret. It is never on the wire.
+    struct stored {
+        /// The format's version: 1.
+        format: u16,
+        /// The authority that the node had when this was written.
+        node: uuid,
+        /// Whether the node founded the realm.
+        founding: bool,
+        /// The realm's domain name.
+        domain: string<max_realm>,
+        /// The realm's fingerprint.
+        fingerprint: array<u8, 32>,
+        /// The lowest number of the tree's key that the node accepts: what a
+        /// person gave, or what it saw since.
+        key_number: u32,
+        /// Where the founding node may be reached.
+        addresses: seq<address, max_addresses>,
+        /// Absent until the node has its first certificate.
+        realm: stored_realm?,
+        /// The certificate in use.
+        current: stored_certificate?,
+        /// The certificate of the key that is to take its place.
+        next: stored_certificate?,
+    }
+
+    /// The program can't say yet, or something that it needs doesn't answer.
+    [refused, retry(later)]
+    error not_now = 1;
+
+    /// The node has no certificate that is in force.
+    [refused, retry(later)]
+    error no_certificate = 2;
+
+    /// The node belongs to a realm already, or its identity is tied to
+    /// another one.
+    [refused]
+    error has_realm = 3;
+
+    /// It isn't a domain name that a realm can have (ADR 0083).
+    [refused]
+    error bad_realm = 4;
+
+    /// There is no address, or one that no node can have.
+    [refused]
+    error bad_address = 5;
+
+    /// The number of a tree's key is never 0, and never goes down.
+    [refused]
+    error bad_key_number = 6;
+
+    /// The UUID isn't this node's.
+    [refused]
+    error other_node = 7;
+
+    /// The node holds keys of the realm, so it can't change its identity.
+    /// Only a repair of the realm ends that of a founding node.
+    [refused]
+    error founding_node = 8;
+
+    /// How the node stands. It always answers.
+    [group(watch), readonly]
+    @1 status() -> (
+        state: state,
+        problem: problem?,
+        /// This node's UUID, which an administrator compares. Absent while
+        /// the key service can't say.
+        node: uuid?,
+        /// The realm that it belongs to or wants to join.
+        domain: string<max_realm>?,
+        /// That realm's fingerprint.
+        fingerprint: array<u8, 32>?,
+        /// The lowest number of the tree's key that this node accepts.
+        key_number: u32?,
+        /// When its certificate ends, if it has one.
+        not_after: date?,
+    );
+
+    /// The eventcount that advances whenever `status` or `credentials` would
+    /// say something else.
+    [group(watch), readonly]
+    @2 wait_points() -> (changed: cap<aspis.kernel.eventcount/1, read>);
+
+    /// What the network server shows to other nodes, and what it checks them
+    /// against. After a change of keys it has to ask again, since the old key
+    /// is gone.
+    [group(credentials), readonly]
+    @3 credentials() -> (
+        domain: string<max_realm>,
+        realm: id,
+        /// The realm's root's own certificate, in DER.
+        root_certificate: bytes<max_certificate>,
+        /// The node's certificate, then the CA's.
+        chain: seq<bytes<max_certificate>, max_chain>,
+        /// The key that the certificate is for.
+        key: id,
+    ) error(not_now, no_certificate);
+
+    /// Joins a realm. It answers once that is stored, and the node then asks
+    /// for as long as it takes. Until the node has its first certificate it
+    /// may be called again, to correct what was typed.
+    [group(control)]
+    @4 join(
+        domain: string<max_realm>,
+        /// The realm's fingerprint, which the founding node shows.
+        fingerprint: array<u8, 32>,
+        /// The number of the tree's key, which it shows too. 1 in a realm
+        /// that was never repaired.
+        key_number: u32,
+        addresses: seq<address, max_addresses>,
+    ) error(not_now, has_realm, bad_realm, bad_address, bad_key_number);
+
+    /// The realm was repaired, or its founding node has other addresses.
+    /// Without addresses the old ones stay. The number may be the present one.
+    [group(control)]
+    @5 realm_moved(addresses: seq<address, max_addresses>, key_number: u32)
+        error(not_now, bad_address, bad_key_number);
+
+    /// Ends this node's identity, for good, and asks for a reboot. The node
+    /// that starts then has another UUID, and an administrator has to approve
+    /// it. For a node that was removed, or whose disk was stolen. `node` is
+    /// the UUID that is to end, so that a call meant for another machine does
+    /// nothing.
+    [group(control)]
+    @6 start_over(node: uuid) error(not_now, other_node, founding_node);
+}
