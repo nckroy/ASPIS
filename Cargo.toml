@@ -70,6 +70,7 @@ members = [
     "crates/quic",
     "crates/idl-rt",
     "crates/authzen",
+    "crates/token",
     "crates/policy",
     "crates/call",
     "crates/rpc",
@@ -252,6 +253,9 @@ der = { version = "=0.8.3", default-features = false }
 # (C34c), which takes that library's scan and times.
 aspis-x509 = { path = "crates/x509" }
 aspis-public-cert = { path = "crates/public-cert" }
+# The base64url that the realm's signed tokens are written in, for
+# aspis-token alone (ADR 0099, rule 2).
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
 # What the time from public servers needs (C34c).
 aspis-nts = { path = "crates/nts" }
 aspis-network-time = { path = "crates/network-time" }

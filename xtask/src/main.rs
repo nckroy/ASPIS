@@ -1945,6 +1945,8 @@ fn services_tests() {
                 "-p",
                 "aspis-authzen",
                 "-p",
+                "aspis-token",
+                "-p",
                 "aspis-time",
                 "-p",
                 "aspis-keys",
@@ -3291,6 +3293,26 @@ fn may_test_x509(path: &str) -> bool {
     path == "crates/x509/Cargo.toml" || path.starts_with("fuzz/")
 }
 
+/// Whether the manifest `path` may turn on aspis-token's `testing` feature:
+/// its own, for its tests, and the fuzz workspace's.
+fn may_test_token(path: &str) -> bool {
+    path == "crates/token/Cargo.toml" || path.starts_with("fuzz/")
+}
+
+/// Fails if a manifest that [`may_test_token`] doesn't allow turns on
+/// aspis-token's `testing` feature: it has a checker that takes a stand-in
+/// for signatures (ADR 0099, rule 1).
+fn check_token_testing_users() {
+    for path in manifests_naming("aspis-token", "testing") {
+        if !may_test_token(&path) {
+            fail(format!(
+                "{path} may turn on aspis-token's `testing` feature; only crates/token and fuzz/ \
+                 may"
+            ));
+        }
+    }
+}
+
 /// Manifests that name aspis-x509 and have the feature `testing` of other
 /// crates: aspis-rpc's tests take aspis-call's and aspis-session's, and the
 /// peer of the boot test runs on aspis-session's (C29); aspis-key-sessions'
@@ -3697,6 +3719,8 @@ fn lint() {
         "-p",
         "aspis-authzen",
         "-p",
+        "aspis-token",
+        "-p",
         "aspis-time",
         "-p",
         "aspis-keys",
@@ -3808,6 +3832,7 @@ fn lint() {
     check_crypto_outside_users();
     check_x509_testing_users();
     check_public_cert_testing_users();
+    check_token_testing_users();
     check_x509_example_users();
     for family in CRYPTO_FAMILIES.iter().chain(CRYPTO_OPT_IN) {
         run_cmd(
@@ -3978,11 +4003,12 @@ fn lint() {
     // aspis-node-identity, a node's own side of that (C36), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), aspis-policy, what the policy decision point and the
-    // policy service share without the policy engine (C32, C33), and
+    // policy service share without the policy engine (C32, C33),
     // aspis-net, a node's IPv6 and UDP, without its `testing` feature (C75),
-    // aspis-ip-server, the IP server's logic (C75), without its own, and
+    // aspis-ip-server, the IP server's logic (C75), without its own,
     // aspis-network-server, what the network server is beside its engine
-    // (C29a).
+    // (C29a), and aspis-token, the realm's signed tokens, without its own
+    // (C37).
     run_cmd(
         cargo()
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
@@ -4009,6 +4035,7 @@ fn lint() {
             .args(["-p", "aspis-x509", "-p", "aspis-tree", "-p", "aspis-keys"])
             .args(["-p", "aspis-key-sessions"])
             .args(["-p", "aspis-authzen", "-p", "aspis-authz"])
+            .args(["-p", "aspis-token"])
             .args(["-p", "aspis-ceremony", "-p", "aspis-registry"])
             .args(["-p", "aspis-node-identity"])
             .args(["-p", "aspis-tree-replica", "-p", "aspis-policy"])
@@ -5437,6 +5464,20 @@ mod tests {
         }
         for refused in ["tools/time-servers/Cargo.toml", "crates/nts/Cargo.toml"] {
             assert!(!may_test_public_cert(refused), "{refused}");
+        }
+    }
+
+    /// The checker that takes a stand-in for signatures stays with its
+    /// crate's tests, and the check sees them.
+    #[test]
+    fn the_stand_in_for_token_signatures_reaches_no_product() {
+        let found = manifests_naming("aspis-token", "testing");
+        assert_eq!(found, ["crates/token/Cargo.toml".to_string()].into());
+        for path in found {
+            assert!(may_test_token(&path), "{path}");
+        }
+        for refused in ["programs/oidc/Cargo.toml", "crates/rt/Cargo.toml"] {
+            assert!(!may_test_token(refused), "{refused}");
         }
     }
 

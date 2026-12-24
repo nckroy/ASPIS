@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-token"
+description = "The realm's signed tokens: writes, strictly reads and checks access tokens, workload identity tokens and workload proof tokens (ADR 0099)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/write 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# For this crate's tests and the fuzz gate only: the counts of steps and of
+# signature checks, the parsers of single values, and a checker that takes a
+# cheap stand-in for signatures. No product crate turns it on, and no test
+# build of a program does: `cargo xtask lint` checks that.
+testing = []
+
+[dependencies]
+# Every signature and hash (ADR 0069, rule 2).
+aspis-crypto = { workspace = true, features = ["composite", "sha2"] }
+# Object IDs, their text form and classes.
+aspis-object-id.workspace = true
+# Only the realm's domain and the identity URI (ADR 0083, rule 3).
+aspis-x509.workspace = true
+# Only the parser of action strings (ADR 0063). Without `rpc`: this library
+# makes no call.
+idl-rt.workspace = true
+base64ct.workspace = true
+
+[dev-dependencies]
+# Itself, with what its tests share.
+aspis-token = { path = ".", features = ["testing"] }
+# The reference matcher, for grammars/token.abnf.
+abnf.workspace = true
+# aspis.rpc's binding, to compare the reasons with.
+idl-rt = { workspace = true, features = ["rpc"] }
