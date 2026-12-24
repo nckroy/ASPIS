@@ -441,4 +441,12 @@ impl<K: Kernel, P: Page> Watch<'_, K, P> {
     pub fn restores(&self) -> Option<u64> {
         self.kernel.count(self.restore)
     }
+
+    /// Where the eventcount with the count of restores is, for a thread that
+    /// has no client of its own: it gets a copy. The slot stays this
+    /// client's, which empties it when its session is gone. A copy goes on
+    /// counting then, since the eventcount is the root server's.
+    pub fn restore(&self) -> CSlot {
+        self.restore
+    }
 }

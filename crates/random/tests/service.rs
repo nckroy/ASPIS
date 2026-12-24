@@ -7,7 +7,9 @@
 mod common;
 
 use aspis_random::{DRAW, Error, KEYS, Waits};
+use aspis_session::Kernel;
 use common::{Asked, Drawn, World};
+use idl_rt::cap::Rights;
 
 /// The first request binds and asks, and does nothing else.
 #[test]
@@ -181,4 +183,29 @@ fn a_watch_needs_no_request() {
     let refused = s.generate(&mut [0; 8], s.within(1_000));
     assert_eq!(refused, Err(Error::NotYet(Waits::Reseed)));
     assert_eq!(look(&s), (3, 1));
+}
+
+/// A copy of the restores' eventcount counts for a thread that has no client,
+/// and goes on when the client's session is gone.
+#[test]
+fn a_copy_counts_restores_for_another_thread() {
+    let w = World::new();
+    w.c.open();
+    let mut s = w.service(DRAW);
+    let by = s.within(20_000);
+    s.watch_points(by).unwrap();
+    let to = w.client.space.alloc().unwrap();
+    w.client
+        .k
+        .copy(s.watch().unwrap().restore(), to, Rights::READ)
+        .unwrap();
+    assert_eq!(w.client.k.count(to), Some(0));
+    w.c.restore();
+    assert_eq!(w.client.k.count(to), s.watch().unwrap().restores());
+    assert_eq!(w.client.k.count(to), Some(1));
+    w.ends_sessions();
+    let _ = s.generate(&mut [0; 8], by);
+    assert!(s.watch().is_none(), "its session is over");
+    w.c.restore();
+    assert_eq!(w.client.k.count(to), Some(2));
 }
