@@ -50,6 +50,22 @@ pub struct Network {
     /// The address that isn't link-local, once no address is checked any
     /// more.
     pub address: Option<Ipv6Addr>,
+    /// Whether an address that isn't link-local may be sent from now, a
+    /// deprecated one too, whatever is still checked.
+    pub wide: bool,
+    /// The same for the link-local address.
+    pub near: bool,
+    /// The first name server.
+    pub name_server: Option<Ipv6Addr>,
+}
+
+/// A datagram that came.
+#[derive(Clone, Copy, Debug)]
+pub struct Came<'a> {
+    pub from: (Ipv6Addr, u16),
+    /// The address of the node's that it was for.
+    pub to: Ipv6Addr,
+    pub data: &'a [u8],
 }
 
 struct Opened {
@@ -57,6 +73,8 @@ struct Opened {
     events: CSlot,
     first_to_send: u16,
     port: u16,
+    /// Which of the first two slots to send from the server has.
+    busy: [bool; 2],
 }
 
 pub struct Udp<'c> {
@@ -82,20 +100,26 @@ impl<'c> Udp<'c> {
             .state(&opts(), methods::state::Request { unknown_ });
         let s = r.map_err(|e| Gone::from(&e))?;
         let (mut checked, mut address) = (true, None);
+        let (mut wide, mut near) = (false, false);
         for a in s.addresses.iter() {
-            let mut ip = [0; 16];
-            for (to, from) in ip.iter_mut().zip(a.address.0.iter()) {
-                *to = from;
-            }
-            let ip = Ipv6Addr::from(ip);
+            let ip = ip_of(a.address.0.iter());
+            let used = [AddressState::PREFERRED, AddressState::DEPRECATED].contains(&a.state);
             checked &= a.state != AddressState::TENTATIVE;
-            if a.state == AddressState::PREFERRED && !ip.is_unicast_link_local() {
+            if ip.is_unicast_link_local() {
+                near |= used;
+                continue;
+            }
+            wide |= used;
+            if a.state == AddressState::PREFERRED {
                 address = address.or(Some(ip));
             }
         }
         Ok(Network {
             generation: s.generation,
             address: address.filter(|_| s.link_up && checked),
+            wide: s.link_up && wide,
+            near: s.link_up && near,
+            name_server: s.dns.iter().next().map(|ip| ip_of(ip.0.iter())),
         })
     }
 
@@ -120,6 +144,7 @@ impl<'c> Udp<'c> {
             events,
             first_to_send: reply.receive_slots,
             port: reply.port,
+            busy: [false; 2],
         });
         Ok(())
     }
@@ -140,6 +165,13 @@ impl<'c> Udp<'c> {
 
     fn opened(&self) -> &Opened {
         match &self.opened {
+            Some(o) => o,
+            None => panic!("the flow isn't open"),
+        }
+    }
+
+    fn opened_mut(&mut self) -> &mut Opened {
+        match &mut self.opened {
             Some(o) => o,
             None => panic!("the flow isn't open"),
         }
@@ -178,8 +210,35 @@ impl<'c> Udp<'c> {
 
     /// Sends a datagram from the first slot, which must be free.
     pub fn send(&mut self, to: Ipv6Addr, port: u16, data: &[u8]) -> Result<SendResult, Gone> {
+        self.send_from(0, to, port, data)
+    }
+
+    /// The same from the second slot, if that is free.
+    pub fn send_aside(&mut self, to: Ipv6Addr, port: u16, data: &[u8]) -> Result<(), Gone> {
+        if self.is_waiting_aside()? {
+            return Ok(());
+        }
+        self.send_from(1, to, port, data).map(|_| ())
+    }
+
+    /// Whether the server still has the second slot.
+    pub fn is_waiting_aside(&mut self) -> Result<bool, Gone> {
+        if self.opened().busy[1] {
+            self.take_back()?;
+        }
+        Ok(self.opened().busy[1])
+    }
+
+    fn send_from(
+        &mut self,
+        n: u16,
+        to: Ipv6Addr,
+        port: u16,
+        data: &[u8],
+    ) -> Result<SendResult, Gone> {
         let o = self.opened();
-        let slot = o.first_to_send;
+        assert!(!o.busy[usize::from(n)], "slot {n} isn't free");
+        let slot = o.first_to_send + n;
         assert!(o.data.write(u64::from(slot) * SLOT, data));
         let (remote, any) = (to.octets(), Ipv6Addr::UNSPECIFIED.octets());
         let datagram = [Datagram {
@@ -199,33 +258,49 @@ impl<'c> Udp<'c> {
         let r = r.map_err(|e| Gone::from(&e))?;
         assert_eq!(r.taken, 1);
         match r.results.iter().next() {
-            Some(result) => Ok(result),
+            Some(result) => {
+                self.opened_mut().busy[usize::from(n)] = result == SendResult::ACCEPTED;
+                Ok(result)
+            }
             None => panic!("a send with no result"),
         }
+    }
+
+    /// Notes which of the two slots the server is done with.
+    fn take_back(&mut self) -> Result<(), Gone> {
+        let unknown_ = Unknown::default();
+        let r = self
+            .client
+            .sent(&opts(), methods::sent::Request { unknown_ });
+        let r = r.map_err(|e| Gone::from(&e))?;
+        let Some(o) = &mut self.opened else {
+            panic!("the flow isn't open");
+        };
+        for slot in r.free.iter() {
+            let n = usize::from(slot - o.first_to_send);
+            assert!(o.busy[n], "slot {n} came back twice");
+            o.busy[n] = false;
+        }
+        Ok(())
     }
 
     /// Waits until the server is done with the first slot.
     pub fn sent(&mut self) -> Result<(), Gone> {
         let start = now_ms();
-        let slot = self.opened().first_to_send;
-        loop {
+        while self.opened().busy[0] {
             let count = self.count();
-            let unknown_ = Unknown::default();
-            let r = self
-                .client
-                .sent(&opts(), methods::sent::Request { unknown_ });
-            let r = r.map_err(|e| Gone::from(&e))?;
-            if r.free.iter().any(|n| n == slot) {
+            self.take_back()?;
+            if !self.opened().busy[0] {
                 return Ok(());
             }
             assert!(now_ms() - start < LONG_MS, "a slot never came back");
             self.wait(count, 1_000)?;
         }
+        Ok(())
     }
 
-    /// Takes what came, has `f` look at each, with where it is from, and
-    /// gives the slots back.
-    pub fn receive(&mut self, mut f: impl FnMut(Ipv6Addr, u16, &[u8])) -> Result<(), Gone> {
+    /// Takes what came, has `f` look at each, and gives the slots back.
+    pub fn receive(&mut self, mut f: impl FnMut(&Came<'_>)) -> Result<(), Gone> {
         const MOST: usize = udp::consts::MAX_BATCH as usize;
         let (mut back, mut count) = ([0; MOST], 0);
         // The slots of each call go back with the next.
@@ -245,11 +320,11 @@ impl<'c> Udp<'c> {
                 let mut octets = [0; SLOT as usize];
                 let octets = &mut octets[..usize::from(d.length)];
                 assert!(o.data.read(u64::from(d.slot) * SLOT, octets));
-                let mut from = [0; 16];
-                for (to, from) in from.iter_mut().zip(d.remote.0.iter()) {
-                    *to = from;
-                }
-                f(Ipv6Addr::from(from), d.remote_port, octets);
+                f(&Came {
+                    from: (ip_of(d.remote.0.iter()), d.remote_port),
+                    to: ip_of(d.local.0.iter()),
+                    data: octets,
+                });
                 back[count] = d.slot;
                 count += 1;
             }
@@ -258,6 +333,14 @@ impl<'c> Udp<'c> {
             }
         }
     }
+}
+
+fn ip_of(octets: impl Iterator<Item = u8>) -> Ipv6Addr {
+    let mut ip = [0; 16];
+    for (to, from) in ip.iter_mut().zip(octets) {
+        *to = from;
+    }
+    ip.into()
 }
 
 /// The count of an eventcount, unless it is gone.
