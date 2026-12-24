@@ -616,3 +616,10 @@ path = "fuzz_targets/ca-request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "authzen-request"
+path = "fuzz_targets/authzen-request.rs"
+test = false
+doc = false
+bench = false
