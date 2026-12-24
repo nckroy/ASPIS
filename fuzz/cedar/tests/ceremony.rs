@@ -248,8 +248,8 @@ fn external_principals_may_do_nothing() {
     }
 }
 
-/// The policy names `aspis.policy`, which C33 writes. Until then a fragment of
-/// the test's own stands for its schema.
+/// What an administrator may do with the policy service, whole, as Cedar reads
+/// it.
 #[test]
 fn administrators_change_policies_and_nothing_else() {
     let text = CHANGE.replace("{{administrators}}", &group().to_string());
@@ -269,24 +269,5 @@ fn administrators_change_policies_and_nothing_else() {
         "conditions": [],
     });
     assert_eq!(parsed(&text), change);
-
-    let policy = Text {
-        of: "a stand-in for aspis.policy/1".into(),
-        text: r#"namespace aspis {
-            entity policy;
-            action "aspis.policy/1/@administer";
-            action "aspis.policy/1/put_policy" in ["aspis.policy/1/@administer"] appliesTo {
-                principal: [aspis::principal],
-                resource: [aspis::policy],
-                context: aspis::Context
-            };
-        }"#
-        .into(),
-    };
-    let texts = FRAGMENTS.iter().map(|f| Text {
-        of: f.interface.to_string(),
-        text: f.text.to_string(),
-    });
-    let texts: Vec<_> = texts.chain([policy]).collect();
-    valid(&join(&texts).unwrap(), &text);
+    valid(&SCHEMA, &text);
 }

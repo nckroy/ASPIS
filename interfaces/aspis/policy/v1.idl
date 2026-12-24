@@ -1,0 +1,574 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! The policy service (ADR 0018, rule 7; ADR 0092, rules 8 to 11): the one way
+//! to change a realm's policies, its grants and the schema that both are
+//! written in. It checks each change, and then asks the authorization service
+//! to write it. Nothing here is asked in order to decide, so while the
+//! service is down only changes wait.
+//!
+//! C33 writes it. It stays unpublished until C39 has used it, and `[local]`
+//! until then too.
+//!
+//! **Who may call it.** Every method but one is in the group `administer`.
+//! `pass_on` is for whoever holds a grant that may be passed on. Its caller
+//! has to be a principal, and before C39 no session is one.
+//!
+//! **One call is one set of changes,** which holds as a whole or not at all.
+//! The first check that fails answers, in an order that never changes, and
+//! `check` answers as the call itself would.
+//!
+//! **After a lost answer** read the tree before sending anything again. The
+//! two errors that say that something may have been done are `unsigned` and
+//! `unfinished`, and they are [aspis.authz/1]'s.
+//!
+//! **Whoever wants to read** policies, templates and grants reads the tree
+//! ([aspis.tree/1]). Here is only what one principal passed on, since the tree
+//! can't be asked for that.
+//!
+//! When the node's signed root is too old to check a change against, every
+//! method fails with `aspis.rpc`'s `tree_too_stale`.
+//!
+//! Its object ID is `reserved(0x021f)`, its number in ADR 0070's well-known
+//! table (rule 5).
+
+use aspis.time.date/1.0.{date};
+use aspis.tree/1.0.{hash, path};
+
+[id(aspis.policy), object_id(reserved(0x021f)), version(1.0), local, groups(administer)]
+interface policy {
+    /// The longest text of a policy, a template or a fragment, in octets.
+    const max_text: u32 = 49152;
+    /// The longest name of a policy or a template, in octets.
+    const max_name: u32 = 255;
+    /// Most actions of a template.
+    const max_actions: u32 = 32;
+    /// The longest action string, in octets.
+    const max_action: u32 = 326;
+    /// Most fragments in one call.
+    const max_fragments: u32 = 8;
+    /// Most octets of the fragments' texts in one call.
+    const max_fragment_texts: u32 = 98304;
+    /// Most grants that one call revokes.
+    const max_revoked: u32 = 64;
+    /// Most rows on a page of `passed_on`.
+    const max_rows: u32 = 64;
+    /// Most methods that an answer names as new in a group.
+    const max_joined: u32 = 16;
+    /// The longest reason that an error gives, in octets.
+    const max_reason: u32 = 512;
+
+    /// Most static policies in a realm, those that ship with ASPIS included.
+    const max_policies: u32 = 48;
+    /// Most grants on one object. **The marker of a revoked grant counts like
+    /// a grant,** here and in the next two, since it is never taken away.
+    /// `start_over` makes room.
+    const max_grants: u32 = 1024;
+    /// Most of them that may be passed on.
+    const max_passed_on: u32 = 768;
+    /// Most beneath one grant that wasn't passed on.
+    const max_beneath_one: u32 = 64;
+
+    /// The realm's policy service. Changing the rules is an action like any
+    /// other, which policy allows or not. It has no parents, so no rule about
+    /// a directory reaches it.
+    [type(aspis.policy), implements(aspis.policy/1)]
+    object policy {
+    }
+
+    /// A static policy: one that holds for the whole realm.
+    struct new_policy {
+        name: string<max_name>,
+        /// Cedar.
+        text: string<max_text>,
+        /// The hash of the record with this name that is there now, or absent
+        /// if there is none.
+        was: hash?,
+    }
+
+    /// A static policy that is to go.
+    struct old_policy {
+        name: string<max_name>,
+        /// The hash of its record.
+        was: hash,
+        /// Says that the caller knows that the realm needs this policy, and
+        /// wants it gone all the same. Without it, a policy that ships with
+        /// ASPIS and that the realm doesn't work without stays (`needed`).
+        needed: bool,
+    }
+
+    /// A template: what a grant by it permits. It never changes. Its hash
+    /// names it, and is that of its record.
+    struct new_template {
+        name: string<max_name>,
+        /// The actions that its text names, the same ones.
+        actions: seq<string<max_action>, max_actions>,
+        /// Cedar: a `permit` whose head says `principal in ?principal`, its
+        /// actions, and `resource == ?resource` or `resource in ?resource`.
+        text: string<max_text>,
+        /// The template that it narrows. A grant by that one may be passed on
+        /// by this one.
+        narrows: hash?,
+    }
+
+    /// The Cedar schema of one interface major, as the IDL compiler writes it.
+    struct fragment {
+        /// The interface.
+        interface: id,
+        major: u16,
+        /// The minor that it was written from.
+        minor: u16,
+        text: string<max_text>,
+        /// The hash of the record of this major that is there now, or absent
+        /// if there is none.
+        was: hash?,
+    }
+
+    /// A grant on an object.
+    struct new_grant {
+        object: id,
+        /// The object type's ID, which the object's first grant records.
+        object_type: id,
+        /// The principal or the group that gets it. A grant to a group is for
+        /// each of its members, and for the members of the groups in it.
+        grantee: id,
+        template: hash,
+        /// How many more times it may be passed on, 0 to 2.
+        may_pass_on: u8,
+        /// When it ends, or absent if it doesn't.
+        expires: date?,
+    }
+
+    /// A grant beneath one that the caller holds, on the same object.
+    struct passed_grant {
+        /// The one above, which the caller holds or a group of the caller's.
+        above: path,
+        grantee: id,
+        /// The template of the one above, or one that narrows it.
+        template: hash,
+        /// Less than the one above has.
+        may_pass_on: u8,
+        /// No later than the one above ends.
+        expires: date?,
+    }
+
+    /// What `check` can be asked about: every change that the group
+    /// `administer` may make.
+    union change {
+        @1 put_policy: new_policy,
+        @2 remove_policy: old_policy,
+        @3 put_template: new_template,
+        @4 remove_template: hash,
+        @5 put_fragment: seq<fragment, max_fragments>,
+        @6 grant: new_grant,
+        @7 revoke: seq<path, max_revoked>,
+        @8 start_over: id,
+    }
+
+    /// A method that a fragment puts into a group which was there before.
+    /// Whoever was granted the group gets the method (ADR 0085, rule 5).
+    struct joined {
+        method: string<max_action>,
+        group: string<max_action>,
+    }
+
+    /// A grant that somebody passed on, or issued.
+    struct row {
+        /// Its path, by which `revoke` ends it.
+        grant: path,
+        object: id,
+        grantee: id,
+        template: hash,
+        /// The epoch in which it was issued.
+        epoch: u64,
+        may_pass_on: u8,
+        /// It may be past.
+        expires: date?,
+    }
+
+    /// Which limit, or what else keeps a text from a decision point.
+    enum load: u8 {
+        /// The text itself is over a limit.
+        text = 1,
+        /// All policies, or all fragments, would be over one together.
+        together = 2,
+        /// There would be more than `max_policies`.
+        policies = 3,
+        /// Cedar can't read the text, or it is too deep, or a fragment isn't
+        /// as the IDL compiler writes it.
+        unreadable = 4,
+        /// The fragments don't join.
+        unjoined = 5,
+        /// Something that is in the tree already doesn't load.
+        stored = 6,
+    }
+
+    /// What of a template isn't a grant's.
+    enum misfit: u8 {
+        /// It isn't a `permit`.
+        effect = 1,
+        /// Its head isn't `principal in ?principal`.
+        principal = 2,
+        /// Its head names no action.
+        action = 3,
+        /// Its head is neither `resource == ?resource` nor `resource in
+        /// ?resource`.
+        resource = 4,
+        /// The actions of its text aren't those of `actions`. `name` is one
+        /// that only one of the two has, or that `actions` has twice.
+        actions = 5,
+    }
+
+    /// How a change could lock the administrators out.
+    enum lockout: u8 {
+        /// The policy could reach an administrator's call to this service,
+        /// and doesn't begin with the condition that `add` gives.
+        form = 1,
+        /// With the change, nobody could be found whom the policies let
+        /// change them.
+        nobody = 2,
+    }
+
+    /// What a grant needs.
+    enum part: u8 {
+        grantee = 1,
+        template = 2,
+        object = 3,
+        /// The grant above.
+        above = 4,
+    }
+
+    /// Why it can't be used.
+    enum state: u8 {
+        missing = 1,
+        revoked = 2,
+        /// A principal that isn't active, or a grant that has ended or is of
+        /// an earlier generation.
+        not_active = 3,
+        /// The record there is another's: another ID, or for an object
+        /// another type.
+        other = 4,
+    }
+
+    /// How a grant that was passed on exceeds the one above it.
+    enum excess: u8 {
+        /// The caller doesn't hold the one above, and is in no group that
+        /// does.
+        not_yours = 1,
+        /// The one above may not be passed on, or `may_pass_on` isn't less
+        /// than its.
+        count = 2,
+        /// The template isn't the same, and doesn't narrow the one above's.
+        template = 3,
+    }
+
+    /// What is wrong with how a policy uses an enum's value or a flag.
+    enum value_fault: u8 {
+        /// The attribute has no value or flag of this name.
+        unknown = 1,
+        /// The attribute is used in another way than `==` or `!=` with a
+        /// literal, or `contains` between it or a list of literals and the
+        /// other. Nobody could tell which names it is compared with.
+        form = 2,
+    }
+
+    /// Which of the three limits on an object's grants.
+    enum grants_limit: u8 {
+        /// `max_grants`.
+        object = 1,
+        /// `max_passed_on`.
+        passed_on = 2,
+        /// `max_beneath_one`.
+        beneath_one = 3,
+    }
+
+    /// What is wrong with a grant's end.
+    enum end_fault: u8 {
+        /// It is past, or it could be: the clock isn't exact.
+        past = 1,
+        /// It is later than the end of the one above.
+        after_above = 2,
+        /// This node doesn't know the date, so it can't tell.
+        no_date = 3,
+    }
+
+    /// What is wrong with a new version of a fragment.
+    enum fragment_fault: u8 {
+        /// The minor isn't higher than the one that is there. The same minor
+        /// is taken only if nothing else is new than that more object types
+        /// have its methods.
+        not_newer = 1,
+        /// A method or a group is gone, or a method left a group. A minor
+        /// never takes one away (ADR 0063, rule 7).
+        lost = 2,
+        /// It has something of another interface or major.
+        other_interface = 3,
+        /// Two in one call are of the same interface and major.
+        twice = 4,
+    }
+
+    /// What a call that is refused for now waits for.
+    enum waits_for: u8 {
+        /// The service hasn't read the tree yet.
+        start = 1,
+        /// The authorization service isn't there, or takes no changes now.
+        authorization = 2,
+        /// This service has sent too many changes. The envelope says when
+        /// there is room again.
+        rate = 3,
+        /// Other changes came first, several times in a row.
+        others = 4,
+    }
+
+    // ---- The thirteen refusals of ADR 0092, rule 8, under its numbers --------
+
+    /// Cedar's strict validation refuses it, with all fragments joined.
+    /// `at` is the policy or the template in the tree that a new fragment
+    /// would make invalid. It is absent if the text of the call is at fault.
+    [refused]
+    error not_valid = 1 { at: path?, why: string<max_reason> };
+
+    /// The template isn't one that a grant can use.
+    [refused]
+    error not_a_template = 2 { misfit: misfit, name: string<max_action>? };
+
+    /// It is a `permit` for the whole realm whose head names neither who nor
+    /// what. A group or an object in the head puts it right, and a type alone
+    /// doesn't.
+    [refused]
+    error open_permit = 3;
+
+    /// The policy ships with ASPIS and is protected. It takes the text of this
+    /// release alone, and can't be removed.
+    [refused]
+    error protected = 4;
+
+    /// The grantee is a principal of another realm or provider, which may do
+    /// nothing, so the grant would give nothing.
+    [refused]
+    error external_grantee = 5;
+
+    /// It could keep every administrator from changing the rules back. With
+    /// `form`, `add` is the condition to write right behind the policy's head,
+    /// before every other one.
+    [refused]
+    error locks_out = 6 { how: lockout, add: string<max_reason>? };
+
+    /// The grantee, the template, the object or the grant above can't be used.
+    [refused]
+    error unusable = 7 { part: part, state: state };
+
+    /// A grant that is passed on would give more than the one above it.
+    [refused]
+    error exceeds = 8 { how: excess };
+
+    /// No decision point would load it.
+    [refused]
+    error not_loaded = 9 { what: load, why: string<max_reason> };
+
+    /// It tests with `in` what another manager's object is in. A decision
+    /// point knows nothing above such an object, so the test would always be
+    /// false. `left` is the start of what stands before `in`.
+    [refused]
+    error unknown_above = 10 { left: string<max_reason> };
+
+    /// It names a value of an enum, or a flag, that the attribute doesn't
+    /// have, or uses the attribute in a way that can't be checked. Cedar
+    /// itself would take it, and the policy would never match.
+    [refused]
+    error no_such_value = 11 {
+        how: value_fault,
+        attribute: string<63>,
+        name: string<max_reason>?,
+    };
+
+    /// The object would have too many grants in this generation.
+    [refused]
+    error too_many_grants = 12 { limit: grants_limit };
+
+    /// The grant can't end then. `latest` is the end of the one above, if that
+    /// is what is wrong.
+    [refused]
+    error bad_end = 13 { how: end_fault, latest: date? };
+
+    // ---- What else can be wrong ----------------------------------------------
+
+    /// The caller is no principal, so it holds no grant to pass on.
+    [refused]
+    error no_principal = 14;
+
+    /// The realm doesn't work without this policy, which ships with ASPIS.
+    /// `needed` in the call takes it away all the same.
+    [refused]
+    error needed = 15;
+
+    /// What is there isn't what `was` names, so somebody else changed it.
+    /// Read it again. `index` is the fragment's place in the call, from 0, and
+    /// else 0.
+    [refused]
+    error conflict = 16 { index: u16 };
+
+    /// There was one of this name once, and it was revoked. Its place stays
+    /// empty for good.
+    [refused]
+    error covered = 17;
+
+    /// A grant still uses the template: the first that was found, which may
+    /// have ended.
+    [refused]
+    error in_use = 18 { grant: path };
+
+    /// The new version of a fragment can't follow the one that is there.
+    /// `name` is the method or the group, if it is about one.
+    [refused]
+    error bad_fragment = 19 {
+        index: u16,
+        why: fragment_fault,
+        name: string<max_action>?,
+    };
+
+    /// A value of the call is empty, or out of its range, or two are the same:
+    /// a name, `may_pass_on`, a path that is no grant's.
+    [refused]
+    error bad_change = 20;
+
+    /// The object's last generation is used, or the grant has had as many
+    /// beneath it as it can. No more fits, for good.
+    [refused]
+    error used_up = 21;
+
+    /// The tree, the disk or the audit log is full. Revoking may still work.
+    [refused]
+    error no_space = 22;
+
+    /// Not at the moment. Nothing was changed.
+    [refused, retry(later)]
+    error not_now = 23 { waits_for: waits_for };
+
+    /// The change is stored as this epoch, and isn't signed yet. It will be,
+    /// so don't send it again.
+    error unsigned = 24 { epoch: u64 };
+
+    /// Whether the change was stored isn't known yet. Read the tree before
+    /// anything else.
+    error unfinished = 25;
+
+    /// The authorization service refused what this service had checked, or the
+    /// tree in memory is damaged. One of the two has a fault, which the kernel
+    /// log names. Nothing was changed.
+    [refused]
+    error internal = 26;
+
+    // ---- The methods ----------------------------------------------------------
+
+    /// Makes every check of a change, and writes nothing. It answers as the
+    /// call would that makes the change, as the tree is now. `widened` is as
+    /// in `put_fragment`.
+    [group(administer), readonly, idempotent]
+    @1 check(change: change) -> (widened: seq<joined, max_joined>, widened_all: u32)
+        error(
+            not_valid, not_a_template, open_permit, protected, external_grantee, locks_out,
+            unusable, exceeds, not_loaded, unknown_above, no_such_value, too_many_grants,
+            bad_end, needed, conflict, covered, in_use, bad_fragment, bad_change, used_up, not_now,
+            internal
+        );
+
+    /// Writes a static policy, a new one or in place of the one with its name.
+    [group(administer)]
+    @2 put_policy(policy: new_policy) -> (epoch: u64)
+        error(
+            not_valid, open_permit, protected, locks_out, not_loaded, unknown_above,
+            no_such_value, conflict, covered, bad_change, no_space, not_now, unsigned,
+            unfinished, internal
+        );
+
+    /// Takes a static policy away.
+    [group(administer)]
+    @3 remove_policy(policy: old_policy) -> (epoch: u64)
+        error(
+            protected, locks_out, not_loaded, needed, conflict, covered, bad_change, no_space,
+            not_now, unsigned, unfinished, internal
+        );
+
+    /// Writes a template. Nobody gets anything by it before a grant names it.
+    /// One that is there already is answered with its hash, and no epoch is
+    /// made.
+    [group(administer)]
+    @4 put_template(template: new_template) -> (epoch: u64, template: hash)
+        error(
+            not_valid, not_a_template, unusable, exceeds, not_loaded, unknown_above,
+            no_such_value, covered, bad_change, no_space, not_now, unsigned, unfinished,
+            internal
+        );
+
+    /// Takes a template away that no grant uses.
+    [group(administer)]
+    @5 remove_template(template: hash) -> (epoch: u64)
+        error(
+            unusable, in_use, no_space, not_now, unsigned, unfinished, internal
+        );
+
+    /// Writes schema fragments: of new interfaces, or of new minors. **All that
+    /// belong together come in one call:** a new object type changes the
+    /// fragment of each interface that its objects serve too, and `discover`'s
+    /// (ADR 0085, rule 1).
+    ///
+    /// Every policy and template in the tree has to be valid with them.
+    /// `widened` names the first methods that joined a group which was there
+    /// before, and `widened_all` counts all of them. The kernel log names each.
+    [group(administer)]
+    @6 put_fragment(fragments: seq<fragment, max_fragments>)
+        -> (epoch: u64, widened: seq<joined, max_joined>, widened_all: u32)
+        error(
+            not_valid, locks_out, not_loaded, unknown_above, no_such_value, conflict, covered,
+            bad_fragment, bad_change, no_space, not_now, unsigned, unfinished, internal
+        );
+
+    /// Grants something on an object, and gives the grant's path. Before C39
+    /// its issuer is this interface, and no person.
+    [group(administer)]
+    @7 grant(grant: new_grant) -> (epoch: u64, grant: path)
+        error(
+            external_grantee, unusable, too_many_grants, bad_end, bad_change, used_up, no_space,
+            not_now, unsigned, unfinished, internal
+        );
+
+    /// Ends grants, each with everything that was passed on from it, for good.
+    /// `changed` is false if all of them had ended so before, and then no epoch
+    /// is made.
+    ///
+    /// **What a person passed on stays when that person is revoked,** until
+    /// this ends it.
+    [group(administer)]
+    @8 revoke(grants: seq<path, max_revoked>) -> (epoch: u64, changed: bool)
+        error(bad_change, no_space, not_now, unsigned, unfinished, internal);
+
+    /// Passes on a grant that the caller holds.
+    @9 pass_on(grant: passed_grant) -> (epoch: u64, grant: path)
+        error(
+            external_grantee, unusable, exceeds, too_many_grants, bad_end, no_principal,
+            bad_change, used_up, no_space, not_now, unsigned, unfinished, internal
+        );
+
+    /// Ends every grant on an object, and begins a new generation, with room
+    /// for new ones.
+    [group(administer)]
+    @10 start_over(object: id) -> (epoch: u64)
+        error(
+            unusable, used_up, no_space, not_now, unsigned, unfinished, internal
+        );
+
+    /// The grants that a principal issued or passed on, in the order of their
+    /// paths, for one that was revoked too. The first page has no `after`, and
+    /// each next one `next` of the page before. No `next` is the end.
+    ///
+    /// **A page may have few rows or none, and others follow all the same:**
+    /// the service looks at so many grants for each page. If `epoch` changes
+    /// from one page to the next, a row may come twice, or one be missed.
+    /// Whoever has to be sure starts anew.
+    [group(administer), readonly, idempotent]
+    @11 passed_on(issuer: id, after: path?)
+        -> (epoch: u64, rows: seq<row, max_rows>, next: path?)
+        error(bad_change, not_now, internal);
+}

@@ -704,7 +704,7 @@ fn each_limit_at_it_and_one_past() {
     assert_eq!(context(CONTEXT_PARTS), Some(NoSchema::Fragment(0, over)));
 }
 
-/// The two policies that name `aspis.policy` have it from a stand-in.
+/// They are checked against the committed fragments, `aspis.policy`'s too.
 #[test]
 fn strict_validation_takes_every_policy_that_ships() {
     for shipped in SHIPPED {

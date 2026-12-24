@@ -379,8 +379,10 @@ fn an_action_applies_only_to_what_implements_it() {
         (LOOK, "org.example.box.item"),
         ("org.example.kinds/1/get", "org.example.box"),
         ("aspis.pdp/1/evaluate", "aspis.pdp"),
+        ("aspis.policy/1/pass_on", "aspis.policy"),
         // Discovery applies to every type.
         ("aspis.catalog/1/discover", "aspis.pdp"),
+        ("aspis.catalog/1/discover", "aspis.policy"),
         ("aspis.catalog/1/discover", "org.example.widget"),
         ("aspis.catalog/1/discover", "org.example.shelf"),
     ] {
@@ -393,6 +395,8 @@ fn an_action_applies_only_to_what_implements_it() {
         ("org.example.kinds/1/get", "org.example.widget"),
         ("org.example.kinds/1/get", "org.example.box.item"),
         ("aspis.pdp/1/evaluate", "org.example.box"),
+        ("aspis.pdp/1/evaluate", "aspis.policy"),
+        ("aspis.policy/1/put_policy", "aspis.pdp"),
         ("aspis.bind/1/bind", "org.example.box"),
         // A group is not asked for.
         ("org.example.shelf/1/@read", "org.example.box"),
