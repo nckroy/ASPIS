@@ -103,9 +103,9 @@ t-waits-for = %x22 ( %s"deciding" / %s"renewing" / %s"reseed" / %s"entropy" / %s
 
 ; key_state
 t-key-state---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" ) %x22 / t-key-state---number
+t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" / %s"next" ) %x22 / t-key-state---number
 
 ; types the use lines import, read at the minor each names
 u1--t-algorithm---number = json-uint

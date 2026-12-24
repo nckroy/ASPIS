@@ -3,8 +3,8 @@
 
 //! The genesis slot (ADR 0077, rule 4; ADR 0086, rule 2): the node's identity, the key that
 //! each row of the key table is encrypted under, what tells this machine from a
-//! copy of its disk, and the public key that copies of crashed servers' memory
-//! are encrypted to.
+//! copy of its disk, the public key that copies of crashed servers' memory are
+//! encrypted to, and which row holds the next operational key.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU32;
@@ -125,6 +125,10 @@ pub struct Slot {
     /// identity keeps it, unless it is certified for another realm. **Nothing
     /// yet protects it from whoever writes the disk.**
     pub emergency: Option<Emergency>,
+    /// The row of the operational key that is to take the present one's
+    /// place, below [`ROWS`]. If that row has no key, neither is there a next
+    /// one.
+    pub next: Option<u8>,
 }
 
 impl Slot {
@@ -149,6 +153,7 @@ impl Slot {
             key_table: None,
             realm: None,
             emergency: None,
+            next: None,
         }
     }
 
@@ -261,6 +266,7 @@ impl Slot {
                 realm: Str::Borrowed(e.realm.as_str()),
                 key: Bytes::Borrowed(e.key.octets()),
             }),
+            next: self.next,
             unknown_: Later::default(),
         };
         let mut out = Record::zeros(measure(|w| record.encode(w, &EncodeCx::ANY))?);
@@ -315,6 +321,7 @@ impl Slot {
             key_table: record.key_table.map(ObjectId::from_octets),
             realm,
             emergency,
+            next: record.next,
         };
         slot.is_sound().then_some(slot)
     }
@@ -333,5 +340,6 @@ impl Slot {
                 .disk_serial
                 .as_ref()
                 .is_none_or(|s| (1..=MAX_SERIAL).contains(&s.len()))
+            && self.next.is_none_or(|row| usize::from(row) < ROWS)
     }
 }

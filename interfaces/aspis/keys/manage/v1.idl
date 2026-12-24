@@ -10,7 +10,10 @@ edition 2026;
 //!   nothing that signs;
 //! - `make`, to create and destroy keys;
 //! - `confirm`, for a person who unlocks the realm's keys after a restore;
-//! - `certify`, to have the genesis key vouch for the operational one.
+//! - `certify`, to have the genesis key vouch for an operational one;
+//! - `rotate`, to change the operational key while the old one still works;
+//! - `emergency`, to store the realm's emergency public key;
+//! - `renounce`, to end the node's identity.
 //!
 //! No group brings another.
 //!
@@ -22,12 +25,16 @@ edition 2026;
 use aspis.keys/1.0.{key_state, waits_for};
 use aspis.keys.record/1.0.{algorithm, date, purpose, sealing};
 
-[id(aspis.keys.manage), object_id(reserved(0x0216)), version(1.0), local, groups(watch, make, confirm, certify)]
+[id(aspis.keys.manage), object_id(reserved(0x0216)), version(1.0), local, groups(watch, make, confirm, certify, rotate, emergency, renounce)]
 interface manage {
     /// The rows of the key table.
     const max_rows: u32 = 8;
     /// The longest domain name of a realm, in octets.
     const max_realm: u32 = 249;
+    /// The longest certificate or signing request, in octets.
+    const max_certificate: u32 = 7168;
+    /// The longest statement about the earlier key, in octets.
+    const max_statement: u32 = 319;
 
     /// What the service is doing. It signs, and makes, destroys, confirms and
     /// certifies, in `serving` alone.
@@ -37,7 +44,8 @@ interface manage {
         /// It makes a new identity for the node.
         renewing = 2,
         serving = 3,
-        /// It noticed that this machine is a copy, and asked for a reboot.
+        /// It asked for a reboot: it noticed that this machine is a copy, or
+        /// the node's identity was given up.
         stopping = 4,
         /// It can't go on in this boot.
         failed = 5,
@@ -58,6 +66,17 @@ interface manage {
         no_key_found = 4,
         /// The disk has no room for another authority.
         authorities_full = 5,
+        /// Somebody gave the node's identity up
+        /// ([aspis.keys.manage/1.renounce]). The next start makes a new one.
+        renounced = 6,
+    }
+
+    /// One of the node's operational keys.
+    enum which: u8 {
+        /// The one that signs.
+        operational = 1,
+        /// The one that is to take its place.
+        next = 2,
     }
 
     /// The signs by which this node can notice that its disk was copied. With
@@ -119,7 +138,8 @@ interface manage {
     [refused, retry(later)]
     error storage_offline = 8;
 
-    /// This identity is certified for another realm already.
+    /// This identity is certified for another realm already, or for
+    /// `take_emergency` for none yet.
     [refused]
     error other_realm = 9;
 
@@ -143,6 +163,19 @@ interface manage {
     /// gave it. Nothing was signed or stored.
     [refused]
     error no_emergency = 13;
+
+    /// It isn't an emergency public key.
+    [refused]
+    error bad_key = 14;
+
+    /// This node has another authority.
+    [refused]
+    error other_node = 15;
+
+    /// A row holds a key of the realm, or can't be read, so that it may hold
+    /// one.
+    [refused]
+    error has_realm_key = 16;
 
     /// What the service is doing. It always answers.
     [group(watch), readonly]
@@ -217,7 +250,8 @@ interface manage {
     @6 confirm(key: id) error(not_now, stopped, exists, no_such_key, damaged, storage_offline, unfinished);
 
     /// A certificate by which the genesis key vouches for the operational
-    /// key, for 7 days from a minute before `at` (ADR 0029). The first call
+    /// key, or for the one that is to take its place, for 7 days from a minute
+    /// before `at` (ADR 0029). The first call
     /// ties this identity to `realm`. A repeat makes another certificate, so
     /// the answer isn't kept for one. It is `not_now`, and waits for
     /// `root_key`, while the service holds a realm's root key.
@@ -235,10 +269,10 @@ interface manage {
     /// as a renewal wants it. One that a former identity left there for
     /// another realm goes, and the log says so.
     [group(certify), idempotent]
-    @7 certify_node(realm: string<max_realm>, at: date, emergency: array<u8, 32>?)
-        -> (certificate: bytes<7168>)
+    @7 certify_node(realm: string<max_realm>, at: date, emergency: array<u8, 32>?, which: which)
+        -> (certificate: bytes<max_certificate>)
         error(not_now, stopped, no_spare, storage_offline, other_realm, bad_realm, unfinished,
-              bad_date, no_emergency);
+              bad_date, no_emergency, no_such_key);
 
     /// Ends whatever key is in a row that `list` shows as `damaged`, as
     /// `destroy` does, and clears the row. Such a row may not say which key
@@ -256,4 +290,66 @@ interface manage {
     /// its key is `no_such_key`.
     [group(watch), readonly]
     @9 public_key(key: id?) -> (public_key: bytes<2350>) error(not_now, stopped, no_such_key);
+
+    /// Makes the operational key that is to take the present one's place, and
+    /// returns its ID once it is stored. If there is one already, it returns
+    /// that one's. To have another, destroy it first. The present key goes on
+    /// signing. A row that should hold such a key, and can't be read, is
+    /// cleared for this.
+    ///
+    /// Like the other three methods of its group it is `not_now`, and waits
+    /// for `root_key`, while the service holds a realm's root key.
+    [group(rotate)]
+    @10 make_next() -> (key: id)
+        error(not_now, stopped, no_spare, no_room, storage_offline, unfinished);
+
+    /// A signing request (RFC 2986) by one of the two keys, in DER. It asks
+    /// for nothing but a certificate for that key. **The next key signs
+    /// nothing else** before `switch_key`.
+    [group(rotate), idempotent]
+    @11 request(which: which) -> (request: bytes<max_certificate>)
+        error(not_now, stopped, no_such_key);
+
+    /// The statement by which the node's earlier key names its new one: an
+    /// [aspis.ca/1.statement], the earlier key's public half and its
+    /// signature. **The service chooses both keys,** and the caller names
+    /// nothing:
+    ///
+    /// - with a next key, the operational key signs for it;
+    /// - without one, the operational key of the former identity signs for
+    ///   the present one, if the service still has it.
+    ///
+    /// In any other case it is `no_such_key`, and so it is until this
+    /// identity is certified for a realm.
+    [group(rotate), idempotent]
+    @12 succession()
+        -> (statement: bytes<max_statement>, public_key: bytes<2350>, signature: bytes<3693>)
+        error(not_now, stopped, no_such_key);
+
+    /// Has the next key take the operational one's place, and ends the old
+    /// one as `destroy` does. **That is one change on the disk,** so there is
+    /// always one key that signs. `key` is the next key's ID. If it is the
+    /// operational key's already, there is nothing to do: a caller that heard
+    /// no answer asks again.
+    [group(rotate)]
+    @13 switch_key(key: id)
+        error(not_now, stopped, no_such_key, damaged, storage_offline, unfinished);
+
+    /// Stores the realm's emergency public key, in the stored one's place if
+    /// there is one, and says so in the log. The caller has it from the
+    /// signed tree (ADR 0098, rule 3). The realm must be the one that this
+    /// identity is certified for. A key that is stored already changes
+    /// nothing.
+    [group(emergency)]
+    @14 take_emergency(realm: string<max_realm>, key: bytes<1216>)
+        error(not_now, stopped, storage_offline, other_realm, unfinished, bad_key);
+
+    /// Gives the node's identity up, for good. The service forgets its keys,
+    /// is `stopping`, and asks for a reboot, and the next start makes a new
+    /// identity, as for a copied disk. `node` is the authority that is to
+    /// end. It is refused while a row holds a key of the realm, one that is
+    /// locked too, or can't be read.
+    [group(renounce)]
+    @15 renounce(node: uuid)
+        error(not_now, stopped, storage_offline, unfinished, other_node, has_realm_key);
 }

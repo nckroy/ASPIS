@@ -170,6 +170,12 @@ interface record {
         /// it is certified for another realm. **Nothing in this version
         /// protects it from whoever writes the disk.**
         emergency: emergency?,
+        /// The row of the operational key that is to take the present one's
+        /// place, below `max_rows`. Nothing else says it: that row looks like
+        /// any other. It is written together with the row's wrapping key. If
+        /// the row turns out to be empty, there is no such key, and the next
+        /// write of the slot leaves this out.
+        next: u8?,
     }
 
     /// A key, in the key table. Everything but `wrapped` is the associated

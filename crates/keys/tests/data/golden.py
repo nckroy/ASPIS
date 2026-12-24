@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 
-"""Computes the golden records that hold an emergency key (ADR 0098, rule 3),
-apart from the library, and compares them with golden.txt beside this file.
+"""Computes the golden records that hold an emergency key (ADR 0098, rule 3) or
+a next operational key, apart from the library, and compares them with
+golden.txt beside this file.
 
 It shares no code with aspis-keys, aspis-crypto or the IDL's runtime. It
 encodes the records from their declarations in
@@ -93,15 +94,16 @@ def main():
     slot += struct.pack(">IQBI", 0x01020304, 0x1112131415161718, 1, 16)
     for n in range(16):
         slot += bytes.fromhex("010101010101810181010101010101") + bytes([n])
-    slot += tail(
-        [
-            (12, long(b"ASPIS-TEST-SERIAL-20")),
-            (13, long(bytes([0x77] * 16))),
-            (14, object_id(0x10001, 0x0005)),
-            (15, long(b"realm.test")),
-            (16, long(b"realm.test") + long(emergency)),
-        ]
-    )
+    fields = [
+        (12, long(b"ASPIS-TEST-SERIAL-20")),
+        (13, long(bytes([0x77] * 16))),
+        (14, object_id(0x10001, 0x0005)),
+        (15, long(b"realm.test")),
+        (16, long(b"realm.test") + long(emergency)),
+    ]
+    # The next operational key is in row 2.
+    following = slot + tail(fields + [(17, bytes([2]))])
+    slot += tail(fields)
 
     private, public = keys["root"]
     nonce = bytes([0xB0] * 12)
@@ -113,7 +115,8 @@ def main():
     lines = (HERE / "golden.txt").read_text().splitlines()
     golden = dict(line.split(" ") for line in lines if not line.startswith("#"))
     wrong = 0
-    for name, octets in (("slot-emergency", slot), ("root-file", file)):
+    records = (("slot-emergency", slot), ("slot-next", following), ("root-file", file))
+    for name, octets in records:
         same = bytes.fromhex(golden[name]) == octets
         wrong += not same
         print(f"{'ok  ' if same else 'FAIL'} {name}: {len(octets)} octets")

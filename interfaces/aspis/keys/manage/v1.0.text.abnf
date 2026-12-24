@@ -140,8 +140,9 @@ m-certify-node--args--emergency = %x22 %s"emergency" %x22 ":" m-certify-node--ar
 m-certify-node--args--emergency---value = "[" m-certify-node--args--emergency---value---elem 31( "," m-certify-node--args--emergency---value---elem ) "]"
 m-certify-node--args--emergency---value---elem = json-uint
     ; constraint: at most 255
+m-certify-node--args--which = %x22 %s"which" %x22 ":" t-which
 m-certify-node--args---a1 = "," m-certify-node--args--at m-certify-node--args---a2
-m-certify-node--args---a2 = [ "," m-certify-node--args--emergency ]
+m-certify-node--args---a2 = [ "," m-certify-node--args--emergency ] "," m-certify-node--args--which
 m-certify-node--call = %s"aspis.keys.manage/1/certify_node" SP object-id-text [ SP m-certify-node--args ]
 
 ; method 7 "certify_node": the reply
@@ -188,6 +189,104 @@ m-public-key--results---unknowns = m-public-key--results---unknown *( "," m-publ
 m-public-key--results---a1 = *1( "," m-public-key--results---unknowns )
     ; constraint: ascending m-public-key--results---unknown-tag
 m-public-key--reply = %s"ok" [ SP m-public-key--results ] / outcome-word SP error-ref
+
+; method 10 "make_next": the request, strict
+m-make-next--args = "{" "}"
+m-make-next--call = %s"aspis.keys.manage/1/make_next" SP object-id-text [ SP m-make-next--args ]
+
+; method 10 "make_next": the reply
+m-make-next--results = "{" m-make-next--results--key m-make-next--results---a1 "}"
+m-make-next--results--key = %x22 %s"key" %x22 ":" json-id
+m-make-next--results---unknown = %x22 "@" m-make-next--results---unknown-tag %x22 ":" json-bytes
+m-make-next--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-make-next--results---unknowns = m-make-next--results---unknown *( "," m-make-next--results---unknown )
+m-make-next--results---a1 = *1( "," m-make-next--results---unknowns )
+    ; constraint: ascending m-make-next--results---unknown-tag
+m-make-next--reply = %s"ok" [ SP m-make-next--results ] / outcome-word SP error-ref
+
+; method 11 "request": the request, strict
+m-request--args = "{" m-request--args--which "}"
+m-request--args--which = %x22 %s"which" %x22 ":" t-which
+m-request--call = %s"aspis.keys.manage/1/request" SP object-id-text [ SP m-request--args ]
+
+; method 11 "request": the reply
+m-request--results = "{" m-request--results--request m-request--results---a1 "}"
+m-request--results--request = %x22 %s"request" %x22 ":" m-request--results--request---value
+m-request--results--request---value = %x22 ( *2388json-b64-4 [ json-b64-2 / json-b64-3 ] / 2389json-b64-4 [ json-b64-2 ] ) %x22
+m-request--results---unknown = %x22 "@" m-request--results---unknown-tag %x22 ":" json-bytes
+m-request--results---unknown-tag = json-uint
+    ; constraint: in 2..65535
+m-request--results---unknowns = m-request--results---unknown *( "," m-request--results---unknown )
+m-request--results---a1 = *1( "," m-request--results---unknowns )
+    ; constraint: ascending m-request--results---unknown-tag
+m-request--reply = %s"ok" [ SP m-request--results ] / outcome-word SP error-ref
+
+; method 12 "succession": the request, strict
+m-succession--args = "{" "}"
+m-succession--call = %s"aspis.keys.manage/1/succession" SP object-id-text [ SP m-succession--args ]
+
+; method 12 "succession": the reply
+m-succession--results = "{" m-succession--results--statement m-succession--results---a1 "}"
+m-succession--results--statement = %x22 %s"statement" %x22 ":" m-succession--results--statement---value
+m-succession--results--statement---value = %x22 ( *105json-b64-4 [ json-b64-2 / json-b64-3 ] / 106json-b64-4 [ json-b64-2 ] ) %x22
+m-succession--results--public-key = %x22 %s"public_key" %x22 ":" m-succession--results--public-key---value
+m-succession--results--public-key---value = %x22 ( *782json-b64-4 [ json-b64-2 / json-b64-3 ] / 783json-b64-4 [ json-b64-2 ] ) %x22
+m-succession--results--signature = %x22 %s"signature" %x22 ":" m-succession--results--signature---value
+m-succession--results--signature---value = %x22 ( *1230json-b64-4 [ json-b64-2 / json-b64-3 ] / 1231json-b64-4 ) %x22
+m-succession--results---unknown = %x22 "@" m-succession--results---unknown-tag %x22 ":" json-bytes
+m-succession--results---unknown-tag = json-uint
+    ; constraint: in 4..65535
+m-succession--results---unknowns = m-succession--results---unknown *( "," m-succession--results---unknown )
+m-succession--results---a1 = "," m-succession--results--public-key m-succession--results---a2
+m-succession--results---a2 = "," m-succession--results--signature m-succession--results---a3
+m-succession--results---a3 = *1( "," m-succession--results---unknowns )
+    ; constraint: ascending m-succession--results---unknown-tag
+m-succession--reply = %s"ok" [ SP m-succession--results ] / outcome-word SP error-ref
+
+; method 13 "switch_key": the request, strict
+m-switch-key--args = "{" m-switch-key--args--key "}"
+m-switch-key--args--key = %x22 %s"key" %x22 ":" json-id
+m-switch-key--call = %s"aspis.keys.manage/1/switch_key" SP object-id-text [ SP m-switch-key--args ]
+
+; method 13 "switch_key": the reply
+m-switch-key--results = "{" *1( m-switch-key--results---unknowns ) "}"
+    ; constraint: ascending m-switch-key--results---unknown-tag
+m-switch-key--results---unknown = %x22 "@" m-switch-key--results---unknown-tag %x22 ":" json-bytes
+m-switch-key--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-switch-key--results---unknowns = m-switch-key--results---unknown *( "," m-switch-key--results---unknown )
+m-switch-key--reply = %s"ok" [ SP m-switch-key--results ] / outcome-word SP error-ref
+
+; method 14 "take_emergency": the request, strict
+m-take-emergency--args = "{" m-take-emergency--args--realm "," m-take-emergency--args--key "}"
+m-take-emergency--args--realm = %x22 %s"realm" %x22 ":" json-string
+m-take-emergency--args--key = %x22 %s"key" %x22 ":" m-take-emergency--args--key---value
+m-take-emergency--args--key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
+m-take-emergency--call = %s"aspis.keys.manage/1/take_emergency" SP object-id-text [ SP m-take-emergency--args ]
+
+; method 14 "take_emergency": the reply
+m-take-emergency--results = "{" *1( m-take-emergency--results---unknowns ) "}"
+    ; constraint: ascending m-take-emergency--results---unknown-tag
+m-take-emergency--results---unknown = %x22 "@" m-take-emergency--results---unknown-tag %x22 ":" json-bytes
+m-take-emergency--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-take-emergency--results---unknowns = m-take-emergency--results---unknown *( "," m-take-emergency--results---unknown )
+m-take-emergency--reply = %s"ok" [ SP m-take-emergency--results ] / outcome-word SP error-ref
+
+; method 15 "renounce": the request, strict
+m-renounce--args = "{" m-renounce--args--node "}"
+m-renounce--args--node = %x22 %s"node" %x22 ":" json-uuid
+m-renounce--call = %s"aspis.keys.manage/1/renounce" SP object-id-text [ SP m-renounce--args ]
+
+; method 15 "renounce": the reply
+m-renounce--results = "{" *1( m-renounce--results---unknowns ) "}"
+    ; constraint: ascending m-renounce--results---unknown-tag
+m-renounce--results---unknown = %x22 "@" m-renounce--results---unknown-tag %x22 ":" json-bytes
+m-renounce--results---unknown-tag = json-uint
+    ; constraint: in 1..65535
+m-renounce--results---unknowns = m-renounce--results---unknown *( "," m-renounce--results---unknown )
+m-renounce--reply = %s"ok" [ SP m-renounce--results ] / outcome-word SP error-ref
 
 ; error "not_now": its detail
 e-not-now = "{" e-not-now--waits-for e-not-now---a1 "}"
@@ -297,6 +396,30 @@ e-no-emergency---unknown-tag = json-uint
     ; constraint: in 1..65535
 e-no-emergency---unknowns = e-no-emergency---unknown *( "," e-no-emergency---unknown )
 
+; error "bad_key": its detail
+e-bad-key = "{" *1( e-bad-key---unknowns ) "}"
+    ; constraint: ascending e-bad-key---unknown-tag
+e-bad-key---unknown = %x22 "@" e-bad-key---unknown-tag %x22 ":" json-bytes
+e-bad-key---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-bad-key---unknowns = e-bad-key---unknown *( "," e-bad-key---unknown )
+
+; error "other_node": its detail
+e-other-node = "{" *1( e-other-node---unknowns ) "}"
+    ; constraint: ascending e-other-node---unknown-tag
+e-other-node---unknown = %x22 "@" e-other-node---unknown-tag %x22 ":" json-bytes
+e-other-node---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-other-node---unknowns = e-other-node---unknown *( "," e-other-node---unknown )
+
+; error "has_realm_key": its detail
+e-has-realm-key = "{" *1( e-has-realm-key---unknowns ) "}"
+    ; constraint: ascending e-has-realm-key---unknown-tag
+e-has-realm-key---unknown = %x22 "@" e-has-realm-key---unknown-tag %x22 ":" json-bytes
+e-has-realm-key---unknown-tag = json-uint
+    ; constraint: in 1..65535
+e-has-realm-key---unknowns = e-has-realm-key---unknown *( "," e-has-realm-key---unknown )
+
 ; phase
 t-phase---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5
@@ -305,9 +428,15 @@ t-phase = %x22 ( %s"deciding" / %s"renewing" / %s"serving" / %s"stopping" / %s"f
 
 ; problem
 t-problem---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5
+    ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255
-t-problem = %x22 ( %s"new_machine" / %s"damaged" / %s"unknown_format" / %s"no_key_found" / %s"authorities_full" ) %x22 / t-problem---number
+t-problem = %x22 ( %s"new_machine" / %s"damaged" / %s"unknown_format" / %s"no_key_found" / %s"authorities_full" / %s"renounced" ) %x22 / t-problem---number
+
+; which
+t-which---number = json-uint
+    ; constraint: not one of 1, 2
+    ; constraint: at most 255
+t-which = %x22 ( %s"operational" / %s"next" ) %x22 / t-which---number
 
 ; signs
 t-signs---bits = json-uint
@@ -377,9 +506,9 @@ u2--t-purpose---number = json-uint
     ; constraint: at most 255
 u2--t-purpose = %x22 ( %s"operational" / %s"rpc_ca" / %s"https_ca" / %s"tree" ) %x22 / u2--t-purpose---number
 u1--t-key-state---number = json-uint
-    ; constraint: not one of 1, 2, 3, 4, 5, 6
+    ; constraint: not one of 1, 2, 3, 4, 5, 6, 7
     ; constraint: at most 255
-u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" ) %x22 / u1--t-key-state---number
+u1--t-key-state = %x22 ( %s"live" / %s"locked" / %s"former" / %s"damaged" / %s"destroyed" / %s"unknown" / %s"next" ) %x22 / u1--t-key-state---number
 u1--t-waits-for---number = json-uint
     ; constraint: not one of 1, 2, 3, 4, 5, 6
     ; constraint: at most 255

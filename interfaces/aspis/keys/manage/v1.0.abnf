@@ -102,7 +102,7 @@ m-confirm--rep---tail = tail-count *m-confirm--rep---opt
 m-confirm--rep---opt = m-confirm--rep---unknown
 
 ; method 7 "certify_node": the request, strict
-m-certify-node--req = m-certify-node--req--realm u2--t-date m-certify-node--req---tail
+m-certify-node--req = m-certify-node--req--realm u2--t-date t-which m-certify-node--req---tail
 m-certify-node--req--realm = m-certify-node--req--realm---len *249text-char
     ; constraint: exactly m-certify-node--req--realm---len octets
 m-certify-node--req--realm---len = len32
@@ -162,6 +162,108 @@ m-public-key--rep---tail = tail-count *m-public-key--rep---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count m-public-key--rep---opt elements
 m-public-key--rep---opt = m-public-key--rep---unknown
+
+; method 10 "make_next": the request, strict
+m-make-next--req = %x00.00.00.00
+
+; method 10 "make_next": the reply
+m-make-next--rep = object-id m-make-next--rep---tail
+m-make-next--rep---unknown = m-make-next--rep---unknown-tag octets
+m-make-next--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-make-next--rep---tail = tail-count *m-make-next--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-make-next--rep---opt elements
+m-make-next--rep---opt = m-make-next--rep---unknown
+
+; method 11 "request": the request, strict
+m-request--req = t-which %x00.00.00.00
+
+; method 11 "request": the reply
+m-request--rep = m-request--rep--request m-request--rep---tail
+m-request--rep--request = m-request--rep--request---len *7168OCTET
+    ; constraint: exactly m-request--rep--request---len octets
+m-request--rep--request---len = len32
+    ; constraint: at most 7168
+m-request--rep---unknown = m-request--rep---unknown-tag octets
+m-request--rep---unknown-tag = %x00 %x02-FF / %x01-FF OCTET
+    ; constraint: at least 2
+m-request--rep---tail = tail-count *m-request--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-request--rep---opt elements
+m-request--rep---opt = m-request--rep---unknown
+
+; method 12 "succession": the request, strict
+m-succession--req = %x00.00.00.00
+
+; method 12 "succession": the reply
+m-succession--rep = m-succession--rep--statement m-succession--rep--public-key m-succession--rep--signature m-succession--rep---tail
+m-succession--rep--statement = m-succession--rep--statement---len *319OCTET
+    ; constraint: exactly m-succession--rep--statement---len octets
+m-succession--rep--statement---len = len32
+    ; constraint: at most 319
+m-succession--rep--public-key = m-succession--rep--public-key---len *2350OCTET
+    ; constraint: exactly m-succession--rep--public-key---len octets
+m-succession--rep--public-key---len = len32
+    ; constraint: at most 2350
+m-succession--rep--signature = m-succession--rep--signature---len *3693OCTET
+    ; constraint: exactly m-succession--rep--signature---len octets
+m-succession--rep--signature---len = len32
+    ; constraint: at most 3693
+m-succession--rep---unknown = m-succession--rep---unknown-tag octets
+m-succession--rep---unknown-tag = %x00 %x04-FF / %x01-FF OCTET
+    ; constraint: at least 4
+m-succession--rep---tail = tail-count *m-succession--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-succession--rep---opt elements
+m-succession--rep---opt = m-succession--rep---unknown
+
+; method 13 "switch_key": the request, strict
+m-switch-key--req = object-id %x00.00.00.00
+
+; method 13 "switch_key": the reply
+m-switch-key--rep = m-switch-key--rep---tail
+m-switch-key--rep---unknown = m-switch-key--rep---unknown-tag octets
+m-switch-key--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-switch-key--rep---tail = tail-count *m-switch-key--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-switch-key--rep---opt elements
+m-switch-key--rep---opt = m-switch-key--rep---unknown
+
+; method 14 "take_emergency": the request, strict
+m-take-emergency--req = m-take-emergency--req--realm m-take-emergency--req--key %x00.00.00.00
+m-take-emergency--req--realm = m-take-emergency--req--realm---len *249text-char
+    ; constraint: exactly m-take-emergency--req--realm---len octets
+m-take-emergency--req--realm---len = len32
+    ; constraint: at most 249
+m-take-emergency--req--key = m-take-emergency--req--key---len *1216OCTET
+    ; constraint: exactly m-take-emergency--req--key---len octets
+m-take-emergency--req--key---len = len32
+    ; constraint: at most 1216
+
+; method 14 "take_emergency": the reply
+m-take-emergency--rep = m-take-emergency--rep---tail
+m-take-emergency--rep---unknown = m-take-emergency--rep---unknown-tag octets
+m-take-emergency--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-take-emergency--rep---tail = tail-count *m-take-emergency--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-take-emergency--rep---opt elements
+m-take-emergency--rep---opt = m-take-emergency--rep---unknown
+
+; method 15 "renounce": the request, strict
+m-renounce--req = uuid %x00.00.00.00
+
+; method 15 "renounce": the reply
+m-renounce--rep = m-renounce--rep---tail
+m-renounce--rep---unknown = m-renounce--rep---unknown-tag octets
+m-renounce--rep---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+m-renounce--rep---tail = tail-count *m-renounce--rep---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count m-renounce--rep---opt elements
+m-renounce--rep---opt = m-renounce--rep---unknown
 
 ; error "not_now": its detail
 e-not-now = u1--t-waits-for e-not-now---tail
@@ -293,11 +395,44 @@ e-no-emergency---tail = tail-count *e-no-emergency---opt
     ; constraint: exactly tail-count e-no-emergency---opt elements
 e-no-emergency---opt = e-no-emergency---unknown
 
+; error "bad_key": its detail
+e-bad-key = e-bad-key---tail
+e-bad-key---unknown = e-bad-key---unknown-tag octets
+e-bad-key---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-bad-key---tail = tail-count *e-bad-key---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-bad-key---opt elements
+e-bad-key---opt = e-bad-key---unknown
+
+; error "other_node": its detail
+e-other-node = e-other-node---tail
+e-other-node---unknown = e-other-node---unknown-tag octets
+e-other-node---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-other-node---tail = tail-count *e-other-node---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-other-node---opt elements
+e-other-node---opt = e-other-node---unknown
+
+; error "has_realm_key": its detail
+e-has-realm-key = e-has-realm-key---tail
+e-has-realm-key---unknown = e-has-realm-key---unknown-tag octets
+e-has-realm-key---unknown-tag = %x00 %x01-FF / %x01-FF OCTET
+    ; constraint: at least 1
+e-has-realm-key---tail = tail-count *e-has-realm-key---opt
+    ; constraint: ascending tags
+    ; constraint: exactly tail-count e-has-realm-key---opt elements
+e-has-realm-key---opt = e-has-realm-key---unknown
+
 ; phase
 t-phase = u8
 
 ; problem
 t-problem = u8
+
+; which
+t-which = u8
 
 ; signs
 t-signs = u8
