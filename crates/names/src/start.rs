@@ -224,6 +224,7 @@ impl Start {
             State::Waiting => match authority.node() {
                 Some(node) => {
                     tree.has_authority(&node);
+                    store.has_authority(&node);
                     self.search(now());
                     (Told::Authority(node), 0)
                 }

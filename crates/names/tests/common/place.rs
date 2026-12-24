@@ -78,7 +78,7 @@ pub struct Process {
 }
 
 impl Process {
-    fn new(node: &Node, prefix: Prefix) -> Process {
+    pub fn new(node: &Node, prefix: Prefix) -> Process {
         let k = node.process();
         // A server's turn is the node's for as long as it lasts.
         let space = Box::leak(Box::new(Space::new(&mut k.slots())));
@@ -132,7 +132,12 @@ impl Place {
 impl<B: Backing + 'static> Place<B> {
     /// A service over this tree, which was read from this store.
     pub fn over(tree: &'static mut Tree, backing: B) -> Place<B> {
-        let node = Node::new();
+        Place::on(Node::new(), tree, |_| backing)
+    }
+
+    /// The same on a node that has other servers. `store` makes the backing
+    /// for the service's process.
+    pub fn on(node: Node, tree: &'static mut Tree, store: impl FnOnce(&Process) -> B) -> Place<B> {
         let server = Process::new(&node, || Some(*b"names000"));
         let k = &server.k;
         let [endpoint, reply] = [1, 2].map(|i| k.slot(i));
@@ -143,6 +148,7 @@ impl<B: Backing + 'static> Place<B> {
             k.eventcount(at);
             at
         });
+        let backing = store(&server);
         let service = Directories::stored(tree, backing, eventcounts, k.clone(), server.space);
         let parts = Parts {
             endpoint,
@@ -532,6 +538,25 @@ impl Dir {
     pub fn collection(&mut self, path: impl AsRef<[u8]>) -> Result<List, Says> {
         let r = self.list(path, 0)?;
         Ok(r.unwrap_or_else(|at| panic!("{at:?}")))
+    }
+
+    /// `link` for a client that waits so long and no longer.
+    #[allow(dead_code, reason = "as `eventcounts`")]
+    pub fn link_within(
+        &mut self,
+        ms: u64,
+        name: O<'_>,
+        object: [u8; 32],
+    ) -> Result<(), &'static str> {
+        let req = methods::link::Request {
+            name: Bytes::Borrowed(name.as_ref()),
+            object,
+            unknown_: u(),
+        };
+        let until = Until::At(self.caller.kernel.now() + ms);
+        let by = CallOptions::new(until.deadline());
+        let r = self.of.link(&by, req).map(drop);
+        r.map_err(|e| e.rpc().and_then(|e| e.name()).unwrap())
     }
 
     plain!(link(name: O<'_>, object: [u8; 32]) = {

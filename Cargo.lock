@@ -553,9 +553,12 @@ dependencies = [
  "aspis-manager",
  "aspis-names",
  "aspis-object-id",
+ "aspis-pager",
+ "aspis-random",
  "aspis-rt",
  "aspis-session",
  "aspis-startup-block",
+ "aspis-storage",
  "aspis-store",
  "idl-rt",
 ]

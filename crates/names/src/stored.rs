@@ -18,7 +18,7 @@
 //! [`Bad`], and the tree then takes nothing of the directory.
 
 use aspis_interfaces::aspis::directory::record::v1::{consts, types};
-use aspis_object_id::{Class, ObjectId};
+use aspis_object_id::{Class, ObjectId, Uuid};
 use idl_rt::{
     view::Bytes,
     wire::{DecodeCx, DecodeError, EncodeCx, EncodeError, Mode, Reader, Writer, decode_all},
@@ -161,6 +161,10 @@ pub trait Backing {
 /// What the start asks of a store besides, to find the root directory
 /// ([`Start`](crate::start::Start)).
 pub trait Search: Backing {
+    /// The node's authority is known now: what [`Backing::fresh`] makes has
+    /// it. The start says so before it searches.
+    fn has_authority(&mut self, _node: &Uuid) {}
+
     /// The IDs of the service's own next objects, how many there are, and
     /// whether there are no more after them. It goes on where the last call
     /// ended, or begins again. An object is there if a commit or a revert

@@ -27,6 +27,9 @@ server = [
 ]
 # The resolver's calls, for a program that names things.
 client = ["dep:aspis-rt", "dep:aspis-session", "dep:idl-rt"]
+# The directories of a node in its store, for the name service: the clients of
+# the storage server, of its counters and of the entropy service.
+kept = ["server", "dep:aspis-random"]
 # What tests and fuzz-gate share: a world to resolve paths in, and a second
 # resolver. No product crate turns it on. It needs std.
 testing = []
@@ -46,6 +49,8 @@ aspis-session = { workspace = true, optional = true }
 aspis-rt = { workspace = true, optional = true }
 # The service's own ID, and the class of an ID that `link` is given.
 aspis-object-id = { workspace = true, optional = true }
+# The random bits of new directories' IDs.
+aspis-random = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Itself, with what its tests share.
@@ -57,6 +62,9 @@ aspis-session = { workspace = true, features = ["testing"] }
 # The store that the tests of stored directories run on, with its simulated
 # disk. No product build of this crate has it: the program brings the store.
 aspis-store = { workspace = true, features = ["testing"] }
+# The storage server itself, for the clients of `kept`.
+aspis-storage = { workspace = true, features = ["testing"] }
+aspis-pager.workspace = true
 
 [lints]
 workspace = true
@@ -112,6 +120,11 @@ path = "tests/resolve.rs"
 [[test]]
 name = "resolve_random"
 path = "tests/resolve_random.rs"
+
+[[test]]
+name = "kept"
+path = "tests/kept.rs"
+required-features = ["kept"]
 
 [[test]]
 name = "client"
