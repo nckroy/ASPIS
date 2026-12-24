@@ -4,10 +4,15 @@
 //! The PL031 over a model of its registers, whose clock says the whole
 //! seconds of a true time.
 
+use std::{cell::RefCell, rc::Rc};
+
 use aspis_call::limits::Timing;
 use aspis_time::{
     Date, LONGEST_READ, SECOND, WIDEST_READING,
-    pl031::{self, Device, NotAClock, RTCCR, RTCDR, TRIES, check, read},
+    pl031::{
+        self, Device, LOOK_EVERY, NotAClock, Pl031, READ_EVERY, RTCCR, RTCDR, STILL, TRIES, check,
+        read,
+    },
 };
 
 /// QEMU's identification registers, `pl031_id`, as `hw/rtc/pl031.c` has
@@ -19,6 +24,8 @@ const QEMU: [u8; 8] = [0x31, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1];
 struct Model {
     id: [u32; 8],
     control: u32,
+    /// The clock stands still from this count on, and says nothing of it.
+    stops: u64,
     /// The true time at count 0, in nanoseconds since 1970.
     start: u64,
     count: u64,
@@ -36,6 +43,7 @@ impl Model {
         Model {
             id: QEMU.map(u32::from),
             control: 1,
+            stops: u64::MAX,
             start,
             count: 7_000,
             hz,
@@ -46,7 +54,11 @@ impl Model {
     }
 
     fn truth(&self) -> u64 {
-        let ns = u128::from(self.count) * u128::from(SECOND) / u128::from(self.hz);
+        self.at(self.count)
+    }
+
+    fn at(&self, count: u64) -> u64 {
+        let ns = u128::from(count) * u128::from(SECOND) / u128::from(self.hz);
         self.start + ns as u64
     }
 }
@@ -60,9 +72,10 @@ impl Device for Model {
                 self.reads += 1;
                 self.count += before;
                 let truth = self.truth();
+                let shows = self.at(self.count.min(self.stops));
                 self.looked.push((self.count, truth));
                 self.count += after;
-                (truth / SECOND) as u32
+                (shows / SECOND) as u32
             }
             RTCCR => self.control,
             0xfe0..=0xffc => {
@@ -125,6 +138,102 @@ fn a_stopped_clock_is_none() {
     m.control = 0;
     m.id[0] = 0;
     assert!(matches!(check(&mut m), Err(NotAClock::Other(_))));
+}
+
+/// A model that the driver has, and the test too.
+#[derive(Clone)]
+struct Shared(Rc<RefCell<Model>>);
+
+impl Device for Shared {
+    fn read(&mut self, offset: usize) -> u32 {
+        self.0.borrow_mut().read(offset)
+    }
+
+    fn count(&mut self) -> u64 {
+        self.0.borrow_mut().count()
+    }
+}
+
+impl Shared {
+    /// In milliseconds, from this many into a second.
+    fn new(start: u64) -> Shared {
+        let day = 1_800_000_000 * SECOND;
+        let start = day + start * SECOND / 1_000;
+        Shared(Rc::new(RefCell::new(Model::new(1_000, start, &[(0, 0)]))))
+    }
+
+    fn sleep(&self) -> impl FnMut(u64) + use<> {
+        let model = self.0.clone();
+        move |nanos| model.borrow_mut().count += nanos.div_ceil(SECOND / 1_000)
+    }
+
+    /// A driver of it, and how long its start took.
+    fn driver(&self) -> (Result<Pl031<Shared>, NotAClock>, u64) {
+        let from = self.0.borrow().count;
+        let driver = Pl031::new(self.clone(), self.sleep());
+        (driver, self.0.borrow().count - from)
+    }
+}
+
+/// The control register says that the clock runs, and its seconds never
+/// change. The date that it shows may be months old, so the driver doesn't
+/// even start.
+#[test]
+fn a_clock_that_stands_still_is_none() {
+    let shows = 1_800_000_007;
+    for start in [0, 1, 500, 999] {
+        let clock = Shared::new(start);
+        clock.0.borrow_mut().stops = 7_000;
+        assert_eq!(check(&mut clock.clone()), Ok(()), "it says that it runs");
+        let (driver, took) = clock.driver();
+        assert_eq!(driver.err(), Some(NotAClock::StandsStill(shows)));
+        assert_eq!(took, 2_200);
+        // One that runs shows its next second within one.
+        let clock = Shared::new(start);
+        let (driver, took) = clock.driver();
+        assert!(driver.is_ok() && took <= 1_000, "{took} ms");
+    }
+    assert!(STILL > 2 * SECOND && STILL.is_multiple_of(LOOK_EVERY));
+}
+
+/// A clock that stops after its first readings gives no more of them,
+/// however soon the next one is taken, and one that runs always does.
+#[test]
+fn no_second_is_handed_in_twice() {
+    let timing = Timing::at(1_000);
+    let (every, soon) = (READ_EVERY / 1_000_000, 200);
+    for (stops, apart) in [(true, every), (true, soon), (false, every), (false, soon)] {
+        let clock = Shared::new(300);
+        let mut driver = clock.driver().0.unwrap();
+        let mut last = Date::MIN;
+        for _ in 0..50 {
+            clock.0.borrow_mut().count += apart;
+            let r = driver.read(&timing, clock.sleep()).unwrap().unwrap();
+            assert!(r.earliest > last);
+            let truth = clock.0.borrow().at(r.after);
+            assert_eq!(r.earliest.seconds(), (truth / SECOND) as i64);
+            last = r.earliest;
+        }
+        if stops {
+            let mut model = clock.0.borrow_mut();
+            model.stops = model.count;
+        }
+        clock.0.borrow_mut().count += apart;
+        let next = driver.read(&timing, clock.sleep());
+        if stops {
+            let shows = last.seconds() as u32;
+            assert_eq!(next, Err(NotAClock::StandsStill(shows)));
+        } else {
+            assert!(next.unwrap().is_some_and(|r| r.earliest > last));
+        }
+    }
+    // A reading that is too slow says nothing, and the next one counts.
+    let clock = Shared::new(0);
+    let mut driver = clock.driver().0.unwrap();
+    clock.0.borrow_mut().takes = vec![(600, 0)];
+    assert_eq!(driver.read(&timing, clock.sleep()), Ok(None));
+    clock.0.borrow_mut().takes = vec![(0, 0)];
+    assert!(matches!(driver.read(&timing, clock.sleep()), Ok(Some(_))));
 }
 
 /// Whatever the true time is and wherever in the read the clock is looked
