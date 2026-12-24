@@ -598,6 +598,11 @@ fn decode_frames_pick_what_c07_picks() {
 /// entries of its log. Their lists reach their bounds within 16 KiB, but
 /// for a list of 256 removed items, and
 /// [`the_longest_sets_are_judged`] judges both sides of every bound.
+///
+/// The log's (C74a) is the answer of `read`: 64 records, each with a text of
+/// 1,024 octets. The log service itself ends every answer at 8 KiB. Each
+/// bound alone is reached within 16 KiB, and
+/// [`the_longest_answer_of_the_log_is_judged`] judges all of them together.
 const OUT_OF_REACH: &[&str] = &[
     "aspis.audit 1.0 t-change-set",
     "aspis.audit 1.0 r-change-set",
@@ -615,6 +620,7 @@ const OUT_OF_REACH: &[&str] = &[
     "aspis.boot.manifest 1.0 t-manifest",
     "aspis.ceremony.record 1.0 t-results",
     "aspis.ceremony.record 1.0 r-results",
+    "aspis.log 1.0 read reply",
     "aspis.pdp 1.0 evaluate request",
     "aspis.pdp 1.0 evaluate reply",
     "aspis.pdp 1.0 evaluations request",
@@ -861,6 +867,54 @@ fn the_longest_sets_are_judged() {
         }
     }
     assert_eq!(refused, 2 + 4 + 4 + 1 + 2 + 1 + 2);
+}
+
+/// The log's `read` answers with its longest list of its longest records, past
+/// what `idl-decode` reads: the binding and the dynamic codec take each bound
+/// and refuse one more. The grammar judges those that are short.
+#[test]
+fn the_longest_answer_of_the_log_is_judged() {
+    let named = |i: &&idl_repo::Interface| i.repo.name == "aspis.log";
+    let i = idl_repo::LOADED.iter().find(named).unwrap();
+    let mut modules = idl_repo::MODULES.iter();
+    let m = *modules.find(|m| m.name == "aspis.log").unwrap();
+    let s = Schema::new(&i.checked, 0);
+    let replies = s.tops().into_iter().filter(|t| matches!(t, Top::Reply(_)));
+    let mut rules = replies.map(|t| s.top_rule(t));
+    let rule = rules.find(|r| r.starts_with("m-read--")).unwrap();
+    let opts = LoadOptions {
+        limits: ORACLE_LIMITS,
+        kind: Kind::Strict,
+    };
+    let grammar = Grammar::load("v1.0", i.repo.wire[0].abnf, &mut repo::resolve, &opts).unwrap();
+    let string = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![b'a'; n]].concat();
+    let none = [0; 4];
+    let kept = |name: usize, text: usize| {
+        let written = [&[0; 8][..], &[9, 0, 1], &string(text), &none].concat();
+        let head = [&string(name)[..], &[0; 4 + 8 + 8 + 4 + 4]].concat();
+        [&head[..], &written, &none].concat()
+    };
+    let answer = |count: usize, one: Vec<u8>| {
+        let list = [&(count as u32).to_be_bytes()[..], &one.repeat(count)].concat();
+        // The cursor, `more`, and an empty tail.
+        [&list[..], &[0; 4 + 4 * 8], &[1], &none].concat()
+    };
+    for (count, name, text, judges, want) in [
+        (0, 0, 0, true, Judged::Accepted),
+        (64, 1, 1, true, Judged::Accepted),
+        (65, 1, 1, true, Judged::Refused),
+        (1, 32, 1_024, true, Judged::Accepted),
+        (1, 33, 1_024, true, Judged::Refused),
+        (1, 32, 1_025, true, Judged::Refused),
+        (64, 32, 1_024, false, Judged::Accepted),
+        (65, 32, 1_024, false, Judged::Refused),
+        (64, 32, 1_025, false, Judged::Refused),
+    ] {
+        let octets = answer(count, kept(name, text));
+        let grammar = judges.then_some(&grammar);
+        let judged = idl_targets::differential_of(m, &s, grammar, &rule, 0, &octets);
+        assert_eq!(judged, want, "{count} records, {name} and {text} octets");
+    }
 }
 
 #[test]
