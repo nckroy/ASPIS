@@ -25,7 +25,7 @@ use aspis_interfaces::aspis::{
 
 use crate::{
     SECOND,
-    clock::{Shown, Status},
+    clock::{Shown, Status, Voucher},
 };
 
 /// The least time from the end of one report to the next.
@@ -41,7 +41,7 @@ pub struct Told {
     problem: Option<Problem>,
     store: StoreState,
     confirmed: u64,
-    by_person: bool,
+    voucher: Option<Voucher>,
     network: NetworkState,
 }
 
@@ -53,7 +53,7 @@ impl Told {
             problem: clock.problem,
             store: clock.store,
             confirmed: clock.confirmed,
-            by_person: clock.by_person == clock.confirmed,
+            voucher: clock.voucher,
             network: clock.network,
         }
     }
@@ -119,16 +119,17 @@ fn network(n: NetworkState) -> Option<&'static str> {
 impl fmt::Display for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the clock is {}", state(self.state))?;
-        match self.confirmed {
-            0 => f.write_str(", nobody vouched for it in this run")?,
-            n => {
-                let by = if self.by_person {
-                    "a person"
-                } else {
-                    "public time servers"
-                };
-                write!(f, ", {by} vouched last (number {n})")?;
-            }
+        let by = match self.voucher {
+            None => ", nobody vouched for it in this run",
+            Some(Voucher::Person) => ", a person vouched last",
+            Some(Voucher::Servers) => ", public time servers vouched last",
+            Some(Voucher::Realm) => ", the realm vouched last",
+            Some(Voucher::RealmAgreed) => ", the realm agreed last",
+        };
+        f.write_str(by)?;
+        // An agreement of the realm's has no number of its own.
+        if !matches!(self.voucher, None | Some(Voucher::RealmAgreed)) {
+            write!(f, " (number {})", self.confirmed)?;
         }
         let trust = if self.trusted { "is" } else { "isn't" };
         write!(f, "; the hardware clock {trust} trusted")?;

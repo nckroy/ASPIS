@@ -10,11 +10,12 @@
 //! 1970 to 9999 overflows.
 //!
 //! **Nothing is believed until somebody has vouched for it:** an
-//! administrator ([`Clock::confirm`]) or public time servers
-//! ([`Clock::agreed`]) in this run, or either in an earlier one, through the
-//! stored record ([`Clock::take_in`]). What they vouch for is a time, and
-//! with it the hardware clock beside it. The clock's uncertainty is measured
-//! against that, not against true UTC.
+//! administrator ([`Clock::confirm`]), public time servers
+//! ([`Clock::agreed`]) or the realm ([`Clock::realm_says`]) in this run, or
+//! one of them in an earlier one, through the stored record
+//! ([`Clock::take_in`]). What they vouch for is a time, and with it the
+//! hardware clock beside it. The clock's uncertainty is measured against
+//! that, not against true UTC.
 //!
 //! **When the servers differ from the date that the clock has,** by over
 //! [`DIFFERS`], they win over a stored record and over what they said
@@ -25,6 +26,14 @@
 //! A person who confirms something else than the servers said in a dispute
 //! has *insisted*, and servers that differ change nothing until the next
 //! run.
+//!
+//! **The realm's time wins over more:** over any date that it shares no
+//! moment with, and over a clock that has jumped or is in dispute. Not over
+//! a person's word of this run, which it can bring into dispute as the
+//! servers can. A date from an earlier run that the realm vouched for
+//! doesn't raise the floor until somebody has vouched for a time in this
+//! one: on an old disk it may be months ahead, and the realm's true time
+//! would then be below the floor.
 //!
 //! **A person's word lasts,** also once the servers have agreed with it.
 //! What they say later is held against what the person said, moved on by the
@@ -68,7 +77,7 @@ use aspis_interfaces::aspis::time::{
 
 use crate::{
     Date, LONGEST_READ, SECOND, WIDEST_READING,
-    record::{FIRST_HAND, MILLISECOND, Record, Trust},
+    record::{FIRST_HAND, FROM_REALM, MILLISECOND, Record, Trust},
 };
 
 /// How fast the node's count may drift, in parts per million.
@@ -91,8 +100,13 @@ pub const LONGEST_ANSWER: u64 = 3600 * SECOND;
 pub const WIDEST_AGREED: u64 = SECOND;
 /// How long ago the moment may be that they speak of.
 pub const OLDEST_AGREED: u64 = 600 * SECOND;
-/// The servers differ from the clock when more than this lies between what
-/// they allow and what the estimate does.
+/// The largest uncertainty of the realm's time: what a node that a person
+/// dated a week ago still answers with.
+pub const WIDEST_FROM_REALM: u64 = USABLE;
+/// How long ago the moment may be that it speaks of.
+pub const OLDEST_FROM_REALM: u64 = 600 * SECOND;
+/// The servers, or the realm, differ from the clock when more than this lies
+/// between what they allow and what the estimate does.
 pub const DIFFERS: u64 = 60 * SECOND;
 /// The window's half width at the anchor, without the count's drift.
 pub const WINDOW: u64 = 60 * SECOND;
@@ -128,8 +142,10 @@ const fn at_most(uncertainty: u64, ago: u64) -> u64 {
     uncertainty.saturating_add(ago.div_ceil(PER_DRIFT))
 }
 
-/// The larger of the two sources' that a trust can come from.
-const LARGEST_TAKEN: u64 = {
+/// The most that a time may be uncertain by for the hardware clock beside it
+/// to be trusted. No person's and no servers' is ever more, and the realm's
+/// can be.
+pub const LARGEST_TAKEN: u64 = {
     let person = at_most(PERSON, LONGEST_ANSWER);
     let servers = at_most(WIDEST_AGREED, OLDEST_AGREED);
     if person > servers { person } else { servers }
@@ -246,7 +262,8 @@ pub struct Source(pub u32);
 impl Source {
     /// A hardware clock on this node, which its administrator vouches for.
     pub const HARDWARE_CLOCK: Source = Source(1);
-    // 2 is another node's clock, C34b's.
+    // Another node's clock is none. The realm's time isn't a reading: it
+    // comes through [`Clock::realm_says`].
 }
 
 /// A reading as a source hands it in: at some moment between `before` and
@@ -288,17 +305,19 @@ pub enum Refused {
     BeforeFloor(Date),
 }
 
-/// Why the time of public servers isn't taken.
+/// Why the time of public servers, or the realm's, isn't taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAgreed {
     /// The first try at the stored record isn't over. The same time can be
     /// handed in again.
     Loading,
-    /// The moment is in the future, or over [`OLDEST_AGREED`] ago.
+    /// The moment is in the future, or over [`OLDEST_AGREED`] ago, or
+    /// [`OLDEST_FROM_REALM`].
     BadMoment,
-    /// It is more uncertain than [`WIDEST_AGREED`].
+    /// It is more uncertain than [`WIDEST_AGREED`], or
+    /// [`WIDEST_FROM_REALM`].
     TooWide,
-    /// As [`Refused::ClockMoved`]. The servers are to be asked again.
+    /// As [`Refused::ClockMoved`]. The same are to be asked again.
     ClockMoved,
     /// The time is before the floor.
     BeforeFloor(Date),
@@ -308,14 +327,37 @@ pub enum NotAgreed {
     PersonDiffers,
 }
 
-/// What came of a time of public servers that was taken.
+/// What came of a time of public servers, or of the realm, that wasn't
+/// refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Agreed {
-    /// Counted with the confirmations.
+    /// Counted with the confirmations. If the realm's time only agreed with
+    /// the date, nothing was taken anew, and it is the last one's.
     pub number: u64,
     /// If it differed from the date that there was: by how many nanoseconds
-    /// the date moved, for the log.
+    /// the date moved, for the log. The realm's differs if the two share no
+    /// moment.
     pub moved: Option<i128>,
+}
+
+/// Who vouched for a time in this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voucher {
+    Person,
+    Servers,
+    /// The realm, whose time was taken.
+    Realm,
+    /// The realm, whose time only agreed with the date. It got no number.
+    RealmAgreed,
+}
+
+impl Voucher {
+    fn hops(self) -> u8 {
+        match self {
+            Voucher::Person | Voucher::Servers => FIRST_HAND,
+            Voucher::Realm | Voucher::RealmAgreed => FROM_REALM,
+        }
+    }
 }
 
 /// The state can't be said by whoever asks: the service sets it itself, or
@@ -360,6 +402,8 @@ pub struct Shown {
     pub network: NetworkState,
     /// 1 if the time is the realm's, else 0.
     pub hops: u8,
+    /// Who vouched for a time last in this run, for the log.
+    pub voucher: Option<Voucher>,
 }
 
 /// What became of a stored record.
@@ -406,18 +450,21 @@ pub struct Clock {
     /// What a person last confirmed in this run, as it was then. None once
     /// the hardware clock has contradicted it, unless they have insisted.
     person: Option<Span>,
-    /// Whether servers differ, and nobody has settled it.
-    disputed: bool,
+    /// While the servers or the realm differ, and nobody has settled it:
+    /// which of them did last.
+    disputed: Option<Problem>,
     /// What they said when they last differed and weren't taken.
     against: Option<Span>,
     /// Whether a person has confirmed a time in a dispute of this run, and
-    /// it wasn't the servers'.
+    /// it wasn't theirs.
     insisted: bool,
     network: NetworkState,
     /// Who vouched for the time last, in this run or before, as the record
     /// has it.
     hops: u8,
-    /// Counts what people and servers vouched for.
+    /// Who did in this run, if anybody has.
+    voucher: Option<Voucher>,
+    /// Counts what was vouched for and taken.
     confirmed: u64,
     /// The last of them that was a person's.
     by_person: u64,
@@ -449,11 +496,12 @@ impl Clock {
             began: None,
             problem: None,
             person: None,
-            disputed: false,
+            disputed: None,
             against: None,
             insisted: false,
             network: NetworkState::ABSENT,
             hops: FIRST_HAND,
+            voucher: None,
             confirmed: 0,
             by_person: 0,
             said: 0,
@@ -477,7 +525,7 @@ impl Clock {
             return State::UNSET;
         };
         let uncertainty = span.uncertainty();
-        if self.disputed || self.jumped_reach.is_some() || uncertainty > USABLE {
+        if self.disputed.is_some() || self.jumped_reach.is_some() || uncertainty > USABLE {
             return State::UNSYNCHRONIZED;
         }
         let agrees = self
@@ -529,11 +577,7 @@ impl Clock {
             time: shown.map(|(time, _)| time),
             at: shown.map_or(now, |(_, at)| at),
             trusted: self.trust.is_some(),
-            problem: if self.disputed {
-                Some(Problem::NETWORK_DIFFERS)
-            } else {
-                self.problem
-            },
+            problem: self.disputed.or(self.problem),
             store: self.store,
             confirmed: self.confirmed,
             durable: self.durable,
@@ -541,6 +585,7 @@ impl Clock {
             by_person: self.by_person,
             network: self.network,
             hops: self.hops,
+            voucher: self.voucher,
         }
     }
 
@@ -783,22 +828,24 @@ impl Clock {
         // A person who confirms without a reading ends the trust.
         self.drop_trust();
         // One who confirms in a dispute has insisted, unless it is what the
-        // servers said: then they have put their own slip right. So has one
-        // who insisted before.
-        if let Some(servers) = self.against.filter(|_| self.disputed || self.insisted) {
-            self.insisted = span.apart(servers.forward(now)) > DIFFERS.into();
+        // servers or the realm said: then they have put their own slip right.
+        // So has one who insisted before.
+        if let Some(against) = self
+            .against
+            .filter(|_| self.disputed.is_some() || self.insisted)
+        {
+            self.insisted = span.apart(against.forward(now)) > DIFFERS.into();
         }
-        let number = self.vouched(span, now);
+        let number = self.vouched(Voucher::Person, span, true, now);
         self.person = Some(span);
         self.by_person = number;
         Ok(number)
     }
 
-    /// What a confirmation and an agreement end with: the time is the span,
-    /// already held against the floor, and the hardware clock is trusted
-    /// from now on if it was read lately. Otherwise its trust stays as the
-    /// caller left it. Answers with the number.
-    fn vouched(&mut self, span: Span, now: u64) -> u64 {
+    /// Trusts the hardware clock from now on, with the span as the time, if
+    /// it was read lately. Says whether it was. The caller sees to the
+    /// anchor.
+    fn trust_beside(&mut self, span: Span, now: u64) -> bool {
         let beside = self
             .candidate
             .filter(|c| now.saturating_sub(c.at) <= SILENCE);
@@ -811,6 +858,17 @@ impl Clock {
             self.unproven = Some(now);
             self.last_good = Some(c.at);
         }
+        beside.is_some()
+    }
+
+    /// What every time that is taken ends with: it is the span, already held
+    /// against the floor. If it is `sure` enough, the hardware clock is
+    /// trusted from now on if it was read lately. Otherwise its trust stays
+    /// as the caller left it. Answers with the number.
+    fn vouched(&mut self, by: Voucher, span: Span, sure: bool, now: u64) -> u64 {
+        if sure {
+            self.trust_beside(span, now);
+        }
         self.estimate = Some(span);
         self.anchor = Some(Anchor {
             time: span.middle(),
@@ -822,8 +880,8 @@ impl Clock {
         self.said = span.latest;
         self.problem = None;
         self.jumped_reach = None;
-        self.disputed = false;
-        self.hops = FIRST_HAND;
+        self.disputed = None;
+        (self.hops, self.voucher) = (by.hops(), Some(by));
         self.confirmed = self.confirmed.saturating_add(1);
         self.confirmed
     }
@@ -869,25 +927,8 @@ impl Clock {
         at: u64,
         now: u64,
     ) -> Result<Agreed, NotAgreed> {
-        if self.store == StoreState::LOADING {
-            return Err(NotAgreed::Loading);
-        }
-        if uncertainty > WIDEST_AGREED {
-            return Err(NotAgreed::TooWide);
-        }
-        if now.checked_sub(at).is_none_or(|age| age > OLDEST_AGREED) {
-            return Err(NotAgreed::BadMoment);
-        }
-        if self.began.is_some_and(|began| began > at) {
-            return Err(NotAgreed::ClockMoved);
-        }
-        let span = Span {
-            earliest: time.as_nanos(),
-            latest: time.as_nanos(),
-            at,
-        }
-        .moved(0, uncertainty)
-        .forward(now);
+        let most = (WIDEST_AGREED, OLDEST_AGREED);
+        let span = self.heard(time, uncertainty, at, most, now)?;
         let taken = self.weigh(span, now);
         // The refusals before this one are over soon, and say nothing about
         // the time.
@@ -895,26 +936,198 @@ impl Clock {
             self.network = NetworkState::REFUSED;
         }
         let moved = taken?;
-        let span = Span {
-            earliest: span.earliest.max(self.floor),
-            ..span
-        };
-        let number = self.vouched(span, now);
+        let span = self.above_floor(span);
+        let number = self.vouched(Voucher::Servers, span, true, now);
         self.network = NetworkState::AGREED;
         Ok(Agreed { number, moved })
+    }
+
+    /// The time that somebody else than a person hands in, as it is now, or
+    /// why it isn't even weighed. `most` is how uncertain and how old it may
+    /// be.
+    fn heard(
+        &self,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+        most: (u64, u64),
+        now: u64,
+    ) -> Result<Span, NotAgreed> {
+        let (widest, oldest) = most;
+        if self.store == StoreState::LOADING {
+            return Err(NotAgreed::Loading);
+        }
+        if uncertainty > widest {
+            return Err(NotAgreed::TooWide);
+        }
+        if now.checked_sub(at).is_none_or(|age| age > oldest) {
+            return Err(NotAgreed::BadMoment);
+        }
+        if self.began.is_some_and(|began| began > at) {
+            return Err(NotAgreed::ClockMoved);
+        }
+        let time = time.as_nanos();
+        let span = Span {
+            earliest: time,
+            latest: time,
+            at,
+        };
+        Ok(span.moved(0, uncertainty).forward(now))
+    }
+
+    /// Whether the span reaches the floor, and isn't over [`FAR_AHEAD`] above
+    /// it.
+    fn limits(&self, span: Span) -> Result<(), NotAgreed> {
+        if span.latest < self.floor {
+            Err(NotAgreed::BeforeFloor(date(self.floor)))
+        } else if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
+            Err(NotAgreed::FarAhead(date(self.floor)))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The part of it that isn't below the floor, which it reaches.
+    fn above_floor(&self, span: Span) -> Span {
+        Span {
+            earliest: span.earliest.max(self.floor),
+            ..span
+        }
+    }
+
+    /// The realm says that it was `time` at the moment `at`, give or take
+    /// `uncertainty`. Whoever calls this has checked that it comes from the
+    /// node that the realm asks, and that the time lies within the lives of
+    /// that node's certificates.
+    ///
+    /// | | The date so far | The realm's time | |
+    /// |---|---|---|---|
+    /// | 1 | None | Isn't below the floor | Taken, however far above it |
+    /// | 2 | None | Is below the floor | Refused |
+    /// | 3 | Of a person, in this run | Differs from what they said | Refused, and in dispute, unless they have insisted |
+    /// | 4 | Has jumped, or is in dispute | Is within the limits | Taken |
+    /// | 5 | The same | Is outside them | Refused, and nothing changes |
+    /// | 6 | Any | Shares a moment with it | The narrower of the two stays |
+    /// | 7 | Any | Shares none, and is within the limits | Taken |
+    /// | 8 | Any | Shares none, and is outside them | Refused. If it differs, in dispute, unless a person has insisted |
+    ///
+    /// The first row that fits counts. The limits are the floor and
+    /// [`FAR_AHEAD`] above it. To differ is to be over [`DIFFERS`] apart.
+    ///
+    /// **Row 1 has no upper limit,** or a node that was off for longer than
+    /// that could never have a date again. The certificates' lives are one.
+    ///
+    /// **Row 3 comes first,** or the realm could walk away from a person's
+    /// word, a little with each answer. And after a jump the estimate still
+    /// runs on by the count, so by row 6 the clock would go on refusing.
+    ///
+    /// **In rows 4 and 7 the old trust in the hardware clock goes.** In row
+    /// 1 it goes if a reading was refused, and in row 6 a trust that there
+    /// is stays. A new one begins only beside an answer that is sure to
+    /// [`LARGEST_TAKEN`] by now.
+    ///
+    /// Whoever calls this stores the record too:
+    /// [`Desk::realm_says`](crate::keeper::Desk::realm_says) does both.
+    pub fn realm_says(
+        &mut self,
+        time: Date,
+        uncertainty: u64,
+        at: u64,
+        now: u64,
+    ) -> Result<Agreed, NotAgreed> {
+        let most = (WIDEST_FROM_REALM, OLDEST_FROM_REALM);
+        let span = self.heard(time, uncertainty, at, most, now)?;
+        let Some(estimate) = self.estimate(now) else {
+            if let Err(e @ NotAgreed::BeforeFloor(_)) = self.limits(span) {
+                return Err(e);
+            }
+            if self.problem.is_some() {
+                // The first readings were refused, so the offset is wrong.
+                self.drop_trust();
+            }
+            return Ok(self.take_realm(span, None, now));
+        };
+        let differs = |from: Span| span.apart(from) > DIFFERS.into();
+        if self.person.is_some_and(|p| differs(p.forward(now))) {
+            self.realm_differs(span);
+            return Err(NotAgreed::PersonDiffers);
+        }
+        let limits = self.limits(span);
+        let astray = self.jumped_reach.is_some() || self.disputed.is_some();
+        if !astray && span.apart(estimate) == 0 {
+            return Ok(self.realm_agrees(span, estimate, now));
+        }
+        if let Err(e) = limits {
+            if self.disputed.is_some() {
+                // It goes on, and this is what a person is held against.
+                self.against = Some(span);
+            } else if !astray && differs(estimate) {
+                self.realm_differs(span);
+            }
+            return Err(e);
+        }
+        // The old offset is what was wrong, or nobody vouched for where the
+        // clock is.
+        self.drop_trust();
+        Ok(self.take_realm(span, Some(estimate), now))
+    }
+
+    /// It differs, and isn't taken. A person who has insisted is left alone.
+    fn realm_differs(&mut self, span: Span) {
+        self.against = Some(span);
+        if !self.insisted {
+            self.disputed = Some(Problem::REALM_DIFFERS);
+        }
+    }
+
+    /// The realm's time takes the place of the estimate, if there is one.
+    fn take_realm(&mut self, span: Span, estimate: Option<Span>, now: u64) -> Agreed {
+        // As it was said, and not as the floor cuts it.
+        let sure = span.uncertainty() <= LARGEST_TAKEN;
+        let span = self.above_floor(span);
+        let moved = estimate
+            .filter(|e| span.apart(*e) > 0)
+            .map(|e| span.middle().saturating_sub(e.middle()));
+        let number = self.vouched(Voucher::Realm, span, sure, now);
+        Agreed { number, moved }
+    }
+
+    /// The realm's time shares a moment with the estimate. Nothing is taken
+    /// anew, and nobody gets a number.
+    fn realm_agrees(&mut self, span: Span, estimate: Span, now: u64) -> Agreed {
+        let sure = span.uncertainty() <= LARGEST_TAKEN;
+        let narrower = span.width() < estimate.width();
+        let stays = if narrower {
+            self.above_floor(span)
+        } else {
+            estimate
+        };
+        if narrower {
+            self.estimate = Some(stays);
+            self.said = stays.latest;
+        }
+        if sure && self.trust.is_none() && self.trust_beside(stays, now) {
+            self.anchor = Some(Anchor {
+                time: stays.middle(),
+                at: now,
+            });
+            self.problem = None;
+        }
+        self.hops = FROM_REALM;
+        if self.voucher != Some(Voucher::Realm) {
+            self.voucher = Some(Voucher::RealmAgreed);
+        }
+        Agreed {
+            number: self.confirmed,
+            moved: None,
+        }
     }
 
     /// The table of [`Clock::agreed`]: whether the servers' time is taken,
     /// and if it differed, by how much the date moves. It sees to the
     /// dispute, and to the old trust in the hardware clock.
     fn weigh(&mut self, span: Span, now: u64) -> Result<Option<i128>, NotAgreed> {
-        let limits = if span.latest < self.floor {
-            Err(NotAgreed::BeforeFloor(date(self.floor)))
-        } else if span.latest > self.floor.saturating_add(FAR_AHEAD.into()) {
-            Err(NotAgreed::FarAhead(date(self.floor)))
-        } else {
-            Ok(())
-        };
+        let limits = self.limits(span);
         let Some(estimate) = self.estimate(now) else {
             limits?;
             if self.candidate.is_some() {
@@ -946,7 +1159,7 @@ impl Clock {
         if self.insisted {
             return Err(NotAgreed::PersonDiffers);
         }
-        self.disputed = true;
+        self.disputed = Some(Problem::NETWORK_DIFFERS);
         limits?;
         Err(NotAgreed::PersonDiffers)
     }
@@ -1001,20 +1214,27 @@ impl Clock {
                 self.problem = Some(Problem::BEFORE_FLOOR);
                 // Nobody's word stands, so there is nothing to differ from.
                 (self.person, self.against) = (None, None);
-                (self.disputed, self.insisted) = (false, false);
+                (self.disputed, self.insisted) = (None, false);
                 Taken::Overruled
             }
         }
     }
 
-    /// Raises the floor to the earliest that it can be, if the date may be
-    /// relied on, and says whether it may.
+    /// Whether the date may raise the floor: if it may be relied on, and if
+    /// it doesn't rest on an earlier run's word of the realm alone (module
+    /// docs).
+    pub fn may_raise_floor(&self, now: u64) -> bool {
+        self.now(now).is_ok() && (self.hops == FIRST_HAND || self.voucher.is_some())
+    }
+
+    /// Raises the floor to the earliest that it can be, if the date may do
+    /// that, and says whether it may.
     pub fn raise_floor(&mut self, now: u64) -> bool {
-        let sure = self.now(now).is_ok();
-        if let Some(span) = self.estimate(now).filter(|_| sure) {
+        let may = self.may_raise_floor(now);
+        if let Some(span) = self.estimate(now).filter(|_| may) {
             self.floor = self.floor.max(whole_seconds(span.earliest));
         }
-        sure
+        may
     }
 
     /// What to store: the trust only once it is proven, and none in a
@@ -1028,13 +1248,13 @@ impl Clock {
         Record {
             // It is a date's whole seconds.
             floor: date(self.floor).seconds(),
-            trust: proven.filter(|_| !self.disputed),
+            trust: proven.filter(|_| self.disputed.is_none()),
             hops: self.hops,
         }
     }
 
-    /// The number of the last confirmation or agreement, 0 before the
-    /// first.
+    /// The number of the last confirmation or agreement, or of the last time
+    /// that was the realm's, 0 before the first.
     pub fn confirmed(&self) -> u64 {
         self.confirmed
     }
