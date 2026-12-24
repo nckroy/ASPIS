@@ -35,8 +35,9 @@ use idl_rt::view::{Array, Bytes, Seq, Str, Unknown};
 use crate::ids::Ids;
 pub use crate::types::FileKind;
 
-/// The most changes in one founding.
-pub const MAX_CHANGES: usize = 64;
+/// The most changes in one founding (`aspis.authz`'s `max_genesis_changes`).
+/// Every other set has at most 64.
+pub const MAX_CHANGES: usize = aspis::authz::v1::consts::MAX_GENESIS_CHANGES as usize;
 /// The most octets of records.
 pub const MAX_RECORDS: usize = 65_536;
 /// The most files.

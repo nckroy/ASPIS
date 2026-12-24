@@ -60,10 +60,10 @@ m-submit--rep---opt = m-submit--rep---unknown
 
 ; method 4 "found": the request, strict
 m-found--req = object-id m-found--req--changes m-found--req--records m-found--req--files m-found--req--octets m-found--req---tail
-m-found--req--changes = m-found--req--changes---count *64t-change
+m-found--req--changes = m-found--req--changes---count *96t-change
     ; constraint: exactly m-found--req--changes---count t-change elements
 m-found--req--changes---count = count32
-    ; constraint: at most 64
+    ; constraint: at most 96
 m-found--req--records = m-found--req--records---len *65536OCTET
     ; constraint: exactly m-found--req--records---len octets
 m-found--req--records---len = len32

@@ -38,6 +38,9 @@ use aspis.tree/1.0.{file_kind, hash, path, prefix};
 interface authz {
     /// Most changes in a set.
     const max_changes: u32 = 64;
+    /// Most changes in the genesis, which has a record for each interface's
+    /// schema fragment. `found` alone takes so many.
+    const max_genesis_changes: u32 = 96;
     /// Most octets of records in a set.
     const max_records: u32 = 131072;
     /// Most octets of records in the genesis, and with a new key.
@@ -392,7 +395,7 @@ interface authz {
     /// nothing was stored.
     @4 found(
         realm: id,
-        changes: seq<change, max_changes>,
+        changes: seq<change, max_genesis_changes>,
         records: bytes<max_genesis_records>,
         files: seq<file, max_files>,
         octets: bytes<max_file_octets>,

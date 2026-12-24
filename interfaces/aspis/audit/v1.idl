@@ -44,6 +44,8 @@ use aspis.tree/1.0.{hash, path, prefix};
 interface audit {
     /// Most changes in a set.
     const max_changes: u32 = 64;
+    /// Most changes in the genesis.
+    const max_genesis_changes: u32 = 96;
     /// Most octets of records in a set.
     const max_records: u32 = 131072;
     /// Most items that one entry says were removed.
@@ -71,10 +73,11 @@ interface audit {
         who = 2,
     }
 
-    /// A set of changes, which made an epoch. The genesis is one.
+    /// A set of changes, which made an epoch. The genesis is one, and the
+    /// only one with more than `max_changes`.
     struct change_set {
         epoch: u64,
-        changes: seq<change, max_changes>,
+        changes: seq<change, max_genesis_changes>,
         /// The records of the `put`s, one after another.
         records: bytes<max_records>,
     }

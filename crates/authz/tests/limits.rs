@@ -33,6 +33,11 @@ fn pages_of(life: &mut Life<Cheap>, who: &aspis_authz::Caller<'_>, set: &Asks) -
         sim.most_pages = 0;
     }
     life.make(who, set);
+    counted(life)
+}
+
+/// The pages of the last set, or of the last genesis.
+fn counted(life: &Life<Cheap>) -> Pages {
     let sim = life.machine.look();
     let of = |file| sim.pages.get(&file).copied().unwrap_or(0);
     let segments = sim.pages.iter().map(|(file, n)| match file {
@@ -102,6 +107,68 @@ fn the_largest_sets_on_a_nearly_full_tree() {
         show("32 deep deletions", &pages_of(&mut life, &CA, &gone(half)));
         life.check();
     }
+}
+
+/// A genesis with so many changes and so many octets of records.
+fn large_genesis(changes: usize, octets: usize) -> Asks {
+    let mut all = genesis().changes;
+    let own = Asks::new(all.clone()).records().len();
+    let more = changes - all.len();
+    let name = |n: usize| format!("policy-{n:02}");
+    // What a policy's record has beside its text.
+    let beside = policy(&name(0), 0).len();
+    let texts = octets - own - more * beside;
+    all.extend((0..more).map(|n| {
+        let len = texts / more + usize::from(n < texts % more);
+        Ask::put(policy_path(&name(n)), policy(&name(n), len), None)
+    }));
+    let set = Asks::new(all);
+    assert_eq!((set.changes.len(), set.records().len()), (changes, octets));
+    set
+}
+
+/// The genesis alone takes 96 changes. It is one commit too, on the simulated
+/// disk, and has room in the pages that the sets above are measured by.
+#[test]
+fn the_genesis_has_96_changes_and_no_other_set_has() {
+    let most = GENESIS_CHANGES;
+    let refused = Err(SetError::Invalid {
+        why: aspis_authz::error::Why::LENGTH,
+        index: None,
+    });
+    let mut life = Life::<Cheap>::new(1, cheap(TREE));
+    let set = large_genesis(most + 1, 65_536);
+    assert_eq!(life.turn(|s| set.found(s)).well(), refused);
+    assert_eq!(life.service.phase(), Phase::NoRealm);
+
+    let set = large_genesis(most, 65_536);
+    {
+        let mut sim = life.machine.sim();
+        sim.pages.clear();
+        sim.most_pages = 0;
+    }
+    assert_eq!(life.turn(|s| set.found(s)).well(), Ok(1));
+    life.stored(&set);
+    let pages = counted(&life);
+    show("a genesis of 96 changes", &pages);
+    // Fewer than the other sets have, of each kind.
+    assert!(pages.records <= 23 && pages.log <= 20 && pages.nodes <= 7);
+    life.check();
+    life.restart(true);
+    life.recover();
+    life.check();
+
+    // One more than 64 is refused as before, by both of the other methods.
+    let people = |n| (1..=n).map(|n| Ask::put(person_path(n), person_record(n, true), None));
+    let many = Asks::new(people(CHANGES as u64 + 1));
+    assert_eq!(life.send(&REGISTRY, &many), refused.map(|_: u64| (0, true)));
+    life.machine.sim().signer = cheap(NEXT);
+    let from = life.machine.look().today().unwrap();
+    let certificate = tree_from(ROOT_CER, 2, NEXT, from - from % 86_400, 30);
+    assert_eq!(life.new_key(&many, certificate, EMPTY_CRL), refused);
+    let set = Asks::new(people(CHANGES as u64));
+    assert_eq!(life.new_key(&set, certificate, EMPTY_CRL), Ok(life.epoch));
+    life.check();
 }
 
 /// What is kept for revocations and deletions can't be used up by others.

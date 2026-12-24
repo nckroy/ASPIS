@@ -127,7 +127,7 @@ t-change-set--epoch---value = %x22 t-change-set--epoch---value---digits %x22
 t-change-set--epoch---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 t-change-set--changes = %x22 %s"changes" %x22 ":" t-change-set--changes---value
-t-change-set--changes---value = "[" [ u1--t-change *63( "," u1--t-change ) ] "]"
+t-change-set--changes---value = "[" [ u1--t-change *95( "," u1--t-change ) ] "]"
 t-change-set--records = %x22 %s"records" %x22 ":" t-change-set--records---value
 t-change-set--records---value = %x22 *43690json-b64-4 [ json-b64-2 / json-b64-3 ] %x22
 t-change-set---unknown = %x22 "@" t-change-set---unknown-tag %x22 ":" json-bytes
@@ -146,7 +146,7 @@ r-change-set--epoch---value = %x22 r-change-set--epoch---value---digits %x22
 r-change-set--epoch---value---digits = json-uint
     ; constraint: at most 18446744073709551615
 r-change-set--changes = %x22 %s"changes" %x22 ":" r-change-set--changes---value
-r-change-set--changes---value = "[" [ u1--t-change *63( "," u1--t-change ) ] "]"
+r-change-set--changes---value = "[" [ u1--t-change *95( "," u1--t-change ) ] "]"
 r-change-set--records = %x22 %s"records" %x22 ":" r-change-set--records---value
 r-change-set--records---value = %x22 *43690json-b64-4 [ json-b64-2 / json-b64-3 ] %x22
 

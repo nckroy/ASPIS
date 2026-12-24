@@ -20,7 +20,7 @@ use idl_rt::view::{Bytes, Seq};
 
 use crate::{
     error::{SetError, Why},
-    limits::CHANGES,
+    limits::{CHANGES, GENESIS_CHANGES},
     octets::{array, from_array},
 };
 
@@ -100,7 +100,9 @@ impl Asked<'_> {
 pub(crate) enum Writer {
     /// A client, by `submit`.
     Client(Role),
-    /// The realm ceremony, by `found` and `replace_key`.
+    /// The realm ceremony, by `found`. There is nothing in the tree yet.
+    Founder,
+    /// The realm ceremony, by `replace_key`.
     Ceremony,
     /// The service itself, which deletes what has expired.
     Service,
@@ -112,6 +114,14 @@ impl Writer {
         match self {
             Self::Client(role) if role.0 & WRITERS.0 == 0 => Err(SetError::NotYours),
             _ => Ok(()),
+        }
+    }
+
+    /// Most changes in its sets.
+    const fn most(self) -> usize {
+        match self {
+            Self::Founder => GENESIS_CHANGES,
+            _ => CHANGES,
         }
     }
 }
@@ -128,7 +138,7 @@ pub(crate) struct Set<'a> {
 }
 
 pub(crate) const fn invalid(why: Why, index: usize) -> SetError {
-    // A set has at most 64 changes.
+    // A set has at most `GENESIS_CHANGES`.
     let index = Some(index as u16);
     SetError::Invalid { why, index }
 }
@@ -147,7 +157,7 @@ impl<'a> Set<'a> {
         writer: Writer,
         realm: &ObjectId,
     ) -> Result<Self, SetError> {
-        if changes.len() > CHANGES {
+        if changes.len() > writer.most() {
             return Err(SetError::Invalid {
                 why: Why::LENGTH,
                 index: None,

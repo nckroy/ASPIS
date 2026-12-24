@@ -47,6 +47,7 @@ pub const FOLLOW: u64 = 64;
 /// How often it begins with the whole tree before it waits.
 pub const STARTS: u32 = 8;
 /// The longest `what` of an epoch: 64 changes and 131,072 octets of records.
+/// The genesis has 96 and half of the octets.
 const WHAT: u32 = 144 * 1024;
 /// The longest page of `list` (`aspis.tree`'s `max_part`).
 const PAGE: usize = 8_192;

@@ -369,7 +369,7 @@ fn measure(domain: &str) -> Genesis {
     }
     // Each new interface adds a schema fragment, and so a change. Long before
     // the service refuses a founding, somebody must decide what to leave out.
-    const MOST: usize = 60;
+    const MOST: usize = 90;
     assert!(genesis.changes.len() <= MOST && MOST < MAX_CHANGES);
     assert!(genesis.records.len() <= MAX_RECORDS);
     assert!(genesis.files.len() <= MAX_FILES);
@@ -382,7 +382,7 @@ fn measure(domain: &str) -> Genesis {
 #[test]
 fn the_longest_name_fits() {
     // The authorization service's limits (C30a).
-    assert_eq!((MAX_CHANGES, MAX_RECORDS), (64, 65_536));
+    assert_eq!((MAX_CHANGES, MAX_RECORDS), (96, 65_536));
     assert_eq!((MAX_FILES, MAX_FILE_OCTETS), (8, 98_304));
     assert_eq!((MAX_CERTIFICATE, MAX_CRL), (10_240, 65_536));
     let short = measure(REALM);

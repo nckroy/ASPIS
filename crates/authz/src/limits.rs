@@ -14,6 +14,11 @@ pub const PAGE: usize = 4096;
 
 /// Most changes in a set (`aspis.authz`).
 pub const CHANGES: usize = 64;
+/// Most changes in the genesis, `found`'s alone (`max_genesis_changes`).
+pub const GENESIS_CHANGES: usize = 96;
+/// Most octets of records in a set, and in the genesis.
+const RECORDS: usize = 131_072;
+const GENESIS_RECORDS: usize = 65_536;
 
 // ---- Room --------------------------------------------------------------
 
@@ -257,10 +262,10 @@ pub(crate) const fn public_room(kind: u8) -> u32 {
 /// change needs at most 261 nodes, so a set of one always passes.
 pub const NODE_PAGES: u32 = 512;
 /// The most pages of records. The longest records of a set take 37 if they
-/// lie in one run.
+/// lie in one run, and those of the genesis 23.
 pub const RECORD_PAGES: u32 = 40;
 /// The most pages of the log: an entry of 34 that begins inside a page, and
-/// one of links.
+/// one of links. The genesis' entry takes 18.
 pub const LOG_PAGES: u32 = 36;
 /// The most that one commit may have, within the 1,024 pages that the storage
 /// server keeps in memory (C22).
@@ -269,6 +274,23 @@ pub const SET_PAGES: u32 = 610;
 const _: () =
     assert!(NODE_PAGES + RECORD_PAGES + LOG_PAGES + crate::state::PAGES as u32 <= SET_PAGES);
 const _: () = assert!(261 <= NODE_PAGES);
+// The genesis has more changes than any other set, and half of the octets. So
+// it needs fewer pages of each kind: every record begins a unit, a leaf and a
+// branch for each are all its nodes, and a change takes at most 80 octets of
+// its entry beside its record.
+const _: () = {
+    const fn records(changes: usize, octets: usize) -> usize {
+        (octets + changes * (UNIT as usize - 1)).div_ceil(PAGE) + 1
+    }
+    const fn log(changes: usize, octets: usize) -> usize {
+        (octets + changes * 80).div_ceil(PAGE) + 2
+    }
+    let (most, octets) = (GENESIS_CHANGES, GENESIS_RECORDS);
+    assert!(records(CHANGES, RECORDS) == 37 && records(most, octets) == 23);
+    assert!(records(CHANGES, RECORDS) <= RECORD_PAGES as usize);
+    assert!(log(most, octets) <= log(CHANGES, RECORDS));
+    assert!(2 * most <= NODE_PAGES as usize);
+};
 
 // ---- Time --------------------------------------------------------------
 

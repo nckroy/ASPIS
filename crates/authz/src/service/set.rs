@@ -268,7 +268,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
         let room = match writer {
             Writer::Client(_) => cuts.map_or(Room::USUAL, Room::cutting),
             Writer::Service => Room::EXPIRED,
-            Writer::Ceremony => Room::ROOT,
+            Writer::Founder | Writer::Ceremony => Room::ROOT,
         };
         // 4.
         let mut state = Box::new(old.clone());

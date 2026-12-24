@@ -95,7 +95,7 @@ impl<W: World, S: Scheme> Authz<W, S> {
         let of = |kind| by_kind(&files, kind).ok_or(invalid_call(Why::FILES));
         let (root, tree, crl) = (of(ROOT)?, of(TREE)?, of(LIST)?);
         let realm = ObjectId::from_octets(request.realm);
-        let writer = Writer::Ceremony;
+        let writer = Writer::Founder;
         let set = Set::parse(
             &request.changes,
             &request.records,

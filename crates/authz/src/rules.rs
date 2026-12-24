@@ -382,7 +382,7 @@ impl<'c, 'd, 'a, 's, W: World> Check<'c, 'd, 'a, 's, W> {
                 let Ok(Entry::Realm(realm)) = record::decode(octets) else {
                     return wrong(Why::RECORD);
                 };
-                if self.writer != Writer::Ceremony {
+                if !matches!(self.writer, Writer::Founder | Writer::Ceremony) {
                     return wrong(Why::REALM_RECORD);
                 }
                 if realm.realm != self.realm.octets() {

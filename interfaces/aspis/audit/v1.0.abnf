@@ -90,10 +90,10 @@ t-part = u8
 
 ; change_set
 t-change-set = u64 t-change-set--changes t-change-set--records t-change-set---tail
-t-change-set--changes = t-change-set--changes---count *64u1--t-change
+t-change-set--changes = t-change-set--changes---count *96u1--t-change
     ; constraint: exactly t-change-set--changes---count u1--t-change elements
 t-change-set--changes---count = count32
-    ; constraint: at most 64
+    ; constraint: at most 96
 t-change-set--records = t-change-set--records---len *131072OCTET
     ; constraint: exactly t-change-set--records---len octets
 t-change-set--records---len = len32
@@ -108,10 +108,10 @@ t-change-set---opt = t-change-set---unknown
 
 ; change_set, strict
 r-change-set = u64 r-change-set--changes r-change-set--records %x00.00.00.00
-r-change-set--changes = r-change-set--changes---count *64u1--t-change
+r-change-set--changes = r-change-set--changes---count *96u1--t-change
     ; constraint: exactly r-change-set--changes---count u1--t-change elements
 r-change-set--changes---count = count32
-    ; constraint: at most 64
+    ; constraint: at most 96
 r-change-set--records = r-change-set--records---len *131072OCTET
     ; constraint: exactly r-change-set--records---len octets
 r-change-set--records---len = len32
