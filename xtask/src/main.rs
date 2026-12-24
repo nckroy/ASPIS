@@ -165,6 +165,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, exit},
+    time::Instant,
 };
 
 /// The workspace root.
@@ -1445,20 +1446,40 @@ const DRIVERS_READY: [&str; 10] = [
     "ip-server: has the address fec0::",
 ];
 
-/// What a production node says when its power key is pressed (ADR 0081): its
-/// servers finish, and the entropy service's memory is cleared. Nothing else
-/// shows the key with production's own programs.
-const KEY_ENDS: [&str; 10] = [
+/// What a production node with a store says when its power key is pressed (ADR
+/// 0081): its servers finish, the storage server among them, whose volume then
+/// has all that was committed, and the memory of the two that hold secrets is
+/// cleared. Nothing else shows the key with production's own programs.
+const KEY_ENDS: [&str; 13] = [
     "shutdown: off, reason 2 (the power key), asked for by power-key; ",
     "shutdown: ip-server: finished, after ",
     "shutdown: time: finished, after ",
     "shutdown: names: finished, after ",
+    "storage: the volume is finished, generation ",
+    "shutdown: storage: finished, after ",
+    "shutdown: storage's memory is cleared, after ",
     "shutdown: bootfb: finished, after ",
     "shutdown: virtio-blk: finished, after ",
     "pcie: every function is off for good",
     "shutdown: pcie: finished, after ",
     "shutdown: entropy's memory is cleared, after ",
-    "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+    "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+];
+
+/// The same of one without a store. Its storage server has ended long ago, so
+/// nobody is asked, and all others finish.
+const KEY_ENDS_STORELESS: [&str; 11] = [
+    "shutdown: off, reason 2 (the power key), asked for by power-key; ",
+    "shutdown: ip-server: finished, after ",
+    "shutdown: time: finished, after ",
+    "shutdown: names: finished, after ",
+    "shutdown: storage: not running, after ",
+    "shutdown: bootfb: finished, after ",
+    "shutdown: virtio-blk: finished, after ",
+    "pcie: every function is off for good",
+    "shutdown: pcie: finished, after ",
+    "shutdown: entropy's memory is cleared, after ",
+    "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 1 not running; ",
 ];
 
 /// The two halves of `cargo xtask test`. CI runs each in a job of its own, at
@@ -1874,6 +1895,7 @@ fn qemu_tests(shard: Option<usize>) {
         ("a72-v2", None, ""),
         ("max-v3", Some(with_page), " test.disk-key"),
     ] {
+        let store = images.is_some();
         // The in-QEMU tests: they end QEMU through semihosting.
         // Five minutes, as the matrix allows: C12's tests run threads on
         // every core under TCG, beside whatever else the host runs.
@@ -1885,7 +1907,7 @@ fn qemu_tests(shard: Option<usize>) {
             timeout: Some(300),
             ..qemu::Options::default()
         };
-        if images.is_some() {
+        if store {
             opts.gpt = Some(image::DEFAULT_STORE_MIB);
             opts.script = phrase::first_start();
         }
@@ -1903,7 +1925,6 @@ fn qemu_tests(shard: Option<usize>) {
         let opts = qemu::Options {
             flavor: Flavor::Production,
             config: config.into(),
-            expect: Some(boot_test::PRODUCTION_BOOTED.into()),
             // With this argument a test build's time service trusts the
             // hardware clock. It means nothing to production's.
             args: match config {
@@ -1911,12 +1932,9 @@ fn qemu_tests(shard: Option<usize>) {
                 _ => String::new(),
             },
             also: DRIVERS_READY.iter().map(|&l| l.into()).collect(),
-            // No storage server, so nobody is asked for a passphrase, and there
-            // is no page for the disk's key.
             reject: vec![
                 "KERNEL PANIC".into(),
-                "disk key: ".into(),
-                "assphrase".into(),
+                "rebooting: ".into(),
                 "time run 1 reports running".into(),
             ],
             // QEMU's budget minimums are the unmeasured ones, and the boot
@@ -1945,12 +1963,26 @@ fn qemu_tests(shard: Option<usize>) {
                 check: kernels_console,
             }),
             // The only end that a production node has, but for a power cut.
-            ends_by_key: &KEY_ENDS,
+            ends_by_key: match store {
+                true => &KEY_ENDS,
+                false => &KEY_ENDS_STORELESS,
+            },
             ..qemu::Options::default()
         };
-        eprintln!("xtask: production boot through GRUB on {config}");
-        if qemu::run(&opts) != 0 {
-            failed.push(format!("production boot on {config}"));
+        // The first has no store on its disk, and the second one's first start
+        // makes one (C22).
+        let with = if store { "with" } else { "without" };
+        eprintln!("xtask: production boot through GRUB on {config}, {with} a store");
+        let start = Instant::now();
+        match boot_test::production(opts, store) {
+            Ok(()) => {
+                let s = start.elapsed().as_secs_f32();
+                eprintln!("xtask: the production boot on {config} passed in {s:.1} s");
+            }
+            Err(e) => {
+                eprintln!("xtask: the production boot on {config}: {e}");
+                failed.push(format!("production boot on {config}"));
+            }
         }
     }
     // The root server's own boot test (C19).

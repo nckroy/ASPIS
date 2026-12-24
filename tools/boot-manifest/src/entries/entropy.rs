@@ -14,8 +14,9 @@
 //! 3 ms, and goes down to its 1 ms once it has set everything up, before the
 //! other two get theirs. The server's own thread runs on its callers' time.
 //!
-//! **A shutdown** ends it with whoever holds secrets, before the storage is
-//! gone, and it has nothing to save.
+//! **A shutdown** ends it with whoever holds secrets, after the storage
+//! server, which may still ask it for something as it finishes. It has nothing
+//! to save itself.
 
 use aspis_devices::roles::role as device;
 

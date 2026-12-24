@@ -2476,6 +2476,9 @@ const WATCHDOG_LOOP: Run = Run {
 /// once, and the boot disk is read again after each. The node goes on, and the
 /// next run of the watchdog's driver finds it armed.
 ///
+/// The disk has a store, so the storage server is one of them (C22). It keeps
+/// its run and its volume while the disk's driver starts again.
+///
 /// The end of the memory server's and the entropy service's run is the node's,
 /// so nobody asks for that here. It takes 43 to 94 s, so it is the night's.
 /// With every change, the `faults` runs start the same drivers again.
@@ -2498,7 +2501,12 @@ const SERVERS: Run = Run {
         "ip-server run 2 answered after ",
         // The one shutdown, and the watchdog guards it.
         " ms, for the shutdown",
+        "storage run 1 answered after ",
+        "shutdown: storage: finished, after ",
     ],
+    types: FIRST_START,
+    store: Some(Store::Once),
+    limit_s: LONG,
     reject: &[
         "PANIC",
         "rebooting: ",
@@ -2552,6 +2560,7 @@ const SERVERS: Run = Run {
         ("ever:virtio-blk run 3 answered after ", ""),
         ("ever:names run 2 answered after ", ""),
         ("ever:ip-server run 2 answered after ", ""),
+        ("ever:storage run 1 answered after ", ""),
         ("ever:pcie run 2 answered after ", "entries"),
         ("entry uses: ", "reboot"),
     ],
@@ -2566,6 +2575,7 @@ const SERVERS: Run = Run {
         "entry power-key: ",
         "entry virtio-rng: ",
         "entry bootfb: ",
+        "entry storage: ",
         "entry names: ",
         "entry ip-server: ",
         "entry t-load-boot-disk: ",
@@ -2596,6 +2606,9 @@ const QUIET: Run = Run {
         "names run 1 answered after ",
         "ip-server run 1 answered after ",
     ],
+    types: FIRST_START,
+    store: Some(Store::Once),
+    limit_s: LONG,
     reject: &[
         "PANIC",
         "user:1: ended ",
@@ -2617,6 +2630,7 @@ const QUIET: Run = Run {
         ("ever:virtio-blk run 1 answered after ", ""),
         ("ever:pcie run 1 answered after ", ""),
         ("ever:memory run 1 answered after ", ""),
+        ("ever:storage run 1 answered after ", ""),
         ("ever:entropy run 1 answered after ", "entries"),
     ],
     end: End::Line("entry uses: run 1, running and ready"),
@@ -2634,7 +2648,11 @@ const MEMORY_ENDS: Run = Run {
         "ended memory run 1: fault 2 at",
         "user:1: rebooting: ended memory run 1: fault 2 at",
         " ms, for the shutdown",
+        "shutdown: storage: finished, after ",
     ],
+    types: FIRST_START,
+    store: Some(Store::Once),
+    limit_s: LONG,
     reject: &["PANIC", "started memory run 2", "stays registered"],
     script: &[
         (COMPLETE, ""),
@@ -2651,7 +2669,11 @@ const MEMORY_ENDS: Run = Run {
 /// starts another server without it.
 const MEMORY_STOPPED: Run = Run {
     name: "memory-stopped",
-    require: &["ended memory run 1: stopped", " ms, for the shutdown"],
+    require: &[
+        "ended memory run 1: stopped",
+        " ms, for the shutdown",
+        "shutdown: storage: finished, after ",
+    ],
     script: &[
         (COMPLETE, ""),
         ("ever:uses: pass ", ""),
@@ -2666,9 +2688,10 @@ const MEMORY_STOPPED: Run = Run {
 
 /// Production's table once more, and the power key, by its own driver (C72;
 /// ADR 0081): the node goes off in order while its clients work. Every server
-/// that is asked to stop finishes: the drivers of the disk and of the PCIe bus,
-/// the display's, the name service, and the entropy service, whose memory is
-/// cleared.
+/// that is asked to stop finishes: the storage server, whose volume then has all
+/// that was committed (C22), the drivers of the disk and of the PCIe bus, the
+/// display's, the name service, the time service, the IP server, and the
+/// entropy service, whose memory is cleared.
 ///
 /// It takes over half a minute, nearly all of it the boot, so it is the
 /// night's, and on one core, where a server that starves shows best. With every
@@ -2684,14 +2707,20 @@ const KEY: Run = Run {
         "shutdown: ip-server: finished, after ",
         TIME_FINISHED,
         "shutdown: names: finished, after ",
+        "storage: the volume is finished, generation ",
+        "shutdown: storage: finished, after ",
+        "shutdown: storage's memory is cleared, after ",
         "shutdown: bootfb: finished, after ",
         "shutdown: virtio-blk: finished, after ",
         "pcie: every function is off for good",
         "shutdown: pcie: finished, after ",
         "shutdown: entropy: finished, after ",
         "shutdown: entropy's memory is cleared, after ",
-        "7 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
+        "8 finished, 0 unfinished, 0 no answer, 0 bad answer, 0 not running; ",
     ],
+    types: FIRST_START,
+    store: Some(Store::Once),
+    limit_s: LONG,
     reject: &["PANIC", "panicked: ", "rebooting: ", "late "],
     script: &[
         (COMPLETE, ""),
@@ -3051,8 +3080,10 @@ const BOOTED: &str = "boot complete: 0 entries";
 /// The same of a production boot: the entropy service (C21), the memory
 /// server (C83), the device manager (C20b), the display driver (C24), the
 /// name service (C23), the time service (C34a) and the IP server (C75). An
-/// entry counts only if it is ready in time.
-pub const PRODUCTION_BOOTED: &str = "boot complete: 7 entries";
+/// entry counts only if it is ready in time. This node has no disk to store on.
+const PRODUCTION_BOOTED: &str = "boot complete: 7 entries";
+/// The same with a store: the storage server (C22) too.
+const PRODUCTION_STORES: &str = "boot complete: 8 entries";
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -5119,18 +5150,19 @@ fn out() -> PathBuf {
 
 /// `cargo xtask boot-test [NAME...]`.
 pub fn run(names: &[String]) {
-    let known = || RUNS.iter().map(|r| r.name).chain([PRODUCTION_PROMPT]);
+    let known = || {
+        let rows = RUNS.iter().map(|r| r.name);
+        rows.chain(PRODUCTION.map(|(name, _)| name))
+    };
     if let Some(n) = names.iter().find(|n| known().all(|k| k != **n)) {
         let known: Vec<&str> = known().collect();
         fail(format!("no run named {n}; there are {}", known.join(", ")));
     }
     build(Flavor::Test);
-    let named = |r: &Run| names.iter().any(|n| n == r.name);
+    let named = |name: &str| names.iter().any(|n| n == name);
     let all = |r: &Run| names.is_empty() && r.when != When::ByHand;
-    let mut failed = boot_all(|r| all(r) || named(r));
-    if names.is_empty() || names.iter().any(|n| n == PRODUCTION_PROMPT) {
-        failed.extend(production_prompt());
-    }
+    let mut failed = boot_all(|r| all(r) || named(r.name));
+    failed.extend(production_runs(|name| names.is_empty() || named(name)));
     if !failed.is_empty() {
         fail(format!("failed: {}", failed.join(", ")));
     }
@@ -5147,118 +5179,215 @@ pub fn for_test(shard: Option<usize>) -> Vec<String> {
 /// shard, or all. Returns what failed.
 pub fn for_matrix(shard: Option<usize>) -> Vec<String> {
     let mut failed = boot_all(|r| r.runs(When::Nightly, shard));
-    if shard.is_none_or(|i| i == PROMPT_SHARD) {
-        failed.extend(production_prompt());
+    if shard.is_none_or(|i| i == PRODUCTION_SHARD) {
+        failed.extend(production_runs(|_| true));
     }
     failed
 }
 
-/// The name of the run that [`production_prompt`] is, nightly.
+/// The runs of production images, nightly. They aren't among [`RUNS`]: a
+/// production kernel has no monitor to shut the node down with, so each boot
+/// ends by a power cut.
+type Production = (&'static str, fn() -> Result<(), String>);
+const PRODUCTION: [Production; 2] = [
+    (PRODUCTION_PROMPT, production_prompt),
+    (PRODUCTION_NO_DISK, production_no_disk),
+];
 const PRODUCTION_PROMPT: &str = "production-prompt";
-/// The shard that has it. It isn't one of [`RUNS`].
-const PROMPT_SHARD: usize = 1;
-/// The limit of each of its boots, in seconds. The stub derives a key at the
-/// real cost twice in the second boot, in an emulator, which took 1.4 s each
-/// time on a developer's machine. The whole run took 70 s there.
+const PRODUCTION_NO_DISK: &str = "production-no-disk";
+/// The shard that has them.
+const PRODUCTION_SHARD: usize = 1;
+/// The limit of each of their boots, in seconds. The stub derives a key at the
+/// real cost, twice after a wrong try, in an emulator, which took 1.4 s each
+/// time on a developer's machine.
 const PROMPT_LIMIT: u64 = 900;
 
-/// A production build's stub and kernel, with the storage server's initial
-/// image (C22): the stub asks, makes the lock at the real cost, and takes no
-/// other. No production image has a storage server yet, so this is what shows
-/// that one would ask.
-///
-/// The phrase is another one in each run, and it isn't shown if the run
-/// fails. The second boot gets a wrong one first, so the log also says how
-/// long a try takes. A production kernel has no monitor to shut the node down
-/// with, so each boot ends by a power cut.
-///
-/// The images are in a directory of their own, which `check-production` never
-/// takes for a product's. Returns the run's name if it failed.
-fn production_prompt() -> Option<String> {
-    eprintln!("xtask: boot test {PRODUCTION_PROMPT}");
-    build(Flavor::Production);
-    let start = Instant::now();
-    match production_boots() {
-        Ok(()) => {
-            let s = start.elapsed().as_secs_f32();
-            eprintln!("xtask: boot test {PRODUCTION_PROMPT} passed in {s:.1} s");
-            None
+/// Builds the production images and does those runs of [`PRODUCTION`] that
+/// `which` picks. Returns the names of those that failed.
+fn production_runs(which: impl Fn(&str) -> bool) -> Vec<String> {
+    let runs = PRODUCTION.into_iter().filter(|(name, _)| which(name));
+    let mut failed = Vec::new();
+    for (n, (name, run)) in runs.enumerate() {
+        if n == 0 {
+            build(Flavor::Production);
         }
-        Err(e) => {
-            eprintln!("xtask: boot test {PRODUCTION_PROMPT}: {e}");
-            Some(format!("boot test {PRODUCTION_PROMPT}"))
+        eprintln!("xtask: boot test {name}");
+        let start = Instant::now();
+        match run() {
+            Ok(()) => {
+                let s = start.elapsed().as_secs_f32();
+                eprintln!("xtask: boot test {name} passed in {s:.1} s");
+            }
+            Err(e) => {
+                eprintln!("xtask: boot test {name}: {e}");
+                failed.push(format!("boot test {name}"));
+            }
         }
     }
+    failed
 }
 
-fn production_boots() -> Result<(), String> {
-    let of = |e: std::io::Error| format!("{PRODUCTION_PROMPT}: {e}");
-    let images = out().join(PRODUCTION_PROMPT);
-    fs::create_dir_all(&images).map_err(of)?;
-    // A production kernel runs a production root server: a test's reads the
-    // serial line for its monitor, which this kernel has no call for.
-    let mut built = programs::build(Flavor::Test, Images::StoreStart.programs());
-    for program in &mut built {
-        if program.entry == ::initfs::ROOT_SERVER_NAME {
-            program.file = Flavor::Production.out().join("programs/root-server.elf");
-        }
-    }
-    let table = ["--table", Images::StoreStart.name()];
-    let manifest = tool_manifest(&images, &table, &built);
-    let initial = initfs(&images, Flavor::Production, manifest, &built, None);
-    let digest = images.join("initfs.sha512");
-    fs::write(&digest, ::initfs::image_digest(&initial)).map_err(of)?;
-    crate::stub(Flavor::Production, &digest, &images.join("aspis.efi"));
+/// What every boot of a node says that has nothing to store on: it goes on,
+/// and nobody was asked for anything.
+fn without_a_store(mut o: qemu::Options) -> qemu::Options {
+    o.expect = Some(PRODUCTION_BOOTED.into());
+    let refused = [
+        "disk key: ",
+        "assphrase",
+        "ready storage ",
+        "started storage run 2",
+        " panicked: ",
+    ];
+    o.reject.extend(refused.map(String::from));
+    o
+}
 
-    let dir = format!("boot-test/run-{PRODUCTION_PROMPT}");
-    let disk = build_dir().join(&dir).join("store.img");
-    fs::create_dir_all(disk.parent().unwrap()).map_err(of)?;
-    image::write(&disk, &images, &esp::Boot::default(), STORE_MIB);
-    let phrase = phrase::random()?;
-    let phrases = phrase::phrases(&phrase);
-    let mut volumes = Vec::new();
-    for (n, types, require) in [
-        (1, FIRST_START, "kept: committed its object"),
-        (
-            2,
-            &[(phrase::PRESENT, "type:1"), (phrase::PRESENT, "type:0")][..],
-            "kept: found what the last boot committed",
-        ),
-    ] {
-        let o = qemu::Options {
-            flavor: Flavor::Production,
-            images: Some(images.clone()),
-            work: Some(dir.clone()),
-            expect: Some(COMPLETE.into()),
-            require: vec![require.into(), KEY_FROM_STUB.into()],
-            reject: vec!["KERNEL PANIC".into(), " panicked: ".into()],
-            script: Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
-                .typing(phrases.clone()),
-            timeout: Some(PROMPT_LIMIT),
-            ..qemu::Options::default()
+/// One production boot of every change, of the images that are built, with
+/// the options `o`: on a disk without a store, or the first start of a disk
+/// with one. The first ends what its storage server has to do with status 3,
+/// and is as complete as before there was one.
+pub fn production(o: qemu::Options, store: bool) -> Result<(), String> {
+    if !store {
+        let mut o = without_a_store(o);
+        let ends = [
+            "storage: this node has no disk to store on, and goes on without",
+            "ended storage run 1: exit status 3",
+        ];
+        o.require.extend(ends.map(String::from));
+        return match qemu::run(&o) {
+            0 => Ok(()),
+            status => Err(format!("status {status}, not 0")),
         };
-        let o = on_disk(o, &disk, None);
-        let (status, seen) = qemu::run_capturing(&o);
+    }
+    let node = Node::new(&format!("production-{}", o.config))?;
+    node.first_start(o).map(drop)
+}
+
+/// A node with the production images that are built, and a disk with a store
+/// whose passphrase is this run's alone. It isn't shown if the run fails.
+struct Node {
+    /// The run's directory, under `build/`.
+    dir: String,
+    disk: PathBuf,
+    phrase: String,
+}
+
+impl Node {
+    fn new(run: &str) -> Result<Self, String> {
+        let dir = format!("boot-test/run-{run}");
+        let work = build_dir().join(&dir);
+        fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+        let disk = work.join("store.img");
+        let images = Flavor::Production.out();
+        image::write(&disk, &images, &esp::Boot::default(), STORE_MIB);
+        let phrase = phrase::random()?;
+        Ok(Self { dir, disk, phrase })
+    }
+
+    /// The boot that makes the volume.
+    fn first_start(&self, mut o: qemu::Options) -> Result<Volume, String> {
+        o.require
+            .push("storage: formatted a new volume of 16384 blocks, generation ".into());
+        self.boot(o, FIRST_START)
+    }
+
+    /// One that mounts the volume that `before` was. It must have another seed
+    /// then, or the next boot would start from the same one.
+    fn mounts(
+        &self,
+        mut o: qemu::Options,
+        types: &[(&str, &str)],
+        before: &Volume,
+    ) -> Result<Volume, String> {
+        o.require
+            .push("storage: mounted the volume of 16384 blocks, generation ".into());
+        o.reject.push("storage: formatted ".into());
+        let now = self.boot(o, types)?;
+        store_disk::went_on(before, &now)?;
+        Ok(now)
+    }
+
+    /// Boots the disk, types `types`, and looks at what the boot left there.
+    fn boot(&self, mut o: qemu::Options, types: &[(&str, &str)]) -> Result<Volume, String> {
+        let phrases = phrase::phrases(&self.phrase);
+        o.flavor = Flavor::Production;
+        o.work = Some(self.dir.clone());
+        o.expect = Some(PRODUCTION_STORES.into());
+        // The root server starts one after the other.
+        o.order.extend(pairs(&[
+            (KEY_FROM_STUB, GATE_OPEN),
+            (GATE_OPEN, "started storage run 1"),
+            ("ready storage run 1", "started names run 1"),
+        ]));
+        let refused = ["KERNEL PANIC", " panicked: ", "storage run 2"];
+        o.reject.extend(refused.map(String::from));
+        o.script = Script::new(pairs(types), Duration::from_secs(PROMPT_LIMIT / 2))
+            .typing(phrases.clone());
+        o.timeout = Some(PROMPT_LIMIT);
+        let (status, seen) = qemu::run_capturing(&on_disk(o, &self.disk, None));
         if let Some(line) = phrase::shown(&seen, &phrases) {
-            return Err(format!("line {line} of boot {n}'s log has a passphrase"));
+            return Err(format!("line {line} of the log has a passphrase"));
         }
         if status != 0 {
-            return Err(format!("boot {n}: status {status}, not 0"));
+            return Err(format!("status {status}, not 0"));
         }
-        let keys = store_disk::unlock(&disk, &phrase)?;
+        let keys = store_disk::unlock(&self.disk, &self.phrase)?;
         if keys.is_weak {
             return Err("a production stub made a lock at the weak cost of tests".into());
         }
         if let Some(line) = shows(&seen, &keys.key) {
             return Err(format!("the disk's key is in the log: \"{line}\""));
         }
-        let volume = store_disk::look(&disk, &keys.key)?;
-        eprintln!("xtask: after boot {n}: {volume:?}");
-        volumes.push(volume);
+        let volume = store_disk::look(&self.disk, &keys.key)?;
+        eprintln!("xtask: the disk has {volume:?}");
+        Ok(volume)
     }
-    match volumes[0].uuid == volumes[1].uuid {
-        true => refuses_weak(&images, &dir),
-        false => Err("the second boot made another volume".into()),
+}
+
+/// The life of a production node with a store (C22): its first start, a boot
+/// with a wrong passphrase first, so that the log says how long a try takes,
+/// and one each on 1 and on 8 cores. Every boot mounts the volume that the one
+/// before left when its power was cut, and leaves another seed. The stub makes
+/// the lock at the real cost, and takes no other.
+fn production_prompt() -> Result<(), String> {
+    let node = Node::new(PRODUCTION_PROMPT)?;
+    let of = |n: u32| move |e: String| format!("boot {n}: {e}");
+    let made = node.first_start(qemu::Options::default()).map_err(of(1))?;
+    let second = [(phrase::PRESENT, "type:1"), (phrase::PRESENT, "type:0")];
+    let mut last = node
+        .mounts(qemu::Options::default(), &second, &made)
+        .map_err(of(2))?;
+    for (n, smp) in [(3, 1), (4, 8)] {
+        let o = qemu::Options {
+            smp,
+            ..qemu::Options::default()
+        };
+        last = node.mounts(o, LATER_START, &last).map_err(of(n))?;
+    }
+    refuses_weak(&Flavor::Production.out(), &node.dir)
+}
+
+/// A production node without any disk of its own: the firmware boots it from a
+/// USB stick, for which there is no driver. Storage waits as long as a disk's
+/// driver may take, and then the boot goes on without it.
+fn production_no_disk() -> Result<(), String> {
+    let o = qemu::Options {
+        flavor: Flavor::Production,
+        usb: true,
+        work: Some(format!("boot-test/run-{PRODUCTION_NO_DISK}")),
+        require: vec!["ready names run 1".into()],
+        reject: vec![
+            "KERNEL PANIC".into(),
+            "rebooting: ".into(),
+            "started storage ".into(),
+            "virtio-blk: ready".into(),
+        ],
+        timeout: Some(LONG),
+        ..qemu::Options::default()
+    };
+    match qemu::run(&without_a_store(o)) {
+        0 => Ok(()),
+        status => Err(format!("status {status}, not 0")),
     }
 }
 
@@ -5278,9 +5407,13 @@ fn refuses_weak(images: &Path, dir: &str) -> Result<(), String> {
         dir: build_dir().join(dir),
         image: build_dir().join(dir).join("tests.img"),
     };
+    make(
+        made.images,
+        &programs::build(Flavor::Test, made.images.programs()),
+    );
     tests.blank();
-    let seen = tests.boot(&made, 3)?;
-    tests.look(3, &seen)?;
+    let seen = tests.boot(&made, 1)?;
+    tests.look(1, &seen)?;
     store_disk::put(&disk, &store_disk::partition(&tests.image)?)?;
     let _ = fs::remove_file(&tests.image).map_err(of);
     let before = store_disk::partition(&disk)?;
@@ -6431,15 +6564,16 @@ mod tests {
                 assert!(together || a.unlike != b.unlike, "{}, {}", a.name, b.name);
             }
         }
-        const { assert!(PROMPT_SHARD >= 1 && PROMPT_SHARD <= NIGHT_SHARDS) };
+        const { assert!(PRODUCTION_SHARD >= 1 && PRODUCTION_SHARD <= NIGHT_SHARDS) };
     }
 
     #[test]
     fn every_run_has_a_name_of_its_own() {
         let mut names: Vec<&str> = RUNS.iter().map(|r| r.name).collect();
+        names.extend(PRODUCTION.map(|(name, _)| name));
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), RUNS.len());
+        assert_eq!(names.len(), RUNS.len() + PRODUCTION.len());
         for r in RUNS {
             assert!(["a72-v2", "a72-v3", "max-v2", "max-v3"].contains(&r.config));
             assert!(options(r).args.starts_with("test.boot"), "{}", r.name);
@@ -6525,7 +6659,8 @@ mod tests {
             }
             longest = longest.max(1 + rest.len());
         }
-        assert_eq!((draw, given, longest), (13, 10, 3));
+        // The eight that boot production's own table draw too.
+        assert_eq!((draw, given, longest), (21, 10, 3));
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 6 * given, "two of one value");

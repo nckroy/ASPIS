@@ -109,6 +109,9 @@ pub struct Options {
     /// are those in its ESP, and `images` only has the kernel for a
     /// debugger. What the guest writes to it stays (C22).
     pub disk: Option<PathBuf>,
+    /// Whether the disk is a USB stick, which the firmware boots from and for
+    /// which ASPIS has no driver: a machine without a disk, for the node (C22).
+    pub usb: bool,
     /// Have QEMU log every write to that disk, and every flush, in this new
     /// file, in their order: what a loss of power leaves is made from it (the
     /// `power` module). QEMU's block driver `blklogwrites` does it.
@@ -188,6 +191,7 @@ impl Default for Options {
             window: false,
             gpt: None,
             disk: None,
+            usb: false,
             write_log: None,
             gdb: None,
             log: None,
@@ -397,6 +401,20 @@ fn machine(config: &str) -> (&'static str, &'static str) {
         _ => fail(format!("unknown GIC version in {config}")),
     };
     (cpu, gic)
+}
+
+/// The device that the boot disk is.
+fn boot_disk(usb: bool) -> Vec<String> {
+    let virtio = format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0");
+    let devices = match usb {
+        true => vec![
+            "qemu-xhci,id=usb".into(),
+            "usb-storage,bus=usb.0,drive=esp,bootindex=0".into(),
+        ],
+        false => vec![virtio],
+    };
+    let each = devices.into_iter();
+    each.flat_map(|d| ["-device".into(), d]).collect()
 }
 
 /// QEMU's bundled EDK2 firmware (ADR 0036, rule 1).
@@ -789,8 +807,7 @@ pub fn start(o: &Options) -> Qemu {
     // unless `disable-legacy=on` takes it away. On a machine without an
     // IOMMU the property only offers `VIRTIO_F_ACCESS_PLATFORM`, and the
     // device uses bus addresses.
-    .arg("-device")
-    .arg(format!("virtio-blk-pci,{VIRTIO},drive=esp,bootindex=0"))
+    .args(boot_disk(o.usb))
     .args(if o.framebuffer {
         &["-device", "ramfb"][..]
     } else {
