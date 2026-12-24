@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-log-service"
+description = "What the log service keeps of the servers' logs, for how long, and how it finds it again: the node's log object, its limits, and its reader (ADR 0096, Proposed; C74a)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies would
+# otherwise be built as test targets. Declare each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aspis-interfaces.workspace = true
+aspis-log = { path = "../log" }
+aspis-object-id.workspace = true
+idl-rt.workspace = true
+
+[dev-dependencies]
+# The object store over a disk that crashes.
+aspis-store = { workspace = true, features = ["testing"] }
+
+[[test]]
+name = "service"
+path = "tests/service.rs"
+
+[[test]]
+name = "floods"
+path = "tests/floods.rs"
