@@ -31,9 +31,10 @@
 # a client that starts while another draws, five boots of 12 to 30 s each, and
 # with the name service and its clients (C23), on the second configuration and
 # on 8 cores, two boots of 19 to 26 s each, and with the policy decision point
-# (C26a), on 1 core of the second configuration, one boot of 8 s, and with the
-# IP server on QEMU's network (C75), on 1 core, one boot of about a minute.
-# Two jobs share all of it.
+# (C26a), two of its boots on 1 core, its production build, and the worst
+# inputs known, four boots of 9 to 34 s each, and with the IP server on QEMU's
+# network (C75), on 1 core, one boot of about a minute.  Two jobs share all of
+# it.
 # Beside it, the nightly fuzzing (C71; ADR 0068, rule 8): every fuzz target
 # for 10 minutes, or its share of its shard's budget, on the merged, cached
 # corpus, in ten shards, and the ABNF differential on 20,000 generated
@@ -93,7 +94,7 @@ jobs:
     # Estimated at 60 min each: 35 of shard 1's for the kernel's tests, about 5
     # of each for the builds, and the rest for the rows. A run in December 2026
     # took 26 for the kernel's tests here, and those of passive servers (C21)
-    # made each of the 26 runs about 21 s longer since. The rows take 13 and 35
+    # made each of the 26 runs about 21 s longer since. The rows take 14 and 35
     # on the development Mac, and 1.4 to 1.6 times that here. A runner of the
     # slower kind would take about 85, which leaves a third of the limit free.
     timeout-minutes: 130

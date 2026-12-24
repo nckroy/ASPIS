@@ -14,7 +14,11 @@ Cedar is the realm's policy engine ([0018](0018-cedar-policy-language.md)). It i
 
 **Everything else here is Claude's default,** and Claude drafted this record. Merging it accepts it.
 
-**This record says of each rule whether it is built.** C26a builds it, in four steps. Steps 1 and 2 are done: `std`, its guards, the limits, and a trial on QEMU. **Steps 3 and 4 aren't:** they bring a marker in every program that has this `std`, the wait for the entropy gate, a fuzz target, sizes measured at the limits on QEMU, secret keys from the entropy service, and what happens after a restore.
+**This record says of each rule whether it is built.** C26a built it, in four steps. Three things are not there yet:
+
+- **A service.** The PDP still asks itself three questions and ends. The service comes with C32, and the policy service with C33.
+- **A new start in production.** The root server doesn't start an ended program again before the supervision of C73 is in it (rule 8).
+- **A run on CI,** and the fuzz target's hour of processor time (Consequences).
 
 Facts checked on 2026-12-23, with Rust 1.100.0 and `cedar-policy` 4.16.0:
 
@@ -40,20 +44,21 @@ Options weighed:
 2. **Only `std` itself is compiled with unstable features.** *Built.*
    - `cargo xtask std-programs` works in two stages. The first builds `std` into a private sysroot, with `RUSTC_BOOTSTRAP=1` for that one child process. The second builds the programs with the stable compiler, without that setting, against the private sysroot.
    - So Cedar's crates and ASPIS's code stay on stable Rust. This is narrower than what the project owner allowed.
-3. **No other program gets it.** *Built, but for the last point.*
+3. **No other program gets it, and none starts without randomness.** *Built.*
    - One list, `STD_PROGRAMS`, names the programs. A test holds it to the PDP and the policy service.
    - `std` isn't in the ordinary sysroot, so any other program that uses it doesn't compile.
    - `xtask` ends at once if it was started with the setting, so no other child of it has it. It also ends if its environment, or any configuration that Cargo reads for the build, the user's own too, puts another program in the compiler's place or around it, or names another toolchain, another sysroot or an unstable option. A wrapper that only caches, such as `sccache`, is refused with the rest: nothing tells it from another.
    - A test looks for the setting, and for these other ways to the same, in every file that can change a build. Every script counts, and every file that can be started, whatever its name. One file may name them, `xtask/src/std_lib.rs`.
    - Another test looks at the result: no source of ASPIS's asks for an unstable feature.
    - **What these don't see:** a `cargo` that somebody starts by hand, a changed toolchain on the build machine, and whatever another project's build script does there.
-   - *Step 3:* a marker in `std` itself. `cargo xtask check-production` will look for it in every program of an image, and refuse one that has it and isn't listed, or that is listed and lacks it.
+   - **A marker is in `std` itself,** `ASPIS-STD-1`, so every program with this `std` has it. `cargo xtask check-production` looks for it in every part of an image. It refuses a program that has it and isn't listed, and one that is listed and lacks it. So the check can't go blind. The build of a listed program looks for it too.
+   - **A program with the marker waits for the entropy gate,** the condition `gate` of the entropy service ([0076](0076-the-entropy-service.md)). `tools/boot-manifest`, which writes the boot manifest, reads each program's file and refuses an entry that doesn't wait. The root server can't check that: it sees names and digests, not what is in a program. One exception is in test builds alone: a program with the fixed key of rule 8, in a manifest without the entropy service.
 4. **The programs are in a Cargo workspace of their own,** `std-programs/`, with its own lock file. *Built.*
    - The lock file that every other program is built from still names no Cedar crate.
    - Crates that are in more than one of the three lock files have the same version, but for `arrayvec`, of which Cedar needs an older one too. A test compares them. `cargo xtask fuzz build` checks licenses and sources for all three.
    - The product's crates are reached through a link, `std-programs/product`. Cargo puts the path of a crate outside the workspace into the program, and then two folders would give two programs.
-5. **Two builds give the same octets,** in different folders and offline ([0038](0038-reproducible-builds-and-provenance.md), rule 1). *Built.* `tools/ci/reproducible.sh` compares the PDP too: its test build, until a production build has Cedar in it.
-6. **`compiler_builtins` is the one exception to [0008](0008-mpl-2.0-license.md), rule 4,** for that crate alone. Parts of it are under Apache-2.0 with the LLVM exception, a license that the rule doesn't list. It is Rust's own support library, and is in every Rust program already, the kernel included. The exception only takes conditions of the Apache license away. The project owner hasn't been asked about it.
+5. **Two builds give the same octets,** in different folders and offline ([0038](0038-reproducible-builds-and-provenance.md), rule 1). *Built.* `tools/ci/reproducible.sh` compares the PDP's production build too, though no image has it yet.
+6. **`compiler_builtins` is the one exception to [0008](0008-mpl-2.0-license.md), rule 4,** for that crate alone. Parts of it are under Apache-2.0 with the LLVM exception, a license that the rule doesn't list. It is Rust's own support library, and is in every Rust program already, the kernel included. The exception only takes conditions of the Apache license away. **This is a proposal. The project owner is still to be asked about it.**
 7. **What this `std` does.** *Built.* It calls nine functions that the crate `aspis-std-glue` defines over `aspis-rt`. A program that has one without the other doesn't link.
 
    | Part | What it does |
@@ -68,51 +73,99 @@ Options weighed:
    | Files, network, processes, starting a thread | An error, `Unsupported` |
    | Printed text | It is dropped. There is no log for programs before C76 |
 
-8. **Hash maps have a secret key, or there are none.** *Built, but for the key itself.*
+8. **Hash maps have a secret key, or there are none.** *Built, but for a new start in production.*
    - Whoever knows the key can choose names that collide, and so make a decision very slow. A hash map that is made before there is a key ends the process.
+   - **The key is 128 bits from the process's own generator,** which the entropy service seeds ([0076](0076-the-entropy-service.md), rule 8). The program draws it before anything makes a hash map, and clears its copies. The one that `std` uses stays in memory.
    - `serde_json` keeps its feature `std`, or its maps would have a hash that anybody can make collide. A test holds it on.
-   - **A test build has a key that everybody knows,** so that a run repeats. It carries a marker, which `check-production` refuses in an image. **A production build has no key yet, so it ends at once,** with status 3. *Step 4:* the key comes from the process's own generator, which the entropy service seeds ([0076](0076-the-entropy-service.md), rule 8).
-   - *Step 4:* after a restore, two machines would have the same key. So the program will give no answer, end, and be started again.
+   - **After a restore, two machines have the same key.** So a key lasts until the next one:
+     - The program reads the count of restores before it draws the key. It compares that count before a decision, and again before the answer is given out. The count from before the draw is the one that counts, or a restore between the draw and the first decision would go unseen.
+     - If the count moved, or the session with the entropy service is gone, there is no answer, and the process ends. A resume from sleep moves the same count and ends it too, because a saved state that is resumed twice gives two machines. MH's power management (D164) looks at that again when it brings suspend.
+     - Whoever starts the process again gives it a new key, new maps and policies that are read afresh.
+   - **In production nothing starts it again yet.** The root server gets that with step 3 of C73 ([0082](0082-supervision-of-system-servers.md)). Until then a PDP that ended stays down, and nothing is permitted. In a boot test the root server is told to start it again, and there the second run answers with another key.
+   - **Nothing else random is kept.** If C32 keeps other octets from the generator, they need the same care.
+   - **A test build has a key that everybody knows** where its entry has no grant for the entropy service, so that a run repeats. It carries a marker, which `check-production` refuses in an image.
+   - **The process says by its status why it ended:**
+
+   | Status | Why |
+   |---|---|
+   | 3 | Its entry has no grant for the entropy service |
+   | 4 | The entropy service gave no key within 30 seconds |
+   | 5 | The machine was restored or resumed, or nobody can say |
+   | 101 | A panic, an abort, or no memory (rule 7) |
+
 9. **One crate hands Cedar a policy's text, and it has limits.** *Built:* `std-programs/policy-load`, for both programs. `Policies::load` takes a new policy, and `Policies::replace` a new version of one. So no policy is signed that a PDP would refuse. Clippy forbids Cedar's own functions, which have no limit.
 
    | Limit | One policy | All together |
    |---|---|---|
    | Octets | 49,152, as [0084](0084-the-authorization-trees-format.md) has it | 262,144 |
    | Words and signs | 2,000 | 16,000 |
-   | Depth of the expression | 64 | |
+   | Depth of the expression | 32 | |
    | Characters and stars in the patterns of `like` | 1,024 | 8,192 |
    | Octets of one string in the expression | 4,096 | |
+   | `principal`, `action`, `resource` and `context` inside lists | 32 | 256 |
    | Number of policies and templates | | 512 |
 
    - **Words and signs are counted before Cedar's parser runs,** in strings and comments too. So the count is never below what the parser gets, and nobody can hide anything from it. A policy that names about 120 methods one by one is at the limit, and should name groups instead. The two policies that ship today have 103 and 88.
-   - The policy itself takes 2 of the 64 levels, so a chain of "or" can have 62 parts.
+   - **The depth follows from the stack.** With 64 levels, brackets inside one another took 79 % of the stack on QEMU, and the aim is at most half (rule 11). The policy itself takes 2 of the 32 levels, so a chain of "or" can have 30 parts. The two policies that ship are 4 and 9 levels deep.
    - **A new version takes the old one's place only once it was accepted.** If it is refused, the old one stays. Otherwise a mistake in the next version of a `forbid` would allow what it forbade.
    - **Patterns are counted in the tree that Cedar made,** before the policy counts as accepted, so no way of writing one hides it. With the limit on strings, all patterns together cost one decision at most about 8,192 times 4,096 steps.
-   - **A context** is a JSON text of at most 65,536 octets, with at most 2,560 values, lists and objects included, 9 levels, and 4,096 octets in one string or name. All of that is checked before anything is made of the text. 9 levels are an object and, in it, attributes that nest 8 deep ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6). The limits for a whole request come with C32, and with an edit of that rule. C32 also bounds the strings of entities' attributes, since a pattern can be matched against them too.
-   - **The rest of an evaluation has no bound in time that is proven.** A policy can compare large values of a request again and again. The slowest that was found is under Consequences. C32 plans with that, since one thread answers for everybody.
-   - **Reading a broken policy isn't linear in its length,** which [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5 asks of a parser. After an error Cedar's grows with the square of the number of words. The count bounds it instead.
-10. **ASPIS has its own `stacker`,** with the two functions that Cedar calls. *Built.* It knows the real stack, so Cedar's check works. When there isn't enough, the process ends, and it never makes a second stack. It also saves a C compiler, assembly by others, and a crate under a license that rule 4 of 0008 doesn't list.
-11. **Sizes.** *To begin with, until step 3 has measured on QEMU:* a heap of 24 MiB, a stack of 1 MiB, a program of at most 6 MiB in the file, and at most 8,192 pages, 32 MiB, for the process. If the limits of rule 9 need more, the limits shrink.
-12. **A newer Rust release is one commit,** and `third_party/rust-std/PATCHES.md` says how. If the patch can't be moved at once, all of ASPIS stays on the older compiler until it can. There is never a second compiler.
+   - **Whole requests inside lists are counted there too.** Cedar sorts a list's members, and `context` is one word for up to 65,536 octets that a sort compares again and again. Without this limit one decision took 720 milliseconds on the development Mac. A name counts once for each list around it.
+   - **A context** is a JSON text of at most 65,536 octets, with at most 2,560 values, lists and objects included, 9 levels, and 4,096 octets in one string or name. All of that is checked before anything is made of the text. 9 levels are an object and, in it, attributes that nest 8 deep. The limits on values and on a string hold for a whole request ([0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6), and `aspis-authzen` refuses to write one over them. C32's reader has to check them again.
+   - **An evaluation has no proven bound in time.** The limits took away the two worst shapes that were found, but a policy can still compare large values of a request thousands of times, and nobody has shown that there is nothing worse. Cedar has no deadline and no count of steps, so a decision that has begun can't be ended but with the process. Rule 12 says what C32 must do about it.
+   - **Reading a broken policy isn't linear in its length,** which [0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5 asks of a parser. After an error the time that Cedar's takes grows a little faster than the square of the number of words, with about the power 2.2. The count bounds it instead. **The fuzz target `policy-text`** runs this crate, with Cedar behind it, on policies, templates, new versions and contexts, and holds the time to the power two and a half ([the call-language note](../design/call-language.md#trust-boundary-parsers)).
+10. **ASPIS has its own `stacker`,** with the two functions that Cedar calls. *Built.* It knows the real stack, so Cedar's check works: in an evaluation Cedar asks how much is left, and gives an error when it is too little. Where Cedar asks for more stack instead, there is none, and the process ends. It never makes a second stack. It also saves a C compiler, assembly by others, and a crate under a license that rule 4 of 0008 doesn't list.
+11. **Sizes.** *Built, and measured on QEMU at the limits (Consequences).*
+    - A heap of 24 MiB, a stack of 1 MiB, a program of at most 6 MiB in the file, and at most 8,192 pages, 32 MiB, for the process.
+    - **The stack stays below half at every limit of rule 9.** If the limits need more, the limits shrink, never the margin.
+12. **What C32 must do about time.** *Not built.*
+    - **Whose budget pays:** the PDP is to be a passive server, which runs on its caller's budget ([0051](0051-scheduling-timers-and-deadlines.md), rule 3). When that budget ends in the middle of a request, the call ends without an answer. The server finishes the request on its own spare budget, and the answer is dropped, since the methods of `aspis.pdp/1` are idempotent and their replies aren't kept ([0071](0071-the-call-runtime.md)). A repeated call begins anew. **So a decision that needs more than one budget of its caller's is never answered,** and costs the PDP's own time at each try. The manifest's default budget is 1 millisecond in 20. C32 chooses budgets for the managers that ask, or gives the reason why the PDP can't be passive.
+    - **How many questions one call may ask:** [0085](0085-cedar-schemas-and-the-authzen-profile.md), rule 6 allows 64, and 64 questions take 64 times one decision. C32 measures decisions with real policies and entities, and sets the number that one call may ask, below 64 if need be. More get `bad_request`, with the fault `limit`. A lower number is an edit of that rule.
+    - **What a caller with a deadline gets:** an error at its deadline, and never a part of an answer. The kernel ends the call then, but the decision goes on. So C32 looks at the deadline and at the count of restores between two questions, and leaves the rest undone.
+    - **Who waits:** one thread decides for everybody. A slow decision holds up every other caller, however important, so whoever may write policies can slow a node down. C32 says how long that may be, and C33 can refuse a policy that is slow against a sample.
+    - **Strings of entities' attributes:** at most 4,096 octets each. Patterns are matched against them too, and `aspis-policy-load` never sees them.
+    - **A real bound** needs a count of what a policy compares, or a limit on steps inside Cedar. Neither is planned.
+13. **A newer Rust release is one commit,** and `third_party/rust-std/PATCHES.md` says how. If the patch can't be moved at once, all of ASPIS stays on the older compiler until it can. There is never a second compiler.
 
 ## Consequences
 
-- **Cedar runs on ASPIS.** On 2026-12-23 the PDP's test build ran on QEMU, on a Cortex-A72 with 4 cores. It allowed one question, denied one, and refused a policy that was too deep, each for the right reason. It did so five times in a row. `cargo xtask test` runs this boot on every change. It hasn't run on CI yet.
-- **First numbers from QEMU, for information.** One decision over two policies took 18 to 30 microseconds, as the shortest of 50. Loading, the three answers and logging them took 0.12 to 0.18 seconds. The heap held 382,528 octets at most. The file is 2,124 KiB. **Nothing on QEMU was near the limits yet, and the stack wasn't measured.**
-- **On the development Mac the worst inputs stay inside their bounds,** after one limit had to shrink. They were searched for, not proven to be the worst.
-  - **Reading a policy:** at most 9,238,400 octets of heap, against 11.1 MB that were worked out. The slowest text took 202 milliseconds to refuse.
-  - **A request:** at most 5,840,256 octets, against 6.2 MB. Objects inside one another cost most, about 2,200 octets each. The first search had missed them. With 4,096 values, the limit until then, they took 8.9 MB, so the limit is 2,560.
-  - **One decision** with every policy at the limits: 17 milliseconds with patterns alone, and about 220 with 4,000 comparisons of large values. Before patterns had a limit, five policies took more than a second. **On QEMU it is slower, and that isn't measured.**
-- **43 crates by other people are in a program that decides on access,** and 102 take part in its build. 14 of those run a build script and 10 are procedural macros, on the build machine and with its user's rights. Cedar brings them, not `std`.
-- **Each Rust release costs work,** and each clean build has to build `std`: 9 to 12 seconds on the development Mac, and the PDP with Cedar about a minute and a half. CI does it twice in its comparison. How long that takes there isn't measured.
+- **Cedar runs on ASPIS.** Four boot tests show it on QEMU, on the development Mac, and a fifth runs the production build ([0036](0036-qemu-configuration-and-test-builds.md), rule 5):
+
+  | Run | What it shows | When | Time |
+  |---|---|---|---|
+  | `pdp` | An allow, a deny, and a policy that is too deep | Each change | 9 s |
+  | `pdp-ends` | Two threads over `std`'s locks, and each end of rule 7 | Each change | 10 to 12 s |
+  | `pdp-keys` | The key from the entropy service, a restore in the middle of a decision, and a second run with another key | Each change | 13 s |
+  | `pdp-limits` | The worst inputs known, measured | Nightly | 34 s |
+  | `pdp-production` | The production build: its key, and its three answers | Nightly | 12 s |
+
+  **CI has run none of them yet.**
+- **Measured at the limits on QEMU,** 2026-12-23, on an emulated Cortex-A72 on an Apple M5 Max. The program had 66 % of a core, all that the root server leaves in a test build with one core, and the times are the clock's:
+
+  | What | Most found | Of |
+  |---|---|---|
+  | Heap, in all | 10.6 MB | 25.2 MB |
+  | Heap, for reading one policy | 9.2 MB | 11.1 MB, worked out |
+  | Heap, for one request | 5.8 MB | 6.2 MB, worked out |
+  | Stack | 410,840 octets | 1,048,576, and the aim is half |
+  | Reading or refusing one policy | 1.9 s | |
+  | **One decision** | **1.73 s** | |
+
+- **The worst decision found takes 1.73 s on QEMU, and 85 to 97 ms on the development Mac itself.** Every policy is at its limits, and matches patterns, sorts lists and compares large values. **64 such questions in one call take 64 times that,** some 110 s on QEMU and 6 s on the Mac. On a budget of 1 ms in 20 it would be never (rule 12).
+- **An ordinary decision is short.** With 1, 16 and 128 short policies the shortest of 100 took 54, 76 and 258 microseconds on QEMU.
+- **The worst inputs were searched for, not proven to be the worst.** The bounds of the heap are worked out from Cedar's types. The stack is measured down to the lowest word that was written, so a deep frame that writes nothing isn't seen. No real processor was measured.
+- **Two limits shrank for what was measured.** A request may hold 2,560 values, since 4,096 took 8.9 MB. A policy may be 32 levels deep, since 64 took 828,632 octets of stack.
+- **`policy-text` still owes its hour of processor time** and its coverage review ([0068](0068-the-fuzzing-and-differential-testing-gate.md), rule 5). Only runs of seconds were made, without a finding.
+- **60 crates by other people are in a program that decides on access,** and 108 take part in its build. 13 of those run a build script and 10 are procedural macros, on the build machine and with its user's rights. Cedar brings 43 of the 60, and the rest come with the key: the hashes of ASPIS's own generator, which other programs have too. None comes from `std`.
+- **A restore costs the PDP a restart,** and so does each resume, once there is one. Both count toward the bound on restarts that C73 sets.
+- **Each Rust release costs work,** and each clean build has to build `std`: 9 to 12 seconds on the development Mac, and the PDP with Cedar about a minute and a half. CI does it twice in its comparison. How long that takes there isn't measured. The production program is 2,224 KiB in the file.
 - **A policy has a second limit, which its writer can meet.**
 - **No production image has a program with this `std`** before C32.
-- **C32 and C33 can build on it.** They load policies through rule 9's crate alone. C33 also runs Cedar's validator, whose memory and stack nobody has measured.
+- **C32 and C33 can build on it.** C32 keeps the program's start as it is, puts its service where the three questions are, and asks for each answer through the type that looks at the count of restores. They load policies through rule 9's crate alone. C33 also runs Cedar's validator, whose memory and stack nobody has measured.
 - **Files, processes, networking, async, and threads from `std` are C26b's.** It may drop this `std` for its own.
 - **License notices inside an image** are missing for every crate by other people, not only here. That is still to be built.
 
 ## References
 
-- [0008](0008-mpl-2.0-license.md), [0018](0018-cedar-policy-language.md), [0035](0035-toolchain-image-linkage-and-esp-layout.md), [0038](0038-reproducible-builds-and-provenance.md), [0053](0053-eventcounts.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0069](0069-cryptography-libraries.md), [0076](0076-the-entropy-service.md), [0084](0084-the-authorization-trees-format.md), [0085](0085-cedar-schemas-and-the-authzen-profile.md)
+- [0008](0008-mpl-2.0-license.md), [0018](0018-cedar-policy-language.md), [0035](0035-toolchain-image-linkage-and-esp-layout.md), [0038](0038-reproducible-builds-and-provenance.md), [0051](0051-scheduling-timers-and-deadlines.md), [0053](0053-eventcounts.md), [0068](0068-the-fuzzing-and-differential-testing-gate.md), [0069](0069-cryptography-libraries.md), [0071](0071-the-call-runtime.md), [0076](0076-the-entropy-service.md), [0082](0082-supervision-of-system-servers.md), [0084](0084-the-authorization-trees-format.md), [0085](0085-cedar-schemas-and-the-authzen-profile.md)
 - [What the patch changes, and how to move it](../../third_party/rust-std/PATCHES.md)
 - [`cedar-policy` 4.16.0](https://docs.rs/cedar-policy/4.16.0/cedar_policy/); [Cargo's unstable features, `build-std`](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std)
