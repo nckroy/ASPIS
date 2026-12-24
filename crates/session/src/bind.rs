@@ -14,10 +14,10 @@
 //!
 //! **A bind that finds no room makes some.** A session that was dropped while
 //! its server was slow may still be open there ([`crate::space`]). So when a
-//! server refuses with `resource_limit`, the binder closes those that the
-//! thread kept, for [`Timing::close`] at most and no longer than the bind may
-//! wait, and asks once more if that ended any. It ends none that a handle
-//! still has.
+//! server refuses with `resource_limit`, the binder closes those of this grant
+//! that the thread kept, for [`Timing::close`] at most and no longer than the
+//! bind may wait, and asks once more if that ended any. It ends none that a
+//! handle still has, and waits for no other grant's server.
 //!
 //! [`Timing::close`]: aspis_call::limits::Timing::close
 
@@ -137,10 +137,10 @@ impl<'a, K: Kernel> Binder<'a, K> {
         };
         let opts = CallOptions::new(until.deadline());
         match self.client.bind(&opts, req()) {
-            Ok(b) => made(&self.caller, want, b),
+            Ok(b) => made(&self.caller, self.grant, want, b),
             Err(e) => {
                 let full = matches!(e.kind, ErrorKind::Rpc(RpcError::ResourceLimit(_)));
-                let again = full && make_room(&self.caller, until);
+                let again = full && make_room(&self.caller, self.grant, until);
                 again
                     .then(|| ask_again(&self.caller, self.grant, want, &opts, req()))
                     .flatten()
@@ -150,16 +150,17 @@ impl<'a, K: Kernel> Binder<'a, K> {
     }
 }
 
-/// Closes the sessions that the thread kept, within the time of one
-/// operation's closes and of the bind. Says whether any is closed.
-fn make_room<K: Kernel>(caller: &Caller<'_, K>, until: Until) -> bool {
+/// Closes the sessions that the thread kept and that may be in this grant's way,
+/// within the time of one operation's closes and of the bind. Says whether any
+/// is closed.
+fn make_room<K: Kernel>(caller: &Caller<'_, K>, grant: CSlot, until: Until) -> bool {
     let own = match until {
         Until::At(count) => Some(count),
         Until::Never => None,
     };
     let by = close_deadline(caller.kernel.now(), &caller.timing);
     let ends = [own, caller.kernel.served_deadline()];
-    close_kept(caller, ends.into_iter().flatten().fold(by, u64::min))
+    close_kept(caller, grant, ends.into_iter().flatten().fold(by, u64::min))
 }
 
 /// Binds once more. None when that gives no session either: the first
@@ -175,23 +176,24 @@ fn ask_again<'a, K: Kernel, const BUF: usize>(
     let channel: Session<'_, K> = Session::borrowed(caller, grant, bind::MINOR);
     let mut client = bind::Client { channel };
     let b = client.bind(opts, req).ok()?;
-    Some(made(caller, want, b))
+    Some(made(caller, grant, want, b))
 }
 
 /// The session that a bind gave, if it will do.
 fn made<'a, 'r, K: Kernel, const BUF: usize>(
     caller: &Caller<'a, K>,
+    grant: CSlot,
     want: &Want<'_>,
     WithCaps { reply, mut caps }: Bound<'_>,
 ) -> Result<Session<'a, K, BUF>, NotBound<'r>> {
     let minimum = want.minimum_minor;
     match caps.take_bound(reply.session, want.interface, minimum, reply.minor) {
-        Ok((cap, minor)) => Ok(Session::new(caller, cap, minor)),
+        Ok((cap, minor)) => Ok(Session::new(caller, cap, minor).bound_through(grant)),
         Err(short) => {
             // Nobody else knows of this badge.
             if let Some(cap) = short.cap {
                 let s: Session<'_, K> = Session::new(caller, cap, 0);
-                drop(s);
+                drop(s.bound_through(grant));
             }
             Err(NotBound::Short {
                 missing: short.missing,

@@ -28,18 +28,19 @@ use aspis_call::{
 };
 use aspis_rt::slots::CSlot;
 use aspis_session::{
-    Kernel, NotServing, Parts, Stop, Turn,
+    Binder, Kernel, NotServing, Parts, Stop, Turn, Until, Want,
     guardian::STARTED,
     server::LongNeeds,
     testing::{Fault, MEMORY, Node, Op, Thread},
 };
 use desk::{
     COUNTER, Client, Desk, GIVE, LEND, LIMITS, Loop, NOTE, OPEN, PEEK, Process, RUN, SERVED,
-    SERVED_CALLS, SHARES, WATCH, ask, body, call, how, long_parts, meta, parts, start_passive,
+    SERVED_CALLS, SHARES, WATCH, ask, badges, body, call, how, long_parts, meta, parts,
+    start_passive,
 };
 use idl_rt::{
     cap::Rights,
-    channel::{CallOptions, Deadline},
+    channel::{CallOptions, CapOps, Deadline},
     error::Outcome,
     meta::{BodyMeta, InterfaceMeta, MethodMeta, StreamKind, StreamMeta},
 };
@@ -372,6 +373,41 @@ fn an_answer_that_nobody_got_is_kept_for_a_retry() {
         desk.check();
         client.check();
     }
+}
+
+/// Nor is a badge kept that nobody got: a passive server learns of it as it
+/// goes on to receive. Those of a dup end with the next message, and a bind's
+/// once no retry can ask for it.
+#[test]
+fn a_badge_that_nobody_got_ends() {
+    let (node, desk, mut client) = world();
+    let grant = desk::grant_in(&desk, &mut client, None, 9);
+    let caller = desk::caller(&client.k, client.process.space, desk::PREFIXES[0]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let mut s = b.bind(&want, Until::Never).unwrap();
+    let cap = *s.cap();
+    let most = 3 * LIMITS.badges.max;
+    for n in 1..=most {
+        client.k.fault([Fault::TimeOutAfter]);
+        assert!(s.dup(&cap, Deadline::At(node.now() + 500)).is_err());
+        assert_eq!(desk.rescues.load(Relaxed), u64::from(n));
+        assert_eq!(badges(&desk), 2, "dup {n}");
+        call(&mut s, PEEK, &NOW, ask(0), &[]).unwrap();
+        assert_eq!(badges(&desk), 1, "dup {n}");
+    }
+    for n in 1..=most {
+        client.k.fault([Fault::TimeOutAfter]);
+        assert!(b.bind(&want, Until::At(node.now() + 500)).is_err());
+        assert_eq!(badges(&desk), 2, "bind {n}");
+        node.pass(1_600);
+        call(&mut s, PEEK, &NOW, ask(0), &[]).unwrap();
+        assert_eq!(badges(&desk), 1, "bind {n}");
+    }
+    assert_eq!(desk.rescues.load(Relaxed), 2 * u64::from(most));
+    drop((s, b));
+    assert_eq!(badges(&desk), 0);
+    client.check();
 }
 
 /// The caller leaves after the kernel delivered its request and before the

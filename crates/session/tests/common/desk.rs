@@ -21,7 +21,7 @@ use std::{
 };
 
 use aspis_call::{
-    accounts::Payer,
+    accounts::{Kind, Payer},
     authorize::{Bootstrap, Objects},
     grants::Groups,
     limits::{Bound, Limits, Served, Table, Timing},
@@ -31,6 +31,7 @@ use aspis_call::{
     stream::{BatchWriter, StreamOpen},
     streams::{Pulled, Source},
 };
+use aspis_interfaces::aspis::bind::grants::v1::{self as grants, methods as minting};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
     Bounds, Buffer, Caller, Kernel, Long, LongParts, NotServing, Parts, Passive, Releases, Server,
@@ -48,6 +49,7 @@ use idl_rt::{
     },
     error::{AppError, CallError, Disposition, ErrorKey, Outcome},
     meta::{BodyMeta, CapType, InterfaceMeta, MethodInfo, MethodMeta, StreamKind, StreamMeta},
+    view::{Seq, Str, Unknown},
     wire::{DecodeCx, DecodeError, EncodeCx, EncodeError, Reader, Writer},
 };
 
@@ -1249,6 +1251,57 @@ impl Client {
 }
 
 pub type Wide = Session<'static, Thread, LONG_MAX>;
+
+/// A grant of the desk's, minted as a spawner does, that allows all of the
+/// counter or only these groups. It is in this slot of the client's.
+pub fn grant_in(desk: &Desk, client: &mut Client, groups: Option<&[Str<'_>]>, index: u64) -> CSlot {
+    let k = client.k.clone();
+    let minter = client.process.space.alloc().unwrap();
+    {
+        let mut server = desk.server.borrow_mut();
+        let (core, port) = server.split();
+        let made = core.issue_minter(port).unwrap();
+        let from = (&desk.k, made.cap);
+        desk.node.give(from, (&k, minter), Rights(15), 0);
+        desk.process.space.discard(&desk.k, made.cap);
+    }
+    let mut to = grants::Client {
+        channel: client.open(minter),
+    };
+    let req = minting::mint::Request {
+        number: 1,
+        object: None,
+        role: None,
+        label: "client".into(),
+        remote: false,
+        unknown_: Unknown::default(),
+    };
+    let mut got = to.mint(&CallOptions::default(), req).unwrap();
+    let cap = got.caps.take(got.reply.grant).unwrap();
+    let req = minting::allow::Request {
+        number: 1,
+        allows: grants::types::Allowed {
+            interface: COUNTER.id,
+            major: 1,
+            groups: groups.map(Seq::Slice),
+            unknown_: Unknown::default(),
+        },
+        unknown_: Unknown::default(),
+    };
+    to.allow(&CallOptions::default(), req).unwrap();
+    let kept = client.process.fix(index);
+    k.move_to(cap, kept).unwrap();
+    client.process.space.free(cap);
+    kept
+}
+
+/// The badges that the desk's one grant pays for.
+pub fn badges(desk: &Desk) -> u8 {
+    let mut server = desk.server.borrow_mut();
+    let r = server.split().0.registry();
+    let payer = r.payer_of(r.grant_of(1).unwrap());
+    r.accounts.held(payer, Kind::Badge)
+}
 
 // ---- The client's stub ------------------------------------------------------
 

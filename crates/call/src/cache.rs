@@ -494,6 +494,20 @@ impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
         }
     }
 
+    /// The answer goes out again. Until the transport says that nobody got it
+    /// this time either, the caller may have it.
+    pub fn sent_again(&mut self, t: ConfirmToken) {
+        let cell = self.cells.get_mut(usize::from(t.cell));
+        if let Some(cell) = cell.filter(|c| c.generation == t.generation)
+            && let Some(Entry {
+                state: State::Done { unheard, .. },
+                ..
+            }) = &mut cell.entry
+        {
+            *unheard = false;
+        }
+    }
+
     /// The badges of the next answer that nobody got and nobody can ask for
     /// again: it has expired, or the badge that asked is this one, which is
     /// about to go. Each answer is named once, and stays until it is dropped as
@@ -531,6 +545,29 @@ impl<C, const CELLS: usize, const MARKS: usize> Cache<C, CELLS, MARKS> {
             }
         }
         None
+    }
+
+    /// A badge in an answer that nobody got to a request of this badge's, if it
+    /// is `live`.
+    pub fn unheard_through(&self, asked: Badge, live: impl Fn(Badge) -> bool) -> Option<Badge> {
+        if !self.unheard {
+            return None;
+        }
+        let all = self.cells.iter().filter_map(|c| c.entry.as_ref());
+        all.filter(|e| e.key.badge == asked)
+            .filter_map(|e| match &e.state {
+                State::Done {
+                    caps,
+                    unheard: true,
+                    ..
+                } => Some(caps),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|k| match k {
+                Some(Kept::Own(b)) if live(*b) => Some(*b),
+                _ => None,
+            })
     }
 
     /// Drops what has expired of the next `budget` cells and marks. Every

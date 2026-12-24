@@ -564,8 +564,8 @@ impl<
     }
 
     /// The kernel says that nobody got the last answer, whose
-    /// [`Outgoing::confirm`] this was. So nobody has the sessions and badges
-    /// that it gave, and nobody would ever close them.
+    /// [`Outgoing::confirm`] this was. So nobody has the sessions, badges and
+    /// grants that it gave, and nobody would ever end them.
     ///
     /// They end with a later message, on whoever's time that runs: at the next
     /// one, or for an answer that is kept once no retry can ask for it.
@@ -584,7 +584,27 @@ impl<
         while let Some(badges) = next.or_else(|| self.rest.cache.take_unheard(now, going)) {
             next = None;
             for b in badges.into_iter().flatten() {
-                self.registry.close_badge(b, port, &mut self.rest);
+                self.end_badge(b, port);
+            }
+        }
+    }
+
+    /// Ends a badge that nobody has, after those that nobody got through it.
+    ///
+    /// Only a client that asks again for an answer it has can have used the
+    /// badge, but what it asked for goes too, in whatever order the answers
+    /// are kept.
+    fn end_badge<P: Port<Cap = C>>(&mut self, badge: Badge, port: &P) {
+        loop {
+            let live = |b| self.registry.may_end(b);
+            let mut last = badge;
+            // Each was given later than the one before, so this ends.
+            while let Some(b) = self.rest.cache.unheard_through(last, live) {
+                last = b;
+            }
+            self.registry.end_given(last, port, &mut self.rest);
+            if last == badge {
+                return;
             }
         }
     }
@@ -969,7 +989,16 @@ impl<
                 }
                 Known::Conflict => return Err(Refusal::RequestIdConflict.into()),
                 Known::Seen => return Ok(empty(buf, method)),
-                Known::Replay(kept) => return replay(&self.registry, port, kept, buf, method),
+                Known::Replay(kept) => {
+                    let step = replay(&self.registry, port, kept, buf, method)?;
+                    if let Step::Answer(Ready {
+                        confirm: Some(t), ..
+                    }) = &step
+                    {
+                        self.rest.cache.sent_again(*t);
+                    }
+                    return Ok(step);
+                }
             }
         }
         let held = self.reserve(port, key, d, payer, mm, &who, deadline, now)?;
@@ -1024,7 +1053,7 @@ impl<
         for (gave, (badge, cap)) in self.gave.iter_mut().zip(given.into_iter().flatten()) {
             if !ready.caps.contains(&Some(cap.clone())) {
                 port.delete(cap);
-                self.registry.close_badge(badge, port, &mut self.rest);
+                self.registry.end_given(badge, port, &mut self.rest);
             } else if keeps == Caching::Nothing {
                 *gave = Some(badge);
             }

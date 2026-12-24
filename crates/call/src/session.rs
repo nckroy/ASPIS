@@ -143,7 +143,8 @@ impl SessionId {
     }
 }
 
-/// A grant's place in the table. Grants last as long as the server does.
+/// A grant's place in the table. A grant lasts as long as the server does,
+/// but for one whose mint nobody got the answer to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GrantId(pub(crate) u8);
 
@@ -773,6 +774,51 @@ impl<C: Clone + 'static, const G: usize, const A: usize, const N: usize> Registr
         let n = self.end_sessions_of(payer, SessionEnd::REVOKED, port, attached);
         attached.drop_badge(badge, payer, &mut self.accounts, port);
         n
+    }
+
+    /// Whether [`Registry::end_given`] ends this badge: one of a session, or
+    /// the badge of a grant that allows nothing.
+    ///
+    /// Who mints a grant knows its number, and a client may hold the grant from
+    /// before the server's last start (ADR 0082, rule 4). So one that was
+    /// allowed something after its mint has a use, whoever got the answer.
+    pub(crate) fn may_end(&self, badge: Badge) -> bool {
+        match self.lookup(badge) {
+            Lookup::Session(_) => true,
+            Lookup::Grant(id) => self
+                .grant(id)
+                .is_some_and(|g| g.allows.iter().all(Option::is_none)),
+            _ => false,
+        }
+    }
+
+    /// Ends what an answer gave and nobody has, if it [may](Self::may_end): a
+    /// badge, or a grant that was just minted. A grant's row and number are
+    /// free again then.
+    pub(crate) fn end_given<P: Port<Cap = C>, T: Attached<P, A>>(
+        &mut self,
+        badge: Badge,
+        port: &P,
+        attached: &mut T,
+    ) {
+        if !self.may_end(badge) {
+            return;
+        }
+        let Lookup::Grant(id) = self.lookup(badge) else {
+            self.close_badge(badge, port, attached);
+            return;
+        };
+        // Nobody bound with it, since it allows nothing. But a bind that was
+        // refused may have left its answer, and the row's next grant mustn't
+        // have that.
+        self.end_grant(id, port, attached);
+        if let Some(g) = self
+            .grants
+            .get_mut(usize::from(id.0))
+            .and_then(Option::take)
+        {
+            port.release_badge(g.kept, Payer::SERVER);
+        }
     }
 
     /// Releases the badge at a live index.

@@ -43,7 +43,7 @@ use idl_rt::{
     channel::{self, CallOptions, Ctx, Fail, Request, Responder},
     envelope,
     error::{Disposition, LocalError, Outcome, RpcError},
-    meta::{CapType, InterfaceMeta},
+    meta::{CapType, InterfaceMeta, MethodMeta},
     rpc::v1::{errors::detail, types::SessionEnd},
     view::Unknown,
     wire::{DecodeCx, EncodeCx, Mode, Opened, Writer, decode_all},
@@ -894,6 +894,177 @@ fn a_badge_that_nobody_got_ends_with_the_next_message() {
     r.ask(s, method::PEEK, how::REPLY, 0);
     assert!(r.ask(got.caps[0], method::PEEK, how::REPLY, 0).is_reply());
     assert_eq!(badges(&r), 2);
+}
+
+/// A retry's answer that nobody says anything of may have arrived, so its
+/// session stays, though the first one was lost.
+#[test]
+fn a_session_that_somebody_may_have_stays() {
+    let mut r = Raw::new(LIMITS);
+    let (_, s) = r.session(1);
+    let octets = request(method::OPEN, r.id(), 0, &ask(how::REPLY, 0).octets());
+    unheard(&mut r, s, &octets);
+    let got = r.octets(s, &octets, &[]);
+    assert!(got.replayed);
+    r.pass(100 * T.hz);
+    for _ in 0..3 {
+        assert!(r.ask(got.caps[0], method::PEEK, how::REPLY, 0).is_reply());
+    }
+    assert_eq!(badges(&r), 2);
+}
+
+/// A mint's request, by the spawner's hand.
+fn mint(id: RequestId, number: u32, deadline: u64) -> Vec<u8> {
+    let req = grants::methods::mint::Request {
+        number,
+        object: None,
+        role: None,
+        label: "client".into(),
+        remote: false,
+        unknown_: u(),
+    };
+    let body = encoded(|w| req.encode(w, &EncodeCx::ANY)).unwrap();
+    request(grants::methods::mint::NUMBER, id, deadline, &body)
+}
+
+/// Allows all of the counter to a grant.
+fn allow(number: u32) -> Vec<u8> {
+    let allows = grants::types::Allowed {
+        interface: COUNTER.id,
+        major: COUNTER.major,
+        groups: None,
+        unknown_: u(),
+    };
+    let req = grants::methods::allow::Request {
+        number,
+        allows,
+        unknown_: u(),
+    };
+    encoded(|w| req.encode(w, &EncodeCx::ANY)).unwrap()
+}
+
+/// A grant whose mint nobody got the answer to ends too, and its row and
+/// number are free again. No call of the minter's could end it, and there are
+/// few rows.
+#[test]
+fn a_grant_that_nobody_got_ends_with_its_last_retry() {
+    let mut r = Raw::new(LIMITS);
+    r.confirms = true;
+    let minter = r.net().minter;
+    let (_, s) = r.session(0);
+    let slots = r.desk.port.slots();
+    let there = |r: &Raw, n| r.net().core.registry().grant_of(n).is_some();
+    // Under many numbers, and under one.
+    for n in 0..39 {
+        let n = if n < 20 { 1 + n } else { 1 };
+        let end = r.now() + 500;
+        let octets = mint(r.id(), n, end);
+        unheard(&mut r, minter, &octets);
+        assert!(there(&r, n));
+        // It stays as long as a retry can come.
+        r.desk.port.set_now(end + T.allowance);
+        r.ask(s, method::PEEK, how::REPLY, 0);
+        assert!(there(&r, n));
+        r.pass(1);
+        r.ask(s, method::PEEK, how::REPLY, 0);
+        assert_eq!((there(&r, n), r.desk.port.slots()), (false, slots));
+    }
+    // One that a retry gets is the client's, and serves for a bind long after.
+    let octets = mint(r.id(), 1, 0);
+    unheard(&mut r, minter, &octets);
+    let grant = r.octets(minter, &octets, &[]).caps[0];
+    r.pass(100 * T.hz);
+    r.ask(s, method::PEEK, how::REPLY, 0);
+    assert_eq!(
+        r.bind(grant),
+        Err("no_such_object"),
+        "it allows nothing yet"
+    );
+
+    // As many as there are rows, and then the badge that asked goes.
+    let dup = request(0xFF08, r.id(), 0, &[]);
+    let other = r.octets(minter, &dup, &[]).caps[0];
+    let octets = mint(r.id(), 3, 0);
+    unheard(&mut r, other, &octets);
+    let octets = mint(r.id(), 4, 0);
+    assert_eq!(r.octets(minter, &octets, &[]).error().key.code, 4, "no row");
+    let close = request(CLOSE, r.id(), 0, &[]);
+    r.octets(other, &close, &[]);
+    assert_eq!((there(&r, 1), there(&r, 3)), (true, false));
+
+    // One that is allowed something is known to whoever minted it, though the
+    // capability is lost.
+    let octets = mint(r.id(), 2, 0);
+    unheard(&mut r, minter, &octets);
+    let body = allow(2);
+    let req = request(grants::methods::allow::NUMBER, r.id(), 0, &body);
+    assert!(r.octets(minter, &req, &[]).is_reply());
+    r.pass(100 * T.hz);
+    r.ask(s, method::PEEK, how::REPLY, 0);
+    assert!(there(&r, 2));
+}
+
+/// The interface with an `open` that is read-only, so that its answer isn't
+/// kept.
+static UNKEPT: [Served; 1] = [Served {
+    meta: &InterfaceMeta {
+        methods: &[MethodMeta {
+            readonly: true,
+            ..COUNTER.methods[5]
+        }],
+        ..COUNTER
+    },
+    highest_minor: 1,
+}];
+
+/// The answer of a method that may run twice isn't kept, so a session in it is
+/// nobody's at once when nobody got it.
+#[test]
+fn a_session_in_an_answer_that_isnt_kept_ends_with_the_next_message() {
+    let port = Ledger::new();
+    let c = Config {
+        served: &UNKEPT,
+        ..config(Limits {
+            grants: 2,
+            issued: 1,
+            ..LIMITS
+        })
+    };
+    let mut core: Tiny = Core::start(&c, aspis_call::authorize::Bootstrap).unwrap();
+    let mut shop = Shop::new(&port);
+    let payer = core.open_account().unwrap();
+    let session = Issue {
+        served: 0,
+        groups: Groups::All,
+        object: Object::Unnamed,
+        label: "a job",
+    };
+    let badge = core.issue(payer, session, &port).unwrap().badge.0;
+    let mut buf = [0; 1024];
+    for n in 1..30 {
+        let octets = request(
+            method::OPEN,
+            RequestId([n; 16]),
+            0,
+            &ask(how::REPLY, 0).octets(),
+        );
+        let m = Incoming {
+            badge,
+            octets: &octets,
+            caps: &[],
+            long: LongRoom::none(),
+        };
+        let Action::Answer(a) = core.on_message(&mut shop, &port, m, &mut buf) else {
+            panic!("a client's message");
+        };
+        assert_eq!(a.confirm, None);
+        let caps: Vec<Cap> = a.caps.into_iter().flatten().collect();
+        assert_eq!(caps.len(), 1, "call {n}");
+        port.delete(caps[0]);
+        core.unheard(None);
+        // The first session, and the one that the last call lost.
+        assert_eq!(core.registry().accounts.held(payer, Kind::Badge), 2);
+    }
 }
 
 // ---- Which method, and on what ----------------------------------------------

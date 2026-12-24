@@ -13,6 +13,11 @@
 //! takes back to the rule of [`crate::loans`]: a buffer isn't written while
 //! its loan lasts, unless for the same badge or once that badge has ended.
 //!
+//! It learns which answers nobody got ([`Model::unheard`]). The badges of the
+//! server's own in one that isn't kept end with the next message. Those of a
+//! kept one end once it has expired, or when the badge that asked is closed,
+//! unless a retry got the answer since.
+//!
 //! **One thing isn't exact.** The runtime frees what has expired a few
 //! entries at a time. So a request is refused for want of room
 //!
@@ -147,6 +152,15 @@ struct Entry {
     birth: u64,
     /// How many messages came since it expired.
     lag: usize,
+    /// Nobody got it the last time that it was sent.
+    unheard: bool,
+}
+
+impl Entry {
+    /// The badges of the server's own that it gave.
+    fn badges(&self) -> impl Iterator<Item = u64> + '_ {
+        self.gave.iter().filter_map(|(b, _)| Some((*b)?.0))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -219,6 +233,10 @@ pub struct Model {
     births: u64,
     shares: Table,
     rows: Vec<Row>,
+    /// The badges of the last answer, if it isn't kept and nobody got it.
+    nobodys: Vec<u64>,
+    /// What [`Model::took_back`] gives.
+    took_back: Vec<&'static str>,
 }
 
 type Checked = Result<(), String>;
@@ -248,6 +266,8 @@ impl Model {
             births: 0,
             shares: buffers(&limits),
             rows: std::vec![Row::Free; buffers(&limits).total.into()],
+            nobodys: Vec::new(),
+            took_back: Vec::new(),
         }
     }
 
@@ -266,6 +286,10 @@ impl Model {
 
     /// The server took a message, any message, at this time.
     pub fn tick(&mut self, now: u64) {
+        let nobodys = std::mem::take(&mut self.nobodys);
+        self.take_back(nobodys, "unheard-ended");
+        let late = self.unheard_where(|_, e| now > e.expires);
+        self.take_back(late, "unheard-expired");
         let [cells, marks, streams] = self.tables;
         let swept = |lag: usize, table: usize, budget: u8| lag * usize::from(budget) >= table;
         let budget = self.limits.expiry_per_message;
@@ -279,6 +303,66 @@ impl Model {
             s.lag += usize::from(now - s.last_pull >= idle);
             !swept(s.lag, streams, budget)
         });
+    }
+
+    /// The server was told that nobody got the answer to its last message, whose
+    /// badges are these, or which is kept in this place.
+    pub fn unheard(&mut self, kept: Option<u64>, badges: impl Iterator<Item = Badge>) {
+        match kept {
+            Some(birth) => {
+                let e = self.entries.values_mut().find(|e| e.birth == birth);
+                if let Some(e) = e {
+                    e.unheard = true;
+                }
+            }
+            None => self.nobodys = badges.map(|b| b.0).collect(),
+        }
+    }
+
+    /// How badges ended by themselves since the last time that this was asked,
+    /// one name for each badge.
+    pub fn took_back(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.took_back)
+    }
+
+    /// The badges of the answers that nobody got, of those that `which` picks.
+    /// Each is named once.
+    fn unheard_where(&mut self, which: impl Fn(&(u64, [u8; 16]), &Entry) -> bool) -> Vec<u64> {
+        let mut all = Vec::new();
+        for (key, e) in &mut self.entries {
+            if e.unheard && which(key, e) {
+                e.unheard = false;
+                all.extend(e.badges());
+            }
+        }
+        all
+    }
+
+    fn take_back(&mut self, badges: Vec<u64>, how: &'static str) {
+        for b in badges {
+            if self.session_of(b).is_none() {
+                continue;
+            }
+            // And whatever nobody got through it.
+            let more = self.unheard_where(|(asked, _), _| *asked == b);
+            self.take_back(more, how);
+            self.close(b);
+            self.took_back.push(how);
+        }
+    }
+
+    /// A badge ends, and with a session's last the session.
+    fn close(&mut self, badge: u64) {
+        self.entries.retain(|(b, _), _| *b != badge);
+        let Some(session) = self.session_of(badge) else {
+            return;
+        };
+        let row = self.sessions.get_mut(&session).unwrap();
+        row.badges.retain(|b| *b != badge);
+        if row.badges.is_empty() {
+            self.sessions.remove(&session);
+            self.streams.retain(|x| x.session != session);
+        }
     }
 
     /// The grant's sessions ended, all of them.
@@ -746,7 +830,14 @@ impl Model {
                 if !same_request(&e.what, &s.what) {
                     return Must::No("request_id_conflict", Outcome::Refused).of(got);
                 }
-                return self.replay(e, got, port);
+                self.replay(e, got, port)?;
+                // It is out again, and somebody may have it.
+                if let Some(e) = self.entries.get_mut(&key)
+                    && got.replayed
+                {
+                    e.unheard = false;
+                }
+                return Ok(());
             }
             self.entries.remove(&key);
         }
@@ -912,6 +1003,7 @@ impl Model {
             uses,
             birth: self.births,
             lag: 0,
+            unheard: false,
         };
         self.entries.insert(key, entry);
         Ok(())
@@ -1007,13 +1099,10 @@ impl Model {
                 Ok(())
             }
             What::Close => {
-                self.entries.retain(|(b, _), _| *b != s.badge);
-                let row = self.sessions.get_mut(&session).unwrap();
-                row.badges.retain(|b| *b != s.badge);
-                if row.badges.is_empty() {
-                    self.sessions.remove(&session);
-                    self.streams.retain(|x| x.session != session);
-                }
+                // Nobody can ask for its answers again.
+                let gone = self.unheard_where(|(b, _), _| *b == s.badge);
+                self.take_back(gone, "unheard-closed");
+                self.close(s.badge);
                 Must::Empty.of(got)
             }
             What::StreamClose { stream } => {

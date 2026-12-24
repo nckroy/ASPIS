@@ -51,7 +51,7 @@ use idl_rt::{
 
 use crate::{
     kernel::Kernel,
-    space::Space,
+    space::{Space, Unclosed},
     transport::{Caller, Long, Wire},
 };
 
@@ -82,6 +82,8 @@ struct Owned<'a, K: Kernel> {
     kernel: K,
     space: &'a Space,
     cap: Option<CSlot>,
+    /// The grant that it was bound through ([`crate::space`]).
+    grant: Option<CSlot>,
 }
 
 impl<K: Kernel> Drop for Owned<'_, K> {
@@ -122,9 +124,16 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
                 kernel: caller.kernel.clone(),
                 space: caller.space,
                 cap: owned.then_some(cap),
+                grant: None,
             },
             timing: caller.timing,
         }
+    }
+
+    /// The session came from a bind through the grant in this slot.
+    pub(crate) fn bound_through(mut self, grant: CSlot) -> Self {
+        self.owned.grant = Some(grant);
+        self
     }
 
     /// Gives the session what long messages need, and returns what it had.
@@ -225,36 +234,52 @@ impl<'a, K: Kernel, const BUF: usize> Session<'a, K, BUF> {
 
 impl<K: Kernel, const BUF: usize> Drop for Session<'_, K, BUF> {
     fn drop(&mut self) {
-        if let Some(cap) = self.owned.cap
-            && !self.channel.session_close()
-            && self.owned.space.keep_unclosed(&self.owned.kernel, cap)
-        {
+        let Some(session) = self.owned.cap else {
+            return;
+        };
+        if self.channel.session_close() {
+            return;
+        }
+        let (space, grant) = (self.owned.space, self.owned.grant);
+        let u = Unclosed { session, grant };
+        if space.keep_unclosed(&self.owned.kernel, u, false) {
             self.owned.cap = None;
         }
     }
 }
 
-/// Closes the sessions that the thread kept because their first close failed
-/// ([`Space`]), in equal shares of the time until `by`. It keeps those that
-/// fail again. Says whether any is closed.
+/// Closes the sessions bound through `grant` that the thread kept because their
+/// first close failed ([`Space`]), in equal shares of the time until `by`. Only
+/// if that ends none, it closes those whose grant it doesn't know, any of which
+/// may be this server's. It keeps those that fail again. Says whether any is
+/// closed.
+///
+/// Those of other grants stay as they are: they would make no room here, and a
+/// server that never answers would cost the bind its time.
 ///
 /// [`Space`]: crate::space
+pub(crate) fn close_kept<K: Kernel>(caller: &Caller<'_, K>, grant: CSlot, by: u64) -> bool {
+    [Some(grant), None]
+        .into_iter()
+        .any(|of| close_kept_of(caller, of, by))
+}
+
 #[inline(never)]
-pub(crate) fn close_kept<K: Kernel>(caller: &Caller<'_, K>, by: u64) -> bool {
-    let all = caller.space.take_unclosed();
+fn close_kept_of<K: Kernel>(caller: &Caller<'_, K>, of: Option<CSlot>, by: u64) -> bool {
+    let all = caller.space.take_unclosed(&caller.kernel, of);
     let mut left = all.iter().flatten().count();
     let mut any = false;
-    for cap in all.into_iter().flatten() {
+    for u in all.into_iter().flatten() {
         let now = caller.kernel.now();
         let closed = close_share(now, by, left).is_some_and(|until| {
             let mut c = caller.clone();
             c.timing.close = until - now;
-            Session::<'_, K>::borrowed(&c, cap, 0).close_now()
+            Session::<'_, K>::borrowed(&c, u.session, 0).close_now()
         });
         left -= 1;
         // A badge that the server has taken back makes room too.
-        if closed || !caller.space.keep_unclosed(&caller.kernel, cap) {
-            caller.space.discard(&caller.kernel, cap);
+        if closed || !caller.space.keep_unclosed(&caller.kernel, u, true) {
+            caller.space.discard(&caller.kernel, u.session);
             any = true;
         }
     }

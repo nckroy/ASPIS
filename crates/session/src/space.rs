@@ -20,9 +20,16 @@
 //! would have it until the client's process ends, and a server that is slow a
 //! few times would refuse the client every new session, also once it is quick
 //! again. [`Binder::bind`](crate::Binder::bind) closes those that are kept
-//! when a server says that there is no room for another. A thread keeps
-//! [`UNCLOSED`] at most, and gives one up when the runtime itself has no
-//! other free slot.
+//! when a server says that there is no room for another: those that were bound
+//! through the same grant, and only if that ends none, those of which nobody
+//! knows the grant.
+//!
+//! A thread keeps [`UNCLOSED`] at most, and gives one up when the runtime
+//! itself has no other free slot. Which one goes is fair among the grants: the
+//! grant with the most loses its first. So a server that never answers a close
+//! takes no other's places, and each of up to [`UNCLOSED`] grants always has
+//! one. That is enough: a grant whose sessions fill its server has then at
+//! least one that can still be closed.
 
 use core::cell::{Cell, RefCell};
 
@@ -41,6 +48,18 @@ pub type Three = [CSlot; MAX_CAPS as usize];
 /// as a grant may have by [`Limits::DEFAULT`](aspis_call::limits::Limits).
 pub const UNCLOSED: usize = 8;
 
+/// A session whose close failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unclosed {
+    pub session: CSlot,
+    /// The slot of the grant that it was bound through, if a bind of the
+    /// runtime's made it.
+    pub grant: Option<CSlot>,
+}
+
+/// The oldest first, and the free places last.
+type Kept = [Option<Unclosed>; UNCLOSED];
+
 /// One thread's slots. Its channels, and its server if it is one, share it
 /// by reference. It isn't `Sync`: `Slots` has no lock, so another thread
 /// needs slots of its own.
@@ -50,7 +69,7 @@ pub struct Space {
     /// Three empty slots for the next answer, if some are set aside.
     arrive: Cell<Option<Three>>,
     /// The sessions whose close failed.
-    unclosed: Cell<[Option<CSlot>; UNCLOSED]>,
+    unclosed: Cell<Kept>,
 }
 
 impl Space {
@@ -162,37 +181,71 @@ impl Space {
     /// other is left.
     fn spare(&self, kernel: &impl Kernel) -> Option<CSlot> {
         self.alloc().or_else(|| {
-            let mut all = self.unclosed.get();
-            let s = all.iter_mut().find_map(Option::take)?;
-            self.unclosed.set(all);
-            self.discard(kernel, s);
+            self.give_up(kernel, None);
             self.alloc()
         })
     }
 
-    /// Keeps a session whose close failed, in its slot. False when there is
-    /// nothing to keep, since the server has taken its badge back, or no room:
-    /// the slot is the caller's then, as before.
-    pub(crate) fn keep_unclosed(&self, kernel: &impl Kernel, session: CSlot) -> bool {
-        let there = |s: &CSlot| kernel.identify(*s).is_some();
-        if !there(&session) {
-            return false;
-        }
+    /// Gives up the first session of the grant that has the most kept, if there
+    /// is any. `more` is about to be kept too.
+    fn give_up(&self, kernel: &impl Kernel, more: Option<&Unclosed>) {
         let mut all = self.unclosed.get();
-        for kept in &mut all {
-            if let Some(gone) = kept.take_if(|s| !there(s)) {
-                self.discard(kernel, gone);
-            }
+        let of = |u: &Unclosed| {
+            let same = all.iter().flatten().chain(more);
+            same.filter(|k| k.grant == u.grant).count()
+        };
+        let most = all.iter().flatten().map(of).max();
+        let first = all
+            .iter()
+            .position(|k| k.as_ref().map(of).is_some_and(|n| Some(n) == most));
+        let gone = first.and_then(|i| all.get_mut(i)).and_then(Option::take);
+        self.unclosed.set(packed(all.into_iter().flatten()));
+        if let Some(gone) = gone {
+            self.discard(kernel, gone.session);
         }
-        let free = all.iter_mut().find(|k| k.is_none());
-        let kept = free.map(|k| *k = Some(session)).is_some();
-        self.unclosed.set(all);
-        kept
     }
 
-    /// Takes out the sessions that are kept, each to be closed, or kept again.
-    pub(crate) fn take_unclosed(&self) -> [Option<CSlot>; UNCLOSED] {
-        self.unclosed.take()
+    /// Keeps a session whose close failed, in its slot. False when there is
+    /// nothing to keep, since the server has taken its badge back: the slot is
+    /// the caller's then, as before. One that failed `again` is the next of its
+    /// grant's to be given up.
+    pub(crate) fn keep_unclosed(&self, kernel: &impl Kernel, u: Unclosed, again: bool) -> bool {
+        let there = |u: &Unclosed| kernel.identify(u.session).is_some();
+        if !there(&u) {
+            return false;
+        }
+        let all = self.unclosed.get().into_iter().flatten();
+        let gone = |u: &Unclosed| {
+            let gone = !there(u);
+            if gone {
+                self.discard(kernel, u.session);
+            }
+            gone
+        };
+        self.unclosed.set(packed(all.filter(|u| !gone(u))));
+        if self.unclosed() == UNCLOSED {
+            self.give_up(kernel, Some(&u));
+        }
+        let all = self.unclosed.get().into_iter().flatten();
+        let (first, last) = if again {
+            (Some(u), None)
+        } else {
+            (None, Some(u))
+        };
+        self.unclosed
+            .set(packed(first.into_iter().chain(all).chain(last)));
+        true
+    }
+
+    /// Takes out the sessions that are kept and were bound through this grant,
+    /// each to be closed, or kept again. None: those whose grant nobody knows,
+    /// or whose grant's slot is empty by now.
+    pub(crate) fn take_unclosed(&self, kernel: &impl Kernel, grant: Option<CSlot>) -> Kept {
+        let of = |u: &Unclosed| u.grant.filter(|g| kernel.identify(*g).is_some()) == grant;
+        let all = || self.unclosed.get().into_iter().flatten();
+        let (taken, left) = (packed(all().filter(of)), packed(all().filter(|u| !of(u))));
+        self.unclosed.set(left);
+        taken
     }
 
     /// How many sessions it keeps whose close failed.
@@ -205,4 +258,10 @@ impl Space {
             self.free(s);
         }
     }
+}
+
+/// The first of these, with no free place among them.
+fn packed(all: impl Iterator<Item = Unclosed>) -> Kept {
+    let mut all = all.fuse();
+    core::array::from_fn(|_| all.next())
 }

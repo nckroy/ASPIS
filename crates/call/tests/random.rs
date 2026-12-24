@@ -451,8 +451,32 @@ impl World {
         let fate = self.rng.below(10);
         let port = self.desk.port.clone();
         if fate < 3 {
-            // Its caller had gone, so nobody has it.
+            // Its caller had gone, so nobody has it, and the kernel says so.
             self.saw("lost");
+            let (token, birth) = token.unzip();
+            self.desk.net.borrow_mut().core.unheard(token);
+            let badges = got.caps.iter().filter_map(|c| port.badge(*c));
+            self.model.unheard(birth, badges);
+            let opened = matches!(
+                sent.what,
+                What::Counter {
+                    method: method::OPEN,
+                    ..
+                }
+            );
+            if opened && self.rng.below(2) == 0 {
+                // The client is done with the session, and doesn't ask again.
+                self.ids += 1;
+                let mut id = [0x55; 16];
+                id[8..].copy_from_slice(&self.ids.to_be_bytes());
+                self.make(Sent {
+                    badge: sent.badge,
+                    id,
+                    deadline: 0,
+                    long: false,
+                    what: What::Close,
+                });
+            }
             for c in &got.caps {
                 port.client_delete(*c);
             }
@@ -737,6 +761,9 @@ impl World {
             }
             _ => self.withdraw(),
         }
+        for how in self.model.took_back() {
+            self.saw(how);
+        }
         self.balance()
     }
 
@@ -885,7 +912,7 @@ fn octets(s: &Sent) -> Vec<u8> {
 #[test]
 fn a_server_does_what_the_model_says() {
     let mut seen = BTreeMap::new();
-    for run in 0..runs(300) {
+    for run in 0..runs(400) {
         let few = |total, max| Table {
             total,
             floor: 1,
@@ -928,6 +955,9 @@ fn a_server_does_what_the_model_says() {
         "session_ended",
         "no_such_stream",
         "malformed",
+        "unheard-ended",
+        "unheard-expired",
+        "unheard-closed",
         "lent",
         "no buffer",
         "a buffer is lost",

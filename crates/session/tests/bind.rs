@@ -11,22 +11,19 @@ mod desk;
 mod plain;
 
 use aspis_call::{
-    accounts::Kind,
     extension::Extensions,
     header::{Info, RequestHead, RequestId},
     spill::SpillRef,
     testing::net::Got,
 };
-use aspis_interfaces::aspis::bind::{
-    grants::v1::{self as grants, methods as minting},
-    v1::{self as binding, methods::bind},
-};
+use aspis_interfaces::aspis::bind::v1::{self as binding, methods::bind};
 use aspis_rt::slots::CSlot;
 use aspis_session::{
     Binder, Kernel, NotBound, Session, Until, Want,
+    space::UNCLOSED,
     testing::{Fault, Op, Thread},
 };
-use desk::{COUNTER, Client, Desk, Loop, PEEK, RUN, ask, call};
+use desk::{COUNTER, Client, Desk, Loop, PEEK, RUN, ask, badges, call, grant_in};
 use idl_rt::{
     cap::{CapArg, Rights},
     channel::{CallOptions, CapOps, Channel, Deadline},
@@ -46,47 +43,9 @@ fn u() -> Unknown<'static> {
     Unknown::default()
 }
 
-/// A grant of the desk's, minted as a spawner does, that allows all of the
-/// counter or only these groups. It is in a slot of the client's.
+/// A grant of the desk's that allows all of the counter or only these groups.
 fn grant(desk: &Desk, client: &mut Client, groups: Option<&[Str<'_>]>) -> CSlot {
-    let k = client.k.clone();
-    let minter = client.process.space.alloc().unwrap();
-    {
-        let mut server = desk.server.borrow_mut();
-        let (core, port) = server.split();
-        let made = core.issue_minter(port).unwrap();
-        let from = (&desk.k, made.cap);
-        desk.node.give(from, (&k, minter), Rights(15), 0);
-        desk.process.space.discard(&desk.k, made.cap);
-    }
-    let mut to = grants::Client {
-        channel: client.open(minter),
-    };
-    let req = minting::mint::Request {
-        number: 1,
-        object: None,
-        role: None,
-        label: "client".into(),
-        remote: false,
-        unknown_: u(),
-    };
-    let mut got = to.mint(&NOW, req).unwrap();
-    let cap = got.caps.take(got.reply.grant).unwrap();
-    let req = minting::allow::Request {
-        number: 1,
-        allows: grants::types::Allowed {
-            interface: COUNTER.id,
-            major: 1,
-            groups: groups.map(Seq::Slice),
-            unknown_: u(),
-        },
-        unknown_: u(),
-    };
-    to.allow(&NOW, req).unwrap();
-    let kept = client.process.fix(9);
-    k.move_to(cap, kept).unwrap();
-    client.process.space.free(cap);
-    kept
+    grant_in(desk, client, groups, 9)
 }
 
 fn methods(k: &Thread) -> Vec<u16> {
@@ -448,6 +407,167 @@ fn a_session_that_a_slow_server_didnt_close_is_closed_later() {
     client.check();
 }
 
+/// A server that takes binds and never answers a close costs the client's
+/// other servers neither their places nor their time, whether the client bound
+/// those sessions or got them otherwise.
+#[test]
+fn a_server_that_never_closes_locks_no_client_out_of_another() {
+    for bound in [true, false] {
+        let node = aspis_session::testing::Node::new();
+        let (hung, good) = (Desk::new(&node, Loop::Turn), Desk::new(&node, Loop::Turn));
+        let mut client = Client::new(&node, 0);
+        let bad = grant_in(&hung, &mut client, None, 9);
+        let grant = grant_in(&good, &mut client, None, 10);
+        let space = client.process.space;
+        let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+        let want = Want::all(&COUNTER, "client");
+        let mut b = Binder::new(&caller, bad);
+        let lost: Vec<_> = (0..UNCLOSED)
+            .map(|_| match bound {
+                true => b.bind(&want, Until::Never).unwrap(),
+                false => client.session(&hung, 0),
+            })
+            .collect();
+        hung.stop();
+        drop(lost);
+        assert_eq!(space.unclosed(), UNCLOSED);
+
+        let mut b = Binder::new(&caller, grant);
+        for round in 0..3 * MOST {
+            let from = node.now();
+            let s = b.bind(&want, Until::At(from + 5_000));
+            let s = s.unwrap_or_else(|e| panic!("round {round}, bound {bound}: {e:?}"));
+            assert_eq!(node.now(), from, "round {round}: it waited for another");
+            good.stop();
+            drop(s);
+            good.serve(Loop::Turn);
+        }
+        // Those that it still has are closed when there is room for no more. The
+        // refusal then waits only for sessions that may be this server's.
+        let held: Vec<_> = std::iter::from_fn(|| b.bind(&want, Until::Never).ok()).collect();
+        assert!(held.len() >= MOST / 2, "only {}", held.len());
+        let from = node.now();
+        assert!(b.bind(&want, Until::Never).is_err());
+        let waited = node.now() - from;
+        assert_eq!(waited, if bound { 0 } else { 1_000 });
+        drop((held, b));
+        client.check();
+    }
+}
+
+/// A thread that has kept sessions of as many grants as it has places closes
+/// one of each, though one of the servers fails far more often than the others.
+#[test]
+fn every_grant_has_a_place() {
+    let node = aspis_session::testing::Node::new();
+    let mut client = Client::new(&node, 0);
+    let desks: Vec<_> = (0..UNCLOSED)
+        .map(|_| Desk::new(&node, Loop::Turn))
+        .collect();
+    let grants: Vec<_> = (9..)
+        .zip(&desks)
+        .map(|(i, d)| grant_in(d, &mut client, None, i))
+        .collect();
+    let space = client.process.space;
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let want = Want::all(&COUNTER, "client");
+    let lose = |i: usize| {
+        let mut b = Binder::new(&caller, grants[i]);
+        let s = b.bind(&want, Until::Never);
+        client.k.fault([Fault::TimeOutBefore]);
+        drop(s.unwrap());
+    };
+    (0..UNCLOSED).for_each(lose);
+    (1..MOST).for_each(|_| lose(0));
+    assert_eq!(space.unclosed(), UNCLOSED);
+    for (i, d) in desks.iter().enumerate() {
+        let mut b = Binder::new(&caller, grants[i]);
+        let held: Vec<_> = std::iter::from_fn(|| b.bind(&want, Until::Never).ok()).collect();
+        assert_eq!(space.unclosed(), UNCLOSED - 1 - i, "grant {i}");
+        // Only the first server has more than the client can close.
+        assert_eq!(held.len(), if i == 0 { 1 } else { MOST });
+        drop(held);
+        assert_eq!(badges(d), if i == 0 { 7 } else { 0 });
+    }
+    client.check();
+}
+
+/// Sessions that a method gave make room too, though nobody knows by which
+/// grant they are paid for. So do those of a grant whose slot is empty by now.
+#[test]
+fn a_session_without_a_grant_is_closed_later_too() {
+    let (desk, client, grant) = slow();
+    let space = client.process.space;
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let want = Want::all(&COUNTER, "client");
+    let mut b = Binder::new(&caller, grant);
+    let mut s = b.bind(&want, Until::Never).unwrap();
+    let lose = |s: Session<'_, Thread>| {
+        client.k.fault([Fault::TimeOutBefore]);
+        drop(s);
+    };
+    for _ in 1..MOST {
+        let got = call(&mut s, desk::OPEN, &NOW, ask(0), &[]).unwrap();
+        lose(client.open(got.caps[0]));
+    }
+    assert_eq!((badges(&desk) as usize, space.unclosed()), (MOST, MOST - 1));
+    drop(b.bind(&want, Until::Never).unwrap());
+    assert_eq!((badges(&desk), space.unclosed()), (1, 0));
+
+    for _ in 1..MOST {
+        lose(b.bind(&want, Until::Never).unwrap());
+    }
+    drop(b);
+    let moved = space.alloc().unwrap();
+    client.k.move_to(grant, moved).unwrap();
+    let mut b = Binder::new(&caller, moved);
+    drop(b.bind(&want, Until::Never).unwrap());
+    assert_eq!((badges(&desk), space.unclosed()), (1, 0));
+    drop((s, b));
+    client.k.move_to(moved, grant).unwrap();
+    space.free(moved);
+    client.check();
+}
+
+/// The closes that make room end with the request that the thread serves, if
+/// that is sooner than the bind's own limit.
+#[test]
+fn the_served_request_bounds_the_closes_of_a_bind() {
+    let (desk, client, grant) = slow();
+    let space = client.process.space;
+    let caller = desk::caller(&client.k, space, desk::PREFIXES[1]);
+    let mut b = Binder::new(&caller, grant);
+    let want = Want::all(&COUNTER, "client");
+    let mut held: Vec<_> = (0..MOST)
+        .map(|_| b.bind(&want, Until::Never).unwrap())
+        .collect();
+    client.k.fault([Fault::TimeOutBefore]);
+    drop(held.pop());
+    for own in [None, Some(500)] {
+        let until = desk.node.now() + 300;
+        let own = own.map_or(Until::Never, |n| Until::At(desk.node.now() + n));
+        let served = client.k.serve(Some(until));
+        // The bind is refused, and the close isn't answered.
+        client.k.take_ops();
+        client.k.fault([None, Some(Fault::TimeOutBefore)]);
+        assert!(b.bind(&want, own).is_err());
+        let ends = client.k.take_ops().into_iter().filter_map(|op| match op {
+            Op::Call(s) if s.method() == CLOSE => Some(s.deadline),
+            _ => None,
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [Some(until)]);
+        assert_eq!(space.unclosed(), 1);
+        drop(served);
+    }
+    drop((held, b));
+    drop(
+        Binder::new(&caller, grant)
+            .bind(&want, Until::Never)
+            .unwrap(),
+    );
+    client.check();
+}
+
 /// A session that a handle still has is never ended to make room, and the
 /// refusal is the server's own.
 #[test]
@@ -536,12 +656,6 @@ fn a_session_that_nobody_got_ends_once_nobody_can_ask_for_it() {
     let caller = desk::caller(&client.k, client.process.space, desk::PREFIXES[1]);
     let mut b = Binder::new(&caller, grant);
     let want = Want::all(&COUNTER, "client");
-    let badges = |desk: &Desk| {
-        let mut server = desk.server.borrow_mut();
-        let r = server.split().0.registry();
-        let payer = r.payer_of(r.grant_of(1).unwrap());
-        r.accounts.held(payer, Kind::Badge)
-    };
     for _ in 0..3 * MOST {
         client.k.fault([Fault::TimeOutAfter]);
         let until = Until::At(node.now() + 500);
