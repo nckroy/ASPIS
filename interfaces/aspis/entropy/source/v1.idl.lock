@@ -1,3 +1,4 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 # aspis.entropy.source/1: SHA3-256 of each published minor's canonical form (ADR 0067, rule 7).
+1.0 sha3-256 4ee0493056914ea3b2353be5e1cb242b7ecd286025a11e69b9440ef60dc5689a

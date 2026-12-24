@@ -20,8 +20,8 @@ edition 2026;
 //! bound on, never from the source: no source can claim credit (rule 3). The
 //! service tests what it gets, and never waits.
 //!
-//! C20b wrote the first draft for its virtio-rng driver. C21 completes it,
-//! and publishes 1.0 once a source has used it.
+//! The seed that storage kept is a source too, which hands in one submission
+//! in each session, and not in rounds (ADR 0076, rule 11).
 //!
 //! Its object ID is `reserved(0x0207)`, its number in ADR 0070's
 //! well-known table (rule 5).
@@ -43,7 +43,8 @@ interface source {
 
     /// Hands in samples, exactly as the device gave them. The source then
     /// overwrites its own copy. `more` says that the service wants more from
-    /// this source.
+    /// this source. After the gate, a kept seed is part of the generator's
+    /// state once the answer has come, so output that replaces it may follow.
     ///
     /// It isn't `[idempotent]`: the same samples again would look like a
     /// device that repeats itself. A call that is sent again with its request
