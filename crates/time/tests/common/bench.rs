@@ -574,7 +574,9 @@ impl Bench {
         assert!(after.floor >= before.floor, "it lowered the floor");
         if let Ok(agreed) = got {
             assert_eq!(agreed.number, self.clock.confirmed());
-            let guess = self.clock.now(now).unwrap();
+            // One that was a minute unsure a while ago is too unsure for
+            // `now`.
+            let guess = after.guess.unwrap();
             // An answer that agrees and is no narrower leaves the date.
             if agreed.number > number || Some(guess) != before.guess {
                 self.said = guess.time.as_nanos() + i128::from(guess.uncertainty);

@@ -85,6 +85,10 @@ name = "realm_kept"
 path = "tests/realm_kept.rs"
 
 [[test]]
+name = "realm_random"
+path = "tests/realm_random.rs"
+
+[[test]]
 name = "world"
 path = "tests/world.rs"
 
