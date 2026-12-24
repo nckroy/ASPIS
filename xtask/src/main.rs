@@ -1633,6 +1633,8 @@ fn host_tests() {
                 "-p",
                 "aspis-log",
                 "-p",
+                "aspis-log-service",
+                "-p",
                 "xtask",
             ]),
     );
@@ -3327,6 +3329,8 @@ fn lint() {
         "-p",
         "aspis-log",
         "-p",
+        "aspis-log-service",
+        "-p",
         "xtask",
         "--",
         "-D",
@@ -3624,6 +3628,7 @@ fn lint() {
             .args(["build", "--locked", "--target", "aarch64-unknown-none"])
             .args(["-p", "idl-rt", "-p", "aspis-interfaces"])
             .args(["-p", "aspis-crash-copy", "-p", "aspis-log"])
+            .args(["-p", "aspis-log-service"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // aspis-crypto without `alloc`, on its own: its default families turn

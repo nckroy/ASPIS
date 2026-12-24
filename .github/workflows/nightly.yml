@@ -609,6 +609,18 @@ jobs:
         run: cargo test --locked --release -p aspis-keys --test root seeded_sessions
         env:
           KEYS_RUNS_SCALE: "20"
+      # The log service on a disk that loses its power at each write (C74a),
+      # with old lines erased, a full disk and one that fails. 91,589 crashes
+      # took 20 seconds on up to five threads of a developer's busy machine,
+      # or 94 seconds of processor time, and the build 18. So about 2 minutes
+      # on four cores that are 2.5 to 4 times slower, with the build.
+      # Unmeasured on CI. In shard 2, whose steps' limits add up to the least.
+      - name: Seeded crashes of the log service, 20 times the per-change count
+        if: matrix.shard == 2
+        timeout-minutes: 5
+        run: cargo test --locked --release -p aspis-log-service --test crash
+        env:
+          KSCHED_RUNS_SCALE: "20"
       # The connections of two network servers that dial at once (C29). Its
       # crates turn on aspis-crypto's `quic`, so the command is their own.
       # 40,000 runs with a stand-in for TLS and 480 with real TLS took 51 to 89
