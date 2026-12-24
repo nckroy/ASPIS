@@ -3,14 +3,15 @@
 
 //! The orderly end.
 
+use aspis_log::events::Event;
+
 use super::{ENTRIES, Service, State, Stopped};
-use crate::form::WRITERS;
+use crate::form::{KERNEL, WRITERS};
 use crate::limits;
 use crate::names::Short;
 use crate::world::{Node, Storage};
 
-/// The commits of one `stop`, at most: every writer's page alone, the pages
-/// that filled up, and what goes first.
+/// The commits of one `stop`, at most. The clock ends it long before.
 const COMMITS: usize = 2 * WRITERS + 8;
 
 impl Service {
@@ -22,7 +23,8 @@ impl Service {
     /// 2. **The first commit has the mark,** with the root server's and the
     ///    kernel's lines.
     /// 3. Then it stores the rest, those with warnings first. A server whose
-    ///    page was full is read once more.
+    ///    page was full is read on once the page is stored. A server's limit
+    ///    holds here too, so it can't take the others' time.
     ///
     /// It looks at the clock before each commit but the first, and begins none
     /// that it might not finish: four seconds, less twice what the longest so
@@ -42,15 +44,14 @@ impl Service {
             return stopped;
         }
         self.look(node);
-        let mut more = [false; ENTRIES];
+        self.find_ending(node);
+        let mut more = [true; ENTRIES];
         for (n, more) in more.iter_mut().enumerate() {
             // A reader waits one round for a line that may just be written.
             // There is no other round, so it looks twice.
-            *more = self.ring(node, storage, n, limits::STOP_RECORDS)
-                || self.ring(node, storage, n, limits::STOP_RECORDS);
-            self.count(node, storage, n, true);
+            *more = self.last_words(node, storage, n) || self.last_words(node, storage, n);
         }
-        self.kernel(node, storage, limits::STOP_KERNEL);
+        let mut kernel = self.kernel(node, storage, limits::STOP_KERNEL);
         self.note_boot(node, true);
         let mut longest = 0;
         for _ in 0..COMMITS {
@@ -74,18 +75,42 @@ impl Service {
             stopped.pages += pages;
             // Those whose pages were full have room now.
             for (n, more) in more.iter_mut().enumerate() {
-                let stored = self.sources[n]
-                    .writer
-                    .is_some_and(|w| !self.writers[w].dirty);
-                if *more && stored {
-                    *more = false;
-                    self.ring(node, storage, n, limits::STOP_RECORDS);
-                    self.count(node, storage, n, true);
+                let stored = |w: usize| !self.writers[w].dirty;
+                if *more && self.sources[n].writer.is_some_and(stored) {
+                    *more = self.last_words(node, storage, n);
                 }
+            }
+            if kernel && !self.writers[KERNEL].dirty {
+                kernel = self.kernel(node, storage, limits::STOP_KERNEL);
             }
         }
         stopped.left = self.writers.iter().filter(|w| w.dirty).count() as u32;
         stopped
+    }
+
+    /// Reads what one server still has. True if there is more, for which its
+    /// page has no room.
+    fn last_words<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, n: usize) -> bool {
+        let more = self.ring(node, storage, n, limits::STOP_RECORDS);
+        self.sources[n].count_now = true;
+        if !more {
+            self.count(node, storage, n, true);
+        }
+        more
+    }
+
+    /// Looks for what the root server says of this end. It is behind all that
+    /// it said before, which may be too much for the first commit.
+    fn find_ending(&mut self, node: &impl Node) {
+        let Some(words) = node.ring(0) else { return };
+        let mut reader = self.sources[0].reader.clone();
+        reader.round(words, limits::STOP_RECORDS, |record| {
+            let written = &record.written;
+            let event = written.event.map(|n| Event::read(n, &written.text));
+            if let Some(Some(Event::Ending { what })) = event {
+                self.ending = Some(super::clean(what));
+            }
+        });
     }
 
     /// Puts down that this boot ends in order, and what the root server said

@@ -901,13 +901,13 @@ impl Service {
     }
 
     /// Reads the kernel's ring. Lines of servers that have a ring of their
-    /// own are copies, and are skipped.
-    fn kernel<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, most: usize) {
+    /// own are copies, and are skipped. True if there may be more.
+    fn kernel<N: Node, S: Storage>(&mut self, node: &mut N, storage: &mut S, most: usize) -> bool {
         let (now, boot) = (node.now(), self.boot());
         let day = self.day(now);
         for _ in 0..most {
             if !self.writers[KERNEL].can_take(&self.place(KERNEL), day) {
-                return;
+                return true;
             }
             // The entries that have no ring, and whether they hurry.
             let mut without = [None; ENTRIES];
@@ -919,7 +919,7 @@ impl Service {
             }
             let Some(line) = node.kernel() else {
                 self.kernel_passed = true;
-                return;
+                return false;
             };
             let (writer, sooner) = match line.from {
                 From::Kernel => (KERNEL, true),
@@ -977,9 +977,10 @@ impl Service {
             let (number, lost) = (line.number, line.lost);
             if let Err(why) = self.keep(storage, writer, number, lost, &written, now, sooner) {
                 self.fails(node, why);
-                return;
+                return true;
             }
         }
+        true
     }
 
     /// Adds a line to the last boot's report.

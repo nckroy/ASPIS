@@ -10,8 +10,8 @@
 //! commits loses lines of its own, and nobody else's.
 //!
 //! **Which half a line goes to:** the day's, as long as the writer hasn't
-//! filled as many pages in this day of running time as it may. Then the
-//! recent one.
+//! begun as many pages in this day of running time as it may, or the last of
+//! them has room. Then the recent one.
 
 use aspis_interfaces::aspis::log::v1::types::Written;
 
@@ -198,12 +198,8 @@ impl Writer {
     /// back. So a page counts as full once the longest one doesn't fit. Else a
     /// page's last octets would take one line for each commit.
     pub(crate) fn can_take(&self, place: &Place, day: u32) -> bool {
-        let same_day = day <= self.day;
-        let stays = match self.half {
-            Half::Day => true,
-            Half::Recent => self.closed,
-        };
-        !self.dirty || self.fits(place.longest + LINE_BESIDE) && same_day && stays
+        let stays = self.half == Half::Day || self.closed && day <= self.day;
+        !self.dirty || stays && self.fits(place.longest + LINE_BESIDE)
     }
 
     /// The same for the counters, which go to the recent half.
@@ -231,41 +227,28 @@ impl Writer {
         (self.end, self.last) = (HEAD, 0);
     }
 
-    /// Goes on with the newest page of a half.
+    /// Goes on with the newest page of a half. False if it can't be read.
     fn turn<P: Pages>(
         &mut self,
         pages: &mut P,
         half: Half,
         place: &Place,
-        day: u32,
-    ) -> Result<(), P::Error> {
+    ) -> Result<bool, P::Error> {
         let span = &place.spans[half.at()];
-        let ends = self.ends[half.at()];
-        if ends.is_empty() {
-            self.begin(half, place, day);
-            return Ok(());
-        }
-        let at = span.page(ends.newest);
+        let newest = self.ends[half.at()].newest;
+        let at = span.page(newest);
         self.loaded = false;
         pages.page(at, &mut self.page)?;
-        match Head::read(&self.page, at, span) {
-            Begins::Head(head) if head.number == ends.newest => {
-                let last = Lines::of(&self.page, at, &head).last();
-                (self.last, self.end) = last.map_or((0, HEAD), |l| (l.at, l.end));
-                // What a write left half done.
-                self.page.get_mut(self.end..).unwrap_or_default().fill(0);
-                self.head = head;
-                self.half = half;
-                self.loaded = true;
-            }
-            // The page can't be read. It stays one of the day's.
-            _ if half == Half::Day && self.used >= place.allowance => self.closed = true,
-            _ => {
-                self.used += u32::from(half == Half::Day);
-                self.begin(half, place, day);
-            }
-        }
-        Ok(())
+        let head = match Head::read(&self.page, at, span) {
+            Begins::Head(head) if head.number == newest => head,
+            _ => return Ok(false),
+        };
+        let last = Lines::of(&self.page, at, &head).last();
+        (self.last, self.end) = last.map_or((0, HEAD), |l| (l.at, l.end));
+        // What a write left half done.
+        self.page.get_mut(self.end..).unwrap_or_default().fill(0);
+        (self.head, self.half, self.loaded) = (head, half, true);
+        Ok(true)
     }
 
     /// Makes room for a frame of so many octets, in this half, or in the one
@@ -282,34 +265,31 @@ impl Writer {
             Some(_) => octets,
             None => octets.max(place.longest + LINE_BESIDE),
         };
+        if day > self.day {
+            // The day's page goes on, whichever day it was begun on. So a
+            // server that says little has its lines for longer.
+            (self.day, self.used, self.closed) = (day, 0, false);
+        }
         // At most: the day's page is read, it is full and so is the day, the
         // recent half's is read, it is full too, and a new one has room.
         for _ in 0..5 {
-            let new_day = day > self.day || self.used == 0;
-            let aim = half.unwrap_or(if self.closed && !new_day {
-                Half::Recent
-            } else {
-                Half::Day
-            });
+            let aim = half.unwrap_or(if self.closed { Half::Recent } else { Half::Day });
             let turns = !self.loaded || self.half != aim;
-            if !turns && !(aim == Half::Day && new_day) && self.fits(octets) {
+            if !turns && self.fits(octets) {
                 return Ok(true);
             }
             if self.dirty {
                 return Ok(false);
             }
-            if aim == Half::Day && new_day {
-                self.day = day.max(self.day);
-                (self.used, self.closed) = (1, false);
-                self.begin(aim, place, self.day);
-            } else if turns {
-                self.turn(pages, aim, place, day)?;
-            } else if aim == Half::Day && self.used >= place.allowance {
-                self.closed = true;
-            } else {
-                self.used += u32::from(aim == Half::Day);
-                self.begin(aim, place, day);
+            if turns && !self.ends[aim.at()].is_empty() && self.turn(pages, aim, place)? {
+                continue;
             }
+            if aim == Half::Day && self.used >= place.allowance {
+                self.closed = true;
+                continue;
+            }
+            self.used += u32::from(aim == Half::Day);
+            self.begin(aim, place, self.day);
         }
         Ok(false)
     }
@@ -456,8 +436,7 @@ impl Writer {
         self.loaded && self.half == half && self.head.number == number
     }
 
-    /// Erases the lines at the page's start that are old. True if there were
-    /// any.
+    /// Erases the page's lines that are old. True if there were any.
     pub(crate) fn forget(
         &mut self,
         place: &Place,
@@ -475,8 +454,7 @@ impl Writer {
     }
 }
 
-/// Writes into `to` the page `from` without the lines at its start that are
-/// old, and gives where the last line is and where the next one goes. `None`,
+/// Writes into `to` the page `from` without the lines that are old, and gives where the last line is and where the next one goes. `None`,
 /// with `to` as it was, if none is old.
 pub(crate) fn without(
     from: &Page,
@@ -486,15 +464,14 @@ pub(crate) fn without(
     old: impl Fn(&Key) -> bool,
 ) -> Option<(usize, usize)> {
     let lines = || Lines::of(from, at, head);
-    let gone = lines().take_while(|l| old(&l.last)).count();
-    let last = lines().take(gone).last()?.last;
+    let last = lines().filter(|l| old(&l.last)).last()?.last;
     let mut new = *head;
     new.erased = (last.boot, last.sequence);
     to.fill(0);
     new.write(to, at);
     let seed = seed(at, new.number);
     let (mut last, mut end) = (0, HEAD);
-    for line in lines().skip(gone) {
+    for line in lines().filter(|l| !old(&l.last)) {
         let begins = end;
         let Some(next) = put_line(to, seed, end, line.key, line.lost, &line.written) else {
             break;
