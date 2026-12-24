@@ -142,8 +142,8 @@ pub enum Refused {
     /// Every row has a live entry, or may be needed for one at the next
     /// start, or every slot of a stored directory has one, or the store has
     /// no room, or it has more than the tables hold ([`Tree::is_too_large`]),
-    /// or the directory has had its last position. The last three can meet a
-    /// removal too. A stored directory that can't grow is full once its own
+    /// or the directory has had its last position. The last two can meet a
+    /// removal too, and the store keeps room for one. A stored directory that can't grow is full once its own
     /// pages are ([`SHARED_PAGES`]).
     Full,
     InsideItself,
