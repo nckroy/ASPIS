@@ -53,9 +53,13 @@
 //! anything is made of it. An object with one member costs Cedar over 2,000
 //! octets in its three forms.
 //!
-//! [`Policies::load`] and [`context`] are the only functions that hand Cedar
-//! something from outside. `clippy.toml` beside
-//! the workspace's manifest forbids Cedar's own, which have no limit.
+//! **What the policy service asks before it signs a change** (C33) is in
+//! [`forms`], [`growth`] and [`templates`]: what a text's form is, and what a
+//! new fragment changes. What to do then is the service's.
+//!
+//! Every text gets to Cedar here, behind these limits, and nowhere else.
+//! `clippy.toml` beside the workspace's manifest forbids Cedar's own functions,
+//! which have none.
 
 #![forbid(unsafe_code)]
 
@@ -68,6 +72,8 @@ use cedar_policy::{Context, Policy, PolicyId, PolicySet, Template};
 use cedar_policy_core::ast;
 
 pub mod ask;
+pub mod forms;
+pub mod growth;
 #[cfg(feature = "tree")]
 pub mod question;
 pub mod schema;
@@ -77,6 +83,7 @@ pub mod tree;
 #[cfg(feature = "worst")]
 pub mod worst;
 
+pub use growth::widened;
 pub use schema::Schemas;
 pub use templates::Templates;
 

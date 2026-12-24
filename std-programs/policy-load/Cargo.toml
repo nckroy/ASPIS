@@ -69,6 +69,16 @@ harness = false
 name = "schema"
 path = "tests/schema.rs"
 
+# The forms that the policy service refuses (C33).
+[[test]]
+name = "forms"
+path = "tests/forms.rs"
+
+# What a new fragment changes (C33).
+[[test]]
+name = "growth"
+path = "tests/growth.rs"
+
 # Templates, links, and the comparison of two (C32).
 [[test]]
 name = "templates"

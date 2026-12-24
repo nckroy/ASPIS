@@ -9,7 +9,7 @@ mod common;
 use aspis_policy_load::{
     ALL_LISTED, ALL_PARTS, ALL_PATTERNS, ALL_TEXT, ALL_WORDS, Full, LISTED, POLICIES, Refused,
     Size, TEXT, Templates, WORDS, count,
-    templates::{LINKS, Misfit, NoLink, NoTemplate},
+    templates::{LINKS, Misfit, NoLink, NoTemplate, unlike},
 };
 use cedar_policy::EntityUid;
 use common::{LOOK, READ, SCHEMAS, SHAKE};
@@ -514,5 +514,40 @@ fn an_unknown_action_is_covered_by_itself_alone() {
     assert_eq!(
         SCHEMAS.narrows(&grant(&among(&[LOOK]), EQ, ""), &gone),
         Ok(false)
+    );
+}
+
+/// A grant is shown by its template's record, and gives what the text says.
+#[test]
+fn a_text_and_its_record_name_the_same_actions() {
+    let text = |actions: &str| {
+        format!("permit (principal in ?principal, {actions}, resource == ?resource);")
+    };
+    let uid = |name: &str| format!("aspis::Action::\"{name}\"");
+    let (look, shake, read) = (uid(LOOK), uid(SHAKE), uid(READ));
+    let both = text(&format!("action in [{look}, {shake}]"));
+    let same = |text: &str, record: &[&str]| unlike(text, record).unwrap();
+    assert_eq!(same(&both, &[LOOK, SHAKE]), None);
+    assert_eq!(same(&both, &[SHAKE, LOOK]), None);
+    assert_eq!(same(&both, &[LOOK]), Some(SHAKE.into()));
+    assert_eq!(same(&both, &[LOOK, SHAKE, READ]), Some(READ.into()));
+    assert_eq!(same(&both, &[LOOK, SHAKE, LOOK]), Some(LOOK.into()));
+    assert!(same(&both, &[]).is_some());
+    // A text may say it twice, and gives it once.
+    let twice = text(&format!("action in [{look}, {look}]"));
+    assert_eq!(same(&twice, &[LOOK]), None);
+    // A group isn't its methods, nor the other way around.
+    let group = text(&format!("action in {read}"));
+    assert_eq!(same(&group, &[READ]), None);
+    assert!(same(&group, &[LOOK]).is_some());
+    assert!(same(&text(&format!("action in [{look}]")), &[READ]).is_some());
+    assert_eq!(same(&text(&format!("action == {look}")), &[LOOK]), None);
+    // Behind `==` a group is itself alone, and nobody asks for it.
+    let alone = text(&format!("action == {read}"));
+    assert_eq!(same(&alone, &[READ]), Some(READ.into()));
+    assert_eq!(same(&text("action in []"), &[]), None);
+    assert_eq!(
+        unlike(&text("action"), &[]),
+        Err(NoTemplate::Misfit(Misfit::Action))
     );
 }
