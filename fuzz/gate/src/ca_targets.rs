@@ -668,13 +668,13 @@ fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
         return vec![Bad::OtherRealm];
     }
     let is_own = answer.parts[LEAF] == good[LEAF] && !asker.other[1];
-    // Whatever else is wrong, a certificate for this node and this key that
-    // isn't in force says that the date is. One that was changed still names
-    // both, or doesn't.
+    // Whatever else is wrong, a certificate for this key that isn't in force
+    // says that the date is. One that was changed still names the key, or
+    // doesn't.
     let is_known = states[0].answer.parts[LEAF] == answer.parts[LEAF]
         || answer.parts[LEAF].is_empty()
         || answer.parts[LEAF] == WORLD.server_leaf;
-    let wrong: &[Bad] = if is_own && !asker.other[0] {
+    let wrong: &[Bad] = if is_own {
         match asker.now {
             TODAY => &[Bad::Wrong],
             _ => &[Bad::Dates],
@@ -695,7 +695,9 @@ fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
     let least = tree
         .map_or(0, |state| state.generation)
         .max(asker.key_number());
-    let old = signed.is_some_and(|at| states[at].generation < least);
+    // So does an older key's certificate beside a newer signed root.
+    let old = signed.is_some_and(|at| states[at].generation < least)
+        || tree.is_some_and(|state| state.generation < asker.key_number());
 
     let sound = signed.is_some_and(|at| {
         let state = &states[at];
@@ -728,16 +730,21 @@ fn faults(octets: &[u8], asker: &Asker) -> Vec<Bad> {
             && is_own
             && !asker.other[0]
     });
-    let and = |more: Bad| wrong.iter().copied().chain([more]).collect();
     match (sound, old, ended) {
-        (true, false, false) if asker.now >= TODAY => Vec::new(),
+        (true, false, false) if asker.now >= TODAY => return Vec::new(),
         // Only the node's own certificate has ended.
-        (true, false, true) if asker.now < TODAY + 1_000 * DAY => vec![Bad::Ended],
-        (_, false, false) => wrong.to_vec(),
-        (true, true, _) => vec![Bad::OldKeyNumber],
-        (_, true, _) => and(Bad::OldKeyNumber),
-        (_, false, true) => and(Bad::Ended),
+        (true, false, true) if asker.now < TODAY + 1_000 * DAY => return vec![Bad::Ended],
+        (true, true, false) => return vec![Bad::OldKeyNumber],
+        _ => {}
     }
+    // More than one thing is wrong, and what is found first isn't said here.
+    let more = [(old, Bad::OldKeyNumber), (ended, Bad::Ended)];
+    let more = more.into_iter().filter(|(is_so, _)| *is_so);
+    wrong
+        .iter()
+        .copied()
+        .chain(more.map(|(_, bad)| bad))
+        .collect()
 }
 
 /// An answer gets the result that it must, and one that is good says what the
@@ -1135,11 +1142,14 @@ pub fn ca_seeds() -> Seeds {
         ("early", &[0, 0, 2]),
         ("all-ended", &[0, 0, 3]),
         ("ended-member", &[1, 0, 3]),
+        ("ended-old-key", &[5, 1, 3]),
+        ("early-other-node", &[0, 2, 2]),
         ("leaf-server", &[0, 0, 0, 0, 7]),
         ("leaf-none", &[0, 0, 0, 0, 6]),
         ("ca-other", &[0, 0, 0, 0, 0, 7]),
         ("root-other", &[0, 0, 0, 0, 0, 0, 7]),
         ("tree-newer", &[0, 0, 0, 0, 0, 0, 0, 3]),
+        ("tree-older", &[3, 0, 0, 2, 0, 0, 0, 1]),
         ("crl-newer", &[0, 0, 0, 0, 0, 0, 0, 0, 3]),
         ("crl-older", &[3, 0, 0, 2, 0, 0, 0, 0, 1]),
         ("signed-other", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 7]),

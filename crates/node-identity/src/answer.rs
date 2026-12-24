@@ -53,11 +53,14 @@ pub enum Bad {
     /// The key that signs the tree has a lower number than one that a person
     /// gave, or that was seen.
     OldKeyNumber,
-    /// **Everything holds, but the node's own certificate has ended.** A CA
-    /// that is asked again about the same key gives the same one again.
+    /// The certificate for the node's key has ended, and nothing that was
+    /// looked at before it was wrong. A CA that is asked again about the same
+    /// key gives the same one again. **It proves little:** without a server to
+    /// ask about, the tree wasn't read yet. Whoever answers could make the
+    /// node give the key up by a word, too.
     Ended,
     /// A certificate isn't in force at this node's date, by what it says
-    /// itself. **It is a hint for a person,** and nothing depends on it.
+    /// itself, and in an answer the one for the node's key. **It is a hint for a person,** and nothing depends on it.
     Dates,
     /// Something else is wrong.
     Wrong,
