@@ -4359,6 +4359,19 @@ mod tests {
         assert!(e.contains("ASPIS-TEST-FLOWS"), "{e}");
         let policy = include_str!("../../crates/net/src/policy.rs");
         assert!(policy.contains("Some(\"ASPIS-TEST-FLOWS\")"));
+        // The variable that divides the server's limits of time is read only
+        // where that marker is.
+        let server = include_str!("../../programs/ip-server/src/main.rs");
+        assert_eq!(server.matches("p.text(\"hurry\")").count(), 1);
+        let (_, hurry) = server.split_once("fn hurry(p: ").unwrap();
+        assert!(
+            hurry
+                .split_once("\n}\n")
+                .unwrap()
+                .0
+                .contains("p.text(\"hurry\")")
+        );
+        assert!(server.contains("#[cfg(feature = \"test-flows\")]\nfn hurry(p: "));
 
         // The policy decision point's fixed hash key, the same way.
         let mut w = Writer::program();
