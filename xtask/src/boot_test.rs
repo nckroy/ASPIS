@@ -2018,6 +2018,8 @@ const STORED: Run = Run {
     require: &[
         "worker: did basic, set and many",
         "worker: did shrink and revert",
+        "worker: wrote and read 3 pages by calls",
+        " objects by a search",
         " commits were given up, and the volume goes on",
         " pages: written in ",
         "worker: run 2 has committed all of its objects",

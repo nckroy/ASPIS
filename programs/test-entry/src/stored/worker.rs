@@ -7,14 +7,14 @@
 //! waits for a restart of the storage server, and finds all that it
 //! committed.
 
-use super::{Stored, basic, big, hurry, revert, set, shrink};
+use super::{Stored, basic, big, hurry, pages, revert, set, shrink};
 use crate::Process;
 
 /// `pages`: how many the largest object has.
 pub fn run(p: &mut Process<'_, '_>) -> ! {
     let run = u32::from(aspis_boot::env::run(p.environment).unwrap_or(0));
-    let pages = p.number("pages");
-    let mut s = Stored::new(p, pages.max(hurry::MAPS));
+    let large = p.number("pages");
+    let mut s = Stored::new(p, large.max(hurry::MAPS));
     basic::write(&mut s, run);
     if run == 1 {
         basic::only_reads(p, &mut s);
@@ -23,8 +23,9 @@ pub fn run(p: &mut Process<'_, '_>) -> ! {
         shrink::run(&mut s);
         revert::run(&mut s);
         say!(p, "did shrink and revert");
+        pages::run(p, &mut s);
         hurry::run(p, &mut s);
-        big::write(p, &mut s, pages);
+        big::write(p, &mut s, large);
     }
     set::find(&mut s);
     say!(p, "run {run} has committed all of its objects");

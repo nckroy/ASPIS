@@ -4,9 +4,10 @@
 //! The storage server's clients, over `aspis.store/1` (C22; ADR 0077).
 //!
 //! Each behavior is a module, which panics if what it finds isn't right.
-//! Four entries at most have a grant on the server
-//! (`aspis_storage::wire::LIMITS`), so [`worker`] does most of them, one
-//! after the other.
+//! Eight entries at most have a grant on the server
+//! (`aspis_storage::wire::LIMITS`), and it keeps 3 open objects for each. A
+//! client here has 16 open at once, which leaves room for four entries at
+//! most, so [`worker`] does most of them, one after the other.
 //!
 //! **An object's number** says whose it is: the role of the entry's grant is
 //! in it, so no two entries make one ID, but for the test in [`owner`] that
@@ -19,6 +20,7 @@ pub mod kept;
 pub mod late;
 pub mod mapped;
 pub mod owner;
+pub mod pages;
 pub mod past_end;
 pub mod power;
 pub mod revert;

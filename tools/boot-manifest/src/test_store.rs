@@ -18,8 +18,10 @@
 //! any other end. A server of a node that maps objects should have a grant
 //! with `restart_with` (ADR 0073, rule 2).
 //!
-//! **At most four entries have a grant on the server**
-//! (`aspis_storage::wire::LIMITS`).
+//! **At most eight entries have a grant on the server**
+//! (`aspis_storage::wire::LIMITS`). It keeps 3 open objects for each, and has
+//! 32. `worker` has 16 open at once, so no table with it has more than four
+//! clients.
 //!
 //! **Nothing is evicted in [`clients`]'s table.** The cache job may have
 //! 1,024 pages, all reserved, beside its piece. The most that is open at once
