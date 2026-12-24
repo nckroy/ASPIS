@@ -180,7 +180,8 @@ Claude drafted this record from the options set out for the project owner, who a
    | 0x0232–0x0fff | reserved | interface | spare | — | System interfaces |
    | 0x1000 | reserved | type | type | — | Built-in types, such as `aspis.file` and `aspis.principal` |
    | 0x1001 | reserved | type | type | — | The type `aspis.directory` ([0078](0078-the-realm-namespace-and-path-resolution.md)). It has the name of the interface `0x0210`, so the Name column leaves it out: a name there belongs to one number |
-   | 0x1002–0x1fff | reserved | type | type | — | Built-in types |
+   | 0x1002 | reserved | type | type | — | The type `aspis.policy`, of the policy service and what it keeps ([0092](0092-the-node-pdp-and-the-policy-service.md), rule 3, proposed). It has the name of the interface `0x021f`, so the Name column leaves it out too |
+   | 0x1003–0x1fff | reserved | type | type | — | Built-in types |
    | 0x2000–0x7fff | — | — | unassigned | — | |
    | 0x8000 | reserved | node_service | node service | — | The catalog object ([0028](0028-discovery-and-realm-catalog.md), rule 3), not the `aspis.catalog` interface |
    | 0x8001 | reserved | node_service | node service | — | The entropy service |

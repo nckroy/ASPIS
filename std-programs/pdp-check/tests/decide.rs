@@ -9,7 +9,11 @@ mod common;
 use std::num::NonZeroU64;
 
 use aspis_pdp::{At, End, Piece, Rules, cost::PAIRS};
-use aspis_policy::{grants::Moment, request::Fault, roles::SHIPPED as ROLES};
+use aspis_policy::{
+    grants::Moment,
+    request::Fault,
+    roles::{Managed, Role, SHIPPED as ROLES},
+};
 use aspis_tree::{Key, Prefix, key::ObjectKey};
 use common::*;
 use serde_json::json;
@@ -244,29 +248,42 @@ fn an_object_that_is_said_to_be_of_another_type() {
     realm.tree.put(head(object(1), 1));
     assert!(!realm.permits(&as_box(asked(LOOK))));
     assert!(realm.permits(&asked(LOOK)));
-    // An object of a type that has no ID can't have a head.
+    // The shipped row's type has an ID, and a row whose type has none denies
+    // whatever has a head.
     let shipped = &ROLES.rows()[0];
+    let unnumbered = &Role {
+        types: &[Managed {
+            name: POLICY,
+            id: None,
+        }],
+        ..*shipped
+    };
     let mut request = asked("aspis.policy/1/put_policy");
     request["resource"]["type"] = POLICY.into();
-    let mut ask = |tree: &Flat| {
+    let mut ask = |tree: &Flat, role| {
         let clock = Clock::default();
         let at = At {
             records: tree,
             epoch: NonZeroU64::MIN,
             parents: &realm.parents,
             date: None,
-            role: shipped,
+            role,
             look: &clock,
         };
         let answer = realm.rules.evaluate(&at, &request.to_string()).unwrap();
         answer.contains("\"decision\":true")
     };
-    assert!(!ask(&realm.tree));
+    assert!(!ask(&realm.tree, shipped));
+    assert!(!ask(&realm.tree, unnumbered));
+    realm.tree.put(head_as(object(1), &shipped.types[0], 1));
+    assert!(ask(&realm.tree, shipped));
+    assert!(!ask(&realm.tree, unnumbered));
     realm
         .tree
         .records
         .remove(&Key::Head(ObjectKey::of(&object(1))).path());
-    assert!(ask(&realm.tree));
+    assert!(ask(&realm.tree, shipped));
+    assert!(ask(&realm.tree, unnumbered));
 }
 
 #[test]

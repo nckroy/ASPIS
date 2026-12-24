@@ -27,7 +27,10 @@ fn id(n: u64, class: Class) -> Option<ObjectId> {
 /// **One row ships, and no test's.** Whoever adds one changes this test.
 #[test]
 fn what_ships() {
-    let policy = [unnumbered("aspis.policy")];
+    let policy = [Managed {
+        name: "aspis.policy",
+        id: Some(well_known::policy_type()),
+    }];
     assert_eq!(SHIPPED.rows(), [row(POLICY_SERVICE, &policy)]);
     // It is a table that `new` takes, and each type is a name.
     assert_eq!(Roles::new(SHIPPED.rows()), Some(SHIPPED));
