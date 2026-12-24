@@ -19,8 +19,9 @@ autobenches = false
 
 [features]
 # Hash maps with a key that everybody knows, so that a run repeats: for test
-# builds alone. xtask gives it with their cfg.
-fixed-key = []
+# builds alone. xtask gives it with their cfg. The worst inputs that are
+# known come with it, which the boot test `pdp-limits` measures.
+fixed-key = ["aspis-policy-load/worst"]
 
 [lib]
 path = "src/lib.rs"

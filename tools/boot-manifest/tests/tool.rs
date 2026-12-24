@@ -311,7 +311,7 @@ fn each_entry_has_a_behavior() {
         .into_iter()
         .filter(|t| others.iter().all(|(o, _)| o != t));
     // The policy decision point is a program of its own, with one behavior.
-    let tables = tables.filter(|t| *t != Table::Pdp);
+    let tables = tables.filter(|t| ![Table::Pdp, Table::PdpEnds, Table::PdpLimits].contains(t));
     for m in tables.map(Table::manifest) {
         // The servers and drivers that some of the tables have too.
         let is_other = |e: &types::Entry<'_>| !e.executable.starts_with("test-entry");
@@ -833,7 +833,7 @@ fn the_markers_are_the_programs_own() {
         ),
         (
             boot_manifest::FIXED_KEY_MARKER,
-            "std-programs/pdp/src/main.rs",
+            "std-programs/pdp/src/fixed.rs",
         ),
     ] {
         let text = std::fs::read_to_string(root.join(file)).expect("read");
