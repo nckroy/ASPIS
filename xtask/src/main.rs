@@ -776,6 +776,12 @@ const AUTHORITY_MARKER: &[u8] = b"ASPIS-TEST-AUTHORITY";
 /// seed that somebody chose.
 const SEED_HOOK_MARKER: &[u8] = b"ASPIS-ENTROPY-HOOK";
 
+/// The marker of the time service's hook (ADR 0036, rule 7; ADR 0088, rule
+/// 10; `aspis_time::hook::MARKER`), which the service's test build carries in
+/// a loaded segment: with the hook, the kernel's command line stands for the
+/// administrator who vouches for the clock, or makes the clock wrong.
+const TIME_HOOK_MARKER: &[u8] = b"ASPIS-TIME-HOOK!";
+
 /// The marker of the policy decision point's hash key that everybody knows
 /// (C26a; `std-programs/pdp/src/fixed.rs`), which its test build carries in a
 /// loaded segment. `programs::build` checks that, and that no other has it.
@@ -794,7 +800,7 @@ pub const STD_MARKER: &[u8] = b"ASPIS-STD-1";
 
 /// The markers of the programs, which are in an `initfs.img` and in no
 /// kernel image.
-const PROGRAM_MARKERS: [&[u8]; 11] = [
+const PROGRAM_MARKERS: [&[u8]; 12] = [
     RT_TEST_MARKER,
     MONITOR_MARKER,
     PANIC_MARKER,
@@ -806,6 +812,7 @@ const PROGRAM_MARKERS: [&[u8]; 11] = [
     AUTHORITY_MARKER,
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
+    TIME_HOOK_MARKER,
 ];
 
 /// The markers of the boot stub, which are in `aspis.efi` alone.
@@ -820,10 +827,10 @@ const STUB_MARKERS: [&[u8]; 1] = [WEAK_COST_MARKER];
 /// ([`LEAVE_CUT_OFF_MARKER`]), the known disk key's
 /// ([`DISK_KEY_MARKER`]), the seed hook's ([`SEED_HOOK_MARKER`]), the test
 /// authority's ([`AUTHORITY_MARKER`]), the weak cost's
-/// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]) and
-/// the test flows' ([`TEST_FLOWS_MARKER`]): production images hold none of
-/// them.
-const TEST_MARKERS: [&[u8]; 18] = [
+/// ([`WEAK_COST_MARKER`]), the fixed hash key's ([`FIXED_KEY_MARKER`]), the
+/// test flows' ([`TEST_FLOWS_MARKER`]) and the time hook's
+/// ([`TIME_HOOK_MARKER`]): production images hold none of them.
+const TEST_MARKERS: [&[u8]; 19] = [
     b"ASPIS-TEST-BUILD",
     b"ASPIS-TEST-TRAP!",
     b"ASPIS-USER-TESTS",
@@ -842,6 +849,7 @@ const TEST_MARKERS: [&[u8]; 18] = [
     WEAK_COST_MARKER,
     FIXED_KEY_MARKER,
     TEST_FLOWS_MARKER,
+    TIME_HOOK_MARKER,
 ];
 
 /// The octets of 1.3.6.1.4.1.32473 in an object identifier: the enterprise
@@ -1069,9 +1077,9 @@ fn check_monitor(bytes: &[u8]) -> Result<(), String> {
 
 /// Checks that the program `name` of a boot test's image holds `marker`, as
 /// [`check_production`] would find it in a production image: the seed hook's
-/// in the entropy service, the test flows' in the IP server, and the fixed
-/// hash key's in the policy decision point (C26a), whose `std` must be where
-/// the check of an image sees it, too ([`only_listed_programs_have_std`]).
+/// in the entropy service, the time hook's in the time service, the test
+/// flows' in the IP server, and the fixed hash key's in the policy decision
+/// point (C26a), whose `std` must be where the check of an image sees it, too ([`only_listed_programs_have_std`]).
 /// The test entries may hold one too, so the program itself is looked at.
 fn check_marked(bytes: &[u8], name: &str, marker: &[u8]) -> Result<(), String> {
     let image = initfs::Image::parse(bytes).map_err(|e| format!("initfs.img: {e}"))?;
@@ -1176,6 +1184,8 @@ fn check_test_markers() {
     ] {
         check_marked(&net, name, marker).unwrap_or_else(|e| fail(e));
     }
+    check_marked(&boot_test::time_image(), "time-service", TIME_HOOK_MARKER)
+        .unwrap_or_else(|e| fail(e));
     let store = boot_test::store_image();
     check_storage(&store).unwrap_or_else(|e| fail(e));
     no_phrase("store-start's initfs.img", &store).unwrap_or_else(|e| fail(e));
@@ -3633,10 +3643,10 @@ fn lint() {
     // authorization tree, which the authorization service and every node's
     // replica run (C27), aspis-authzen, with which every manager asks the
     // policy decision point (C31), aspis-time, the clock's logic and the time
-    // service's client (C34a), aspis-keys, the key service's records and logic
-    // (C25), aspis-ceremony, how a node founds a realm (C35), aspis-registry,
-    // what a node proves to get its certificate (C36), aspis-node-identity,
-    // a node's own side of that (C36), aspis-authz, the
+    // service's client (C34a), with its hook, aspis-keys, the key service's
+    // records and logic (C25), aspis-ceremony, how a node founds a realm
+    // (C35), aspis-registry, what a node proves to get its certificate (C36),
+    // aspis-node-identity, a node's own side of that (C36), aspis-authz, the
     // authorization service's logic, and aspis-tree-replica, a node's copy of
     // the tree (C30a), aspis-policy, what the policy decision point and the
     // policy service share without the policy engine (C32, C33), and
@@ -3675,7 +3685,7 @@ fn lint() {
             .args(["-p", "aspis-ip-server"])
             .args([
                 "--features",
-                "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook",
+                "aspis-interfaces/alloc,aspis-crypto/alloc,aspis-core-dump/reader,aspis-entropy/hook,aspis-time/hook",
             ])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
@@ -3772,12 +3782,15 @@ fn lint() {
     // give (`programs`' module docs). aspis-rt too, in both flavors, even
     // with no program: its entry point, exit trap and start are target
     // code, and its test trap module exists only in test builds
-    // (`cfg(aspis_test_build)`).
+    // (`cfg(aspis_test_build)`). The time service, which no production image
+    // has yet, is checked in both flavors too, and reads the build's date.
     for flavor in [Flavor::Production, Flavor::Test] {
         let list = programs::programs(flavor);
         let mut c = cargo();
         c.args(["clippy", "--locked", "--profile", "user"])
             .args(["--target", "aarch64-unknown-none", "-p", "aspis-rt"])
+            .args(["-p", "aspis-time-service"])
+            .env("SOURCE_DATE_EPOCH", source_date_epoch())
             .env(
                 "CARGO_TARGET_DIR",
                 build_dir().join(format!("target-clippy-programs-{}", flavor.name())),
@@ -3798,12 +3811,15 @@ fn lint() {
                 .chain(programs::STORE_TEST)
                 .chain(programs::DISPLAY_TEST)
                 .chain(programs::NAMES_TEST)
-                .chain(programs::NET_TEST);
+                .chain(programs::NET_TEST)
+                .chain(programs::TIME_TEST);
             for p in more {
                 c.args(["-p", p.package]);
             }
-            for f in programs::features(flavor, programs::NET_TEST) {
-                c.args(["--features", f]);
+            for list in [programs::NET_TEST, programs::TIME_TEST] {
+                for f in programs::features(flavor, list) {
+                    c.args(["--features", f]);
+                }
             }
         }
         run_cmd(c.args(["--", "-D", "warnings"]));
@@ -4318,6 +4334,13 @@ mod tests {
         assert!(e.contains("ASPIS-ENTROPY-HOOK"), "{e}");
         let hook = include_str!("../../crates/entropy/src/hook.rs");
         assert!(hook.contains("*b\"ASPIS-ENTROPY-HOOK\""));
+        // The time service's, the same way.
+        let mut w = Writer::program();
+        w.patch(layout::DATA + 0x900, TIME_HOOK_MARKER);
+        let e = production_image("initfs.img", &image_with(w.build())).unwrap_err();
+        assert!(e.contains("ASPIS-TIME-HOOK!"), "{e}");
+        let hook = include_str!("../../crates/time/src/hook.rs");
+        assert!(hook.contains("*b\"ASPIS-TIME-HOOK!\""));
         // And the test flows', by theirs.
         let mut w = Writer::program();
         w.patch(layout::DATA + 0x900, TEST_FLOWS_MARKER);
@@ -4561,8 +4584,8 @@ mod tests {
 
     /// The boot test's image with the IP server: the entropy service itself
     /// carries the seed hook's marker in what it loads, and the IP server the
-    /// test flows'. And that of the trial, the policy decision point's fixed
-    /// key.
+    /// test flows'. That of the time service, its hook's. And that of the
+    /// trial, the policy decision point's fixed key.
     #[test]
     fn the_check_of_a_programs_marker() {
         let image = |name: &str, marker_at: u64, marker: &[u8]| {
@@ -4577,6 +4600,7 @@ mod tests {
         for (name, marker) in [
             ("entropy-service", SEED_HOOK_MARKER),
             ("ip-server", TEST_FLOWS_MARKER),
+            ("time-service", TIME_HOOK_MARKER),
             ("pdp", FIXED_KEY_MARKER),
             ("pdp", STD_MARKER),
         ] {

@@ -138,6 +138,8 @@ enum Images {
     PdpProduction,
     /// The IP server, what it needs, and its clients (C75).
     Net,
+    /// The time service and its clients (C34a).
+    Time,
 }
 
 /// The jobs that CI gives the rows, of a change and of the night alike, to run
@@ -213,6 +215,7 @@ impl Images {
             Images::PdpKeys => "pdp-keys",
             Images::PdpProduction => "pdp-production",
             Images::Net => "net",
+            Images::Time => "time",
         }
     }
 
@@ -236,6 +239,7 @@ impl Images {
             // The policy decision point is the other flavor's ([`Images::build`]).
             Images::PdpProduction => programs::ENTROPY_TEST,
             Images::Net => programs::NET_TEST,
+            Images::Time => programs::TIME_TEST,
             _ => programs::BOOT_TEST,
         }
     }
@@ -3336,6 +3340,11 @@ const RUNS: &[Run] = &[
         ..NET_USER
     },
     Run {
+        name: "time",
+        ..TIME
+    },
+    TIME_1_CORE,
+    Run {
         name: "net-none",
         ..NET_NONE
     },
@@ -3843,6 +3852,60 @@ const NET_USER: Run = Run {
     ..EMPTY
 };
 
+/// The time service with no hardware clock, and its clients, of which
+/// `t-admin` plays the clock and the person who vouches for it (C34a).
+///
+/// - `t-wait` waits from the start, and the confirmation wakes it.
+/// - `t-no-role` may hand in readings, but its grant makes it no clock.
+/// - `t-network` is what `network-time` will be, with the one group it needs.
+/// - `t-read` logs how long a call of `now` takes, alone and while `t-flood`
+///   calls as fast as it can.
+const TIME: Run = Run {
+    images: Images::Time,
+    require: &[
+        "time: ready",
+        "t-wait: the time came after ",
+        "t-no-role: a caller is no clock because it says so",
+        "t-admin: a clock alone gives no time",
+        "t-admin: a confirmation gives the time",
+        "t-admin: a clock that jumps stops the time, and heals it",
+        "t-admin: only go_back lowers the floor",
+        "t-network: public servers may agree with a person, and not overrule one",
+        "t-read: a reader may confirm nothing",
+        "t-flood: 200 calls of now took ",
+    ],
+    order: &[
+        ("ready time run 1", "started t-wait run 1"),
+        ("time run 1 reports waiting", "time run 1 reports running"),
+        ("ready t-read run 1", "t-flood: 200 calls of now took "),
+    ],
+    reject: &[" panicked: ", ": fault ", "late ", "ended ", "not started "],
+    // Whichever of the two is done first.
+    also: &["t-read: the flood keeps nobody from the date"],
+    end: End::Line("boot complete: 7 entries"),
+    ..EMPTY
+};
+
+/// The same on one core, where the service and its clients share it. The
+/// clock then falls silent, and the service says so by itself: that alone
+/// takes 35 s, so no change waits for it.
+const TIME_1_CORE: Run = Run {
+    name: "time-1-core",
+    smp: 1,
+    when: When::Nightly,
+    args: "root.t-admin.silence=1",
+    require: &[
+        "time: ready",
+        "t-wait: the time came after ",
+        "t-no-role: a caller is no clock because it says so",
+        "t-admin: a clock that jumps stops the time, and heals it",
+        "t-admin: only go_back lowers the floor",
+        "t-admin: a silent clock leaves a time that is less and less sure",
+        "t-network: public servers may agree with a person, and not overrule one",
+    ],
+    ..TIME
+};
+
 /// A node with no network card. The boot goes on without the IP server and
 /// without its clients, and the log says so.
 const NET_NONE: Run = Run {
@@ -4334,6 +4397,11 @@ pub fn net_image() -> Vec<u8> {
     image(Images::Net)
 }
 
+/// That of a boot with the time service.
+pub fn time_image() -> Vec<u8> {
+    image(Images::Time)
+}
+
 fn image(images: Images) -> Vec<u8> {
     make(images, &images.build());
     let file = out().join(images.name()).join("initfs.img");
@@ -4400,7 +4468,8 @@ fn make(images: Images, built: &[programs::Built]) {
         | Images::PdpLimits
         | Images::PdpKeys
         | Images::PdpProduction
-        | Images::Net => tool_manifest(&dir, &["--table", images.name()], &built),
+        | Images::Net
+        | Images::Time => tool_manifest(&dir, &["--table", images.name()], &built),
     };
     let mut img = initfs(&dir, Flavor::Test, manifest, &built, None);
     let flipped = match images {
