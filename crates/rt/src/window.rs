@@ -751,6 +751,13 @@ impl Paged {
             .is_some_and(|offset| self.pages.read(offset, out))
     }
 
+    /// Copies `data` into the window from `offset`, which makes its pages
+    /// dirty. Whether it lay inside, in a window to write; nothing is written
+    /// otherwise.
+    pub fn write(&self, offset: u64, data: &[u8]) -> bool {
+        self.access == Access::ReadWrite && self.pages.write(offset, data)
+    }
+
     /// Writes zeros over `n` octets from `offset`, which makes their pages
     /// dirty. Whether they lay inside, in a window to write; nothing is
     /// written otherwise.

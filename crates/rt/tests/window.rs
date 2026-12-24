@@ -208,7 +208,7 @@ fn a_paged_objects_window_has_the_callers_time() {
     }
     // A window to read writes nothing: the write would fault.
     let before = mem.0;
-    assert!(!w.zero(0, 8));
+    assert!(!w.zero(0, 8) && !w.write(0, &[1; 8]));
     assert!(mem.0 == before);
 
     let area = w.unmap().unwrap();
@@ -221,6 +221,11 @@ fn a_paged_objects_window_has_the_callers_time() {
     wanted[4096 + 5..8192].fill(0);
     assert!(mem.0 == wanted);
     assert!(!w.zero(3 * 4096 - 1, 2));
+    assert!(mem.0 == wanted);
+    assert!(w.write(4096, &[7; 4096]));
+    wanted[4096..8192].fill(7);
+    assert!(mem.0 == wanted);
+    assert!(!w.write(3 * 4096 - 1, &[1; 2]));
     assert!(mem.0 == wanted);
 
     // What maps nothing gives the area back.
