@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod life;
+
 use std::str::FromStr as _;
 
 use aspis_policy_load::{DEPTH, Kind, Policies, Refused};
@@ -101,6 +103,14 @@ fn uid(kind: &'static str, id: &str) -> EntityUid {
     EntityUid::from_type_name_and_id(kind, EntityId::new(id))
 }
 
+/// The line that says what the answer was, to whether `user` may read the
+/// plans.
+pub fn said(user: &str, answer: &Answer) -> String {
+    let word = if answer.permit { "allow" } else { "deny" };
+    let because = answer.because.join(" ");
+    format!("{user} read plans: {word}, by {because}")
+}
+
 /// The trial: an allow, a deny and a refusal. Gives a line for each, or says
 /// which was wrong.
 pub fn trial() -> Result<[String; 3], String> {
@@ -108,11 +118,7 @@ pub fn trial() -> Result<[String; 3], String> {
     let check = |user, want: (bool, &[&str])| {
         let got = engine.decide(user, "read", "plans");
         if got.permit == want.0 && got.because == want.1 {
-            let word = if got.permit { "allow" } else { "deny" };
-            Ok(format!(
-                "{user} read plans: {word}, by {}",
-                got.because.join(" ")
-            ))
+            Ok(said(user, &got))
         } else {
             Err(format!("{user}: {got:?}, not {want:?}"))
         }
