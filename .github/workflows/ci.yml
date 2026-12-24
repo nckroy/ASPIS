@@ -111,7 +111,7 @@ jobs:
   # the policy decision point with Cedar about a minute and a half, both at one
   # build. The reproducible job does it twice.
 
-  # rustfmt and clippy (`cargo xtask lint`), over the
+  # rustfmt, clippy and the check of log lines (`cargo xtask lint`), over the
   # product workspace, the fuzz workspace and the programs with `std`. It took
   # 12 min on the busy development Mac, or 25 of processor time, so up to 50
   # here.
