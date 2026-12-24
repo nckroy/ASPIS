@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "rpc-peer"
+description = "The other node of the tests between two nodes: it issues the test realm's certificates, and talks to an ASPIS node in QEMU over QUIC (ADR 0093, proposed; C29)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/realm 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aspis-crypto = { workspace = true, features = ["composite", "sha3"] }
+aspis-object-id = { workspace = true, features = ["authority"] }
+aspis-rpc = { path = "../../crates/rpc" }
+aspis-rpc-trial.workspace = true
+aspis-network-server.workspace = true
+aspis-net.workspace = true
+aspis-time.workspace = true
+aspis-call.workspace = true
+aspis-interfaces.workspace = true
+aspis-rt.workspace = true
+# Its processes run on the kernel of the host tests.
+aspis-session = { workspace = true, features = ["testing"] }
+idl-rt = { workspace = true, features = ["rpc"] }
+# The realm isn't real, and neither is its enterprise number.
+aspis-x509 = { path = "../../crates/x509", features = ["example-number"] }
+
+[[test]]
+name = "realm"
+path = "tests/realm.rs"
+
+[[test]]
+name = "call"
+path = "tests/call.rs"

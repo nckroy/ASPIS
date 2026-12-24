@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Nicole Roy
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "aspis-rpc-trial"
+description = "The manager and the client that both nodes of a test between nodes run (C29; test builds only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+# Tests are declared below, not discovered: iCloud's conflict copies, such
+# as "tests/trial 2.rs", would otherwise be built as test targets. Declare
+# each new file in tests/ here.
+autotests = false
+
+# `aspis-rpc` isn't here: it turns on `aspis-crypto/quic` for whatever is
+# built beside it. The manager and the client know nothing of nodes.
+[dependencies]
+aspis-call.workspace = true
+aspis-session.workspace = true
+aspis-interfaces.workspace = true
+aspis-rt.workspace = true
+idl-rt = { workspace = true, features = ["rpc"] }
+
+[build-dependencies]
+# Its interface is generated here: in idl-fixtures, which the fuzz gate
+# links, it would change every fuzz target's binary.
+idl.workspace = true
+
+[lints]
+workspace = true

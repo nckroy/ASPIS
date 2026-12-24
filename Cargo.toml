@@ -73,6 +73,7 @@ members = [
     "crates/policy",
     "crates/call",
     "crates/rpc",
+    "crates/rpc-trial",
     "crates/session",
     "crates/manager",
     "crates/names",
@@ -115,6 +116,7 @@ members = [
     "tools/crash-copies",
     "tools/idlc",
     "tools/logo",
+    "tools/rpc-peer",
     "tools/time-servers",
     "xtask",
 ]
@@ -220,6 +222,7 @@ aspis-random = { path = "crates/random" }
 # The IP server, for its program and the boot manifest (ADR 0089; C75).
 aspis-net = { path = "crates/net" }
 aspis-ip-server = { path = "crates/ip-server" }
+aspis-rpc-trial = { path = "crates/rpc-trial" }
 aspis-network-server = { path = "crates/network-server" }
 # The object ID library (ADR 0070, rule 11), without its default
 # `authority` feature: a user that only parses and prints IDs, such as

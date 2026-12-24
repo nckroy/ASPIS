@@ -878,6 +878,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspis-rpc-trial"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-interfaces",
+ "aspis-rt",
+ "aspis-session",
+ "idl",
+ "idl-rt",
+]
+
+[[package]]
 name = "aspis-rt"
 version = "0.1.0"
 dependencies = [
@@ -2240,6 +2252,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rpc-peer"
+version = "0.1.0"
+dependencies = [
+ "aspis-call",
+ "aspis-crypto",
+ "aspis-interfaces",
+ "aspis-net",
+ "aspis-network-server",
+ "aspis-object-id",
+ "aspis-rpc",
+ "aspis-rpc-trial",
+ "aspis-rt",
+ "aspis-session",
+ "aspis-time",
+ "aspis-x509",
+ "idl-rt",
 ]
 
 [[package]]

@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Nicole Roy
+// SPDX-License-Identifier: MPL-2.0
+edition 2026;
+
+//! A test interface, not one of ASPIS: what the managers of two nodes serve
+//! to each other in the tests between nodes (C29). It lives beside its one
+//! user, is never published, and has no lock.
+
+// Its object ID is an example: a made-up version 8 authority (ADR 0070,
+// rule 8) and a minted sequence number (rule 7).
+
+[id(org.example.rpc_trial), object_id(0e8a3c1f-5b7d-8e2a-9c4f-6d1b3a5e7c90-0000000000010ca4-01-0006-ca11ca11ca), version(1.0)]
+interface rpc_trial {
+    /// With the fields before it, a body of 64 KiB.
+    const max_octets: u32 = 65528;
+
+    /// The next number.
+    [readonly]
+    @1 peek(n: u32) -> (n: u32);
+
+    /// Adds to the server's one total. Running it twice shows, so the server
+    /// keeps its answer.
+    @2 add(n: u32) -> (total: u32);
+
+    /// Calls `called` on a session of whoever asks, with this number, closes
+    /// the session, and returns what came.
+    @3 give(to: cap<session>, n: u32) -> (n: u32);
+
+    /// The next number, for a server that was given a session.
+    [readonly]
+    @4 called(n: u32) -> (n: u32);
+
+    /// The octets, each with its bits the other way round.
+    [readonly]
+    @5 turn(octets: bytes<max_octets>) -> (octets: bytes<max_octets>);
+
+    /// How often each of the others has run.
+    [readonly]
+    @6 seen() -> (runs: runs);
+
+    struct runs {
+        peek: u32,
+        add: u32,
+        give: u32,
+        called: u32,
+        turn: u32,
+    }
+}

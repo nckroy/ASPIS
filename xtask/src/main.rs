@@ -1842,15 +1842,16 @@ fn services_tests() {
             .args(TIME_FLOWS),
     );
     crypto_tests();
-    // QUIC and TLS between nodes and the engine over them (C29), on their
-    // own as in `lint`.
+    // QUIC and TLS between nodes, the engine over them, and the other node of
+    // the boot test (C29), on their own as in `lint`.
     run_cmd(
         Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .current_dir(root())
             .args(["test", "--locked", "--quiet"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "aspis-tls"])
-            .args(["-p", "aspis-rpc"]),
+            .args(["-p", "aspis-rpc", "-p", "aspis-rpc-trial"])
+            .args(["-p", "rpc-peer"]),
     );
     // Public certificates, the time from public servers, and the tool that
     // looks after their list (C34c), on their own as in `lint`. The tool's
@@ -3139,15 +3140,16 @@ fn may_test_x509(path: &str) -> bool {
 }
 
 /// Manifests that name aspis-x509 and have the feature `testing` of other
-/// crates: aspis-rpc's tests take aspis-call's and aspis-session's (C29), and
-/// aspis-key-sessions' (C25) and aspis-pdp-check's (C32) take aspis-session's.
-/// Each must leave aspis-x509 without features ([`without_features`]), but for
-/// the number for examples, which has a list of its own
-/// ([`X509_EXAMPLE_USERS`]).
+/// crates: aspis-rpc's tests take aspis-call's and aspis-session's, and the
+/// peer of the boot test runs on aspis-session's (C29); aspis-key-sessions'
+/// (C25) and aspis-pdp-check's (C32) take aspis-session's. Each must leave
+/// aspis-x509 without features ([`without_features`]), but for the number for
+/// examples, which has a list of its own ([`X509_EXAMPLE_USERS`]).
 const X509_BESIDE_TESTING: &[&str] = &[
     "crates/key-sessions/Cargo.toml",
     "crates/rpc/Cargo.toml",
     "std-programs/pdp-check/Cargo.toml",
+    "tools/rpc-peer/Cargo.toml",
 ];
 
 /// The one feature of aspis-x509 that [`without_features`] lets pass.
@@ -3188,8 +3190,8 @@ fn check_x509_testing_users() {
 
 /// The manifests that may turn on aspis-x509's `example-number` feature,
 /// besides the fuzz workspace's: its own, and those of the tests and test
-/// builds that make or check a realm's certificates (C35's and C30a's; ADR
-/// 0083, rule 9). Not all of them are there yet.
+/// builds that make or check a realm's certificates (C35's, C30a's
+/// and C29's; ADR 0083, rule 9). Not all of them are there yet.
 ///
 /// Cargo gives a feature to every program of one build. This one holds the
 /// number alone, so a program that gets it that way gets nothing that could
@@ -3206,6 +3208,8 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "programs/authz-server/Cargo.toml",
     "std-programs/pdp-check/Cargo.toml",
     "std-programs/policy-service/Cargo.toml",
+    "programs/network-server/Cargo.toml",
+    "tools/rpc-peer/Cargo.toml",
     "xtask/Cargo.toml",
 ];
 
@@ -3711,7 +3715,8 @@ fn lint() {
     }
     // aspis-quic, aspis-tls beneath it, what it takes from std, and
     // aspis-rpc, the frames, the translation and the engine of the network
-    // server, which uses it (C29).
+    // server, which uses it, and rpc-peer, the boot test's other node, with
+    // aspis-rpc-trial, what it and the node in QEMU run (C29).
     // They are commands of their own because aspis-quic turns on
     // aspis-crypto's `quic`, which would bring AES-128 to every crate
     // checked beside it.
@@ -3720,7 +3725,8 @@ fn lint() {
             .args(["clippy", "--locked", "--all-targets"])
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "aspis-tls"])
-            .args(["-p", "aspis-rpc", "--", "-D", "warnings"]),
+            .args(["-p", "aspis-rpc", "-p", "aspis-rpc-trial"])
+            .args(["-p", "rpc-peer", "--", "-D", "warnings"]),
     );
     run_cmd(
         cargo()
@@ -3728,6 +3734,7 @@ fn lint() {
             .args(["-p", "aspis-quic", "-p", "aspis-quic-std"])
             .args(["-p", "aspis-tls"])
             .args(["-p", "quinn-proto", "-p", "aspis-rpc"])
+            .args(["-p", "aspis-rpc-trial"])
             .env("CARGO_TARGET_DIR", build_dir().join("target-nostd")),
     );
     // Public certificates, the time from public servers and their tool
@@ -5054,10 +5061,10 @@ mod tests {
         assert!(beside(example) && beside(&format!("{plain}{example}")));
         for turns_on in [
             "aspis-x509 = { path = \"x\", features = [\"testing\"] }\n",
+            "aspis-x509 = { path = \"x\", features = [\"example-number\", \"testing\"] }\n",
             "aspis-x509 = { path = \"x\", features = [\n\"testing\"] }\n",
             "aspis-x509 = {\npath = \"x\", features = [\"testing\"] }\n",
             "aspis-x509.features = [\"testing\"]\n",
-            "aspis-x509 = { path = \"x\", features = [\"example-number\", \"testing\"] }\n",
             "aspis-x509 = { features = [\"example-number\"], features = [\"testing\"] }\n",
             "[dependencies.aspis-x509]\nfeatures = [\"testing\"]\n",
             "other = { package = \"aspis-x509\", features = [\"testing\"] }\n",
