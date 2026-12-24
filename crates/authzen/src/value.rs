@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Nicole Roy
 // SPDX-License-Identifier: MPL-2.0
 
-//! Reading a JSON text that [`idl_rt::json::is_i_json`] has taken whole.
+//! Reading a JSON text that [`idl_rt::json::is_i_json`] has taken whole: an
+//! answer here, and a request in `aspis-policy`, the policy decision point's
+//! reader. Both use these walks, so there is one of them.
 //!
 //! The text's syntax is known to be good, so nothing here reports a syntax
 //! error. But nothing relies on it either: on any other text every function
@@ -25,7 +27,14 @@ fn step(_: usize) {}
 
 /// One value of a checked text, without the whitespace around it.
 #[derive(Clone, Copy)]
-pub(crate) struct Value<'t>(&'t str);
+pub struct Value<'t>(&'t str);
+
+/// It may be a token's or an object's, so only its length is printed.
+impl fmt::Debug for Value<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Value({} octets)", self.0.len())
+    }
+}
 
 fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
@@ -102,10 +111,72 @@ fn value_end(t: &[u8], i: usize) -> usize {
     }
 }
 
+/// What a JSON text takes of a request's limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Size {
+    /// The value itself, and everything that its objects and arrays hold.
+    pub values: usize,
+    /// Octets of the longest string or name, as it is written: a character
+    /// that is escaped counts as its escape.
+    pub longest: usize,
+    /// Objects and arrays inside one another.
+    pub levels: usize,
+}
+
+/// The size of a checked text, or of what the writer wrote, in one pass.
+/// `aspis_policy_load::shape` counts the same way, before the policy engine
+/// sees the text.
+pub fn size(text: &str) -> Size {
+    step(text.len());
+    let mut octets = text.bytes();
+    let mut of = Size {
+        values: 1,
+        ..Size::default()
+    };
+    let mut level = 0usize;
+    // Behind a bracket: what comes next is a first member, or closes it.
+    let mut open = false;
+    while let Some(b) = octets.next() {
+        let first = open && !is_space(b) && !matches!(b, b']' | b'}');
+        of.values += usize::from(first || b == b',');
+        open &= is_space(b);
+        match b {
+            b'[' | b'{' => {
+                level += 1;
+                of.levels = of.levels.max(level);
+                open = true;
+            }
+            b']' | b'}' => level = level.saturating_sub(1),
+            b'"' => {
+                let mut n = 0;
+                while let Some(b) = octets.next().filter(|b| *b != b'"') {
+                    n += 1;
+                    if b == b'\\' {
+                        n += usize::from(octets.next().is_some());
+                    }
+                }
+                of.longest = of.longest.max(n);
+            }
+            _ => {}
+        }
+    }
+    of
+}
+
 impl<'t> Value<'t> {
     /// The value of a whole checked text.
-    pub(crate) fn of(text: &'t str) -> Value<'t> {
+    pub fn of(text: &'t str) -> Value<'t> {
         Value(text.trim_matches([' ', '\t', '\n', '\r']))
+    }
+
+    /// Its text, as it is written there.
+    pub fn as_str(self) -> &'t str {
+        self.0
+    }
+
+    /// What it takes of a request's limits.
+    pub fn size(self) -> Size {
+        size(self.0)
     }
 
     fn inside(self, open: char, close: char) -> Option<&'t str> {
@@ -113,20 +184,22 @@ impl<'t> Value<'t> {
     }
 
     /// An object's members, or None when it isn't an object.
-    pub(crate) fn object(self) -> Option<Members<'t>> {
+    pub fn object(self) -> Option<Members<'t>> {
         self.inside('{', '}').map(|t| Members(Walk { t, i: 0 }))
     }
 
     /// An array's elements, or None when it isn't an array.
-    pub(crate) fn array(self) -> Option<Elements<'t>> {
+    pub fn array(self) -> Option<Elements<'t>> {
         self.inside('[', ']').map(|t| Elements(Walk { t, i: 0 }))
     }
 
-    pub(crate) fn string(self) -> Option<Text<'t>> {
+    /// A string, or None when it isn't one.
+    pub fn string(self) -> Option<Text<'t>> {
         self.inside('"', '"').map(Text)
     }
 
-    pub(crate) fn bool(self) -> Option<bool> {
+    /// `true` or `false`, or None when it is neither.
+    pub fn bool(self) -> Option<bool> {
         match self.0 {
             "true" => Some(true),
             "false" => Some(false),
@@ -161,7 +234,7 @@ impl<'t> Walk<'t> {
 
 /// An object's members, in the order of the text.
 #[derive(Clone)]
-pub(crate) struct Members<'t>(Walk<'t>);
+pub struct Members<'t>(Walk<'t>);
 
 impl<'t> Iterator for Members<'t> {
     type Item = (Text<'t>, Value<'t>);
@@ -174,7 +247,7 @@ impl<'t> Iterator for Members<'t> {
 
 /// An array's elements.
 #[derive(Clone)]
-pub(crate) struct Elements<'t>(Walk<'t>);
+pub struct Elements<'t>(Walk<'t>);
 
 impl<'t> Iterator for Elements<'t> {
     type Item = Value<'t>;
@@ -184,7 +257,7 @@ impl<'t> Iterator for Elements<'t> {
     }
 }
 
-/// A string of an answer. It borrows the answer's text, where it may be
+/// A string of a text. It borrows the text, where it may be
 /// escaped, so it is read through its characters: [`Text::is`] compares it,
 /// [`Text::copy_to`] writes it out, and `Display` prints it.
 #[derive(Clone, Copy)]
@@ -221,12 +294,12 @@ impl<'t> Text<'t> {
 
     /// Whether ASPIS's own strings may hold every character of it
     /// ([`is_text`]).
-    pub(crate) fn is_wire_text(&self) -> bool {
+    pub fn is_wire_text(&self) -> bool {
         self.chars().all(|c| is_text(c.encode_utf8(&mut [0; 4])))
     }
 
     /// Its characters as exactly `N` ASCII octets.
-    pub(crate) fn ascii<const N: usize>(&self) -> Option<[u8; N]> {
+    pub fn ascii<const N: usize>(&self) -> Option<[u8; N]> {
         let mut out = [0; N];
         let mut chars = self.chars();
         for o in &mut out {
@@ -237,7 +310,7 @@ impl<'t> Text<'t> {
 
     /// The `u64` it spells: decimal digits, with no zero before others
     /// (the IDL's JSON mapping).
-    pub(crate) fn number(&self) -> Option<u64> {
+    pub fn number(&self) -> Option<u64> {
         let mut chars = self.chars();
         let mut v = u64::from(chars.next()?.to_digit(10)?);
         for c in chars {
@@ -277,6 +350,27 @@ impl fmt::Debug for Text<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_texts_size_is_counted() {
+        let of = |text| {
+            let Size {
+                values,
+                longest,
+                levels,
+            } = size(text);
+            (values, longest, levels)
+        };
+        assert_eq!(of("1"), (1, 0, 0));
+        assert_eq!(of("[]"), (1, 0, 1));
+        assert_eq!(of(" [ \n ] "), (1, 0, 1));
+        assert_eq!(of("{ \"a\" : [ 1 , [ ] ], \"bc\":{}}"), (5, 2, 3));
+        assert_eq!(of(r#"["[{,\"\\", "\u0061"]"#), (3, 7, 1));
+        assert_eq!(of("[[],[[]],[]]"), (5, 0, 3));
+        // Not JSON, and still an end.
+        assert_eq!(of("\"a\\"), (1, 2, 0));
+        assert_eq!(of("]]}"), (1, 0, 0));
+    }
+
     /// On a text that no check has passed, every walk still ends within the
     /// text and nothing panics.
     #[test]
@@ -299,6 +393,8 @@ mod tests {
             }
             let text = core::str::from_utf8(&buf[..n]).unwrap();
             let v = Value::of(text);
+            let of = v.size();
+            assert!(of.values <= n + 1 && of.longest <= n && of.levels <= n);
             if let Some(m) = v.object() {
                 assert!(m.take(n + 1).count() <= n, "{text}");
             }
