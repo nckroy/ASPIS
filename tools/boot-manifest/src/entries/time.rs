@@ -19,15 +19,16 @@
 //! entry never stops after one that it uses.
 //!
 //! **It keeps nothing over a restart of the node,** since [`time`] gives it
-//! no grant on storage. C34a's last step adds a second function here, which
-//! takes this row and adds the grant `store`, and the thread that keeps the
-//! record with its share. Whether production has that one is for
-//! [`entries`] to say, and for nothing else.
+//! no grant on storage: a production image has no storage server yet
+//! ([`super::storage`]). [`kept`] is the same row with that grant. Whether
+//! production has that one is for [`entries`] to say, and for nothing else.
 
 use aspis_devices::entries::PL031;
-use aspis_interfaces::aspis::time::control::v1 as control;
+use aspis_interfaces::aspis::{store::v1 as store, time::control::v1 as control};
+use aspis_object_id::well_known;
 use aspis_time::clock::Source;
 
+use super::storage::{STORAGE, STORE};
 use crate::table::{Entry, Resource, Thread, allows};
 
 /// The entry, its executable, and the endpoint that serves both of its
@@ -40,7 +41,9 @@ const SERVES_AT: u8 = 130;
 /// The driver's priority. It serves nobody.
 const READS_AT: u8 = 100;
 
-/// The two, for a node that keeps no date.
+/// The two, for a node that keeps no date. **With a storage server among
+/// production's entries, [`kept`] belongs here instead of [`time`],** and
+/// after that server's entry. That is all that it takes here.
 pub fn entries() -> Vec<Entry> {
     vec![time(), pl031()]
 }
@@ -53,6 +56,26 @@ pub fn time() -> Entry {
         .may_be_late()
         .serves(aspis_time::service::ENDPOINT, SERVES_AT)
         .route("log", Resource::LogWrite)
+}
+
+/// The same with a place for its record, on the storage server, whose entry
+/// comes before this one. The role is the number under which the server knows
+/// whose the object is. The service then makes the keeper's thread, which
+/// takes 1 ms in 500 ms (`programs/time-service/src/keeping.rs`), so the
+/// entry's share is 1.2%: exactly what its two threads have.
+///
+/// At the boot it starts once storage is ready, as every entry with a grant
+/// waits for the one that serves it. From then on it needs storage for nothing but
+/// the record. The server has room for four grants
+/// (`aspis_storage::wire::LIMITS`), and this is one.
+pub fn kept() -> Entry {
+    time().share(0, 1_200, 100_000).grant(
+        STORE,
+        STORAGE,
+        STORE,
+        Some(well_known::TIME.into()),
+        vec![allows(store::ID, store::META.major, None)],
+    )
 }
 
 /// The driver of the hardware clock, which the device manager asks for. It
