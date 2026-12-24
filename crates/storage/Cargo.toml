@@ -20,9 +20,9 @@ autotests = false
 # volume key and of the kernel's memory objects. No product crate turns it
 # on. It needs std.
 testing = ["aspis-store/testing"]
-# The random numbers of a test build, which follow from a value, until the
-# server draws from the entropy service. No production program turns it on, and
-# `cargo xtask lint` checks that. It needs no std.
+# The random numbers of a test build, which follow from a value, for the rows of
+# the boot test that have to come out the same each time. No production program
+# turns it on, and `cargo xtask lint` checks that. It needs no std.
 test-start = ["dep:aspis-crypto"]
 
 [dependencies]
@@ -38,6 +38,8 @@ aspis-seal.workspace = true
 aspis-crypto = { workspace = true, features = ["sha3"], optional = true }
 # The volume's UUID.
 aspis-object-id.workspace = true
+# The client of the entropy service.
+aspis-random.workspace = true
 # The sessions with the driver and the other servers.
 aspis-session.workspace = true
 aspis-call.workspace = true
@@ -114,6 +116,10 @@ path = "tests/wire.rs"
 [[test]]
 name = "prefixes"
 path = "tests/prefixes.rs"
+
+[[test]]
+name = "entropy"
+path = "tests/entropy.rs"
 
 [[test]]
 name = "relock"

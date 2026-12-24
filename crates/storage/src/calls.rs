@@ -26,7 +26,10 @@ use idl_rt::{
     view::Unknown,
 };
 
-use crate::disk::{BlockSession, Failed, Info, Opened};
+use crate::{
+    disk::{BlockSession, Failed, Info, Opened},
+    start::PATIENCE_MS,
+};
 
 /// How long one operation of the store on the disk may take, whatever it
 /// needs: an `info`, the request, and if need be a bind, an `open`, the map
@@ -39,9 +42,11 @@ pub const DRIVER_LONGEST_MS: u64 = 16_000;
 /// that won't do: a close is the protocol's own call, with a limit of its
 /// own of 1 s ([`Timing::close`]).
 pub const CLOSES_MS: u64 = 2_000;
-/// A call to the entropy service at the start, and in the wait after a
-/// signaled restore.
+/// A call to the entropy service at the start, in the wait after a signaled
+/// restore, and for the seed that a shutdown keeps.
 pub const START_ENTROPY_MS: u64 = 10_000;
+/// The exchange of the persisted seed at the start, both halves together.
+pub const SEED_MS: u64 = 5_000;
 /// All calls to the entropy service of one turn, while the store runs, but
 /// for the wait after a signaled restore.
 pub const ENTROPY_MS: u64 = 1_000;
@@ -68,6 +73,16 @@ const _: () = {
     assert!(LONGEST_TURN_MS + HOLD_MS < FETCH_MS);
     assert!(OPERATION_MS < LONGEST_TURN_MS);
 };
+
+// A start that waits as long as it may for random numbers, whose disk then is
+// as slow as it may be in one operation, and whose seed isn't taken, is ready
+// in time. The last two are what a call may take over its limit: the ends of
+// sessions, and a look at the signs of the entropy service. The gate isn't
+// here: the root server waits for it before it starts the server.
+const _: () = assert!(
+    PATIENCE_MS + OPERATION_MS + SEED_MS + CLOSES_MS + ENTROPY_MS < READY_WITHIN_MS,
+    "a start can take longer than the root server waits for it"
+);
 
 /// When the time for one call, or for several that share it, is over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -14,6 +14,8 @@
 //!   and the disk's next lock.
 //! - [`prefixes`]: where the numbers of the blocks come from while the store
 //!   runs, and what a restored computer changes.
+//! - [`entropy`]: the client of the entropy service, which all random numbers
+//!   come from.
 //! - [`clock`]: what is due when.
 //! - [`ear`]: how the memory server is heard while the server works.
 //! - [`open`]: the table of open objects.
@@ -45,6 +47,7 @@ pub mod calls;
 pub mod clock;
 pub mod disk;
 pub mod ear;
+pub mod entropy;
 pub mod handed;
 pub mod open;
 pub mod pager;

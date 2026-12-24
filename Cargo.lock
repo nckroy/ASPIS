@@ -889,6 +889,7 @@ dependencies = [
  "aspis-interfaces",
  "aspis-object-id",
  "aspis-pager",
+ "aspis-random",
  "aspis-rt",
  "aspis-seal",
  "aspis-session",

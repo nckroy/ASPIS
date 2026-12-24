@@ -46,7 +46,7 @@ use aspis_store::{
 use zeroize::Zeroize;
 
 use crate::{
-    calls::START_ENTROPY_MS,
+    calls::{SEED_MS, START_ENTROPY_MS},
     disk::{BlockSession, Disk, Line, Unfit, Volume},
     handed::{Locked, Locks, Page, Relock, Split},
     prefixes::{self, Prefixes, Watch},
@@ -281,14 +281,19 @@ fn ends(why: End, process: &mut impl Process) -> End {
 
 /// What is left of the start's patience with the entropy service. All draws
 /// share it.
-struct Patience {
+///
+/// Each try is a turn of the server's, so what the client of the service does
+/// once in a turn it can do again.
+struct Patience<'l> {
+    line: &'l Line,
     tries: u32,
     until: u64,
 }
 
-impl Patience {
-    fn new(process: &mut impl Process) -> Self {
+impl<'l> Patience<'l> {
+    fn new(line: &'l Line, process: &mut impl Process) -> Self {
         Self {
+            line,
             tries: TRIES,
             until: process.now_ms().saturating_add(PATIENCE_MS),
         }
@@ -306,6 +311,7 @@ impl Patience {
             if left == 0 {
                 return Err(End::NoEntropy(last));
             }
+            self.line.turn();
             match ask(left.min(START_ENTROPY_MS)) {
                 Ok(answer) => return Ok(answer),
                 Err(why) => last = why,
@@ -345,14 +351,13 @@ impl Patience {
     }
 
     /// The numbers of this run, whose first prefix no other run has.
-    fn numbers<'l, E: Random + Watch, P: Process + Clone>(
+    fn numbers<E: Random + Watch, P: Process + Clone>(
         &mut self,
         mut entropy: E,
-        line: &'l Line,
         process: &mut P,
     ) -> Result<Numbers<Prefixes<'l, E, P>>, End> {
         let drawn = self.ask(process, |ms| prefixes::first(&mut entropy, ms))?;
-        let source = Prefixes::new(entropy, process.clone(), line, &drawn);
+        let source = Prefixes::new(entropy, process.clone(), self.line, &drawn);
         // A restore since then, and no new prefix after it.
         Numbers::new(source).map_err(|_| End::NoEntropy(Unanswered::NotYet(Waits::Reseed)))
     }
@@ -440,13 +445,13 @@ where
         (Probe::Empty, false, true) => true,
     };
     let resumed = page.has_witness();
-    let mut patience = Patience::new(process);
+    let mut patience = Patience::new(line, process);
     let (numbers, nonce) = if formatted {
         let numbers = first(
             &mut device,
             &mut room,
             &mut page,
-            (entropy, line),
+            entropy,
             process,
             patience,
         );
@@ -459,7 +464,7 @@ where
         if page.has_next() {
             nonce = Some(patience.nonce(&mut entropy, process)?);
         }
-        (patience.numbers(entropy, line, process)?, nonce)
+        (patience.numbers(entropy, process)?, nonce)
     };
     let Split { key, witness, next } = page.split().ok_or(End::NoKey)?;
     let mounted = volume::mount(device, room, key.octets(), witness, numbers);
@@ -500,9 +505,9 @@ fn first<'l, E: Random + Watch, P: Process + Clone, L: Locks>(
     device: &mut impl BlockDevice,
     room: &mut Room<'_>,
     page: &mut Page<'_, L>,
-    (mut random, line): (E, &'l Line),
+    mut random: E,
     process: &mut P,
-    mut patience: Patience,
+    mut patience: Patience<'l>,
 ) -> Result<Numbers<Prefixes<'l, E, P>>, End> {
     // A volume that couldn't be mounted isn't made.
     if !room.holds(device.blocks()) {
@@ -516,7 +521,7 @@ fn first<'l, E: Random + Watch, P: Process + Clone, L: Locks>(
     patience.draw(process, &mut uuid, |out, ms| random.generate(out, ms))?;
     let uuid = random_uuid(uuid);
     let nonce = patience.nonce(&mut random, process)?;
-    let mut numbers = patience.numbers(random, line, process)?;
+    let mut numbers = patience.numbers(random, process)?;
     let lock = page.wrap(&uuid, nonce).ok_or(End::NotWrapped)?;
     let key = page.drawn().ok_or(End::NotWrapped)?;
     let made = volume::format(device, room, uuid, key, &lock, &mut numbers);
@@ -608,6 +613,9 @@ pub enum Seed {
 /// entropy service the last run's, and keeps a new one for the next. An
 /// error means that the volume has stopped.
 ///
+/// Both halves share [`SEED_MS`]. An exchange that is late does no harm: the
+/// volume keeps its seed, which is used once more.
+///
 /// A crash after the first step uses a seed twice, which does no harm
 /// either.
 pub fn exchange_seed<D: BlockDevice, S: Source>(
@@ -616,14 +624,23 @@ pub fn exchange_seed<D: BlockDevice, S: Source>(
     random: &mut impl Random,
     process: &mut impl Process,
 ) -> Result<Seed, Error> {
+    let until = process.now_ms().saturating_add(SEED_MS);
     if let Some(seed) = store.seed() {
         // The store's own copy. No other is made.
-        if let Err(why) = sink.submit(seed, START_ENTROPY_MS) {
-            process.log(format_args!("the seed wasn't exchanged: {why}"));
-            return Ok(Seed::Kept(why));
+        if let Err(why) = sink.submit(seed, SEED_MS) {
+            return Ok(kept(why, process));
         }
     }
-    rewrite_seed(store, random, process)
+    match until.saturating_sub(process.now_ms()) {
+        0 => Ok(kept(Unanswered::Gone, process)),
+        left => replace_seed(store, random, process, left),
+    }
+}
+
+/// Logs that the volume keeps the seed that it has.
+fn kept(why: Unanswered, process: &mut impl Process) -> Seed {
+    process.log(format_args!("the seed wasn't exchanged: {why}"));
+    Seed::Kept(why)
 }
 
 /// Keeps a new seed for the next start. An orderly shutdown does this once
@@ -633,13 +650,21 @@ pub fn rewrite_seed<D: BlockDevice, S: Source>(
     random: &mut impl Random,
     process: &mut impl Process,
 ) -> Result<Seed, Error> {
+    replace_seed(store, random, process, START_ENTROPY_MS)
+}
+
+fn replace_seed<D: BlockDevice, S: Source>(
+    store: &mut Store<'_, D, S>,
+    random: &mut impl Random,
+    process: &mut impl Process,
+    within_ms: u64,
+) -> Result<Seed, Error> {
     let mut seed = Secret::<SEED_LEN>::zeros();
-    let drawn = random.generate(seed.octets_mut(), START_ENTROPY_MS);
+    let drawn = random.generate(seed.octets_mut(), within_ms);
     // Zeros are no seed, whoever says so.
     let real = *seed.octets() != [0; SEED_LEN];
     if let Err(why) = drawn.and_then(|()| real.then_some(()).ok_or(Unanswered::Gone)) {
-        process.log(format_args!("the seed wasn't exchanged: {why}"));
-        return Ok(Seed::Kept(why));
+        return Ok(kept(why, process));
     }
     match store.replace_seed(seed.octets()) {
         Ok(()) => Ok(Seed::New),
