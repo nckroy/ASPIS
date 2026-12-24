@@ -3842,11 +3842,60 @@ mod tests {
             "CODE: ${{ needs.changes.outputs.code }}",
             "HOST: ${{ needs.host-tests.result }}",
             "QEMU: ${{ needs.qemu-tests.result }}",
-            "run: sh tools/ci/tests-passed.sh \"$CODE\" \"$HOST\" \"$QEMU\"",
+            "run: sh tools/ci/tests-passed.sh \"$CODE\" \"Host tests\" \"$HOST\" \
+             \"Tests in QEMU\" \"$QEMU\"",
         ] {
             assert!(both.contains(&line), "the job `test` lacks `{line}`");
         }
         assert_eq!(yml.matches("name: Host and QEMU tests\n").count(), 1);
+    }
+
+    /// The fuzzing of a change is two jobs, and the check that the main branch
+    /// requires, "Fuzz targets", is the one that needs both and always runs.
+    /// Between them they do all that the one job did.
+    #[test]
+    fn ci_runs_both_halves_of_the_fuzzing() {
+        let yml = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+        let fuzz = job(&yml, "fuzz");
+        assert!(fuzz.contains(&"part: [replay, change]") && fuzz.contains(&"fail-fast: false"));
+        let only = |part: &str| format!("if: matrix.part == '{part}'");
+        let conditions = fuzz.iter().filter(|l| l.contains("matrix.part =="));
+        assert_eq!(conditions.count(), 3);
+        for (command, part) in [
+            ("cargo xtask fuzz replay", "replay"),
+            ("cargo xtask fuzz differential --seed", "replay"),
+            ("cargo xtask fuzz smoke", "change"),
+        ] {
+            let at = fuzz
+                .iter()
+                .position(|l| l.contains(command))
+                .expect(command);
+            let before = fuzz[..at].iter().rev();
+            let last = before.clone().position(|l| l.contains("if: matrix.part"));
+            // The step's own condition, and not one of a step before.
+            let mut step = before.take(last.expect(command) + 1);
+            let steps = step.clone().filter(|l| l.starts_with("- ")).count();
+            assert!(steps <= 1, "{command}: {steps}");
+            assert!(
+                step.next_back().unwrap().ends_with(&only(part)),
+                "{command}"
+            );
+        }
+        for both in ["cargo xtask fuzz install", "cargo xtask fuzz build"] {
+            assert!(fuzz.contains(&&*format!("- run: {both}")), "{both}");
+        }
+        let passed = job(&yml, "fuzz-passed");
+        for line in [
+            "name: Fuzz targets",
+            "needs: [changes, fuzz]",
+            "if: ${{ always() }}",
+            "CODE: ${{ needs.changes.outputs.code }}",
+            "FUZZ: ${{ needs.fuzz.result }}",
+            "run: sh tools/ci/tests-passed.sh \"$CODE\" \"Fuzz targets\" \"$FUZZ\"",
+        ] {
+            assert!(passed.contains(&line), "`fuzz-passed` lacks `{line}`");
+        }
+        assert_eq!(yml.matches("name: Fuzz targets\n").count(), 1);
     }
 
     /// The step's part of a command that takes its shard from the job's matrix.
@@ -3887,7 +3936,7 @@ mod tests {
                 for qemu in results {
                     let mut c = Command::new("sh");
                     c.current_dir(root()).arg("tools/ci/tests-passed.sh");
-                    let out = c.args([code, host, qemu]).output().unwrap();
+                    let out = c.args([code, "host", host, "QEMU", qemu]).output().unwrap();
                     let passed = |r| r == "success" || (r == "skipped" && code == "false");
                     let want = passed(host) && passed(qemu);
                     assert_eq!(out.status.success(), want, "{code:?} {host:?} {qemu:?}");
@@ -3895,15 +3944,15 @@ mod tests {
             }
         }
         // Without a result there is nothing to pass on.
-        let mut c = Command::new("sh");
-        c.current_dir(root()).arg("tools/ci/tests-passed.sh");
-        assert!(
-            !c.args(["true", "success"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        for few in [
+            &["true"][..],
+            &["true", "host"],
+            &["true", "host", "success", "QEMU"],
+        ] {
+            let mut c = Command::new("sh");
+            c.current_dir(root()).arg("tools/ci/tests-passed.sh");
+            assert!(!c.args(few).output().unwrap().status.success(), "{few:?}");
+        }
     }
 
     /// `test` runs everything only when nothing else is asked for.
