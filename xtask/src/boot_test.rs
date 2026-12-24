@@ -3377,6 +3377,39 @@ const RUNS: &[Run] = &[
         name: "net-plain",
         ..NET_PLAIN
     },
+    // The same link, where somebody lies, or gives addresses.
+    NET_PEER,
+    Run {
+        name: "net-peer-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NET_PEER
+    },
+    Run {
+        name: "net-peer-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NET_PEER
+    },
+    NET_PEER_ROUTERS,
+    NET_DHCP,
+    Run {
+        name: "net-dhcp-1-core",
+        smp: 1,
+        when: When::Nightly,
+        ..NET_DHCP
+    },
+    Run {
+        name: "net-dhcp-8-cores",
+        config: "max-v3",
+        smp: 8,
+        when: When::Nightly,
+        ..NET_DHCP
+    },
+    NET_DHCP_LIES,
+    NET_FLOOD,
+    NET_FLOOD_THIRD,
     // The same panic as in a production image, which halts.
     Run {
         name: "kernel-panic-halts",
@@ -4166,6 +4199,226 @@ fn plain(t: &Tally) -> Result<(), String> {
         None => Ok(()),
     }
 }
+/// What the rows with scenes of the link peer's have in common: `t-udp` sends
+/// to a neighbor and to a node behind the announced router without end, and
+/// ends with a panic at a datagram that it didn't ask for. In the script each
+/// scene waits for two groups of its echoes, since the first may have begun
+/// before the last scene was over.
+///
+/// **They are judged by what goes on working, and by what the peer saw.** The IP
+/// server logs at most 10 lines a minute about its network, so most of these
+/// rows wait for none of them.
+const NET_SCENES: Run = Run {
+    images: Images::Net,
+    network: qemu::Network::Peer,
+    args: "root.t-udp.mode=steady root.t-udp.port=7 \
+           root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
+           root.t-udp.near=fe80::c75:2",
+    require: &[ASSIGNED],
+    reject: &NET_NEVER,
+    script_step: 240,
+    end: End::Line("link-peer: over done"),
+    ..EMPTY
+};
+/// The beginning of each line of `t-udp` about five echoes.
+const GROUP: &str = "t-udp: group ";
+/// What such a line ends with when the node used an address in the announced
+/// network, or its link-local address.
+const ASSIGNED: &str = " sent again, to 2001:db8:c75:1:";
+const LINK_LOCAL: &str = " sent again, to fe80::";
+const NET_NEVER: [&str; 7] = [
+    " panicked: ",
+    ": fault ",
+    "late ",
+    "not started ",
+    "ended ip-server ",
+    "link-peer: failed",
+    NO_DRIVER,
+];
+/// The IP server gave the card's driver up.
+const NO_DRIVER: &str = "ip-server: no driver";
+
+/// Lies (ADR 0089, rule 13). [`link_peer::peer`] says what the link must have
+/// seen.
+///
+/// - No router at first: the node is usable, with its link-local address.
+/// - Another node has the first address that it makes itself.
+/// - One claim on its address, its own frames sent back, bad frames, and
+///   whatever a liar says in the router's and the neighbor's names.
+/// - Made-up routers beside the honest one.
+/// - All the time a datagram for a dead neighbor waits beside the others.
+const NET_PEER: Run = Run {
+    name: "net-peer",
+    peer: Some(link_peer::peer),
+    args: "root.t-udp.mode=steady root.t-udp.port=7 \
+           root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
+           root.t-udp.near=fe80::c75:2 root.t-udp.dead=2001:db8:c75:1::dead",
+    require: &[
+        LINK_LOCAL,
+        ASSIGNED,
+        "of them while a datagram for 2001:db8:c75:1::dead waited",
+    ],
+    script: &[
+        ("", "peer:alone"),
+        ("link-peer: alone done", ""),
+        ("ip-server run 1 reports running", ""),
+        (GROUP, ""),
+        (GROUP, "peer:taken"),
+        ("link-peer: taken done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:claimed"),
+        ("link-peer: claimed done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:echoed"),
+        ("link-peer: echoed done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:bad"),
+        ("link-peer: bad done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:lies"),
+        ("link-peer: lies done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:made-up"),
+        ("link-peer: made-up done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:over"),
+    ],
+    limit_s: 300,
+    ..NET_SCENES
+};
+
+/// What takes longer ([`link_peer::routers`]): made-up routers that come
+/// before the honest one, two routers of which the one in use dies, and an
+/// address that is claimed twice within 10 s.
+const NET_PEER_ROUTERS: Run = Run {
+    name: "net-peer-routers",
+    when: When::Nightly,
+    peer: Some(link_peer::routers),
+    script: &[
+        ("", "peer:strangers"),
+        ("link-peer: strangers done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:second"),
+        ("link-peer: second done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:dies"),
+        ("link-peer: dies done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:claimed"),
+        ("link-peer: claimed done", "peer:claimed-again"),
+        ("link-peer: claimed-again done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:over"),
+    ],
+    whenever: &[STOP_CONFINED],
+    limit_s: 600,
+    ..NET_SCENES
+};
+/// This client waits 90 s at most for an address, and has no part in these
+/// rows.
+const STOP_CONFINED: (&str, &str, usize) = ("ready t-udp-confined run 1", "stop t-udp-confined", 1);
+
+/// A lease (ADR 0089, rule 15; [`link_peer::lease`]). The router says that
+/// addresses come from DHCPv6, and the peer's server gives one, which the node
+/// sends from, and has extended after T1.
+const NET_DHCP: Run = Run {
+    name: "net-dhcp",
+    peer: Some(link_peer::lease),
+    require: &[
+        "ip-server: the DHCPv6 server fe80::c75:d gives the address 2001:db8:c75:1::5:1",
+        " sent again, to 2001:db8:c75:1::5:1",
+    ],
+    script: &[
+        ("", "peer:managed"),
+        ("link-peer: managed done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:renewed"),
+        ("link-peer: renewed done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:over"),
+    ],
+    limit_s: 300,
+    ..NET_SCENES
+};
+
+/// DHCPv6 that goes wrong ([`link_peer::lease_lies`]): no server, one whose
+/// address another node has, one that is first and gives nothing, and one that
+/// has only name servers.
+const NET_DHCP_LIES: Run = Run {
+    name: "net-dhcp-lies",
+    when: When::Nightly,
+    peer: Some(link_peer::lease_lies),
+    require: &[
+        LINK_LOCAL,
+        "says that addresses come from DHCPv6, and no server answers",
+        " sent again, to 2001:db8:c75:1::5:2",
+        ASSIGNED,
+    ],
+    script: &[
+        ("", "peer:no-server"),
+        ("link-peer: no-server done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:objected"),
+        ("link-peer: objected done", ""),
+        (GROUP, ""),
+        (GROUP, DOWN),
+        ("t-udp: no address will do", "peer:rogue"),
+        ("link-peer: rogue done", UP),
+        ("", "peer:leased"),
+        ("link-peer: leased done", ""),
+        (GROUP, ""),
+        (GROUP, DOWN),
+        ("t-udp: no address will do", "peer:settings"),
+        ("link-peer: settings done", UP),
+        ("t-udp: the name server is 2001:db8:c75:1::53", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "peer:over"),
+    ],
+    whenever: &[STOP_CONFINED],
+    limit_s: 600,
+    ..NET_SCENES
+};
+
+/// Floods ([`link_peer::floods`]), of bad datagrams, of solicitations and of
+/// made-up routers, for 10 s each and more on a slow machine. The client's
+/// groups go on, the address stays, and the card's driver is never given up.
+const NET_FLOOD: Run = Run {
+    name: "net-flood",
+    when: When::Nightly,
+    peer: Some(link_peer::floods),
+    script: &[
+        ("", "peer:open"),
+        ("link-peer: open done", ""),
+        (ASSIGNED, ""),
+        (ASSIGNED, "peer:bad-sums"),
+        ("link-peer: bad-sums done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:askers"),
+        ("link-peer: askers done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:routers"),
+        ("link-peer: routers done", ""),
+        (GROUP, ""),
+        (GROUP, "peer:over"),
+    ],
+    limit_s: 600,
+    ..NET_SCENES
+};
+
+/// The same with a third of the time that the IP server gives the card's
+/// driver and the entropy service. On a slow machine that may be too little for
+/// an honest driver, so one that is given up is only counted, in the
+/// run's log. Then it must come back, since the groups go on.
+const NET_FLOOD_THIRD: Run = Run {
+    name: "net-flood-third",
+    args: "root.t-udp.mode=steady root.t-udp.port=7 \
+           root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
+           root.t-udp.near=fe80::c75:2 root.ip-server.hurry=3",
+    require: &[ASSIGNED, "its limits of time are divided by 3"],
+    reject: NET_NEVER.split_last().unwrap().1,
+    ..NET_FLOOD
+};
+
 /// Three times what a run with the network takes on a developer's machine,
 /// for CI's runners.
 const NET_USER_LIMIT: u64 = 240;
@@ -4891,6 +5144,10 @@ fn boot(r: &Run) -> Result<String, String> {
         eprintln!("xtask: {} datagrams went back", e.sent());
     }
     judge(&r, status, &seen)?;
+    if r.network == qemu::Network::Peer {
+        let n = seen.matches(NO_DRIVER).count();
+        eprintln!("xtask: the IP server gave its driver up {n} times");
+    }
     right_dates(&r, &seen, took)?;
     if matches!(r.end, End::PanicRebooted | End::PanicReset) {
         // The report that the second boot found is as good as the first's:
@@ -5736,6 +5993,39 @@ mod tests {
         let mut boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
         assert!(boots.all(|r| r.dates.is_none() || r.rtc.is_some()));
         assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
+    }
+
+    /// A row with scenes asks for those that its check is for, waits for the end
+    /// of each, and fails if one fails.
+    #[test]
+    fn the_rows_with_scenes() {
+        let mut checked = [0; link_peer::CHECKED.len()];
+        for r in RUNS {
+            let sent = r.script.iter().map(|(_, send)| *send);
+            let names: Vec<_> = sent.filter_map(|s| s.strip_prefix(lines::PEER)).collect();
+            if names.is_empty() {
+                continue;
+            }
+            assert!(r.reject.contains(&"link-peer: failed"), "{}", r.name);
+            let check = r.peer.unwrap() as usize;
+            let mut all = link_peer::CHECKED.iter();
+            let at = all.position(|(c, _)| *c as usize == check).unwrap();
+            checked[at] += 1;
+            assert_eq!(names, link_peer::CHECKED[at].1, "{}", r.name);
+            let mut waits = r.script.iter().map(|(when, _)| *when);
+            let End::Line(end) = r.end else {
+                panic!("{}", r.name)
+            };
+            for name in names {
+                let done = format!("link-peer: {name} done");
+                assert!(
+                    waits.any(|w| w == done) || end == done,
+                    "{}: {name}",
+                    r.name
+                );
+            }
+        }
+        assert!(checked.iter().all(|n| *n > 0), "{checked:?}");
     }
 
     #[test]
