@@ -476,7 +476,8 @@ fn lives<S: Sort + 'static>(seed: u64, change: impl FnOnce(&mut World<S>)) {
     assert!(m.certificates() >= 3, "{}", m.certificates());
 
     // Nothing is left of the first call, and the two are peers.
-    let mut net = net.borrow_mut();
+    let both = net;
+    let mut net = both.borrow_mut();
     for side in [CA, NEW] {
         let links = net.town.net.links(side);
         assert!(links.iter().all(|l| l.stage != Stage::First), "{links:?}");
@@ -496,6 +497,13 @@ fn lives<S: Sort + 'static>(seed: u64, change: impl FnOnce(&mut World<S>)) {
             .as_ref()
             .unwrap()
     );
+    // The machine holds the network, which holds the machine. Each life ends,
+    // and with it the keys that it has open.
+    let around = net.around.clone();
+    drop(net);
+    around.at().wire = None;
+    drop((around, both, m, desk));
+    life::scheme::none_open();
 }
 
 #[test]
