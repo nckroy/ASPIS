@@ -14,8 +14,8 @@ use aspis_policy::{
     limits::DEPENDS,
     records::Nothing,
     shipped::{
-        ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, SHIPPED, Same, Shipped,
-        TOKEN_CEILING,
+        ADMINISTRATORS_ASK, ADMINISTRATORS_CHANGE, EXTERNAL_PRINCIPALS, Kept, SHIPPED, Same,
+        Shipped, TOKEN_CEILING,
     },
 };
 use aspis_tree::{
@@ -70,6 +70,8 @@ fn the_shipped_texts_are_known_again() {
             "administrators-change"
         ]
     );
+    // None of them may ever be taken away.
+    assert!(SHIPPED.iter().all(|s| s.kept == Kept::Protected));
     for (shipped, names_somebody) in [
         (TOKEN_CEILING, false),
         (EXTERNAL_PRINCIPALS, false),
