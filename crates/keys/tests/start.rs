@@ -7,7 +7,7 @@
 mod common;
 
 use aspis_keys::decide::{Case, Seen, Sign, Stored, Why, case, sign};
-use aspis_keys::service::{ManageError, Phase, Problem, SignError, WaitsFor};
+use aspis_keys::service::{ManageError, Phase, Problem, SignError, WaitsFor, Which};
 use aspis_keys::world::{Note, SECOND, STORAGE_LIMIT};
 use aspis_keys::{Purpose, Signs, Slot};
 use aspis_object_id::{ObjectId, Uuid};
@@ -156,7 +156,7 @@ fn quietly(before: &Before, keys: &mut Service) {
             assert_eq!(keys.confirm(key), Err(ManageError::NotNow(waits_for)));
             assert_eq!(keys.destroy(key), Err(ManageError::NotNow(waits_for)));
             assert_eq!(
-                keys.certify_node("realm.test", 1_800_000_000, None),
+                keys.certify_node("realm.test", 1_800_000_000, None, Which::Operational),
                 Err(ManageError::NotNow(waits_for))
             );
         }

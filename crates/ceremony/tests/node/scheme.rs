@@ -159,4 +159,8 @@ impl Scheme for Remembered {
         let make = || Composite::certify(&KEYS[genesis.0], statement, &[7; RANDOMNESS_LEN]);
         Some(once(&CERTIFICATES, name, || make().unwrap()))
     }
+
+    fn request(key: &Open, random: &[u8; RANDOMNESS_LEN]) -> Option<Vec<u8>> {
+        is_drawn(random).then(|| Composite::request(&KEYS[key.0], &[7; RANDOMNESS_LEN]).unwrap())
+    }
 }

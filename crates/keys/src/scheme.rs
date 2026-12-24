@@ -11,6 +11,7 @@ use aspis_crypto::composite::{
 };
 use aspis_x509::{
     RealmDomain, Serial, UnixTime, Validity, genesis::verify_genesis, issue::GenesisSpec,
+    request::KeyRequestSpec,
 };
 
 use crate::secret::PrivateKey;
@@ -18,8 +19,8 @@ use crate::secret::PrivateKey;
 /// The octets of a signature.
 pub type Signature = [u8; SIGNATURE_LEN];
 
-/// The longest certificate that `certify_node` returns (its declared
-/// maximum).
+/// The longest certificate that `certify_node` returns, and the longest
+/// request that `request` does (their declared maximum).
 pub const MAX_CERTIFICATE: usize = 7168;
 
 /// What the genesis key is to certify.
@@ -27,7 +28,7 @@ pub const MAX_CERTIFICATE: usize = 7168;
 pub struct Statement<'a> {
     /// The realm of the node's name.
     pub realm: &'a RealmDomain,
-    /// The operational key's octets.
+    /// The octets of the key that is certified, an operational one.
     pub key: &'a [u8],
     /// When it is issued.
     pub at: UnixTime,
@@ -61,6 +62,10 @@ pub trait Scheme {
         statement: &Statement<'_>,
         random: &[u8; RANDOMNESS_LEN],
     ) -> Option<Vec<u8>>;
+
+    /// A signing request by `key` for itself, in DER, after it was verified.
+    /// It asks for nothing else. None if the random octets can't be used.
+    fn request(key: &Self::Key, random: &[u8; RANDOMNESS_LEN]) -> Option<Vec<u8>>;
 }
 
 /// `id-MLDSA65-RSA3072-PSS-SHA512`, the scheme of every key (ADR 0069, rule
@@ -111,5 +116,17 @@ impl Scheme for Composite {
         .ok()?;
         let der = certificate.as_der();
         (*found.key() == key && der.len() <= MAX_CERTIFICATE).then(|| der.to_vec())
+    }
+
+    fn request(key: &CompositeSigningKey, random: &[u8; RANDOMNESS_LEN]) -> Option<Vec<u8>> {
+        let spec = KeyRequestSpec {
+            key: key.verifying_key(),
+        };
+        let unsigned = spec.unsigned().ok()?;
+        // `finish` verifies the signature.
+        let signature = key.sign_prehashed(&unsigned.prehash(), b"", random).ok()?;
+        let request = unsigned.finish(&signature).ok()?;
+        let der = request.as_der();
+        (der.len() <= MAX_CERTIFICATE).then(|| der.to_vec())
     }
 }

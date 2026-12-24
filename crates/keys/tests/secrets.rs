@@ -8,7 +8,7 @@ mod common;
 use std::fmt::Debug;
 
 use aspis_crypto::composite::CompositeSigningKey;
-use aspis_keys::service::Client;
+use aspis_keys::service::{Client, Which};
 use aspis_keys::{Page, PrivateKey, Record, RecoveryKey, RootFile, Slot};
 use common::model::*;
 use common::*;
@@ -100,8 +100,13 @@ fn the_emergency_secret_is_in_no_place_but_the_file() {
     said += &format!("{keys:?} {:?}", keys.status());
     disks.push(world.see().disk.clone());
     keys.end_root(us).unwrap();
-    keys.certify_node(REALM, 1_800_000_000, Some(&saved.emergency))
-        .unwrap();
+    keys.certify_node(
+        REALM,
+        1_800_000_000,
+        Some(&saved.emergency),
+        Which::Operational,
+    )
+    .unwrap();
     settle(&mut keys);
     said += &format!("{keys:?} {:?} {:?}", keys.status(), world.see().notes);
     disks.push(world.see().disk.clone());

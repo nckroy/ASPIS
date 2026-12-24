@@ -48,7 +48,7 @@ use aspis_interfaces::aspis::authz::v1::{
 };
 use aspis_keys::{
     AboutRoot, Keys,
-    service::{Client, ManageError, RootError as KeysRootError, SignError as KeysSignError},
+    service::{Client, ManageError, RootError as KeysRootError, SignError as KeysSignError, Which},
 };
 use aspis_object_id::{Class, ObjectId, Random, Uuid};
 use aspis_time::Date;
@@ -1020,6 +1020,10 @@ fn key_error(error: ManageError) -> KeyError {
         ManageError::BadRealm => KeyError::BadRealm,
         ManageError::BadDate => KeyError::BadDate,
         ManageError::NoEmergency => KeyError::NoEmergency,
+        // Of methods that the ceremony never calls.
+        ManageError::BadKey | ManageError::OtherNode | ManageError::HasRealmKey => {
+            panic!("{error:?}")
+        }
     }
 }
 
@@ -1200,7 +1204,8 @@ impl KeyService for Session<'_> {
         self.call(Call::Certify, until, KeyError::NoAnswer, &errors, |node| {
             let mut keys = node.keys.borrow_mut();
             assert!(emergency.is_some(), "a founding names its emergency key");
-            let certificate = keys.certify_node(realm.as_str(), at.seconds(), emergency);
+            let certificate =
+                keys.certify_node(realm.as_str(), at.seconds(), emergency, Which::Operational);
             certificate.map_err(key_error)
         })
     }

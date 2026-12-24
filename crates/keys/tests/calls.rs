@@ -8,7 +8,7 @@
 mod common;
 
 use aspis_keys::job::{Job, Outcome};
-use aspis_keys::service::{KeyState, ManageError, Phase, Problem, SignError, WaitsFor};
+use aspis_keys::service::{KeyState, ManageError, Phase, Problem, SignError, WaitsFor, Which};
 use aspis_keys::world::{Note, Piece, SECOND, STORAGE_LIMIT};
 use aspis_keys::{Page, Purpose, ROWS, Row, WrappingKey};
 use aspis_object_id::{ObjectId, authority};
@@ -453,7 +453,10 @@ fn an_unknown_outcome_is_read_back_before_the_next_change() {
         |k, _| k.create(Purpose::HttpsCa).map(drop),
         |k, rpc| k.confirm(rpc),
         |k, rpc| k.destroy(rpc),
-        |k, _| k.certify_node(REALM, NOW, None).map(drop),
+        |k, _| {
+            k.certify_node(REALM, NOW, None, Which::Operational)
+                .map(drop)
+        },
     ];
     let troubles = [
         Trouble::Media,
@@ -925,7 +928,9 @@ fn a_damaged_key_cannot_be_confirmed() {
 fn the_first_realm_is_the_only_one() {
     let (world, mut keys, _) = with_tree(20);
     let ops = world.see().trace.len();
-    let certificate = keys.certify_node(REALM, NOW, None).unwrap();
+    let certificate = keys
+        .certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     let expected = [Op::Generate(128), Op::Replace, Op::Generate(128)];
     assert_eq!(since(&world, ops), expected);
     let slot = world.see().disk.slot().unwrap();
@@ -936,29 +941,39 @@ fn the_first_realm_is_the_only_one() {
     assert!(certificate == right);
 
     let ops = world.see().trace.len();
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     assert_eq!(since(&world, ops), [Op::Generate(128)]);
     let other = Err(ManageError::OtherRealm);
-    assert_eq!(keys.certify_node("other.test", NOW, None), other);
+    assert_eq!(
+        keys.certify_node("other.test", NOW, None, Which::Operational),
+        other
+    );
     let mut keys = next_boot(&world, keys);
-    assert_eq!(keys.certify_node("other.test", NOW, None), other);
-    keys.certify_node(REALM, NOW, None).unwrap();
+    assert_eq!(
+        keys.certify_node("other.test", NOW, None, Which::Operational),
+        other
+    );
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     for realm in ["", "Realm.test", "test", "none.invalid"] {
         assert_eq!(
-            keys.certify_node(realm, NOW, None),
+            keys.certify_node(realm, NOW, None, Which::Operational),
             Err(ManageError::BadRealm)
         );
     }
     for at in [i64::MIN, -1, 59, 253_402_300_799, i64::MAX] {
         assert_eq!(
-            keys.certify_node(REALM, at, None),
+            keys.certify_node(REALM, at, None, Which::Operational),
             Err(ManageError::BadDate)
         );
     }
-    keys.certify_node(REALM, 60, None).unwrap();
+    keys.certify_node(REALM, 60, None, Which::Operational)
+        .unwrap();
     // A new identity can have another realm.
     let mut keys = moved(&world, keys);
-    keys.certify_node("other.test", NOW, None).unwrap();
+    keys.certify_node("other.test", NOW, None, Which::Operational)
+        .unwrap();
 }
 
 /// A crash after the realm was stored, and one before.
@@ -969,10 +984,10 @@ fn a_crash_in_the_first_certificate() {
         let pieces = world.see().disk.slot[0].len().div_ceil(768);
         let at = world.see().ops + 1 + pieces + 1;
         world.sim().crash_at = Some((at, when));
-        assert!(crashes(|| keys.certify_node(REALM, NOW, None)).is_err());
+        assert!(crashes(|| keys.certify_node(REALM, NOW, None, Which::Operational)).is_err());
         assert_eq!(world.see().trace.last(), Some(&Op::Replace));
         let mut keys = next_boot(&world, keys);
-        let other = keys.certify_node("other.test", NOW, None);
+        let other = keys.certify_node("other.test", NOW, None, Which::Operational);
         assert_eq!(other.is_ok(), when == When::Before);
     }
 }
@@ -983,17 +998,21 @@ fn a_certificate_needs_an_operational_key() {
     let mut keys = world.start(true);
     until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
     let none = Err(ManageError::NoSpare);
-    assert_eq!(keys.certify_node(REALM, NOW, None), none);
+    assert_eq!(
+        keys.certify_node(REALM, NOW, None, Which::Operational),
+        none
+    );
     assert_eq!(world.see().disk.slot().unwrap().realm, None);
     settle(&mut keys);
     // After a resume the call isn't refused as if nothing was stored.
     let pieces = world.see().disk.slot[0].len().div_ceil(768);
     let at = world.see().ops + 1 + pieces + 1;
     world.sim().scripts.insert(at, Box::new(|s| s.resume()));
-    let answer = keys.certify_node(REALM, NOW, None);
+    let answer = keys.certify_node(REALM, NOW, None, Which::Operational);
     assert_eq!(answer, Err(ManageError::Unfinished));
     world.sim().now += 2 * SECOND;
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
 }
 
 // ---- Slow and silent storage --------------------------------------------
@@ -1016,7 +1035,8 @@ fn storage_that_answers_late() {
         sound(&mut keys, &tree);
         let key = keys.create(Purpose::RpcCa).unwrap();
         sound(&mut keys, &key);
-        keys.certify_node(REALM, NOW, None).unwrap();
+        keys.certify_node(REALM, NOW, None, Which::Operational)
+            .unwrap();
         keys.destroy(&key).unwrap();
         sound(&mut keys, &tree);
     }
@@ -1059,7 +1079,10 @@ fn storage_that_never_answers() {
         ),
         (
             "certify",
-            |k, _| k.certify_node(REALM, NOW, None).map(drop),
+            |k, _| {
+                k.certify_node(REALM, NOW, None, Which::Operational)
+                    .map(drop)
+            },
             |op| op == Op::Replace,
             ManageError::Unfinished,
         ),

@@ -14,13 +14,14 @@ use aspis_crypto::hash::sha512;
 use aspis_keys::job::{Found, Job, Outcome};
 use aspis_keys::root::MAX_FILE;
 use aspis_keys::scheme::{Composite, MAX_CERTIFICATE, Scheme, Statement};
-use aspis_keys::service::{Client, Keys, ManageError, Phase, ROOT_PIECE, RootError};
-use aspis_keys::{PrivateKey, Purpose};
+use aspis_keys::service::{Client, Keys, ManageError, Phase, ROOT_PIECE, RootError, Which};
+use aspis_keys::succession::CONTEXT;
+use aspis_keys::{PrivateKey, Purpose, Succession};
 use aspis_object_id::ObjectId;
 use aspis_time::Date;
 use aspis_x509::genesis::verify_genesis;
 use aspis_x509::time::life;
-use aspis_x509::{Certificate, PathError, RealmDomain, UnixTime, Validity};
+use aspis_x509::{Certificate, PathError, RealmDomain, Request, UnixTime, Validity};
 use common::model::*;
 use common::*;
 
@@ -97,7 +98,9 @@ fn a_signature_is_good_for_one_purpose() {
 fn the_genesis_key_certifies_the_operational_key() {
     let (world, mut keys, _) = service();
     let realm = longest_realm();
-    let der = keys.certify_node(&realm, NOW, None).unwrap();
+    let der = keys
+        .certify_node(&realm, NOW, None, Which::Operational)
+        .unwrap();
     println!("with a realm of 249 octets: {} octets", der.len());
     assert!(der.len() <= MAX_CERTIFICATE);
 
@@ -124,20 +127,99 @@ fn the_genesis_key_certifies_the_operational_key() {
     verify(&public("spare"), &domain, at(0)).unwrap_err();
 
     // A repeat is another certificate, with a serial number of its own.
-    let again = keys.certify_node(&realm, NOW, None).unwrap();
+    let again = keys
+        .certify_node(&realm, NOW, None, Which::Operational)
+        .unwrap();
     let again = Certificate::decode(&again).unwrap();
     assert_ne!(again.serial(), certificate.serial());
 
     // The realm holds after a start.
     let refused = Err(ManageError::OtherRealm);
-    assert_eq!(keys.certify_node(REALM, NOW, None), refused);
+    assert_eq!(
+        keys.certify_node(REALM, NOW, None, Which::Operational),
+        refused
+    );
     drop(keys);
     world.reboot();
     world.sim().stock = vec![found("workload")];
     let mut keys = world.start_with::<Composite>(true);
     until(&mut keys, "serving", |k| k.phase() == Phase::Serving);
-    assert_eq!(keys.certify_node(REALM, NOW, None), refused);
-    keys.certify_node(&realm, NOW, None).unwrap();
+    assert_eq!(
+        keys.certify_node(REALM, NOW, None, Which::Operational),
+        refused
+    );
+    keys.certify_node(&realm, NOW, None, Which::Operational)
+        .unwrap();
+}
+
+/// A whole change of the operational key with real keys. The request is one
+/// that a CA takes, and the earlier key's statement holds under its own
+/// context alone.
+#[test]
+fn a_change_of_keys_with_real_keys() {
+    // The four purposes' keys took the stock, but for one more spare.
+    let (_, mut keys, made) = service();
+    let realm = longest_realm();
+    let der = keys.request(Which::Operational).unwrap();
+    let own = Request::decode(&der).unwrap().verify().unwrap();
+    assert_eq!(own.to_bytes(), public("node").to_bytes());
+    keys.certify_node(&realm, NOW, None, Which::Operational)
+        .unwrap();
+    let next = keys.make_next().unwrap();
+    let der = keys.request(Which::Next).unwrap();
+    let request = Request::decode(&der).unwrap();
+    println!("a request: {} octets", der.len());
+    // It asks for nothing but the key.
+    assert!(request.extensions().is_none() && request.subject().is_empty());
+    let new = request.verify().unwrap();
+    assert_eq!(new.to_bytes(), public("spare").to_bytes());
+
+    let der = keys.certify_node(&realm, NOW, None, Which::Next).unwrap();
+    let certificate = Certificate::decode(&der).unwrap();
+    let domain = RealmDomain::parse(&realm).unwrap();
+    let now = UnixTime::new(NOW).unwrap();
+    let found = verify_genesis(&certificate, &public("genesis"), &domain, now).unwrap();
+    assert_eq!(found.key().to_bytes(), new.to_bytes());
+
+    let said = keys.succession().unwrap();
+    println!(
+        "a statement, a key and a signature: {}, {} and {} octets",
+        said.statement.len(),
+        said.public_key.len(),
+        said.signature.len()
+    );
+    assert_eq!(said.public_key, key("node").public);
+    let node = keys.status().node.unwrap();
+    let want = Succession::new(domain, node, node, &new.to_bytes());
+    assert_eq!(Succession::decode(&said.statement), Some(want));
+    let signature = CompositeSignature::from_bytes(&said.signature).unwrap();
+    let holds = |by: &str, statement: &[u8], context: &[u8]| {
+        let by = public(by);
+        by.verify(statement, context, &signature).is_ok()
+    };
+    assert!(holds("node", &said.statement, CONTEXT));
+    for context in [&b""[..], b"aspis.succession/2", Purpose::Tree.context()] {
+        assert!(!holds("node", &said.statement, context));
+    }
+    assert!(!holds("spare", &said.statement, CONTEXT));
+    let mut other = said.statement.clone();
+    *other.last_mut().unwrap() ^= 1;
+    assert!(!holds("node", &other, CONTEXT));
+
+    // A message that the operational key signs for anybody else never holds
+    // as a statement.
+    let old = made[0].1;
+    let signature = keys.sign(&old, &sha512(&said.statement)).unwrap();
+    let signature = CompositeSignature::from_bytes(&signature[..]).unwrap();
+    let node = public("node");
+    assert!(node.verify(&said.statement, b"", &signature).is_ok());
+    assert!(node.verify(&said.statement, CONTEXT, &signature).is_err());
+
+    keys.switch_key(&next).unwrap();
+    assert_eq!(keys.bind(Purpose::Operational), Ok(next));
+    let signature = keys.sign(&next, &DIGEST).unwrap();
+    let signature = CompositeSignature::from_bytes(&signature[..]).unwrap();
+    assert!(new.verify_prehashed(&DIGEST, b"", &signature).is_ok());
 }
 
 /// The key service, the certificate library and the time service take the
@@ -165,7 +247,9 @@ fn one_number_of_seconds_is_one_date_to_all() {
         let library = UnixTime::new(seconds).map(|t| t.seconds());
         assert_eq!(clock.ok(), is_date.then_some(seconds));
         assert_eq!(library.ok(), is_date.then_some(seconds));
-        let certificate = keys.certify_node(REALM, seconds, None).map(|_| ());
+        let certificate = keys
+            .certify_node(REALM, seconds, None, Which::Operational)
+            .map(|_| ());
         let want = is_certified.then_some(()).ok_or(ManageError::BadDate);
         assert_eq!(certificate, want, "{seconds}");
     }
@@ -193,7 +277,9 @@ fn a_founding_certificate_has_the_clocks_dates() {
     ] {
         // A certificate has whole seconds.
         let now = Date::new(seconds, 999_999_999).unwrap();
-        let der = keys.certify_node(REALM, now.seconds(), None).unwrap();
+        let der = keys
+            .certify_node(REALM, now.seconds(), None, Which::Operational)
+            .unwrap();
         let time = |text: &str| {
             let tag = if text.len() == 13 { 0x17 } else { 0x18 };
             [&[tag, text.len() as u8], text.as_bytes()].concat()
@@ -298,7 +384,8 @@ fn real_searches() {
     settle(&mut keys);
     assert_eq!(world.see().searches, 4);
     keys.sign(&tree, &DIGEST).unwrap();
-    keys.certify_node(REALM, NOW, None).unwrap();
+    keys.certify_node(REALM, NOW, None, Which::Operational)
+        .unwrap();
     // Four keys, each of them another.
     for (n, a) in SEARCHED.iter().enumerate() {
         assert!(

@@ -219,10 +219,19 @@ impl Scheme for Cheap {
     fn certify(genesis: &CheapKey, s: &Statement<'_>, random: &[u8; 112]) -> Option<Vec<u8>> {
         parts_are_sound(random).then(|| cheap_certificate(&genesis.public, s.key, s.realm.as_str()))
     }
+
+    fn request(key: &CheapKey, random: &[u8; 112]) -> Option<Vec<u8>> {
+        parts_are_sound(random).then(|| cheap_request(&key.public))
+    }
 }
 
 pub fn cheap_certificate(genesis: &[u8], key: &[u8], realm: &str) -> Vec<u8> {
     [&sha512(genesis)[..], &sha512(key), realm.as_bytes()].concat()
+}
+
+/// The request by this key.
+pub fn cheap_request(key: &[u8]) -> Vec<u8> {
+    [&b"request"[..], &sha512(key)].concat()
 }
 
 // ---- The disk -----------------------------------------------------------
@@ -281,13 +290,18 @@ impl Disk {
             .collect()
     }
 
-    /// The keys that may sign, if this is their own machine's disk.
+    /// The keys that may sign, if this is their own machine's disk. The next
+    /// operational key isn't one.
     pub fn live(&self) -> Vec<(usize, Row)> {
         let Some(slot) = self.slot() else {
             return Vec::new();
         };
         let mut keys = self.keys();
-        keys.retain(|(_, row)| row.about().incarnation == slot.incarnation && !slot.must_renew);
+        keys.retain(|(n, row)| {
+            row.about().incarnation == slot.incarnation
+                && !slot.must_renew
+                && slot.next.map(usize::from) != Some(*n)
+        });
         keys
     }
 }
