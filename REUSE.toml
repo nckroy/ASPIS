@@ -214,6 +214,16 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 Nicole Roy"
 SPDX-License-Identifier = "MPL-2.0"
 
+# aspis-token's test tokens (C37a), signed by aspis-x509's test keys. The
+# library wrote ours.json, and make-tokens.py beside them the others.
+[[annotations]]
+path = [
+    "crates/token/tests/data/others.json",
+    "crates/token/tests/data/ours.json",
+]
+SPDX-FileCopyrightText = "2026 Nicole Roy"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Certificates that public time servers send to whoever connects. They are
 # facts about those servers, in which nobody is known to claim a copyright.
 # Our copies are under the license of the code that they test.
