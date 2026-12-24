@@ -30,8 +30,9 @@ testing = []
 aspis-crypto = { workspace = true, features = ["composite", "sha2"] }
 # Object IDs, their text form and classes.
 aspis-object-id.workspace = true
-# Only the realm's domain and the identity URI (ADR 0083, rule 3).
-aspis-x509.workspace = true
+# Only the realm's domain and the identity URI (ADR 0083, rule 3). On one
+# line and without features, as `cargo xtask lint` checks.
+aspis-x509 = { workspace = true }
 # Only the parser of action strings (ADR 0063). Without `rpc`: this library
 # makes no call.
 idl-rt.workspace = true
