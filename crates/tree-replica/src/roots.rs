@@ -242,6 +242,9 @@ pub struct Roots<W> {
     /// used again.
     era: u32,
     pace: Pace,
+    /// The service's eventcount advanced while papers for a root were fetched.
+    /// So there may be a newer root than that one.
+    again: bool,
     problem: Option<Problem>,
 }
 
@@ -302,6 +305,7 @@ impl<W: World> Roots<W> {
             confirmed: None,
             era: 0,
             pace: Pace::new(seed),
+            again: false,
             problem: None,
         }
     }
@@ -383,9 +387,11 @@ impl<W: World> Roots<W> {
         }
     }
 
-    /// The service's eventcount has advanced, so it is asked at once.
+    /// The service's eventcount has advanced, so it is asked at once, or as
+    /// soon as the papers are here that are being fetched.
     pub fn changed(&mut self) {
         self.pace.hurry();
+        self.again = self.fetch.is_some();
     }
 
     pub(crate) fn is_due(&self, now: Time) -> bool {
@@ -407,10 +413,14 @@ impl<W: World> Roots<W> {
             Ok(()) => {
                 self.problem = None;
                 self.pace.done(now, POLL);
+                if core::mem::take(&mut self.again) {
+                    self.pace.hurry();
+                }
             }
             Err(problem) => {
                 self.problem = Some(problem);
                 self.pace.failed(now);
+                self.again = false;
             }
         }
         self.next()

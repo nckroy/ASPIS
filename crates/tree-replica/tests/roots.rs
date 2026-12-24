@@ -190,6 +190,23 @@ fn only_a_current_answer_makes_it_younger() {
     assert_eq!((epoch(&roots), roots.confirmed()), (Some(4), Some(at(30))));
 }
 
+/// The eventcount advances while the papers for a root come: once they are
+/// here, it asks again at once.
+#[test]
+fn a_change_while_papers_come_is_not_forgotten() {
+    let model = Model::new(Papers::first());
+    model.at().part = 1_000;
+    let mut roots = pinned(&model);
+    roots.step(at(5));
+    assert_eq!(roots.next(), Next::Now);
+    model.at().make(&person(1));
+    roots.changed();
+    assert_eq!(rest(&mut roots, at(5)), None);
+    assert_eq!(epoch(&roots), Some(2));
+    // Once, and then every 30 s as before.
+    assert_eq!(roots.next(), Next::At(at(35)));
+}
+
 /// No answer of these kinds confirms anything, and each is tried again.
 #[test]
 fn a_bad_answer_confirms_nothing() {
