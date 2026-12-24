@@ -5564,6 +5564,9 @@ const NTS_FIRST: Run = Run {
     look: Some(first_date),
     limit_s: 300,
     end: End::Line(DATE),
+    // The client may read the date before the program has logged that it gave
+    // it. **Two programs' lines have no order,** so no row compares them.
+    also: &[SET_FIRST],
     ..EMPTY
 };
 
@@ -5596,13 +5599,7 @@ const NTS_REFUSED: Run = Run {
     // Three rounds took up to 160 s on the development Mac.
     limit_s: 400,
     when: When::Nightly,
-    order: &[
-        (TOO_FEW, NO_AGREEMENT),
-        (
-            NO_AGREEMENT,
-            "network-time: the servers agree, and the clock is set (number 1): ",
-        ),
-    ],
+    order: &[(TOO_FEW, NO_AGREEMENT), (NO_AGREEMENT, SET_FIRST)],
     script: &[
         (
             "t-date: too few servers gave a time, and there is no date",
@@ -5617,6 +5614,8 @@ const NTS_REFUSED: Run = Run {
     look: Some(refused),
     ..NTS_FIRST
 };
+const SET_FIRST: &str = "network-time: the servers agree, and the clock is set (number 1): ";
+const SET_THIRD: &str = "network-time: the servers agree, and the clock is set (number 3): ";
 const TOO_FEW: &str = "network-time: too few servers gave a time";
 const NO_AGREEMENT: &str = "network-time: the servers don't agree on a time";
 
@@ -5632,10 +5631,7 @@ const NTS_LATE: Run = Run {
     }),
     args: "root.t-date.mode=late root.t-date.days=10",
     when: When::Nightly,
-    require: &[
-        "boot complete: 6 entries",
-        "network-time: the servers agree, and the clock is set (number 3): ",
-    ],
+    also: &[SET_THIRD],
     order: &[
         (
             "t-date: a person said a date that is a year ahead",
@@ -5643,7 +5639,11 @@ const NTS_LATE: Run = Run {
         ),
         (
             "network-time: the servers agree, and the time service refuses their time: it is before ",
+            SET_THIRD,
+        ),
+        (
             "t-date: the servers differ, and there is no date",
+            "t-date: the person puts it right",
         ),
     ],
     script: &[
@@ -5685,12 +5685,9 @@ const NTS_AGAIN_LATER: Run = Run {
     // An hour more than the servers, so that whole days can be counted.
     rtc: Some(375 * DAY + 3_600),
     order: &[
+        ("t-date: before anybody is asked it is ", SET_FIRST),
         (
             "t-date: before anybody is asked it is ",
-            "network-time: the servers agree, and the clock is set (number 1): ",
-        ),
-        (
-            "network-time: the servers agree, and the clock is set (number 1): ",
             "t-date: the servers won over the hardware clock",
         ),
     ],
@@ -5713,11 +5710,7 @@ const NTS_AGAIN_BOTH: Run = Run {
         scene: "honest",
         ahead: 10 * DAY,
     }),
-    require: &[
-        "network-time: the servers agree, and the clock is set (number 1): ",
-        TIME_FINISHED,
-        STORE_FINISHED,
-    ],
+    require: &[SET_FIRST, TIME_FINISHED, STORE_FINISHED],
     reject: &[
         " panicked: ",
         ": fault ",
@@ -5829,6 +5822,7 @@ const NTS_NONE: Run = Run {
     )],
     look: None,
     end: End::Line("t-date: nobody was asked, and there is no date"),
+    also: &[],
     ..NTS_FIRST
 };
 
@@ -5848,10 +5842,7 @@ fn first_date(seen: &str) -> Result<(), String> {
             (" is silent", "no time from "),
         ],
     )?;
-    one(
-        seen,
-        "network-time: the servers agree, and the clock is set (number 1): ",
-    )?;
+    one(seen, SET_FIRST)?;
     the_servers_date(seen)
 }
 
