@@ -4,7 +4,8 @@
 //! The real time service on the fake kernel, with its server and the root
 //! server's session that mints grants. It runs as the program does, but for
 //! its reports: after each message and at each moment that is due, the keeper
-//! without a store has a turn.
+//! without a store has a turn, or the main thread's side of one with a store
+//! ([`World::kept`]).
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -23,6 +24,7 @@ use aspis_session::{
 };
 use aspis_time::{
     Date, SECOND,
+    kept::{Kept, Places},
     service::{LIMITS, Outside, SERVED, Tables, TimeService},
     unkept::Unkept,
 };
@@ -85,10 +87,17 @@ impl Outside for Out {
     }
 }
 
+/// Who takes the service's jobs.
+enum Keeps {
+    Nobody(Unkept),
+    /// A keeper that a test runs, and how many jobs it was woken for.
+    Another(Kept<'static>, u32),
+}
+
 pub struct Inside {
     server: Tables<'static, Thread>,
     pub service: TimeService<Out>,
-    keeper: Unkept,
+    keeps: Keeps,
     /// When the next turn is due.
     pub due: Option<u64>,
 }
@@ -96,7 +105,23 @@ pub struct Inside {
 impl Inside {
     /// What the program does before each wait.
     pub fn turn(&mut self) {
-        self.due = self.keeper.turn(&mut self.service);
+        self.due = match &mut self.keeps {
+            Keeps::Nobody(k) => k.turn(&mut self.service),
+            Keeps::Another(k, woken) => {
+                let turned = k.turn(&mut self.service);
+                *woken += u32::from(turned.job);
+                turned.due
+            }
+        };
+    }
+
+    /// How often the keeper of [`World::kept`] was woken for a job.
+    #[allow(dead_code)] // Not every test has one.
+    pub fn woken(&self) -> u32 {
+        match &self.keeps {
+            Keeps::Nobody(_) => 0,
+            Keeps::Another(_, woken) => *woken,
+        }
     }
 }
 
@@ -117,7 +142,16 @@ impl World {
 
     /// With so many counts in a second.
     pub fn at(hz: u64) -> World {
-        let node = Node::new();
+        World::make(Node::new(), hz, Keeps::Nobody(Unkept::new()))
+    }
+
+    /// The same on this node, with a keeper of its own behind `places`.
+    #[allow(dead_code)] // Not every test has one.
+    pub fn kept(node: Node, places: &'static Places) -> World {
+        World::make(node, 1_000_000, Keeps::Another(Kept::new(places), 0))
+    }
+
+    fn make(node: Node, hz: u64, keeps: Keeps) -> World {
         let k = node.process();
         let endpoint = k.slot(ENDPOINT);
         k.endpoint(endpoint);
@@ -155,7 +189,7 @@ impl World {
         let mut inside = Inside {
             server,
             service,
-            keeper: Unkept::new(),
+            keeps,
             due: None,
         };
         inside.turn();

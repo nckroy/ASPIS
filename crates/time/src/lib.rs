@@ -19,6 +19,8 @@
 //!   calls of both interfaces, [`unkept`], its keeper on a node that has
 //!   nowhere to keep a record, and [`reports`], what the root server and the
 //!   log hear of it.
+//! - [`kept`]: what is between the service's main thread and the keeper's, and
+//!   [`stored`]: the record's place in the object store.
 //! - `hook`: what a test build's kernel arguments do to it. Only with the
 //!   feature `hook`.
 //! - [`client`]: [`Time`], through which a program asks the time service
@@ -50,10 +52,12 @@ pub mod date;
 #[cfg(feature = "hook")]
 pub mod hook;
 pub mod keeper;
+pub mod kept;
 pub mod pl031;
 pub mod record;
 pub mod reports;
 pub mod service;
+pub mod stored;
 pub mod unkept;
 
 pub use client::{Now, Time, leeway};
