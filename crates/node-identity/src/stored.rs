@@ -138,14 +138,18 @@ pub struct Realm {
     pub id: ObjectId,
     /// The root's own certificate, in DER.
     pub root_certificate: Vec<u8>,
+    /// The number of the tree's key in the last answer that was checked. The
+    /// fields about the tree are of that key. **They say nothing while
+    /// [`Stored::key_number`] is higher:** the realm was repaired then, by
+    /// what a person says.
+    pub key_number: u32,
     /// The highest number of a CRL (certificate revocation list) that was
     /// seen.
     pub crl_number: u64,
     /// The SHA3-256 of the tree key's certificate that was accepted last.
-    /// None if none was seen under the present key number.
+    /// None on a founding node that has only what the ceremony left.
     pub tree_certificate: Option<[u8; 32]>,
-    /// The epoch and the hash of the last signed root, if there was one of the
-    /// present key number.
+    /// The epoch and the hash of the last signed root, if there was one.
     pub root: Option<(u64, [u8; 32])>,
     /// The key of that number has signed two histories.
     pub forked: bool,
@@ -172,6 +176,7 @@ impl Realm {
         sound.then(|| Self {
             id: ObjectId::from_octets(from.realm),
             root_certificate: from.root_certificate.to_vec(),
+            key_number: from.key_number,
             crl_number: from.crl_number,
             tree_certificate: from.tree_certificate.as_ref().map(from_array),
             root,
@@ -186,6 +191,7 @@ impl Realm {
         types::StoredRealm {
             realm: self.id.octets(),
             root_certificate: bytes(&self.root_certificate),
+            key_number: self.key_number,
             crl_number: self.crl_number,
             tree_certificate: self.tree_certificate.as_ref().map(|hash| array(hash)),
             epoch: self.root.map_or(0, |(epoch, _)| epoch),
@@ -195,14 +201,6 @@ impl Realm {
             emergency: self.emergency.as_deref().map(bytes),
             registry: self.registry.map(|node| node.octets()),
         }
-    }
-
-    /// The realm has another tree key now, by what a person says. Nothing that
-    /// the old one signed counts any more.
-    pub(crate) fn forget_the_tree(&mut self) {
-        self.tree_certificate = None;
-        self.root = None;
-        self.forked = false;
     }
 }
 
@@ -227,9 +225,24 @@ pub struct Stored {
     pub current: Option<Kept>,
     /// The certificate of the key that is to take its place.
     pub next: Option<Kept>,
+    /// The identity that a person ended.
+    pub ended: Option<Uuid>,
 }
 
 impl Stored {
+    /// Whether the node waits for a person to say which realm it is to join.
+    /// Its former identity was ended by a person, and nobody has asked the
+    /// new one to join anything.
+    pub fn is_waiting(&self) -> bool {
+        self.ended.is_some_and(|ended| ended != self.node)
+    }
+
+    /// Whether what is known of the realm's tree still counts.
+    pub fn knows_the_tree(&self) -> bool {
+        let is_of_it = |realm: &Realm| realm.key_number >= self.key_number;
+        self.realm.as_ref().is_some_and(is_of_it)
+    }
+
     /// The octets, or None if a part is out of its bounds.
     pub fn encode(&self) -> Option<Vec<u8>> {
         let ips: Vec<_> = self.addresses.iter().map(|a| a.ip.octets()).collect();
@@ -251,6 +264,7 @@ impl Stored {
             realm: self.realm.as_ref().map(Realm::write),
             current: self.current.as_ref().map(Kept::write),
             next: self.next.as_ref().map(Kept::write),
+            ended: self.ended.map(|node| node.octets()),
             unknown_: Default::default(),
         };
         encode(|w| record.encode(w, &EncodeCx::ANY))
@@ -280,9 +294,12 @@ impl Stored {
             realm,
             current: kept(&read.current)?,
             next: kept(&read.next)?,
+            ended: read.ended.map(Uuid::from_octets),
         };
+        let numbers = |realm: &Realm| (1..=stored.key_number).contains(&realm.key_number);
         let sound = read.format == FORMAT
             && stored.key_number != 0
+            && stored.realm.as_ref().is_none_or(numbers)
             && stored.addresses.iter().all(Address::is_good)
             && (stored.realm.is_some() || (stored.current.is_none() && stored.next.is_none()));
         sound.then_some(stored)

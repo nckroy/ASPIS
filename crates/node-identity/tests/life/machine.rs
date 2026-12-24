@@ -19,8 +19,8 @@ use aspis_node_identity::{
     Address, Node, Outside, Problem, State, Status, Stored,
     node::{Declined, IDLE},
     outside::{
-        Ca, Chain, EarlierKey, FarError, Founding, KeyError, Keys, Note, Refusal, StoreError, Way,
-        Which,
+        Ca, Chain, EarlierKey, FarError, Founding, KeyError, Keys, Note, Refusal, Signed,
+        StoreError, Way, Which,
     },
 };
 use aspis_object_id::{ObjectId, Uuid, authority};
@@ -34,6 +34,9 @@ use super::{
 };
 
 const SECOND: u64 = 1_000_000_000;
+/// How long a server waits for a first call's request after it showed its
+/// certificates (`FIRST_REQUEST` of aspis-rpc).
+const FIRST_REQUEST: u64 = 10 * SECOND;
 
 /// The test keys that a node finds, one after another, and again from the
 /// beginning. The realm has the others.
@@ -132,12 +135,18 @@ pub struct Inner {
     pub chain: Option<OnChain>,
     /// Changes an answer, or loses it.
     pub far: Option<Far>,
+    /// Whoever answers isn't the realm's CA. They say that the key was used
+    /// before, and keep each request.
+    pub false_ca: Option<Vec<Vec<u8>>>,
     /// A far call that was begun, and what it brings.
     begun: Option<(Op, Result<Vec<u8>, FarError>)>,
     given: Option<Chain>,
     /// Whether a far call has something for the machine.
     ready: bool,
-    connected: bool,
+    /// Until when a server waits for the request.
+    connected: Option<u64>,
+    /// How long each call to the key service takes.
+    pub key_time: u64,
     /// Whether the machine was shown a chain of the right realm in this run.
     pub saw_realm: bool,
 
@@ -239,6 +248,8 @@ impl Around {
         if fate == Some(Fate::Refused) {
             return Err(KeyError::NotNow);
         }
+        let takes = inner.key_time;
+        inner.world.sim().now += takes;
         let done = f(&mut inner.keys);
         match fate {
             Some(Fate::CrashAfter) => std::panic::resume_unwind(Box::new(Crash)),
@@ -251,6 +262,7 @@ impl Around {
             ManageError::OtherRealm => KeyError::OtherRealm,
             ManageError::OtherNode => KeyError::OtherNode,
             ManageError::HasRealmKey => KeyError::HasRealmKey,
+            ManageError::UnreadableKey => KeyError::UnreadableKey,
             ManageError::BadKey => KeyError::Bad,
             _ => KeyError::NotNow,
         })
@@ -268,6 +280,9 @@ impl Around {
         let now = inner.date();
         let answer = if inner.is_away || fate == Some(Fate::Refused) {
             Err(FarError::NoAnswer)
+        } else if let Some(kept) = &mut inner.false_ca {
+            kept.push(request.to_vec());
+            Err(FarError::Ca(Refusal::UsedKey))
         } else {
             let answer = inner.realm.ask(request, now).map_err(FarError::Ca);
             let mut far = inner.far.take();
@@ -343,8 +358,13 @@ impl Outside for Around {
         })
     }
 
-    fn request(&mut self, w: Which) -> Result<Vec<u8>, KeyError> {
-        self.call(Op::Request, |keys| keys.request(which(w)))
+    fn request(&mut self, w: Which, ca: &Uuid) -> Result<Signed, KeyError> {
+        self.call(Op::Request, |keys| {
+            keys.request(which(w), ca).map(|asked| Signed {
+                request: asked.request,
+                asking: asked.asking.to_vec(),
+            })
+        })
     }
 
     fn succession(&mut self) -> Result<EarlierKey, KeyError> {
@@ -386,7 +406,6 @@ impl Outside for Around {
             assert_eq!(*begun, Op::Chain, "one call at a time");
             let (_, answer) = inner.begun.take().unwrap();
             answer?;
-            inner.connected = true;
             return Ok(inner.given.take().unwrap());
         }
         let fate = inner.enter(Op::Chain);
@@ -401,9 +420,13 @@ impl Outside for Around {
             answer = Err(FarError::NoAnswer);
         } else if let Some(change) = &mut inner.chain {
             change(&mut chain);
+            // Another member's certificate is one of the realm too.
+            inner.saw_realm |= inner.false_ca.is_some();
         } else {
             inner.saw_realm = true;
         }
+        let shown = inner.world.see().now;
+        inner.connected = Some(shown + FIRST_REQUEST);
         inner.given = Some(chain);
         inner.begun = Some((Op::Chain, answer));
         inner.ready = true;
@@ -414,7 +437,14 @@ impl Outside for Around {
         if let Some(answer) = self.wired(|wire| wire.enroll(request)) {
             return answer;
         }
-        assert!(ca.is_here || self.at().connected, "there is no connection");
+        if !ca.is_here {
+            let mut inner = self.at();
+            let until = inner.connected.expect("there is no connection");
+            if inner.begun.is_none() && inner.world.see().now > until {
+                inner.enter(Op::Enroll);
+                return Err(FarError::NoAnswer);
+            }
+        }
         self.far(Op::Enroll, Way::Enroll, request)
     }
 
@@ -443,7 +473,7 @@ impl Outside for Around {
         let mut inner = self.at();
         inner.begun = None;
         inner.given = None;
-        inner.connected = false;
+        inner.connected = None;
     }
 
     fn load(&mut self) -> Result<Option<Vec<u8>>, StoreError> {
@@ -593,10 +623,12 @@ impl Machine {
             wire: None,
             chain: None,
             far: None,
+            false_ca: None,
             begun: None,
             given: None,
             ready: false,
-            connected: false,
+            connected: None,
+            key_time: 0,
             saw_realm: false,
             ops: 0,
             trace: Vec::new(),
@@ -644,7 +676,7 @@ impl Machine {
             inner.begun = None;
             inner.given = None;
             inner.ready = false;
-            inner.connected = false;
+            inner.connected = None;
             inner.saw_realm = false;
             inner.fate = None;
         }
@@ -811,12 +843,17 @@ impl Machine {
 
     /// The person types what the founding node shows, until it is taken.
     pub fn join(&mut self) {
+        self.join_with(1);
+    }
+
+    /// The same with this number of the tree's key.
+    pub fn join_with(&mut self, number: u32) {
         self.uuid();
         let mut bound = Bound::new(100, 10);
         loop {
             bound.step();
             let node = &mut self.node;
-            let order = || node.join(domain(), fingerprint(), 1, &[address(1)]);
+            let order = || node.join(domain(), fingerprint(), number, &[address(1)]);
             match crashes(order) {
                 Ok(Ok(())) => return,
                 Ok(Err(Declined::NotNow)) => {}

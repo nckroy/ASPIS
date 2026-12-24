@@ -172,10 +172,15 @@ interface manage {
     [refused]
     error other_node = 15;
 
-    /// A row holds a key of the realm, or can't be read, so that it may hold
-    /// one.
+    /// A row holds a key of the realm, one that is locked too.
     [refused]
     error has_realm_key = 16;
+
+    /// A row can't be read, so nobody knows whether it holds a key of the
+    /// realm. Whoever knows that it doesn't ends it first
+    /// ([aspis.keys.manage/1.destroy_row]).
+    [refused]
+    error unreadable_key = 17;
 
     /// What the service is doing. It always answers.
     [group(watch), readonly]
@@ -303,11 +308,14 @@ interface manage {
     @10 make_next() -> (key: id)
         error(not_now, stopped, no_spare, no_room, storage_offline, unfinished);
 
-    /// A signing request (RFC 2986) by one of the two keys, in DER. It asks
-    /// for nothing but a certificate for that key. **The next key signs
-    /// nothing else** before `switch_key`.
+    /// What one of the two keys signs to get its certificate: a signing
+    /// request (RFC 2986), in DER, which asks for nothing but a certificate for
+    /// that key, and the signature under an [aspis.ca/1.asking] for the CA on
+    /// the node `ca`. **The next key signs nothing else** before
+    /// `switch_key`.
     [group(rotate), idempotent]
-    @11 request(which: which) -> (request: bytes<max_certificate>)
+    @11 request(which: which, ca: uuid)
+        -> (request: bytes<max_certificate>, asking: bytes<3693>)
         error(not_now, stopped, no_such_key);
 
     /// The statement by which the node's earlier key names its new one: an
@@ -351,5 +359,6 @@ interface manage {
     /// locked too, or can't be read.
     [group(renounce)]
     @15 renounce(node: uuid)
-        error(not_now, stopped, storage_offline, unfinished, other_node, has_realm_key);
+        error(not_now, stopped, storage_offline, unfinished, other_node, has_realm_key,
+              unreadable_key);
 }

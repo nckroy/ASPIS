@@ -56,6 +56,9 @@ pub enum Bad {
     /// **Everything holds, but the node's own certificate has ended.** A CA
     /// that is asked again about the same key gives the same one again.
     Ended,
+    /// A certificate isn't in force at this node's date, by what it says
+    /// itself. **It is a hint for a person,** and nothing depends on it.
+    Dates,
     /// Something else is wrong.
     Wrong,
 }
@@ -97,7 +100,10 @@ pub fn check_server(
 ) -> Result<Server, Bad> {
     let anchor = anchor(&chain.root, domain, fingerprint)?;
     let leaf = Certificate::decode(&chain.leaf).map_err(|_| Bad::Wrong)?;
-    let found = path(&leaf, &chain.ca, &anchor, now).map_err(|_| Bad::Wrong)?;
+    let found = path(&leaf, &chain.ca, &anchor, now).map_err(|e| match e {
+        PathError::Dates | PathError::CaDates | PathError::RootDates => Bad::Dates,
+        _ => Bad::Wrong,
+    })?;
     let listings = found.listings();
     let node = *listings.lookup().principal.ok_or(Bad::Wrong)?;
     Ok(Server { node, listings })
@@ -128,11 +134,9 @@ pub struct Asked<'a> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[must_use = "nothing of it is stored yet"]
 pub struct Checked {
-    /// What the node knows of its realm now.
+    /// What the node knows of its realm now. The number of the tree's key is
+    /// at least the one that was asked for.
     pub realm: Realm,
-    /// The number of the tree's key, which is at least the one that was
-    /// asked for.
-    pub key_number: u32,
     /// The node's new certificate.
     pub certificate: Vec<u8>,
     /// The CA's.
@@ -154,6 +158,24 @@ pub fn check(
     }
     let mut cx = DecodeCx::new(MINOR, Mode::Tolerant, 0);
     let answer = decode_all(octets, &mut cx, types::Answer::decode).map_err(|_| Bad::Wrong)?;
+    let leaf = Certificate::decode(&answer.certificate).map_err(|_| Bad::Wrong);
+    check_parts(&answer, &leaf, stored, asked, number, now).map_err(|bad| match (bad, &leaf) {
+        // With a wrong date anything may be the first thing that doesn't hold.
+        (Bad::Wrong, Ok(leaf)) if is_for(leaf, asked) && !leaf.validity().contains(now) => {
+            Bad::Dates
+        }
+        (bad, _) => bad,
+    })
+}
+
+fn check_parts(
+    answer: &types::Answer<'_>,
+    leaf: &Result<Certificate, Bad>,
+    stored: &Stored,
+    asked: &Asked<'_>,
+    number: Option<EnterpriseNumber>,
+    now: UnixTime,
+) -> Result<Checked, Bad> {
     let anchor = anchor(
         &answer.root_certificate,
         &stored.domain,
@@ -175,7 +197,7 @@ pub fn check(
         seen: seen(stored),
     };
     let source = Answer {
-        answer: &answer,
+        answer,
         epoch: root.body().epoch().get(),
         crl_number: pins.seen.crl_number,
         now,
@@ -195,12 +217,12 @@ pub fn check(
         ask(&server.listings)?;
     }
 
-    let leaf = Certificate::decode(&answer.certificate).map_err(|_| Bad::Wrong)?;
-    let own = path(&leaf, &answer.ca_certificate, &anchor, now);
+    let leaf = leaf.as_ref().map_err(|bad| *bad)?;
+    let own = path(leaf, &answer.ca_certificate, &anchor, now);
     let own = match own {
         Ok(own) => own,
         // It is this node's own, for the right key, so the realm did give it.
-        Err(PathError::Dates) if is_for(&leaf, asked) && leaf.validity().not_after() < now => {
+        Err(PathError::Dates) if is_for(leaf, asked) && leaf.validity().not_after() < now => {
             return Err(Bad::Ended);
         }
         Err(_) => return Err(Bad::Wrong),
@@ -209,18 +231,19 @@ pub fn check(
     let named = matches!(
         own.lookup().principal, Some(principal) if principal == asked.node
     );
-    if !named || !is_for(&leaf, asked) {
+    if !named || !is_for(leaf, asked) {
         return Err(Bad::Wrong);
     }
 
     let staleness_s = tree.staleness_s().ok_or(Bad::Wrong)?;
     // Its proof was checked just now, for the wait.
-    let emergency = emergency_key(&answer)?;
+    let emergency = emergency_key(answer)?;
     let seen = tree.roots().seen();
     Ok(Checked {
         realm: Realm {
             id,
             root_certificate: answer.root_certificate.to_vec(),
+            key_number: seen.generation,
             crl_number: seen.crl_number,
             tree_certificate: seen.accepted,
             root: seen.root.map(|(epoch, hash)| (epoch.get(), hash.octets())),
@@ -232,7 +255,6 @@ pub fn check(
                 None => known.and_then(|realm| realm.registry),
             },
         },
-        key_number: seen.generation,
         certificate: answer.certificate.to_vec(),
         ca_certificate: answer.ca_certificate.to_vec(),
     })
@@ -264,6 +286,13 @@ fn seen(stored: &Stored) -> Seen {
     let Some(realm) = &stored.realm else {
         return nothing;
     };
+    // The root's own list goes on, whichever key signs the tree.
+    if !stored.knows_the_tree() {
+        return Seen {
+            crl_number: realm.crl_number,
+            ..nothing
+        };
+    }
     Seen {
         crl_number: realm.crl_number,
         accepted: realm.tree_certificate,

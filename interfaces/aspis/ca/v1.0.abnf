@@ -127,8 +127,12 @@ t-earlier-key--signature = t-earlier-key--signature---len *3693OCTET
 t-earlier-key--signature---len = len32
     ; constraint: at most 3693
 
+; asking
+t-asking = u16 uuid uuid t-asking--key
+t-asking--key = 32u8
+
 ; request
-t-request = t-request--genesis-key t-request--genesis-certificate t-request--signing-request u64 bool t-request--addresses t-request---tail
+t-request = t-request--genesis-key t-request--genesis-certificate t-request--signing-request t-request--asking u64 bool t-request--addresses t-request---tail
 t-request--genesis-key = t-request--genesis-key---len *2350OCTET
     ; constraint: exactly t-request--genesis-key---len octets
 t-request--genesis-key---len = len32
@@ -141,25 +145,29 @@ t-request--signing-request = t-request--signing-request---len *7168OCTET
     ; constraint: exactly t-request--signing-request---len octets
 t-request--signing-request---len = len32
     ; constraint: at most 7168
+t-request--asking = t-request--asking---len *3693OCTET
+    ; constraint: exactly t-request--asking---len octets
+t-request--asking---len = len32
+    ; constraint: at most 3693
 t-request--addresses = t-request--addresses---count *4t-address
     ; constraint: exactly t-request--addresses---count t-address elements
 t-request--addresses---count = count32
     ; constraint: at most 4
-t-request--earlier = %x00.07 t-request--earlier---len t-request--earlier---body
+t-request--earlier = %x00.08 t-request--earlier---len t-request--earlier---body
 t-request--earlier---len = len32
     ; constraint: in 12..6374
 t-request--earlier---body = t-earlier-key
     ; constraint: exactly t-request--earlier---len octets
 t-request---unknown = t-request---unknown-tag octets
-t-request---unknown-tag = %x00 %x08-FF / %x01-FF OCTET
-    ; constraint: at least 8
+t-request---unknown-tag = %x00 %x09-FF / %x01-FF OCTET
+    ; constraint: at least 9
 t-request---tail = tail-count *t-request---opt
     ; constraint: ascending tags
     ; constraint: exactly tail-count t-request---opt elements
 t-request---opt = t-request--earlier / t-request---unknown
 
 ; request, strict
-r-request = r-request--genesis-key r-request--genesis-certificate r-request--signing-request u64 bool r-request--addresses r-request---tail
+r-request = r-request--genesis-key r-request--genesis-certificate r-request--signing-request r-request--asking u64 bool r-request--addresses r-request---tail
 r-request--genesis-key = r-request--genesis-key---len *2350OCTET
     ; constraint: exactly r-request--genesis-key---len octets
 r-request--genesis-key---len = len32
@@ -172,11 +180,15 @@ r-request--signing-request = r-request--signing-request---len *7168OCTET
     ; constraint: exactly r-request--signing-request---len octets
 r-request--signing-request---len = len32
     ; constraint: at most 7168
+r-request--asking = r-request--asking---len *3693OCTET
+    ; constraint: exactly r-request--asking---len octets
+r-request--asking---len = len32
+    ; constraint: at most 3693
 r-request--addresses = r-request--addresses---count *4t-address
     ; constraint: exactly r-request--addresses---count t-address elements
 r-request--addresses---count = count32
     ; constraint: at most 4
-r-request--earlier = %x00.07 r-request--earlier---len r-request--earlier---body
+r-request--earlier = %x00.08 r-request--earlier---len r-request--earlier---body
 r-request--earlier---len = len32
     ; constraint: in 12..6374
 r-request--earlier---body = t-earlier-key

@@ -5,7 +5,7 @@
 //! certificate (ADR 0086, rules 10 and 11): the change of the operational
 //! key, the realm's emergency key, and the end of the node's identity.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 
 use aspis_crypto::{Zeroizing, composite, hash};
 use aspis_object_id::{ObjectId, Uuid};
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     Purpose, Row, Scheme,
+    asking::{self, Asked, Asking},
     emergency::{Emergency, EmergencyKey},
     scheme::Signature,
     succession::{self, EarlierKey, Succession},
@@ -84,21 +85,33 @@ impl<W: World, S: Scheme> Keys<W, S> {
         }
     }
 
-    /// `request`: a signing request by one of the two keys, in DER.
-    pub fn request(&mut self, which: Which) -> Result<Vec<u8>, ManageError> {
-        let request = self.try_request(which);
+    /// `request`: what one of the two keys signs for the CA on the node `ca`,
+    /// a signing request and which CA that is for.
+    pub fn request(&mut self, which: Which, ca: &Uuid) -> Result<Asked, ManageError> {
+        let request = self.try_request(which, ca);
         self.tell();
         request
     }
 
-    fn try_request(&mut self, which: Which) -> Result<Vec<u8>, ManageError> {
+    fn try_request(&mut self, which: Which, ca: &Uuid) -> Result<Asked, ManageError> {
         self.may_open()?;
         self.row_that(which).ok_or(ManageError::NoSuchKey)?;
-        let random = self.for_signature()?;
+        let random = [self.for_signature()?, self.for_signature()?];
         let row = self.row_that(which).ok_or(ManageError::NoSuchKey)?;
-        let request = self.with_key(row, |key| S::request(key, &random))?;
+        let node = self.slot.as_ref().ok_or(ManageError::Stopped)?.authority();
+        let public_key = self.row(row).ok_or(ManageError::NoSuchKey)?.public_key();
+        let said = Asking::new(*ca, node, public_key).encode();
+        let digest = hash::sha512(&said.ok_or(ManageError::NoSuchKey)?);
+        let asked = self.with_key(row, |key| {
+            let request = S::request(key, &random[0])?;
+            let asking = S::sign(key, &digest, asking::CONTEXT, &random[1])?;
+            Some(Asked {
+                request,
+                asking: *asking,
+            })
+        })?;
         self.may_answer()?;
-        Ok(request)
+        Ok(asked)
     }
 
     /// `succession`: what the node's earlier key says of its new one. It
@@ -321,15 +334,18 @@ impl<W: World, S: Scheme> Keys<W, S> {
         if new.authority() != *node {
             return Err(ManageError::OtherNode);
         }
+        let holds = |place: &Place<_>| match place {
+            Place::Key(entry) => entry.row.about().purpose != Purpose::Operational,
+            _ => false,
+        };
+        if self.places.iter().any(holds) {
+            return Err(ManageError::HasRealmKey);
+        }
         // A row that can't be read may hold a key of the realm. Whoever knows
         // that it doesn't can destroy it.
-        let may_hold = self.places.iter().any(|place| match place {
-            Place::Empty | Place::Destroyed => false,
-            Place::Unknown | Place::Damaged(_) => true,
-            Place::Key(entry) => entry.row.about().purpose != Purpose::Operational,
-        });
-        if may_hold {
-            return Err(ManageError::HasRealmKey);
+        let may_hold = |place| matches!(place, &Place::Unknown | &Place::Damaged(_));
+        if self.places.iter().any(may_hold) {
+            return Err(ManageError::UnreadableKey);
         }
         new.must_renew = true;
         // From here on nothing signs, unless it wasn't stored.

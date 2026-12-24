@@ -59,6 +59,16 @@ pub struct Keys {
     pub former: Vec<ObjectId>,
 }
 
+/// What a key signs to get its certificate (`request` of
+/// `aspis.keys.manage/1`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Signed {
+    /// The signing request, in DER.
+    pub request: Vec<u8>,
+    /// The key's signature under an `asking` of `aspis.ca/1`.
+    pub asking: Vec<u8>,
+}
+
 /// What the earlier key says of the new one, and what checks it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct EarlierKey {
@@ -84,8 +94,10 @@ pub enum KeyError {
     OtherRealm,
     /// The node has another authority.
     OtherNode,
-    /// It holds a key of the realm, or may.
+    /// It holds a key of the realm.
     HasRealmKey,
+    /// It has a row that can't be read, which may hold a key of the realm.
+    UnreadableKey,
     /// It can't take what it was given.
     Bad,
 }
@@ -180,6 +192,8 @@ pub enum Problem {
     OldKeyNumber,
     /// Something in the answer didn't hold.
     BadAnswer,
+    /// Certificates aren't in force at this node's date.
+    WrongDate,
     /// What the CA said.
     Ca(Refusal),
     /// The identity is tied to another realm.
@@ -213,6 +227,7 @@ impl Problem {
             Self::Keys => types::Problem::KEYS,
             Self::Storage => types::Problem::STORAGE,
             Self::Damaged => types::Problem::DAMAGED,
+            Self::WrongDate => types::Problem::WRONG_DATE,
         }
     }
 }
@@ -254,8 +269,8 @@ pub trait Outside {
     /// good.**
     fn certify(&mut self, realm: &RealmDomain, at: i64, which: Which) -> Result<Vec<u8>, KeyError>;
 
-    /// `request`.
-    fn request(&mut self, which: Which) -> Result<Vec<u8>, KeyError>;
+    /// `request`, for the CA on the node `ca`.
+    fn request(&mut self, which: Which, ca: &Uuid) -> Result<Signed, KeyError>;
 
     /// `succession`.
     fn succession(&mut self) -> Result<EarlierKey, KeyError>;

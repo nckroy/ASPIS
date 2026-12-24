@@ -19,6 +19,8 @@ pub(crate) struct Request<'a> {
     pub genesis_key: &'a [u8],
     pub genesis_certificate: &'a [u8],
     pub signing_request: &'a [u8],
+    /// The new key's signature that says which CA the request is for.
+    pub asking: &'a [u8],
     pub boots: u64,
     pub counted: bool,
     pub addresses: &'a [Address],
@@ -41,6 +43,7 @@ impl Request<'_> {
             genesis_key: bytes(self.genesis_key),
             genesis_certificate: bytes(self.genesis_certificate),
             signing_request: bytes(self.signing_request),
+            asking: bytes(self.asking),
             boots: self.boots,
             counted: self.counted,
             addresses: Seq::from(&addresses[..]),
