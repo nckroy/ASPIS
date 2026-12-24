@@ -3377,13 +3377,15 @@ const DISK_ERASE: Run = Run {
 /// The root server's line at the end of a boot with no entries.
 const BOOTED: &str = "boot complete: 0 entries";
 
-/// The same of a production boot: the entropy service (C21), the memory
-/// server (C83), the device manager (C20b), the display driver (C24), the
-/// name service (C23), the time service (C34a) and the IP server (C75). An
-/// entry counts only if it is ready in time. This node has no disk to store on.
-const PRODUCTION_BOOTED: &str = "boot complete: 7 entries";
-/// The same with a store: the storage server (C22) too.
-const PRODUCTION_STORES: &str = "boot complete: 8 entries";
+/// The same of a production boot: the entropy service (C21), the memory server
+/// (C83), the device manager (C20b), the display driver (C24), the name service
+/// (C23), the time service (C34a), the IP server (C75) and the network server
+/// (C29), which a node with one core leaves out. With a store there is the
+/// storage server (C22) too. An entry counts only if it is ready in time.
+fn production_booted(cores: u32, stores: bool) -> String {
+    let entries = 7 + u32::from(cores > 1) + u32::from(stores);
+    format!("boot complete: {entries} entries")
+}
 
 /// The runs, in order.
 const RUNS: &[Run] = &[
@@ -5862,7 +5864,7 @@ fn production_runs(which: impl Fn(&str) -> bool) -> Vec<String> {
 /// What every boot of a node says that has nothing to store on: it goes on,
 /// and nobody was asked for anything.
 fn without_a_store(mut o: qemu::Options) -> qemu::Options {
-    o.expect = Some(PRODUCTION_BOOTED.into());
+    o.expect = Some(production_booted(o.smp, false));
     let refused = [
         "disk key: ",
         "assphrase",
@@ -5964,7 +5966,7 @@ impl Node {
         let phrases = phrase::phrases(&self.phrase);
         o.flavor = Flavor::Production;
         o.work = Some(self.dir.clone());
-        o.expect = Some(PRODUCTION_STORES.into());
+        o.expect = Some(production_booted(o.smp, true));
         // The root server starts one after the other.
         o.order.extend(pairs(&[
             (KEY_FROM_STUB, GATE_OPEN),
