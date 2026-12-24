@@ -60,7 +60,7 @@ What is new:
 - **ARP** (RFC 826), with the checks of RFC 5227. RFC 826 lets any ARP message change a neighbor's card. ASPIS asks at the old card first, as it does for IPv6. A request is answered without storing who asked.
 - **Echo replies,** and no other ICMP message.
 - **DHCPv4,** which is the largest piece.
-- **A second pseudo-header** for UDP's checksum. A UDP datagram without a checksum is legal in IPv4 (RFC 768) and is taken. What ASPIS carries over UDP checks itself.
+- **A second pseudo-header** for the checksums of UDP and TCP. TCP is there for the time client's flow alone, as with IPv6 ([0089](../decisions/0089-node-networking.md), rules 1 and 2): Network Time Security begins with a TCP connection to port 4460. A UDP datagram without a checksum is legal in IPv4 (RFC 768) and is taken. What ASPIS carries over UDP checks itself.
 
 **What is dropped, and counted:** fragments, a header with options, a packet from `0.0.0.0/8`, `127.0.0.0/8`, `224.0.0.0/4` or `240.0.0.0/4`, one from an address of ours, and one to a broadcast or a group, but for an answer of DHCPv4.
 
@@ -82,10 +82,12 @@ What is new:
 
 Calls go over IPv4 as soon as the IP server and the locator know it. They need no tunnel, if the nodes reach each other.
 
-- **The order of tries** is in [the tunnel's note](reaching-the-realm.md#6-which-way-a-call-goes). IPv6 comes before IPv4, as RFC 10076 has it. The next address is tried after about a second, and not after 6. A network whose IPv6 is broken beside IPv4 that works is common, and today it would use up most of the 10 seconds that a first call may take.
+- **The order of tries** is in [the tunnel's note](reaching-the-realm.md#6-which-way-a-call-goes). IPv6 comes before IPv4, as RFC 10076 has it. The next address is tried a second after the last try began, whatever came back, and not after 6 seconds of silence. A network whose IPv6 is broken beside IPv4 that works is common, and today it would use up most of the 10 seconds that a first call may take.
 - **Many nodes can share one IPv4 address,** behind one router. The network server lets one address begin one handshake at a time ([0093](../decisions/0093-the-secure-rpc-transport.md), rule 8). So for IPv4 it counts the address together with the port. The totals stay, and strangers still have one place together.
 - **An address that a translator made up is worthless later.** 0093, rule 10 said that a node can be dialed where it came from. Behind a translator that holds while the connection stands. So the locator keeps such an address only if the node lists it itself.
-- **A private address can be somebody else's.** `192.168.1.10` in the registry's list may be another machine where the caller is now. It has no certificate of the realm, so the try fails and nothing else happens. But that machine learns that somebody looks for an ASPIS node.
+- **So a node behind a translator is a stranger each time that it dials directly.** It comes from its router's address, and the node that it calls doesn't know that one. All strangers share one place for a handshake, and one hostile machine on the internet can keep it busy for as long as it likes. Then every laptop that dials a home node's open port is shut out on that way. This is the price of counting by address, and it is accepted here. **The tunnel is the remedy:** handshakes through it have places of their own (0093, rule 8). Between C89 and C90 there is no remedy. Another would be a token that a node gives its peer after a good handshake, and that opens a known place from any address. It isn't planned.
+- **A private address can be somebody else's.** `192.168.1.10` in the registry's list may be another machine where the caller is now. It has no certificate of the realm, so the try fails and nothing else happens. But that machine learns that somebody looks for an ASPIS node. If the subnet is the same as at home, the node can't tell the difference, and the try costs a second before the tunnel's turn.
+- **It can also be the caller's own.** Then it is left out of the list, and the lease stays ([section 9](#9-what-a-liar-on-the-link-gains)).
 
 ## 6. Networks with NAT64
 
@@ -94,13 +96,19 @@ Some networks have IPv6 alone, and a translator for the IPv4 world. A node there
 - **The IP server does it, and its clients notice nothing.** A client sends to a mapped address. The server puts the IPv4 address behind the network's prefix (RFC 6052), and sends IPv6. An answer goes the same way back.
 - **The prefix** comes from the router's announcements (RFC 8781). RFC 9872 recommends this way. If none was announced, the well-known `64:ff9b::/96` is tried.
 - **Only when the node has no IPv4 address.**
+- **Only an answer is turned back.** The server gives a client an IPv4 address in the mapped form only if that client's flow sent to this address. Everything else from behind the prefix stays an ordinary IPv6 packet, with its IPv6 address. Otherwise somebody could send from `64:ff9b::7f00:1` and reach a client as `127.0.0.1`, or as a neighbor with a private address. That is what [section 2](#2-one-address-type) forbids on the wire. It also means that a prefix which covers a real IPv6 peer changes nothing for that peer. The server remembers the last few such addresses of each flow. How many is C89's.
+- **The address inside passes every check of an IPv4 packet,** and must be a global one, when it goes out and when it comes back. RFC 6052, section 3.1 demands that for the well-known prefix. ASPIS does it with every prefix, so a private IPv4 address behind a network's own prefix can't be reached.
+- **A prefix that covers an address or an on-link prefix of the node, its router or a name server is refused.** Anybody on the link can announce one.
 - **DHCPv4's option 108,** by which a network says that it would rather give no IPv4 address (RFC 8925), may be asked for only once this works.
 - A program that insists on an IPv4 address of its own needs more, a translator on the node (464XLAT). That isn't planned.
 
 ## 7. The time, and people's programs
 
 - **The time from public servers** works only over IPv6 today ([0088](../decisions/0088-time-on-a-node-and-between-nodes.md), rule 11). Many homes have IPv4 alone. There the founding node gets no date without a person, so this is IPv4's first real use on one node. The client asks for both kinds of address, and takes servers named by an IPv4 address. Servers with a private address are refused, as the IPv6 rule already has it.
-- **POSIX programs** get `AF_INET` beside `AF_INET6` from the network stack server (C43). [0012](../decisions/0012-posix-compatibility-layer.md) says so now. An `AF_INET6` socket that takes IPv4 callers in the mapped form is ordinary POSIX behavior, and the switch `IPV6_V6ONLY` turns it off.
+- **POSIX programs** get `AF_INET` beside `AF_INET6` from the network stack server (C43). [0012](../decisions/0012-posix-compatibility-layer.md) says so now. An `AF_INET6` socket that takes IPv4 callers in the mapped form is ordinary POSIX behavior, and the switch `IPV6_V6ONLY` turns it off. **What a program expects beyond that, and C43 owes:**
+  - **`127.0.0.1`,** and all of `127.0.0.0/8`, inside the network stack server, as `::1`. It never reaches the IP server or the wire, and a packet from the wire with such an address is dropped (section 3).
+  - **Names that lead to IPv4 addresses.** Programs ask for both kinds, and `localhost` is answered on the node. ASPIS has no resolver for programs yet, for either family (0089, rule 8), so C43 needs one.
+  - **Broadcast and multicast: not in the first version.** Sending to such an address, or joining a group, is an error that the program sees, and not silence. So programs that look for devices on the local network don't work at first.
 - **Browsers at the edge** of a realm (C52) come over IPv4 too. [D117](design-backlog.md#m7-workloads-and-discovery) asks how.
 
 ## 8. What the first version leaves out
@@ -110,7 +118,7 @@ Some networks have IPv6 alone, and a translator for the IPv4 world. A node there
 | Putting fragments together. RFC 1122, section 3.3.2 asks for it | State that strangers can fill. The same departure as for IPv6 (0089, rule 17) |
 | ICMP errors, redirects, "fragmentation needed" | They can be forged. QUIC measures the path itself |
 | Options in the header | Nobody needs them, and many routers drop them |
-| Multicast, and so IGMP | Nothing joins a group |
+| Multicast, and so IGMP, and broadcast but for DHCPv4 and ARP | None of ASPIS's own servers needs them. People's programs get an error ([section 7](#7-the-time-and-peoples-programs)) |
 | Routes from DHCPv4 (option 121) | A client that doesn't ask for them ignores them (RFC 3442). A few networks with unusual routes need a fixed gateway |
 | Option 114, the address of a captive portal | There is no browser to open it with |
 
@@ -122,14 +130,14 @@ DHCPv4 has no protection that anybody uses. One lie gives a node its address, it
 - **Watching and stopping.** The liar sees which addresses the node talks to, and can drop packets. Whoever owns the router can do that anyway.
 - **IPv6 stays as it was.** Nothing that DHCPv4 says changes an IPv6 address or route.
 - **The tunnel's inside stays as it was.** The IP server never sees an inner address, so no route and no subnet can pull inner packets out ([the tunnel's note, section 14](reaching-the-realm.md#14-where-it-sits-on-a-node)).
-- **A lease can hide a peer** by giving the node that peer's address. 0089, rule 3 has the answer for DHCPv6, and it holds here: no server may give an address that a datagram waits for, a name server's or a fixed gateway's.
+- **A lease can hide a peer** by giving the node that peer's address. For IPv6 the node gives such a lease up as soon as it sends to the peer (0089, rule 3). **For IPv4 that holds for public addresses alone.** Two private networks often use the same address by chance: a hotel may well give the laptop `192.168.1.10`, which is the founding node's at home. If the laptop then gave its lease up, it would have no IPv4 address until the link goes down, and perhaps no tunnel. So it keeps the lease and leaves that one address of the peer out. A liar who does this on purpose hides one private address, and the tunnel is still there.
 
 ## 10. The order, and the size
 
 1. **Now, in words and limits only:** section 11. It costs little before the interfaces are published, and a new version of each afterwards.
 2. **IPv4 in the IP server:** header, ARP, conflict check, echo, a fixed address, DHCPv4, one router. **This is all that the tunnel's outside needs.**
 3. **Calls between nodes over IPv4.**
-4. **The time client.**
+4. **The time client,** with TCP segments for its flow.
 5. **NAT64,** and then option 108.
 6. **`AF_INET`,** with C43.
 
@@ -142,7 +150,7 @@ Steps 2 to 5 are C89. **The recommendation is to build it right after the first 
 Running tracks finish as they are. They leave these doors open, before anything is published:
 
 - **No text says that ASPIS never speaks IPv4.** An address is "an IPv6 address, or an IPv4 address in its mapped form".
-- **Room for more addresses:** 12 in the `state` of `aspis.net.udp`, where it is 9; 8 for a node in `aspis.ca`, `aspis.identity` and the locator, where it is 4. A node with two IPv6 addresses, two IPv4 addresses and two inner ones already has 6.
+- **Room for more addresses:** 12 in the `state` of `aspis.net.udp`, where it is 9; 8 for a node in `aspis.ca`, `aspis.identity` and the locator, where it is 4. A node on a network with two IPv6 prefixes can have two addresses there, a private IPv4 address, and the public one that a person entered for a forwarded port. That is 4 already, and a fixed IPv6 address makes 5. Its inner addresses are computed and not listed, but the locator holds up to two of them as well.
 - **`aspis.net.udp` isn't published before IPv4 has used it.**
 - **The check for "an address that a node can have" is in one place.** It is in `crates/net`, and copied in `crates/node-identity` and the fuzz harness. Whoever touches a copy makes it the one function.
 - **No new code takes an address for a node's name,** counts nodes by address, or assumes that every node can be dialed.
@@ -154,8 +162,8 @@ Running tracks finish as they are. They leave these doors open, before anything 
 ## 12. Tests
 
 - **`net-frame`, `net-stack` and `net-settings`** get IPv4, with `smoltcp`'s IPv4 features as the oracle. DHCPv4 gets a target like `net-dhcp`, with a second reader.
-- **The seeded model** gets hosts that speak IPv4, a DHCPv4 server that lies, and translators.
-- **The link peer** gets ARP, DHCPv4 and their lies, and a router with NAT64.
+- **The seeded model** gets hosts that speak IPv4, a DHCPv4 server that lies, translators, and a lease whose address a peer also lists: a private one stays, and a public one goes.
+- **The link peer** gets ARP, DHCPv4 and their lies, and a router with NAT64. Its lies there: packets from behind the prefix with loopback, private and group addresses inside, one from a global address that nobody sent to, and a prefix that covers the node's own network or a real IPv6 peer.
 - **QEMU's own network** offers IPv4 and should have a DHCPv4 server, which nobody in this project wrote. DHCPv6 never had that. It wasn't tried yet.
 - **A translator between two nodes,** which forgets after 30 seconds and changes ports, for C40 and C90.
 
@@ -175,6 +183,7 @@ Running tracks finish as they are. They leave these doors open, before anything 
 - **A random card address for each network** (D64).
 - **How large a subnet a server may name.** 0089, rule 19 takes 8 to 32 bits. Clouds that give a single address, `/32`, with a router outside it, are to be tried with C81.
 - **Which name servers get the three places** when both families offer some. For now those of DHCPv4 come after those of DHCPv6, and the last place stays a router's.
-- **How long the wait before the next address is.** About a second is a guess. A handshake takes seconds in QEMU, and nobody has measured one on hardware.
+- **How long the wait before the next address is, and how many tries run at once.** A second and four are guesses. A handshake takes seconds in QEMU, and nobody has measured one on hardware.
+- **Whether a peer behind a translator gets a token** that opens a known place ([section 5](#5-calls-between-nodes)), or the tunnel is enough.
 - **Whether the IP server's share and memory suffice.** ARP is a broadcast, so every machine's questions on a link now reach the server.
 - **Whether a node lists its private IPv4 addresses in the registry.** For now yes: they are what helps at one site.

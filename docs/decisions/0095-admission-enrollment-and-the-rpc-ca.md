@@ -33,7 +33,7 @@ Claude drafted this record. **Its choices are Claude's defaults, except these an
    | The realm's fingerprint | 64 digits | The founding node | The new node | A false realm from catching the node |
    | The tree's key number | 1 in a realm that was never repaired, and up to 10 digits after a repair | The founding node | The new node, as the lowest that it accepts | A founding node from before a repair that still runs. It has the same fingerprint |
 
-   - The new node is also given the realm's domain and one or more addresses. If it reaches the founding node only through a hub, it gets an invitation too: the hub, and a tunnel key for one use, which is a secret ([0102](0102-a-tunnel-to-the-realm.md), rule 8, proposed). How people hand all this over is C76's.
+   - The new node is also given the realm's domain and one or more addresses. If it reaches the founding node only through a hub, it gets an invitation too: the hub, and a tunnel key for one use, which is a secret ([0102](0102-a-tunnel-to-the-realm.md), rule 8, proposed). A node that is already in the realm can get one as well, to register a new tunnel key. How people hand all this over is C76's.
    - **The number isn't optional.** An old founding node has working keys and a list of revocations that doesn't name it, so it passes every other check. A node that nobody told of a repair stays with the old one for as long as that runs.
    - **The registry shows no list of nodes that wait.** Anybody could fill it, and somebody would approve from the list instead of from the node's own screen.
 
@@ -60,7 +60,7 @@ Claude drafted this record. **Its choices are Claude's defaults, except these an
    - A node is approved, and then active. It can be stopped and go on, and it can be removed, which is for good. Its own store has only what the tree has no field for, so a saved copy of the tree is enough to bring it back.
    - Registry and CA are one program, because a node becomes active in the same change that records its certificate.
    - Removing an account ends that account and nothing else. The registry then lists what it had passed on. Removing a node never uses the marker for its whole authority, since the founding node's authority also made the first administrator.
-   - It keeps the addresses that nodes gave, and their tunnel keys, and only nodes of the realm may read them. A node can replace its tunnel key (0102, rule 7).
+   - It keeps the addresses that nodes gave, and their tunnel keys, and only nodes of the realm may read them. A node can replace its tunnel key. The registry refuses one that any other node, hub or invitation has or had, at enrollment as at a replacement (0102, rule 7). It also keeps the list of hubs, and reminds an administrator of an invitation that has ended at a hub that isn't a node (0102, rule 8).
    - Nobody can remove the last administrator, and the registry can't remove its own node.
    - 32 nodes at most, for the room in the audit log. The number is to be fixed once a log entry was measured.
 

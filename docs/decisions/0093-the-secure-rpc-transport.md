@@ -73,7 +73,10 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
 8. **What a stranger can use up is small.** *Built.*
    - A first packet from an address without a valid token gets a Retry, and nothing is kept for it.
    - At most 6 handshakes run at once: 2 that this node dialed and 4 that came. Of those 4, one is for strangers, and 3 are for known nodes: those that the locator has at the address that the handshake comes from. One address has one handshake at a time, and begins one every 2 seconds. So does one known node, wherever it comes from. All strangers together have one, and begin one every 2 seconds.
-   - *With IPv4, not built:* there an address counts together with its port, since many nodes can share one address behind a router. The totals stay ([0089](0089-node-networking.md), rule 19, proposed). All this holds inside a tunnel too ([0102](0102-a-tunnel-to-the-realm.md), rule 1, proposed).
+   - *With IPv4, planned for C89:* there an address counts together with its port, since many nodes can share one address behind a router. The totals stay ([0089](0089-node-networking.md), rule 19, proposed).
+   - *Several addresses of one node, planned for C89:* **they are one attempt, with one of the 2 places for dialing.** The next address is tried a second after the last try began, whatever came back, unless a handshake is finished. Up to 4 tries of an attempt run at once. If a fifth begins, a direct one ends, first one that heard nothing. The first that is finished wins. Today a try that got one packet holds its place for 60 seconds, and the next address waits.
+   - *With a tunnel, planned for C90:* **handshakes that come through it have places of their own,** 2 for each hub, and one at a time for each inner address. They take none of the 4 above, and an inner address, which anybody can work out, makes no node known. A node may have one handshake there and one directly at the same time. A first call through the tunnel (rule 6) has one of these places ([0102](0102-a-tunnel-to-the-realm.md), rules 5 and 6, proposed).
+   - **These places cost memory,** and rule 9's heap has little to spare. C89 and C90 measure it again, and enlarge the heap or take fewer.
    - **A place is a node's and not an address's,** so a bad node with many addresses has one place. **When the tree refuses a node that was let in, the locator no longer counts it as known.** A node whose handshake is refused keeps what it had, because anybody can show an old certificate of a good node.
    - **Over these limits the node is silent,** so the client asks again by itself.
    - One signature is asked for at a time.
@@ -81,6 +84,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    - A handshake message has at most 4 KiB, a chain of certificates at most 9 of them, and all handshake octets of an end 32 KiB.
    - **A first call (rule 6) has the strangers' one place** until it is over. A known node gives up its own place for it. After the handshake the request must be whole within 10 seconds, and all is over after 60. At the end that makes the call, it takes one of the 2 places for dialing.
    - **A stranger with a real address can keep the one open place busy.** Known peers and the node's own dialing go on. So a node that this one has never met, and that nobody configured, may have to wait for as long as that goes on, or be dialed from here.
+   - **With IPv4 that is also true of every node behind a translator,** each time that it dials another node directly. It comes from the router's address, which isn't among its own, so the locator doesn't know it (rule 10), and it is a stranger until its certificate was seen. One hostile machine on the internet can shut all of them out on that way. **The remedy is the tunnel,** where they have places. Between C89 and C90 there is none. A token that a node gives a peer after a good handshake, and that opens a known place from any address, would be another. It isn't planned, and [D177](../design/design-backlog.md#m6-a-console-you-can-log-in-to) has it.
 9. **The limits of a connection.** *Built. None is part of the protocol, and each is one constant.*
 
    | Limit | Value |
@@ -94,7 +98,7 @@ Claude drafted this record. **Its choices are Claude's defaults. The project own
    | A datagram's payload | 1,200 octets, then probed up to 1,452 |
    | Packets remembered until the peer has them | For each of QUIC's three packet number spaces, 128 that ask for an acknowledgment and the last 64 that don't. At 128, only probes are sent |
    | Pieces of streams, for a connection | 512 after neighbors are joined, and 32 KiB that only small pieces keep alive. Over it, the connection ends |
-   | After an attempt to connect fails | 1 s, doubling to 60 s |
+   | After an attempt to connect fails | 1 s, doubling to 60 s. With C89 an attempt fails when all addresses have, and the wait ends when the node's own addresses change or a tunnel comes up |
 
    - **The bound on pieces counts all of a connection's streams together.** quinn counts each stream alone, so that one peer could make a connection keep 5.8 MiB. Now the most that was measured is 0.5 MiB. A peer that means well makes about 55 gaps when it loses every other packet of a full window.
    - **The bound on remembered packets is ours too.** quinn bounds the octets that are on their way, and not how many packets they are in. A peer that acknowledged nothing could fill the heap, even a stranger during its handshake.
