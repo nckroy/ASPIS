@@ -24,7 +24,7 @@ Accepted records constrain the answers:
 - **The genesis slot** is one of three records that the system volume keeps without an ID. The storage server commits it and never reads it ([0077](0077-the-object-store-and-the-storage-servers.md), rule 4).
 - **Shared servers are passive where they can be:** they run on their caller's processor time. A record says why one can't be ([0051](0051-scheduling-timers-and-deadlines.md), rule 3).
 
-Building it showed these numbers, on a developer's laptop. Nothing was measured on the target yet.
+Building it showed these numbers, on a developer's laptop.
 
 | What | Size or time |
 |---|---|
@@ -34,6 +34,15 @@ Building it showed these numbers, on a developer's laptop. Nothing was measured 
 | A row of the key table | 2,848 octets, or 2,866 with a date |
 | The file of a saved root key (C35, C85) | 2,879 octets |
 | An open key in memory | about 159 KiB |
+
+In QEMU on the same laptop, on 2026-12-24, with a client that waits for each answer. Nothing was measured on a board.
+
+| What | 4 cores | 1 core |
+|---|---|---|
+| A signature, with 12% of a core as in the boot tests | 256 to 566 ms | 251 to 436 ms |
+| A signature, with production's 4%, before the clearing of the stack was made faster | 950 to 1,160 ms | not measured |
+| A real search with 4% of a core, two each | 23.6 and 27.3 s | 36.9 and 5.0 s |
+| From the service's start to the node's identity, with a real search | 24.7 s | 37.4 s |
 
 The options considered:
 
@@ -46,17 +55,17 @@ Claude drafted this record. **The project owner decided two things in it,** on 2
 
 ### What is built
 
-C25's work has six steps. The first two and the interface files of the third are built, and tested on the host. **No key service runs on a node yet, and no node has made a genesis key.**
+C25's work has six steps, and the first four are built. **A node in QEMU makes its keys at its first boot, and signs with the same keys after the service, the storage server or the node has started again. Only test images have the key service so far:** production's table has no entry for it yet. **The genesis slot isn't sealed,** and has to be before a node keeps an identity that anybody relies on (rule 6).
 
 | Step | What | State |
 |---|---|---|
 | 1 | The clearing allocator and the records: rules 2 to 7 and 15 | Built |
 | 2 | The service's logic, against models of all that is outside it: rules 8 to 11, 13 and 14 | Built |
 | 3 | The interface files of rules 11 and 12 | Built, unpublished |
-| 3 | The storage server's half of rule 12 | Waits for the storage server (C22) |
-| 4 | The program: its threads, its memory, its place in the boot manifest (rules 1, 8, 14, 15 and 16) | Waits |
-| 5 | Restores and a real search, on a node in QEMU | Waits |
-| 6 | The gates of rule 18, and the edits of accepted records | Waits |
+| 3 | The storage server's half of rule 12 | Built, in test images |
+| 4 | The program, `programs/key-service`, and `crates/key-sessions` between the logic and the other servers (rules 1, 8, 11 and 13 to 16). It serves `aspis.keys` and `aspis.keys.manage` | Built, in test images |
+| 5 | Restores, copies and resumes on a node, and a test with a real search. Real searches were run by hand alone | Waits |
+| 6 | The gates of rule 18, and the edits of accepted records | Waits, but for the edits that the running service needs |
 | C35 | The realm's root key for one session: its file, its logic and its interface file (rule 11). `public_key` of `aspis.keys.manage` (rule 11) | Built, unpublished. The ceremony's run uses both, on the host |
 
 ## Decision
@@ -176,17 +185,19 @@ C25's work has six steps. The first two and the interface files of the third are
     - **The saved file** is `root_file` of `aspis.keys.record/1`, 2,879 octets: the format's version, the algorithm, the protection, the root's generation, the realm's ID, the public key, a nonce, and the private key with the emergency secret behind it, encrypted as one text with ChaCha20-Poly1305 as in a row (rule 4). Every other octet is authenticated. **The recovery key is 32 random octets from physical entropy.** Whoever has it and the file has the realm's root key, and can open the encrypted copies of the realm's crashed servers. With a copy of a storage server, that opens a node's disk ([0098](0098-encrypted-copies-of-crashed-servers.md), rule 12, proposed). Without the recovery key the file is worth nothing. **So the two must be kept apart.** How is the ceremony's.
     - **The emergency secret goes with the root key everywhere** (C85): it is drawn, sealed, checked and erased with it. `make` and `open` also answer with the SHA3-256 of its public key. After the `end` of a key that is saved, whether it was made here or opened from its file, the service keeps that public key in memory, for `certify_node` (rule 10).
     - **There is one root key at a time, and it belongs to one client.** Everybody else hears `busy`. The key, the staging area, the encrypted file and the recovery key are erased together: by `end`, when the client has no session left, after 3 hours, when the machine was resumed ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), when the service stops or fails, and at a shutdown.
-    - The logic is built, and tested on the host. All of this is Claude's default. The program doesn't serve it yet.
+    - The logic is built, and tested on the host. All of this is Claude's default. The program doesn't serve it yet. The pieces of `fill` have up to 768 octets, for which a server needs room for long requests. The program has none, so C35 either gives it that room or makes the pieces shorter, as rule 12 has them.
     - `status` also gives the realm that the identity was certified for, if any, whether a root key is there (C35), and the SHA3-256 of the slot's emergency public key, if it has one (C85). And it gives the count of starts, whether this start is in it, and the authority that the node had before. A renewal needs them ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 8).
 12. **The slot has an interface of its own,** `aspis.store.genesis/1` (`0x0217`), which the storage server serves to the key service alone.
     - **The record goes through in pieces** of at most 688 octets, which fit a message whatever its header carries. `put` fills a staging area, in order. `replace` and `renew` take effect only if the length is what was filled, and clear it.
     - **There are two ways to change the slot, so that no counter of an authority ever goes back.** `replace` touches no counter. `renew` stores a new identity and starts its authority's counter in one change, and refuses an authority that has a counter already. After a crash there are both or neither.
-    - Both write over the disk's two copies of the slot before they return.
-    - `facts` says whether the volume has a counter of any authority, and gives the disk's serial number. If the disk's driver doesn't answer, it fails. It never says "none" for "not known".
-    - **The pieces hold private keys.** Both sides clear every buffer that one went through, and the storage server its staging area, also when a session begins or ends. No server prints a request of this interface.
-    - Only the interface is built. The storage server's half is C22's and C25's.
+    - Both write over the disk's two copies of the slot before they return. **If a change fails halfway, nobody knows what the slot holds.** The storage server then refuses `read` too, until it has started again and found out.
+    - `facts` says whether the volume has a counter of any authority, and gives the disk's serial number. If the disk's driver doesn't answer, it fails with `unknown_serial`. It never says "none" for "not known".
+    - **The pieces hold private keys.** Both sides clear every buffer that one went through, and the storage server its staging area: after each change, whatever came of it, when a client starts over, when the session that filled it ends or another begins, and at a stop. No server prints a request of this interface.
+    - **The interface's name on a grant isn't enough.** The storage server serves the slot only to a grant whose role is `0x0204`, the number of `aspis.keys`.
+    - A commit is never repeated on another run of the storage server, which doesn't have what was written before it, and would report as done what isn't.
 13. **No wait is without a limit, and no outcome is guessed.**
     - A call to the entropy service may take 5 seconds, and one to the storage server 60. These limits are the service's own. A client's deadline never becomes one, or a client in a hurry could leave a change half known. If the client's deadline has passed, only the answer is dropped.
+    - **All calls of one turn of the thread take 45 seconds at the most together,** whatever each may take. A turn is a client's request with the service's own work after it. The root server asks every server whether it still answers ([0082](0082-supervision-of-system-servers.md), rule 7), and this one has 110 seconds for that: more than two turns, and less than the 120 after which the watchdog resets the node.
     - **While a call to the storage server waits, nobody gets a signature,** since one thread does it all. Such calls come at a start and with a change of a key, a few times in a node's life. A storage server that didn't answer is then left alone for ten times as long as it was waited for.
     - **A change that nobody answered for is read back** before any other is made. The client hears `unfinished`, and the key concerned doesn't sign until the outcome is known. A refusal such as `storage_offline` says that nothing changed.
 14. **A start has five states, and no other server's start waits for a key.**
@@ -207,11 +218,12 @@ C25's work has six steps. The first two and the interface files of the third are
     - **Types that hold a secret** clear themselves, and print `..` for it. So do the types that the compiler generates for the interface definition language (IDL): a field marked `[sensitive]` never prints its value.
     - No error and no line in the log carries a secret.
     - **A recovery key has a short, read-only method of its own,** so that it lies in no shared buffer and no answer that is kept for a repeat. The program clears each buffer that it goes through.
-    - An open key is a value of about 35 KiB that moves over the stack while it is opened. So the program wipes its stack after it opens keys, as the searching thread does after a search. The program is step 4's.
-    - `Keys::clear()` forgets every key at once, for an orderly shutdown. C72 calls it. It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
-16. **Its place on the node.** All of this waits for the program:
-    - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. If the storage server ends while the service reads or writes the key table, the service ends too, so C73 restarts the two together. That needs nobody at the keyboard: the storage server gets the disk's key again at each of its runs ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 6). Only a restart of the node waits for a person.
-    - It is never debugged. **Nor are the storage server and the disk's driver,** since the slot passes through their memory, and the storage server has the disk's key. The disk's driver sees no other data of the volume in the open. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
+    - An open key is a value of about 35 KiB that moves over the stack while it is opened. So the program wipes its stack after all work with a key, as the searching thread does after a search. The first goes 308 KiB deep and wipes 400, the second goes 230 KiB deep and wipes 320. Both depths were measured by hand, in QEMU. A test key's search goes only 78 KiB deep, so **no test shows when a real one has grown past what is wiped.**
+    - `Keys::clear()` forgets every key at once, for an orderly shutdown. The program calls it when it is told to stop ([0081](0081-shutdown-reboot-and-power.md), rule 4). It may write the slot once ([0087](0087-restores-copies-and-a-nodes-new-authority.md), rule 7), so it can take as long as the storage server is waited for.
+16. **Its place on the node.** All of this is built, in test images:
+    - It has two threads. The one that serves has core 2, priority 130 and 4% of the core, below the servers that it calls and at or above its clients. The one that searches has core 3, priority 40 and 4%. Its heaps are 1 MiB and 256 KiB. The boot tests give the first thread 12%, so that they take less time.
+    - Its restart class is "restart", and it is critical ([0082](0082-supervision-of-system-servers.md), rule 1). The stored keys come back by themselves, and clients bind again. Whenever the storage server's run ends, the service's ends too, and the two start again together. The service has the storage server's objects mapped, and a new run reads what is on the disk, so it can't go on with an old state. Only the first run in a boot counts the node's start. That needs nobody at the keyboard: the storage server gets the disk's key again at each of its runs ([0097](0097-a-nodes-keys-and-disk-are-sealed-under-a-passphrase.md), rule 6). Only a restart of the node waits for a person.
+    - It is never debugged. **Nor are the storage server and the disk's driver,** which the manifest says with `never_debug` ([0073](0073-the-root-server-and-the-boot-manifest.md), rule 2), since the slot passes through their memory, and the storage server has the disk's key. The disk's driver sees no other data of the volume in the open. If one of them crashes, its memory is copied, encrypted, as [0098](0098-encrypted-copies-of-crashed-servers.md) (proposed) says. A copy of the key service can hold the node's keys. The key service isn't copied while a root key's session is open (its rule 1).
     - The search runs on a core where no untrusted program has a share, core 3 if there are four. Nothing untrusted runs before C49. On a node with one core C49 must pause such programs while a search runs. The cache that the Raspberry Pi 4's cores share is a known gap.
 17. **Not here yet.**
     - **Keys of programs.** The project owner's direction of 2026-12-19 is that the key service makes them ahead of need, keeps them in memory, and signs for the program ([D58](../design/design-backlog.md#m4-a-founding-node-with-an-identity)). **On 2026-12-22 the project owner decided that this is final** (Q8). C49 builds it. Nothing in the rules above depends on it.
@@ -228,13 +240,14 @@ C25's work has six steps. The first two and the interface files of the third are
 - **A lost slot is a lost identity.** Nothing else holds the genesis key. The node then takes a new one, and enrolls again ([0087](0087-restores-copies-and-a-nodes-new-authority.md)).
 - **One process holds every key of the node.** A bug in it reaches them all. It parses only its three records, its clients' small requests and its servers' answers.
 - **An unknown state of the slot stops the node's identity for that boot.** That is the safe side: it can be repaired by hand, and a wrong write can't.
-- **Tested on the host alone.** The logic runs against models of the entropy service, the storage server and the search: a crash at each of 127 operations of one node's life, and 1,000 seeded lives for each change, with a client that asks for a signature by every key between any two operations. The root key's sessions run through every order of four of 13 events, from two states, and 500 seeded runs of 40. Times under emulation, the heap's size on the target, and every message between real servers are untested.
-- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and five interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). [0021](0021-entropy-before-keys.md), [0036](0036-qemu-configuration-and-test-builds.md), [0073](0073-the-root-server-and-the-boot-manifest.md) and [0082](0082-supervision-of-system-servers.md) change when the service runs. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key. Q8's answer changes that, and they don't say so yet.
+- **Tested in QEMU:** a first boot and a second one of the same disk, a restart of the service and of the storage server, and a node without physical entropy, on 1, 4 and 8 cores, with test keys ([0036](0036-qemu-configuration-and-test-builds.md), rules 5 and 6). The clients verify each signature themselves.
+- **Tested on the host alone:** all else. The logic runs against models of the entropy service, the storage server and the search: a crash at each of 127 operations of one node's life, and 1,000 seeded lives for each change, with a client that asks for a signature by every key between any two operations. The root key's sessions run through every order of four of 13 events, from two states, and 500 seeded runs of 40. The messages to the two servers run against false ones, which lose answers and start again at each call. Not shown on a node: a restore, a copy, a resume, and more than one client at a time. No time was measured on a board.
+- **Accepted records change with this one:** [0070](0070-the-object-id-format.md), rules 3 and 5 (the class `key`, and five interface numbers), and [0069](0069-cryptography-libraries.md), rules 5 and 6 (the allocator, and how a record names its algorithm). Now that the service runs, so do [0021](0021-entropy-before-keys.md), rules 5 and 6, [0036](0036-qemu-configuration-and-test-builds.md), rules 2, 5, 6 and 8, [0069](0069-cryptography-libraries.md), rules 3 and 5, [0073](0073-the-root-server-and-the-boot-manifest.md), rule 2, [0077](0077-the-object-store-and-the-storage-servers.md), rules 4 and 10, [0078](0078-the-realm-namespace-and-path-resolution.md), rule 11, and [0082](0082-supervision-of-system-servers.md), rules 2 and 7. [0015](0015-jwt-tokens-and-oidc-identity.md), [0022](0022-spiffe-and-wimse-workload-identity.md), [0025](0025-twelve-factor-app-contract.md) and [0026](0026-realm-as-cloud-provider.md) say that a program holds its key. Q8's answer changes that, and they don't say so yet.
 
 ## References
 
 - [0001](0001-object-identifiers.md), [0003](0003-hybrid-post-quantum-cryptography.md), [0021](0021-entropy-before-keys.md), [0029](0029-founding-node-self-signed-certificate.md), [0051](0051-scheduling-timers-and-deadlines.md), [0069](0069-cryptography-libraries.md), [0070](0070-the-object-id-format.md), [0076](0076-the-entropy-service.md), [0077](0077-the-object-store-and-the-storage-servers.md), [0083](0083-the-certificate-profile-and-its-library.md), [0084](0084-the-authorization-trees-format.md), [0087](0087-restores-copies-and-a-nodes-new-authority.md)
-- `crates/keys` (`aspis-keys`), `crates/rt/src/heap.rs`, and `interfaces/aspis/keys/record/v1.idl`, whose comments give the format field by field
+- `crates/keys` (`aspis-keys`), `crates/key-sessions` (`aspis-key-sessions`), `programs/key-service`, `crates/storage/src/genesis.rs`, `crates/rt/src/heap.rs`, and `interfaces/aspis/keys/record/v1.idl`, whose comments give the format field by field
 - [RFC 8439, ChaCha20 and Poly1305](https://www.rfc-editor.org/info/rfc8439)
 - [RFC 10073, Composite ML-DSA for use in X.509](https://www.rfc-editor.org/info/rfc10073)
 - [`rlsf`](https://crates.io/crates/rlsf)
