@@ -68,6 +68,45 @@ fn what_is_written_matches_the_grammar() {
     }
 }
 
+/// Every header, all claims and a key end with their last brace. And each
+/// brace, quotation mark, colon and comma stands there once: none may go, and
+/// none may come twice.
+#[test]
+fn every_mark_stands_once() {
+    let story = Story::default();
+    let tokens = story.tokens();
+    let alone = testing::sign(story.proof(&tokens.workload, None)).unwrap();
+    let mut texts = Vec::new();
+    for (token, name) in [
+        (&tokens.access, "access"),
+        (&tokens.workload, "wit"),
+        (&tokens.proof, "proof"),
+        (&alone, "proof"),
+    ] {
+        let (header, claims) = opened(token.as_str());
+        texts.push((format!("{name}-header"), header));
+        texts.push((format!("{name}-claims"), claims));
+    }
+    let (_, claims) = opened(tokens.workload.as_str());
+    let key = claims.strip_prefix(r#"{"cnf":{"jwk":"#).unwrap();
+    let key = &key[..=key.find('}').unwrap()];
+    texts.push(("token-jwk".into(), key.into()));
+    for (rule, text) in texts {
+        let reads = |text: &str| testing::reads(&rule, text.as_bytes()).unwrap();
+        assert!(reads(&text), "{rule}");
+        for (at, mark) in text.match_indices(['{', '}', '"', ':', ',']) {
+            let (before, after) = text.split_at(at);
+            let without = format!("{before}{}", &after[1..]);
+            assert!(!reads(&without), "{rule} without the {mark} at {at}");
+            let twice = format!("{before}{mark}{after}");
+            assert!(!reads(&twice), "{rule} with the {mark} at {at} twice");
+        }
+        for more in ["}", " ", "\n", "\0", ",", &text] {
+            assert!(!reads(&format!("{text}{more}")), "{rule}, then {more:?}");
+        }
+    }
+}
+
 /// The header's `alg` is what aspis-crypto calls the composite in JOSE.
 #[test]
 fn the_algorithm_is_the_composite() {

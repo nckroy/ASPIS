@@ -817,6 +817,12 @@ fn a_workload_token_holds_a_key() {
             workload(&story, &text, at(NOW)),
             refused(Kind::Workload, expected)
         );
+        // Nobody looks at the key of a token that the realm didn't sign.
+        let text = changed(&tokens.workload, PROGRAM_KEY, &from, &to);
+        assert_eq!(
+            workload(&story, &text, at(NOW)),
+            refused(Kind::Workload, Reason::Signature)
+        );
     }
 }
 
