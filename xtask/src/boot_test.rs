@@ -5679,11 +5679,20 @@ const NTS_AGAIN: Run = Run {
 /// it, since it was right before, until it reaches the servers. **They must
 /// win, so their certificates can't be judged by the node's own date** (ADR
 /// 0088, rule 11): at that one they are past their end.
+///
+/// **Their time has gone on by [`BETWEEN`] since the first boot began,** which
+/// is longer than that boot may take. Otherwise their first agreement would be
+/// before the floor that the first boot stored, and the time service would
+/// refuse it.
 const NTS_AGAIN_LATER: Run = Run {
     types: LATER_START,
-    args: "root.t-date.mode=again root.t-date.boot=2 root.t-date.days=10",
+    args: "root.t-date.mode=again root.t-date.boot=2",
+    servers: Some(Servers {
+        scene: "honest",
+        ahead: 10 * DAY + BETWEEN,
+    }),
     // An hour more than the servers, so that whole days can be counted.
-    rtc: Some(375 * DAY + 3_600),
+    rtc: Some(375 * DAY + BETWEEN + 3_600),
     order: &[
         ("t-date: before anybody is asked it is ", SET_FIRST),
         (
@@ -5702,6 +5711,10 @@ const NTS_AGAIN_LATER: Run = Run {
     ..NTS_AGAIN_BOTH
 };
 
+/// From the start of the first boot of `nts-again` to that of the second, in
+/// seconds of the servers' time.
+const BETWEEN: i64 = 1_800;
+
 const NTS_AGAIN_BOTH: Run = Run {
     name: "nts-again",
     images: Images::NtsKept,
@@ -5712,6 +5725,11 @@ const NTS_AGAIN_BOTH: Run = Run {
     }),
     require: &[SET_FIRST, TIME_FINISHED, STORE_FINISHED],
     reject: &[
+        // The first agreement counts, in both boots.
+        "the time service refuses their time",
+        // The root server's word alone: the entropy service says at the end that
+        // it "ended with" so many rescues.
+        "user:1: ended ",
         " panicked: ",
         ": fault ",
         "late ",
@@ -5763,7 +5781,12 @@ const NTS_RESTARTS: Run = Run {
         "started network-time run 3",
         "started entropy run 2",
         "started virtio-net run 2",
+        "started virtio-rng run 2",
+        "started pcie run 2",
+        "started device-manager run 2",
         "started t-date run 2",
+        // All are honest, and the network's end isn't their fault.
+        "no time from ",
     ],
     script: &[
         (AGREED, ""),
@@ -8505,6 +8528,25 @@ mod tests {
         let mut boots = RUNS.iter().flat_map(|r| [r].into_iter().chain(later(r)));
         assert!(boots.all(|r| r.dates.is_none() || r.rtc.is_some()));
         assert_eq!(options(&CLOCK).rtc, Some(30 * DAY));
+    }
+
+    /// The servers of a second boot are past any floor that the first one can
+    /// have stored, however slow it was.
+    #[test]
+    fn the_time_servers_dont_go_back() {
+        let ahead = |r: &Run| r.servers.map(|s| s.ahead);
+        let mut seen = 0;
+        for r in RUNS {
+            let boots: Vec<_> = [r].into_iter().chain(later(r)).collect();
+            for two in boots.windows(2) {
+                if let (Some(one), Some(next)) = (ahead(two[0]), ahead(two[1])) {
+                    let limit = i64::try_from(two[0].limit_s).unwrap();
+                    assert!(next >= one + limit, "{}", r.name);
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 3);
     }
 
     /// No row whose image asks public time servers has a way out, and only the
