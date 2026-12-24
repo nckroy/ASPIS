@@ -48,18 +48,19 @@
 # seeded host tests at 20 times their per-change runs, and crates/keys' lives
 # of the key service (C25) and crates/crash-copy's lives of a disk's places
 # (C85) at 3 times, crates/ceremony's runs of a realm's founding at 15 times
-# (C35) and the model of the locks in ASPIS's `std` (C26a) at 20 times, the
-# second after crates/memory-server's, crates/pager's (C83), crates/entropy's
-# and crates/random's (C21) at 20 times and crates/storage's at 5 times (C22),
-# and crates/tree's, crates/time's, crates/net's and crates/ip-server's at 20
-# times, and crates/nts's time from public servers (C34c), fuzz/nts-peer's runs
-# of the whole client for it with the IP server's logic and the clock's (C34c),
-# and crates/keys' root-key sessions (C35), at 20 times too, and the third
-# after crates/devices's, crates/pci's, crates/virtio's, crates/driver's,
-# crates/manager's, crates/names's and crates/display's at 20 times and
-# crates/store's at 5 times, crates/rpc's runs of two network servers at 20
-# times and those of their calls at 10 times (C29), and crates/authz's and
-# crates/tree-replica's lives at 10 times (C30a).
+# (C35) and the model of the locks in ASPIS's `std` (C26a) and of a server's
+# log ring (C74a) at 20 times, the second after crates/memory-server's,
+# crates/pager's (C83), crates/entropy's and crates/random's (C21) at 20 times
+# and crates/storage's at 5 times (C22), and crates/tree's, crates/time's,
+# crates/net's and crates/ip-server's at 20 times, and crates/nts's time from
+# public servers (C34c), fuzz/nts-peer's runs of the whole client for it with
+# the IP server's logic and the clock's (C34c), and crates/keys' root-key
+# sessions (C35), at 20 times too, and the third after crates/devices's,
+# crates/pci's, crates/virtio's, crates/driver's, crates/manager's,
+# crates/names's and crates/display's at 20 times and crates/store's at 5
+# times, crates/rpc's runs of two network servers at 20 times and those of
+# their calls at 10 times (C29), and crates/authz's and crates/tree-replica's
+# lives at 10 times (C30a).
 
 name: Nightly
 
@@ -588,6 +589,16 @@ jobs:
         run: cargo test --locked --release -p aspis-ceremony --test lives
         env:
           CEREMONY_RUNS_SCALE: "15"
+      # Writers of a server's log ring that stop and die at every access to
+      # memory, beside a reader that lags (C74a). 40,000 runs took 6 seconds on
+      # one thread of a developer's machine. The step before has built most of
+      # what its tests need. Unmeasured on CI.
+      - name: Seeded runs of a server's log ring, 20 times the per-change count
+        if: matrix.shard == 1
+        timeout-minutes: 4
+        run: cargo test --locked --release -p aspis-log --test model
+        env:
+          KSCHED_RUNS_SCALE: "20"
       # The root key's sessions in the key service (C35). In shard 2, since
       # the key service's step in shard 1 is close to its limit. They are
       # short: 10,000 took 5 seconds on one thread of a developer's machine,
