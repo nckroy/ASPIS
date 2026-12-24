@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Nicole Roy
 # SPDX-License-Identifier: MPL-2.0
 """Works out the golden octets of the disk's lock and of the storage server's
-page apart from aspis-seal, from the tables in src/lock.rs and src/page.rs: SHA3-256 with Python's standard library, Argon2id with
-OpenSSL's command, and ChaCha20-Poly1305 with OpenSSL's libcrypto.
+page apart from aspis-seal, from the tables in src/lock.rs and src/page.rs:
+SHA3-256 with Python's standard library, Argon2id with OpenSSL's command, and
+ChaCha20-Poly1305 with OpenSSL's libcrypto.
 
     python3 -I golden.py /opt/homebrew/opt/openssl@4 > golden.txt
 
