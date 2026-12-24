@@ -7,9 +7,9 @@
 //! **Every call that can wait gets the time by which it must return.** The
 //! service computes it, [`ENTROPY_LIMIT`] or [`STORAGE_LIMIT`] from when it
 //! makes the call, and no later than [`TURN_LIMIT`] after the turn began, if
-//! the program says when turns begin. It never comes from a client, whose hurry could otherwise
-//! leave a change half known. So the program makes each of these calls apart
-//! from the request that it is serving.
+//! the program says when turns begin. It never comes from a client, whose
+//! hurry could otherwise leave a change half known. So the program makes each
+//! of these calls apart from the request that it is serving.
 
 use aspis_object_id::{ObjectId, Uuid};
 

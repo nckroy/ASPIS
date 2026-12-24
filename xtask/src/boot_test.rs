@@ -3227,7 +3227,7 @@ const KEYS_RESTART: Run = Run {
 const SAME_KEYS: &str = "signs: the same keys as before the restart";
 
 /// A node whose one physical source has stopped, on a processor without
-/// RNDRRS (C25; ADR 0086, rule 7). The entropy service has given away what it
+/// RNDRRS (C25; ADR 0086, rule 8). The entropy service has given away what it
 /// had (`dry`) before the key service starts. That one is ready all the same,
 /// says what it waits for, and has no identity and no key. Once the source is
 /// back, it makes them. The disk's drivers and the storage server don't mind.

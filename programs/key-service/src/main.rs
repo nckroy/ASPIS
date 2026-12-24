@@ -28,8 +28,9 @@
 //! **Secrets.** The heap clears every block that is freed. Each thread clears
 //! its stack after work with a key, and S its message buffer too. The log
 //! gets fixed words and integers alone, which `cargo xtask lint` checks.
-//! **What the storage server keeps for it isn't sealed yet:** whoever has the
-//! disk, open, has the node's keys (ADR 0086, rule 5).
+//! **The genesis slot isn't sealed yet:** whoever has the disk has the genesis
+//! key, without the passphrase (ADR 0086, rule 6). The other keys are in the
+//! volume, which is encrypted.
 //!
 //! **When it can't go on,** the process ends and starts again: every key is
 //! on the disk before anybody hears of it, so nothing is lost.

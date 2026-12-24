@@ -15,7 +15,8 @@
 //!   identity key and the wrapping keys of all other stored keys. The key
 //!   service opens and writes it, with a key that comes to it in a page of
 //!   its own ([`slot::SlotPage`]). This page holds the exact format of its
-//!   seal. **It is a library so far:** no node seals its slot yet (C25).
+//!   seal. **It is a library so far:** the key service, which only test
+//!   images have, stores its slot in the open (C25).
 //!
 //! The two have different keys. The disk's key opens nothing in the slot (ADR
 //! 0077, rule 4), and the slot's key doesn't open the disk.
