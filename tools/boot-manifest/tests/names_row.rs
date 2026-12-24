@@ -2,89 +2,52 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The name service's row once its directories are stored (C23b; ADR 0078,
-//! rule 11), before any table has it. Production's names are volatile until
-//! the key service is there to say which authority the node has, so
-//! [`names`] is a function of this test alone, and a stand-in has the key
-//! service's place.
+//! rule 11), before production has it: [`stored`], with a grant on the key
+//! service, which will say which authority the node has. A stand-in has that
+//! one's place. The boot test's tables have the row without it
+//! (`src/test_names.rs`).
 //!
 //! It holds the row to the manifest's checks, its limits to what
-//! `aspis_names::kept` takes for a change, and the order in which the
-//! service, the key service and storage stop.
+//! `aspis_names::kept` takes for a change, the order in which the service, the
+//! key service and storage stop, and how often the service may end itself.
 
+use aspis_boot::badge::Run;
 use aspis_boot::check::{Cores, Flavor, Inputs, LIFECYCLE_OFFER, MAX_CORES, Reason, check};
+use aspis_boot::env::MAX_RUN;
+use aspis_boot::plan::{AskedFor, End, How as Ended, Policy, Verdict};
 use aspis_boot::shutdown::{How, Step, Stops};
+use aspis_boot::supervise::{DEFAULT_BOUND, Supervisor};
 use aspis_elf::writer::Writer;
-use aspis_interfaces::aspis::{
-    entropy::v1 as entropy, manager::v1 as stand_in, sequence::v1 as sequence, store::v1 as store,
-};
-use aspis_names::kept::{
-    CHANGE_MS, LIVENESS_MS, LONGEST_TURN_MS, MANAGER, READY_WITHIN_MS, STOP_WITHIN_MS, WATCHDOG_MS,
-};
+use aspis_interfaces::aspis::{manager::v1 as stand_in, store::v1 as store};
+use aspis_names::kept::{CHANGE_MS, LONGEST_TURN_MS, MANAGER, STOP_WITHIN_MS, WATCHDOG_MS};
+use aspis_names::start::REST_MS;
 use boot_manifest::{
     Programs, entries,
     entries::{
-        entropy::{ENTROPY, GATE, MAIN},
-        names::{CORE, ENDPOINT, NAMES, NAMES_AT, PROGRAM},
+        entropy::ENTROPY,
+        names::{CORE, NAMES, NAMES_AT, SEQUENCE, stored},
         storage::{STORAGE, STORE},
     },
     record,
-    table::{Entry, Resource, StopPhase, Thread, allows, condition, manifest, ready, role},
+    table::{Entry, StopPhase, Thread, allows, manifest, ready, role},
 };
 
 /// The key service, and its endpoint.
 const KEYS: &str = "keys";
-/// Under which number storage offers its counters. The lifecycle's is 0
-/// (`programs/storage-server/src/main.rs`).
-const SEQUENCE: u16 = 1;
 
 fn ms(of: u64) -> u32 {
     of.try_into().expect("some seconds")
 }
 
-/// The row. Every server that it calls serves at its own priority or above.
+/// The row, with production's share of its core and a grant on the stand-in.
 fn names() -> Entry {
-    Entry::server(NAMES, PROGRAM)
-        .role(role::NAMES)
-        .waits_for(condition(GATE))
-        .waits_for(ready(STORAGE))
-        .thread(
-            Thread::on(CORE)
-                .priority(NAMES_AT)
-                .budget_us(1_000, 100_000),
-        )
-        .serves(ENDPOINT, NAMES_AT)
-        .grant(
-            "store",
-            STORAGE,
-            STORE,
-            Some(MANAGER),
-            vec![allows(store::ID, store::MAJOR, None)],
-        )
-        // What a run of storage that ended had of ours is gone, and so is the
-        // session with its counters.
-        .restart_with()
-        .grant(
-            "entropy",
-            ENTROPY,
-            MAIN,
-            None,
-            vec![allows(entropy::ID, entropy::MAJOR, Some(&["draw"]))],
-        )
-        .grant(
-            KEYS,
-            KEYS,
-            KEYS,
-            None,
-            vec![allows(stand_in::ID, stand_in::MAJOR, None)],
-        )
-        .offered("sequence", STORAGE, SEQUENCE, sequence::ID, sequence::MAJOR)
-        .route("log", Resource::LogWrite)
-        .ready_within_ms(ms(READY_WITHIN_MS))
-        .may_be_late()
-        .lifecycle()
-        .liveness_ms(ms(LIVENESS_MS))
-        .stop_within_ms(ms(STOP_WITHIN_MS))
-        .stops(StopPhase::Server)
+    stored(1_000, 100_000).grant(
+        KEYS,
+        KEYS,
+        KEYS,
+        None,
+        vec![allows(stand_in::ID, stand_in::MAJOR, None)],
+    )
 }
 
 /// A stand-in for the key service, whose thread serves at this priority. C25
@@ -230,4 +193,106 @@ fn the_order_of_the_stops() {
     assert!(place(STORAGE) < place(ENTROPY), "{stopped:?}");
     let own = asked.iter().find(|a| a.0 == NAMES);
     assert_eq!(own, Some(&(NAMES, STOP_WITHIN_MS)));
+}
+
+/// The policy of restarts (ADR 0082, rule 1) over the row, for an end of the
+/// service that it makes itself: it was up, and exits with a status that isn't
+/// 0.
+struct Ends {
+    policy: Supervisor,
+    end: End,
+}
+
+impl Ends {
+    fn new() -> Ends {
+        let m = manifest(table(NAMES_AT));
+        let entry = m.entries.iter().position(|e| *e.name == *NAMES);
+        let entry = entry.expect("the row");
+        let e = m.entries.iter().nth(entry).expect("the row");
+        // It has the bound that every entry has.
+        assert!(e.restart_bound.is_none());
+        Ends {
+            policy: Supervisor::new(&m, 1),
+            end: End {
+                run: Run { entry, run: 0 },
+                class: e.class,
+                critical: e.critical,
+                how: Ended::Exit(1),
+                was_up: true,
+                worked_ms: Some(0),
+                asked: AskedFor::Nothing,
+                with_manager: false,
+                unanswered: false,
+                spared: false,
+            },
+        }
+    }
+
+    /// The next run ends at `now`, by itself or with storage. Whether there is
+    /// another one.
+    fn at(&mut self, now: u64, with_storage: bool) -> bool {
+        self.end.run.run += 1;
+        let how = if with_storage {
+            Ended::Stopped
+        } else {
+            Ended::Exit(1)
+        };
+        let end = End {
+            how,
+            with_manager: with_storage,
+            ..self.end
+        };
+        match self.policy.on_end(now, &end) {
+            Verdict::Restart { .. } => true,
+            Verdict::GoOn => false,
+            Verdict::Reboot => panic!("a node doesn't reboot for its names"),
+        }
+    }
+}
+
+/// The service ends itself for a directory that can be read again, once in ten
+/// minutes at the most. That never comes past the bound. **It is over after
+/// 4,095 runs in one boot,** the most that an entry has, which is 28 days.
+#[test]
+fn an_end_every_ten_minutes_never_stops_the_service() {
+    let mut ends = Ends::new();
+    for n in 1..MAX_RUN {
+        assert!(ends.at(u64::from(n) * REST_MS, false), "run {n}");
+    }
+    let last = u64::from(MAX_RUN) * REST_MS;
+    assert!(!ends.at(last, false));
+    assert_eq!(last / 86_400_000, 28);
+}
+
+/// Three commits in a minute of which nobody knows whether they were made are
+/// within the bound, and the fourth stops the service.
+#[test]
+fn the_fourth_unknown_commit_in_a_minute_stops_the_service() {
+    let window = u64::from(DEFAULT_BOUND.window_ms);
+    for (apart, last) in [(1_000, false), (window / 3, false), (window / 3 + 1, true)] {
+        let mut ends = Ends::new();
+        for n in 1..=3 {
+            assert!(ends.at(n * apart, false), "{n}, {apart} ms apart");
+        }
+        assert_eq!(ends.at(4 * apart, false), last, "{apart} ms apart");
+    }
+}
+
+/// A commit is unknown because storage ended, or storage ends right after it.
+/// In either order the two ends of the service count once at the most, so three
+/// such pairs in a minute are within the bound.
+#[test]
+fn an_unknown_commit_with_storages_end_counts_once() {
+    for storage_first in [false, true] {
+        let mut ends = Ends::new();
+        for pair in 0..3 {
+            let now = 10_000 * (pair + 1);
+            assert!(ends.at(now, storage_first), "{pair}");
+            assert!(ends.at(now + 500, !storage_first), "{pair}");
+        }
+        assert!(!ends.at(45_000, false), "the fourth that counts");
+    }
+    // Storage's ends alone never count.
+    let mut ends = Ends::new();
+    assert!((0..100).all(|n| ends.at(n, true)));
 }
