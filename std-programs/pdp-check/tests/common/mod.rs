@@ -44,7 +44,7 @@ pub mod shared;
 pub use shared::{
     LOOK, READ, SHAKE,
     realm::{
-        At as Place, Flat, GrantAt, active, group, group_record, head, object, person, policy,
+        At as Place, Flat, GrantAt, Rng, active, group, group_record, head, object, person, policy,
         principal,
     },
 };
@@ -276,7 +276,7 @@ impl Realm {
         let text = self.call(Rules::evaluate, &request)?;
         assert!(grammar::matches("authzen-decision", &text), "{text}");
         let decision = aspis_authzen::decision(&text, &Asked { min_epoch: None });
-        let answer = one(&decision.unwrap());
+        let answer = one(&decision.unwrap(), EPOCH);
         Ok(answer)
     }
 
@@ -292,7 +292,7 @@ impl Realm {
         let questions = request["evaluations"].as_array().unwrap().len();
         let asked = Asked { min_epoch: None };
         let read = aspis_authzen::decisions(&text, &asked, questions, semantic);
-        Ok(read.unwrap().map(|d| one(&d)).collect())
+        Ok(read.unwrap().map(|d| one(&d, EPOCH)).collect())
     }
 
     /// A page of principals, and the token of the next one.
@@ -334,14 +334,15 @@ pub struct Permit {
     pub expires: Option<u64>,
 }
 
-fn one(decision: &Decision<'_>) -> Answer {
+/// What a manager takes from an answer from the tree of this epoch.
+pub fn one(decision: &Decision<'_>, epoch: u64) -> Answer {
     let paths = |keys: &aspis_authzen::Keys<'_>| {
         let paths = keys.clone().map(|k| Path::from_octets(k.0).unwrap());
         paths.collect::<Vec<_>>()
     };
     match decision {
         Decision::Permit(p) => {
-            assert_eq!(p.epoch.get(), EPOCH);
+            assert_eq!(p.epoch.get(), epoch);
             let depends = paths(&p.depends);
             assert!(depends.is_sorted());
             Some(Permit {
@@ -352,7 +353,7 @@ fn one(decision: &Decision<'_>) -> Answer {
         }
         Decision::Deny(d) => {
             // A denial says from which tree it is, and no more.
-            assert_eq!(d.epoch.map(NonZeroU64::get), Some(EPOCH));
+            assert_eq!(d.epoch.map(NonZeroU64::get), Some(epoch));
             assert!(d.step_up.is_none() && !d.stale);
             None
         }

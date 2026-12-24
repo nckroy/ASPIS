@@ -3072,11 +3072,12 @@ const X509_EXAMPLE_USERS: &[&str] = &[
     "crates/rpc/Cargo.toml",
     "programs/ceremony/Cargo.toml",
     "programs/authz-server/Cargo.toml",
+    "std-programs/pdp-check/Cargo.toml",
     "xtask/Cargo.toml",
 ];
 
-/// The libraries of [`X509_EXAMPLE_USERS`] that programs link, which may
-/// turn the feature on for their own tests alone.
+/// The libraries of [`X509_EXAMPLE_USERS`] that programs link, and a crate of
+/// tests, which may turn the feature on for their own tests alone.
 const X509_EXAMPLE_TESTS: &[&str] = &[
     "crates/ceremony/Cargo.toml",
     "crates/authz/Cargo.toml",
@@ -3084,6 +3085,7 @@ const X509_EXAMPLE_TESTS: &[&str] = &[
     "crates/policy/Cargo.toml",
     "crates/node-identity/Cargo.toml",
     "crates/rpc/Cargo.toml",
+    "std-programs/pdp-check/Cargo.toml",
 ];
 
 /// Whether the manifest `path` with this `text` may turn on aspis-x509's
