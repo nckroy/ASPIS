@@ -68,6 +68,15 @@ pub fn install_main_stack(base: u64, size: u64) {
     MAIN_STACK.1.store(size, Ordering::Release);
 }
 
+/// The main thread's stack, its lowest address and its length, for a caller
+/// that runs on it. None for every other.
+#[cfg(all(aspis_test_build, target_os = "none"))]
+pub(crate) fn main_stack() -> Option<(u64, u64)> {
+    stack_left()?;
+    let size = MAIN_STACK.1.load(Ordering::Acquire);
+    Some((MAIN_STACK.0.load(Ordering::Relaxed), size))
+}
+
 /// The octets left of the calling thread's stack, down to its guard page.
 /// None if it isn't the main thread, whose stack is the only one that the
 /// runtime keeps in mind.
