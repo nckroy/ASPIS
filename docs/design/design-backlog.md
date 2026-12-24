@@ -1056,7 +1056,7 @@ D163 was added on 2026-12-14, after D162, when [0080](../decisions/0080-the-disp
 - **Why open:** [0010](../decisions/0010-svg-core-primitive.md), rule 2 leaves the profile to the design session, and rule 10 the library. The fonts are settled: the SVG layer uses Noto Sans Mono and Noto Sans, with other Noto families as fallbacks for other scripts ([0034](../decisions/0034-noto-fonts-under-ofl.md), rule 1).
 - **Options:** resvg with usvg and tiny-skia (0.47); `vello_cpu` (alpha); `vello_hybrid` (0.0.x) ([0010](../decisions/0010-svg-core-primitive.md), rule 10).
 - **Blocks:** C44a, and C44b for what the profile takes later. **Depends on:** D06.
-- **Settled in part:** by the project owner on 2026-12-24: the renderer. ASPIS gets a small one of its own, in whole numbers and without `unsafe` code. None of the three libraries above is used. [0010](../decisions/0010-svg-core-primitive.md), rule 10 still names them as candidates. The pull request that brings the renderer (C44a) edits that rule. Still open: the profile and the text stack. Their record comes with C44a too.
+- **Settled in part:** by the project owner on 2026-12-24: the renderer. ASPIS gets a small one of its own, in whole numbers and without `unsafe` code. None of the three libraries above goes into an image. resvg stays a tool for builds and tests: it draws the boot logo, and tests compare the renderer's pictures with its own. [0010](../decisions/0010-svg-core-primitive.md), rule 10 still names them as candidates. The pull request that brings the renderer (C44a) edits that rule. Still open: the profile and the text stack. Their record comes with C44a too.
 
 **D101. Element handles in the DOM protocol**
 
