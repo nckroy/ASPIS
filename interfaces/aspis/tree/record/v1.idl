@@ -32,6 +32,9 @@ interface record {
     const max_actions: u32 = 32;
     /// The longest action reference, in octets.
     const max_action: u32 = 326;
+    /// The emergency public key's length in octets: ML-KEM-768's and
+    /// X25519's (ADR 0098, rule 3).
+    const emergency_key_len: u32 = 1216;
 
     /// A hash of the tree's: SHA3-256.
     alias hash = array<u8, 32>;
@@ -70,6 +73,9 @@ interface record {
         /// How many days the audit log keeps what changed and who asked for
         /// it, at least 7. The hashes of the log stay longer.
         keep_log_days: u32,
+        /// The realm's emergency public key, or absent if it has none. A
+        /// node compares its own with it at each start.
+        emergency_key: bytes<emergency_key_len>?,
     }
 
     /// The head of an object's grants. It decides which object the key is

@@ -31,18 +31,21 @@ t-realm-record--staleness-s---value = json-uint
 t-realm-record--keep-log-days = %x22 %s"keep_log_days" %x22 ":" t-realm-record--keep-log-days---value
 t-realm-record--keep-log-days---value = json-uint
     ; constraint: at most 4294967295
+t-realm-record--emergency-key = %x22 %s"emergency_key" %x22 ":" t-realm-record--emergency-key---value
+t-realm-record--emergency-key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
 t-realm-record---unknown = %x22 "@" t-realm-record---unknown-tag %x22 ":" json-bytes
 t-realm-record---unknown-tag = json-uint
-    ; constraint: in 5..65535
+    ; constraint: in 6..65535
 t-realm-record---unknowns = t-realm-record---unknown *( "," t-realm-record---unknown )
 t-realm-record---a1 = "," t-realm-record--domain t-realm-record---a2
 t-realm-record---a2 = "," t-realm-record--staleness-s t-realm-record---a3
 t-realm-record---a3 = "," t-realm-record--keep-log-days t-realm-record---a4
-t-realm-record---a4 = *1( "," t-realm-record---unknowns )
+t-realm-record---a4 = [ "," t-realm-record--emergency-key ] t-realm-record---a5
+t-realm-record---a5 = *1( "," t-realm-record---unknowns )
     ; constraint: ascending t-realm-record---unknown-tag
 
 ; realm_record, strict
-r-realm-record = "{" r-realm-record--realm "," r-realm-record--domain "," r-realm-record--staleness-s "," r-realm-record--keep-log-days "}"
+r-realm-record = "{" r-realm-record--realm r-realm-record---a1 "}"
 r-realm-record--realm = %x22 %s"realm" %x22 ":" json-id
 r-realm-record--domain = %x22 %s"domain" %x22 ":" json-string
 r-realm-record--staleness-s = %x22 %s"staleness_s" %x22 ":" r-realm-record--staleness-s---value
@@ -51,6 +54,12 @@ r-realm-record--staleness-s---value = json-uint
 r-realm-record--keep-log-days = %x22 %s"keep_log_days" %x22 ":" r-realm-record--keep-log-days---value
 r-realm-record--keep-log-days---value = json-uint
     ; constraint: at most 4294967295
+r-realm-record--emergency-key = %x22 %s"emergency_key" %x22 ":" r-realm-record--emergency-key---value
+r-realm-record--emergency-key---value = %x22 ( *404json-b64-4 [ json-b64-2 / json-b64-3 ] / 405json-b64-4 [ json-b64-2 ] ) %x22
+r-realm-record---a1 = "," r-realm-record--domain r-realm-record---a2
+r-realm-record---a2 = "," r-realm-record--staleness-s r-realm-record---a3
+r-realm-record---a3 = "," r-realm-record--keep-log-days r-realm-record---a4
+r-realm-record---a4 = [ "," r-realm-record--emergency-key ]
 
 ; object_head
 t-object-head = "{" t-object-head--object t-object-head---a1 "}"

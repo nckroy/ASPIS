@@ -230,7 +230,9 @@ fn record_seeds_are_read() {
         let mut accepted = 0;
         for (name, input) in targets::record_seeds() {
             let kinds = targets::record_kinds(&input);
-            let bad = name.ends_with("-cut") || ["empty", "template-over"].contains(&&*name);
+            let past = ["empty", "template-over"].contains(&&*name)
+                || name.starts_with("realm-emergency-key-1217");
+            let bad = name.ends_with("-cut") || past;
             if !name.starts_with("vectors-") {
                 assert_eq!(kinds == ["malformed"], bad, "{name}: {kinds:?}");
             }

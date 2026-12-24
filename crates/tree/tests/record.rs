@@ -180,6 +180,7 @@ fn realm() -> RealmRecord<'static> {
         domain: "example.org".into(),
         staleness_s: 600,
         keep_log_days: 365,
+        emergency_key: None,
         unknown_: Unknown::default(),
     }
 }
@@ -280,6 +281,25 @@ fn realms_and_heads() {
         let got = at(path, Entry::Realm(record));
         assert_eq!(got, want, "{staleness_s} s, {keep_log_days} days");
     }
+
+    // An emergency key has one length.
+    let key = [7; 1_217];
+    for (len, want) in [
+        (1_216, Ok(())),
+        (1_215, Err(RecordError::EmergencyKey)),
+        (0, Err(RecordError::EmergencyKey)),
+    ] {
+        let record = RealmRecord {
+            emergency_key: Some(key[..len].into()),
+            ..realm()
+        };
+        assert_eq!(at(path, Entry::Realm(record)), want, "{len} octets");
+    }
+    let over = RealmRecord {
+        emergency_key: Some(key[..].into()),
+        ..realm()
+    };
+    assert!(encode(&Entry::Realm(over)).is_err());
 
     let path = Key::Head(ObjectKey::of(&object())).path();
     let head_with = |f: fn(&mut ObjectHead<'static>)| {
