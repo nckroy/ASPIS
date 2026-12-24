@@ -273,6 +273,27 @@ fn to_context(q: &Value) -> Value {
     c
 }
 
+/// A request's `"@<number>"` finds its name in the fragment that Cedar gives
+/// back, by the type that the request's own attributes are converted by.
+#[test]
+fn a_number_finds_its_name_beside_the_type() {
+    let q = asked(&TheBox::default(), &LOCAL);
+    let written = &q["resource"]["properties"];
+    assert_eq!(written["color"], "@7");
+    assert_eq!(written["marks"], json!(["fragile", "@24"]));
+    let names = |attribute: &str| -> Vec<(u64, String)> {
+        let text = &shape(BOX)["attributes"][attribute]["annotations"]["values"];
+        let pairs = text.as_str().unwrap().split(',');
+        pairs
+            .map(|p| p.split_once('=').unwrap())
+            .map(|(n, name)| (n.parse().unwrap(), name.into()))
+            .collect()
+    };
+    // This minor has no name for 7, nor for the bits 8 and 16.
+    assert_eq!(names("color"), [(1, "red".into()), (2, "green".into())]);
+    assert_eq!(names("marks"), [(1, "fragile".into()), (2, "heavy".into())]);
+}
+
 #[test]
 fn a_written_box_is_the_one_built_by_hand() {
     for b in [

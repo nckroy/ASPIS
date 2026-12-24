@@ -24,6 +24,10 @@
 //! Every type is written with its full path, and every attribute's name in
 //! quotes.
 //!
+//! To Cedar, an enum's value and a flag are plain strings. So an attribute
+//! that holds either has the annotation [`VALUES`] before it, with every
+//! number and its name. Cedar takes annotations there and reads none.
+//!
 //! A struct is written in place wherever it stands, so structs of structs
 //! can grow without end. Every step of the writer writes at least one octet
 //! (but for an alias, and values nest at most [`crate::Limits::nesting`]
@@ -42,7 +46,7 @@ use alloc::{
 use idl_rt::json::EMBED_MEMBERS;
 
 use crate::{
-    ast::{self, Attr, AttrArg, BaseType, Field, MemberKind, Type},
+    ast::{self, Attr, AttrArg, BaseType, Field, MemberKind, Type, Value},
     layout::KERNEL_CALLED,
     model::{Checked, Model},
 };
@@ -64,6 +68,14 @@ pub const MAX_NESTING: u32 = 8;
 /// The action of being discovered, which applies to every object type
 /// (ADR 0085, rule 4).
 pub const DISCOVER: &str = "aspis.catalog/1/discover";
+
+/// The annotation before an attribute whose type is an enum or flags, also
+/// through an alias, in a sequence, or on a field of a struct (ADR 0085,
+/// rule 3): `@values("1=red,2=green")`, in the order the file declares them.
+/// A flag's number is its bit as declared, and a type without values has an
+/// empty text. The policy decision point turns `"@2"` into `"green"` by it,
+/// and the policy service refuses a name that isn't there.
+pub const VALUES: &str = "values";
 
 /// The interface whose fragment holds the built-in part.
 const PDP: (&str, u16) = ("aspis.pdp", 1);
@@ -575,8 +587,45 @@ fn entity(w: &mut Writer, i: &Interface<'_>, o: &Object<'_>, last: &str) -> Resu
     w.put(&[";\n"])
 }
 
-/// `"name"?: Type`.
+/// The values of the enum or the flags type that a type holds, if it is one
+/// or a sequence of one. The checker refuses an alias that names itself, so
+/// this ends.
+fn values_of<'m>(model: &'m Model, mut u: usize, mut t: &'m Type) -> Option<&'m [Value]> {
+    loop {
+        match &t.base {
+            BaseType::Seq(e, _) => t = e,
+            BaseType::Ref(r) => {
+                let id = model.resolve(u, r)?;
+                match &model.member(id).kind {
+                    MemberKind::Alias { ty, .. } => (u, t) = (id.unit, ty),
+                    MemberKind::Enum { values, .. } => return Some(values),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// [`VALUES`] with these values, and a space.
+fn annotation(w: &mut Writer, values: &[Value]) -> Result<(), Full> {
+    w.put(&["@", VALUES, "(\""])?;
+    let named = values.iter().filter_map(|v| match v {
+        Value::Value { name, value, .. } => Some((value.value?, &name.name)),
+        Value::Reserved { .. } => None,
+    });
+    for (n, (number, name)) in named.enumerate() {
+        let comma = if n > 0 { "," } else { "" };
+        w.put(&[comma, &number.to_string(), "=", name])?;
+    }
+    w.put(&["\") "])
+}
+
+/// `"name"?: Type`, behind its annotation if it has one.
 fn field(w: &mut Writer, model: &Model, u: usize, f: &Field) -> Result<(), Full> {
+    if let Some(values) = values_of(model, u, &f.ty) {
+        annotation(w, values)?;
+    }
     let mark = if f.ty.optional { "\"?: " } else { "\": " };
     w.put(&["\"", &f.name.name, mark])?;
     ty(w, model, u, &f.ty, dotted(&f.attrs, "entity"))
