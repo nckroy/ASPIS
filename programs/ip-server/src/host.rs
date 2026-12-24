@@ -13,6 +13,7 @@ use aspis_ip_server::link::{SLOT, SLOTS_MAX};
 use aspis_ip_server::{Flow, Fresh, Machine, Note, Slots, clients};
 use aspis_net::Keep;
 use aspis_net::keep::KEEP_OCTETS;
+use aspis_net::policy::TEST_FLOWS;
 use aspis_rt::interfaces::thread::v1 as thread;
 use aspis_rt::kernel::{Memory, Thread};
 use aspis_rt::slots::CSlot;
@@ -218,6 +219,10 @@ impl<'c> Machine for Host<'_, 'c, '_, '_> {
             let bound = thread::Calls::bind_eventcount(&self.thread, Slot(own.address));
             assert!(bound.is_ok(), "the driver's eventcount is still bound");
             self.unbind();
+            if let Some(mark) = TEST_FLOWS {
+                let line = format_args!("{mark}: the driver's eventcount is let go");
+                self.log.try_say(line);
+            }
         }
         self.unmap(slots.mapping);
         self.discard(slots.caps);

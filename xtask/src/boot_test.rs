@@ -4451,7 +4451,13 @@ const NET_FLOOD_THIRD: Run = Run {
     args: "root.t-udp.mode=steady root.t-udp.port=7 \
            root.t-udp.host=2001:db8:c75:1::2 root.t-udp.far=2001:db8:c75:4::1 \
            root.t-udp.near=fe80::c75:2 root.ip-server.hurry=3",
-    require: &[ASSIGNED, "its limits of time are divided by 3", NO_DRIVER],
+    require: &[
+        ASSIGNED,
+        "its limits of time are divided by 3",
+        NO_DRIVER,
+        // The server says so after its look, so a run without that fails.
+        "the driver's eventcount is let go",
+    ],
     never_after: None,
     ..NET_FLOOD
 };
