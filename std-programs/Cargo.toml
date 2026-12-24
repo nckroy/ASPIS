@@ -28,6 +28,7 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
+aspis-pdp = { path = "pdp" }
 aspis-std-glue = { path = "std-glue" }
 aspis-policy-load = { path = "policy-load" }
 abnf = { path = "product/crates/abnf" }
