@@ -74,7 +74,15 @@ pub static ROLES: &[Role<'static>] = &[
     },
 ];
 /// What the clients' grants have, in this order.
-pub const GRANTS: [Option<u32>; 5] = [Some(9), Some(10), Some(11), Some(77), None];
+pub const GRANTS: [Option<u32>; 7] = [
+    Some(9),
+    Some(10),
+    Some(11),
+    Some(77),
+    None,
+    Some(10),
+    Some(10),
+];
 
 const LIMITS: Limits = Limits {
     slots: 100,
@@ -85,12 +93,12 @@ const LIMITS: Limits = Limits {
     held: Bound { floor: 1, max: 4 },
     streams: Bound { floor: 0, max: 0 },
     cells: Table {
-        total: 24,
+        total: 28,
         floor: 2,
         max: 8,
     },
     marks: Table {
-        total: 20,
+        total: 24,
         floor: 2,
         max: 8,
     },
@@ -103,13 +111,13 @@ const LIMITS: Limits = Limits {
     expiry_per_message: 4,
 };
 const SHARES: Table = Table {
-    total: 14,
+    total: 18,
     floor: 2,
     max: 2,
 };
 
 type Pdps<R> = Pdp<'static, Thread, Model, R, Count>;
-type Serving = Server<'static, Thread, ByRole<'static>, 5, 8, 60, 1, 24, 20>;
+type Serving = Server<'static, Thread, ByRole<'static>, 7, 9, 71, 1, 28, 24>;
 
 /// How often the machine was restored.
 #[derive(Clone)]

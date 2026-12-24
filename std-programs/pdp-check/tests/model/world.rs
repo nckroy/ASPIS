@@ -17,8 +17,8 @@ use aspis_tree::{
 use idl_rt::view::{Array, Seq, Unknown};
 
 use super::common::{
-    BOX, GrantAt, ITEM, LOOK, Place, READ, Rng, SHAKE, group, group_record, head, object, person,
-    policy, principal, shared::realm::node,
+    self, BOX, GrantAt, ITEM, ITEMS, LOOK, Place, READ, Rng, SHAKE, group, group_record, head_as,
+    object, person, policy, principal, shared::realm::node,
 };
 
 pub const PEOPLE: usize = 24;
@@ -738,7 +738,8 @@ impl World {
         }
         for (n, one) in self.objects.iter().enumerate() {
             if let Some(generation) = one.generation {
-                put(There::Yes, head(self.object(n), generation));
+                let of = if n < BOXES { common::BOXES } else { ITEMS };
+                put(There::Yes, head_as(self.object(n), &of, generation));
             }
         }
         for one in &self.statics {

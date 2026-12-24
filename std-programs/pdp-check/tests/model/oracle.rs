@@ -52,6 +52,8 @@ pub struct Question {
     pub subject: usize,
     pub action: Action,
     pub object: usize,
+    /// Whether its asker says that a box is an item, or an item a box.
+    pub lies: bool,
 }
 
 /// The realm as Cedar has it.
@@ -249,7 +251,13 @@ impl<'w> Oracle<'w> {
     /// question is denied before any policy is asked.
     pub fn may_ask(&self, session: &Session, question: &Question) -> Option<BTreeSet<Path>> {
         let world = self.world;
-        let ended = |token: &Token| world.date.is_some_and(|(now, _)| now >= token.exp as i64);
+        // The tree has a head for it, which says what it is.
+        if question.lies {
+            assert!(world.objects[question.object].generation.is_some());
+            return None;
+        }
+        // With no date nobody knows whether a token is still good.
+        let ended = |token: &Token| world.date.is_none_or(|(now, _)| now >= token.exp as i64);
         if session.token.as_ref().is_some_and(ended) {
             return None;
         }

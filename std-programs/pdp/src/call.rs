@@ -49,10 +49,10 @@ impl From<TooLong> for Stop {
 
 /// Refuses a caller that has seen a newer tree.
 fn is_new_enough(at: &At<'_>, context: &request::Context) -> Result<(), Stop> {
-    if context.min_epoch.is_some_and(|least| at.epoch < least) {
-        return Err(Stop::End(End::Stale));
+    match context.min_epoch {
+        Some(least) if at.epoch < least => Err(Stop::End(End::Stale(least))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// A method of `aspis.pdp/1`.
