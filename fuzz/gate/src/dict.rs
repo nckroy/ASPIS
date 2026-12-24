@@ -1507,3 +1507,49 @@ pub fn net_settings() -> Vec<Vec<u8>> {
     ]));
     d
 }
+
+/// `schema-text`: the words of Cedar's schema language beside those of its
+/// policies, and the names of the target's small realm.
+pub fn schema_text() -> Vec<Vec<u8>> {
+    let mut d = policy_text();
+    d.extend(words(&[
+        "namespace aspis {",
+        "namespace org::example {",
+        "entity ",
+        "action \"",
+        "type Context = {",
+        " appliesTo { principal: [aspis::principal], resource: [",
+        "], context: aspis::Context };",
+        " in [\"",
+        "/1/@",
+        "@values(\"1=red,2=blue\")",
+        "@flags(\"1=round,2=flat\")",
+        ": Long",
+        "?: Bool",
+        ": String",
+        "Set<",
+        " tags ",
+        " enum [\"",
+        "aspis::principal",
+        "aspis::group::\"g\"",
+        "aspis::group::\"admins\"",
+        "aspis::policy",
+        "aspis::Action::\"aspis.policy/1/put_policy\"",
+        "aspis::Action::\"aspis.catalog/1/discover\"",
+        "aspis::Action::\"org.example.pile/1/lift\"",
+        "org::example::pile",
+        "org::example::box::\"b\"",
+        "resource.next",
+        "resource.owner",
+        "resource.shade",
+        "resource.marks",
+        "resource.part.from",
+        "resource.part.wood",
+        "context.token",
+        "context.node",
+        "\"@7\"",
+        "\"red\"",
+        "\0",
+    ]));
+    d
+}

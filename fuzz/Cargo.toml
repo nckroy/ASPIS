@@ -623,3 +623,10 @@ path = "fuzz_targets/authzen-request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "schema-text"
+path = "fuzz_targets/schema-text.rs"
+test = false
+doc = false
+bench = false

@@ -1021,12 +1021,17 @@ fn a_change_selects_its_targets() {
         "std-programs/policy-load/src/lib.rs",
         "std-programs/Cargo.toml",
     ] {
-        assert_eq!(names(&[file]), ["policy-text"], "{file}");
+        assert_eq!(names(&[file]), ["policy-text", "schema-text"], "{file}");
     }
     assert_eq!(
         names(&["crates/ceremony/policies/token-ceiling.cedar"]),
-        ["policy-text", "ca-request"]
+        ["policy-text", "ca-request", "schema-text"]
     );
+    // The fragments that `schema-text` puts others beside.
+    for name in ["pdp", "directory", "policy"] {
+        let file = format!("interfaces/aspis/{name}/v1.cedarschema");
+        assert!(names(&[&file]).contains(&"schema-text"), "{file}");
+    }
     assert!(names(&["std-programs/pdp/src/main.rs"]).is_empty());
     // The oracle copies the stub's buffers.
     assert_eq!(names(&["boot/stub/src/main.rs"]), ["kargs-grub"]);
@@ -1212,9 +1217,10 @@ fn nightly_shards() {
     // shards to 10, 8 or 7 each; C75's `net-settings` to 74, 8 or 7 each;
     // C26a's `policy-text` to 75, 8 or 7 each; C74a's `log-ring` and
     // `log-kept` to 77, 8 or 7 each; C36's `ca-request` to 78, 8 or 7 each;
-    // C32's `authzen-request` to 79, 8 or 7 each. At 81 targets a shard
-    // would hold 9 (466 s), and an eleventh comes
-    // (docs/design/call-language.md, "Seams for later", `--shard`).
+    // C32's `authzen-request` to 79, 8 or 7 each; C33's `schema-text` to
+    // 80, 8 each. At 81 targets a shard would hold 9 (466 s), and an
+    // eleventh comes (docs/design/call-language.md, "Seams for later",
+    // `--shard`).
     let shards = NIGHTLY_SHARDS;
     for i in 1..=shards {
         let n = (0..TARGETS.len())
@@ -1351,7 +1357,9 @@ fn coverage_is_counted_on_the_parsers() {
         assert_eq!(dirs(name), ["crates/rpc/src"], "{name}");
     }
     // The one that is no crate of the product's first workspace.
-    assert_eq!(dirs("policy-text"), ["std-programs/policy-load/src"]);
+    for name in ["policy-text", "schema-text"] {
+        assert_eq!(dirs(name), ["std-programs/policy-load/src"], "{name}");
+    }
     assert_eq!(dirs("authzen-answer"), ["crates/authzen/src"]);
     assert_eq!(dirs("authzen-request"), ["crates/policy/src"]);
     // C17a's kernel rows: their modules are generated into

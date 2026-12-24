@@ -107,6 +107,7 @@ pub mod repo;
 pub mod request_target;
 pub mod rpc_peer_target;
 pub mod rpc_targets;
+pub mod schema_targets;
 pub mod seeds;
 pub mod store_targets;
 pub mod stored_target;
@@ -2275,6 +2276,36 @@ pub const AUTHZEN_REQUEST: Target = Target {
     dict: dict::authzen_request,
 };
 
+/// The text of a Cedar schema fragment, and the forms of policies that the
+/// policy service refuses (C33; [`schema_targets`]). As with [`POLICY_TEXT`],
+/// `grammar` is None.
+pub const SCHEMA_TEXT: Target = Target {
+    name: "schema-text",
+    chunk: "C33",
+    adr: "0090, rule 9; 0092, rules 6, 8 and 11; 0068, rules 2, 4 and 5",
+    paths: &["std-programs/policy-load"],
+    // The versions that it is built with there, the policies that ship, and
+    // the fragments of the realm that a text is put into.
+    extra_paths: &[
+        "std-programs/Cargo.toml",
+        "crates/ceremony/policies",
+        "interfaces/aspis/pdp/v1.cedarschema",
+        "interfaces/aspis/directory/v1.cedarschema",
+        "interfaces/aspis/policy/v1.cedarschema",
+        "crates/idl/tests/data/interfaces/org/example/shelf/v1.cedarschema",
+    ],
+    max_len: schema_targets::SCHEMA_MAX,
+    timeout_s: 2,
+    rss_limit_mb: RSS_LIMIT_MB,
+    malloc_limit_mb: schema_targets::HEAP_MIB,
+    grammar: None,
+    run: schema_targets::schema,
+    kinds: schema_targets::SCHEMA_KINDS,
+    kinds_of: schema_targets::schema_kinds,
+    seeds: schema_targets::schema_seeds,
+    dict: dict::schema_text,
+};
+
 /// Every gate target. A later trust-boundary parser joins with one row
 /// here, one file in `fuzz/fuzz_targets/` and one `[[bin]]`. C07's
 /// parsers are the four rows `idl-names`, `idl-front-end`, `idl-decode`
@@ -2311,12 +2342,13 @@ pub const AUTHZEN_REQUEST: Target = Target {
 /// ([`rpc_peer_target`]), C75's `net-settings` ([`net_settings_target`]),
 /// C26a's `policy-text` ([`policy_targets`]), the servers' `log-ring` (C74a;
 /// [`log_target`]), the log service's `log-kept` (C74a; [`log_kept_target`]),
-/// C36's `ca-request` ([`ca_targets`]), and C32's `authzen-request`
-/// ([`request_target`]), which is last. The order matters: the nightly deals
-/// the rows out to its shards in turn ([`harness::in_shard`]), so a row
-/// inserted mid-table moves the rows after it to other shards. Each shard
-/// restores every shard's corpus cache and keeps its own targets' directories,
-/// so a moved target keeps its corpus.
+/// C36's `ca-request` ([`ca_targets`]), C32's `authzen-request`
+/// ([`request_target`]), and C33's `schema-text` ([`schema_targets`]), which
+/// is last. The order matters: the nightly deals the rows out to its shards
+/// in turn ([`harness::in_shard`]), so a row inserted mid-table moves the
+/// rows after it to other shards. Each shard restores every shard's corpus
+/// cache and keeps its own targets' directories, so a moved target keeps its
+/// corpus.
 pub const TARGETS: &[Target] = &[
     ABNF_GRAMMAR,
     ABNF_MATCH,
@@ -2397,16 +2429,16 @@ pub const TARGETS: &[Target] = &[
     LOG_KEPT,
     CA_REQUEST,
     AUTHZEN_REQUEST,
+    SCHEMA_TEXT,
 ];
 
 /// The nightly's fuzz shards: `.github/workflows/nightly.yml`'s fuzz
 /// matrix runs `--shard i/n` for i from 1 to this, and both workflows
 /// restore one corpus cache per shard (`tests/harness.rs` checks both
-/// files against it). Ten, since C29's `rpc-peer`, keep each shard at 8 or 7
-/// of the 79 targets, so each gets 525 s or the full 600 s inside its shard's
-/// 4,200 s budget; a shard past 8 targets fails `nightly_shards`, and an
-/// eleventh comes (docs/design/call-language.md, "Seams for later",
-/// `--shard`).
+/// files against it). Ten, since C29's `rpc-peer`, hold 8 of the 80 targets
+/// each, so each gets 525 s inside its shard's 4,200 s budget; a shard past 8
+/// targets fails `nightly_shards`, and an eleventh comes
+/// (docs/design/call-language.md, "Seams for later", `--shard`).
 pub const NIGHTLY_SHARDS: usize = 10;
 
 /// The bins in `fuzz/Cargo.toml` that aren't gate targets: `build` runs
